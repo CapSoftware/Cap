@@ -1,4 +1,6 @@
+import { MicOff } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { ConfirmationDialog } from "../shared/confirmation-dialog";
 import { isOverlayMessage } from "../shared/messages";
 import { sendServiceWorkerMessage } from "../shared/runtime";
 import type { MicrophoneWarningVariant } from "../shared/types";
@@ -18,6 +20,11 @@ const COPY: Record<
 		message:
 			"No microphone is selected, so this recording won't capture your voice.",
 	},
+	unavailable: {
+		title: "Cap can’t access your microphone",
+		message:
+			"Check your microphone connection and browser permissions. If you start now, your voice may be missing from the recording.",
+	},
 	"no-sound": {
 		title: "No sound from your microphone",
 		message:
@@ -32,13 +39,10 @@ const COPY: Record<
 export function ConfirmOverlay() {
 	const [request, setRequest] = useState<ConfirmRequest | null>(null);
 	const requestRef = useRef<ConfirmRequest | null>(null);
-	const confirmButtonRef = useRef<HTMLButtonElement>(null);
-
-	useEffect(() => {
-		requestRef.current = request;
-	}, [request]);
 
 	const respond = useCallback((current: ConfirmRequest, confirmed: boolean) => {
+		if (current !== requestRef.current) return;
+		requestRef.current = null;
 		setRequest(null);
 		void sendServiceWorkerMessage({
 			target: "service-worker",
@@ -57,7 +61,11 @@ export function ConfirmOverlay() {
 			if (!isOverlayMessage(message)) return false;
 			if (message.type === "overlay-confirm") {
 				sendResponse({ ok: true });
-				setRequest({ requestId: message.requestId, variant: message.variant });
+				requestRef.current = {
+					requestId: message.requestId,
+					variant: message.variant,
+				};
+				setRequest(requestRef.current);
 				return false;
 			}
 			if (message.type === "overlay-hide") {
@@ -77,73 +85,22 @@ export function ConfirmOverlay() {
 
 	useEffect(() => {
 		if (!request) return;
-		confirmButtonRef.current?.focus();
-		const handleKey = (event: KeyboardEvent) => {
-			if (event.key === "Escape") {
-				event.preventDefault();
-				event.stopPropagation();
-				respond(request, false);
-			}
-		};
-		window.addEventListener("keydown", handleKey, true);
-		return () => window.removeEventListener("keydown", handleKey, true);
+		// A tab that closes or navigates away never answers, and the worker
+		// holds every later start until the prompt's timeout.
+		const handlePageHide = () => respond(request, false);
+		window.addEventListener("pagehide", handlePageHide);
+		return () => window.removeEventListener("pagehide", handlePageHide);
 	}, [request, respond]);
 
 	if (!request) return null;
-
-	const { title, message } = COPY[request.variant];
-
 	return (
-		<div className="cap-extension-confirm">
-			<button
-				type="button"
-				className="cap-extension-confirm-backdrop"
-				aria-label="Cancel"
-				onClick={() => respond(request, false)}
-			/>
-			<div
-				className="cap-extension-confirm-card"
-				role="alertdialog"
-				aria-modal="true"
-				aria-label={title}
-			>
-				<svg
-					className="cap-extension-confirm-icon"
-					viewBox="0 0 24 24"
-					fill="none"
-					stroke="currentColor"
-					strokeWidth="2"
-					strokeLinecap="round"
-					strokeLinejoin="round"
-					aria-hidden="true"
-				>
-					<line x1="2" y1="2" x2="22" y2="22" />
-					<path d="M18.89 13.23A7.12 7.12 0 0 0 19 12v-2" />
-					<path d="M5 10v2a7 7 0 0 0 12 5" />
-					<path d="M15 9.34V5a3 3 0 0 0-5.68-1.33" />
-					<path d="M9 9v3a3 3 0 0 0 5.12 2.12" />
-					<line x1="12" y1="19" x2="12" y2="22" />
-				</svg>
-				<h2 className="cap-extension-confirm-title">{title}</h2>
-				<p className="cap-extension-confirm-message">{message}</p>
-				<div className="cap-extension-confirm-actions">
-					<button
-						type="button"
-						className="cap-extension-confirm-button is-secondary"
-						onClick={() => respond(request, false)}
-					>
-						Cancel
-					</button>
-					<button
-						ref={confirmButtonRef}
-						type="button"
-						className="cap-extension-confirm-button is-primary"
-						onClick={() => respond(request, true)}
-					>
-						Start anyway
-					</button>
-				</div>
-			</div>
-		</div>
+		<ConfirmationDialog
+			key={request.requestId}
+			icon={MicOff}
+			{...COPY[request.variant]}
+			confirmLabel="Start anyway"
+			onDismiss={() => respond(request, false)}
+			onConfirm={() => respond(request, true)}
+		/>
 	);
 }

@@ -1,13 +1,30 @@
+import { DUB_CLICK_ID_COOKIE } from "@cap/database/referrals";
 import { serverEnv } from "@cap/env";
 import { isValidStripePlanPriceId, stripe } from "@cap/utils";
 import type { NextRequest } from "next/server";
+import { customCheckoutEnabled } from "@/lib/checkout/enabled";
+import {
+	checkoutPath,
+	parseCheckoutSource,
+	planForPriceId,
+	promotionForPlan,
+} from "@/lib/checkout/plans";
+import {
+	createWithPromotion,
+	findPromotionCodeId,
+	promotionParams,
+} from "@/lib/checkout/promotion";
+import { guestReferralParams } from "@/lib/checkout/referral";
 import { parseCheckoutQuantity } from "@/lib/checkout-quantity";
 import { getCheckoutRedirectUrls } from "@/lib/mobile-checkout";
+import { isRateLimited, RATE_LIMIT_IDS } from "@/lib/rate-limit";
 import { trackServerEvent } from "@/lib/server-analytics";
 
 export async function POST(request: NextRequest) {
 	console.log("Starting guest checkout process");
-	const { priceId, quantity, platform } = await request.json();
+	const { priceId, quantity, platform, hosted, promo, source } =
+		await request.json();
+	const checkoutSource = parseCheckoutSource(source);
 	const checkoutPlatform = platform === "mobile" ? "mobile" : "web";
 
 	console.log("Received guest checkout request:", { priceId, quantity });
@@ -30,23 +47,55 @@ export async function POST(request: NextRequest) {
 		return Response.json({ error: "Invalid quantity" }, { status: 400 });
 	}
 
+	const plan = planForPriceId(priceId, environment);
+	if (
+		checkoutPlatform === "web" &&
+		plan &&
+		hosted !== true &&
+		customCheckoutEnabled()
+	) {
+		return Response.json(
+			{ url: checkoutPath({ plan, seats: safeQuantity, promo }) },
+			{ status: 200 },
+		);
+	}
+
+	if (
+		await isRateLimited(RATE_LIMIT_IDS.GUEST_CHECKOUT, {
+			headers: request.headers,
+		})
+	) {
+		return Response.json(
+			{ error: "Too many checkout attempts" },
+			{ status: 429 },
+		);
+	}
+
 	try {
 		console.log("Creating guest checkout session");
 		const redirects = getCheckoutRedirectUrls(
 			checkoutPlatform,
 			serverEnv().WEB_URL,
 		);
-		const checkoutSession = await stripe().checkout.sessions.create({
-			line_items: [{ price: priceId, quantity: safeQuantity }],
-			mode: "subscription",
-			success_url: redirects.successUrl,
-			cancel_url: redirects.cancelUrl,
-			allow_promotion_codes: true,
-			metadata: {
-				platform: checkoutPlatform,
-				guestCheckout: "true",
-			},
-		});
+		const checkoutSession = await createWithPromotion(
+			await findPromotionCodeId(promotionForPlan(plan, promo)),
+			(promotionCodeId) =>
+				stripe().checkout.sessions.create({
+					line_items: [{ price: priceId, quantity: safeQuantity }],
+					mode: "subscription",
+					success_url: redirects.successUrl,
+					cancel_url: redirects.cancelUrl,
+					...promotionParams(promotionCodeId),
+					...guestReferralParams(
+						request.cookies.get(DUB_CLICK_ID_COOKIE)?.value,
+					),
+					metadata: {
+						platform: checkoutPlatform,
+						guestCheckout: "true",
+						...(checkoutSource ? { checkoutSource } : {}),
+					},
+				}),
+		);
 
 		if (checkoutSession.url) {
 			console.log("Successfully created guest checkout session");
@@ -59,6 +108,7 @@ export async function POST(request: NextRequest) {
 					quantity: safeQuantity,
 					platform: checkoutPlatform,
 					session_id: checkoutSession.id,
+					...(checkoutSource ? { checkout_source: checkoutSource } : {}),
 				},
 			);
 

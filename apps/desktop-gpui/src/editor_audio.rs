@@ -7,7 +7,7 @@ use gpui::{
     SharedString, StatefulInteractiveElement, Styled, div, prelude::FluentBuilder, px, svg,
 };
 
-use crate::{editor_window::EditorWindow, theme::Theme, ui};
+use crate::{editor_window::EditorWindow, i18n::tr, theme::Theme, ui};
 
 pub const AUDIO_LIBRARY: &[(&str, &str)] = &[
     ("lofi-beats-mirostar", "Lofi Beats"),
@@ -35,6 +35,7 @@ pub enum AudioPicker {
 pub(crate) struct AudioImportRequest {
     pub picker: AudioPicker,
     pub generation: u64,
+    pub at: f64,
     target_fingerprint: Option<String>,
 }
 
@@ -42,6 +43,7 @@ impl AudioImportRequest {
     pub fn new(
         picker: AudioPicker,
         generation: u64,
+        at: f64,
         project: &ProjectConfiguration,
     ) -> Option<Self> {
         let target_fingerprint = match picker {
@@ -54,6 +56,7 @@ impl AudioImportRequest {
         Some(Self {
             picker,
             generation,
+            at,
             target_fingerprint,
         })
     }
@@ -131,10 +134,7 @@ fn bundled_track_path_from(
         .iter()
         .map(|directory| directory.join("assets/music").join(&file))
         .collect::<Vec<_>>();
-    candidates.extend([
-        manifest.join("../desktop/src/assets/music").join(&file),
-        manifest.join("assets/music").join(&file),
-    ]);
+    candidates.push(manifest.join("assets/music").join(&file));
     candidates.into_iter().find(|path| path.is_file())
 }
 
@@ -189,7 +189,7 @@ impl EditorWindow {
                         ui::EditorButton::plain(&theme, "audio-library-close")
                             .left_icon("icons/check.svg")
                             .icon_size(px(16.))
-                            .label("Done")
+                            .label(tr::editor::audio::library::done())
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.audio_picker = None;
                                 cx.notify();
@@ -198,28 +198,28 @@ impl EditorWindow {
                     .child(
                         div()
                             .text_size(px(14.))
-                            .text_color(Hsla::from(theme.gray_10))
+                            .text_color(Hsla::from(theme.editor.text_3))
                             .child(if is_replace {
-                                "Change audio"
+                                tr::editor::audio::library::change_title()
                             } else {
-                                "Add audio"
+                                tr::editor::audio::library::add_title()
                             }),
                     ),
             )
             .child(
                 div()
                     .text_size(px(12.))
-                    .text_color(Hsla::from(theme.gray_10))
+                    .text_color(Hsla::from(theme.editor.text_3))
                     .child(if is_replace {
-                        "Pick a different track for this segment"
+                        tr::editor::audio::library::change_hint()
                     } else {
-                        "Add audio, music or other sounds to your video"
+                        tr::editor::audio::library::add_hint()
                     }),
             )
             .child(
                 ui::EditorButton::plain(&theme, "audio-library-import")
                     .left_icon("icons/import.svg")
-                    .label("Import file")
+                    .label(tr::editor::audio::library::import())
                     .disabled(importing)
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.import_audio_from_picker(window, cx);
@@ -280,7 +280,7 @@ fn render_library_row(
                 .child(
                     div()
                         .text_size(px(11.))
-                        .text_color(Hsla::from(theme.gray_10))
+                        .text_color(Hsla::from(theme.editor.text_3))
                         .child("Lo-Fi"),
                 ),
         )
@@ -340,7 +340,7 @@ mod tests {
     fn audio_import_rejects_closed_reopened_and_changed_picker_sessions() {
         let mut project = audio_project();
         let picker = AudioPicker::Replace { index: 0 };
-        let request = AudioImportRequest::new(picker, 1, &project).unwrap();
+        let request = AudioImportRequest::new(picker, 1, 0., &project).unwrap();
         let before = serde_json::to_value(&project).unwrap();
         for (active, generation) in [
             (None, 1),
@@ -363,7 +363,7 @@ mod tests {
         for change in 0..3 {
             let mut project = audio_project();
             let picker = AudioPicker::Replace { index: 0 };
-            let request = AudioImportRequest::new(picker, 1, &project).unwrap();
+            let request = AudioImportRequest::new(picker, 1, 0., &project).unwrap();
             let segments = &mut project.timeline.as_mut().unwrap().audio_segments;
             match change {
                 0 => {
@@ -382,7 +382,7 @@ mod tests {
     fn replacing_trimmed_audio_starts_new_source_and_clamps_short_source() {
         let mut project = audio_project();
         let picker = AudioPicker::Replace { index: 0 };
-        let request = AudioImportRequest::new(picker, 1, &project).unwrap();
+        let request = AudioImportRequest::new(picker, 1, 0., &project).unwrap();
         let mut expected = serde_json::to_value(&project).unwrap();
         let segment = &mut expected["timeline"]["audioSegments"][0];
         segment["path"] = "short.wav".into();
@@ -423,12 +423,15 @@ mod tests {
     fn add_audio_import_is_bound_to_its_lane_and_picker_session() {
         let project = audio_project();
         let picker = AudioPicker::Add { lane: 4 };
-        let request = AudioImportRequest::new(picker, 7, &project).unwrap();
+        let request = AudioImportRequest::new(picker, 7, 12., &project).unwrap();
+        assert_eq!(request.at, 12.);
         assert!(request.accepts(Some(picker), 7, &project));
         assert!(!request.accepts(None, 7, &project));
         assert!(!request.accepts(Some(picker), 8, &project));
         assert!(!request.accepts(Some(AudioPicker::Add { lane: 5 }), 7, &project));
-        assert!(AudioImportRequest::new(AudioPicker::Replace { index: 9 }, 7, &project).is_none());
+        assert!(
+            AudioImportRequest::new(AudioPicker::Replace { index: 9 }, 7, 0., &project).is_none()
+        );
     }
 
     #[test]

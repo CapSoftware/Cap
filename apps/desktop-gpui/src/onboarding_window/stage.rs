@@ -15,8 +15,9 @@ use gpui::{
 
 use super::OnboardingWindow;
 use crate::doodle::{self, Doodle, Palette};
+use crate::i18n::tr;
 use crate::onboarding_doodles as art;
-use crate::permissions::{self, OSPermission, OSPermissionStatus};
+use crate::permissions::{self, OSPermission, OSPermissionStatus, PERMISSION_COUNT};
 use crate::permissions_ui::RowAction;
 use crate::theme::Theme;
 
@@ -36,6 +37,9 @@ pub struct Paper {
     pub red: Hsla,
     pub green: Hsla,
     pub track: Hsla,
+    /// Keyboard mode (Tab was pressed): buttons drawn from this paper are
+    /// tab stops with a focus ring. Off for the mouse.
+    pub keyboard: bool,
 }
 
 impl Paper {
@@ -45,22 +49,24 @@ impl Paper {
                 bg: rgb(0x18181b).into(),
                 card: rgba(0xffffff0d).into(),
                 ink: rgb(0xf2f2f3).into(),
-                soft: rgb(0x8e8e96).into(),
+                soft: rgb(0xa2a2ac).into(),
                 accent: rgb(0x4d8dff).into(),
                 red: rgb(0xff6369).into(),
                 green: rgb(0x3dd68c).into(),
                 track: rgb(0x3a3a40).into(),
+                keyboard: false,
             }
         } else {
             Self {
                 bg: rgb(0xfbfaf7).into(),
                 card: rgba(0xffffffa6).into(),
                 ink: rgb(0x20242c).into(),
-                soft: rgb(0x8b8f98).into(),
+                soft: rgb(0x656974).into(),
                 accent: rgb(0x4785ff).into(),
                 red: rgb(0xe5484d).into(),
                 green: rgb(0x2f9e69).into(),
                 track: rgb(0xdcdcd4).into(),
+                keyboard: false,
             }
         }
     }
@@ -100,17 +106,20 @@ pub(super) struct StageState {
     pub(super) waiting_on: Option<OSPermission>,
     shown: Option<(Stage, bool)>,
     shown_at: Instant,
-    marks: [(Mark, Instant); 4],
-    granted: [bool; 4],
+    marks: [(Mark, Instant); PERMISSION_COUNT],
+    granted: [bool; PERMISSION_COUNT],
     page_at: Instant,
     /// Screen Recording was already granted when Cap launched. A grant that
     /// lands mid-session only reaches capture after a restart.
     screen_at_launch: bool,
+    /// Same for Input Monitoring: macOS says an app "will not be able to
+    /// monitor input from your keyboard until it is quit" (27.3 beta 2).
+    keys_at_launch: bool,
     advance: Option<gpui::Task<()>>,
 }
 
 impl StageState {
-    pub(super) fn new(granted: [bool; 4]) -> Self {
+    pub(super) fn new(granted: [bool; PERMISSION_COUNT]) -> Self {
         let now = Instant::now();
         Self {
             focused: None,
@@ -118,10 +127,12 @@ impl StageState {
             waiting_on: None,
             shown: None,
             shown_at: now,
-            marks: [(Mark::Pending, now); 4],
+            marks: [(Mark::Pending, now); PERMISSION_COUNT],
             granted,
             page_at: now,
             screen_at_launch: granted[0],
+            keys_at_launch: granted[index(OSPermission::InputMonitoring)]
+                && permissions::note_launch_grants(),
             advance: None,
         }
     }
@@ -146,35 +157,43 @@ struct Copy {
 fn copy_for(permission: OSPermission) -> Copy {
     match permission {
         OSPermission::ScreenRecording => Copy {
-            title: "Let Cap see your screen",
-            body: "Screen Recording lets Cap capture your displays, windows and system audio.",
-            done_title: "Screen recording is on",
-            done_body: "Cap can capture your screen.",
-            allow: "Allow screen recording",
+            title: tr::permission::onboarding::screen::title(),
+            body: tr::permission::onboarding::screen::body(),
+            done_title: tr::permission::onboarding::screen::done_title(),
+            done_body: tr::permission::onboarding::screen::done_body(),
+            allow: tr::permission::onboarding::screen::allow(),
             doodle: &art::SCREEN,
         },
         OSPermission::Accessibility => Copy {
-            title: "Let Cap follow your cursor",
-            body: "Accessibility lets Cap see your clicks and cursor, on this Mac only, so auto zoom knows where to look.",
-            done_title: "Accessibility is on",
-            done_body: "Auto zoom can follow your clicks.",
-            allow: "Allow accessibility",
+            title: tr::permission::onboarding::accessibility::title(),
+            body: tr::permission::onboarding::accessibility::body(),
+            done_title: tr::permission::onboarding::accessibility::done_title(),
+            done_body: tr::permission::onboarding::accessibility::done_body(),
+            allow: tr::permission::onboarding::accessibility::allow(),
             doodle: &art::CURSOR,
         },
+        OSPermission::InputMonitoring => Copy {
+            title: tr::permission::onboarding::keystrokes::title(),
+            body: tr::permission::onboarding::keystrokes::body(),
+            done_title: tr::permission::onboarding::keystrokes::done_title(),
+            done_body: tr::permission::onboarding::keystrokes::done_body(),
+            allow: tr::permission::onboarding::keystrokes::allow(),
+            doodle: &art::KEYBOARD,
+        },
         OSPermission::Microphone => Copy {
-            title: "Let Cap hear you",
-            body: "Add your voice to your recordings. You can skip this and turn it on later.",
-            done_title: "Microphone is on",
-            done_body: "Your voice can be in your recordings.",
-            allow: "Allow microphone",
+            title: tr::permission::onboarding::microphone::title(),
+            body: tr::permission::onboarding::microphone::body(),
+            done_title: tr::permission::onboarding::microphone::done_title(),
+            done_body: tr::permission::onboarding::microphone::done_body(),
+            allow: tr::permission::onboarding::microphone::allow(),
             doodle: &art::MICROPHONE,
         },
         OSPermission::Camera => Copy {
-            title: "Let Cap see you",
-            body: "Show yourself in a corner of your recordings. Skip it if you don't need it.",
-            done_title: "Camera is on",
-            done_body: "You can add your camera to any recording.",
-            allow: "Allow camera",
+            title: tr::permission::onboarding::camera::title(),
+            body: tr::permission::onboarding::camera::body(),
+            done_title: tr::permission::onboarding::camera::done_title(),
+            done_body: tr::permission::onboarding::camera::done_body(),
+            allow: tr::permission::onboarding::camera::allow(),
             doodle: &art::CAMERA,
         },
     }
@@ -182,9 +201,30 @@ fn copy_for(permission: OSPermission) -> Copy {
 
 impl OnboardingWindow {
     pub(super) fn needs_relaunch(&self) -> bool {
-        !self.stage.screen_at_launch
-            && self.state.status(OSPermission::ScreenRecording).permitted()
-            && self.state.status(OSPermission::ScreenRecording) != OSPermissionStatus::NotNeeded
+        self.needs_relaunch_for(OSPermission::ScreenRecording)
+            || self.needs_relaunch_for(OSPermission::InputMonitoring)
+    }
+
+    /// A grant that landed this session and only reaches a new process.
+    fn needs_relaunch_for(&self, permission: OSPermission) -> bool {
+        let at_launch = match permission {
+            OSPermission::ScreenRecording => self.stage.screen_at_launch,
+            OSPermission::InputMonitoring => self.stage.keys_at_launch,
+            _ => return false,
+        };
+        let status = self.state.status(permission);
+        !at_launch && status.permitted() && status != OSPermissionStatus::NotNeeded
+    }
+
+    /// The card is waiting on System Settings for `permission`. On macOS
+    /// 27.3 a Screen Recording grant made with + only lands after a restart,
+    /// so once the user has been sent there the card keeps saying so (with
+    /// the Relaunch hint) even after they visit another step and come back.
+    fn waiting_for(&self, permission: OSPermission) -> bool {
+        self.stage.waiting_on == Some(permission)
+            || (permission == OSPermission::ScreenRecording
+                && self.state.settings_only()
+                && self.state.relaunch_hint())
     }
 
     fn is_skipped(&self, permission: OSPermission) -> bool {
@@ -209,7 +249,7 @@ impl OnboardingWindow {
     /// Called from `render`, so every path that folds in a sweep is covered.
     pub(super) fn sync_stage(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let now = Instant::now();
-        let granted: [bool; 4] =
+        let granted: [bool; PERMISSION_COUNT] =
             std::array::from_fn(|i| self.state.status(OSPermission::ALL[i]).permitted());
         for (i, &permission) in OSPermission::ALL.iter().enumerate() {
             if !granted[i] || self.stage.granted[i] {
@@ -329,13 +369,13 @@ impl OnboardingWindow {
     fn render_checklist(&self, paper: &Paper, cx: &mut Context<Self>) -> Div {
         let (title, lede) = if self.permissions_only {
             (
-                "Cap needs a permission back",
-                "Something was switched off in System Settings. Turn it back on to keep recording.",
+                tr::permission::onboarding::checklist::regained_title(),
+                tr::permission::onboarding::checklist::regained_lede(),
             )
         } else {
             (
-                "Let's get Cap ready",
-                "macOS asks you to OK a few things first. It only takes a minute.",
+                tr::permission::onboarding::checklist::title(),
+                tr::permission::onboarding::checklist::lede(),
             )
         };
         let stage = self.current_stage();
@@ -398,15 +438,15 @@ impl OnboardingWindow {
             Mark::Skipped => &art::MARK_SKIPPED,
         };
         let (caption, caption_color) = if status.permitted() {
-            ("Allowed", paper.green)
+            (tr::permission::onboarding::status::allowed(), paper.green)
         } else if self.is_skipped(permission) {
-            ("Skipped for now", paper.soft)
+            (tr::permission::onboarding::status::skipped(), paper.soft)
         } else if status == OSPermissionStatus::Denied {
-            ("Off in System Settings", paper.red)
+            (tr::permission::onboarding::status::off(), paper.red)
         } else if permission.required() {
-            ("Required", paper.soft)
+            (tr::permission::onboarding::status::required(), paper.soft)
         } else {
-            ("Optional", paper.soft)
+            (tr::permission::onboarding::status::optional(), paper.soft)
         };
         let paper = *paper;
         div()
@@ -447,6 +487,7 @@ impl OnboardingWindow {
                 div()
                     .flex()
                     .flex_col()
+                    .min_w_0()
                     .gap(px(1.))
                     .child(
                         div()
@@ -454,7 +495,8 @@ impl OnboardingWindow {
                             .line_height(px(18.))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(paper.ink)
-                            .child(permission.label()),
+                            .truncate()
+                            .child(permission.display_name()),
                     )
                     .child(
                         div()
@@ -462,6 +504,7 @@ impl OnboardingWindow {
                             .line_height(px(16.))
                             .font_weight(FontWeight::NORMAL)
                             .text_color(caption_color)
+                            .truncate()
                             .child(caption),
                     ),
             )
@@ -498,15 +541,22 @@ impl OnboardingWindow {
                     168.,
                     146.,
                 ))
-                .child(stage_title(paper, "One restart and you're set"))
+                .child(stage_title(
+                    paper,
+                    tr::permission::onboarding::relaunch::title(),
+                ))
                 .child(stage_body(
                     paper,
-                    "macOS turns on screen recording once Cap restarts. You'll pick up right here.",
+                    if self.needs_relaunch_for(OSPermission::ScreenRecording) {
+                        tr::permission::onboarding::relaunch::body()
+                    } else {
+                        tr::permission::onboarding::relaunch::keystrokes_body()
+                    },
                 ))
                 .child(div().mt(px(24.)).child(paper_button(
                     paper,
                     "perm-relaunch-done",
-                    "Relaunch Cap",
+                    tr::onboarding::nav::relaunch(),
                     true,
                     true,
                     cx.listener(|_, _, _, cx| permissions::relaunch(cx)),
@@ -520,13 +570,16 @@ impl OnboardingWindow {
                     168.,
                     146.,
                 ))
-                .child(stage_title(paper, "You're all set"))
+                .child(stage_title(
+                    paper,
+                    tr::permission::onboarding::all_set::title(),
+                ))
                 .child(stage_body(
                     paper,
                     if self.permissions_only {
-                        "Thanks. Cap can record again."
+                        tr::permission::onboarding::all_set::regained()
                     } else {
-                        "Cap has everything it needs. Next, a quick look at what it can do."
+                        tr::permission::onboarding::all_set::body()
                     },
                 )),
             Stage::Permission(permission) => {
@@ -546,18 +599,15 @@ impl OnboardingWindow {
                         paper,
                         if granted {
                             copy.done_title
-                        } else if self.stage.waiting_on == Some(permission) && permission.required()
-                        {
-                            "Switch Cap on in System Settings"
+                        } else if self.waiting_for(permission) && permission.required() {
+                            tr::permission::onboarding::switch_on_title()
                         } else {
                             copy.title
                         },
                     ));
                 if granted {
-                    let done_body = if permission == OSPermission::ScreenRecording
-                        && self.needs_relaunch()
-                    {
-                        "macOS applies it after Cap restarts. You can do that once you're done here."
+                    let done_body = if self.needs_relaunch_for(permission) {
+                        tr::permission::onboarding::relaunch::later()
                     } else {
                         copy.done_body
                     };
@@ -586,25 +636,31 @@ impl OnboardingWindow {
     ) -> gpui::Stateful<Div> {
         let action = self.state.action(permission);
         let busy = self.pending.is_some();
-        let waiting = self.stage.waiting_on == Some(permission);
+        let waiting = self.waiting_for(permission);
         let guided = crate::permission_guide::eligible(permission);
         let waiting_required = waiting && permission.required();
-        let body = if waiting_required && guided {
-            "Drag Cap from the panel under System Settings into the list. Already listed? Just switch it on."
+        let settings_only = self.state.settings_only();
+        let body = if waiting && permission == OSPermission::InputMonitoring {
+            tr::permission::onboarding::hint::input_monitoring_plus()
+        } else if waiting_required && settings_only {
+            tr::permission::onboarding::hint::add_with_plus()
+        } else if waiting_required && guided {
+            tr::permission::onboarding::hint::drag_into_list()
         } else if waiting_required {
-            "Find Cap in the list and switch it on. If macOS asked first, choose Open System Settings."
+            tr::permission::onboarding::hint::find_in_list()
         } else if status == OSPermissionStatus::Denied && !permission.required() {
-            "It was turned off earlier, so switch Cap on in System Settings. Or skip it for now."
-        } else if action == Some(RowAction::OpenSettings) && permission.required() {
-            "Open System Settings, find Cap in the list and switch it on."
+            tr::permission::onboarding::hint::turned_off()
+        } else if action == Some(RowAction::OpenSettings) && permission.required() && !settings_only
+        {
+            tr::permission::onboarding::hint::open_settings()
         } else {
             copy.body
         };
         let primary_label = if waiting_required {
-            "Open System Settings again"
+            tr::permission::onboarding::open_settings_again()
         } else {
             match action {
-                Some(RowAction::OpenSettings) => "Open System Settings",
+                Some(RowAction::OpenSettings) => tr::main::device::access::open_system_settings(),
                 _ => copy.allow,
             }
         };
@@ -629,7 +685,7 @@ impl OnboardingWindow {
                     row.child(paper_button(
                         &paper_copy,
                         SharedString::from(format!("perm-skip-{}", permission.label())),
-                        "Skip for now",
+                        tr::permission::onboarding::skip(),
                         false,
                         true,
                         cx.listener(move |this, _, _, cx| this.skip_permission(permission, cx)),
@@ -642,6 +698,7 @@ impl OnboardingWindow {
         // the pane, instead of waiting on a dialog that is not there.
         let no_prompt = waiting
             && !permission.required()
+            && action != Some(RowAction::OpenSettings)
             && !busy
             && !self.media_request_pending
             && status == OSPermissionStatus::NotDetermined;
@@ -658,12 +715,12 @@ impl OnboardingWindow {
                             .text_size(px(12.))
                             .font_weight(FontWeight::NORMAL)
                             .text_color(paper.soft)
-                            .child("No prompt showed up? Switch Cap on in System Settings."),
+                            .child(tr::permission::onboarding::hint::no_prompt()),
                     )
                     .child(paper_button(
                         paper,
                         SharedString::from(format!("perm-settings-{}", permission.label())),
-                        "Open System Settings",
+                        tr::main::device::access::open_system_settings(),
                         false,
                         true,
                         cx.listener(move |this, _, _, cx| {
@@ -675,9 +732,9 @@ impl OnboardingWindow {
             )
         } else if waiting {
             let hint = if permission.required() || action == Some(RowAction::OpenSettings) {
-                "Waiting for System Settings"
+                tr::permission::onboarding::waiting::system_settings()
             } else {
-                "Choose Allow in the macOS prompt"
+                tr::permission::onboarding::waiting::prompt()
             };
             card.child(
                 div()
@@ -728,12 +785,12 @@ impl OnboardingWindow {
                             .line_height(px(17.))
                             .font_weight(FontWeight::NORMAL)
                             .text_color(paper.soft)
-                            .child("Switched on but still waiting? Restart Cap to apply it."),
+                            .child(tr::permission::onboarding::relaunch::hint()),
                     )
                     .child(paper_button(
                         paper,
                         "perm-relaunch",
-                        "Relaunch",
+                        tr::permission::onboarding::relaunch::button(),
                         false,
                         true,
                         cx.listener(|_, _, _, cx| permissions::relaunch(cx)),
@@ -790,12 +847,12 @@ fn allowed_pill(paper: &Paper, shown_at: Instant, still: bool) -> Div {
             22.,
             22.,
         ))
-        .child("Allowed")
+        .child(tr::permission::onboarding::status::allowed())
 }
 
 /// The extension's `.cta`: an ink pill. Primary is filled; secondary is the
 /// outlined `ghost`.
-pub(super) fn paper_button(
+pub(crate) fn paper_button(
     paper: &Paper,
     id: impl Into<gpui::ElementId>,
     label: &'static str,
@@ -837,4 +894,176 @@ pub(super) fn paper_button(
                 })
                 .on_click(on_click)
         })
+}
+
+/// A paper page's 28px heading, the hand-drawn underline drawn on from
+/// `shown_at`, and the soft subtitle under it.
+pub(crate) fn paper_heading(
+    paper: &Paper,
+    title: impl Into<SharedString>,
+    subtitle: Option<SharedString>,
+    shown_at: Instant,
+    still: bool,
+) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .items_center()
+        .max_w(px(500.))
+        .text_center()
+        .child(
+            div()
+                .text_size(px(28.))
+                .text_color(paper.ink)
+                .font_weight(FontWeight::MEDIUM)
+                .line_height(px(34.))
+                .child(title.into()),
+        )
+        .child(div().mt(px(4.)).child(doodle::doodle(
+            &art::UNDERLINE,
+            paper.palette(),
+            shown_at,
+            still,
+            132.,
+            12.,
+        )))
+        .children(subtitle.map(|subtitle| {
+            div()
+                .mt(px(10.))
+                .text_size(px(15.))
+                .text_color(paper.soft)
+                .font_weight(FontWeight::NORMAL)
+                .line_height(px(22.))
+                .child(subtitle)
+        }))
+}
+
+pub(crate) fn paper_card(paper: &Paper) -> Div {
+    div()
+        .rounded(px(20.))
+        .border(px(1.5))
+        .border_color(paper.track)
+        .bg(paper.card)
+}
+
+/// The step pager: one dot per step, the current one stretched.
+pub(crate) fn pager(paper: &Paper, total: usize, current: usize) -> Div {
+    let paper = *paper;
+    div()
+        .flex()
+        .items_center()
+        .gap(px(5.))
+        .when(total > 1, |el| {
+            el.children((0..total).map(move |index| {
+                div()
+                    .h(px(6.))
+                    .w(px(if current == index { 22. } else { 6. }))
+                    .rounded_full()
+                    .bg(if current == index {
+                        paper.ink
+                    } else if current > index {
+                        paper.soft
+                    } else {
+                        paper.track
+                    })
+            }))
+        })
+}
+
+/// The navigation bar's dark pill: label, then a glyph. Disabled turns it
+/// into an outline with soft text.
+pub(crate) fn primary_pill(
+    paper: &Paper,
+    id: impl Into<gpui::ElementId>,
+    label: impl Into<SharedString>,
+    icon: &'static str,
+    disabled: bool,
+) -> gpui::Stateful<Div> {
+    let label: SharedString = label.into();
+    div()
+        .id(id.into())
+        .tab_index(0)
+        .when(paper.keyboard, crate::ui::keyboard_nav::ring)
+        .role(gpui::Role::Button)
+        .aria_label(label.clone())
+        .h(px(46.))
+        .px(px(26.))
+        .rounded_full()
+        .flex()
+        .items_center()
+        .justify_center()
+        .gap(px(8.))
+        .border(px(1.5))
+        .border_color(if disabled { paper.track } else { paper.ink })
+        .bg(if disabled {
+            gpui::transparent_black()
+        } else {
+            paper.ink
+        })
+        .text_color(if disabled { paper.soft } else { paper.bg })
+        .when(!disabled, |el| {
+            el.cursor_pointer().hover(|el| el.opacity(0.88))
+        })
+        .child(
+            div()
+                .text_size(px(14.))
+                .font_weight(FontWeight::MEDIUM)
+                .child(label),
+        )
+        .child(
+            gpui::svg()
+                .path(icon)
+                .size(px(15.))
+                .text_color(if disabled { paper.soft } else { paper.bg }),
+        )
+}
+
+/// The red close dot that stands in for the traffic lights on a paper window.
+pub(crate) fn close_dot(id: &'static str) -> gpui::Stateful<Div> {
+    div()
+        .id(id)
+        .group(id)
+        .tab_index(0)
+        .role(gpui::Role::Button)
+        .aria_label(tr::common::close())
+        .size(px(14.))
+        .ml(px(12.))
+        .rounded_full()
+        .bg(rgb(Theme::TRAFFIC_CLOSE))
+        .hover(|el| el.bg(rgb(0xf25a53)))
+        .active(|el| el.bg(rgb(0xe6564e)))
+        .cursor_default()
+        .flex()
+        .items_center()
+        .justify_center()
+        .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .child(
+            gpui::svg()
+                .path("icons/traffic-close.svg")
+                .size(px(10.))
+                .text_color(rgba(0x00000080))
+                .invisible()
+                .group_hover(id, |el| el.visible()),
+        )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::theme::relative_luminance;
+
+    #[test]
+    fn text_clears_aa_contrast_on_paper_and_translucent_cards() {
+        for theme in [Theme::light(), Theme::dark()] {
+            let paper = Paper::new(&theme);
+            for background in [paper.bg, paper.bg.blend(paper.card)] {
+                let surface = relative_luminance(background.into());
+                for color in [paper.ink, paper.soft] {
+                    let text = relative_luminance(background.blend(color).into());
+                    let ratio = (text.max(surface) + 0.05) / (text.min(surface) + 0.05);
+                    assert!(ratio >= 4.5, "{color:?} at {ratio:.2} on {background:?}");
+                }
+            }
+        }
+    }
 }

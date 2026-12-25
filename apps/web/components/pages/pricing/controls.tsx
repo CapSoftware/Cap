@@ -3,7 +3,7 @@
 import { classNames } from "@cap/utils/helpers";
 import NumberFlow from "@number-flow/react";
 import { Minus, Plus } from "lucide-react";
-import { MONO, type ModeTheme } from "@/components/pages/HomeTwo/theme";
+import type { ModeTheme } from "@/components/pages/HomeTwo/theme";
 
 type SegmentOption = {
 	value: string;
@@ -47,7 +47,7 @@ export const Segmented = ({
 					{option.label}
 					{option.badge ? (
 						<span
-							className={`${MONO} hidden whitespace-nowrap rounded-full px-1.5 py-[3px] text-[9.5px] uppercase leading-none tracking-[0.05em] min-[360px]:inline-block`}
+							className="hidden whitespace-nowrap rounded-full px-1.5 py-[3px] text-[11px] leading-none min-[360px]:inline-block"
 							style={
 								active
 									? { background: theme.glyph, color: "#FFFFFF" }
@@ -73,6 +73,7 @@ export const Stepper = ({
 	onDecrement,
 	decrementLabel,
 	incrementLabel,
+	max = Number.POSITIVE_INFINITY,
 }: {
 	label: string;
 	value: number;
@@ -80,6 +81,7 @@ export const Stepper = ({
 	onDecrement: () => void;
 	decrementLabel: string;
 	incrementLabel: string;
+	max?: number;
 }) => (
 	<div className="flex items-center justify-between">
 		<span className="text-[14px] text-[rgba(17,17,17,0.72)]">{label}</span>
@@ -99,6 +101,7 @@ export const Stepper = ({
 			<button
 				type="button"
 				onClick={onIncrement}
+				disabled={value >= max}
 				className={STEP_BTN}
 				aria-label={incrementLabel}
 			>

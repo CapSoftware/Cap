@@ -2,13 +2,13 @@
 
 import { createContext, useContext } from "react";
 import type { CurrentUser } from "@/app/Layout/AuthContext";
+import type { SeatRequestOffer } from "@/lib/seat-request-state";
 import type {
 	Organization,
 	OrganizationSettings,
 	Spaces,
 	UserPreferences,
 } from "./dashboard-data";
-import type { DeveloperApp } from "./developers/developer-data";
 
 /**
  * The context objects and hooks, split from `Contexts.tsx` so consumers
@@ -37,10 +37,8 @@ export type SharedContext = {
 	setInviteDialogOpen: (open: boolean) => void;
 	referClickedState: boolean;
 	setReferClickedStateHandler: (referClicked: boolean) => void;
-	isDeveloperSection: boolean;
-	developerApps: DeveloperApp[] | null;
-	setDeveloperApps: (apps: DeveloperApp[] | null) => void;
 	shareableLinkUsage: { used: number; limit: number } | null;
+	seatRequestOffer: SeatRequestOffer | null;
 };
 
 export type ITheme = "light" | "dark";

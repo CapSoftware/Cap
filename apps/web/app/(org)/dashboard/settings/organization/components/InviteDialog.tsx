@@ -11,13 +11,14 @@ import {
 	Select,
 	Switch,
 } from "@cap/ui";
-import { faUserGroup } from "@fortawesome/free-solid-svg-icons";
-import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
+import { faUserGroup } from "@fortawesome/free-solid-svg-icons/faUserGroup";
 import { useMutation } from "@tanstack/react-query";
 import { useRouter } from "next/navigation";
 import { useEffect, useId, useState } from "react";
 import { toast } from "sonner";
 import { sendOrganizationInvites } from "@/actions/organization/send-invites";
+import { FontAwesomeIcon } from "@/components/FontAwesomeIcon";
+import { getClientErrorMessage } from "@/lib/client-error-message";
 import { useDashboardContext } from "../../../Contexts";
 
 interface InviteDialogProps {
@@ -123,13 +124,26 @@ export const InviteDialog = ({ isOpen, setIsOpen }: InviteDialogProps) => {
 				toast.warning(
 					sendEmailNotifications
 						? `Invite email delivery failed for: ${result.failedEmails.join(", ")}`
-						: `Users added, but provisioning failed for: ${result.failedEmails.join(", ")}`,
+						: `Could not add: ${result.failedEmails.join(", ")}`,
 				);
-			} else if (result.skippedEmails.length === 0) {
+			}
+			if (result.pendingEmails.length > 0) {
+				const pendingList = result.pendingEmails.join(", ");
+				toast.success(
+					result.addedEmails.length > 0
+						? `${result.addedEmails.length} added. ${pendingList} join after they sign in and accept the invite.`
+						: `${pendingList} join after they sign in and accept the invite.`,
+				);
+			} else if (
+				result.failedEmails.length === 0 &&
+				result.skippedEmails.length === 0
+			) {
 				toast.success(
 					sendEmailNotifications
 						? "Invites sent successfully"
-						: "Users added successfully",
+						: result.addedEmails.length > 0
+							? "Users added successfully"
+							: "Everyone is already a member",
 				);
 			}
 			setIsOpen(false);
@@ -138,9 +152,10 @@ export const InviteDialog = ({ isOpen, setIsOpen }: InviteDialogProps) => {
 		onError: (error) => {
 			console.error("Error sending invites:", error);
 			toast.error(
-				error instanceof Error
-					? error.message
-					: "An error occurred while sending invites",
+				getClientErrorMessage(
+					error,
+					"We couldn't send the invites. Check your members list before trying again.",
+				),
 			);
 		},
 	});
@@ -237,7 +252,8 @@ export const InviteDialog = ({ isOpen, setIsOpen }: InviteDialogProps) => {
 								Send invite email
 							</p>
 							<p className="mt-1 text-xs text-gray-10">
-								Turn off to add users without emailing them.
+								Turn off to add users on your email domain without emailing
+								them. Anyone else gets an invite to accept when they sign in.
 							</p>
 						</div>
 						<Switch

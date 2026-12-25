@@ -1,5 +1,12 @@
 import { createHash, createHmac } from "node:crypto";
 import { HeadBucketCommand, S3Client } from "@aws-sdk/client-s3";
+import { isEmailShape } from "@cap/database/auth/domain-utils";
+import { revokeAllCredentials } from "@cap/database/auth/revoke-credentials";
+import {
+	isStripeCustomerOwnedByAnotherUser,
+	orderStripeCustomerCandidates,
+	STRIPE_CUSTOMER_LOOKUP_LIMIT,
+} from "@cap/database/auth/stripe-customer";
 import {
 	decrypt,
 	encrypt,
@@ -8,17 +15,13 @@ import {
 } from "@cap/database/crypto";
 import { sendEmail } from "@cap/database/emails/config";
 import { OrganizationInvite } from "@cap/database/emails/organization-invite";
-import { nanoId, nanoIdLong } from "@cap/database/helpers";
+import { nanoId } from "@cap/database/helpers";
 import { releaseProSeatSubscription } from "@cap/database/pro-seat-subscription";
 import * as Db from "@cap/database/schema";
+import { serverSecrets } from "@cap/database/server-secrets";
 import { getNewVideoPublic } from "@cap/database/video-sharing-default";
-import { buildEnv, serverEnv } from "@cap/env";
-import {
-	STRIPE_DEVELOPER_CREDITS_PRODUCT_ID,
-	STRIPE_PLAN_IDS,
-	stripe,
-	userIsPro,
-} from "@cap/utils";
+import { serverEnv } from "@cap/env";
+import { STRIPE_PLAN_IDS, stripe, userIsPro } from "@cap/utils";
 import {
 	AgentManagement,
 	collectPasswordHashes,
@@ -66,7 +69,6 @@ import { union } from "drizzle-orm/mysql-core";
 import { Effect, Layer, Option, Schema } from "effect";
 import { revalidatePath } from "next/cache";
 import { start } from "workflow/api";
-import { downloadLoomVideo } from "@/actions/loom";
 import { getOrgAnalyticsData } from "@/app/(org)/dashboard/analytics/data";
 import {
 	createAgentAccessGrant,
@@ -74,12 +76,12 @@ import {
 } from "@/lib/agent-access-grant";
 import {
 	agentCapabilities,
+	agentCapComments,
 	agentStatus,
 	agentTranscriptRevision,
 	decodeAgentCursor,
 	encodeAgentCursor,
 	escapeAgentLikePattern,
-	isAgentHttpUrl,
 	normalizeAgentMetadata,
 	parseAgentDate,
 	parseAgentLimit,
@@ -87,6 +89,12 @@ import {
 	renderAgentVtt,
 	transcriptTextFromCues,
 } from "@/lib/agent-api";
+import { developerAppBillingSection } from "@/lib/agent-developer-billing";
+import {
+	developerAppNotFound,
+	developerResourceNotFound,
+	missingAgentScope,
+} from "@/lib/agent-developer-errors";
 import {
 	agentAction,
 	agentViewerSettings,
@@ -106,33 +114,120 @@ import {
 	revokeAgentAccessToken,
 } from "@/lib/agent-token";
 import {
+	AGENT_UPLOAD_PLAN_LIMIT_MESSAGE,
 	isAgentUploadAllowedForMeasuredDuration,
 	isAgentUploadAllowedForPlan,
 } from "@/lib/agent-upload-entitlement";
 import {
 	createAgentFeedback,
+	deleteAgentFeedback,
 	isAgentIdempotencyKey,
 	runAgentExternalMutation,
 	runAgentMutation,
 	updateAgentCap,
 } from "@/lib/agent-write";
-import { hashKey } from "@/lib/developer-key-hash";
-import { startAiGeneration } from "@/lib/generate-ai";
+import { withJsonNotFound } from "@/lib/api-errors";
+import { hasLiveProSubscription } from "@/lib/checkout/live-subscription";
+import { getClientIp } from "@/lib/client-ip";
+import {
+	type CustomStorageAttemptAction,
+	CustomStorageRateLimitedError,
+	customStorageHttpsRequiredMessage,
+	customStorageUnavailableMessage,
+	getCustomStorageSaveRejection,
+	isInsecureS3Endpoint,
+	logCustomStorageAttempt,
+	reserveCustomStorageSave,
+} from "@/lib/custom-storage-policy";
+import {
+	DEVELOPER_APP_LIMIT_MESSAGE,
+	developerAppCreationLimited,
+	developerAppLogoUrl,
+	developerAppName,
+	developerKeyRotationLimited,
+	reserveDeveloperAppSlot,
+} from "@/lib/developer-app-limits";
+import { developerIdFromKey } from "@/lib/developer-ids";
+import { mintDeveloperKeyPair } from "@/lib/developer-keys";
+import {
+	createTranscriptFromUrl,
+	createTranscriptUpload,
+	deleteTranscriptObjects,
+	getTranscript,
+	getTranscriptResult,
+	listTranscripts,
+	startTranscriptUpload,
+} from "@/lib/developer-transcript-store";
+import {
+	isTranscriptStatus,
+	TRANSCRIPT_BUSY_RETRY_SECONDS,
+	toAgentDeveloperTranscript,
+} from "@/lib/developer-transcripts";
+import { toAgentDeveloperVideo } from "@/lib/developer-video-api";
+import { cancelDeveloperVideoEncodes } from "@/lib/developer-video-cancel";
+import { redriveDeveloperVideoProcessing } from "@/lib/developer-video-start";
+import { developerVideoRedrive } from "@/lib/developer-video-state";
+import {
+	completeDeveloperVideoUpload,
+	createDeveloperVideoUpload,
+} from "@/lib/developer-video-upload";
+import {
+	chargesProcessingRerun,
+	isAiGenerationRerun,
+	startAiGeneration,
+} from "@/lib/generate-ai";
+import { canUseInfra } from "@/lib/infra-access";
+import { autoTopUpSettingsError } from "@/lib/infra-auto-top-up";
+import {
+	CREDIT_CHECKOUT_METADATA_TYPE,
+	creditCheckoutSessionParams,
+} from "@/lib/infra-credit-checkout";
+import { normalizeEmbedOrigin } from "@/lib/infra-domain";
+import {
+	INFRA_PRO_CREDIT_NOTE,
+	infraBillingUrl,
+	infraKeysUrl,
+} from "@/lib/infra-routes";
+import {
+	settleFirstMonthAtDelete,
+	settleFirstMonthsForDeletedApp,
+} from "@/lib/infra-storage-minimum";
+import {
+	TOP_UP_MAX_CENTS,
+	TOP_UP_MIN_CENTS,
+	TOP_UP_RANGE_TEXT,
+} from "@/lib/infra-top-up";
+import { COMPLETION_IN_PROGRESS } from "@/lib/infra-upload";
+import { resolveLoomDownload } from "@/lib/loom-csv-import";
 import { probeVideoViaMediaServer } from "@/lib/media-client";
-import { provisionOrganizationInvitee } from "@/lib/organization-provisioning";
+import {
+	InviteeRequiresAcceptanceError,
+	provisionOrganizationInvitee,
+} from "@/lib/organization-provisioning";
+import { organizationSettingsKeepingRowOwnedKeys } from "@/lib/organization-settings-write";
 import {
 	canChangeOrganizationMemberRole,
 	canRemoveOrganizationMember,
 	getEffectiveOrganizationRole,
 } from "@/lib/permissions/roles";
 import { normalizePlaybackSpeed } from "@/lib/playback-speed";
+import {
+	PROCESSING_RETRY_WINDOW_MS,
+	processingRetryLimited,
+} from "@/lib/processing-retry-limit";
 import { isRateLimited, RATE_LIMIT_IDS } from "@/lib/rate-limit";
 import {
 	blockedS3EndpointMessage,
+	isDisallowedCustomStorageEndpoint,
 	isDisallowedS3Endpoint,
 	publicOnlyS3Agents,
 } from "@/lib/s3-endpoint-policy";
+import {
+	shouldRefuseTorExit,
+	TOR_EXIT_REFUSAL_MESSAGE,
+} from "@/lib/tor-exit-gate";
 import { transcribeVideo } from "@/lib/transcribe";
+import { currentVideoDownloadAccess } from "@/lib/video-download-access";
 import { startVideoProcessingWorkflow } from "@/lib/video-processing";
 import { isVideoStorageKey } from "@/lib/video-storage-key";
 import { isAiGenerationEnabled } from "@/utils/flags";
@@ -220,8 +315,11 @@ const defaultProOrganizationSettings = {
 
 const DeveloperKeyOperationResult = Schema.Struct({
 	appId: Schema.String,
+	mode: Schema.optional(Schema.Literal("live", "test")),
 	publicKeyId: Schema.String,
 	secretKeyId: Schema.String,
+	testPublicKeyId: Schema.optional(Schema.String),
+	testSecretKeyId: Schema.optional(Schema.String),
 });
 
 const readDeveloperCredentials = Effect.fn("Agent.readDeveloperCredentials")(
@@ -230,6 +328,13 @@ const readDeveloperCredentials = Effect.fn("Agent.readDeveloperCredentials")(
 		result: (typeof DeveloperKeyOperationResult)["Type"],
 		requestId: string,
 	) {
+		const keyIds = [
+			result.publicKeyId,
+			result.secretKeyId,
+			...(result.testPublicKeyId && result.testSecretKeyId
+				? [result.testPublicKeyId, result.testSecretKeyId]
+				: []),
+		];
 		const database = yield* Database;
 		const rows = yield* database.use((db) =>
 			db
@@ -247,38 +352,38 @@ const readDeveloperCredentials = Effect.fn("Agent.readDeveloperCredentials")(
 						eq(Db.developerApps.id, result.appId),
 						eq(Db.developerApps.ownerId, principal.id),
 						isNull(Db.developerApps.deletedAt),
-						inArray(Db.developerApiKeys.id, [
-							result.publicKeyId,
-							result.secretKeyId,
-						]),
+						inArray(Db.developerApiKeys.id, keyIds),
 					),
 				),
 		);
-		const publicKey = rows.find((row) => row.id === result.publicKeyId);
-		const secretKey = rows.find((row) => row.id === result.secretKeyId);
-		if (!publicKey || !secretKey) {
+		const encrypted = keyIds.map(
+			(id) => rows.find((row) => row.id === id)?.encryptedKey,
+		);
+		if (encrypted.some((key) => key === undefined)) {
 			return yield* temporarilyUnavailable(
 				requestId,
 				"Developer credentials are temporarily unavailable",
 			);
 		}
-		const [publicKeyRaw, secretKeyRaw] = yield* Effect.tryPromise(() =>
-			Promise.all([
-				decrypt(publicKey.encryptedKey),
-				decrypt(secretKey.encryptedKey),
-			]),
-		).pipe(
-			Effect.mapError(() =>
-				temporarilyUnavailable(
-					requestId,
-					"Developer credentials are temporarily unavailable",
+		const [publicKeyRaw = "", secretKeyRaw = "", testPublicKey, testSecretKey] =
+			yield* Effect.tryPromise(() =>
+				Promise.all(encrypted.map((key) => decrypt(key ?? ""))),
+			).pipe(
+				Effect.mapError(() =>
+					temporarilyUnavailable(
+						requestId,
+						"Developer credentials are temporarily unavailable",
+					),
 				),
-			),
-		);
+			);
 		return {
 			appId: result.appId,
+			...(result.mode ? { mode: result.mode } : {}),
 			publicKey: publicKeyRaw,
 			secretKey: secretKeyRaw,
+			...(testPublicKey && testSecretKey
+				? { testPublicKey, testSecretKey }
+				: {}),
 			requestId,
 		};
 	},
@@ -291,8 +396,6 @@ const commonError = (requestId: string, message: string) => ({
 	requestId,
 });
 
-const AGENT_UPLOAD_PLAN_LIMIT_MESSAGE =
-	"Free plan uploads require a recording duration of 5 minutes or less. Upgrade to Cap Pro to upload longer recordings.";
 const AGENT_UPLOAD_PENDING_FILE_NAME = "agent-upload.mp4";
 const AGENT_UPLOAD_REJECTION_ERROR = "AGENT_UPLOAD_DURATION_LIMIT_EXCEEDED";
 
@@ -312,6 +415,9 @@ const agentUploadVerifiedRawFileKey = (
 		videoId,
 		verificationId,
 	)}.mp4`;
+
+const agentStorageProRequiredMessage =
+	"Cap Pro is required to manage storage integrations";
 
 const badRequest = (requestId: string, message: string) =>
 	new Agent.AgentBadRequestError({
@@ -355,21 +461,25 @@ const notReady = (requestId: string, message: string) =>
 		requestId,
 	});
 
-const temporarilyUnavailable = (requestId: string, message: string) =>
+const temporarilyUnavailable = (
+	requestId: string,
+	message: string,
+	retryAfterMs: number | null = null,
+) =>
 	new Agent.AgentTemporaryUnavailableError({
 		message,
 		code: "TEMPORARY_UNAVAILABLE",
 		retryable: true,
-		retryAfterMs: null,
+		retryAfterMs,
 		requestId,
 	});
 
-const rateLimited = (requestId: string) =>
+const rateLimited = (requestId: string, retryAfterMs = 60_000) =>
 	new Agent.AgentRateLimitedError({
 		message: "Too many requests. Try again later",
 		code: "RATE_LIMITED",
 		retryable: true,
-		retryAfterMs: 60_000,
+		retryAfterMs,
 		requestId,
 	});
 
@@ -379,6 +489,51 @@ const approvalRequired = (requestId: string, message: string) =>
 		code: "APPROVAL_REQUIRED",
 		approvalUrl: null,
 	});
+
+const developerMediaFailure = (
+	requestId: string,
+	failure: { status: number; code: string; message: string },
+	appId: string,
+) => {
+	if (failure.status === 402) {
+		return new Agent.AgentPaymentRequiredError({
+			...commonError(
+				requestId,
+				`${failure.message} Add credit with \`cap developers credits purchase\` or at ${infraBillingUrl(appId)}, then retry. To try the API for free, use the app's test key (csk_test_) from ${infraKeysUrl(appId)}: test videos are free, limited and deleted after 24 hours. ${INFRA_PRO_CREDIT_NOTE}`,
+			),
+			code: "INSUFFICIENT_CREDITS",
+		});
+	}
+	if (failure.status === 403) return forbidden(requestId, failure.message);
+	if (failure.status === 404) {
+		return new Agent.AgentNotFoundError({
+			...commonError(requestId, failure.message),
+			code: "NOT_FOUND",
+		});
+	}
+	if (failure.status === 409) {
+		return failure.code === "upload_not_found" ||
+			failure.code === COMPLETION_IN_PROGRESS
+			? notReady(requestId, failure.message)
+			: new Agent.AgentConflictError({
+					...commonError(requestId, failure.message),
+					code: "CONFLICT",
+				});
+	}
+	if (failure.status === 429) {
+		return new Agent.AgentRateLimitedError({
+			message: `${failure.message}. Wait for one to finish, then retry.`,
+			code: "RATE_LIMITED",
+			retryable: true,
+			retryAfterMs: TRANSCRIPT_BUSY_RETRY_SECONDS * 1000,
+			requestId,
+		});
+	}
+	if (failure.status === 503) {
+		return temporarilyUnavailable(requestId, failure.message, 5_000);
+	}
+	return badRequest(requestId, failure.message);
+};
 
 const withMappedErrors = <A, E, R>(
 	effect: Effect.Effect<A, E, R>,
@@ -434,7 +589,7 @@ const requireScope = (
 ) =>
 	principal.scopes.has(scope)
 		? Effect.void
-		: Effect.fail(forbidden(requestId, `The ${scope} permission is required`));
+		: Effect.fail(missingAgentScope(requestId, scope));
 
 const pickViewerSettings = (
 	settings:
@@ -675,9 +830,12 @@ const getViewableCap = Effect.fn("Agent.getViewableCap")(function* (
 ) {
 	const principal = yield* Agent.AgentPrincipal;
 	const video = yield* getViewableVideo(videoId, verifiedPasswordHashes);
-	const [row] = yield* getCapRows(videoId);
+	const [[row], spaceRulesResult] = yield* Effect.all(
+		[getCapRows(videoId), getSpaceRules([videoId]).pipe(Effect.exit)],
+		{ concurrency: 2 },
+	);
 	if (!row) return yield* Effect.fail(new Video.NotFoundError());
-	const spaces = yield* getSpaceRules([videoId]);
+	const spaces = yield* spaceRulesResult;
 	const rules = rulesForRow(row, spaces);
 	return {
 		video,
@@ -868,6 +1026,7 @@ const readTranscript = Effect.fn("Agent.readTranscript")(function* (
 	const [bucket] = yield* storage.getAccessForVideo(video);
 	const object = yield* bucket.getObject(
 		`${video.ownerId}/${video.id}/transcription.vtt`,
+		{ allowCachedText: true },
 	);
 	if (Option.isNone(object)) {
 		return yield* notReady(
@@ -896,6 +1055,7 @@ const getFeedback = Effect.fn("Agent.getFeedback")(function* (
 				type: Db.comments.type,
 				content: Db.comments.content,
 				timestamp: Db.comments.timestamp,
+				mediaDuration: Db.comments.mediaDuration,
 				parentCommentId: Db.comments.parentCommentId,
 				createdAt: Db.comments.createdAt,
 				updatedAt: Db.comments.updatedAt,
@@ -1050,6 +1210,22 @@ const getContext = Effect.fn("Agent.getContext")(function* (
 	};
 });
 
+const getComments = Effect.fn("Agent.getComments")(function* (
+	videoId: Video.VideoId,
+	requestId: string,
+) {
+	const { cap } = yield* getViewableCap(videoId);
+	const feedback = cap.capabilities.comments.allowed
+		? yield* getFeedback(videoId)
+		: [];
+	return agentCapComments({
+		cap,
+		feedback,
+		webUrl: serverEnv().WEB_URL,
+		requestId,
+	});
+});
+
 const unlockCap = Effect.fn("Agent.unlockCap")(function* (
 	videoId: Video.VideoId,
 	requestId: string,
@@ -1152,6 +1328,15 @@ const capabilityFailure = (
 	}
 };
 
+const requestHeaders = Effect.gen(function* () {
+	const request = yield* HttpServerRequest.HttpServerRequest;
+	const headers = new Headers();
+	for (const [name, value] of Object.entries(request.headers)) {
+		headers.set(name, value);
+	}
+	return headers;
+});
+
 const requestIdempotencyKey = Effect.gen(function* () {
 	const request = yield* HttpServerRequest.HttpServerRequest;
 	return request.headers["idempotency-key"] ?? "";
@@ -1229,36 +1414,63 @@ const ensureAgentStripeCustomer = Effect.fn("Agent.ensureStripeCustomer")(
 		);
 		if (!account) return yield* notFound(requestId);
 		if (account.stripeCustomerId) return account.stripeCustomerId;
-		const customer = yield* Effect.tryPromise(async () => {
-			const existing = await stripe().customers.list({
-				email: principal.email,
-				limit: 1,
-			});
-			const first = existing.data[0];
-			if (first) {
-				return stripe().customers.update(
-					first.id,
-					{
-						metadata: { ...first.metadata, userId: principal.id },
-					},
-					{ idempotencyKey: `${providerIdempotencyKey}:customer-update` },
-				);
-			}
-			return stripe().customers.create(
-				{
-					email: principal.email,
-					metadata: { userId: principal.id },
-				},
-				{ idempotencyKey: `${providerIdempotencyKey}:customer-create` },
+
+		const email = principal.email.trim();
+		const candidates = email
+			? orderStripeCustomerCandidates(
+					(yield* Effect.tryPromise(() =>
+						stripe().customers.list({
+							email,
+							limit: STRIPE_CUSTOMER_LOOKUP_LIMIT,
+						}),
+					)).data,
+					principal.id,
+				)
+			: [];
+
+		let claimable: (typeof candidates)[number] | undefined;
+		for (const candidate of candidates) {
+			const ownedByAnotherUser = yield* database.use((db) =>
+				isStripeCustomerOwnedByAnotherUser(db, candidate, principal.id),
 			);
-		});
-		yield* database.use((db) =>
-			db
+			if (!ownedByAnotherUser) {
+				claimable = candidate;
+				break;
+			}
+		}
+
+		const customer = yield* Effect.tryPromise(() =>
+			claimable
+				? stripe().customers.update(
+						claimable.id,
+						{
+							metadata: { ...claimable.metadata, userId: principal.id },
+						},
+						{ idempotencyKey: `${providerIdempotencyKey}:customer-update` },
+					)
+				: stripe().customers.create(
+						{
+							email: principal.email,
+							metadata: { userId: principal.id },
+						},
+						{ idempotencyKey: `${providerIdempotencyKey}:customer-create` },
+					),
+		);
+
+		return yield* database.use(async (db) => {
+			await db
 				.update(Db.users)
 				.set({ stripeCustomerId: customer.id })
-				.where(eq(Db.users.id, principal.id)),
-		);
-		return customer.id;
+				.where(
+					and(eq(Db.users.id, principal.id), isNull(Db.users.stripeCustomerId)),
+				);
+			const [persisted] = await db
+				.select({ stripeCustomerId: Db.users.stripeCustomerId })
+				.from(Db.users)
+				.where(eq(Db.users.id, principal.id))
+				.limit(1);
+			return persisted?.stripeCustomerId ?? customer.id;
+		});
 	},
 );
 
@@ -1277,7 +1489,10 @@ const createAgentGoogleDriveState = (
 			agent: true,
 		}),
 	).toString("base64url");
-	const signature = createHmac("sha256", serverEnv().NEXTAUTH_SECRET)
+	const signature = createHmac(
+		"sha256",
+		serverSecrets("google-drive-state").sign,
+	)
 		.update(payload)
 		.digest("base64url");
 	return `${payload}.${signature}`;
@@ -1397,6 +1612,57 @@ const resolveAgentS3Config = Effect.fn("Agent.resolveS3Config")(function* (
 		secretAccessKey,
 	};
 });
+
+const agentS3RejectionReason = (error: unknown) => {
+	if (error instanceof Agent.AgentRateLimitedError) return "rate_limited";
+	if (error instanceof Agent.AgentForbiddenError) {
+		if (error.message === agentStorageProRequiredMessage) return "pro_required";
+		if (error.message === customStorageUnavailableMessage) return "unavailable";
+		return "not_permitted";
+	}
+	if (error instanceof Agent.AgentBadRequestError) {
+		if (error.message === blockedS3EndpointMessage)
+			return "endpoint_not_allowed";
+		if (error.message === customStorageHttpsRequiredMessage)
+			return "https_required";
+		return "invalid_request";
+	}
+	return "failed";
+};
+
+const logAgentS3Attempt = (
+	input: {
+		action: CustomStorageAttemptAction;
+		organizationId: Organisation.OrganisationId;
+		endpoint: string;
+	},
+	rejection: string | null,
+) =>
+	Effect.gen(function* () {
+		const principal = yield* Agent.AgentPrincipal;
+		const request = yield* HttpServerRequest.HttpServerRequest;
+		logCustomStorageAttempt({
+			userId: principal.id,
+			action: input.action,
+			organizationId: input.organizationId,
+			rejection,
+			endpoint: input.endpoint,
+			clientIp: getClientIp((name) => request.headers[name]),
+		});
+	});
+
+const tapAgentS3Attempt =
+	(input: {
+		action: CustomStorageAttemptAction;
+		organizationId: Organisation.OrganisationId;
+		endpoint: string;
+	}) =>
+	<A, E, R>(effect: Effect.Effect<A, E, R>) =>
+		Effect.tapBoth(effect, {
+			onSuccess: () => logAgentS3Attempt(input, null),
+			onFailure: (error) =>
+				logAgentS3Attempt(input, agentS3RejectionReason(error)),
+		});
 
 const testAgentS3Config = Effect.fn("Agent.testS3Config")(function* (
 	config: {
@@ -1519,7 +1785,13 @@ const toAgentOperationResponse = (
 	result: operation.result ?? null,
 	error:
 		operation.errorCode && operation.errorMessage
-			? { code: operation.errorCode, message: operation.errorMessage }
+			? {
+					code: operation.errorCode,
+					message:
+						operation.errorCode === "LOOM_IMPORT_FAILED"
+							? "The Loom import could not be processed"
+							: operation.errorMessage,
+				}
 			: null,
 	createdAt: operation.createdAt.toISOString(),
 	updatedAt: operation.updatedAt.toISOString(),
@@ -1550,6 +1822,43 @@ const getAgentOperation = Effect.fn("Agent.getOperation")(function* (
 	);
 	if (!operation) return yield* notFound(requestId);
 	return toAgentOperationResponse(operation, requestId);
+});
+
+const requireDeveloperAppOwner = Effect.fn("Agent.requireDeveloperAppOwner")(
+	function* (
+		principal: Agent.AgentPrincipal["Type"],
+		appId: string,
+		requestId: string,
+	) {
+		const database = yield* Database;
+		const [app] = yield* database.use((db) =>
+			db
+				.select({ id: Db.developerApps.id })
+				.from(Db.developerApps)
+				.where(
+					and(
+						eq(Db.developerApps.id, appId),
+						eq(Db.developerApps.ownerId, principal.id),
+						isNull(Db.developerApps.deletedAt),
+					),
+				)
+				.limit(1),
+		);
+		if (!app) return yield* developerAppNotFound(requestId);
+	},
+);
+
+const requireMutationIdempotencyKey = Effect.fn(
+	"Agent.requireMutationIdempotencyKey",
+)(function* (requestId: string) {
+	const idempotencyKey = yield* requestIdempotencyKey;
+	if (!isAgentIdempotencyKey(idempotencyKey)) {
+		return yield* badRequest(
+			requestId,
+			"A valid Idempotency-Key header is required",
+		);
+	}
+	return idempotencyKey;
 });
 
 const requireUserConfirmedRequest = Effect.fn(
@@ -1597,10 +1906,7 @@ const requireAgentStorageManager = Effect.fn("Agent.requireStorageManager")(
 				.limit(1),
 		);
 		if (!account || !userIsPro(account)) {
-			return yield* forbidden(
-				requestId,
-				"Cap Pro is required to manage storage integrations",
-			);
+			return yield* forbidden(requestId, agentStorageProRequiredMessage);
 		}
 	},
 );
@@ -2230,11 +2536,7 @@ const queueAgentLoomImport = Effect.fn("Agent.queueLoomImport")(
 			return yield* badRequest(input.requestId, "Loom URL is invalid");
 		}
 		const ownerEmail = input.payload.ownerEmail?.trim().toLowerCase();
-		if (
-			ownerEmail &&
-			(ownerEmail.length > 255 ||
-				!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(ownerEmail))
-		) {
+		if (ownerEmail && (ownerEmail.length > 255 || !isEmailShape(ownerEmail))) {
 			return yield* badRequest(input.requestId, "Owner email is invalid");
 		}
 		const spaceName = input.payload.spaceName?.trim().replace(/\s+/g, " ");
@@ -2311,13 +2613,20 @@ const queueAgentLoomImport = Effect.fn("Agent.queueLoomImport")(
 						return yield* rateLimited(input.requestId);
 					}
 					const download = yield* Effect.tryPromise({
-						try: () => downloadLoomVideo(loomUrl),
+						try: () => resolveLoomDownload(loomUrl),
 						catch: () =>
 							temporarilyUnavailable(
 								input.requestId,
 								"Loom could not be reached",
 							),
 					});
+					if (download.errorCode === "loom_temporarily_unavailable") {
+						return yield* temporarilyUnavailable(
+							input.requestId,
+							download.error ?? "Loom is temporarily unavailable",
+							download.retryAfterMs ?? null,
+						);
+					}
 					if (!download.success || !download.videoId || !download.downloadUrl) {
 						return yield* badRequest(
 							input.requestId,
@@ -2334,11 +2643,16 @@ const queueAgentLoomImport = Effect.fn("Agent.queueLoomImport")(
 									invitedByUserId: principal.id,
 									role: "member",
 								}),
-							catch: () =>
-								temporarilyUnavailable(
-									input.requestId,
-									"The Loom import owner could not be provisioned",
-								),
+							catch: (error) =>
+								error instanceof InviteeRequiresAcceptanceError
+									? forbidden(
+											input.requestId,
+											"The Loom import owner must accept an invite to this organization first",
+										)
+									: temporarilyUnavailable(
+											input.requestId,
+											"The Loom import owner could not be provisioned",
+										),
 						});
 						ownerId = provisioned.userId;
 					}
@@ -2569,6 +2883,10 @@ const AgentHandlersLive = HttpApiBuilder.group(
 				const requestId = makeRequestId();
 				return withMappedErrors(getContext(path.id, requestId), requestId);
 			})
+			.handle("getComments", ({ path }) => {
+				const requestId = makeRequestId();
+				return withMappedErrors(getComments(path.id, requestId), requestId);
+			})
 			.handle("getStatus", ({ path }) => {
 				const requestId = makeRequestId();
 				return withMappedErrors(
@@ -2620,10 +2938,30 @@ const AgentHandlersLive = HttpApiBuilder.group(
 						if (!cap.capabilities.download.allowed) {
 							return yield* forbidden(requestId);
 						}
-						const videos = yield* Videos;
 						const principal = yield* Agent.AgentPrincipal;
+						// Viewing a cap is not enough to download it: the same check as
+						// the share page and the dashboard decides, so the cap and
+						// organization download switches apply and non-members only
+						// ever get the published MP4.
+						const access = yield* Effect.tryPromise(() =>
+							currentVideoDownloadAccess(
+								path.id,
+								Option.some(toCurrentUser(principal)),
+							),
+						).pipe(
+							Effect.catchAll((error) =>
+								Effect.logError(
+									"Video download access check failed",
+									error,
+								).pipe(Effect.as("denied" as const)),
+							),
+						);
+						if (access === "denied") {
+							return yield* forbidden(requestId);
+						}
+						const videos = yield* Videos;
 						const result = yield* videos
-							.getDownloadInfo(path.id)
+							.getDownloadInfo(path.id, { publishedOnly: access === "viewer" })
 							.pipe(
 								Effect.provideService(CurrentUser, toCurrentUser(principal)),
 							);
@@ -3509,8 +3847,8 @@ const AgentManagementHandlersLive = HttpApiBuilder.group(
 								...row,
 								createdAt: row.createdAt.toISOString(),
 								updatedAt: row.updatedAt.toISOString(),
-								capabilities,
 							})),
+							capabilities,
 							requestId,
 						};
 					}),
@@ -3523,10 +3861,18 @@ const AgentManagementHandlersLive = HttpApiBuilder.group(
 					Effect.gen(function* () {
 						const principal = yield* Agent.AgentPrincipal;
 						yield* requireScope(principal, "developer:read", requestId);
+						yield* requireDeveloperAppOwner(principal, path.appId, requestId);
 						const management = yield* AgentManagement;
 						const context = yield* management.getDeveloperAppContext(
 							principal.id,
 							path.appId,
+						);
+						const billing = yield* Effect.tryPromise(() =>
+							developerAppBillingSection({
+								scopes: principal.scopes,
+								appId: path.appId,
+								credits: context.credits,
+							}),
 						);
 						return {
 							app: {
@@ -3549,7 +3895,7 @@ const AgentManagementHandlersLive = HttpApiBuilder.group(
 								videoCount: context.videoCount,
 								storageMinutes: context.storageMinutes,
 							},
-							credits: context.credits,
+							...billing,
 							requestId,
 						};
 					}),
@@ -3577,6 +3923,7 @@ const AgentManagementHandlersLive = HttpApiBuilder.group(
 						if ((externalUserId?.length ?? 0) > 255) {
 							return yield* badRequest(requestId, "User ID is too long");
 						}
+						yield* requireDeveloperAppOwner(principal, path.appId, requestId);
 						const management = yield* AgentManagement;
 						const rows = yield* management.listDeveloperVideos(
 							principal.id,
@@ -3590,20 +3937,8 @@ const AgentManagementHandlersLive = HttpApiBuilder.group(
 						const next = hasMore ? page.at(-1) : undefined;
 						const capabilities = developerCapabilities(principal.scopes);
 						return {
-							videos: page.map((video) => ({
-								id: video.id,
-								appId: video.appId,
-								externalUserId: video.externalUserId,
-								name: video.name,
-								durationSeconds: video.duration,
-								width: video.width,
-								height: video.height,
-								fps: video.fps,
-								transcriptionStatus: video.transcriptionStatus,
-								createdAt: video.createdAt.toISOString(),
-								updatedAt: video.updatedAt.toISOString(),
-								capabilities,
-							})),
+							videos: page.map(toAgentDeveloperVideo),
+							capabilities,
 							nextCursor: next
 								? encodeAgentCursor({
 										updatedAt: next.createdAt.toISOString(),
@@ -3612,6 +3947,38 @@ const AgentManagementHandlersLive = HttpApiBuilder.group(
 								: null,
 							requestId,
 						};
+					}),
+					requestId,
+				);
+			})
+			.handle("getDeveloperVideo", ({ path, urlParams }) => {
+				const requestId = makeRequestId();
+				return withMappedErrors(
+					Effect.gen(function* () {
+						const principal = yield* Agent.AgentPrincipal;
+						yield* requireScope(principal, "developer:read", requestId);
+						yield* requireDeveloperAppOwner(principal, path.appId, requestId);
+						const management = yield* AgentManagement;
+						const read = management.getDeveloperVideo(
+							principal.id,
+							path.appId,
+							path.videoId,
+						);
+						const video = yield* read;
+						if (!video) {
+							return yield* developerResourceNotFound(requestId, "Video");
+						}
+						if (
+							urlParams.restart === "false" ||
+							!developerVideoRedrive({ ...video, deletedAt: null }, Date.now())
+						) {
+							return { video: toAgentDeveloperVideo(video), requestId };
+						}
+						const restarted = yield* Effect.promise(() =>
+							redriveDeveloperVideoProcessing(video.id).catch(() => false),
+						);
+						const current = restarted ? ((yield* read) ?? video) : video;
+						return { video: toAgentDeveloperVideo(current), requestId };
 					}),
 					requestId,
 				);
@@ -3633,6 +4000,7 @@ const AgentManagementHandlersLive = HttpApiBuilder.group(
 									id: decodedCursor.id,
 								}
 							: null;
+						yield* requireDeveloperAppOwner(principal, path.appId, requestId);
 						const management = yield* AgentManagement;
 						const rows = yield* management.listDeveloperTransactions(
 							principal.id,
@@ -3671,14 +4039,27 @@ const AgentManagementHandlersLive = HttpApiBuilder.group(
 						const principal = yield* Agent.AgentPrincipal;
 						yield* requireScope(principal, "developer:write", requestId);
 						yield* requireScope(principal, "developer:secrets", requestId);
-						const name = payload.name.trim();
-						if (name.length === 0 || name.length > 255) {
-							return yield* badRequest(
-								requestId,
-								"Developer app name is invalid",
-							);
-						}
+						const named = developerAppName(payload.name);
+						if (!named.ok) return yield* badRequest(requestId, named.message);
+						const name = named.name;
+						const headers = yield* requestHeaders;
 						const result = yield* runAgentMutation({
+							admit: Effect.gen(function* () {
+								if (
+									yield* Effect.promise(() =>
+										shouldRefuseTorExit("developer-app", headers),
+									)
+								) {
+									return yield* forbidden(requestId, TOR_EXIT_REFUSAL_MESSAGE);
+								}
+								if (
+									yield* Effect.promise(() =>
+										developerAppCreationLimited(principal.id, headers),
+									)
+								) {
+									return yield* rateLimited(requestId);
+								}
+							}),
 							principal,
 							operation: "create_developer_app",
 							idempotencyKey: yield* requestIdempotencyKey,
@@ -3688,21 +4069,16 @@ const AgentManagementHandlersLive = HttpApiBuilder.group(
 								DeveloperKeyOperationResult,
 							),
 							execute: async (tx) => {
+								if (!(await reserveDeveloperAppSlot(tx, principal.id))) {
+									return {
+										state: "conflict",
+										message: DEVELOPER_APP_LIMIT_MESSAGE,
+									};
+								}
 								const appId = nanoId();
-								const publicKeyId = nanoId();
-								const secretKeyId = nanoId();
-								const publicKeyRaw = `cpk_${nanoIdLong()}`;
-								const secretKeyRaw = `csk_${nanoIdLong()}`;
-								const [
-									publicKeyHash,
-									secretKeyHash,
-									encryptedPublicKey,
-									encryptedSecretKey,
-								] = await Promise.all([
-									hashKey(publicKeyRaw),
-									hashKey(secretKeyRaw),
-									encrypt(publicKeyRaw),
-									encrypt(secretKeyRaw),
+								const [live, test] = await Promise.all([
+									mintDeveloperKeyPair(appId, "live"),
+									mintDeveloperKeyPair(appId, "test"),
 								]);
 								await tx.insert(Db.developerApps).values({
 									id: appId,
@@ -3710,24 +4086,9 @@ const AgentManagementHandlersLive = HttpApiBuilder.group(
 									name,
 									environment: payload.environment,
 								});
-								await tx.insert(Db.developerApiKeys).values([
-									{
-										id: publicKeyId,
-										appId,
-										keyType: "public",
-										keyPrefix: publicKeyRaw.slice(0, 12),
-										keyHash: publicKeyHash,
-										encryptedKey: encryptedPublicKey,
-									},
-									{
-										id: secretKeyId,
-										appId,
-										keyType: "secret",
-										keyPrefix: secretKeyRaw.slice(0, 12),
-										keyHash: secretKeyHash,
-										encryptedKey: encryptedSecretKey,
-									},
-								]);
+								await tx
+									.insert(Db.developerApiKeys)
+									.values([...live.rows, ...test.rows]);
 								await tx.insert(Db.developerCreditAccounts).values({
 									id: nanoId(),
 									appId,
@@ -3735,7 +4096,13 @@ const AgentManagementHandlersLive = HttpApiBuilder.group(
 								});
 								return {
 									state: "success",
-									response: { appId, publicKeyId, secretKeyId },
+									response: {
+										appId,
+										publicKeyId: live.publicKeyId,
+										secretKeyId: live.secretKeyId,
+										testPublicKeyId: test.publicKeyId,
+										testSecretKeyId: test.secretKeyId,
+									},
 								};
 							},
 						});
@@ -3761,21 +4128,22 @@ const AgentManagementHandlersLive = HttpApiBuilder.group(
 								"At least one developer app field is required",
 							);
 						}
-						const name = payload.name?.trim();
-						const logoUrl =
-							payload.logoUrl === null ? null : payload.logoUrl?.trim();
-						if (
-							(name !== undefined &&
-								(name.length === 0 || name.length > 255)) ||
-							(logoUrl !== undefined &&
-								logoUrl !== null &&
-								(logoUrl.length > 1024 || !isAgentHttpUrl(logoUrl)))
-						) {
-							return yield* badRequest(
-								requestId,
-								"Developer app fields are invalid",
-							);
+						const named =
+							payload.name === undefined
+								? undefined
+								: developerAppName(payload.name);
+						if (named && !named.ok) {
+							return yield* badRequest(requestId, named.message);
 						}
+						const name = named?.name;
+						const logo =
+							payload.logoUrl === undefined
+								? undefined
+								: developerAppLogoUrl(payload.logoUrl);
+						if (logo && !logo.ok) {
+							return yield* badRequest(requestId, logo.message);
+						}
+						const logoUrl = logo?.logoUrl;
 						return yield* runAgentMutation({
 							principal,
 							operation: "update_developer_app",
@@ -3783,6 +4151,7 @@ const AgentManagementHandlersLive = HttpApiBuilder.group(
 							request: { path, ...payload, name, logoUrl },
 							requestId,
 							decodeReplay: decodeMutationResponse,
+							notFound: developerAppNotFound,
 							execute: async (tx) => {
 								const [app] = await tx
 									.select({ id: Db.developerApps.id })
@@ -3831,13 +4200,15 @@ const AgentManagementHandlersLive = HttpApiBuilder.group(
 						yield* requireUserConfirmedRequest(requestId);
 						const principal = yield* Agent.AgentPrincipal;
 						yield* requireScope(principal, "developer:write", requestId);
-						return yield* runAgentMutation({
+						let deletedAt: Date | null = null;
+						const response = yield* runAgentMutation({
 							principal,
 							operation: "delete_developer_app",
 							idempotencyKey: yield* requestIdempotencyKey,
 							request: path,
 							requestId,
 							decodeReplay: decodeMutationResponse,
+							notFound: developerAppNotFound,
 							execute: async (tx) => {
 								const [app] = await tx
 									.select({ id: Db.developerApps.id })
@@ -3852,7 +4223,7 @@ const AgentManagementHandlersLive = HttpApiBuilder.group(
 									.limit(1)
 									.for("update");
 								if (!app) return { state: "not_found" };
-								const now = new Date();
+								const now = new Date(Math.floor(Date.now() / 1000) * 1000);
 								await tx
 									.update(Db.developerApiKeys)
 									.set({ revokedAt: now })
@@ -3866,6 +4237,16 @@ const AgentManagementHandlersLive = HttpApiBuilder.group(
 									.update(Db.developerApps)
 									.set({ deletedAt: now, updatedAt: now })
 									.where(eq(Db.developerApps.id, path.appId));
+								await tx
+									.update(Db.developerVideos)
+									.set({ deletedAt: now, updatedAt: now })
+									.where(
+										and(
+											eq(Db.developerVideos.appId, path.appId),
+											isNull(Db.developerVideos.deletedAt),
+										),
+									);
+								deletedAt = now;
 								return {
 									state: "success",
 									response: mutationResponse(
@@ -3878,6 +4259,19 @@ const AgentManagementHandlersLive = HttpApiBuilder.group(
 								};
 							},
 						});
+						if (deletedAt) {
+							const appDeletedAt = deletedAt;
+							yield* Effect.promise(() =>
+								settleFirstMonthsForDeletedApp(path.appId, appDeletedAt),
+							);
+							yield* Effect.promise(() =>
+								cancelDeveloperVideoEncodes({
+									appId: path.appId,
+									deletedAt: appDeletedAt,
+								}),
+							);
+						}
+						return response;
 					}),
 					requestId,
 				);
@@ -3889,13 +4283,11 @@ const AgentManagementHandlersLive = HttpApiBuilder.group(
 						yield* requireAgentWrites(requestId);
 						const principal = yield* Agent.AgentPrincipal;
 						yield* requireScope(principal, "developer:write", requestId);
-						const domain = payload.domain.trim().toLowerCase();
-						if (!/^https?:\/\/[a-z0-9.-]+(:[0-9]+)?$/.test(domain)) {
-							return yield* badRequest(
-								requestId,
-								"Domain must be a valid HTTP or HTTPS origin",
-							);
+						const allowed = normalizeEmbedOrigin(payload.domain);
+						if (!allowed.ok) {
+							return yield* badRequest(requestId, allowed.message);
 						}
+						const domain = allowed.origin;
 						return yield* runAgentMutation({
 							principal,
 							operation: "add_developer_domain",
@@ -3903,6 +4295,7 @@ const AgentManagementHandlersLive = HttpApiBuilder.group(
 							request: { path, domain },
 							requestId,
 							decodeReplay: decodeMutationResponse,
+							notFound: developerAppNotFound,
 							execute: async (tx) => {
 								const [app] = await tx
 									.select({ id: Db.developerApps.id })
@@ -3917,7 +4310,7 @@ const AgentManagementHandlersLive = HttpApiBuilder.group(
 									.limit(1)
 									.for("update");
 								if (!app) return { state: "not_found" };
-								const id = deterministicAgentId(
+								const id = developerIdFromKey(
 									"developer_domain",
 									path.appId,
 									domain,
@@ -3928,11 +4321,21 @@ const AgentManagementHandlersLive = HttpApiBuilder.group(
 									.onDuplicateKeyUpdate({
 										set: { domain: sql`${Db.developerAppDomains.domain}` },
 									});
+								const [stored] = await tx
+									.select({ id: Db.developerAppDomains.id })
+									.from(Db.developerAppDomains)
+									.where(
+										and(
+											eq(Db.developerAppDomains.appId, path.appId),
+											eq(Db.developerAppDomains.domain, domain),
+										),
+									)
+									.limit(1);
 								return {
 									state: "success",
 									response: mutationResponse(
 										"developer_domain",
-										id,
+										stored?.id ?? id,
 										"created",
 										requestId,
 									),
@@ -3950,6 +4353,7 @@ const AgentManagementHandlersLive = HttpApiBuilder.group(
 						yield* requireAgentWrites(requestId);
 						const principal = yield* Agent.AgentPrincipal;
 						yield* requireScope(principal, "developer:write", requestId);
+						yield* requireDeveloperAppOwner(principal, path.appId, requestId);
 						return yield* runAgentMutation({
 							principal,
 							operation: "remove_developer_domain",
@@ -3957,6 +4361,7 @@ const AgentManagementHandlersLive = HttpApiBuilder.group(
 							request: path,
 							requestId,
 							decodeReplay: decodeMutationResponse,
+							notFound: (id) => developerResourceNotFound(id, "Domain"),
 							execute: async (tx) => {
 								const [app] = await tx
 									.select({ id: Db.developerApps.id })
@@ -3994,23 +4399,35 @@ const AgentManagementHandlersLive = HttpApiBuilder.group(
 					requestId,
 				);
 			})
-			.handle("rotateDeveloperKeys", ({ path }) => {
+			.handle("rotateDeveloperKeys", ({ path, urlParams }) => {
 				const requestId = makeRequestId();
+				const mode = urlParams.mode ?? "live";
 				return withMappedErrors(
 					Effect.gen(function* () {
 						yield* requireAgentWrites(requestId);
 						yield* requireUserConfirmedRequest(requestId);
 						const principal = yield* Agent.AgentPrincipal;
 						yield* requireScope(principal, "developer:secrets", requestId);
+						const headers = yield* requestHeaders;
 						const result = yield* runAgentMutation({
+							admit: Effect.gen(function* () {
+								if (
+									yield* Effect.promise(() =>
+										developerKeyRotationLimited(principal.id, headers),
+									)
+								) {
+									return yield* rateLimited(requestId);
+								}
+							}),
 							principal,
 							operation: "rotate_developer_keys",
 							idempotencyKey: yield* requestIdempotencyKey,
-							request: path,
+							request: mode === "live" ? path : { ...path, mode },
 							requestId,
 							decodeReplay: Schema.decodeUnknownSync(
 								DeveloperKeyOperationResult,
 							),
+							notFound: developerAppNotFound,
 							execute: async (tx) => {
 								const [app] = await tx
 									.select({ id: Db.developerApps.id })
@@ -4025,55 +4442,25 @@ const AgentManagementHandlersLive = HttpApiBuilder.group(
 									.limit(1)
 									.for("update");
 								if (!app) return { state: "not_found" };
-								const publicKeyId = nanoId();
-								const secretKeyId = nanoId();
-								const publicKeyRaw = `cpk_${nanoIdLong()}`;
-								const secretKeyRaw = `csk_${nanoIdLong()}`;
-								const [
-									publicKeyHash,
-									secretKeyHash,
-									encryptedPublicKey,
-									encryptedSecretKey,
-								] = await Promise.all([
-									hashKey(publicKeyRaw),
-									hashKey(secretKeyRaw),
-									encrypt(publicKeyRaw),
-									encrypt(secretKeyRaw),
-								]);
-								const now = new Date();
+								const keys = await mintDeveloperKeyPair(path.appId, mode);
 								await tx
 									.update(Db.developerApiKeys)
-									.set({ revokedAt: now })
+									.set({ revokedAt: new Date() })
 									.where(
 										and(
 											eq(Db.developerApiKeys.appId, path.appId),
+											eq(Db.developerApiKeys.mode, mode),
 											isNull(Db.developerApiKeys.revokedAt),
 										),
 									);
-								await tx.insert(Db.developerApiKeys).values([
-									{
-										id: publicKeyId,
-										appId: path.appId,
-										keyType: "public",
-										keyPrefix: publicKeyRaw.slice(0, 12),
-										keyHash: publicKeyHash,
-										encryptedKey: encryptedPublicKey,
-									},
-									{
-										id: secretKeyId,
-										appId: path.appId,
-										keyType: "secret",
-										keyPrefix: secretKeyRaw.slice(0, 12),
-										keyHash: secretKeyHash,
-										encryptedKey: encryptedSecretKey,
-									},
-								]);
+								await tx.insert(Db.developerApiKeys).values(keys.rows);
 								return {
 									state: "success",
 									response: {
 										appId: path.appId,
-										publicKeyId,
-										secretKeyId,
+										mode,
+										publicKeyId: keys.publicKeyId,
+										secretKeyId: keys.secretKeyId,
 									},
 								};
 							},
@@ -4096,20 +4483,50 @@ const AgentManagementHandlersLive = HttpApiBuilder.group(
 						const principal = yield* Agent.AgentPrincipal;
 						yield* requireScope(principal, "developer:write", requestId);
 						yield* requireScope(principal, "billing:write", requestId);
-						if (
-							(payload.thresholdMicroCredits !== undefined &&
-								(!Number.isSafeInteger(payload.thresholdMicroCredits) ||
-									payload.thresholdMicroCredits < 0)) ||
-							(payload.amountCents !== undefined &&
-								(!Number.isSafeInteger(payload.amountCents) ||
-									payload.amountCents <= 0 ||
-									payload.amountCents > 100_000))
-						) {
-							return yield* badRequest(
+						if (!canUseInfra(principal.email)) {
+							return yield* forbidden(
 								requestId,
-								"Auto top-up values are invalid",
+								"Cap Infra credits are not available yet",
 							);
 						}
+						const database = yield* Database;
+						const [account] = yield* database.use((db) =>
+							db
+								.select({
+									stripePaymentMethodId:
+										Db.developerCreditAccounts.stripePaymentMethodId,
+									autoTopUpThresholdMicroCredits:
+										Db.developerCreditAccounts.autoTopUpThresholdMicroCredits,
+									autoTopUpAmountCents:
+										Db.developerCreditAccounts.autoTopUpAmountCents,
+								})
+								.from(Db.developerApps)
+								.innerJoin(
+									Db.developerCreditAccounts,
+									eq(Db.developerCreditAccounts.appId, Db.developerApps.id),
+								)
+								.where(
+									and(
+										eq(Db.developerApps.id, path.appId),
+										eq(Db.developerApps.ownerId, principal.id),
+										isNull(Db.developerApps.deletedAt),
+									),
+								)
+								.limit(1),
+						);
+						if (!account) return yield* developerAppNotFound(requestId);
+						const thresholdMicroCredits =
+							payload.thresholdMicroCredits ??
+							account.autoTopUpThresholdMicroCredits;
+						const amountCents =
+							payload.amountCents ?? account.autoTopUpAmountCents;
+						const invalid = autoTopUpSettingsError({
+							enabled: payload.enabled,
+							thresholdMicroCredits,
+							amountCents,
+							hasCard: !!account.stripePaymentMethodId,
+						});
+						if (invalid) return yield* badRequest(requestId, invalid);
 						return yield* runAgentMutation({
 							principal,
 							operation: "update_developer_auto_top_up",
@@ -4117,6 +4534,7 @@ const AgentManagementHandlersLive = HttpApiBuilder.group(
 							request: { path, payload },
 							requestId,
 							decodeReplay: decodeMutationResponse,
+							notFound: developerAppNotFound,
 							execute: async (tx) => {
 								const [app] = await tx
 									.select({ id: Db.developerApps.id })
@@ -4133,13 +4551,16 @@ const AgentManagementHandlersLive = HttpApiBuilder.group(
 								const now = new Date();
 								const result = await tx
 									.update(Db.developerCreditAccounts)
-									.set({
-										autoTopUpEnabled: payload.enabled,
-										autoTopUpThresholdMicroCredits:
-											payload.thresholdMicroCredits,
-										autoTopUpAmountCents: payload.amountCents,
-										updatedAt: now,
-									})
+									.set(
+										payload.enabled
+											? {
+													autoTopUpEnabled: true,
+													autoTopUpThresholdMicroCredits: thresholdMicroCredits,
+													autoTopUpAmountCents: amountCents,
+													updatedAt: now,
+												}
+											: { autoTopUpEnabled: false, updatedAt: now },
+									)
 									.where(eq(Db.developerCreditAccounts.appId, path.appId));
 								if (affectedRows(result) === 0) return { state: "not_found" };
 								return {
@@ -4167,14 +4588,20 @@ const AgentManagementHandlersLive = HttpApiBuilder.group(
 						const principal = yield* Agent.AgentPrincipal;
 						yield* requireScope(principal, "developer:write", requestId);
 						yield* requireScope(principal, "billing:write", requestId);
+						if (!canUseInfra(principal.email)) {
+							return yield* forbidden(
+								requestId,
+								"Cap Infra credits are not available yet",
+							);
+						}
 						if (
 							!Number.isSafeInteger(payload.amountCents) ||
-							payload.amountCents < 500 ||
-							payload.amountCents > 100_000
+							payload.amountCents < TOP_UP_MIN_CENTS ||
+							payload.amountCents > TOP_UP_MAX_CENTS
 						) {
 							return yield* badRequest(
 								requestId,
-								"Developer credit purchase must be between $5 and $1,000",
+								`Developer credit purchase must be from ${TOP_UP_RANGE_TEXT}`,
 							);
 						}
 						return yield* runAgentExternalMutation({
@@ -4191,6 +4618,7 @@ const AgentManagementHandlersLive = HttpApiBuilder.group(
 										db
 											.select({
 												id: Db.developerCreditAccounts.id,
+												appName: Db.developerApps.name,
 											})
 											.from(Db.developerApps)
 											.innerJoin(
@@ -4209,7 +4637,7 @@ const AgentManagementHandlersLive = HttpApiBuilder.group(
 											)
 											.limit(1),
 									);
-									if (!account) return yield* notFound(requestId);
+									if (!account) return yield* developerAppNotFound(requestId);
 									const customerId = yield* ensureAgentStripeCustomer(
 										principal,
 										providerIdempotencyKey,
@@ -4224,27 +4652,17 @@ const AgentManagementHandlersLive = HttpApiBuilder.group(
 									const session = yield* Effect.tryPromise(() =>
 										stripe().checkout.sessions.create(
 											{
-												customer: customerId,
-												line_items: [
-													{
-														price_data: {
-															currency: "usd",
-															product:
-																STRIPE_DEVELOPER_CREDITS_PRODUCT_ID[
-																	buildEnv.NEXT_PUBLIC_IS_CAP
-																		? "production"
-																		: "development"
-																],
-															unit_amount: payload.amountCents,
-														},
-														quantity: 1,
-													},
-												],
-												mode: "payment",
+												...creditCheckoutSessionParams({
+													customerId,
+													accountId: account.id,
+													appName: account.appName,
+													amountCents: payload.amountCents,
+													receiptEmail: principal.email,
+												}),
 												success_url: `${serverEnv().WEB_URL}/cli/complete?developerCredits=success`,
 												cancel_url: `${serverEnv().WEB_URL}/cli/complete?developerCredits=cancelled`,
 												metadata: {
-													type: "developer_credits",
+													type: CREDIT_CHECKOUT_METADATA_TYPE,
 													appId: path.appId,
 													accountId: account.id,
 													amountCents: String(payload.amountCents),
@@ -4281,13 +4699,16 @@ const AgentManagementHandlersLive = HttpApiBuilder.group(
 						yield* requireUserConfirmedRequest(requestId);
 						const principal = yield* Agent.AgentPrincipal;
 						yield* requireScope(principal, "developer:write", requestId);
-						return yield* runAgentMutation({
+						yield* requireDeveloperAppOwner(principal, path.appId, requestId);
+						let deleted = false;
+						const response = yield* runAgentMutation({
 							principal,
 							operation: "delete_developer_video",
 							idempotencyKey: yield* requestIdempotencyKey,
 							request: path,
 							requestId,
 							decodeReplay: decodeMutationResponse,
+							notFound: (id) => developerResourceNotFound(id, "Video"),
 							execute: async (tx) => {
 								const [video] = await tx
 									.select({ id: Db.developerVideos.id })
@@ -4313,6 +4734,7 @@ const AgentManagementHandlersLive = HttpApiBuilder.group(
 									.update(Db.developerVideos)
 									.set({ deletedAt: now, updatedAt: now })
 									.where(eq(Db.developerVideos.id, path.videoId));
+								deleted = true;
 								return {
 									state: "success",
 									response: mutationResponse(
@@ -4325,6 +4747,314 @@ const AgentManagementHandlersLive = HttpApiBuilder.group(
 								};
 							},
 						});
+						yield* Effect.promise(() => settleFirstMonthAtDelete(path.videoId));
+						if (deleted) {
+							yield* Effect.promise(() =>
+								cancelDeveloperVideoEncodes({
+									appId: path.appId,
+									videoId: path.videoId,
+								}),
+							);
+						}
+						return response;
+					}),
+					requestId,
+				);
+			})
+			.handle("createDeveloperVideo", ({ path, payload }) => {
+				const requestId = makeRequestId();
+				return withMappedErrors(
+					Effect.gen(function* () {
+						yield* requireAgentWrites(requestId);
+						yield* requireUserConfirmedRequest(requestId);
+						const principal = yield* Agent.AgentPrincipal;
+						yield* requireScope(principal, "developer:write", requestId);
+						if (!canUseInfra(principal.email)) {
+							return yield* forbidden(
+								requestId,
+								"Cap Infra is not available for this account yet",
+							);
+						}
+						const idempotencyKey =
+							yield* requireMutationIdempotencyKey(requestId);
+						yield* requireDeveloperAppOwner(principal, path.appId, requestId);
+						const result = yield* Effect.tryPromise(() =>
+							createDeveloperVideoUpload(path.appId, {
+								...payload,
+								idempotencyKey,
+							}),
+						);
+						if (!result.ok) {
+							return yield* Effect.fail(
+								developerMediaFailure(requestId, result, path.appId),
+							);
+						}
+						return { video: result.video, upload: result.upload, requestId };
+					}),
+					requestId,
+				);
+			})
+			.handle("completeDeveloperVideo", ({ path, payload }) => {
+				const requestId = makeRequestId();
+				return withMappedErrors(
+					Effect.gen(function* () {
+						yield* requireAgentWrites(requestId);
+						yield* requireUserConfirmedRequest(requestId);
+						const principal = yield* Agent.AgentPrincipal;
+						yield* requireScope(principal, "developer:write", requestId);
+						if (!canUseInfra(principal.email)) {
+							return yield* forbidden(
+								requestId,
+								"Cap Infra is not available for this account yet",
+							);
+						}
+						yield* requireDeveloperAppOwner(principal, path.appId, requestId);
+						const result = yield* Effect.tryPromise(() =>
+							completeDeveloperVideoUpload(path.appId, path.videoId, payload),
+						);
+						if (!result.ok) {
+							return yield* Effect.fail(
+								developerMediaFailure(requestId, result, path.appId),
+							);
+						}
+						const management = yield* AgentManagement;
+						const video = yield* management.getDeveloperVideo(
+							principal.id,
+							path.appId,
+							result.video.id,
+						);
+						if (!video) {
+							return yield* developerResourceNotFound(requestId, "Video");
+						}
+						return { video: toAgentDeveloperVideo(video), requestId };
+					}),
+					requestId,
+				);
+			})
+			.handle("listDeveloperTranscripts", ({ path, urlParams }) => {
+				const requestId = makeRequestId();
+				return withMappedErrors(
+					Effect.gen(function* () {
+						const principal = yield* Agent.AgentPrincipal;
+						yield* requireScope(principal, "developer:read", requestId);
+						const limit = parseAgentLimit(urlParams.limit);
+						const decodedCursor = decodeAgentCursor(urlParams.cursor);
+						if (limit === null || decodedCursor === undefined) {
+							return yield* badRequest(requestId, "Pagination is invalid");
+						}
+						const status = urlParams.status?.trim() || null;
+						if (status !== null && !isTranscriptStatus(status)) {
+							return yield* badRequest(requestId, "Status filter is invalid");
+						}
+						const externalUserId = urlParams.userId?.trim() || null;
+						if ((externalUserId?.length ?? 0) > 255) {
+							return yield* badRequest(requestId, "User ID is too long");
+						}
+						yield* requireDeveloperAppOwner(principal, path.appId, requestId);
+						const { transcripts, hasMore } = yield* Effect.tryPromise(() =>
+							listTranscripts(path.appId, {
+								limit,
+								cursor: decodedCursor
+									? {
+											createdAt: new Date(decodedCursor.updatedAt),
+											id: decodedCursor.id,
+										}
+									: null,
+								userId: externalUserId,
+								status,
+							}),
+						);
+						const next = hasMore ? transcripts.at(-1) : undefined;
+						return {
+							transcripts: transcripts.map(toAgentDeveloperTranscript),
+							nextCursor: next
+								? encodeAgentCursor({
+										updatedAt: next.createdAt.toISOString(),
+										id: next.id,
+									})
+								: null,
+							requestId,
+						};
+					}),
+					requestId,
+				);
+			})
+			.handle("getDeveloperTranscript", ({ path, urlParams }) => {
+				const requestId = makeRequestId();
+				return withMappedErrors(
+					Effect.gen(function* () {
+						const principal = yield* Agent.AgentPrincipal;
+						yield* requireScope(principal, "developer:read", requestId);
+						yield* requireDeveloperAppOwner(principal, path.appId, requestId);
+						const transcript = yield* Effect.tryPromise(() =>
+							getTranscript(path.appId, path.transcriptId),
+						);
+						if (!transcript) {
+							return yield* developerResourceNotFound(requestId, "Transcript");
+						}
+						const includeSegments = (urlParams.include ?? "")
+							.split(",")
+							.some((part) => part.trim() === "segments");
+						const result = includeSegments
+							? yield* Effect.tryPromise(() => getTranscriptResult(transcript))
+							: null;
+						return {
+							transcript: toAgentDeveloperTranscript(transcript),
+							text:
+								transcript.status === "complete"
+									? (transcript.text ?? "")
+									: null,
+							segments: result ? result.segments : null,
+							requestId,
+						};
+					}),
+					requestId,
+				);
+			})
+			.handle("createDeveloperTranscript", ({ path, payload }) => {
+				const requestId = makeRequestId();
+				return withMappedErrors(
+					Effect.gen(function* () {
+						yield* requireAgentWrites(requestId);
+						yield* requireUserConfirmedRequest(requestId);
+						const principal = yield* Agent.AgentPrincipal;
+						yield* requireScope(principal, "developer:write", requestId);
+						const idempotencyKey =
+							yield* requireMutationIdempotencyKey(requestId);
+						const url = payload.url?.trim() || null;
+						const contentLength = payload.contentLength;
+						if ((url === null) === (contentLength === undefined)) {
+							return yield* badRequest(
+								requestId,
+								"Send either url, or fileName with contentLength",
+							);
+						}
+						yield* requireDeveloperAppOwner(principal, path.appId, requestId);
+						const options = {
+							name: payload.name,
+							language: payload.language,
+							userId: payload.userId,
+							idempotencyKey,
+						};
+						if (url !== null) {
+							const result = yield* Effect.tryPromise(() =>
+								createTranscriptFromUrl(path.appId, { ...options, url }),
+							);
+							if (!result.ok) {
+								return yield* Effect.fail(
+									developerMediaFailure(requestId, result, path.appId),
+								);
+							}
+							return {
+								transcript: toAgentDeveloperTranscript(result.transcript),
+								upload: null,
+								requestId,
+							};
+						}
+						const result = yield* Effect.tryPromise(() =>
+							createTranscriptUpload(path.appId, {
+								...options,
+								fileName: payload.fileName,
+								contentLength: contentLength ?? 0,
+							}),
+						);
+						if (!result.ok) {
+							return yield* Effect.fail(
+								developerMediaFailure(requestId, result, path.appId),
+							);
+						}
+						return {
+							transcript: toAgentDeveloperTranscript(result.transcript),
+							upload: result.upload,
+							requestId,
+						};
+					}),
+					requestId,
+				);
+			})
+			.handle("startDeveloperTranscript", ({ path }) => {
+				const requestId = makeRequestId();
+				return withMappedErrors(
+					Effect.gen(function* () {
+						yield* requireAgentWrites(requestId);
+						yield* requireUserConfirmedRequest(requestId);
+						const principal = yield* Agent.AgentPrincipal;
+						yield* requireScope(principal, "developer:write", requestId);
+						yield* requireDeveloperAppOwner(principal, path.appId, requestId);
+						const result = yield* Effect.tryPromise(() =>
+							startTranscriptUpload(path.appId, path.transcriptId),
+						);
+						if (!result.ok) {
+							return yield* Effect.fail(
+								developerMediaFailure(requestId, result, path.appId),
+							);
+						}
+						return {
+							transcript: toAgentDeveloperTranscript(result.transcript),
+							requestId,
+						};
+					}),
+					requestId,
+				);
+			})
+			.handle("deleteDeveloperTranscript", ({ path }) => {
+				const requestId = makeRequestId();
+				return withMappedErrors(
+					Effect.gen(function* () {
+						yield* requireAgentWrites(requestId);
+						yield* requireUserConfirmedRequest(requestId);
+						const principal = yield* Agent.AgentPrincipal;
+						yield* requireScope(principal, "developer:write", requestId);
+						yield* requireDeveloperAppOwner(principal, path.appId, requestId);
+						const response = yield* runAgentMutation({
+							principal,
+							operation: "delete_developer_transcript",
+							idempotencyKey: yield* requestIdempotencyKey,
+							request: path,
+							requestId,
+							decodeReplay: decodeMutationResponse,
+							notFound: (id) => developerResourceNotFound(id, "Transcript"),
+							execute: async (tx) => {
+								const [transcript] = await tx
+									.select({ id: Db.developerTranscripts.id })
+									.from(Db.developerTranscripts)
+									.innerJoin(
+										Db.developerApps,
+										eq(Db.developerTranscripts.appId, Db.developerApps.id),
+									)
+									.where(
+										and(
+											eq(Db.developerTranscripts.id, path.transcriptId),
+											eq(Db.developerTranscripts.appId, path.appId),
+											eq(Db.developerApps.ownerId, principal.id),
+											isNull(Db.developerApps.deletedAt),
+											isNull(Db.developerTranscripts.deletedAt),
+										),
+									)
+									.limit(1)
+									.for("update");
+								if (!transcript) return { state: "not_found" };
+								const now = new Date();
+								await tx
+									.update(Db.developerTranscripts)
+									.set({ deletedAt: now, text: null })
+									.where(eq(Db.developerTranscripts.id, path.transcriptId));
+								return {
+									state: "success",
+									response: mutationResponse(
+										"developer_transcript",
+										path.transcriptId,
+										"deleted",
+										requestId,
+										now,
+									),
+								};
+							},
+						});
+						yield* Effect.promise(() =>
+							deleteTranscriptObjects(path.appId, path.transcriptId),
+						);
+						return response;
 					}),
 					requestId,
 				);
@@ -4406,6 +5136,16 @@ const AgentManagementHandlersLive = HttpApiBuilder.group(
 										providerIdempotencyKey,
 										requestId,
 									);
+									if (
+										yield* Effect.tryPromise(() =>
+											hasLiveProSubscription(customerId),
+										)
+									) {
+										return yield* badRequest(
+											requestId,
+											"The organization owner already has Cap Pro",
+										);
+									}
 									const environment =
 										serverEnv().VERCEL_ENV === "production"
 											? "production"
@@ -4429,6 +5169,8 @@ const AgentManagementHandlersLive = HttpApiBuilder.group(
 													platform: "agent",
 													organizationId: path.organizationId,
 													userId: principal.id,
+													// Lets Dub credit the sale to a partner referral.
+													dubCustomerId: principal.id,
 												},
 											},
 											{
@@ -4751,7 +5493,10 @@ const AgentManagementHandlersLive = HttpApiBuilder.group(
 								const now = new Date();
 								await tx
 									.update(Db.organizations)
-									.set({ settings: next, updatedAt: now })
+									.set({
+										settings: organizationSettingsKeepingRowOwnedKeys(next),
+										updatedAt: now,
+									})
 									.where(eq(Db.organizations.id, path.organizationId));
 								return {
 									state: "success",
@@ -4784,10 +5529,7 @@ const AgentManagementHandlersLive = HttpApiBuilder.group(
 						const email = payload.email.trim().toLowerCase();
 						const role = payload.role ?? "member";
 						const shouldSendEmail = payload.sendEmail ?? true;
-						if (
-							email.length > 255 ||
-							!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)
-						) {
+						if (email.length > 255 || !isEmailShape(email)) {
 							return yield* badRequest(requestId, "Invite email is invalid");
 						}
 						const idempotencyKey = yield* requestIdempotencyKey;
@@ -4911,37 +5653,54 @@ const AgentManagementHandlersLive = HttpApiBuilder.group(
 								Agent.AgentOrganizationInviteResponse,
 							),
 							execute: (providerIdempotencyKey) =>
-								Effect.tryPromise({
-									try: async () => {
-										const delivery = await sendEmail({
-											email,
-											subject: `Invitation to join ${organization.name} on Cap`,
-											react: OrganizationInvite({
-												email,
-												url: invitation.inviteUrl,
-												organizationName: organization.name,
-											}),
-											idempotencyKey: providerIdempotencyKey,
-										});
-										if (delivery?.error) {
-											if (delivery.error.name === "email_not_configured") {
-												return {
-													...invitation,
-													emailDelivery: "not_configured" as const,
-												};
-											}
-											throw new Error(delivery.error.message);
-										}
-										return {
-											...invitation,
-											emailDelivery: "accepted" as const,
-										};
-									},
-									catch: () =>
-										temporarilyUnavailable(
-											requestId,
-											"The organization invite email could not be delivered",
+								Effect.gen(function* () {
+									const inviteLimits = yield* Effect.promise(() =>
+										Promise.all(
+											[
+												`organization-invite:organization:${path.organizationId}`,
+												`organization-invite:user:${principal.id}`,
+											].map((key) =>
+												isRateLimited(RATE_LIMIT_IDS.ORGANIZATION_INVITE, {
+													key,
+												}),
+											),
 										),
+									);
+									if (inviteLimits.some(Boolean)) {
+										return yield* rateLimited(requestId);
+									}
+									return yield* Effect.tryPromise({
+										try: async () => {
+											const delivery = await sendEmail({
+												email,
+												subject: `Invitation to join ${organization.name} on Cap`,
+												react: OrganizationInvite({
+													email,
+													url: invitation.inviteUrl,
+													organizationName: organization.name,
+												}),
+												idempotencyKey: providerIdempotencyKey,
+											});
+											if (delivery?.error) {
+												if (delivery.error.name === "email_not_configured") {
+													return {
+														...invitation,
+														emailDelivery: "not_configured" as const,
+													};
+												}
+												throw new Error(delivery.error.message);
+											}
+											return {
+												...invitation,
+												emailDelivery: "accepted" as const,
+											};
+										},
+										catch: () =>
+											temporarilyUnavailable(
+												requestId,
+												"The organization invite email could not be delivered",
+											),
+									});
 								}),
 						});
 					}),
@@ -5496,27 +6255,7 @@ const AgentManagementHandlersLive = HttpApiBuilder.group(
 									.limit(1)
 									.for("update");
 								if (!account) return { state: "not_found" };
-								await tx
-									.update(Db.users)
-									.set({
-										authSessionVersion: sql`${Db.users.authSessionVersion} + 1`,
-									})
-									.where(eq(Db.users.id, principal.id));
-								await tx
-									.delete(Db.sessions)
-									.where(eq(Db.sessions.userId, principal.id));
-								await tx
-									.delete(Db.authApiKeys)
-									.where(eq(Db.authApiKeys.userId, principal.id));
-								await tx
-									.update(Db.agentApiKeys)
-									.set({ revokedAt: new Date() })
-									.where(
-										and(
-											eq(Db.agentApiKeys.userId, principal.id),
-											isNull(Db.agentApiKeys.revokedAt),
-										),
-									);
+								await revokeAllCredentials(tx, principal.id);
 								return {
 									state: "success",
 									response: mutationResponse(
@@ -5803,6 +6542,15 @@ const AgentManagementHandlersLive = HttpApiBuilder.group(
 							payload,
 							requestId,
 						);
+						if (isDisallowedCustomStorageEndpoint(config.endpoint)) {
+							return yield* badRequest(requestId, blockedS3EndpointMessage);
+						}
+						if (isInsecureS3Endpoint(config.endpoint)) {
+							return yield* badRequest(
+								requestId,
+								customStorageHttpsRequiredMessage,
+							);
+						}
 						return yield* runAgentExternalMutation({
 							principal,
 							operation: "update_organization_s3",
@@ -5824,6 +6572,25 @@ const AgentManagementHandlersLive = HttpApiBuilder.group(
 							decodeReplay: decodeMutationResponse,
 							execute: () =>
 								Effect.gen(function* () {
+									const rejection = yield* Effect.promise(() =>
+										getCustomStorageSaveRejection({
+											user: { id: principal.id },
+											endpoint: config.endpoint,
+											checkPro: false,
+										}),
+									);
+									if (rejection?.reason === "rate_limited") {
+										return yield* rateLimited(requestId);
+									}
+									if (
+										rejection?.reason === "https_required" ||
+										rejection?.reason === "endpoint_not_allowed"
+									) {
+										return yield* badRequest(requestId, rejection.message);
+									}
+									if (rejection) {
+										return yield* forbidden(requestId, rejection.message);
+									}
 									yield* testAgentS3Config(config, requestId);
 									const database = yield* Database;
 									const encrypted = yield* Effect.tryPromise(async () => {
@@ -5849,24 +6616,36 @@ const AgentManagementHandlersLive = HttpApiBuilder.group(
 										};
 									});
 									const id = S3Bucket.S3BucketId.make(nanoId());
-									yield* database.use((db) =>
-										db.transaction(async (tx) => {
-											await tx
-												.update(Db.s3Buckets)
-												.set({ active: false })
-												.where(
-													eq(Db.s3Buckets.organizationId, path.organizationId),
-												);
-											await tx.insert(Db.s3Buckets).values({
-												id,
-												ownerId: principal.id,
-												organizationId: path.organizationId,
-												provider: config.provider,
-												...encrypted,
-												active: true,
-											});
-										}),
-									);
+									yield* database
+										.use((db) =>
+											db.transaction(async (tx) => {
+												await reserveCustomStorageSave(tx, principal.id);
+												await tx
+													.update(Db.s3Buckets)
+													.set({ active: false })
+													.where(
+														eq(
+															Db.s3Buckets.organizationId,
+															path.organizationId,
+														),
+													);
+												await tx.insert(Db.s3Buckets).values({
+													id,
+													ownerId: principal.id,
+													organizationId: path.organizationId,
+													provider: config.provider,
+													...encrypted,
+													active: true,
+												});
+											}),
+										)
+										.pipe(
+											Effect.mapError((error) =>
+												error.cause instanceof CustomStorageRateLimitedError
+													? rateLimited(requestId)
+													: error,
+											),
+										);
 									return mutationResponse(
 										"storage_s3",
 										id,
@@ -5876,7 +6655,13 @@ const AgentManagementHandlersLive = HttpApiBuilder.group(
 									);
 								}),
 						});
-					}),
+					}).pipe(
+						tapAgentS3Attempt({
+							action: "save_organization",
+							organizationId: path.organizationId,
+							endpoint: payload.endpoint,
+						}),
+					),
 					requestId,
 				);
 			})
@@ -5926,7 +6711,13 @@ const AgentManagementHandlersLive = HttpApiBuilder.group(
 									),
 								),
 						});
-					}),
+					}).pipe(
+						tapAgentS3Attempt({
+							action: "test_organization",
+							organizationId: path.organizationId,
+							endpoint: payload.endpoint,
+						}),
+					),
 					requestId,
 				);
 			})
@@ -6609,6 +7400,9 @@ const AgentManagementHandlersLive = HttpApiBuilder.group(
 							{
 								contentType: "video/mp4",
 								method: "put",
+								// Agent keys are also used from scripts that may not send
+								// the returned headers on the PUT.
+								unsignedContentType: true,
 								fields: {
 									"Content-Type": "video/mp4",
 									"x-amz-meta-userid": principal.id,
@@ -7166,7 +7960,34 @@ const AgentManagementHandlersLive = HttpApiBuilder.group(
 								);
 							}
 						}
+						// Reruns are judged from the video's current state. A new request is
+						// charged before the mutation, mirroring its conflict rules, so a
+						// refused request stores nothing. A replay of a saved request is not
+						// charged and never starts generation again on a failed video.
+						const metadata = normalizeAgentMetadata(row.metadata);
+						const chargesRerun = chargesProcessingRerun({
+							target: payload.target,
+							retry: payload.retry,
+							transcriptionStatus: row.transcriptionStatus,
+							metadata,
+						});
+						const headers = yield* requestHeaders;
+						let newRequest = false;
 						const state = yield* runAgentMutation({
+							admit: Effect.gen(function* () {
+								newRequest = true;
+								if (
+									chargesRerun &&
+									(yield* Effect.promise(() =>
+										processingRetryLimited(principal.id, headers),
+									))
+								) {
+									return yield* rateLimited(
+										requestId,
+										PROCESSING_RETRY_WINDOW_MS,
+									);
+								}
+							}),
 							principal,
 							operation: "process_cap",
 							idempotencyKey: yield* requestIdempotencyKey,
@@ -7264,7 +8085,10 @@ const AgentManagementHandlersLive = HttpApiBuilder.group(
 							if (!result.success) {
 								return yield* temporarilyUnavailable(requestId, result.message);
 							}
-						} else if (state.target !== "transcript") {
+						} else if (
+							state.target !== "transcript" &&
+							(newRequest || !isAiGenerationRerun(metadata))
+						) {
 							const result = yield* Effect.tryPromise(() =>
 								startAiGeneration(state.id, state.ownerId),
 							);
@@ -7630,28 +8454,12 @@ const AgentManagementHandlersLive = HttpApiBuilder.group(
 							requestId,
 							decodeReplay: decodeMutationResponse,
 							execute: async (tx) => {
-								const [comment] = await tx
-									.select({ id: Db.comments.id })
-									.from(Db.comments)
-									.where(
-										and(
-											eq(Db.comments.id, path.commentId),
-											eq(Db.comments.videoId, path.id),
-											eq(Db.comments.authorId, principal.id),
-										),
-									)
-									.limit(1)
-									.for("update");
-								if (!comment) return { state: "not_found" };
-								await tx
-									.delete(Db.comments)
-									.where(
-										and(
-											eq(Db.comments.id, path.commentId),
-											eq(Db.comments.videoId, path.id),
-											eq(Db.comments.authorId, principal.id),
-										),
-									);
+								const deleted = await deleteAgentFeedback(tx, {
+									videoId: path.id,
+									commentId: path.commentId,
+									authorId: principal.id,
+								});
+								if (!deleted) return { state: "not_found" };
 								return {
 									state: "success",
 									response: mutationResponse(
@@ -8153,15 +8961,15 @@ const AgentManagementHandlersLive = HttpApiBuilder.group(
 								);
 							}
 						}
-						const folderId = Folder.FolderId.make(nanoId());
 						return yield* runAgentMutation({
 							principal,
 							operation: "create_folder",
 							idempotencyKey: yield* requestIdempotencyKey,
-							request: { path, payload: { ...payload, name }, folderId },
+							request: { path, payload: { ...payload, name } },
 							requestId,
 							decodeReplay: decodeMutationResponse,
 							execute: async (tx) => {
+								const folderId = Folder.FolderId.make(nanoId());
 								const now = new Date();
 								await tx.insert(Db.folders).values({
 									id: folderId,
@@ -8207,17 +9015,6 @@ const AgentManagementHandlersLive = HttpApiBuilder.group(
 						const name = payload.name?.trim();
 						if (name !== undefined && (!name || name.length > 255)) {
 							return yield* badRequest(requestId, "Folder name is invalid");
-						}
-						if (
-							payload.settings !== undefined &&
-							(!payload.settings ||
-								typeof payload.settings !== "object" ||
-								Array.isArray(payload.settings))
-						) {
-							return yield* badRequest(
-								requestId,
-								"Folder settings must be an object",
-							);
 						}
 						const management = yield* AgentManagement;
 						const access = yield* management.getFolderAccess(
@@ -8283,6 +9080,11 @@ const AgentManagementHandlersLive = HttpApiBuilder.group(
 								}
 								if (parentId) return { state: "conflict" };
 								const now = new Date();
+								const publicPage = payload.settings?.publicPage;
+								const settingsPatch =
+									publicPage && Object.keys(publicPage).length > 0
+										? JSON.stringify({ publicPage })
+										: null;
 								await tx
 									.update(Db.folders)
 									.set({
@@ -8290,8 +9092,9 @@ const AgentManagementHandlersLive = HttpApiBuilder.group(
 										color: payload.color,
 										parentId: payload.parentId,
 										public: payload.public,
-										settings:
-											payload.settings as typeof Db.folders.$inferInsert.settings,
+										settings: settingsPatch
+											? sql`JSON_MERGE_PATCH(COALESCE(${Db.folders.settings}, '{}'), CAST(${settingsPatch} AS JSON))`
+											: undefined,
 										updatedAt: now,
 									})
 									.where(eq(Db.folders.id, path.folderId));
@@ -8490,7 +9293,6 @@ const AgentManagementHandlersLive = HttpApiBuilder.group(
 								"Cap Pro is required for these space settings",
 							);
 						}
-						const spaceId = Space.SpaceId.make(nanoId());
 						return yield* runAgentMutation({
 							principal,
 							operation: "create_space",
@@ -8498,7 +9300,6 @@ const AgentManagementHandlersLive = HttpApiBuilder.group(
 							request: {
 								path,
 								payload: { ...payload, name, description },
-								spaceId,
 							},
 							requestId,
 							decodeReplay: decodeMutationResponse,
@@ -8515,6 +9316,7 @@ const AgentManagementHandlersLive = HttpApiBuilder.group(
 									.limit(1)
 									.for("update");
 								if (existing) return { state: "conflict" };
+								const spaceId = Space.SpaceId.make(nanoId());
 								const now = new Date();
 								await tx.insert(Db.spaces).values({
 									id: spaceId,
@@ -9009,7 +9811,7 @@ const ApiLive = HttpApiBuilder.api(Agent.AgentApiContract).pipe(
 	),
 );
 
-const handler = agentApiToHandler(ApiLive);
+const handler = withJsonNotFound(agentApiToHandler(ApiLive));
 
 export const GET = handler;
 export const OPTIONS = handler;

@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { db } from "@cap/database";
 import {
 	organizations,
+	users,
 	videoEdits,
 	videos,
 	videoUploads,
@@ -15,12 +16,14 @@ import { Storage } from "@cap/web-backend/src/Storage/index";
 import {
 	type AiGenerationLanguage,
 	parseAiGenerationLanguage,
+	type User,
 	Video,
 } from "@cap/web-domain";
-import { and, eq, isNull, sql } from "drizzle-orm";
+import { and, count, eq, gte, isNull, lt, or, sql } from "drizzle-orm";
 import { Either, Option, Schema } from "effect";
-import { FatalError } from "workflow";
+import { FatalError, sleep } from "workflow";
 import { start } from "workflow/api";
+import { isAiGenerationEnabledForUser } from "@/lib/ai-generation-entitlement";
 import {
 	createAssemblyAIClient,
 	getAssemblyAITranscriptionOptions,
@@ -40,6 +43,12 @@ import {
 } from "@/lib/edit-transcript";
 import { encryptEditTranscriptObject } from "@/lib/edit-transcript-storage";
 import { startAiGeneration } from "@/lib/generate-ai";
+import {
+	IMPORT_TRANSCRIPTION_LIMIT,
+	IMPORT_TRANSCRIPTION_MAX_WAIT_MS,
+	IMPORT_TRANSCRIPTION_SETTLE_SECONDS,
+	importTranscriptionWaitSeconds,
+} from "@/lib/import-transcription-queue";
 import { getLiveTranscriptObjectKey } from "@/lib/live-transcribe-core";
 import {
 	checkHasAudioTrackViaMediaServer,
@@ -47,8 +56,10 @@ import {
 	isMediaServerConfigured,
 	probeVideoViaMediaServer,
 } from "@/lib/media-client";
+import { isMediaProcessingSuspended } from "@/lib/media-processing-policy";
 import { planSegmentsAudioExtraction } from "@/lib/segments-audio";
 import { downloadConcatenatedSegments } from "@/lib/segments-audio-download";
+import { fetchStorageUrl } from "@/lib/storage-fetch";
 import { decodeStorageVideo } from "@/lib/video-storage";
 import { runWorkflowPromise } from "@/lib/workflow-runtime";
 
@@ -62,6 +73,11 @@ interface TranscribeWorkflowPayload {
 	 * back to the normal post-mux queue if that isn't possible.
 	 */
 	earlyFromSegments?: boolean;
+	/**
+	 * Imports are transcribed on their first view, and a whole library can be
+	 * opened at once, so each one waits behind its workspace's earlier ones.
+	 */
+	queuedAt?: string;
 }
 
 interface VideoData {
@@ -88,11 +104,28 @@ export async function transcribeVideoWorkflow(
 ) {
 	"use workflow";
 
-	const { videoId, userId, aiGenerationEnabled } = payload;
+	const { videoId, queuedAt } = payload;
+	let { userId, aiGenerationEnabled } = payload;
 
 	let videoData: VideoData;
 	try {
+		if (queuedAt && !(await waitForImportTurn(videoId, queuedAt))) {
+			return { success: true, message: "Transcription is no longer queued" };
+		}
 		videoData = await validateVideo(videoId);
+		if (queuedAt) {
+			// The video can change hands, or its owner be suspended, during the wait.
+			userId = videoData.video.ownerId;
+			const owner = await readOwnerAccess(userId);
+			if (owner.suspended) {
+				await releaseTranscription(videoId);
+				return {
+					success: false,
+					message: "Transcription is unavailable for this account",
+				};
+			}
+			aiGenerationEnabled &&= owner.aiGenerationEnabled;
+		}
 	} catch (error) {
 		await markError(videoId);
 		throw error;
@@ -129,7 +162,7 @@ export async function transcribeVideoWorkflow(
 				// run and been rejected by our claim, so we cannot rely on it firing
 				// again.
 				await cleanupTempAudio(videoId, userId, videoData.video);
-				await deferEarlyTranscription(videoId);
+				await releaseTranscription(videoId);
 				await requeueAfterEarlyDefer(videoId, userId, aiGenerationEnabled);
 				return {
 					success: true,
@@ -252,6 +285,96 @@ export async function backfillEditTranscriptWorkflow(
 		}
 		return { success: false };
 	}
+}
+
+async function waitForImportTurn(
+	videoId: string,
+	queuedAt: string,
+): Promise<boolean> {
+	let waitSeconds = IMPORT_TRANSCRIPTION_SETTLE_SECONDS;
+	let waitedMs = 0;
+
+	while (waitedMs < IMPORT_TRANSCRIPTION_MAX_WAIT_MS) {
+		await sleep(`${waitSeconds}s`);
+		waitedMs += waitSeconds * 1000;
+		// A failed check only means asking again: an error here would fail the
+		// import for good.
+		const place = await readImportPlace(videoId, queuedAt).catch(() => null);
+		if (place && !place.queued) return false;
+		if (place && place.ahead < IMPORT_TRANSCRIPTION_LIMIT) return true;
+		waitSeconds = importTranscriptionWaitSeconds(place?.ahead ?? null);
+	}
+	return true;
+}
+
+async function readImportPlace(
+	videoId: string,
+	queuedAt: string,
+): Promise<{ queued: boolean; ahead: number }> {
+	"use step";
+
+	const [video] = await db()
+		.select({
+			orgId: videos.orgId,
+			metadata: videos.metadata,
+			transcriptionStatus: videos.transcriptionStatus,
+		})
+		.from(videos)
+		.where(eq(videos.id, videoId as Video.VideoId));
+	// A retry can queue the video again while this run is still asleep.
+	const latestQueuedAt = video?.metadata?.transcriptionQueuedAt ?? queuedAt;
+	if (
+		video?.transcriptionStatus !== "PROCESSING" ||
+		latestQueuedAt !== queuedAt
+	) {
+		return { queued: false, ahead: 0 };
+	}
+
+	const otherQueuedAt = sql<string>`JSON_UNQUOTE(JSON_EXTRACT(${videos.metadata}, '$.transcriptionQueuedAt'))`;
+	const [row] = await db()
+		.select({ ahead: count() })
+		.from(videos)
+		.where(
+			and(
+				eq(videos.isScreenshot, false),
+				eq(videos.transcriptionStatus, "PROCESSING"),
+				eq(videos.orgId, video.orgId),
+				gte(
+					otherQueuedAt,
+					new Date(Date.now() - IMPORT_TRANSCRIPTION_MAX_WAIT_MS).toISOString(),
+				),
+				or(
+					lt(otherQueuedAt, queuedAt),
+					and(
+						eq(otherQueuedAt, queuedAt),
+						lt(videos.id, videoId as Video.VideoId),
+					),
+				),
+			),
+		);
+	return { queued: true, ahead: row?.ahead ?? 0 };
+}
+
+async function readOwnerAccess(
+	userId: string,
+): Promise<{ suspended: boolean; aiGenerationEnabled: boolean }> {
+	"use step";
+
+	const ownerId = userId as User.UserId;
+	const [suspended, [owner]] = await Promise.all([
+		isMediaProcessingSuspended(ownerId),
+		db()
+			.select({
+				stripeSubscriptionStatus: users.stripeSubscriptionStatus,
+				thirdPartyStripeSubscriptionId: users.thirdPartyStripeSubscriptionId,
+			})
+			.from(users)
+			.where(eq(users.id, ownerId)),
+	]);
+	return {
+		suspended,
+		aiGenerationEnabled: isAiGenerationEnabledForUser(owner),
+	};
 }
 
 async function validateVideo(videoId: string): Promise<VideoData> {
@@ -422,7 +545,7 @@ async function markError(videoId: string): Promise<void> {
 	await clearLiveTranscriptFlag(videoId);
 }
 
-async function deferEarlyTranscription(videoId: string): Promise<void> {
+async function releaseTranscription(videoId: string): Promise<void> {
 	"use step";
 
 	await db()
@@ -623,11 +746,11 @@ async function resolveVideoSourceUrl(
 		.where(eq(videoUploads.videoId, videoId as Video.VideoId))
 		.limit(1);
 
-	const candidateKeys = [
-		sourceKeyOverride,
-		`${userId}/${videoId}/result.mp4`,
-		upload[0]?.rawFileKey,
-	].filter(
+	const candidateKeys = (
+		sourceKeyOverride
+			? [sourceKeyOverride]
+			: [`${userId}/${videoId}/result.mp4`, upload[0]?.rawFileKey]
+	).filter(
 		(value, index, values): value is string =>
 			Boolean(value) && values.indexOf(value) === index,
 	);
@@ -636,7 +759,7 @@ async function resolveVideoSourceUrl(
 		const url = await resolvedBucket
 			.getInternalSignedObjectUrl(key)
 			.pipe(runWorkflowPromise);
-		const response = await fetch(url, {
+		const response = await fetchStorageUrl(url, {
 			method: "GET",
 			headers: { range: "bytes=0-0" },
 		});
@@ -776,7 +899,7 @@ async function transcribeWithAssemblyAI(
 ): Promise<TranscriptionArtifacts> {
 	"use step";
 
-	const audioResponse = await fetch(audioUrl);
+	const audioResponse = await fetchStorageUrl(audioUrl);
 	if (!audioResponse.ok) {
 		throw new Error(
 			`Audio URL not accessible: ${audioResponse.status} ${audioResponse.statusText}`,
@@ -827,7 +950,7 @@ async function transcribeEditTranscriptWithAssemblyAI(
 ): Promise<string> {
 	"use step";
 
-	const audioResponse = await fetch(audioUrl);
+	const audioResponse = await fetchStorageUrl(audioUrl);
 	if (!audioResponse.ok) {
 		throw new Error(
 			`Audio URL not accessible: ${audioResponse.status} ${audioResponse.statusText}`,

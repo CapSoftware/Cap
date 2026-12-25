@@ -63,6 +63,12 @@ pub struct Hint {
     /// The side to try first, for a control whose neighbours a hint above
     /// would cover.
     pub side: Option<Side>,
+    /// Keep to `side` even when the pointer is in the way, for a row of
+    /// controls whose hints should all drop the same way.
+    pub pinned: bool,
+    /// A native hint above its control rises clear of this line instead of
+    /// the control's own top: for a control inside a taller bar.
+    pub clear_of: Option<Pixels>,
 }
 
 impl Hint {
@@ -71,11 +77,24 @@ impl Hint {
             title: title.into(),
             body: None,
             side: None,
+            pinned: false,
+            clear_of: None,
         }
     }
 
     pub fn side(mut self, side: Side) -> Self {
         self.side = Some(side);
+        self
+    }
+
+    pub fn pinned(mut self, side: Side) -> Self {
+        self.side = Some(side);
+        self.pinned = true;
+        self
+    }
+
+    pub fn clear_of(mut self, top: Pixels) -> Self {
+        self.clear_of = Some(top);
         self
     }
 
@@ -126,14 +145,16 @@ pub struct Placement {
 
 /// Places a `bubble`-sized hint beside `control` in a `window`-sized space:
 /// above if it fits, then below, right and left, skipping any side that would
-/// land on the pointer at `cursor`. `prefer` keeps a hint that is already
-/// showing on its side while that still works, so it never jumps.
+/// land on the pointer at `cursor` or on a control in `keep_clear` (the Start
+/// button). `prefer` keeps a hint that is already showing on its side while
+/// that still works, so it never jumps.
 pub fn place(
     control: Bounds<Pixels>,
     bubble: Size<Pixels>,
     cursor: Point<Pixels>,
     window: Size<Pixels>,
     prefer: Option<Side>,
+    keep_clear: &[Bounds<Pixels>],
 ) -> Placement {
     let (w, h) = (f32::from(bubble.width), f32::from(bubble.height));
     let (win_w, win_h) = (f32::from(window.width), f32::from(window.height));
@@ -156,7 +177,9 @@ pub fn place(
     };
     let (cx, cy) = (f32::from(cursor.x), f32::from(cursor.y));
     let pointer = (cx + CURSOR.0, cy + CURSOR.1, cx + CURSOR.2, cy + CURSOR.3);
-    let works = |side: Side| {
+    // Whether the hint on `side` stays in the window, clear of the pointer,
+    // and clear of every control in `keep_clear`.
+    let fits = |side: Side| {
         let (x, y) = candidate(side);
         let inside = x >= MARGIN - 0.5
             && y >= MARGIN - 0.5
@@ -169,14 +192,31 @@ pub fn place(
             Side::Right => (right, y, x + w, y + h),
             Side::Left => (x, y, left, y + h),
         };
-        let covers_pointer = pointer.0 < x1 && pointer.2 > x0 && pointer.1 < y1 && pointer.3 > y0;
-        inside && !covers_pointer
+        let covers = |a: (f32, f32, f32, f32)| a.0 < x1 && a.2 > x0 && a.1 < y1 && a.3 > y0;
+        let covers_pointer = covers(pointer);
+        let covers_kept = keep_clear.iter().any(|kept| {
+            let (kx, ky) = (f32::from(kept.origin.x), f32::from(kept.origin.y));
+            covers((
+                kx,
+                ky,
+                kx + f32::from(kept.size.width),
+                ky + f32::from(kept.size.height),
+            ))
+        });
+        (inside, covers_pointer, covers_kept)
     };
+    let works = |side: Side| fits(side) == (true, false, false);
 
     let order = [Side::Above, Side::Below, Side::Right, Side::Left];
     let side = prefer
         .filter(|side| works(*side))
         .or_else(|| order.into_iter().find(|side| works(*side)))
+        // Next best: on the pointer, but never over a kept-clear control.
+        .or_else(|| {
+            order
+                .into_iter()
+                .find(|side| matches!(fits(*side), (true, _, false)))
+        })
         .unwrap_or(Side::Above);
     let (mut x, mut y) = candidate(side);
     if side == Side::Above && !works(side) {
@@ -193,6 +233,24 @@ pub fn place(
         bubble: Bounds::new(point(px(x), px(y)), size(px(w), px(h))),
         arrow_at: px(arrow_at),
     }
+}
+
+/// [`place`] for a [`Hint::pinned`] hint: on `side` whenever it fits in the
+/// window, wherever the pointer is.
+pub fn place_pinned(
+    control: Bounds<Pixels>,
+    bubble: Size<Pixels>,
+    window: Size<Pixels>,
+    side: Side,
+) -> Placement {
+    place(
+        control,
+        bubble,
+        point(px(-1e6), px(-1e6)),
+        window,
+        Some(side),
+        &[],
+    )
 }
 
 struct Anchor {
@@ -221,15 +279,25 @@ struct Active {
 #[derive(Default)]
 pub struct Hints {
     anchors: Rc<RefCell<HashMap<&'static str, Anchor>>>,
+    /// Controls no hint may cover, with the frame each was last painted in.
+    keep_clear: Rc<RefCell<HashMap<&'static str, (Bounds<Pixels>, u64)>>>,
     frame: u64,
     active: Option<Active>,
     /// Bumped by every hover change; a timer only acts if none came since.
     serial: u64,
     showings: u64,
     side: Cell<Option<Side>>,
+    /// Native-style hints: their own delay, shown and taken down in one frame,
+    /// as a small label under the pointer where it rested.
+    native: Option<Duration>,
+    native_at: Cell<Option<(u64, Point<Pixels>)>>,
 }
 
 impl Hints {
+    pub fn set_native(&mut self, delay: Option<Duration>) {
+        self.native = delay;
+    }
+
     pub fn begin_frame(&mut self) {
         self.frame += 1;
     }
@@ -239,6 +307,12 @@ impl Hints {
     pub fn anchor(&self, id: &'static str, hint: Hint) -> impl IntoElement {
         let anchors = self.anchors.clone();
         let frame = self.frame;
+        // A hint that is up reads its text from here before this frame's
+        // prepaint, so a control that changes on click shows its new text
+        // straight away rather than the one it had a frame ago.
+        if let Some(anchor) = anchors.borrow_mut().get_mut(id) {
+            anchor.hint = hint.clone();
+        }
         canvas(
             move |bounds, _, _| {
                 anchors.borrow_mut().insert(
@@ -249,6 +323,22 @@ impl Hints {
                         frame,
                     },
                 );
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full()
+    }
+
+    /// An invisible child of a control no hint may cover, laid out over it.
+    pub fn keep_clear(&self, id: &'static str) -> impl IntoElement {
+        let keep_clear = self.keep_clear.clone();
+        let frame = self.frame;
+        canvas(
+            move |bounds, _, _| {
+                keep_clear.borrow_mut().insert(id, (bounds, frame));
             },
             |_, _, _, _| {},
         )
@@ -283,9 +373,8 @@ impl Hints {
                     showing: 0,
                     instant: false,
                 });
-                later(SHOW_DELAY, serial, cx, hints, move |hints| {
-                    hints.show(id, false)
-                });
+                let delay = self.native.unwrap_or(SHOW_DELAY);
+                later(delay, serial, cx, hints, move |hints| hints.show(id, false));
             }
             cx.notify();
             return;
@@ -295,6 +384,7 @@ impl Hints {
         };
         match active.phase {
             Phase::Waiting => self.active = None,
+            Phase::Shown if self.native.is_some() => self.active = None,
             Phase::Shown => {
                 active.phase = Phase::Leaving;
                 later(FADE_OUT, serial, cx, hints, |hints| hints.active = None);
@@ -302,6 +392,92 @@ impl Hints {
             Phase::Leaving => {}
         }
         cx.notify();
+    }
+
+    fn render_native(
+        &self,
+        window: &Window,
+        showing: u64,
+        hint: &Hint,
+        control: Bounds<Pixels>,
+        dark: bool,
+    ) -> AnyElement {
+        let at = match self.native_at.get() {
+            Some((shown, at)) if shown == showing => at,
+            _ => {
+                let at = window.mouse_position();
+                self.native_at.set(Some((showing, at)));
+                at
+            }
+        };
+        let (fill, edge, text): (Hsla, Hsla, Hsla) = if dark {
+            (
+                gpui::rgb(0x313234).into(),
+                gpui::rgb(0x414244).into(),
+                gpui::rgb(0xffffff).into(),
+            )
+        } else {
+            (
+                gpui::rgb(0xd0d0d0).into(),
+                gpui::rgb(0xbbbbbb).into(),
+                gpui::rgb(0x0e0e10).into(),
+            )
+        };
+        let mut label = div()
+            .px(px(5.))
+            .py(px(2.))
+            .rounded(px(3.))
+            .bg(fill)
+            .border_1()
+            .border_color(edge)
+            .text_size(px(11.5))
+            .line_height(px(if dark { 14. } else { 15. }))
+            .font_weight(FontWeight::NORMAL)
+            .text_color(text)
+            .whitespace_nowrap()
+            .child(hint.title.clone());
+        if let Some(body) = hint.body.clone() {
+            label = label.child(
+                div()
+                    .text_size(px(11.))
+                    .text_color(Hsla { a: 0.6, ..text })
+                    .child(body),
+            );
+        }
+        let shadow = vec![gpui::BoxShadow {
+            color: gpui::hsla(0., 0., 0., 0.16),
+            offset: point(px(0.), px(2.)),
+            blur_radius: px(3.),
+            spread_radius: px(0.),
+            inset: false,
+        }];
+        let label = if dark {
+            div()
+                .rounded(px(4.))
+                .border_1()
+                .border_color(gpui::rgb(0x1d1d1e))
+                .shadow(shadow)
+                .child(label)
+                .into_any_element()
+        } else {
+            label.shadow(shadow).into_any_element()
+        };
+        // A hint asked for above (its control is at the foot of the screen)
+        // rises clear of the control instead of dropping under the pointer.
+        let (anchor, y) = if hint.side == Some(Side::Above) {
+            (
+                gpui::Anchor::BottomLeft,
+                hint.clear_of.unwrap_or(control.origin.y) - px(8.),
+            )
+        } else {
+            (gpui::Anchor::TopLeft, at.y + px(18.))
+        };
+        gpui::anchored()
+            .anchor(anchor)
+            .position(point(at.x - px(3.), y))
+            .snap_to_window_with_margin(px(MARGIN))
+            .child(label)
+            .into_any_element()
     }
 
     /// Takes the hint down at once: its control was clicked.
@@ -340,6 +516,15 @@ impl Hints {
                 .filter(|anchor| anchor.frame + 1 >= self.frame)?;
             (anchor.bounds, anchor.hint.clone())
         };
+        if self.native.is_some() {
+            return Some(self.render_native(
+                window,
+                active.showing,
+                &hint,
+                bounds,
+                theme.is_dark(),
+            ));
+        }
 
         let dark = theme.is_dark();
         let (fill, edge, title_color, body_color): (Hsla, Hsla, Hsla, Hsla) = if dark {
@@ -358,18 +543,32 @@ impl Hints {
             )
         };
 
-        let text = measure(window, &hint);
+        let viewport = window.viewport_size();
+        let text_width =
+            TEXT_WIDTH.min((f32::from(viewport.width) - 2. * (MARGIN + PAD_X) - 2.).max(80.));
+        let text = measure(window, &hint, text_width);
         let bubble = size(
             px((text.0 + 2. * PAD_X + 2.).ceil()),
             px((text.1 + 2. * PAD_Y + 2.).ceil()),
         );
-        let placed = place(
-            bounds,
-            bubble,
-            window.mouse_position(),
-            window.viewport_size(),
-            self.side.get().or(hint.side),
-        );
+        let keep_clear: Vec<Bounds<Pixels>> = self
+            .keep_clear
+            .borrow()
+            .values()
+            .filter(|(_, frame)| frame + 1 >= self.frame)
+            .map(|(bounds, _)| *bounds)
+            .collect();
+        let placed = match hint.side.filter(|_| hint.pinned) {
+            Some(side) => place_pinned(bounds, bubble, viewport, side),
+            None => place(
+                bounds,
+                bubble,
+                window.mouse_position(),
+                viewport,
+                self.side.get().or(hint.side),
+                &keep_clear,
+            ),
+        };
         self.side.set(Some(placed.side));
 
         let (w, h) = (
@@ -477,7 +676,7 @@ impl Hints {
             .child(arrow(0., fill));
         // Moving from one control straight to the next swaps the hint at
         // once, as macOS does; fading it in again would blink.
-        if active.instant && !leaving {
+        if (active.instant || self.native.is_some()) && !leaving {
             return Some(bubble.into_any_element());
         }
         Some(
@@ -495,9 +694,10 @@ impl Hints {
     }
 }
 
-/// The text block's size: the title and body wrapped at [`TEXT_WIDTH`], as
-/// wide as the longest line.
-fn measure(window: &Window, hint: &Hint) -> (f32, f32) {
+/// The text block's size: the title and body wrapped at `text_width` (at most
+/// [`TEXT_WIDTH`], less in a window too narrow for it), as wide as the
+/// longest line.
+fn measure(window: &Window, hint: &Hint, text_width: f32) -> (f32, f32) {
     let shape = |text: &SharedString, font_size: f32, weight: FontWeight| {
         let mut font = gpui::font(crate::theme::UI_FONT);
         font.weight = weight;
@@ -515,7 +715,7 @@ fn measure(window: &Window, hint: &Hint) -> (f32, f32) {
                 text.clone(),
                 px(font_size),
                 &[run],
-                Some(px(TEXT_WIDTH)),
+                Some(px(text_width)),
                 None,
             )
             .map(|lines| {
@@ -526,7 +726,7 @@ fn measure(window: &Window, hint: &Hint) -> (f32, f32) {
                     )
                 })
             })
-            .unwrap_or((TEXT_WIDTH, 1))
+            .unwrap_or((text_width, 1))
     };
     let (title_w, title_lines) = shape(&hint.title, TITLE_SIZE, FontWeight::SEMIBOLD);
     let (mut width, mut height) = (title_w, title_lines as f32 * TITLE_LINE);
@@ -572,6 +772,23 @@ mod tests {
     }
 
     #[test]
+    fn a_pinned_hint_keeps_its_side_under_the_pointer() {
+        let control = rect(100., 9., 38., 38.);
+        let wide = size(px(600.), px(286.));
+        let bubble = size(px(180.), px(52.));
+        let cursor = point(px(119.), px(40.));
+        assert_ne!(
+            place(control, bubble, cursor, wide, Some(Side::Below), &[]).side,
+            Side::Below
+        );
+        let placed = place_pinned(control, bubble, wide, Side::Below);
+        assert_eq!(placed.side, Side::Below);
+        assert_eq!(placed.bubble.origin.y, px(9. + 38. + GAP + ARROW));
+        assert_eq!(placed.bubble.origin.x, px(29.));
+        assert_eq!(placed.arrow_at, px(90.));
+    }
+
+    #[test]
     fn sits_above_and_centred_on_its_control() {
         let control = rect(600., 700., 120., 32.);
         let placed = place(
@@ -580,6 +797,7 @@ mod tests {
             point(px(610.), px(716.)),
             window(),
             None,
+            &[],
         );
         assert_eq!(placed.side, Side::Above);
         assert_eq!(
@@ -598,6 +816,7 @@ mod tests {
             point(px(610.), px(26.)),
             window(),
             None,
+            &[],
         );
         assert_eq!(placed.side, Side::Below);
     }
@@ -608,7 +827,14 @@ mod tests {
         // edge: below would sit on the pointer's arrow, so it goes beside.
         let control = rect(600., 20., 120., 32.);
         let cursor = point(px(660.), px(50.));
-        let placed = place(control, size(px(200.), px(50.)), cursor, window(), None);
+        let placed = place(
+            control,
+            size(px(200.), px(50.)),
+            cursor,
+            window(),
+            None,
+            &[],
+        );
         assert_ne!(placed.side, Side::Below);
         assert!(!placed.bubble.contains(&cursor));
     }
@@ -622,6 +848,7 @@ mod tests {
             point(px(10.), px(710.)),
             window(),
             None,
+            &[],
         );
         assert_eq!(placed.side, Side::Above);
         assert_eq!(placed.bubble.origin.x, px(MARGIN));
@@ -638,7 +865,31 @@ mod tests {
             point(px(610.), px(406.)),
             window(),
             Some(Side::Left),
+            &[],
         );
         assert_eq!(placed.side, Side::Left);
+    }
+
+    #[test]
+    fn never_covers_a_kept_clear_control() {
+        // A card with the Start button just below it: the hint asked to sit
+        // below goes beside the card instead of over the button.
+        let card = rect(600., 500., 300., 52.);
+        let start = rect(620., 562., 260., 44.);
+        let placed = place(
+            card,
+            size(px(220.), px(70.)),
+            point(px(700.), px(526.)),
+            window(),
+            Some(Side::Below),
+            &[start],
+        );
+        assert_ne!(placed.side, Side::Below);
+        let bubble = placed.bubble;
+        let overlaps = bubble.origin.x < start.origin.x + start.size.width
+            && bubble.origin.x + bubble.size.width > start.origin.x
+            && bubble.origin.y < start.origin.y + start.size.height
+            && bubble.origin.y + bubble.size.height > start.origin.y;
+        assert!(!overlaps);
     }
 }

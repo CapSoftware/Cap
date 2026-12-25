@@ -43,7 +43,7 @@ use std::{
 
 use cap_project::{
     AnimatedGradientParameter, BackgroundSource, BorderConfiguration, Color, CornerStyle,
-    DisplayNotch, NotchConfiguration, ProjectConfiguration, ShadowConfiguration,
+    DisplayNotch, NotchConfiguration, PaddingMode, ProjectConfiguration, ShadowConfiguration,
 };
 use gpui::{
     AnyElement, Bounds, Context, FontWeight, Hsla, InteractiveElement, IntoElement, MouseDownEvent,
@@ -58,12 +58,16 @@ use crate::{
     editor_tabs::{AudioSlider, CameraSlider, CaptionSlider, CursorSlider, KeyboardSlider},
     editor_timeline::TrackKind,
     editor_window::EditorWindow,
+    i18n::tr,
     library,
     ui::{self, CollapsibleState, SliderTrack},
 };
 
 mod animated_gradient;
 mod cursor;
+mod input_sounds;
+
+pub(crate) use input_sounds::InputSoundSlider;
 
 // ---------------------------------------------------------------------------
 // The catalogue: every constant the background section reads
@@ -138,6 +142,17 @@ pub const BACKGROUND_THEMES: [(&str, &str); 6] = [
     ("orange", "Orange"),
 ];
 
+pub fn background_theme_label(id: &str) -> &'static str {
+    match id {
+        "dark" => tr::editor::sidebar::wallpaper_theme::dark(),
+        "blue" => tr::editor::sidebar::wallpaper_theme::blue(),
+        "cities" => tr::editor::sidebar::wallpaper_theme::cities(),
+        "purple" => tr::editor::sidebar::wallpaper_theme::purple(),
+        "orange" => tr::editor::sidebar::wallpaper_theme::orange(),
+        _ => "macOS",
+    }
+}
+
 /// `BACKGROUND_COLORS` (`:259-277`). The last one is transparent and renders as
 /// a checkerboard rather than a swatch.
 pub const BACKGROUND_COLORS: [&str; 17] = [
@@ -182,12 +197,23 @@ pub const GRADIENT_PRESETS: [([u16; 3], [u16; 3]); 18] = [
     ([255, 0, 255], [0, 255, 0]),
 ];
 
-/// `projectConfig.ts:15-16`.
-pub const DEFAULT_GRADIENT_FROM: Color = [71, 133, 255];
-pub const DEFAULT_GRADIENT_TO: Color = [255, 71, 102];
+pub const DEFAULT_COLOR: Color = [71, 133, 255];
+pub const DEFAULT_GRADIENT_FROM: Color = [14, 165, 233];
+pub const DEFAULT_GRADIENT_TO: Color = [79, 70, 229];
+pub const DEFAULT_GRADIENT_ANGLE: u16 = 135;
 /// `projectConfig.ts:18-19`.
 pub const DEFAULT_BACKGROUND_PADDING: f64 = 10.;
 pub const DEFAULT_BACKGROUND_ROUNDING: f64 = 7.5;
+
+/// Rounding seeded when a background first appears. Even padding is what new
+/// projects start with, so it gets the new-project corner; older projects
+/// keep the rounding they always got.
+pub fn default_background_rounding(mode: PaddingMode) -> f64 {
+    match mode {
+        PaddingMode::Even => cap_project::NEW_PROJECT_ROUNDING,
+        PaddingMode::Proportional => DEFAULT_BACKGROUND_ROUNDING,
+    }
+}
 /// `GradientEditor.tsx:39-40`.
 pub const DEFAULT_NOISE_SCALE: f32 = 3.;
 /// `BACKGROUND_IMAGE_EXTENSIONS` (`:250-257`).
@@ -266,8 +292,19 @@ impl SidebarTab {
         }
     }
 
-    /// The tab's own name. Used by the timeline's own logging and by the tests
-    /// that pin the rail's order; the rail itself is icon-only.
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::Background => tr::editor::sidebar::tab::background(),
+            Self::Camera => tr::editor::sidebar::tab::camera(),
+            Self::Audio => tr::editor::sidebar::tab::audio(),
+            Self::Cursor => tr::editor::sidebar::tab::cursor(),
+            Self::Keyboard => tr::editor::sidebar::tab::keyboard(),
+            Self::Captions => tr::editor::sidebar::tab::captions(),
+        }
+    }
+
+    /// The tab's own English name, which `CAP_GPUI_AUTO_SIDEBAR` matches
+    /// and the tests that pin the rail's order read.
     #[allow(dead_code)]
     pub fn label(self) -> &'static str {
         match self {
@@ -300,23 +337,23 @@ impl SourceTab {
     /// `BACKGROUND_SOURCES_ROW_ONE` / `_TWO` (`:236-246`), now one segmented
     /// row. `None` is not in it: it is the section header's own action.
     pub const PICKER: [SourceTab; 6] = [
-        Self::Desktop,
         Self::Wallpaper,
-        Self::Image,
-        Self::Color,
-        Self::Gradient,
         Self::AnimatedGradient,
+        Self::Gradient,
+        Self::Color,
+        Self::Image,
+        Self::Desktop,
     ];
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Desktop => "Desktop",
-            Self::Wallpaper => "Wallpaper",
-            Self::Image => "Image",
-            Self::Color => "Color",
-            Self::Gradient => "Gradient",
-            Self::AnimatedGradient => "Animated",
-            Self::None => "None",
+            Self::Desktop => tr::editor::sidebar::source::desktop(),
+            Self::Wallpaper => tr::editor::sidebar::source::wallpaper(),
+            Self::Image => tr::editor::sidebar::source::image(),
+            Self::Color => tr::editor::sidebar::source::color(),
+            Self::Gradient => tr::editor::sidebar::source::gradient(),
+            Self::AnimatedGradient => tr::editor::sidebar::source::animated(),
+            Self::None => tr::editor::sidebar::source::none(),
         }
     }
 }
@@ -473,6 +510,15 @@ pub fn wallpapers_for_theme(theme: &str) -> Vec<&'static str> {
         .collect()
 }
 
+/// The wallpaper the Wallpaper tab starts on when none is stored, so switching
+/// to it never leaves the frame on an empty background.
+pub fn default_wallpaper(theme: &str) -> Option<String> {
+    wallpapers_for_theme(theme)
+        .into_iter()
+        .find_map(wallpaper_path)
+        .map(|path| path.to_string_lossy().into_owned())
+}
+
 /// Where the bundled wallpapers live.
 ///
 /// **They are not embedded, and cannot be**: selecting one writes an *absolute
@@ -511,35 +557,8 @@ fn wallpaper_dir_from(
     candidates.push(PathBuf::from(
         "/Applications/Cap.app/Contents/Resources/assets/backgrounds",
     ));
-    candidates.push(
-        manifest
-            .join("../desktop/src-tauri/assets/backgrounds")
-            .clean(),
-    );
+    candidates.push(manifest.join("assets/backgrounds"));
     candidates.into_iter().find(|path| path.is_dir())
-}
-
-/// `PathBuf::canonicalize` fails on a path that does not exist, and a `..`
-/// segment left in place reads badly in a log line, so the `../` is folded
-/// here instead.
-trait Clean {
-    fn clean(self) -> PathBuf;
-}
-
-impl Clean for PathBuf {
-    fn clean(self) -> PathBuf {
-        let mut out = PathBuf::new();
-        for component in self.components() {
-            match component {
-                std::path::Component::ParentDir => {
-                    out.pop();
-                }
-                std::path::Component::CurDir => {}
-                other => out.push(other),
-            }
-        }
-        out
-    }
 }
 
 pub fn wallpaper_path(id: &str) -> Option<PathBuf> {
@@ -723,6 +742,8 @@ pub enum SliderKey {
     Caption(CaptionSlider),
     Keyboard(KeyboardSlider),
     Panel(PanelSlider, usize),
+    VoiceEq(crate::editor_voice_eq::VoiceEqSlider),
+    InputSound(InputSoundSlider),
 }
 
 /// Which colour the open `NSColorPanel` is editing.
@@ -756,6 +777,9 @@ pub enum ColorTarget {
     /// The right-hand stop of the horizontal gradient, only reachable while
     /// `gradient_color` is set.
     TextGradient(usize),
+    /// A shape's stroke and fill, per shape index.
+    ShapeStroke(usize),
+    ShapeFill(usize),
 }
 
 impl ColorTarget {
@@ -803,6 +827,10 @@ pub struct SidebarState {
     /// The scroll body's offset, so a tab switch can put it back to the top
     /// (`:647-649`).
     pub scroll: gpui::ScrollHandle,
+    /// Where the Captions tab's Style block was last drawn, so a selected
+    /// caption's Caption Style button lands on it instead of the model picker
+    /// above.
+    pub caption_style_top: std::rc::Rc<std::cell::Cell<Option<Pixels>>>,
 
     /// `KCollapsible open={...}` for Border and MacBook notch (both driven by
     /// their own toggle) and `ShadowSettings`' own `isOpen` signal.
@@ -821,6 +849,7 @@ pub struct SidebarState {
     pads: std::cell::RefCell<HashMap<PadKey, SliderTrack>>,
     /// The live pad drag, and whether it is holding a `history.pause()`.
     pub pad_drag: Option<PadKey>,
+    pub voice_eq: crate::editor_voice_eq::VoiceEqView,
 
     /// `ColorCorrectionSection`'s `adjustOpen` signal -- one per instance, so
     /// the Background tab's and the Camera tab's open independently.
@@ -852,7 +881,7 @@ pub struct SidebarState {
     pub menu: Option<crate::editor_tabs::OpenMenu>,
     /// `selectedModel` / `selectedLanguage` on the captions tab: local UI
     /// state in the source too, not project config.
-    pub caption_model: &'static str,
+    pub caption_model: Option<&'static str>,
     pub caption_language: &'static str,
     /// The text panel's Style chip row: 0 is "All", `n` is
     /// `TEXT_PRESET_GROUPS[n - 1]`. Local UI state, like the source's own
@@ -887,11 +916,12 @@ pub struct SidebarState {
     /// first and each tile replaces its own as it decodes.
     wallpapers: HashMap<&'static str, Arc<RenderImage>>,
     wallpaper_task: Option<gpui::Task<()>>,
+    /// The Presets menu's looks draw from the same thumbnails.
+    look_wallpaper_task: Option<gpui::Task<()>>,
     /// The `h-48` preview for the image and desktop panes, keyed by path so a
     /// stale decode cannot land on a newer selection.
     preview: Option<(PathBuf, Arc<RenderImage>)>,
     preview_task: Option<gpui::Task<()>>,
-
     /// `currentDesktopBackgroundPath` (`:1783-1784`) and
     /// `importingDesktopBackground` (`:2030-2031`).
     pub desktop_background: Option<PathBuf>,
@@ -915,6 +945,7 @@ impl SidebarState {
             tab: SidebarTab::Background,
             source_tab: initial_source_tab(config),
             wallpaper_theme: 0,
+            caption_style_top: Default::default(),
             scroll: gpui::ScrollHandle::new(),
             border_open: CollapsibleState::new(
                 config.background.border.as_ref().is_some_and(|b| b.enabled),
@@ -927,6 +958,7 @@ impl SidebarState {
             tracks: std::cell::RefCell::new(HashMap::new()),
             pads: std::cell::RefCell::new(HashMap::new()),
             pad_drag: None,
+            voice_eq: crate::editor_voice_eq::VoiceEqView::default(),
             grade_adjust: [CollapsibleState::new(false), CollapsibleState::new(false)],
             camera_shadow_open: CollapsibleState::new(false),
             cursor_physics_open: CollapsibleState::new(!config.cursor.raw),
@@ -936,7 +968,7 @@ impl SidebarState {
             panel_sections: std::cell::RefCell::new(HashMap::new()),
             noise: std::cell::RefCell::default(),
             menu: None,
-            caption_model: "best",
+            caption_model: None,
             caption_language: "auto",
             text_style_group: 0,
             text_anim_edge: false,
@@ -948,6 +980,7 @@ impl SidebarState {
             color_paused: false,
             wallpapers: HashMap::new(),
             wallpaper_task: None,
+            look_wallpaper_task: None,
             preview: None,
             preview_task: None,
             desktop_background: None,
@@ -1050,7 +1083,12 @@ impl EditorWindow {
 
     /// The tab rail's click: clear any selection, then switch tab and put the
     /// scroll body back to the top (`:632-650`).
-    fn select_sidebar_tab(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn select_sidebar_tab(
+        &mut self,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(tab) = SidebarTab::ALL.get(index).copied() else {
             return;
         };
@@ -1058,13 +1096,47 @@ impl EditorWindow {
             self.set_selection(None, cx);
         }
         // A tab switch also dismisses whatever the previous tab had open: the
-        // `KSelect` menu, and a field's history bracket.
+        // `KSelect` menu, the Add Keystrokes panel, and a field's history bracket.
         self.sidebar.menu = None;
+        self.close_key_prompt(window, cx);
         self.end_field_edit(cx);
+        if self.sidebar.tab != tab {
+            self.start_panel_fade(
+                crate::editor_side_panel::SWITCHER_HEIGHT
+                    + crate::editor_window::SIDEBAR_TAB_BAR_HEIGHT,
+                cx,
+            );
+        }
         self.sidebar.tab = tab;
         self.sidebar.scroll.set_offset(gpui::point(px(0.), px(0.)));
+        // A Caption Style jump still settling stops here: its loop keeps the
+        // old cell, which no longer hears where the Style block lands, so it
+        // cannot scroll the tab just opened.
+        self.sidebar.caption_style_top.set(None);
+        self.sidebar.caption_style_top = Default::default();
         cx.notify();
         window.refresh();
+    }
+
+    /// A selected caption's Caption Style button: open the Captions tab
+    /// scrolled to its Style block.
+    pub(crate) fn open_caption_style(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(index) = SidebarTab::ALL
+            .iter()
+            .position(|tab| *tab == SidebarTab::Captions)
+        else {
+            return;
+        };
+        self.select_sidebar_tab(index, window, cx);
+        self.sidebar.caption_style_top.set(None);
+        settle_caption_style_scroll(
+            self.sidebar.caption_style_top.clone(),
+            self.sidebar.scroll.clone(),
+            None,
+            0,
+            CAPTION_STYLE_SETTLE_FRAMES,
+            window,
+        );
     }
 
     /// Re-sync the source tab after a write that did not come from the tab row
@@ -1175,6 +1247,8 @@ impl EditorWindow {
         if !self.project_ready() {
             return;
         }
+        // An edit lands on the real project, never on a look being previewed.
+        self.end_look_preview(cx);
         self.end_color_history();
         if !self.apply_control_change(change) {
             return;
@@ -1288,6 +1362,8 @@ impl EditorWindow {
             SliderKey::Caption(slider) => slider.limits(),
             SliderKey::Keyboard(slider) => slider.limits(),
             SliderKey::Panel(slider, index) => self.panel_slider_limits(slider, index),
+            SliderKey::VoiceEq(slider) => slider.limits(),
+            SliderKey::InputSound(slider) => slider.limits(),
         }
     }
 
@@ -1317,6 +1393,8 @@ impl EditorWindow {
             SliderKey::Caption(slider) => slider.read(&project),
             SliderKey::Keyboard(slider) => slider.read(&project),
             SliderKey::Panel(slider, index) => self.panel_slider_value(slider, index),
+            SliderKey::VoiceEq(slider) => self.voice_eq_slider_value(slider),
+            SliderKey::InputSound(slider) => slider.read(&self.project),
         }
     }
 
@@ -1349,6 +1427,10 @@ impl EditorWindow {
             SliderKey::Keyboard(slider) => self.apply_keyboard_slider(slider, value, window, cx),
             SliderKey::Panel(slider, index) => {
                 self.apply_panel_slider(slider, index, value, window, cx)
+            }
+            SliderKey::VoiceEq(slider) => self.apply_voice_eq_slider(slider, value, window, cx),
+            SliderKey::InputSound(slider) => {
+                self.apply_input_sound_slider(slider, value, window, cx)
             }
         }
     }
@@ -1567,9 +1649,26 @@ impl EditorWindow {
             return;
         };
         let value = ui::snap_to_step(ui::value_from_fraction(fraction, min, max), min, max, step);
-        if (value - self.slider_value(slider)).abs() < f32::EPSILON {
+        if !matches!(slider, SliderKey::Panel(PanelSlider::ZoomSpeed(_), _))
+            && (value - self.slider_value(slider)).abs() < f32::EPSILON
+        {
             return;
         }
+        self.apply_slider(slider, value, window, cx);
+    }
+
+    pub(crate) fn bench_slider_press(&mut self, slider: SliderKey) {
+        let history = &mut self.history;
+        self.sidebar.slider_drag.begin(slider, || history.pause());
+    }
+
+    pub(crate) fn bench_slider_move(
+        &mut self,
+        slider: SliderKey,
+        value: f32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.apply_slider(slider, value, window, cx);
     }
 
@@ -1812,6 +1911,18 @@ impl EditorWindow {
                 .as_ref()
                 .and_then(|timeline| timeline.text_segments.get(index))
                 .and_then(|segment| segment.gradient_color.clone()),
+            ColorTarget::ShapeStroke(index) => self
+                .project
+                .timeline
+                .as_ref()
+                .and_then(|timeline| timeline.shape_segments.get(index))
+                .map(|segment| segment.stroke_color.clone()),
+            ColorTarget::ShapeFill(index) => self
+                .project
+                .timeline
+                .as_ref()
+                .and_then(|timeline| timeline.shape_segments.get(index))
+                .map(|segment| segment.fill_color.clone()),
             _ => None,
         }
     }
@@ -1959,6 +2070,24 @@ impl EditorWindow {
                     true
                 })
             }
+            ColorTarget::ShapeStroke(index) => {
+                self.edit_shape_segment("shape-stroke-color", index, window, cx, move |segment| {
+                    if segment.stroke_color == hex {
+                        return false;
+                    }
+                    segment.stroke_color = hex;
+                    true
+                })
+            }
+            ColorTarget::ShapeFill(index) => {
+                self.edit_shape_segment("shape-fill-color", index, window, cx, move |segment| {
+                    if segment.fill_color == hex {
+                        return false;
+                    }
+                    segment.fill_color = hex;
+                    true
+                })
+            }
             _ => {}
         }
     }
@@ -2023,11 +2152,10 @@ const WALLPAPER_TILE_MAX: u32 = 128;
 
 /// One wallpaper tile, through the persistent cache. The bundled assets are
 /// immutable in practice, so after the first-ever run every theme switch is
-/// eighteen ~3KB JPEG reads instead of eighteen 4000x2500 decodes; the
-/// version (mtime plus length) in the key still invalidates if an app update
-/// ever replaces them.
+/// eighteen ~3KB JPEG reads; the version (mtime plus length) in the key still
+/// invalidates if an app update ever replaces them.
 pub(crate) fn decode_wallpaper_thumbnail(id: &str) -> Option<Arc<RenderImage>> {
-    let path = wallpaper_path(id)?;
+    let path = wallpaper_tile_source(wallpaper_path(id)?);
     // Ids are catalogue paths ("macOS/tahoe-dusk-min"); flattened so the key
     // stays a file name rather than a subdirectory.
     let slot = library::CacheSlot::keyed(
@@ -2049,14 +2177,52 @@ pub(crate) fn decode_wallpaper_thumbnail(id: &str) -> Option<Arc<RenderImage>> {
     Some(library::rgba_to_render_image(rgba))
 }
 
+/// The 256px `-thumbnail.jpg` that `scripts/generate-background-thumbnails.mjs`
+/// writes beside each wallpaper, which the Tauri editor's tiles also use.
+/// Decoding the full wallpaper instead allocates its progressive coefficients
+/// at full resolution (~20MB per 4000x2500 image), and macOS keeps those freed
+/// buffers resident for the life of the process.
+fn wallpaper_tile_source(wallpaper: PathBuf) -> PathBuf {
+    let thumbnail = wallpaper
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .map(|stem| wallpaper.with_file_name(format!("{stem}-thumbnail.jpg")));
+    match thumbnail {
+        Some(thumbnail) if thumbnail.is_file() => thumbnail,
+        _ => wallpaper,
+    }
+}
+
+/// The `image` crate cannot read the HEIC wallpapers macOS ships, not even
+/// their size, so `sips` would save them uncapped.
+#[cfg(target_os = "macos")]
+fn write_heif_background_snapshot(source: &Path, output: &Path) -> Result<(), String> {
+    let bytes = std::fs::read(source).map_err(|error| error.to_string())?;
+    let image = crate::image_open::decode_heif_within(&bytes, DESKTOP_BACKGROUND_MAX_DIMENSION)
+        .map_err(|error| error.to_string())?;
+    let jpeg =
+        cap_gpui_kernels::codec::encode_jpeg_rgba_as_rgb(&image, DESKTOP_BACKGROUND_JPEG_QUALITY)
+            .map_err(|error| error.to_string())?;
+    std::fs::write(output, jpeg).map_err(|error| error.to_string())
+}
+
 /// `write_desktop_background_snapshot` (`recording.rs:437-522`): `sips` first,
 /// the `image` crate as the fallback, capping the longest side at 2560 and
-/// re-encoding to JPEG at quality 82. The `sips` path matters -- macOS ships
-/// HEIC wallpapers the `image` crate cannot decode.
+/// re-encoding to JPEG at quality 82. HEIC goes through
+/// [`write_heif_background_snapshot`] instead.
 fn write_desktop_background_snapshot(source: &Path, output: &Path) -> Result<(), String> {
     #[cfg(target_os = "macos")]
     {
-        let needs_downscale = image::image_dimensions(source).is_ok_and(|(width, height)| {
+        let dimensions = image::image_dimensions(source);
+        if dimensions.is_err() {
+            match write_heif_background_snapshot(source, output) {
+                Ok(()) => return Ok(()),
+                Err(error) => {
+                    tracing::debug!("desktop background not read as HEIC, trying sips: {error}")
+                }
+            }
+        }
+        let needs_downscale = dimensions.is_ok_and(|(width, height)| {
             width > DESKTOP_BACKGROUND_MAX_DIMENSION || height > DESKTOP_BACKGROUND_MAX_DIMENSION
         });
 
@@ -2102,7 +2268,7 @@ fn write_desktop_background_snapshot(source: &Path, output: &Path) -> Result<(),
 }
 
 /// `import_current_desktop_background` (`recording.rs:181-224`).
-fn import_desktop_background(project_path: &Path) -> Result<PathBuf, String> {
+pub(crate) fn import_desktop_background(project_path: &Path) -> Result<PathBuf, String> {
     let source = crate::platform::desktop_picture_path()
         .ok_or_else(|| "Current desktop background path not found".to_string())?;
     import_desktop_background_from_source(project_path, &source)
@@ -2192,8 +2358,9 @@ impl EditorWindow {
                 .background_executor()
                 .spawn(async move { stored_desktop_background(&path) })
                 .await;
-            this.update(cx, |this, cx| {
+            this.update_in(cx, |this, window, cx| {
                 this.sidebar.desktop_background = stored;
+                this.ensure_preview(window, cx);
                 cx.notify();
             })
             .ok();
@@ -2218,7 +2385,37 @@ impl EditorWindow {
         if wanted.is_empty() {
             return;
         }
-        self.sidebar.wallpaper_task = Some(cx.spawn_in(window, async move |this, cx| {
+        self.sidebar.wallpaper_task = Some(Self::decode_wallpapers(wanted, window, cx));
+    }
+
+    /// The wallpaper thumbnails the looks gallery shows, decoded off the
+    /// render path into the grid's cache, so the Presets menu opens without
+    /// a decode and each thumbnail is uploaded once.
+    pub(crate) fn ensure_look_wallpapers(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let wanted: Vec<&'static str> = crate::looks::LOOKS
+            .iter()
+            .filter_map(|look| match look.background {
+                crate::looks::LookBackground::Wallpaper(id) => Some(id),
+                _ => None,
+            })
+            .filter(|id| !self.sidebar.wallpapers.contains_key(id))
+            .collect();
+        if wanted.is_empty() {
+            return;
+        }
+        self.sidebar.look_wallpaper_task = Some(Self::decode_wallpapers(wanted, window, cx));
+    }
+
+    pub(crate) fn wallpaper_thumbnail(&self, id: &str) -> Option<Arc<RenderImage>> {
+        self.sidebar.wallpapers.get(id).cloned()
+    }
+
+    fn decode_wallpapers(
+        wanted: Vec<&'static str>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::Task<()> {
+        cx.spawn_in(window, async move |this, cx| {
             let (_decodes, results) =
                 library::spawn_decode_pool_limited(cx.background_executor(), wanted, 2, |id| {
                     decode_wallpaper_thumbnail(id).map(|image| (id, image))
@@ -2229,7 +2426,7 @@ impl EditorWindow {
                 if this
                     .update(cx, |this, cx| {
                         for (id, image) in batch {
-                            this.sidebar.wallpapers.insert(id, image);
+                            this.sidebar.wallpapers.entry(id).or_insert(image);
                         }
                         cx.notify();
                     })
@@ -2238,7 +2435,7 @@ impl EditorWindow {
                     return;
                 }
             }
-        }));
+        })
     }
 
     /// The `h-48` preview the image and desktop panes show, decoded off the
@@ -2318,7 +2515,7 @@ impl EditorWindow {
                 changed = true;
             }
             if from_none && background.rounding == 0. {
-                background.rounding = DEFAULT_BACKGROUND_ROUNDING;
+                background.rounding = default_background_rounding(background.padding_mode);
                 changed = true;
             }
             changed
@@ -2361,6 +2558,9 @@ impl EditorWindow {
         // Batched with the source write below, exactly as the source's
         // `batch()` around `ensureBackgroundPresentation` + `setProject` is.
         self.ensure_background_presentation(from_none);
+        let fallback_wallpaper = (tab == SourceTab::Wallpaper)
+            .then(|| default_wallpaper(BACKGROUND_THEMES[self.sidebar.wallpaper_theme].0))
+            .flatten();
         self.edit_background(
             "source",
             |project| {
@@ -2375,7 +2575,7 @@ impl EditorWindow {
                     SourceTab::Color => BackgroundSource::Color {
                         value: match source {
                             BackgroundSource::Color { value, .. } => *value,
-                            _ => DEFAULT_GRADIENT_FROM,
+                            _ => DEFAULT_COLOR,
                         },
                         alpha: 255,
                     },
@@ -2394,7 +2594,7 @@ impl EditorWindow {
                         _ => BackgroundSource::Gradient {
                             from: DEFAULT_GRADIENT_FROM,
                             to: DEFAULT_GRADIENT_TO,
-                            angle: 90,
+                            angle: DEFAULT_GRADIENT_ANGLE,
                             noise_intensity: None,
                             noise_scale: None,
                             animated: None,
@@ -2405,12 +2605,12 @@ impl EditorWindow {
                     // desktop picture's, which belongs to the other tab.
                     _ => BackgroundSource::Wallpaper {
                         path: match source {
-                            BackgroundSource::Wallpaper { path }
-                                if !is_current_desktop_background_path(path.as_deref()) =>
+                            BackgroundSource::Wallpaper { path: Some(path) }
+                                if !is_current_desktop_background_path(Some(path)) =>
                             {
-                                path.clone()
+                                Some(path.clone())
                             }
-                            _ => None,
+                            _ => fallback_wallpaper.clone(),
                         },
                     },
                 };
@@ -2437,7 +2637,10 @@ impl EditorWindow {
         self.sidebar.picker_task = Some(cx.spawn_in(window, async move |this, cx| {
             #[cfg(target_os = "linux")]
             let picked = crate::platform::open_file_panel_async(
-                &[("Image", &BACKGROUND_IMAGE_EXTENSIONS[..])],
+                &[(
+                    tr::editor::sidebar::source::image(),
+                    &BACKGROUND_IMAGE_EXTENSIONS[..],
+                )],
                 None,
                 cx,
             )
@@ -2516,11 +2719,16 @@ impl EditorWindow {
     }
 
     /// `importDesktopBackground` (`:2033-2052`).
-    pub(crate) fn import_desktop_background(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn import_desktop_background(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.sidebar.importing_desktop {
             return;
         }
         self.sidebar.importing_desktop = true;
+        crate::library::release_fresh_blank(&self.project_path, cx);
         let project_path = self.project_path.clone();
         let from_none = is_none_background(&self.style_control_project());
         let style_target = self.sidebar.style_target;
@@ -2550,7 +2758,7 @@ impl EditorWindow {
                         tracing::error!("couldn't import your desktop wallpaper: {error}");
                         cx.spawn(async move |_, _| {
                             crate::platform::alert_dialog(
-                                "Couldn't import your desktop wallpaper",
+                                tr::editor::sidebar::desktop_import_failed(),
                                 &error,
                             );
                         })
@@ -2571,93 +2779,87 @@ impl EditorWindow {
 
 /// The sidebar card's inner content width: 416 minus its 1px borders minus the
 /// panel's `p-4`. Fixed, because the column is `w-104 min-w-104 flex-none`.
-const CONTENT_WIDTH: f32 = 416. - 2. - 32.;
-/// Six 34px-tall tiles across the pane.
-const WALLPAPER_COLUMNS: f32 = 6.;
-const WALLPAPER_GAP: f32 = 6.;
-const WALLPAPER_TILE_HEIGHT: f32 = 34.;
+const SIDEBAR_INSET: f32 = 20.;
+const CONTENT_WIDTH: f32 = 416. - 2. - SIDEBAR_INSET * 2.;
+const WALLPAPER_COLUMNS: f32 = 4.;
+const WALLPAPER_GAP: f32 = 8.;
+const WALLPAPER_TILE_HEIGHT: f32 = 50.;
 /// The gradient preview: `h-28` over the panel's full content width.
 const GRADIENT_PREVIEW_WIDTH: f32 = CONTENT_WIDTH;
 const GRADIENT_PREVIEW_HEIGHT: f32 = 112.;
 
 impl EditorWindow {
-    pub(crate) fn render_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    /// The tab rail, drawn by its own section above [`Self::render_sidebar`].
+    pub(crate) fn render_sidebar_rail(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = self.theme;
-        let summary = self.summary();
-        let selection = self.sidebar_selection().cloned();
+        let selection = self.sidebar_selection();
         let selected_tab = self.sidebar.tab;
 
-        // The two data-driven disabled states (`:602-604`, `:610`).
         let items = SidebarTab::ALL
             .into_iter()
             .map(|tab| {
-                let disabled = match tab {
-                    SidebarTab::Camera => !summary.is_some_and(|summary| summary.has_camera),
-                    SidebarTab::Cursor => !summary.is_some_and(|summary| summary.has_cursor_data),
-                    _ => false,
-                };
+                // Camera and Cursor stay reachable without their data; the tab
+                // explains what is missing, or offers a picture in place of a
+                // camera, instead of refusing the click.
+                let disabled = false;
                 // While a selection panel is up the rail shows no selected
                 // item at all: `KTabs`'s value is forced to `undefined` and
                 // the indicator is hidden (`:586-592, 667-677`).
                 ui::TabRailItem::new(
                     tab.icon(),
-                    tab.label(),
+                    tab.title(),
                     selection.is_none() && tab == selected_tab,
                     disabled,
                 )
             })
             .collect();
 
-        let rail = ui::TabRail::editor(&theme, "sidebar-tabs", self.panel_bg(), items)
+        ui::TabRail::editor(&theme, "sidebar-tabs", self.panel_bg(), items)
             .height(px(crate::editor_window::SIDEBAR_TAB_BAR_HEIGHT))
             .on_select(cx.listener(|this, index: &usize, window, cx| {
                 this.select_sidebar_tab(*index, window, cx);
-            }));
+            }))
+    }
 
-        div()
-            .w(px(crate::editor_window::SIDEBAR_WIDTH))
-            .h_full()
-            .flex()
-            .flex_col()
-            .flex_none()
-            .min_h_0()
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .min_h_0()
-                    .h_full()
-                    .overflow_hidden()
-                    .rounded(px(12.))
-                    .bg(self.panel_bg())
-                    .border_1()
-                    .border_color(self.card_line())
-                    .shadow(theme.editor.card_shadow())
-                    .child(rail)
-                    .children(self.sidebar.image_import_error.as_ref().map(|error| {
-                        div()
-                            .p(px(12.))
-                            .text_size(px(12.))
-                            .text_color(Hsla::from(theme.editor.text_1))
-                            .child(error.clone())
-                    }))
-                    .children(
-                        self.sidebar
-                            .picking_image
-                            .then(|| div().p(px(12.)).child("Importing image…")),
-                    )
-                    .child(if let Some((index, group)) = self.sidebar.style_target {
-                        self.render_style_group(index, group, cx)
-                    } else if self.audio_picker.is_some() {
-                        self.render_audio_library(cx)
-                    } else {
-                        match selection {
-                            Some(selection) => self.render_selection_panel(&selection, cx),
-                            None => self.render_tab_body(cx),
-                        }
-                    }),
-            )
+    pub(crate) fn render_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = self.theme;
+        let selection = self.sidebar_selection().cloned();
+
+        // The panel card around it, and the switcher and the rail above it,
+        // are the root's (`crate::editor_side_panel`).
+        div().size_full().flex().flex_col().min_h_0().child(
+            div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_h_0()
+                .h_full()
+                .overflow_hidden()
+                .children(self.sidebar.image_import_error.as_ref().map(|error| {
+                    div()
+                        .p(px(12.))
+                        .text_size(px(12.))
+                        .text_color(Hsla::from(theme.editor.text_1))
+                        .child(error.clone())
+                }))
+                .children(self.sidebar.picking_image.then(|| {
+                    div()
+                        .p(px(12.))
+                        .child(tr::editor::sidebar::importing_image())
+                }))
+                .child(if let Some((index, group)) = self.sidebar.style_target {
+                    self.render_style_group(index, group, cx)
+                } else if self.audio_picker.is_some() {
+                    self.render_audio_library(cx)
+                } else if self.key_prompt.is_some() {
+                    self.render_key_prompt(cx)
+                } else {
+                    match selection {
+                        Some(selection) => self.render_selection_panel(&selection, cx),
+                        None => self.render_tab_body(cx),
+                    }
+                }),
+        )
     }
 
     /// The scroll region (`:679-692`): `custom-scroll overflow-x-hidden
@@ -2665,7 +2867,16 @@ impl EditorWindow {
     /// own `flex flex-col gap-6 p-4` inside it.
     fn render_tab_body(&self, cx: &mut Context<Self>) -> AnyElement {
         let content: AnyElement = match self.sidebar.tab {
-            SidebarTab::Background => self.render_background_tab(cx).into_any_element(),
+            SidebarTab::Background => match self.render_audio_visuals_card(cx) {
+                Some(visuals) => div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(14.))
+                    .child(visuals)
+                    .child(self.render_background_tab(cx))
+                    .into_any_element(),
+                None => self.render_background_tab(cx).into_any_element(),
+            },
             SidebarTab::Camera => self.render_camera_tab(cx),
             SidebarTab::Audio => self.render_audio_tab(cx),
             SidebarTab::Cursor => self.render_cursor_tab(cx),
@@ -2673,8 +2884,13 @@ impl EditorWindow {
             SidebarTab::Captions => self.render_captions_tab(cx),
         };
 
-        // Block, not a flex column: its one child lays out the same, without
-        // the extra layout pass a flex column spends sizing it on every rebuild.
+        let scroll = self.sidebar.scroll.clone();
+        let fade = self.panel_bg();
+
+        // Block, not flex columns, for the scroll region and its padding: each
+        // holds one child, which lays out the same, and a flex column sizes an
+        // auto-height child in a pass of its own before laying it out, which
+        // every flex column inside the tab then repeats on each rebuild.
         div()
             .id("sidebar-scroll")
             .block()
@@ -2686,14 +2902,18 @@ impl EditorWindow {
             .text_size(px(13.))
             .child(
                 div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(14.))
-                    .pt(px(14.))
-                    .px(px(16.))
-                    .pb(px(16.))
+                    .block()
+                    .pt(px(SIDEBAR_SCROLL_PADDING_TOP))
+                    .px(px(SIDEBAR_INSET))
+                    .pb(px(SIDEBAR_SCROLL_PADDING_BOTTOM))
                     .child(content),
             )
+            .child(scroll_edge_fade_layer(
+                scroll,
+                gpui::point(px(0.), px(0.)),
+                (SIDEBAR_SCROLL_PADDING_TOP, SIDEBAR_SCROLL_PADDING_BOTTOM),
+                fade,
+            ))
             .into_any_element()
     }
 
@@ -2711,6 +2931,152 @@ impl EditorWindow {
     }
 }
 
+/// The longest the Caption Style jump keeps following the Style block, in
+/// frames, while the model status above it is still filling in.
+const CAPTION_STYLE_SETTLE_FRAMES: u32 = 90;
+
+/// Scroll the sidebar so the Captions tab's Style block sits at the top, and
+/// keep it there frame by frame until the block has held still for a few
+/// frames: the rows above it can still be growing when the tab first draws.
+fn settle_caption_style_scroll(
+    top: std::rc::Rc<std::cell::Cell<Option<Pixels>>>,
+    scroll: gpui::ScrollHandle,
+    last: Option<Pixels>,
+    still: u32,
+    frames_left: u32,
+    window: &mut Window,
+) {
+    window.on_next_frame(move |window, _| {
+        let mut last = last;
+        let mut still = still;
+        if let Some(drawn_top) = top.get() {
+            let offset = scroll.offset();
+            let content_top = drawn_top - offset.y;
+            // Leave the title the breathing room the tab's first section gets.
+            let target = (scroll.bounds().top() + px(SIDEBAR_SCROLL_PADDING_TOP) - content_top)
+                .max(-scroll.max_offset().y)
+                .min(px(0.));
+            if (offset.y - target).abs() > px(0.5) {
+                scroll.set_offset(gpui::point(px(0.), target));
+            }
+            still = if last == Some(content_top) {
+                still + 1
+            } else {
+                0
+            };
+            last = Some(content_top);
+        }
+        if still < 4 && frames_left > 0 {
+            window.refresh();
+            settle_caption_style_scroll(top, scroll, last, still, frames_left - 1, window);
+        }
+    });
+}
+
+const SIDEBAR_SCROLL_PADDING_TOP: f32 = 18.;
+const SIDEBAR_SCROLL_PADDING_BOTTOM: f32 = 20.;
+
+pub(crate) const SCROLL_FADE_HEIGHT: f32 = 24.;
+
+/// How far content has to run past an edge before that edge fades: the
+/// scroll's own extent is rounded, so less than this is at the edge.
+const SCROLL_FADE_EPSILON: f32 = 0.5;
+
+/// How strongly the top and bottom edges of a scroll region fade, `scrolled`
+/// into content it can scroll `max` through: not at all at an edge with
+/// nothing past it, rising to full over the fade's own height, so a fade
+/// arrives with the content it covers and never all at once.
+fn scroll_edge_fades(scrolled: f32, max: f32) -> (f32, f32) {
+    let strength = |hidden: f32| {
+        if hidden > SCROLL_FADE_EPSILON {
+            (hidden / SCROLL_FADE_HEIGHT).min(1.)
+        } else {
+            0.
+        }
+    };
+    (strength(scrolled), strength(max - scrolled))
+}
+
+/// [`scroll_edge_fades`] for a scroll region that pads its content above and
+/// below by `padding`: scrolling through that padding hides none of the
+/// content, so an edge fades only once the content itself runs past it, and a
+/// heading or a last control resting at an edge keeps its full strength.
+pub(crate) fn padded_scroll_edge_fades(scrolled: f32, max: f32, padding: (f32, f32)) -> (f32, f32) {
+    let (above, below) = padding;
+    scroll_edge_fades(scrolled - above, max - above - below)
+}
+
+/// The fades of a scroll region of the sidebar card, as a child of that
+/// region. Painted, not built: the scroll's own repaint reads the handle
+/// after this frame's clamp, so the fades follow the offset with no rebuild
+/// of their own. It sits on the content's own corner (`content_origin`, the
+/// region's left and top padding) and is sized to nothing, so the scrolled
+/// extent is unchanged, and it has no hitbox, so clicks and the wheel pass
+/// through.
+pub(crate) fn scroll_edge_fade_layer(
+    scroll: gpui::ScrollHandle,
+    content_origin: gpui::Point<Pixels>,
+    padding: (f32, f32),
+    color: Hsla,
+) -> impl IntoElement {
+    canvas(
+        |_, _, _| (),
+        move |_, _, window, _| paint_scroll_edge_fades(&scroll, padding, color, window),
+    )
+    .absolute()
+    .left(content_origin.x)
+    .top(content_origin.y)
+    .size_0()
+}
+
+/// The sidebar's scroll regions meet the card's bottom edge, so the bottom
+/// fade takes the card's inner corners; the top one sits under the tab rail.
+fn paint_scroll_edge_fades(
+    scroll: &gpui::ScrollHandle,
+    padding: (f32, f32),
+    color: Hsla,
+    window: &mut Window,
+) {
+    let bounds = scroll.bounds();
+    let (top, bottom) = padded_scroll_edge_fades(
+        f32::from(-scroll.offset().y),
+        f32::from(scroll.max_offset().y),
+        padding,
+    );
+    let size = gpui::size(bounds.size.width, px(SCROLL_FADE_HEIGHT));
+    if top > 0. {
+        window.paint_quad(gpui::fill(
+            Bounds::new(bounds.origin, size),
+            linear_gradient(
+                180.,
+                linear_color_stop(color.opacity(top), 0.),
+                linear_color_stop(color.opacity(0.), 1.),
+            ),
+        ));
+    }
+    if bottom > 0. {
+        let radius = px(crate::theme::EDITOR_CARD_RADIUS - 1.);
+        window.paint_quad(
+            gpui::fill(
+                Bounds::new(
+                    gpui::point(bounds.left(), bounds.bottom() - size.height),
+                    size,
+                ),
+                linear_gradient(
+                    180.,
+                    linear_color_stop(color.opacity(0.), 0.),
+                    linear_color_stop(color.opacity(bottom), 1.),
+                ),
+            )
+            .corner_radii(gpui::Corners {
+                bottom_left: radius,
+                bottom_right: radius,
+                ..Default::default()
+            }),
+        );
+    }
+}
+
 // ---------------------------------------------------------------------------
 // The Background tab
 // ---------------------------------------------------------------------------
@@ -2725,26 +3091,28 @@ impl EditorWindow {
         div()
             .flex()
             .flex_col()
-            .gap(px(14.))
+            .gap(px(20.))
             .child(self.render_source_field(cx))
             .child(dashed_divider(Hsla::from(theme.editor.line)))
             .child(
-                ui::Field::section(&theme, "Layout").child(
+                ui::Field::section(&theme, tr::editor::sidebar::layout::title()).child(
                     div()
                         .flex()
                         .flex_col()
                         .child(self.slider_field(
-                            "Background Blur",
+                            tr::editor::sidebar::layout::background_blur(),
                             SliderKey::Bg(BgSlider::Blur),
                             "%",
                             cx,
                         ))
                         .child(self.slider_field(
-                            "Padding",
+                            tr::editor::sidebar::layout::padding(),
                             SliderKey::Bg(BgSlider::Padding),
                             "%",
                             cx,
                         ))
+                        // A select row keeps the same space below it as a slider.
+                        .child(div().mb(px(10.)).child(self.render_padding_mode(cx)))
                         // The custom screen position row, shown only once the
                         // display has been dragged on the canvas (`:2656-2667`).
                         .children(background.display_position.map(|_| {
@@ -2756,14 +3124,16 @@ impl EditorWindow {
                                 .h(px(34.))
                                 .child(
                                     div()
+                                        .min_w_0()
+                                        .truncate()
                                         .text_size(px(12.))
                                         .text_color(Hsla::from(theme.editor.text_2))
-                                        .child("Custom screen position (dragged on canvas)"),
+                                        .child(tr::editor::sidebar::layout::custom_position()),
                                 )
                                 .child(section_action(
                                     &theme,
                                     "reset-display-position",
-                                    "Reset",
+                                    tr::common::reset(),
                                     None,
                                     false,
                                     cx.listener(|this, _, window, cx| {
@@ -2781,15 +3151,15 @@ impl EditorWindow {
                                 .into_any_element()
                         }))
                         .child(self.slider_field(
-                            "Rounded Corners",
+                            tr::editor::sidebar::layout::rounded_corners(),
                             SliderKey::Bg(BgSlider::Rounding),
                             "%",
                             cx,
                         ))
-                        .child(self.render_corner_style(cx))
+                        .child(div().mb(px(10.)).child(self.render_corner_style(cx)))
                         .children(self.sidebar.style_target.is_none().then(|| {
                             self.slider_field(
-                                "Motion Blur",
+                                tr::editor::sidebar::layout::motion_blur(),
                                 SliderKey::Bg(BgSlider::MotionBlur),
                                 "x100%",
                                 cx,
@@ -2819,12 +3189,7 @@ impl EditorWindow {
         let theme = self.theme;
         let tab = self.sidebar.source_tab;
 
-        let options = SourceTab::PICKER
-            .into_iter()
-            .map(|item| ui::SegmentOption::new(item.label(), tab == item))
-            .collect();
-
-        ui::Field::section(&theme, "Background")
+        ui::Field::section(&theme, tr::editor::sidebar::background::title())
             .value(section_action(
                 &theme,
                 "source-none",
@@ -2836,16 +3201,23 @@ impl EditorWindow {
                 }),
             ))
             .child(
-                ui::SegmentedControl::editor(&theme, "background-source", options)
-                    .stretch()
-                    .item_height(px(26.))
-                    .item_padding(px(4.), px(0.))
-                    .text_size(px(11.5))
-                    .on_select(cx.listener(|this, index: &usize, window, cx| {
-                        if let Some(item) = ui::option_at(&SourceTab::PICKER, *index) {
-                            this.select_source_tab(item, window, cx);
-                        }
-                    })),
+                ui::SegmentedControl::editor(
+                    &theme,
+                    "background-source",
+                    SourceTab::PICKER
+                        .into_iter()
+                        .map(|item| ui::SegmentOption::new(item.label(), tab == item))
+                        .collect(),
+                )
+                .fill()
+                .item_height(px(28.))
+                .item_padding(px(8.), px(0.))
+                .tab_stops()
+                .on_select(cx.listener(|this, index: &usize, window, cx| {
+                    if let Some(item) = ui::option_at(&SourceTab::PICKER, *index) {
+                        this.select_source_tab(item, window, cx);
+                    }
+                })),
             )
             .child(match tab {
                 SourceTab::Desktop => self.render_desktop_pane(cx).into_any_element(),
@@ -2875,9 +3247,9 @@ impl EditorWindow {
         let theme = self.theme;
         let importing = self.sidebar.importing_desktop;
         let label = if importing {
-            "Importing..."
+            tr::editor::sidebar::desktop::importing()
         } else {
-            "Import desktop background"
+            tr::editor::sidebar::desktop::import()
         };
 
         match self.sidebar.desktop_background.clone() {
@@ -2902,7 +3274,7 @@ impl EditorWindow {
                     div()
                         .text_size(px(13.))
                         .text_color(Hsla::from(theme.editor.text_1))
-                        .child("Use the wallpaper from your desktop"),
+                        .child(tr::editor::sidebar::desktop::prompt()),
                 )
                 .child(
                     ui::EditorButton::plain(&theme, "import-desktop")
@@ -2930,6 +3302,7 @@ impl EditorWindow {
                         div()
                             .id("desktop-preview")
                             .relative()
+                            .flex()
                             .overflow_hidden()
                             .w_full()
                             // `h-48`
@@ -2964,9 +3337,9 @@ impl EditorWindow {
                                 .left_icon("icons/monitor-outline.svg")
                                 .icon_size(px(16.))
                                 .label(if importing {
-                                    "Importing..."
+                                    tr::editor::sidebar::desktop::importing()
                                 } else {
-                                    "Re-import"
+                                    tr::editor::sidebar::desktop::reimport()
                                 })
                                 .disabled(importing)
                                 .on_click(cx.listener(|this, _, window, cx| {
@@ -3012,36 +3385,33 @@ impl EditorWindow {
                     .flex()
                     .flex_row()
                     .items_center()
-                    .gap(px(4.))
-                    .mb(px(10.))
-                    .text_size(px(12.))
+                    .gap(px(16.))
+                    .mb(px(12.))
+                    .text_size(px(12.5))
                     .overflow_x_scroll()
                     .children(
                         BACKGROUND_THEMES
                             .iter()
                             .enumerate()
-                            .map(|(index, (_, label))| {
+                            .map(|(index, (id, _))| {
                                 let selected = index == selected_theme;
                                 div()
                                     .id(SharedString::from(format!("wallpaper-theme-{index}")))
                                     .flex()
-                                    .flex_1()
-                                    .justify_center()
+                                    .flex_none()
                                     .items_center()
-                                    .h(px(24.))
-                                    .px(px(8.))
-                                    .rounded(px(6.))
-                                    .font_weight(FontWeight::MEDIUM)
+                                    .h(px(22.))
                                     .when(selected, |this| {
-                                        this.bg(Hsla::from(theme.editor.ctl_hover))
-                                            .text_color(Hsla::from(theme.editor.text_1))
+                                        this.text_color(Hsla::from(theme.editor.text_1))
                                     })
                                     .when(!selected, |this| {
-                                        this.text_color(Hsla::from(theme.editor.text_2))
+                                        this.text_color(Hsla::from(theme.editor.text_3))
                                             .cursor_pointer()
-                                            .hover(|this| this.bg(Hsla::from(theme.editor.ctl)))
+                                            .hover(|this| {
+                                                this.text_color(Hsla::from(theme.editor.text_2))
+                                            })
                                     })
-                                    .child(*label)
+                                    .child(background_theme_label(id))
                                     .on_click(cx.listener(move |this, _, window, cx| {
                                         this.sidebar.wallpaper_theme = index;
                                         this.ensure_wallpapers(window, cx);
@@ -3063,13 +3433,23 @@ impl EditorWindow {
                             .id(SharedString::from(format!("wallpaper-{id}")))
                             .w(px(cell))
                             .h(px(WALLPAPER_TILE_HEIGHT + 2. * (RING_WIDTH + RING_GAP)))
-                            .rounded(px(8.))
+                            .rounded(px(12.))
                             .cursor_pointer()
                             .selection_ring(self.panel_bg(), theme.editor.accent, selected)
+                            .when(!selected, |this| {
+                                this.hover(|this| {
+                                    this.border_color(Hsla::from(theme.editor.line_strong))
+                                })
+                            })
                             .child(
+                                // Flex, not block: block layout grows an image
+                                // to its aspect ratio, so a square picture ran
+                                // past the tile and lost its bottom corners.
                                 div()
+                                    .relative()
+                                    .flex()
                                     .size_full()
-                                    .rounded(px(6.))
+                                    .rounded(px(8.))
                                     .overflow_hidden()
                                     .bg(Hsla::from(theme.editor.ctl_hover))
                                     .children(image.map(|image| {
@@ -3079,8 +3459,15 @@ impl EditorWindow {
                                         img(image)
                                             .size_full()
                                             .object_fit(gpui::ObjectFit::Cover)
-                                            .rounded(px(6.))
-                                    })),
+                                            .rounded(px(8.))
+                                    }))
+                                    .child(
+                                        div()
+                                            .absolute()
+                                            .inset_0()
+                                            .rounded(px(8.))
+                                            .shadow(theme.editor.trough_ring()),
+                                    ),
                             )
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 let Some(path) = wallpaper_path(id) else {
@@ -3134,7 +3521,7 @@ impl EditorWindow {
                 .child(
                     div()
                         .text_color(Hsla::from(theme.editor.text_1))
-                        .child("Click to select or drag and drop image"),
+                        .child(tr::editor::sidebar::image::prompt()),
                 )
                 .on_click(cx.listener(|this, _, window, cx| {
                     this.pick_background_image(window, cx);
@@ -3142,6 +3529,7 @@ impl EditorWindow {
                 .into_any_element(),
             Some(path) => div()
                 .relative()
+                .flex()
                 .w_full()
                 .h(px(192.))
                 .rounded(px(6.))
@@ -3229,7 +3617,13 @@ impl EditorWindow {
                                         // (`:6500`): an 8px `#a0a0a0` checker.
                                         this.bg(gpui::checkerboard(gpui::rgb(0xa0a0a0), 8.))
                                     })
-                                    .when(!transparent, |this| this.bg(color_to_hsla(color))),
+                                    .when(!transparent, |this| {
+                                        // A hairline of its own, darker shade so
+                                        // white still reads on a white panel.
+                                        this.bg(color_to_hsla(color))
+                                            .border_1()
+                                            .border_color(preview_border_color(color).opacity(0.5))
+                                    }),
                             )
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.edit_background(
@@ -3332,7 +3726,7 @@ impl EditorWindow {
             _ => (
                 DEFAULT_GRADIENT_FROM,
                 DEFAULT_GRADIENT_TO,
-                90.,
+                f32::from(DEFAULT_GRADIENT_ANGLE),
                 0.,
                 DEFAULT_NOISE_SCALE,
             ),
@@ -3378,67 +3772,44 @@ impl EditorWindow {
                     .items_end()
                     .child(self.render_gradient_stop(
                         "gradient-from",
-                        "From",
+                        tr::editor::sidebar::gradient::from(),
                         ColorTarget::GradientFrom,
                         from,
                         cx,
                     ))
                     .child(self.render_gradient_stop(
                         "gradient-to",
-                        "To",
+                        tr::editor::sidebar::gradient::to(),
                         ColorTarget::GradientTo,
                         to,
                         cx,
-                    )),
-            )
-            .child(dashed_divider(Hsla::from(theme.editor.line)))
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .child(self.slider_field(
-                        "Angle",
-                        SliderKey::Bg(BgSlider::GradientAngle),
-                        "deg",
-                        cx,
                     ))
-                    .child(self.slider_field(
-                        "Noise",
-                        SliderKey::Bg(BgSlider::GradientNoise),
-                        "%",
-                        cx,
-                    ))
-                    // Grain Scale appears only while noise is on (`:204-221`).
-                    .children((noise > 0.).then(|| {
-                        self.slider_field(
-                            "Grain Scale",
-                            SliderKey::Bg(BgSlider::GradientGrain),
-                            "%",
-                            cx,
-                        )
-                        .into_any_element()
-                    })),
-            )
-            .child(dashed_divider(Hsla::from(theme.editor.line)))
-            // Randomize, then the 18 presets -- which rotate live with the
-            // angle, because each swatch draws the same gradient the preview
-            // does (`:255-282`).
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .flex_wrap()
-                    .gap(px(8.))
                     .child(
                         div()
                             .id("gradient-randomize")
+                            .debug_selector(|| "gradient-randomize".into())
+                            .role(gpui::Role::Button)
+                            .aria_label(tr::editor::sidebar::animated_gradient::randomize())
+                            .tab_index(0)
+                            .flex_none()
                             .flex()
                             .items_center()
                             .justify_center()
                             .size(px(32.))
                             .rounded(px(8.))
                             .bg(Hsla::from(theme.editor.ctl))
-                            .border_dashed_1(Hsla::from(theme.editor.line_strong))
+                            .border_1()
+                            .border_color(Hsla::from(theme.editor.line))
+                            .hover(|style| style.bg(Hsla::from(theme.editor.ctl_hover)))
+                            .active(|style| style.bg(Hsla::from(theme.editor.ctl_active)))
+                            .tooltip_show_delay(ui::TOOLTIP_SHOW_DELAY)
+                            .tooltip(move |_, cx| {
+                                ui::Tooltip::new(
+                                    &theme,
+                                    tr::editor::sidebar::animated_gradient::randomize(),
+                                )
+                                .view(cx)
+                            })
                             .text_color(Hsla::from(theme.editor.text_3))
                             .cursor_pointer()
                             .child(
@@ -3483,20 +3854,61 @@ impl EditorWindow {
                                     cx,
                                 );
                             })),
-                    )
-                    .children(GRADIENT_PRESETS.iter().enumerate().map(
-                        |(index, (preset_from, preset_to))| {
+                    ),
+            )
+            .child(dashed_divider(Hsla::from(theme.editor.line)))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .child(self.slider_field(
+                        tr::editor::sidebar::gradient::angle(),
+                        SliderKey::Bg(BgSlider::GradientAngle),
+                        "deg",
+                        cx,
+                    ))
+                    .child(self.slider_field(
+                        tr::editor::sidebar::gradient::noise(),
+                        SliderKey::Bg(BgSlider::GradientNoise),
+                        "%",
+                        cx,
+                    ))
+                    // Grain Scale appears only while noise is on (`:204-221`).
+                    .children((noise > 0.).then(|| {
+                        self.slider_field(
+                            tr::editor::sidebar::gradient::grain_scale(),
+                            SliderKey::Bg(BgSlider::GradientGrain),
+                            "%",
+                            cx,
+                        )
+                        .into_any_element()
+                    })),
+            )
+            .child(dashed_divider(Hsla::from(theme.editor.line)))
+            .child(
+                div().grid().grid_cols(9).w_full().gap(px(8.)).children(
+                    GRADIENT_PRESETS
+                        .iter()
+                        .enumerate()
+                        .map(|(index, (preset_from, preset_to))| {
                             let (preset_from, preset_to) = (*preset_from, *preset_to);
+                            let selected = preset == Some(index);
                             div()
                                 .id(SharedString::from(format!("gradient-preset-{index}")))
-                                .size(px(32.))
+                                .debug_selector(move || format!("gradient-preset-{index}"))
+                                .role(gpui::Role::Button)
+                                .aria_label(tr::screenshot_output::preset::gradient(index + 1))
+                                .tab_index(0)
+                                .h(px(32.))
+                                .w_full()
                                 .rounded(px(8.))
                                 .cursor_pointer()
-                                .selection_ring(
-                                    self.panel_bg(),
-                                    theme.editor.accent,
-                                    preset == Some(index),
-                                )
+                                .selection_ring(self.panel_bg(), theme.editor.accent, selected)
+                                .when(!selected, |tile| {
+                                    tile.hover(|style| {
+                                        style.border_color(Hsla::from(theme.editor.line_strong))
+                                    })
+                                })
                                 .child(div().size_full().rounded(px(6.)).bg(linear_gradient(
                                     angle,
                                     linear_color_stop(color_to_hsla(preset_from), 0.),
@@ -3519,8 +3931,8 @@ impl EditorWindow {
                                         cx,
                                     );
                                 }))
-                        },
-                    )),
+                        }),
+                ),
             )
     }
 
@@ -3556,16 +3968,55 @@ impl EditorWindow {
         let theme = self.theme;
         let current = self.project.background.rounding_type;
         let label = match current {
-            CornerStyle::Squircle => "Squircle",
-            CornerStyle::Rounded => "Rounded",
+            CornerStyle::Squircle => tr::editor::sidebar::corner::squircle(),
+            CornerStyle::Rounded => tr::editor::sidebar::corner::rounded(),
         };
 
-        ui::Field::inline(&theme, "Corner Style").child(div().w(px(150.)).child(self.menu_select(
-            crate::editor_tabs::SidebarMenu::BackgroundCornerStyle,
-            "corner-style",
-            label,
+        ui::Field::inline(&theme, tr::editor::sidebar::corner::title()).child(
+            div().w(px(150.)).child(self.menu_select(
+                crate::editor_tabs::SidebarMenu::BackgroundCornerStyle,
+                "corner-style",
+                label,
+                cx,
+            )),
+        )
+    }
+
+    fn render_padding_mode(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = self.theme;
+        let label = match self.style_control_project().background.padding_mode {
+            PaddingMode::Even => tr::editor::tabs::padding::even(),
+            PaddingMode::Proportional => tr::editor::tabs::padding::proportional(),
+        };
+
+        ui::Field::inline(&theme, tr::editor::sidebar::layout::padding_style()).child(
+            div().w(px(150.)).child(self.menu_select(
+                crate::editor_tabs::SidebarMenu::BackgroundPaddingMode,
+                "padding-mode",
+                label,
+                cx,
+            )),
+        )
+    }
+
+    pub(crate) fn set_padding_mode(
+        &mut self,
+        mode: PaddingMode,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.edit_background_without_timeline(
+            "padding-mode",
+            move |project| {
+                if project.background.padding_mode == mode {
+                    return false;
+                }
+                project.background.padding_mode = mode;
+                true
+            },
+            window,
             cx,
-        )))
+        );
     }
 
     fn render_border_field(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -3578,7 +4029,7 @@ impl EditorWindow {
             .flex()
             .flex_col()
             .child(
-                ui::Field::inline(&theme, "Border").value(
+                ui::Field::inline(&theme, tr::editor::sidebar::border::title()).value(
                     ui::Toggle::plain(&theme, "border-enabled", enabled)
                         .on_click(cx.listener(move |this, _, window, cx| {
                             let next = !enabled;
@@ -3612,21 +4063,23 @@ impl EditorWindow {
                     .flex()
                     .flex_col()
                     .child(self.slider_field(
-                        "Border Width",
+                        tr::editor::sidebar::border::width(),
                         SliderKey::Bg(BgSlider::BorderWidth),
                         "px",
                         cx,
                     ))
                     .child(
-                        ui::Field::stacked(&theme, "Border Color").child(self.render_rgb_input(
-                            "border-color",
-                            ColorTarget::BorderColor,
-                            color,
-                            cx,
-                        )),
+                        ui::Field::stacked(&theme, tr::editor::sidebar::border::color()).child(
+                            self.render_rgb_input(
+                                "border-color",
+                                ColorTarget::BorderColor,
+                                color,
+                                cx,
+                            ),
+                        ),
                     )
                     .child(self.slider_field(
-                        "Border Opacity",
+                        tr::editor::sidebar::border::opacity(),
                         SliderKey::Bg(BgSlider::BorderOpacity),
                         "%",
                         cx,
@@ -3648,7 +4101,7 @@ impl EditorWindow {
             .flex()
             .flex_col()
             .child(
-                ui::Field::inline(&theme, "MacBook notch").value(
+                ui::Field::inline(&theme, tr::editor::sidebar::notch::title()).value(
                     ui::Toggle::plain(&theme, "notch-enabled", enabled)
                         .on_click(cx.listener(move |this, _, window, cx| {
                             let next = !enabled;
@@ -3685,26 +4138,22 @@ impl EditorWindow {
                             .pt(px(4.))
                             .text_size(px(12.))
                             .text_color(Hsla::from(theme.editor.text_2))
-                            .child(
-                                "Draws a MacBook notch over the recording. Recordings made \
-                                 on a Mac with a notch use their own measurements; \
-                                 otherwise start from the size below and adjust to match.",
-                            ),
+                            .child(tr::editor::sidebar::notch::description()),
                     )
                     .child(self.slider_field(
-                        "Notch Width",
+                        tr::editor::sidebar::notch::width(),
                         SliderKey::Bg(BgSlider::NotchWidth),
                         "pct",
                         cx,
                     ))
                     .child(self.slider_field(
-                        "Notch Height",
+                        tr::editor::sidebar::notch::height(),
                         SliderKey::Bg(BgSlider::NotchHeight),
                         "pct",
                         cx,
                     ))
                     .child(self.slider_field(
-                        "Notch Position",
+                        tr::editor::sidebar::notch::position(),
                         SliderKey::Bg(BgSlider::NotchX),
                         "pct",
                         cx,
@@ -3720,7 +4169,12 @@ impl EditorWindow {
         div()
             .flex()
             .flex_col()
-            .child(self.slider_field("Shadow", SliderKey::Bg(BgSlider::Shadow), "%", cx))
+            .child(self.slider_field(
+                tr::editor::sidebar::shadow::title(),
+                SliderKey::Bg(BgSlider::Shadow),
+                "%",
+                cx,
+            ))
             // `ShadowSettings` (`ShadowSettings.tsx:37-86`): its own trigger
             // row with a rotating chevron, over three sliders.
             .child(
@@ -3730,7 +4184,7 @@ impl EditorWindow {
                     .child(disclosure_row(
                         &theme,
                         "shadow-advanced",
-                        "Advanced shadow settings",
+                        tr::editor::sidebar::shadow::advanced(),
                         open,
                         cx.listener(|this, _, window, cx| {
                             this.sidebar.shadow_open.toggle();
@@ -3743,19 +4197,19 @@ impl EditorWindow {
                             .flex()
                             .flex_col()
                             .child(self.slider_field(
-                                "Size",
+                                tr::editor::sidebar::shadow::shadow_size(),
                                 SliderKey::Bg(BgSlider::ShadowSize),
                                 "",
                                 cx,
                             ))
                             .child(self.slider_field(
-                                "Opacity",
+                                tr::editor::sidebar::shadow::opacity(),
                                 SliderKey::Bg(BgSlider::ShadowOpacity),
                                 "",
                                 cx,
                             ))
                             .child(self.slider_field(
-                                "Blur",
+                                tr::editor::sidebar::shadow::blur(),
                                 SliderKey::Bg(BgSlider::ShadowBlur),
                                 "",
                                 cx,
@@ -3832,6 +4286,28 @@ impl EditorWindow {
         self.slider_field_disabled(name, slider, unit, false, cx)
     }
 
+    /// [`Self::slider_field`] with a readout the caller formats, for values
+    /// whose unit is not a plain suffix (`150ms`, `1.5s`).
+    pub(crate) fn slider_field_readout(
+        &self,
+        name: impl Into<SharedString>,
+        slider: SliderKey,
+        readout: String,
+        cx: &mut Context<Self>,
+    ) -> ui::Field {
+        let theme = self.theme;
+        ui::Field::stacked(&theme, name)
+            .value(
+                div()
+                    .text_size(px(12.))
+                    .font_features(crate::editor_timeline::tabular_numerals())
+                    .text_color(Hsla::from(theme.editor.text_2))
+                    .child(readout)
+                    .into_any_element(),
+            )
+            .child(self.slider_sized_state(slider, "", false, false, cx))
+    }
+
     pub(crate) fn slider_field_disabled(
         &self,
         name: impl Into<SharedString>,
@@ -3840,11 +4316,19 @@ impl EditorWindow {
         disabled: bool,
         cx: &mut Context<Self>,
     ) -> ui::Field {
+        let theme = self.theme;
         let value = format_slider_value(self.slider_value(slider), unit);
-        ui::Field::inline(&self.theme, name)
+        ui::Field::stacked(&theme, name)
             .disabled(disabled)
-            .value_text(value)
-            .child(self.slider_sized_state(slider, unit, true, disabled, cx))
+            .value(
+                div()
+                    .text_size(px(12.))
+                    .font_features(crate::editor_timeline::tabular_numerals())
+                    .text_color(Hsla::from(theme.editor.text_2))
+                    .child(value)
+                    .into_any_element(),
+            )
+            .child(self.slider_sized_state(slider, unit, false, disabled, cx))
     }
 
     fn slider_sized(
@@ -3879,8 +4363,9 @@ impl EditorWindow {
         div()
             .id(SharedString::from(format!("bg-slider-row-{slider:?}")))
             // The Kobalte root is `relative px-1 h-8 flex items-center`.
-            .px(px(4.))
-            .h(px(32.))
+            .px(px(8.))
+            .h(px(22.))
+            .when(!flex, |this| this.mb(px(10.)))
             .flex()
             .flex_row()
             .items_center()
@@ -3893,19 +4378,8 @@ impl EditorWindow {
                     track,
                 )
                 .flex()
-                .row_height(px(28.))
-                .track(px(3.), Hsla::from(theme.editor.ctl_active))
-                .fill(Hsla::from(if disabled {
-                    theme.editor.text_3
-                } else {
-                    theme.editor.accent
-                }))
-                .thumb(
-                    px(14.),
-                    Hsla::from(theme.editor.thumb),
-                    Some(gpui::hsla(0., 0., 0., 0.12)),
-                )
-                .thumb_shadow()
+                .row_height(px(22.))
+                .editor(&theme, px(18.), disabled)
                 .when(!disabled, |this| {
                     this.on_drag_start(cx.listener(
                         move |this, event: &MouseDownEvent, window, cx| {
@@ -3922,15 +4396,25 @@ impl EditorWindow {
 /// the two formatter call sites are motion blur (`${round(v * 100)}%`) and the
 /// notch's three (`${(v * 100).toFixed(1)}%`).
 pub(crate) fn format_slider_value(value: f32, unit: &str) -> String {
+    // One decimal where it says something: `5.5%`, but `10%`, not `10.0%`.
+    let tenths = |value: f32| {
+        // `+ 0.` folds a rounded `-0.0` into `0.0`.
+        let text = format!("{:.1}", (value * 10.).round() / 10. + 0.);
+        text.strip_suffix(".0").map_or(text.clone(), str::to_string)
+    };
     match unit {
-        "" => format!("{value:.1}"),
+        "" => tenths(value),
         "deg" => format!("{}\u{b0}", value.round() as i32),
         "int" => format!("{}", value.round() as i32),
         "x100%" => format!("{}%", (value * 100.).round() as i32),
-        "pct" => format!("{:.1}%", value * 100.),
+        "pct" => format!("{}%", tenths(value * 100.)),
         // The ripple duration's `${v.toFixed(2)}s`.
         "secs" => format!("{value:.2}s"),
-        unit => format!("{value:.1}{unit}"),
+        "zoom-speed" => crate::editor_panels::format_zoom_speed(value),
+        "log2hz" => crate::editor_voice_eq::format_hz(value.exp2()),
+        "sdb" => crate::editor_voice_eq::format_gain(value),
+        "q" => crate::i18n::decimal(format!("{value:.2}")),
+        unit => format!("{}{unit}", tenths(value)),
     }
 }
 
@@ -4170,6 +4654,7 @@ impl EditorWindow {
             "text" => TrackKind::Text,
             "caption" => TrackKind::Caption,
             "mask" => TrackKind::Mask,
+            "shape" => TrackKind::Shape,
             "audio" => TrackKind::Audio,
             "keyboard" => TrackKind::Keyboard,
             "scene" => TrackKind::Scene,
@@ -4199,6 +4684,98 @@ impl EditorWindow {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A style segment's own background image is decoded when its Background
+    /// group opens, so the preview shows it rather than the empty folder.
+    #[cfg(target_os = "linux")]
+    #[gpui::test]
+    fn opening_a_style_background_decodes_its_own_image(cx: &mut gpui::TestAppContext) {
+        let project = tempfile::tempdir().unwrap();
+        let image_path = project.path().join("style-background.png");
+        image::RgbaImage::from_pixel(8, 8, image::Rgba([40, 90, 200, 255]))
+            .save(&image_path)
+            .unwrap();
+        let project_path = project.path().to_path_buf();
+        let (editor, cx) = cx.add_window_view(move |window, cx| {
+            crate::editor_window::EditorWindow::new(project_path.clone(), window, cx)
+        });
+        let style_image = image_path.to_string_lossy().into_owned();
+        editor.update_in(cx, |editor, window, cx| {
+            let mut timeline: cap_project::TimelineConfiguration =
+                serde_json::from_value(serde_json::json!({ "segments": [], "zoomSegments": [] }))
+                    .unwrap();
+            timeline.style_segments = vec![cap_project::StyleSegment {
+                overrides: cap_project::StyleOverrides {
+                    background: Some(cap_project::BackgroundConfiguration {
+                        source: BackgroundSource::Image {
+                            path: Some(style_image.clone()),
+                        },
+                        padding: 10.,
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                },
+                ..Default::default()
+            }];
+            editor.project.timeline = Some(timeline);
+            editor.open_style_group(0, StyleGroup::Background, window, cx);
+        });
+        cx.run_until_parked();
+        editor.update(cx, |editor, _| {
+            assert!(
+                editor
+                    .sidebar
+                    .preview
+                    .as_ref()
+                    .is_some_and(|(path, _)| *path == image_path)
+            );
+        });
+    }
+
+    #[test]
+    fn a_scroll_edge_fades_only_while_content_runs_past_it() {
+        let shown = |scrolled, max| {
+            let (top, bottom) = scroll_edge_fades(scrolled, max);
+            (top > 0., bottom > 0.)
+        };
+        assert_eq!(shown(0., 0.), (false, false));
+        assert_eq!(shown(0., 400.), (false, true));
+        assert_eq!(shown(200., 400.), (true, true));
+        assert_eq!(shown(400., 400.), (true, false));
+        assert_eq!(shown(SCROLL_FADE_EPSILON, 400.), (false, true));
+        assert_eq!(shown(400. - SCROLL_FADE_EPSILON, 400.), (true, false));
+        assert_eq!(shown(0., SCROLL_FADE_EPSILON), (false, false));
+        assert_eq!(shown(-10., 400.), (false, true));
+        assert_eq!(shown(410., 400.), (true, false));
+    }
+
+    #[test]
+    fn a_scroll_edge_fade_grows_with_the_content_past_it() {
+        assert_eq!(scroll_edge_fades(200., 400.), (1., 1.));
+        assert_eq!(scroll_edge_fades(SCROLL_FADE_HEIGHT / 2., 400.), (0.5, 1.));
+        assert_eq!(
+            scroll_edge_fades(400. - SCROLL_FADE_HEIGHT / 4., 400.),
+            (1., 0.25)
+        );
+    }
+
+    #[test]
+    fn the_sidebar_fades_an_edge_only_once_the_tab_runs_past_it() {
+        let top = SIDEBAR_SCROLL_PADDING_TOP;
+        let bottom = SIDEBAR_SCROLL_PADDING_BOTTOM;
+        let fades = |scrolled, max| padded_scroll_edge_fades(scrolled, max, (top, bottom));
+        assert_eq!(fades(0., 400.), (0., 1.));
+        assert_eq!(fades(top, 400.), (0., 1.));
+        assert_eq!(fades(400. - bottom, 400.), (1., 0.));
+        assert_eq!(fades(400., 400.), (1., 0.));
+        assert_eq!(fades(0., bottom), (0., 0.));
+        assert_eq!(fades(top, top + bottom), (0., 0.));
+        assert_eq!(fades(top + SCROLL_FADE_HEIGHT / 2., 400.), (0.5, 1.));
+        assert_eq!(
+            fades(400. - bottom - SCROLL_FADE_HEIGHT / 4., 400.),
+            (1., 0.25)
+        );
+    }
 
     #[test]
     fn a_new_grain_step_retires_the_old_texture_for_atlas_eviction() {
@@ -4254,6 +4831,21 @@ mod tests {
     }
 
     #[test]
+    fn the_wallpaper_tab_starts_on_the_first_wallpaper_of_its_theme() {
+        for (theme, _) in BACKGROUND_THEMES {
+            let path = default_wallpaper(theme).unwrap();
+            assert_eq!(
+                wallpaper_id_for_path(&path),
+                wallpapers_for_theme(theme).first().copied()
+            );
+        }
+        let macos_default = default_wallpaper("macOS").unwrap();
+        assert!(
+            wallpaper_id_for_path(&macos_default).is_some_and(|id| id.starts_with("macOS/tahoe-"))
+        );
+    }
+
+    #[test]
     fn wallpaper_jpegs_decode_at_thumbnail_dimensions() {
         let path = wallpaper_path("macOS/sequoia-dark").unwrap();
         let (width, height) = image::image_dimensions(&path).unwrap();
@@ -4264,6 +4856,45 @@ mod tests {
             (image.width() as f64 / image.height() as f64 - width as f64 / height as f64).abs()
                 < 0.025
         );
+    }
+
+    #[test]
+    fn every_wallpaper_tile_decodes_from_its_bundled_thumbnail() {
+        for id in WALLPAPER_NAMES {
+            let wallpaper = wallpaper_path(id).unwrap();
+            let source = wallpaper_tile_source(wallpaper.clone());
+            assert_ne!(source, wallpaper, "{id} has no -thumbnail.jpg");
+            let (width, height) = image::image_dimensions(&wallpaper).unwrap();
+            let image = decode_scaled_rgba(&source, WALLPAPER_TILE_MAX).unwrap();
+            assert_eq!(
+                image.width().max(image.height()),
+                WALLPAPER_TILE_MAX,
+                "{id}"
+            );
+            assert!(
+                (image.width() as f64 / image.height() as f64 - width as f64 / height as f64).abs()
+                    < 0.025,
+                "{id}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_wallpaper_without_a_thumbnail_tiles_from_the_full_image() {
+        let root = std::env::temp_dir().join(format!(
+            "cap-gpui-wallpaper-tile-source-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let wallpaper = root.join("plain.jpg");
+        std::fs::write(&wallpaper, b"wallpaper").unwrap();
+        assert_eq!(wallpaper_tile_source(wallpaper.clone()), wallpaper);
+
+        let thumbnail = root.join("plain-thumbnail.jpg");
+        std::fs::write(&thumbnail, b"thumbnail").unwrap();
+        assert_eq!(wallpaper_tile_source(wallpaper), thumbnail);
+
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -4359,6 +4990,37 @@ mod tests {
         );
     }
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_heic_desktop_background_is_capped_and_never_enlarged() {
+        let root = tempfile::tempdir().unwrap();
+        for (size, expected) in [((3000, 1500), (2560, 1280)), ((48, 24), (48, 24))] {
+            let png = root.path().join("wallpaper.png");
+            let heic = root.path().join("wallpaper.heic");
+            let output = root.path().join("snapshot.jpg");
+            image::RgbImage::from_pixel(size.0, size.1, image::Rgb([40, 120, 200]))
+                .save(&png)
+                .unwrap();
+            let encoded = std::process::Command::new("/usr/bin/sips")
+                .args(["-s", "format", "heic"])
+                .arg(&png)
+                .arg("--out")
+                .arg(&heic)
+                .output()
+                .unwrap();
+            assert!(encoded.status.success());
+
+            write_desktop_background_snapshot(&heic, &output).unwrap();
+
+            let saved = image::open(&output).unwrap().into_rgb8();
+            assert_eq!(saved.dimensions(), expected);
+            let middle = saved.get_pixel(expected.0 / 2, expected.1 / 2);
+            for (channel, wanted) in middle.0.into_iter().zip([40u8, 120, 200]) {
+                assert!(channel.abs_diff(wanted) <= 4, "{middle:?}");
+            }
+        }
+    }
+
     #[test]
     fn importing_a_desktop_background_preserves_referenced_snapshots() {
         let root = std::env::temp_dir().join(format!(
@@ -4418,6 +5080,49 @@ mod tests {
         assert_eq!(initial_source_tab(&config), SourceTab::Color);
     }
 
+    #[gpui::test]
+    fn gradient_presets_use_two_even_rows_at_both_sidebar_widths(cx: &mut gpui::TestAppContext) {
+        use gpui::{AppContext as _, Entity, Render};
+
+        struct GradientView(Entity<EditorWindow>);
+        impl Render for GradientView {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                self.0.update(cx, |editor, cx| {
+                    editor.render_gradient_pane(cx).into_any_element()
+                })
+            }
+        }
+
+        let project = tempfile::tempdir().unwrap();
+        let path = project.path().to_path_buf();
+        let (_, cx) = cx.add_window_view(move |window, cx| {
+            GradientView(cx.new(|cx| EditorWindow::new(path, window, cx)))
+        });
+        for width in [374., 678.] {
+            cx.simulate_resize(gpui::size(px(width), px(690.)));
+            cx.update(|window, _| window.refresh());
+            cx.run_until_parked();
+            let shuffle = cx.debug_bounds("gradient-randomize").unwrap();
+            let first = cx.debug_bounds("gradient-preset-0").unwrap();
+            let last = cx.debug_bounds("gradient-preset-17").unwrap();
+            assert!(shuffle.bottom() < first.top());
+            assert!(first.bottom() < last.top());
+            for (top, bottom) in [
+                ("gradient-preset-0", "gradient-preset-9"),
+                ("gradient-preset-4", "gradient-preset-13"),
+                ("gradient-preset-8", "gradient-preset-17"),
+            ] {
+                let upper = cx.debug_bounds(top).unwrap();
+                let lower = cx.debug_bounds(bottom).unwrap();
+                assert_eq!(upper.left(), lower.left());
+                assert_eq!(upper.top(), first.top());
+                assert_eq!(lower.top(), last.top());
+                assert!(upper.size.width >= px(32.));
+                assert!(upper.right() <= px(width));
+            }
+        }
+    }
+
     #[test]
     fn gradient_maths_matches_the_editor() {
         assert_eq!(gradient_preset_index([15, 52, 67], [52, 232, 158]), Some(0));
@@ -4457,11 +5162,14 @@ mod tests {
     #[test]
     fn slider_tooltips_print_what_the_source_formats() {
         assert_eq!(format_slider_value(12.34, "%"), "12.3%");
-        assert_eq!(format_slider_value(5., "px"), "5.0px");
+        assert_eq!(format_slider_value(5., "px"), "5px");
+        assert_eq!(format_slider_value(10., "%"), "10%");
+        assert_eq!(format_slider_value(5.5, "%"), "5.5%");
         assert_eq!(format_slider_value(0.55, "x100%"), "55%");
         assert_eq!(format_slider_value(0.1224, "pct"), "12.2%");
         assert_eq!(format_slider_value(90., "deg"), "90\u{b0}");
-        assert_eq!(format_slider_value(50., ""), "50.0");
+        assert_eq!(format_slider_value(50., ""), "50");
+        assert_eq!(format_slider_value(-0.04, ""), "0");
     }
 
     #[test]
@@ -4483,9 +5191,9 @@ pub(crate) enum StyleGroup {
 impl StyleGroup {
     pub(crate) fn label(self) -> &'static str {
         match self {
-            Self::Background => "Background & frame",
-            Self::Camera => "Camera",
-            Self::Cursor => "Cursor",
+            Self::Background => tr::editor::sidebar::style_group::background(),
+            Self::Camera => tr::editor::sidebar::style_group::camera(),
+            Self::Cursor => tr::editor::sidebar::style_group::cursor(),
         }
     }
 
@@ -4659,6 +5367,9 @@ impl EditorWindow {
         self.sidebar.cursor_ripple_open.set_open(ripple_enabled);
         self.sidebar.source_tab = initial_source_tab(&self.style_control_project());
         self.sidebar.scroll.set_offset(gpui::point(px(0.), px(0.)));
+        // The style's own background image needs its swatch and preview
+        // decoded; the project's was decoded when the sidebar loaded.
+        self.ensure_preview(window, cx);
         cx.notify();
         window.refresh();
     }
@@ -4688,12 +5399,15 @@ impl EditorWindow {
                             .gap(px(8.))
                             .font_weight(gpui::FontWeight::MEDIUM)
                             .child(svg().path(group.icon()).size(px(16.)))
-                            .child(format!("Style {} · {}", index + 1, group.label())),
+                            .child(tr::editor::sidebar::style_group::title(
+                                index + 1,
+                                group.label(),
+                            )),
                     )
                     .child(
                         div()
                             .text_size(px(11.))
-                            .child("Editing this segment only. Global settings are unchanged."),
+                            .child(tr::editor::sidebar::style_group::editing_note()),
                     )
                     .child(
                         div()
@@ -4707,13 +5421,14 @@ impl EditorWindow {
                                     .items_center()
                                     .gap(px(4.))
                                     .child(svg().path("icons/arrow-left.svg").size(px(14.)))
-                                    .child("Back to Style"),
+                                    .child(tr::editor::sidebar::style_group::back()),
                             )
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.end_field_edit(cx);
                                 this.close_color_picker(cx);
                                 this.sidebar.menu = None;
                                 this.sidebar.style_target = None;
+                                this.ensure_preview(window, cx);
                                 cx.notify();
                                 window.refresh();
                             })),

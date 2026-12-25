@@ -2,7 +2,6 @@
 
 import { Clapperboard, Zap } from "lucide-react";
 import Script from "next/script";
-import { PRICING } from "@/data/pricing";
 import { SeoPageTemplate } from "../../seo/SeoPageTemplate";
 import type { SeoPageContent } from "../../seo/types";
 
@@ -84,31 +83,46 @@ export const screenRecordingSoftwareContent: SeoPageContent = {
 		],
 	},
 
-	comparisonTitle: "How Cap Compares to Other Screen Recording Software",
-	comparisonDescription:
-		"See how Cap stacks up against popular screen recording tools on the features that matter most",
+	guideSection: {
+		title: "How to record your screen with Cap",
+		paragraphs: [
+			"Cap Desktop is a native app for macOS, Windows and Linux. It runs on macOS 12.3 or later, on Apple silicon and Intel Macs, and on 64-bit Windows 10 version 1903 or later, including Windows 11. Here is how to go from download to a file or a share link.",
+		],
+		steps: [
+			"<a href='/download'>Download Cap</a> and open it.",
+			"Pick a recording mode: <strong>Instant</strong> uploads while you record, so the share link is ready the moment you stop. <strong>Studio</strong> records to your computer and opens the editor when you stop.",
+			"Choose a capture source: <strong>Display</strong> for a whole screen, <strong>Window</strong> for a single window, or <strong>Area</strong> for a part of the screen you select.",
+			"Click <strong>Start Recording</strong>. When you finish, click <strong>Stop Recording</strong>.",
+			"In Studio Mode, add backgrounds, zooms and captions in the editor, then choose <strong>Export to File</strong>, <strong>Export to Clipboard</strong> or <strong>Create shareable link</strong>. Cap exports MP4 video at up to 4K and 60 frames per second.",
+		],
+	},
 
-	comparison: [
-		{
-			title: "Cap vs Loom",
-			description: `Cap starts at $${PRICING.pro.annualPerMonth}/month compared to Loom's $18/month. Cap is open-source, lets you connect your own S3 storage for full data ownership, and offers a more generous free plan with Studio Mode included. <a href='/loom-alternative'>See the full Cap vs Loom comparison</a>.`,
-		},
-		{
-			title: "Cap vs OBS Studio",
-			description:
-				"OBS is powerful but complex. Cap delivers a simpler experience with instant sharing links, cloud storage, and a clean interface — no configuration needed. Both are open-source and free, but Cap is built for sharing, not just recording.",
-		},
-		{
-			title: "Cap vs Windows Built-in (Xbox Game Bar)",
-			description:
-				"Xbox Game Bar only records the active window and cannot capture full-screen desktop recordings. Cap records your entire screen, specific windows, or custom regions with system and microphone audio. <a href='/screen-recorder-windows'>Learn more about screen recording on Windows</a>.",
-		},
-		{
-			title: "Cap vs Mac Built-in (Cmd+Shift+5)",
-			description:
-				"The macOS built-in recorder lacks system audio capture, webcam overlay, and instant sharing. Cap handles all of these natively with no extra plugins or extensions required. <a href='/screen-recorder-mac'>Learn more about screen recording on Mac</a>.",
-		},
-	],
+	comparisonTable: {
+		title: "Ways to record your screen with Cap",
+		headers: ["Where you record", "What you can capture", "Where it runs"],
+		rows: [
+			[
+				"Cap Desktop",
+				"A whole display, a single window or an area you select, in Instant, Studio or Screenshot mode",
+				"<a href='/screen-recorder-mac'>macOS</a>, <a href='/screen-recorder-windows'>Windows</a> and Linux",
+			],
+			[
+				"<a href='/google-chrome-screen-recorder'>Cap Chrome extension</a>",
+				"A browser tab, a window, the full screen, or the camera on its own",
+				"Chrome, from the Chrome Web Store",
+			],
+			[
+				"Web recorder",
+				"Your screen, straight from the browser",
+				"The Cap dashboard in your browser",
+			],
+			[
+				"Cap for iPhone",
+				"The camera or the screen, uploading while you record",
+				"iOS 26 or later",
+			],
+		],
+	},
 
 	useCasesTitle: "Popular Uses for Screen Recording Software",
 	useCasesDescription:
@@ -161,16 +175,6 @@ export const screenRecordingSoftwareContent: SeoPageContent = {
 				"Yes, Cap generates instant shareable links the moment you stop recording. Share with colleagues, clients, or students in seconds. Cap Pro includes built-in thread commenting so recipients can leave feedback directly on your videos.",
 		},
 		{
-			question: "How does Cap compare to other screen recording software?",
-			answer:
-				"Cap is the only screen recording software that is open-source, offers instant sharing, and lets you own your data with custom S3 storage. It is more affordable than <a href='/loom-alternative'>Loom</a>, simpler than OBS, and more powerful than built-in OS tools.",
-		},
-		{
-			question: "What is the best screen recording software in 2026?",
-			answer:
-				"Cap is the best screen recording software for users who want a balance of quality, simplicity, and value. It records in up to 4K at 60fps, shares instantly via link, is open-source, and offers a generous free plan. For teams, Cap Pro adds cloud storage, thread commenting, and custom domains at a fraction of competitors' prices.",
-		},
-		{
 			question: "How does screen recording software work?",
 			answer:
 				"Screen recording software captures the visual output of your display and encodes it into a video file in real time. Cap captures your screen at up to 60 frames per second alongside system audio and microphone input, then encodes the result into a shareable video. The process runs efficiently in the background with minimal impact on system performance.",
@@ -182,17 +186,13 @@ export const screenRecordingSoftwareContent: SeoPageContent = {
 		},
 	],
 
-	video: {
-		iframe: {
-			src: "https://www.rend.so/embed/10512af0-b922-4efa-8974-f8f14fc1886a?accent=3e63dd",
-			title: "Cap screen recording demo",
-		},
-	},
+	video: {},
 
 	cta: {
 		title: "Get Started with Cap — Free Screen Recording Software",
 		buttonText: "Download Cap Free",
 		secondaryButtonText: "Try Instant Mode in Browser",
+		secondaryButtonHref: "/signup?next=/dashboard/caps/record",
 	},
 };
 

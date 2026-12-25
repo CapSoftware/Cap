@@ -39,6 +39,16 @@ on:
         required: false
         type: string
         default: ""
+      rpm_update_feed:
+        description: "Put the rpm in the updater feed as linux-x86_64-rpm"
+        required: false
+        type: boolean
+        default: true
+      pacman_update_feed:
+        description: "Also put the Arch package in the updater feed as linux-x86_64-pacman"
+        required: false
+        type: boolean
+        default: false
 
 env:
   CN_APPLICATION: cap/cap
@@ -116,7 +126,7 @@ jobs:
                 releasePublished = !release.draft;
 
                 if (releasePublished)
-                  throw new Error(`Release '${tag}' is already published: ${releaseUrl}. Bump apps/desktop/src-tauri/Cargo.toml before publishing a new build.`);
+                  throw new Error(`Release '${tag}' is already published: ${releaseUrl}. Bump apps/desktop-gpui/Cargo.toml before publishing a new build.`);
                 else
                   core.notice(`Draft release '${tag}' already exists. Continuing build and upload.`);
               }
@@ -209,12 +219,19 @@ jobs:
           - target: x86_64-pc-windows-msvc
             runner: windows-2022
             arch: x86_64
+          # Ubuntu 22.04 (glibc 2.35) so Cap runs on Debian 12, Ubuntu 22.04
+          # and the distributions built on them, not just glibc 2.39 and later.
           - target: x86_64-unknown-linux-gnu
-            runner: ubuntu-24.04
+            runner: ubuntu-22.04
             arch: x86_64
     env:
       TURBO_TOKEN: ${{ secrets.TURBO_TOKEN }}
       TURBO_TEAM: ${{ secrets.TURBO_TEAM }}
+      # Calendar sign-in for Notes. The app reads these at compile time and
+      # leaves the option off when they are empty.
+      CAP_GOOGLE_CALENDAR_CLIENT_ID: ${{ secrets.CAP_GOOGLE_CALENDAR_CLIENT_ID }}
+      CAP_GOOGLE_CALENDAR_CLIENT_SECRET: ${{ secrets.CAP_GOOGLE_CALENDAR_CLIENT_SECRET }}
+      CAP_MICROSOFT_CALENDAR_CLIENT_ID: ${{ secrets.CAP_MICROSOFT_CALENDAR_CLIENT_ID }}
       CN_CHANNEL_FLAG: ${{ inputs.channel == 'nightly' && '--channel nightly' || '' }}
       # Cap ships as the GPUI app only, under the platform names every
       # existing install already updates from.
@@ -231,7 +248,7 @@ jobs:
         run: node --test scripts/prepare-gpui-dependency.test.mjs
 
       - name: Test desktop packaging scripts
-        run: node --test scripts/build-macos-packages.test.mjs scripts/bundle-gpui.test.mjs scripts/finalize-macos-packages.test.mjs
+        run: node --test scripts/build-macos-packages.test.mjs scripts/bundle-gpui.test.mjs scripts/finalize-macos-packages.test.mjs scripts/verify-macos-imports.test.mjs
 
       - name: Install Linux desktop dependencies
         if: ${{ runner.os == 'Linux' }}
@@ -267,10 +284,12 @@ jobs:
       # both the root workspace and the standalone GPUI workspace). Save it
       # even when the job fails later, because the Windows job most often dies
       # at SignPath approval, long after the compile it would have cached.
+      # The Linux key names its build image: objects built against a newer
+      # glibc must never be restored into the older image's build.
       - uses: ./.github/actions/setup-rust-cache
         with:
           target: ${{ matrix.settings.target }}
-          prefix-key: v1-rust-release
+          prefix-key: ${{ runner.os == 'Linux' && format('v1-rust-release-{0}', matrix.settings.runner) || 'v1-rust-release' }}
           save-cache: true
           cache-on-failure: true
           workspaces: |
@@ -287,20 +306,25 @@ jobs:
         shell: bash
         env:
           BUILD_VERSION: ${{ inputs.version }}
+        # promote-nightly can rebuild a commit from before the Tauri app was
+        # removed, where apps/desktop/src-tauri/Cargo.toml was the version
+        # source, so that manifest is stamped too when it exists.
         run: |
           node -e '
             const fs = require("fs");
-            const path = "apps/desktop/src-tauri/Cargo.toml";
             const version = process.env.BUILD_VERSION;
-            let toml = fs.readFileSync(path, "utf8");
-            const re = /^version = ".*"$/m;
-            if (!re.test(toml)) {
-              console.error("package.version line not found in " + path);
-              process.exit(1);
+            const manifests = ["apps/desktop-gpui/Cargo.toml", "apps/desktop/src-tauri/Cargo.toml"];
+            for (const path of manifests.filter((path, index) => index === 0 || fs.existsSync(path))) {
+              let toml = fs.readFileSync(path, "utf8");
+              const re = /^version = ".*"$/m;
+              if (!re.test(toml)) {
+                console.error("package.version line not found in " + path);
+                process.exit(1);
+              }
+              toml = toml.replace(re, "version = \"" + version + "\"");
+              fs.writeFileSync(path, toml);
+              console.log("Stamped " + path + " with " + version);
             }
-            toml = toml.replace(re, "version = \"" + version + "\"");
-            fs.writeFileSync(path, toml);
-            console.log("Stamped " + path + " with " + version);
           '
           node scripts/sync-desktop-versions.mjs
 
@@ -327,6 +351,17 @@ jobs:
           RUST_TARGET_TRIPLE: ${{ matrix.settings.target }}
           APPLE_SIGNING_IDENTITY: ${{ runner.os == 'macOS' && secrets.APPLE_SIGNING_IDENTITY || '' }}
           APPLE_KEYCHAIN: ${{ runner.os == 'macOS' && format('{0}/build.keychain', runner.temp) || '' }}
+
+      # Ubuntu 22.04's PipeWire headers are too old for the Rust bindings, so
+      # Cap compiles against Ubuntu 24.04's (the ones it has always built
+      # with) and links the build image's own libpipewire.
+      - name: Stage PipeWire headers (Linux)
+        if: ${{ runner.os == 'Linux' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          dir="$(bash scripts/stage-pipewire-headers.sh "$RUNNER_TEMP/pipewire-headers")"
+          echo "PKG_CONFIG_PATH=$dir${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}" >> "$GITHUB_ENV"
 
       # The sidecars ship inside Cap, which is itself stripped, and nothing
       # symbolicates them, so their symbol tables are dead weight in every
@@ -359,7 +394,7 @@ jobs:
           free -h
 
       # The same link used to exhaust commit on the 16GB Windows runner
-      # ("rustc-LLVM ERROR: out of memory" while linking cap-desktop), so
+      # ("rustc-LLVM ERROR: out of memory" while linking the desktop app), so
       # raise the pagefile on the roomy D: disk, the Windows analog of the
       # Linux swapfile above. Kept for headroom after the move to thin LTO.
       - name: Increase pagefile size (Windows)
@@ -369,6 +404,33 @@ jobs:
           minimum-size: 16GB
           maximum-size: 24GB
           disk-root: "D:"
+
+      # The AppImage's fallback libva (for hosts without one) is Ubuntu's 2.23
+      # rebuilt on Ubuntu 22.04, so it needs no newer glibc than Cap. It builds
+      # in a container so its build dependencies never reach Cap's build.
+      - name: Build fallback libva (Linux)
+        if: ${{ runner.os == 'Linux' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/fallback-libva"
+          mkdir -p "$out"
+          docker run --rm \
+            --volume "${{ github.workspace }}/scripts:/scripts:ro" \
+            --volume "$out:/out" \
+            ubuntu:22.04@sha256:b682e31336cc8e0a73ed91ab32b7a95e32591c5ff09994490a20accf9b3600f9 \
+            bash -c 'set -euo pipefail
+              export DEBIAN_FRONTEND=noninteractive
+              apt-get -o Acquire::Retries=4 update -qq
+              apt-get -o Acquire::Retries=4 install -y -qq --no-install-recommends \
+                build-essential ca-certificates curl dpkg-dev debhelper meson ninja-build pkg-config \
+                libdrm-dev libgl-dev libwayland-dev libx11-dev libx11-xcb-dev libxcb-dri3-dev \
+                libxcb1-dev libxext-dev libxfixes-dev > /dev/null
+              dir="$(bash /scripts/build-fallback-libva.sh /tmp/libva | tail -n1)"
+              cp -a "$dir"/libva.so.2* "$dir"/libva-drm.so.2* /out/'
+          test -e "$out/libva.so.2"
+          test -e "$out/libva-drm.so.2"
+          echo "CAP_APPIMAGE_LIBVA_DIR=$out" >> "$GITHUB_ENV"
 
       # The Tauri bundler is only the packager here: it lays the prebuilt GPUI
       # binary out in the same app bundle, installer and package formats the
@@ -439,6 +501,11 @@ jobs:
         shell: pwsh
         run: |
           ./scripts/windows-release-signing.ps1 -Operation Stage -Target "${{ matrix.settings.target }}" -WorkspaceRoot "$env:GITHUB_WORKSPACE"
+
+      - name: Play and export two clips with the staged Windows editor
+        if: ${{ runner.os == 'Windows' && (inputs.sha == github.sha || hashFiles('scripts/verify/windows-desktop-export.py') != '') }}
+        timeout-minutes: 15
+        run: python -I -u scripts/verify/windows-desktop-export.py "target/${{ matrix.settings.target }}/release/windows-signing"
 
       - name: Upload unsigned Windows payload
         if: ${{ runner.os == 'Windows' }}
@@ -536,6 +603,10 @@ jobs:
             codesign --verify "$dmg"
           }
           verify_app "$CAP_BUNDLE/macos/Cap.app" Cap cap-muxer cap-cli
+          for licence in NOTICE.txt onnxruntime/LICENSE.txt whisper.cpp/LICENSE.txt nemotron-3-diarization/NOTICE.txt wespeaker-campplus/NOTICE.txt; do
+            test -s "$CAP_BUNDLE/macos/Cap.app/Contents/Resources/licenses/$licence"
+          done
+          test -s "$CAP_BUNDLE/macos/Cap.app/Contents/Frameworks/Spacedrive.framework/Resources/Licenses/ffmpeg.COPYING.GPLv3"
           if [[ -e "$CAP_BUNDLE/macos/Cap.app/Contents/MacOS/cap-exporter" ]]; then
             echo "::error::Cap still bundles the duplicate cap-exporter sidecar."
             exit 1
@@ -608,6 +679,10 @@ jobs:
           echo "Inspecting $DEB"
           WORK="$(mktemp -d)"
           dpkg-deb -x "$DEB" "$WORK"
+          for licence in NOTICE.txt onnxruntime/LICENSE.txt whisper.cpp/LICENSE.txt freetype/FTL.TXT cldr/LICENSE.txt native-deps/ffmpeg.COPYING.GPLv3; do
+            test -s "$WORK/usr/lib/cap/licenses/$licence"
+          done
+          head -n1 "$WORK/usr/lib/cap/licenses/NOTICE.txt" | grep -q 'deb'
 
           EXECUTABLES=()
           for binary in Cap cap-muxer cap-cli; do
@@ -716,13 +791,39 @@ jobs:
             done
             test ! -e "$root/usr/bin/cap-gpui"
           }
+          verify_licenses() {
+            local root="$1" format="$2"
+            shift 2
+            for licence in NOTICE.txt onnxruntime/LICENSE.txt whisper.cpp/LICENSE.txt freetype/FTL.TXT cldr/LICENSE.txt native-deps/ffmpeg.COPYING.GPLv3 alsa-plugins/LGPL-2.1.txt "$@"; do
+              test -s "$root/usr/lib/cap/licenses/$licence"
+            done
+            head -n1 "$root/usr/lib/cap/licenses/NOTICE.txt" | grep -q "$format"
+          }
           verify_root "$APPROOT" Cap cap-muxer cap-cli
+          # Every ELF in the AppImage and the rpm, bundled libraries included,
+          # must load on the glibc the deb declares, or Cap cannot start there.
+          GLIBC_FLOOR="$(dpkg-deb -f "$BUNDLE"/deb/*.deb Depends | grep -oP 'libc6 \(>= \K[0-9.]+')"
+          test -n "$GLIBC_FLOOR"
+          verify_glibc_floor() {
+            local root="$1" file needed over=0
+            while IFS= read -r -d '' file; do
+              [[ "$(head -c4 "$file" | od -An -tx1 | tr -d ' ')" == 7f454c46 ]] || continue
+              needed="$(readelf --wide --version-info "$file" | sed -n '/Version needs section/,$p' | { grep -oP 'Name: GLIBC_\K[0-9.]+' || true; } | sort -V | tail -n1)"
+              if [[ -n "$needed" && "$(printf '%s\n%s\n' "$needed" "$GLIBC_FLOOR" | sort -V | tail -n1)" != "$GLIBC_FLOOR" ]]; then
+                echo "::error::${file#"$root"/} needs GLIBC_$needed, above the declared libc6 (>= $GLIBC_FLOOR)"
+                over=1
+              fi
+            done < <(find "$root" -type f -print0)
+            return "$over"
+          }
+          verify_glibc_floor "$APPROOT"
           if [[ -n "$(find "$APPROOT" \( -name 'libwebkit2gtk-*' -o -name 'libgtk-3.so*' -o -name 'WebKitWebProcess' \) -print -quit)" || -e "$APPROOT/apprun-hooks" ]]; then
             echo "::error::The Cap AppImage still bundles the Tauri webview runtime"
             exit 1
           fi
           if [[ "$CAP_RELEASE_VERSION" != *-* ]]; then
             test -s "$RPM"
+            test -s "$RPM.sig"
             test "$(rpm -qp --queryformat '%{VERSION}-%{RELEASE}' "$RPM")" = "$CAP_RELEASE_VERSION-1"
             rpm -Kv "$RPM"
             if rpm -qpR "$RPM" | grep -Eq 'webkit2gtk|libgtk-3|gtk3'; then
@@ -731,12 +832,25 @@ jobs:
             fi
             bsdtar -xf "$RPM" -C "$WORK/rpm"
             test "$(cat "$WORK/rpm/usr/lib/cap/package-format")" = rpm
+            test -s "$WORK/rpm/usr/lib/cap/alsa-lib/libasound_module_pcm_pulse.so"
+            grep -qx "<confdir:alsa.conf>" "$WORK/rpm/usr/lib/cap/alsa-pulse.conf"
+            if rpm -qpR "$RPM" | grep -q 'alsa-plugins'; then
+              echo "::error::The Cap RPM must carry its ALSA pulse plugin instead of requiring one that conflicts with pipewire-alsa."
+              exit 1
+            fi
             verify_root "$WORK/rpm" Cap cap-muxer cap-cli
+            verify_glibc_floor "$WORK/rpm"
+            verify_licenses "$WORK/rpm" RPM
           fi
           test "$(cat "$APPROOT/usr/lib/cap/package-format")" = appimage
           test -x "$APPROOT/usr/bin/pactl"
+          test -x "$APPROOT/usr/bin/parec"
+          verify_licenses "$APPROOT" AppImage pulseaudio/LGPL-2.1.txt pulseaudio/NOTICE.txt packages/pulseaudio-utils/copyright packages/libpulse0/copyright
+          grep -qP '^usr/bin/parec\tpulseaudio-utils\t[^\t]+\tpulseaudio\t' "$APPROOT/usr/lib/cap/licenses/packages/PACKAGES.txt"
+          grep -qP '^usr/lib/libpulse\.so\.0\tlibpulse0\t' "$APPROOT/usr/lib/cap/licenses/packages/PACKAGES.txt"
           test -s "$APPROOT/usr/lib/alsa-lib/libasound_module_pcm_pulse.so"
           test -s "$APPROOT/usr/lib/cap/alsa-pulse.conf"
+          grep -qx "<confdir:alsa.conf>" "$APPROOT/usr/lib/cap/alsa-pulse-appimage.conf"
           if [[ -n "$(find "$APPROOT" -name 'libwayland-client.so*' -print -quit)" ]]; then
             echo "::error::The Cap AppImage bundles a Wayland client that can conflict with host Mesa drivers"
             exit 1
@@ -751,7 +865,7 @@ jobs:
           fi
           test -e "$APPROOT/usr/lib/cap/libva/libva.so.2"
           test -e "$APPROOT/usr/lib/cap/libva/libva-drm.so.2"
-          grep -qx 'exec "$cap_appdir/usr/bin/Cap" "$@"' "$APPROOT/AppRun"
+          grep -Fqx $'exec "$cap_appdir/usr/bin/Cap" "$@"' "$APPROOT/AppRun"
           if grep -q 'AppRun.cap-original' "$APPROOT/AppRun"; then
             echo "::error::The Cap AppImage still starts through the generic AppImage launcher"
             exit 1
@@ -775,6 +889,26 @@ jobs:
           test "${#PACKAGES[@]}" -eq 1
           test -s "${PACKAGES[0]}"
           test "$(bsdtar -xOf "${PACKAGES[0]}" usr/lib/cap/package-format)" = arch
+          bsdtar -xOf "${PACKAGES[0]}" usr/lib/cap/licenses/NOTICE.txt | head -n1 | grep -q 'Arch'
+          test -n "$(bsdtar -xOf "${PACKAGES[0]}" usr/lib/cap/licenses/native-deps/ffmpeg.COPYING.GPLv3)"
+
+      # The Arch package is built offline in a container, so it is signed for
+      # the updater here, with the same key and helper as the other Linux packages.
+      - name: Sign the Arch Linux package for the updater
+        if: ${{ runner.os == 'Linux' }}
+        shell: bash
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          PACKAGES=("$GITHUB_WORKSPACE/$CAP_BUNDLE/arch/"*.pkg.tar.zst)
+          test "${#PACKAGES[@]}" -eq 1
+          # Import by relative path and pass only the package: finalize-linux-appimage.mjs
+          # runs as a script when process.argv[1] is its own path.
+          node --input-type=module -e 'const { signUpdaterArtifact } = await import("./scripts/finalize-linux-appimage.mjs"); await signUpdaterArtifact(process.argv[1]);' \
+            "${PACKAGES[0]}"
+          test -s "${PACKAGES[0]}.sig"
 
       - name: Verify Windows installer contents
         if: ${{ runner.os == 'Windows' }}
@@ -789,9 +923,16 @@ jobs:
             "Cap.exe", "cap-muxer.exe", "cap-cli.exe",
             "avcodec-61.dll", "avdevice-61.dll", "avfilter-10.dll", "avformat-61.dll",
             "avutil-59.dll", "postproc-58.dll", "swresample-5.dll", "swscale-8.dll",
-            "dxcompiler.dll", "dxil.dll", "onnxruntime.dll", "onnxruntime_providers_shared.dll"
+            "dxcompiler.dll", "dxil.dll", "onnxruntime.dll", "onnxruntime_providers_shared.dll",
+            "msvcp140.dll", "msvcp140_1.dll", "vcruntime140.dll", "vcruntime140_1.dll"
           )
           $forbiddenFiles = @("cap-gpui.exe", "cap-exporter.exe")
+          $requiredLicenses = @(
+            "licenses\NOTICE.txt", "licenses\onnxruntime\LICENSE.txt", "licenses\whisper.cpp\LICENSE.txt",
+            "licenses\onnxruntime\ThirdPartyNotices.txt",
+            "licenses\ffmpeg\LICENSE.txt", "licenses\ffmpeg\README.txt",
+            "licenses\dxc\LICENSE-LLVM.txt", "licenses\dxc\LICENSE-MS.txt"
+          )
           foreach ($installer in $installers) {
             $contents = & $sevenZip.Source l -slt $installer.FullName
             if ($LASTEXITCODE -ne 0) {
@@ -805,6 +946,12 @@ jobs:
             foreach ($file in $forbiddenFiles) {
               if ($contents -contains "Path = $file") {
                 throw "Windows installer '$($installer.Name)' unexpectedly bundles '$file'."
+              }
+            }
+            $paths = @($contents | Where-Object { $_ -like "Path = *" } | ForEach-Object { $_.Substring(7).Replace("/", "\") })
+            foreach ($file in $requiredLicenses) {
+              if ($paths -notcontains $file) {
+                throw "Windows installer '$($installer.Name)' is missing the licence file '$file'."
               }
             }
           }
@@ -890,8 +1037,12 @@ jobs:
       - name: Re-sign Windows installer for the updater
         if: ${{ runner.os == 'Windows' }}
         shell: bash
-        working-directory: apps/desktop
         run: |
+          # Commits from before the Tauri app was removed (promote-nightly)
+          # keep the Tauri CLI in apps/desktop.
+          tauri_dir=apps/desktop-gpui
+          [[ -f "$tauri_dir/package.json" ]] || tauri_dir=apps/desktop
+          cd "$tauri_dir"
           BUNDLE_DIR="../../$CAP_BUNDLE/nsis"
           for exe in "$BUNDLE_DIR"/*.exe; do
             echo "Re-signing $(basename "$exe") for the updater..."
@@ -923,6 +1074,9 @@ jobs:
             ${{ env.CAP_BUNDLE }}/appimage/*.AppImage
             ${{ env.CAP_BUNDLE }}/appimage/*.sig
             ${{ env.CAP_BUNDLE }}/rpm/*.rpm
+            ${{ env.CAP_BUNDLE }}/rpm/*.sig
+            ${{ env.CAP_BUNDLE }}/arch/*.pkg.tar.zst
+            ${{ env.CAP_BUNDLE }}/arch/*.sig
             target/${{ matrix.settings.target }}/release/windows-signing/payload-manifest.json
           if-no-files-found: error
           retention-days: 3
@@ -934,28 +1088,34 @@ jobs:
         run: |
           set -euo pipefail
           shopt -s nullglob
-          one() {
-            if [[ $# -ne 1 || ! -s "$1" ]]; then
-              echo "::error::Expected exactly one non-empty release asset, found $# ($*)." >&2
+          asset() {
+            local key="$1"
+            shift
+            if [[ $# -ne 1 || ! -f "$1" || ! -s "$1" || -L "$1" ]]; then
+              echo "::error::Expected one non-empty file for $key, found $# ($*)." >&2
               exit 1
             fi
-            printf '%s' "$1"
+            if [[ "$key" != cap_dmg && ( ! -f "$1.sig" || ! -s "$1.sig" || -L "$1.sig" ) ]]; then
+              echo "::error::Missing or invalid updater signature file for $1." >&2
+              exit 1
+            fi
+            printf '%s=%s\n' "$key" "$1"
           }
           {
             case "$RUNNER_OS" in
               macOS)
-                echo "cap_dmg=$(one "$CAP_BUNDLE"/dmg/*.dmg)"
-                echo "cap_update=$(one "$CAP_BUNDLE"/macos/*.app.tar.gz)"
+                asset cap_dmg "$CAP_BUNDLE"/dmg/*.dmg
+                asset cap_update "$CAP_BUNDLE"/macos/*.app.tar.gz
                 ;;
               Windows)
-                echo "cap_installer=$(one "$CAP_BUNDLE"/nsis/*.exe)"
+                asset cap_installer "$CAP_BUNDLE"/nsis/*.exe
                 ;;
               Linux)
-                echo "cap_deb=$(one "$CAP_BUNDLE"/deb/*.deb)"
-                echo "cap_appimage=$(one "$CAP_BUNDLE"/appimage/*.AppImage)"
-                echo "cap_arch=$(one "$CAP_BUNDLE"/arch/*.pkg.tar.zst)"
+                asset cap_deb "$CAP_BUNDLE"/deb/*.deb
+                asset cap_appimage "$CAP_BUNDLE"/appimage/*.AppImage
+                asset cap_arch "$CAP_BUNDLE"/arch/*.pkg.tar.zst
                 if [[ "$VERSION" != *-* ]]; then
-                  echo "cap_rpm=$(one "$CAP_BUNDLE"/rpm/*.rpm)"
+                  asset cap_rpm "$CAP_BUNDLE"/rpm/*.rpm
                 fi
                 ;;
             esac
@@ -1002,14 +1162,14 @@ jobs:
         if: ${{ runner.os == 'Linux' && !contains(inputs.version, '-') }}
         uses: crabnebula-dev/cloud-release@v0
         with:
-          command: release upload ${{ env.CN_APPLICATION }} "${{ inputs.version }}" --file "${{ steps.assets.outputs.cap_rpm }}" --public-platform rpm-x86_64 ${{ env.CN_CHANNEL_FLAG }}
+          command: release upload ${{ env.CN_APPLICATION }} "${{ inputs.version }}" --file "${{ steps.assets.outputs.cap_rpm }}" --public-platform rpm-x86_64${{ inputs.rpm_update_feed && format(' --signature "{0}.sig" --update-platform linux-x86_64-rpm', steps.assets.outputs.cap_rpm) || '' }} ${{ env.CN_CHANNEL_FLAG }}
           api-key: ${{ secrets.CN_API_KEY }}
 
       - name: Upload Cap Arch Linux package
         if: ${{ runner.os == 'Linux' }}
         uses: crabnebula-dev/cloud-release@v0
         with:
-          command: release upload ${{ env.CN_APPLICATION }} "${{ inputs.version }}" --file "${{ steps.assets.outputs.cap_arch }}" --public-platform pacman-x86_64 ${{ env.CN_CHANNEL_FLAG }}
+          command: release upload ${{ env.CN_APPLICATION }} "${{ inputs.version }}" --file "${{ steps.assets.outputs.cap_arch }}" --public-platform pacman-x86_64${{ inputs.pacman_update_feed && format(' --signature "{0}.sig" --update-platform linux-x86_64-pacman', steps.assets.outputs.cap_arch) || '' }} ${{ env.CN_CHANNEL_FLAG }}
           api-key: ${{ secrets.CN_API_KEY }}
 
   done:

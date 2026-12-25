@@ -1,7 +1,8 @@
 use super::cadence::FrameCadenceGate;
 use super::linux_dmabuf_import;
-use super::linux_shm::{self, ShmSegment};
+use super::linux_shm::{self, SharedMapping, ShmSegment};
 use super::*;
+use crate::cursor::wayland::{WaylandCursorImage, WaylandCursorSample, WaylandCursorSender};
 use crate::feeds::microphone::{self, MicrophoneFeed, MicrophoneFeedLock};
 use crate::ffmpeg::FFmpegVideoFrame;
 use crate::output_pipeline::{
@@ -33,14 +34,32 @@ use x11rb::protocol::Event;
 use x11rb::protocol::composite::{ConnectionExt as _, Redirect};
 use x11rb::protocol::xproto::{
     ChangeWindowAttributesAux, ConnectionExt as _, EventMask, ImageFormat, ImageOrder, MapState,
+    Rectangle,
 };
 use x11rb::rust_connection::RustConnection;
+
+mod frame_scaler;
+mod pactl_subscribe;
+mod portal_grants;
+pub mod xfwm;
+
+pub(crate) fn wayland_share_cancelled(error: &anyhow::Error) -> bool {
+    portal_grants::cancelled(error)
+}
 
 #[cfg(test)]
 mod x11_tests;
 
 #[cfg(test)]
 mod system_audio_channel_tests;
+
+#[cfg(test)]
+mod audio_only_null_sink_tests;
+
+#[cfg(test)]
+mod wayland_portal_tests;
+
+use frame_scaler::FrameScaler;
 
 #[derive(Debug)]
 pub struct X11Capture;
@@ -95,12 +114,310 @@ struct WaylandInputConfig {
     node_id: u32,
     fps: u32,
     crop_bounds: Option<CropBounds>,
+    window: bool,
     portal_session: WaylandPortalSession,
+    /// Where the portal's cursor metadata goes; `Some` only when the portal
+    /// sends the cursor as metadata, so the video has none drawn in.
+    cursor: Option<WaylandCursorSender>,
 }
 
 struct WaylandPortalSession {
-    _proxy: Screencast<'static>,
-    _session: Session<'static, Screencast<'static>>,
+    session: Arc<Session<'static, Screencast<'static>>>,
+    pending_start: Option<ashpd::zbus::Proxy<'static>>,
+    close_on_drop: Option<tokio::sync::oneshot::Sender<Option<ashpd::zbus::Proxy<'static>>>>,
+}
+
+impl Drop for WaylandPortalSession {
+    fn drop(&mut self) {
+        if let Some(close) = self.close_on_drop.take() {
+            let _ = close.send(self.pending_start.take());
+        }
+    }
+}
+
+impl WaylandPortalSession {
+    fn new(session: Session<'static, Screencast<'static>>) -> Self {
+        let session = Arc::new(session);
+        let (close_on_drop, dropped) =
+            tokio::sync::oneshot::channel::<Option<ashpd::zbus::Proxy<'static>>>();
+        let close = {
+            let session = session.clone();
+            async move {
+                // GNOME can leave the chooser alive and crash on the next Start
+                // if its session disappears before the outstanding request.
+                if let Ok(Some(request)) = dropped.await {
+                    let close = request.call::<_, _, ()>("Close", &());
+                    if !matches!(
+                        tokio::time::timeout(Duration::from_secs(3), close).await,
+                        Ok(Ok(()))
+                    ) {
+                        tracing::warn!("Screen share request closure was not acknowledged");
+                    }
+                }
+                let failure =
+                    match tokio::time::timeout(Duration::from_secs(3), session.close()).await {
+                        Ok(Ok(())) => return Ok(()),
+                        Ok(Err(error)) => error,
+                        Err(_) => {
+                            return match portal_close_confirmed(
+                                PortalCloseFailure::TimedOut,
+                                wayland_compositor_alive(),
+                            ) {
+                                Some(reason) => {
+                                    tracing::info!(
+                                        reason,
+                                        "Wayland screen capture portal session counted as closed"
+                                    );
+                                    Ok(())
+                                }
+                                None => Err(anyhow!(
+                                    "Wayland screen capture portal session close timed out"
+                                )),
+                            };
+                        }
+                    };
+                let kind = portal_method_error(&failure)
+                    .map_or(PortalCloseFailure::Other, PortalCloseFailure::Method);
+                if let Some(reason) = portal_close_confirmed(kind, wayland_compositor_alive()) {
+                    tracing::info!(
+                        reason,
+                        "Wayland screen capture portal session counted as closed"
+                    );
+                    return Ok(());
+                }
+                Err(failure).context("close Wayland screen capture portal session")
+            }
+        };
+        if let Some(scope) = crate::output_pipeline::PipelineBuildScope::current() {
+            scope.spawn_cleanup(close);
+        } else {
+            drop(tokio::spawn(async move {
+                if let Err(error) = close.await {
+                    tracing::warn!(%error, "Could not close the Wayland screen capture portal session");
+                }
+            }));
+        }
+        Self {
+            session,
+            pending_start: None,
+            close_on_drop: Some(close_on_drop),
+        }
+    }
+
+    async fn start(
+        &mut self,
+        proxy: &Screencast<'static>,
+    ) -> anyhow::Result<ashpd::desktop::screencast::Streams> {
+        use ashpd::desktop::Response;
+        use ashpd::zbus::{
+            Proxy,
+            zvariant::{OwnedObjectPath, Value},
+        };
+
+        // ashpd returns the Request only after the user answers. Subscribe
+        // before Start so even a restored share can answer immediately.
+        let connection = proxy.connection();
+        let sender = connection
+            .unique_name()
+            .context("Missing portal connection name")?
+            .as_str()
+            .trim_start_matches(':')
+            .replace('.', "_");
+        let token = format!("cap_{}", uuid::Uuid::new_v4().simple());
+        let path = format!("/org/freedesktop/portal/desktop/request/{sender}/{token}");
+        let request = Proxy::new(
+            connection,
+            "org.freedesktop.portal.Desktop",
+            path.clone(),
+            "org.freedesktop.portal.Request",
+        )
+        .await?;
+        let mut responses = request.receive_signal("Response").await?;
+        let options =
+            std::collections::HashMap::from([("handle_token", Value::from(token.as_str()))]);
+        self.pending_start = Some(request.clone());
+        let actual: OwnedObjectPath = proxy
+            .call("Start", &(self.session.as_ref(), "", options))
+            .await
+            .context("start Wayland screen capture portal request")?;
+        anyhow::ensure!(
+            actual.as_str() == path,
+            "Unexpected screen share request path"
+        );
+        let message = responses
+            .next()
+            .await
+            .context("Missing screen share response")?;
+        self.pending_start = None;
+        match message
+            .body()
+            .deserialize::<Response<ashpd::desktop::screencast::Streams>>()?
+        {
+            Response::Ok(streams) => Ok(streams),
+            Response::Err(error @ ashpd::desktop::ResponseError::Cancelled) => {
+                Err(ashpd::Error::Response(error))
+                    .context("Wayland screen capture portal request was cancelled")
+            }
+            Response::Err(error) => Err(ashpd::Error::Response(error).into()),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+enum PortalCloseFailure<'a> {
+    Method(&'a str),
+    TimedOut,
+    Other,
+}
+
+/// Whether a portal session close that failed still counts as closed, and
+/// why. A session the portal no longer knows, or a portal service that has
+/// left the bus, cannot be casting. A slow portal might be, unless the
+/// compositor it casts from is gone too, as at logout. Anything else stays
+/// unconfirmed.
+fn portal_close_confirmed(
+    failure: PortalCloseFailure<'_>,
+    compositor_alive: bool,
+) -> Option<&'static str> {
+    match failure {
+        PortalCloseFailure::Method(
+            "org.freedesktop.DBus.Error.UnknownObject" | "org.freedesktop.DBus.Error.UnknownMethod",
+        ) => Some("the portal no longer has the session"),
+        PortalCloseFailure::Method(
+            "org.freedesktop.DBus.Error.ServiceUnknown" | "org.freedesktop.DBus.Error.Disconnected",
+        ) => Some("the portal service is gone"),
+        PortalCloseFailure::Method("org.freedesktop.DBus.Error.NoReply") if !compositor_alive => {
+            Some("the portal did not reply and the compositor is gone")
+        }
+        PortalCloseFailure::TimedOut if !compositor_alive => {
+            Some("the close timed out and the compositor is gone")
+        }
+        _ => None,
+    }
+}
+
+fn portal_method_error(error: &ashpd::Error) -> Option<&str> {
+    let error = match error {
+        ashpd::Error::Portal(ashpd::PortalError::ZBus(error)) | ashpd::Error::Zbus(error) => error,
+        _ => return None,
+    };
+    match error {
+        ashpd::zbus::Error::MethodError(name, _, _) => Some(name.as_str()),
+        _ => None,
+    }
+}
+
+/// Whether the Wayland compositor this process casts from still accepts
+/// connections. Unknown counts as alive.
+fn wayland_compositor_alive() -> bool {
+    compositor_socket_alive(
+        std::env::var_os("WAYLAND_DISPLAY").as_deref(),
+        std::env::var_os("XDG_RUNTIME_DIR").as_deref(),
+    )
+}
+
+fn compositor_socket_alive(
+    display: Option<&std::ffi::OsStr>,
+    runtime_dir: Option<&std::ffi::OsStr>,
+) -> bool {
+    let Some(display) = display else {
+        return true;
+    };
+    let socket = std::path::Path::new(display);
+    let socket = if socket.is_absolute() {
+        socket.to_path_buf()
+    } else {
+        let Some(runtime_dir) = runtime_dir else {
+            return true;
+        };
+        std::path::Path::new(runtime_dir).join(socket)
+    };
+    // Only a socket nobody listens on, or one that is not there, means the
+    // compositor is gone; any other failure (permissions, no free file
+    // descriptors) says nothing about it.
+    match std::os::unix::net::UnixStream::connect(socket) {
+        Ok(_) => true,
+        Err(error) => !matches!(
+            error.kind(),
+            std::io::ErrorKind::ConnectionRefused | std::io::ErrorKind::NotFound
+        ),
+    }
+}
+
+#[cfg(test)]
+mod portal_close_tests {
+    use super::{PortalCloseFailure, compositor_socket_alive, portal_close_confirmed};
+
+    #[test]
+    fn only_a_gone_portal_or_a_gone_compositor_confirms_a_failed_close() {
+        let method = PortalCloseFailure::Method;
+        for compositor_alive in [true, false] {
+            for name in [
+                "org.freedesktop.DBus.Error.UnknownObject",
+                "org.freedesktop.DBus.Error.UnknownMethod",
+                "org.freedesktop.DBus.Error.ServiceUnknown",
+                "org.freedesktop.DBus.Error.Disconnected",
+            ] {
+                assert!(
+                    portal_close_confirmed(method(name), compositor_alive).is_some(),
+                    "{name} compositor_alive={compositor_alive}"
+                );
+            }
+            assert!(
+                portal_close_confirmed(
+                    method("org.freedesktop.DBus.Error.Failed"),
+                    compositor_alive
+                )
+                .is_none()
+            );
+            assert!(portal_close_confirmed(PortalCloseFailure::Other, compositor_alive).is_none());
+        }
+        for slow in [
+            method("org.freedesktop.DBus.Error.NoReply"),
+            PortalCloseFailure::TimedOut,
+        ] {
+            assert!(
+                portal_close_confirmed(slow, true).is_none(),
+                "a slow portal on a live compositor stays unconfirmed: {slow:?}"
+            );
+            assert!(
+                portal_close_confirmed(slow, false).is_some(),
+                "a slow portal with the compositor gone is closed: {slow:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_compositor_is_gone_only_when_its_socket_refuses_connections() {
+        let dir = tempfile::tempdir().unwrap();
+        let runtime = dir.path().as_os_str();
+        let display = std::ffi::OsStr::new("wayland-test");
+        let listener =
+            std::os::unix::net::UnixListener::bind(dir.path().join("wayland-test")).unwrap();
+        assert!(compositor_socket_alive(Some(display), Some(runtime)));
+        let absolute = dir.path().join("wayland-test");
+        assert!(compositor_socket_alive(Some(absolute.as_os_str()), None));
+        drop(listener);
+        assert!(!compositor_socket_alive(Some(display), Some(runtime)));
+        assert!(!compositor_socket_alive(
+            Some(std::ffi::OsStr::new("wayland-none")),
+            Some(runtime)
+        ));
+        assert!(
+            compositor_socket_alive(None, Some(runtime)),
+            "no display: unknown counts as alive"
+        );
+        assert!(
+            compositor_socket_alive(Some(display), None),
+            "no runtime dir: unknown counts as alive"
+        );
+        let file = dir.path().join("not-a-dir");
+        std::fs::write(&file, b"").unwrap();
+        assert!(
+            compositor_socket_alive(Some(file.join("wayland-0").as_os_str()), None),
+            "any other connect error says nothing: unknown counts as alive"
+        );
+    }
 }
 
 pub struct VideoSource {
@@ -112,8 +429,30 @@ impl ScreenCaptureConfig<X11Capture> {
     pub async fn to_sources(
         &self,
     ) -> anyhow::Result<(VideoSourceConfig, Option<SystemAudioSourceConfig>)> {
-        let source = if prefers_wayland_portal() {
-            let (video_info, input) = create_wayland_source_config(self).await?;
+        self.to_sources_with_wayland_cursor(None)
+            .await
+            .map(|(video, system_audio, _)| (video, system_audio))
+    }
+
+    /// [`Self::to_sources`], and on Wayland, when `cursor` is given and the
+    /// portal can send the cursor as metadata, the cursor goes to `cursor`
+    /// instead of into the video. The `bool` says whether it does.
+    pub async fn to_sources_with_wayland_cursor(
+        &self,
+        cursor: Option<WaylandCursorSender>,
+    ) -> anyhow::Result<(VideoSourceConfig, Option<SystemAudioSourceConfig>, bool)> {
+        self.to_sources_with_portal(cursor, None).await
+    }
+
+    pub(crate) async fn to_sources_with_portal(
+        &self,
+        cursor: Option<WaylandCursorSender>,
+        portal: Option<WaylandPortalCapture>,
+    ) -> anyhow::Result<(VideoSourceConfig, Option<SystemAudioSourceConfig>, bool)> {
+        let mut cursor_track = false;
+        let source = if portal.is_some() || prefers_wayland_portal() {
+            let (video_info, input) = create_wayland_source_config(self, cursor, portal).await?;
+            cursor_track = input.cursor.is_some();
             VideoSourceConfig {
                 video_info,
                 input: LinuxInputConfig::Wayland(input),
@@ -184,7 +523,7 @@ impl ScreenCaptureConfig<X11Capture> {
             None
         };
 
-        Ok((source, system_audio))
+        Ok((source, system_audio, cursor_track))
     }
 }
 
@@ -195,12 +534,41 @@ pub fn x11_capture_rect(
     display_height: f64,
     crop: Option<(f64, f64, f64, f64)>,
 ) -> anyhow::Result<(i32, i32, u32, u32)> {
+    let (x, y, width, height) =
+        x11_capture_bounds(display_x, display_y, display_width, display_height, crop, 2)?;
+    Ok((x, y, ensure_even(width), ensure_even(height)))
+}
+
+pub fn x11_screenshot_rect(
+    display_x: f64,
+    display_y: f64,
+    display_width: f64,
+    display_height: f64,
+    crop: Option<(f64, f64, f64, f64)>,
+) -> anyhow::Result<(i32, i32, u32, u32)> {
+    x11_capture_bounds(display_x, display_y, display_width, display_height, crop, 1)
+}
+
+fn x11_capture_bounds(
+    display_x: f64,
+    display_y: f64,
+    display_width: f64,
+    display_height: f64,
+    crop: Option<(f64, f64, f64, f64)>,
+    minimum: i32,
+) -> anyhow::Result<(i32, i32, u32, u32)> {
     let display_left = floor_i32(display_x, "display x")?;
     let display_top = floor_i32(display_y, "display y")?;
-    let display_right = ceil_i32(display_x + display_width.max(2.0), "display right")?;
-    let display_bottom = ceil_i32(display_y + display_height.max(2.0), "display bottom")?;
+    let display_right = ceil_i32(
+        display_x + display_width.max(f64::from(minimum)),
+        "display right",
+    )?;
+    let display_bottom = ceil_i32(
+        display_y + display_height.max(f64::from(minimum)),
+        "display bottom",
+    )?;
 
-    if display_right - display_left < 2 || display_bottom - display_top < 2 {
+    if display_right - display_left < minimum || display_bottom - display_top < minimum {
         bail!("X11 display bounds are too small for capture");
     }
 
@@ -208,23 +576,24 @@ pub fn x11_capture_rect(
         Some((x, y, width, height)) => (
             floor_i32(display_x + x, "capture x")?,
             floor_i32(display_y + y, "capture y")?,
-            ceil_i32(display_x + x + width.max(2.0), "capture right")?,
-            ceil_i32(display_y + y + height.max(2.0), "capture bottom")?,
+            ceil_i32(
+                display_x + x + width.max(f64::from(minimum)),
+                "capture right",
+            )?,
+            ceil_i32(
+                display_y + y + height.max(f64::from(minimum)),
+                "capture bottom",
+            )?,
         ),
         None => (display_left, display_top, display_right, display_bottom),
     };
 
-    let left = raw_left.clamp(display_left, display_right - 2);
-    let top = raw_top.clamp(display_top, display_bottom - 2);
-    let right = raw_right.clamp(left + 2, display_right);
-    let bottom = raw_bottom.clamp(top + 2, display_bottom);
+    let left = raw_left.clamp(display_left, display_right - minimum);
+    let top = raw_top.clamp(display_top, display_bottom - minimum);
+    let right = raw_right.clamp(left + minimum, display_right);
+    let bottom = raw_bottom.clamp(top + minimum, display_bottom);
 
-    Ok((
-        left,
-        top,
-        ensure_even((right - left) as u32),
-        ensure_even((bottom - top) as u32),
-    ))
+    Ok((left, top, (right - left) as u32, (bottom - top) as u32))
 }
 
 fn floor_i32(value: f64, label: &str) -> anyhow::Result<i32> {
@@ -290,17 +659,24 @@ impl OutputVideoSource for VideoSource {
     }
 }
 
-struct WaylandPortalCapture {
+pub(crate) struct WaylandPortalCapture {
     stream: PortalStream,
     fd: OwnedFd,
     portal_session: WaylandPortalSession,
+    /// The portal sends the cursor as buffer metadata instead of drawing it.
+    cursor_metadata: bool,
 }
 
 struct PipewireCaptureState {
+    memfd_only: bool,
     format: spa::param::video::VideoInfoRaw,
     scaler: Option<FrameScaler>,
     video_info: VideoInfo,
     crop_bounds: Option<CropBounds>,
+    video_crop_meta: bool,
+    keep_shape: bool,
+    outside_region_logged: bool,
+    cursor: Option<WaylandCursorSender>,
     video_tx: mpsc::Sender<FFmpegVideoFrame>,
     health_tx: output_pipeline::HealthSender,
     stop_requested: Arc<AtomicBool>,
@@ -308,6 +684,8 @@ struct PipewireCaptureState {
     sent: Arc<AtomicU64>,
     dropped: Arc<AtomicU64>,
     rate_limited: Arc<AtomicU64>,
+    cursor_only_empty: Arc<AtomicU64>,
+    cursor_only_corrupted: Arc<AtomicU64>,
     capture_clock: Instant,
     cadence_gate: FrameCadenceGate,
     /// Reads frames with a GPU-tiled modifier; `None` without a usable EGL.
@@ -324,19 +702,80 @@ impl PipewireCaptureState {
     }
 }
 
+pub(crate) async fn request_initial_wayland_share(
+    target: &ScreenCaptureTarget,
+    show_cursor: bool,
+    cursor_track: bool,
+    gate: Option<&crate::RecordingStartGate>,
+) -> anyhow::Result<Option<WaylandPortalCapture>> {
+    let Some(gate) = gate else {
+        return Ok(None);
+    };
+    if matches!(
+        target,
+        ScreenCaptureTarget::CameraOnly | ScreenCaptureTarget::AudioOnly
+    ) || !prefers_wayland_portal()
+    {
+        return Ok(None);
+    }
+    let display = target.display().context("Display not found")?;
+    gate.await_portal(open_wayland_portal(
+        &LinuxCaptureSource::from_target(target),
+        show_cursor,
+        cursor_track,
+        Some(&display.id()),
+        Some(gate),
+    ))
+    .await
+    .map(Some)
+}
+
 async fn create_wayland_source_config(
     config: &ScreenCaptureConfig<X11Capture>,
+    cursor: Option<WaylandCursorSender>,
+    portal: Option<WaylandPortalCapture>,
 ) -> anyhow::Result<(VideoInfo, WaylandInputConfig)> {
-    let portal =
-        open_wayland_portal(&config.config.linux_source, config.config.show_cursor).await?;
+    let portal = match portal {
+        Some(portal) => portal,
+        None => {
+            open_wayland_portal(
+                &config.config.linux_source,
+                config.config.show_cursor,
+                cursor.is_some(),
+                Some(&config.config.display),
+                None,
+            )
+            .await?
+        }
+    };
+    record_wayland_share_place(WaylandSharePlace {
+        position: portal.stream.position(),
+        size: portal.stream.size(),
+    });
     if matches!(config.config.linux_source, LinuxCaptureSource::Area) {
         let displays = Display::list();
-        let selected = displays
+        let display = displays
             .iter()
             .find(|display| display.id() == config.config.display)
-            .and_then(|display| display.raw_handle().logical_bounds())
+            .map(Display::raw_handle);
+        let selected = display
+            .and_then(|display| display.logical_bounds())
             .ok_or_else(|| anyhow!("Selected Wayland display is no longer available"))?;
+        let same_output = display.is_some_and(|display| {
+            portal
+                .stream
+                .mapping_id()
+                .is_some_and(|name| display.is_wayland_output(name))
+        });
+        tracing::info!(
+            position = ?portal.stream.position(),
+            size = ?portal.stream.size(),
+            mapping_id = ?portal.stream.mapping_id(),
+            same_output,
+            "Wayland area stream"
+        );
         if !wayland_area_matches_display(
+            same_output,
             portal.stream.position(),
             portal.stream.size(),
             selected,
@@ -349,8 +788,35 @@ async fn create_wayland_source_config(
         LinuxCaptureSource::Area => config.config.crop_bounds,
         LinuxCaptureSource::Display | LinuxCaptureSource::Window { .. } => None,
     };
+    let window = matches!(
+        config.config.linux_source,
+        LinuxCaptureSource::Window { .. }
+    );
+    let window_size = if window {
+        let probe_started = Instant::now();
+        let size = wayland_window_frame_size(&portal).await;
+        let probe_ms = probe_started.elapsed().as_millis() as u64;
+        match size {
+            Ok((width, height)) => {
+                tracing::info!(
+                    width,
+                    height,
+                    probe_ms,
+                    portal_size = ?portal.stream.size(),
+                    "Wayland window recording takes the window's own size"
+                );
+                i32::try_from(width).ok().zip(i32::try_from(height).ok())
+            }
+            Err(error) => {
+                tracing::warn!(%error, probe_ms, "Wayland window size unknown; using the portal's");
+                None
+            }
+        }
+    } else {
+        None
+    };
     let video_info = wayland_video_info(
-        portal.stream.size(),
+        window_size.or(portal.stream.size()),
         config.video_info,
         &config.config.linux_source,
     );
@@ -362,64 +828,199 @@ async fn create_wayland_source_config(
             node_id: portal.stream.pipe_wire_node_id(),
             fps: config.config.fps,
             crop_bounds,
+            window,
             portal_session: portal.portal_session,
+            cursor: cursor.filter(|_| portal.cursor_metadata),
         },
     ))
 }
 
+/// The size a picked window's frames have once cut to the window: GNOME
+/// shares a window in a monitor-sized buffer with the window in one corner,
+/// and its portal reports the monitor's size, so the stream size alone makes
+/// a video that is mostly black. Read from one frame of a second connection
+/// to the same stream.
+async fn wayland_window_frame_size(portal: &WaylandPortalCapture) -> anyhow::Result<(u32, u32)> {
+    let proxy: Screencast<'static> = Screencast::new()
+        .await
+        .context("connect to XDG Desktop Portal ScreenCast")?;
+    let fd = proxy
+        .open_pipe_wire_remote(&portal.portal_session.session)
+        .await
+        .context("open PipeWire remote to size the Wayland window")?;
+    let frame = first_wayland_window_frame(fd, portal.stream.pipe_wire_node_id()).await?;
+    Ok((frame.inner.width() & !1, frame.inner.height() & !1))
+}
+
+/// Where the screen share the portal last started sits on the desktop, in
+/// logical points, as the portal reported it (either half may be missing).
+/// The app reads it before a recording is armed, so none of its own windows
+/// is left on a display that is being recorded.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct WaylandSharePlace {
+    pub position: Option<(i32, i32)>,
+    pub size: Option<(i32, i32)>,
+}
+
+static LAST_WAYLAND_SHARE: std::sync::Mutex<Option<WaylandSharePlace>> =
+    std::sync::Mutex::new(None);
+
+fn record_wayland_share_place(place: WaylandSharePlace) {
+    if let Ok(mut last) = LAST_WAYLAND_SHARE.lock() {
+        *last = Some(place);
+    }
+}
+
+/// The place [`create_wayland_source_config`] last recorded, taken so a later
+/// start never reads an earlier share.
+pub fn take_wayland_share_place() -> Option<WaylandSharePlace> {
+    LAST_WAYLAND_SHARE
+        .lock()
+        .ok()
+        .and_then(|mut last| last.take())
+}
+
+/// `cursor_track`: send the cursor as metadata when the portal can, so it
+/// is recorded as its own track; otherwise `show_cursor` decides.
 async fn open_wayland_portal(
     source: &LinuxCaptureSource,
     show_cursor: bool,
+    cursor_track: bool,
+    display: Option<&DisplayId>,
+    gate: Option<&crate::RecordingStartGate>,
 ) -> anyhow::Result<WaylandPortalCapture> {
     let proxy: Screencast<'static> = Screencast::new()
         .await
         .context("connect to XDG Desktop Portal ScreenCast")?;
+    let cursor_mode = portal_cursor_mode(&proxy, show_cursor, cursor_track).await;
+    let capture = portal_grants::open(&proxy, source, cursor_mode, display, gate).await?;
+    if wait_for_share_transition(source, std::env::var("XDG_CURRENT_DESKTOP").ok().as_deref()) {
+        // Hyprland can still be expanding the adjacent tile 630 ms after its chooser closes.
+        tokio::time::sleep(Duration::from_millis(800)).await;
+    }
+    Ok(capture)
+}
+
+fn wait_for_share_transition(source: &LinuxCaptureSource, desktops: Option<&str>) -> bool {
+    matches!(
+        source,
+        LinuxCaptureSource::Display | LinuxCaptureSource::Area
+    ) && desktops.is_some_and(|names| {
+        names
+            .split(':')
+            .any(|name| name.eq_ignore_ascii_case("Hyprland"))
+    })
+}
+
+async fn request_wayland_portal(
+    proxy: &Screencast<'static>,
+    source: &LinuxCaptureSource,
+    cursor_mode: CursorMode,
+    restore_token: Option<&str>,
+    persist_mode: PersistMode,
+    gate: Option<&crate::RecordingStartGate>,
+) -> anyhow::Result<(WaylandPortalCapture, Option<String>)> {
+    if let Some(gate) = gate {
+        gate.set_share_granted(false);
+    }
     let session = proxy
         .create_session()
         .await
         .context("create XDG Desktop Portal ScreenCast session")?;
-    let cursor_mode = if show_cursor {
-        CursorMode::Embedded
-    } else {
-        CursorMode::Hidden
-    };
+    let mut portal_session = WaylandPortalSession::new(session);
 
     proxy
         .select_sources(
-            &session,
+            &portal_session.session,
             cursor_mode,
             wayland_source_type(source),
             false,
-            None,
-            PersistMode::DoNot,
+            restore_token,
+            persist_mode,
         )
         .await
-        .context("select Wayland screen capture source")?;
-
-    let response = proxy
-        .start(&session, None)
-        .await
-        .context("start Wayland screen capture portal request")?
+        .context("select Wayland screen capture source")?
         .response()
-        .context("Wayland screen capture portal request was cancelled")?;
+        .context("Wayland screen capture source selection")?;
+
+    let response = portal_session.start(proxy).await?;
+    if let Some(gate) = gate {
+        gate.set_share_granted(true);
+    }
     let stream = response
         .streams()
         .first()
         .cloned()
         .ok_or_else(|| anyhow!("Wayland screen capture portal did not return a stream"))?;
     let fd = proxy
-        .open_pipe_wire_remote(&session)
+        .open_pipe_wire_remote(&portal_session.session)
         .await
         .context("open PipeWire remote for Wayland screen capture")?;
 
-    Ok(WaylandPortalCapture {
-        stream,
-        fd,
-        portal_session: WaylandPortalSession {
-            _proxy: proxy,
-            _session: session,
+    Ok((
+        WaylandPortalCapture {
+            stream,
+            fd,
+            portal_session,
+            cursor_metadata: cursor_mode == CursorMode::Metadata,
         },
+        response.restore_token().map(str::to_string),
+    ))
+}
+
+/// The cursor mode Cap asks the portal for. Only a cursor track reads the
+/// portal's modes; everything else asks as before.
+async fn portal_cursor_mode(
+    proxy: &Screencast<'static>,
+    show_cursor: bool,
+    cursor_track: bool,
+) -> CursorMode {
+    let desktop = std::env::var("XDG_CURRENT_DESKTOP").ok();
+    let measured = cursor_metadata_desktop(desktop.as_deref());
+    if cursor_track && !measured {
+        tracing::info!(
+            ?desktop,
+            "keeping the cursor drawn into the video on this desktop"
+        );
+    }
+    let metadata_available = cursor_track
+        && measured
+        && match proxy.available_cursor_modes().await {
+            Ok(modes) => {
+                tracing::info!(?modes, "screen capture portal cursor modes");
+                modes.contains(CursorMode::Metadata)
+            }
+            Err(error) => {
+                tracing::warn!(%error, "could not read the portal's cursor modes");
+                false
+            }
+        };
+    wayland_cursor_mode(show_cursor, metadata_available)
+}
+
+/// Desktops whose portals were measured sending the cursor as metadata. Every
+/// other desktop keeps the cursor drawn into the video, as before: a portal
+/// that lists metadata but never sends it would leave a recording with no
+/// cursor at all.
+fn cursor_metadata_desktop(xdg_current_desktop: Option<&str>) -> bool {
+    xdg_current_desktop.is_some_and(|desktops| {
+        desktops
+            .split(':')
+            .any(|desktop| desktop == "GNOME" || desktop == "KDE")
     })
+}
+
+/// The cursor as metadata when it is recorded as its own track and the
+/// portal offers that, else drawn into the video or left out as
+/// `show_cursor` says.
+fn wayland_cursor_mode(show_cursor: bool, metadata_available: bool) -> CursorMode {
+    if metadata_available {
+        CursorMode::Metadata
+    } else if show_cursor {
+        CursorMode::Embedded
+    } else {
+        CursorMode::Hidden
+    }
 }
 
 pub(crate) fn prefers_wayland_portal() -> bool {
@@ -441,12 +1042,19 @@ fn wayland_source_type(source: &LinuxCaptureSource) -> ashpd::enumflags2::BitFla
     }
 }
 
+/// `same_output`: the stream's `mapping_id` names the selected output. Some
+/// portals (xdg-desktop-portal-hyprland 1.5) report position (0, 0) and the
+/// buffer size for every monitor, so only the name tells them apart.
 fn wayland_area_matches_display(
+    same_output: bool,
     stream_position: Option<(i32, i32)>,
     stream_size: Option<(i32, i32)>,
     selected: LogicalBounds,
     only_display: bool,
 ) -> bool {
+    if same_output {
+        return true;
+    }
     stream_position.map_or(only_display, |(x, y)| {
         f64::from(x) == selected.position().x() && f64::from(y) == selected.position().y()
     }) && stream_size.map_or(only_display, |(width, height)| {
@@ -480,6 +1088,36 @@ fn wayland_video_info(
     )
 }
 
+static SEPARATE_MONITOR_PAINT: AtomicBool = AtomicBool::new(false);
+
+pub struct SeparateMonitorPaint(());
+
+impl SeparateMonitorPaint {
+    pub fn acquire() -> anyhow::Result<Self> {
+        anyhow::ensure!(
+            !SEPARATE_MONITOR_PAINT.swap(true, Ordering::AcqRel),
+            "Another capture already requires a separate monitor paint"
+        );
+        Ok(Self(()))
+    }
+}
+
+impl Drop for SeparateMonitorPaint {
+    fn drop(&mut self) {
+        SEPARATE_MONITOR_PAINT.store(false, Ordering::Release);
+    }
+}
+
+#[test]
+fn separate_monitor_paint_is_exclusive_and_released_with_its_guard() {
+    let first = SeparateMonitorPaint::acquire().unwrap();
+    assert!(SeparateMonitorPaint::acquire().is_err());
+    assert!(SEPARATE_MONITOR_PAINT.load(Ordering::Acquire));
+    drop(first);
+    assert!(!SEPARATE_MONITOR_PAINT.load(Ordering::Acquire));
+    assert!(SeparateMonitorPaint::acquire().is_ok());
+}
+
 fn capture_wayland(
     video_info: VideoInfo,
     input: WaylandInputConfig,
@@ -492,15 +1130,21 @@ fn capture_wayland(
         node_id,
         fps,
         crop_bounds,
+        window,
         portal_session: _portal_session,
+        cursor,
     } = input;
     capture_pipewire_node(
         video_info,
         PipewireNodeInput {
+            memfd_only: !window && SEPARATE_MONITOR_PAINT.load(Ordering::Acquire),
             fd,
             node_id,
             fps,
             crop_bounds,
+            video_crop_meta: window,
+            keep_shape: window,
+            cursor,
         },
         video_tx,
         stop_token,
@@ -508,13 +1152,192 @@ fn capture_wayland(
     )
 }
 
+/// How long a window screenshot waits for the window's first frame once the
+/// user has picked it.
+const WAYLAND_WINDOW_FRAME_TIMEOUT: Duration = Duration::from_secs(5);
+const WAYLAND_WINDOW_FRAME_FPS: u32 = 30;
+
+/// One frame of a window the user picks in the desktop's own window picker
+/// (the ScreenCast portal's window source): Wayland lets no app find or grab
+/// another app's window itself. The frame keeps the size the compositor
+/// shares it at.
+pub(crate) async fn capture_wayland_window_frame(id: WindowId) -> anyhow::Result<image::RgbImage> {
+    let WaylandPortalCapture {
+        stream,
+        fd,
+        portal_session,
+        ..
+    } = open_wayland_portal(&LinuxCaptureSource::Window { id }, false, false, None, None).await?;
+    let node_id = stream.pipe_wire_node_id();
+    tracing::info!(
+        node_id,
+        size = ?stream.size(),
+        "window picked for a screenshot; waiting for its frame"
+    );
+    let frame = first_wayland_window_frame(fd, node_id).await;
+    drop(portal_session);
+    let frame = frame?;
+    tracing::info!(
+        width = frame.inner.width(),
+        height = frame.inner.height(),
+        "window frame received"
+    );
+    bgrz_frame_to_rgb(&frame.inner)
+}
+
+/// How long a kept screen share approval gets to restore before Cap gives it
+/// up: restoring answers at once, so anything longer is the desktop's share
+/// dialog, which a screenshot must never bring up.
+const WAYLAND_RESTORE_WAIT: Duration = Duration::from_secs(2);
+
+pub enum WaylandCursorFrame {
+    Frame(image::RgbImage),
+    NoGrant,
+    GrantDropped,
+}
+
+pub(crate) async fn capture_wayland_display_frame_with_cursor(
+    display: &DisplayId,
+) -> anyhow::Result<WaylandCursorFrame> {
+    let proxy: Screencast<'static> = Screencast::new()
+        .await
+        .context("connect to XDG Desktop Portal ScreenCast")?;
+    let restored =
+        portal_grants::restore_only(&proxy, display, CursorMode::Embedded, WAYLAND_RESTORE_WAIT)
+            .await?;
+    let WaylandPortalCapture {
+        stream,
+        fd,
+        portal_session,
+        ..
+    } = match restored {
+        portal_grants::Restored::Capture(capture) => capture,
+        portal_grants::Restored::NoGrant => return Ok(WaylandCursorFrame::NoGrant),
+        portal_grants::Restored::Dropped => return Ok(WaylandCursorFrame::GrantDropped),
+    };
+    let frame = first_wayland_window_frame(fd, stream.pipe_wire_node_id()).await;
+    drop(portal_session);
+    Ok(WaylandCursorFrame::Frame(bgrz_frame_to_rgb(&frame?.inner)?))
+}
+
+/// `false` when the person declines, or when no approval could be kept for the
+/// display they shared (a stream no output can be matched to).
+pub async fn ask_wayland_cursor_grant() -> anyhow::Result<bool> {
+    let proxy: Screencast<'static> = Screencast::new()
+        .await
+        .context("connect to XDG Desktop Portal ScreenCast")?;
+    match portal_grants::open(
+        &proxy,
+        &LinuxCaptureSource::Display,
+        CursorMode::Embedded,
+        None,
+        None,
+    )
+    .await
+    {
+        Ok(capture) => Ok(portal_grants::kept(&capture, CursorMode::Embedded)),
+        Err(error) if portal_grants::cancelled(&error) => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
+async fn first_wayland_window_frame(fd: OwnedFd, node_id: u32) -> anyhow::Result<FFmpegVideoFrame> {
+    let (video_tx, mut video_rx) = mpsc::channel(2);
+    let (health_tx, _health_rx) = tokio::sync::mpsc::channel(16);
+    let stop = CancellationToken::new();
+    let capture = tokio::task::spawn_blocking({
+        let stop = stop.clone();
+        move || {
+            capture_pipewire_node(
+                native_size_video_info(),
+                PipewireNodeInput {
+                    memfd_only: false,
+                    fd,
+                    node_id,
+                    fps: WAYLAND_WINDOW_FRAME_FPS,
+                    crop_bounds: None,
+                    video_crop_meta: true,
+                    keep_shape: false,
+                    cursor: None,
+                },
+                video_tx,
+                stop,
+                health_tx,
+            )
+        }
+    });
+    let frame = tokio::time::timeout(WAYLAND_WINDOW_FRAME_TIMEOUT, video_rx.next()).await;
+    stop.cancel();
+    drop(video_rx);
+    // The capture loop checks the stop every 20 ms; a PipeWire call that never
+    // returns must not hold the caller up with it.
+    let ended = match tokio::time::timeout(Duration::from_secs(3), capture).await {
+        Ok(joined) => joined.context("Wayland window capture task failed")?,
+        Err(_) => Err(anyhow!("The window capture did not stop")),
+    };
+    match frame {
+        Ok(Some(frame)) => {
+            if let Err(error) = ended {
+                tracing::debug!(%error, "Wayland window stream ended after its frame");
+            }
+            Ok(frame)
+        }
+        Ok(None) => Err(ended
+            .err()
+            .unwrap_or_else(|| anyhow!("The window stream ended before its first frame"))),
+        Err(_) => Err(anyhow!(
+            "The selected window shared no frame within {} seconds",
+            WAYLAND_WINDOW_FRAME_TIMEOUT.as_secs()
+        )),
+    }
+}
+
+/// No size: frames keep the size they arrive at (see [`prepare_pipewire_frame`]).
+fn native_size_video_info() -> VideoInfo {
+    VideoInfo::from_raw_ffmpeg(ffmpeg::format::Pixel::BGRZ, 0, 0, WAYLAND_WINDOW_FRAME_FPS)
+}
+
+fn bgrz_frame_to_rgb(frame: &ffmpeg::frame::Video) -> anyhow::Result<image::RgbImage> {
+    if frame.format() != ffmpeg::format::Pixel::BGRZ {
+        bail!("Unexpected window frame format {:?}", frame.format());
+    }
+    let (width, height) = (frame.width(), frame.height());
+    if width == 0 || height == 0 {
+        bail!("The window frame is empty");
+    }
+    let stride = frame.stride(0);
+    let data = frame.data(0);
+    let row_len = width as usize * 4;
+    if stride < row_len || data.len() < stride * (height as usize - 1) + row_len {
+        bail!("The window frame is shorter than its size");
+    }
+    let mut rgb = Vec::with_capacity(width as usize * height as usize * 3);
+    for row in data.chunks(stride).take(height as usize) {
+        for pixel in row[..row_len].chunks_exact(4) {
+            rgb.extend_from_slice(&[pixel[2], pixel[1], pixel[0]]);
+        }
+    }
+    image::RgbImage::from_raw(width, height, rgb)
+        .ok_or_else(|| anyhow!("The window frame could not be read"))
+}
+
 /// A PipeWire video node to capture: the portal's remote and node, or in
 /// tests any producer on a PipeWire daemon.
 struct PipewireNodeInput {
+    memfd_only: bool,
     fd: OwnedFd,
     node_id: u32,
     fps: u32,
     crop_bounds: Option<CropBounds>,
+    /// Cut each frame to the region the producer marks as its content
+    /// (`SPA_META_VideoCrop`): GNOME shares a window in a monitor-sized
+    /// buffer with the window in one corner.
+    video_crop_meta: bool,
+    /// A window recording: frames whose size differs from the video's (the
+    /// window was resized) are fitted into it with their shape kept.
+    keep_shape: bool,
+    /// Read each buffer's cursor metadata (`SPA_META_Cursor`) into this.
+    cursor: Option<WaylandCursorSender>,
 }
 
 fn capture_pipewire_node(
@@ -529,6 +1352,10 @@ fn capture_pipewire_node(
     let sent = Arc::new(AtomicU64::new(0));
     let dropped = Arc::new(AtomicU64::new(0));
     let rate_limited = Arc::new(AtomicU64::new(0));
+    let self_mapped_before = PIPEWIRE_SELF_MAPPED_FRAMES.load(Ordering::Relaxed);
+    PIPEWIRE_MAPPING_CHECK_REFUSED.store(false, Ordering::Relaxed);
+    let cursor_only_empty = Arc::new(AtomicU64::new(0));
+    let cursor_only_corrupted = Arc::new(AtomicU64::new(0));
     let started = Instant::now();
 
     let thread_loop = unsafe { pw::thread_loop::ThreadLoopBox::new(Some("cap-wayland"), None) }
@@ -552,10 +1379,15 @@ fn capture_pipewire_node(
         .unwrap_or_default();
 
     let state = PipewireCaptureState {
+        memfd_only: input.memfd_only,
         format: Default::default(),
         scaler: None,
         video_info,
         crop_bounds: input.crop_bounds,
+        video_crop_meta: input.video_crop_meta,
+        keep_shape: input.keep_shape,
+        outside_region_logged: false,
+        cursor: input.cursor,
         video_tx,
         health_tx,
         stop_requested: stop_requested.clone(),
@@ -563,6 +1395,8 @@ fn capture_pipewire_node(
         sent: sent.clone(),
         dropped: dropped.clone(),
         rate_limited: rate_limited.clone(),
+        cursor_only_empty: cursor_only_empty.clone(),
+        cursor_only_corrupted: cursor_only_corrupted.clone(),
         capture_clock: started,
         cadence_gate: FrameCadenceGate::new(1_000_000_000 / i64::from(input.fps.max(1))),
         importer,
@@ -589,6 +1423,21 @@ fn capture_pipewire_node(
         })
         .param_changed(|stream, state, id, param| {
             match update_pipewire_format(state, id, param) {
+                Ok(PipewireFormatChange::DmaBuf) if state.memfd_only => {
+                    state.set_fatal_error("Display capture switched to a shared GPU buffer");
+                }
+                Ok(change @ (PipewireFormatChange::DmaBuf | PipewireFormatChange::Memory))
+                    if state.video_crop_meta || state.cursor.is_some() =>
+                {
+                    if let Err(error) = request_buffer_meta(
+                        stream,
+                        state.video_crop_meta,
+                        state.cursor.is_some(),
+                        change == PipewireFormatChange::DmaBuf,
+                    ) {
+                        state.set_fatal_error(error.to_string());
+                    }
+                }
                 Ok(PipewireFormatChange::DmaBuf) => {
                     // A compositor that only shares DMA-BUFs (niri) still has to
                     // be told the consumer takes them.
@@ -627,11 +1476,11 @@ fn capture_pipewire_node(
     // Shared memory, then LINEAR DMA-BUFs, both read on the CPU; then the
     // tiled modifiers a GPU can import, for compositors that cannot render
     // LINEAR. PipeWire takes the first offer the producer can meet.
-    let mut param_bytes = vec![
-        pipewire_format_param(input.fps)?,
-        pipewire_dmabuf_format_param(input.fps)?,
-    ];
-    param_bytes.extend(imported_params);
+    let mut param_bytes = vec![pipewire_format_param(input.fps)?];
+    if !input.memfd_only {
+        param_bytes.push(pipewire_dmabuf_format_param(input.fps)?);
+        param_bytes.extend(imported_params);
+    }
     let mut params = param_bytes
         .iter()
         .map(|bytes| {
@@ -666,6 +1515,11 @@ fn capture_pipewire_node(
         sent = sent.load(Ordering::Relaxed),
         dropped = dropped.load(Ordering::Relaxed),
         rate_limited = rate_limited.load(Ordering::Relaxed),
+        self_mapped = PIPEWIRE_SELF_MAPPED_FRAMES
+            .load(Ordering::Relaxed)
+            .saturating_sub(self_mapped_before),
+        cursor_only_empty = cursor_only_empty.load(Ordering::Relaxed),
+        cursor_only_corrupted = cursor_only_corrupted.load(Ordering::Relaxed),
         elapsed_ms = started.elapsed().as_millis() as u64,
         "Linux Wayland PipeWire capture stopped"
     );
@@ -737,7 +1591,276 @@ fn update_pipewire_format(
     })
 }
 
+/// Asks for each buffer's crop region when `crop`, its cursor when `cursor`,
+/// and for DMA-BUFs as [`request_dmabuf_buffers`] does when `dmabuf`.
+fn request_buffer_meta(
+    stream: &pw::stream::Stream,
+    crop: bool,
+    cursor: bool,
+    dmabuf: bool,
+) -> anyhow::Result<()> {
+    let mut params = Vec::new();
+    if crop {
+        let meta = spa::pod::object!(
+            spa::utils::SpaTypes::ObjectParamMeta,
+            spa::param::ParamType::Meta,
+            spa::pod::Property::new(
+                spa::sys::SPA_PARAM_META_type,
+                spa::pod::Value::Id(spa::utils::Id(spa::sys::SPA_META_VideoCrop)),
+            ),
+            spa::pod::Property::new(
+                spa::sys::SPA_PARAM_META_size,
+                spa::pod::Value::Int(std::mem::size_of::<spa::sys::spa_meta_region>() as i32),
+            )
+        );
+        params.push(serialize_pod(meta, "PipeWire crop metadata parameter")?);
+    }
+    if cursor {
+        params.push(cursor_meta_param()?);
+    }
+    if dmabuf {
+        params.push(dmabuf_buffers_param()?);
+    }
+    let mut pods = params
+        .iter()
+        .map(|bytes| {
+            spa::pod::Pod::from_bytes(bytes)
+                .ok_or_else(|| anyhow!("create PipeWire stream parameter"))
+        })
+        .collect::<anyhow::Result<Vec<_>>>()?;
+    stream
+        .update_params(&mut pods)
+        .context("ask PipeWire for the screen capture buffer metadata")
+}
+
+/// Bytes of cursor metadata holding a `width` x `height` 32-bit image.
+fn cursor_meta_size(width: usize, height: usize) -> i32 {
+    (std::mem::size_of::<spa::sys::spa_meta_cursor>()
+        + std::mem::size_of::<spa::sys::spa_meta_bitmap>()
+        + width * height * 4) as i32
+}
+
+/// Cursor metadata with room for its image. A range, so the producer's own
+/// size (GNOME asks for 384 x 384) is met: a fixed size it does not
+/// share leaves the buffers without cursor metadata.
+fn cursor_meta_param() -> anyhow::Result<Vec<u8>> {
+    let meta = spa::pod::object!(
+        spa::utils::SpaTypes::ObjectParamMeta,
+        spa::param::ParamType::Meta,
+        spa::pod::Property::new(
+            spa::sys::SPA_PARAM_META_type,
+            spa::pod::Value::Id(spa::utils::Id(spa::sys::SPA_META_Cursor)),
+        ),
+        spa::pod::Property::new(
+            spa::sys::SPA_PARAM_META_size,
+            spa::pod::Value::Choice(spa::pod::ChoiceValue::Int(spa::utils::Choice(
+                spa::utils::ChoiceFlags::empty(),
+                spa::utils::ChoiceEnum::Range {
+                    default: cursor_meta_size(256, 256),
+                    min: cursor_meta_size(1, 1),
+                    max: cursor_meta_size(1024, 1024),
+                },
+            ))),
+        )
+    );
+    serialize_pod(meta, "PipeWire cursor metadata parameter")
+}
+
+/// The cursor one buffer carries, placed in the recorded frame. `size` is the
+/// stream's frame size and `crop` the part of it Cap records. An id of 0 means
+/// the pointer is off the stream.
+fn cursor_sample(
+    meta: &spa::buffer::meta::MetaCursor,
+    size: spa::utils::Rectangle,
+    crop: Option<CropBounds>,
+    at: Instant,
+) -> WaylandCursorSample {
+    if !meta.is_valid() {
+        return WaylandCursorSample {
+            at,
+            position: None,
+            image: None,
+        };
+    }
+    let (left, top, width, height) = match crop {
+        Some(crop) => (
+            crop.position().x(),
+            crop.position().y(),
+            crop.size().width(),
+            crop.size().height(),
+        ),
+        None => (0.0, 0.0, f64::from(size.width), f64::from(size.height)),
+    };
+    let position = (width > 0.0 && height > 0.0).then(|| {
+        (
+            (f64::from(meta.position().x) - left) / width,
+            (f64::from(meta.position().y) - top) / height,
+        )
+    });
+    let image = meta.bitmap().and_then(|bitmap| {
+        let hotspot = (f64::from(meta.hotspot().x), f64::from(meta.hotspot().y));
+        cursor_bitmap_rgba(bitmap).map(|(width, height, rgba)| WaylandCursorImage {
+            width,
+            height,
+            rgba,
+            hotspot,
+        })
+    });
+    WaylandCursorSample {
+        at,
+        position,
+        image,
+    }
+}
+
+/// A cursor bitmap as straight RGBA rows; a 0 x 0 bitmap is the hidden
+/// cursor. `None` for a format Cap does not read.
+fn cursor_bitmap_rgba(bitmap: &spa::buffer::meta::MetaBitmap) -> Option<(u32, u32, Vec<u8>)> {
+    use spa::param::video::VideoFormat;
+
+    let size = bitmap.size();
+    if size.width == 0 || size.height == 0 {
+        return bitmap.is_valid().then(|| (0, 0, Vec::new()));
+    }
+    // (byte order of R, G, B, A; whether the fourth byte is padding)
+    let format = bitmap.format();
+    let (order, opaque): ([usize; 4], bool) = if format == VideoFormat::RGBA {
+        ([0, 1, 2, 3], false)
+    } else if format == VideoFormat::RGBx {
+        ([0, 1, 2, 3], true)
+    } else if format == VideoFormat::BGRA {
+        ([2, 1, 0, 3], false)
+    } else if format == VideoFormat::BGRx {
+        ([2, 1, 0, 3], true)
+    } else if format == VideoFormat::ARGB {
+        ([1, 2, 3, 0], false)
+    } else if format == VideoFormat::xRGB {
+        ([1, 2, 3, 0], true)
+    } else if format == VideoFormat::ABGR {
+        ([3, 2, 1, 0], false)
+    } else if format == VideoFormat::xBGR {
+        ([3, 2, 1, 0], true)
+    } else {
+        return None;
+    };
+    let data = bitmap.bitmap_data()?;
+    let (width, height) = (size.width as usize, size.height as usize);
+    let stride = bitmap.stride().unsigned_abs() as usize;
+    if stride < width * 4 || data.len() < stride * height {
+        return None;
+    }
+    let mut rgba = Vec::with_capacity(width * height * 4);
+    for row in data.chunks(stride).take(height) {
+        for pixel in row[..width * 4].chunks_exact(4) {
+            rgba.extend_from_slice(&[
+                pixel[order[0]],
+                pixel[order[1]],
+                pixel[order[2]],
+                if opaque { 255 } else { pixel[order[3]] },
+            ]);
+        }
+    }
+    Some((size.width, size.height, rgba))
+}
+
+/// In metadata mode: sends the buffer's cursor to the cursor track, and says
+/// whether the buffer carries only that cursor update, so it is no frame.
+fn take_cursor_metadata(
+    buffer: &mut pw::buffer::Buffer<'_>,
+    state: &PipewireCaptureState,
+    crop_bounds: Option<CropBounds>,
+) -> bool {
+    let Some(cursor) = &state.cursor else {
+        return false;
+    };
+    if let Some(meta) = buffer.find_meta::<spa::buffer::meta::MetaCursor>() {
+        let size = state.format.size();
+        let mut sample = cursor_sample(meta, size, crop_bounds, Instant::now());
+        if state.keep_shape {
+            let region = crop_bounds.map_or((size.width, size.height), |crop| {
+                (crop.size().width() as u32, crop.size().height() as u32)
+            });
+            sample.position = sample
+                .position
+                .map(|position| fitted_cursor_position(position, region, state.video_info));
+        }
+        let _ = cursor.send(sample);
+    }
+    let Some(data) = buffer.datas_mut().first() else {
+        return false;
+    };
+    let reason = cursor_only_buffer(
+        data.chunk().size(),
+        data.chunk().flags(),
+        data.type_() == spa::buffer::DataType::DmaBuf,
+    );
+    match reason {
+        Some(CursorOnly::Empty) => state.cursor_only_empty.fetch_add(1, Ordering::Relaxed),
+        Some(CursorOnly::Corrupted) => state.cursor_only_corrupted.fetch_add(1, Ordering::Relaxed),
+        None => 0,
+    };
+    reason.is_some()
+}
+
+/// Where a place in a window's recorded region lands in the video once
+/// [`fit_pipewire_frame`] has fitted the region into it, as a fraction of the
+/// video.
+fn fitted_cursor_position(
+    position: (f64, f64),
+    region: (u32, u32),
+    output: VideoInfo,
+) -> (f64, f64) {
+    if output.width == 0
+        || output.height == 0
+        || region == (output.width, output.height)
+        || output.pixel_format != ffmpeg::format::Pixel::BGRZ
+    {
+        return position;
+    }
+    let (width, height, x, y) = fitted_placement(region.0, region.1, output.width, output.height);
+    (
+        (f64::from(x) + position.0 * f64::from(width)) / f64::from(output.width),
+        (f64::from(y) + position.1 * f64::from(height)) / f64::from(output.height),
+    )
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum CursorOnly {
+    /// The producer left the frame empty (size 0).
+    Empty,
+    /// The producer marked the frame corrupted.
+    Corrupted,
+}
+
+/// A buffer that carries only a cursor update: the producer marks it
+/// corrupted (GNOME, KDE and niri do this in metadata mode when only the
+/// pointer moved), or leaves a shared-memory frame empty. Its memory holds an
+/// older frame, never this one. A DMA-BUF's chunk size may be left unset on a
+/// real frame, so an empty DMA-BUF chunk is still read as a frame.
+fn cursor_only_buffer(
+    chunk_size: u32,
+    chunk_flags: spa::buffer::ChunkFlags,
+    dmabuf: bool,
+) -> Option<CursorOnly> {
+    if chunk_flags.contains(spa::buffer::ChunkFlags::CORRUPTED) {
+        Some(CursorOnly::Corrupted)
+    } else if chunk_size == 0 && !dmabuf {
+        Some(CursorOnly::Empty)
+    } else {
+        None
+    }
+}
+
 fn request_dmabuf_buffers(stream: &pw::stream::Stream) -> anyhow::Result<()> {
+    let bytes = dmabuf_buffers_param()?;
+    let pod = spa::pod::Pod::from_bytes(&bytes)
+        .ok_or_else(|| anyhow!("create PipeWire buffers parameter"))?;
+    stream
+        .update_params(&mut [pod])
+        .context("ask PipeWire for DMA-BUF screen capture buffers")
+}
+
+fn dmabuf_buffers_param() -> anyhow::Result<Vec<u8>> {
     let dmabuf = 1 << spa::buffer::DataType::DmaBuf.as_raw();
     let object = spa::pod::object!(
         spa::utils::SpaTypes::ObjectParamBuffers,
@@ -753,15 +1876,10 @@ fn request_dmabuf_buffers(stream: &pw::stream::Stream) -> anyhow::Result<()> {
             ))),
         )
     );
-    let bytes = serialize_pod(object, "PipeWire buffers parameter")?;
-    let pod = spa::pod::Pod::from_bytes(&bytes)
-        .ok_or_else(|| anyhow!("create PipeWire buffers parameter"))?;
-    stream
-        .update_params(&mut [pod])
-        .context("ask PipeWire for DMA-BUF screen capture buffers")
+    serialize_pod(object, "PipeWire buffers parameter")
 }
 
-/// A DMA-BUF the producer did not map, mapped for reading one frame. LINEAR
+/// A DMA-BUF or memfd PipeWire did not map readable, mapped for reading one frame. LINEAR
 /// buffers are plain rows a CPU can read once the kernel syncs the buffer.
 struct DmaBufMapping {
     fd: std::os::fd::RawFd,
@@ -860,11 +1978,56 @@ fn process_pipewire_frame(
     let Some(mut buffer) = stream.dequeue_buffer() else {
         return Ok(None);
     };
+    let crop_bounds = if state.video_crop_meta {
+        buffer
+            .find_meta::<spa::buffer::meta::MetaVideoCrop>()
+            .map(|crop| crop.meta_region().clone())
+            .filter(|region| region.is_valid())
+            .map(|region| {
+                CropBounds::new(
+                    PhysicalPosition::new(
+                        f64::from(region.position().x),
+                        f64::from(region.position().y),
+                    ),
+                    PhysicalSize::new(
+                        f64::from(region.size().width),
+                        f64::from(region.size().height),
+                    ),
+                )
+            })
+            .or(state.crop_bounds)
+    } else {
+        state.crop_bounds
+    };
+    let crop_bounds = if state.keep_shape {
+        let size = state.format.size();
+        let inside = region_inside(crop_bounds, size.width, size.height);
+        if crop_bounds.is_some() && inside.is_none() && !state.outside_region_logged {
+            state.outside_region_logged = true;
+            tracing::warn!(
+                region = ?crop_bounds,
+                width = size.width,
+                height = size.height,
+                "Wayland window region is outside its buffer; recording the whole buffer"
+            );
+        }
+        even_region(inside, size.width, size.height)
+    } else {
+        crop_bounds
+    };
+    if take_cursor_metadata(&mut buffer, state, crop_bounds) {
+        return Ok(None);
+    }
     let datas = buffer.datas_mut();
     if datas.is_empty() {
         return Ok(None);
     }
 
+    // GNOME can copy the physical display, including the bar, for DMA-BUF.
+    // Recheck every frame because the portal can renegotiate during capture.
+    if state.memfd_only && datas[0].type_() != spa::buffer::DataType::MemFd {
+        bail!("Display capture no longer supplies separate shared-memory frames");
+    }
     let captured_at = Instant::now();
     let ticks = i64::try_from(
         captured_at
@@ -888,17 +2051,21 @@ fn process_pipewire_frame(
         imported_pipewire_frame(
             &datas[0],
             state.format,
-            state.crop_bounds,
+            crop_bounds,
             importer,
             &mut state.imported,
         )?
     } else {
-        frame_from_pipewire_data(&mut datas[0], state.format, state.crop_bounds)?
+        frame_from_pipewire_data(&mut datas[0], state.format, crop_bounds)?
     };
     let Some(raw_frame) = raw_frame else {
         return Ok(Some(StallSendOutcome::StalledAndDropped { waited_ms: 0 }));
     };
-    let frame = prepare_pipewire_frame(raw_frame, &mut state.scaler, state.video_info)?;
+    let frame = if state.keep_shape {
+        fit_pipewire_frame(raw_frame, &mut state.scaler, state.video_info)?
+    } else {
+        prepare_pipewire_frame(raw_frame, &mut state.scaler, state.video_info)?
+    };
     let timestamp = Timestamp::Instant(captured_at);
 
     Ok(Some(send_with_stall_budget_futures(
@@ -912,11 +2079,125 @@ fn process_pipewire_frame(
     )))
 }
 
+/// A region that starts outside its buffer would end the recording when read,
+/// so a window recording drops it and reads the whole buffer.
+fn region_inside(
+    crop_bounds: Option<CropBounds>,
+    source_width: u32,
+    source_height: u32,
+) -> Option<CropBounds> {
+    crop_bounds.filter(|crop| {
+        let (x, y) = (crop.position().x(), crop.position().y());
+        x.is_finite()
+            && y.is_finite()
+            && x.max(0.0).floor() < f64::from(source_width)
+            && y.max(0.0).floor() < f64::from(source_height)
+    })
+}
+
+/// The region of a buffer to read, cut to whole even sizes: the video takes
+/// even sizes, and dropping a window's odd last row or column keeps its
+/// frames unscaled.
+fn even_region(
+    crop_bounds: Option<CropBounds>,
+    source_width: u32,
+    source_height: u32,
+) -> Option<CropBounds> {
+    let (x, y, width, height) = match crop_bounds {
+        Some(crop) => (
+            crop.position().x(),
+            crop.position().y(),
+            crop.size().width(),
+            crop.size().height(),
+        ),
+        None => (0.0, 0.0, f64::from(source_width), f64::from(source_height)),
+    };
+    let even = |value: f64| ((value.max(0.0).floor() as u32) & !1).max(2);
+    let (even_width, even_height) = (even(width), even(height));
+    if crop_bounds.is_none() && even_width == source_width && even_height == source_height {
+        return None;
+    }
+    Some(CropBounds::new(
+        PhysicalPosition::new(x, y),
+        PhysicalSize::new(f64::from(even_width), f64::from(even_height)),
+    ))
+}
+
+fn fitted_placement(
+    width: u32,
+    height: u32,
+    video_width: u32,
+    video_height: u32,
+) -> (u32, u32, u32, u32) {
+    let scale = (f64::from(video_width) / f64::from(width.max(1)))
+        .min(f64::from(video_height) / f64::from(height.max(1)));
+    let fit = |value: u32, limit: u32| {
+        (((f64::from(value) * scale).round() as u32).min(limit) & !1).max(2)
+    };
+    let (fit_width, fit_height) = (fit(width, video_width), fit(height, video_height));
+    (
+        fit_width,
+        fit_height,
+        (video_width - fit_width) / 2,
+        (video_height - fit_height) / 2,
+    )
+}
+
+/// A window frame for a video of a fixed size: as is when it has that size,
+/// otherwise scaled to fit with its shape kept and centred on black, so a
+/// window resized during a recording is never stretched.
+fn fit_pipewire_frame(
+    frame: ffmpeg::frame::Video,
+    scaler: &mut Option<FrameScaler>,
+    output: VideoInfo,
+) -> anyhow::Result<ffmpeg::frame::Video> {
+    if output.width == 0
+        || output.height == 0
+        || (frame.width() == output.width && frame.height() == output.height)
+        || output.pixel_format != ffmpeg::format::Pixel::BGRZ
+    {
+        return prepare_pipewire_frame(frame, scaler, output);
+    }
+    let (width, height, x, y) =
+        fitted_placement(frame.width(), frame.height(), output.width, output.height);
+    let fitted = prepare_pipewire_frame(
+        frame,
+        scaler,
+        VideoInfo {
+            width,
+            height,
+            ..output
+        },
+    )?;
+    let mut placed = ffmpeg::frame::Video::new(output.pixel_format, output.width, output.height);
+    placed.data_mut(0).fill(0);
+    let (source_stride, target_stride) = (fitted.stride(0), placed.stride(0));
+    let row = width as usize * 4;
+    for line in 0..height as usize {
+        let source = line * source_stride;
+        let target = (y as usize + line) * target_stride + x as usize * 4;
+        placed.data_mut(0)[target..target + row]
+            .copy_from_slice(&fitted.data(0)[source..source + row]);
+    }
+    placed.set_pts(fitted.pts());
+    Ok(placed)
+}
+
 fn prepare_pipewire_frame(
     frame: ffmpeg::frame::Video,
     scaler: &mut Option<FrameScaler>,
     output: VideoInfo,
 ) -> anyhow::Result<ffmpeg::frame::Video> {
+    // A one-frame capture asks for no size: keep the frame's own.
+    let output = if output.width == 0 || output.height == 0 {
+        VideoInfo {
+            width: frame.width(),
+            height: frame.height(),
+            ..output
+        }
+    } else {
+        output
+    };
     if frame.format() == output.pixel_format
         && frame.width() == output.width
         && frame.height() == output.height
@@ -937,6 +2218,49 @@ fn prepare_pipewire_frame(
         .as_mut()
         .expect("PipeWire frame scaler initialized")
         .scale(&frame, output)
+}
+
+/// Frames Cap mapped itself because PipeWire's mapping could not be read.
+static PIPEWIRE_SELF_MAPPED_FRAMES: AtomicU64 = AtomicU64::new(0);
+/// Whether this capture has logged that the mapping check was refused.
+static PIPEWIRE_MAPPING_CHECK_REFUSED: AtomicBool = AtomicBool::new(false);
+
+/// Whether both ends of a block PipeWire mapped can be read. PipeWire maps a
+/// block with one call, so its ends answer for all of it. The kernel does the
+/// read, so an unreadable page is an error here instead of a fault; any
+/// failure, a refused call included, counts as unreadable.
+fn mapping_is_readable(pointer: *const u8, len: usize) -> bool {
+    if pointer.is_null() || len == 0 {
+        return false;
+    }
+    let mut probe = [0u8; 2];
+    let local = libc::iovec {
+        iov_base: probe.as_mut_ptr().cast(),
+        iov_len: probe.len(),
+    };
+    let remote = [
+        libc::iovec {
+            iov_base: pointer as *mut libc::c_void,
+            iov_len: 1,
+        },
+        libc::iovec {
+            iov_base: pointer.wrapping_add(len - 1) as *mut libc::c_void,
+            iov_len: 1,
+        },
+    ];
+    let read = unsafe { libc::process_vm_readv(libc::getpid(), &local, 1, remote.as_ptr(), 2, 0) };
+    if read < 0 {
+        let error = std::io::Error::last_os_error();
+        if error.raw_os_error() != Some(libc::EFAULT)
+            && !PIPEWIRE_MAPPING_CHECK_REFUSED.swap(true, Ordering::Relaxed)
+        {
+            tracing::debug!(
+                %error,
+                "PipeWire screen capture mapping could not be checked; reading buffers through their file descriptor"
+            );
+        }
+    }
+    read == 2
 }
 
 fn frame_from_pipewire_data(
@@ -977,15 +2301,37 @@ fn frame_from_pipewire_data(
     };
     let (crop_x, crop_y, crop_width, crop_height) =
         pipewire_crop(source_width, source_height, crop_bounds)?;
-    let offset = chunk_offset as usize;
-    let dmabuf_fd = (data.type_() == spa::buffer::DataType::DmaBuf).then(|| data.fd() as i32);
+    let mut offset = chunk_offset as usize;
+    let dmabuf_fd = (data.type_() == spa::buffer::DataType::DmaBuf).then(|| data.fd());
+    let fd = matches!(
+        data.type_(),
+        spa::buffer::DataType::DmaBuf | spa::buffer::DataType::MemFd
+    )
+    .then(|| data.fd());
+    let (mapped, mapped_len, map_offset) = {
+        let raw = data.as_raw();
+        (
+            raw.data as *const u8,
+            raw.maxsize as usize,
+            raw.mapoffset as usize,
+        )
+    };
+    // xdg-desktop-portal-wlr shares memfds without SPA_DATA_FLAG_READABLE.
+    // PipeWire from 1.5.81 maps a buffer by its flags, so those arrive
+    // PROT_NONE and reading them segfaults (#4560); older PipeWire maps them
+    // readable whatever the flags say, so the mapping itself is asked.
+    let readable = fd.is_none()
+        || data.flags().contains(spa::buffer::DataFlags::READABLE)
+        || mapping_is_readable(mapped, mapped_len);
     let mapping;
-    let source: &[u8] = match data.data() {
+    let source: &[u8] = match readable.then(|| data.data()).flatten() {
         Some(source) => source,
         None => {
-            let Some(fd) = dmabuf_fd else {
+            let Some(fd) = fd else {
                 bail!("PipeWire screen capture buffer was not memory-mapped");
             };
+            PIPEWIRE_SELF_MAPPED_FRAMES.fetch_add(1, Ordering::Relaxed);
+            offset += map_offset;
             mapping = DmaBufMapping::map(fd, offset + source_stride * source_height)?;
             mapping.bytes()
         }
@@ -1345,6 +2691,14 @@ pub struct SystemAudioSourceConfig {
     device_name: String,
     monitor_route: Option<PactlMonitorRoute>,
     feed: OwnedSystemAudioFeed,
+    ends_take_when_lost: bool,
+}
+
+impl SystemAudioSourceConfig {
+    pub(crate) fn end_take_when_lost(mut self) -> Self {
+        self.ends_take_when_lost = true;
+        self
+    }
 }
 
 pub struct SystemAudioSource {
@@ -1431,6 +2785,7 @@ pub(crate) enum PulseInputRole {
 }
 
 mod alsa_input_backend {
+    use super::AlsaHardwareCard;
     use anyhow::{Context as _, anyhow, bail, ensure};
     use std::ffi::{CStr, CString, c_char, c_int, c_void};
 
@@ -1451,6 +2806,7 @@ mod alsa_input_backend {
             result: *mut *mut c_void,
         ) -> c_int;
         fn snd_config_get_string(config: *const c_void, result: *mut *const c_char) -> c_int;
+        fn snd_config_get_integer(config: *const c_void, result: *mut std::ffi::c_long) -> c_int;
         #[cfg(test)]
         fn snd_config_load_string(
             config: *mut *mut c_void,
@@ -1502,48 +2858,130 @@ mod alsa_input_backend {
         Some(unsafe { CStr::from_ptr(value) }.to_owned())
     }
 
+    /// Where an ALSA device's capture (or playback) chain ends.
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    pub(super) enum CaptureBackend {
+        /// The PulseAudio ALSA plugin (PulseAudio or PipeWire's pulse server).
+        Pulse,
+        /// A sound card opened directly, which a running sound server cannot share.
+        Hardware,
+        ExclusiveHardware(AlsaHardwareCard),
+        /// Any other plugin: PipeWire's own ALSA plugin, JACK, a file, a null device.
+        Other,
+    }
+
     fn nested_pcm(
         root: *mut c_void,
         node: *mut c_void,
         key: &CStr,
+        side: &CStr,
         depth: usize,
-    ) -> anyhow::Result<bool> {
+        allow_shared: bool,
+    ) -> anyhow::Result<CaptureBackend> {
         let node = child(node, key).context("ALSA input slave is missing")?;
         let named = string(node)
             .map(|name| definition(root, c"pcm_slave", &name))
             .transpose()?;
         let slave = named.as_ref().map_or(node, |config| config.raw);
         let pcm = child(slave, c"pcm").context("ALSA input slave PCM is missing")?;
-        node_uses_pulse(root, pcm, depth + 1)
+        node_capture_backend(root, pcm, side, depth + 1, allow_shared)
     }
 
-    fn node_uses_pulse(root: *mut c_void, node: *mut c_void, depth: usize) -> anyhow::Result<bool> {
+    /// `side` is the `asym` branch to follow: `capture` or `playback`.
+    fn node_capture_backend(
+        root: *mut c_void,
+        node: *mut c_void,
+        side: &CStr,
+        depth: usize,
+        allow_shared: bool,
+    ) -> anyhow::Result<CaptureBackend> {
         ensure!(
             depth < 32,
             "ALSA input configuration exceeds the alias depth limit"
         );
         if let Some(name) = string(node) {
             let resolved = definition(root, c"pcm", &name)?;
-            return node_uses_pulse(root, resolved.raw, depth + 1);
+            return node_capture_backend(root, resolved.raw, side, depth + 1, allow_shared);
         }
         let kind = child(node, c"type")
             .and_then(string)
             .context("ALSA input plugin type is missing")?;
         match kind.as_bytes() {
-            b"pulse" => Ok(true),
-            b"asym" => nested_pcm(root, node, c"capture", depth),
-            b"file" if child(node, c"infile").is_some() => Ok(false),
+            b"pulse" => Ok(CaptureBackend::Pulse),
+            b"hw" if allow_shared => Ok(CaptureBackend::Hardware),
+            b"hw" => Ok(resolved_hardware_card(node)
+                .map_or(CaptureBackend::Other, CaptureBackend::ExclusiveHardware)),
+            b"asym" => nested_pcm(root, node, side, side, depth, allow_shared),
+            b"file" if child(node, c"infile").is_some() => Ok(CaptureBackend::Other),
             b"plug" | b"rate" | b"route" | b"linear" | b"lfloat" | b"copy" | b"softvol"
-            | b"dsnoop" | b"mmap_emul" | b"file" => nested_pcm(root, node, c"slave", depth),
-            _ if child(node, c"slave").is_some() => nested_pcm(root, node, c"slave", depth),
+            | b"mmap_emul" => nested_pcm(root, node, c"slave", side, depth, allow_shared),
+            b"dsnoop" | b"dmix" | b"file" if allow_shared => {
+                nested_pcm(root, node, c"slave", side, depth, allow_shared)
+            }
+            _ if allow_shared && child(node, c"slave").is_some() => {
+                nested_pcm(root, node, c"slave", side, depth, allow_shared)
+            }
             b"multi" => {
                 bail!("ALSA input has multiple backends; cannot identify a single Pulse route")
             }
-            _ => Ok(false),
+            _ => Ok(CaptureBackend::Other),
         }
     }
 
-    pub(super) fn uses_pulse(device_name: &str) -> anyhow::Result<bool> {
+    fn resolved_hardware_card(node: *mut c_void) -> Option<AlsaHardwareCard> {
+        let card = child(node, c"card")?;
+        if let Some(name) = string(card) {
+            let name = name.to_str().ok()?;
+            if name.is_empty() {
+                return None;
+            }
+            if name
+                .strip_prefix('-')
+                .unwrap_or(name)
+                .bytes()
+                .all(|byte| byte.is_ascii_digit())
+            {
+                return name
+                    .parse()
+                    .ok()
+                    .filter(|index| *index >= 0)
+                    .map(AlsaHardwareCard::Index);
+            }
+            return name
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-')
+                .then(|| AlsaHardwareCard::Id(name.to_owned()));
+        }
+        let mut index = 0;
+        if unsafe { snd_config_get_integer(card, &mut index) } < 0 {
+            return None;
+        }
+        i32::try_from(index)
+            .ok()
+            .filter(|index| *index >= 0)
+            .map(AlsaHardwareCard::Index)
+    }
+
+    pub(super) fn capture_backend(device_name: &str) -> anyhow::Result<CaptureBackend> {
+        backend(device_name, c"capture", true)
+    }
+
+    pub(super) fn playback_backend(device_name: &str) -> anyhow::Result<CaptureBackend> {
+        backend(device_name, c"playback", true)
+    }
+
+    pub(super) fn exclusive_hardware_card(device_name: &str) -> Option<AlsaHardwareCard> {
+        match backend(device_name, c"capture", false).ok()? {
+            CaptureBackend::ExclusiveHardware(card) => Some(card),
+            _ => None,
+        }
+    }
+
+    fn backend(
+        device_name: &str,
+        side: &CStr,
+        allow_shared: bool,
+    ) -> anyhow::Result<CaptureBackend> {
         let name = CString::new(device_name).context("Invalid ALSA input name")?;
         let mut raw = std::ptr::null_mut();
         let status = unsafe { snd_config_update_ref(&mut raw) };
@@ -1552,7 +2990,11 @@ mod alsa_input_backend {
         }
         let root = Config { raw, shared: true };
         let input = definition(root.raw, c"pcm", &name)?;
-        node_uses_pulse(root.raw, input.raw, 0)
+        node_capture_backend(root.raw, input.raw, side, 0, allow_shared)
+    }
+
+    pub(super) fn uses_pulse(device_name: &str) -> anyhow::Result<bool> {
+        capture_backend(device_name).map(|backend| backend == CaptureBackend::Pulse)
     }
 
     #[cfg(test)]
@@ -1560,6 +3002,17 @@ mod alsa_input_backend {
         use super::*;
 
         fn configured_input_uses_pulse(text: &str) -> anyhow::Result<bool> {
+            configured_capture_backend(text).map(|backend| backend == CaptureBackend::Pulse)
+        }
+
+        fn configured_capture_backend(text: &str) -> anyhow::Result<CaptureBackend> {
+            configured_capture_backend_with_sharing(text, true)
+        }
+
+        fn configured_capture_backend_with_sharing(
+            text: &str,
+            allow_shared: bool,
+        ) -> anyhow::Result<CaptureBackend> {
             let text = CString::new(text)?;
             let mut raw = std::ptr::null_mut();
             let status =
@@ -1570,7 +3023,150 @@ mod alsa_input_backend {
             );
             let root = Config { raw, shared: false };
             let input = definition(root.raw, c"pcm", c"default")?;
-            node_uses_pulse(root.raw, input.raw, 0)
+            node_capture_backend(root.raw, input.raw, c"capture", 0, allow_shared)
+        }
+
+        fn configured_playback_backend(text: &str) -> anyhow::Result<CaptureBackend> {
+            let text = CString::new(text)?;
+            let mut raw = std::ptr::null_mut();
+            let status =
+                unsafe { snd_config_load_string(&mut raw, text.as_ptr(), text.as_bytes().len()) };
+            ensure!(
+                status >= 0 && !raw.is_null(),
+                "ALSA test configuration failed: {status}"
+            );
+            let root = Config { raw, shared: false };
+            let output = definition(root.raw, c"pcm", c"default")?;
+            node_capture_backend(root.raw, output.raw, c"playback", 0, true)
+        }
+
+        #[test]
+        fn default_exclusive_capture_follows_only_nonsharing_hardware() {
+            for (config, expected) in [
+                ("pcm.default { type hw card 0 }", true),
+                ("pcm.default { type hw card -1 }", false),
+                (r#"pcm.default { type hw card "-1" }"#, false),
+                (r#"pcm.default { type hw card "not a card ID" }"#, false),
+                (
+                    "pcm.default { type asym playback.pcm { type hw card 0 } capture.pcm { type pulse } }",
+                    false,
+                ),
+                (
+                    "pcm.default { type file file /dev/null slave.pcm { type hw card 0 } }",
+                    false,
+                ),
+                (
+                    "pcm.default { type rate slave.pcm { type hw card 0 } }",
+                    true,
+                ),
+                (r#"pcm.default { type hw card "" }"#, false),
+                ("pcm.default { type hw }", false),
+                (r#"pcm.default { type hw card "$CARD" }"#, false),
+                (
+                    "pcm.hard { type hw card 0 } pcm.default { type asym playback.pcm { type pulse } capture.pcm { type plug slave.pcm hard } }",
+                    true,
+                ),
+                (
+                    r#"pcm.hard { @args [ CARD ] @args.CARD { type integer } type hw card $CARD } pcm.default { type plug slave.pcm "hard:0" }"#,
+                    true,
+                ),
+                ("pcm.default { type plug slave.pcm { type pulse } }", false),
+                ("pcm.default { type pipewire }", false),
+                ("pcm.default { type jack }", false),
+                (
+                    "pcm.default { type plug slave.pcm { type dsnoop ipc_key 1 slave.pcm { type hw card 0 } } }",
+                    false,
+                ),
+                (
+                    "pcm.default { type dmix slave.pcm { type hw card 0 } }",
+                    false,
+                ),
+                ("pcm.default { type multi }", false),
+                ("pcm.default { type plug slave.pcm nonexistent }", false),
+                (
+                    "pcm.hard { @args [ CARD ] @args.CARD { type integer } type hw card $CARD } pcm.default { type plug slave.pcm hard }",
+                    false,
+                ),
+                (
+                    "pcm.default { type unrecognized slave.pcm { type hw card 0 } }",
+                    false,
+                ),
+            ] {
+                assert_eq!(
+                    matches!(
+                        configured_capture_backend_with_sharing(config, false),
+                        Ok(CaptureBackend::ExclusiveHardware(_))
+                    ),
+                    expected,
+                    "{config}",
+                );
+            }
+            assert_eq!(
+                configured_capture_backend_with_sharing(
+                    r#"pcm.default { type hw card "MicA" }"#,
+                    false,
+                )
+                .unwrap(),
+                CaptureBackend::ExclusiveHardware(AlsaHardwareCard::Id("MicA".to_owned())),
+            );
+            assert_eq!(
+                configured_capture_backend_with_sharing("pcm.default { type hw card 10 }", false)
+                    .unwrap(),
+                CaptureBackend::ExclusiveHardware(AlsaHardwareCard::Index(10)),
+            );
+        }
+
+        #[test]
+        fn playback_follows_the_playback_branch_and_dmix() {
+            for (config, expected) in [
+                (
+                    "pcm.default { type asym playback.pcm { type dmix ipc_key 1 slave.pcm { type hw card 0 } } capture.pcm { type pulse } }",
+                    CaptureBackend::Hardware,
+                ),
+                (
+                    "pcm.default { type asym playback.pcm { type pulse } capture.pcm { type hw card 0 } }",
+                    CaptureBackend::Pulse,
+                ),
+                (
+                    "pcm.default { type plug slave.pcm { type pipewire } }",
+                    CaptureBackend::Other,
+                ),
+            ] {
+                assert_eq!(
+                    configured_playback_backend(config).unwrap(),
+                    expected,
+                    "{config}"
+                );
+            }
+        }
+
+        #[test]
+        fn sound_cards_are_told_apart_from_sound_server_plugins() {
+            for (config, expected) in [
+                ("pcm.default { type hw card 0 }", CaptureBackend::Hardware),
+                (
+                    "pcm.default { type asym playback.pcm { type pulse } capture.pcm { type dsnoop ipc_key 1 slave.pcm { type hw card 0 } } }",
+                    CaptureBackend::Hardware,
+                ),
+                (
+                    "pcm.default { type plug slave.pcm card0 }\npcm.card0 { type hw card 0 }",
+                    CaptureBackend::Hardware,
+                ),
+                ("pcm.default { type pipewire }", CaptureBackend::Other),
+                (
+                    "pcm.default { type plug slave.pcm { type pipewire } }",
+                    CaptureBackend::Other,
+                ),
+                ("pcm.default { type jack }", CaptureBackend::Other),
+                ("pcm.default { type null }", CaptureBackend::Other),
+                ("pcm.default { type pulse }", CaptureBackend::Pulse),
+            ] {
+                assert_eq!(
+                    configured_capture_backend(config).unwrap(),
+                    expected,
+                    "{config}"
+                );
+            }
         }
 
         #[test]
@@ -1683,7 +3279,7 @@ impl PulseInputRoute {
         self,
         input_callback_observed: &AtomicBool,
         cancel: &CancellationToken,
-    ) -> anyhow::Result<()> {
+    ) -> anyhow::Result<u32> {
         let output = wait_for_started_source_output(
             &self.previous_outputs,
             input_callback_observed,
@@ -1694,7 +3290,7 @@ impl PulseInputRoute {
             // Pulse remembers the generic ALSA application's last route, including speaker capture.
             move_pactl_source_output(output.id, &self.source)?;
         }
-        Ok(())
+        Ok(output.id)
     }
 }
 
@@ -1769,6 +3365,129 @@ fn uses_default_pulse_input(device_name: &str) -> bool {
     device_name.eq_ignore_ascii_case("default") || device_name.eq_ignore_ascii_case("pulse")
 }
 
+/// How system audio learns its Pulse source-output before the stream is
+/// reported ready.
+///
+/// `PulseInputRoute` is only built for the `default` and `pulse` device
+/// names. A monitor that cpal already lists by name never takes that path,
+/// but its samples are still held until a later source-output check. That
+/// check has to be running before startup waits for a released sample.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SystemAudioStartupAttach {
+    FollowPreparedRoute,
+    WatchDirectOutput,
+}
+
+/// `direct_through_pulse`: a named input whose ALSA chain ends in the Pulse
+/// plugin. A loopback or "Stereo Mix" opened straight from the card has no
+/// Pulse stream to watch, and the server cannot move it onto a microphone,
+/// so it records as it always did.
+pub(crate) fn system_audio_startup_attach(
+    role: PulseInputRole,
+    prepared_route: bool,
+    direct_through_pulse: bool,
+) -> Option<SystemAudioStartupAttach> {
+    if role != PulseInputRole::SystemAudio {
+        return None;
+    }
+    if prepared_route {
+        Some(SystemAudioStartupAttach::FollowPreparedRoute)
+    } else if direct_through_pulse {
+        Some(SystemAudioStartupAttach::WatchDirectOutput)
+    } else {
+        None
+    }
+}
+
+pub(crate) fn input_runs_through_pulse(device_name: &str) -> bool {
+    alsa_input_backend::capture_backend(device_name)
+        .is_ok_and(|backend| backend == alsa_input_backend::CaptureBackend::Pulse)
+}
+
+pub(crate) struct PendingSystemAudioOutput {
+    previous: Vec<PactlSourceOutput>,
+}
+
+impl PendingSystemAudioOutput {
+    pub(crate) fn snapshot() -> anyhow::Result<Self> {
+        Ok(Self {
+            previous: current_process_source_outputs()?,
+        })
+    }
+
+    pub(crate) fn started_output(
+        self,
+        input_callback_observed: &AtomicBool,
+        cancel: &CancellationToken,
+    ) -> anyhow::Result<u32> {
+        wait_for_started_source_output(
+            &self.previous,
+            input_callback_observed,
+            cancel,
+            current_process_source_outputs,
+        )
+        .map(|output| output.id)
+    }
+}
+
+/// The ALSA input to open for the microphone the user selected, when it is
+/// not the selection itself.
+///
+/// Without a sound-server override of ALSA "default" (Arch without
+/// pipewire-alsa, for example) "default" opens the sound card directly. A
+/// running PipeWire or PulseAudio cannot then use that card's capture
+/// device, so Cap's own system-audio stream stalls and other apps lose the
+/// microphone. The server's default source records the same microphone
+/// without holding the card.
+pub(crate) fn microphone_input_device(label: &str) -> Option<String> {
+    use alsa_input_backend::capture_backend;
+
+    routes_default_microphone_through_server(
+        label,
+        || capture_backend("default").ok(),
+        || capture_backend("pulse").ok(),
+        pactl_default_source,
+    )
+    .then(|| "pulse".to_string())
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum AlsaHardwareCard {
+    Index(i32),
+    Id(String),
+}
+
+pub(crate) fn default_microphone_alsa_card() -> Option<AlsaHardwareCard> {
+    alsa_input_backend::exclusive_hardware_card("default")
+}
+
+/// The ALSA output Cap plays its own sounds through when ALSA "default"
+/// playback is the bare sound card and a sound server runs. Opening the card
+/// would take the speakers from the server, which silences other apps and the
+/// server's monitor that Cap records system audio from.
+pub fn sound_server_output() -> Option<&'static str> {
+    use alsa_input_backend::{CaptureBackend, playback_backend};
+
+    (playback_backend("default").ok()? == CaptureBackend::Hardware
+        && playback_backend("pulse").ok()? == CaptureBackend::Pulse
+        && pactl_default_sink().is_some())
+    .then_some("pulse")
+}
+
+fn routes_default_microphone_through_server(
+    label: &str,
+    default_backend: impl FnOnce() -> Option<alsa_input_backend::CaptureBackend>,
+    pulse_backend: impl FnOnce() -> Option<alsa_input_backend::CaptureBackend>,
+    default_source: impl FnOnce() -> Option<String>,
+) -> bool {
+    use alsa_input_backend::CaptureBackend;
+
+    label.eq_ignore_ascii_case("default")
+        && default_backend() == Some(CaptureBackend::Hardware)
+        && pulse_backend() == Some(CaptureBackend::Pulse)
+        && default_source().is_some_and(|source| !source.ends_with(".monitor"))
+}
+
 impl AudioSource for SystemAudioSource {
     type Config = SystemAudioSourceConfig;
 
@@ -1781,11 +3500,18 @@ impl AudioSource for SystemAudioSource {
         Self: Sized,
     {
         let device_name = config.device_name.clone();
+        let loss = if config.ends_take_when_lost {
+            crate::sources::microphone::LinuxSourceLoss::EndThisTrack
+        } else {
+            crate::sources::microphone::LinuxSourceLoss::FailRecording
+        };
         let setup = crate::sources::Microphone::setup_with_channels(
             config.feed_lock,
             tx,
             ctx,
             X11Capture::audio_info().channels,
+            None,
+            loss,
         );
         async move {
             let inner = setup
@@ -1808,9 +3534,15 @@ impl AudioSource for SystemAudioSource {
         self.inner.audio_info()
     }
 
+    async fn finish_capture(&mut self) {
+        self.inner.finish_capture().await;
+    }
+
     async fn stop(&mut self) -> anyhow::Result<()> {
-        drop(self.monitor_route.take());
+        // Mixed audio stops here without a separate finish_capture pass.
+        // Restoring the input first makes the last monitor check discard the tail.
         self.inner.stop().await?;
+        drop(self.monitor_route.take());
         self.feed.actor.kill();
         self.feed.actor.wait_for_stop().await;
         self.feed.stopped = true;
@@ -1818,7 +3550,7 @@ impl AudioSource for SystemAudioSource {
     }
 }
 
-async fn create_system_audio_source_config() -> anyhow::Result<SystemAudioSourceConfig> {
+pub async fn create_system_audio_source_config() -> anyhow::Result<SystemAudioSourceConfig> {
     let (error_tx, _error_rx) = flume::bounded(16);
     let feed = MicrophoneFeed::spawn(MicrophoneFeed::new_system_audio(error_tx));
     let owned_feed = OwnedSystemAudioFeed {
@@ -1883,6 +3615,7 @@ async fn create_system_audio_source_config() -> anyhow::Result<SystemAudioSource
         device_name,
         monitor_route,
         feed: owned_feed,
+        ends_take_when_lost: false,
     })
 }
 
@@ -2020,8 +3753,9 @@ fn source_output_needs_move(current_source: u32, target_source: Option<u32>) -> 
 }
 
 fn select_system_audio_monitor() -> anyhow::Result<SelectedSystemAudioInput> {
-    let devices = MicrophoneFeed::list();
-    let available = devices.keys().cloned().collect::<Vec<_>>();
+    // The last device list's names: listing again here opens every device,
+    // which takes a bare-card default from the sound server as recording starts.
+    let available = crate::feeds::microphone::listed_input_names();
 
     if let Some(name) = preferred_system_audio_device(&available, false) {
         return Ok(SelectedSystemAudioInput {
@@ -2330,12 +4064,570 @@ fn pactl_monitor_preference(name: &str, default_sink: Option<&str>) -> Option<(u
     Some((u8::from(!is_default_sink), rank))
 }
 
+// PipeWire and Pulse rescue a capture when its monitor disappears by moving
+// the stream onto the default source. That source is the microphone, and the
+// stream keeps delivering samples, so the device-loss path never sees an
+// error. Only a `<sink>.monitor` name is still system audio.
+fn output_monitor_source_name(name: &str) -> bool {
+    name.strip_suffix(".monitor")
+        .is_some_and(|sink| !sink.is_empty())
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SystemAudioRoutePlan {
+    Keep,
+    Reattach,
+    Lost,
+    Ignore,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct SystemAudioCaptureRoute {
+    pub stream_id: u32,
+    pub source_output: u32,
+}
+
+fn plan_system_audio_route(
+    source_output_id: u32,
+    outputs: &[(u32, u32)],
+    sources_short: &str,
+    monitor_name: Option<&str>,
+) -> SystemAudioRoutePlan {
+    let Some((_, source_index)) = outputs
+        .iter()
+        .copied()
+        .find(|(id, _)| *id == source_output_id)
+    else {
+        return SystemAudioRoutePlan::Ignore;
+    };
+    let Some(name) = pactl_source_name(sources_short, source_index) else {
+        return SystemAudioRoutePlan::Ignore;
+    };
+    if output_monitor_source_name(name) {
+        return SystemAudioRoutePlan::Keep;
+    }
+    if monitor_name.is_some_and(output_monitor_source_name) {
+        SystemAudioRoutePlan::Reattach
+    } else {
+        SystemAudioRoutePlan::Lost
+    }
+}
+
+fn pactl_source_name(sources: &str, index: u32) -> Option<&str> {
+    sources.lines().find_map(|line| {
+        let mut fields = line.split_whitespace();
+        let found = fields.next()?.parse::<u32>().ok()?;
+        let name = fields.next()?;
+        (found == index).then_some(name)
+    })
+}
+
+fn current_output_monitor_name(sources: &str) -> Option<String> {
+    pulse_input_route_destination(
+        sources,
+        PulseInputRole::SystemAudio,
+        None,
+        pactl_default_sink().as_deref(),
+    )
+    .map(|(_, name)| name)
+    .filter(|name| output_monitor_source_name(name))
+}
+
+fn inspect_system_audio_source_output(
+    source_output: u32,
+) -> (SystemAudioRoutePlan, Option<String>) {
+    let Ok(outputs) = current_process_source_outputs() else {
+        return (SystemAudioRoutePlan::Ignore, None);
+    };
+    let Ok(output) = Command::new("pactl")
+        .args(["list", "short", "sources"])
+        .output()
+    else {
+        return (SystemAudioRoutePlan::Ignore, None);
+    };
+    if !output.status.success() {
+        return (SystemAudioRoutePlan::Ignore, None);
+    }
+    let sources = String::from_utf8_lossy(&output.stdout);
+    let monitor = current_output_monitor_name(&sources);
+    let pairs = outputs
+        .iter()
+        .map(|item| (item.id, item.source))
+        .collect::<Vec<_>>();
+    let plan = plan_system_audio_route(source_output, &pairs, &sources, monitor.as_deref());
+    (plan, monitor)
+}
+
+// Samples stay here until a later source read still sees a sink monitor.
+// `unsafe_cutoff` is the latest instant that was not a proven monitor, so
+// audio captured at or before it is dropped even when the callback arrives
+// late. `proven_until` is only the last successful check: a chunk captured
+// before that check, but after `unsafe_cutoff`, stays queued for the next
+// check instead of being discarded. A non-monitor read drops every sample
+// not yet released, including audio captured on the monitor just before the
+// move. Releasing that audio would write the microphone into the system track.
+pub(crate) const SYSTEM_AUDIO_STAGING_HOLD: Duration = Duration::from_secs(2);
+const SYSTEM_AUDIO_STAGING_LIMIT: usize = 256;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SystemAudioRouteCheck {
+    OnMonitor { check_started: Instant },
+    NotOnMonitor { observed_at: Instant },
+}
+
+struct StagedSystemAudio<T> {
+    captured_at: Instant,
+    value: T,
+}
+
+pub(crate) struct SystemAudioStaging<T> {
+    pending: std::collections::VecDeque<StagedSystemAudio<T>>,
+    proven_until: Option<Instant>,
+    unsafe_cutoff: Option<Instant>,
+    max_hold: Duration,
+}
+
+impl<T> SystemAudioStaging<T> {
+    pub(crate) fn new(max_hold: Duration) -> Self {
+        Self {
+            pending: std::collections::VecDeque::new(),
+            proven_until: None,
+            unsafe_cutoff: None,
+            max_hold,
+        }
+    }
+
+    pub(crate) fn clear(&mut self) {
+        self.pending.clear();
+        self.proven_until = None;
+        self.unsafe_cutoff = None;
+    }
+
+    fn mark_unsafe(&mut self, at: Instant) {
+        let cutoff = self
+            .unsafe_cutoff
+            .map(|existing| existing.max(at))
+            .unwrap_or(at);
+        self.unsafe_cutoff = Some(cutoff);
+        self.pending.retain(|chunk| chunk.captured_at > cutoff);
+        self.proven_until = None;
+    }
+
+    /// `at` is the instant the capture was placed on a monitor. Samples
+    /// captured at or before that instant are not released by a later check.
+    pub(crate) fn note_attached(&mut self, at: Instant) {
+        self.mark_unsafe(at);
+        self.proven_until = Some(at);
+    }
+
+    pub(crate) fn push(&mut self, captured_at: Instant, value: T) -> bool {
+        if self
+            .unsafe_cutoff
+            .is_some_and(|cutoff| captured_at <= cutoff)
+        {
+            return false;
+        }
+        self.pending
+            .push_back(StagedSystemAudio { captured_at, value });
+        self.trim();
+        true
+    }
+
+    fn trim(&mut self) {
+        while self.pending.len() > SYSTEM_AUDIO_STAGING_LIMIT || self.held_too_long() {
+            let Some(index) = self.oldest_index() else {
+                break;
+            };
+            self.pending.remove(index);
+        }
+    }
+
+    fn oldest_index(&self) -> Option<usize> {
+        self.pending
+            .iter()
+            .enumerate()
+            .min_by_key(|(_, chunk)| chunk.captured_at)
+            .map(|(index, _)| index)
+    }
+
+    fn held_too_long(&self) -> bool {
+        let Some(oldest) = self.pending.iter().map(|chunk| chunk.captured_at).min() else {
+            return false;
+        };
+        let Some(newest) = self.pending.iter().map(|chunk| chunk.captured_at).max() else {
+            return false;
+        };
+        newest.saturating_duration_since(oldest) > self.max_hold
+    }
+
+    pub(crate) fn observe(&mut self, check: SystemAudioRouteCheck) -> Vec<T> {
+        match check {
+            SystemAudioRouteCheck::NotOnMonitor { observed_at } => {
+                self.mark_unsafe(observed_at);
+                Vec::new()
+            }
+            SystemAudioRouteCheck::OnMonitor { check_started } => {
+                let Some(proven_until) = self.proven_until else {
+                    self.mark_unsafe(check_started);
+                    self.proven_until = Some(check_started);
+                    return Vec::new();
+                };
+                if check_started < proven_until {
+                    return Vec::new();
+                }
+                let cutoff = self.unsafe_cutoff;
+                let mut released = Vec::new();
+                let mut kept = std::collections::VecDeque::new();
+                while let Some(chunk) = self.pending.pop_front() {
+                    if cutoff.is_some_and(|cutoff| chunk.captured_at <= cutoff) {
+                        continue;
+                    }
+                    if chunk.captured_at <= check_started {
+                        released.push(chunk.value);
+                    } else {
+                        kept.push_back(chunk);
+                    }
+                }
+                self.pending = kept;
+                self.proven_until = Some(check_started);
+                released
+            }
+        }
+    }
+
+    #[cfg(test)]
+    fn pending_len(&self) -> usize {
+        self.pending.len()
+    }
+}
+
+pub(crate) const SYSTEM_AUDIO_ROUTE_POLL: Duration = Duration::from_millis(20);
+// Running `pactl` for every proof cost about a core between Cap and the sound
+// server. A quiet `pactl subscribe` is the proof instead: any route change
+// arrives there as an event, so audio older than this margin before a quiet
+// tick is released, and only events (plus a slow recheck) run `pactl list`.
+const SYSTEM_AUDIO_EVENT_MARGIN: Duration = Duration::from_millis(50);
+const SYSTEM_AUDIO_ROUTE_RECHECK: Duration = Duration::from_secs(2);
+const SYSTEM_AUDIO_SUBSCRIBE_RESTART: Duration = Duration::from_millis(200);
+const SYSTEM_AUDIO_SUBSCRIBE_BACKOFF_MAX: Duration = Duration::from_secs(2);
+
+/// How long to wait after `pactl subscribe` closes, and the next backoff.
+/// A closed subscription makes `recv_timeout` return immediately, so the
+/// wait is what keeps the inspection from spinning. A live subscription is
+/// polled sooner than this floor, so held audio is confirmed before the
+/// capture loop treats the gap as a stall.
+pub(crate) fn route_watch_after_disconnect(backoff: Duration) -> (Duration, Duration) {
+    let wait = backoff.max(SYSTEM_AUDIO_SUBSCRIBE_RESTART);
+    let next = wait
+        .saturating_mul(2)
+        .min(SYSTEM_AUDIO_SUBSCRIBE_BACKOFF_MAX);
+    (wait, next)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SystemAudioWatch {
+    Checked {
+        plan: SystemAudioRoutePlan,
+        check_started: Instant,
+    },
+    Reattached {
+        at: Instant,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RouteWatchStep {
+    Inspect,
+    QuietProof,
+    Wait,
+}
+
+pub(crate) fn route_watch_step(
+    event_pending: bool,
+    since_inspection: Option<Duration>,
+    announced: Option<SystemAudioRoutePlan>,
+) -> RouteWatchStep {
+    if event_pending || since_inspection.is_none_or(|since| since >= SYSTEM_AUDIO_ROUTE_RECHECK) {
+        RouteWatchStep::Inspect
+    } else if announced == Some(SystemAudioRoutePlan::Keep) {
+        RouteWatchStep::QuietProof
+    } else {
+        RouteWatchStep::Wait
+    }
+}
+
+/// Whether a `pactl subscribe` line can mean the system-audio capture moved:
+/// a capture stream, source, sink, card or default changed. Other apps'
+/// playback streams and clients change constantly and are ignored.
+pub(crate) fn route_event_is_relevant(line: &str) -> bool {
+    let Some((_, target)) = line.split_once(" on ") else {
+        return !line.trim().is_empty();
+    };
+    let kind = target.split(" #").next().unwrap_or(target).trim();
+    matches!(
+        kind,
+        "source-output" | "source" | "sink" | "card" | "server"
+    )
+}
+
+fn wait_for_route_poll(cancel: &CancellationToken, wait: Duration) {
+    let deadline = Instant::now() + wait;
+    while !cancel.is_cancelled() {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            break;
+        }
+        std::thread::sleep(remaining.min(Duration::from_millis(50)));
+    }
+}
+
+/// Makes `pactl subscribe` die with Cap. The kernel sends the child SIGKILL
+/// when the thread that spawned it exits, so a killed or crashed Cap never
+/// leaves it holding a sound server connection. Call it only from a thread
+/// that lives as long as the child's owner.
+fn die_with_parent(command: &mut Command) {
+    use std::os::unix::process::CommandExt;
+    let parent = unsafe { libc::getpid() };
+    // SAFETY: only async-signal-safe calls between fork and exec.
+    unsafe {
+        command.pre_exec(move || {
+            if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            // Cap went before the line above took effect.
+            if libc::getppid() != parent {
+                libc::_exit(1);
+            }
+            Ok(())
+        });
+    }
+}
+
+fn spawn_route_subscribe() -> (std::sync::mpsc::Receiver<()>, Option<std::process::Child>) {
+    let (wake_tx, wake_rx) = std::sync::mpsc::channel();
+    let mut command = Command::new("pactl");
+    command
+        .arg("subscribe")
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null());
+    die_with_parent(&mut command);
+    let mut child = pactl_subscribe::spawn(&mut command).ok();
+    if let Some(stdout) = child.as_mut().and_then(|child| child.stdout.take()) {
+        let _ = std::thread::Builder::new()
+            .name("system-audio-subscribe".into())
+            .spawn(move || {
+                use std::io::BufRead;
+                let mut reader = std::io::BufReader::new(stdout);
+                let mut line = String::new();
+                loop {
+                    line.clear();
+                    match reader.read_line(&mut line) {
+                        Ok(0) | Err(_) => break,
+                        Ok(_) => {
+                            if route_event_is_relevant(&line) && wake_tx.send(()).is_err() {
+                                break;
+                            }
+                        }
+                    }
+                }
+            });
+    }
+    (wake_rx, child)
+}
+
+fn stop_route_subscribe(child: &mut Option<std::process::Child>) {
+    if let Some(mut child) = child.take() {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+}
+
+pub(crate) fn watch_system_audio_route(
+    cancel: CancellationToken,
+    route: Arc<std::sync::Mutex<Option<SystemAudioCaptureRoute>>>,
+    mut on_watch: impl FnMut(u32, SystemAudioWatch),
+) {
+    let (mut wake_rx, mut subscribe) = spawn_route_subscribe();
+    let mut announced = None;
+    let mut backoff = SYSTEM_AUDIO_SUBSCRIBE_RESTART;
+    let mut event_pending = true;
+    let mut last_inspection: Option<Instant> = None;
+    while !cancel.is_cancelled() {
+        let current = route.lock().unwrap().as_ref().copied();
+        if current.is_some() && !event_pending && wake_rx.try_recv().is_ok() {
+            event_pending = true;
+        }
+        let step = route_watch_step(
+            event_pending,
+            last_inspection.map(|at| at.elapsed()),
+            announced,
+        );
+        if let Some(current) = current
+            && step == RouteWatchStep::QuietProof
+        {
+            if let Some(check_started) = Instant::now().checked_sub(SYSTEM_AUDIO_EVENT_MARGIN) {
+                on_watch(
+                    current.stream_id,
+                    SystemAudioWatch::Checked {
+                        plan: SystemAudioRoutePlan::Keep,
+                        check_started,
+                    },
+                );
+            }
+        } else if let Some(current) = current
+            && step == RouteWatchStep::Inspect
+            && !cancel.is_cancelled()
+        {
+            event_pending = false;
+            let check_started = Instant::now();
+            last_inspection = Some(check_started);
+            let (plan, monitor) = inspect_system_audio_source_output(current.source_output);
+            if cancel.is_cancelled() {
+                break;
+            }
+            if *route.lock().unwrap() != Some(current) {
+                event_pending = true;
+                continue;
+            }
+            let resolved = match plan {
+                SystemAudioRoutePlan::Reattach => {
+                    on_watch(
+                        current.stream_id,
+                        SystemAudioWatch::Checked {
+                            plan: SystemAudioRoutePlan::Reattach,
+                            check_started,
+                        },
+                    );
+                    match monitor {
+                        Some(monitor) => {
+                            match move_pactl_source_output(current.source_output, &monitor) {
+                                Ok(()) => {
+                                    let at = Instant::now();
+                                    on_watch(
+                                        current.stream_id,
+                                        SystemAudioWatch::Reattached { at },
+                                    );
+                                    SystemAudioRoutePlan::Keep
+                                }
+                                Err(error) => {
+                                    if announced != Some(SystemAudioRoutePlan::Lost) {
+                                        tracing::warn!(
+                                            %error,
+                                            "Could not move system audio back onto an output monitor"
+                                        );
+                                    }
+                                    on_watch(
+                                        current.stream_id,
+                                        SystemAudioWatch::Checked {
+                                            plan: SystemAudioRoutePlan::Lost,
+                                            check_started,
+                                        },
+                                    );
+                                    SystemAudioRoutePlan::Lost
+                                }
+                            }
+                        }
+                        None => {
+                            on_watch(
+                                current.stream_id,
+                                SystemAudioWatch::Checked {
+                                    plan: SystemAudioRoutePlan::Lost,
+                                    check_started,
+                                },
+                            );
+                            SystemAudioRoutePlan::Lost
+                        }
+                    }
+                }
+                other => {
+                    on_watch(
+                        current.stream_id,
+                        SystemAudioWatch::Checked {
+                            plan: other,
+                            check_started,
+                        },
+                    );
+                    other
+                }
+            };
+            if announced != Some(resolved) {
+                match resolved {
+                    SystemAudioRoutePlan::Lost => tracing::warn!(
+                        source_output = current.source_output,
+                        "System audio capture is not on an output monitor"
+                    ),
+                    SystemAudioRoutePlan::Keep
+                        if matches!(
+                            announced,
+                            Some(SystemAudioRoutePlan::Lost | SystemAudioRoutePlan::Reattach)
+                        ) =>
+                    {
+                        tracing::info!("System audio capture is back on an output monitor");
+                    }
+                    _ => {}
+                }
+                announced = Some(resolved);
+            }
+        }
+        if cancel.is_cancelled() {
+            break;
+        }
+        match wake_rx.recv_timeout(SYSTEM_AUDIO_ROUTE_POLL) {
+            Ok(()) => {
+                event_pending = true;
+                backoff = SYSTEM_AUDIO_SUBSCRIBE_RESTART;
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                backoff = SYSTEM_AUDIO_SUBSCRIBE_RESTART;
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                // Without a subscription nothing proves the route between
+                // checks, so every pass after a restart inspects.
+                event_pending = true;
+                let (wait, next) = route_watch_after_disconnect(backoff);
+                backoff = next;
+                stop_route_subscribe(&mut subscribe);
+                wait_for_route_poll(&cancel, wait);
+                if cancel.is_cancelled() {
+                    break;
+                }
+                (wake_rx, subscribe) = spawn_route_subscribe();
+            }
+        }
+    }
+
+    stop_route_subscribe(&mut subscribe);
+}
+
+pub(crate) fn system_audio_output_is_monitor(source_output: u32) -> bool {
+    matches!(
+        inspect_system_audio_source_output(source_output).0,
+        SystemAudioRoutePlan::Keep
+    )
+}
+
 fn pactl_default_sink() -> Option<String> {
     pactl_default_device("get-default-sink")
 }
 
 fn pactl_default_source() -> Option<String> {
     pactl_default_device("get-default-source")
+}
+
+/// Whether the sound server still has a microphone for "default" to record.
+/// Once its only input is gone it reports no source, PipeWire's null source
+/// or a monitor. Without a server answering, ALSA's default is all there is
+/// and counts as present.
+pub(crate) fn default_microphone_present() -> bool {
+    default_source_is_a_microphone(pactl_default_source().as_deref())
+}
+
+fn default_source_is_a_microphone(source: Option<&str>) -> bool {
+    source.is_none_or(|source| {
+        !(source.starts_with('@')
+            || source.starts_with("auto_null")
+            || source.ends_with(".monitor"))
+    })
 }
 
 fn pactl_default_device(command: &str) -> Option<String> {
@@ -2348,67 +4640,6 @@ fn pactl_default_device(command: &str) -> Option<String> {
         .filter(|sink| !sink.is_empty())
 }
 
-struct FrameScaler {
-    context: ffmpeg::software::scaling::Context,
-    source_format: ffmpeg::format::Pixel,
-    source_width: u32,
-    source_height: u32,
-}
-
-impl FrameScaler {
-    fn new(
-        source_format: ffmpeg::format::Pixel,
-        source_width: u32,
-        source_height: u32,
-        output: VideoInfo,
-    ) -> anyhow::Result<Self> {
-        let context = ffmpeg::software::scaling::Context::get(
-            source_format,
-            source_width,
-            source_height,
-            output.pixel_format,
-            output.width,
-            output.height,
-            ffmpeg::software::scaling::Flags::BILINEAR,
-        )?;
-
-        Ok(Self {
-            context,
-            source_format,
-            source_width,
-            source_height,
-        })
-    }
-
-    fn matches(&self, frame: &ffmpeg::frame::Video) -> bool {
-        self.source_format == frame.format()
-            && self.source_width == frame.width()
-            && self.source_height == frame.height()
-    }
-
-    fn scale(
-        &mut self,
-        frame: &ffmpeg::frame::Video,
-        output: VideoInfo,
-    ) -> anyhow::Result<ffmpeg::frame::Video> {
-        if frame.format() == output.pixel_format
-            && frame.width() == output.width
-            && frame.height() == output.height
-        {
-            return Ok(frame.clone());
-        }
-
-        if !self.matches(frame) {
-            *self = Self::new(frame.format(), frame.width(), frame.height(), output)?;
-        }
-
-        let mut scaled = ffmpeg::frame::Video::empty();
-        self.context.run(frame, &mut scaled)?;
-        scaled.set_pts(frame.pts());
-        Ok(scaled)
-    }
-}
-
 fn capture_x11(
     video_info: VideoInfo,
     input_config: X11InputConfig,
@@ -2418,6 +4649,17 @@ fn capture_x11(
 ) -> anyhow::Result<()> {
     let mut grabber = X11Grabber::new(&input_config)?;
     grabber.output = video_info;
+    let output = if input_config.window_id.is_none() {
+        xfwm::Output::recording(
+            grabber.root,
+            grabber.x,
+            grabber.y,
+            grabber.width,
+            grabber.height,
+        )?
+    } else {
+        None
+    };
     let frame_interval = Duration::from_secs_f64(1.0 / f64::from(input_config.fps.max(1)));
     let started = Instant::now();
     let mut next_capture = Instant::now();
@@ -2425,10 +4667,23 @@ fn capture_x11(
     let mut dropped = 0u64;
 
     while !stop_token.is_cancelled() {
-        let mut frame = match grabber.grab() {
-            Ok(frame) => frame,
-            Err(error) if input_config.window_id.is_some() => return Err(error),
-            Err(error) => {
+        let mut frame = match (grabber.grab_from(output.as_deref()), output.as_deref()) {
+            (Ok(frame), _) => frame,
+            (Err(error), Some(output)) => {
+                output.mark_lost();
+                // Give the app's loss handler time to finalize the valid frames.
+                // Never switch to the root drawable while controls may be visible.
+                let lost = Instant::now();
+                while sent > 0 && lost.elapsed() < Duration::from_secs(3) {
+                    if stop_token.is_cancelled() {
+                        return Ok(());
+                    }
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                return Err(error);
+            }
+            (Err(error), None) if input_config.window_id.is_some() => return Err(error),
+            (Err(error), None) => {
                 // X11 servers can transiently fail GetImage (e.g. while the
                 // root geometry changes). Log, back off one interval, retry.
                 tracing::warn!(error = %error, "X11 frame capture failed");
@@ -2498,17 +4753,214 @@ pub struct X11Grabber {
     output: VideoInfo,
     scaler: Option<FrameScaler>,
     show_cursor: bool,
+    force_shm_row_copy: bool,
 }
 
 enum GrabBackend {
-    Shm(ShmSegment),
+    Shm(ShmPool),
     GetImage,
+}
+
+/// In-flight SHM frames keep their mapping. Past this many outstanding
+/// frames, capture copies into an owned ffmpeg buffer instead of attaching
+/// another segment.
+#[doc(hidden)]
+pub const X11_SHM_PUBLISH_SLOTS: usize = 4;
+
+/// Matches `AV_INPUT_BUFFER_PADDING_SIZE`. Consumers such as swscale may
+/// overread a plane by this many bytes.
+const SHM_PLANE_PADDING: usize = 64;
+
+struct ShmPool {
+    conn: Arc<RustConnection>,
+    slots: Vec<ShmSegment>,
+    scratch: Option<ShmSegment>,
+    logged_copy_fallback: bool,
+}
+
+impl ShmPool {
+    fn new(conn: Arc<RustConnection>, segment: ShmSegment) -> Self {
+        Self {
+            conn,
+            slots: vec![segment],
+            scratch: None,
+            logged_copy_fallback: false,
+        }
+    }
+
+    fn segment_size(image_bytes: usize) -> anyhow::Result<usize> {
+        image_bytes
+            .checked_add(SHM_PLANE_PADDING)
+            .context("X11 shared-memory size overflowed")
+    }
+
+    fn read_frame(
+        &mut self,
+        drawable: u32,
+        area: Rectangle,
+        image_bytes: usize,
+        format: ffmpeg::format::Pixel,
+        force_copy: bool,
+    ) -> anyhow::Result<ffmpeg::frame::Video> {
+        let required = Self::segment_size(image_bytes)?;
+        self.slots.retain(|slot| slot.len() == required);
+
+        if let Some(index) = self.slots.iter_mut().position(|slot| slot.is_exclusive()) {
+            return self.publish_or_copy_slot(index, drawable, area, format, force_copy);
+        }
+
+        if !force_copy && self.slots.len() < X11_SHM_PUBLISH_SLOTS {
+            self.slots.push(
+                ShmSegment::new(&self.conn, required)
+                    .context("allocate X11 shared-memory frame")?,
+            );
+            let index = self.slots.len() - 1;
+            return self.publish_or_copy_slot(index, drawable, area, format, force_copy);
+        }
+
+        self.copy_from_scratch(drawable, area, required, format, force_copy)
+    }
+
+    fn publish_or_copy_slot(
+        &mut self,
+        index: usize,
+        drawable: u32,
+        area: Rectangle,
+        format: ffmpeg::format::Pixel,
+        force_copy: bool,
+    ) -> anyhow::Result<ffmpeg::frame::Video> {
+        let Rectangle {
+            x,
+            y,
+            width,
+            height,
+        } = area;
+        let segment = &mut self.slots[index];
+        let written = segment
+            .get_image(drawable, x, y, width, height)
+            .context("read X11 shared-memory image")?
+            .len();
+        segment.zero_tail(written);
+        let width_px = usize::from(width);
+        let height_px = usize::from(height);
+        if !force_copy
+            && let Some(linesize) = shm_plane_linesize(written, width_px, height_px, segment.len())
+            && let Ok(frame) =
+                publish_shm_frame(segment.share_mapping(), linesize, width, height, format)
+        {
+            return Ok(frame);
+        }
+
+        let mut frame = ffmpeg::frame::Video::new(format, u32::from(width), u32::from(height));
+        copy_image_rows(
+            &self.slots[index].bytes()[..written],
+            width_px,
+            height_px,
+            &mut frame,
+        )?;
+        Ok(frame)
+    }
+
+    fn copy_from_scratch(
+        &mut self,
+        drawable: u32,
+        area: Rectangle,
+        required: usize,
+        format: ffmpeg::format::Pixel,
+        force_copy: bool,
+    ) -> anyhow::Result<ffmpeg::frame::Video> {
+        if !force_copy && !self.logged_copy_fallback {
+            self.logged_copy_fallback = true;
+            tracing::debug!(
+                slots = self.slots.len(),
+                "X11 SHM frames are still referenced; copying this frame out of shared memory"
+            );
+        }
+        if self
+            .scratch
+            .as_ref()
+            .is_none_or(|segment| segment.len() != required)
+        {
+            self.scratch = Some(
+                ShmSegment::new(&self.conn, required)
+                    .context("allocate X11 shared-memory scratch")?,
+            );
+        }
+        let Rectangle {
+            x,
+            y,
+            width,
+            height,
+        } = area;
+        let scratch = self
+            .scratch
+            .as_mut()
+            .context("X11 shared-memory scratch missing")?;
+        let written = scratch
+            .get_image(drawable, x, y, width, height)
+            .context("read X11 shared-memory image")?
+            .len();
+        scratch.zero_tail(written);
+        let mut frame = ffmpeg::frame::Video::new(format, u32::from(width), u32::from(height));
+        copy_image_rows(
+            &scratch.bytes()[..written],
+            usize::from(width),
+            usize::from(height),
+            &mut frame,
+        )?;
+        Ok(frame)
+    }
+
+    fn publish_idle(
+        &mut self,
+        width: u16,
+        height: u16,
+        image_bytes: usize,
+        format: ffmpeg::format::Pixel,
+    ) -> anyhow::Result<ffmpeg::frame::Video> {
+        let required = Self::segment_size(image_bytes)?;
+        let Some(index) = self
+            .slots
+            .iter_mut()
+            .position(|slot| slot.len() == required && slot.is_exclusive())
+        else {
+            bail!("no idle X11 shared-memory segment to publish");
+        };
+        let segment = &self.slots[index];
+        let linesize = shm_plane_linesize(
+            image_bytes,
+            usize::from(width),
+            usize::from(height),
+            segment.len(),
+        )
+        .context("X11 shared-memory layout is not publishable")?;
+        publish_shm_frame(segment.share_mapping(), linesize, width, height, format)
+    }
 }
 
 struct X11WindowCapture {
     id: u32,
     pixmap: u32,
     border_width: u16,
+}
+
+pub fn check_x11_window_capture() -> anyhow::Result<()> {
+    let display = std::env::var("DISPLAY").unwrap_or_else(|_| ":0".to_string());
+    let (conn, _) = x11rb::connect(Some(&display))
+        .with_context(|| format!("connect to X11 display {display}"))?;
+    require_xcomposite(&conn)
+}
+
+fn require_xcomposite(conn: &RustConnection) -> anyhow::Result<()> {
+    let version = conn
+        .composite_query_version(0, 4)
+        .context("XComposite is required for isolated window capture")?
+        .reply()
+        .context("query XComposite version")?;
+    if version.major_version == 0 && version.minor_version < 2 {
+        bail!("XComposite 0.2 or later is required for isolated window capture");
+    }
+    Ok(())
 }
 
 impl X11Grabber {
@@ -2599,17 +5051,11 @@ impl X11Grabber {
         );
 
         let window = if let Some(id) = config.window_id {
-            let version = conn
-                .composite_query_version(0, 4)
-                .context("XComposite is required for isolated window capture")?
-                .reply()
-                .context("query XComposite version")?;
-            if version.major_version == 0 && version.minor_version < 2 {
-                bail!("XComposite 0.2 or later is required for isolated window capture");
-            }
+            require_xcomposite(&conn)?;
             conn.change_window_attributes(
                 id,
-                &ChangeWindowAttributesAux::new().event_mask(EventMask::STRUCTURE_NOTIFY),
+                &ChangeWindowAttributesAux::new()
+                    .event_mask(EventMask::STRUCTURE_NOTIFY | EventMask::EXPOSURE),
             )?
             .check()?;
             conn.composite_redirect_window(id, Redirect::AUTOMATIC)
@@ -2640,6 +5086,7 @@ impl X11Grabber {
             output,
             scaler: None,
             show_cursor,
+            force_shm_row_copy: false,
         };
         grabber.refresh_window_pixmap()?;
         grabber.backend = grabber.initial_backend(allow_shm);
@@ -2661,7 +5108,7 @@ impl X11Grabber {
         match self.create_shm_segment() {
             Ok(segment) => {
                 tracing::info!(bytes = segment.len(), "X11 capture using MIT-SHM");
-                GrabBackend::Shm(segment)
+                GrabBackend::Shm(ShmPool::new(Arc::clone(&self.conn), segment))
             }
             Err(error) => {
                 tracing::info!(error = %format!("{error:#}"), "X11 MIT-SHM unavailable, using GetImage");
@@ -2678,7 +5125,7 @@ impl X11Grabber {
             );
         }
         linux_shm::query_shm_support(&self.conn)?;
-        ShmSegment::new(&self.conn, self.shm_image_size()?)
+        ShmSegment::new(&self.conn, ShmPool::segment_size(self.shm_image_size()?)?)
     }
 
     fn shm_image_size(&self) -> anyhow::Result<usize> {
@@ -2703,13 +5150,40 @@ impl X11Grabber {
         matches!(self.backend, GrabBackend::Shm(_))
     }
 
+    #[doc(hidden)]
+    pub fn force_shm_row_copy(&mut self, force: bool) {
+        self.force_shm_row_copy = force;
+    }
+
+    #[doc(hidden)]
+    pub fn set_output_size(&mut self, width: u32, height: u32) {
+        self.output.width = width;
+        self.output.height = height;
+    }
+
+    #[doc(hidden)]
+    pub fn publish_idle_shm_frame(&mut self) -> anyhow::Result<ffmpeg::frame::Video> {
+        let image_bytes = self.shm_image_size()?;
+        let width = self.width;
+        let height = self.height;
+        let format = self.source_pixel;
+        let GrabBackend::Shm(pool) = &mut self.backend else {
+            bail!("X11 MIT-SHM backend is not active");
+        };
+        pool.publish_idle(width, height, image_bytes, format)
+    }
+
     fn refresh_window_pixmap(&mut self) -> anyhow::Result<()> {
         let Some(window) = self.window.as_mut() else {
             return Ok(());
         };
         let mut storage_changed = false;
+        let mut needs_first_paint = false;
         while let Some(event) = self.conn.poll_for_event()? {
             match event {
+                Event::Expose(event) if event.window == window.id && window.pixmap == 0 => {
+                    needs_first_paint = true;
+                }
                 Event::UnmapNotify(event) if event.window == window.id => {
                     bail!("Selected X11 window was unmapped");
                 }
@@ -2723,6 +5197,11 @@ impl X11Grabber {
                 Event::MapNotify(event) if event.window == window.id => storage_changed = true,
                 _ => {}
             }
+        }
+        if needs_first_paint {
+            // Without a compositor, redirecting an obscured window exposes a new
+            // pixmap. Let the client repaint before reading its empty background.
+            std::thread::sleep(Duration::from_millis(80));
         }
         let attributes = self
             .conn
@@ -2775,6 +5254,22 @@ impl X11Grabber {
 
     /// Capture one frame of the configured region as a BGRZ video frame.
     pub fn grab(&mut self) -> anyhow::Result<ffmpeg::frame::Video> {
+        if self.window.is_some() {
+            return self.grab_from(None);
+        }
+        let output = xfwm::Output::screenshot(
+            self.root,
+            Rectangle {
+                x: self.x,
+                y: self.y,
+                width: self.width,
+                height: self.height,
+            },
+        )?;
+        self.grab_from(output.as_deref())
+    }
+
+    fn grab_from(&mut self, output: Option<&xfwm::Output>) -> anyhow::Result<ffmpeg::frame::Video> {
         self.refresh_window_pixmap()?;
         let (drawable, x, y) = match &self.window {
             Some(window) => {
@@ -2782,28 +5277,37 @@ impl X11Grabber {
                     .context("X11 window border exceeds capture limits")?;
                 (window.pixmap, border, border)
             }
-            None => (self.root, self.x, self.y),
+            None => (
+                output.map_or(self.root, xfwm::Output::drawable),
+                self.x,
+                self.y,
+            ),
         };
-        let mut source = ffmpeg::frame::Video::new(
-            self.source_pixel,
-            u32::from(self.width),
-            u32::from(self.height),
-        );
-        if self.uses_shm() {
-            if let Err(shm_error) = self.read_shm_image(drawable, x, y, &mut source) {
-                // Only abandon MIT-SHM once GetImage succeeds on the same frame;
-                // if both fail the cause is the drawable/region, not SHM.
-                self.read_get_image(drawable, x, y, &mut source)?;
-                tracing::warn!(
-                    error = %format!("{shm_error:#}"),
-                    "X11 MIT-SHM capture failed, switching to GetImage"
-                );
-                self.backend = GrabBackend::GetImage;
+        let source = if self.uses_shm() {
+            match self.read_shm_frame(drawable, x, y) {
+                Ok(frame) => frame,
+                Err(shm_error) => {
+                    // Only abandon MIT-SHM once GetImage succeeds on the same frame;
+                    // if both fail the cause is the drawable/region, not SHM.
+                    let mut source = self.allocate_source_frame();
+                    self.read_get_image(drawable, x, y, &mut source)?;
+                    tracing::warn!(
+                        error = %format!("{shm_error:#}"),
+                        "X11 MIT-SHM capture failed, switching to GetImage"
+                    );
+                    self.backend = GrabBackend::GetImage;
+                    source
+                }
             }
         } else {
+            let mut source = self.allocate_source_frame();
             self.read_get_image(drawable, x, y, &mut source)?;
-        }
+            source
+        };
 
+        if let Some(output) = output {
+            output.confirm_frame()?;
+        }
         let mut frame = prepare_pipewire_frame(source, &mut self.scaler, self.output)?;
 
         if self.show_cursor
@@ -2815,23 +5319,40 @@ impl X11Grabber {
         Ok(frame)
     }
 
-    fn read_shm_image(
+    fn allocate_source_frame(&self) -> ffmpeg::frame::Video {
+        ffmpeg::frame::Video::new(
+            self.source_pixel,
+            u32::from(self.width),
+            u32::from(self.height),
+        )
+    }
+
+    fn read_shm_frame(
         &mut self,
         drawable: u32,
         x: i16,
         y: i16,
-        dst: &mut ffmpeg::frame::Video,
-    ) -> anyhow::Result<()> {
-        let required = self.shm_image_size()?;
-        let GrabBackend::Shm(segment) = &mut self.backend else {
+    ) -> anyhow::Result<ffmpeg::frame::Video> {
+        let image_bytes = self.shm_image_size()?;
+        let width = self.width;
+        let height = self.height;
+        let format = self.source_pixel;
+        let force_copy = self.force_shm_row_copy;
+        let GrabBackend::Shm(pool) = &mut self.backend else {
             bail!("X11 MIT-SHM backend is not active");
         };
-        if segment.len() != required {
-            *segment = ShmSegment::new(&self.conn, required)
-                .context("resize X11 shared-memory segment")?;
-        }
-        let data = segment.get_image(drawable, x, y, self.width, self.height)?;
-        copy_image_rows(data, usize::from(self.width), usize::from(self.height), dst)
+        pool.read_frame(
+            drawable,
+            Rectangle {
+                x,
+                y,
+                width,
+                height,
+            },
+            image_bytes,
+            format,
+            force_copy,
+        )
     }
 
     fn read_get_image(
@@ -2933,6 +5454,101 @@ impl X11Grabber {
     }
 }
 
+/// Linesize for a packed 32-bit SHM image, when the mapping has room for the
+/// plane plus SIMD overread padding. `None` means the caller must copy.
+fn shm_plane_linesize(
+    written: usize,
+    width: usize,
+    height: usize,
+    mapping_len: usize,
+) -> Option<i32> {
+    if height == 0 {
+        return None;
+    }
+    let row_bytes = width.checked_mul(4)?;
+    let stride = written / height;
+    if stride < row_bytes {
+        return None;
+    }
+    let plane = stride.checked_mul(height)?;
+    if plane > written || plane > mapping_len {
+        return None;
+    }
+    if mapping_len - plane < SHM_PLANE_PADDING {
+        return None;
+    }
+    i32::try_from(stride).ok()
+}
+
+fn publish_shm_frame(
+    mapping: SharedMapping,
+    linesize: i32,
+    width: u16,
+    height: u16,
+    format: ffmpeg::format::Pixel,
+) -> anyhow::Result<ffmpeg::frame::Video> {
+    let mut frame = ffmpeg::frame::Video::empty();
+    frame.set_format(format);
+    frame.set_width(u32::from(width));
+    frame.set_height(u32::from(height));
+
+    let data = mapping.as_ptr();
+    let size = mapping.len();
+    if data.is_null() || size == 0 {
+        bail!("X11 shared-memory mapping is empty");
+    }
+    let plane = usize::try_from(linesize)
+        .ok()
+        .and_then(|stride| stride.checked_mul(usize::from(height)))
+        .filter(|plane| *plane <= size)
+        .context("X11 shared-memory plane does not fit the mapping")?;
+    if plane == 0 {
+        bail!("X11 shared-memory plane is empty");
+    }
+
+    let opaque = mapping.into_raw();
+    // SAFETY: `data`/`size` describe the live SysV mapping owned by `opaque`.
+    // The callback drops that owner when the last AVBufferRef is released, which
+    // is after every consumer of this frame has finished. The buffer is writable
+    // so cursor compositing can update pixels before the frame is shared further.
+    let buffer = unsafe {
+        ffmpeg::ffi::av_buffer_create(data, size, Some(release_shared_mapping), opaque, 0)
+    };
+    if buffer.is_null() {
+        // SAFETY: `av_buffer_create` failed and did not take `opaque`.
+        drop(unsafe { SharedMapping::from_raw(opaque) });
+        bail!("failed to publish X11 shared-memory frame");
+    }
+    // SAFETY: `frame` came from `av_frame_alloc`. Plane 0 points into `buffer`,
+    // whose free callback keeps the mapping mapped for the frame's lifetime.
+    unsafe {
+        let raw = frame.as_mut_ptr();
+        (*raw).data[0] = data;
+        (*raw).linesize[0] = linesize;
+        (*raw).buf[0] = buffer;
+        (*raw).extended_data = std::ptr::addr_of_mut!((*raw).data).cast();
+    }
+    Ok(frame)
+}
+
+unsafe extern "C" fn release_shared_mapping(opaque: *mut libc::c_void, _data: *mut u8) {
+    if !opaque.is_null() {
+        // SAFETY: `opaque` is the `SharedMapping::into_raw` pointer stored on the
+        // AVBuffer and released exactly once.
+        drop(unsafe { SharedMapping::from_raw(opaque) });
+    }
+}
+
+#[doc(hidden)]
+pub fn copy_x11_image_rows(
+    data: &[u8],
+    width: usize,
+    height: usize,
+    dst: &mut ffmpeg::frame::Video,
+) -> anyhow::Result<()> {
+    copy_image_rows(data, width, height, dst)
+}
+
 fn copy_image_rows(
     data: &[u8],
     width: usize,
@@ -3012,12 +5628,15 @@ fn x11_source_pixel(
 #[cfg(test)]
 mod system_audio_tests {
     use super::{
-        OwnedSystemAudioFeed, PactlSourceOutput, PulseInputRole, newly_created_source_output,
-        pactl_monitor_preference, pactl_source_index, preferred_system_audio_device,
-        previous_source_destination, process_source_output_ids, pulse_input_route_destination,
-        retry_system_audio_connection, source_output_needs_move, source_output_route_matches,
-        started_input_source_output, uses_default_pulse_input, wait_for_audio_after_route,
-        wait_for_started_source_output,
+        OwnedSystemAudioFeed, PactlSourceOutput, PulseInputRole, RouteWatchStep,
+        SystemAudioRouteCheck, SystemAudioRoutePlan, SystemAudioStaging, SystemAudioStartupAttach,
+        newly_created_source_output, pactl_monitor_preference, pactl_source_index,
+        plan_system_audio_route, preferred_system_audio_device, previous_source_destination,
+        process_source_output_ids, pulse_input_route_destination, retry_system_audio_connection,
+        route_event_is_relevant, route_watch_after_disconnect, route_watch_step,
+        routes_default_microphone_through_server, source_output_needs_move,
+        source_output_route_matches, started_input_source_output, system_audio_startup_attach,
+        uses_default_pulse_input, wait_for_audio_after_route, wait_for_started_source_output,
     };
     use tokio_util::sync::CancellationToken;
 
@@ -3084,6 +5703,267 @@ mod system_audio_tests {
                 Some("new")
             ),
             Some((3, "new.monitor".to_string()))
+        );
+    }
+
+    #[test]
+    fn system_audio_stays_on_an_output_monitor() {
+        let sources = "74\talsa_input.pci-analog-stereo\n42\tcap_null.monitor\n";
+        assert_eq!(
+            plan_system_audio_route(10, &[(10, 42), (11, 74)], sources, Some("cap_null.monitor")),
+            SystemAudioRoutePlan::Keep
+        );
+        assert_eq!(
+            plan_system_audio_route(10, &[(10, 42)], "42\tauto_null.monitor\n", None),
+            SystemAudioRoutePlan::Keep
+        );
+    }
+
+    #[test]
+    fn system_audio_on_a_microphone_reattaches_when_a_monitor_exists() {
+        let sources = "74\talsa_input.pci-analog-stereo\n42\tspeakers.monitor\n";
+        assert_eq!(
+            plan_system_audio_route(10, &[(10, 74), (11, 74)], sources, Some("speakers.monitor")),
+            SystemAudioRoutePlan::Reattach
+        );
+    }
+
+    #[test]
+    fn system_audio_on_a_microphone_is_lost_without_an_output_monitor() {
+        let sources = "74\talsa_input.pci-analog-stereo\n";
+        for monitor in [None, Some("alsa_input.pci-analog-stereo"), Some(".monitor")] {
+            assert_eq!(
+                plan_system_audio_route(10, &[(10, 74)], sources, monitor),
+                SystemAudioRoutePlan::Lost,
+                "{monitor:?}"
+            );
+        }
+        assert_eq!(
+            plan_system_audio_route(
+                10,
+                &[(10, 3)],
+                "3\tOutput Monitor\n",
+                Some("Output Monitor")
+            ),
+            SystemAudioRoutePlan::Lost
+        );
+    }
+
+    #[test]
+    fn system_audio_chunks_before_a_microphone_reroute_are_never_forwarded() {
+        let started = Instant::now();
+        let mut staging = SystemAudioStaging::new(Duration::from_secs(2));
+        staging.note_attached(started);
+        assert!(staging.push(started + Duration::from_millis(10), "monitor"));
+        assert!(staging.push(started + Duration::from_millis(20), "microphone"));
+
+        let released = staging.observe(SystemAudioRouteCheck::NotOnMonitor {
+            observed_at: started + Duration::from_millis(25),
+        });
+        assert!(released.is_empty());
+        assert_eq!(staging.pending_len(), 0);
+
+        let reattached = started + Duration::from_millis(30);
+        staging.note_attached(reattached);
+        assert!(!staging.push(started + Duration::from_millis(20), "late microphone"));
+        let released = staging.observe(SystemAudioRouteCheck::OnMonitor {
+            check_started: started + Duration::from_millis(80),
+        });
+        assert!(
+            released.is_empty(),
+            "microphone audio was forwarded: {released:?}"
+        );
+    }
+
+    #[test]
+    fn system_audio_samples_staged_before_lock_are_released_by_a_monitor_check() {
+        let started = Instant::now();
+        let mut staging = SystemAudioStaging::new(Duration::from_secs(2));
+        staging.note_attached(started);
+        assert!(staging.push(started + Duration::from_millis(5), "startup"));
+
+        let released = staging.observe(SystemAudioRouteCheck::OnMonitor {
+            check_started: started + Duration::from_millis(15),
+        });
+        assert_eq!(released, vec!["startup"]);
+    }
+
+    #[test]
+    fn system_audio_delayed_chunk_after_a_monitor_check_is_kept_for_the_next_check() {
+        let started = Instant::now();
+        let mut staging = SystemAudioStaging::new(Duration::from_secs(2));
+        staging.note_attached(started);
+        assert!(staging.push(started + Duration::from_millis(10), "live"));
+        let released = staging.observe(SystemAudioRouteCheck::OnMonitor {
+            check_started: started + Duration::from_millis(30),
+        });
+        assert_eq!(released, vec!["live"]);
+
+        assert!(
+            staging.push(started + Duration::from_millis(60), "later"),
+            "audio captured after the check was discarded"
+        );
+        assert!(
+            staging.push(started + Duration::from_millis(20), "delayed"),
+            "a safe chunk captured before the check was discarded when it arrived late"
+        );
+        let released = staging.observe(SystemAudioRouteCheck::OnMonitor {
+            check_started: started + Duration::from_millis(50),
+        });
+        assert_eq!(released, vec!["delayed"]);
+        let released = staging.observe(SystemAudioRouteCheck::OnMonitor {
+            check_started: started + Duration::from_millis(80),
+        });
+        assert_eq!(released, vec!["later"]);
+    }
+
+    #[test]
+    fn system_audio_late_chunk_from_before_a_microphone_reroute_is_dropped() {
+        let started = Instant::now();
+        let mut staging = SystemAudioStaging::new(Duration::from_secs(2));
+        staging.note_attached(started);
+        assert!(staging.push(started + Duration::from_millis(10), "monitor"));
+        let released = staging.observe(SystemAudioRouteCheck::NotOnMonitor {
+            observed_at: started + Duration::from_millis(40),
+        });
+        assert!(released.is_empty());
+        assert_eq!(staging.pending_len(), 0);
+        assert!(
+            !staging.push(started + Duration::from_millis(20), "during microphone"),
+            "audio captured before the reroute was staged"
+        );
+    }
+
+    #[test]
+    fn system_audio_confirmed_monitor_releases_only_chunks_from_before_the_check() {
+        let started = Instant::now();
+        let mut staging = SystemAudioStaging::new(Duration::from_secs(2));
+        staging.note_attached(started);
+        assert!(staging.push(started + Duration::from_millis(10), "before"));
+        assert!(staging.push(started + Duration::from_millis(50), "during"));
+
+        let released = staging.observe(SystemAudioRouteCheck::OnMonitor {
+            check_started: started + Duration::from_millis(30),
+        });
+        assert_eq!(released, vec!["before"]);
+
+        let released = staging.observe(SystemAudioRouteCheck::OnMonitor {
+            check_started: started + Duration::from_millis(80),
+        });
+        assert_eq!(released, vec!["during"]);
+    }
+
+    #[test]
+    fn system_audio_staging_drops_audio_held_longer_than_the_bound() {
+        let started = Instant::now();
+        let mut staging = SystemAudioStaging::new(Duration::from_secs(1));
+        staging.note_attached(started);
+        assert!(staging.push(started + Duration::from_millis(10), "old"));
+        assert!(staging.push(started + Duration::from_secs(2), "new"));
+        assert_eq!(staging.pending_len(), 1);
+
+        let released = staging.observe(SystemAudioRouteCheck::OnMonitor {
+            check_started: started + Duration::from_secs(3),
+        });
+        assert_eq!(released, vec!["new"]);
+    }
+
+    #[test]
+    fn system_audio_first_monitor_read_does_not_release_unproven_chunks() {
+        let started = Instant::now();
+        let mut staging = SystemAudioStaging::new(Duration::from_secs(2));
+        assert!(staging.push(started + Duration::from_millis(10), "unproven"));
+        let released = staging.observe(SystemAudioRouteCheck::OnMonitor {
+            check_started: started + Duration::from_millis(20),
+        });
+        assert!(released.is_empty());
+        assert_eq!(staging.pending_len(), 0);
+    }
+
+    #[test]
+    fn only_capture_route_events_wake_the_system_audio_check() {
+        for line in [
+            "Event 'change' on source-output #42",
+            "Event 'remove' on sink #7",
+            "Event 'new' on source #9",
+            "Event 'change' on server #4294967295",
+            "Event 'change' on card #3",
+        ] {
+            assert!(route_event_is_relevant(line), "{line}");
+        }
+        for line in [
+            "Event 'change' on sink-input #12",
+            "Event 'new' on client #88",
+            "Event 'remove' on module #5",
+        ] {
+            assert!(!route_event_is_relevant(line), "{line}");
+        }
+    }
+
+    #[test]
+    fn a_quiet_subscription_proves_the_route_without_running_pactl() {
+        let keep = Some(SystemAudioRoutePlan::Keep);
+        let recent = Some(Duration::from_millis(100));
+        assert_eq!(
+            route_watch_step(false, recent, keep),
+            RouteWatchStep::QuietProof
+        );
+        assert_eq!(
+            route_watch_step(true, recent, keep),
+            RouteWatchStep::Inspect
+        );
+        assert_eq!(route_watch_step(false, None, keep), RouteWatchStep::Inspect);
+        assert_eq!(
+            route_watch_step(false, Some(Duration::from_secs(2)), keep),
+            RouteWatchStep::Inspect
+        );
+        for unproven in [
+            None,
+            Some(SystemAudioRoutePlan::Lost),
+            Some(SystemAudioRoutePlan::Reattach),
+            Some(SystemAudioRoutePlan::Ignore),
+        ] {
+            assert_eq!(
+                route_watch_step(false, recent, unproven),
+                RouteWatchStep::Wait,
+                "{unproven:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn closed_system_audio_subscription_waits_instead_of_spinning() {
+        let mut backoff = Duration::from_millis(200);
+        let mut previous = Duration::ZERO;
+        for _ in 0..6 {
+            let (wait, next) = route_watch_after_disconnect(backoff);
+            assert!(wait >= Duration::from_millis(200));
+            assert!(wait >= previous);
+            assert!(wait > Duration::ZERO);
+            previous = wait;
+            backoff = next;
+        }
+        assert_eq!(backoff, Duration::from_secs(2));
+        assert_eq!(
+            route_watch_after_disconnect(backoff).1,
+            Duration::from_secs(2)
+        );
+        assert_eq!(
+            route_watch_after_disconnect(Duration::ZERO).0,
+            Duration::from_millis(200)
+        );
+    }
+
+    #[test]
+    fn system_audio_route_ignores_a_missing_stream_or_source_name() {
+        let sources = "42\tcap_null.monitor\n";
+        assert_eq!(
+            plan_system_audio_route(10, &[(11, 42)], sources, Some("cap_null.monitor")),
+            SystemAudioRoutePlan::Ignore
+        );
+        assert_eq!(
+            plan_system_audio_route(10, &[(10, 99)], sources, Some("cap_null.monitor")),
+            SystemAudioRoutePlan::Ignore
         );
     }
     use crate::feeds::microphone::MicrophoneFeed;
@@ -3408,6 +6288,118 @@ mod system_audio_tests {
     }
 
     #[test]
+    fn the_default_microphone_is_missing_once_the_server_has_no_input() {
+        use super::default_source_is_a_microphone;
+
+        assert!(default_source_is_a_microphone(Some(
+            "alsa_input.pci-0000_00_1f.3.analog-stereo"
+        )));
+        assert!(default_source_is_a_microphone(Some(
+            "bluez_input.00_11_22.0"
+        )));
+        assert!(default_source_is_a_microphone(None));
+        for gone in [
+            "@DEFAULT_SOURCE@",
+            "auto_null.monitor",
+            "auto_null",
+            "alsa_output.pci-0000_00_1f.3.analog-stereo.monitor",
+        ] {
+            assert!(!default_source_is_a_microphone(Some(gone)), "{gone}");
+        }
+    }
+
+    #[test]
+    fn only_a_default_microphone_on_the_bare_sound_card_moves_to_the_sound_server() {
+        use super::alsa_input_backend::CaptureBackend::{Hardware, Other, Pulse};
+
+        let source = || Some("alsa_input.pci-0000_00_1f.3.analog-stereo".to_string());
+        assert!(routes_default_microphone_through_server(
+            "default",
+            || Some(Hardware),
+            || Some(Pulse),
+            source
+        ));
+        assert!(routes_default_microphone_through_server(
+            "Default",
+            || Some(Hardware),
+            || Some(Pulse),
+            source
+        ));
+        for (default, pulse) in [
+            (Some(Pulse), Some(Pulse)),
+            (Some(Other), Some(Pulse)),
+            (None, Some(Pulse)),
+            (Some(Hardware), None),
+            (Some(Hardware), Some(Other)),
+        ] {
+            assert!(!routes_default_microphone_through_server(
+                "default",
+                || default,
+                || pulse,
+                source
+            ));
+        }
+        assert!(!routes_default_microphone_through_server(
+            "default",
+            || Some(Hardware),
+            || Some(Pulse),
+            || None
+        ));
+        assert!(!routes_default_microphone_through_server(
+            "default",
+            || Some(Hardware),
+            || Some(Pulse),
+            || Some("alsa_output.pci-0000_00_1f.3.analog-stereo.monitor".to_string())
+        ));
+        for label in ["pulse", "pipewire", "HDA Intel PCH", "USB Microphone"] {
+            assert!(!routes_default_microphone_through_server(
+                label,
+                || panic!("a named input never reads the ALSA configuration"),
+                || panic!("a named input never reads the ALSA configuration"),
+                || panic!("a named input never asks the sound server"),
+            ));
+        }
+    }
+
+    #[test]
+    fn named_monitor_input_watches_its_own_output_before_ready() {
+        assert_eq!(
+            system_audio_startup_attach(PulseInputRole::SystemAudio, false, true),
+            Some(SystemAudioStartupAttach::WatchDirectOutput)
+        );
+        assert_eq!(
+            system_audio_startup_attach(PulseInputRole::SystemAudio, true, false),
+            Some(SystemAudioStartupAttach::FollowPreparedRoute)
+        );
+        assert_eq!(
+            system_audio_startup_attach(PulseInputRole::SystemAudio, false, false),
+            None,
+            "a loopback opened straight from the card has no Pulse stream to wait for"
+        );
+        assert_eq!(
+            system_audio_startup_attach(PulseInputRole::Microphone, false, true),
+            None
+        );
+        assert!(!uses_default_pulse_input(
+            "alsa_output.pci-0000_00_1f.3.analog-stereo.monitor"
+        ));
+        let previous = [PactlSourceOutput { id: 1, source: 2 }];
+        let started = wait_for_started_source_output(
+            &previous,
+            &std::sync::atomic::AtomicBool::new(true),
+            &CancellationToken::new(),
+            || {
+                Ok(vec![
+                    PactlSourceOutput { id: 1, source: 2 },
+                    PactlSourceOutput { id: 9, source: 4 },
+                ])
+            },
+        )
+        .unwrap();
+        assert_eq!(started.id, 9);
+    }
+
+    #[test]
     fn only_generic_pulse_devices_follow_the_default_input() {
         assert!(uses_default_pulse_input("default"));
         assert!(uses_default_pulse_input("PULSE"));
@@ -3482,10 +6474,14 @@ mod pipewire_frame_tests {
                 capture_pipewire_node(
                     VideoInfo::from_raw_ffmpeg(ffmpeg::format::Pixel::BGRZ, 640, 360, 30),
                     PipewireNodeInput {
+                        memfd_only: false,
                         fd: socket.into(),
                         node_id,
                         fps: 30,
                         crop_bounds: None,
+                        video_crop_meta: false,
+                        keep_shape: false,
+                        cursor: None,
                     },
                     video_tx,
                     stop,
@@ -3578,6 +6574,181 @@ mod pipewire_frame_tests {
         }
     }
 
+    /// xdg-desktop-portal-wlr shares memfds with no data flags, so PipeWire
+    /// maps them PROT_NONE for the consumer (#4560).
+    #[test]
+    fn an_unreadable_memfd_frame_is_read_from_its_file_descriptor() {
+        let (width, height, stride) = (4usize, 3usize, 16usize);
+        let mut bytes = vec![0u8; stride * height];
+        for y in 0..height {
+            for x in 0..width {
+                let pixel = &mut bytes[y * stride + x * 4..][..4];
+                pixel.copy_from_slice(&[x as u8, y as u8, 0x80, 0xff]);
+            }
+        }
+        let file = tempfile::tempfile().unwrap();
+        std::io::Write::write_all(&mut &file, &bytes).unwrap();
+        let unreadable = unsafe {
+            libc::mmap(
+                std::ptr::null_mut(),
+                bytes.len(),
+                libc::PROT_NONE,
+                libc::MAP_SHARED,
+                file.as_raw_fd(),
+                0,
+            )
+        };
+        assert_ne!(unreadable, libc::MAP_FAILED);
+
+        let mut chunk = spa::sys::spa_chunk {
+            offset: 0,
+            size: bytes.len() as u32,
+            stride: stride as i32,
+            flags: 0,
+        };
+        let mut raw: spa::sys::spa_data = unsafe { std::mem::zeroed() };
+        raw.type_ = spa::sys::SPA_DATA_MemFd;
+        raw.flags = 0;
+        raw.fd = i64::from(file.as_raw_fd());
+        raw.maxsize = bytes.len() as u32;
+        raw.data = unreadable;
+        raw.chunk = &mut chunk;
+        let data = unsafe { &mut *(&mut raw as *mut spa::sys::spa_data as *mut spa::buffer::Data) };
+
+        let mut format = spa::param::video::VideoInfoRaw::new();
+        format.set_format(spa::param::video::VideoFormat::BGRx);
+        format.set_size(spa::utils::Rectangle {
+            width: width as u32,
+            height: height as u32,
+        });
+        let frame = frame_from_pipewire_data(data, format, None)
+            .unwrap()
+            .expect("a frame");
+        unsafe {
+            libc::munmap(unreadable, bytes.len());
+        }
+        for y in 0..height {
+            let row = &frame.data(0)[y * frame.stride(0)..][..width * 4];
+            assert_eq!(row, &bytes[y * stride..][..width * 4], "row {y}");
+        }
+    }
+
+    const MEMFD_FRAME: (usize, usize, usize) = (4, 3, 16);
+
+    fn memfd_frame_bytes(tag: u8) -> Vec<u8> {
+        let (width, height, stride) = MEMFD_FRAME;
+        let mut bytes = vec![0u8; stride * height];
+        for y in 0..height {
+            for x in 0..width {
+                let pixel = &mut bytes[y * stride + x * 4..][..4];
+                pixel.copy_from_slice(&[x as u8, y as u8, tag, 0xff]);
+            }
+        }
+        bytes
+    }
+
+    fn visible_rows(bytes: &[u8]) -> Vec<u8> {
+        let (width, height, stride) = MEMFD_FRAME;
+        (0..height)
+            .flat_map(|y| bytes[y * stride..][..width * 4].to_vec())
+            .collect()
+    }
+
+    fn read_memfd_frame(
+        file: &std::fs::File,
+        mapped: *mut libc::c_void,
+        flags: u32,
+        map_offset: u32,
+    ) -> Vec<u8> {
+        let (width, height, stride) = MEMFD_FRAME;
+        let mut chunk = spa::sys::spa_chunk {
+            offset: 0,
+            size: (stride * height) as u32,
+            stride: stride as i32,
+            flags: 0,
+        };
+        let mut raw: spa::sys::spa_data = unsafe { std::mem::zeroed() };
+        raw.type_ = spa::sys::SPA_DATA_MemFd;
+        raw.flags = flags;
+        raw.fd = i64::from(file.as_raw_fd());
+        raw.mapoffset = map_offset;
+        raw.maxsize = (stride * height) as u32;
+        raw.data = mapped;
+        raw.chunk = &mut chunk;
+        let data = unsafe { &mut *(&mut raw as *mut spa::sys::spa_data as *mut spa::buffer::Data) };
+
+        let mut format = spa::param::video::VideoInfoRaw::new();
+        format.set_format(spa::param::video::VideoFormat::BGRx);
+        format.set_size(spa::utils::Rectangle {
+            width: width as u32,
+            height: height as u32,
+        });
+        let frame = frame_from_pipewire_data(data, format, None)
+            .unwrap()
+            .expect("a frame");
+        (0..height)
+            .flat_map(|y| frame.data(0)[y * frame.stride(0)..][..width * 4].to_vec())
+            .collect()
+    }
+
+    /// GNOME and KDE share memfds PipeWire maps readable. Cap reads that
+    /// mapping; the file holds other bytes here, so a read through the file
+    /// descriptor would show.
+    #[test]
+    fn a_readable_memfd_frame_is_read_from_the_mapping_pipewire_made() {
+        let file = tempfile::tempfile().unwrap();
+        std::io::Write::write_all(&mut &file, &memfd_frame_bytes(0x22)).unwrap();
+        let mut mapped = memfd_frame_bytes(0x11);
+
+        let rows = read_memfd_frame(
+            &file,
+            mapped.as_mut_ptr().cast(),
+            spa::sys::SPA_DATA_FLAG_READABLE,
+            0,
+        );
+        assert_eq!(rows, visible_rows(&memfd_frame_bytes(0x11)));
+    }
+
+    /// PipeWire before 1.5.81 maps a buffer readable whatever its flags say,
+    /// so xdg-desktop-portal-wlr's memfds are read from that mapping there.
+    #[test]
+    fn a_memfd_frame_without_the_readable_flag_is_read_from_a_mapping_that_can_be_read() {
+        let file = tempfile::tempfile().unwrap();
+        std::io::Write::write_all(&mut &file, &memfd_frame_bytes(0x22)).unwrap();
+        let mut mapped = memfd_frame_bytes(0x11);
+
+        let rows = read_memfd_frame(&file, mapped.as_mut_ptr().cast(), 0, 0);
+        assert_eq!(rows, visible_rows(&memfd_frame_bytes(0x11)));
+    }
+
+    /// A buffer PipeWire mapped from an offset into its file is read from the
+    /// same offset when Cap maps the file itself.
+    #[test]
+    fn an_unreadable_memfd_frame_is_read_from_its_map_offset() {
+        let map_offset = 4096usize;
+        let bytes = memfd_frame_bytes(0x33);
+        let file = tempfile::tempfile().unwrap();
+        std::io::Write::write_all(&mut &file, &vec![0xeeu8; map_offset]).unwrap();
+        std::io::Write::write_all(&mut &file, &bytes).unwrap();
+        let unreadable = unsafe {
+            libc::mmap(
+                std::ptr::null_mut(),
+                bytes.len(),
+                libc::PROT_NONE,
+                libc::MAP_SHARED,
+                file.as_raw_fd(),
+                map_offset as libc::off_t,
+            )
+        };
+        assert_ne!(unreadable, libc::MAP_FAILED);
+
+        let rows = read_memfd_frame(&file, unreadable, 0, map_offset as u32);
+        unsafe {
+            libc::munmap(unreadable, bytes.len());
+        }
+        assert_eq!(rows, visible_rows(&bytes));
+    }
+
     #[test]
     fn dmabuf_offer_follows_shared_memory_with_a_mandatory_linear_modifier() {
         let shm = pipewire_format_param(30).unwrap();
@@ -3614,30 +6785,81 @@ mod pipewire_frame_tests {
             LogicalSize::new(960.0, 540.0),
         );
         assert!(wayland_area_matches_display(
+            false,
             Some((960, 0)),
             Some((960, 540)),
             selected,
             false,
         ));
         assert!(!wayland_area_matches_display(
+            false,
             Some((0, 0)),
             Some((960, 540)),
             selected,
             false,
         ));
         assert!(!wayland_area_matches_display(
+            false,
             None,
             Some((960, 540)),
             selected,
             false,
         ));
         assert!(!wayland_area_matches_display(
+            false,
             Some((960, 0)),
             Some((1920, 1080)),
             selected,
             false,
         ));
-        assert!(wayland_area_matches_display(None, None, selected, true));
+        assert!(wayland_area_matches_display(
+            false, None, None, selected, true
+        ));
+    }
+
+    #[test]
+    fn wayland_area_accepts_the_monitor_the_portal_names() {
+        use scap_targets::bounds::{LogicalBounds, LogicalPosition, LogicalSize};
+
+        // xdg-desktop-portal-hyprland 1.5: (0, 0) and the buffer size for
+        // every monitor, with the monitor's name in mapping_id.
+        let right = LogicalBounds::new(
+            LogicalPosition::new(1920.0, 0.0),
+            LogicalSize::new(1920.0, 1080.0),
+        );
+        assert!(!wayland_area_matches_display(
+            false,
+            Some((0, 0)),
+            Some((1920, 1080)),
+            right,
+            false,
+        ));
+        assert!(wayland_area_matches_display(
+            true,
+            Some((0, 0)),
+            Some((1920, 1080)),
+            right,
+            false,
+        ));
+
+        let scaled = LogicalBounds::new(
+            LogicalPosition::new(0.0, 0.0),
+            LogicalSize::new(960.0, 540.0),
+        );
+        assert!(!wayland_area_matches_display(
+            false,
+            Some((0, 0)),
+            Some((1920, 1080)),
+            scaled,
+            true,
+        ));
+        assert!(wayland_area_matches_display(
+            true,
+            Some((0, 0)),
+            Some((1920, 1080)),
+            scaled,
+            true,
+        ));
     }
 
     #[test]
@@ -3723,5 +6945,529 @@ mod pipewire_frame_tests {
         assert_eq!(prepared.format(), ffmpeg::format::Pixel::BGRZ);
         assert_eq!((prepared.width(), prepared.height()), (8, 6));
         assert!(scaler.is_some());
+    }
+}
+
+#[cfg(test)]
+mod shm_publish_tests {
+    use super::{SHM_PLANE_PADDING, shm_plane_linesize};
+
+    #[test]
+    fn packed_32bpp_frames_publish_with_their_native_stride() {
+        let stride = 1920 * 4;
+        let height = 1080;
+        let written = stride * height;
+        assert_eq!(
+            shm_plane_linesize(written, 1920, height, written + SHM_PLANE_PADDING),
+            Some(stride as i32)
+        );
+        let four_k = 3840 * 4;
+        let four_k_rows = 2160;
+        let four_k_bytes = four_k * four_k_rows;
+        assert_eq!(
+            shm_plane_linesize(
+                four_k_bytes,
+                3840,
+                four_k_rows,
+                four_k_bytes + SHM_PLANE_PADDING
+            ),
+            Some(four_k as i32)
+        );
+    }
+
+    #[test]
+    fn padded_and_short_rows_follow_the_mapping() {
+        let written = 8usize;
+        assert_eq!(
+            shm_plane_linesize(written, 1, 1, written + SHM_PLANE_PADDING),
+            Some(8)
+        );
+        let stride = 333 * 4;
+        let height = 211;
+        let plane = stride * height;
+        assert_eq!(
+            shm_plane_linesize(plane, 333, height, plane + SHM_PLANE_PADDING),
+            Some(stride as i32)
+        );
+        assert_eq!(shm_plane_linesize(plane, 333, height, plane + 63), None);
+        assert_eq!(shm_plane_linesize(plane - 1, 333, height, plane + 64), None);
+        assert_eq!(shm_plane_linesize(0, 16, 0, 64), None);
+    }
+
+    #[test]
+    fn padding_matches_ffmpeg_input_overread() {
+        assert_eq!(
+            SHM_PLANE_PADDING,
+            ffmpeg::ffi::AV_INPUT_BUFFER_PADDING_SIZE as usize
+        );
+    }
+}
+
+#[cfg(test)]
+mod wayland_window_frame_tests {
+    use super::{
+        CropBounds, PhysicalPosition, PhysicalSize, VideoInfo, bgrz_frame_to_rgb, even_region,
+        fit_pipewire_frame, fitted_placement, native_size_video_info, pipewire_crop,
+        prepare_pipewire_frame, region_inside,
+    };
+
+    fn white_frame(width: u32, height: u32) -> ffmpeg::frame::Video {
+        let mut frame = ffmpeg::frame::Video::new(ffmpeg::format::Pixel::BGRZ, width, height);
+        frame.data_mut(0).fill(255);
+        frame
+    }
+
+    fn white_rows(frame: &ffmpeg::frame::Video) -> Vec<usize> {
+        let stride = frame.stride(0);
+        (0..frame.height() as usize)
+            .filter(|row| frame.data(0)[row * stride + (frame.width() as usize / 2) * 4] == 255)
+            .collect()
+    }
+
+    fn white_columns(frame: &ffmpeg::frame::Video) -> Vec<usize> {
+        let middle = (frame.height() as usize / 2) * frame.stride(0);
+        (0..frame.width() as usize)
+            .filter(|column| frame.data(0)[middle + column * 4] == 255)
+            .collect()
+    }
+
+    #[test]
+    fn a_window_widened_during_a_recording_keeps_its_shape() {
+        let output = VideoInfo::from_raw_ffmpeg(ffmpeg::format::Pixel::BGRZ, 200, 200, 30);
+        let mut scaler = None;
+        let frame = fit_pipewire_frame(white_frame(400, 200), &mut scaler, output).unwrap();
+        assert_eq!((frame.width(), frame.height()), (200, 200));
+        let rows = white_rows(&frame);
+        assert_eq!(
+            (rows.first(), rows.last(), rows.len()),
+            (Some(&50), Some(&149), 100)
+        );
+        assert_eq!(white_columns(&frame).len(), 200);
+    }
+
+    #[test]
+    fn a_window_narrowed_during_a_recording_keeps_its_shape() {
+        let output = VideoInfo::from_raw_ffmpeg(ffmpeg::format::Pixel::BGRZ, 540, 900, 30);
+        let mut scaler = None;
+        let frame = fit_pipewire_frame(white_frame(900, 540), &mut scaler, output).unwrap();
+        assert_eq!((frame.width(), frame.height()), (540, 900));
+        let rows = white_rows(&frame);
+        assert_eq!((rows.first(), rows.len()), (Some(&288), 324));
+        assert_eq!(white_columns(&frame).len(), 540);
+    }
+
+    #[test]
+    fn a_window_frame_at_the_video_size_is_passed_through() {
+        let output = VideoInfo::from_raw_ffmpeg(ffmpeg::format::Pixel::BGRZ, 540, 900, 30);
+        let frame = white_frame(540, 900);
+        let source = frame.data(0).as_ptr();
+        let mut scaler = None;
+        let frame = fit_pipewire_frame(frame, &mut scaler, output).unwrap();
+        assert_eq!(frame.data(0).as_ptr(), source);
+        assert!(scaler.is_none());
+    }
+
+    #[test]
+    fn fitted_sizes_are_even_and_centred() {
+        assert_eq!(fitted_placement(400, 200, 200, 200), (200, 100, 0, 50));
+        assert_eq!(fitted_placement(900, 540, 540, 900), (540, 324, 0, 288));
+        assert_eq!(fitted_placement(541, 901, 540, 900), (540, 898, 0, 1));
+    }
+
+    #[test]
+    fn a_window_region_outside_its_buffer_is_dropped_not_fatal() {
+        let region = |x: f64, y: f64| {
+            Some(CropBounds::new(
+                PhysicalPosition::new(x, y),
+                PhysicalSize::new(540.0, 900.0),
+            ))
+        };
+        assert!(region_inside(region(1920.0, 0.0), 1920, 1080).is_none());
+        assert!(region_inside(region(0.0, 1080.0), 1920, 1080).is_none());
+        assert!(region_inside(region(f64::NAN, 0.0), 1920, 1080).is_none());
+        assert!(region_inside(region(10.0, 20.0), 1920, 1080).is_some());
+        assert!(region_inside(None, 1920, 1080).is_none());
+        let read = even_region(region_inside(region(1920.0, 0.0), 1920, 1080), 1920, 1080);
+        assert_eq!(pipewire_crop(1920, 1080, read).unwrap(), (0, 0, 1920, 1080));
+    }
+
+    #[test]
+    fn a_window_region_is_cut_to_even_sizes() {
+        let region = |x: f64, y: f64, width: f64, height: f64| {
+            Some(CropBounds::new(
+                PhysicalPosition::new(x, y),
+                PhysicalSize::new(width, height),
+            ))
+        };
+        let size = |crop: Option<CropBounds>| {
+            crop.map(|crop| {
+                (
+                    crop.position().x(),
+                    crop.position().y(),
+                    crop.size().width(),
+                    crop.size().height(),
+                )
+            })
+        };
+        assert_eq!(
+            size(even_region(region(3.0, 5.0, 541.0, 901.0), 1920, 1080)),
+            Some((3.0, 5.0, 540.0, 900.0))
+        );
+        assert_eq!(size(even_region(None, 1920, 1080)), None);
+        assert_eq!(
+            size(even_region(None, 541, 901)),
+            Some((0.0, 0.0, 540.0, 900.0))
+        );
+    }
+
+    #[test]
+    fn a_window_frame_keeps_its_own_size_and_colours() {
+        let mut frame = ffmpeg::frame::Video::new(ffmpeg::format::Pixel::BGRZ, 3, 2);
+        let stride = frame.stride(0);
+        for y in 0..2usize {
+            for x in 0..3usize {
+                let offset = y * stride + x * 4;
+                frame.data_mut(0)[offset..offset + 4].copy_from_slice(&[
+                    10 * x as u8,
+                    20,
+                    30 + y as u8,
+                    0,
+                ]);
+            }
+        }
+        let mut scaler = None;
+        let frame = prepare_pipewire_frame(frame, &mut scaler, native_size_video_info()).unwrap();
+        assert!(scaler.is_none(), "a frame at its own size needs no scaler");
+        let rgb = bgrz_frame_to_rgb(&frame).unwrap();
+        assert_eq!(rgb.dimensions(), (3, 2));
+        assert_eq!(rgb.get_pixel(2, 1).0, [31, 20, 20]);
+        assert_eq!(rgb.get_pixel(0, 0).0, [30, 20, 0]);
+    }
+
+    #[test]
+    fn frames_in_other_formats_are_not_misread() {
+        let frame = ffmpeg::frame::Video::new(ffmpeg::format::Pixel::RGB24, 2, 2);
+        assert!(bgrz_frame_to_rgb(&frame).is_err());
+    }
+}
+
+#[cfg(test)]
+mod cursor_metadata_tests {
+    use super::{
+        CropBounds, CursorOnly, VideoInfo, cursor_meta_param, cursor_metadata_desktop,
+        cursor_only_buffer, cursor_sample, fitted_cursor_position, spa, wayland_cursor_mode,
+    };
+    use ashpd::desktop::screencast::CursorMode;
+    use scap_targets::bounds::{PhysicalPosition, PhysicalSize};
+    use spa::buffer::meta::MetaCursor;
+    use spa::param::video::VideoFormat;
+    use spa::sys::{spa_meta_bitmap, spa_meta_cursor};
+    use std::time::Instant;
+
+    struct Bitmap<'a> {
+        format: VideoFormat,
+        width: u32,
+        height: u32,
+        pixels: &'a [u8],
+    }
+
+    /// Cursor metadata as a producer lays it out: the cursor, then its bitmap
+    /// header, then the pixels. `u64` words keep it aligned.
+    fn meta(
+        id: u32,
+        position: (i32, i32),
+        hotspot: (i32, i32),
+        bitmap: Option<Bitmap>,
+    ) -> Vec<u64> {
+        let cursor_len = std::mem::size_of::<spa_meta_cursor>();
+        let bitmap_len = std::mem::size_of::<spa_meta_bitmap>();
+        let pixels_len = bitmap.as_ref().map_or(0, |bitmap| bitmap.pixels.len());
+        let mut words = vec![0_u64; (cursor_len + bitmap_len + pixels_len).div_ceil(8)];
+        let base = words.as_mut_ptr().cast::<u8>();
+        let mut cursor: spa_meta_cursor = unsafe { std::mem::zeroed() };
+        cursor.id = id;
+        cursor.position.x = position.0;
+        cursor.position.y = position.1;
+        cursor.hotspot.x = hotspot.0;
+        cursor.hotspot.y = hotspot.1;
+        if let Some(bitmap) = bitmap {
+            cursor.bitmap_offset = cursor_len as u32;
+            let mut header: spa_meta_bitmap = unsafe { std::mem::zeroed() };
+            header.format = bitmap.format.as_raw();
+            header.size.width = bitmap.width;
+            header.size.height = bitmap.height;
+            header.stride = (bitmap.width * 4) as i32;
+            header.offset = bitmap_len as u32;
+            unsafe {
+                base.add(cursor_len)
+                    .cast::<spa_meta_bitmap>()
+                    .write_unaligned(header);
+                std::ptr::copy_nonoverlapping(
+                    bitmap.pixels.as_ptr(),
+                    base.add(cursor_len + bitmap_len),
+                    bitmap.pixels.len(),
+                );
+            }
+        }
+        unsafe { base.cast::<spa_meta_cursor>().write_unaligned(cursor) };
+        words
+    }
+
+    fn as_meta(words: &[u64]) -> &MetaCursor {
+        unsafe { &*words.as_ptr().cast::<MetaCursor>() }
+    }
+
+    fn size(width: u32, height: u32) -> spa::utils::Rectangle {
+        spa::utils::Rectangle { width, height }
+    }
+
+    #[test]
+    fn a_display_cursor_is_placed_in_the_frame_with_its_image() {
+        // Two BGRA pixels: blue opaque, red half transparent.
+        let pixels = [255, 0, 0, 255, 0, 0, 255, 128];
+        let words = meta(
+            1,
+            (960, 540),
+            (1, 0),
+            Some(Bitmap {
+                format: VideoFormat::BGRA,
+                width: 2,
+                height: 1,
+                pixels: &pixels,
+            }),
+        );
+        let sample = cursor_sample(as_meta(&words), size(1920, 1080), None, Instant::now());
+        assert_eq!(sample.position, Some((0.5, 0.5)));
+        let image = sample.image.unwrap();
+        assert_eq!(
+            (image.width, image.height, image.hotspot),
+            (2, 1, (1.0, 0.0))
+        );
+        assert_eq!(image.rgba, vec![0, 0, 255, 255, 255, 0, 0, 128]);
+    }
+
+    #[test]
+    fn positions_follow_the_stream_size_at_fractional_scale() {
+        // A 1920 x 1080 display at 150 % streams 2880 x 1620 pixels.
+        let words = meta(1, (720, 1215), (0, 0), None);
+        let sample = cursor_sample(as_meta(&words), size(2880, 1620), None, Instant::now());
+        assert_eq!(sample.position, Some((0.25, 0.75)));
+        assert_eq!(sample.image, None);
+    }
+
+    #[test]
+    fn area_recordings_place_the_cursor_in_the_area() {
+        let crop = CropBounds::new(
+            PhysicalPosition::new(100.0, 200.0),
+            PhysicalSize::new(800.0, 400.0),
+        );
+        let inside = meta(1, (500, 400), (0, 0), None);
+        let sample = cursor_sample(
+            as_meta(&inside),
+            size(1920, 1080),
+            Some(crop),
+            Instant::now(),
+        );
+        assert_eq!(sample.position, Some((0.5, 0.5)));
+        let outside = meta(1, (50, 200), (0, 0), None);
+        let sample = cursor_sample(
+            as_meta(&outside),
+            size(1920, 1080),
+            Some(crop),
+            Instant::now(),
+        );
+        assert_eq!(sample.position, Some((-0.0625, 0.0)));
+    }
+
+    #[test]
+    fn a_pointer_off_the_stream_has_no_position() {
+        let words = meta(0, (10, 10), (0, 0), None);
+        let sample = cursor_sample(as_meta(&words), size(1920, 1080), None, Instant::now());
+        assert_eq!(sample.position, None);
+        assert_eq!(sample.image, None);
+    }
+
+    #[test]
+    fn an_empty_bitmap_is_the_hidden_cursor_and_padding_reads_opaque() {
+        let hidden = meta(
+            1,
+            (5, 5),
+            (0, 0),
+            Some(Bitmap {
+                format: VideoFormat::RGBA,
+                width: 0,
+                height: 0,
+                pixels: &[],
+            }),
+        );
+        let image = cursor_sample(as_meta(&hidden), size(100, 100), None, Instant::now())
+            .image
+            .unwrap();
+        assert_eq!((image.width, image.height), (0, 0));
+        let padded = meta(
+            1,
+            (5, 5),
+            (0, 0),
+            Some(Bitmap {
+                format: VideoFormat::xRGB,
+                width: 1,
+                height: 1,
+                pixels: &[0, 10, 20, 30],
+            }),
+        );
+        let image = cursor_sample(as_meta(&padded), size(100, 100), None, Instant::now())
+            .image
+            .unwrap();
+        assert_eq!(image.rgba, vec![10, 20, 30, 255]);
+    }
+
+    #[test]
+    fn a_resized_window_places_the_cursor_where_its_fitted_frame_is() {
+        let video = VideoInfo::from_raw_ffmpeg(ffmpeg::format::Pixel::BGRZ, 900, 700, 60);
+        // The window kept its size: nothing moves.
+        assert_eq!(
+            fitted_cursor_position((0.25, 0.75), (900, 700), video),
+            (0.25, 0.75)
+        );
+        // Grown to 1300 x 800: fitted to 900 x 554 with 73 px bars above and below.
+        let (x, y) = fitted_cursor_position((0.0, 0.0), (1300, 800), video);
+        assert_eq!(x, 0.0);
+        assert!((y - 73.0 / 700.0).abs() < 1e-9);
+        let (x, y) = fitted_cursor_position((1.0, 1.0), (1300, 800), video);
+        assert_eq!(x, 1.0);
+        assert!((y - (73.0 + 554.0) / 700.0).abs() < 1e-9);
+        let (x, y) = fitted_cursor_position((0.5, 0.5), (1300, 800), video);
+        assert!((x - 0.5).abs() < 1e-9 && (y - 0.5).abs() < 1e-9);
+    }
+
+    #[test]
+    fn only_measured_desktops_get_the_cursor_as_metadata() {
+        for desktop in ["ubuntu:GNOME", "GNOME-Classic:GNOME", "KDE", "GNOME"] {
+            assert!(cursor_metadata_desktop(Some(desktop)), "{desktop}");
+        }
+        for desktop in [
+            None,
+            Some(""),
+            Some("GNOME-Flashback"),
+            Some("Unity"),
+            Some("niri"),
+            Some("COSMIC"),
+            Some("Hyprland"),
+        ] {
+            assert!(!cursor_metadata_desktop(desktop), "{desktop:?}");
+        }
+    }
+
+    #[test]
+    fn cursor_only_buffers_are_not_frames() {
+        let empty = spa::buffer::ChunkFlags::empty();
+        let corrupted = spa::buffer::ChunkFlags::CORRUPTED;
+        assert_eq!(cursor_only_buffer(0, empty, false), Some(CursorOnly::Empty));
+        assert_eq!(
+            cursor_only_buffer(0, corrupted, false),
+            Some(CursorOnly::Corrupted)
+        );
+        assert_eq!(
+            cursor_only_buffer(4096, corrupted, false),
+            Some(CursorOnly::Corrupted)
+        );
+        assert_eq!(
+            cursor_only_buffer(0, corrupted, true),
+            Some(CursorOnly::Corrupted)
+        );
+        assert_eq!(cursor_only_buffer(4096, empty, false), None);
+        // A DMA-BUF frame with its chunk size left unset is still a frame.
+        assert_eq!(cursor_only_buffer(0, empty, true), None);
+    }
+
+    #[test]
+    fn the_cursor_is_sent_as_metadata_only_when_the_portal_offers_it() {
+        assert_eq!(wayland_cursor_mode(true, true), CursorMode::Metadata);
+        assert_eq!(wayland_cursor_mode(true, false), CursorMode::Embedded);
+        assert_eq!(wayland_cursor_mode(false, false), CursorMode::Hidden);
+    }
+
+    #[test]
+    fn the_cursor_metadata_request_is_a_valid_parameter() {
+        let bytes = cursor_meta_param().unwrap();
+        assert!(spa::pod::Pod::from_bytes(&bytes).is_some());
+    }
+}
+
+#[cfg(test)]
+mod wayland_share_place_tests {
+    use super::{WaylandSharePlace, record_wayland_share_place, take_wayland_share_place};
+
+    #[test]
+    fn a_share_place_is_read_once() {
+        let place = WaylandSharePlace {
+            position: Some((1920, 0)),
+            size: Some((1920, 1080)),
+        };
+        record_wayland_share_place(place);
+        assert_eq!(take_wayland_share_place(), Some(place));
+        // A later start never reads an earlier share.
+        assert_eq!(take_wayland_share_place(), None);
+    }
+}
+
+#[cfg(test)]
+mod die_with_parent_tests {
+    use super::*;
+    use std::io::{BufRead, BufReader};
+    use std::process::Stdio;
+    use std::time::{Duration, Instant};
+
+    const ROLE: &str = "CAP_DIE_WITH_PARENT_ROLE";
+
+    fn gone(pid: u32) -> bool {
+        match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
+            Ok(stat) => stat
+                .rsplit(')')
+                .next()
+                .is_some_and(|rest| rest.trim_start().starts_with('Z')),
+            Err(_) => true,
+        }
+    }
+
+    #[test]
+    fn the_child_dies_with_its_parent() {
+        if std::env::var(ROLE).is_ok() {
+            let mut sleeper = Command::new("sleep");
+            sleeper.arg("30").stdin(Stdio::null());
+            die_with_parent(&mut sleeper);
+            let sleeper = sleeper.spawn().unwrap();
+            println!("SLEEPER {}", sleeper.id());
+            std::thread::sleep(Duration::from_secs(30));
+            return;
+        }
+        let name = module_path!().split_once("::").unwrap().1.to_owned()
+            + "::the_child_dies_with_its_parent";
+        let mut parent = Command::new(std::env::current_exe().unwrap())
+            .args([name.as_str(), "--exact", "--nocapture", "--test-threads=1"])
+            .env(ROLE, "1")
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let sleeper: u32 = BufReader::new(parent.stdout.take().unwrap())
+            .lines()
+            .map_while(Result::ok)
+            .find_map(|line| {
+                line.rsplit_once("SLEEPER ")
+                    .and_then(|(_, pid)| pid.trim().parse().ok())
+            })
+            .expect("the parent started the child");
+        assert!(!gone(sleeper));
+        parent.kill().unwrap();
+        parent.wait().unwrap();
+        let waited = Instant::now();
+        while !gone(sleeper) && waited.elapsed() < Duration::from_secs(1) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let died = gone(sleeper);
+        if !died {
+            unsafe { libc::kill(sleeper as i32, libc::SIGKILL) };
+        }
+        assert!(died, "the child outlived its parent");
     }
 }

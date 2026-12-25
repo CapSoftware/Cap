@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { greetingFirstName, isPlaceholderName } from "../helpers";
 export type CustomerCopy = Record<
 	"pro" | "selfhosted" | "desktop" | "other",
 	{ plan: string; welcome: string }
@@ -45,6 +46,10 @@ export type ProfileInput = {
 	hasSharedVideo: boolean;
 	lastActivationNotificationAt?: string | null;
 	hasPendingUpload?: boolean;
+	firstVideoAt?: string | null;
+	latestVideoId?: string | null;
+	hasOutsideView?: boolean;
+	hasTeammate?: boolean | null;
 	now: Date;
 };
 
@@ -174,9 +179,10 @@ export function classifyProfile(
 						: "other"
 		];
 	const firstName =
-		[source.first_name, source.firstname, user?.name?.trim().split(/\s+/)[0]]
+		[source.first_name, source.firstname]
 			.map((value) => value?.trim())
-			.find((value) => value && value.toLowerCase() !== "null") ?? "";
+			.find((value) => value && !isPlaceholderName(value)) ??
+		greetingFirstName(user?.name);
 	return {
 		email: normalizeEmail(source.email),
 		userId: user?.id ?? `bento:${emailHash(source.email)}`,

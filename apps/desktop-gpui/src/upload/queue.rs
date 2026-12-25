@@ -1,4 +1,6 @@
 use super::*;
+use crate::i18n::tr;
+use crate::instant_integrity::Loss;
 use cap_project::{InstantRecordingMeta, RecordingMetaInner};
 use cap_recording::upload_resume::{UploadLock, UploadLockError, collect_segment_events};
 use cap_recording::upload_verification::{UploadVerification, VerifiedUploadReceipt};
@@ -15,7 +17,13 @@ const CONFIRMATION_TIMEOUT: Duration = Duration::from_secs(45);
 const RECONCILE_INTERVAL: Duration = Duration::from_secs(30);
 const PENDING_RECHECK_INTERVAL: Duration = Duration::from_secs(5);
 const FAST_PENDING_RECHECKS: u32 = 12;
+const STEADY_PENDING_RECHECKS: u32 = 30;
+const MAX_PENDING_RECHECK_INTERVAL: Duration = Duration::from_secs(10 * 60);
 const MAX_AUTOMATIC_ATTEMPTS: u32 = 5;
+pub(crate) const RECORDING_DELETED_ON_WEB: &str =
+    "This recording was deleted on the web; the local recording is preserved";
+pub(crate) const RECORDING_REPLACED_ON_WEB: &str =
+    "Replaced on the web. Your recording is still on this computer.";
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 pub(crate) enum UploadKind {
@@ -89,19 +97,34 @@ impl UploadState {
 
     pub fn label(&self) -> &'static str {
         match self.phase {
-            UploadPhase::Recording => "Upload prepared",
-            UploadPhase::Pending | UploadPhase::Uploading => "Uploading",
-            UploadPhase::Processing => "Processing upload",
-            UploadPhase::Retrying => "Upload will retry",
-            UploadPhase::NeedsAuthentication => "Sign in to retry upload",
-            UploadPhase::Failed => "Upload needs attention",
-            UploadPhase::Cancelled => "Upload paused",
-            UploadPhase::Verified => "Uploaded",
+            UploadPhase::Recording => tr::upload::status::prepared(),
+            UploadPhase::Pending => tr::upload::status::queued(),
+            UploadPhase::Uploading => tr::upload::status::uploading(),
+            UploadPhase::Processing => tr::upload::status::processing(),
+            UploadPhase::Retrying => tr::upload::status::retrying(),
+            UploadPhase::NeedsAuthentication => tr::upload::status::sign_in(),
+            UploadPhase::Failed if self.replaced_on_web() => tr::upload::status::replaced(),
+            UploadPhase::Failed => tr::upload::status::failed(),
+            UploadPhase::Cancelled => tr::upload::status::paused(),
+            UploadPhase::Verified => tr::upload::status::uploaded(),
         }
+    }
+
+    fn replaced_on_web(&self) -> bool {
+        self.phase == UploadPhase::Failed
+            && self.last_error.as_deref() == Some(RECORDING_REPLACED_ON_WEB)
+    }
+
+    pub(super) fn incomplete_error(&self) -> Option<&str> {
+        self.last_error
+            .as_deref()
+            .filter(|error| crate::instant_integrity::known_error(error))
     }
 
     pub(crate) fn can_retry(&self) -> bool {
         self.requested_audio.is_some()
+            && self.incomplete_error().is_none()
+            && !self.replaced_on_web()
             && matches!(
                 self.phase,
                 UploadPhase::Retrying
@@ -121,15 +144,67 @@ impl UploadState {
         )
     }
 
-    fn fail(&mut self, error: String, now: i64) {
-        self.attempt_count = self.attempt_count.saturating_add(1);
-        let auth = error.to_ascii_lowercase();
-        self.phase = if auth.contains("authenticat")
-            || auth.contains("sign in")
-            || auth.contains("session has expired")
+    fn fail_local(&mut self, project: &Path, error: &str) -> Result<(), String> {
+        let saved = RecordingMeta::load_for_project(project)
+            .ok()
+            .as_ref()
+            .and_then(Loss::from_meta);
+        let markers = Loss::markers(project).unwrap_or(Some(Loss::Unverified));
+        let loss = Loss::merge(Loss::from_message(error), Loss::merge(saved, markers));
+        self.fail_with_writer_check(error, loss, || {
+            cap_recording::instant_video::ensure_finished(&project.join("content"))
+        })
+    }
+
+    fn fail_with_writer_check(
+        &mut self,
+        error: &str,
+        loss: Option<Loss>,
+        finished: impl FnOnce() -> Result<(), String>,
+    ) -> Result<(), String> {
+        if let Some(loss) = loss {
+            self.fail(loss.message().into(), now());
+        } else if let Err(waiting) = finished()
+            && error == waiting
         {
+            return Err(waiting);
+        } else {
+            self.fail(error.to_string(), now());
+        }
+        Ok(())
+    }
+
+    fn fail(&mut self, error: String, now: i64) {
+        self.receipt = None;
+        if let Some(loss) = Loss::merge(
+            self.last_error.as_deref().and_then(Loss::from_message),
+            Loss::from_message(&error),
+        ) {
+            self.last_error = Some(loss.message().into());
+            self.preserve_local = true;
+            self.phase = UploadPhase::Failed;
+            self.next_retry_at = None;
+            return;
+        }
+        let error = if error.contains(GOOGLE_DRIVE_FULL) {
+            GOOGLE_DRIVE_FULL.to_string()
+        } else {
+            error
+        };
+        let auth = error.to_ascii_lowercase();
+        let needs_authentication = auth.contains("authenticat")
+            || auth.contains("sign in")
+            || auth.contains("session has expired");
+        if !needs_authentication {
+            self.attempt_count = self.attempt_count.saturating_add(1);
+        }
+        self.phase = if needs_authentication {
             UploadPhase::NeedsAuthentication
-        } else if self.attempt_count < MAX_AUTOMATIC_ATTEMPTS {
+        } else if self.attempt_count < MAX_AUTOMATIC_ATTEMPTS
+            && error != RECORDING_DELETED_ON_WEB
+            && error != RECORDING_REPLACED_ON_WEB
+            && error != GOOGLE_DRIVE_FULL
+        {
             UploadPhase::Retrying
         } else {
             UploadPhase::Failed
@@ -148,7 +223,26 @@ fn owner_id() -> Option<String> {
 }
 
 fn now() -> i64 {
-    chrono::Utc::now().timestamp()
+    let now = chrono::Utc::now();
+    #[cfg(test)]
+    let now = now + virtual_clock_lead();
+    now.timestamp()
+}
+
+/// How far a paused test runtime's clock is from real time, so retry and
+/// recheck times follow the virtual clock the queue tests advance. It is
+/// negative while real work outpaces the paused clock.
+#[cfg(test)]
+fn virtual_clock_lead() -> chrono::Duration {
+    let virtual_now = tokio::time::Instant::now().into_std();
+    let real_now = std::time::Instant::now();
+    let signed = |ahead: Duration, sign: i32| {
+        chrono::Duration::from_std(ahead).unwrap_or(chrono::Duration::zero()) * sign
+    };
+    match virtual_now.checked_duration_since(real_now) {
+        Some(ahead) => signed(ahead, 1),
+        None => signed(real_now.saturating_duration_since(virtual_now), -1),
+    }
 }
 
 fn regular_file(path: &Path) -> Result<std::fs::Metadata, String> {
@@ -166,11 +260,7 @@ fn regular_file(path: &Path) -> Result<std::fs::Metadata, String> {
     Ok(metadata)
 }
 
-fn local_output(project: &Path) -> Result<PathBuf, String> {
-    let content = project.join("content");
-    let metadata = content
-        .symlink_metadata()
-        .map_err(|error| error.to_string())?;
+fn local_directory(metadata: &std::fs::Metadata) -> Result<(), String> {
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
@@ -181,6 +271,16 @@ fn local_output(project: &Path) -> Result<PathBuf, String> {
     if !metadata.is_dir() || metadata.file_type().is_symlink() {
         return Err("Recording content must be a local directory".into());
     }
+    Ok(())
+}
+
+fn local_output(project: &Path) -> Result<PathBuf, String> {
+    let content = project.join("content");
+    local_directory(
+        &content
+            .symlink_metadata()
+            .map_err(|error| error.to_string())?,
+    )?;
     let output = content.join("output.mp4");
     if regular_file(&output)?.len() == 0 {
         return Err("The saved recording is empty".into());
@@ -188,7 +288,31 @@ fn local_output(project: &Path) -> Result<PathBuf, String> {
     Ok(output)
 }
 
-pub(crate) fn read_state(project: &Path) -> Result<Option<UploadState>, String> {
+pub(crate) fn require_instant_shareable(project: &Path) -> Result<(), String> {
+    require_project_uploadable(project)?;
+    local_output(project)?;
+    Ok(())
+}
+
+fn ensure_resume_thumbnail(project: &Path) -> Result<(), String> {
+    let directory = project.join("screenshots");
+    match directory.symlink_metadata() {
+        Ok(metadata) => local_directory(&metadata)?,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error.to_string()),
+    }
+    let thumbnail = crate::library::bundle_thumbnail_path(project);
+    match thumbnail.symlink_metadata() {
+        Ok(_) if regular_file(&thumbnail)?.len() > 0 => return Ok(()),
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error.to_string()),
+    }
+    crate::library::create_screenshot(&local_output(project)?, &thumbnail, None)
+        .map_err(|error| format!("Could not restore the recording thumbnail: {error}"))
+}
+
+fn state_bytes(project: &Path) -> Result<Option<Vec<u8>>, String> {
     let path = project.join(STATE_FILE);
     match path.symlink_metadata() {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -198,9 +322,17 @@ pub(crate) fn read_state(project: &Path) -> Result<Option<UploadState>, String> 
     if regular_file(&path)?.len() > MAX_STATE_BYTES {
         return Err("Upload state is too large".into());
     }
-    let state: UploadState =
-        serde_json::from_slice(&std::fs::read(path).map_err(|error| error.to_string())?)
-            .map_err(|error| format!("Upload state could not be read: {error}"))?;
+    std::fs::read(path)
+        .map(Some)
+        .map_err(|error| error.to_string())
+}
+
+pub(crate) fn read_state(project: &Path) -> Result<Option<UploadState>, String> {
+    let Some(bytes) = state_bytes(project)? else {
+        return Ok(None);
+    };
+    let state: UploadState = serde_json::from_slice(&bytes)
+        .map_err(|error| format!("Upload state could not be read: {error}"))?;
     if state.version != 1 || state.video_id.is_empty() || state.server_url.is_empty() {
         return Err("Upload state has an unsupported identity or version".into());
     }
@@ -224,25 +356,53 @@ fn write_state(project: &Path, state: &UploadState) -> Result<(), String> {
         ".instant-upload-{}.tmp",
         crate::store::new_uuid_v4()
     ));
+    let save_error = |error: std::io::Error| format!("Could not save upload state: {error}");
     let result = (|| {
         let mut file = std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
-            .open(&temporary)?;
-        file.write_all(&bytes)?;
-        file.sync_all()?;
+            .open(&temporary)
+            .map_err(save_error)?;
+        file.write_all(&bytes).map_err(save_error)?;
+        file.sync_all().map_err(save_error)?;
         drop(file);
-        std::fs::rename(&temporary, &destination)?;
+        if state.phase == UploadPhase::Verified {
+            require_project_uploadable(project)?;
+        }
+        std::fs::rename(&temporary, &destination).map_err(save_error)?;
         #[cfg(unix)]
-        std::fs::File::open(project)?.sync_all()?;
-        Ok::<_, std::io::Error>(())
+        std::fs::File::open(project)
+            .and_then(|directory| directory.sync_all())
+            .map_err(save_error)?;
+        Ok::<_, String>(())
     })();
     if result.is_err() {
         let _ = std::fs::remove_file(&temporary);
     }
-    result.map_err(|error| format!("Could not save upload state: {error}"))?;
+    result?;
     STATE_CHANGED.notify_one();
     Ok(())
+}
+
+fn write_worker_state(project: &Path, state: &mut UploadState) -> Result<(), String> {
+    let current = read_state(project)?.ok_or("Upload state disappeared during upload")?;
+    if current.video_id != state.video_id
+        || current.owner_id != state.owner_id
+        || current.server_url != state.server_url
+        || current.kind != state.kind
+        || current.requested_audio != state.requested_audio
+        || current.phase == UploadPhase::Cancelled
+    {
+        return Err("Upload identity changed during upload".into());
+    }
+    if let Some(error) = current.incomplete_error() {
+        if state.phase != UploadPhase::Failed || state.incomplete_error().is_none() {
+            return Err(error.to_string());
+        }
+        state.fail(error.to_string(), now());
+    }
+    state.preserve_local |= current.preserve_local;
+    write_state(project, state)
 }
 
 pub(crate) fn record_capture(
@@ -251,13 +411,20 @@ pub(crate) fn record_capture(
     segmented: bool,
     requested_audio: bool,
 ) -> Result<(), String> {
+    if let Some(state) = read_state(project)?
+        && let Some(error) = state.incomplete_error()
+    {
+        return Err(error.to_string());
+    }
+    crate::instant_integrity::require_uploadable(&project.join("content"))?;
+    let (server_url, owner_id) = auth::upload_identity();
     write_state(
         project,
         &UploadState {
             version: 1,
             video_id: video.id.clone(),
-            server_url: auth::server_url(),
-            owner_id: owner_id(),
+            server_url,
+            owner_id,
             kind: if segmented {
                 UploadKind::Segments
             } else {
@@ -294,9 +461,18 @@ pub(crate) fn record_preserve_local(project: &Path) -> Result<(), String> {
     Ok(())
 }
 
+pub(crate) fn record_capture_loss(project: &Path, loss: Loss) -> Result<bool, String> {
+    let Some(mut state) = read_state(project)? else {
+        return Ok(false);
+    };
+    state.fail(loss.message().into(), now());
+    write_state(project, &state)?;
+    Ok(true)
+}
+
 pub(crate) fn record_failure(project: &Path, error: &str) -> Result<(), String> {
     if let Some(mut state) = read_state(project)? {
-        state.fail(error.to_string(), now());
+        state.fail_local(project, error)?;
         write_state(project, &state)?;
     }
     Ok(())
@@ -305,7 +481,7 @@ pub(crate) fn record_failure(project: &Path, error: &str) -> Result<(), String> 
 fn record_handoff_failure(project: &Path, error: &str, prior_attempts: u32) -> Result<(), String> {
     if let Some(mut state) = read_state(project)? {
         state.attempt_count = prior_attempts;
-        state.fail(error.to_string(), now());
+        state.fail_local(project, error)?;
         write_state(project, &state)?;
     }
     Ok(())
@@ -349,7 +525,11 @@ fn pending_video(meta: &RecordingMeta) -> Option<VideoUploadInfo> {
 }
 
 fn validate_local(project: &Path, state: &UploadState) -> Result<VideoUploadInfo, String> {
+    if let Some(error) = state.incomplete_error() {
+        return Err(error.to_string());
+    }
     let meta = RecordingMeta::load_for_project(project).map_err(|error| error.to_string())?;
+    require_recording_uploadable(project, &meta)?;
     if !matches!(
         meta.inner,
         RecordingMetaInner::Instant(InstantRecordingMeta::Complete { .. })
@@ -372,6 +552,8 @@ enum Confirmation {
     Pending,
     Verified(VerifiedUploadReceipt),
     ReuploadRequired,
+    DeletedOnWeb,
+    ReplacedOnWeb,
 }
 
 trait UploadBackend: Send + Sync + 'static {
@@ -452,6 +634,11 @@ impl UploadBackend for LiveBackend {
                     |_| {},
                     upload.cancel.clone(),
                     true,
+                    // Instant recordings save their share link up front, but this upload is the
+                    // recording itself. Sent as a replacement, the server retires the recording's
+                    // processing job and every confirmation asks for another upload.
+                    false,
+                    Some(upload.video.id.clone()),
                 )
                 .await?;
                 match result {
@@ -488,7 +675,17 @@ impl UploadBackend for LiveBackend {
         if status == StatusCode::CONFLICT
             && response.get("status").and_then(Value::as_str) == Some("reupload-required")
         {
+            match response.get("code").and_then(Value::as_str) {
+                Some("video-deleting") => return Ok(Confirmation::DeletedOnWeb),
+                Some("output-replaced") => return Ok(Confirmation::ReplacedOnWeb),
+                _ => {}
+            }
             return Ok(Confirmation::ReuploadRequired);
+        }
+        if status == StatusCode::NOT_FOUND
+            && response.get("error").and_then(Value::as_str) == Some("Video not found")
+        {
+            return Ok(Confirmation::DeletedOnWeb);
         }
         if !status.is_success() {
             return Err(format!("Recording verification failed: {status}"));
@@ -595,8 +792,12 @@ impl<B: UploadBackend> Manager<B> {
         *count = count.saturating_add(1);
         if *count <= FAST_PENDING_RECHECKS {
             PENDING_RECHECK_INTERVAL
+        } else if *count <= STEADY_PENDING_RECHECKS {
+            RECONCILE_INTERVAL
         } else {
             RECONCILE_INTERVAL
+                .saturating_mul(1 << (*count - STEADY_PENDING_RECHECKS).min(5))
+                .min(MAX_PENDING_RECHECK_INTERVAL)
         }
     }
 
@@ -671,14 +872,23 @@ impl<B: UploadBackend> Manager<B> {
         }
         state.preserve_local |= preserve_local;
         let deferred = self.stopping.load(Ordering::Acquire) || jobs.len() >= 2;
+        if deferred
+            && state.phase == UploadPhase::Failed
+            && state.last_error.as_deref() == Some(GOOGLE_DRIVE_FULL)
+        {
+            write_worker_state(&canonical, &mut state)?;
+            self.backend.notify_failure();
+            return Ok(());
+        }
         if !deferred {
             state.attempt_count = upload.prior_attempts;
         }
         if !matches!(state.phase, UploadPhase::Processing | UploadPhase::Verified) {
             state.phase = UploadPhase::Pending;
+            state.last_error = None;
         }
         state.next_retry_at = None;
-        write_state(&canonical, &state)?;
+        write_worker_state(&canonical, &mut state)?;
         if deferred {
             self.wake.notify_one();
             return Ok(());
@@ -741,9 +951,13 @@ impl<B: UploadBackend> Manager<B> {
                 tracing::info!(path = %project.display(), %error, "Instant upload paused");
             }
             Err(error) => {
-                self.backend.notify_failure();
-                state.fail(error.clone(), now());
-                if let Err(save_error) = write_state(&project, &state) {
+                if error != RECORDING_REPLACED_ON_WEB {
+                    self.backend.notify_failure();
+                }
+                if let Err(save_error) = state
+                    .fail_local(&project, &error)
+                    .and_then(|()| write_worker_state(&project, &mut state))
+                {
                     tracing::error!(%save_error, "Failed to persist upload retry state");
                 }
                 tracing::warn!(path = %project.display(), %error, "Instant upload remains local");
@@ -778,16 +992,17 @@ impl<B: UploadBackend> Manager<B> {
         state.receipt = None;
         if state.verification.is_none() {
             state.phase = UploadPhase::Uploading;
-            write_state(project, state)?;
+            write_worker_state(project, state)?;
             state.verification = Some(self.backend.transfer(project, upload, state).await?);
         }
         state.phase = UploadPhase::Processing;
         state.last_error = None;
-        write_state(project, state)?;
+        write_worker_state(project, state)?;
         let verification = state
             .verification
             .as_ref()
             .ok_or("Upload verification is missing")?;
+        require_project_uploadable(project)?;
         let confirmation = tokio::time::timeout(
             self.confirmation_timeout,
             self.backend.confirm(&state.video_id, verification),
@@ -796,12 +1011,14 @@ impl<B: UploadBackend> Manager<B> {
         .map_err(|_| {
             "Cloud verification timed out; the local recording is preserved".to_string()
         })??;
-        match confirmation {
+        check_segment_cancelled(&upload.cancel)?;
+        require_project_uploadable(project)?;
+        let receipt = match confirmation {
             Confirmation::Pending => {
                 let delay = self.pending_recheck_delay(&state.video_id);
                 state.attempt_count = 0;
                 state.next_retry_at = Some(now().saturating_add(delay.as_secs() as i64));
-                write_state(project, state)?;
+                write_worker_state(project, state)?;
                 return Ok(Some(delay));
             }
             Confirmation::ReuploadRequired => {
@@ -810,9 +1027,10 @@ impl<B: UploadBackend> Manager<B> {
                     "Cloud verification failed; the saved recording will upload again".into(),
                 );
             }
-            Confirmation::Verified(receipt) => state.receipt = Some(receipt),
-        }
-        let receipt = state.receipt.as_ref().ok_or("Upload receipt is missing")?;
+            Confirmation::DeletedOnWeb => return Err(RECORDING_DELETED_ON_WEB.into()),
+            Confirmation::ReplacedOnWeb => return Err(RECORDING_REPLACED_ON_WEB.into()),
+            Confirmation::Verified(receipt) => receipt,
+        };
         state
             .verification
             .as_ref()
@@ -833,33 +1051,43 @@ impl<B: UploadBackend> Manager<B> {
                 .ok_or("Upload verification is missing")?,
         )?;
         validate_local(project, state)?;
-        let current = read_state(project)?.ok_or("Upload state disappeared before verification")?;
-        if current.video_id != state.video_id
-            || current.owner_id != state.owner_id
-            || current.server_url != state.server_url
-            || current.kind != state.kind
-            || current.requested_audio != state.requested_audio
-            || current.phase == UploadPhase::Cancelled
-        {
-            return Err("Upload identity changed before verification".into());
-        }
+        state.receipt = Some(receipt);
         state.phase = UploadPhase::Verified;
         state.attempt_count = 0;
         state.last_error = None;
         state.next_retry_at = None;
-        write_state(project, state)?;
+        write_worker_state(project, state)?;
         crate::recording::persist_instant_upload_complete(
             project,
             upload.metadata_lock(),
             Some(&upload.cancel),
         )
         .map_err(|error| error.to_string())?;
+        let cleanup = (!state.preserve_local && self.backend.delete_after_upload())
+            .then(|| VerifiedCleanup::capture(project, state));
+        require_project_uploadable(project)?;
+        let automations = crate::automation::upload_completed(
+            project,
+            None,
+            crate::automation::instant_share(project, &state.video_id),
+        );
         let cleanup_cleared = self.backend.forget_start_cleanup(&state.video_id);
-        if !state.preserve_local && self.backend.delete_after_upload() {
+        if let Some(cleanup) = cleanup {
             check_segment_cancelled(&upload.cancel)?;
             if !cleanup_cleared {
                 tracing::warn!(path = %project.display(), "Verified upload kept locally because its cleanup entry could not be cleared");
-            } else if let Err(error) = std::fs::remove_dir_all(project) {
+            } else if let Err(error) = cleanup.and_then(|cleanup| {
+                if automations.is_some() || crate::automation::instant_rules_running(project) {
+                    tokio::spawn(remove_after_automations(
+                        project.to_path_buf(),
+                        automations,
+                        cleanup,
+                    ));
+                    Ok(())
+                } else {
+                    cleanup.remove(project)
+                }
+            }) {
                 tracing::warn!(path = %project.display(), %error, "Verified upload kept locally because cleanup failed");
             }
         }
@@ -935,7 +1163,7 @@ pub(crate) async fn enqueue(
     manager().admit(project, upload, preserve_local).await
 }
 
-fn legacy_state(meta: &RecordingMeta) -> Option<UploadState> {
+pub(crate) fn legacy_state(meta: &RecordingMeta) -> Option<UploadState> {
     let video = pending_video(meta)?;
     Some(UploadState {
         version: 1, video_id: video.id, server_url: auth::server_url(), owner_id: None,
@@ -1044,7 +1272,9 @@ impl Manager<LiveBackend> {
                 let project = entry.path();
                 if !self.skipped_meta().is_candidate(&project, |project| {
                     RecordingMeta::load_for_project(project).ok()
-                }) {
+                }) || cap_recording::instant_video::ensure_finished(&project.join("content"))
+                    .is_err()
+                {
                     continue;
                 }
                 let ownership = match UploadLock::acquire(&project) {
@@ -1082,6 +1312,7 @@ impl Manager<LiveBackend> {
         state: UploadState,
         ownership: UploadLock,
     ) -> Result<(), String> {
+        cap_recording::instant_video::ensure_finished(&project.join("content"))?;
         let prepared = (|| {
             let video = validate_local(&project, &state)?;
             self.backend.check_account(&state)?;
@@ -1103,12 +1334,24 @@ impl Manager<LiveBackend> {
             };
             Ok::<_, String>((video, segment_rx))
         })();
+        // Stop saves Complete before writing display.jpg. Repair a quit in that gap
+        // before replaying any media, and keep ownership until the write finishes.
+        let (ownership, prepared) = if matches!(prepared, Ok((_, Some(_)))) {
+            tokio::task::spawn_blocking(move || {
+                let result = ensure_resume_thumbnail(ownership.project_path()).and(prepared);
+                (ownership, result)
+            })
+            .await
+            .map_err(|error| error.to_string())?
+        } else {
+            (ownership, prepared)
+        };
         let (video, segment_rx) = match prepared {
             Ok(prepared) => prepared,
             Err(error) => {
                 let mut state = state;
-                state.fail(error.clone(), now());
-                write_state(&project, &state)?;
+                state.fail_local(&project, &error)?;
+                write_worker_state(&project, &mut state)?;
                 return Err(error);
             }
         };
@@ -1116,12 +1359,15 @@ impl Manager<LiveBackend> {
         let upload = start_instant_upload_with_ownership(
             video,
             project.clone(),
-            segment_rx,
+            segment_rx.map(|events| SegmentSource {
+                events,
+                monitor: None,
+            }),
             Arc::new(Mutex::new(())),
             Some(CompletionAuthorization::new()),
             ownership,
             state.attempt_count,
-            Some(request_context),
+            UploadStart::Resume(request_context),
         )?;
         self.admit(project, upload, state.preserve_local).await
     }
@@ -1156,6 +1402,7 @@ pub(crate) fn init(cx: &mut gpui::App) {
                 let main = windows.main;
                 let settings = windows.settings;
                 let _ = main.update(cx, |view, window, cx| view.refresh_open_library(window, cx));
+                crate::library_window::refresh(cx);
                 if let Some(settings) = settings {
                     let _ =
                         settings.update(cx, |view, window, cx| view.refresh_recordings(window, cx));
@@ -1182,23 +1429,29 @@ pub(crate) fn init(cx: &mut gpui::App) {
     .detach();
 }
 
-pub(crate) fn status(project: &Path, meta: &RecordingMeta) -> Option<UploadState> {
+pub(crate) fn status(
+    project: &Path,
+    meta: &RecordingMeta,
+) -> Result<Option<UploadState>, crate::instant_integrity::Loss> {
     if !matches!(meta.inner, RecordingMetaInner::Instant(_)) {
-        return None;
+        return Ok(None);
     }
-    match read_state(project) {
-        Ok(Some(state)) => Some(state),
-        Ok(None) => legacy_state(meta),
-        Err(error) => {
-            let mut state = legacy_state(meta)?;
-            state.last_error = Some(error);
-            Some(state)
-        }
+    let state = read_state(project);
+    let saved = match &state {
+        Ok(Some(state)) => state.last_error.as_deref().and_then(Loss::from_message),
+        Ok(None) => None,
+        Err(_) => Some(Loss::Unverified),
+    };
+    let markers = Loss::markers(project).unwrap_or(Some(Loss::Unverified));
+    if let Some(loss) = Loss::merge(Loss::merge(Loss::from_meta(meta), saved), markers) {
+        return Err(loss);
     }
+    state.map_err(|_| Loss::Unverified)
 }
 
 pub(crate) async fn retry(project: PathBuf) -> Result<(), String> {
     let canonical = project.canonicalize().map_err(|error| error.to_string())?;
+    cap_recording::instant_video::ensure_finished(&canonical.join("content"))?;
     manager().cancel(&canonical).await;
     let ownership = UploadLock::acquire(&canonical).map_err(|error| error.to_string())?;
     let mut state =
@@ -1206,7 +1459,7 @@ pub(crate) async fn retry(project: PathBuf) -> Result<(), String> {
     if let Err(error) =
         validate_local(&canonical, &state).and_then(|_| manager().backend.check_account(&state))
     {
-        state.fail(error.clone(), now());
+        state.fail_local(&canonical, &error)?;
         write_state(&canonical, &state)?;
         return Err(error);
     }
@@ -1218,27 +1471,167 @@ pub(crate) async fn retry(project: PathBuf) -> Result<(), String> {
     manager().resume(canonical, state, ownership).await
 }
 
+#[derive(PartialEq)]
+struct VerifiedCleanup {
+    directory: same_file::Handle,
+    output: same_file::Handle,
+    modified: SystemTime,
+    bytes: u64,
+    state: UploadState,
+    sharing_id: Option<String>,
+}
+
+impl VerifiedCleanup {
+    fn capture(project: &Path, state: &UploadState) -> std::io::Result<Self> {
+        use std::io::Error;
+        local_directory(&project.symlink_metadata()?).map_err(Error::other)?;
+        let directory = same_file::Handle::from_path(project)?;
+        let output = same_file::Handle::from_path(local_output(project).map_err(Error::other)?)?;
+        let metadata = output.as_file().metadata()?;
+        let bytes = state_bytes(project)
+            .map_err(Error::other)?
+            .ok_or_else(|| Error::other("Verified upload state is missing"))?;
+        let meta = RecordingMeta::load_for_project(project)
+            .map_err(|error| Error::other(error.to_string()))?;
+        require_recording_uploadable(project, &meta).map_err(Error::other)?;
+        let sharing_id = meta.sharing.map(|sharing| sharing.id);
+        if state.phase != UploadPhase::Verified
+            || state.incomplete_error().is_some()
+            || state.preserve_local
+            || state.receipt.is_none()
+            || state.verification.is_none()
+            || bytes != serde_json::to_vec_pretty(state)?
+            || !matches!(meta.upload, Some(UploadMeta::Complete))
+            || !matches!(
+                meta.inner,
+                RecordingMetaInner::Instant(InstantRecordingMeta::Complete { .. })
+            )
+            || sharing_id.as_ref().is_some_and(|id| id != &state.video_id)
+        {
+            return Err(Error::other(
+                "The verified recording changed before cleanup",
+            ));
+        }
+        Ok(Self {
+            directory,
+            output,
+            modified: metadata.modified()?,
+            bytes: metadata.len(),
+            state: state.clone(),
+            sharing_id,
+        })
+    }
+
+    fn remove(self, project: &Path) -> std::io::Result<()> {
+        let _deleting =
+            crate::library::ProjectBeingDeleted::begin(project).map_err(std::io::Error::other)?;
+        if self != Self::capture(project, &self.state)? {
+            return Err(std::io::Error::other(
+                "The verified recording changed during cleanup",
+            ));
+        }
+        drop(self);
+        require_project_uploadable(project).map_err(std::io::Error::other)?;
+        std::fs::remove_dir_all(project)
+    }
+}
+
+/// The upload-after-delete cleanup for a recording whose upload-completed
+/// rules are still running: the rules read the folder (a command given
+/// `CAP_PROJECT_PATH`, an export), so it goes only once they finish, and
+/// stays if one of them opened it in an editor.
+/// Waits for both events' rules: the upload-completed run handed over here
+/// and the Instant recording's finished rules, which run on their own.
+async fn remove_after_automations(
+    project: PathBuf,
+    automations: Option<tokio::task::JoinHandle<()>>,
+    cleanup: VerifiedCleanup,
+) {
+    if let Some(automations) = automations
+        && let Err(error) = automations.await
+    {
+        tracing::warn!(path = %project.display(), %error, "Verified upload kept locally because its automations did not finish");
+        return;
+    }
+    crate::automation::instant_rules_finished(&project).await;
+    let removed = tokio::task::spawn_blocking({
+        let project = project.clone();
+        move || cleanup.remove(&project)
+    })
+    .await;
+    match removed {
+        Ok(Ok(())) => {}
+        Ok(Err(error)) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Ok(Err(error)) => {
+            tracing::warn!(path = %project.display(), %error, "Verified upload kept locally because cleanup failed");
+        }
+        Err(error) => {
+            tracing::warn!(path = %project.display(), %error, "Verified upload kept locally because cleanup failed");
+        }
+    }
+}
+
 pub(crate) async fn delete_recording(project: PathBuf) -> Result<(), String> {
     if !project.exists() {
         return Ok(());
     }
+    delete_local_recording(project.clone(), DeleteSource::User).await?;
+    crate::automation::recording_deleted(project);
+    Ok(())
+}
+
+/// The delete an automation's own Delete local files action runs: the same
+/// guards, without firing the recording-deleted rules (0.6.0 did not either).
+pub(crate) async fn delete_recording_without_automations(project: PathBuf) -> Result<(), String> {
+    delete_local_recording(project, DeleteSource::Automation).await
+}
+
+#[derive(Clone, Copy)]
+enum DeleteSource {
+    User,
+    Automation,
+}
+
+async fn delete_local_recording(project: PathBuf, source: DeleteSource) -> Result<(), String> {
+    if !project.exists() {
+        return Ok(());
+    }
+    crate::library::ensure_not_recording_in_progress(&project)?;
+    let _deleting = crate::library::ProjectBeingDeleted::begin(&project)?;
     let canonical = project.canonicalize().map_err(|error| error.to_string())?;
+    if matches!(source, DeleteSource::Automation) {
+        require_project_uploadable(&canonical)?;
+    }
     manager().cancel(&canonical).await;
     let _ownership = UploadLock::acquire(&canonical).map_err(|error| error.to_string())?;
+    if matches!(source, DeleteSource::Automation) {
+        require_project_uploadable(&canonical)?;
+    }
     match read_state(&canonical) {
         Ok(Some(mut state)) => {
+            if matches!(source, DeleteSource::Automation)
+                && (state.phase != UploadPhase::Verified || state.incomplete_error().is_some())
+            {
+                return Err("The recording's upload has not finished; local files kept".into());
+            }
             manager().forget_pending_rechecks(&state.video_id);
             state.phase = UploadPhase::Cancelled;
             write_state(&canonical, &state)?;
         }
         Ok(None) => {}
+        Err(error) if matches!(source, DeleteSource::Automation) => return Err(error),
         Err(error) => {
             tracing::warn!(path = %canonical.display(), %error, "Deleting local recording with unreadable upload state");
         }
     }
-    tokio::task::spawn_blocking(move || crate::library::delete_recording_directory(&project))
-        .await
-        .map_err(|error| error.to_string())?
+    tokio::task::spawn_blocking(move || match source {
+        DeleteSource::User => crate::library::delete_recording_directory(&project),
+        DeleteSource::Automation => {
+            crate::library::delete_recording_directory_for_automation(&project)
+        }
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 #[cfg(test)]
@@ -1327,7 +1720,7 @@ mod tests {
                 Some(CompletionAuthorization::new()),
                 UploadLock::acquire(&project).unwrap(),
                 self.state().attempt_count,
-                None,
+                UploadStart::Recording(None),
             )
             .unwrap()
         }
@@ -1387,6 +1780,7 @@ mod tests {
         fail_confirmation: AtomicBool,
         stall_confirmation: AtomicBool,
         reupload_required: AtomicBool,
+        replaced_on_web: AtomicBool,
         delete: AtomicBool,
         keep_cleanup_entry: AtomicBool,
         transfers: AtomicUsize,
@@ -1443,6 +1837,9 @@ mod tests {
             }
             if self.reupload_required.swap(false, Ordering::AcqRel) {
                 return Ok(Confirmation::ReuploadRequired);
+            }
+            if self.replaced_on_web.load(Ordering::Acquire) {
+                return Ok(Confirmation::ReplacedOnWeb);
             }
             if self.verified.load(Ordering::Acquire) {
                 Ok(Confirmation::Verified(VerifiedUploadReceipt {
@@ -1538,6 +1935,34 @@ mod tests {
             0
         );
         drop(UploadLock::acquire(&fixture.project()).unwrap());
+    }
+
+    #[tokio::test]
+    async fn replaced_on_the_web_stops_quietly_without_a_retry() {
+        let fixture = Fixture::new();
+        let backend = FakeBackend::default();
+        backend.replaced_on_web.store(true, Ordering::Release);
+        let manager = Arc::new(Manager::new(backend, Duration::from_millis(20)));
+        manager
+            .admit(fixture.project(), fixture.upload(), false)
+            .await
+            .unwrap();
+        joined(&manager).await;
+        fixture.assert_retained();
+        assert_eq!(
+            manager
+                .backend
+                .failure_notifications
+                .load(Ordering::Acquire),
+            0
+        );
+        let state = fixture.state();
+        assert_eq!(state.phase, UploadPhase::Failed);
+        assert_eq!(state.last_error.as_deref(), Some(RECORDING_REPLACED_ON_WEB));
+        assert_eq!(state.label(), tr::upload::status::replaced());
+        assert!(!state.can_retry());
+        assert!(!state.is_pending());
+        assert_eq!(manager.backend.transfers.load(Ordering::Acquire), 1);
     }
 
     #[tokio::test]
@@ -1913,6 +2338,50 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn fast_verified_upload_waits_for_stop_without_automation_rules() {
+        let fixture = Fixture::new();
+        let project = fixture.project();
+        let hold = crate::automation::hold_instant_rules(&project);
+        let backend = FakeBackend::default();
+        backend.verified.store(true, Ordering::Release);
+        backend.delete.store(true, Ordering::Release);
+        let manager = Arc::new(Manager::new(backend, Duration::from_secs(1)));
+        manager
+            .admit(project.clone(), fixture.upload(), false)
+            .await
+            .unwrap();
+        joined(&manager).await;
+        assert_eq!(fixture.state().phase, UploadPhase::Verified);
+        crate::instant_integrity::require_finished(&project.join("content")).unwrap();
+        require_instant_shareable(&project).unwrap();
+        drop(hold);
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while project.try_exists().unwrap() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap();
+    }
+
+    #[test]
+    fn stop_rejects_incomplete_or_missing_media_even_after_verification() {
+        let fixture = completed_for_cleanup();
+        let project = fixture.project();
+        let marker = project.join("content/.instant-video-incomplete");
+        std::fs::write(&marker, []).unwrap();
+        assert_eq!(
+            require_instant_shareable(&project).unwrap_err(),
+            Loss::Video.message()
+        );
+        std::fs::remove_file(marker).unwrap();
+        std::fs::remove_file(project.join("content/output.mp4")).unwrap();
+        assert!(require_instant_shareable(&project).is_err());
+        std::fs::remove_dir_all(&project).unwrap();
+        assert!(require_instant_shareable(&project).is_err());
+    }
+
+    #[tokio::test]
     async fn verified_upload_stays_local_when_its_cleanup_entry_cannot_be_cleared() {
         let fixture = Fixture::new();
         let backend = FakeBackend::default();
@@ -1989,6 +2458,122 @@ mod tests {
     }
 
     #[test]
+    fn deleting_the_recording_in_progress_leaves_its_upload_and_files_alone() {
+        let fixture = Fixture::new();
+        let store = fixture.0.join("store");
+        std::fs::write(
+            &store,
+            serde_json::to_vec(&json!({
+                "general_settings": { "recordingsPath": fixture.0 }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let worker_store = store.clone();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .on_thread_start(move || {
+                crate::store::set_test_tauri_store_path(Some(worker_store.clone()));
+            })
+            .build()
+            .unwrap();
+        let before = read_state(&fixture.project()).unwrap().unwrap();
+
+        let recording = crate::library::RecordingInProgress::begin(&fixture.project());
+        assert_eq!(
+            runtime.block_on(delete_recording(fixture.project())),
+            Err(tr::dialog::delete_recording::recording_active().to_string())
+        );
+        fixture.assert_retained();
+        assert_eq!(
+            read_state(&fixture.project()).unwrap().unwrap().phase,
+            before.phase,
+            "the upload is not cancelled"
+        );
+
+        drop(recording);
+        runtime
+            .block_on(delete_recording(fixture.project()))
+            .unwrap();
+        assert!(!fixture.project().exists());
+    }
+
+    #[test]
+    fn explicit_removal_is_available_when_video_loss_prevents_automatic_cleanup() {
+        let fixture = completed_for_cleanup();
+        let project = fixture.project();
+        std::fs::write(project.join("content/.instant-video-incomplete"), []).unwrap();
+        let store = fixture.0.join("store");
+        std::fs::write(
+            &store,
+            serde_json::to_vec(&json!({
+                "general_settings": { "recordingsPath": fixture.0 }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .on_thread_start(move || {
+                crate::store::set_test_tauri_store_path(Some(store.clone()));
+            })
+            .build()
+            .unwrap();
+        assert_eq!(
+            runtime
+                .block_on(delete_recording_without_automations(project.clone()))
+                .unwrap_err(),
+            cap_recording::instant_video::INCOMPLETE_MESSAGE,
+        );
+        assert!(project.join("content/output.mp4").is_file());
+        runtime.block_on(delete_recording(project.clone())).unwrap();
+        assert!(!project.exists());
+    }
+
+    #[test]
+    fn deleting_a_recording_open_in_the_editor_leaves_its_upload_and_files_alone() {
+        let fixture = Fixture::new();
+        let store = fixture.0.join("store");
+        std::fs::write(
+            &store,
+            serde_json::to_vec(&json!({
+                "general_settings": { "recordingsPath": fixture.0 }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let worker_store = store.clone();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .on_thread_start(move || {
+                crate::store::set_test_tauri_store_path(Some(worker_store.clone()));
+            })
+            .build()
+            .unwrap();
+        let before = read_state(&fixture.project()).unwrap().unwrap();
+
+        let editor =
+            crate::library::ProjectOpenInEditor::begin(&fixture.project().canonicalize().unwrap())
+                .unwrap();
+        assert_eq!(
+            runtime.block_on(delete_recording(fixture.project())),
+            Err(tr::dialog::delete_recording::open_in_editor().to_string())
+        );
+        fixture.assert_retained();
+        assert_eq!(
+            read_state(&fixture.project()).unwrap().unwrap().phase,
+            before.phase,
+            "the upload is not cancelled"
+        );
+
+        drop(editor);
+        runtime
+            .block_on(delete_recording(fixture.project()))
+            .unwrap();
+        assert!(!fixture.project().exists());
+    }
+
+    #[test]
     fn damaged_upload_state_does_not_prevent_local_deletion() {
         for damage in ["truncated", "unsupported", "oversized"] {
             let fixture = Fixture::new();
@@ -2050,6 +2635,217 @@ mod tests {
                 .unwrap();
             assert!(!fixture.project().exists(), "{damage}");
         }
+    }
+
+    #[test]
+    fn incomplete_audio_blocks_even_stale_complete_metadata_after_restart() {
+        let fixture = Fixture::new();
+        let project = fixture.project();
+        let state = fixture.state();
+        assert!(upload_candidate(
+            &RecordingMeta::load_for_project(&project).unwrap()
+        ));
+        validate_local(&project, &state).unwrap();
+        std::fs::write(project.join("content/.instant-audio-incomplete"), []).unwrap();
+        let reopened = RecordingMeta::load_for_project(&project).unwrap();
+        assert!(upload_candidate(&reopened));
+        assert_eq!(
+            validate_local(&project, &state).unwrap_err(),
+            cap_recording::instant_audio::INCOMPLETE_MESSAGE
+        );
+        assert!(project.join("content/output.mp4").exists());
+    }
+
+    #[test]
+    fn incomplete_video_blocks_pending_and_verified_reopens_without_losing_the_file() {
+        let fixture = Fixture::new();
+        let project = fixture.project();
+        let mut pending = fixture.state();
+        pending.requested_audio = Some(false);
+        let meta = RecordingMeta::load_for_project(&project).unwrap();
+        validate_local(&project, &pending).unwrap();
+        fixture.cache_receipt();
+        let verified = fixture.state();
+        assert!(verified.receipt.is_some());
+        let marker = project.join("content/.instant-video-incomplete");
+        std::fs::write(&marker, []).unwrap();
+        for state in [&pending, &verified] {
+            assert_eq!(
+                validate_local(&project, state).unwrap_err(),
+                cap_recording::instant_video::INCOMPLETE_MESSAGE
+            );
+        }
+        assert_eq!(
+            status(&project, &meta).unwrap_err(),
+            crate::instant_integrity::Loss::Video
+        );
+        assert!(crate::automation::instant_share(&project, "same-video").is_none());
+        assert!(write_state(&project, &verified).is_err());
+        record_failure(&project, "manifest upload failed").unwrap();
+        let mut held = fixture.state();
+        assert!(held.receipt.is_none());
+        assert!(held.preserve_local);
+        assert_eq!(held.phase, UploadPhase::Failed);
+        assert!(!held.pending(i64::MAX, true));
+        assert!(!held.can_retry());
+        std::fs::remove_file(marker).unwrap();
+        held.fail("offline".into(), now());
+        assert_eq!(
+            require_project_uploadable(&project).unwrap_err(),
+            cap_recording::instant_video::INCOMPLETE_MESSAGE
+        );
+        assert_eq!(
+            validate_local(&project, &held).unwrap_err(),
+            cap_recording::instant_video::INCOMPLETE_MESSAGE
+        );
+        let mut outdated = verified;
+        assert!(write_worker_state(&project, &mut outdated).is_err());
+        assert!(fixture.state().receipt.is_none());
+        fixture.assert_retained();
+    }
+
+    fn assert_local_hold(fixture: &Fixture, loss: Loss) {
+        let state = fixture.state();
+        assert_eq!(state.last_error.as_deref(), Some(loss.message()));
+        assert_eq!(state.phase, UploadPhase::Failed);
+        assert!(state.preserve_local);
+        assert!(state.receipt.is_none());
+        assert!(state.next_retry_at.is_none());
+        assert!(!state.pending(i64::MAX, true));
+        assert!(!state.can_retry());
+        assert_eq!(state.attempt_count, 0);
+        let project = fixture.project();
+        let meta = RecordingMeta::load_for_project(&project).unwrap();
+        assert_eq!(status(&project, &meta).unwrap_err(), loss);
+        assert_eq!(
+            validate_local(&project, &state).unwrap_err(),
+            loss.message()
+        );
+        fixture.assert_retained();
+    }
+
+    #[tokio::test]
+    async fn unreadable_markers_survive_resume_retry_and_restored_access() {
+        for route in ["resume", "retry", "handoff", "late error"] {
+            let fixture = Fixture::new();
+            fixture.cache_receipt();
+            let project = fixture.project();
+            let content = project.join("content");
+            let moved = fixture.0.join("saved");
+            std::fs::rename(&content, &moved).unwrap();
+            std::fs::write(&content, b"inaccessible").unwrap();
+            match route {
+                "resume" => {
+                    let manager = Arc::new(Manager::new(LiveBackend, CONFIRMATION_TIMEOUT));
+                    let ownership = UploadLock::acquire(&project).unwrap();
+                    let error = manager
+                        .resume(project.clone(), fixture.state(), ownership)
+                        .await
+                        .unwrap_err();
+                    assert_eq!(error, Loss::Unverified.message());
+                }
+                "retry" => {
+                    assert_eq!(
+                        retry(project.clone()).await.unwrap_err(),
+                        Loss::Unverified.message()
+                    );
+                }
+                "handoff" => record_handoff_failure(&project, "offline", 0).unwrap(),
+                "late error" => record_failure(&project, "authentication expired").unwrap(),
+                _ => unreachable!(),
+            }
+            assert_eq!(std::fs::read(&content).unwrap(), b"inaccessible");
+            std::fs::remove_file(&content).unwrap();
+            std::fs::rename(moved, &content).unwrap();
+            assert_local_hold(&fixture, Loss::Unverified);
+        }
+    }
+
+    #[test]
+    fn transient_marker_read_errors_are_saved_without_retry_or_path_details() {
+        for track in ["audio", "video"] {
+            let fixture = Fixture::new();
+            let error = format!("Could not check recorded {track}: private path");
+            record_failure(&fixture.project(), &error).unwrap();
+            record_failure(&fixture.project(), "offline").unwrap();
+            assert_local_hold(&fixture, Loss::Unverified);
+        }
+    }
+
+    #[test]
+    fn combined_loss_survives_a_second_error_and_stale_worker() {
+        for (first, marker, second) in [
+            (Loss::Audio, ".instant-video-incomplete", Loss::Video),
+            (Loss::Video, ".instant-audio-incomplete", Loss::Audio),
+        ] {
+            let fixture = Fixture::new();
+            let project = fixture.project();
+            let mut worker = fixture.state();
+            record_failure(&project, first.message()).unwrap();
+            let warning = project.join("content").join(marker);
+            std::fs::write(&warning, b"late").unwrap();
+            let original = same_file::Handle::from_path(&warning).unwrap();
+            let meta = RecordingMeta::load_for_project(&project).unwrap();
+            assert_eq!(status(&project, &meta).unwrap_err(), Loss::Both);
+            worker.fail(second.message().into(), now());
+            write_worker_state(&project, &mut worker).unwrap();
+            assert_eq!(same_file::Handle::from_path(&warning).unwrap(), original);
+            assert_eq!(std::fs::read(&warning).unwrap(), b"late");
+            drop(original);
+            std::fs::remove_file(warning).unwrap();
+            record_failure(&project, "offline").unwrap();
+            assert_local_hold(&fixture, Loss::Both);
+        }
+    }
+
+    #[test]
+    fn pending_writer_does_not_spend_retry_budget_or_mask_a_reported_loss() {
+        let fixture = Fixture::new();
+        let mut state = fixture.state();
+        let waiting = "writer still active";
+        assert_eq!(
+            state.fail_with_writer_check(waiting, None, || Err(waiting.into())),
+            Err(waiting.to_string())
+        );
+        assert_eq!(state, fixture.state());
+        assert!(state.pending(now(), false));
+        state
+            .fail_with_writer_check("offline", None, || Err(waiting.into()))
+            .unwrap();
+        assert_eq!(state.phase, UploadPhase::Retrying);
+        assert_eq!(state.attempt_count, 1);
+        state
+            .fail_with_writer_check(waiting, Some(Loss::Video), || Err(waiting.into()))
+            .unwrap();
+        assert_eq!(state.phase, UploadPhase::Failed);
+        assert_eq!(state.attempt_count, 1);
+        assert_eq!(state.incomplete_error(), Some(Loss::Video.message()));
+        assert!(state.preserve_local);
+        assert!(!state.can_retry());
+    }
+
+    #[test]
+    fn saved_media_failure_blocks_automation_even_without_the_original_marker() {
+        let fixture = Fixture::new();
+        let project = fixture.project();
+        let mut meta = RecordingMeta::load_for_project(&project).unwrap();
+        for loss in [
+            crate::instant_integrity::Loss::Audio,
+            crate::instant_integrity::Loss::Video,
+            crate::instant_integrity::Loss::Both,
+            crate::instant_integrity::Loss::Unverified,
+        ] {
+            meta.inner = RecordingMetaInner::Instant(InstantRecordingMeta::Failed {
+                error: loss.message().into(),
+            });
+            meta.save_for_project().unwrap();
+            assert_eq!(
+                require_project_uploadable(&project).unwrap_err(),
+                loss.message()
+            );
+            assert!(crate::automation::instant_share(&project, "same-video").is_none());
+        }
+        assert!(project.join("content/output.mp4").is_file());
     }
 
     #[test]
@@ -2345,6 +3141,42 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn sign_in_failures_leave_the_retry_budget_for_after_sign_in() {
+        let fixture = Fixture::new();
+        let manager = Arc::new(Manager::new(FakeBackend::default(), Duration::from_secs(1)));
+        manager
+            .backend
+            .unauthenticated
+            .store(true, Ordering::Release);
+        for _ in 0..=MAX_AUTOMATIC_ATTEMPTS {
+            manager
+                .admit(fixture.project(), fixture.upload(), false)
+                .await
+                .unwrap();
+            joined(&manager).await;
+            let state = fixture.state();
+            assert_eq!(state.phase, UploadPhase::NeedsAuthentication);
+            assert_eq!(state.attempt_count, 0);
+        }
+
+        manager
+            .backend
+            .unauthenticated
+            .store(false, Ordering::Release);
+        manager.backend.fail_transfer.store(true, Ordering::Release);
+        manager
+            .admit(fixture.project(), fixture.upload(), false)
+            .await
+            .unwrap();
+        joined(&manager).await;
+        let state = fixture.state();
+        assert_eq!(state.phase, UploadPhase::Retrying);
+        assert_eq!(state.attempt_count, 1);
+        assert!(state.next_retry_at.is_some());
+        fixture.assert_retained();
+    }
+
+    #[tokio::test]
     async fn live_failure_before_handoff_is_counted_once() {
         let fixture = Fixture::new();
         let upload = fixture.upload();
@@ -2490,6 +3322,8 @@ mod tests {
         let state = fixture.state();
         assert_eq!(state.attempt_count, 1);
         assert_eq!(state.phase, UploadPhase::Pending);
+        assert_eq!(state.label(), tr::upload::status::queued());
+        assert!(state.last_error.is_none());
         assert_eq!(manager.backend.transfers.load(Ordering::Acquire), 0);
         for job in manager.jobs.lock().await.drain().map(|(_, job)| job) {
             job.task.abort();
@@ -2503,6 +3337,55 @@ mod tests {
         let state = fixture.state();
         assert_eq!(state.attempt_count, 2);
         assert_eq!(state.phase, UploadPhase::Retrying);
+        fixture.assert_retained();
+    }
+
+    #[tokio::test]
+    async fn deferred_handoff_keeps_a_full_google_drive_failed() {
+        let fixture = Fixture::new();
+        let upload = fixture.upload();
+        crate::recording::persist_instant_upload_failure(
+            &fixture.project(),
+            GOOGLE_DRIVE_FULL,
+            upload.metadata_lock(),
+        )
+        .unwrap();
+        assert_eq!(fixture.state().phase, UploadPhase::Failed);
+        let manager = Arc::new(Manager::new(FakeBackend::default(), Duration::from_secs(1)));
+        for slot in 0..2 {
+            let (cancel, _) = tokio::sync::watch::channel(false);
+            manager.jobs.lock().await.insert(
+                PathBuf::from(format!("/busy-{slot}")),
+                Job {
+                    video_id: format!("busy-{slot}"),
+                    cancel,
+                    cancel_upload: Arc::new(AtomicBool::new(false)),
+                    task: tokio::spawn(std::future::pending()),
+                },
+            );
+        }
+        manager
+            .admit(fixture.project(), upload, true)
+            .await
+            .unwrap();
+        for job in manager.jobs.lock().await.drain().map(|(_, job)| job) {
+            job.task.abort();
+        }
+        let state = fixture.state();
+        assert_eq!(state.phase, UploadPhase::Failed);
+        assert_eq!(state.last_error.as_deref(), Some(GOOGLE_DRIVE_FULL));
+        assert!(state.next_retry_at.is_none());
+        assert!(state.preserve_local);
+        assert!(!state.pending(now(), true));
+        assert!(state.can_retry());
+        assert_eq!(manager.backend.transfers.load(Ordering::Acquire), 0);
+        assert_eq!(
+            manager
+                .backend
+                .failure_notifications
+                .load(Ordering::Acquire),
+            1
+        );
         fixture.assert_retained();
     }
 
@@ -2667,5 +3550,285 @@ mod tests {
         std::fs::create_dir_all(&fixture.0).unwrap();
         scan_library(&mut skipped, &fixture.0, &parses);
         assert!(skipped.stamps.is_empty());
+    }
+
+    /// Delete after upload keeps the folder until the Instant recording's own
+    /// rules finish too, not only the upload-completed run handed over.
+    #[tokio::test]
+    async fn delete_after_upload_waits_for_the_instant_recording_rules() {
+        for upload_rules in [true, false] {
+            let fixture = completed_for_cleanup();
+            let project = fixture.project();
+            if !upload_rules {
+                let mut meta = RecordingMeta::load_for_project(&project).unwrap();
+                meta.sharing = None;
+                meta.save_for_project().unwrap();
+            }
+            let hold = crate::automation::InstantRulesHold::take(&project);
+            let automations = upload_rules.then(|| tokio::spawn(async {}));
+            let cleanup = tokio::spawn(remove_after_automations(
+                project.clone(),
+                automations,
+                VerifiedCleanup::capture(&project, &fixture.state()).unwrap(),
+            ));
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            assert!(!cleanup.is_finished());
+            assert!(project.join("content/output.mp4").is_file());
+            drop(hold);
+            tokio::time::timeout(std::time::Duration::from_secs(5), cleanup)
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(!project.exists());
+        }
+    }
+
+    #[test]
+    fn verified_cleanup_rechecks_local_changes() {
+        for change in [
+            "preserve", "identity", "sharing", "missing", "receipt", "output", "rewrite", "warning",
+        ] {
+            let fixture = completed_for_cleanup();
+            let project = fixture.project();
+            let mut state = fixture.state();
+            let cleanup = VerifiedCleanup::capture(&project, &state).unwrap();
+            let output = project.join("content/output.mp4");
+            match change {
+                "preserve" => state.preserve_local = true,
+                "identity" => state.video_id = "replacement".into(),
+                "receipt" => state.receipt.as_mut().unwrap().file_size += 1,
+                "missing" => std::fs::remove_file(project.join(STATE_FILE)).unwrap(),
+                "sharing" => {
+                    let mut meta = RecordingMeta::load_for_project(&project).unwrap();
+                    meta.sharing.as_mut().unwrap().id = "replacement".into();
+                    meta.save_for_project().unwrap();
+                }
+                "output" => {
+                    std::fs::rename(&output, project.join("saved-output.mp4")).unwrap();
+                    std::fs::write(&output, b"saved-output").unwrap();
+                }
+                "rewrite" => std::fs::write(&output, b"new recording").unwrap(),
+                "warning" => {
+                    std::fs::write(project.join("content/.instant-audio-incomplete"), []).unwrap()
+                }
+                _ => unreachable!(),
+            }
+            if matches!(change, "preserve" | "identity" | "receipt") {
+                write_state(&project, &state).unwrap();
+            }
+            assert!(cleanup.remove(&project).is_err(), "{change}");
+            assert!(output.is_file(), "{change}");
+        }
+    }
+
+    fn completed_for_cleanup() -> Fixture {
+        let fixture = Fixture::new();
+        fixture.cache_receipt();
+        let project = fixture.project();
+        let mut meta = RecordingMeta::load_for_project(&project).unwrap();
+        meta.upload = Some(cap_project::UploadMeta::Complete);
+        meta.save_for_project().unwrap();
+        fixture
+    }
+
+    #[tokio::test]
+    async fn cleanup_preserves_audio_warning_after_verification() {
+        delayed_cleanup_preserves_warning(".instant-audio-incomplete").await;
+    }
+
+    #[tokio::test]
+    async fn cleanup_preserves_video_warning_after_verification() {
+        delayed_cleanup_preserves_warning(".instant-video-incomplete").await;
+    }
+
+    async fn delayed_cleanup_preserves_warning(name: &str) {
+        let fixture = completed_for_cleanup();
+        let project = fixture.project();
+        let held = crate::automation::InstantRulesHold::take(&project);
+        let cleanup = tokio::spawn(remove_after_automations(
+            project.clone(),
+            None,
+            VerifiedCleanup::capture(&project, &fixture.state()).unwrap(),
+        ));
+        tokio::task::yield_now().await;
+        assert!(!cleanup.is_finished());
+        let marker = project.join("content").join(name);
+        std::fs::write(&marker, []).unwrap();
+        drop(held);
+        cleanup.await.unwrap();
+        assert!(marker.exists());
+        assert!(
+            delete_recording_without_automations(project.clone())
+                .await
+                .is_err()
+        );
+        assert_eq!(fixture.state().phase, UploadPhase::Verified);
+        assert_eq!(
+            std::fs::read(project.join("content/output.mp4")).unwrap(),
+            b"saved-output"
+        );
+    }
+
+    #[tokio::test]
+    async fn cleanup_preserves_replacement_after_verification() {
+        let fixture = completed_for_cleanup();
+        let project = fixture.project();
+        let held = crate::automation::InstantRulesHold::take(&project);
+        let cleanup = tokio::spawn(remove_after_automations(
+            project.clone(),
+            None,
+            VerifiedCleanup::capture(&project, &fixture.state()).unwrap(),
+        ));
+        tokio::task::yield_now().await;
+        assert!(!cleanup.is_finished());
+        let replacement = completed_for_cleanup();
+        assert_eq!(
+            std::fs::read(project.join(STATE_FILE)).unwrap(),
+            std::fs::read(replacement.project().join(STATE_FILE)).unwrap()
+        );
+        // Windows denies moving the project while cleanup holds a handle to the movie.
+        #[cfg(windows)]
+        let original = {
+            let output = project.join("content/output.mp4");
+            let saved = fixture.0.join("original.mp4");
+            std::fs::rename(&output, &saved).unwrap();
+            std::fs::rename(replacement.project().join("content/output.mp4"), &output).unwrap();
+            saved
+        };
+        #[cfg(not(windows))]
+        let original = {
+            let saved = fixture.0.join("original.cap");
+            std::fs::rename(&project, &saved).unwrap();
+            std::fs::rename(replacement.project(), &project).unwrap();
+            saved.join("content/output.mp4")
+        };
+        drop(held);
+        cleanup.await.unwrap();
+        assert!(original.is_file());
+        assert!(project.join("content/output.mp4").is_file());
+    }
+
+    #[test]
+    fn verified_cleanup_preserves_another_project_with_the_same_movie() {
+        let fixture = completed_for_cleanup();
+        let replacement = completed_for_cleanup();
+        let project = fixture.project();
+        let other = replacement.project();
+        let output = project.join("content/output.mp4");
+        let linked = other.join("content/output.mp4");
+        std::fs::remove_file(&linked).unwrap();
+        std::fs::hard_link(&output, &linked).unwrap();
+        let state = fixture.state();
+        let cleanup = VerifiedCleanup::capture(&project, &state).unwrap();
+        let alternate = VerifiedCleanup::capture(&other, &state).unwrap();
+        assert_eq!(cleanup.output, alternate.output);
+        assert_ne!(cleanup.directory, alternate.directory);
+        drop(alternate);
+        assert!(cleanup.remove(&other).is_err());
+        assert!(output.is_file());
+        assert!(linked.is_file());
+    }
+
+    #[tokio::test]
+    async fn late_audio_warning_stops_remote_confirmation() {
+        for reupload in [false, true] {
+            let fixture = Fixture::new();
+            let backend = FakeBackend::default();
+            backend.verified.store(true, Ordering::Release);
+            backend.delete.store(true, Ordering::Release);
+            backend.gated.store(true, Ordering::Release);
+            let manager = Arc::new(Manager::new(backend, Duration::from_secs(10)));
+            if reupload {
+                fixture.cache_receipt();
+                manager
+                    .backend
+                    .reupload_required
+                    .store(true, Ordering::Release);
+                manager
+                    .admit(fixture.project(), fixture.upload(), false)
+                    .await
+                    .unwrap();
+                joined(&manager).await;
+                assert_eq!(manager.backend.transfers.load(Ordering::Acquire), 0);
+                assert_eq!(manager.backend.confirmations.load(Ordering::Acquire), 1);
+            }
+            manager
+                .admit(fixture.project(), fixture.upload(), reupload)
+                .await
+                .unwrap();
+            tokio::time::timeout(Duration::from_secs(5), manager.backend.started.notified())
+                .await
+                .unwrap();
+            std::fs::write(
+                fixture.project().join("content/.instant-audio-incomplete"),
+                [],
+            )
+            .unwrap();
+            manager.backend.release.notify_one();
+            joined(&manager).await;
+            assert_eq!(manager.backend.transfers.load(Ordering::Acquire), 1);
+            assert_eq!(
+                manager.backend.confirmations.load(Ordering::Acquire),
+                usize::from(reupload)
+            );
+            let state = fixture.state();
+            assert!(state.receipt.is_none());
+            assert_eq!(
+                state.last_error.as_deref(),
+                Some(cap_recording::instant_audio::INCOMPLETE_MESSAGE)
+            );
+            fixture.assert_retained();
+        }
+    }
+
+    #[tokio::test]
+    async fn keep_local_during_transfer_survives_success_pending_and_error() {
+        for (verified, failed, expected) in [
+            (true, false, UploadPhase::Verified),
+            (false, false, UploadPhase::Processing),
+            (false, true, UploadPhase::Retrying),
+        ] {
+            let fixture = Fixture::new();
+            let backend = FakeBackend::default();
+            backend.verified.store(verified, Ordering::Release);
+            backend.fail_transfer.store(failed, Ordering::Release);
+            backend.delete.store(true, Ordering::Release);
+            backend.gated.store(true, Ordering::Release);
+            let manager = Arc::new(Manager::new(backend, Duration::from_secs(10)));
+            manager
+                .admit(fixture.project(), fixture.upload(), false)
+                .await
+                .unwrap();
+            tokio::time::timeout(Duration::from_secs(5), manager.backend.started.notified())
+                .await
+                .unwrap();
+            record_preserve_local(&fixture.project()).unwrap();
+            manager.backend.release.notify_one();
+            joined(&manager).await;
+            let state = fixture.state();
+            assert_eq!(state.phase, expected);
+            assert!(state.preserve_local);
+            assert!(fixture.project().join("content/output.mp4").is_file());
+        }
+    }
+
+    #[test]
+    fn verified_cleanup_rejects_changed_receipt_before_automation() {
+        let fixture = completed_for_cleanup();
+        let project = fixture.project();
+        let mut state = fixture.state();
+        state.receipt.as_mut().unwrap().duration = 2.0000000000000004;
+        write_state(&project, &state).unwrap();
+        let mut updated = state.clone();
+        updated.receipt.as_mut().unwrap().file_size += 1;
+        write_state(&project, &updated).unwrap();
+        assert!(VerifiedCleanup::capture(&project, &state).is_err());
+        assert!(project.join("content/output.mp4").exists());
+        write_state(&project, &state).unwrap();
+        VerifiedCleanup::capture(&project, &state)
+            .unwrap()
+            .remove(&project)
+            .unwrap();
+        assert!(!project.exists());
     }
 }

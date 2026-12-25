@@ -4,24 +4,30 @@ use super::core::{
 };
 use super::frame_pacing::{FramePacer, Paced};
 use super::mjpeg::MjpegDecoder;
+use super::screen_conversion::{
+    ScreenSender, convert_before_encoding, queue_capacity, screen_queue,
+};
 use super::win::reference_video_frame;
 use crate::{
     AudioFrame, AudioMuxer, Muxer, SharedPauseState, TaskPool, VideoMuxer,
     output_pipeline::{NativeCameraFrame, camera_frame_to_ffmpeg},
     screen_capture,
+    stop_progress::StopProgress,
 };
 use anyhow::{Context, anyhow};
+use cap_enc_ffmpeg::StorageCall;
 use cap_enc_ffmpeg::h264::{H264EncoderBuilder, H264Preset};
 use cap_enc_ffmpeg::segmented_stream::{
-    DiskSpaceCallback, SegmentedVideoEncoder, SegmentedVideoEncoderConfig,
+    DiskSpaceCallback, QueueFrameError, SegmentedVideoEncoder, SegmentedVideoEncoderConfig,
 };
 use cap_media_info::{AudioInfo, Pixel, VideoInfo};
 use std::{
+    cell::{Cell, RefCell},
     path::PathBuf,
     sync::{
         Arc, Mutex,
-        atomic::AtomicBool,
-        mpsc::{RecvTimeoutError, SyncSender, sync_channel},
+        atomic::{AtomicBool, Ordering},
+        mpsc::{Receiver, RecvTimeoutError, SyncSender, sync_channel},
     },
     thread::JoinHandle,
     time::Duration,
@@ -66,7 +72,6 @@ impl FrameDropTracker {
         self.check_drop_rate();
     }
 
-    #[allow(dead_code)]
     fn record_drop(&mut self) {
         self.drops_in_window += 1;
         self.total_drops += 1;
@@ -107,35 +112,148 @@ impl FrameDropTracker {
     }
 }
 
+/// Logs the first encode failures, then every 300th: a warning per frame from
+/// a dead encoder pushed its first error out of the size-capped log upload.
+fn report_encode_result(
+    encoder: &mut SegmentedVideoEncoder,
+    result: Result<(), QueueFrameError>,
+    failures: &Cell<u64>,
+    encode_drops: &RefCell<FrameDropTracker>,
+    health_tx: &SharedHealthSender,
+    track: &'static str,
+) -> bool {
+    let encoded = result.is_ok();
+    if let Err(error) = result {
+        let count = failures.get() + 1;
+        failures.set(count);
+        if count <= 3 || count.is_multiple_of(300) {
+            warn!(track, failures = count, "Failed to encode frame: {error}");
+        }
+        encode_drops.borrow_mut().record_drop();
+    } else {
+        encode_drops.borrow_mut().record_frame();
+    }
+    if let Some(fallback) = encoder.take_encoder_fallback() {
+        warn!(
+            track,
+            failed_encoder = %fallback.failed_encoder,
+            error = %fallback.error,
+            replacement = %fallback.replacement,
+            "Video encoder replaced mid-recording"
+        );
+        health_tx.emit(PipelineHealthEvent::EncoderRebuilt {
+            backend: fallback.replacement,
+            attempt: 1,
+        });
+    }
+    encoded
+}
+
+const ENCODER_FINISH_LIMIT: Duration = Duration::from_secs(5);
+
+/// Shared by the muxers of one recording. Once a stop asks for it, finishing
+/// waits for the encoder thread however long it takes, so a slow encoder is
+/// finalized instead of abandoned while still writing.
+#[derive(Clone, Debug, Default)]
+pub struct EncoderFinishWait {
+    without_limit: Arc<AtomicBool>,
+    progress: StopProgress,
+}
+
+impl EncoderFinishWait {
+    pub fn wait_without_limit(&self) {
+        self.without_limit.store(true, Ordering::Release);
+    }
+
+    /// What the encoders of this recording report while they stop.
+    pub(crate) fn progress(&self) -> &StopProgress {
+        &self.progress
+    }
+
+    fn limit(wait: Option<&Self>) -> Duration {
+        match wait {
+            Some(wait) if wait.without_limit.load(Ordering::Acquire) => Duration::MAX,
+            _ => ENCODER_FINISH_LIMIT,
+        }
+    }
+
+    fn watch(wait: Option<&Self>, encoder: &mut SegmentedVideoEncoder) -> Option<StorageCall> {
+        let wait = wait?;
+        wait.progress
+            .watch_packets(encoder.packets_written_counter());
+        let storage_call = encoder.watch_storage_calls();
+        wait.progress.watch_storage_calls(storage_call.clone());
+        Some(storage_call)
+    }
+}
+
 fn finish_encoder_thread(
     handle: JoinHandle<anyhow::Result<()>>,
     label: &str,
+    limit: Duration,
 ) -> BlockingThreadFinish {
-    wait_for_blocking_thread_finish(handle, Duration::from_secs(5), label)
+    wait_for_blocking_thread_finish(handle, limit, label)
 }
 
 trait FinishableEncoderState {
-    fn close_channel(&self, thread_label: &str);
+    fn close_channel(&mut self, thread_label: &str);
     fn take_handle(&mut self) -> Option<JoinHandle<anyhow::Result<()>>>;
-    fn finish_encoder(&self, timestamp: Duration, finish_label: &str) -> anyhow::Result<()>;
+    fn finish_encoder(
+        &self,
+        timestamp: Duration,
+        finish_label: &str,
+        health_tx: &SharedHealthSender,
+        limit: Duration,
+    ) -> anyhow::Result<()>;
+}
+
+fn finish_and_report_flush_failure(
+    encoder: &mut SegmentedVideoEncoder,
+    _timestamp: Duration,
+    finish_label: &str,
+    health_tx: &SharedHealthSender,
+    limit: Duration,
+) -> anyhow::Result<()> {
+    let result = encoder
+        .finish_within(limit)
+        .map_err(|error| anyhow!("{finish_label}: {error:#}"));
+    if let Some(failure) = encoder.take_flush_failure() {
+        warn!(
+            encoder = %failure.encoder,
+            error = %failure.error,
+            "{finish_label}: frames the encoder held at stop were lost"
+        );
+        health_tx.emit(PipelineHealthEvent::EncoderTailLost {
+            encoder: failure.encoder,
+        });
+    }
+    result
 }
 
 impl FinishableEncoderState for EncoderState {
-    fn close_channel(&self, thread_label: &str) {
-        if let Err(error) = self.video_tx.send(None) {
-            trace!("{thread_label} channel already closed during finish: {error}");
-        }
+    fn close_channel(&mut self, _: &str) {
+        drop(self.video_tx.take());
     }
 
     fn take_handle(&mut self) -> Option<JoinHandle<anyhow::Result<()>>> {
         self.encoder_handle.take()
     }
 
-    fn finish_encoder(&self, timestamp: Duration, finish_label: &str) -> anyhow::Result<()> {
+    fn finish_encoder(
+        &self,
+        timestamp: Duration,
+        finish_label: &str,
+        health_tx: &SharedHealthSender,
+        limit: Duration,
+    ) -> anyhow::Result<()> {
         match self.encoder.lock() {
-            Ok(mut encoder) => encoder
-                .finish_with_timestamp(timestamp)
-                .map_err(|error| anyhow!("{finish_label}: {error:#}")),
+            Ok(mut encoder) => finish_and_report_flush_failure(
+                &mut encoder,
+                timestamp,
+                finish_label,
+                health_tx,
+                limit,
+            ),
             Err(_) => Err(anyhow!(
                 "{finish_label}: encoder mutex poisoned - recording may be corrupt or incomplete"
             )),
@@ -144,7 +262,7 @@ impl FinishableEncoderState for EncoderState {
 }
 
 impl FinishableEncoderState for CameraEncoderState {
-    fn close_channel(&self, thread_label: &str) {
+    fn close_channel(&mut self, thread_label: &str) {
         if let Err(error) = self.video_tx.send(None) {
             trace!("{thread_label} channel already closed during finish: {error}");
         }
@@ -154,11 +272,21 @@ impl FinishableEncoderState for CameraEncoderState {
         self.encoder_handle.take()
     }
 
-    fn finish_encoder(&self, timestamp: Duration, finish_label: &str) -> anyhow::Result<()> {
+    fn finish_encoder(
+        &self,
+        timestamp: Duration,
+        finish_label: &str,
+        health_tx: &SharedHealthSender,
+        limit: Duration,
+    ) -> anyhow::Result<()> {
         match self.encoder.lock() {
-            Ok(mut encoder) => encoder
-                .finish_with_timestamp(timestamp)
-                .map_err(|error| anyhow!("{finish_label}: {error:#}")),
+            Ok(mut encoder) => finish_and_report_flush_failure(
+                &mut encoder,
+                timestamp,
+                finish_label,
+                health_tx,
+                limit,
+            ),
             Err(_) => Err(anyhow!(
                 "{finish_label}: encoder mutex poisoned - recording may be corrupt or incomplete"
             )),
@@ -171,12 +299,16 @@ fn finish_segmented_encoder_impl(
     timestamp: Duration,
     thread_label: &str,
     finish_label: &str,
+    health_tx: &SharedHealthSender,
+    wait: Option<&EncoderFinishWait>,
 ) -> anyhow::Result<()> {
+    let limit = EncoderFinishWait::limit(wait);
+    let progress = wait.map(EncoderFinishWait::progress);
     state.close_channel(thread_label);
 
     let thread_result = state
         .take_handle()
-        .map(|handle| finish_encoder_thread(handle, thread_label))
+        .map(|handle| finish_encoder_thread(handle, thread_label, limit))
         .unwrap_or(BlockingThreadFinish::Clean);
 
     let thread_error = match thread_result {
@@ -185,7 +317,14 @@ fn finish_segmented_encoder_impl(
         BlockingThreadFinish::TimedOut(error) => return Err(error),
     };
 
-    let finalize_error = state.finish_encoder(timestamp, finish_label).err();
+    let storage_stage = progress.map(|progress| {
+        progress.step();
+        progress.storage_stage(thread_label)
+    });
+    let finalize_error = state
+        .finish_encoder(timestamp, finish_label, health_tx, limit)
+        .err();
+    drop(storage_stage);
 
     match (thread_error, finalize_error) {
         (None, None) => Ok(()),
@@ -195,7 +334,7 @@ fn finish_segmented_encoder_impl(
 }
 
 struct EncoderState {
-    video_tx: SyncSender<Option<(screen_capture::ScreenFrame, Duration)>>,
+    video_tx: Option<ScreenSender<screen_capture::ScreenFrame>>,
     encoder: Arc<Mutex<SegmentedVideoEncoder>>,
     encoder_handle: Option<JoinHandle<anyhow::Result<()>>>,
 }
@@ -215,7 +354,10 @@ pub struct WindowsFragmentedM4SMuxer {
     disk_space_callback: Option<DiskSpaceCallback>,
     segment_tx:
         Option<std::sync::mpsc::Sender<cap_enc_ffmpeg::segmented_stream::SegmentCompletedEvent>>,
+    offload_segment_bookkeeping: bool,
     health_tx: SharedHealthSender,
+    finish_wait: Option<EncoderFinishWait>,
+    stop_cut: Option<super::core::StopCut>,
 }
 
 pub struct WindowsFragmentedM4SMuxerConfig {
@@ -223,11 +365,14 @@ pub struct WindowsFragmentedM4SMuxerConfig {
     pub segment_duration: Duration,
     pub preset: H264Preset,
     pub bpp: f32,
+    pub video_bitrate: Option<u32>,
     pub output_size: Option<(u32, u32)>,
     pub shared_pause_state: Option<SharedPauseState>,
     pub disk_space_callback: Option<DiskSpaceCallback>,
     pub segment_tx:
         Option<std::sync::mpsc::Sender<cap_enc_ffmpeg::segmented_stream::SegmentCompletedEvent>>,
+    pub offload_segment_bookkeeping: bool,
+    pub finish_wait: Option<EncoderFinishWait>,
 }
 
 impl Default for WindowsFragmentedM4SMuxerConfig {
@@ -237,10 +382,13 @@ impl Default for WindowsFragmentedM4SMuxerConfig {
             segment_duration: Duration::from_secs(2),
             preset: H264Preset::Ultrafast,
             bpp: H264EncoderBuilder::QUALITY_BPP,
+            video_bitrate: None,
             output_size: None,
             shared_pause_state: None,
             disk_space_callback: None,
             segment_tx: None,
+            offload_segment_bookkeeping: false,
+            finish_wait: None,
         }
     }
 }
@@ -275,7 +423,12 @@ impl Muxer for WindowsFragmentedM4SMuxer {
             video_config,
             segment_duration: config.segment_duration,
             preset: config.preset,
-            bpp: config.bpp,
+            bpp: H264EncoderBuilder::bpp_for_video_bitrate(
+                config.bpp,
+                config.video_bitrate,
+                &video_config,
+                config.output_size,
+            ),
             output_size: config.output_size,
             state: None,
             pause,
@@ -286,7 +439,10 @@ impl Muxer for WindowsFragmentedM4SMuxer {
             started: false,
             disk_space_callback: config.disk_space_callback,
             segment_tx: config.segment_tx,
+            offload_segment_bookkeeping: config.offload_segment_bookkeeping,
             health_tx: SharedHealthSender::new(),
+            finish_wait: config.finish_wait,
+            stop_cut: super::core::StopCut::current(),
         };
 
         muxer.start_encoder()?;
@@ -295,8 +451,11 @@ impl Muxer for WindowsFragmentedM4SMuxer {
     }
 
     fn stop(&mut self) {
-        if let Some(state) = &self.state
-            && let Err(e) = state.video_tx.send(None)
+        if let Some(tx) = self
+            .state
+            .as_ref()
+            .and_then(|state| state.video_tx.as_ref())
+            && let Err(e) = tx.send(None)
         {
             trace!("Windows M4S encoder channel already closed during stop: {e}");
         }
@@ -309,6 +468,8 @@ impl Muxer for WindowsFragmentedM4SMuxer {
                 timestamp,
                 "Windows M4S encoder",
                 "Failed to finish segmented encoder",
+                &self.health_tx,
+                self.finish_wait.as_ref(),
             )
         {
             return Ok(Err(error));
@@ -326,13 +487,15 @@ impl Muxer for WindowsFragmentedM4SMuxer {
 impl WindowsFragmentedM4SMuxer {
     fn start_encoder(&mut self) -> anyhow::Result<()> {
         let buffer_size = get_muxer_buffer_size();
-        debug!(
-            buffer_size = buffer_size,
-            "Windows M4S muxer encoder channel buffer size"
+        let capacity = queue_capacity(
+            self.video_config.width,
+            self.video_config.height,
+            buffer_size,
         );
+        debug!(capacity, "Windows M4S converted screen queue capacity");
 
-        let (video_tx, video_rx) =
-            sync_channel::<Option<(screen_capture::ScreenFrame, Duration)>>(buffer_size);
+        // WGC lends at most four frames. Scaled frames also own a CPU copy, so bound those too.
+        let (video_tx, video_rx) = screen_queue::<screen_capture::ScreenFrame>(4);
         let (ready_tx, ready_rx) = sync_channel::<anyhow::Result<()>>(1);
 
         let encoder_config = SegmentedVideoEncoderConfig {
@@ -341,6 +504,7 @@ impl WindowsFragmentedM4SMuxer {
             bpp: self.bpp,
             output_size: self.output_size,
             prefer_videotoolbox_hw_input: false,
+            ..Default::default()
         };
 
         let mut encoder = SegmentedVideoEncoder::init_with_timed_fragments(
@@ -352,9 +516,15 @@ impl WindowsFragmentedM4SMuxer {
         if let Some(callback) = &self.disk_space_callback {
             encoder.set_disk_space_callback(callback.clone());
         }
+        if self.offload_segment_bookkeeping
+            && let Err(error) = encoder.offload_segment_bookkeeping()
+        {
+            warn!(%error, "Segment bookkeeping thread unavailable, keeping it on the encoder thread");
+        }
         if let Some(tx) = self.segment_tx.take() {
             encoder.set_segment_callback(tx);
         }
+        let storage_call = EncoderFinishWait::watch(self.finish_wait.as_ref(), &mut encoder);
         let encoder = Arc::new(Mutex::new(encoder));
         let encoder_clone = encoder.clone();
 
@@ -362,200 +532,242 @@ impl WindowsFragmentedM4SMuxer {
         let health_tx = self.health_tx.clone();
         let base_path = self.base_path.clone();
         let pause_flag = self.pause.flag();
-        let encoder_handle = std::thread::Builder::new()
-            .name("win-m4s-segment-encoder".to_string())
-            .spawn(move || {
-                cap_mediafoundation_utils::thread_init();
+        let stop_cut = self.stop_cut.clone();
+        let instant_origin = super::core::InstantScreenOrigin::current();
+        type ConvertedFrame = (Result<ffmpeg::frame::Video, ::windows::core::Error>, u128);
+        let encode = move |video_rx: Receiver<Option<((), Duration)>>,
+                           pixels: Receiver<ConvertedFrame>| {
+            cap_mediafoundation_utils::thread_init();
 
-                if ready_tx.send(Ok(())).is_err() {
-                    return Err(anyhow!("Failed to send ready signal - receiver dropped"));
+            if ready_tx.send(Ok(())).is_err() {
+                return Err(anyhow!("Failed to send ready signal - receiver dropped"));
+            }
+
+            let mut pacer = FramePacer::new(video_config.fps()).stopping_at(stop_cut);
+            let mut last_ffmpeg_frame: Option<ffmpeg::frame::Video> = None;
+            let mut first_timestamp: Option<Duration> = None;
+
+            let mut slow_convert_count = 0u32;
+            let mut slow_encode_count = 0u32;
+            let mut total_frames = 0u64;
+            let mut duplicated_frames = 0u64;
+            let mut disk_monitor = DiskSpaceMonitor::new();
+            if let Some(storage_call) = storage_call {
+                disk_monitor.report_query_to(storage_call);
+            }
+            let mut disk_exhausted = false;
+            const SLOW_THRESHOLD_MS: u128 = 5;
+            let encode_failures = Cell::new(0u64);
+            let encode_drops = RefCell::new(FrameDropTracker::new(
+                health_tx.clone(),
+                "encoder:windows-fragmented",
+            ));
+
+            let normalize_timestamp = |ts: Duration, first: &mut Option<Duration>| -> Duration {
+                if let Some(first_ts) = *first {
+                    ts.checked_sub(first_ts).unwrap_or(Duration::ZERO)
+                } else {
+                    *first = Some(ts);
+                    if let Some(origin) = &instant_origin {
+                        origin.converted(ts);
+                    }
+                    Duration::ZERO
                 }
+            };
 
-                let mut pacer = FramePacer::new(video_config.fps());
-                let mut last_ffmpeg_frame: Option<ffmpeg::frame::Video> = None;
-                let mut first_timestamp: Option<Duration> = None;
+            let encode_frame_fn = |ffmpeg_frame: ffmpeg::frame::Video,
+                                   timestamp: Duration,
+                                   slow_encode_count: &mut u32,
+                                   total_frames: &mut u64,
+                                   encoder: &Arc<Mutex<SegmentedVideoEncoder>>|
+             -> anyhow::Result<()> {
+                let encode_start = std::time::Instant::now();
 
-                let mut slow_convert_count = 0u32;
-                let mut slow_encode_count = 0u32;
-                let mut total_frames = 0u64;
-                let mut duplicated_frames = 0u64;
-                let mut disk_monitor = DiskSpaceMonitor::new();
-                let mut disk_exhausted = false;
-                const SLOW_THRESHOLD_MS: u128 = 5;
-
-                let normalize_timestamp =
-                    |ts: Duration, first: &mut Option<Duration>| -> Duration {
-                        if let Some(first_ts) = *first {
-                            ts.checked_sub(first_ts).unwrap_or(Duration::ZERO)
-                        } else {
-                            *first = Some(ts);
-                            Duration::ZERO
-                        }
-                    };
-
-                let encode_frame_fn = |ffmpeg_frame: ffmpeg::frame::Video,
-                                       timestamp: Duration,
-                                       slow_encode_count: &mut u32,
-                                       total_frames: &mut u64,
-                                       encoder: &Arc<Mutex<SegmentedVideoEncoder>>|
-                 -> anyhow::Result<()> {
-                    let encode_start = std::time::Instant::now();
-
-                    match encoder.lock() {
-                        Ok(mut enc) => {
-                            if let Err(e) = enc.queue_frame(ffmpeg_frame, timestamp) {
-                                warn!("Failed to encode frame: {e}");
-                            }
-                        }
-                        Err(_) => {
-                            return Err(anyhow!(
-                                "Encoder mutex poisoned - all subsequent frames would be lost"
-                            ));
-                        }
+                let encoded = match encoder.lock() {
+                    Ok(mut enc) => {
+                        let result = enc.queue_frame(ffmpeg_frame, timestamp);
+                        report_encode_result(
+                            &mut enc,
+                            result,
+                            &encode_failures,
+                            &encode_drops,
+                            &health_tx,
+                            "screen",
+                        )
                     }
-
-                    let encode_elapsed_ms = encode_start.elapsed().as_millis();
-
-                    if encode_elapsed_ms > SLOW_THRESHOLD_MS {
-                        *slow_encode_count += 1;
-                        if *slow_encode_count <= 5 || slow_encode_count.is_multiple_of(100) {
-                            debug!(
-                                elapsed_ms = encode_elapsed_ms,
-                                count = *slow_encode_count,
-                                "encoder.queue_frame exceeded {}ms threshold",
-                                SLOW_THRESHOLD_MS
-                            );
-                        }
+                    Err(_) => {
+                        return Err(anyhow!(
+                            "Encoder mutex poisoned - all subsequent frames would be lost"
+                        ));
                     }
-
-                    *total_frames += 1;
-                    Ok(())
                 };
 
-                loop {
-                    if matches!(
-                        disk_monitor.poll(&base_path, &health_tx),
-                        super::core::DiskSpacePollResult::Exhausted { .. }
-                            | super::core::DiskSpacePollResult::Stopped
-                    ) {
-                        disk_exhausted = true;
-                    }
-                    if disk_exhausted {
-                        break;
-                    }
+                let encode_elapsed_ms = encode_start.elapsed().as_millis();
 
-                    let convert_start = std::time::Instant::now();
+                if encode_elapsed_ms > SLOW_THRESHOLD_MS {
+                    *slow_encode_count += 1;
+                    if *slow_encode_count <= 5 || slow_encode_count.is_multiple_of(100) {
+                        debug!(
+                            elapsed_ms = encode_elapsed_ms,
+                            count = *slow_encode_count,
+                            "encoder.queue_frame exceeded {}ms threshold",
+                            SLOW_THRESHOLD_MS
+                        );
+                    }
+                }
 
-                    let (ffmpeg_frame, timestamp) = match pacer.next(&video_rx, &pause_flag) {
-                        Paced::Frame(frame, ts) => match frame.as_ffmpeg() {
+                if encoded {
+                    *total_frames += 1;
+                }
+                Ok(())
+            };
+
+            loop {
+                if matches!(
+                    disk_monitor.poll(&base_path, &health_tx),
+                    super::core::DiskSpacePollResult::Exhausted { .. }
+                        | super::core::DiskSpacePollResult::Stopped
+                ) {
+                    disk_exhausted = true;
+                }
+                if disk_exhausted {
+                    break;
+                }
+
+                let (ffmpeg_frame, timestamp) = match pacer.next(&video_rx, &pause_flag) {
+                    Paced::Frame((), ts) => {
+                        let (frame, convert_elapsed_ms) = pixels
+                            .recv()
+                            .context("Screen conversion stopped before supplying its pixels")?;
+                        if convert_elapsed_ms > SLOW_THRESHOLD_MS {
+                            slow_convert_count += 1;
+                            if slow_convert_count <= 5 || slow_convert_count.is_multiple_of(100) {
+                                debug!(
+                                    elapsed_ms = convert_elapsed_ms,
+                                    count = slow_convert_count,
+                                    "D3D11 frame conversion exceeded {}ms threshold",
+                                    SLOW_THRESHOLD_MS
+                                );
+                            }
+                        }
+
+                        match frame {
                             Ok(f) => {
-                                last_ffmpeg_frame = Some(reference_video_frame(&f));
+                                last_ffmpeg_frame = reference_video_frame(&f);
                                 (Some(f), ts)
                             }
                             Err(e) => {
                                 warn!("Failed to convert D3D11 frame: {e:?}");
                                 duplicated_frames += 1;
-                                (last_ffmpeg_frame.as_ref().map(reference_video_frame), ts)
+                                (
+                                    last_ffmpeg_frame.as_ref().and_then(reference_video_frame),
+                                    ts,
+                                )
                             }
-                        },
-                        Paced::Repeat(ts) => {
-                            let Some(f) = &last_ffmpeg_frame else {
-                                continue;
-                            };
-                            duplicated_frames += 1;
-                            (Some(reference_video_frame(f)), ts)
                         }
-                        Paced::End => {
-                            let mut drained = 0u64;
-                            let drain_start = std::time::Instant::now();
-                            let drain_timeout = Duration::from_millis(500);
+                    }
+                    Paced::Repeat(ts) => {
+                        let Some(f) = &last_ffmpeg_frame else {
+                            continue;
+                        };
+                        duplicated_frames += 1;
+                        (reference_video_frame(f), ts)
+                    }
+                    Paced::End => {
+                        let mut drained = 0u64;
+                        let drain_start = std::time::Instant::now();
+                        let drain_timeout = Duration::from_millis(500);
 
-                            loop {
-                                match video_rx.recv_timeout(Duration::from_millis(10)) {
-                                    Ok(Some((frame, ts))) => {
-                                        if let Ok(f) = frame.as_ffmpeg() {
-                                            let normalized_ts =
-                                                normalize_timestamp(ts, &mut first_timestamp);
-                                            if let Err(e) = encode_frame_fn(
-                                                f,
-                                                normalized_ts,
-                                                &mut slow_encode_count,
-                                                &mut total_frames,
-                                                &encoder_clone,
-                                            ) {
-                                                warn!("Failed to encode drained frame: {e}");
-                                                break;
-                                            }
-                                            drained += 1;
-                                        }
-                                    }
-                                    Ok(None) => break,
-                                    Err(RecvTimeoutError::Timeout) => {
-                                        if drain_start.elapsed() > drain_timeout {
+                        loop {
+                            match video_rx.recv_timeout(Duration::from_millis(10)) {
+                                Ok(Some(((), ts))) => {
+                                    if let (Ok(f), _) = pixels
+                                        .recv()
+                                        .context("Screen conversion stopped while draining")?
+                                    {
+                                        let normalized_ts =
+                                            normalize_timestamp(ts, &mut first_timestamp);
+                                        if let Err(e) = encode_frame_fn(
+                                            f,
+                                            normalized_ts,
+                                            &mut slow_encode_count,
+                                            &mut total_frames,
+                                            &encoder_clone,
+                                        ) {
+                                            warn!("Failed to encode drained frame: {e}");
                                             break;
                                         }
+                                        drained += 1;
                                     }
-                                    Err(RecvTimeoutError::Disconnected) => break,
                                 }
+                                Ok(None) => break,
+                                Err(RecvTimeoutError::Timeout) => {
+                                    if drain_start.elapsed() > drain_timeout {
+                                        break;
+                                    }
+                                }
+                                Err(RecvTimeoutError::Disconnected) => break,
                             }
-
-                            if drained > 0 {
-                                debug!(drained = drained, "Drained remaining frames before exit");
-                            }
-                            break;
                         }
-                    };
 
-                    let convert_elapsed_ms = convert_start.elapsed().as_millis();
-
-                    let Some(ffmpeg_frame) = ffmpeg_frame else {
-                        continue;
-                    };
-
-                    if convert_elapsed_ms > SLOW_THRESHOLD_MS {
-                        slow_convert_count += 1;
-                        if slow_convert_count <= 5 || slow_convert_count.is_multiple_of(100) {
-                            debug!(
-                                elapsed_ms = convert_elapsed_ms,
-                                count = slow_convert_count,
-                                "D3D11 frame conversion exceeded {}ms threshold",
-                                SLOW_THRESHOLD_MS
-                            );
+                        if drained > 0 {
+                            debug!(drained = drained, "Drained remaining frames before exit");
                         }
+                        break;
                     }
+                };
 
-                    let normalized_ts = normalize_timestamp(timestamp, &mut first_timestamp);
-                    if let Err(e) = encode_frame_fn(
-                        ffmpeg_frame,
-                        normalized_ts,
-                        &mut slow_encode_count,
-                        &mut total_frames,
-                        &encoder_clone,
-                    ) {
-                        error!("Encoder mutex poisoned - encoder thread likely panicked, stopping");
-                        return Err(e);
-                    }
+                let Some(ffmpeg_frame) = ffmpeg_frame else {
+                    continue;
+                };
+
+                let normalized_ts = normalize_timestamp(timestamp, &mut first_timestamp);
+                if let Err(e) = encode_frame_fn(
+                    ffmpeg_frame,
+                    normalized_ts,
+                    &mut slow_encode_count,
+                    &mut total_frames,
+                    &encoder_clone,
+                ) {
+                    error!("Encoder mutex poisoned - encoder thread likely panicked, stopping");
+                    return Err(e);
                 }
+            }
 
-                if total_frames > 0 {
-                    debug!(
-                        total_frames = total_frames,
-                        duplicated_frames = duplicated_frames,
-                        slow_converts = slow_convert_count,
-                        slow_encodes = slow_encode_count,
-                        slow_convert_pct = format!(
-                            "{:.1}%",
-                            100.0 * slow_convert_count as f64 / total_frames as f64
-                        ),
-                        slow_encode_pct = format!(
-                            "{:.1}%",
-                            100.0 * slow_encode_count as f64 / total_frames as f64
-                        ),
-                        "Windows M4S encoder timing summary (using SegmentedVideoEncoder)"
-                    );
-                }
+            if total_frames > 0 {
+                debug!(
+                    total_frames = total_frames,
+                    duplicated_frames = duplicated_frames,
+                    slow_converts = slow_convert_count,
+                    slow_encodes = slow_encode_count,
+                    slow_convert_pct = format!(
+                        "{:.1}%",
+                        100.0 * slow_convert_count as f64 / total_frames as f64
+                    ),
+                    slow_encode_pct = format!(
+                        "{:.1}%",
+                        100.0 * slow_encode_count as f64 / total_frames as f64
+                    ),
+                    "Windows M4S encoder timing summary (using SegmentedVideoEncoder)"
+                );
+            }
 
-                Ok(())
+            Ok(())
+        };
+        let encoder_handle = std::thread::Builder::new()
+            .name("win-m4s-screen-converter".to_owned())
+            .spawn(move || {
+                cap_mediafoundation_utils::thread_init();
+                convert_before_encoding(
+                    video_rx,
+                    capacity,
+                    |frame| {
+                        let start = std::time::Instant::now();
+                        let pixels = frame.as_ffmpeg();
+                        (pixels, start.elapsed().as_millis())
+                    },
+                    encode,
+                )?
             })?;
 
         ready_rx
@@ -563,7 +775,7 @@ impl WindowsFragmentedM4SMuxer {
             .map_err(|_| anyhow!("Windows M4S encoder thread ended unexpectedly"))??;
 
         self.state = Some(EncoderState {
-            video_tx,
+            video_tx: Some(video_tx),
             encoder,
             encoder_handle: Some(encoder_handle),
         });
@@ -591,14 +803,15 @@ impl VideoMuxer for WindowsFragmentedM4SMuxer {
             return Ok(());
         };
 
-        if let Some(state) = &self.state {
-            match state.video_tx.send(Some((frame.frame, adjusted_timestamp))) {
-                Ok(()) => {
-                    self.frame_drops.record_frame();
-                }
-                Err(_) => {
-                    return Err(anyhow!("Windows M4S encoder channel disconnected"));
-                }
+        if let Some(tx) = self
+            .state
+            .as_ref()
+            .and_then(|state| state.video_tx.as_ref())
+        {
+            if tx.send(Some((frame.frame, adjusted_timestamp)))? {
+                self.frame_drops.record_drop();
+            } else {
+                self.frame_drops.record_frame();
             }
         }
 
@@ -630,7 +843,10 @@ pub struct WindowsFragmentedM4SCameraMuxer {
     frame_drops: FrameDropTracker,
     started: bool,
     disk_space_callback: Option<DiskSpaceCallback>,
+    offload_segment_bookkeeping: bool,
     health_tx: SharedHealthSender,
+    finish_wait: Option<EncoderFinishWait>,
+    stop_cut: Option<super::core::StopCut>,
 }
 
 pub struct WindowsFragmentedM4SCameraMuxerConfig {
@@ -640,6 +856,8 @@ pub struct WindowsFragmentedM4SCameraMuxerConfig {
     pub output_size: Option<(u32, u32)>,
     pub shared_pause_state: Option<SharedPauseState>,
     pub disk_space_callback: Option<DiskSpaceCallback>,
+    pub finish_wait: Option<EncoderFinishWait>,
+    pub offload_segment_bookkeeping: bool,
 }
 
 impl Default for WindowsFragmentedM4SCameraMuxerConfig {
@@ -651,6 +869,8 @@ impl Default for WindowsFragmentedM4SCameraMuxerConfig {
             output_size: None,
             shared_pause_state: None,
             disk_space_callback: None,
+            finish_wait: None,
+            offload_segment_bookkeeping: false,
         }
     }
 }
@@ -695,7 +915,10 @@ impl Muxer for WindowsFragmentedM4SCameraMuxer {
             ),
             started: false,
             disk_space_callback: config.disk_space_callback,
+            offload_segment_bookkeeping: config.offload_segment_bookkeeping,
             health_tx: SharedHealthSender::new(),
+            finish_wait: config.finish_wait,
+            stop_cut: super::core::StopCut::current(),
         };
 
         muxer.start_encoder()?;
@@ -718,6 +941,8 @@ impl Muxer for WindowsFragmentedM4SCameraMuxer {
                 timestamp,
                 "Windows M4S camera encoder",
                 "Failed to finish camera segmented encoder",
+                &self.health_tx,
+                self.finish_wait.as_ref(),
             )
         {
             return Ok(Err(error));
@@ -792,6 +1017,7 @@ impl WindowsFragmentedM4SCameraMuxer {
             bpp: self.bpp,
             output_size: self.output_size,
             prefer_videotoolbox_hw_input: false,
+            ..Default::default()
         };
 
         let mut encoder = SegmentedVideoEncoder::init_with_timed_fragments(
@@ -803,6 +1029,12 @@ impl WindowsFragmentedM4SCameraMuxer {
         if let Some(callback) = &self.disk_space_callback {
             encoder.set_disk_space_callback(callback.clone());
         }
+        if self.offload_segment_bookkeeping
+            && let Err(error) = encoder.offload_segment_bookkeeping()
+        {
+            warn!(%error, "Camera segment bookkeeping thread unavailable, keeping it on the encoder thread");
+        }
+        let storage_call = EncoderFinishWait::watch(self.finish_wait.as_ref(), &mut encoder);
         let encoder = Arc::new(Mutex::new(encoder));
         let encoder_clone = encoder.clone();
 
@@ -810,6 +1042,7 @@ impl WindowsFragmentedM4SCameraMuxer {
         let health_tx = self.health_tx.clone();
         let base_path = self.base_path.clone();
         let pause_flag = self.pause.flag();
+        let stop_cut = self.stop_cut.clone();
         let encoder_handle = std::thread::Builder::new()
             .name("win-m4s-camera-segment-encoder".to_string())
             .spawn(move || {
@@ -821,7 +1054,7 @@ impl WindowsFragmentedM4SCameraMuxer {
                     ));
                 }
 
-                let mut pacer = FramePacer::new(video_config.fps());
+                let mut pacer = FramePacer::new(video_config.fps()).stopping_at(stop_cut);
                 let mut last_frame: Option<NativeCameraFrame> = None;
                 let mut first_timestamp: Option<Duration> = None;
 
@@ -830,9 +1063,17 @@ impl WindowsFragmentedM4SCameraMuxer {
                 let mut total_frames = 0u64;
                 let mut duplicated_frames = 0u64;
                 let mut disk_monitor = DiskSpaceMonitor::new();
+                if let Some(storage_call) = storage_call {
+                    disk_monitor.report_query_to(storage_call);
+                }
                 let mut disk_exhausted = false;
                 let mut mjpeg_decoder = MjpegDecoder::default();
                 const SLOW_THRESHOLD_MS: u128 = 5;
+                let encode_failures = Cell::new(0u64);
+                let encode_drops = RefCell::new(FrameDropTracker::new(
+                    health_tx.clone(),
+                    "encoder:windows-fragmented-camera",
+                ));
 
                 let normalize_timestamp =
                     |ts: Duration, first: &mut Option<Duration>| -> Duration {
@@ -869,22 +1110,28 @@ impl WindowsFragmentedM4SCameraMuxer {
                             }
                         }
 
-                        match ffmpeg_frame_result {
+                        let encoded = match ffmpeg_frame_result {
                             Ok(ffmpeg_frame) => {
                                 let encode_start = std::time::Instant::now();
 
-                                match encoder.lock() {
+                                let encoded = match encoder.lock() {
                                     Ok(mut enc) => {
-                                        if let Err(e) = enc.queue_frame(ffmpeg_frame, timestamp) {
-                                            warn!("Failed to encode camera frame: {e}");
-                                        }
+                                        let result = enc.queue_frame(ffmpeg_frame, timestamp);
+                                        report_encode_result(
+                                            &mut enc,
+                                            result,
+                                            &encode_failures,
+                                            &encode_drops,
+                                            &health_tx,
+                                            "camera",
+                                        )
                                     }
                                     Err(_) => {
                                         return Err(anyhow!(
                                             "Camera encoder mutex poisoned - all subsequent frames would be lost"
                                         ));
                                     }
-                                }
+                                };
 
                                 let encode_elapsed_ms = encode_start.elapsed().as_millis();
 
@@ -901,13 +1148,17 @@ impl WindowsFragmentedM4SCameraMuxer {
                                         );
                                     }
                                 }
+                                encoded
                             }
                             Err(e) => {
                                 warn!("Failed to convert camera frame: {e:?}");
+                                false
                             }
-                        }
+                        };
 
-                        *total_frames += 1;
+                        if encoded {
+                            *total_frames += 1;
+                        }
                         Ok(())
                     };
 
@@ -1073,15 +1324,62 @@ impl AudioMuxer for WindowsFragmentedM4SCameraMuxer {
 
 #[cfg(test)]
 mod tests {
-    use super::reference_video_frame;
+    use super::{
+        EncoderFinishWait, FinishableEncoderState, SharedHealthSender,
+        finish_segmented_encoder_impl, reference_video_frame,
+    };
+    use std::{thread::JoinHandle, time::Duration};
+
+    struct ExitedEncoder(Option<JoinHandle<anyhow::Result<()>>>);
+
+    impl FinishableEncoderState for ExitedEncoder {
+        fn close_channel(&mut self, _: &str) {}
+
+        fn take_handle(&mut self) -> Option<JoinHandle<anyhow::Result<()>>> {
+            self.0.take()
+        }
+
+        fn finish_encoder(
+            &self,
+            _: Duration,
+            _: &str,
+            _: &SharedHealthSender,
+            _: Duration,
+        ) -> anyhow::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn late_stop_still_ends_promptly_when_the_encoder_thread_died() {
+        let wait = EncoderFinishWait::default();
+        wait.wait_without_limit();
+        assert_eq!(EncoderFinishWait::limit(Some(&wait)), Duration::MAX);
+        let failed = std::thread::spawn(|| Err(anyhow::anyhow!("encoder failed")));
+        let panicked = std::thread::spawn(|| -> anyhow::Result<()> { panic!("encoder panicked") });
+        for (thread, expected) in [(failed, "encoder failed"), (panicked, "panicked")] {
+            let started = std::time::Instant::now();
+            let error = finish_segmented_encoder_impl(
+                &mut ExitedEncoder(Some(thread)),
+                Duration::ZERO,
+                "test encoder",
+                "Failed to finish test encoder",
+                &SharedHealthSender::new(),
+                Some(&wait),
+            )
+            .expect_err("an encoder thread that died must fail the finish");
+            assert!(started.elapsed() < Duration::from_secs(2));
+            assert!(format!("{error:#}").contains(expected), "{error:#}");
+        }
+    }
 
     #[test]
     fn instant_fragment_frames_reuse_reference_counted_pixels() {
         let mut original = ffmpeg::frame::Video::new(ffmpeg::format::Pixel::BGRA, 16, 12);
         original.set_pts(Some(91));
         original.data_mut(0)[0] = 63;
-        let retained = reference_video_frame(&original);
-        let replay = reference_video_frame(&retained);
+        let retained = reference_video_frame(&original).unwrap();
+        let replay = reference_video_frame(&retained).unwrap();
 
         assert_eq!(retained.data(0).as_ptr(), original.data(0).as_ptr());
         assert_eq!(replay.data(0).as_ptr(), original.data(0).as_ptr());

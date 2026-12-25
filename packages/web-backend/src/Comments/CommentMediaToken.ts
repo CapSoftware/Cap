@@ -1,5 +1,5 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
-import { serverEnv } from "@cap/env";
+import { type ServerSecret, serverSecrets } from "@cap/database/server-secrets";
 
 export type CommentMediaUploadClaims = {
 	userId: string;
@@ -20,10 +20,24 @@ const DOMAIN = "comment-media:";
 const encode = (value: unknown) =>
 	Buffer.from(JSON.stringify(value), "utf8").toString("base64url");
 
-const sign = (payload: string) =>
-	createHmac("sha256", serverEnv().NEXTAUTH_SECRET)
+const sign = (
+	payload: string,
+	key: ServerSecret = serverSecrets("comment-media-token").sign,
+) =>
+	createHmac("sha256", key)
 		.update(DOMAIN + payload)
 		.digest("base64url");
+
+const hasValidSignature = (payload: string, signature: string) => {
+	const signatureBuffer = Buffer.from(signature);
+	return serverSecrets("comment-media-token").verify.some((key) => {
+		const expectedBuffer = Buffer.from(sign(payload, key));
+		return (
+			signatureBuffer.length === expectedBuffer.length &&
+			timingSafeEqual(signatureBuffer, expectedBuffer)
+		);
+	});
+};
 
 export function createCommentMediaUploadToken(
 	claims: Omit<CommentMediaUploadClaims, "expiresAt">,
@@ -41,12 +55,7 @@ export function verifyCommentMediaUploadToken(
 ): CommentMediaUploadClaims | null {
 	const [encodedPayload, signature] = token.split(".");
 	if (!encodedPayload || !signature) return null;
-
-	const expected = sign(encodedPayload);
-	const signatureBuffer = Buffer.from(signature);
-	const expectedBuffer = Buffer.from(expected);
-	if (signatureBuffer.length !== expectedBuffer.length) return null;
-	if (!timingSafeEqual(signatureBuffer, expectedBuffer)) return null;
+	if (!hasValidSignature(encodedPayload, signature)) return null;
 
 	let claims: CommentMediaUploadClaims;
 	try {

@@ -1,9 +1,10 @@
 import { db } from "@cap/database";
 import { organizations, videos, videoUploads } from "@cap/database/schema";
 import { serverEnv } from "@cap/env";
-import type { Video } from "@cap/web-domain";
-import { and, eq, isNull } from "drizzle-orm";
+import type { User, Video } from "@cap/web-domain";
+import { and, eq, isNull, sql } from "drizzle-orm";
 import { start } from "workflow/api";
+import { isMediaProcessingSuspended } from "@/lib/media-processing-policy";
 import { transcribeVideoWorkflow } from "@/workflows/transcribe";
 
 type TranscribeResult = {
@@ -57,6 +58,13 @@ export async function transcribeVideo(
 		return {
 			success: false,
 			message: "userId or videoId not supplied",
+		};
+	}
+
+	if (await isMediaProcessingSuspended(userId as User.UserId)) {
+		return {
+			success: false,
+			message: "Transcription is unavailable for this account",
 		};
 	}
 
@@ -163,10 +171,21 @@ export async function transcribeVideo(
 		}
 	}
 
+	const queuedAt = video.metadata?.transcribeOnView
+		? new Date().toISOString()
+		: null;
+
 	try {
 		const transitionResult = await db()
 			.update(videos)
-			.set({ transcriptionStatus: "PROCESSING" })
+			.set({
+				transcriptionStatus: "PROCESSING",
+				...(queuedAt
+					? {
+							metadata: sql`JSON_SET(COALESCE(${videos.metadata}, JSON_OBJECT()), '$.transcriptionQueuedAt', ${queuedAt})`,
+						}
+					: {}),
+			})
 			.where(and(eq(videos.id, videoId), isNull(videos.transcriptionStatus)));
 
 		if (getAffectedRows(transitionResult) === 0) {
@@ -186,6 +205,7 @@ export async function transcribeVideo(
 				userId,
 				aiGenerationEnabled,
 				...(options.earlyFromSegments ? { earlyFromSegments: true } : {}),
+				...(queuedAt ? { queuedAt } : {}),
 			},
 		]);
 

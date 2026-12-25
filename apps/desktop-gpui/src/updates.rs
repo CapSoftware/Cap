@@ -5,6 +5,7 @@ use gpui::{App, Global};
 use semver::Version;
 
 use crate::{
+    i18n::tr,
     installer::{self, ArtifactKind, Release},
     session::RecordingSession,
     store::{GeneralSettings, UpdateChannel, UpdateDownloadPolicy},
@@ -14,14 +15,18 @@ const STABLE_FIRST_CHECK_DELAY: Duration = Duration::from_secs(10);
 const NIGHTLY_FIRST_CHECK_DELAY: Duration = Duration::from_secs(60);
 const NIGHTLY_CHECK_INTERVAL: Duration = Duration::from_secs(2 * 60 * 60);
 const BUSY_RETRY_DELAY: Duration = Duration::from_secs(5 * 60);
-const BUSY_MESSAGE: &str =
-    "Finish your recording, export, upload, import, or transcription task before updating Cap.";
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) enum UpdateStatus {
     #[default]
     Idle,
     Checking,
+    /// Only the debug update simulation waits here. A real check asks in a
+    /// dialog first, so a real update goes straight to `Downloading`.
+    #[cfg_attr(not(debug_assertions), allow(dead_code))]
+    Available {
+        version: Version,
+    },
     Downloading {
         version: Version,
         fraction: Option<f32>,
@@ -72,13 +77,68 @@ struct UpdateScheduler {
     manual_in_flight: bool,
     status: UpdateStatus,
     download_policy: UpdateDownloadPolicy,
-    simulation_version: Option<Version>,
     staged: Option<StagedUpdate>,
     download: Option<gpui::Task<()>>,
     download_epoch: u64,
+    restart_prompt: RestartPromptState,
 }
 
 impl Global for UpdateScheduler {}
+
+/// The ready update's restart prompt: one wait for busy work or one dialog at
+/// a time, however many times a restart is asked for.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum RestartPrompt {
+    #[default]
+    None,
+    Waiting(u64),
+    Showing,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RestartStep {
+    Ignore,
+    Wait(u64),
+    Show,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct RestartPromptState {
+    prompt: RestartPrompt,
+    wait_epoch: u64,
+}
+
+impl RestartPromptState {
+    /// A request while a wait is pending joins it; once Cap is idle it shows
+    /// the dialog straight away and the pending wait is dropped.
+    fn request(&mut self, busy: bool) -> RestartStep {
+        match (self.prompt, busy) {
+            (RestartPrompt::Showing, _) | (RestartPrompt::Waiting(_), true) => RestartStep::Ignore,
+            (RestartPrompt::None, true) => {
+                self.wait_epoch += 1;
+                self.prompt = RestartPrompt::Waiting(self.wait_epoch);
+                RestartStep::Wait(self.wait_epoch)
+            }
+            (RestartPrompt::None | RestartPrompt::Waiting(_), false) => {
+                self.prompt = RestartPrompt::Showing;
+                RestartStep::Show
+            }
+        }
+    }
+
+    /// Whether the wait that armed this timer is still the pending one.
+    fn wait_elapsed(&mut self, epoch: u64) -> bool {
+        if self.prompt != RestartPrompt::Waiting(epoch) {
+            return false;
+        }
+        self.prompt = RestartPrompt::None;
+        true
+    }
+
+    fn dialog_closed(&mut self) {
+        self.prompt = RestartPrompt::None;
+    }
+}
 
 fn qualifies(
     current: &Version,
@@ -159,6 +219,9 @@ pub(crate) fn work_in_flight(cx: &mut App) -> bool {
         || crate::app_windows::export_in_flight(cx)
         || crate::import::imports_in_flight(cx)
         || crate::transcription::work_in_flight()
+        || crate::recordings_overlay::work_in_flight(cx)
+        || crate::screenshot_card::work_in_flight(cx)
+        || crate::meetings::Meetings::try_global(cx).is_some_and(|m| m.read(cx).is_recording())
 }
 
 pub(crate) fn status(cx: &App) -> UpdateStatus {
@@ -189,24 +252,18 @@ pub(crate) fn check_manually(cx: &mut App) {
             prompt_restart(cx);
             return;
         }
-        UpdateStatus::Downloading {
-            version,
-            fraction: None,
-        } if cx
-            .try_global::<UpdateScheduler>()
-            .and_then(|scheduler| scheduler.simulation_version.as_ref())
-            == Some(&version) =>
-        {
+        UpdateStatus::Available { version } => {
             simulate_download(version, cx);
             return;
         }
         UpdateStatus::Downloading { version, .. } | UpdateStatus::Installing { version } => {
             cx.spawn(async move |_| {
                 crate::platform::activate_app();
-                crate::platform::alert_dialog(
-                    "Update Cap",
-                    &format!("Cap is already getting version {version} ready."),
-                );
+                crate::platform::alert_dialog_async(
+                    tr::dialog::update::title(),
+                    &tr::dialog::update::already_getting(version),
+                )
+                .await;
             })
             .detach();
             return;
@@ -236,7 +293,10 @@ pub(crate) fn update_channel_changed(channel: UpdateChannel, cx: &mut App) {
 fn channel_switch_drops_pending_package(status: &UpdateStatus) -> bool {
     matches!(
         status,
-        UpdateStatus::Checking | UpdateStatus::Downloading { .. } | UpdateStatus::Ready { .. }
+        UpdateStatus::Checking
+            | UpdateStatus::Available { .. }
+            | UpdateStatus::Downloading { .. }
+            | UpdateStatus::Ready { .. }
     )
 }
 
@@ -271,7 +331,11 @@ fn finish_manual_check(cx: &mut App, manual: bool) {
 fn busy_alert(cx: &mut App) {
     cx.spawn(async move |_| {
         crate::platform::activate_app();
-        crate::platform::alert_dialog("Cap is busy", BUSY_MESSAGE);
+        crate::platform::alert_dialog_async(
+            tr::dialog::update::busy_title(),
+            tr::dialog::update::busy(),
+        )
+        .await;
     })
     .detach();
 }
@@ -297,11 +361,9 @@ fn harness_update_version() -> Option<Version> {
 #[cfg(debug_assertions)]
 fn simulate_update(version: Version, cx: &mut App) {
     tracing::info!(%version, "CAP_GPUI_UPDATE_SIMULATION_VERSION: available");
-    cx.global_mut::<UpdateScheduler>().simulation_version = Some(version.clone());
     set_status(
-        UpdateStatus::Downloading {
+        UpdateStatus::Available {
             version: version.clone(),
-            fraction: None,
         },
         cx,
     );
@@ -326,7 +388,7 @@ fn simulate_update(version: Version, cx: &mut App) {
 
 #[cfg(debug_assertions)]
 fn simulate_download(version: Version, cx: &mut App) {
-    if !matches!(status(cx), UpdateStatus::Downloading { fraction: None, .. }) {
+    if !matches!(status(cx), UpdateStatus::Available { .. }) {
         return;
     }
     tracing::info!(%version, "CAP_GPUI_UPDATE_SIMULATION_VERSION: downloading");
@@ -371,10 +433,10 @@ pub(crate) fn schedule_startup_check(cx: &mut App) {
         manual_in_flight: false,
         status: UpdateStatus::Idle,
         download_policy: GeneralSettings::load().update_download_policy,
-        simulation_version: None,
         staged: None,
         download: None,
         download_epoch: 0,
+        restart_prompt: RestartPromptState::default(),
     });
 
     #[cfg(debug_assertions)]
@@ -392,8 +454,7 @@ pub(crate) fn schedule_startup_check(cx: &mut App) {
             .background_executor()
             .spawn(async { GeneralSettings::load().update_channel })
             .await;
-        let mut policy = cx
-            .update(|cx| cx.global::<UpdateScheduler>().download_policy);
+        let mut policy = cx.update(|cx| cx.global::<UpdateScheduler>().download_policy);
         let mut delay = if policy == UpdateDownloadPolicy::Never {
             None
         } else {
@@ -500,10 +561,11 @@ pub(crate) fn schedule_startup_check(cx: &mut App) {
                     cx.update(|cx| set_status(UpdateStatus::Idle, cx));
                     if manual {
                         crate::platform::activate_app();
-                        crate::platform::alert_dialog(
-                            "No Update Available",
-                            "You're already using the latest version of Cap.",
-                        );
+                        crate::platform::alert_dialog_async(
+                            tr::dialog::update::no_update_title(),
+                            tr::dialog::update::no_update(),
+                        )
+                        .await;
                         cx.update(|cx| finish_manual_check(cx, true));
                     }
                     continue;
@@ -513,10 +575,11 @@ pub(crate) fn schedule_startup_check(cx: &mut App) {
                     tracing::warn!("update check failed: {error}");
                     if manual {
                         crate::platform::activate_app();
-                        crate::platform::alert_dialog(
-                            "Update Cap",
-                            &format!("Couldn't check for updates: {error}"),
-                        );
+                        crate::platform::alert_dialog_async(
+                            tr::dialog::update::title(),
+                            &tr::dialog::update::check_failed(shown_reason(error)),
+                        )
+                        .await;
                         cx.update(|cx| finish_manual_check(cx, true));
                     }
                     continue;
@@ -544,9 +607,8 @@ pub(crate) fn schedule_startup_check(cx: &mut App) {
                 if let Either::Right((Err(_), _)) = select(timer, request).await {
                     return;
                 }
-                superseded = cx.update(|cx| {
-                    supersedes_held_prompt(&cx.global::<UpdateScheduler>().pending)
-                });
+                superseded =
+                    cx.update(|cx| supersedes_held_prompt(&cx.global::<UpdateScheduler>().pending));
                 if superseded {
                     break;
                 }
@@ -573,16 +635,14 @@ pub(crate) fn schedule_startup_check(cx: &mut App) {
             cx.update(|cx| set_status(UpdateStatus::Idle, cx));
 
             crate::platform::activate_app();
-            let accepted = crate::platform::confirm_dialog(
-                "Update Cap",
-                &format!(
-                    "Version {} of Cap is available. Cap will download it in the background and let you know when it's ready to install.",
-                    release.version
-                ),
-                "Download",
-                "Not Now",
+            let accepted = crate::platform::confirm_dialog_async(
+                tr::dialog::update::title(),
+                &tr::dialog::update::available(&release.version),
+                tr::dialog::update::download(),
+                tr::dialog::update::not_now(),
                 false,
-            );
+            )
+            .await;
             cx.update(|cx| finish_manual_check(cx, manual));
             if accepted {
                 cx.update(|cx| start_download(release, cx));
@@ -602,13 +662,23 @@ pub(crate) fn update_download_policy_changed(policy: UpdateDownloadPolicy, cx: &
     let _ = cx.global::<UpdateScheduler>().wake.try_send(());
 }
 
+/// Linux explains why a package cannot update itself in English where the
+/// reason is made (it is logged); the dialog shows it in the app's language.
+fn shown_reason(reason: String) -> String {
+    if cfg!(target_os = "linux") {
+        crate::i18n::messages::localize(&reason)
+    } else {
+        reason
+    }
+}
+
 fn start_download(release: Release, cx: &mut App) {
     let kind = match installer::update_platform()
         .and_then(|platform| ArtifactKind::for_platform(&platform))
     {
         Ok(kind) => kind,
         Err(error) => {
-            update_failed(&error, cx);
+            update_failed(&shown_reason(error), cx);
             return;
         }
     };
@@ -680,7 +750,7 @@ fn start_download(release: Release, cx: &mut App) {
                 }
                 Err(error) => {
                     tracing::warn!(%version, "update download failed: {error}");
-                    update_failed(&format!("Couldn't download version {version}: {error}"), cx);
+                    update_failed(&tr::dialog::update::download_failed(&version, error), cx);
                 }
             }
         });
@@ -690,11 +760,16 @@ fn start_download(release: Release, cx: &mut App) {
 
 fn update_failed(message: &str, cx: &mut App) {
     set_status(UpdateStatus::Idle, cx);
-    let message =
-        format!("{message}\n\nYou can always download the latest version from cap.so/download.");
+    // The alert is modal and brings Cap forward, so it never interrupts a
+    // recording or a meeting; the next scheduled check tries again.
+    if work_in_flight(cx) {
+        tracing::warn!("update failed while Cap was busy; not interrupting: {message}");
+        return;
+    }
+    let message = tr::dialog::update::failed(message);
     cx.spawn(async move |_| {
         crate::platform::activate_app();
-        crate::platform::alert_dialog("Update Cap", &message);
+        crate::platform::alert_dialog_async(tr::dialog::update::title(), &message).await;
     })
     .detach();
 }
@@ -704,29 +779,66 @@ fn prompt_restart(cx: &mut App) {
     else {
         return;
     };
-    if work_in_flight(cx) {
-        tracing::info!(%version, "update ready; waiting for in-flight work before prompting");
-        cx.spawn(async move |cx| {
-            cx.background_executor().timer(BUSY_RETRY_DELAY).await;
-            cx.update(prompt_restart);
-        })
-        .detach();
-        return;
-    }
-
-    cx.spawn(async move |cx| {
-        crate::platform::activate_app();
-        if crate::platform::confirm_dialog(
-            "Update Cap",
-            &format!("Cap {version} is ready. Restart Cap to finish updating."),
-            "Restart Now",
-            "Later",
-            false,
-        ) {
-            cx.update(install_and_relaunch);
+    let busy = work_in_flight(cx);
+    match cx
+        .global_mut::<UpdateScheduler>()
+        .restart_prompt
+        .request(busy)
+    {
+        RestartStep::Ignore => {}
+        RestartStep::Wait(epoch) => {
+            tracing::info!(%version, "update ready; waiting for in-flight work before prompting");
+            cx.spawn(async move |cx| {
+                cx.background_executor().timer(BUSY_RETRY_DELAY).await;
+                cx.update(|cx| {
+                    if cx
+                        .global_mut::<UpdateScheduler>()
+                        .restart_prompt
+                        .wait_elapsed(epoch)
+                    {
+                        prompt_restart(cx);
+                    }
+                });
+            })
+            .detach();
         }
-    })
-    .detach();
+        RestartStep::Show => {
+            cx.spawn(async move |cx| {
+                crate::platform::activate_app();
+                let accepted = crate::platform::confirm_dialog_async(
+                    tr::dialog::update::title(),
+                    &tr::dialog::update::ready(&version),
+                    tr::dialog::update::restart_now(),
+                    tr::dialog::update::later(),
+                    false,
+                )
+                .await;
+                cx.update(|cx| {
+                    cx.global_mut::<UpdateScheduler>()
+                        .restart_prompt
+                        .dialog_closed();
+                    if !accepted {
+                        return;
+                    }
+                    // Linux keeps Cap usable while this dialog is open, so another version can be ready
+                    // by the time it is answered. Install only the version the dialog named.
+                    if restart_installs(&version, &status(cx)) {
+                        install_and_relaunch(cx);
+                    } else {
+                        prompt_restart(cx);
+                    }
+                });
+            })
+            .detach();
+        }
+    }
+}
+
+fn restart_installs(named: &Version, status: &UpdateStatus) -> bool {
+    matches!(
+        status,
+        UpdateStatus::Ready { version } | UpdateStatus::Installed { version, .. } if version == named
+    )
 }
 
 pub(crate) fn install_and_relaunch(cx: &mut App) {
@@ -746,7 +858,7 @@ pub(crate) fn install_and_relaunch(cx: &mut App) {
     }
     if let Err(error) = crate::app_windows::flush_pending_editor_saves(cx) {
         cx.spawn(async move |_| {
-            crate::platform::alert_dialog("Cap is still open", &error);
+            crate::platform::alert_dialog_async(tr::dialog::quit::still_open(), &error).await;
         })
         .detach();
         return;
@@ -786,12 +898,15 @@ pub(crate) fn install_and_relaunch(cx: &mut App) {
             Ok(Some(executable)) => restart_after_install(version, executable, cx),
             Ok(None) => {
                 tracing::info!(%version, "update installer started; quitting");
-                crate::menus::quit(cx);
+                crate::menus::quit(crate::menus::QuitSource::UpdateInstaller, cx);
             }
             Err(error) => {
                 tracing::error!(%version, "update install failed: {error}");
                 cx.global_mut::<UpdateScheduler>().staged = None;
-                update_failed(&format!("Couldn't install version {version}: {error}"), cx);
+                update_failed(
+                    &tr::dialog::update::install_failed(&version, shown_reason(error)),
+                    cx,
+                );
             }
         });
     })
@@ -829,7 +944,7 @@ fn relaunch_into(version: &Version, executable: &std::path::Path, cx: &mut App) 
     tracing::info!(%version, "update installed; relaunching");
     if let Err(error) = crate::permissions::relaunch_executable(executable, cx) {
         tracing::error!(%error, "could not relaunch after updating");
-        crate::menus::quit(cx);
+        crate::menus::quit(crate::menus::QuitSource::UpdateRelaunchFailed, cx);
     }
 }
 
@@ -905,6 +1020,55 @@ mod tests {
             signature: "c2ln".to_string(),
             notes: None,
         }
+    }
+
+    #[test]
+    fn a_restart_answer_installs_only_the_version_it_named() {
+        let named = version("0.7.1");
+        assert!(restart_installs(
+            &named,
+            &UpdateStatus::Ready {
+                version: version("0.7.1")
+            }
+        ));
+        assert!(!restart_installs(
+            &named,
+            &UpdateStatus::Ready {
+                version: version("0.7.2")
+            }
+        ));
+        assert!(!restart_installs(&named, &UpdateStatus::Idle));
+        assert!(!restart_installs(
+            &named,
+            &UpdateStatus::Downloading {
+                version: version("0.7.2"),
+                fraction: None
+            }
+        ));
+    }
+
+    #[test]
+    fn restart_requests_share_one_wait_and_one_dialog() {
+        let mut state = RestartPromptState::default();
+        assert_eq!(state.request(true), RestartStep::Wait(1));
+        assert_eq!(state.request(true), RestartStep::Ignore);
+        assert_eq!(state.request(true), RestartStep::Ignore);
+
+        assert_eq!(state.request(false), RestartStep::Show);
+        assert_eq!(state.request(false), RestartStep::Ignore);
+        assert_eq!(state.request(true), RestartStep::Ignore);
+        state.dialog_closed();
+
+        // The first wait's timer fires after its prompt was already shown.
+        assert!(!state.wait_elapsed(1));
+        assert_eq!(state.prompt, RestartPrompt::None);
+
+        assert_eq!(state.request(true), RestartStep::Wait(2));
+        assert!(!state.wait_elapsed(1));
+        assert_eq!(state.prompt, RestartPrompt::Waiting(2));
+        assert!(state.wait_elapsed(2));
+        assert_eq!(state.prompt, RestartPrompt::None);
+        assert!(!state.wait_elapsed(2));
     }
 
     #[test]

@@ -134,18 +134,74 @@ unsafe fn dxc_create_instance<T: DxcObj>(
     result__.ok_or(crate::DeviceError::Unexpected)
 }
 
-// Destructor order should be fine since _dxil and _dxc don't rely on each other.
 pub(super) struct DxcContainer {
     pub(super) max_shader_model: wgt::DxcShaderModel,
+    libraries: DxcLibraries,
+}
+
+enum DxcLibraries {
+    Dynamic {
+        dxc: DxcLib,
+        dxil: DxcLib,
+    },
+    #[cfg(static_dxc)]
+    Static,
+}
+
+// Devices share libraries across pipeline workers. DXC objects must stay on their creating thread.
+// https://github.com/microsoft/DirectXShaderCompiler/wiki/Using-dxc.exe-and-dxcompiler.dll#dxcompiler-dll-interface
+const _: fn() = || {
+    fn assert_send_sync<T: Send + Sync>() {}
+    assert_send_sync::<DxcContainer>();
+};
+
+struct DxcObjects {
     compiler: Dxc::IDxcCompiler3,
     utils: Dxc::IDxcUtils,
     validator: Option<Dxc::IDxcValidator>,
-    // Has to be held onto for the lifetime of the device otherwise shaders will fail to compile.
-    // Only needed when using dynamic linking.
-    _dxc: Option<DxcLib>,
-    // Also Has to be held onto for the lifetime of the device otherwise shaders will fail to validate.
-    // Only needed when using dynamic linking.
-    _dxil: Option<DxcLib>,
+}
+
+impl DxcContainer {
+    fn new(
+        max_shader_model: wgt::DxcShaderModel,
+        libraries: DxcLibraries,
+    ) -> Result<Self, crate::DeviceError> {
+        let container = Self {
+            max_shader_model,
+            libraries,
+        };
+        container.create_objects()?;
+        Ok(container)
+    }
+
+    fn create_objects(&self) -> Result<DxcObjects, crate::DeviceError> {
+        match &self.libraries {
+            DxcLibraries::Dynamic { dxc, dxil } => Ok(DxcObjects {
+                compiler: dxc.create_instance()?,
+                utils: dxc.create_instance()?,
+                validator: Some(dxil.create_instance()?),
+            }),
+            #[cfg(static_dxc)]
+            DxcLibraries::Static => {
+                fn create<T: DxcObj>() -> Result<T, crate::DeviceError> {
+                    unsafe {
+                        dxc_create_instance(|clsid, iid, ppv| {
+                            windows_core::HRESULT(mach_dxcompiler_rs::DxcCreateInstance(
+                                clsid.cast(),
+                                iid.cast(),
+                                ppv,
+                            ))
+                        })
+                    }
+                }
+                Ok(DxcObjects {
+                    compiler: create()?,
+                    utils: create()?,
+                    validator: None,
+                })
+            }
+        }
+    }
 }
 
 #[derive(Debug, Error)]
@@ -167,49 +223,17 @@ pub(super) fn get_dynamic_dxc_container(
     let dxil = DxcLib::new_dynamic(dxil_path)
         .map_err(|e| GetDynamicDXCContainerError::FailedToLoad("dxil.dll", e))?;
 
-    let compiler = dxc.create_instance::<Dxc::IDxcCompiler3>()?;
-    let utils = dxc.create_instance::<Dxc::IDxcUtils>()?;
-    let validator = dxil.create_instance::<Dxc::IDxcValidator>()?;
-
-    Ok(DxcContainer {
+    Ok(DxcContainer::new(
         max_shader_model,
-        compiler,
-        utils,
-        validator: Some(validator),
-        _dxc: Some(dxc),
-        _dxil: Some(dxil),
-    })
+        DxcLibraries::Dynamic { dxc, dxil },
+    )?)
 }
 
 /// Creates a [`DxcContainer`] that delegates to the statically-linked version of DXC.
 pub(super) fn get_static_dxc_container() -> Result<DxcContainer, crate::DeviceError> {
     #[cfg(static_dxc)]
     {
-        unsafe {
-            let compiler = dxc_create_instance::<Dxc::IDxcCompiler3>(|clsid, iid, ppv| {
-                windows_core::HRESULT(mach_dxcompiler_rs::DxcCreateInstance(
-                    clsid.cast(),
-                    iid.cast(),
-                    ppv,
-                ))
-            })?;
-            let utils = dxc_create_instance::<Dxc::IDxcUtils>(|clsid, iid, ppv| {
-                windows_core::HRESULT(mach_dxcompiler_rs::DxcCreateInstance(
-                    clsid.cast(),
-                    iid.cast(),
-                    ppv,
-                ))
-            })?;
-
-            Ok(DxcContainer {
-                max_shader_model: wgt::DxcShaderModel::V6_7,
-                compiler,
-                utils,
-                validator: None,
-                _dxc: None,
-                _dxil: None,
-            })
-        }
+        DxcContainer::new(wgt::DxcShaderModel::V6_7, DxcLibraries::Static)
     }
     #[cfg(not(static_dxc))]
     {
@@ -286,7 +310,8 @@ pub(super) fn compile_dxc(
         Dxc::DXC_ARG_ENABLE_STRICTNESS,
     ]);
 
-    if dxc_container.validator.is_some() {
+    let objects = dxc_container.create_objects()?;
+    if objects.validator.is_some() {
         compile_args.push(Dxc::DXC_ARG_SKIP_VALIDATION); // Disable implicit validation to work around bugs when dxil.dll isn't in the local directory.)
     }
 
@@ -310,12 +335,9 @@ pub(super) fn compile_dxc(
         Encoding: Dxc::DXC_CP_UTF8.0,
     };
 
-    let compile_res: Dxc::IDxcResult = unsafe {
-        dxc_container
-            .compiler
-            .Compile(&buffer, Some(&compile_args), None)
-    }
-    .into_device_result("Compile")?;
+    let compile_res: Dxc::IDxcResult =
+        unsafe { objects.compiler.Compile(&buffer, Some(&compile_args), None) }
+            .into_device_result("Compile")?;
 
     drop(compile_args);
     drop(source_name);
@@ -335,7 +357,7 @@ pub(super) fn compile_dxc(
 
     let blob = get_output::<Dxc::IDxcBlob>(&compile_res, Dxc::DXC_OUT_OBJECT)?;
 
-    if let Some(validator) = &dxc_container.validator {
+    if let Some(validator) = &objects.validator {
         let err_blob = {
             let res = unsafe { validator.Validate(&blob, Dxc::DxcValidatorFlags_InPlaceEdit) }
                 .into_device_result("Validate")?;
@@ -345,7 +367,7 @@ pub(super) fn compile_dxc(
 
         let size = unsafe { err_blob.GetBufferSize() };
         if size != 0 {
-            let err_blob = unsafe { dxc_container.utils.GetBlobAsUtf8(&err_blob) }
+            let err_blob = unsafe { objects.utils.GetBlobAsUtf8(&err_blob) }
                 .into_device_result("GetBlobAsUtf8")?;
             let err = as_err_str(&err_blob)?;
             return Err(crate::PipelineError::Linkage(

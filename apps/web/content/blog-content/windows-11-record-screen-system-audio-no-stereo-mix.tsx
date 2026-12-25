@@ -3,6 +3,9 @@ export const recordScreenWindowsContent = {
 	title: "Record Screen + System Audio on Windows 11 (No Stereo Mix)",
 	description:
 		"Learn how to record your screen with crisp internal audio on Windows 11—without Stereo Mix. Capture mic + system sound together using Cap. Step-by-step setup, fixes, and FAQs.",
+	seoTitle: "How to record screen and system audio on Windows 11 | Cap",
+	seoDescription:
+		"Record your Windows 11 screen with internal system audio and your microphone in Cap, the open source screen recorder with a free plan.",
 	publishedAt: "2025-09-17",
 	category: "Tutorials",
 	author: "Cap Team",
@@ -74,6 +77,7 @@ export const recordScreenWindowsContent = {
               <li>Click "Start Recording"</li>
             </ol>
             <p><strong>Pro Tip:</strong> Cap captures both audio sources on separate tracks so you can adjust levels independently in the editor.</p>
+            <p>To record a Microsoft Teams call, follow our guide to <a href="/blog/how-to-record-a-teams-meeting">recording a Teams meeting</a>.</p>
           `,
 				},
 			],
@@ -191,7 +195,7 @@ export const recordScreenWindowsContent = {
 	relatedLinks: [
 		{
 			text: "Record Screen Mac System Audio",
-			url: "/record-screen-mac-system-audio",
+			url: "/blog/record-screen-mac-system-audio",
 		},
 		{
 			text: "Video Trimmer Tool",
@@ -199,7 +203,7 @@ export const recordScreenWindowsContent = {
 		},
 		{
 			text: "Speed Controller Tool",
-			url: "/tools/speed",
+			url: "/tools/video-speed-controller",
 		},
 	],
 };

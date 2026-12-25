@@ -36,13 +36,15 @@ use std::{
     sync::{Arc, Mutex},
 };
 
+use cap_rendering::keycaps::{self, KeycapStyle};
+
 mod playback_follow;
 
 pub use playback_follow::PlaybackFollow;
 
 use cap_project::{
     CaptionTrackSegment, MaskKind, OverlayTrack, OverlayTrackKind, ProjectConfiguration, SceneMode,
-    TextLayout, TimelineConfiguration, ZoomMode,
+    ShapeKind, TextLayout, TimelineConfiguration, ZoomMode,
 };
 use gpui::{
     AnyElement, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement, Pixels,
@@ -50,7 +52,8 @@ use gpui::{
 };
 
 use crate::{
-    editor_edits::{Selection, clip_is_muted},
+    editor_edits::{Selection, TrackSegmentOps, clip_is_muted},
+    i18n::tr,
     theme::Theme,
 };
 
@@ -66,7 +69,7 @@ pub const TIMELINE_PADDING: f32 = 11.;
 pub const TIMELINE_TOP_PADDING: f32 = 9.;
 pub const TIMELINE_BOTTOM_PADDING: f32 = 11.;
 pub const TRACK_GUTTER_GAP: f32 = 8.;
-pub const TRACK_GUTTER: f32 = 104.;
+pub const TRACK_GUTTER: f32 = 136.;
 pub const TRACK_ICON_WIDTH: f32 = TRACK_GUTTER - TRACK_GUTTER_GAP;
 pub const TIMELINE_HEADER_HEIGHT: f32 = 26.;
 /// The playhead hangs from the ruler's baseline, which is the header's bottom
@@ -83,8 +86,9 @@ pub const TIMELINE_SLOT_PADDING: f32 = 8.;
 /// the timeline is computed over a column four pixels narrower than the ruler's.
 pub const SCROLL_BODY_PADDING_RIGHT: f32 = 4.;
 
-pub const TRACK_HEIGHT: f32 = 44.;
-pub const TRACK_ROW_GAP: f32 = 6.;
+pub const TRACK_HEIGHT: f32 = 48.;
+pub(crate) const CLIP_GRAB_STRIP_HEIGHT: f32 = 16.;
+pub const TRACK_ROW_GAP: f32 = 8.;
 /// The radius of the band a row draws across its gutter and lane.
 pub const TRACK_BAND_RADIUS: f32 = 8.;
 /// The gap between the ruler's baseline and the first track row. It is not the
@@ -115,13 +119,17 @@ pub fn hug_height(rows: usize) -> f32 {
 const RULER_MAJOR_TICK: f32 = 8.;
 const RULER_MINOR_TICK: f32 = 5.;
 /// The gutter cell: a 22px tile at 4px of left padding, then the label.
-const TRACK_TILE_SIZE: f32 = 22.;
+const TRACK_TILE_SIZE: f32 = 26.;
+/// Room kept right of the label for the lane's delete button, which sits
+/// 24px in from the gutter's edge, so a label never runs under it.
+const TRACK_DELETE_CLEARANCE: f32 = 28.;
 const TRACK_TILE_INSET: f32 = 4.;
+/// How far a paused hold's well sits in from the clip's edges and its own.
+const HOLD_INSET_X: f32 = 3.;
+const HOLD_INSET_Y: f32 = 6.;
 /// The segment's radius, its left accent bar and the content inset that clears
 /// it (`0 10px 0 13px`).
-const SEGMENT_RADIUS: f32 = 8.;
-const SEGMENT_ACCENT_BAR: f32 = 3.;
-const SEGMENT_PADDING_LEFT: f32 = 13.;
+const SEGMENT_RADIUS: f32 = 10.;
 const SEGMENT_PADDING_RIGHT: f32 = 10.;
 /// The selected 3D shot's pose dots: 6px, 5px inside each edge, so the resize
 /// handles still own the outer pixels.
@@ -137,7 +145,9 @@ const SEGMENT_RENDER_PADDING: f64 = 2.;
 /// `MAX_TIMELINE_MARKINGS` (`TL/context.ts:11`).
 const MAX_TIMELINE_MARKINGS: f64 = 20.;
 /// `TIMELINE_MARKING_RESOLUTIONS` (`TL/context.ts:12`).
-const TIMELINE_MARKING_RESOLUTIONS: [f64; 6] = [0.5, 1.0, 2.5, 5.0, 10.0, 30.0];
+const TIMELINE_MARKING_RESOLUTIONS: [f64; 13] = [
+    0.5, 1.0, 2.5, 5.0, 10.0, 30.0, 60.0, 120.0, 300.0, 600.0, 900.0, 1800.0, 3600.0,
+];
 
 /// `SEGMENT_LABEL_FULL_PX` / `SEGMENT_LABEL_COMPACT_PX` (`TL/Track.tsx:140-141`),
 /// and the glyph tier's own floor (`TL/Track.tsx:214`).
@@ -165,7 +175,6 @@ pub fn new_segment_min_duration(secs_per_pixel: f64) -> f64 {
 const MINIMAP_MIN_CHIP_WIDTH: f32 = 20.;
 pub const MINIMAP_HEIGHT: f32 = 10.;
 pub const MINIMAP_BAR_HEIGHT: f32 = 4.;
-pub const MINIMAP_MAX_WIDTH: f32 = 78.;
 
 /// The edge fade (`TL/index.tsx:1103-1106`).
 
@@ -173,39 +182,97 @@ pub const MINIMAP_MAX_WIDTH: f32 = 78.;
 // Colours
 // ---------------------------------------------------------------------------
 
-/// The single source of truth for track colour is eleven CSS custom properties
-/// with one definition each -- not per-appearance values -- so they are literal
-/// in both themes exactly as they are there
-/// (`apps/desktop/src/styles/theme.css`).
 pub mod track_color {
-    pub const CLIP: u32 = 0x3b82f6;
-    pub const ZOOM: u32 = 0x64748b;
-    pub const CAPTION: u32 = 0x0ea5e9;
-    pub const KEYBOARD: u32 = 0xf97316;
-    pub const STYLE: u32 = 0xec4899;
-    pub const IMAGE: u32 = 0xf59e0b;
-    pub const TEXT: u32 = 0x14b8a6;
-    pub const MASK: u32 = 0xef4444;
-    pub const SCENE: u32 = 0x8b5cf6;
-    pub const AUDIO: u32 = 0x22c55e;
-    pub const THREE_D: u32 = 0x6366f1;
+    pub const CLIP: u32 = 0x3065c8;
+    pub const ZOOM: u32 = 0x6c50de;
+    pub const CAPTION: u32 = 0x0a6ea9;
+    pub const KEYBOARD: u32 = 0xb44b0b;
+    pub const STYLE: u32 = 0xa33fba;
+    pub const IMAGE: u32 = 0x945c07;
+    pub const TEXT: u32 = 0x0e7768;
+    pub const MASK: u32 = 0xc63838;
+    pub const SHAPE: u32 = 0x5a6787;
+    pub const SCENE: u32 = 0x5e6f12;
+    pub const AUDIO: u32 = 0x1b7940;
+    pub const THREE_D: u32 = 0xbe3b69;
+    pub const MUTED: u32 = 0x5f606a;
 }
 
 /// A muted clip keeps the clip lane's shape but drops its hue, so it reads as
 /// the row's own disabled state rather than as a different track.
-fn muted_clip_color(theme: &Theme) -> Hsla {
-    Hsla::from(theme.editor.text_3)
+fn muted_clip_color(_theme: &Theme) -> Hsla {
+    gpui::rgb(track_color::MUTED).into()
 }
 
 /// The `EditorPalette` mixers work in `Rgba`, which is what the `--ed-*`
 /// tokens are; every track colour in this file is an `Hsla`.
-fn seg_fill(theme: &Theme, color: Hsla, selected: bool) -> Hsla {
-    let color = gpui::Rgba::from(color);
-    if selected {
-        theme.editor.seg_fill_selected(color).into()
-    } else {
-        theme.editor.seg_fill(color).into()
-    }
+fn seg_fill(theme: &Theme, color: Hsla) -> Hsla {
+    theme.editor.seg_fill(gpui::Rgba::from(color)).into()
+}
+
+fn seg_fill_sheen(theme: &Theme, color: Hsla) -> gpui::Background {
+    let (top, bottom) = theme.editor.seg_gradient(gpui::Rgba::from(color));
+    gpui::linear_gradient(
+        180.,
+        gpui::linear_color_stop(top, 0.),
+        gpui::linear_color_stop(bottom, 1.),
+    )
+}
+
+fn seg_gloss() -> Vec<gpui::BoxShadow> {
+    vec![
+        gpui::BoxShadow {
+            color: gpui::hsla(0., 0., 1., 0.2),
+            offset: gpui::point(px(0.), px(1.)),
+            blur_radius: px(0.),
+            spread_radius: px(0.),
+            inset: true,
+        },
+        gpui::BoxShadow {
+            color: gpui::hsla(0., 0., 1., 0.1),
+            offset: gpui::point(px(0.), px(-10.)),
+            blur_radius: px(14.),
+            spread_radius: px(-6.),
+            inset: true,
+        },
+        gpui::BoxShadow {
+            color: gpui::hsla(0., 0., 1., 0.12),
+            offset: gpui::point(px(0.), px(0.)),
+            blur_radius: px(0.),
+            spread_radius: px(1.),
+            inset: true,
+        },
+    ]
+}
+
+/// The segment's own colour glowing under it: soft on hover, fuller once
+/// selected, so selection reads as lit rather than boxed in. Drawn by
+/// [`render_segment_glows`] under every row, so it spreads freely.
+fn seg_glow(color: Hsla, dark: bool, selected: bool) -> Vec<gpui::BoxShadow> {
+    let alpha = match (dark, selected) {
+        (true, true) => 0.42,
+        (false, true) => 0.32,
+        (true, false) => 0.3,
+        (false, false) => 0.22,
+    };
+    // A tight glow that hugs the segment, then a faint wide one that lights
+    // the lane around it.
+    vec![
+        gpui::BoxShadow {
+            color: color.opacity(alpha),
+            offset: gpui::point(px(0.), px(2.)),
+            blur_radius: px(if selected { 12. } else { 10. }),
+            spread_radius: px(if selected { -1. } else { -2. }),
+            inset: false,
+        },
+        gpui::BoxShadow {
+            color: color.opacity(alpha * 0.35),
+            offset: gpui::point(px(0.), px(3.)),
+            blur_radius: px(22.),
+            spread_radius: px(0.),
+            inset: false,
+        },
+    ]
 }
 
 fn seg_border(theme: &Theme, color: Hsla, extra_alpha: f32) -> Hsla {
@@ -242,7 +309,7 @@ fn with_alpha(color: Hsla, alpha: f32) -> Hsla {
 
 /// Times read as columns of digits, so every one of them is set in the font's
 /// tabular figures.
-fn tabular_numerals() -> gpui::FontFeatures {
+pub(crate) fn tabular_numerals() -> gpui::FontFeatures {
     gpui::FontFeatures(Arc::new(vec![("tnum".to_string(), 1)]))
 }
 
@@ -252,9 +319,8 @@ fn tabular_numerals() -> gpui::FontFeatures {
 
 /// `MAX_ZOOM_IN = 3` seconds visible (`ED/context.ts:184`).
 pub const MAX_ZOOM_IN: f64 = 3.;
-/// `zoomOutLimit() = Math.min(totalDuration(), 60 * 10)` (`ED/context.ts:1387`).
 pub fn zoom_out_limit(total_duration: f64) -> f64 {
-    total_duration.min(600.)
+    total_duration
 }
 
 /// The timeline's viewport: how many seconds are visible, and which second is
@@ -336,24 +402,39 @@ impl Transform {
         self.set_position(new_position, total_duration);
     }
 
-    /// The transport slider's value: `min(max(1 - zoom / zoomOutLimit, 0), 1)`
-    /// (`Player.tsx:450-457`). Fully left is fully zoomed out.
+    /// Logarithmic: on a long recording a linear slider puts every useful
+    /// zoom level in its last few pixels.
     pub fn slider_fraction(&self, total_duration: f64) -> f32 {
         let limit = zoom_out_limit(total_duration);
-        if limit <= 0. {
+        if limit <= MAX_ZOOM_IN || self.zoom <= 0. {
             return 0.;
         }
-        ((1. - self.zoom / limit).clamp(0., 1.)) as f32
+        ((limit / self.zoom).ln() / (limit / MAX_ZOOM_IN).ln()).clamp(0., 1.) as f32
     }
 
-    /// The inverse: `updateZoom((1 - v) * zoomOutLimit(), playbackTime)`
-    /// (`Player.tsx:458-463`).
     pub fn apply_slider(&mut self, fraction: f32, origin: f64, total_duration: f64) {
-        self.update_zoom(
-            (1. - fraction as f64) * zoom_out_limit(total_duration),
-            origin,
-            total_duration,
-        );
+        let limit = zoom_out_limit(total_duration);
+        let zoom = if limit <= MAX_ZOOM_IN {
+            limit
+        } else {
+            limit * (MAX_ZOOM_IN / limit).powf(f64::from(fraction.clamp(0., 1.)))
+        };
+        self.update_zoom(zoom, origin, total_duration);
+    }
+
+    pub fn fit_all(total_duration: f64) -> Self {
+        let mut transform = Self::initial(total_duration);
+        transform.set_position(0., total_duration);
+        transform
+    }
+
+    pub fn fit_range(start: f64, end: f64, total_duration: f64) -> Self {
+        let (start, end) = (start.min(end), start.max(end));
+        let span = (end - start).max(MAX_ZOOM_IN);
+        let mut transform = Self::initial(total_duration);
+        transform.update_zoom(span * 1.1, start, total_duration);
+        transform.set_position(start - span * 0.05, total_duration);
+        transform
     }
 
     /// The on-mount clamp: a project whose whole duration fits in fewer than
@@ -459,16 +540,13 @@ pub fn preview_time_from_x(x: f32, viewport_width: f32, transform: Transform) ->
     })
 }
 
-/// `markingResolution` (`TL/context.ts:50-55`): the first of
-/// `[0.5, 1, 2.5, 5, 10, 30]` whose `zoom / r <= MAX_TIMELINE_MARKINGS (20)`,
-/// else 30.
 pub fn marking_resolution(zoom: f64) -> f64 {
     for candidate in TIMELINE_MARKING_RESOLUTIONS {
         if zoom / candidate <= MAX_TIMELINE_MARKINGS {
             return candidate;
         }
     }
-    30.0
+    TIMELINE_MARKING_RESOLUTIONS[TIMELINE_MARKING_RESOLUTIONS.len() - 1]
 }
 
 /// `formatTime` (`routes/editor/utils.ts:1-13`) -- `M:SS`, which is both the
@@ -815,6 +893,69 @@ fn translated_path(
 pub enum WaveformTrack {
     Mic,
     System,
+    Imported(usize),
+}
+
+/// An imported audio file's 10 Hz peak table, built from the samples playback
+/// already decoded. `peaks[0]` starts at source frame `source_start`, and the
+/// table is good for the 48 kHz frame range `source_start..source_end`, the
+/// span that decode covers.
+#[derive(Debug, Clone)]
+pub struct ImportedWaveform {
+    pub peaks: Arc<Vec<f32>>,
+    pub source_start: usize,
+    pub source_end: usize,
+}
+
+impl ImportedWaveform {
+    pub fn from_audio(audio: &cap_audio::AudioData) -> Self {
+        Self {
+            peaks: Arc::new(waveform_peaks(&[audio.samples()], audio.channels())),
+            source_start: audio.source_start_sample(),
+            source_end: audio.covered_source_end_sample(),
+        }
+    }
+
+    fn overlapping(windows: &[Self], trim_start: f64, duration: f64) -> &[Self] {
+        let frame =
+            (trim_start.max(0.) * f64::from(cap_audio::AudioData::SAMPLE_RATE)).round() as usize;
+        let index = windows.partition_point(|window| window.source_end <= frame);
+        let end = frame.saturating_add(
+            (duration * f64::from(cap_audio::AudioData::SAMPLE_RATE)).round() as usize,
+        );
+        let remaining = &windows[index..];
+        &remaining[..remaining.partition_point(|window| window.source_start < end)]
+    }
+
+    fn sources(
+        windows: &[Self],
+        index: usize,
+        trim_start: f64,
+        duration: f64,
+        scale: f64,
+    ) -> Vec<WaveformSource> {
+        Self::overlapping(windows, trim_start, duration)
+            .iter()
+            .filter(|waveform| !waveform.peaks.is_empty())
+            .map(|waveform| WaveformSource {
+                slot: (index, WaveformTrack::Imported(waveform.source_start)),
+                peaks: waveform.peaks.clone(),
+                scale,
+                source_start: waveform.source_origin(trim_start),
+                timescale: 1.,
+            })
+            .collect()
+    }
+
+    pub fn covers(&self, (start, end): (usize, usize)) -> bool {
+        start >= self.source_start && end <= self.source_end
+    }
+
+    /// The [`WaveformGeometry::source_start`] for a segment trimmed to
+    /// `trim_start`: the table's own index 0 is `source_start`, not source 0.
+    fn source_origin(&self, trim_start: f64) -> f64 {
+        trim_start - self.source_start as f64 / f64::from(cap_audio::AudioData::SAMPLE_RATE)
+    }
 }
 
 /// Shared by every clone of the model, so a drag preview reuses the committed
@@ -921,10 +1062,15 @@ pub fn waveform_sample_count(canvas_width: f64) -> usize {
     ((canvas_width * WAVEFORM_SAMPLES_PER_PIXEL).ceil() as usize).min(MAX_WAVEFORM_SAMPLES)
 }
 
-/// Both waveforms are the lane's own colour at 55 %: over a tinted segment a
-/// white or orange fill (`TL/ClipTrack.tsx:293-302`) has nothing to sit on.
+/// A deep shade of the track colour: it sits on the lit bottom of the fill,
+/// so a darker shape reads as the sound's outline where a pale one washed
+/// the segment out.
 pub fn waveform_color(color: Hsla) -> Hsla {
-    with_alpha(color, 0.55)
+    Hsla {
+        l: color.l * 0.5,
+        a: 0.6,
+        ..color
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -940,6 +1086,7 @@ pub enum TrackKind {
     Caption,
     Keyboard,
     Text,
+    Shape,
     Mask,
     Audio,
     Zoom,
@@ -948,22 +1095,30 @@ pub enum TrackKind {
 }
 
 impl TrackKind {
+    pub fn can_extend_timeline(self) -> bool {
+        matches!(
+            self,
+            Self::Style | Self::Image | Self::Audio | Self::Text | Self::Shape | Self::Mask
+        )
+    }
+
     /// `trackDefinitions` (`TL/index.tsx:89-144`) and `trackIcons` (`:70-80`).
     pub fn label(self) -> &'static str {
         match self {
             // The clip row's gutter label is "Video", not the definition's
             // "Clip" (`TL/index.tsx:1334`).
-            Self::Clip => "Video",
-            Self::Style => "Style",
-            Self::Image => "Image",
-            Self::Caption => "Captions",
-            Self::Keyboard => "Keyboard",
-            Self::Text => "Text",
-            Self::Mask => "Mask",
-            Self::Audio => "Audio",
-            Self::Zoom => "Zoom",
+            Self::Clip => tr::editor::timeline::track::video(),
+            Self::Style => tr::editor::timeline::track::style(),
+            Self::Image => tr::editor::timeline::track::image(),
+            Self::Caption => tr::editor::timeline::track::captions(),
+            Self::Keyboard => tr::editor::timeline::track::keyboard(),
+            Self::Text => tr::editor::timeline::track::text_track(),
+            Self::Shape => tr::editor::timeline::track::shape(),
+            Self::Mask => tr::editor::timeline::track::mask(),
+            Self::Audio => tr::editor::timeline::track::audio(),
+            Self::Zoom => tr::editor::timeline::track::zoom(),
             Self::ThreeD => "3D",
-            Self::Scene => "Scene",
+            Self::Scene => tr::editor::timeline::track::scene(),
         }
     }
 
@@ -975,6 +1130,7 @@ impl TrackKind {
             Self::Caption => "icons/captions.svg",
             Self::Keyboard => "icons/keyboard.svg",
             Self::Text => "icons/type.svg",
+            Self::Shape => "icons/shapes.svg",
             Self::Mask => "icons/box-select.svg",
             Self::Audio => "icons/music.svg",
             Self::Zoom => "icons/search.svg",
@@ -991,6 +1147,7 @@ impl TrackKind {
             Self::Caption => track_color::CAPTION,
             Self::Keyboard => track_color::KEYBOARD,
             Self::Text => track_color::TEXT,
+            Self::Shape => track_color::SHAPE,
             Self::Mask => track_color::MASK,
             Self::Audio => track_color::AUDIO,
             Self::Zoom => track_color::ZOOM,
@@ -1002,30 +1159,50 @@ impl TrackKind {
 
     pub fn picker_label(self) -> &'static str {
         match self {
-            Self::Clip => "Clip",
+            Self::Clip => tr::editor::timeline::track::clip(),
             other => other.label(),
         }
     }
 
     pub fn picker_description(self) -> &'static str {
         match self {
-            Self::Clip => "Your recorded screen footage.",
-            Self::Style => "Change background, camera and cursor settings over time.",
-            Self::Image => "Add an image to your recording.",
-            Self::Zoom => "Smooth zoom-ins that follow the action.",
-            Self::Caption => "Auto-transcribe your recording into on-screen subtitles.",
-            Self::Keyboard => "Display key presses on screen as you type.",
-            Self::Text => "Add custom text overlays and titles to the canvas.",
-            Self::Mask => "Blur or black out private areas of the screen.",
-            Self::Audio => "Add background music or import your own audio.",
-            Self::Scene => "Switch layouts between your screen and camera.",
-            Self::ThreeD => "Tilt the scene in 3D perspective.",
+            Self::Clip => tr::editor::timeline::picker::clip(),
+            Self::Style => tr::editor::timeline::picker::style(),
+            Self::Image => tr::editor::timeline::picker::image(),
+            Self::Zoom => tr::editor::timeline::picker::zoom(),
+            Self::Caption => tr::editor::timeline::picker::caption(),
+            Self::Keyboard => tr::editor::timeline::picker::keyboard(),
+            Self::Text => tr::editor::timeline::picker::text_overlay(),
+            Self::Shape => tr::editor::timeline::picker::shape(),
+            Self::Mask => tr::editor::timeline::picker::mask(),
+            Self::Audio => tr::editor::timeline::picker::audio(),
+            Self::Scene => tr::editor::timeline::picker::scene(),
+            Self::ThreeD => tr::editor::timeline::picker::three_d(),
+        }
+    }
+
+    /// What the add-track hint says over the tile of a single-lane track
+    /// that is already on the timeline.
+    pub fn picker_remove(self) -> &'static str {
+        match self {
+            Self::Clip => tr::editor::timeline::remove::clip(),
+            Self::Style => tr::editor::timeline::remove::style(),
+            Self::Image => tr::editor::timeline::remove::image(),
+            Self::Caption => tr::editor::timeline::remove::captions(),
+            Self::Keyboard => tr::editor::timeline::remove::keyboard(),
+            Self::Text => tr::editor::timeline::remove::text_track(),
+            Self::Shape => tr::editor::timeline::remove::shape(),
+            Self::Mask => tr::editor::timeline::remove::mask(),
+            Self::Audio => tr::editor::timeline::remove::audio(),
+            Self::Zoom => tr::editor::timeline::remove::zoom(),
+            Self::ThreeD => tr::editor::timeline::remove::three_d(),
+            Self::Scene => tr::editor::timeline::remove::scene(),
         }
     }
 
     pub fn picker_unavailable(self) -> &'static str {
         match self {
-            Self::Scene => "Record with a camera to use scenes.",
+            Self::Scene => tr::editor::timeline::picker::scene_unavailable(),
             _ => "",
         }
     }
@@ -1033,7 +1210,7 @@ impl TrackKind {
     pub fn supports_multiple(self) -> bool {
         matches!(
             self,
-            Self::Text | Self::Mask | Self::Audio | Self::Style | Self::Image
+            Self::Text | Self::Shape | Self::Mask | Self::Audio | Self::Style | Self::Image
         )
     }
 
@@ -1042,6 +1219,7 @@ impl TrackKind {
             Self::Mask => OverlayTrackKind::Mask,
             Self::Image => OverlayTrackKind::Image,
             Self::Text => OverlayTrackKind::Text,
+            Self::Shape => OverlayTrackKind::Shape,
             _ => return None,
         };
         Some(OverlayTrack { kind, track })
@@ -1054,6 +1232,7 @@ pub const ADD_TRACK_OPTIONS: &[TrackKind] = &[
     TrackKind::Caption,
     TrackKind::Keyboard,
     TrackKind::Text,
+    TrackKind::Shape,
     TrackKind::Mask,
     TrackKind::Audio,
     TrackKind::Scene,
@@ -1069,12 +1248,13 @@ pub struct TrackLanes {
     pub scene: bool,
     pub three_d: bool,
     pub text: u32,
+    pub shape: u32,
     pub mask: u32,
     pub audio: u32,
 }
 
 pub(crate) fn scene_available(config: &ProjectConfiguration, has_camera: bool) -> bool {
-    has_camera
+    (has_camera || config.camera_picture.is_some())
         && (config.requires_camera()
             || config
                 .timeline
@@ -1108,6 +1288,9 @@ impl TrackLanes {
             text: timeline.map_or(0, |timeline| {
                 used_config_lane_count(timeline.text_segments.iter().map(|segment| segment.track))
             }),
+            shape: timeline.map_or(0, |timeline| {
+                used_config_lane_count(timeline.shape_segments.iter().map(|segment| segment.track))
+            }),
             mask: timeline.map_or(0, |timeline| {
                 used_config_lane_count(timeline.mask_segments.iter().map(|segment| segment.track))
             }),
@@ -1126,6 +1309,7 @@ impl TrackLanes {
             TrackKind::Style => self.style > 0,
             TrackKind::Image => self.image > 0,
             TrackKind::Text => self.text > 0,
+            TrackKind::Shape => self.shape > 0,
             TrackKind::Mask => self.mask > 0,
             TrackKind::Audio => self.audio > 0,
             TrackKind::Clip | TrackKind::Zoom => true,
@@ -1137,6 +1321,7 @@ impl TrackLanes {
             TrackKind::Style => self.style,
             TrackKind::Image => self.image,
             TrackKind::Text => self.text,
+            TrackKind::Shape => self.shape,
             TrackKind::Mask => self.mask,
             TrackKind::Audio => self.audio,
             _ => 0,
@@ -1188,11 +1373,16 @@ pub enum SegmentDetail {
         muted: bool,
         /// `hideCursor`: the cursor (and its ripples) fade out for this clip.
         cursor_hidden: bool,
+        voice_eq: bool,
         volume: f64,
         recording_clip: u32,
         /// Held (paused) windows inside this clip's on-screen box, in output
         /// time (`TL/ClipTrack.tsx:658-666`).
         holds: Arc<[(f64, f64)]>,
+        /// The transition into this clip from the one before it: how long
+        /// its overlap is on screen, in output seconds (holds inside it
+        /// stretch it), and its kind.
+        transition_in: Option<(f64, cap_project::ClipTransitionType)>,
     },
     /// `TL/ZoomTrack.tsx:343-349`.
     Zoom {
@@ -1210,7 +1400,6 @@ pub enum SegmentDetail {
     /// `TL/TextTrack.tsx:428-450`.
     Text {
         content: SharedString,
-        color: Hsla,
         italic: bool,
         bold: bool,
         fullscreen: bool,
@@ -1220,12 +1409,21 @@ pub enum SegmentDetail {
     Mask {
         label: &'static str,
     },
+    /// The shape's kind, and its stroke (or fill) colour as a swatch.
+    Shape {
+        kind: ShapeKind,
+        color: Hsla,
+        enabled: bool,
+    },
     /// `TL/AudioTrack.tsx:449-540`.
     Audio {
         name: SharedString,
         enabled: bool,
         fade_in: f64,
         fade_out: f64,
+        path: SharedString,
+        trim_start: f64,
+        volume_db: f64,
     },
     /// `TL/CaptionsTrack.tsx:176-273`.
     Caption {
@@ -1234,7 +1432,34 @@ pub enum SegmentDetail {
     /// `TL/KeyboardTrack.tsx:168-266`.
     Keyboard {
         text: SharedString,
+        /// Typed words, which read as text; a shortcut or a lone special key
+        /// reads as keys.
+        typed: bool,
+        /// The keys the overlay draws: what a shortcut shows as small
+        /// keycaps.
+        keys: Arc<[TimelineKey]>,
     },
+}
+
+/// One key a keyboard segment shows on the timeline, and the width its
+/// keycap takes, worked out once when the timeline is built so drawing a
+/// segment only adds widths.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TimelineKey {
+    pub label: SharedString,
+    pub modifier: bool,
+    pub width: f32,
+}
+
+impl TimelineKey {
+    fn new(label: SharedString, modifier: bool) -> Self {
+        let width = key_chip_width(&label);
+        Self {
+            label,
+            modifier,
+            width,
+        }
+    }
 }
 
 impl SegmentDetail {
@@ -1256,6 +1481,7 @@ impl TrackRow {
             OverlayTrackKind::Mask => TrackKind::Mask,
             OverlayTrackKind::Image => TrackKind::Image,
             OverlayTrackKind::Text => TrackKind::Text,
+            OverlayTrackKind::Shape => TrackKind::Shape,
         };
         Self {
             kind,
@@ -1275,6 +1501,7 @@ pub struct TimelineModel {
     pub scene: Vec<Segment>,
     pub three_d: Vec<Segment>,
     pub text: Vec<Segment>,
+    pub shape: Vec<Segment>,
     pub mask: Vec<Segment>,
     pub audio: Vec<Segment>,
     pub caption: Vec<Segment>,
@@ -1291,6 +1518,8 @@ pub struct TimelineModel {
     /// (`TL/ClipTrack.tsx:713-730`).
     pub mic_waveforms: Vec<Arc<Vec<f32>>>,
     pub system_waveforms: Vec<Arc<Vec<f32>>>,
+    /// Imported audio peak tables, keyed by the segment's config `path`.
+    pub imported_waveforms: Arc<HashMap<String, Vec<ImportedWaveform>>>,
     pub waveform_paths: Arc<WaveformPaths>,
     /// The span a live ghost trim is removing, in output time. Drawn as a gap
     /// with a red duration badge, the way Blip's ghost resize marks the cut.
@@ -1298,6 +1527,64 @@ pub struct TimelineModel {
 }
 
 impl TimelineModel {
+    /// A blank project's first clip is the canvas everything sits on, so it
+    /// is named for that unless the user renamed it.
+    pub fn label_blank_canvas(&mut self, timeline: Option<&TimelineConfiguration>) {
+        let Some(timeline) = timeline else {
+            return;
+        };
+        for (segment, config) in self.clips.iter_mut().zip(&timeline.segments) {
+            let renamed = config
+                .name
+                .as_deref()
+                .is_some_and(|name| !name.trim().is_empty());
+            if let SegmentDetail::Clip {
+                name,
+                recording_clip: 0,
+                ..
+            } = &mut segment.detail
+                && !renamed
+            {
+                *name = SharedString::new_static(tr::editor::timeline::segment::canvas());
+            }
+        }
+    }
+
+    /// Moves one drawn segment to its config's edges after a live drag,
+    /// leaving labels, keycaps and lanes as built. Clip boxes depend on
+    /// fullscreen text holds, audio carries its trim offset and a 3D shot's
+    /// label reads its refitted motion, so those tracks always rebuild, as
+    /// does any edit that changed the total or reordered the track.
+    pub fn patch_segment_times(
+        &mut self,
+        timeline: &TimelineConfiguration,
+        kind: TrackKind,
+        index: usize,
+    ) -> bool {
+        if timeline.duration() != self.total_duration {
+            return false;
+        }
+        let total = Some(self.total_duration);
+        match kind {
+            TrackKind::Zoom => patch_times(&mut self.zoom, &timeline.zoom_segments, index, None),
+            TrackKind::Scene => patch_times(&mut self.scene, &timeline.scene_segments, index, None),
+            TrackKind::Shape => patch_times(&mut self.shape, &timeline.shape_segments, index, None),
+            TrackKind::Mask => patch_times(&mut self.mask, &timeline.mask_segments, index, None),
+            TrackKind::Style => patch_times(&mut self.style, &timeline.style_segments, index, None),
+            TrackKind::Image => patch_times(&mut self.image, &timeline.image_segments, index, None),
+            TrackKind::Caption => {
+                patch_times(&mut self.caption, &timeline.caption_segments, index, total)
+            }
+            TrackKind::Keyboard => patch_times(
+                &mut self.keyboard,
+                &timeline.keyboard_segments,
+                index,
+                total,
+            ),
+            TrackKind::Clip | TrackKind::Text | TrackKind::Audio | TrackKind::ThreeD => false,
+        }
+    }
+
     pub fn track_height(&self) -> f32 {
         TRACK_HEIGHT
     }
@@ -1317,6 +1604,7 @@ impl TimelineModel {
             TrackKind::Caption => &self.caption,
             TrackKind::Keyboard => &self.keyboard,
             TrackKind::Text => &self.text,
+            TrackKind::Shape => &self.shape,
             TrackKind::Mask => &self.mask,
             TrackKind::Audio => &self.audio,
             TrackKind::Zoom => &self.zoom,
@@ -1331,6 +1619,17 @@ impl TimelineModel {
     /// whether more than one recording clip exists (which decides `"Clip"` vs
     /// `"Clip N"`, `TL/ClipTrack.tsx:617-620`).
     pub fn build(config: &ProjectConfiguration, has_camera: bool, multiple_clips: bool) -> Self {
+        Self::build_for(config, has_camera, multiple_clips, None)
+    }
+
+    /// [`TimelineModel::build`] for a recording made on `platform`, whose
+    /// keyboard the keys print as the renderer draws them.
+    pub fn build_for(
+        config: &ProjectConfiguration,
+        has_camera: bool,
+        multiple_clips: bool,
+        platform: Option<&cap_project::Platform>,
+    ) -> Self {
         let Some(timeline) = config.timeline.as_ref() else {
             return Self::default();
         };
@@ -1388,17 +1687,31 @@ impl TimelineModel {
                 lane: segment.track,
                 detail: SegmentDetail::Text {
                     content: if segment.content.is_empty() {
-                        SharedString::new_static("Label")
+                        SharedString::new_static(tr::editor::timeline::segment::label())
                     } else {
                         SharedString::from(segment.content.clone())
                     },
-                    color: parse_hex_color(&segment.color).unwrap_or_else(gpui::white),
                     italic: segment.italic,
                     // `font-weight: segment.fontWeight ?? 700` -- gpui has one
                     // weight per family here, so anything at or above 600
                     // draws bold.
                     bold: segment.font_weight >= 600.,
                     fullscreen: matches!(segment.layout, TextLayout::Fullscreen),
+                    enabled: segment.enabled,
+                },
+            })
+            .collect();
+
+        let shape = timeline
+            .shape_segments
+            .iter()
+            .map(|segment| Segment {
+                start: segment.start,
+                end: segment.end,
+                lane: segment.track,
+                detail: SegmentDetail::Shape {
+                    kind: segment.kind,
+                    color: shape_swatch(segment),
                     enabled: segment.enabled,
                 },
             })
@@ -1413,8 +1726,8 @@ impl TimelineModel {
                 lane: segment.track,
                 detail: SegmentDetail::Mask {
                     label: match segment.mask_type {
-                        MaskKind::Sensitive => "Sensitive",
-                        MaskKind::Highlight => "Highlight",
+                        MaskKind::Sensitive => tr::editor::timeline::segment::sensitive(),
+                        MaskKind::Highlight => tr::editor::timeline::segment::highlight(),
                     },
                 },
             })
@@ -1432,10 +1745,16 @@ impl TimelineModel {
                         .name
                         .clone()
                         .filter(|name| !name.is_empty())
-                        .map_or_else(|| SharedString::new_static("Audio"), SharedString::from),
+                        .map_or_else(
+                            || SharedString::new_static(tr::editor::timeline::segment::audio()),
+                            SharedString::from,
+                        ),
                     enabled: segment.enabled,
                     fade_in: segment.fade_in,
                     fade_out: segment.fade_out,
+                    path: SharedString::from(segment.path.clone()),
+                    trim_start: segment.trim_start,
+                    volume_db: f64::from(segment.volume_db),
                 },
             })
             .collect();
@@ -1451,7 +1770,7 @@ impl TimelineModel {
                 lane: 0,
                 detail: SegmentDetail::Caption {
                     text: if segment.text.is_empty() {
-                        SharedString::new_static("Caption")
+                        SharedString::new_static(tr::editor::timeline::segment::caption())
                     } else {
                         SharedString::from(segment.text.clone())
                     },
@@ -1459,6 +1778,27 @@ impl TimelineModel {
             })
             .collect();
 
+        // The keys print the way the chosen keyboard prints them; the classic
+        // label reads like a Mac's.
+        let styled_keys = timeline.keyboard_segments.iter().any(|segment| {
+            segment.color_override.is_some() || segment.background_color_override.is_some()
+        });
+        let key_style = config
+            .keyboard
+            .as_ref()
+            .map(|keyboard| {
+                KeycapStyle::from_setting_for(
+                    keyboard.settings.effective_style_for(platform, styled_keys),
+                    platform,
+                )
+            })
+            .filter(|style| *style != KeycapStyle::Classic)
+            .unwrap_or(KeycapStyle::MacOs);
+        // As the overlay decides: with typing hidden, a lone key is a key.
+        let show_typing = config.keyboard.as_ref().map_or_else(
+            || cap_project::KeyboardSettings::default().show_typing,
+            |keyboard| keyboard.settings.show_typing,
+        );
         let keyboard = timeline
             .keyboard_segments
             .iter()
@@ -1472,6 +1812,21 @@ impl TimelineModel {
                     } else {
                         SharedString::from(segment.display_text.clone())
                     },
+                    typed: (show_typing || cap_project::is_manual_keyboard_segment(segment))
+                        && is_typed_text(segment),
+                    keys: chip_keycaps(segment, key_style)
+                        .into_iter()
+                        .map(|cap| {
+                            // Apple's named keys carry only their word; the
+                            // space bar carries nothing and reads as ␣.
+                            let label = match (cap.label.is_empty(), cap.legend) {
+                                (false, _) => SharedString::from(cap.label),
+                                (true, Some(word)) => SharedString::from(word),
+                                (true, None) => SharedString::new_static("\u{2423}"),
+                            };
+                            TimelineKey::new(label, cap.modifier)
+                        })
+                        .collect(),
                 },
             })
             .collect();
@@ -1511,6 +1866,7 @@ impl TimelineModel {
             scene,
             three_d,
             text,
+            shape,
             mask,
             audio,
             caption,
@@ -1521,6 +1877,7 @@ impl TimelineModel {
             system_volume_db: config.audio.system_volume_db as f64,
             mic_waveforms: Vec::new(),
             system_waveforms: Vec::new(),
+            imported_waveforms: Arc::default(),
             waveform_paths: Arc::default(),
             clip_ghost_gap: None,
         };
@@ -1539,10 +1896,56 @@ impl TimelineModel {
         multiple_clips: bool,
         lanes: &TrackLanes,
     ) -> Self {
-        let mut model = Self::build(config, has_camera, multiple_clips);
+        Self::build_with_lanes_for(config, has_camera, multiple_clips, lanes, None)
+    }
+
+    pub fn build_with_lanes_for(
+        config: &ProjectConfiguration,
+        has_camera: bool,
+        multiple_clips: bool,
+        lanes: &TrackLanes,
+        platform: Option<&cap_project::Platform>,
+    ) -> Self {
+        let mut model = Self::build_for(config, has_camera, multiple_clips, platform);
         model.rows = build_rows(config, &model, has_camera, lanes);
         model
     }
+}
+
+fn patch_times<T: TrackSegmentOps>(
+    drawn: &mut [Segment],
+    config: &[T],
+    index: usize,
+    clamp_end: Option<f64>,
+) -> bool {
+    if drawn.len() != config.len() {
+        return false;
+    }
+    let end_of = |source: &T| clamp_end.map_or(source.end(), |total| source.end().min(total));
+    let key = |source: &T| (source.lane(), source.start(), end_of(source));
+    // A reorder only hides behind matching edges when two segments draw the
+    // same box, so a tie leaves no way to tell which detail belongs where.
+    if config.windows(2).any(|pair| key(&pair[0]) == key(&pair[1])) {
+        return false;
+    }
+    let others_match = drawn
+        .iter()
+        .zip(config)
+        .enumerate()
+        .all(|(position, (segment, source))| {
+            segment.lane == source.lane()
+                && (position == index
+                    || (segment.start == source.start() && segment.end == end_of(source)))
+        });
+    let (Some(segment), Some(source)) = (drawn.get_mut(index), config.get(index)) else {
+        return false;
+    };
+    if !others_match {
+        return false;
+    }
+    segment.start = source.start();
+    segment.end = end_of(source);
+    true
 }
 
 /// Which rows are visible, in source order.
@@ -1586,6 +1989,7 @@ fn build_rows(
     let mut overlay_tracks = Vec::new();
     for (kind, segments, count) in [
         (TrackKind::Text, &model.text, lanes.text),
+        (TrackKind::Shape, &model.shape, lanes.shape),
         (TrackKind::Image, &model.image, lanes.image),
         (TrackKind::Mask, &model.mask, lanes.mask),
     ] {
@@ -1703,9 +2107,11 @@ fn clip_rows(
                     name: match segment.name.as_deref().map(str::trim) {
                         Some(name) if !name.is_empty() => SharedString::from(name.to_string()),
                         _ if multiple_clips => {
-                            SharedString::from(format!("Clip {}", segment.recording_clip))
+                            SharedString::from(tr::editor::timeline::segment::numbered_clip(
+                                segment.recording_clip.saturating_add(1),
+                            ))
                         }
-                        _ => SharedString::new_static("Clip"),
+                        _ => SharedString::new_static(tr::editor::timeline::segment::clip()),
                     },
                     source_start: segment.start,
                     // The label shows `formatTime(seg.end - seg.start)` -- the
@@ -1714,9 +2120,16 @@ fn clip_rows(
                     timescale: segment.timescale,
                     muted: clip_is_muted(segment) || segment.volume() == 0.0,
                     cursor_hidden: segment.hides_cursor(),
+                    voice_eq: segment.active_voice_eq().is_some(),
                     volume: segment.volume(),
                     recording_clip: segment.recording_clip,
                     holds: inner_holds,
+                    transition_in: timeline.effective_transition(index).map(|transition| {
+                        (
+                            effective_to_output(holds, previous + transition.duration) - start,
+                            transition.kind,
+                        )
+                    }),
                 },
             }
         })
@@ -1743,11 +2156,11 @@ fn parse_hex_color(value: &str) -> Option<Hsla> {
 /// `getSceneLabel` / `getSceneIcon` (`TL/SceneTrack.tsx:80-102`).
 fn scene_label(mode: SceneMode) -> &'static str {
     match mode {
-        SceneMode::CameraOnly => "Camera Only",
-        SceneMode::HideCamera => "Hide Camera",
-        SceneMode::SplitScreen => "Split Screen",
-        SceneMode::Floating => "Floating",
-        SceneMode::Default => "Default",
+        SceneMode::CameraOnly => tr::editor::timeline::scene::camera_only(),
+        SceneMode::HideCamera => tr::editor::timeline::scene::hide_camera(),
+        SceneMode::SplitScreen => tr::editor::timeline::scene::split_screen(),
+        SceneMode::Floating => tr::editor::timeline::scene::floating(),
+        SceneMode::Default => tr::editor::timeline::scene::default(),
     }
 }
 
@@ -1802,9 +2215,13 @@ impl Default for TimelineView {
 pub struct SegmentUi<'a> {
     /// `editorState.timeline.selection`.
     pub selection: Option<&'a Selection>,
+    pub group: &'a [Selection],
     /// `editorState.timeline.interactMode === "split"`, which swaps the cursor
     /// and turns a segment press into a cut.
     pub split_mode: bool,
+    /// Marker mode, where a press anywhere on the timeline drops a marker:
+    /// segments take the same crosshair and hide their trim handles.
+    pub marker_mode: bool,
     /// The segment under the pointer, as `(track, lane, index)`. This is the
     /// `group-hover` the handles' `opacity-100` hangs off
     /// (`TL/Track.tsx:250`).
@@ -1815,6 +2232,7 @@ pub struct SegmentUi<'a> {
     /// `editorState.timeline.audioPicker` -- the empty audio lane whose
     /// library panel is open (`TL/AudioTrack.tsx:405`).
     pub audio_picker_lane: Option<u32>,
+    pub voiceover: Option<(f64, f64, u32, f32)>,
     /// `isHoveringGenerateZoomButton` (`TL/ZoomTrack.tsx:308-309, 784`).
     pub hovering_generate_zoom: bool,
     pub scene_preview_time: Option<f64>,
@@ -1824,12 +2242,19 @@ pub struct SegmentUi<'a> {
     /// Which end of the selected 3D shot the panel is editing, for the pose
     /// dots on its box.
     pub camera3d_editing_end: bool,
+    /// What the empty keyboard lane offers: the recording's keys, the typing
+    /// showing shortcuts only hides, or keys typed in by hand.
+    pub key_lane_offer: crate::editor_tabs::KeyLaneOffer,
 }
 
 impl SegmentUi<'_> {
     fn is_selected(&self, kind: TrackKind, index: usize) -> bool {
         self.selection
             .is_some_and(|selection| selection.contains(kind, index))
+            || self
+                .group
+                .iter()
+                .any(|selection| selection.contains(kind, index))
     }
 
     fn is_hovered(&self, kind: TrackKind, lane: u32, index: usize) -> bool {
@@ -1837,16 +2262,18 @@ impl SegmentUi<'_> {
     }
 
     fn row_selected(&self, model: &TimelineModel, row: TrackRow) -> bool {
-        self.selection.is_some_and(|selection| {
-            selection.track == row.kind
-                && model
-                    .segments_for(row)
-                    .iter()
-                    .enumerate()
-                    .any(|(index, segment)| {
-                        segment.lane == row.lane && selection.indices.contains(&index)
+        self.selection
+            .into_iter()
+            .chain(self.group)
+            .any(|selection| {
+                selection.track == row.kind
+                    && selection.indices.iter().any(|&index| {
+                        model
+                            .segments_for(row)
+                            .get(index)
+                            .is_some_and(|segment| segment.lane == row.lane)
                     })
-        })
+            })
     }
 }
 
@@ -1858,7 +2285,6 @@ impl SegmentUi<'_> {
 /// track's name. The saturated pill the source draws
 /// (`TL/TrackManager.tsx:264-281`) is gone.
 pub fn track_chip(theme: &Theme, kind: TrackKind) -> impl IntoElement {
-    let color = kind.color();
     div()
         .w_full()
         .h_full()
@@ -1867,37 +2293,68 @@ pub fn track_chip(theme: &Theme, kind: TrackKind) -> impl IntoElement {
         .items_center()
         .gap(px(8.))
         .pl(px(TRACK_TILE_INSET))
-        .pr(px(6.))
-        .child(
-            div()
-                .flex_none()
-                .size(px(TRACK_TILE_SIZE))
-                .rounded(px(6.))
-                .flex()
-                .items_center()
-                .justify_center()
-                .bg(tile_bg(theme, color))
-                .child(
-                    svg()
-                        .path(kind.icon())
-                        .size(px(12.))
-                        .flex_none()
-                        .text_color(tile_fg(theme, color)),
-                ),
-        )
+        .pr(px(TRACK_DELETE_CLEARANCE))
+        .child(track_tile(theme, kind))
         .child(
             div()
                 .min_w_0()
                 .truncate()
-                .text_size(px(11.))
-                .line_height(px(14.))
-                .font_weight(FontWeight::MEDIUM)
+                .text_size(px(13.))
+                .line_height(px(16.))
                 .child(kind.label()),
+        )
+}
+
+/// The track's tile: a small piece of its own segment, the same gradient,
+/// lit edge and ring, with a white glyph.
+pub fn track_tile(theme: &Theme, kind: TrackKind) -> gpui::Div {
+    div()
+        .flex_none()
+        .size(px(TRACK_TILE_SIZE))
+        .rounded(px(7.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .bg(seg_fill_sheen(theme, kind.color()))
+        .shadow(vec![
+            gpui::BoxShadow {
+                color: gpui::hsla(0., 0., 1., 0.22),
+                offset: gpui::point(px(0.), px(1.)),
+                blur_radius: px(0.),
+                spread_radius: px(0.),
+                inset: true,
+            },
+            gpui::BoxShadow {
+                color: gpui::hsla(0., 0., 1., 0.1),
+                offset: gpui::point(px(0.), px(0.)),
+                blur_radius: px(0.),
+                spread_radius: px(1.),
+                inset: true,
+            },
+        ])
+        .child(
+            svg()
+                .path(kind.icon())
+                .size(px(14.))
+                .flex_none()
+                .text_color(gpui::hsla(0., 0., 1., 0.95)),
         )
 }
 
 /// `TimelineMarkings` (`TL/index.tsx:1554-1606`).
 ///
+fn ruler_labels(transform: Transform, secs_per_pixel: f64, resolution: f64) -> (f64, f64) {
+    let width = format_time(transform.position + transform.zoom).len() as f64 * 7.;
+    let major = if resolution.fract() == 0. {
+        resolution
+    } else {
+        resolution * 2.
+    };
+    // The origin is left-aligned, so it needs another half label before the next centre.
+    let step = ((width * 1.5 + 4.) * secs_per_pixel / major).ceil().max(1.);
+    (width, step * major)
+}
+
 /// The tick ladder walks from `position - (position % resolution)`, so the
 /// marks are absolute times on the resolution grid rather than offsets from
 /// the viewport -- panning slides them, zooming re-resolves them. Labels appear
@@ -1907,9 +2364,8 @@ pub fn render_ruler(theme: &Theme, view: TimelineView, viewport_width: f32) -> A
     let transform = view.transform;
     let resolution = marking_resolution(transform.zoom);
     let secs_per_pixel = transform.secs_per_pixel(content_width(viewport_width));
-    // The body is `flex-1` *after* `margin-left: 112px`, so the drawable
-    // strip is the header less the gutter.
-    let strip_width = (ruler_width(viewport_width) - TRACK_GUTTER) as f64;
+    let strip_width = f64::from(ruler_width(viewport_width));
+    let (label_width, label_interval) = ruler_labels(transform, secs_per_pixel, resolution);
 
     let count = (2. + (transform.zoom + 5.) / resolution).ceil().max(0.) as usize;
     let offset = transform.position % resolution;
@@ -1930,6 +2386,14 @@ pub fn render_ruler(theme: &Theme, view: TimelineView, viewport_width: f32) -> A
             break;
         }
         let major = second % 1. == 0.;
+        let label_left = if second == 0. {
+            x
+        } else {
+            x - label_width / 2.
+        };
+        let show_label = second % label_interval == 0.
+            && label_left >= 0.
+            && label_left + label_width <= strip_width;
         body = body.child(
             div()
                 .absolute()
@@ -1942,20 +2406,13 @@ pub fn render_ruler(theme: &Theme, view: TimelineView, viewport_width: f32) -> A
                     RULER_MINOR_TICK
                 }))
                 .bg(tick)
-                .when(major, |this| {
+                .when(show_label, |this| {
                     this.child(
                         div()
                             .absolute()
                             .bottom(px(10.))
-                            // `-translate-x-1/2` on every label but the
-                            // origin's, which is left-anchored so it does not
-                            // overhang into the icon gutter
-                            // (`TL/index.tsx:1591-1594`). gpui has no
-                            // transform, so the label sits in a fixed box wide
-                            // enough for `M:SS`, or `H:MM:SS` below ten hours,
-                            // and is centred inside it.
-                            .when(second != 0., |this| this.left(px(-22.)))
-                            .w(px(44.))
+                            .left(px((label_left - x) as f32))
+                            .w(px(label_width as f32))
                             .flex()
                             .when(second != 0., |this| this.justify_center())
                             .text_size(px(11.))
@@ -1977,13 +2434,8 @@ pub fn render_ruler(theme: &Theme, view: TimelineView, viewport_width: f32) -> A
         .into_any_element()
 }
 
-/// The minimap's strip: pinned to the card's inner right edge, at most
-/// [`MINIMAP_MAX_WIDTH`] wide. Returns its window x and its width, which the
-/// drag maths and the drawn bar have to agree on.
 pub fn minimap_bounds(viewport_width: f32) -> (f32, f32) {
-    let strip = ruler_width(viewport_width);
-    let width = MINIMAP_MAX_WIDTH.min(strip);
-    (content_left() + strip - width, width)
+    (content_left(), ruler_width(viewport_width))
 }
 
 pub fn minimap_chip(transform: Transform, total_duration: f64, bar_width: f32) -> (f32, f32) {
@@ -2086,8 +2538,9 @@ pub fn render_minimap(
     model: &TimelineModel,
     view: TimelineView,
     bar_width: f32,
+    duration: f64,
 ) -> AnyElement {
-    let total = model.total_duration.max(0.001);
+    let total = duration.max(0.001);
     let bar_width = bar_width.max(1.);
     let zoomed_in = total - view.transform.zoom > 0.01;
     let (chip_left, chip_width) = minimap_chip(view.transform, total, bar_width);
@@ -2163,7 +2616,7 @@ pub fn render_row(
 ) -> AnyElement {
     let height = model.track_height();
     let selected = ui.row_selected(model, row);
-    let active_bg = Hsla::from(theme.editor.ctl_hover);
+    let active_bg = Hsla::from(theme.editor.ctl);
     let active_text = Hsla::from(theme.editor.text_1);
     div()
         .relative()
@@ -2173,15 +2626,11 @@ pub fn render_row(
         .h(px(height))
         .flex_none()
         .rounded(px(TRACK_BAND_RADIUS))
-        .bg(if selected {
-            active_bg
-        } else {
-            Hsla::from(theme.editor.ctl)
-        })
+        .when(selected, |this| this.bg(active_bg))
         .text_color(if selected {
             active_text
         } else {
-            Hsla::from(theme.editor.text_2)
+            Hsla::from(theme.editor.text_2).blend(Hsla::from(theme.editor.text_1).opacity(0.5))
         })
         .hover(|style| style.bg(active_bg).text_color(active_text))
         .child(
@@ -2211,6 +2660,93 @@ pub fn render_row(
         .into_any_element()
 }
 
+/// The glow under every hovered or selected segment, as one layer the lane
+/// area draws beneath all of its rows. Lit there rather than on the segment,
+/// the glow spreads past its own lane, across the gaps and up over the ruler
+/// without a row edge cutting it off, and it never washes over another clip.
+/// Positions are in the lane area's space; `scroll_y` is the rows' scroll
+/// offset (zero or negative).
+pub fn render_segment_glows(
+    theme: &Theme,
+    model: &TimelineModel,
+    view: TimelineView,
+    viewport_width: f32,
+    ui: SegmentUi<'_>,
+    scroll_y: f32,
+) -> Vec<AnyElement> {
+    if ui.selection.is_none() && ui.group.is_empty() && ui.hovered.is_none() {
+        return Vec::new();
+    }
+    let width = content_width(viewport_width);
+    let secs_per_pixel = view.transform.secs_per_pixel(width);
+    let height = model.track_height();
+    let dark = theme.is_dark();
+    let mut glows = Vec::new();
+    for (row_index, row) in model.rows.iter().enumerate() {
+        let segments = model.segments_for(*row);
+        let visible_ends = if row.kind == TrackKind::Keyboard {
+            keyboard_visible_ends(segments, secs_per_pixel)
+        } else {
+            Vec::new()
+        };
+        let top = row_index as f32 * (height + TRACK_ROW_GAP) + scroll_y;
+        for (index, segment) in segments
+            .iter()
+            .enumerate()
+            .filter(|(_, segment)| segment.lane == row.lane)
+        {
+            let end = visible_ends
+                .get(index)
+                .copied()
+                .flatten()
+                .unwrap_or(segment.end);
+            if !view.transform.segment_visible(segment.start, end) {
+                continue;
+            }
+            let selected = ui.is_selected(row.kind, index);
+            if !selected && !ui.is_hovered(row.kind, row.lane, index) {
+                continue;
+            }
+            let left =
+                (((segment.start - view.transform.position) / secs_per_pixel) as f32).max(0.);
+            let right = (((end - view.transform.position) / secs_per_pixel) as f32).min(width);
+            if right <= left {
+                continue;
+            }
+            let color = if matches!(segment.detail, SegmentDetail::Clip { muted: true, .. }) {
+                muted_clip_color(theme)
+            } else {
+                row.kind.color()
+            };
+            // A disabled segment glows as faintly as it draws.
+            let dim = match &segment.detail {
+                SegmentDetail::Text { enabled, .. }
+                | SegmentDetail::Shape { enabled, .. }
+                | SegmentDetail::Style { enabled, .. }
+                | SegmentDetail::Image { enabled, .. }
+                    if !enabled =>
+                {
+                    0.6
+                }
+                SegmentDetail::Audio { enabled, .. } if !enabled => 0.5,
+                _ => 1.,
+            };
+            glows.push(
+                div()
+                    .absolute()
+                    .top(px(top))
+                    .left(px(TRACK_GUTTER + left))
+                    .w(px(right - left))
+                    .h(px(height))
+                    .rounded(px(SEGMENT_RADIUS))
+                    .shadow(seg_glow(color.opacity(dim), dark, selected))
+                    .into_any_element(),
+            );
+        }
+    }
+    glows
+}
+
 /// The content column of one row: its segments, or the track's own empty state.
 #[allow(clippy::too_many_arguments)]
 fn render_track_content(
@@ -2228,16 +2764,27 @@ fn render_track_content(
 
     let mut content = div().relative().size_full();
 
-    if !segments.iter().any(|segment| segment.lane == row.lane)
+    let recording = ui
+        .voiceover
+        .filter(|(_, _, lane, _)| row.kind == TrackKind::Audio && *lane == row.lane);
+    if recording.is_none()
+        && !segments.iter().any(|segment| segment.lane == row.lane)
         && let Some(empty) = render_empty_track(
             theme,
             row.kind,
             view.hovered_track == Some(row.kind),
             row.kind == TrackKind::Audio && ui.audio_picker_lane == Some(row.lane),
+            ui.key_lane_offer,
         )
     {
         content = content.child(empty);
     }
+
+    let visible_ends = if row.kind == TrackKind::Keyboard {
+        keyboard_visible_ends(segments, secs_per_pixel)
+    } else {
+        Vec::new()
+    };
 
     // Enumerated before the lane filter so the index stays the **config**
     // index -- what the selection and every mutator address segments by.
@@ -2251,6 +2798,19 @@ fn render_track_content(
         if !view.transform.segment_visible(segment.start, segment.end) {
             continue;
         }
+        // Key presses linger after the key goes up, so one often runs past
+        // the next press; the overlay then shows the newer one. Each is drawn
+        // only as far as `keyboard_visible_ends` puts it, so the row reads
+        // like the video.
+        let clipped = visible_ends
+            .get(index)
+            .copied()
+            .flatten()
+            .map(|end| Segment {
+                end,
+                ..segment.clone()
+            });
+        let segment = clipped.as_ref().unwrap_or(segment);
         content = content.child(render_segment(
             theme,
             model,
@@ -2263,8 +2823,60 @@ fn render_track_content(
             ui.is_selected(row.kind, index),
             ui.is_hovered(row.kind, row.lane, index),
             ui.split_mode,
+            ui.marker_mode,
             ui.camera3d_editing_end,
         ));
+    }
+
+    if let Some((start, end, _, level)) = recording {
+        let left = ((start - view.transform.position) / secs_per_pixel).max(0.) as f32;
+        let right = ((end - view.transform.position) / secs_per_pixel) as f32;
+        let red = Hsla::from(theme.red_9);
+        content = content.child(
+            div()
+                .absolute()
+                .top_0()
+                .bottom_0()
+                .left(px(left))
+                .w(px((right - left).max(3.)))
+                .rounded(px(SEGMENT_RADIUS))
+                .border_1()
+                .border_color(red)
+                .bg(red.opacity(0.18))
+                .overflow_hidden()
+                .flex()
+                .items_center()
+                .when(right - left >= 28., |this| {
+                    this.child(
+                        div()
+                            .ml(px(8.))
+                            .size(px(8.))
+                            .flex_none()
+                            .rounded_full()
+                            .bg(red),
+                    )
+                })
+                .when(right - left >= 110., |this| {
+                    this.child(
+                        div()
+                            .ml(px(6.))
+                            .text_size(px(12.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(Hsla::from(theme.editor.text_1))
+                            .truncate()
+                            .child(tr::editor::voiceover::title()),
+                    )
+                })
+                .child(
+                    div()
+                        .absolute()
+                        .right_0()
+                        .w(px(4.))
+                        .rounded_full()
+                        .h(px((height - 4.) * level.clamp(0.1, 1.)))
+                        .bg(red),
+                ),
+        );
     }
 
     // The zoom track's create-by-click ghost (`TL/ZoomTrack.tsx:104-166,
@@ -2273,6 +2885,7 @@ fn render_track_content(
     // land. Pressing it is what creates the segment.
     if row.kind == TrackKind::Zoom
         && !ui.dragging
+        && !ui.marker_mode
         && !ui.hovering_generate_zoom
         && view.hovered_track == Some(TrackKind::Zoom)
         && let Some(preview) = view.preview_time
@@ -2363,7 +2976,7 @@ fn render_track_content(
                         .px(px(6.))
                         .py(px(2.))
                         .rounded(px(6.))
-                        .bg(Hsla::from(gpui::rgb(0xef4444)))
+                        .bg(Hsla::from(gpui::rgb(0xdc2626)))
                         .text_size(px(10.))
                         .line_height(px(12.))
                         .font_weight(FontWeight::MEDIUM)
@@ -2449,6 +3062,67 @@ pub fn new_gap_segment(
     Some((start, start + min_duration))
 }
 
+/// A track's segments as the row draws them: key presses end where
+/// [`keyboard_visible_ends`] puts them; every other track as stored.
+/// Hit-testing uses this so a handle is where it is drawn. Indices are
+/// unchanged.
+pub fn drawn_segments(
+    kind: TrackKind,
+    segments: &[Segment],
+    secs_per_pixel: f64,
+) -> std::borrow::Cow<'_, [Segment]> {
+    if kind != TrackKind::Keyboard {
+        return std::borrow::Cow::Borrowed(segments);
+    }
+    let ends = keyboard_visible_ends(segments, secs_per_pixel);
+    std::borrow::Cow::Owned(
+        segments
+            .iter()
+            .zip(ends)
+            .map(|(segment, end)| Segment {
+                end: end.unwrap_or(segment.end),
+                ..segment.clone()
+            })
+            .collect(),
+    )
+}
+
+/// Where each key press stops being the one on screen: just before the next
+/// press to start before its own end and outlast it. A later press that ends
+/// first hands the screen back, so it ends nothing unless this box would be
+/// painted over it. Never shorter than a few pixels, so a burst of presses
+/// stays clickable, and never past the press's own end. One sort, so hovering
+/// a long track stays cheap.
+pub fn keyboard_visible_ends(segments: &[Segment], secs_per_pixel: f64) -> Vec<Option<f64>> {
+    let mut order: Vec<usize> = (0..segments.len()).collect();
+    order.sort_by(|a, b| segments[*a].start.total_cmp(&segments[*b].start));
+    let mut ends = vec![None; segments.len()];
+    let mut next = 0;
+    for (position, &index) in order.iter().enumerate() {
+        let segment = &segments[index];
+        next = next.max(position + 1);
+        while next < order.len() && segments[order[next]].start <= segment.start {
+            next += 1;
+        }
+        // A later press that ends first is painted over this one only when
+        // it also comes later in the track's order; a drag can leave it
+        // earlier, and then this box has to make way for it.
+        let ending = order[next..]
+            .iter()
+            .map(|&later| (later, &segments[later]))
+            .take_while(|(_, later)| later.start < segment.end)
+            .find(|(later_index, later)| later.end >= segment.end || *later_index < index);
+        if let Some((_, later)) = ending {
+            ends[index] = Some(
+                (later.start - 2.0 * secs_per_pixel)
+                    .max(segment.start + 6.0 * secs_per_pixel)
+                    .min(segment.end),
+            );
+        }
+    }
+    ends
+}
+
 /// The 3D lane's create ghost: where a click would put a shot, and what it
 /// would be. Pointer-events-none, like the zoom lane's -- the press is the
 /// row's own.
@@ -2478,12 +3152,12 @@ pub fn new_camera3d_ghost(model: &TimelineModel, preview: f64) -> Option<(f64, f
 /// nothing but the plus.
 fn camera3d_ghost_label(width: f32, duration: f64) -> Option<String> {
     if width >= 208. {
-        Some(format!(
-            "Add shot \u{b7} {} \u{b7} {duration:.1}s",
-            crate::editor_panels::CAMERA3D_DEFAULT_LOOK_NAME
+        Some(tr::editor::timeline::add_shot_with_look(
+            tr::editor::panel::camera3d::look::glide_across(),
+            crate::i18n::decimal(format!("{duration:.1}")),
         ))
     } else if width >= 84. {
-        Some("Add shot".to_string())
+        Some(tr::editor::timeline::add_shot().to_string())
     } else {
         None
     }
@@ -2510,7 +3184,7 @@ fn render_camera3d_ghost(
         .border_1()
         .border_dashed()
         .border_color(seg_border(theme, color, 0.))
-        .bg(seg_fill(theme, color, false))
+        .bg(seg_fill(theme, color))
         .child(
             div()
                 .h(px(height))
@@ -2570,7 +3244,7 @@ fn render_gap_ghost(
                 .justify_center()
                 .rounded(px(SEGMENT_RADIUS))
                 .overflow_hidden()
-                .bg(seg_fill(theme, color, false))
+                .bg(seg_fill(theme, color))
                 .border_1()
                 .border_dashed()
                 .border_color(seg_border(theme, color, 0.))
@@ -2602,10 +3276,19 @@ fn render_empty_prompt(
         .gap(px(5.))
         .px(px(10.))
         .rounded(px(SEGMENT_RADIUS))
-        .when(active, |this| this.bg(seg_fill(theme, color, false)))
+        // While the lane waits on a pick it is lit as the target: a wash of
+        // the track colour inside a dashed ring, the copy still in the
+        // window's own text colours so it reads on either theme.
+        .when(active, |this| {
+            let dark = theme.is_dark();
+            this.bg(color.opacity(if dark { 0.16 } else { 0.1 }))
+                .border_1()
+                .border_dashed()
+                .border_color(color.opacity(if dark { 0.6 } else { 0.5 }))
+        })
         .text_size(px(12.))
         .line_height(px(16.))
-        .text_color(Hsla::from(if hovered {
+        .text_color(Hsla::from(if hovered || active {
             theme.editor.text_2
         } else {
             theme.editor.text_3
@@ -2622,7 +3305,11 @@ fn render_empty_prompt(
                 .child(
                     div()
                         .font_weight(FontWeight::MEDIUM)
-                        .text_color(Hsla::from(theme.editor.text_2))
+                        .text_color(Hsla::from(if active {
+                            theme.editor.text_1
+                        } else {
+                            theme.editor.text_2
+                        }))
                         .child(action),
                 )
         }))
@@ -2636,21 +3323,38 @@ fn render_empty_track(
     kind: TrackKind,
     hovered: bool,
     active: bool,
+    key_lane_offer: crate::editor_tabs::KeyLaneOffer,
 ) -> Option<AnyElement> {
     let (copy, action) = match kind {
         // `TL/CaptionsTrack.tsx:146-160`.
-        TrackKind::Caption => ("No captions", None),
+        TrackKind::Caption => (tr::editor::timeline::empty::captions(), None),
         // `TL/KeyboardTrack.tsx:146-153`.
-        TrackKind::Keyboard => ("No keyboard events", None),
+        // A press puts the recording's keys back, shows the typing the
+        // Shortcuts setting hides, or adds keys by hand, and the copy says
+        // which.
+        TrackKind::Keyboard => match key_lane_offer {
+            crate::editor_tabs::KeyLaneOffer::Recorded => (
+                tr::editor::timeline::empty::keyboard_recorded(),
+                Some(tr::editor::timeline::empty::show_keys()),
+            ),
+            crate::editor_tabs::KeyLaneOffer::Typing => (
+                tr::editor::timeline::empty::keyboard_shortcuts(),
+                Some(tr::editor::timeline::empty::show_all_keys()),
+            ),
+            crate::editor_tabs::KeyLaneOffer::AddByHand => (
+                tr::editor::timeline::empty::keyboard(),
+                Some(tr::editor::timeline::empty::add_key()),
+            ),
+        },
         // `TL/AudioTrack.tsx:400-427`, `TL/ThreeDTrack.tsx:319-337`, and the
         // scene lane, which had no empty state at all.
         TrackKind::Audio => (
-            kind.picker_description().trim_end_matches('.'),
-            Some("Add audio"),
+            tr::editor::timeline::empty::audio(),
+            Some(tr::editor::timeline::empty::add_audio()),
         ),
         TrackKind::Scene => (
-            kind.picker_description().trim_end_matches('.'),
-            Some("Add scene"),
+            tr::editor::timeline::empty::scene(),
+            Some(tr::editor::timeline::empty::add_scene()),
         ),
         _ => return None,
     };
@@ -2662,6 +3366,26 @@ fn render_empty_track(
         hovered,
         active,
     ))
+}
+
+fn render_transition_in(theme: &Theme, overlap_width: f32, clip_width: f32) -> AnyElement {
+    let accent = Hsla::from(theme.editor.accent);
+    let band_width = overlap_width.min(clip_width).max(3.);
+    let hatch = gpui::linear_gradient(
+        135.,
+        gpui::linear_color_stop(accent.opacity(0.18), 0.42),
+        gpui::linear_color_stop(accent.opacity(0.55), 0.5),
+    );
+    div()
+        .absolute()
+        .top(px(CLIP_GRAB_STRIP_HEIGHT))
+        .bottom_0()
+        .left_0()
+        .w(px(band_width))
+        .bg(hatch)
+        .border_x_1()
+        .border_color(accent.opacity(0.7))
+        .into_any_element()
 }
 
 /// `SegmentRoot` (`TL/Track.tsx:100-137`): the positioned box, its tinted fill
@@ -2680,8 +3404,10 @@ fn render_segment(
     selected: bool,
     hovered: bool,
     split_mode: bool,
+    marker_mode: bool,
     camera3d_editing_end: bool,
 ) -> AnyElement {
+    let placing = split_mode || marker_mode;
     let color = if matches!(segment.detail, SegmentDetail::Clip { muted: true, .. }) {
         muted_clip_color(theme)
     } else {
@@ -2696,6 +3422,7 @@ fn render_segment(
     // `"opacity-50"` (audio, `TL/AudioTrack.tsx:457`).
     let dim = match &segment.detail {
         SegmentDetail::Text { enabled, .. }
+        | SegmentDetail::Shape { enabled, .. }
         | SegmentDetail::Style { enabled, .. }
         | SegmentDetail::Image { enabled, .. }
             if !enabled =>
@@ -2714,17 +3441,8 @@ fn render_segment(
         .flex_row()
         .rounded(px(SEGMENT_RADIUS))
         .overflow_hidden()
-        .bg(seg_fill(theme, color, selected))
-        .child(
-            div()
-                .absolute()
-                .top(px(SEGMENT_RADIUS))
-                .bottom(px(SEGMENT_RADIUS))
-                .left(px(2.))
-                .w(px(SEGMENT_ACCENT_BAR))
-                .rounded_full()
-                .bg(color),
-        );
+        .bg(seg_fill_sheen(theme, color))
+        .shadow(seg_gloss());
 
     // The clip track's waveform and its per-second markings, both under the
     // label (`TL/ClipTrack.tsx:943-957`).
@@ -2759,16 +3477,62 @@ fn render_segment(
         for (hold_start, hold_end) in holds.iter() {
             let hold_x = ((hold_start - segment.start) / secs_per_pixel) as f32;
             let hold_width = ((hold_end - hold_start) / secs_per_pixel) as f32;
-            fill = fill.child(render_hold(theme, color, hold_x, hold_width, width, height));
+            fill = fill.child(render_hold(hold_x, hold_width));
         }
     }
 
+    if let SegmentDetail::Clip {
+        transition_in: Some((seconds, _)),
+        ..
+    } = &segment.detail
+    {
+        fill = fill.child(render_transition_in(
+            theme,
+            (*seconds / secs_per_pixel) as f32,
+            width,
+        ));
+    }
+
+    if let SegmentDetail::Audio {
+        path,
+        trim_start,
+        volume_db,
+        ..
+    } = &segment.detail
+    {
+        fill = fill.child(render_imported_waveform(
+            model,
+            index,
+            segment,
+            (path, *trim_start, *volume_db),
+            view,
+            width,
+            height,
+            color,
+        ));
+    }
+
+    let (label_width, label_center) = match &segment.detail {
+        SegmentDetail::Clip { holds, .. } if !holds.is_empty() => {
+            let spans: Vec<(f64, f64)> = holds
+                .iter()
+                .map(|(start, end)| {
+                    (
+                        (start - segment.start) / secs_per_pixel,
+                        (end - segment.start) / secs_per_pixel,
+                    )
+                })
+                .collect();
+            label_box_clear_of(visible_width, center_x, &spans)
+        }
+        _ => (visible_width, center_x),
+    };
     fill = fill.child(render_label(
         theme,
         color,
         segment,
-        visible_width,
-        center_x,
+        label_width,
+        label_center,
         kind,
     ));
 
@@ -2828,7 +3592,9 @@ fn render_segment(
     // visible bar, half-overhanging each edge. A *compact* handle carries no
     // `group-hover` class over there, so it stays visible with the pointer on
     // it (`TL/Track.tsx:250`).
-    let compact = (width as f64) < 40.;
+    // A key press is often a sliver; its handles wait for the pointer, so a
+    // run of presses reads as keys rather than a fence of bars.
+    let compact = (width as f64) < 40. && kind != TrackKind::Keyboard;
     let handle_opacity = if compact {
         0.55
     } else if hovered {
@@ -2848,7 +3614,11 @@ fn render_segment(
         // `interactMode === "split" && "timeline-scissors-cursor"`
         // (`TL/Track.tsx:107-108`). That cursor is an inline SVG data-URI;
         // this rev has the standard set only, so a crosshair stands in.
-        .when(split_mode, |this| this.cursor(gpui::CursorStyle::Crosshair))
+        .when(
+            !placing && kind == TrackKind::Clip && model.clips.len() > 1,
+            |this| this.cursor(gpui::CursorStyle::OpenHand),
+        )
+        .when(placing, |this| this.cursor(gpui::CursorStyle::Crosshair))
         .child(fill)
         .child(
             div()
@@ -2859,7 +3629,7 @@ fn render_segment(
                     if selected || (split_mode && hovered) {
                         border
                             .border(px(1.5))
-                            .border_color(Hsla::from(theme.editor.accent))
+                            .border_color(gpui::hsla(0., 0., 1., 0.9))
                     } else {
                         border.border_1().border_color(seg_border(
                             theme,
@@ -2869,28 +3639,49 @@ fn render_segment(
                     }
                 }),
         )
-        .when(!split_mode, |this| {
-            this.child(render_handle(theme, color, true, handle_opacity))
-                .child(render_handle(theme, color, false, handle_opacity))
+        .when(!placing, |this| {
+            let clip_width = (kind == TrackKind::Clip).then_some(width);
+            this.child(render_handle(
+                theme,
+                color,
+                true,
+                handle_opacity,
+                clip_width,
+            ))
+            .child(render_handle(
+                theme,
+                color,
+                false,
+                handle_opacity,
+                clip_width,
+            ))
         })
         .into_any_element()
 }
 
-fn render_handle(theme: &Theme, color: Hsla, start: bool, opacity: f32) -> impl IntoElement {
+fn render_handle(
+    theme: &Theme,
+    color: Hsla,
+    start: bool,
+    opacity: f32,
+    clip_width: Option<f32>,
+) -> impl IntoElement {
+    let reach = clip_width.map_or(10., |width| {
+        crate::editor_edits::clip_handle_reach(f64::from(width)) as f32
+    });
+    let overhang = if clip_width.is_some() { 0. } else { reach };
+    let inset = overhang + (reach - 3.).clamp(0., 5.);
     div()
         .absolute()
         .top_0()
         .bottom_0()
-        // `cursor-col-resize`.
         .cursor(gpui::CursorStyle::ResizeLeftRight)
-        // `w-5` with `-translate-x-1/2` / `translate-x-1/2`: the 20px box
-        // straddles the edge, 10px each side.
-        .w(px(20.))
+        .w(px(reach + overhang))
         .map(|this| {
             if start {
-                this.left(px(-10.))
+                this.left(px(-overhang))
             } else {
-                this.right(px(-10.))
+                this.right(px(-overhang))
             }
         })
         .flex()
@@ -2899,15 +3690,15 @@ fn render_handle(theme: &Theme, color: Hsla, start: bool, opacity: f32) -> impl 
         .child(
             div()
                 .absolute()
-                .w(px(3.))
+                .w(px(reach.min(3.)))
                 .h(px(16.))
                 .rounded(px(2.))
                 .bg(seg_handle(theme, color))
                 .map(|this| {
                     if start {
-                        this.left(px(15.))
+                        this.left(px(inset))
                     } else {
-                        this.right(px(15.))
+                        this.right(px(inset))
                     }
                 }),
         )
@@ -3042,7 +3833,7 @@ fn render_fade(
 ) -> impl IntoElement {
     let span = (fraction * width).max(0.);
     let shade_x = if edge_in { 0. } else { width - span };
-    let shade = with_alpha(Hsla::from(theme.editor.card), 0.55);
+    let shade = with_alpha(Hsla::from(theme.editor.window), 0.55);
     let curve = with_alpha(seg_label(theme, color), 0.85);
     let corner = with_alpha(seg_handle(theme, color), 0.8);
 
@@ -3178,73 +3969,59 @@ fn rounded_segment_overlay(
 }
 
 /// The paused window a fullscreen text segment inserts inside a clip
-/// (`TL/ClipTrack.tsx:959-1002`): the clip's tint washed back to the card,
-/// ruled off at both edges, with a pause glyph.
-fn render_hold(
-    theme: &Theme,
-    color: Hsla,
-    x: f32,
-    width: f32,
-    segment_width: f32,
-    height: f32,
-) -> impl IntoElement {
-    let ink = with_alpha(seg_label(theme, color), 0.75);
+/// (`TL/ClipTrack.tsx:959-1002`): a rounded well cut into the clip, shaded
+/// along its top and lit along its lower lip, with a pause glyph and, when it
+/// fits, its name.
+fn render_hold(x: f32, width: f32) -> impl IntoElement {
+    let ink = gpui::hsla(0., 0., 1., 0.9);
+    let well = (width - HOLD_INSET_X * 2.).max(0.);
     div()
         .absolute()
-        .top_0()
-        .bottom_0()
-        .left(px(x))
-        .w(px(width))
+        .left(px(x + HOLD_INSET_X))
+        .top(px(HOLD_INSET_Y))
+        .bottom(px(HOLD_INSET_Y))
+        .w(px(well))
+        .rounded(px(SEGMENT_RADIUS - HOLD_INSET_X))
+        .bg(gpui::hsla(0., 0., 0., 0.26))
+        .shadow(vec![
+            gpui::BoxShadow {
+                color: gpui::hsla(0., 0., 0., 0.3),
+                offset: gpui::point(px(0.), px(1.)),
+                blur_radius: px(3.),
+                spread_radius: px(0.),
+                inset: true,
+            },
+            gpui::BoxShadow {
+                color: gpui::hsla(0., 0., 1., 0.14),
+                offset: gpui::point(px(0.), px(-1.)),
+                blur_radius: px(0.),
+                spread_radius: px(0.),
+                inset: true,
+            },
+        ])
         .flex()
         .flex_row()
         .items_center()
         .justify_center()
-        .gap(px(4.))
+        .gap(px(5.))
         .overflow_hidden()
-        .child(
-            div()
-                .absolute()
-                .top_0()
-                .bottom_0()
-                .left(px(-x))
-                .w(px(segment_width))
-                .rounded(px(SEGMENT_RADIUS))
-                .bg(with_alpha(Hsla::from(theme.editor.card), 0.6)),
-        )
-        .children([0., width - 1.].map(|edge| {
-            let radius = SEGMENT_RADIUS.min(segment_width / 2.).min(height / 2.);
-            let inset = rounded_corner_inset(
-                f64::from(x + edge),
-                f64::from(segment_width),
-                f64::from(radius),
+        .when(well >= 14., |this| {
+            this.child(
+                svg()
+                    .path("icons/pause.svg")
+                    .size(px(10.))
+                    .flex_none()
+                    .text_color(ink),
             )
-            .max(rounded_corner_inset(
-                f64::from(x + edge + 1.),
-                f64::from(segment_width),
-                f64::from(radius),
-            )) as f32;
-            div()
-                .absolute()
-                .left(px(edge))
-                .top(px(inset))
-                .bottom(px(inset))
-                .w(px(1.))
-                .bg(seg_border(theme, color, 0.))
-        }))
-        .child(
-            svg()
-                .path("icons/pause.svg")
-                .size(px(12.))
-                .flex_none()
-                .text_color(ink),
-        )
-        .when(width >= 64., |this| {
+        })
+        .when(well >= 64., |this| {
             this.child(
                 div()
-                    .text_size(px(10.))
+                    .text_size(px(11.))
+                    .line_height(px(15.))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(ink)
-                    .child("Paused"),
+                    .child(tr::editor::timeline::paused()),
             )
         })
 }
@@ -3292,12 +4069,99 @@ fn render_waveform(
     };
     let mic_scale = gain_to_scale(model.mic_volume_db) * volume;
     let system_scale = gain_to_scale(model.system_volume_db) * volume;
-    let timeline_start = segment.start;
-    let output_duration = (segment.end - segment.start).max(0.0001);
     let holds: Vec<(f64, f64)> = holds
         .iter()
         .map(|(start, end)| (start - segment.start, end - segment.start))
         .collect();
+    waveform_canvas(
+        model,
+        segment,
+        [
+            (WaveformTrack::Mic, mic, mic_scale),
+            (WaveformTrack::System, system, system_scale),
+        ]
+        .into_iter()
+        .map(|(track, peaks, scale)| WaveformSource {
+            slot: (index, track),
+            peaks,
+            scale,
+            source_start: segment_start,
+            timescale,
+        })
+        .collect(),
+        holds,
+        view,
+        width,
+        height,
+        color,
+    )
+}
+
+/// An imported audio segment's waveform. Same painter and path cache as the
+/// clip track's, so a timeline that only scrolls or plays reuses the built
+/// path; the peak table is the one [`ImportedWaveform`] already derived.
+#[allow(clippy::too_many_arguments)]
+fn render_imported_waveform(
+    model: &TimelineModel,
+    index: usize,
+    segment: &Segment,
+    (path, trim_start, volume_db): (&SharedString, f64, f64),
+    view: TimelineView,
+    width: f32,
+    height: f32,
+    color: Hsla,
+) -> AnyElement {
+    let scale = gain_to_scale(volume_db);
+    let Some(windows) = model
+        .imported_waveforms
+        .get(path.as_ref())
+        .filter(|_| scale > 0.)
+    else {
+        return div().into_any_element();
+    };
+    let sources = ImportedWaveform::sources(
+        windows,
+        index,
+        trim_start,
+        segment.end - segment.start,
+        scale,
+    );
+    if sources.is_empty() {
+        return div().into_any_element();
+    }
+    waveform_canvas(
+        model,
+        segment,
+        sources,
+        Vec::new(),
+        view,
+        width,
+        height,
+        color,
+    )
+}
+
+struct WaveformSource {
+    slot: (usize, WaveformTrack),
+    peaks: Arc<Vec<f32>>,
+    scale: f64,
+    source_start: f64,
+    timescale: f64,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn waveform_canvas(
+    model: &TimelineModel,
+    segment: &Segment,
+    sources: Vec<WaveformSource>,
+    holds: Vec<(f64, f64)>,
+    view: TimelineView,
+    width: f32,
+    height: f32,
+    color: Hsla,
+) -> AnyElement {
+    let timeline_start = segment.start;
+    let output_duration = (segment.end - segment.start).max(0.0001);
     let transform = view.transform;
     let full_width = width.max(1.) as f64;
     let wave_height = height.min(WAVEFORM_MAX_HEIGHT);
@@ -3316,23 +4180,27 @@ fn render_waveform(
                 return;
             };
 
-            for (track, peaks, scale) in [
-                (WaveformTrack::Mic, &mic, mic_scale),
-                (WaveformTrack::System, &system, system_scale),
-            ] {
+            for source in &sources {
+                if matches!(source.slot.1, WaveformTrack::Imported(_))
+                    && (source.source_start + layout.range.1 <= 0.
+                        || source.source_start + layout.range.0
+                            >= source.peaks.len() as f64 * WAVEFORM_SAMPLE_STEP)
+                {
+                    continue;
+                }
                 let geometry = WaveformGeometry {
-                    peaks: peaks.clone(),
+                    peaks: source.peaks.clone(),
                     range: layout.range,
                     target_samples: layout.samples,
                     holds: holds.clone(),
-                    source_start: segment_start,
-                    timescale,
+                    source_start: source.source_start,
+                    timescale: source.timescale,
                     origin: layout.origin,
                     size: layout.size,
-                    scale,
+                    scale: source.scale,
                     clip_bounds: layout.clip_bounds,
                 };
-                if let Some(path) = paths.get_or_build((index, track), geometry) {
+                if let Some(path) = paths.get_or_build(source.slot, geometry) {
                     let path = translated_path(path, bounds.origin);
                     window.with_content_mask(Some(gpui::ContentMask { bounds }), |window| {
                         window.paint_path(path, wave_color)
@@ -3349,6 +4217,42 @@ fn render_waveform(
     .into_any_element()
 }
 
+fn label_box_clear_of(visible_width: f64, center_x: f64, covered: &[(f64, f64)]) -> (f64, f64) {
+    let start = center_x - visible_width / 2.;
+    let end = center_x + visible_width / 2.;
+    let mut covered: Vec<(f64, f64)> = covered
+        .iter()
+        .map(|&(a, b)| (a.max(start), b.min(end)))
+        .filter(|(a, b)| b > a)
+        .collect();
+    if covered.is_empty() {
+        return (visible_width, center_x);
+    }
+    covered.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut runs = Vec::new();
+    let mut cursor = start;
+    for (a, b) in covered {
+        if a > cursor {
+            runs.push((cursor, a));
+        }
+        cursor = cursor.max(b);
+    }
+    if end > cursor {
+        runs.push((cursor, end));
+    }
+    let pick = runs
+        .iter()
+        .find(|(a, b)| b - a >= SEGMENT_LABEL_COMPACT_PX)
+        .or_else(|| {
+            runs.iter()
+                .max_by(|x, y| (x.1 - x.0).total_cmp(&(y.1 - y.0)))
+        });
+    match pick {
+        Some(&(a, b)) => (b - a, (a + b) / 2.),
+        None => (0., center_x),
+    }
+}
+
 /// `SegmentLabel` (`TL/Track.tsx:186-220`): full, compact and glyph tiers,
 /// anchored to the visible box and left-aligned inside the segment's own
 /// `0 10px 0 13px` content padding.
@@ -3360,6 +4264,9 @@ fn render_label(
     center_x: f64,
     kind: TrackKind,
 ) -> impl IntoElement {
+    if let SegmentDetail::Keyboard { text, typed, keys } = &segment.detail {
+        return render_key_label(theme, color, text, *typed, keys, visible_width, center_x);
+    }
     let compact_at = match kind {
         TrackKind::Caption | TrackKind::Keyboard | TrackKind::Audio => {
             SEGMENT_LABEL_COMPACT_TIGHT_PX
@@ -3385,9 +4292,9 @@ fn render_label(
     let (pad_left, pad_right) = if tier == LabelTier::Glyph {
         (4., 4.)
     } else if visible_width >= 60. {
-        (SEGMENT_PADDING_LEFT as f64, SEGMENT_PADDING_RIGHT as f64)
+        (SEGMENT_PADDING_RIGHT as f64, SEGMENT_PADDING_RIGHT as f64)
     } else {
-        (6., 4.)
+        (5., 5.)
     };
     let max_width = (visible_width - pad_left - pad_right).max(0.);
     let left = center_x - visible_width / 2. + pad_left;
@@ -3401,7 +4308,7 @@ fn render_label(
             .w(px(max_width as f32))
             .flex()
             .items_center()
-            .when(tier == LabelTier::Glyph, |this| this.justify_center())
+            .justify_center()
             .overflow_hidden()
             .child(body),
     )
@@ -3443,6 +4350,256 @@ fn label_secondary(theme: &Theme, color: Hsla) -> gpui::Div {
         .text_color(seg_muted(theme, color))
 }
 
+/// One key on a keyboard segment: a small physical key in a deeper shade
+/// of the segment, lit along its top and standing on a darker lip, with its
+/// legend in white. It is exactly as wide as [`key_chip_width`] says, so the
+/// keys laid out by [`fit_key_label`] never overrun the segment. Modifiers
+/// sit a step quieter than the key they modify.
+fn key_chip(theme: &Theme, color: Hsla, key: &TimelineKey) -> gpui::Div {
+    let face = theme.editor.badge_fill(gpui::Rgba::from(color));
+    div()
+        .flex_none()
+        .w(px(key.width))
+        .h(px(KEY_CHIP_HEIGHT))
+        .px(px(KEY_CHIP_PAD_X))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(4.5))
+        .bg(Hsla::from(face))
+        .shadow(vec![
+            gpui::BoxShadow {
+                color: gpui::hsla(0., 0., 1., 0.16),
+                offset: gpui::point(px(0.), px(1.)),
+                blur_radius: px(0.),
+                spread_radius: px(0.),
+                inset: true,
+            },
+            gpui::BoxShadow {
+                color: gpui::hsla(0., 0., 0., 0.3),
+                offset: gpui::point(px(0.), px(-2.)),
+                blur_radius: px(0.),
+                spread_radius: px(0.),
+                inset: true,
+            },
+        ])
+        .text_size(px(11.))
+        .line_height(px(13.))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(gpui::hsla(
+            0.,
+            0.,
+            1.,
+            if key.modifier { 0.82 } else { 0.98 },
+        ))
+        .truncate()
+        .child(key.label.clone())
+}
+
+/// Whether a key segment is typed words: not a shortcut, and with at least
+/// one character that is not a key symbol, so a lone Shift or Return reads
+/// as its key. The shortcut test matches the overlay's own.
+fn is_typed_text(segment: &cap_project::KeyboardTrackSegment) -> bool {
+    !is_shortcut(segment) && segment.display_text.chars().any(|c| !is_key_symbol(c))
+}
+
+fn is_key_symbol(c: char) -> bool {
+    matches!(
+        c,
+        '⌘' | '⌥'
+            | '⇧'
+            | '⌃'
+            | '⇪'
+            | '⏎'
+            | '↵'
+            | '⇥'
+            | '⌫'
+            | '⌦'
+            | '⎋'
+            | '⇱'
+            | '⇲'
+            | '⇞'
+            | '⇟'
+            | '↑'
+            | '↓'
+            | '←'
+            | '→'
+            | '␣'
+    )
+}
+
+/// A shortcut, as the overlay tells one from typing: it holds ⌃, ⌥ or ⌘,
+/// or Shift when made by hand, or one key struck again and again, unless
+/// each strike typed one more of the same character.
+fn is_shortcut(segment: &cap_project::KeyboardTrackSegment) -> bool {
+    if segment.display_text.contains(['⌃', '⌥', '⌘'])
+        || cap_project::is_manual_shortcut_segment(segment)
+    {
+        return true;
+    }
+    let repeated = segment.keys.len() > 1
+        && segment
+            .keys
+            .iter()
+            .all(|key| key.key == segment.keys[0].key);
+    if !repeated {
+        return false;
+    }
+    let mut chars = segment.display_text.chars();
+    let first = chars.next();
+    let typed = segment.display_text.chars().count() == segment.keys.len()
+        && chars.all(|c| Some(c) == first);
+    !typed
+}
+
+/// The keys a segment's label shows, as the overlay draws them: a shortcut
+/// made by hand keeps Shift as a key.
+fn chip_keycaps(
+    segment: &cap_project::KeyboardTrackSegment,
+    style: KeycapStyle,
+) -> Vec<keycaps::Keycap> {
+    if cap_project::is_manual_shortcut_segment(segment) {
+        keycaps::shortcut_keycaps(&segment.display_text, style)
+    } else {
+        keycaps::keycaps_for(&segment.display_text, style)
+    }
+}
+
+/// How far a keyboard segment's label stays in from each edge: clear of the
+/// trim handle's bar, which sits 5 to 8 px inside the edge.
+const KEY_LABEL_INSET: f32 = 10.;
+const KEY_CHIP_HEIGHT: f32 = 18.;
+const KEY_CHIP_PAD_X: f32 = 5.;
+const KEY_CHIP_MIN_WIDTH: f32 = 18.;
+const KEY_CHIP_GAP: f32 = 3.;
+/// The narrowest box typed words show in: a letter and an ellipsis.
+const KEY_TEXT_MIN_WIDTH: f32 = 16.;
+/// The narrowest box the keyboard glyph shows in.
+const KEY_GLYPH_MIN_WIDTH: f32 = 12.;
+
+/// The width of one key's keycap at the timeline's 11 px legend, from its
+/// characters, erring wide so the legend fits the cap it is given.
+fn key_chip_width(label: &str) -> f32 {
+    let ink: f32 = label
+        .chars()
+        .map(|c| match c {
+            ' ' => 3.5,
+            c if c.is_ascii_uppercase() || c.is_ascii_digit() => 7.4,
+            c if c.is_ascii_lowercase() => 6.4,
+            c if c.is_ascii() => 4.8,
+            // Key symbols and anything outside ASCII.
+            _ => 10.5,
+        })
+        .sum();
+    (ink + KEY_CHIP_PAD_X * 2.).max(KEY_CHIP_MIN_WIDTH)
+}
+
+/// The width of the quiet `+N` that stands for keys left out.
+fn more_keys_width(more: usize) -> f32 {
+    let digits = more.checked_ilog10().unwrap_or(0) + 1;
+    7. + 6.6 * digits as f32
+}
+
+/// What a keyboard segment shows in `width` pixels.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum KeyLabel {
+    /// The first `n` keys, and a count of the rest when some are left out.
+    Keys {
+        shown: usize,
+        more: usize,
+    },
+    /// The typed words, cut short with an ellipsis if they must be.
+    Text,
+    Glyph,
+    Nothing,
+}
+
+/// Whole keys only: as many of a shortcut's keys as fit, with a `+N` for
+/// the rest, and failing that the keyboard glyph. Typed words show as text.
+fn fit_key_label(typed: bool, keys: &[TimelineKey], width: f32) -> KeyLabel {
+    let fallback = if width >= KEY_GLYPH_MIN_WIDTH {
+        KeyLabel::Glyph
+    } else {
+        KeyLabel::Nothing
+    };
+    if typed || keys.is_empty() {
+        return if width >= KEY_TEXT_MIN_WIDTH {
+            KeyLabel::Text
+        } else {
+            fallback
+        };
+    }
+    // `row[n]` is the width of the first `n` keys and the gaps between them.
+    let row = |n: usize| -> f32 {
+        keys[..n].iter().map(|key| key.width).sum::<f32>()
+            + KEY_CHIP_GAP * n.saturating_sub(1) as f32
+    };
+    if row(keys.len()) <= width {
+        return KeyLabel::Keys {
+            shown: keys.len(),
+            more: 0,
+        };
+    }
+    (1..keys.len())
+        .rev()
+        .find(|&shown| row(shown) + KEY_CHIP_GAP + more_keys_width(keys.len() - shown) <= width)
+        .map_or(fallback, |shown| KeyLabel::Keys {
+            shown,
+            more: keys.len() - shown,
+        })
+}
+
+/// A keyboard segment's label: its keys or words, centred in the box left
+/// between the trim handles.
+fn render_key_label(
+    theme: &Theme,
+    color: Hsla,
+    text: &SharedString,
+    typed: bool,
+    keys: &[TimelineKey],
+    visible_width: f64,
+    center_x: f64,
+) -> gpui::Div {
+    let width = (visible_width as f32 - KEY_LABEL_INSET * 2.).max(0.);
+    let body = match fit_key_label(typed, keys, width) {
+        KeyLabel::Keys { shown, more } => label_row()
+            .gap(px(KEY_CHIP_GAP))
+            .children(keys[..shown].iter().map(|key| key_chip(theme, color, key)))
+            .when(more > 0, |row| {
+                row.child(
+                    div()
+                        .flex_none()
+                        .text_size(px(11.))
+                        .line_height(px(13.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(with_alpha(seg_label(theme, color), 0.78))
+                        .child(SharedString::from(format!("+{more}"))),
+                )
+            })
+            .into_any_element(),
+        KeyLabel::Text => label_row()
+            .child(label_primary(theme, color).child(text.clone()))
+            .into_any_element(),
+        KeyLabel::Glyph => label_glyph(theme, color, "icons/keyboard.svg", 12.),
+        KeyLabel::Nothing => return div(),
+    };
+    div().child(
+        div()
+            .absolute()
+            .top_0()
+            .bottom_0()
+            .left(px(
+                center_x as f32 - visible_width as f32 / 2. + KEY_LABEL_INSET
+            ))
+            .w(px(width))
+            .flex()
+            .items_center()
+            .justify_center()
+            .overflow_hidden()
+            .child(body),
+    )
+}
+
 fn label_glyph(theme: &Theme, color: Hsla, path: &'static str, size: f32) -> AnyElement {
     svg()
         .path(path)
@@ -3482,20 +4639,34 @@ fn label_body(
                 source_duration,
                 muted,
                 cursor_hidden,
+                voice_eq,
                 ..
             },
             LabelTier::Full,
         ) => label_row()
             .child(label_primary(theme, color).child(name.clone()))
             .when(*muted, |this| {
-                this.child(clip_badge(theme, color, "icons/volume-x.svg", "Muted"))
+                this.child(clip_badge(
+                    theme,
+                    color,
+                    "icons/volume-x.svg",
+                    tr::editor::timeline::segment::muted(),
+                ))
             })
             .when(*cursor_hidden, |this| {
                 this.child(clip_badge(
                     theme,
                     color,
                     "icons/mouse-pointer-ban.svg",
-                    "Cursor hidden",
+                    tr::editor::timeline::segment::cursor_hidden(),
+                ))
+            })
+            .when(*voice_eq, |this| {
+                this.child(clip_badge(
+                    theme,
+                    color,
+                    "icons/sliders-horizontal.svg",
+                    tr::editor::timeline::segment::voice_eq(),
                 ))
             })
             .child(label_secondary(theme, color).child(format_clip_time(*source_duration)))
@@ -3505,6 +4676,7 @@ fn label_body(
                 source_duration,
                 muted,
                 cursor_hidden,
+                voice_eq,
                 ..
             },
             LabelTier::Compact,
@@ -3523,6 +4695,15 @@ fn label_body(
                 this.child(
                     svg()
                         .path("icons/mouse-pointer-ban.svg")
+                        .size(px(12.))
+                        .flex_none()
+                        .text_color(seg_label(theme, color)),
+                )
+            })
+            .when(*voice_eq, |this| {
+                this.child(
+                    svg()
+                        .path("icons/sliders-horizontal.svg")
                         .size(px(12.))
                         .flex_none()
                         .text_color(seg_label(theme, color)),
@@ -3547,12 +4728,12 @@ fn label_body(
                 // least 140px wide (`TL/ZoomTrack.tsx:700-704`).
                 if visible_width >= 140. {
                     if *automatic {
-                        "Automatic Zoom"
+                        tr::editor::timeline::segment::automatic_zoom()
                     } else {
-                        "Manual Zoom"
+                        tr::editor::timeline::segment::manual_zoom()
                     }
                 } else {
-                    "Zoom"
+                    tr::editor::timeline::track::zoom()
                 },
             )))
             .child(label_secondary(theme, color).child(format!("{amount:.1}x")))
@@ -3566,7 +4747,7 @@ fn label_body(
 
         // -- Scene (`TL/SceneTrack.tsx:543-566`) --------------------------
         (SegmentDetail::Scene { mode }, LabelTier::Full) => label_row()
-            .child(label_primary(theme, color).child("Scene"))
+            .child(label_primary(theme, color).child(tr::editor::timeline::track::scene()))
             .child(label_secondary(theme, color).child(scene_label(*mode)))
             .into_any_element(),
         (SegmentDetail::Scene { mode }, LabelTier::Compact) => label_row()
@@ -3597,7 +4778,6 @@ fn label_body(
         (
             SegmentDetail::Text {
                 content,
-                color: text_color,
                 italic,
                 bold,
                 fullscreen,
@@ -3606,28 +4786,23 @@ fn label_body(
             LabelTier::Full | LabelTier::Compact,
         ) => label_row()
             .gap(px(6.))
-            .child(
-                div()
-                    .size(px(8.))
-                    .flex_none()
-                    .rounded_full()
-                    .bg(*text_color),
-            )
-            .child(
-                label_primary(theme, color)
-                    .when(*bold, |this| this.font_weight(FontWeight::BOLD))
-                    .when(*italic, |this| this.italic())
-                    .child(content.clone()),
-            )
+            // A fullscreen text pauses the video: it leads with the same
+            // glyph as the hold it cuts into the clip.
             .when(*fullscreen, |this| {
                 this.child(
                     svg()
                         .path("icons/pause.svg")
                         .size(px(10.))
                         .flex_none()
-                        .text_color(seg_muted(theme, color)),
+                        .text_color(seg_label(theme, color)),
                 )
             })
+            .child(
+                label_primary(theme, color)
+                    .when(*bold, |this| this.font_weight(FontWeight::SEMIBOLD))
+                    .when(*italic, |this| this.italic())
+                    .child(content.clone()),
+            )
             .into_any_element(),
         (SegmentDetail::Text { fullscreen, .. }, LabelTier::Glyph) => {
             if !*fullscreen {
@@ -3638,7 +4813,7 @@ fn label_body(
 
         // -- Mask (`TL/MaskTrack.tsx:481-495`) ----------------------------
         (SegmentDetail::Mask { label }, LabelTier::Full) => label_row()
-            .child(label_primary(theme, color).child("Mask"))
+            .child(label_primary(theme, color).child(tr::editor::timeline::track::mask()))
             .child(label_secondary(theme, color).child(*label))
             .into_any_element(),
         (SegmentDetail::Mask { label }, LabelTier::Compact) => label_row()
@@ -3646,6 +4821,42 @@ fn label_body(
             .into_any_element(),
         // The mask track passes no `glyph`.
         (SegmentDetail::Mask { .. }, LabelTier::Glyph) => return None,
+
+        (
+            SegmentDetail::Shape {
+                kind,
+                color: swatch,
+                ..
+            },
+            LabelTier::Full | LabelTier::Compact,
+        ) => label_row()
+            .gap(px(6.))
+            .child(
+                svg()
+                    .path(shape_kind_icon(*kind))
+                    .size(px(12.))
+                    .flex_none()
+                    .text_color(seg_label(theme, color)),
+            )
+            .child(label_primary(theme, color).child(shape_kind_label(*kind)))
+            // The shape's own colour, ringed so a dark or track-coloured
+            // swatch still shows on the fill.
+            .child(
+                div()
+                    .size(px(9.))
+                    .flex_none()
+                    .rounded_full()
+                    .bg(*swatch)
+                    .border_1()
+                    .border_color(seg_label(theme, color).opacity(0.85)),
+            )
+            .into_any_element(),
+        (SegmentDetail::Shape { kind, .. }, LabelTier::Glyph) => label_glyph(
+            theme,
+            color,
+            shape_kind_icon(*kind),
+            (visible_width - 8.).clamp(8., 12.) as f32,
+        ),
 
         // -- Audio (`TL/AudioTrack.tsx:532-549`) --------------------------
         (SegmentDetail::Audio { name, .. }, LabelTier::Full) => label_row()
@@ -3666,19 +4877,44 @@ fn label_body(
             .into_any_element(),
         (SegmentDetail::Caption { .. }, LabelTier::Glyph) => return None,
 
-        // -- Keyboard (`TL/KeyboardTrack.tsx:166-173, 260-268`) -----------
-        (SegmentDetail::Keyboard { text }, LabelTier::Full | LabelTier::Compact) => label_row()
-            .child(
-                label_primary(theme, color)
-                    .font_family("monospace")
-                    .child(text.clone()),
-            )
-            .into_any_element(),
-        (SegmentDetail::Keyboard { .. }, LabelTier::Glyph) => label_primary(theme, color)
-            .font_family("monospace")
-            .child("\u{2328}")
-            .into_any_element(),
+        // Key presses fit their own label: see `render_key_label`.
+        (SegmentDetail::Keyboard { .. }, _) => return None,
     })
+}
+
+pub fn shape_kind_icon(kind: ShapeKind) -> &'static str {
+    match kind {
+        ShapeKind::Arrow => "icons/arrow-up-right.svg",
+        ShapeKind::Line => "icons/slash.svg",
+        ShapeKind::Rectangle => "icons/square.svg",
+        ShapeKind::Ellipse => "icons/circle.svg",
+        ShapeKind::Highlight => "icons/highlighter.svg",
+        ShapeKind::Badge => "icons/circle-number.svg",
+    }
+}
+
+pub fn shape_kind_label(kind: ShapeKind) -> &'static str {
+    match kind {
+        ShapeKind::Arrow => tr::editor::shape::kinds::arrow(),
+        ShapeKind::Line => tr::editor::shape::kinds::line(),
+        ShapeKind::Rectangle => tr::editor::shape::kinds::rectangle(),
+        ShapeKind::Ellipse => tr::editor::shape::kinds::ellipse(),
+        ShapeKind::Highlight => tr::editor::shape::kinds::highlight(),
+        ShapeKind::Badge => tr::editor::shape::kinds::badge(),
+    }
+}
+
+fn shape_swatch(segment: &cap_project::ShapeSegment) -> Hsla {
+    let fill_first = match segment.kind {
+        ShapeKind::Highlight | ShapeKind::Badge => segment.fill,
+        _ => segment.fill && segment.stroke_width <= 0.,
+    };
+    let color = if fill_first {
+        &segment.fill_color
+    } else {
+        &segment.stroke_color
+    };
+    parse_hex_color(color).unwrap_or_else(gpui::white)
 }
 
 /// The clip's state badges -- muted, cursor hidden (`TL/ClipTrack.tsx`).
@@ -3695,17 +4931,17 @@ fn clip_badge(
         .gap(px(3.))
         .px(px(5.))
         .rounded(px(4.))
-        .bg(seg_border(theme, color, 0.))
+        .bg(Hsla::from(theme.editor.badge_fill(gpui::Rgba::from(color))))
         .text_size(px(10.))
         .line_height(px(14.))
         .font_weight(FontWeight::MEDIUM)
-        .text_color(seg_label(theme, color))
+        .text_color(Hsla::from(theme.editor.badge_ink(gpui::Rgba::from(color))))
         .child(
             svg()
                 .path(icon)
                 .size(px(10.))
                 .flex_none()
-                .text_color(seg_label(theme, color)),
+                .text_color(Hsla::from(theme.editor.badge_ink(gpui::Rgba::from(color)))),
         )
         .child(label)
 }
@@ -3743,14 +4979,14 @@ pub fn render_playhead(theme: &Theme, x: f32, opacity: f32) -> AnyElement {
         color,
         x,
         opacity,
-        Some((12., color, theme.editor.card.into())),
+        Some((12., color, theme.editor.window.into())),
     )
 }
 
 /// The hover preview line (`TL/index.tsx:1255-1277`).
 pub fn render_preview_line(theme: &Theme, x: f32) -> AnyElement {
     let color = with_alpha(Hsla::from(theme.editor.text_3), 0.5);
-    render_line(color, x, 1., Some((10., color, theme.editor.card.into())))
+    render_line(color, x, 1., Some((10., color, theme.editor.window.into())))
 }
 
 fn render_line(color: Hsla, x: f32, opacity: f32, head: Option<(f32, Hsla, Hsla)>) -> AnyElement {
@@ -3793,6 +5029,81 @@ pub fn wheel_zoom_delta(dom_delta_y: f64, zoom: f64) -> f64 {
 mod tests {
     use super::*;
 
+    #[test]
+    fn every_track_label_and_value_reads_at_aa_contrast_in_both_themes() {
+        use crate::theme::{EditorPalette, mix, relative_luminance};
+        let contrast = |a: gpui::Rgba, b: gpui::Rgba| {
+            let (a, b) = (relative_luminance(a), relative_luminance(b));
+            (a.max(b) + 0.05) / (a.min(b) + 0.05)
+        };
+        let tracks = [
+            track_color::CLIP,
+            track_color::ZOOM,
+            track_color::CAPTION,
+            track_color::KEYBOARD,
+            track_color::STYLE,
+            track_color::IMAGE,
+            track_color::TEXT,
+            track_color::MASK,
+            track_color::SHAPE,
+            track_color::SCENE,
+            track_color::AUDIO,
+            track_color::THREE_D,
+        ];
+        for palette in [EditorPalette::light(), EditorPalette::dark()] {
+            let colors = tracks
+                .into_iter()
+                .map(gpui::rgb)
+                .chain([gpui::rgb(track_color::MUTED)]);
+            for color in colors {
+                let badge = palette.badge_fill(color);
+                assert!(
+                    contrast(palette.badge_ink(color), badge) >= 4.5,
+                    "badge {color:?}: {:.2}",
+                    contrast(palette.badge_ink(color), badge)
+                );
+                for fill in palette.seg_text_band(color) {
+                    for text in [palette.seg_label(color), palette.seg_muted(color)] {
+                        let ink = mix(fill, gpui::Rgba { a: 1., ..text }, text.a);
+                        assert!(
+                            contrast(ink, fill) >= 4.5,
+                            "{color:?}: {:.2}",
+                            contrast(ink, fill)
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_clip_label_steps_past_a_hold_at_its_start() {
+        let (width, center) = label_box_clear_of(1000., 500., &[(0., 150.)]);
+        assert_eq!(width, 850.);
+        assert_eq!(center, 575.);
+    }
+
+    #[test]
+    fn a_clip_label_takes_the_first_gap_wide_enough() {
+        let (width, center) = label_box_clear_of(1000., 500., &[(0., 150.), (170., 400.)]);
+        assert_eq!(width, 600.);
+        assert_eq!(center, 700.);
+    }
+
+    #[test]
+    fn a_clip_label_without_holds_keeps_the_visible_box() {
+        assert_eq!(label_box_clear_of(320., 160., &[]), (320., 160.));
+        assert_eq!(
+            label_box_clear_of(320., 160., &[(400., 500.)]),
+            (320., 160.)
+        );
+    }
+
+    #[test]
+    fn a_clip_fully_held_shows_no_label() {
+        assert_eq!(label_box_clear_of(200., 100., &[(0., 200.)]).0, 0.);
+    }
+
     const AUDIO_SAMPLE_RATE: usize = 48_000;
 
     // -- The ruler ----------------------------------------------------------
@@ -3812,12 +5123,12 @@ mod tests {
     #[test]
     fn clip_markings_stop_at_the_clip_edge() {
         // A 30s clip 10 minutes into a fully zoomed-out 30-minute timeline:
-        // the 30s grid spans the viewport, only the clip's own hairlines draw.
+        // only the line on the clip's own first frame draws inside it.
         let secs_per_pixel = 1800. / 1400.;
         let width = (30. / secs_per_pixel) as f32;
         let xs = clip_marking_xs(600., 600., &[], 0., 1800., secs_per_pixel, width);
         assert!(xs.iter().all(|x| (0. ..=width).contains(x)));
-        assert_eq!(xs.len(), 2);
+        assert_eq!(xs.len(), 1);
 
         // With a hold the grid is still mapped through it, and still clipped.
         let holds = [(605., 610.)];
@@ -3841,11 +5152,62 @@ mod tests {
         assert_eq!(marking_resolution(100.5), 10.0);
         assert_eq!(marking_resolution(200.0), 10.0);
         assert_eq!(marking_resolution(200.5), 30.0);
-        // Past the ladder's end it stays at 30 rather than growing.
-        assert_eq!(marking_resolution(5000.0), 30.0);
+        assert_eq!(marking_resolution(600.5), 60.0);
+        assert_eq!(marking_resolution(2_400.0), 120.0);
+        assert_eq!(marking_resolution(5_000.0), 300.0);
+        assert_eq!(marking_resolution(7_200.0), 600.0);
+        assert_eq!(marking_resolution(500_000.0), 3_600.0);
         // Degenerate zooms must not panic or pick something absurd.
         assert_eq!(marking_resolution(0.0), 0.5);
-        assert_eq!(marking_resolution(f64::INFINITY), 30.0);
+        assert_eq!(marking_resolution(f64::INFINITY), 3_600.0);
+    }
+
+    #[test]
+    fn ruler_labels_follow_window_width_without_changing_the_tick_grid() {
+        for zoom in [5., 17.705, 44., 100., 650., 3_600., 52_000.] {
+            for position in [0., 7.4, 3599.9, 36_000.] {
+                let transform = Transform { zoom, position };
+                let grid = marking_resolution(zoom);
+                for viewport in [512., 800., 1024., 1536.] {
+                    let scale = transform.secs_per_pixel(content_width(viewport));
+                    let (width, interval) = ruler_labels(transform, scale, grid);
+                    assert_eq!(interval.fract(), 0.);
+                    assert_eq!(interval % grid, 0.);
+                    assert!(interval / scale >= 1.5 * width + 4.);
+                }
+            }
+        }
+        let transform = Transform::initial(17.705);
+        let interval = |viewport| {
+            ruler_labels(
+                transform,
+                transform.secs_per_pixel(content_width(viewport)),
+                1.,
+            )
+            .1
+        };
+        assert_eq!(interval(512.), 3.);
+        assert_eq!(interval(1024.), 1.);
+    }
+
+    #[test]
+    fn a_long_recording_fits_with_a_readable_ruler() {
+        let total = 2_400.0;
+        let transform = Transform::fit_all(total);
+        assert_eq!(transform.zoom, total);
+        assert_eq!(transform.position, 0.0);
+        let resolution = marking_resolution(transform.zoom);
+        assert!(transform.zoom / resolution <= MAX_TIMELINE_MARKINGS);
+    }
+
+    #[test]
+    fn fitting_a_range_puts_it_in_view_with_room_either_side() {
+        let total = 2_400.0;
+        let transform = Transform::fit_range(600.0, 900.0, total);
+        assert!((transform.zoom - 330.0).abs() < 1e-9, "{transform:?}");
+        assert!((transform.position - 585.0).abs() < 1e-9, "{transform:?}");
+        assert_eq!(Transform::fit_range(900.0, 600.0, total), transform);
+        assert!(Transform::fit_range(10.0, 10.1, total).zoom >= MAX_ZOOM_IN);
     }
 
     /// The ruler's tick grid is absolute, not viewport-relative: panning by a
@@ -3869,8 +5231,7 @@ mod tests {
     fn initial_zoom_is_the_zoom_out_limit() {
         assert_eq!(Transform::initial(15.9).zoom, 15.9);
         assert_eq!(Transform::initial(0.0).position, 0.0);
-        // `Math.min(totalDuration(), 60 * 10)`.
-        assert_eq!(Transform::initial(3_600.0).zoom, 600.0);
+        assert_eq!(Transform::initial(3_600.0).zoom, 3_600.0);
     }
 
     #[test]
@@ -3973,31 +5334,36 @@ mod tests {
         assert_eq!(wide.position, 4.);
     }
 
-    /// A project longer than the 600s zoom-out limit can still be panned to
-    /// its end: the clamp uses `max(zoomOutLimit, totalDuration)`.
     #[test]
-    fn a_long_project_can_pan_past_the_zoom_out_limit() {
+    fn a_long_project_zooms_out_whole_and_pans_to_its_end() {
         let total = 1_800.0;
         let mut transform = Transform::initial(total);
-        assert_eq!(transform.zoom, 600.);
+        assert_eq!(transform.zoom, total);
+        transform.update_zoom(600., 0., total);
         transform.set_position(10_000., total);
         assert_eq!(transform.position, 1_800. + 4. - 600.);
     }
 
     #[test]
-    fn the_slider_maps_zoom_to_its_inverse_fraction() {
+    fn the_slider_is_logarithmic_between_the_whole_recording_and_the_floor() {
         let total = 60.0;
         let out = Transform::initial(total);
         assert_eq!(out.slider_fraction(total), 0.0, "fully out is fully left");
         let mut halfway = out;
         halfway.apply_slider(0.5, 0., total);
-        assert_eq!(halfway.zoom, 30.);
+        assert!((halfway.zoom - (60.0f64 * 3.0).sqrt()).abs() < 1e-9);
         assert!((halfway.slider_fraction(total) - 0.5).abs() < 1e-6);
-        // The top of the slider asks for zoom 0, which the clamp lifts to
-        // MAX_ZOOM_IN -- so the readout does not reach 1.
         let mut all_the_way = out;
         all_the_way.apply_slider(1.0, 0., total);
-        assert_eq!(all_the_way.zoom, MAX_ZOOM_IN);
+        assert!((all_the_way.zoom - MAX_ZOOM_IN).abs() < 1e-9);
+        assert!((all_the_way.slider_fraction(total) - 1.0).abs() < 1e-6);
+
+        let long = 2_400.0;
+        let mut middle = Transform::initial(long);
+        middle.apply_slider(0.5, 0., long);
+        assert!((middle.zoom - (2_400.0f64 * 3.0).sqrt()).abs() < 1e-6);
+
+        assert_eq!(Transform::initial(2.0).slider_fraction(2.0), 0.0);
     }
 
     /// `Mod+=` is `zoom / 1.1` and `Mod+-` is `zoom * 1.1`, both anchored on
@@ -4030,22 +5396,16 @@ mod tests {
     }
 
     #[test]
-    fn the_on_mount_fit_leaves_a_short_project_alone() {
-        // 1111px of content and 15.9s: 15.9 < 1111/80 = 13.9? No -- 15.9 is
-        // larger, so it zooms in to 13.89.
-        let total = 15.9;
-        let mut transform = Transform::initial(total);
-        transform.fit_on_mount(1111., total);
-        assert!(
-            (transform.zoom - 1111. / 80.).abs() < 1e-9,
-            "{}",
-            transform.zoom
-        );
-        // A project that already fits is untouched.
-        let mut wide = Transform::initial(5.0);
-        let before = wide.zoom;
-        wide.fit_on_mount(1111., 5.0);
-        assert_eq!(wide.zoom, before);
+    fn opening_zoom_keeps_the_editing_scale_and_fit_shows_the_whole_recording() {
+        for total in [0.5_f64, 5.0, 15.9, 2_520.0, 8_637.0] {
+            let mut transform = Transform::initial(total);
+            transform.fit_on_mount(1111., total);
+            assert_eq!(transform.zoom, total.min(1111. / 80.), "duration {total}");
+            assert_eq!(transform.position, 0., "duration {total}");
+            let fitted = Transform::fit_all(total);
+            assert_eq!(fitted.zoom, total);
+            assert_eq!(fitted.position, 0.);
+        }
     }
 
     #[test]
@@ -4087,14 +5447,14 @@ mod tests {
     // -- Geometry -----------------------------------------------------------
 
     /// The editor's default width: 1275 minus 16 (slot), 24 (the card's
-    /// hairline and padding), 4 (`pr-1`) and 104 (gutter) = 1127px of track
-    /// content starting at x = 124, with the ruler's own strip four pixels
+    /// hairline and padding), 4 (`pr-1`) and 136 (gutter) = 1095px of track
+    /// content starting at x = 156, with the ruler's own strip four pixels
     /// wider.
     #[test]
     fn the_content_column_carries_the_scroll_bodys_padding() {
-        assert_eq!(content_width(1275.), 1127.);
-        assert_eq!(ruler_width(1275.), 1131.);
-        assert_eq!(content_left(), 124.);
+        assert_eq!(content_width(1275.), 1095.);
+        assert_eq!(ruler_width(1275.), 1099.);
+        assert_eq!(content_left(), 156.);
     }
 
     #[test]
@@ -4104,10 +5464,10 @@ mod tests {
         let transform = Transform::initial(total);
         let content = content_width(width);
 
-        assert!(time_from_x(124., width, transform, total).abs() < 1e-9);
-        let end = time_from_x(124. + content, width, transform, total);
+        assert!(time_from_x(content_left(), width, transform, total).abs() < 1e-9);
+        let end = time_from_x(content_left() + content, width, transform, total);
         assert!((end - total).abs() < 1e-6, "{end}");
-        let middle = time_from_x(124. + content / 2., width, transform, total);
+        let middle = time_from_x(content_left() + content / 2., width, transform, total);
         assert!((middle - total / 2.).abs() < 1e-6, "{middle}");
     }
 
@@ -4116,8 +5476,11 @@ mod tests {
         let width = 1275.;
         let total = 60.0;
         let transform = Transform::initial(total);
-        assert_eq!(time_from_x(124. + 9., width, transform, total), 0.0);
-        assert!(time_from_x(124. + 11., width, transform, total) > 0.0);
+        assert_eq!(
+            time_from_x(content_left() + 9., width, transform, total),
+            0.0
+        );
+        assert!(time_from_x(content_left() + 11., width, transform, total) > 0.0);
         assert_eq!(time_from_x(0., width, transform, total), 0.0);
         assert_eq!(time_from_x(9_000., width, transform, total), total);
     }
@@ -4131,7 +5494,12 @@ mod tests {
             zoom: 10.,
             position: 20.,
         };
-        let time = time_from_x(124. + content_width(width) / 2., width, transform, 600.);
+        let time = time_from_x(
+            content_left() + content_width(width) / 2.,
+            width,
+            transform,
+            600.,
+        );
         assert!((time - 25.0).abs() < 1e-6, "{time}");
     }
 
@@ -4141,17 +5509,286 @@ mod tests {
     fn the_hover_preview_clears_outside_the_content_column() {
         let width = 1275.;
         let transform = Transform::initial(60.);
-        assert_eq!(preview_time_from_x(123., width, transform), None);
         assert_eq!(
-            preview_time_from_x(124. + content_width(width) + 1., width, transform),
+            preview_time_from_x(content_left() - 1., width, transform),
             None
         );
-        assert_eq!(preview_time_from_x(124. + 5., width, transform), Some(0.));
-        let middle = preview_time_from_x(124. + content_width(width) / 2., width, transform);
+        assert_eq!(
+            preview_time_from_x(content_left() + content_width(width) + 1., width, transform),
+            None
+        );
+        assert_eq!(
+            preview_time_from_x(content_left() + 5., width, transform),
+            Some(0.)
+        );
+        let middle =
+            preview_time_from_x(content_left() + content_width(width) / 2., width, transform);
         assert!((middle.unwrap() - 30.).abs() < 1e-6);
     }
 
+    /// A key press that runs past a later one that outlasts it is drawn,
+    /// and hit, only up to it; the last press keeps its full length.
+    #[test]
+    fn key_presses_end_where_one_that_outlasts_them_begins() {
+        let press = |start: f64, end: f64| Segment {
+            start,
+            end,
+            lane: 0,
+            detail: SegmentDetail::Keyboard {
+                text: SharedString::new_static("a"),
+                typed: true,
+                keys: Arc::from(Vec::new()),
+            },
+        };
+        let segments = [press(1., 3.), press(0., 2.), press(5., 6.), press(1., 1.5)];
+        let drawn = drawn_segments(TrackKind::Keyboard, &segments, 0.01);
+        assert_eq!(drawn[0].end, 3.);
+        assert!((drawn[1].end - 0.98).abs() < 1e-9);
+        assert_eq!(drawn[2].end, 6.);
+        // Two presses starting together don't clip each other.
+        assert_eq!(drawn[3].end, 1.5);
+        assert!(matches!(
+            drawn_segments(TrackKind::Zoom, &segments, 0.01),
+            std::borrow::Cow::Borrowed(_)
+        ));
+    }
+
+    /// A press that starts later and ends first hands the screen back, so it
+    /// does not end the longer one; a press that outlasts it does.
+    #[test]
+    fn a_key_press_is_ended_only_by_one_that_outlasts_it() {
+        let press = |start: f64, end: f64| Segment {
+            start,
+            end,
+            lane: 0,
+            detail: SegmentDetail::Keyboard {
+                text: SharedString::new_static("a"),
+                typed: true,
+                keys: Arc::from(Vec::new()),
+            },
+        };
+        let inside = [press(0., 5.), press(1., 2.)];
+        let drawn = drawn_segments(TrackKind::Keyboard, &inside, 0.01);
+        assert_eq!(drawn[0].end, 5.);
+        assert_eq!(drawn[1].end, 2.);
+
+        let then_outlasted = [press(0., 5.), press(1., 2.), press(3., 6.)];
+        let drawn = drawn_segments(TrackKind::Keyboard, &then_outlasted, 0.01);
+        assert!((drawn[0].end - 2.98).abs() < 1e-9);
+        assert_eq!(drawn[1].end, 2.);
+        assert_eq!(drawn[2].end, 6.);
+    }
+
+    /// A press dragged inside a longer one sits earlier in the track's order
+    /// than the press around it, which is painted over it: the longer one
+    /// still stops where it starts, so it stays in view and in reach.
+    #[test]
+    fn a_key_press_dragged_inside_a_longer_one_still_ends_it() {
+        let press = |start: f64, end: f64| Segment {
+            start,
+            end,
+            lane: 0,
+            detail: SegmentDetail::Keyboard {
+                text: SharedString::new_static("a"),
+                typed: true,
+                keys: Arc::from(Vec::new()),
+            },
+        };
+        let dragged_inside = [press(1.5, 2.), press(1., 3.)];
+        let drawn = drawn_segments(TrackKind::Keyboard, &dragged_inside, 0.01);
+        assert_eq!(drawn[0].end, 2.);
+        assert!((drawn[1].end - 1.48).abs() < 1e-9);
+    }
+
+    /// The few pixels a cut-short press keeps never reach past its own end,
+    /// which is where a trim of it starts from.
+    #[test]
+    fn a_short_key_press_is_never_drawn_past_its_own_end() {
+        let press = |start: f64, end: f64| Segment {
+            start,
+            end,
+            lane: 0,
+            detail: SegmentDetail::Keyboard {
+                text: SharedString::new_static("a"),
+                typed: true,
+                keys: Arc::from(Vec::new()),
+            },
+        };
+        let segments = [press(0., 0.2), press(0.16, 0.32)];
+        let drawn = drawn_segments(TrackKind::Keyboard, &segments, 0.1);
+        assert_eq!(drawn[0].end, 0.2);
+        assert_eq!(drawn[1].end, 0.32);
+        let drawn = drawn_segments(TrackKind::Keyboard, &segments, 0.01);
+        assert!((drawn[0].end - 0.14).abs() < 1e-9);
+    }
+
     // -- Labels -------------------------------------------------------------
+
+    fn timeline_keys(labels: &[&'static str]) -> Vec<TimelineKey> {
+        labels
+            .iter()
+            .map(|label| TimelineKey::new(SharedString::new_static(label), false))
+            .collect()
+    }
+
+    /// A shortcut shows every key it has room for, whole, then a count of
+    /// the keys left out, then the keyboard glyph, then nothing.
+    #[test]
+    fn key_segments_show_whole_keys_and_count_the_rest() {
+        let keys = timeline_keys(&["⌘", "⇧", "P"]);
+        let all = keys.iter().map(|key| key.width).sum::<f32>() + KEY_CHIP_GAP * 2.;
+        assert_eq!(
+            fit_key_label(false, &keys, all),
+            KeyLabel::Keys { shown: 3, more: 0 }
+        );
+        let two_and_more = keys[0].width + keys[1].width + KEY_CHIP_GAP * 2. + more_keys_width(1);
+        assert!(two_and_more < all);
+        assert_eq!(
+            fit_key_label(false, &keys, all - 1.),
+            KeyLabel::Keys { shown: 2, more: 1 }
+        );
+        assert_eq!(
+            fit_key_label(false, &keys, two_and_more - 1.),
+            KeyLabel::Keys { shown: 1, more: 2 }
+        );
+        let one_and_more = keys[0].width + KEY_CHIP_GAP + more_keys_width(2);
+        assert_eq!(
+            fit_key_label(false, &keys, one_and_more),
+            KeyLabel::Keys { shown: 1, more: 2 }
+        );
+        assert_eq!(
+            fit_key_label(false, &keys, one_and_more - 1.),
+            KeyLabel::Glyph
+        );
+        assert_eq!(
+            fit_key_label(false, &keys, KEY_GLYPH_MIN_WIDTH - 1.),
+            KeyLabel::Nothing
+        );
+        // Whatever the width, the keys shown and the count fit inside it.
+        for width in 0..200 {
+            let width = width as f32;
+            if let KeyLabel::Keys { shown, more } = fit_key_label(false, &keys, width) {
+                let used = keys[..shown].iter().map(|key| key.width).sum::<f32>()
+                    + KEY_CHIP_GAP * (shown - 1) as f32
+                    + if more > 0 {
+                        KEY_CHIP_GAP + more_keys_width(more)
+                    } else {
+                        0.
+                    };
+                assert!(used <= width, "{width}: {used}");
+                assert_eq!(shown + more, keys.len());
+            }
+        }
+    }
+
+    /// Typed words read as text down to a letter and an ellipsis.
+    #[test]
+    fn typed_key_segments_read_as_words() {
+        let keys = timeline_keys(&["hello"]);
+        assert_eq!(fit_key_label(true, &keys, 200.), KeyLabel::Text);
+        assert_eq!(
+            fit_key_label(true, &keys, KEY_TEXT_MIN_WIDTH),
+            KeyLabel::Text
+        );
+        assert_eq!(
+            fit_key_label(true, &keys, KEY_TEXT_MIN_WIDTH - 1.),
+            KeyLabel::Glyph
+        );
+        assert_eq!(fit_key_label(false, &[], 40.), KeyLabel::Text);
+    }
+
+    /// A key's cap grows with its legend and never shrinks below a square.
+    #[test]
+    fn key_chips_size_to_their_legend() {
+        assert_eq!(key_chip_width("P"), KEY_CHIP_MIN_WIDTH);
+        assert!(key_chip_width("⌘") >= KEY_CHIP_MIN_WIDTH);
+        assert!(key_chip_width("Backspace") > key_chip_width("Tab"));
+        assert!(key_chip_width("Shift") > KEY_CHIP_MIN_WIDTH);
+        assert_eq!(more_keys_width(9), more_keys_width(1));
+        assert!(more_keys_width(10) > more_keys_width(9));
+    }
+
+    /// Words are typed text; a shortcut, or a special key alone, is keys.
+    #[test]
+    fn key_segments_tell_typing_from_shortcuts() {
+        let segment = |text: &str, keys: &[&str]| cap_project::KeyboardTrackSegment {
+            display_text: text.to_string(),
+            keys: keys
+                .iter()
+                .map(|key| cap_project::KeyPressDisplay {
+                    key: key.to_string(),
+                    time_offset: 0.,
+                })
+                .collect(),
+            id: String::new(),
+            start: 0.,
+            end: 1.,
+            fade_duration_override: None,
+            position_override: None,
+            color_override: None,
+            background_color_override: None,
+            font_size_override: None,
+            uppercase_override: None,
+        };
+        assert!(is_typed_text(&segment("hello", &["h", "e", "l", "l", "o"])));
+        assert!(is_typed_text(&segment("⌫e", &["Backspace", "e"])));
+        assert!(is_typed_text(&segment("aa", &["a", "a"])));
+        assert!(!is_typed_text(&segment("⌘C", &["Meta", "c"])));
+        assert!(!is_typed_text(&segment("⇧", &["Shift"])));
+        assert!(!is_typed_text(&segment("⏎", &["Enter"])));
+        assert!(!is_typed_text(&segment("⎋", &["Escape", "Escape"])));
+    }
+
+    /// A shortcut made by hand with Shift alone held is keys, Shift among
+    /// them; recorded, Shift before a letter stays a capital typed.
+    #[test]
+    fn a_shift_shortcut_made_by_hand_reads_as_keys() {
+        let segment = |id: String, text: &str, keys| cap_project::KeyboardTrackSegment {
+            display_text: text.to_string(),
+            keys,
+            id,
+            start: 0.,
+            end: 1.,
+            fade_duration_override: None,
+            position_override: None,
+            color_override: None,
+            background_color_override: None,
+            font_size_override: None,
+            uppercase_override: None,
+        };
+        let labels = |segment: &cap_project::KeyboardTrackSegment| -> Vec<String> {
+            chip_keycaps(segment, KeycapStyle::MacOs)
+                .into_iter()
+                .map(|cap| cap.label)
+                .collect()
+        };
+        for (text, keys) in [
+            ("⇧F5", ["⇧", "F5"]),
+            ("⇧⇥", ["⇧", "⇥"]),
+            ("⇧A", ["⇧", "A"]),
+            ("⌘B", ["⌘", "B"]),
+        ] {
+            let made = segment(
+                format!("{}1", cap_project::MANUAL_KEYBOARD_PREFIX),
+                text,
+                cap_project::manual_key_presses(text),
+            );
+            assert!(!is_typed_text(&made), "{text}");
+            assert_eq!(labels(&made), keys);
+        }
+        for (text, key, keys) in [("⇧F5", "F5", "F5"), ("⇧A", "a", "A")] {
+            let recorded = segment(
+                "kb-1".to_string(),
+                text,
+                vec![cap_project::KeyPressDisplay {
+                    key: key.to_string(),
+                    time_offset: 300.,
+                }],
+            );
+            assert!(is_typed_text(&recorded), "{text}");
+            assert_eq!(labels(&recorded), [keys]);
+        }
+    }
 
     /// `useSegmentVisibleBox`: a segment wider than the viewport has its true
     /// centre off screen, so the label anchors to the middle of the *visible*
@@ -4227,6 +5864,171 @@ mod tests {
     /// arrives: the row order is the source's mount order, multi-lane tracks
     /// contribute one row per used lane with the highest-priority lane first,
     /// and the two locked tracks are always there.
+    /// The timeline's keys print for the platform the recording was made
+    /// on, as the preview and every export draw them.
+    #[test]
+    fn timeline_keys_print_for_the_recording_platform() {
+        let config: ProjectConfiguration = serde_json::from_value(serde_json::json!({
+            "timeline": {
+                "segments": [{ "start": 0.0, "end": 4.0, "timescale": 1.0, "recordingSegment": 0 }],
+                "zoomSegments": [],
+                "keyboardSegments": [
+                    { "id": "k", "start": 0.5, "end": 1.5, "displayText": "⌘C" }
+                ]
+            },
+            "keyboard": { "settings": { "enabled": true, "style": "auto" } }
+        }))
+        .unwrap();
+        let first_key = |platform: cap_project::Platform| {
+            let model = TimelineModel::build_for(&config, false, false, Some(&platform));
+            match &model.keyboard[0].detail {
+                SegmentDetail::Keyboard { keys, .. } => keys[0].label.to_string(),
+                _ => unreachable!(),
+            }
+        };
+        assert_eq!(first_key(cap_project::Platform::MacOS), "⌘");
+        assert_eq!(first_key(cap_project::Platform::Windows), "Win");
+        assert_eq!(first_key(cap_project::Platform::Linux), "Super");
+    }
+
+    fn live_drag_config() -> ProjectConfiguration {
+        serde_json::from_value(serde_json::json!({
+            "timeline": {
+                "segments": [{ "recordingSegment": 0, "timescale": 1.0, "start": 0.0, "end": 10.0 }],
+                "zoomSegments": [
+                    { "start": 1.0, "end": 2.0, "amount": 1.5, "mode": "auto" },
+                    { "start": 6.0, "end": 7.0, "amount": 1.5, "mode": "auto" }
+                ],
+                "textSegments": [{ "start": 1.0, "end": 2.0, "track": 0, "content": "a" }],
+                "maskSegments": [
+                    { "start": 1.0, "end": 2.0, "track": 0, "maskType": "sensitive",
+                      "center": {"x": 0.5, "y": 0.5}, "size": {"x": 0.2, "y": 0.2} }
+                ],
+                "captionSegments": [{ "id": "c", "start": 8.0, "end": 9.5, "text": "hi" }],
+                "keyboardSegments": [{ "id": "k", "start": 3.0, "end": 4.0, "displayText": "⌘C" }]
+            },
+            "keyboard": { "settings": { "enabled": true } }
+        }))
+        .expect("the fixture parses")
+    }
+
+    fn drawn_times(model: &TimelineModel, kind: TrackKind) -> Vec<(f64, f64, u32)> {
+        model
+            .segments(kind)
+            .iter()
+            .map(|segment| (segment.start, segment.end, segment.lane))
+            .collect()
+    }
+
+    #[test]
+    fn a_live_drag_patches_the_model_to_what_a_rebuild_draws() {
+        let mut config = live_drag_config();
+        let mut model = TimelineModel::build(&config, false, false);
+        for (kind, index, start, end) in [
+            (TrackKind::Zoom, 1, 5.0, 6.5),
+            (TrackKind::Mask, 0, 3.0, 4.0),
+            (TrackKind::Caption, 0, 8.5, 20.0),
+            (TrackKind::Keyboard, 0, 2.5, 3.5),
+        ] {
+            let timeline = config
+                .timeline
+                .as_mut()
+                .expect("the fixture has a timeline");
+            assert!(crate::editor_edits::move_segment(
+                timeline, kind, index, start, end
+            ));
+            assert!(model.patch_segment_times(timeline, kind, index));
+            assert_eq!(
+                drawn_times(&model, kind),
+                drawn_times(&TimelineModel::build(&config, false, false), kind),
+                "{kind:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_live_drag_rebuilds_when_the_patch_could_miss_a_change() {
+        let config = live_drag_config();
+        let model = TimelineModel::build(&config, false, false);
+
+        let mut text = config.clone();
+        let timeline = text.timeline.as_mut().expect("the fixture has a timeline");
+        assert!(crate::editor_edits::move_segment(
+            timeline,
+            TrackKind::Text,
+            0,
+            3.0,
+            4.0
+        ));
+        assert!(
+            !model
+                .clone()
+                .patch_segment_times(timeline, TrackKind::Text, 0)
+        );
+
+        let mut longer = config.clone();
+        let timeline = longer
+            .timeline
+            .as_mut()
+            .expect("the fixture has a timeline");
+        assert!(crate::editor_edits::move_segment(
+            timeline,
+            TrackKind::Mask,
+            0,
+            9.0,
+            12.0
+        ));
+        assert!(
+            !model
+                .clone()
+                .patch_segment_times(timeline, TrackKind::Mask, 0)
+        );
+
+        let mut reordered = config;
+        let timeline = reordered
+            .timeline
+            .as_mut()
+            .expect("the fixture has a timeline");
+        assert!(crate::editor_edits::set_segment_start(
+            timeline,
+            TrackKind::Zoom,
+            0,
+            6.5
+        ));
+        assert!(
+            !model
+                .clone()
+                .patch_segment_times(timeline, TrackKind::Zoom, 0)
+        );
+    }
+
+    #[test]
+    fn a_live_drag_rebuilds_when_clamping_hides_a_reorder() {
+        let mut config = live_drag_config();
+        config
+            .timeline
+            .as_mut()
+            .expect("the fixture has a timeline")
+            .keyboard_segments = serde_json::from_value(serde_json::json!([
+            { "id": "a", "start": 8.0, "end": 11.0, "displayText": "A" },
+            { "id": "b", "start": 8.0, "end": 12.0, "displayText": "B" }
+        ]))
+        .expect("the segments parse");
+        let mut model = TimelineModel::build(&config, false, false);
+        let timeline = config
+            .timeline
+            .as_mut()
+            .expect("the fixture has a timeline");
+        assert!(crate::editor_edits::set_segment_end(
+            timeline,
+            TrackKind::Keyboard,
+            1,
+            10.0
+        ));
+        assert_eq!(timeline.keyboard_segments[0].display_text, "B");
+        assert!(!model.patch_segment_times(timeline, TrackKind::Keyboard, 1));
+    }
+
     #[test]
     fn the_row_order_is_the_sources_mount_order() {
         let config: ProjectConfiguration = serde_json::from_value(serde_json::json!({
@@ -4371,7 +6173,40 @@ mod tests {
         let SegmentDetail::Clip { name, .. } = &model.clips[1].detail else {
             panic!("not a clip")
         };
-        assert_eq!(name.as_ref(), "Clip 1");
+        assert_eq!(name.as_ref(), "Clip 2");
+    }
+
+    #[test]
+    fn numbered_clip_labels_match_the_clips_panel() {
+        let config: ProjectConfiguration = serde_json::from_value(serde_json::json!({
+            "timeline": {
+                "segments": [
+                    { "recordingSegment": 0, "timescale": 1.0, "start": 0.0, "end": 4.0 },
+                    { "recordingSegment": 2, "timescale": 1.0, "start": 0.0, "end": 4.0 },
+                    { "recordingSegment": 1, "timescale": 1.0, "start": 0.0, "end": 4.0 },
+                    { "recordingSegment": 1, "timescale": 1.0, "start": 4.0, "end": 6.0, "name": "Intro" }
+                ],
+                "zoomSegments": []
+            }
+        }))
+        .unwrap();
+
+        let model = TimelineModel::build(&config, false, true);
+        let names: Vec<String> = model
+            .clips
+            .iter()
+            .map(|clip| {
+                let SegmentDetail::Clip { name, .. } = &clip.detail else {
+                    panic!("not a clip")
+                };
+                name.to_string()
+            })
+            .collect();
+        assert_eq!(names, ["Clip 1", "Clip 3", "Clip 2", "Intro"]);
+        let segments = &config.timeline.as_ref().unwrap().segments;
+        for (index, name) in names.iter().enumerate().take(3) {
+            assert_eq!(*name, crate::editor_clips::segment_label(segments, index));
+        }
     }
 
     #[test]
@@ -4842,7 +6677,7 @@ mod tests {
                     let (first, last) = path
                         .vertices
                         .iter()
-                        .filter(|vertex| f32::from(vertex.xy_position.y) < 35.)
+                        .filter(|vertex| f32::from(vertex.xy_position.y) < 43. - SEGMENT_RADIUS)
                         .map(|vertex| {
                             range.0
                                 + f64::from(f32::from(vertex.xy_position.x)) / 600.
@@ -5034,6 +6869,174 @@ mod tests {
                 "{visible_start}: {layout:?} last {last}"
             );
         }
+    }
+
+    fn imported_audio(silent_secs: usize, loud_secs: usize) -> cap_audio::AudioData {
+        let mut samples = vec![0.0_f32; silent_secs * AUDIO_SAMPLE_RATE * 2];
+        samples.resize((silent_secs + loud_secs) * AUDIO_SAMPLE_RATE * 2, 0.5);
+        cap_audio::AudioData::from_samples(samples, 2)
+    }
+
+    #[test]
+    fn an_imported_waveform_follows_the_segments_trim() {
+        let waveform = ImportedWaveform::from_audio(&imported_audio(5, 1));
+        assert_eq!(waveform.peaks.len(), 60);
+        assert!(waveform.covers((0, 6 * AUDIO_SAMPLE_RATE)));
+
+        let untrimmed = waveform.source_origin(0.);
+        assert_eq!(
+            waveform_amplitude(&waveform.peaks, Some(untrimmed + 0.5)),
+            0.
+        );
+        assert!(waveform_amplitude(&waveform.peaks, Some(untrimmed + 5.5)) > 0.8);
+
+        let trimmed = waveform.source_origin(5.);
+        assert!(waveform_amplitude(&waveform.peaks, Some(trimmed + 0.5)) > 0.8);
+        assert_eq!(waveform_amplitude(&waveform.peaks, Some(trimmed + 1.5)), 0.);
+    }
+
+    #[test]
+    fn disabled_full_length_clip_draws_both_excerpts_without_decoding_the_gap() {
+        let project: ProjectConfiguration = serde_json::from_value(serde_json::json!({
+            "timeline": {
+                "segments": [], "zoomSegments": [],
+                "audioSegments": [
+                    {"path":"music", "start":0, "end":15},
+                    {"path":"music", "start":15, "end":30, "trimStart":3585},
+                    {"path":"music", "start":0, "end":3600, "enabled":false},
+                    {"path":"other", "start":0, "end":3600, "enabled":false}
+                ]
+            }
+        }))
+        .unwrap();
+        let ranges = cap_editor::music_track_ranges(&project);
+        assert_eq!(ranges.len(), 1);
+        let rate = AUDIO_SAMPLE_RATE;
+        assert_eq!(
+            ranges["music"],
+            [(0, 15 * rate), (3585 * rate, 3600 * rate)]
+        );
+        let windows = ranges["music"]
+            .iter()
+            .map(|&(source_start, source_end)| ImportedWaveform {
+                peaks: Arc::new(vec![-3.; 150]),
+                source_start,
+                source_end,
+            })
+            .collect::<Vec<_>>();
+        let disabled = &project.timeline.as_ref().unwrap().audio_segments[2];
+        let sources = ImportedWaveform::sources(
+            &windows,
+            2,
+            disabled.trim_start,
+            disabled.end - disabled.start,
+            1.,
+        );
+        assert_eq!(sources.len(), 2);
+        assert_ne!(sources[0].slot, sources[1].slot);
+        let amplitude = |time: f64| {
+            sources
+                .iter()
+                .map(|source| waveform_amplitude(&source.peaks, Some(source.source_start + time)))
+                .sum::<f64>()
+        };
+        assert!(amplitude(1.) > 0.8);
+        assert_eq!(amplitude(1800.), 0.);
+        assert!(amplitude(3599.) > 0.8);
+    }
+
+    #[test]
+    fn disjoint_waveforms_select_the_trimmed_window_and_skip_gaps() {
+        let windows = [0, 5].map(|second| ImportedWaveform {
+            peaks: Arc::new(vec![-3.; 10]),
+            source_start: second * AUDIO_SAMPLE_RATE,
+            source_end: (second + 1) * AUDIO_SAMPLE_RATE,
+        });
+        assert!(ImportedWaveform::overlapping(&windows, 1., 0.5).is_empty());
+        assert!(ImportedWaveform::overlapping(&windows, 4.5, 0.5).is_empty());
+        for trim in [4.5, 5., 5.25] {
+            let visible = ImportedWaveform::overlapping(&windows, trim, 1.);
+            assert_eq!(visible.len(), 1);
+            assert_eq!(visible[0].source_origin(trim), trim - 5.);
+        }
+    }
+
+    #[test]
+    fn a_range_decoded_waveform_is_indexed_from_its_first_decoded_frame() {
+        let loud = ImportedWaveform::from_audio(&imported_audio(0, 1));
+        let waveform = ImportedWaveform {
+            peaks: loud.peaks,
+            source_start: 5 * AUDIO_SAMPLE_RATE,
+            source_end: 6 * AUDIO_SAMPLE_RATE,
+        };
+        let origin = waveform.source_origin(5.);
+        assert!(waveform_amplitude(&waveform.peaks, Some(origin + 0.05)) > 0.8);
+        assert!(waveform_amplitude(&waveform.peaks, Some(origin + 0.95)) > 0.8);
+        assert_eq!(waveform_amplitude(&waveform.peaks, Some(origin + 1.05)), 0.);
+        assert_eq!(waveform_amplitude(&waveform.peaks, Some(origin - 0.05)), 0.);
+
+        assert!(waveform.covers((5 * AUDIO_SAMPLE_RATE, 6 * AUDIO_SAMPLE_RATE)));
+        assert!(!waveform.covers((4 * AUDIO_SAMPLE_RATE, 6 * AUDIO_SAMPLE_RATE)));
+        assert!(!waveform.covers((5 * AUDIO_SAMPLE_RATE, 7 * AUDIO_SAMPLE_RATE)));
+    }
+
+    #[test]
+    fn audio_segments_carry_the_source_mapping_their_waveform_reads() {
+        let config: ProjectConfiguration = serde_json::from_value(serde_json::json!({
+            "timeline": {
+                "segments": [{ "recordingSegment": 0, "timescale": 1.0, "start": 0.0, "end": 20.0 }],
+                "zoomSegments": [],
+                "audioSegments": [
+                    { "start": 2.0, "end": 6.0, "track": 0, "path": "audio/song.mp3",
+                      "trimStart": 1.5, "volumeDb": -6.0 }
+                ]
+            }
+        }))
+        .expect("the fixture parses");
+        let model = TimelineModel::build(&config, false, false);
+        let SegmentDetail::Audio {
+            path,
+            trim_start,
+            volume_db,
+            ..
+        } = &model.audio[0].detail
+        else {
+            panic!("{:?}", model.audio[0].detail);
+        };
+        assert_eq!(path.as_ref(), "audio/song.mp3");
+        assert_eq!(*trim_start, 1.5);
+        assert_eq!(*volume_db, -6.);
+    }
+
+    #[test]
+    fn imported_and_clip_waveforms_cache_in_separate_slots() {
+        let canvas = (px(44.), px(600.), px(44.), px(18.));
+        let layout = waveform_layout((0., 20.), (0., 10.), 600., canvas).unwrap();
+        let geometry = |peaks: Arc<Vec<f32>>| WaveformGeometry {
+            peaks,
+            range: layout.range,
+            target_samples: layout.samples,
+            holds: Vec::new(),
+            source_start: 0.,
+            timescale: 1.,
+            origin: layout.origin,
+            size: layout.size,
+            scale: 1.,
+            clip_bounds: layout.clip_bounds,
+        };
+        let clip = Arc::new(vec![-12.0_f32; 100]);
+        let imported = ImportedWaveform::from_audio(&imported_audio(5, 5)).peaks;
+        let paths = WaveformPaths::default();
+        for _ in 0..3 {
+            paths
+                .get_or_build((0, WaveformTrack::Mic), geometry(clip.clone()))
+                .unwrap();
+            paths
+                .get_or_build((0, WaveformTrack::Imported(0)), geometry(imported.clone()))
+                .unwrap();
+        }
+        let stats = paths.stats();
+        assert_eq!((stats.builds, stats.hits), (2, 4));
     }
 
     #[test]
@@ -5446,6 +7449,57 @@ mod style_image_tests {
     }
 
     #[test]
+    fn shape_lanes_build_rows_and_segments_in_the_overlay_stack() {
+        let project: ProjectConfiguration = serde_json::from_value(serde_json::json!({
+            "timeline": {
+                "segments": [{"start": 0, "end": 20, "timescale": 1}],
+                "zoomSegments": [],
+                "textSegments": [{"start": 0.0, "end": 2.0}],
+                "shapeSegments": [
+                    {"start": 1.0, "end": 3.0, "kind": "badge", "fill": true, "fillColor": "#00FF00"},
+                    {"start": 2.0, "end": 4.0, "track": 1, "kind": "rectangle", "enabled": false}
+                ]
+            }
+        }))
+        .unwrap();
+        let model = TimelineModel::build(&project, false, false);
+        let lanes = TrackLanes::from_project(&project, false);
+        assert_eq!(lanes.shape, 2);
+        assert!(lanes.is_active(TrackKind::Shape));
+        assert_eq!(lanes.count(TrackKind::Shape), 2);
+        let overlays = model
+            .rows
+            .iter()
+            .filter(|row| row.kind.overlay_track(row.lane).is_some())
+            .map(|row| (row.kind, row.lane))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            overlays,
+            [
+                (TrackKind::Text, 0),
+                (TrackKind::Shape, 1),
+                (TrackKind::Shape, 0)
+            ]
+        );
+        let shapes = model.segments(TrackKind::Shape);
+        assert_eq!(shapes.len(), 2);
+        assert!(matches!(
+            shapes[0].detail,
+            SegmentDetail::Shape {
+                kind: ShapeKind::Badge,
+                enabled: true,
+                ..
+            }
+        ));
+        assert!(matches!(
+            shapes[1].detail,
+            SegmentDetail::Shape { enabled: false, .. }
+        ));
+        assert!(TrackKind::Shape.supports_multiple());
+        assert!(ADD_TRACK_OPTIONS.contains(&TrackKind::Shape));
+    }
+
+    #[test]
     fn style_image_scene_availability_uses_source_camera_and_stable_style_requirement() {
         let mut project: ProjectConfiguration = serde_json::from_value(serde_json::json!({
             "camera":{"hide":true}, "timeline":{"zoomSegments":[],"segments":[{"start":0,"end":20,"timescale":1}],
@@ -5494,6 +7548,7 @@ pub(crate) fn render_preparing_timeline(
     view: TimelineView,
     viewport_width: f32,
     progress: Option<&cap_editor::PreparingEditorProgress>,
+    saving_percent: Option<u8>,
 ) -> AnyElement {
     let known_duration = progress.and_then(|progress| progress.total_duration);
     let playable_until = progress.map_or(0.0, |progress| progress.playable_until);
@@ -5532,7 +7587,7 @@ pub(crate) fn render_preparing_timeline(
                         .items_center()
                         .pl(px(10.))
                         .text_size(px(12.))
-                        .child("Clip"),
+                        .child(tr::editor::timeline::track::clip()),
                 )
                 .child(
                     div()
@@ -5543,11 +7598,11 @@ pub(crate) fn render_preparing_timeline(
                 ),
         );
     }
-    let mut veil = theme.editor.card;
+    let mut veil = theme.editor.window;
     veil.a = 0.88;
-    let mut edge = theme.editor.card;
+    let mut edge = theme.editor.window;
     edge.a = 0.35;
-    let mut clear = theme.editor.card;
+    let mut clear = theme.editor.window;
     clear.a = 0.0;
     div()
         .size_full()
@@ -5573,7 +7628,10 @@ pub(crate) fn render_preparing_timeline(
                         .bottom_0()
                         .text_size(px(12.))
                         .text_color(Hsla::from(theme.editor.text_3))
-                        .child("Timeline"),
+                        .child(match saving_percent {
+                            Some(percent) => tr::editor::timeline::saving(percent),
+                            None => tr::editor::timeline::title().to_string(),
+                        }),
                 ),
         )
         .child(

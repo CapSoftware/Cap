@@ -92,6 +92,7 @@ pub struct Slider {
 #[derive(Debug, Clone)]
 struct ThumbStyle {
     size: Pixels,
+    width: Option<Pixels>,
     fill: Hsla,
     border: Option<Hsla>,
     shadow: Vec<gpui::BoxShadow>,
@@ -154,6 +155,7 @@ impl Slider {
         let top = px(-(f32::from(size) - f32::from(self.track_height)) / 2.);
         self.thumb = Some(ThumbStyle {
             size,
+            width: None,
             fill,
             border,
             shadow: Vec::new(),
@@ -162,11 +164,50 @@ impl Slider {
         self
     }
 
+    pub fn editor(self, theme: &crate::theme::Theme, knob: Pixels, disabled: bool) -> Self {
+        let editor = theme.editor;
+        let fill = if disabled {
+            editor.text_3
+        } else {
+            editor.accent
+        };
+        let mut slider = self
+            .track(px(4.), Hsla::from(editor.track))
+            .fill(Hsla::from(fill))
+            .thumb(knob, gpui::white(), None);
+        if let Some(thumb) = slider.thumb.as_mut() {
+            thumb.shadow = vec![
+                gpui::BoxShadow {
+                    color: gpui::hsla(0., 0., 0., 0.12),
+                    offset: gpui::point(px(0.), px(0.)),
+                    blur_radius: px(0.),
+                    spread_radius: px(0.5),
+                    inset: false,
+                },
+                gpui::BoxShadow {
+                    color: gpui::hsla(0., 0., 0., 0.22),
+                    offset: gpui::point(px(0.), px(1.)),
+                    blur_radius: px(3.),
+                    spread_radius: px(0.),
+                    inset: false,
+                },
+            ];
+        }
+        slider
+    }
+
     /// A knob that has to read on a light track needs the lift the CSS one
     /// gets from `0 1px 3px rgba(0,0,0,.25)`.
     pub fn thumb_shadow(mut self) -> Self {
         if let Some(thumb) = self.thumb.as_mut() {
             thumb.shadow = crate::theme::thumb_shadow();
+        }
+        self
+    }
+
+    pub fn thumb_width(mut self, width: Pixels) -> Self {
+        if let Some(thumb) = self.thumb.as_mut() {
+            thumb.width = Some(width);
         }
         self
     }
@@ -194,6 +235,15 @@ impl Slider {
         on_move: impl Fn(&MouseMoveEvent, &mut Window, &mut App) + 'static,
         on_up: impl Fn(&MouseUpEvent, &mut Window, &mut App) + 'static,
     ) -> gpui::Stateful<gpui::Div> {
+        Self::drag_layer_for(id, MouseButton::Left, on_move, on_up)
+    }
+
+    pub fn drag_layer_for(
+        id: impl Into<ElementId>,
+        button: MouseButton,
+        on_move: impl Fn(&MouseMoveEvent, &mut Window, &mut App) + 'static,
+        on_up: impl Fn(&MouseUpEvent, &mut Window, &mut App) + 'static,
+    ) -> gpui::Stateful<gpui::Div> {
         // The release can land outside the window -- gpui element listeners
         // are hitbox-gated, so without the `_out` pair the drag would survive
         // its own mouse-up and keep tracking on re-entry.
@@ -206,14 +256,12 @@ impl Slider {
             .left_0()
             .size_full()
             .on_mouse_move(move |event, window, cx| {
-                if event.dragging() {
+                if event.pressed_button == Some(button) {
                     on_move(event, window, cx);
                 }
             })
-            .on_mouse_up(MouseButton::Left, move |event, window, cx| {
-                on_up(event, window, cx)
-            })
-            .on_mouse_up_out(MouseButton::Left, move |event, window, cx| {
+            .on_mouse_up(button, move |event, window, cx| on_up(event, window, cx))
+            .on_mouse_up_out(button, move |event, window, cx| {
                 on_up_out(event, window, cx)
             })
     }
@@ -273,8 +321,9 @@ impl RenderOnce for Slider {
                             .absolute()
                             .top(thumb.top)
                             .left(gpui::relative(fraction))
-                            .ml(px(-f32::from(thumb.size) / 2.))
-                            .size(thumb.size)
+                            .ml(px(-f32::from(thumb.width.unwrap_or(thumb.size)) / 2.))
+                            .w(thumb.width.unwrap_or(thumb.size))
+                            .h(thumb.size)
                             .rounded_full()
                             .bg(thumb.fill)
                             .shadow(thumb.shadow.clone())

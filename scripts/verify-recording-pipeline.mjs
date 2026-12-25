@@ -5,6 +5,7 @@ import { mkdir, readdir, readFile, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { verifyDesktopRecording } from "./verify-desktop-recording.mjs";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -41,11 +42,24 @@ const desktopBundleId =
 const signDesktopApp = process.env.CAP_VERIFY_SIGN_DESKTOP !== "0";
 const desktopEntitlementsPath = process.env.CAP_VERIFY_DESKTOP_ENTITLEMENTS
 	? path.resolve(process.env.CAP_VERIFY_DESKTOP_ENTITLEMENTS)
-	: path.join(root, "apps", "desktop", "src-tauri", "Entitlements.plist");
+	: path.join(
+			root,
+			"apps",
+			"desktop-gpui",
+			"packaging",
+			"macos",
+			"Entitlements.plist",
+		);
 const desktopLogDirs = ["so.cap.desktop.dev", "so.cap.desktop"].map((name) =>
 	path.join(os.homedir(), "Library", "Logs", name),
 );
 const desktopRecordingDirs = [
+	...(process.env.CAP_GPUI_RECORDINGS_DIR
+		? [process.env.CAP_GPUI_RECORDINGS_DIR]
+		: []),
+	...(process.env.CAP_GPUI_APP_DATA_DIR
+		? [path.join(process.env.CAP_GPUI_APP_DATA_DIR, "recordings")]
+		: []),
 	path.join(
 		os.homedir(),
 		"Library",
@@ -543,17 +557,23 @@ async function captureDesktopLogSlices(snapshot) {
 	return files;
 }
 
-async function listProjects(dirs) {
-	const projects = [];
-	for (const dir of dirs) {
-		const entries = await readdir(dir, { withFileTypes: true }).catch(() => []);
-		for (const entry of entries) {
-			if (entry.isDirectory() && entry.name.endsWith(".cap")) {
-				projects.push(path.join(dir, entry.name));
-			}
-		}
-	}
-	return projects;
+async function recordingAction(sender, action, payload) {
+	const target = summary.desktop.execPid ?? desktopBundleId;
+	const request = {
+		action,
+		payload,
+		roots: desktopRecordingDirs,
+		locales: path.join(root, "apps", "desktop-gpui", "locales"),
+		wait: Number(process.env.CAP_VERIFY_CONFIRM_WAIT_SECONDS || "15"),
+		executable: desktopExecPath,
+		appPath: desktopAppPath,
+	};
+	const result = await runCommand(`desktop-${action}-recording`, sender, [
+		String(target),
+		"--recording",
+		JSON.stringify(request),
+	]);
+	return result.stdout;
 }
 
 async function verifyDesktop(selected, desktopLogSnapshot) {
@@ -566,9 +586,16 @@ async function verifyDesktop(selected, desktopLogSnapshot) {
 		);
 	}
 
+	const sender = path.join(runDir, "recording-action");
+	await runCommand("desktop-build-recording-helper", "xcrun", [
+		"swiftc",
+		path.join(root, "scripts", "instant-mode-action-macos.swift"),
+		path.join(root, "scripts", "recording-link.swift"),
+		"-o",
+		sender,
+	]);
 	await signDesktopAppIfNeeded();
 	await launchDesktopApp();
-	const before = new Set(await listProjects(desktopRecordingDirs));
 	const startAction = {
 		start_recording: {
 			capture_mode: { screen: selected.screenName },
@@ -578,11 +605,14 @@ async function verifyDesktop(selected, desktopLogSnapshot) {
 			mode: "studio",
 		},
 	};
-	await openDeepLink("desktop-start-recording", startAction);
-	await sleep(desktopRecordingSeconds * 1000);
-	await openDeepLink("desktop-stop-recording", "stop_recording");
-
-	const projectPath = await waitForDesktopProject(before);
+	const projectPath = await verifyDesktopRecording(
+		(action, payload) => recordingAction(sender, action, payload),
+		startAction,
+		desktopRecordingSeconds * 1000,
+	);
+	summary.desktop.startConfirmation = "confirmed";
+	summary.desktop.stopConfirmation = "confirmed";
+	await waitForDesktopProject(projectPath);
 	await openDeepLink("desktop-open-editor", {
 		open_editor: { project_path: projectPath },
 	});
@@ -678,35 +708,44 @@ async function launchDesktopApp() {
 		});
 		fs.closeSync(stdoutFd);
 		fs.closeSync(stderrFd);
+		await new Promise((resolve, reject) => {
+			child.once("spawn", resolve);
+			child.once("error", reject);
+		});
 		child.unref();
 		summary.desktop.execPid = child.pid;
 		await sleep(
 			Number(process.env.CAP_VERIFY_DESKTOP_LAUNCH_WAIT_MS || "5000"),
 		);
+		if (!child.pid || child.exitCode !== null || child.signalCode !== null) {
+			throw new Error("The launched Cap process exited before verification");
+		}
 		return;
 	}
 
-	if (!desktopAppPath) {
-		return;
-	}
-
-	await runCommand("desktop-launch-app", "open", [desktopAppPath]);
+	await runCommand(
+		"desktop-launch-app",
+		"open",
+		desktopAppPath ? [desktopAppPath] : ["-b", desktopBundleId],
+	);
 	await sleep(Number(process.env.CAP_VERIFY_DESKTOP_LAUNCH_WAIT_MS || "5000"));
 }
 
-async function waitForDesktopProject(before) {
+async function waitForDesktopProject(projectPath) {
 	const deadline =
 		Date.now() + Number(process.env.CAP_VERIFY_DESKTOP_TIMEOUT_MS || "120000");
+	const metaPath = path.join(projectPath, "recording-meta.json");
 	while (Date.now() < deadline) {
-		const projects = await listProjects(desktopRecordingDirs);
-		const next = projects.filter((projectPath) => !before.has(projectPath));
-		if (next.length > 0) {
-			next.sort((a, b) => fs.statSync(b).mtimeMs - fs.statSync(a).mtimeMs);
-			return next[0];
+		const meta = JSON.parse(await readFile(metaPath, "utf8"));
+		if (meta.status?.status === "Complete" && meta.segments?.length > 0) {
+			return;
 		}
-		await sleep(1000);
+		if (!["InProgress", "NeedsRemux"].includes(meta.status?.status)) {
+			throw new Error("Unexpected desktop recording status after Stop");
+		}
+		await sleep(500);
 	}
-	throw new Error("Timed out waiting for desktop recording project.");
+	throw new Error("Timed out waiting for desktop recording to finish.");
 }
 
 async function scanLogs(extraFiles = []) {

@@ -10,7 +10,8 @@ runs it on every pull request that touches the desktop app.
 | `gnome` | Ubuntu 26.04, GNOME 50 headless, AppIndicator, xdg-desktop-portal 1.21+ | Ubuntu users: shortcut approval dialog, `ShortcutsChanged`, Share Screen dialog |
 | `hyprland` | Arch, Hyprland on vkms, waybar tray, xdg-desktop-portal-hyprland | Omarchy users: the portal refuses host apps ("An app id is required"), tray Stop control, no configure after a remap |
 | `kde` | Arch, KWin 6 on its virtual backend, plasmashell tray, xdg-desktop-portal-kde | Plasma users: the screen-share dialog (its screens are buttons), the tray Stop control with `LAUNCH=dock`. Needs a DRM render node (`modprobe vgem`): KWin streams screens only when it composites with OpenGL, so it does not run on CI's runners. KWin's virtual backend takes no injected keys, so a shell launch's Stop shortcut is approved (`APPROVE_SHORTCUT_AFTER`) but not pressed |
-| `sway`, `niri` | Arch on vkms | Exploration only: their portals need a render node vkms does not have, and niri refuses software rendering |
+| `sway` | Arch on vkms | Exploration only. Its portal needs a render node that vkms lacks. |
+| `niri` | Arch on vkms | The test image lets niri 26.04 use software rendering and waits for the frame to finish when EGL cannot export a fence. This prevents PipeWire from receiving incomplete frames. |
 
 Each run (`run-desktop.sh <desktop> <package> <out-dir> [KEY=VALUE...]`):
 
@@ -22,7 +23,10 @@ Each run (`run-desktop.sh <desktop> <package> <out-dir> [KEY=VALUE...]`):
    start a Display recording from the overlay, approve the shortcut
    (`atspi-press.py`, the dialog's Add button) or click the tray item from a
    long-lived host connection (`sni-click.py`), approve the screen share, record
-   for a few seconds, stop with the same control. On GNOME, `LAUNCH=terminal
+   for a few seconds, stop with the same control. The test profile declines floating
+   controls so the tests still exercise the shortcut and tray. The tray helpers prefer
+   `cap-recording-stop`, then Cap's own item `cap`, then any other live item.
+   They skip items that have left the bus. On GNOME, `LAUNCH=terminal
    TRAY_CLICK=pointer GNOME_UNSAFE=1` takes the tray fallback by clicking the
    icon in the top bar and the entry of the menu it opens (`panel-locate.py`,
    `mutter-pointer.py`);
@@ -34,8 +38,9 @@ pressed through the compositor's virtual keyboard (`wtype`).
 `GNOME_TRAY=0` runs GNOME in its plain session without the AppIndicator
 extension and without the harness's own tray host, as Fedora ships it. With
 `CAP_GPUI_PORTAL_APP_ID=0` and `LAUNCH=terminal` the portal grants no shortcut
-either, and the scenario expects Cap to record with its controls visible
-(`attempt1_control=visible`): it finds the controls window and clicks their red Stop button with the pointer (needs `GNOME_UNSAFE=1`).
+either. The scenario clicks **Record with the bar** in Cap’s warning, then
+clicks the red Stop button in the recording bar (`attempt1_control=visible`).
+Both clicks need `GNOME_UNSAFE=1`.
 `SCENARIO=reopen` launches Cap from a terminal and again from the app grid,
 which must hand over to the running instance. `SCENARIO=raise` (with
 `GNOME_UNSAFE=1`) focuses Cap's settings, then has GNOME Shell launch Cap the
@@ -57,17 +62,37 @@ screenshot mode does, with Cap focused as after a click, and allows it when
 the portal asks (GNOME Shell's question is answered from the Shell, so it needs
 `GNOME_UNSAFE=1`; elsewhere the permission is granted up front because the GTK
 portal's dialog aborts in the container). It checks a PNG of the display's size (`SCREEN`, 1920x1080) was saved.
+With `AREA=x,y,width,height` it takes a screenshot of that area through the
+selection overlay instead and checks nothing of the overlay is left in it: the
+area must match the same area of a screenshot the portal takes before Cap
+starts (`portal-shot.py`, `png-diff.py`). On KDE, `ANIMATION_FACTOR=4` slows
+KWin's animations the way System Settings' animation speed does, so a
+screenshot taken while the overlay is still fading out shows it. On Hyprland,
+`WINDOW_DECORATIONS=off` removes the border and shadow, which Hyprland draws
+around a closing window whatever the window shows.
 `PRELAUNCH=1` runs Cap once before, so a `LAUNCH=terminal` run finds the
 `so.cap.Cap.desktop` entry GNOME matches Cap's windows to.
 `SCENARIO=wallpaper` records a clip, opens it in the editor and imports the
 desktop's wallpaper as its background (`CAP_GPUI_AUTO_DESKTOP_BACKGROUND=1`).
 GNOME keeps its default JPEG XL wallpaper; `WALLPAPER=swaybg` starts swaybg
 with a PNG first, as Omarchy does on Hyprland.
+`SCENARIO=device-loss` (Hyprland) closes Cap's main window, loses the GPU
+device (`GPUI_INJECT_DEVICE_LOSS` names a file, and creating it makes the
+renderer's next frame end as it does when the driver reports the device lost)
+and launches Cap again: the frame that finds the loss is the one that would
+have mapped the window, and the window must still come back (GitHub #3946).
 `SCENARIO=register` launches Cap from a shell `ROUNDS` times, each time once
 with its `so.cap.Cap.desktop` entry removed and once with it in place, and
 counts the launches that registered the app id with the portals.
 `AREA=x,y,width,height` makes the start-stop scenario record that area of the
 display and check the video is its size.
+`SCENARIO=tray-menu` checks Cap's own tray item: it must be registered, and
+each menu row (open the main window, Settings, Library, Streaming mode, a mode,
+Record > Display, Quit) must run in Cap. On GNOME with `GNOME_UNSAFE=1` the
+pointer clicks the icon and the row in the menu AppIndicator draws; rows in
+submenus, and every row elsewhere, are sent from a host connection
+(`sni-menu.py`). `sni-click.py` and the start-stop scenario's tray count skip
+Cap's own item, which is always there, and click the recording Stop control.
 `SCENARIO=export` records a clip, opens it in the editor and exports it to an
 MP4 and to a GIF (`CAP_GPUI_AUTO_EXPORT`), checking the length each file
 declares.
@@ -88,8 +113,11 @@ real login activates.
   ffmpeg feeds a 1280x720 test pattern, as YUYV, NV12 or MJPEG
   (`CAMERA_FORMAT`; CI runs all three). Cap waits for the Stop shortcut to start
   and to stop, pressed with real X input (xdotool), well before its 60 s
-  automatic stop. It checks the camera track is 1280x720 and as long as the
-  display track, about five seconds, and fails if any result is missing. It
+  automatic stop. Before it records, it drags the camera preview with the
+  pointer and checks the preview moved with it: on X11 the preview is an
+  override-redirect window, which no window manager moves. It checks the
+  camera track is 1280x720 and as long as the display track, about five
+  seconds, and fails if any result is missing. It
   needs root for modprobe, and runs in the Hyprland job, whose hosted runner
   can build the module.
 - `x11-capture.sh <cap-gpui> <ffmpeg lib dir> <out-dir>` records the display,

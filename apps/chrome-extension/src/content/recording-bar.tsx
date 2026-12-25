@@ -6,6 +6,7 @@ import {
 	Pause,
 	Pencil,
 	Play,
+	RotateCcw,
 	Square,
 	Video,
 	VideoOff,
@@ -23,6 +24,7 @@ import {
 	isOverlayMessage,
 	isRecordingStatusBroadcast,
 } from "../shared/messages";
+import { RestartDialog } from "../shared/restart-dialog";
 import { sendServiceWorkerMessage } from "../shared/runtime";
 import {
 	AUTH_KEY,
@@ -47,6 +49,7 @@ import type {
 } from "../shared/types";
 import { BlurOverlay } from "./blur-overlay";
 import { DrawingOverlay } from "./drawing-overlay";
+import { getStartupCountdown, remainingCountdown } from "./startup-messages";
 
 const EDGE_PADDING = 16;
 const BOTTOM_OFFSET = 28;
@@ -55,9 +58,11 @@ const WARNING_THRESHOLD_MS = 60_000;
 const LOGO_URL = chrome.runtime.getURL("icons/icon-48.png");
 
 type BarStatus = {
+	startedAt: number;
 	phase: "recording" | "paused";
 	durationMs: number;
 	updatedAt: number;
+	microphone?: "live" | "muted";
 };
 
 type BarControl = "stop-recording" | "pause-recording" | "resume-recording";
@@ -76,8 +81,10 @@ const toBarStatus = (status: RecordingStatus | undefined): BarStatus | null => {
 	if (status.phase !== "recording" && status.phase !== "paused") return null;
 	return {
 		phase: status.phase,
+		startedAt: status.startedAt,
 		durationMs: status.durationMs,
 		updatedAt: status.updatedAt ?? status.startedAt,
+		microphone: status.microphone,
 	};
 };
 
@@ -111,6 +118,11 @@ export function RecordingBarOverlay({
 	const [plan, setPlan] = useState<RecordingPlan | null>(null);
 	const [signedIn, setSignedIn] = useState(false);
 	const [readyDismissed, setReadyDismissed] = useState(false);
+	// "creating" has no BarStatus (no timer to show), but it can last as long
+	// as the capture picker stays open. Tracked separately so the bar says the
+	// start is pending instead of claiming to be ready.
+	const [starting, setStarting] = useState(false);
+	const [startError, setStartError] = useState<string | null>(null);
 	const [countdownValue, setCountdownValue] = useState<number | null>(null);
 	const [position, setPosition] = useState<{ x: number; y: number } | null>(
 		null,
@@ -119,6 +131,7 @@ export function RecordingBarOverlay({
 		useState<OverlayPosition | null>(null);
 	const [isDragging, setIsDragging] = useState(false);
 	const [busy, setBusy] = useState(false);
+	const [restartAt, setRestartAt] = useState<number | null>(null);
 	const [drawing, setDrawing] = useState(false);
 	const [blurActive, setBlurActive] = useState(false);
 	const [isExpanded, setIsExpanded] = useState(false);
@@ -128,6 +141,7 @@ export function RecordingBarOverlay({
 	const dragStartPosRef = useRef({ x: 0, y: 0 });
 	const isPointerDownRef = useRef(false);
 	const barRef = useRef<HTMLDivElement>(null);
+	const badgeRef = useRef<HTMLButtonElement>(null);
 	const planRef = useRef<RecordingPlan | null>(null);
 	const positionRef = useRef<{ x: number; y: number } | null>(null);
 	const positionModeRef = useRef<"active" | "ready" | null>(null);
@@ -147,6 +161,11 @@ export function RecordingBarOverlay({
 		(nextStatus: RecordingStatus | undefined, nextPlan?: RecordingPlan) => {
 			if (nextPlan) setPlan(nextPlan);
 			setStatus(toBarStatus(nextStatus));
+			if (nextStatus) {
+				setStarting(nextStatus.phase === "creating");
+				if (nextStatus.phase === "error") setStartError(nextStatus.message);
+				else if (nextStatus.phase !== "idle") setStartError(null);
+			}
 			setNow(Date.now());
 		},
 		[],
@@ -179,6 +198,9 @@ export function RecordingBarOverlay({
 		if (recorderPanelOpen && !recorderPanelOpenRef.current) {
 			refresh();
 		}
+		// Closing the panel acknowledges a failed start, matching the service
+		// worker clearing its error status at the same moment.
+		if (!recorderPanelOpen) setStartError(null);
 		recorderPanelOpenRef.current = recorderPanelOpen;
 	}, [recorderPanelOpen, refresh]);
 
@@ -277,10 +299,12 @@ export function RecordingBarOverlay({
 			}
 			if (isOverlayMessage(message)) {
 				if (message.type === "overlay-countdown") {
+					const remaining = remainingCountdown(message);
+					if (!remaining) return false;
 					clearCountdownTimer();
-					setCountdownValue(message.seconds);
-					let cur = message.seconds;
-					const perNum = message.durationMs / message.seconds;
+					setCountdownValue(remaining.seconds);
+					let cur = remaining.seconds;
+					const perNum = remaining.durationMs / remaining.seconds;
 					countdownIntervalRef.current = window.setInterval(() => {
 						cur -= 1;
 						if (cur <= 0) {
@@ -304,6 +328,8 @@ export function RecordingBarOverlay({
 			return false;
 		};
 		chrome.runtime.onMessage.addListener(handleMessage);
+		const initial = getStartupCountdown();
+		if (initial) handleMessage(initial);
 		return () => {
 			clearCountdownTimer();
 			chrome.runtime.onMessage.removeListener(handleMessage);
@@ -312,7 +338,11 @@ export function RecordingBarOverlay({
 
 	const active = status !== null || countdownValue !== null;
 	const ready = signedIn && !active && recorderPanelOpen && !readyDismissed;
-	const visible = active || ready;
+	// The panel closes as soon as a start reaches "creating", so without this
+	// the only sign of a pending start would be a picker that may not even be
+	// on screen.
+	const pendingStart = signedIn && !active && starting;
+	const visible = active || ready || pendingStart;
 
 	useEffect(() => {
 		if (!visible) {
@@ -471,6 +501,43 @@ export function RecordingBarOverlay({
 		};
 	}, []);
 
+	// Swapping the pause/resume icon under the cursor can swallow the
+	// mouseleave, which left the dock stuck open, so collapse is driven by the
+	// pointer's position against the bar and dock instead.
+	useEffect(() => {
+		if (!isExpanded) return;
+		const handlePointerMove = (event: PointerEvent) => {
+			const bar = barRef.current;
+			if (!bar || isPointerDownRef.current) return;
+			const dock = bar.querySelector(".cap-extension-vertical-dock");
+			const inside = [bar, dock].some((element) => {
+				if (!element) return false;
+				const rect = element.getBoundingClientRect();
+				return (
+					event.clientX >= rect.left &&
+					event.clientX <= rect.right &&
+					event.clientY >= rect.top &&
+					event.clientY <= rect.bottom
+				);
+			});
+			if (inside) {
+				if (hoverTimeoutRef.current !== null) {
+					window.clearTimeout(hoverTimeoutRef.current);
+					hoverTimeoutRef.current = null;
+				}
+				return;
+			}
+			if (hoverTimeoutRef.current !== null) return;
+			hoverTimeoutRef.current = window.setTimeout(() => {
+				setIsExpanded(false);
+				hoverTimeoutRef.current = null;
+			}, 450);
+		};
+		window.addEventListener("pointermove", handlePointerMove, true);
+		return () =>
+			window.removeEventListener("pointermove", handlePointerMove, true);
+	}, [isExpanded]);
+
 	const handleMouseEnter = useCallback(() => {
 		if (isDragging) return;
 		if (hoverTimeoutRef.current !== null) {
@@ -504,8 +571,33 @@ export function RecordingBarOverlay({
 		[applyResponse],
 	);
 
+	const toggleRecordingMicrophone = useCallback(() => {
+		const microphone = status?.microphone;
+		if (!microphone) return;
+		const muted = microphone === "live";
+		setStatus((current) =>
+			current ? { ...current, microphone: muted ? "muted" : "live" } : current,
+		);
+		// The dock flips right away; if the recorder did not confirm, show what
+		// it is actually doing instead of a mute that never happened.
+		sendServiceWorkerMessage({
+			target: "service-worker",
+			type: "toggle-microphone-mute",
+			muted,
+		})
+			.then((response) => {
+				if (response.ok && response.status) {
+					applyResponse(response.status, response.plan);
+				} else {
+					refresh();
+				}
+			})
+			.catch(refresh);
+	}, [applyResponse, refresh, status?.microphone]);
+
 	const startRecording = useCallback(() => {
 		setBusy(true);
+		setStartError(null);
 		loadSettings()
 			.then((settings) =>
 				sendServiceWorkerMessage({
@@ -515,13 +607,30 @@ export function RecordingBarOverlay({
 				}),
 			)
 			.then((response) => {
-				if (response.ok) applyResponse(response.status, response.plan);
+				if (response.ok) {
+					applyResponse(response.status, response.plan);
+				} else if (!response.canceled) {
+					// Failures that happen before the start reaches "creating" (no
+					// camera selected, signed out) never become an error status, so
+					// this reply is the only place the bar can learn about them.
+					setStartError(response.error);
+				}
 			})
-			.catch(() => undefined)
+			.catch((error: unknown) =>
+				setStartError(error instanceof Error ? error.message : String(error)),
+			)
 			.finally(() => setBusy(false));
 	}, [applyResponse]);
 
+	const cancelStart = useCallback(() => {
+		sendServiceWorkerMessage({
+			target: "service-worker",
+			type: "cancel-recording-start",
+		}).catch(() => undefined);
+	}, []);
+
 	const dismissReadyBar = useCallback(() => {
+		setStartError(null);
 		setReadyDismissed(true);
 		void updateSharedUiState((current) => ({
 			...current,
@@ -560,108 +669,148 @@ export function RecordingBarOverlay({
 							alt=""
 							draggable={false}
 						/>
-						<div className="cap-extension-control-bar-text">
+						<div className="cap-extension-control-bar-text" aria-live="polite">
 							<span className="cap-extension-control-bar-title">
-								Ready to record
+								{starting
+									? "Starting recording…"
+									: startError !== null
+										? "Couldn't start recording"
+										: "Ready to record"}
 							</span>
-							<span className="cap-extension-control-bar-subtitle">
+							<span
+								className="cap-extension-control-bar-subtitle"
+								title={
+									!starting && startError !== null ? startError : undefined
+								}
+							>
 								<span
-									className="cap-extension-control-bar-dot is-ready"
+									className={classNames(
+										"cap-extension-control-bar-dot",
+										starting
+											? "is-starting"
+											: startError !== null
+												? "is-error"
+												: "is-ready",
+									)}
 									aria-hidden
 								/>
-								Cap
+								<span className="cap-extension-control-bar-subtitle-text">
+									{starting
+										? "Choose what to share"
+										: startError !== null
+											? startError
+											: "Cap"}
+								</span>
 							</span>
 						</div>
 					</div>
 
 					<div className="cap-extension-control-bar-divider" aria-hidden />
 
-					<div className="cap-extension-control-bar-actions" data-controls>
-						<button
-							type="button"
-							className={classNames(
-								"cap-extension-control-bar-icon-button",
-								blurActive && "is-active",
-							)}
-							aria-label="Blur content on page"
-							title={blurActive ? "Exit blur mode" : "Blur content"}
-							onClick={() => setBlurActive((prev) => !prev)}
-						>
-							<EyeOff size={17} aria-hidden />
-						</button>
-
-						{onToggleWebcam ? (
+					{starting ? (
+						<div className="cap-extension-control-bar-actions" data-controls>
+							<button
+								type="button"
+								className="cap-extension-control-bar-pill is-cancel"
+								onClick={cancelStart}
+							>
+								<X size={14} aria-hidden />
+								Cancel
+							</button>
+						</div>
+					) : (
+						<div className="cap-extension-control-bar-actions" data-controls>
 							<button
 								type="button"
 								className={classNames(
 									"cap-extension-control-bar-icon-button",
-									webcam?.enabled && "is-active",
+									blurActive && "is-active",
 								)}
-								aria-label={webcam?.enabled ? "Camera on" : "Camera off"}
-								title={webcam?.enabled ? "Camera enabled" : "Camera disabled"}
-								onClick={onToggleWebcam}
+								aria-label="Blur content on page"
+								title={blurActive ? "Exit blur mode" : "Blur content"}
+								onClick={() => setBlurActive((prev) => !prev)}
 							>
-								{webcam?.enabled ? (
-									<Video size={17} aria-hidden />
-								) : (
-									<VideoOff size={17} aria-hidden />
-								)}
+								<EyeOff size={17} aria-hidden />
 							</button>
-						) : null}
 
-						{onToggleMicrophone ? (
+							{onToggleWebcam ? (
+								<button
+									type="button"
+									className={classNames(
+										"cap-extension-control-bar-icon-button",
+										webcam?.enabled && "is-active",
+									)}
+									aria-label={webcam?.enabled ? "Camera on" : "Camera off"}
+									title={webcam?.enabled ? "Camera enabled" : "Camera disabled"}
+									onClick={onToggleWebcam}
+								>
+									{webcam?.enabled ? (
+										<Video size={17} aria-hidden />
+									) : (
+										<VideoOff size={17} aria-hidden />
+									)}
+								</button>
+							) : null}
+
+							{onToggleMicrophone ? (
+								<button
+									type="button"
+									className={classNames(
+										"cap-extension-control-bar-icon-button",
+										microphone?.enabled && "is-active",
+									)}
+									aria-label={microphone?.enabled ? "Mic unmuted" : "Mic muted"}
+									title={microphone?.enabled ? "Mic unmuted" : "Mic muted"}
+									onClick={onToggleMicrophone}
+								>
+									{microphone?.enabled ? (
+										<Mic size={17} aria-hidden />
+									) : (
+										<MicOff size={17} aria-hidden />
+									)}
+								</button>
+							) : null}
+
 							<button
 								type="button"
 								className={classNames(
 									"cap-extension-control-bar-icon-button",
-									microphone?.enabled && "is-active",
+									drawing && "is-active",
 								)}
-								aria-label={microphone?.enabled ? "Mic unmuted" : "Mic muted"}
-								title={microphone?.enabled ? "Mic unmuted" : "Mic muted"}
-								onClick={onToggleMicrophone}
+								aria-label="Draw on the page"
+								aria-pressed={drawing}
+								title="Draw on the page"
+								onClick={toggleDrawing}
 							>
-								{microphone?.enabled ? (
-									<Mic size={17} aria-hidden />
-								) : (
-									<MicOff size={17} aria-hidden />
-								)}
+								<Pencil size={17} aria-hidden />
 							</button>
-						) : null}
 
-						<button
-							type="button"
-							className={classNames(
-								"cap-extension-control-bar-icon-button",
-								drawing && "is-active",
-							)}
-							aria-label="Draw on the page"
-							aria-pressed={drawing}
-							title="Draw on the page"
-							onClick={toggleDrawing}
-						>
-							<Pencil size={17} aria-hidden />
-						</button>
+							<button
+								type="button"
+								className="cap-extension-control-bar-pill is-start"
+								disabled={busy}
+								onClick={startRecording}
+							>
+								<Play
+									size={13}
+									fill="currentColor"
+									strokeWidth={0}
+									aria-hidden
+								/>
+								{startError !== null ? "Try again" : "Start recording"}
+							</button>
 
-						<button
-							type="button"
-							className="cap-extension-control-bar-pill is-start"
-							disabled={busy}
-							onClick={startRecording}
-						>
-							<Play size={13} fill="currentColor" strokeWidth={0} aria-hidden />
-							Start recording
-						</button>
-
-						<button
-							type="button"
-							className="cap-extension-control-bar-icon-button is-quiet"
-							aria-label="Hide recording bar"
-							title="Hide bar"
-							onClick={dismissReadyBar}
-						>
-							<X size={18} aria-hidden />
-						</button>
-					</div>
+							<button
+								type="button"
+								className="cap-extension-control-bar-icon-button is-quiet"
+								aria-label="Hide recording bar"
+								title="Hide bar"
+								onClick={dismissReadyBar}
+							>
+								<X size={18} aria-hidden />
+							</button>
+						</div>
+					)}
 				</div>
 				<BlurOverlay active={blurActive} onDone={() => setBlurActive(false)} />
 				<DrawingOverlay active={drawing} onClose={stopDrawing} />
@@ -678,7 +827,9 @@ export function RecordingBarOverlay({
 	const displayMs =
 		maxMs !== null ? Math.max(0, maxMs - durationMs) : durationMs;
 	const isWarning = maxMs !== null && displayMs <= WARNING_THRESHOLD_MS;
-	const dockOpensUp = position === null || position.y > 340;
+	const spaceAbove = position?.y ?? 0;
+	const spaceBelow = window.innerHeight - spaceAbove - 48;
+	const dockOpensUp = spaceAbove >= spaceBelow;
 	const tooltipOnRight = position !== null && position.x < 120;
 
 	return (
@@ -702,10 +853,77 @@ export function RecordingBarOverlay({
 				onPointerDown={handlePointerDown}
 				onMouseEnter={handleMouseEnter}
 				onMouseLeave={handleMouseLeave}
+				onKeyDown={(event) => {
+					if (event.key !== "Escape" || !isExpanded) return;
+					event.stopPropagation();
+					setIsExpanded(false);
+					badgeRef.current?.focus();
+				}}
 			>
+				<button
+					ref={badgeRef}
+					type="button"
+					aria-expanded={isExpanded}
+					className={classNames(
+						"cap-extension-recording-badge",
+						countdownValue !== null && "is-counting",
+						isPaused && "is-paused",
+						isExpanded && "is-active",
+					)}
+					aria-label={
+						isExpanded ? "Close recording menu" : "Open recording menu"
+					}
+					title={isExpanded ? "Close menu" : "Recording menu"}
+					onClick={(e) => {
+						e.stopPropagation();
+						if (e.detail === 0 || dragDistanceRef.current < 5) {
+							setIsExpanded((c) => !c);
+						}
+					}}
+				>
+					<div className="cap-extension-recording-badge-icon-wrap">
+						{countdownValue !== null ? (
+							<div className="cap-extension-badge-countdown-ring">
+								<span className="cap-extension-badge-countdown-number">
+									{countdownValue}
+								</span>
+							</div>
+						) : (
+							<>
+								<img
+									className="cap-extension-recording-badge-logo"
+									src={LOGO_URL}
+									alt=""
+									draggable={false}
+								/>
+								<span
+									className={classNames(
+										"cap-extension-control-bar-dot",
+										isPaused ? "is-paused" : "is-recording",
+									)}
+									aria-hidden
+								/>
+							</>
+						)}
+					</div>
+
+					{countdownValue === null && status ? (
+						<span
+							className={classNames(
+								"cap-extension-recording-badge-time",
+								isWarning && "is-warning",
+							)}
+						>
+							{formatDuration(displayMs)}
+						</span>
+					) : null}
+				</button>
 				{isExpanded && status !== null ? (
 					<div
 						className="cap-extension-vertical-dock"
+						style={{
+							maxHeight: Math.max(spaceAbove, spaceBelow) - EDGE_PADDING,
+						}}
 						role="toolbar"
 						aria-label="Recording controls"
 						data-controls
@@ -754,6 +972,21 @@ export function RecordingBarOverlay({
 									aria-hidden
 								/>
 							)}
+						</button>
+
+						<button
+							type="button"
+							className="cap-extension-dock-btn is-restart"
+							aria-label="Restart recording"
+							data-tooltip="Restart"
+							disabled={busy || restartAt === status.startedAt}
+							onClick={() => {
+								setIsExpanded(false);
+								badgeRef.current?.focus({ preventScroll: true });
+								setRestartAt(status.startedAt);
+							}}
+						>
+							<RotateCcw size={16} aria-hidden />
 						</button>
 
 						<button
@@ -826,21 +1059,25 @@ export function RecordingBarOverlay({
 							</button>
 						) : null}
 
-						{onToggleMicrophone ? (
+						{status?.microphone ? (
 							<button
 								type="button"
 								className={classNames(
 									"cap-extension-dock-btn is-mic",
-									microphone?.enabled && "is-active",
-									!microphone?.enabled && "is-muted",
+									status.microphone === "live" && "is-active",
+									status.microphone === "muted" && "is-muted",
 								)}
 								aria-label={
-									microphone?.enabled ? "Mute microphone" : "Unmute microphone"
+									status.microphone === "live"
+										? "Mute microphone"
+										: "Unmute microphone"
 								}
-								data-tooltip={microphone?.enabled ? "Mic unmuted" : "Mic muted"}
-								onClick={onToggleMicrophone}
+								data-tooltip={
+									status.microphone === "live" ? "Mic unmuted" : "Mic muted"
+								}
+								onClick={toggleRecordingMicrophone}
 							>
-								{microphone?.enabled ? (
+								{status.microphone === "live" ? (
 									<Mic size={16} aria-hidden />
 								) : (
 									<MicOff size={16} aria-hidden />
@@ -859,67 +1096,20 @@ export function RecordingBarOverlay({
 						</button>
 					</div>
 				) : null}
-
-				<button
-					type="button"
-					className={classNames(
-						"cap-extension-recording-badge",
-						countdownValue !== null && "is-counting",
-						isPaused && "is-paused",
-						isExpanded && "is-active",
-					)}
-					aria-label={
-						isExpanded ? "Close recording menu" : "Open recording menu"
-					}
-					title={isExpanded ? "Close menu" : "Recording menu"}
-					onClick={(e) => {
-						e.stopPropagation();
-						if (dragDistanceRef.current < 5) {
-							setIsExpanded((c) => !c);
-						}
-					}}
-				>
-					<div className="cap-extension-recording-badge-icon-wrap">
-						{countdownValue !== null ? (
-							<div className="cap-extension-badge-countdown-ring">
-								<span className="cap-extension-badge-countdown-number">
-									{countdownValue}
-								</span>
-							</div>
-						) : (
-							<>
-								<img
-									className="cap-extension-recording-badge-logo"
-									src={LOGO_URL}
-									alt=""
-									draggable={false}
-								/>
-								<span
-									className={classNames(
-										"cap-extension-control-bar-dot",
-										isPaused ? "is-paused" : "is-recording",
-									)}
-									aria-hidden
-								/>
-							</>
-						)}
-					</div>
-
-					{countdownValue === null && status ? (
-						<span
-							className={classNames(
-								"cap-extension-recording-badge-time",
-								isWarning && "is-warning",
-							)}
-						>
-							{formatDuration(displayMs)}
-						</span>
-					) : null}
-				</button>
 			</div>
 
+			{status && restartAt === status.startedAt && (
+				<RestartDialog
+					startedAt={restartAt}
+					onDismiss={() => setRestartAt(null)}
+					onStatus={(next) => {
+						setBlurActive(false);
+						applyResponse(next);
+					}}
+				/>
+			)}
 			<BlurOverlay
-				active={blurActive}
+				active={blurActive && restartAt !== status?.startedAt}
 				onDone={() => {
 					setBlurActive(false);
 					if (status?.phase === "paused") {

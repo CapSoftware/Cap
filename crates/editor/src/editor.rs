@@ -18,6 +18,7 @@ pub enum RendererMessage {
         width: u32,
         height: u32,
     },
+    ForgetLastFrame,
     RenderThumbnail {
         input: RendererTransitionInput,
         finished: oneshot::Sender<Result<RenderedFrame, String>>,
@@ -83,6 +84,28 @@ pub struct RendererHandle {
     telemetry: Option<PlaybackTelemetry>,
 }
 
+fn create_editor_layers(
+    constants: &RenderVideoConstants,
+    use_svg: bool,
+    cursor_type: &cap_project::CursorType,
+) -> RendererLayers {
+    let mut layers = RendererLayers::new_for_editor(
+        &constants.device,
+        &constants.queue,
+        constants.is_software_adapter,
+        &constants._adapter.get_info(),
+    );
+    layers.prepare_for_video_dimensions(
+        &constants.device,
+        constants.options.screen_size.x,
+        constants.options.screen_size.y,
+        constants.options.camera_size.map(|size| size.x),
+        constants.options.camera_size.map(|size| size.y),
+    );
+    layers.preload_cursor_assets(constants, use_svg, cursor_type);
+    layers
+}
+
 pub fn start_renderer_layers_creation(
     render_constants: &Arc<RenderVideoConstants>,
     project: &ProjectConfiguration,
@@ -94,23 +117,15 @@ pub fn start_renderer_layers_creation(
     if let Err(error) = std::thread::Builder::new()
         .name("renderer-layers-init".into())
         .spawn(move || {
-            let mut layers = RendererLayers::new_with_options(
-                &constants.device,
-                &constants.queue,
-                constants.is_software_adapter,
-            );
-            layers.prepare_for_video_dimensions(
-                &constants.device,
-                constants.options.screen_size.x,
-                constants.options.screen_size.y,
-                constants.options.camera_size.map(|size| size.x),
-                constants.options.camera_size.map(|size| size.y),
-            );
-            layers.preload_cursor_assets(&constants, use_svg, &cursor_type);
+            let layers = create_editor_layers(&constants, use_svg, &cursor_type);
             let _ = layers_tx.send(layers);
         })
     {
         tracing::warn!(%error, "renderer layer initialization thread unavailable; initializing inline");
+        let layers = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            create_editor_layers(render_constants, use_svg, project.cursor.cursor_type())
+        }));
+        return ready_layers(layers.ok());
     }
     layers_rx
 }
@@ -118,11 +133,43 @@ pub fn start_renderer_layers_creation(
 pub async fn finish_renderer_layers_creation(
     layers_rx: RendererLayersReceiver,
 ) -> RendererLayersReceiver {
+    ready_layers(layers_rx.await.ok())
+}
+
+fn ready_layers(layers: Option<RendererLayers>) -> RendererLayersReceiver {
     let (layers_tx, ready_layers_rx) = oneshot::channel();
-    if let Ok(layers) = layers_rx.await {
+    if let Some(layers) = layers {
         let _ = layers_tx.send(layers);
     }
     ready_layers_rx
+}
+
+pub(crate) async fn finish_editor_layers(
+    constants: Arc<RenderVideoConstants>,
+    layers_rx: RendererLayersReceiver,
+    project: &ProjectConfiguration,
+) -> Result<(Arc<RenderVideoConstants>, RendererLayersReceiver), String> {
+    if let Ok(layers) = layers_rx.await {
+        return Ok((constants, ready_layers(Some(layers))));
+    }
+
+    // A device can be lost while the layers are being built. wgpu then
+    // panics mapping an invalid uniform buffer even with an error handler.
+    tracing::warn!("Renderer initialization failed; retrying with a fresh GPU device");
+    let replacement = Arc::new(
+        RenderVideoConstants::new_with_options(
+            constants.options,
+            constants.recording_meta.clone(),
+            constants.meta.clone(),
+        )
+        .await
+        .map_err(|error| format!("Failed to recreate the editor GPU device: {error}"))?,
+    );
+    replacement.set_audio_levels(constants.audio_levels());
+    let layers = start_renderer_layers_creation(&replacement, project)
+        .await
+        .map_err(|_| "Failed to initialize the editor renderer on a fresh GPU device")?;
+    Ok((replacement, ready_layers(Some(layers))))
 }
 
 impl Renderer {
@@ -209,25 +256,12 @@ impl Renderer {
             Ok(layers) => layers,
             Err(_) => {
                 tracing::warn!("Failed to receive pre-created renderer layers, creating inline");
-                let mut layers = RendererLayers::new_with_options(
-                    &render_constants.device,
-                    &render_constants.queue,
-                    render_constants.is_software_adapter,
-                );
-                layers.prepare_for_video_dimensions(
-                    &render_constants.device,
-                    render_constants.options.screen_size.x,
-                    render_constants.options.screen_size.y,
-                    render_constants.options.camera_size.map(|size| size.x),
-                    render_constants.options.camera_size.map(|size| size.y),
-                );
                 let project = render_constants.recording_meta.project_config();
-                layers.preload_cursor_assets(
+                create_editor_layers(
                     &render_constants,
                     project.cursor.use_svg,
                     project.cursor.cursor_type(),
-                );
-                layers
+                )
             }
         };
 
@@ -266,6 +300,10 @@ impl Renderer {
                 match rx.recv().await {
                     Some(RendererMessage::PrepareOutputSize { width, height }) => {
                         Self::prepare_output_size(&telemetry, &mut frame_renderer, width, height);
+                        continue;
+                    }
+                    Some(RendererMessage::ForgetLastFrame) => {
+                        layers.reset_frame_state();
                         continue;
                     }
                     Some(RendererMessage::RenderThumbnail { input, finished }) => {
@@ -350,6 +388,7 @@ impl Renderer {
                     RendererMessage::PrepareOutputSize { width, height } => {
                         Self::prepare_output_size(&telemetry, &mut frame_renderer, width, height);
                     }
+                    RendererMessage::ForgetLastFrame => layers.reset_frame_state(),
                     RendererMessage::RenderFrame {
                         segment_frames,
                         uniforms,
@@ -439,7 +478,7 @@ impl Renderer {
             layers.set_realtime_camera_effects(current.realtime);
             let render_start = Instant::now();
             let input_frame_number = current.input.uniforms().frame_number;
-            let frame_layout = current.input.uniforms().frame_layout();
+            let mut frame_layout = current.input.uniforms().frame_layout();
             let render_result = match (output_format, current.input) {
                 (EditorFrameFormat::Rgba, PendingRenderInput::Single(input)) => frame_renderer
                     .render_immediate_with_timings(
@@ -555,6 +594,7 @@ impl Renderer {
                         #[cfg(target_os = "macos")]
                         EditorFrameOutput::Surface(frame) => frame.frame_number,
                     };
+                    frame_layout.caption = layers.caption_frame_box();
                     let callback_start = Instant::now();
                     (frame_cb)(frame, frame_layout);
                     let callback_duration = callback_start.elapsed();
@@ -619,6 +659,12 @@ impl RendererHandle {
         let _ = self
             .tx
             .try_send(RendererMessage::PrepareOutputSize { width, height });
+    }
+
+    /// Makes the next frame upload its video even at the recording time of
+    /// the last one, for a frame decoded from another file.
+    pub async fn forget_last_frame(&self) {
+        let _ = self.tx.send(RendererMessage::ForgetLastFrame).await;
     }
 
     pub fn render_frame(
@@ -815,5 +861,51 @@ impl RendererHandle {
             tracing::debug!("Renderer stop message skipped because renderer task already stopped");
         }
         let _ = rx.await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_failed_layer_worker_retries_once_on_a_fresh_device() {
+        let recording = crate::completed_audio::tests::metadata();
+        let studio = recording.studio_meta().unwrap().clone();
+        let options = cap_rendering::RenderOptions {
+            screen_size: cap_project::XY::new(64, 64),
+            camera_size: None,
+            preserve_screen_alpha: false,
+        };
+        let Ok(constants) =
+            RenderVideoConstants::new_with_options(options, recording, studio).await
+        else {
+            eprintln!("no wgpu device; skipping");
+            return;
+        };
+        let constants = Arc::new(constants);
+        constants.device.destroy();
+        let (tx, failed) = oneshot::channel();
+        drop(tx);
+        let project = ProjectConfiguration::default();
+        let (replacement, layers) = finish_editor_layers(constants.clone(), failed, &project)
+            .await
+            .unwrap();
+        assert!(!Arc::ptr_eq(&constants, &replacement));
+        let (reused, layers) = finish_editor_layers(replacement.clone(), layers, &project)
+            .await
+            .unwrap();
+        assert!(Arc::ptr_eq(&replacement, &reused));
+        let mut layers = layers.await.unwrap();
+        let shared = cap_rendering::SharedWgpuDevice {
+            instance: replacement._instance.clone(),
+            adapter: replacement._adapter.clone(),
+            device: replacement.device.clone(),
+            queue: replacement.queue.clone(),
+            is_software_adapter: replacement.is_software_adapter,
+        };
+        cap_rendering::prewarm_first_frame(shared, &mut layers)
+            .await
+            .unwrap();
     }
 }

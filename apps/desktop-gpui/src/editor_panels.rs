@@ -26,7 +26,7 @@ use cap_project::{
     AudioTrackSegment, Camera3DBlur, Camera3DBlurMode, Camera3DKeyframe, Camera3DProperties,
     Camera3DSegment, CaptionTrackSegment, KeyboardTrackSegment, MaskKind, MaskSegment, SceneMode,
     SceneSegment, SplitLayout, TextAlign, TextAnimation, TextBackgroundStyle, TextLayout,
-    TextSegment, TimelineConfiguration, XY, ZoomMode, ZoomSegment, mask_effect_contract,
+    TextSegment, TimelineConfiguration, XY, ZoomMode, ZoomSegment, ZoomSide, mask_effect_contract,
 };
 use gpui::{
     AnyElement, AppContext, Context, Entity, FontWeight, Hsla, InteractiveElement, IntoElement,
@@ -42,6 +42,7 @@ use crate::{
     editor_tabs::{OffsetKind, SidebarMenu},
     editor_timeline::TrackKind,
     editor_window::EditorWindow,
+    i18n::tr,
     ui,
 };
 
@@ -58,50 +59,179 @@ pub const MIN_VOLUME_DB: f32 = -30.;
 pub const MAX_VOLUME_DB: f32 = 12.;
 
 /// `TEXT_SEGMENT_WEIGHT_OPTIONS` (`text-style.tsx:42-50`).
-pub const TEXT_SEGMENT_WEIGHTS: [(f32, &str); 7] = [
-    (300., "Light"),
-    (400., "Regular"),
-    (500., "Medium"),
-    (600., "Semibold"),
-    (700., "Bold"),
-    (800., "Extra Bold"),
-    (900., "Black"),
+pub const TEXT_SEGMENT_WEIGHTS: [(f32, fn() -> &'static str); 7] = [
+    (300., tr::editor::panel::font_weight::light),
+    (400., tr::editor::panel::font_weight::regular),
+    (500., tr::editor::panel::font_weight::medium),
+    (600., tr::editor::panel::font_weight::semibold),
+    (700., tr::editor::panel::font_weight::bold),
+    (800., tr::editor::panel::font_weight::extra_bold),
+    (900., tr::editor::panel::font_weight::black),
 ];
 
 /// `TEXT_ANIMATION_OPTIONS` (`text-style.tsx:52-62`), in the renderer's own
 /// variant order.
-pub const TEXT_ANIMATIONS: [(TextAnimation, &str); 14] = [
-    (TextAnimation::None, "None"),
-    (TextAnimation::Fade, "Fade"),
-    (TextAnimation::SlideUp, "Slide up"),
-    (TextAnimation::SlideDown, "Slide down"),
-    (TextAnimation::SlideLeft, "Slide left"),
-    (TextAnimation::SlideRight, "Slide right"),
-    (TextAnimation::Pop, "Pop"),
-    (TextAnimation::Zoom, "Zoom"),
-    (TextAnimation::Bounce, "Bounce"),
-    (TextAnimation::Wipe, "Wipe"),
-    (TextAnimation::Words, "Words"),
-    (TextAnimation::Letters, "Letters"),
-    (TextAnimation::Tracking, "Tracking"),
-    (TextAnimation::Typewriter, "Typewriter"),
+pub const TEXT_ANIMATIONS: [(TextAnimation, fn() -> &'static str); 14] = [
+    (TextAnimation::None, tr::editor::panel::text_animation::none),
+    (TextAnimation::Fade, tr::editor::panel::text_animation::fade),
+    (
+        TextAnimation::SlideUp,
+        tr::editor::panel::text_animation::slide_up,
+    ),
+    (
+        TextAnimation::SlideDown,
+        tr::editor::panel::text_animation::slide_down,
+    ),
+    (
+        TextAnimation::SlideLeft,
+        tr::editor::panel::text_animation::slide_left,
+    ),
+    (
+        TextAnimation::SlideRight,
+        tr::editor::panel::text_animation::slide_right,
+    ),
+    (TextAnimation::Pop, tr::editor::panel::text_animation::pop),
+    (TextAnimation::Zoom, tr::editor::panel::text_animation::zoom),
+    (
+        TextAnimation::Bounce,
+        tr::editor::panel::text_animation::bounce,
+    ),
+    (TextAnimation::Wipe, tr::editor::panel::text_animation::wipe),
+    (
+        TextAnimation::Words,
+        tr::editor::panel::text_animation::words,
+    ),
+    (
+        TextAnimation::Letters,
+        tr::editor::panel::text_animation::letters,
+    ),
+    (
+        TextAnimation::Tracking,
+        tr::editor::panel::text_animation::tracking,
+    ),
+    (
+        TextAnimation::Typewriter,
+        tr::editor::panel::text_animation::typewriter,
+    ),
 ];
 
 /// `TEXT_BACKGROUND_STYLE_OPTIONS` (`text-style.tsx`). The panel's segmented
 /// control shows a fourth "None" ahead of these, which is `backgroundColor`
 /// cleared rather than a style of its own.
-pub const TEXT_BACKGROUND_STYLES: [(TextBackgroundStyle, &str); 3] = [
-    (TextBackgroundStyle::Box, "Box"),
-    (TextBackgroundStyle::Pill, "Pill"),
-    (TextBackgroundStyle::Highlight, "Highlight"),
+pub const TEXT_BACKGROUND_STYLES: [(TextBackgroundStyle, fn() -> &'static str); 3] = [
+    (
+        TextBackgroundStyle::Box,
+        tr::editor::panel::text_background::box_shape,
+    ),
+    (
+        TextBackgroundStyle::Pill,
+        tr::editor::panel::text_background::pill,
+    ),
+    (
+        TextBackgroundStyle::Highlight,
+        tr::editor::panel::text_background::highlight,
+    ),
 ];
 
 /// `TEXT_LAYOUT_OPTIONS` (`:3583-3590`): the renderer also has `splitLeft` /
 /// `splitRight`, and the source deliberately exposes only these two.
-pub const TEXT_LAYOUTS: [(TextLayout, &str); 2] = [
-    (TextLayout::Overlay, "Overlay"),
-    (TextLayout::Fullscreen, "Fullscreen"),
+pub const TEXT_LAYOUTS: [(TextLayout, fn() -> &'static str); 2] = [
+    (TextLayout::Overlay, tr::editor::panel::text_layout::overlay),
+    (
+        TextLayout::Fullscreen,
+        tr::editor::panel::text_layout::fullscreen,
+    ),
 ];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ZoomSpeed {
+    Slow,
+    Normal,
+    Fast,
+    Instant,
+}
+
+pub const ZOOM_SPEEDS: [(ZoomSpeed, fn() -> &'static str); 4] = [
+    (ZoomSpeed::Slow, tr::editor::panel::zoom::speed_slow),
+    (ZoomSpeed::Normal, tr::editor::panel::zoom::speed_normal),
+    (ZoomSpeed::Fast, tr::editor::panel::zoom::speed_fast),
+    (ZoomSpeed::Instant, tr::editor::panel::zoom::speed_instant),
+];
+
+impl ZoomSpeed {
+    /// `None` for a speed set outside the panel (no preset matches). Read as
+    /// the speed the zoom plays at, to the two decimals the panel can show,
+    /// so a stored value that reads as a preset lights that preset.
+    pub fn of(segment: &ZoomSegment, side: ZoomSide) -> Option<Self> {
+        if segment.cuts(side) {
+            return Some(Self::Instant);
+        }
+        let speed = Self::shown_speed(segment, side);
+        [Self::Slow, Self::Normal, Self::Fast]
+            .into_iter()
+            .find(|choice| choice.transition_speed() == Some(speed))
+    }
+
+    fn shown_speed(segment: &ZoomSegment, side: ZoomSide) -> f64 {
+        (segment.transition_speed(side) * 100.0).round() / 100.0
+    }
+
+    /// A speed no preset matches, named by its multiplier the way the amount
+    /// is.
+    pub fn custom_label(segment: &ZoomSegment, side: ZoomSide) -> Option<String> {
+        if Self::of(segment, side).is_some() {
+            return None;
+        }
+        Some(format!("{}x", Self::shown_speed(segment, side)))
+    }
+
+    /// What one side's row shows for the selected zooms: the choice they all
+    /// share, else the multiplier they all share, else whether they differ.
+    pub fn shared<'a>(
+        segments: impl IntoIterator<Item = &'a ZoomSegment>,
+        side: ZoomSide,
+    ) -> (Option<Self>, Option<String>, bool) {
+        let (speeds, custom): (Vec<Option<Self>>, Vec<Option<String>>) = segments
+            .into_iter()
+            .map(|segment| (Self::of(segment, side), Self::custom_label(segment, side)))
+            .unzip();
+        let shared = speeds
+            .first()
+            .copied()
+            .flatten()
+            .filter(|first| speeds.iter().all(|speed| *speed == Some(*first)));
+        let shared_custom = custom
+            .first()
+            .cloned()
+            .flatten()
+            .filter(|first| custom.iter().all(|label| label.as_ref() == Some(first)));
+        let mixed = speeds.len() > 1 && shared.is_none() && shared_custom.is_none();
+        (shared, shared_custom, mixed)
+    }
+
+    fn transition_speed(self) -> Option<f64> {
+        match self {
+            Self::Slow => Some(ZoomSegment::TRANSITION_SPEED_SLOW),
+            Self::Normal => Some(ZoomSegment::TRANSITION_SPEED_NORMAL),
+            Self::Fast => Some(ZoomSegment::TRANSITION_SPEED_FAST),
+            Self::Instant => None,
+        }
+    }
+
+    pub fn apply(self, segment: &mut ZoomSegment, side: ZoomSide) -> bool {
+        if Self::of(segment, side) == Some(self) {
+            return false;
+        }
+        match self.transition_speed() {
+            Some(speed) => {
+                segment.set_cut(side, false);
+                segment.set_transition_speed(side, speed);
+            }
+            None => segment.set_cut(side, true),
+        }
+        true
+    }
+}
 
 /// `TEXT_ALIGN_OPTIONS` (`:3596-3600`).
 pub const TEXT_ALIGNS: [(TextAlign, &str); 3] = [
@@ -147,8 +277,8 @@ pub struct TextPresetStyle {
 pub struct TextPreset {
     pub id: &'static str,
     pub group: &'static str,
-    pub name: &'static str,
-    pub sample: &'static str,
+    pub name: fn() -> &'static str,
+    pub sample: fn() -> &'static str,
     pub style: TextPresetStyle,
     pub center: Option<XY<f64>>,
 }
@@ -157,9 +287,21 @@ const SANS_STACK: &[&str] = &["Helvetica Neue", "Segoe UI", "Inter", "sans-serif
 const SERIF_STACK: &[&str] = &["Georgia", "Times New Roman", "serif"];
 const MONO_STACK: &[&str] = &["Menlo", "Consolas", "monospace"];
 
-/// The Style section's chip row, in order. The row draws "All" ahead of these.
-pub const TEXT_PRESET_GROUPS: [&str; 5] =
-    ["Titles", "Lower thirds", "Callouts", "Statements", "Code"];
+/// The Style section's chip row, in order, as `(id, label)`. The row draws
+/// "All" ahead of these.
+pub const TEXT_PRESET_GROUPS: [(&str, fn() -> &'static str); 5] = [
+    ("Titles", tr::editor::panel::text_preset::group::titles),
+    (
+        "Lower thirds",
+        tr::editor::panel::text_preset::group::lower_thirds,
+    ),
+    ("Callouts", tr::editor::panel::text_preset::group::callouts),
+    (
+        "Statements",
+        tr::editor::panel::text_preset::group::statements,
+    ),
+    ("Code", tr::editor::panel::text_preset::group::code),
+];
 
 /// The style every preset that does not draw an outline still carries.
 const PRESET_STROKE: &str = "#000000";
@@ -169,8 +311,8 @@ pub static TEXT_PRESETS: &[TextPreset] = &[
     TextPreset {
         id: "title",
         group: "Titles",
-        name: "Title",
-        sample: "Introducing Cap",
+        name: tr::editor::panel::text_preset::name::title,
+        sample: tr::editor::panel::text_preset::sample::title,
         center: None,
         style: TextPresetStyle {
             font_stack: SANS_STACK,
@@ -198,8 +340,8 @@ pub static TEXT_PRESETS: &[TextPreset] = &[
     TextPreset {
         id: "headline",
         group: "Titles",
-        name: "Headline",
-        sample: "Ship faster",
+        name: tr::editor::panel::text_preset::name::headline,
+        sample: tr::editor::panel::text_preset::sample::headline,
         center: None,
         style: TextPresetStyle {
             font_stack: SANS_STACK,
@@ -227,8 +369,8 @@ pub static TEXT_PRESETS: &[TextPreset] = &[
     TextPreset {
         id: "cinematic",
         group: "Titles",
-        name: "Cinematic",
-        sample: "Chapter one",
+        name: tr::editor::panel::text_preset::name::cinematic,
+        sample: tr::editor::panel::text_preset::sample::cinematic,
         center: None,
         style: TextPresetStyle {
             font_stack: SERIF_STACK,
@@ -256,8 +398,8 @@ pub static TEXT_PRESETS: &[TextPreset] = &[
     TextPreset {
         id: "gradient",
         group: "Titles",
-        name: "Gradient",
-        sample: "Beautiful text",
+        name: tr::editor::panel::text_preset::name::gradient,
+        sample: tr::editor::panel::text_preset::sample::gradient,
         center: None,
         style: TextPresetStyle {
             font_stack: SANS_STACK,
@@ -285,8 +427,8 @@ pub static TEXT_PRESETS: &[TextPreset] = &[
     TextPreset {
         id: "lower-third",
         group: "Lower thirds",
-        name: "Lower third",
-        sample: "Richie McIlroy",
+        name: tr::editor::panel::text_preset::name::lower_third,
+        sample: || "Richie McIlroy",
         center: Some(XY { x: 0.22, y: 0.85 }),
         style: TextPresetStyle {
             font_stack: SANS_STACK,
@@ -314,8 +456,8 @@ pub static TEXT_PRESETS: &[TextPreset] = &[
     TextPreset {
         id: "name-tag",
         group: "Lower thirds",
-        name: "Name tag",
-        sample: "Richie \u{b7} Founder",
+        name: tr::editor::panel::text_preset::name::name_tag,
+        sample: tr::editor::panel::text_preset::sample::name_tag,
         center: Some(XY { x: 0.2, y: 0.86 }),
         style: TextPresetStyle {
             font_stack: SANS_STACK,
@@ -343,8 +485,8 @@ pub static TEXT_PRESETS: &[TextPreset] = &[
     TextPreset {
         id: "caption",
         group: "Lower thirds",
-        name: "Caption",
-        sample: "Recorded with Cap",
+        name: tr::editor::panel::text_preset::name::caption,
+        sample: tr::editor::panel::text_preset::sample::caption,
         center: Some(XY { x: 0.5, y: 0.88 }),
         style: TextPresetStyle {
             font_stack: SANS_STACK,
@@ -372,8 +514,8 @@ pub static TEXT_PRESETS: &[TextPreset] = &[
     TextPreset {
         id: "kicker",
         group: "Callouts",
-        name: "Kicker",
-        sample: "New feature",
+        name: tr::editor::panel::text_preset::name::kicker,
+        sample: tr::editor::panel::text_preset::sample::kicker,
         center: None,
         style: TextPresetStyle {
             font_stack: SANS_STACK,
@@ -401,8 +543,8 @@ pub static TEXT_PRESETS: &[TextPreset] = &[
     TextPreset {
         id: "label",
         group: "Callouts",
-        name: "Label",
-        sample: "Pro tip",
+        name: tr::editor::panel::text_preset::name::label,
+        sample: tr::editor::panel::text_preset::sample::label,
         center: None,
         style: TextPresetStyle {
             font_stack: SANS_STACK,
@@ -430,8 +572,8 @@ pub static TEXT_PRESETS: &[TextPreset] = &[
     TextPreset {
         id: "highlight",
         group: "Callouts",
-        name: "Highlight",
-        sample: "the important part",
+        name: tr::editor::panel::text_preset::name::highlight,
+        sample: tr::editor::panel::text_preset::sample::highlight,
         center: None,
         style: TextPresetStyle {
             font_stack: SANS_STACK,
@@ -459,8 +601,8 @@ pub static TEXT_PRESETS: &[TextPreset] = &[
     TextPreset {
         id: "sticker",
         group: "Callouts",
-        name: "Sticker",
-        sample: "Boom!",
+        name: tr::editor::panel::text_preset::name::sticker,
+        sample: tr::editor::panel::text_preset::sample::sticker,
         center: None,
         style: TextPresetStyle {
             font_stack: SANS_STACK,
@@ -488,8 +630,8 @@ pub static TEXT_PRESETS: &[TextPreset] = &[
     TextPreset {
         id: "neon",
         group: "Callouts",
-        name: "Neon",
-        sample: "Glow up",
+        name: tr::editor::panel::text_preset::name::neon,
+        sample: tr::editor::panel::text_preset::sample::neon,
         center: None,
         style: TextPresetStyle {
             font_stack: SANS_STACK,
@@ -517,8 +659,8 @@ pub static TEXT_PRESETS: &[TextPreset] = &[
     TextPreset {
         id: "stat",
         group: "Statements",
-        name: "Big stat",
-        sample: "128%",
+        name: tr::editor::panel::text_preset::name::stat,
+        sample: || "128%",
         center: None,
         style: TextPresetStyle {
             font_stack: SANS_STACK,
@@ -546,8 +688,8 @@ pub static TEXT_PRESETS: &[TextPreset] = &[
     TextPreset {
         id: "quote",
         group: "Statements",
-        name: "Quote",
-        sample: "\u{201c}Make it feel effortless\u{201d}",
+        name: tr::editor::panel::text_preset::name::quote,
+        sample: tr::editor::panel::text_preset::sample::quote,
         center: None,
         style: TextPresetStyle {
             font_stack: SERIF_STACK,
@@ -575,8 +717,8 @@ pub static TEXT_PRESETS: &[TextPreset] = &[
     TextPreset {
         id: "code",
         group: "Code",
-        name: "Code",
-        sample: "$ cap record",
+        name: tr::editor::panel::text_preset::name::code,
+        sample: || "$ cap record",
         center: None,
         style: TextPresetStyle {
             font_stack: MONO_STACK,
@@ -604,8 +746,8 @@ pub static TEXT_PRESETS: &[TextPreset] = &[
     TextPreset {
         id: "typewriter",
         group: "Code",
-        name: "Typewriter",
-        sample: "typing it out\u{2026}",
+        name: tr::editor::panel::text_preset::name::typewriter,
+        sample: tr::editor::panel::text_preset::sample::typewriter,
         center: None,
         style: TextPresetStyle {
             font_stack: MONO_STACK,
@@ -634,10 +776,10 @@ pub static TEXT_PRESETS: &[TextPreset] = &[
 
 /// `GENERIC_FONT_OPTIONS` (`utils/fonts.ts:15-19`) -- the three families the
 /// renderer resolves itself, which head the font picker's list.
-pub const GENERIC_FONTS: [(&str, &str); 3] = [
-    ("sans-serif", "System Sans"),
-    ("serif", "System Serif"),
-    ("monospace", "System Mono"),
+pub const GENERIC_FONTS: [(&str, fn() -> &'static str); 3] = [
+    ("sans-serif", tr::editor::panel::font::system_sans),
+    ("serif", tr::editor::panel::font::system_serif),
+    ("monospace", tr::editor::panel::font::system_mono),
 ];
 
 /// `fontFamilyLabel` (`utils/fonts.ts:27-32`).
@@ -645,7 +787,7 @@ pub fn font_family_label(value: &str) -> String {
     GENERIC_FONTS
         .iter()
         .find(|(generic, _)| *generic == value.trim().to_ascii_lowercase())
-        .map_or_else(|| value.to_string(), |(_, label)| (*label).to_string())
+        .map_or_else(|| value.to_string(), |(_, label)| label().to_string())
 }
 
 /// `pickFontFamily` (`text-presets.ts:184-201`): the first family of the stack
@@ -668,7 +810,8 @@ pub fn pick_font_family(stack: &[&str], installed: &[String]) -> String {
         .map_or_else(|| "sans-serif".to_string(), |family| (*family).to_string())
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct TextStyle {
     pub font_family: String,
     pub font_size: f32,
@@ -809,7 +952,7 @@ pub fn apply_text_preset(segment: &mut TextSegment, preset: &TextPreset, install
         .animation_in_duration
         .max(style.animation_out_duration);
     if matches!(segment.content.trim(), "" | "Text") {
-        segment.content = preset.sample.to_string();
+        segment.content = (preset.sample)().to_string();
     }
     if let Some(center) = preset.center {
         segment.center = center;
@@ -870,7 +1013,7 @@ pub fn installed_fonts() -> &'static [String] {
 pub fn font_picker_options() -> Vec<(String, String)> {
     GENERIC_FONTS
         .iter()
-        .map(|(value, label)| ((*value).to_string(), (*label).to_string()))
+        .map(|(value, label)| ((*value).to_string(), label().to_string()))
         .chain(
             installed_fonts()
                 .iter()
@@ -905,73 +1048,137 @@ pub fn warm_installed_fonts() {
 }
 
 /// The five scene modes and their descriptions (`:6295-6315`, `:6373-6404`).
-pub const SCENE_MODES: [(SceneMode, &str, &str, &str); 5] = [
+pub const SCENE_MODES: [(SceneMode, fn() -> &'static str, &str, fn() -> &'static str); 5] = [
     (
         SceneMode::Default,
-        "Default",
+        tr::editor::panel::scene::mode::default,
         "icons/monitor-outline.svg",
-        "Shows both screen and camera",
+        tr::editor::panel::scene::description::default,
     ),
     (
         SceneMode::CameraOnly,
-        "Camera Only",
+        tr::editor::panel::scene::mode::camera_only,
         "icons/video.svg",
-        "Shows only the camera feed",
+        tr::editor::panel::scene::description::camera_only,
     ),
     (
         SceneMode::HideCamera,
-        "Hide Camera",
+        tr::editor::panel::scene::mode::hide_camera,
         "icons/eye-off.svg",
-        "Shows only the screen recording",
+        tr::editor::panel::scene::description::hide_camera,
     ),
     (
         SceneMode::SplitScreen,
-        "Split Screen",
+        tr::editor::panel::scene::mode::split_screen,
         "icons/columns-2.svg",
-        "Screen and camera side by side (auto-stacks in portrait)",
+        tr::editor::panel::scene::description::split_screen,
     ),
     (
         SceneMode::Floating,
-        "Floating",
+        tr::editor::panel::scene::mode::floating,
         "icons/panel-right.svg",
-        "Screen and camera float side by side as rounded cards over the background",
+        tr::editor::panel::scene::description::floating,
     ),
 ];
 
 /// `CAMERA3D_BLUR_SLIDERS` (`:4577-4602`): each mode exposes only the
 /// parameters it reads, in display order.
-pub fn camera3d_blur_sliders(mode: Camera3DBlurMode) -> &'static [(Camera3DBlurKey, &'static str)] {
+pub fn camera3d_blur_sliders(
+    mode: Camera3DBlurMode,
+) -> &'static [(Camera3DBlurKey, fn() -> &'static str)] {
     match mode {
         Camera3DBlurMode::None => &[],
         Camera3DBlurMode::Radial => &[
-            (Camera3DBlurKey::Strength, "Strength"),
-            (Camera3DBlurKey::FocusX, "Focus X"),
-            (Camera3DBlurKey::FocusY, "Focus Y"),
-            (Camera3DBlurKey::FocusSize, "Focus size"),
-            (Camera3DBlurKey::Falloff, "Falloff"),
+            (
+                Camera3DBlurKey::Strength,
+                tr::editor::panel::camera3d::blur::strength,
+            ),
+            (
+                Camera3DBlurKey::FocusX,
+                tr::editor::panel::camera3d::blur::focus_x,
+            ),
+            (
+                Camera3DBlurKey::FocusY,
+                tr::editor::panel::camera3d::blur::focus_y,
+            ),
+            (
+                Camera3DBlurKey::FocusSize,
+                tr::editor::panel::camera3d::blur::focus_size,
+            ),
+            (
+                Camera3DBlurKey::Falloff,
+                tr::editor::panel::camera3d::blur::falloff,
+            ),
         ],
         Camera3DBlurMode::Directional => &[
-            (Camera3DBlurKey::Strength, "Strength"),
-            (Camera3DBlurKey::Angle, "Angle"),
-            (Camera3DBlurKey::DirPosition, "Position"),
-            (Camera3DBlurKey::Falloff, "Falloff"),
+            (
+                Camera3DBlurKey::Strength,
+                tr::editor::panel::camera3d::blur::strength,
+            ),
+            (
+                Camera3DBlurKey::Angle,
+                tr::editor::panel::camera3d::blur::angle,
+            ),
+            (
+                Camera3DBlurKey::DirPosition,
+                tr::editor::panel::camera3d::blur::position,
+            ),
+            (
+                Camera3DBlurKey::Falloff,
+                tr::editor::panel::camera3d::blur::falloff,
+            ),
         ],
         Camera3DBlurMode::TiltShift => &[
-            (Camera3DBlurKey::Strength, "Strength"),
-            (Camera3DBlurKey::FocusY, "Scan"),
-            (Camera3DBlurKey::FocusSize, "Focus size"),
-            (Camera3DBlurKey::Angle, "Angle"),
-            (Camera3DBlurKey::Falloff, "Falloff"),
+            (
+                Camera3DBlurKey::Strength,
+                tr::editor::panel::camera3d::blur::strength,
+            ),
+            (
+                Camera3DBlurKey::FocusY,
+                tr::editor::panel::camera3d::blur::scan,
+            ),
+            (
+                Camera3DBlurKey::FocusSize,
+                tr::editor::panel::camera3d::blur::focus_size,
+            ),
+            (
+                Camera3DBlurKey::Angle,
+                tr::editor::panel::camera3d::blur::angle,
+            ),
+            (
+                Camera3DBlurKey::Falloff,
+                tr::editor::panel::camera3d::blur::falloff,
+            ),
         ],
     }
 }
 
 /// `MOTION_EASINGS` (`three-d.ts:957-963`).
-pub const MOTION_EASINGS: [(&str, &str, [f64; 2], [f64; 2]); 4] = [
-    ("linear", "Linear", [0., 0.], [1., 1.]),
-    ("smooth", "Smooth", [0.65, 0.], [0.35, 1.]),
-    ("easeIn", "Ease in", [0.32, 0.], [1., 1.]),
-    ("easeOut", "Ease out", [0., 0.], [0.68, 1.]),
+pub const MOTION_EASINGS: [(&str, fn() -> &'static str, [f64; 2], [f64; 2]); 4] = [
+    (
+        "linear",
+        tr::editor::panel::camera3d::easing::linear,
+        [0., 0.],
+        [1., 1.],
+    ),
+    (
+        "smooth",
+        tr::editor::panel::camera3d::easing::smooth,
+        [0.65, 0.],
+        [0.35, 1.],
+    ),
+    (
+        "easeIn",
+        tr::editor::panel::camera3d::easing::ease_in,
+        [0.32, 0.],
+        [1., 1.],
+    ),
+    (
+        "easeOut",
+        tr::editor::panel::camera3d::easing::ease_out,
+        [0., 0.],
+        [0.68, 1.],
+    ),
 ];
 
 /// `CAMERA3D_RESET_POSE` (`three-d.ts:927-937`): a canonical long lens.
@@ -1051,7 +1258,7 @@ fn overhead_blur() -> Camera3DBlur {
 /// drift it plays out over.
 pub struct AnglePreset {
     pub id: &'static str,
-    pub name: &'static str,
+    pub name: fn() -> &'static str,
     pub values: Camera3DProperties,
     /// The end pose. The source spells it as a partial `drift` merged onto the
     /// opening pose, which is the same thing written out.
@@ -1063,7 +1270,7 @@ pub struct AnglePreset {
 pub static ANGLE_PRESETS: &[AnglePreset] = &[
     AnglePreset {
         id: "spotlight",
-        name: "Spotlight",
+        name: tr::editor::panel::camera3d::look::spotlight,
         values: Camera3DProperties {
             zoom: 1.35,
             pan_x: 0.39,
@@ -1081,7 +1288,7 @@ pub static ANGLE_PRESETS: &[AnglePreset] = &[
     },
     AnglePreset {
         id: "perspective",
-        name: "Perspective",
+        name: tr::editor::panel::camera3d::look::perspective,
         values: Camera3DProperties {
             tilt_x: -28.,
             tilt_y: 26.,
@@ -1105,7 +1312,7 @@ pub static ANGLE_PRESETS: &[AnglePreset] = &[
     },
     AnglePreset {
         id: "center",
-        name: "Center",
+        name: tr::editor::panel::camera3d::look::center,
         values: Camera3DProperties {
             zoom: 2.,
             ..DEFAULT_POSE
@@ -1119,7 +1326,7 @@ pub static ANGLE_PRESETS: &[AnglePreset] = &[
     },
     AnglePreset {
         id: "low-angle",
-        name: "Low angle",
+        name: tr::editor::panel::camera3d::look::low_angle,
         values: Camera3DProperties {
             tilt_x: -50.,
             tilt_y: 1.,
@@ -1138,7 +1345,7 @@ pub static ANGLE_PRESETS: &[AnglePreset] = &[
     },
     AnglePreset {
         id: "close-up",
-        name: "Close up",
+        name: tr::editor::panel::camera3d::look::close_up,
         values: Camera3DProperties {
             tilt_x: 26.,
             tilt_y: -22.,
@@ -1167,7 +1374,7 @@ pub static ANGLE_PRESETS: &[AnglePreset] = &[
 /// template: clicking a card is a complete look, not a pose change.
 pub struct MotionTemplate {
     pub id: &'static str,
-    pub name: &'static str,
+    pub name: fn() -> &'static str,
     pub from: Camera3DProperties,
     pub to: Camera3DProperties,
     pub blur: fn() -> Camera3DBlur,
@@ -1177,7 +1384,7 @@ pub struct MotionTemplate {
 pub static MOTION_TEMPLATES: &[MotionTemplate] = &[
     MotionTemplate {
         id: "glide-across",
-        name: "Glide across",
+        name: tr::editor::panel::camera3d::look::glide_across,
         from: pose(Camera3DProperties {
             tilt_x: -46.65,
             tilt_y: 42.49,
@@ -1204,7 +1411,7 @@ pub static MOTION_TEMPLATES: &[MotionTemplate] = &[
     },
     MotionTemplate {
         id: "drift-down",
-        name: "Drift down",
+        name: tr::editor::panel::camera3d::look::drift_down,
         from: pose(Camera3DProperties {
             zoom: 0.8,
             pan_x: 0.536,
@@ -1221,7 +1428,7 @@ pub static MOTION_TEMPLATES: &[MotionTemplate] = &[
     },
     MotionTemplate {
         id: "rising-sweep",
-        name: "Rising sweep",
+        name: tr::editor::panel::camera3d::look::rising_sweep,
         from: pose(Camera3DProperties {
             tilt_x: -57.83,
             tilt_y: -8.7,
@@ -1246,7 +1453,7 @@ pub static MOTION_TEMPLATES: &[MotionTemplate] = &[
     },
     MotionTemplate {
         id: "pull-back",
-        name: "Pull back",
+        name: tr::editor::panel::camera3d::look::pull_back,
         from: pose(Camera3DProperties {
             rotate_x: -14.,
             zoom: 0.715,
@@ -1261,7 +1468,7 @@ pub static MOTION_TEMPLATES: &[MotionTemplate] = &[
     },
     MotionTemplate {
         id: "top-down",
-        name: "Top down",
+        name: tr::editor::panel::camera3d::look::top_down,
         from: pose(Camera3DProperties {
             tilt_x: 24.8,
             tilt_y: 17.04,
@@ -1289,7 +1496,7 @@ pub static MOTION_TEMPLATES: &[MotionTemplate] = &[
     },
     MotionTemplate {
         id: "tilt-away",
-        name: "Tilt away",
+        name: tr::editor::panel::camera3d::look::tilt_away,
         from: pose(Camera3DProperties {
             rotate_x: -5.,
             zoom: 0.5,
@@ -1304,7 +1511,7 @@ pub static MOTION_TEMPLATES: &[MotionTemplate] = &[
     },
     MotionTemplate {
         id: "unfold",
-        name: "Unfold",
+        name: tr::editor::panel::camera3d::look::unfold,
         from: pose(Camera3DProperties {
             rotate_x: -42.96,
             zoom: 2.05,
@@ -1322,7 +1529,7 @@ pub static MOTION_TEMPLATES: &[MotionTemplate] = &[
     },
     MotionTemplate {
         id: "slide-by",
-        name: "Slide by",
+        name: tr::editor::panel::camera3d::look::slide_by,
         from: pose(Camera3DProperties {
             tilt_x: -30.29,
             tilt_y: 60.,
@@ -1380,7 +1587,7 @@ pub struct SceneShot {
 
 pub struct Camera3DScene {
     pub id: &'static str,
-    pub name: &'static str,
+    pub name: fn() -> &'static str,
     pub shots: &'static [SceneShot],
 }
 
@@ -1405,7 +1612,7 @@ fn showcase_push_blur() -> Camera3DBlur {
 pub static CAMERA3D_SCENES: &[Camera3DScene] = &[
     Camera3DScene {
         id: "showcase",
-        name: "Showcase",
+        name: tr::editor::panel::camera3d::sequence::showcase,
         // Transcribed verbatim from the hand-built reference project: a tight
         // close-up truck, a fold-down overhead sweep, then a long push in.
         shots: &[
@@ -1475,7 +1682,7 @@ pub static CAMERA3D_SCENES: &[Camera3DScene] = &[
     },
     Camera3DScene {
         id: "product-tour",
-        name: "Product tour",
+        name: tr::editor::panel::camera3d::sequence::product_tour,
         // Reveal, orbit, settle: `unfold`, `perspective`, `center`.
         shots: &[
             SceneShot {
@@ -1533,7 +1740,7 @@ pub static CAMERA3D_SCENES: &[Camera3DScene] = &[
     },
     Camera3DScene {
         id: "punch-in",
-        name: "Punch in",
+        name: tr::editor::panel::camera3d::sequence::punch_in,
         // Push in, hold on the detail, then release: `spotlight`, `close-up`,
         // `pull-back`.
         shots: &[
@@ -1646,10 +1853,19 @@ const CAMERA3D_DEFAULT_BLUR_FALLOFF: f64 = 0.7;
 
 /// The Focus segmented control: the three real modes, in the order the source
 /// lists them. "None" is the toggle, not an option.
-const CAMERA3D_FOCUS_MODES: [(Camera3DBlurMode, &str); 3] = [
-    (Camera3DBlurMode::Radial, "Radial"),
-    (Camera3DBlurMode::Directional, "Directional"),
-    (Camera3DBlurMode::TiltShift, "Tilt shift"),
+const CAMERA3D_FOCUS_MODES: [(Camera3DBlurMode, fn() -> &'static str); 3] = [
+    (
+        Camera3DBlurMode::Radial,
+        tr::editor::panel::camera3d::focus_mode::radial,
+    ),
+    (
+        Camera3DBlurMode::Directional,
+        tr::editor::panel::camera3d::focus_mode::directional,
+    ),
+    (
+        Camera3DBlurMode::TiltShift,
+        tr::editor::panel::camera3d::focus_mode::tilt_shift,
+    ),
 ];
 
 // ---------------------------------------------------------------------------
@@ -1972,9 +2188,8 @@ pub fn apply_camera3d_shots_to_range(
 /// `DEFAULT_SHOT_DURATION`: the length a new 3D shot opens at.
 pub const CAMERA3D_DEFAULT_SHOT_DURATION: f64 = 4.;
 
-/// The move a brand-new shot is born with, and what the ghost calls it.
+/// The move a brand-new shot is born with.
 pub const CAMERA3D_DEFAULT_LOOK: &str = "glide-across";
-pub const CAMERA3D_DEFAULT_LOOK_NAME: &str = "Glide across";
 
 /// Where a new shot lands, given the shots already on the track.
 ///
@@ -2111,7 +2326,7 @@ pub fn match_camera3d_look(segment: &Camera3DSegment) -> Option<Look> {
         .map(|template| Look {
             kind: LookKind::Move,
             id: template.id,
-            name: template.name,
+            name: (template.name)(),
         })
         .or_else(|| {
             ANGLE_PRESETS
@@ -2123,7 +2338,7 @@ pub fn match_camera3d_look(segment: &Camera3DSegment) -> Option<Look> {
                 .map(|preset| Look {
                     kind: LookKind::Angle,
                     id: preset.id,
-                    name: preset.name,
+                    name: (preset.name)(),
                 })
         })
 }
@@ -2134,9 +2349,9 @@ pub fn camera3d_shot_label(segment: &Camera3DSegment) -> &'static str {
         return look.name;
     }
     if poses_equal(&start_pose(segment), &end_pose(segment)) {
-        "Still shot"
+        tr::editor::panel::camera3d::shot::still()
     } else {
-        "Custom move"
+        tr::editor::panel::camera3d::shot::custom()
     }
 }
 
@@ -2543,6 +2758,7 @@ pub fn flip_segment(segment: &mut Camera3DSegment, horizontal: bool) {
 pub enum MaskEffect {
     Blur,
     Pixelate,
+    Solid,
 }
 
 /// `normalizeMaskEffectAmount` (`masks.ts:52-62`).
@@ -2562,12 +2778,18 @@ pub fn encode_mask_effect(effect: MaskEffect, amount: f64) -> f64 {
     match effect {
         MaskEffect::Blur => mask_effect_contract().blur_encoding_offset + amount,
         MaskEffect::Pixelate => amount,
+        // Keeps the amount, so a build without the solid style reads it as
+        // its strongest blur.
+        MaskEffect::Solid => mask_effect_contract().solid_encoding_offset + amount,
     }
 }
 
 /// `getMaskEffect` (`masks.ts:72-73`).
 pub fn mask_effect(segment: &MaskSegment) -> MaskEffect {
-    if segment.pixelation >= mask_effect_contract().blur_encoding_offset {
+    let contract = mask_effect_contract();
+    if segment.pixelation >= contract.solid_encoding_offset {
+        MaskEffect::Solid
+    } else if segment.pixelation >= contract.blur_encoding_offset {
         MaskEffect::Blur
     } else {
         MaskEffect::Pixelate
@@ -2585,6 +2807,7 @@ pub fn mask_effect_amount(segment: &MaskSegment) -> f64 {
     let decoded = match mask_effect(segment) {
         MaskEffect::Blur => stored - contract.blur_encoding_offset,
         MaskEffect::Pixelate => stored,
+        MaskEffect::Solid => stored - contract.solid_encoding_offset,
     };
     normalize_mask_amount(decoded)
 }
@@ -2599,11 +2822,13 @@ pub fn mask_effect_amount(segment: &MaskSegment) -> f64 {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum PanelSlider {
     Image(ImageProperty),
+    Shape(crate::editor_shapes::ShapeProperty),
     StyleCameraOnlyPadding,
     ZoomAmount,
     /// The multi-zoom panel's single Amount slider, which writes every selected
     /// segment at once.
     ZoomAmountAll,
+    ZoomSpeed(ZoomSpeedTarget),
 
     TextLayoutTransition,
     TextFontSize,
@@ -2664,12 +2889,20 @@ pub enum FieldKey {
     /// Single-line names and labels.
     AudioName(usize),
     KeyboardText(usize),
+    /// The Keyboard tab's composer: a draft of keys to add, never written
+    /// from the project.
+    KeyComposer,
     /// `<Input type="number">` boxes.
     CaptionStart(usize),
     CaptionEnd(usize),
     KeyboardStart(usize),
     KeyboardEnd(usize),
     SyncOffset(usize, OffsetKind),
+    CaptionManualX,
+    CaptionManualY,
+    /// The length, in seconds, of the transition into clip `.0`, in the
+    /// transition popover.
+    TransitionDuration(usize),
     /// The crop dialog's four `BoundInput`s (`Editor.tsx:1199-1216`). They do
     /// not edit the project at all -- they drive the open cropper, which is
     /// why they are the one key whose value comes from outside
@@ -2691,7 +2924,10 @@ impl FieldKey {
     }
 
     fn multi_line(self) -> bool {
-        matches!(self, Self::TextContent(_) | Self::CaptionText(_))
+        matches!(
+            self,
+            Self::TextContent(_) | Self::CaptionText(_) | Self::KeyComposer
+        )
     }
 }
 
@@ -2711,11 +2947,15 @@ impl EditorWindow {
             return;
         }
         let input = cx.new(|cx| {
-            if key.multi_line() {
+            let mut input = if key.multi_line() {
                 ui::TextInputState::multi_line(window, cx)
             } else {
                 ui::TextInputState::single_line(window, cx)
+            };
+            if key == FieldKey::KeyComposer {
+                input.set_placeholder(tr::editor::tabs::keyboard::type_keys_placeholder());
             }
+            input
         });
         self.push_text_subscription(cx.subscribe_in(
             &input,
@@ -2789,11 +3029,27 @@ impl EditorWindow {
     fn write_field_value(&self, key: FieldKey, out: &mut String) -> Option<()> {
         use std::fmt::Write as _;
 
+        if key == FieldKey::KeyComposer {
+            return None;
+        }
+
         // The crop boxes read the open cropper, not the project: their value
         // is `crop()[props.field]`, i.e. `realBounds` (`Editor.tsx:1182`).
         if let FieldKey::Crop(field) = key {
             let state = self.crop.as_ref()?;
             out.push_str(&ui::format_number(field.read(state.real())));
+            return Some(());
+        }
+        if matches!(key, FieldKey::CaptionManualX | FieldKey::CaptionManualY) {
+            let (x, y) = crate::editor_tabs::caption_manual_center(
+                &self.project.captions.as_ref()?.settings,
+            );
+            let value = if key == FieldKey::CaptionManualX {
+                x
+            } else {
+                y
+            };
+            out.push_str(&crate::editor_tabs::caption_percent_text(value));
             return Some(());
         }
         let timeline = self.project.timeline.as_ref()?;
@@ -2847,6 +3103,11 @@ impl EditorWindow {
             FieldKey::KeyboardEnd(index) => {
                 let _ = write!(out, "{:.2}", timeline.keyboard_segments.get(index)?.end);
             }
+            FieldKey::TransitionDuration(index) => {
+                out.push_str(&format_transition_duration(
+                    timeline.effective_transition(index)?.duration,
+                ));
+            }
             // `Math.round((props.value ?? 0) * 1000)` -- the offset field is in
             // milliseconds (`:6182`).
             FieldKey::SyncOffset(clip, kind) => {
@@ -2881,6 +3142,20 @@ impl EditorWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if key == FieldKey::KeyComposer {
+            match event {
+                // A script can run over lines, so Enter is a new line and
+                // the panel's Add button adds it; Escape closes the panel.
+                ui::TextInputEvent::Confirmed => {}
+                ui::TextInputEvent::Cancelled => {
+                    self.close_key_prompt(window, cx);
+                }
+                // The Add button follows whether there is anything to add.
+                ui::TextInputEvent::Changed => cx.notify(),
+                ui::TextInputEvent::Blurred => {}
+            }
+            return;
+        }
         match event {
             ui::TextInputEvent::Changed => {
                 self.begin_field_edit(key);
@@ -2937,6 +3212,8 @@ impl EditorWindow {
         };
         let text = input.read(cx).text().to_string();
         match key {
+            // The composer adds its keys on Enter only (`on_field_event`).
+            FieldKey::KeyComposer => {}
             FieldKey::StyleName(index) | FieldKey::ImageName(index) => {
                 let style = matches!(key, FieldKey::StyleName(_));
                 self.edit_project("segment-name", window, cx, move |project| {
@@ -3043,12 +3320,69 @@ impl EditorWindow {
                 });
             }
             FieldKey::KeyboardText(index) => {
+                // Typed text a key added by hand now carries may run past its
+                // end; it grows to fit, up to the next key or the end, and
+                // types faster when even that is not enough.
+                let room = self.project.timeline.as_ref().map(|timeline| {
+                    timeline
+                        .keyboard_segments
+                        .iter()
+                        .enumerate()
+                        .filter(|(other, _)| *other != index)
+                        .map(|(_, other)| other.start)
+                        .filter(|start| {
+                            timeline
+                                .keyboard_segments
+                                .get(index)
+                                .is_some_and(|segment| *start >= segment.start)
+                        })
+                        .fold(timeline.duration(), f64::min)
+                });
                 self.edit_keyboard_segment("keyboard-text", index, window, cx, move |segment| {
+                    // A key added by hand takes a shortcut in words
+                    // (`cmd+shift+p`) and strikes whatever its text says.
+                    let text = if cap_project::is_manual_keyboard_segment(segment) {
+                        cap_project::manual_key_text(&text)
+                    } else {
+                        text
+                    };
                     if segment.display_text == text {
                         return false;
                     }
+                    if cap_project::is_manual_keyboard_segment(segment) {
+                        let keys = cap_project::manual_key_presses(&text);
+                        let needed = cap_project::manual_key_length(&keys);
+                        if let Some(room) = room
+                            && segment.end - segment.start < needed
+                        {
+                            segment.end = (segment.start + needed).min(room).max(segment.end);
+                        }
+                        // Text longer than the room it can grow into types
+                        // faster, so no letter falls past the key's end.
+                        segment.keys = crate::editor_window::fit_manual_keys(
+                            keys,
+                            segment.end - segment.start,
+                        );
+                    }
                     segment.display_text = text;
                     true
+                });
+            }
+            FieldKey::CaptionManualX | FieldKey::CaptionManualY => {
+                if !final_commit {
+                    return;
+                }
+                let Some(value) = ui::parse_number(&text) else {
+                    return;
+                };
+                let value = value.clamp(0., 100.) as f32;
+                let horizontal = key == FieldKey::CaptionManualX;
+                self.set_caption_placement(window, cx, move |settings| {
+                    if horizontal {
+                        crate::editor_tabs::set_caption_manual_center(settings, Some(value), None);
+                    } else {
+                        crate::editor_tabs::set_caption_manual_center(settings, None, Some(value));
+                    }
                 });
             }
             // The four `<Input type="number">` boxes commit `onChange`, which
@@ -3085,6 +3419,23 @@ impl EditorWindow {
                     None => return,
                 };
                 self.set_clip_offset(clip, kind, value, window, cx);
+            }
+            FieldKey::TransitionDuration(index) => {
+                if !final_commit {
+                    return;
+                }
+                let current = self
+                    .project
+                    .timeline
+                    .as_ref()
+                    .and_then(|timeline| timeline.effective_transition(index));
+                let Some(current) = current else {
+                    return;
+                };
+                let Some(value) = edited_transition_duration(&text, current.duration) else {
+                    return;
+                };
+                self.set_clip_transition(index, Some((current.kind, value)), window, cx);
             }
             _ => {}
         }
@@ -3149,7 +3500,7 @@ fn commit_segment_timing(
         return false;
     }
     if start {
-        segment.set_start(value);
+        segment.trim_start_to(value);
     } else {
         segment.set_end(value);
     }
@@ -3241,6 +3592,11 @@ segment_editor!(
     KeyboardTrackSegment
 );
 segment_editor!(edit_mask_segment, mask_segments, MaskSegment);
+segment_editor!(
+    edit_shape_segment,
+    shape_segments,
+    cap_project::ShapeSegment
+);
 segment_editor!(edit_scene_segment, scene_segments, SceneSegment);
 segment_editor!(edit_zoom_segment, zoom_segments, ZoomSegment);
 segment_editor!(edit_camera3d_segment, camera3d_segments, Camera3DSegment);
@@ -3248,6 +3604,130 @@ segment_editor!(edit_camera3d_segment, camera3d_segments, Camera3DSegment);
 // ---------------------------------------------------------------------------
 // Slider dispatch
 // ---------------------------------------------------------------------------
+
+const ZOOM_SPEED_STEP: f32 = 0.05;
+const INSTANT_ZOOM: f32 = ZoomSegment::TRANSITION_SPEED_MAX as f32 + ZOOM_SPEED_STEP;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ZoomSpeedTarget {
+    Linked,
+    Start,
+    End,
+}
+
+impl ZoomSpeedTarget {
+    fn side(self) -> ZoomSide {
+        match self {
+            Self::Linked | Self::Start => ZoomSide::In,
+            Self::End => ZoomSide::Out,
+        }
+    }
+
+    fn value(self, segment: &ZoomSegment) -> f32 {
+        if segment.cuts(self.side()) {
+            INSTANT_ZOOM
+        } else {
+            segment.transition_speed(self.side()) as f32
+        }
+    }
+}
+
+fn selected_zoom_speed(
+    segments: &[ZoomSegment],
+    indices: &[usize],
+    target: ZoomSpeedTarget,
+) -> f32 {
+    let mut total = 0.;
+    let mut count = 0;
+    for segment in indices.iter().filter_map(|&index| segments.get(index)) {
+        total += f64::from(target.value(segment));
+        count += 1;
+    }
+    if count == 0 {
+        1.
+    } else {
+        (total / f64::from(count)) as f32
+    }
+}
+
+pub(crate) fn format_zoom_speed(value: f32) -> String {
+    if value >= INSTANT_ZOOM {
+        return tr::editor::panel::zoom::instant_cut().to_owned();
+    }
+    let speed = crate::i18n::decimal((value * 100.).round() / 100.);
+    format!("{speed}×")
+}
+
+fn separate_zoom_speeds(segments: &[ZoomSegment], indices: &[usize]) -> Option<bool> {
+    let mut states = indices
+        .iter()
+        .filter_map(|&index| segments.get(index))
+        .map(ZoomSegment::transition_speeds_separate);
+    let first = states.next().unwrap_or(false);
+    states.all(|state| state == first).then_some(first)
+}
+
+fn set_separate_zoom_speeds(
+    segments: &mut [ZoomSegment],
+    indices: &[usize],
+    separate: bool,
+) -> bool {
+    let mut changed = false;
+    for &index in indices {
+        if let Some(segment) = segments.get_mut(index) {
+            changed |= segment.set_transition_speeds_separate(separate);
+        }
+    }
+    changed
+}
+
+fn edit_zoom_speeds(
+    timeline: &mut TimelineConfiguration,
+    indices: &[usize],
+    target: ZoomSpeedTarget,
+    apply: impl Fn(&mut ZoomSegment, ZoomSide) -> bool,
+) -> bool {
+    let mut changed = set_separate_zoom_speeds(
+        &mut timeline.zoom_segments,
+        indices,
+        target != ZoomSpeedTarget::Linked,
+    );
+    for &index in indices {
+        if let Some(segment) = timeline.zoom_segments.get_mut(index) {
+            changed |= apply(segment, target.side());
+            if target == ZoomSpeedTarget::Linked {
+                changed |= apply(segment, ZoomSide::Out);
+            }
+        }
+    }
+    changed
+}
+
+fn set_zoom_speed(
+    timeline: &mut TimelineConfiguration,
+    indices: &[usize],
+    target: ZoomSpeedTarget,
+    value: f32,
+) -> bool {
+    if !value.is_finite() {
+        return false;
+    }
+    let speed = ((f64::from(value) * 100.).round() / 100.).clamp(
+        ZoomSegment::TRANSITION_SPEED_MIN,
+        ZoomSegment::TRANSITION_SPEED_MAX,
+    );
+    edit_zoom_speeds(timeline, indices, target, |segment, side| {
+        if value >= INSTANT_ZOOM {
+            return ZoomSpeed::Instant.apply(segment, side);
+        }
+        if !segment.cuts(side) && segment.transition_speed(side) == speed {
+            return false;
+        }
+        segment.set_cut(side, false);
+        segment.set_transition_speed(side, speed);
+        true
+    })
+}
 
 impl EditorWindow {
     fn timeline(&self) -> Option<&TimelineConfiguration> {
@@ -3257,9 +3737,15 @@ impl EditorWindow {
     pub(crate) fn panel_slider_limits(&self, slider: PanelSlider, index: usize) -> (f32, f32, f32) {
         match slider {
             PanelSlider::Image(property) => property.limits(),
+            PanelSlider::Shape(property) => property.limits(),
             PanelSlider::StyleCameraOnlyPadding => (0., 40., 1.),
             // `minValue={1} maxValue={4.5} step={0.001}` (`:5601-5603`).
             PanelSlider::ZoomAmount | PanelSlider::ZoomAmountAll => (1., 4.5, 0.001),
+            PanelSlider::ZoomSpeed(_) => (
+                ZoomSegment::TRANSITION_SPEED_MIN as f32,
+                INSTANT_ZOOM,
+                ZOOM_SPEED_STEP,
+            ),
             PanelSlider::TextLayoutTransition => (0.1, 1.5, 0.05),
             PanelSlider::TextFontSize => (TEXT_FONT_SIZE_MIN, TEXT_FONT_SIZE_MAX, 1.),
             PanelSlider::TextLineHeight => (0.8, 2., 0.05),
@@ -3310,6 +3796,10 @@ impl EditorWindow {
                 .image_segments
                 .get(index)
                 .map_or(0., |segment| property.read(segment)),
+            PanelSlider::Shape(property) => timeline
+                .shape_segments
+                .get(index)
+                .map_or(0., |segment| property.read(segment)),
             PanelSlider::StyleCameraOnlyPadding => timeline
                 .style_segments
                 .get(index)
@@ -3319,6 +3809,9 @@ impl EditorWindow {
                 .zoom_segments
                 .get(index)
                 .map_or(1., |segment| segment.amount as f32),
+            PanelSlider::ZoomSpeed(target) => self.sidebar_selection().map_or(1., |selection| {
+                selected_zoom_speed(&timeline.zoom_segments, &selection.indices, target)
+            }),
             // `sharedAmount() ?? averageAmount()` (`:5919`).
             PanelSlider::ZoomAmountAll => {
                 let indices = self.zoom_selection_indices();
@@ -3456,6 +3949,11 @@ impl EditorWindow {
                     true
                 })
             }
+            PanelSlider::Shape(property) => {
+                self.edit_shape_segment("shape-slider", index, window, cx, move |segment| {
+                    property.write(segment, value)
+                })
+            }
             PanelSlider::StyleCameraOnlyPadding => {
                 self.edit_style_segment("camera-only-padding", index, window, cx, move |segment| {
                     segment.overrides.camera_only_padding = Some(f64::from(value.clamp(0., 40.)));
@@ -3467,6 +3965,15 @@ impl EditorWindow {
                     segment.amount = f64::from(value);
                     true
                 })
+            }
+            PanelSlider::ZoomSpeed(target) => {
+                let indices = self.zoom_selection_indices();
+                self.edit_project_without_timeline("zoom-speed", window, cx, move |project| {
+                    project
+                        .timeline
+                        .as_mut()
+                        .is_some_and(|timeline| set_zoom_speed(timeline, &indices, target, value))
+                });
             }
             // `setAllAmounts` (`:5929-5933`): one batch across the selection.
             PanelSlider::ZoomAmountAll => {
@@ -3694,7 +4201,7 @@ impl EditorWindow {
                 TEXT_SEGMENT_WEIGHTS
                     .iter()
                     .map(|(weight, label)| {
-                        ui::MenuItem::new(*label, (*weight - current).abs() < f32::EPSILON)
+                        ui::MenuItem::new(label(), (*weight - current).abs() < f32::EPSILON)
                     })
                     .collect()
             }
@@ -3706,7 +4213,7 @@ impl EditorWindow {
                 MOTION_EASINGS
                     .iter()
                     .enumerate()
-                    .map(|(index, (_, label, _, _))| ui::MenuItem::new(*label, index == current))
+                    .map(|(index, (_, label, _, _))| ui::MenuItem::new(label(), index == current))
                     .collect()
             }
             _ => Vec::new(),
@@ -3965,6 +4472,10 @@ impl EditorWindow {
 // Rendering
 // ---------------------------------------------------------------------------
 
+const SELECTION_SCROLL_INSET: f32 = 16.;
+const SELECTION_SCROLL_PADDING_TOP: f32 = 14.;
+const SELECTION_SCROLL_PADDING_BOTTOM: f32 = 16.;
+
 impl EditorWindow {
     /// The selection panel region (`:1077-1093`): `custom-scroll p-4 top-16
     /// left-0 right-0 bottom-0 text-[0.875rem] space-y-4`.
@@ -4003,6 +4514,7 @@ impl EditorWindow {
             TrackKind::Style => self.stacked_panel(
                 "style",
                 "style",
+                Some(crate::style_presets::PresetKind::Style),
                 count(timeline.style_segments.len()),
                 cx,
                 |this, index, cx| this.render_style_panel(index, cx),
@@ -4010,6 +4522,7 @@ impl EditorWindow {
             TrackKind::Image => self.stacked_panel(
                 "image",
                 "image",
+                None,
                 count(timeline.image_segments.len()),
                 cx,
                 |this, index, cx| this.render_image_panel(index, cx),
@@ -4055,6 +4568,7 @@ impl EditorWindow {
             TrackKind::Text => self.stacked_panel(
                 "text",
                 "text",
+                Some(crate::style_presets::PresetKind::Text),
                 count(timeline.text_segments.len()),
                 cx,
                 |this, index, cx| this.render_text_panel(index, cx),
@@ -4062,6 +4576,7 @@ impl EditorWindow {
             TrackKind::Caption => self.stacked_panel(
                 "caption",
                 "caption",
+                None,
                 count(timeline.caption_segments.len()),
                 cx,
                 |this, index, cx| this.render_caption_panel(index, cx),
@@ -4069,6 +4584,7 @@ impl EditorWindow {
             TrackKind::Audio => self.stacked_panel(
                 "audio",
                 "audio",
+                None,
                 count(timeline.audio_segments.len()),
                 cx,
                 |this, index, cx| this.render_audio_panel(index, cx),
@@ -4076,13 +4592,23 @@ impl EditorWindow {
             TrackKind::Mask => self.stacked_panel(
                 "mask",
                 "mask",
+                Some(crate::style_presets::PresetKind::Mask),
                 count(timeline.mask_segments.len()),
                 cx,
                 |this, index, cx| this.render_mask_panel(index, cx),
             ),
+            TrackKind::Shape => self.stacked_panel(
+                "shape",
+                "shape",
+                Some(crate::style_presets::PresetKind::Shape),
+                count(timeline.shape_segments.len()),
+                cx,
+                |this, index, cx| this.render_shape_panel(index, cx),
+            ),
             TrackKind::Keyboard => self.stacked_panel(
                 "keyboard",
                 "keyboard",
+                None,
                 count(timeline.keyboard_segments.len()),
                 cx,
                 |this, index, cx| this.render_keyboard_panel(index, cx),
@@ -4131,12 +4657,21 @@ impl EditorWindow {
             .min_h_0()
             .overflow_y_scroll()
             .track_scroll(&self.sidebar.scroll)
-            .pt(px(14.))
-            .px(px(16.))
-            .pb(px(16.))
+            .pt(px(SELECTION_SCROLL_PADDING_TOP))
+            .px(px(SELECTION_SCROLL_INSET))
+            .pb(px(SELECTION_SCROLL_PADDING_BOTTOM))
             .gap(px(14.))
             .text_size(px(13.))
             .child(body)
+            .child(crate::editor_sidebar::scroll_edge_fade_layer(
+                self.sidebar.scroll.clone(),
+                gpui::point(px(SELECTION_SCROLL_INSET), px(SELECTION_SCROLL_PADDING_TOP)),
+                (
+                    SELECTION_SCROLL_PADDING_TOP,
+                    SELECTION_SCROLL_PADDING_BOTTOM,
+                ),
+                self.panel_bg(),
+            ))
             .into_any_element()
     }
 
@@ -4174,6 +4709,7 @@ impl EditorWindow {
         &self,
         id: &'static str,
         noun: &'static str,
+        presets: Option<crate::style_presets::PresetKind>,
         indices: Vec<usize>,
         cx: &mut Context<Self>,
         mut render: impl FnMut(&Self, usize, &mut Context<Self>) -> AnyElement,
@@ -4182,7 +4718,12 @@ impl EditorWindow {
             .flex()
             .flex_col()
             .gap(px(16.))
-            .child(self.panel_header(id, noun, indices.len(), cx));
+            .child(self.panel_header(id, noun, indices.len(), cx))
+            .children(
+                presets
+                    .filter(|_| !indices.is_empty())
+                    .map(|kind| self.render_style_presets_bar(kind, &indices, cx)),
+            );
         for index in indices {
             let content = render(self, index, cx);
             column = column.child(self.panel_card(content));
@@ -4212,27 +4753,193 @@ impl EditorWindow {
             .flex_col()
             .gap(px(14.))
             .child(self.slider_field(
-                SharedString::from(format!("Zoom {}", index + 1)),
+                SharedString::from(tr::editor::panel::zoom::title(index + 1)),
                 SliderKey::Panel(PanelSlider::ZoomAmount, index),
                 "x",
                 cx,
             ))
             .child(
-                ui::Field::section(&theme, "Zoom Mode").child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(14.))
-                        .child(self.zoom_mode_tabs(
-                            manual,
+                ui::Field::section(&theme, tr::editor::panel::zoom::mode())
+                    .value(self.zoom_mode_helper_toggle(cx))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(14.))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .child(self.zoom_mode_tabs(
+                                        manual,
+                                        cx,
+                                        move |this, want_manual, window, cx| {
+                                            this.set_zoom_mode(index, want_manual, window, cx);
+                                        },
+                                    ))
+                                    .child(self.zoom_mode_helper(manual)),
+                            )
+                            .children(
+                                manual.then(|| self.render_pad(PadKey::ZoomManual(index), cx)),
+                            ),
+                    ),
+            )
+            .child(self.zoom_speed_field(&[index], cx))
+            .child(self.zoom_start_early_field(cx))
+            .into_any_element()
+    }
+
+    fn zoom_speed_field(&self, indices: &[usize], cx: &mut Context<Self>) -> AnyElement {
+        let Some(timeline) = self.timeline() else {
+            return div().into_any_element();
+        };
+        let separate = separate_zoom_speeds(&timeline.zoom_segments, indices);
+        let enabled = separate == Some(true);
+        let mut fields = div().flex().flex_col().gap(px(12.));
+        if separate == Some(false) {
+            fields = fields.child(self.zoom_speed_row(ZoomSpeedTarget::Linked, indices, cx));
+        } else {
+            fields = fields
+                .child(self.zoom_speed_row(ZoomSpeedTarget::Start, indices, cx))
+                .child(self.zoom_speed_row(ZoomSpeedTarget::End, indices, cx));
+        }
+        let label = tr::editor::panel::zoom::separate_speeds();
+        fields
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_size(px(13.))
+                            .text_color(Hsla::from(self.theme.editor.text_2))
+                            .child(label),
+                    )
+                    .children(separate.is_none().then(|| zoom_mixed_badge(&self.theme)))
+                    .child(
+                        ui::Toggle::plain(&self.theme, "zoom-separate-speeds", enabled)
+                            .label(label)
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                let indices = this.zoom_selection_indices();
+                                this.edit_project_without_timeline(
+                                    "zoom-separate-speeds",
+                                    window,
+                                    cx,
+                                    move |project| {
+                                        project.timeline.as_mut().is_some_and(|timeline| {
+                                            set_separate_zoom_speeds(
+                                                &mut timeline.zoom_segments,
+                                                &indices,
+                                                !enabled,
+                                            )
+                                        })
+                                    },
+                                );
+                            })),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    fn zoom_speed_row(
+        &self,
+        target: ZoomSpeedTarget,
+        indices: &[usize],
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = self.theme;
+        let (shared, shared_custom, mixed) = self
+            .timeline()
+            .map(|timeline| {
+                ZoomSpeed::shared(
+                    indices
+                        .iter()
+                        .filter_map(|index| timeline.zoom_segments.get(*index)),
+                    target.side(),
+                )
+            })
+            .unwrap_or_default();
+        let (label, name, reason) = match target {
+            ZoomSpeedTarget::Linked => (
+                tr::editor::panel::zoom::transition_speed(),
+                "linked",
+                "zoom-speed",
+            ),
+            ZoomSpeedTarget::Start => (tr::editor::panel::zoom::speed_in(), "in", "zoom-speed-in"),
+            ZoomSpeedTarget::End => (
+                tr::editor::panel::zoom::speed_out(),
+                "out",
+                "zoom-speed-out",
+            ),
+        };
+        let id = match indices {
+            [index] => SharedString::from(format!("zoom-speed-{name}-{index}")),
+            _ => SharedString::from(format!("zoom-speed-{name}-all")),
+        };
+        let index = indices.first().copied().unwrap_or_default();
+        let indices = indices.to_vec();
+        let mut field = self
+            .slider_field(
+                label,
+                SliderKey::Panel(PanelSlider::ZoomSpeed(target), index),
+                "zoom-speed",
+                cx,
+            )
+            .child(
+                ui::SegmentedControl::editor(
+                    &theme,
+                    id,
+                    ZOOM_SPEEDS
+                        .iter()
+                        .map(|(speed, label)| {
+                            ui::SegmentOption::new(label(), shared == Some(*speed))
+                        })
+                        .collect(),
+                )
+                .stretch()
+                .on_select(cx.listener(move |this, choice: &usize, window, cx| {
+                    let Some((speed, _)) = ZOOM_SPEEDS.get(*choice) else {
+                        return;
+                    };
+                    let speed = *speed;
+                    let indices = indices.clone();
+                    this.edit_project(reason, window, cx, move |project| {
+                        let Some(timeline) = project.timeline.as_mut() else {
+                            return false;
+                        };
+                        apply_zoom_speed(timeline, &indices, target, speed)
+                    });
+                })),
+            );
+        if let Some(label) = shared_custom {
+            field = field.value(zoom_badge(&theme, label));
+        } else if mixed {
+            field = field.value(zoom_mixed_badge(&theme));
+        }
+        field.into_any_element()
+    }
+
+    fn zoom_start_early_field(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = self.theme;
+        let enabled = self.project.screen_movement_spring.start_zooms_early;
+        ui::Field::inline(&theme, tr::editor::panel::zoom::start_early())
+            .value(
+                ui::Toggle::plain(&theme, "zoom-start-early", enabled)
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.edit_project_without_timeline(
+                            "zoom-start-early",
+                            window,
                             cx,
-                            move |this, want_manual, window, cx| {
-                                this.set_zoom_mode(index, want_manual, window, cx);
+                            move |project| {
+                                project.screen_movement_spring.start_zooms_early = !enabled;
+                                true
                             },
-                        ))
-                        .child(self.zoom_mode_helper(manual, cx))
-                        .children(manual.then(|| self.render_pad(PadKey::ZoomManual(index), cx))),
-                ),
+                        );
+                    }))
+                    .into_any_element(),
             )
             .into_any_element()
     }
@@ -4278,19 +4985,6 @@ impl EditorWindow {
             })
         };
 
-        let mixed_badge = |label: &'static str| {
-            div()
-                .px(px(6.))
-                .py(px(2.))
-                .rounded_full()
-                .bg(Hsla::from(theme.gray_3))
-                .text_size(px(10.))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(Hsla::from(theme.gray_11))
-                .child(label)
-                .into_any_element()
-        };
-
         div()
             .flex()
             .flex_col()
@@ -4307,55 +5001,71 @@ impl EditorWindow {
                     .border_color(Hsla::from(theme.editor.line))
                     .child({
                         let mut field = self.slider_field(
-                            "Zoom Amount",
+                            tr::editor::panel::zoom::amount(),
                             SliderKey::Panel(PanelSlider::ZoomAmountAll, 0),
                             "x",
                             cx,
                         );
                         if mixed_amount {
-                            field = field.value(mixed_badge("Mixed"));
+                            field = field.value(zoom_mixed_badge(&theme));
                         }
                         field
                     })
                     .child({
-                        let mut field = ui::Field::section(&theme, "Zoom Mode").child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .gap(px(16.))
-                                .child(self.zoom_mode_tabs(
-                                    manual && !mixed_mode,
-                                    cx,
-                                    |this, want_manual, window, cx| {
-                                        this.set_all_zoom_modes(want_manual, window, cx);
-                                    },
-                                ))
-                                .children((!mixed_mode).then(|| self.zoom_mode_helper(manual, cx)))
-                                .children((manual && !mixed_mode).then(|| {
-                                    div()
-                                        .flex()
-                                        .flex_col()
-                                        .gap(px(6.))
-                                        .child(self.render_pad(PadKey::ZoomMulti, cx))
-                                        .children(positions_mixed.then(|| {
-                                            div()
-                                                .text_size(px(12.))
-                                                .text_color(Hsla::from(theme.gray_10))
-                                                .child(
-                                                    "Segments zoom into different spots. Drag \
-                                                         to move them all to the same one.",
-                                                )
-                                                .into_any_element()
-                                        }))
-                                        .into_any_element()
-                                })),
-                        );
-                        if mixed_mode {
-                            field = field.value(mixed_badge("Mixed"));
-                        }
-                        field
-                    }),
+                        let trailing = if mixed_mode {
+                            zoom_mixed_badge(&theme)
+                        } else {
+                            self.zoom_mode_helper_toggle(cx)
+                        };
+                        ui::Field::section(&theme, tr::editor::panel::zoom::mode())
+                            .value(trailing)
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(16.))
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_col()
+                                            .child(self.zoom_mode_tabs(
+                                                manual && !mixed_mode,
+                                                cx,
+                                                |this, want_manual, window, cx| {
+                                                    this.set_all_zoom_modes(
+                                                        want_manual,
+                                                        window,
+                                                        cx,
+                                                    );
+                                                },
+                                            ))
+                                            .children(
+                                                (!mixed_mode)
+                                                    .then(|| self.zoom_mode_helper(manual)),
+                                            ),
+                                    )
+                                    .children((manual && !mixed_mode).then(|| {
+                                        div()
+                                            .flex()
+                                            .flex_col()
+                                            .gap(px(6.))
+                                            .child(self.render_pad(PadKey::ZoomMulti, cx))
+                                            .children(positions_mixed.then(|| {
+                                                div()
+                                                    .text_size(px(12.))
+                                                    .text_color(Hsla::from(theme.editor.text_3))
+                                                    .child(
+                                                        tr::editor::panel::zoom::positions_mixed(),
+                                                    )
+                                                    .into_any_element()
+                                            }))
+                                            .into_any_element()
+                                    })),
+                            )
+                    })
+                    .child(self.zoom_speed_field(indices, cx)),
             )
+            .child(self.zoom_start_early_field(cx))
             // The per-segment preview grid (`:6046-6068`) is a decoded frame per
             // card; see the README's zoom-preview deviation. The remove-from-
             // selection affordance it carries is reproduced as a plain row.
@@ -4381,7 +5091,9 @@ impl EditorWindow {
                                 div()
                                     .text_size(px(12.))
                                     .text_color(Hsla::from(theme.gray_11))
-                                    .child(SharedString::from(format!("Zoom {}", index + 1))),
+                                    .child(SharedString::from(tr::editor::panel::zoom::title(
+                                        index + 1,
+                                    ))),
                             )
                             .child(
                                 div()
@@ -4434,15 +5146,23 @@ impl EditorWindow {
                 .flex_1()
                 .flex()
                 .justify_center()
-                .py(px(10.))
-                .rounded(px(9.6))
+                .py(px(7.))
+                .rounded(px(8.))
+                .font_weight(FontWeight::MEDIUM)
                 .text_color(if selected {
-                    Hsla::from(theme.gray_12)
+                    Hsla::from(theme.editor.text_1)
                 } else {
-                    Hsla::from(theme.gray_11)
+                    Hsla::from(theme.editor.text_2)
                 })
                 .when(locked, |this| this.opacity(0.5))
-                .when(selected, |this| this.bg(Hsla::from(theme.gray_3)))
+                .when(selected, |this| {
+                    this.bg(theme.editor.pill_fill())
+                        .shadow(theme.editor.pill_shadow())
+                })
+                .when(!selected && !locked, |this| {
+                    this.cursor_pointer()
+                        .hover(|style| style.bg(Hsla::from(theme.editor.ctl_hover)))
+                })
                 .child(label)
                 .when(!locked, |this| {
                     this.on_click(cx.listener(move |this, _, window, cx| {
@@ -4460,134 +5180,143 @@ impl EditorWindow {
                     .flex()
                     .flex_row()
                     .items_center()
-                    .rounded(px(8.))
-                    .border_1()
-                    .border_color(Hsla::from(theme.gray_12))
-                    .p(px(1.))
-                    .child(tab("Auto", "zoom-mode-auto", !manual, false, auto_locked))
-                    .child(tab("Manual", "zoom-mode-manual", manual, true, false)),
+                    .rounded(px(10.))
+                    .bg(Hsla::from(theme.editor.ctl))
+                    .shadow(theme.editor.trough_ring())
+                    .p(px(2.))
+                    .child(tab(
+                        tr::editor::panel::zoom::auto(),
+                        "zoom-mode-auto",
+                        !manual,
+                        false,
+                        auto_locked,
+                    ))
+                    .child(tab(
+                        tr::editor::panel::zoom::manual(),
+                        "zoom-mode-manual",
+                        manual,
+                        true,
+                        false,
+                    )),
             )
             // The explainer under the tabs (`:5648-5653`, `:6024-6029`).
             .children(auto_locked.then(|| {
                 div()
                     .text_size(px(12.))
                     .text_color(Hsla::from(theme.gray_11))
-                    .child(
-                        "Auto mode needs cursor capture. Enable \"Custom cursor capture \
-                         (Studio)\" in Settings \u{2192} General.",
-                    )
+                    .child(tr::editor::panel::zoom::auto_locked())
             }))
             .into_any_element()
     }
 
-    /// `ZoomModeHelper` (`ZoomModeHelper.tsx`): a collapsible "How does it
-    /// work?" with an animated illustration. The illustration's cursor path is
-    /// a CSS keyframe animation, which this rev has no hook for, so the card
-    /// draws the two static viewports the animation moves between.
-    fn zoom_mode_helper(&self, manual: bool, cx: &mut Context<Self>) -> AnyElement {
+    /// The "How does it work?" trigger of `ZoomModeHelper`
+    /// (`ZoomModeHelper.tsx`). It sits in the Zoom mode title row so the
+    /// speed rows below stay above the fold at the editor's opening size.
+    fn zoom_mode_helper_toggle(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = self.theme;
-        let state = self.sidebar.section(PanelSection::ZoomHelper);
-        let open = state.is_open();
+        let open = self.sidebar.section(PanelSection::ZoomHelper).is_open();
 
         div()
+            .id("zoom-mode-helper")
             .flex()
-            .flex_col()
+            .flex_row()
+            .gap(px(6.))
+            .items_center()
+            // A hit area taller than the line of text; the negative margin
+            // keeps the title row at its own height.
+            .py(px(5.))
+            .my(px(-5.))
+            .text_size(px(12.))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(Hsla::from(theme.gray_11))
+            .cursor_pointer()
             .child(
-                div()
-                    .id("zoom-mode-helper")
-                    .flex()
-                    .flex_row()
-                    .gap(px(6.))
-                    .items_center()
-                    .w_full()
-                    .text_size(px(12.))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(Hsla::from(theme.gray_11))
-                    .cursor_pointer()
-                    .child(
-                        svg()
-                            .path("icons/info.svg")
-                            .size(px(14.))
-                            .text_color(Hsla::from(theme.gray_11)),
-                    )
-                    .child("How does it work?")
-                    .child(
-                        div().ml_auto().child(
-                            svg()
-                                .path(if open {
-                                    "icons/chevron-down.svg"
-                                } else {
-                                    "icons/chevron-right.svg"
-                                })
-                                .size(px(14.))
-                                .text_color(Hsla::from(theme.gray_11)),
-                        ),
-                    )
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.sidebar.section(PanelSection::ZoomHelper).toggle();
-                        this.animate_collapsibles(window, cx);
-                    })),
+                svg()
+                    .path("icons/info.svg")
+                    .size(px(14.))
+                    .text_color(Hsla::from(theme.gray_11)),
             )
-            .child(collapsible(
-                &state,
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(6.))
-                    .pt(px(8.))
-                    .child(
-                        div()
-                            .relative()
-                            .w_full()
-                            .h(px(88.))
-                            .rounded(px(8.))
-                            .overflow_hidden()
-                            .border_1()
-                            .border_color(Hsla::from(theme.gray_4))
-                            .bg(Hsla::from(theme.gray_3))
-                            .child(
-                                div()
-                                    .absolute()
-                                    .left(gpui::relative(if manual { 0.5 } else { 0.26 }))
-                                    .top(gpui::relative(if manual { 0.5 } else { 0.36 }))
-                                    .ml(px(-80.))
-                                    .mt(px(-24.))
-                                    .w(px(160.))
-                                    .h(px(48.))
-                                    .rounded(px(6.))
-                                    .border_2()
-                                    .border_color(crate::editor_sidebar::with_alpha(
-                                        theme.blue_9,
-                                        0.6,
-                                    ))
-                                    .bg(crate::editor_sidebar::with_alpha(theme.blue_9, 0.1)),
-                            )
-                            .child(
-                                div()
-                                    .absolute()
-                                    .left(gpui::relative(0.26))
-                                    .top(gpui::relative(0.36))
-                                    .child(
-                                        svg()
-                                            .path("icons/cursor.svg")
-                                            .size(px(14.))
-                                            .text_color(Hsla::from(theme.gray_12)),
-                                    ),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(12.))
-                            .text_color(Hsla::from(theme.gray_11))
-                            .child(if manual {
-                                "Manual zoom stays on a fixed spot you pick below."
-                            } else {
-                                "Automatic zoom follows your cursor around the screen."
-                            }),
-                    )
-                    .into_any_element(),
-            ))
+            .child(tr::editor::panel::zoom::how_it_works())
+            .child(
+                svg()
+                    .path(if open {
+                        "icons/chevron-down.svg"
+                    } else {
+                        "icons/chevron-right.svg"
+                    })
+                    .size(px(14.))
+                    .text_color(Hsla::from(theme.gray_11)),
+            )
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.sidebar.section(PanelSection::ZoomHelper).toggle();
+                this.animate_collapsibles(window, cx);
+            }))
             .into_any_element()
+    }
+
+    /// The illustration `ZoomModeHelper` opens. Its cursor path is a CSS
+    /// keyframe animation, which this rev has no hook for, so the card draws
+    /// the two static viewports the animation moves between.
+    fn zoom_mode_helper(&self, manual: bool) -> AnyElement {
+        let theme = self.theme;
+        let state = self.sidebar.section(PanelSection::ZoomHelper);
+
+        collapsible(
+            &state,
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(6.))
+                .pt(px(10.))
+                .child(
+                    div()
+                        .relative()
+                        .w_full()
+                        .h(px(88.))
+                        .rounded(px(8.))
+                        .overflow_hidden()
+                        .border_1()
+                        .border_color(Hsla::from(theme.gray_4))
+                        .bg(Hsla::from(theme.gray_3))
+                        .child(
+                            div()
+                                .absolute()
+                                .left(gpui::relative(if manual { 0.5 } else { 0.26 }))
+                                .top(gpui::relative(if manual { 0.5 } else { 0.36 }))
+                                .ml(px(-80.))
+                                .mt(px(-24.))
+                                .w(px(160.))
+                                .h(px(48.))
+                                .rounded(px(6.))
+                                .border_2()
+                                .border_color(crate::editor_sidebar::with_alpha(theme.blue_9, 0.6))
+                                .bg(crate::editor_sidebar::with_alpha(theme.blue_9, 0.1)),
+                        )
+                        .child(
+                            div()
+                                .absolute()
+                                .left(gpui::relative(0.26))
+                                .top(gpui::relative(0.36))
+                                .child(
+                                    svg()
+                                        .path("icons/cursor.svg")
+                                        .size(px(14.))
+                                        .text_color(Hsla::from(theme.gray_12)),
+                                ),
+                        ),
+                )
+                .child(
+                    div()
+                        .text_size(px(12.))
+                        .text_color(Hsla::from(theme.gray_11))
+                        .child(if manual {
+                            tr::editor::panel::zoom::manual_help()
+                        } else {
+                            tr::editor::panel::zoom::auto_help()
+                        }),
+                )
+                .into_any_element(),
+        )
     }
 
     fn set_zoom_mode(
@@ -4926,7 +5655,8 @@ impl EditorWindow {
                 .text_size(px(11.))
                 .font_weight(FontWeight::MEDIUM)
                 .when(selected, |this| {
-                    this.bg(Hsla::from(theme.editor.ctl_active))
+                    this.bg(theme.editor.pill_fill())
+                        .shadow(theme.editor.pill_shadow())
                         .text_color(Hsla::from(theme.editor.text_1))
                 })
                 .when(!selected, |this| {
@@ -4949,9 +5679,9 @@ impl EditorWindow {
             let sample_size = (style.font_size * 0.2).clamp(11., 22.);
             let sample_color = style.color.and_then(hex_color).unwrap_or_else(gpui::white);
             let sample_text: SharedString = if style.uppercase {
-                SharedString::from(preset.sample.to_uppercase())
+                SharedString::from((preset.sample)().to_uppercase())
             } else {
-                SharedString::from(preset.sample)
+                SharedString::from((preset.sample)())
             };
             let run = div()
                 .max_w_full()
@@ -5027,7 +5757,8 @@ impl EditorWindow {
                         .text_size(px(10.))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(with_alpha(gpui::white(), 0.55))
-                        .child(preset.name),
+                        .truncate()
+                        .child((preset.name)()),
                 )
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.apply_text_preset_to(index, id, window, cx);
@@ -5037,7 +5768,12 @@ impl EditorWindow {
 
         let shown: Vec<&'static TextPreset> = TEXT_PRESETS
             .iter()
-            .filter(|preset| group == 0 || TEXT_PRESET_GROUPS.get(group - 1) == Some(&preset.group))
+            .filter(|preset| {
+                group == 0
+                    || TEXT_PRESET_GROUPS
+                        .get(group - 1)
+                        .is_some_and(|(id, _)| *id == preset.group)
+            })
             .collect();
 
         div()
@@ -5051,12 +5787,12 @@ impl EditorWindow {
                     .flex_row()
                     .gap(px(4.))
                     .flex_wrap()
-                    .child(chip(0, "All", cx))
+                    .child(chip(0, tr::editor::panel::text_preset::group::all(), cx))
                     .children(
                         TEXT_PRESET_GROUPS
                             .iter()
                             .enumerate()
-                            .map(|(slot, label)| chip(slot + 1, label, cx)),
+                            .map(|(slot, (_, label))| chip(slot + 1, label(), cx)),
                     ),
             )
             .children(shown.chunks(2).map(|row| {
@@ -5143,7 +5879,7 @@ impl EditorWindow {
             .when(italic, |this| this.italic())
             .when(selected, |this| {
                 this.bg(with_alpha(theme.editor.accent, 0.12))
-                    .text_color(Hsla::from(theme.editor.accent))
+                    .text_color(Hsla::from(theme.editor.accent_ink))
             })
             .when(!selected, |this| {
                 this.bg(Hsla::from(theme.editor.ctl))
@@ -5181,7 +5917,7 @@ impl EditorWindow {
                     cx: &mut Context<Self>| {
             let selected = animation == current;
             let color = if selected {
-                accent
+                Hsla::from(theme.editor.accent_ink)
             } else {
                 Hsla::from(theme.editor.text_2)
             };
@@ -5214,6 +5950,8 @@ impl EditorWindow {
                 .child(text_animation_depiction(animation, color, accent))
                 .child(
                     div()
+                        .max_w_full()
+                        .truncate()
                         .text_size(px(10.5))
                         .font_weight(FontWeight::MEDIUM)
                         .child(label),
@@ -5250,7 +5988,7 @@ impl EditorWindow {
                             .iter()
                             .enumerate()
                             .map(|(column, (animation, label))| {
-                                tile(row * 3 + column, *animation, label, cx)
+                                tile(row * 3 + column, *animation, label(), cx)
                             }),
                     )
             }))
@@ -5283,8 +6021,8 @@ impl EditorWindow {
             .iter()
             .find(|(weight, _)| (*weight - segment.font_weight).abs() < f32::EPSILON)
             .map_or_else(
-                || SharedString::from(format!("Custom ({})", segment.font_weight)),
-                |(_, label)| SharedString::from(*label),
+                || SharedString::from(tr::editor::panel::font_weight::custom(segment.font_weight)),
+                |(_, label)| SharedString::from(label()),
             );
         let is_out = self.sidebar.text_anim_edge;
         let edge_animation = if is_out {
@@ -5307,109 +6045,109 @@ impl EditorWindow {
             .gap(px(16.))
             // -- A. Text ---------------------------------------------------
             .child(
-                ui::Field::section(&theme, SharedString::from(format!("Text {}", index + 1)))
-                    .value(
-                        ui::Toggle::plain(
-                            &theme,
-                            SharedString::from(format!("text-enabled-{index}")),
-                            enabled,
-                        )
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.edit_text_segment(
-                                "text-enabled",
-                                index,
-                                window,
-                                cx,
-                                move |segment| {
-                                    segment.enabled = !enabled;
-                                    true
-                                },
-                            );
-                        }))
-                        .into_any_element(),
+                ui::Field::section(
+                    &theme,
+                    SharedString::from(tr::editor::panel::text_segment::title(index + 1)),
+                )
+                .value(
+                    ui::Toggle::plain(
+                        &theme,
+                        SharedString::from(format!("text-enabled-{index}")),
+                        enabled,
                     )
-                    .child(self.render_text_content_input(index))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .gap(px(8.))
-                            .child(self.text_case_chip(
-                                SharedString::from(format!("text-italic-{index}")),
-                                "I",
-                                true,
-                                italic,
-                                cx.listener(move |this, _, window, cx| {
-                                    this.edit_text_segment(
-                                        "text-italic",
-                                        index,
-                                        window,
-                                        cx,
-                                        move |segment| {
-                                            segment.italic = !italic;
-                                            true
-                                        },
-                                    );
-                                }),
-                            ))
-                            .child(self.text_case_chip(
-                                SharedString::from(format!("text-uppercase-{index}")),
-                                "AA",
-                                false,
-                                uppercase,
-                                cx.listener(move |this, _, window, cx| {
-                                    this.edit_text_segment(
-                                        "text-uppercase",
-                                        index,
-                                        window,
-                                        cx,
-                                        move |segment| {
-                                            segment.uppercase = !uppercase;
-                                            true
-                                        },
-                                    );
-                                }),
-                            ))
-                            .child(
-                                div().ml_auto().child(
-                                    ui::SegmentedControl::editor(
-                                        &theme,
-                                        SharedString::from(format!("text-align-{index}")),
-                                        TEXT_ALIGNS
-                                            .iter()
-                                            .map(|(value, icon)| {
-                                                ui::SegmentOption::icon(*icon, *value == align)
-                                            })
-                                            .collect(),
-                                    )
-                                    .on_select(cx.listener(
-                                        move |this, choice: &usize, window, cx| {
-                                            let Some((value, _)) = TEXT_ALIGNS.get(*choice) else {
-                                                return;
-                                            };
-                                            let value = *value;
-                                            this.edit_text_segment(
-                                                "text-align",
-                                                index,
-                                                window,
-                                                cx,
-                                                move |segment| {
-                                                    segment.align = value;
-                                                    true
-                                                },
-                                            );
-                                        },
-                                    )),
-                                ),
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.edit_text_segment("text-enabled", index, window, cx, move |segment| {
+                            segment.enabled = !enabled;
+                            true
+                        });
+                    }))
+                    .into_any_element(),
+                )
+                .child(self.render_text_content_input(index))
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(8.))
+                        .child(self.text_case_chip(
+                            SharedString::from(format!("text-italic-{index}")),
+                            "I",
+                            true,
+                            italic,
+                            cx.listener(move |this, _, window, cx| {
+                                this.edit_text_segment(
+                                    "text-italic",
+                                    index,
+                                    window,
+                                    cx,
+                                    move |segment| {
+                                        segment.italic = !italic;
+                                        true
+                                    },
+                                );
+                            }),
+                        ))
+                        .child(self.text_case_chip(
+                            SharedString::from(format!("text-uppercase-{index}")),
+                            "AA",
+                            false,
+                            uppercase,
+                            cx.listener(move |this, _, window, cx| {
+                                this.edit_text_segment(
+                                    "text-uppercase",
+                                    index,
+                                    window,
+                                    cx,
+                                    move |segment| {
+                                        segment.uppercase = !uppercase;
+                                        true
+                                    },
+                                );
+                            }),
+                        ))
+                        .child(
+                            div().ml_auto().child(
+                                ui::SegmentedControl::editor(
+                                    &theme,
+                                    SharedString::from(format!("text-align-{index}")),
+                                    TEXT_ALIGNS
+                                        .iter()
+                                        .map(|(value, icon)| {
+                                            ui::SegmentOption::icon(*icon, *value == align)
+                                        })
+                                        .collect(),
+                                )
+                                .on_select(cx.listener(
+                                    move |this, choice: &usize, window, cx| {
+                                        let Some((value, _)) = TEXT_ALIGNS.get(*choice) else {
+                                            return;
+                                        };
+                                        let value = *value;
+                                        this.edit_text_segment(
+                                            "text-align",
+                                            index,
+                                            window,
+                                            cx,
+                                            move |segment| {
+                                                segment.align = value;
+                                                true
+                                            },
+                                        );
+                                    },
+                                )),
                             ),
-                    ),
+                        ),
+                ),
             )
             // -- B. Style --------------------------------------------------
-            .child(ui::Field::section(&theme, "Style").child(self.render_text_presets(index, cx)))
+            .child(
+                ui::Field::section(&theme, tr::editor::panel::text_segment::style())
+                    .child(self.render_text_presets(index, cx)),
+            )
             // -- C. Font ---------------------------------------------------
             .child(
-                ui::Field::section(&theme, "Font").child(
+                ui::Field::section(&theme, tr::editor::panel::text_segment::font()).child(
                     div()
                         .flex()
                         .flex_col()
@@ -5427,19 +6165,19 @@ impl EditorWindow {
                             cx,
                         ))
                         .child(self.slider_field(
-                            "Size",
+                            tr::editor::panel::text_segment::font_size(),
                             SliderKey::Panel(PanelSlider::TextFontSize, index),
                             "int",
                             cx,
                         ))
                         .child(self.slider_field(
-                            "Line height",
+                            tr::editor::panel::text_segment::line_height(),
                             SliderKey::Panel(PanelSlider::TextLineHeight, index),
                             "",
                             cx,
                         ))
                         .child(self.slider_field(
-                            "Letter spacing",
+                            tr::editor::panel::text_segment::letter_spacing(),
                             SliderKey::Panel(PanelSlider::TextLetterSpacing, index),
                             "px",
                             cx,
@@ -5448,61 +6186,67 @@ impl EditorWindow {
             )
             // -- D. Look ---------------------------------------------------
             .child(
-                ui::Field::section(&theme, "Look").child(
+                ui::Field::section(&theme, tr::editor::panel::text_segment::look()).child(
                     div()
                         .flex()
                         .flex_col()
                         .gap(px(8.))
                         .child(
-                            ui::Field::stacked(&theme, "Color").child(self.render_color_input(
-                                ColorTarget::TextColor(index),
-                                &color,
-                                cx,
-                            )),
+                            ui::Field::stacked(&theme, tr::editor::panel::text_segment::color())
+                                .child(self.render_color_input(
+                                    ColorTarget::TextColor(index),
+                                    &color,
+                                    cx,
+                                )),
                         )
                         .child(
-                            ui::Field::inline(&theme, "Gradient").child(
-                                ui::Toggle::plain(
-                                    &theme,
-                                    SharedString::from(format!("text-gradient-{index}")),
-                                    gradient_color.is_some(),
-                                )
-                                .on_click(cx.listener(
-                                    move |this, _, window, cx| {
-                                        this.edit_text_segment(
-                                            "text-gradient",
-                                            index,
-                                            window,
-                                            cx,
-                                            move |segment| {
-                                                segment.gradient_color =
-                                                    match segment.gradient_color.is_some() {
-                                                        true => None,
-                                                        false => Some("#7c9cff".to_string()),
-                                                    };
-                                                true
-                                            },
-                                        );
-                                    },
-                                )),
-                            ),
+                            ui::Field::inline(&theme, tr::editor::panel::text_segment::gradient())
+                                .child(
+                                    ui::Toggle::plain(
+                                        &theme,
+                                        SharedString::from(format!("text-gradient-{index}")),
+                                        gradient_color.is_some(),
+                                    )
+                                    .on_click(cx.listener(
+                                        move |this, _, window, cx| {
+                                            this.edit_text_segment(
+                                                "text-gradient",
+                                                index,
+                                                window,
+                                                cx,
+                                                move |segment| {
+                                                    segment.gradient_color =
+                                                        match segment.gradient_color.is_some() {
+                                                            true => None,
+                                                            false => Some("#7c9cff".to_string()),
+                                                        };
+                                                    true
+                                                },
+                                            );
+                                        },
+                                    )),
+                                ),
                         )
                         .children(gradient_color.map(|gradient| {
                             self.render_color_input(ColorTarget::TextGradient(index), &gradient, cx)
                         }))
                         .child(
-                            ui::Field::stacked(&theme, "Background").child(
+                            ui::Field::stacked(
+                                &theme,
+                                tr::editor::panel::text_segment::background(),
+                            )
+                            .child(
                                 ui::SegmentedControl::editor(
                                     &theme,
                                     SharedString::from(format!("text-background-{index}")),
                                     std::iter::once(ui::SegmentOption::new(
-                                        "None",
+                                        tr::editor::panel::text_background::none(),
                                         background_slot == 0,
                                     ))
                                     .chain(TEXT_BACKGROUND_STYLES.iter().enumerate().map(
                                         |(slot, (_, label))| {
                                             ui::SegmentOption::new(
-                                                *label,
+                                                label(),
                                                 background_slot == slot + 1,
                                             )
                                         },
@@ -5551,7 +6295,7 @@ impl EditorWindow {
                             )
                         }))
                         .child(self.slider_field(
-                            "Outline",
+                            tr::editor::panel::text_segment::outline(),
                             SliderKey::Panel(PanelSlider::TextStroke, index),
                             "px",
                             cx,
@@ -5564,19 +6308,19 @@ impl EditorWindow {
                             )
                         }))
                         .child(self.slider_field(
-                            "Shadow",
+                            tr::editor::panel::text_segment::shadow(),
                             SliderKey::Panel(PanelSlider::TextShadow, index),
                             "x100%",
                             cx,
                         ))
                         .child(self.slider_field(
-                            "Glow",
+                            tr::editor::panel::text_segment::glow(),
                             SliderKey::Panel(PanelSlider::TextGlow, index),
                             "x100%",
                             cx,
                         ))
                         .child(self.slider_field(
-                            "Opacity",
+                            tr::editor::panel::opacity(),
                             SliderKey::Panel(PanelSlider::TextOpacity, index),
                             "x100%",
                             cx,
@@ -5585,14 +6329,14 @@ impl EditorWindow {
             )
             // -- E. Animation ----------------------------------------------
             .child(
-                ui::Field::section(&theme, "Animation")
+                ui::Field::section(&theme, tr::editor::panel::text_segment::animation())
                     .value(
                         ui::SegmentedControl::editor(
                             &theme,
                             SharedString::from(format!("text-anim-edge-{index}")),
                             vec![
-                                ui::SegmentOption::new("In", !is_out),
-                                ui::SegmentOption::new("Out", is_out),
+                                ui::SegmentOption::new(tr::editor::panel::edge_in(), !is_out),
+                                ui::SegmentOption::new(tr::editor::panel::edge_out(), is_out),
                             ],
                         )
                         .on_select(cx.listener(move |this, choice: &usize, _window, cx| {
@@ -5609,7 +6353,7 @@ impl EditorWindow {
                             .child(self.render_text_animation_tiles(index, cx))
                             .children((edge_animation != TextAnimation::None).then(|| {
                                 self.slider_field(
-                                    "Duration",
+                                    tr::editor::panel::duration(),
                                     SliderKey::Panel(
                                         if is_out {
                                             PanelSlider::TextAnimOutDuration
@@ -5627,7 +6371,7 @@ impl EditorWindow {
             )
             // -- F. Layout -------------------------------------------------
             .child(
-                ui::Field::section(&theme, "Layout").child(
+                ui::Field::section(&theme, tr::editor::panel::text_segment::layout()).child(
                     div()
                         .flex()
                         .flex_col()
@@ -5639,7 +6383,7 @@ impl EditorWindow {
                                 TEXT_LAYOUTS
                                     .iter()
                                     .map(|(value, label)| {
-                                        ui::SegmentOption::new(*label, *value == layout)
+                                        ui::SegmentOption::new(label(), *value == layout)
                                     })
                                     .collect(),
                             )
@@ -5675,15 +6419,12 @@ impl EditorWindow {
                             div()
                                 .text_size(px(12.))
                                 .text_color(Hsla::from(theme.editor.text_3))
-                                .child(
-                                    "Pauses the video while the text is shown, then resumes \
-                                     where it left off.",
-                                )
+                                .child(tr::editor::panel::text_segment::fullscreen_help())
                                 .into_any_element()
                         }))
                         .children((layout != TextLayout::Overlay).then(|| {
                             self.slider_field(
-                                "Screen transition",
+                                tr::editor::panel::text_segment::screen_transition(),
                                 SliderKey::Panel(PanelSlider::TextLayoutTransition, index),
                                 "secs",
                                 cx,
@@ -5711,8 +6452,27 @@ impl EditorWindow {
             .flex_col()
             .gap(px(16.))
             .child(
-                ui::Field::section(&theme, SharedString::from(format!("Caption {}", index + 1)))
-                    .child(self.render_field_input(FieldKey::CaptionText(index), Some(96.))),
+                ui::Field::section(
+                    &theme,
+                    SharedString::from(tr::editor::panel::caption::title(index + 1)),
+                )
+                // How every caption looks lives in the Captions tab, one click
+                // away from any caption.
+                .value(
+                    ui::Button::editor(
+                        &theme,
+                        SharedString::from(format!("caption-style-{index}")),
+                        ui::ButtonVariant::Gray,
+                        ui::ButtonSize::Sm,
+                    )
+                    .icon("icons/captions.svg")
+                    .label(tr::editor::tabs::captions::caption_style())
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.open_caption_style(window, cx);
+                    }))
+                    .into_any_element(),
+                )
+                .child(self.render_field_input(FieldKey::CaptionText(index), Some(96.))),
             )
             .child(self.timing_field(
                 FieldKey::CaptionStart(index),
@@ -5742,7 +6502,28 @@ impl EditorWindow {
             .child(
                 ui::Field::section(
                     &theme,
-                    SharedString::from(format!("Keyboard {}", index + 1)),
+                    SharedString::from(tr::editor::panel::keyboard::title(index + 1)),
+                )
+                // How every key looks lives in the Keyboard tab, one click
+                // away from any key.
+                .value(
+                    ui::Button::editor(
+                        &theme,
+                        SharedString::from(format!("keyboard-style-{index}")),
+                        ui::ButtonVariant::Gray,
+                        ui::ButtonSize::Sm,
+                    )
+                    .icon("icons/keyboard.svg")
+                    .label(tr::editor::tabs::keyboard::key_style())
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        if let Some(index) = crate::editor_sidebar::SidebarTab::ALL
+                            .iter()
+                            .position(|tab| *tab == crate::editor_sidebar::SidebarTab::Keyboard)
+                        {
+                            this.select_sidebar_tab(index, window, cx);
+                        }
+                    }))
+                    .into_any_element(),
                 )
                 .child(self.render_field_input(FieldKey::KeyboardText(index), None)),
             )
@@ -5753,12 +6534,12 @@ impl EditorWindow {
                 end,
                 cx,
             ))
-            .child(self.slider_field(
-                "Fade Duration",
-                SliderKey::Panel(PanelSlider::KeyboardFade, index),
-                "",
-                cx,
-            ))
+            .child({
+                // Stored as hundredths of a second; read as milliseconds.
+                let slider = SliderKey::Panel(PanelSlider::KeyboardFade, index);
+                let readout = format!("{}ms", (self.slider_value(slider) * 10.).round() as i32);
+                self.slider_field_readout(tr::editor::panel::fade_duration(), slider, readout, cx)
+            })
             .into_any_element()
     }
 
@@ -5792,14 +6573,14 @@ impl EditorWindow {
                         .justify_between()
                         .items_center()
                         .text_size(px(10.))
-                        .text_color(Hsla::from(theme.gray_10))
+                        .text_color(Hsla::from(theme.editor.text_3))
                         .child(label)
                         .child(SharedString::from(format_time(time))),
                 )
                 .child(self.render_field_input(key, None))
         };
 
-        ui::Field::section(&theme, "Timing")
+        ui::Field::section(&theme, tr::editor::panel::timing::title())
             .child(
                 div()
                     .flex()
@@ -5816,16 +6597,20 @@ impl EditorWindow {
                             .flex_row()
                             .gap(px(8.))
                             .items_start()
-                            .child(box_for("Start", start, start_key))
+                            .child(box_for(
+                                tr::editor::panel::timing::start(),
+                                start,
+                                start_key,
+                            ))
                             .child(
                                 div()
                                     .pt(px(40.))
                                     .text_size(px(12.))
                                     .font_weight(FontWeight::MEDIUM)
-                                    .text_color(Hsla::from(theme.gray_10))
-                                    .child("to"),
+                                    .text_color(Hsla::from(theme.editor.text_3))
+                                    .child(tr::editor::panel::timing::to()),
                             )
-                            .child(box_for("End", end, end_key)),
+                            .child(box_for(tr::editor::panel::timing::end(), end, end_key)),
                     )
                     .child(
                         div()
@@ -5839,7 +6624,7 @@ impl EditorWindow {
                             .bg(crate::editor_sidebar::with_alpha(theme.gray_1, 0.7))
                             .text_size(px(12.))
                             .text_color(Hsla::from(theme.gray_11))
-                            .child("Duration")
+                            .child(tr::editor::panel::duration())
                             .child(
                                 div()
                                     .font_weight(FontWeight::MEDIUM)
@@ -5868,156 +6653,160 @@ impl EditorWindow {
             .name
             .clone()
             .filter(|name| !name.is_empty())
-            .unwrap_or_else(|| "Audio".to_string());
+            .unwrap_or_else(|| tr::editor::panel::audio::fallback_name().to_string());
 
         div()
             .flex()
             .flex_col()
             .gap(px(16.))
             .child(
-                ui::Field::section(&theme, SharedString::from(format!("Audio {}", index + 1)))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(px(12.))
-                            // The "Tap to change track" row opens the audio
-                            // library panel, which is not part of this rev --
-                            // see the README's deviation.
-                            .child(
-                                div()
-                                    .id(SharedString::from(format!("audio-replace-{index}")))
-                                    .flex()
-                                    .flex_row()
-                                    .gap(px(12.))
-                                    .items_center()
-                                    .p(px(8.))
-                                    .w_full()
-                                    .rounded(px(12.))
-                                    .border_1()
-                                    .border_color(Hsla::from(theme.editor.line))
-                                    .bg(Hsla::from(theme.gray_2))
-                                    .cursor_pointer()
-                                    .tab_index(0)
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.open_audio_replace(index, cx);
-                                    }))
-                                    .child(
-                                        div()
-                                            .size(px(40.))
-                                            .flex_none()
-                                            .rounded(px(8.))
-                                            .bg(TrackKind::Audio.color()),
-                                    )
-                                    .child(
-                                        div()
-                                            .flex()
-                                            .flex_col()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .child(
-                                                div()
-                                                    .text_size(px(14.))
-                                                    .font_weight(FontWeight::MEDIUM)
-                                                    .truncate()
-                                                    .text_color(Hsla::from(theme.gray_12))
-                                                    .child(SharedString::from(name)),
-                                            )
-                                            .child(
-                                                div()
-                                                    .text_size(px(12.))
-                                                    .text_color(Hsla::from(theme.gray_10))
-                                                    .child("Tap to change track"),
-                                            ),
-                                    )
-                                    .child(
-                                        div()
-                                            .flex()
-                                            .flex_row()
-                                            .gap(px(4.))
-                                            .items_center()
-                                            .px(px(8.))
-                                            .h(px(28.))
-                                            .flex_none()
-                                            .rounded(px(8.))
-                                            .border_1()
-                                            .border_color(Hsla::from(theme.editor.line))
-                                            .bg(Hsla::from(theme.gray_1))
-                                            .text_size(px(12.))
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .text_color(Hsla::from(theme.gray_11))
-                                            .opacity(0.5)
-                                            .child(
-                                                svg()
-                                                    .path("icons/refresh-cw.svg")
-                                                    .size(px(14.))
-                                                    .text_color(Hsla::from(theme.gray_11)),
-                                            )
-                                            .child("Change"),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_row()
-                                    .gap(px(12.))
-                                    .items_center()
-                                    .child(div().flex_1().min_w_0().child(
-                                        self.render_field_input(FieldKey::AudioName(index), None),
-                                    ))
-                                    .child(
-                                        div()
-                                            .flex()
-                                            .flex_col()
-                                            .items_center()
-                                            .gap(px(8.))
-                                            .child(
-                                                div()
-                                                    .text_size(px(12.))
-                                                    .text_color(Hsla::from(theme.gray_11))
-                                                    .child("Enabled"),
-                                            )
-                                            .child(
-                                                ui::Toggle::plain(
-                                                    &theme,
-                                                    SharedString::from(format!(
-                                                        "audio-enabled-{index}"
-                                                    )),
-                                                    enabled,
-                                                )
-                                                .on_click(cx.listener(
-                                                    move |this, _, window, cx| {
-                                                        this.edit_audio_segment(
-                                                            "audio-enabled",
-                                                            index,
-                                                            window,
-                                                            cx,
-                                                            move |segment| {
-                                                                segment.enabled = !enabled;
-                                                                true
-                                                            },
-                                                        );
-                                                    },
+                ui::Field::section(
+                    &theme,
+                    SharedString::from(tr::editor::panel::audio::title(index + 1)),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(12.))
+                        // The "Tap to change track" row opens the audio
+                        // library panel, which is not part of this rev --
+                        // see the README's deviation.
+                        .child(
+                            div()
+                                .id(SharedString::from(format!("audio-replace-{index}")))
+                                .flex()
+                                .flex_row()
+                                .gap(px(12.))
+                                .items_center()
+                                .p(px(8.))
+                                .w_full()
+                                .rounded(px(12.))
+                                .border_1()
+                                .border_color(Hsla::from(theme.editor.line))
+                                .bg(Hsla::from(theme.gray_2))
+                                .cursor_pointer()
+                                .tab_index(0)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.open_audio_replace(index, cx);
+                                }))
+                                .child(
+                                    div()
+                                        .size(px(40.))
+                                        .flex_none()
+                                        .rounded(px(8.))
+                                        .bg(TrackKind::Audio.color()),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .child(
+                                            div()
+                                                .text_size(px(14.))
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .truncate()
+                                                .text_color(Hsla::from(theme.gray_12))
+                                                .child(SharedString::from(name)),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(px(12.))
+                                                .truncate()
+                                                .text_color(Hsla::from(theme.editor.text_3))
+                                                .child(tr::editor::panel::audio::change_hint()),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_row()
+                                        .gap(px(4.))
+                                        .items_center()
+                                        .px(px(8.))
+                                        .h(px(28.))
+                                        .flex_none()
+                                        .rounded(px(8.))
+                                        .border_1()
+                                        .border_color(Hsla::from(theme.editor.line))
+                                        .bg(Hsla::from(theme.gray_1))
+                                        .text_size(px(12.))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(Hsla::from(theme.gray_11))
+                                        .opacity(0.5)
+                                        .child(
+                                            svg()
+                                                .path("icons/refresh-cw.svg")
+                                                .size(px(14.))
+                                                .text_color(Hsla::from(theme.gray_11)),
+                                        )
+                                        .child(tr::editor::panel::audio::change()),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .gap(px(12.))
+                                .items_center()
+                                .child(div().flex_1().min_w_0().child(
+                                    self.render_field_input(FieldKey::AudioName(index), None),
+                                ))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .items_center()
+                                        .gap(px(8.))
+                                        .child(
+                                            div()
+                                                .text_size(px(12.))
+                                                .text_color(Hsla::from(theme.gray_11))
+                                                .child(tr::editor::panel::enabled()),
+                                        )
+                                        .child(
+                                            ui::Toggle::plain(
+                                                &theme,
+                                                SharedString::from(format!(
+                                                    "audio-enabled-{index}"
                                                 )),
+                                                enabled,
+                                            )
+                                            .on_click(
+                                                cx.listener(move |this, _, window, cx| {
+                                                    this.edit_audio_segment(
+                                                        "audio-enabled",
+                                                        index,
+                                                        window,
+                                                        cx,
+                                                        move |segment| {
+                                                            segment.enabled = !enabled;
+                                                            true
+                                                        },
+                                                    );
+                                                }),
                                             ),
-                                    ),
-                            ),
-                    ),
+                                        ),
+                                ),
+                        ),
+                ),
             )
             .child(self.slider_field(
-                "Volume",
+                tr::editor::panel::audio::volume(),
                 SliderKey::Panel(PanelSlider::AudioVolume, index),
                 "db",
                 cx,
             ))
             .child(self.slider_field(
-                "Fade In",
+                tr::editor::panel::audio::fade_in(),
                 SliderKey::Panel(PanelSlider::AudioFadeIn, index),
                 "s",
                 cx,
             ))
             .child(self.slider_field(
-                "Fade Out",
+                tr::editor::panel::audio::fade_out(),
                 SliderKey::Panel(PanelSlider::AudioFadeOut, index),
                 "s",
                 cx,
@@ -6039,7 +6828,11 @@ impl EditorWindow {
         let effect = mask_effect(segment);
 
         let mut panel = div().flex().flex_col().gap(px(16.)).child(
-            ui::Field::section(&theme, SharedString::from(format!("Mask {}", index + 1))).child(
+            ui::Field::section(
+                &theme,
+                SharedString::from(tr::editor::panel::mask::title(index + 1)),
+            )
+            .child(
                 div()
                     .flex()
                     .flex_row()
@@ -6048,7 +6841,10 @@ impl EditorWindow {
                     .gap(px(16.))
                     .child(div().flex_1().min_w_0().child(self.radio_row(
                         SharedString::from(format!("mask-kind-{index}")),
-                        vec![("Sensitive", sensitive), ("Highlight", !sensitive)],
+                        vec![
+                            (tr::editor::panel::mask::sensitive(), sensitive),
+                            (tr::editor::panel::mask::highlight(), !sensitive),
+                        ],
                         cx.listener(move |this, choice: &usize, window, cx| {
                             let want_sensitive = *choice == 0;
                             this.edit_mask_segment(
@@ -6086,7 +6882,7 @@ impl EditorWindow {
                                 div()
                                     .text_size(px(12.))
                                     .text_color(Hsla::from(theme.gray_11))
-                                    .child("Enabled"),
+                                    .child(tr::editor::panel::enabled()),
                             )
                             .child(
                                 ui::Toggle::plain(
@@ -6115,47 +6911,66 @@ impl EditorWindow {
 
         if sensitive {
             panel = panel
-                .child(ui::Field::section(&theme, "Effect").child(self.radio_row(
-                    SharedString::from(format!("mask-effect-{index}")),
-                    vec![
-                        ("Blur", effect == MaskEffect::Blur),
-                        ("Pixelate", effect == MaskEffect::Pixelate),
-                    ],
-                    cx.listener(move |this, choice: &usize, window, cx| {
-                        let next = if *choice == 0 {
-                            MaskEffect::Blur
+                .child(
+                    ui::Field::section(&theme, tr::editor::panel::mask::effect()).child(
+                        self.radio_row(
+                            SharedString::from(format!("mask-effect-{index}")),
+                            vec![
+                                (tr::editor::panel::mask::blur(), effect == MaskEffect::Blur),
+                                (
+                                    tr::editor::panel::mask::pixelate(),
+                                    effect == MaskEffect::Pixelate,
+                                ),
+                                (
+                                    tr::editor::panel::mask::solid(),
+                                    effect == MaskEffect::Solid,
+                                ),
+                            ],
+                            cx.listener(move |this, choice: &usize, window, cx| {
+                                let next = match *choice {
+                                    0 => MaskEffect::Blur,
+                                    1 => MaskEffect::Pixelate,
+                                    _ => MaskEffect::Solid,
+                                };
+                                this.edit_mask_segment(
+                                    "mask-effect",
+                                    index,
+                                    window,
+                                    cx,
+                                    move |segment| {
+                                        let amount = mask_effect_amount(segment);
+                                        segment.pixelation = encode_mask_effect(next, amount);
+                                        segment.opacity = 1.;
+                                        segment.keyframes.intensity.clear();
+                                        true
+                                    },
+                                );
+                            }),
+                        ),
+                    ),
+                )
+                .when(effect != MaskEffect::Solid, |panel| {
+                    panel.child(self.slider_field(
+                        if effect == MaskEffect::Blur {
+                            tr::editor::panel::mask::blur()
                         } else {
-                            MaskEffect::Pixelate
-                        };
-                        this.edit_mask_segment("mask-effect", index, window, cx, move |segment| {
-                            let amount = mask_effect_amount(segment);
-                            segment.pixelation = encode_mask_effect(next, amount);
-                            segment.opacity = 1.;
-                            segment.keyframes.intensity.clear();
-                            true
-                        });
-                    }),
-                )))
-                .child(self.slider_field(
-                    if effect == MaskEffect::Blur {
-                        "Blur"
-                    } else {
-                        "Pixel Size"
-                    },
-                    SliderKey::Panel(PanelSlider::MaskAmount, index),
-                    "px",
-                    cx,
-                ));
+                            tr::editor::panel::mask::pixel_size()
+                        },
+                        SliderKey::Panel(PanelSlider::MaskAmount, index),
+                        "px",
+                        cx,
+                    ))
+                });
         } else {
             panel = panel
                 .child(self.slider_field(
-                    "Outside Darkness",
+                    tr::editor::panel::mask::outside_darkness(),
                     SliderKey::Panel(PanelSlider::MaskDarkness, index),
                     "",
                     cx,
                 ))
                 .child(self.slider_field(
-                    "Fade Duration",
+                    tr::editor::panel::fade_duration(),
                     SliderKey::Panel(PanelSlider::MaskFade, index),
                     "s",
                     cx,
@@ -6233,7 +7048,11 @@ impl EditorWindow {
 /// `formatTime` -- the `M:SS` clock the timing cards print, as `H:MM:SS` from
 /// an hour on.
 fn format_time(seconds: f64) -> String {
-    let seconds = seconds.max(0.);
+    // Round to tenths before splitting, so 59.96 carries into the next minute
+    // instead of printing as 0:60.0.
+    let seconds: f64 = format!("{:.1}", seconds.max(0.))
+        .parse()
+        .unwrap_or_default();
     let hours = (seconds / 3600.).floor() as u32;
     let seconds = seconds - f64::from(hours) * 3600.;
     let minutes = (seconds / 60.).floor() as u32;
@@ -6259,13 +7078,17 @@ impl EditorWindow {
         };
         let mode = segment.mode;
         let split_mode = matches!(mode, SceneMode::SplitScreen | SceneMode::Floating);
-        let has_camera = self.summary().is_some_and(|summary| summary.has_camera);
+        let has_camera = self.summary().is_some_and(|summary| summary.has_camera)
+            || self.project.camera_picture.is_some();
         let description = SCENE_MODES
             .iter()
             .find(|(candidate, ..)| {
                 std::mem::discriminant(candidate) == std::mem::discriminant(&mode)
             })
-            .map_or("Shows both screen and camera", |(_, _, _, text)| *text);
+            .map_or(
+                tr::editor::panel::scene::description::default(),
+                |(_, _, _, text)| text(),
+            );
 
         let mut panel = div()
             .flex()
@@ -6281,7 +7104,7 @@ impl EditorWindow {
                     .child(
                         ui::EditorButton::plain(&theme, "scene-done")
                             .left_icon("icons/check.svg")
-                            .label("Done")
+                            .label(tr::editor::panel::done())
                             .on_click(
                                 cx.listener(|this, _, _window, cx| this.set_selection(None, cx)),
                             ),
@@ -6290,14 +7113,14 @@ impl EditorWindow {
                         ui::EditorButton::plain(&theme, "scene-delete")
                             .danger(&theme)
                             .left_icon("icons/trash.svg")
-                            .label("Delete")
+                            .label(tr::editor::panel::delete())
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.delete_selected_segments(window, cx)
                             })),
                     ),
             )
             .child(
-                ui::Field::section(&theme, "Camera Layout").child(
+                ui::Field::section(&theme, tr::editor::panel::scene::camera_layout()).child(
                     div()
                         .flex()
                         .flex_col()
@@ -6346,7 +7169,7 @@ impl EditorWindow {
                                                 Hsla::from(theme.gray_11)
                                             },
                                         ))
-                                        .child(*label)
+                                        .child(label())
                                         .when(!disabled, |this| {
                                             this.on_click(cx.listener(
                                                 move |this, _, window, cx| {
@@ -6376,25 +7199,29 @@ impl EditorWindow {
                 ),
             )
             .child(
-                ui::Field::section(&theme, "Transition").child(
+                ui::Field::section(&theme, tr::editor::panel::scene::transition()).child(
                     div()
                         .flex()
                         .flex_col()
                         .gap(px(12.))
-                        .child(ui::Subfield::plain(&theme, "In").child(
-                            div().flex_1().min_w_0().ml(px(16.)).child(self.slider_flex(
-                                SliderKey::Panel(PanelSlider::SceneTransitionIn, index),
-                                "s2",
-                                cx,
-                            )),
-                        ))
-                        .child(ui::Subfield::plain(&theme, "Out").child(
-                            div().flex_1().min_w_0().ml(px(16.)).child(self.slider_flex(
-                                SliderKey::Panel(PanelSlider::SceneTransitionOut, index),
-                                "s2",
-                                cx,
-                            )),
-                        )),
+                        .child(
+                            ui::Subfield::plain(&theme, tr::editor::panel::edge_in()).child(
+                                div().flex_1().min_w_0().ml(px(16.)).child(self.slider_flex(
+                                    SliderKey::Panel(PanelSlider::SceneTransitionIn, index),
+                                    "s2",
+                                    cx,
+                                )),
+                            ),
+                        )
+                        .child(
+                            ui::Subfield::plain(&theme, tr::editor::panel::edge_out()).child(
+                                div().flex_1().min_w_0().ml(px(16.)).child(self.slider_flex(
+                                    SliderKey::Panel(PanelSlider::SceneTransitionOut, index),
+                                    "s2",
+                                    cx,
+                                )),
+                            ),
+                        ),
                 ),
             );
 
@@ -6402,24 +7229,24 @@ impl EditorWindow {
             panel = panel
                 .child(dashed_divider(Hsla::from(theme.editor.line)))
                 .child(self.slider_field(
-                    "Screen Zoom",
+                    tr::editor::panel::scene::screen_zoom(),
                     SliderKey::Panel(PanelSlider::SceneScreenZoom, index),
                     "",
                     cx,
                 ))
                 .child(
-                    ui::Field::stacked(&theme, "Screen Position")
+                    ui::Field::stacked(&theme, tr::editor::panel::scene::screen_position())
                         .child(self.render_pad(PadKey::SceneScreen(index), cx)),
                 )
                 .child(dashed_divider(Hsla::from(theme.editor.line)))
                 .child(self.slider_field(
-                    "Camera Zoom",
+                    tr::editor::panel::scene::camera_zoom(),
                     SliderKey::Panel(PanelSlider::SceneCameraZoom, index),
                     "",
                     cx,
                 ))
                 .child(
-                    ui::Field::stacked(&theme, "Camera Position")
+                    ui::Field::stacked(&theme, tr::editor::panel::scene::camera_position())
                         .child(self.render_pad(PadKey::SceneCamera(index), cx)),
                 );
         }
@@ -6535,7 +7362,7 @@ impl EditorWindow {
     ) -> AnyElement {
         let theme = self.theme;
         let id = look.id;
-        let name = look.name;
+        let name = (look.name)();
         let pose = look.from;
         div()
             .id(SharedString::from(format!("c3d-look-{index}-{id}")))
@@ -6672,13 +7499,13 @@ impl EditorWindow {
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(Hsla::from(theme.editor.text_1))
                                 .truncate()
-                                .child(scene.name),
+                                .child((scene.name)()),
                         )
                         .child(
                             div()
                                 .text_size(px(10.))
                                 .text_color(Hsla::from(theme.editor.text_2))
-                                .child(format!("{shots} shots")),
+                                .child(tr::editor::panel::camera3d::shots(shots)),
                         )
                         .child(div().flex().flex_row().gap(px(3.)).pt(px(3.)).children(
                             (0..shots).map(|_| {
@@ -6698,23 +7525,32 @@ impl EditorWindow {
             .flex_col()
             .gap(px(10.))
             .child(
-                self.camera3d_group_label("Look").child(
-                    ui::SegmentedControl::editor(
-                        &theme,
-                        "camera3d-look-tab",
-                        vec![
-                            ui::SegmentOption::new("Moves", !angles),
-                            ui::SegmentOption::new("Angles", angles),
-                        ],
-                    )
-                    .text_size(px(11.))
-                    .item_height(px(21.))
-                    .item_padding(px(9.), px(0.))
-                    .on_select(cx.listener(|this, choice: &usize, _, cx| {
-                        this.sidebar.camera3d_angles = *choice == 1;
-                        cx.notify();
-                    })),
-                ),
+                self.camera3d_group_label(tr::editor::panel::camera3d::look_title())
+                    .child(
+                        ui::SegmentedControl::editor(
+                            &theme,
+                            "camera3d-look-tab",
+                            vec![
+                                ui::SegmentOption::new(
+                                    tr::editor::panel::camera3d::moves(),
+                                    !angles,
+                                ),
+                                ui::SegmentOption::new(
+                                    tr::editor::panel::camera3d::angles(),
+                                    angles,
+                                ),
+                            ],
+                        )
+                        .text_size(px(11.))
+                        .item_height(px(21.))
+                        .item_padding(px(9.), px(0.))
+                        .on_select(cx.listener(
+                            |this, choice: &usize, _, cx| {
+                                this.sidebar.camera3d_angles = *choice == 1;
+                                cx.notify();
+                            },
+                        )),
+                    ),
             )
             .child(grid)
             .child(sequences)
@@ -6804,7 +7640,7 @@ impl EditorWindow {
                     .text_center()
                     .text_size(px(10.))
                     .text_color(Hsla::from(theme.editor.text_2))
-                    .child("Drag to orbit"),
+                    .child(tr::editor::panel::camera3d::drag_to_orbit()),
             )
             .on_mouse_down(
                 gpui::MouseButton::Left,
@@ -6870,7 +7706,13 @@ impl EditorWindow {
             .gap(px(8.))
             .text_size(px(12.))
             .text_color(Hsla::from(theme.editor.text_2))
-            .child(div().w(px(CAMERA3D_ROW_LABEL)).flex_none().child(label))
+            .child(
+                div()
+                    .w(px(CAMERA3D_ROW_LABEL))
+                    .flex_none()
+                    .truncate()
+                    .child(label),
+            )
             .child(
                 div()
                     .flex_1()
@@ -6930,13 +7772,11 @@ impl EditorWindow {
         // the hold it is.
         let dim = still && end;
         let caption = if dim {
-            "End \u{b7} same as start".to_string()
+            tr::editor::panel::camera3d::end_same_as_start().to_string()
+        } else if end {
+            tr::editor::panel::camera3d::pose_end(format_time(time))
         } else {
-            format!(
-                "{} \u{b7} {}",
-                if end { "End" } else { "Start" },
-                format_time(time)
-            )
+            tr::editor::panel::camera3d::pose_start(format_time(time))
         };
 
         div()
@@ -7053,9 +7893,9 @@ impl EditorWindow {
                                     "icons/arrow-left-right.svg",
                                     None,
                                     if still {
-                                        "Nothing to swap on a still shot"
+                                        tr::editor::panel::camera3d::nothing_to_swap()
                                     } else {
-                                        "Swap start and end"
+                                        tr::editor::panel::camera3d::swap()
                                     },
                                     false,
                                 )
@@ -7083,11 +7923,11 @@ impl EditorWindow {
                     self.camera3d_action(
                         "camera3d-still",
                         "icons/pause.svg",
-                        Some("Still shot"),
+                        Some(tr::editor::panel::camera3d::still_shot()),
                         if still {
-                            "Already a still shot"
+                            tr::editor::panel::camera3d::already_still()
                         } else {
-                            "Hold the opening pose for the whole shot"
+                            tr::editor::panel::camera3d::hold_opening()
                         },
                         still,
                     )
@@ -7122,14 +7962,15 @@ impl EditorWindow {
                         .text_size(px(12.))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(Hsla::from(theme.editor.text_2))
-                        .child("Auto scene"),
+                        .child(tr::editor::panel::camera3d::auto_scene()),
                 )
                 .child(div().flex_1())
                 .child(self.render_camera3d_count_pills("panel", count, maximum, cx))
                 .id("camera3d-auto-row")
                 .tooltip_show_delay(ui::TOOLTIP_SHOW_DELAY)
                 .tooltip(move |_window, cx| {
-                    ui::Tooltip::new(&theme, "Rebuilds every 3D shot on the track").view(cx)
+                    ui::Tooltip::new(&theme, tr::editor::panel::camera3d::auto_scene_tooltip())
+                        .view(cx)
                 })
                 .into_any_element(),
         )
@@ -7164,7 +8005,7 @@ impl EditorWindow {
                     .text_size(px(12.))
                     .font_weight(FontWeight::MEDIUM)
                     .when(active, |this| {
-                        this.bg(Hsla::from(theme.editor.accent))
+                        this.bg(Hsla::from(theme.editor.accent_fill))
                             .text_color(gpui::white())
                     })
                     .when(!active, |this| {
@@ -7207,7 +8048,7 @@ impl EditorWindow {
         let blur = segment.blur;
         let blur_on = blur.mode != Camera3DBlurMode::None;
         let easing_index = motion_easing(segment);
-        let easing_label = MOTION_EASINGS[easing_index].1;
+        let easing_label = (MOTION_EASINGS[easing_index].1)();
         let duration = segment.end - segment.start;
         let look = camera3d_shot_label(segment);
         let advanced = self.sidebar.section(PanelSection::Camera3DAdvanced);
@@ -7222,7 +8063,7 @@ impl EditorWindow {
             .child(
                 ui::EditorButton::plain(&theme, "camera3d-done")
                     .left_icon("icons/check.svg")
-                    .label("Done")
+                    .label(tr::editor::panel::done())
                     .text_size(px(12.))
                     .on_click(cx.listener(|this, _, _window, cx| this.set_selection(None, cx))),
             )
@@ -7233,15 +8074,18 @@ impl EditorWindow {
                     .truncate()
                     .text_size(px(12.))
                     .text_color(Hsla::from(theme.editor.text_2))
-                    .child(format!("3D shot \u{b7} {look} \u{b7} {duration:.1}s")),
+                    .child(tr::editor::panel::camera3d::header(
+                        look,
+                        crate::i18n::decimal(format!("{duration:.1}")),
+                    )),
             )
             .child(
                 ui::EditorButton::plain(&theme, "camera3d-play-shot")
                     .left_icon("icons/play.svg")
                     .icon_size(px(12.))
-                    .label("Play shot")
+                    .label(tr::editor::panel::camera3d::play_shot())
                     .text_size(px(12.))
-                    .tooltip(&theme, "Play this shot")
+                    .tooltip(&theme, tr::editor::panel::camera3d::play_shot_tooltip())
                     .on_click(cx.listener(move |this, _, _window, cx| {
                         this.play_camera3d_shot(index, cx);
                     })),
@@ -7251,9 +8095,9 @@ impl EditorWindow {
                     .danger(&theme)
                     .left_icon("icons/trash.svg")
                     .icon_size(px(13.))
-                    .label("Delete")
+                    .label(tr::editor::panel::delete())
                     .text_size(px(12.))
-                    .tooltip(&theme, "Delete this shot")
+                    .tooltip(&theme, tr::editor::panel::camera3d::delete_tooltip())
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.delete_selection(window, cx);
                     })),
@@ -7277,7 +8121,7 @@ impl EditorWindow {
                             .text_size(px(12.))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(Hsla::from(theme.editor.text_2))
-                            .child("Camera"),
+                            .child(tr::editor::panel::camera3d::camera()),
                     )
                     .child(div().flex_1())
                     .child(
@@ -7285,7 +8129,7 @@ impl EditorWindow {
                             "camera3d-flip-h",
                             "icons/flip-horizontal-2.svg",
                             None,
-                            "Flip horizontally",
+                            tr::editor::panel::flip_horizontally(),
                             false,
                         )
                         .on_click(cx.listener(
@@ -7299,7 +8143,7 @@ impl EditorWindow {
                             "camera3d-flip-v",
                             "icons/flip-vertical-2.svg",
                             None,
-                            "Flip vertically",
+                            tr::editor::panel::flip_vertically(),
                             false,
                         )
                         .on_click(cx.listener(
@@ -7323,7 +8167,7 @@ impl EditorWindow {
                             .flex()
                             .flex_col()
                             .child(self.camera3d_slider_row(
-                                "Distance",
+                                tr::editor::panel::camera3d::distance(),
                                 SliderKey::Panel(
                                     PanelSlider::Camera3DPose(Camera3DProperty::Zoom),
                                     index,
@@ -7332,7 +8176,7 @@ impl EditorWindow {
                                 cx,
                             ))
                             .child(self.camera3d_slider_row(
-                                "Roll",
+                                tr::editor::panel::camera3d::roll(),
                                 SliderKey::Panel(
                                     PanelSlider::Camera3DPose(Camera3DProperty::Roll),
                                     index,
@@ -7341,7 +8185,7 @@ impl EditorWindow {
                                 cx,
                             ))
                             .child(self.camera3d_slider_row(
-                                "Shift X",
+                                tr::editor::panel::camera3d::shift_x(),
                                 SliderKey::Panel(
                                     PanelSlider::Camera3DPose(Camera3DProperty::PanX),
                                     index,
@@ -7350,7 +8194,7 @@ impl EditorWindow {
                                 cx,
                             ))
                             .child(self.camera3d_slider_row(
-                                "Shift Y",
+                                tr::editor::panel::camera3d::shift_y(),
                                 SliderKey::Panel(
                                     PanelSlider::Camera3DPose(Camera3DProperty::PanY),
                                     index,
@@ -7363,21 +8207,22 @@ impl EditorWindow {
 
         // -- Depth blur -------------------------------------------------------
         let mut depth = div().flex().flex_col().gap(px(6.)).child(
-            self.camera3d_group_label("Depth blur").child(
-                ui::Toggle::plain(
-                    &theme,
-                    SharedString::from(format!("camera3d-blur-{index}")),
-                    blur_on,
-                )
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.toggle_camera3d_blur(index, window, cx);
-                })),
-            ),
+            self.camera3d_group_label(tr::editor::panel::camera3d::depth_blur())
+                .child(
+                    ui::Toggle::plain(
+                        &theme,
+                        SharedString::from(format!("camera3d-blur-{index}")),
+                        blur_on,
+                    )
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.toggle_camera3d_blur(index, window, cx);
+                    })),
+                ),
         );
         if blur_on {
             depth = depth
                 .child(self.camera3d_slider_row(
-                    "Amount",
+                    tr::editor::panel::camera3d::amount(),
                     SliderKey::Panel(PanelSlider::Camera3DBlur(Camera3DBlurKey::Strength), index),
                     "int",
                     cx,
@@ -7391,7 +8236,13 @@ impl EditorWindow {
                         .gap(px(8.))
                         .text_size(px(12.))
                         .text_color(Hsla::from(theme.editor.text_2))
-                        .child(div().w(px(CAMERA3D_ROW_LABEL)).flex_none().child("Focus"))
+                        .child(
+                            div()
+                                .w(px(CAMERA3D_ROW_LABEL))
+                                .flex_none()
+                                .truncate()
+                                .child(tr::editor::panel::camera3d::focus()),
+                        )
                         .child(
                             div().flex_1().min_w_0().child(
                                 ui::SegmentedControl::editor(
@@ -7400,7 +8251,7 @@ impl EditorWindow {
                                     CAMERA3D_FOCUS_MODES
                                         .iter()
                                         .map(|(mode, label)| {
-                                            ui::SegmentOption::new(*label, blur.mode == *mode)
+                                            ui::SegmentOption::new(label(), blur.mode == *mode)
                                         })
                                         .collect(),
                                 )
@@ -7423,7 +8274,7 @@ impl EditorWindow {
                 .child(crate::editor_sidebar::disclosure_row(
                     &theme,
                     "camera3d-blur-tune",
-                    "Fine-tune",
+                    tr::editor::panel::camera3d::fine_tune(),
                     tune.is_open(),
                     cx.listener(|this, _, window, cx| {
                         this.sidebar
@@ -7443,7 +8294,7 @@ impl EditorWindow {
                                 .filter(|(key, _)| *key != Camera3DBlurKey::Strength)
                                 .map(|(key, label)| {
                                     self.camera3d_slider_row(
-                                        label,
+                                        label(),
                                         SliderKey::Panel(PanelSlider::Camera3DBlur(*key), index),
                                         if *key == Camera3DBlurKey::Angle {
                                             "deg"
@@ -7463,7 +8314,13 @@ impl EditorWindow {
                                 .gap(px(8.))
                                 .text_size(px(12.))
                                 .text_color(Hsla::from(theme.editor.text_2))
-                                .child(div().w(px(CAMERA3D_ROW_LABEL)).flex_none().child("Bokeh"))
+                                .child(
+                                    div()
+                                        .w(px(CAMERA3D_ROW_LABEL))
+                                        .flex_none()
+                                        .truncate()
+                                        .child(tr::editor::panel::camera3d::bokeh()),
+                                )
                                 .child(div().flex_1())
                                 .child(
                                     ui::Toggle::plain(
@@ -7502,15 +8359,21 @@ impl EditorWindow {
                     .text_size(px(12.))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(Hsla::from(theme.editor.text_1))
-                    .child("Timing & advanced")
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .child(tr::editor::panel::camera3d::timing_advanced()),
+                    )
                     .child(div().flex_1())
                     .child(
                         div()
+                            .flex_none()
                             .font_weight(FontWeight::NORMAL)
                             .text_color(Hsla::from(theme.editor.text_2))
-                            .child(format!(
-                                "{easing_label} \u{b7} Lens {}",
-                                start.fov.round() as i32
+                            .child(tr::editor::panel::camera3d::timing_summary(
+                                easing_label,
+                                start.fov.round() as i32,
                             )),
                     )
                     .child(
@@ -7540,42 +8403,43 @@ impl EditorWindow {
                     .flex_col()
                     .gap(px(2.))
                     .child(
-                        ui::Subfield::plain(&theme, "Motion style").child(
-                            div()
-                                .w(px(150.))
-                                // A still shot has no span to shape and nowhere
-                                // to store a curve (`:5357-5360`).
-                                .when(still, |this| this.opacity(0.5))
-                                .child(if still {
-                                    ui::Select::plain(&theme, "camera3d-easing", easing_label)
-                                        .stretch_label()
-                                        .disabled(true)
-                                        .into_any_element()
-                                } else {
-                                    self.easing_select(index, easing_index, cx)
-                                }),
-                        ),
+                        ui::Subfield::plain(&theme, tr::editor::panel::camera3d::motion_style())
+                            .child(
+                                div()
+                                    .w(px(150.))
+                                    // A still shot has no span to shape and nowhere
+                                    // to store a curve (`:5357-5360`).
+                                    .when(still, |this| this.opacity(0.5))
+                                    .child(if still {
+                                        ui::Select::plain(&theme, "camera3d-easing", easing_label)
+                                            .stretch_label()
+                                            .disabled(true)
+                                            .into_any_element()
+                                    } else {
+                                        self.easing_select(index, easing_index, cx)
+                                    }),
+                            ),
                     )
                     .child(self.camera3d_slider_row(
-                        "Ease in",
+                        tr::editor::panel::camera3d::ease_in(),
                         SliderKey::Panel(PanelSlider::Camera3DTransitionIn, index),
                         "secs",
                         cx,
                     ))
                     .child(self.camera3d_slider_row(
-                        "Ease out",
+                        tr::editor::panel::camera3d::ease_out(),
                         SliderKey::Panel(PanelSlider::Camera3DTransitionOut, index),
                         "secs",
                         cx,
                     ))
                     .child(self.camera3d_slider_row(
-                        "Lens",
+                        tr::editor::panel::camera3d::lens(),
                         SliderKey::Panel(PanelSlider::Camera3DPose(Camera3DProperty::Fov), index),
                         "deg",
                         cx,
                     ))
                     .child(self.camera3d_slider_row(
-                        "Rotate X",
+                        tr::editor::panel::camera3d::rotate_x(),
                         SliderKey::Panel(
                             PanelSlider::Camera3DPose(Camera3DProperty::RotateX),
                             index,
@@ -7584,7 +8448,7 @@ impl EditorWindow {
                         cx,
                     ))
                     .child(self.camera3d_slider_row(
-                        "Rotate Y",
+                        tr::editor::panel::camera3d::rotate_y(),
                         SliderKey::Panel(
                             PanelSlider::Camera3DPose(Camera3DProperty::RotateY),
                             index,
@@ -7596,7 +8460,7 @@ impl EditorWindow {
                         div().pt(px(4.)).pb(px(4.)).child(
                             ui::EditorButton::plain(&theme, "camera3d-reset")
                                 .left_icon("icons/rotate-ccw.svg")
-                                .label("Reset camera")
+                                .label(tr::editor::panel::camera3d::reset_camera())
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     this.reset_camera3d_pose(index, window, cx);
                                 })),
@@ -7836,7 +8700,7 @@ impl EditorWindow {
         self.menu_select(
             SidebarMenu::Camera3DEasing(index),
             "camera3d-easing",
-            MOTION_EASINGS[current].1,
+            (MOTION_EASINGS[current].1)(),
             cx,
         )
     }
@@ -7984,6 +8848,12 @@ impl EditorWindow {
         // The crop dialog's four `BoundInput`s, while it is open. Created up
         // front because the match below bails early when the project has no
         // timeline and the dialog is independent of it.
+        if let Some(index) = self.transition_popover_index() {
+            let key = FieldKey::TransitionDuration(index);
+            self.ensure_field(key, window, cx);
+            fields.push(key);
+        }
+
         if self.crop.is_some() {
             use crate::editor_crop::CropField;
             for field in [
@@ -8056,6 +8926,14 @@ impl EditorWindow {
                             }
                         }
                     }
+                    TrackKind::Shape => {
+                        for index in indices(timeline.shape_segments.len()) {
+                            colors.push(ColorTarget::ShapeStroke(index));
+                            if timeline.shape_segments[index].fill {
+                                colors.push(ColorTarget::ShapeFill(index));
+                            }
+                        }
+                    }
                     TrackKind::Caption => {
                         for index in indices(timeline.caption_segments.len()) {
                             fields.push(FieldKey::CaptionText(index));
@@ -8079,13 +8957,24 @@ impl EditorWindow {
                 }
             }
             None => match self.sidebar.tab {
-                crate::editor_sidebar::SidebarTab::Captions => colors.extend([
-                    ColorTarget::CaptionColor,
-                    ColorTarget::CaptionBackground,
-                    ColorTarget::CaptionHighlight,
-                ]),
+                crate::editor_sidebar::SidebarTab::Captions => {
+                    colors.extend([
+                        ColorTarget::CaptionColor,
+                        ColorTarget::CaptionBackground,
+                        ColorTarget::CaptionHighlight,
+                    ]);
+                    if self
+                        .project
+                        .captions
+                        .as_ref()
+                        .is_some_and(|captions| captions.settings.position == "manual")
+                    {
+                        fields.extend([FieldKey::CaptionManualX, FieldKey::CaptionManualY]);
+                    }
+                }
                 crate::editor_sidebar::SidebarTab::Keyboard => {
-                    colors.extend([ColorTarget::KeyboardColor, ColorTarget::KeyboardBackground])
+                    colors.extend([ColorTarget::KeyboardColor, ColorTarget::KeyboardBackground]);
+                    fields.push(FieldKey::KeyComposer);
                 }
                 crate::editor_sidebar::SidebarTab::Audio => {
                     if let Some(summary) = self.summary() {
@@ -8122,9 +9011,79 @@ impl EditorWindow {
     }
 }
 
+fn format_transition_duration(duration: f64) -> String {
+    format!("{duration:.2}")
+}
+
+/// The length a committed duration field asks for, or `None` to leave the
+/// transition alone. The field shows the length rounded to hundredths, so
+/// text that still reads as the current length is not an edit, even when a
+/// drag left the stored length between two hundredths.
+fn edited_transition_duration(text: &str, current: f64) -> Option<f64> {
+    if text.trim() == format_transition_duration(current) {
+        return None;
+    }
+    ui::parse_number(text).filter(|value| value.is_finite())
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn leaving_an_untouched_transition_duration_changes_nothing() {
+        let dragged = 0.613_257;
+        let shown = super::format_transition_duration(dragged);
+        assert_eq!(shown, "0.61");
+        assert_eq!(super::edited_transition_duration(&shown, dragged), None);
+        assert_eq!(super::edited_transition_duration(" 0.61 ", dragged), None);
+        assert_eq!(
+            super::edited_transition_duration("0.75", dragged),
+            Some(0.75)
+        );
+        assert_eq!(
+            super::edited_transition_duration("0.613", dragged),
+            Some(0.613)
+        );
+        assert_eq!(super::edited_transition_duration("", dragged), None);
+        assert_eq!(super::edited_transition_duration("abc", dragged), None);
+    }
+
     use super::*;
+
+    #[test]
+    fn the_selection_panel_fades_an_edge_only_once_its_content_runs_past_it() {
+        let top = SELECTION_SCROLL_PADDING_TOP;
+        let bottom = SELECTION_SCROLL_PADDING_BOTTOM;
+        let height = crate::editor_sidebar::SCROLL_FADE_HEIGHT;
+        let fades = |scrolled, max| {
+            crate::editor_sidebar::padded_scroll_edge_fades(scrolled, max, (top, bottom))
+        };
+        assert_eq!(fades(0., 400.), (0., 1.));
+        assert_eq!(fades(top, 400.), (0., 1.));
+        assert_eq!(fades(400. - bottom, 400.), (1., 0.));
+        assert_eq!(fades(400., 400.), (1., 0.));
+        assert_eq!(fades(0., bottom), (0., 0.));
+        assert_eq!(fades(top, top + bottom), (0., 0.));
+        assert_eq!(fades(0., bottom + height / 2.), (0., 0.5));
+        assert_eq!(fades(top + height / 4., 400.), (0.25, 1.));
+    }
+
+    #[test]
+    fn keyboard_start_field_preserves_keypress_times() {
+        let mut segment: KeyboardTrackSegment = serde_json::from_value(serde_json::json!({
+            "id": "typed", "start": 2.0, "end": 6.0, "displayText": "ab",
+            "keys": [
+                { "key": "a", "timeOffset": 0.0 },
+                { "key": "b", "timeOffset": 2000.0 }
+            ]
+        }))
+        .unwrap();
+        assert!(commit_segment_timing(&mut segment, true, "3.00", 3.0));
+        assert_eq!(segment.keys[0].time_offset, -1000.0);
+        assert_eq!(segment.keys[1].time_offset, 1000.0);
+        assert!(commit_segment_timing(&mut segment, false, "7.00", 7.0));
+        assert_eq!(segment.keys[0].time_offset, -1000.0);
+        assert_eq!(segment.keys[1].time_offset, 1000.0);
+    }
 
     #[test]
     fn unchanged_timing_fields_preserve_redo() {
@@ -8389,9 +9348,43 @@ mod tests {
         assert_eq!(mask_effect(&segment), MaskEffect::Pixelate);
         assert!((mask_effect_amount(&segment) - 12.).abs() < 1e-9);
 
+        segment.pixelation = encode_mask_effect(MaskEffect::Solid, 12.);
+        assert_eq!(mask_effect(&segment), MaskEffect::Solid);
+        assert!((mask_effect_amount(&segment) - 12.).abs() < 1e-9);
+        segment.pixelation = encode_mask_effect(MaskEffect::Blur, mask_effect_amount(&segment));
+        assert_eq!(mask_effect(&segment), MaskEffect::Blur);
+        assert!((mask_effect_amount(&segment) - 12.).abs() < 1e-9);
+
         // Out-of-range amounts clamp to the contract rather than escaping.
         let clamped = encode_mask_effect(MaskEffect::Pixelate, 9999.);
         assert!((clamped - contract.max_amount).abs() < 1e-9);
+        let solid = encode_mask_effect(MaskEffect::Solid, 9999.);
+        assert!((solid - contract.solid_encoding_offset - contract.max_amount).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_stored_mask_keeps_its_style_and_a_new_one_is_pixelated() {
+        let stored = |pixelation: Option<f64>| -> MaskSegment {
+            let mut value = serde_json::json!({
+                "start": 0.0,
+                "end": 1.0,
+                "maskType": "sensitive",
+                "center": { "x": 0.5, "y": 0.5 },
+                "size": { "x": 0.25, "y": 0.25 }
+            });
+            if let Some(pixelation) = pixelation {
+                value["pixelation"] = pixelation.into();
+            }
+            serde_json::from_value(value).unwrap()
+        };
+        assert_eq!(mask_effect(&stored(None)), MaskEffect::Pixelate);
+        assert_eq!(mask_effect(&stored(Some(16.))), MaskEffect::Pixelate);
+        assert_eq!(mask_effect(&stored(Some(1016.))), MaskEffect::Blur);
+        assert_eq!(mask_effect(&stored(Some(2016.))), MaskEffect::Solid);
+        assert_eq!(
+            mask_effect(&crate::editor_edits::default_mask_segment(0., 1., 0)),
+            MaskEffect::Pixelate
+        );
     }
 
     fn mask(pixelation: f64) -> MaskSegment {
@@ -8430,6 +9423,15 @@ mod tests {
         assert_eq!(format_time(3599.5), "59:59.5");
         assert_eq!(format_time(3600.), "1:00:00.0");
         assert_eq!(format_time(3905.5), "1:05:05.5");
+    }
+
+    #[test]
+    fn the_timing_cards_carry_a_rounded_up_minute() {
+        assert_eq!(format_time(59.94), "0:59.9");
+        assert_eq!(format_time(59.96), "1:00.0");
+        assert_eq!(format_time(119.97), "2:00.0");
+        assert_eq!(format_time(3599.96), "1:00:00.0");
+        assert_eq!(format_time(3659.99), "1:01:00.0");
     }
 
     // -- Text presets ------------------------------------------------------
@@ -8492,7 +9494,7 @@ mod tests {
             );
             // Every preset is reachable from a chip.
             assert!(
-                TEXT_PRESET_GROUPS.contains(&preset.group),
+                TEXT_PRESET_GROUPS.iter().any(|(id, _)| *id == preset.group),
                 "{} is in {}",
                 preset.id,
                 preset.group
@@ -8502,7 +9504,7 @@ mod tests {
 
     #[test]
     fn the_animation_catalogue_is_the_renderers_own_order() {
-        let labels: Vec<_> = TEXT_ANIMATIONS.iter().map(|(_, label)| *label).collect();
+        let labels: Vec<_> = TEXT_ANIMATIONS.iter().map(|(_, label)| label()).collect();
         assert_eq!(
             labels,
             [
@@ -8907,7 +9909,7 @@ mod tests {
                 Some(Look {
                     kind: LookKind::Move,
                     id: template.id,
-                    name: template.name
+                    name: (template.name)()
                 }),
                 "{} did not match itself",
                 template.id
@@ -8921,7 +9923,7 @@ mod tests {
                 Some(Look {
                     kind: LookKind::Angle,
                     id: preset.id,
-                    name: preset.name
+                    name: (preset.name)()
                 }),
                 "{} did not match itself",
                 preset.id
@@ -9056,9 +10058,9 @@ pub enum ImageProperty {
 impl ImageProperty {
     fn label(self) -> &'static str {
         match self {
-            Self::Opacity => "Opacity",
-            Self::Rotation => "Rotation",
-            Self::Rounding => "Rounding",
+            Self::Opacity => tr::editor::panel::opacity(),
+            Self::Rotation => tr::editor::panel::image::rotation(),
+            Self::Rounding => tr::editor::panel::image::rounding(),
         }
     }
     fn limits(self) -> (f32, f32, f32) {
@@ -9101,7 +10103,7 @@ impl EditorWindow {
             .flex_col()
             .gap(px(16.))
             .child(self.labelled_small(
-                "Name",
+                tr::editor::panel::name(),
                 self.render_field_input(FieldKey::ImageName(index), None),
             ));
         panel = panel
@@ -9124,45 +10126,47 @@ impl EditorWindow {
                             .text_size(px(12.))
                             .font_weight(FontWeight::MEDIUM)
                             .child(svg().path("icons/move.svg").size(px(16.)))
-                            .child("Arrange on canvas"),
+                            .child(tr::editor::panel::image::arrange()),
                     )
                     .child(
                         div()
                             .text_size(px(12.))
-                            .text_color(Hsla::from(self.theme.gray_10))
-                            .child("Drag the image to move it. Pull a corner to resize, or use the rotation control below to turn it."),
+                            .text_color(Hsla::from(self.theme.editor.text_3))
+                            .child(tr::editor::panel::image::arrange_help()),
                     )
                     .child(
-                        ui::Button::plain(
+                        ui::Button::editor(
                             &self.theme,
                             SharedString::from(format!("center-image-{index}")),
                             ui::ButtonVariant::Gray,
                             ui::ButtonSize::Sm,
                         )
                         .icon("icons/move.svg")
-                        .label("Center on canvas")
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.edit_image_segment(
-                                "image-center",
-                                index,
-                                window,
-                                cx,
-                                |segment| {
-                                    segment.center = XY::new(0.5, 0.5);
-                                    true
-                                },
-                            );
-                        })),
+                        .label(tr::editor::panel::image::center())
+                        .on_click(cx.listener(
+                            move |this, _, window, cx| {
+                                this.edit_image_segment(
+                                    "image-center",
+                                    index,
+                                    window,
+                                    cx,
+                                    |segment| {
+                                        segment.center = XY::new(0.5, 0.5);
+                                        true
+                                    },
+                                );
+                            },
+                        )),
                     ),
             )
             .child(
-                ui::Button::plain(
+                ui::Button::editor(
                     &self.theme,
                     SharedString::from(format!("replace-image-{index}")),
                     ui::ButtonVariant::Gray,
                     ui::ButtonSize::Md,
                 )
-                .label("Replace image")
+                .label(tr::editor::panel::image::replace())
                 .disabled(self.sidebar.picking_image)
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.replace_timeline_image(index, window, cx)
@@ -9174,16 +10178,24 @@ impl EditorWindow {
             .as_ref()
             .is_some_and(|(path, present)| path == &segment.path && !present)
         {
-            panel = panel.child(div().text_size(px(12.)).child("Image file is missing. Replace it to restore this segment while keeping its timing and transforms."));
+            panel = panel.child(
+                div()
+                    .text_size(px(12.))
+                    .child(tr::editor::panel::image::missing()),
+            );
         }
         if let Some(error) = &self.sidebar.image_import_error {
             panel = panel.child(div().text_size(px(12.)).child(error.clone()));
         }
         for (key, label, value) in [
-            (0, "Enabled", segment.enabled),
-            (1, "Lock aspect ratio", segment.lock_aspect),
-            (2, "Flip horizontally", segment.flip_x),
-            (3, "Flip vertically", segment.flip_y),
+            (0, tr::editor::panel::enabled(), segment.enabled),
+            (
+                1,
+                tr::editor::panel::image::lock_aspect(),
+                segment.lock_aspect,
+            ),
+            (2, tr::editor::panel::flip_horizontally(), segment.flip_x),
+            (3, tr::editor::panel::flip_vertically(), segment.flip_y),
         ] {
             panel = panel.child(
                 ui::Subfield::plain(&self.theme, label).child(
@@ -9239,10 +10251,40 @@ impl EditorWindow {
             return div().into_any_element();
         };
         let enabled = segment.enabled;
-        let mut panel = div().flex().flex_col().gap(px(16.))
-            .child(div().text_size(px(12.)).child("Overrides apply only during this segment. Enable a group to copy its global settings."))
-            .child(self.labelled_small("Name", self.render_field_input(FieldKey::StyleName(index), None)))
-            .child(ui::Subfield::plain(&self.theme,"Enabled").child(ui::Toggle::plain(&self.theme,SharedString::from(format!("style-enabled-{index}")),enabled).on_click(cx.listener(move |this,_,window,cx| this.edit_style_segment("style-enabled",index,window,cx,move |segment| { segment.enabled = !enabled; true })))));
+        let mut panel = div()
+            .flex()
+            .flex_col()
+            .gap(px(16.))
+            .child(
+                div()
+                    .text_size(px(12.))
+                    .child(tr::editor::panel::style::help()),
+            )
+            .child(self.labelled_small(
+                tr::editor::panel::name(),
+                self.render_field_input(FieldKey::StyleName(index), None),
+            ))
+            .child(
+                ui::Subfield::plain(&self.theme, tr::editor::panel::enabled()).child(
+                    ui::Toggle::plain(
+                        &self.theme,
+                        SharedString::from(format!("style-enabled-{index}")),
+                        enabled,
+                    )
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.edit_style_segment(
+                            "style-enabled",
+                            index,
+                            window,
+                            cx,
+                            move |segment| {
+                                segment.enabled = !enabled;
+                                true
+                            },
+                        )
+                    })),
+                ),
+            );
         for (group, active) in [
             (
                 StyleGroup::Background,
@@ -9313,7 +10355,17 @@ impl EditorWindow {
                                     .items_center()
                                     .gap(px(6.))
                                     .child(svg().path(group.icon()).size(px(14.)))
-                                    .child(format!("Edit {}", group.label())),
+                                    .child(match group {
+                                        StyleGroup::Background => {
+                                            tr::editor::panel::style::edit_background()
+                                        }
+                                        StyleGroup::Camera => {
+                                            tr::editor::panel::style::edit_camera()
+                                        }
+                                        StyleGroup::Cursor => {
+                                            tr::editor::panel::style::edit_cursor()
+                                        }
+                                    }),
                             )
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.open_style_group(index, group, window, cx)
@@ -9325,9 +10377,14 @@ impl EditorWindow {
             let mut crop = div().flex().flex_col().gap(px(8.)).child(
                 div()
                     .text_size(px(12.))
-                    .child("Screen crop (source pixels)"),
+                    .child(tr::editor::panel::style::crop_title()),
             );
-            for (axis, label) in [(0, "Left"), (1, "Top"), (2, "Width"), (3, "Height")] {
+            for (axis, label) in [
+                (0, tr::editor::panel::style::crop_left()),
+                (1, tr::editor::panel::style::crop_top()),
+                (2, tr::editor::panel::style::crop_width()),
+                (3, tr::editor::panel::style::crop_height()),
+            ] {
                 crop = crop.child(self.labelled_small(
                     label,
                     self.render_number_field(FieldKey::StyleCrop(index, axis), "px", 80.),
@@ -9337,7 +10394,7 @@ impl EditorWindow {
                 div()
                     .id(SharedString::from(format!("style-crop-reset-{index}")))
                     .cursor_pointer()
-                    .child("Reset crop")
+                    .child(tr::editor::panel::style::reset_crop())
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.edit_style_segment(
                             "style-crop-reset",
@@ -9359,7 +10416,11 @@ impl EditorWindow {
         }
         let padding = segment.overrides.camera_only_padding.is_some();
         panel = panel.child(
-            ui::Subfield::plain(&self.theme, "Camera Only background").child(
+            ui::Subfield::plain(
+                &self.theme,
+                tr::editor::panel::style::camera_only_background(),
+            )
+            .child(
                 ui::Toggle::plain(
                     &self.theme,
                     SharedString::from(format!("style-camera-only-{index}")),
@@ -9383,7 +10444,7 @@ impl EditorWindow {
             panel = panel
                 .child(
                     self.labelled_small(
-                        "Camera Only padding",
+                        tr::editor::panel::style::camera_only_padding(),
                         self.slider(
                             SliderKey::Panel(PanelSlider::StyleCameraOnlyPadding, index),
                             "%",
@@ -9392,10 +10453,397 @@ impl EditorWindow {
                         .into_any_element(),
                     ),
                 )
-                .child(div().text_size(px(11.)).child(
-                    "Use a Camera Only scene. Padding reveals the background around the camera.",
-                ));
+                .child(
+                    div()
+                        .text_size(px(11.))
+                        .child(tr::editor::panel::style::camera_only_help()),
+                );
         }
         panel.into_any_element()
+    }
+}
+
+fn apply_zoom_speed(
+    timeline: &mut TimelineConfiguration,
+    indices: &[usize],
+    target: ZoomSpeedTarget,
+    speed: ZoomSpeed,
+) -> bool {
+    edit_zoom_speeds(timeline, indices, target, |segment, side| {
+        speed.apply(segment, side)
+    })
+}
+
+fn zoom_mixed_badge(theme: &crate::theme::Theme) -> AnyElement {
+    zoom_badge(theme, tr::editor::panel::zoom::mixed())
+}
+
+fn zoom_badge(theme: &crate::theme::Theme, label: impl Into<SharedString>) -> AnyElement {
+    div()
+        .px(px(6.))
+        .py(px(2.))
+        .rounded_full()
+        .bg(Hsla::from(theme.gray_3))
+        .text_size(px(10.))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(Hsla::from(theme.gray_11))
+        .child(label.into())
+        .into_any_element()
+}
+
+#[cfg(test)]
+mod zoom_speed_tests {
+    use super::*;
+
+    const SIDES: [ZoomSide; 2] = [ZoomSide::In, ZoomSide::Out];
+
+    fn segment() -> ZoomSegment {
+        serde_json::from_value(serde_json::json!({
+            "start": 1.0, "end": 3.0, "amount": 2.0, "mode": "auto"
+        }))
+        .unwrap()
+    }
+
+    fn other(side: ZoomSide) -> ZoomSide {
+        match side {
+            ZoomSide::In => ZoomSide::Out,
+            ZoomSide::Out => ZoomSide::In,
+        }
+    }
+
+    #[test]
+    fn saved_segments_read_as_normal_and_each_choice_round_trips_on_each_side() {
+        for side in SIDES {
+            let mut zoom = segment();
+            assert_eq!(ZoomSpeed::of(&zoom, side), Some(ZoomSpeed::Normal));
+            assert!(!ZoomSpeed::Normal.apply(&mut zoom, side));
+            for (choice, _) in ZOOM_SPEEDS {
+                for (kept, _) in ZOOM_SPEEDS {
+                    let mut zoom = segment();
+                    kept.apply(&mut zoom, other(side));
+                    assert_eq!(
+                        choice.apply(&mut zoom, side),
+                        choice != ZoomSpeed::Normal,
+                        "{choice:?} on {side:?}"
+                    );
+                    assert_eq!(ZoomSpeed::of(&zoom, side), Some(choice));
+                    assert_eq!(
+                        ZoomSpeed::of(&zoom, other(side)),
+                        Some(kept),
+                        "{choice:?} on {side:?} moved the other side off {kept:?}"
+                    );
+                    assert!(!choice.apply(&mut zoom, side));
+
+                    let saved = serde_json::to_value(&zoom).unwrap();
+                    let reopened: ZoomSegment = serde_json::from_value(saved).unwrap();
+                    assert_eq!(reopened, zoom);
+                    assert_eq!(ZoomSpeed::of(&reopened, side), Some(choice));
+                    assert_eq!(ZoomSpeed::of(&reopened, other(side)), Some(kept));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn instant_on_both_sides_is_the_flag_released_versions_read() {
+        let mut zoom = segment();
+        ZoomSpeed::Slow.apply(&mut zoom, ZoomSide::In);
+        ZoomSpeed::Instant.apply(&mut zoom, ZoomSide::In);
+        assert!(zoom.instant_in && !zoom.instant_animation);
+        assert_eq!(zoom.in_speed, ZoomSegment::TRANSITION_SPEED_SLOW);
+        ZoomSpeed::Instant.apply(&mut zoom, ZoomSide::Out);
+        assert!(zoom.instant_animation && !zoom.instant_in && !zoom.instant_out);
+
+        ZoomSpeed::Fast.apply(&mut zoom, ZoomSide::In);
+        assert!(!zoom.instant_animation && zoom.instant_out && !zoom.instant_in);
+        assert_eq!(zoom.in_speed, ZoomSegment::TRANSITION_SPEED_FAST);
+        assert_eq!(
+            ZoomSpeed::of(&zoom, ZoomSide::Out),
+            Some(ZoomSpeed::Instant)
+        );
+    }
+
+    #[test]
+    fn a_released_instant_zoom_reads_instant_on_both_sides() {
+        let mut zoom = segment();
+        zoom.instant_animation = true;
+        for side in SIDES {
+            assert_eq!(ZoomSpeed::of(&zoom, side), Some(ZoomSpeed::Instant));
+            assert!(!ZoomSpeed::Instant.apply(&mut zoom.clone(), side));
+        }
+    }
+
+    #[test]
+    fn a_speed_set_elsewhere_matches_no_choice() {
+        for side in SIDES {
+            let mut zoom = segment();
+            zoom.set_transition_speed(side, 1.3);
+            assert_eq!(ZoomSpeed::of(&zoom, side), None);
+            assert_eq!(ZoomSpeed::of(&zoom, other(side)), Some(ZoomSpeed::Normal));
+            assert!(ZoomSpeed::Normal.apply(&mut zoom, side));
+            assert_eq!(zoom, segment());
+        }
+    }
+
+    #[test]
+    fn a_speed_no_choice_matches_is_named_by_its_multiplier() {
+        for side in SIDES {
+            let mut zoom = segment();
+            assert_eq!(ZoomSpeed::custom_label(&zoom, side), None);
+            for (stored, label) in [
+                (1.5, Some("1.5x")),
+                (1.25, Some("1.25x")),
+                (3.0, Some("3x")),
+                (0.333, Some("0.33x")),
+                (100.0, Some("4x")),
+                (2.0, None),
+                (f64::NAN, None),
+                (0.5000001, None),
+                (1.0000001, None),
+                (1.996, None),
+                (0.506, Some("0.51x")),
+            ] {
+                match side {
+                    ZoomSide::In => zoom.in_speed = stored,
+                    ZoomSide::Out => zoom.out_speed = stored,
+                }
+                assert_eq!(
+                    ZoomSpeed::custom_label(&zoom, side).as_deref(),
+                    label,
+                    "{stored}"
+                );
+                assert_eq!(ZoomSpeed::custom_label(&zoom, other(side)), None);
+                assert_eq!(ZoomSpeed::of(&zoom, side).is_none(), label.is_some());
+            }
+            match side {
+                ZoomSide::In => zoom.in_speed = 1.5,
+                ZoomSide::Out => zoom.out_speed = 1.5,
+            }
+            zoom.set_cut(side, true);
+            assert_eq!(ZoomSpeed::custom_label(&zoom, side), None);
+        }
+    }
+
+    #[test]
+    fn a_stored_speed_lights_the_choice_it_reads_as() {
+        for side in SIDES {
+            for (stored, choice) in [
+                (0.5000001, ZoomSpeed::Slow),
+                (0.4996, ZoomSpeed::Slow),
+                (1.0000001, ZoomSpeed::Normal),
+                (2.004, ZoomSpeed::Fast),
+            ] {
+                let mut zoom = segment();
+                match side {
+                    ZoomSide::In => zoom.in_speed = stored,
+                    ZoomSide::Out => zoom.out_speed = stored,
+                }
+                assert_eq!(ZoomSpeed::of(&zoom, side), Some(choice), "{stored}");
+            }
+        }
+    }
+
+    #[test]
+    fn several_zooms_show_what_they_share_or_that_they_differ() {
+        let with = |side: ZoomSide, stored: f64| {
+            let mut zoom = segment();
+            match side {
+                ZoomSide::In => zoom.in_speed = stored,
+                ZoomSide::Out => zoom.out_speed = stored,
+            }
+            zoom
+        };
+        for side in SIDES {
+            let show = |speeds: &[f64]| {
+                let zooms: Vec<ZoomSegment> =
+                    speeds.iter().map(|speed| with(side, *speed)).collect();
+                ZoomSpeed::shared(&zooms, side)
+            };
+            assert_eq!(show(&[]), (None, None, false));
+            assert_eq!(show(&[0.5]), (Some(ZoomSpeed::Slow), None, false));
+            assert_eq!(show(&[0.5, 0.5]), (Some(ZoomSpeed::Slow), None, false));
+            assert_eq!(show(&[0.5, 2.0]), (None, None, true));
+            assert_eq!(show(&[1.5]), (None, Some("1.5x".to_string()), false));
+            assert_eq!(show(&[1.5, 1.5]), (None, Some("1.5x".to_string()), false));
+            assert_eq!(show(&[1.5, 1.25]), (None, None, true));
+            assert_eq!(show(&[1.5, 0.5]), (None, None, true));
+
+            let mut cut = segment();
+            cut.set_cut(side, true);
+            assert_eq!(
+                ZoomSpeed::shared([&cut, &with(side, 0.5)], side),
+                (None, None, true)
+            );
+            assert_eq!(
+                ZoomSpeed::shared([&cut, &cut.clone()], side),
+                (Some(ZoomSpeed::Instant), None, false)
+            );
+        }
+    }
+
+    fn timeline_with(zooms: Vec<ZoomSegment>) -> TimelineConfiguration {
+        let mut timeline: TimelineConfiguration = serde_json::from_value(serde_json::json!({
+            "segments": [{ "start": 0.0, "end": 20.0, "timescale": 1.0 }],
+            "zoomSegments": []
+        }))
+        .unwrap();
+        timeline.zoom_segments = zooms;
+        timeline
+    }
+
+    #[test]
+    fn linked_slider_and_presets_set_both_sides_of_selected_zooms() {
+        let mut timeline = timeline_with(vec![segment(), segment(), segment()]);
+        let indices = &[0, 2, 8];
+        let target = ZoomSpeedTarget::Linked;
+        assert_eq!(
+            separate_zoom_speeds(&timeline.zoom_segments, indices),
+            Some(false)
+        );
+        for value in [0.25, 0.85, 4., INSTANT_ZOOM, 1.35] {
+            assert!(set_zoom_speed(&mut timeline, indices, target, value));
+            assert!(!set_zoom_speed(&mut timeline, indices, target, value));
+            assert_eq!(
+                selected_zoom_speed(&timeline.zoom_segments, indices, target),
+                value
+            );
+            for index in [0, 2] {
+                let zoom = &timeline.zoom_segments[index];
+                assert_eq!(ZoomSpeedTarget::Start.value(zoom), value);
+                assert_eq!(ZoomSpeedTarget::End.value(zoom), value);
+                assert!(!zoom.transition_speeds_separate());
+            }
+        }
+        for (choice, _) in ZOOM_SPEEDS {
+            assert!(apply_zoom_speed(&mut timeline, indices, target, choice));
+            assert!(!apply_zoom_speed(&mut timeline, indices, target, choice));
+            for side in SIDES {
+                for index in [0, 2] {
+                    assert_eq!(
+                        ZoomSpeed::of(&timeline.zoom_segments[index], side),
+                        Some(choice)
+                    );
+                }
+            }
+        }
+        assert_eq!(timeline.zoom_segments[1], segment());
+    }
+
+    #[test]
+    fn separating_and_relinking_keeps_each_start_and_survives_reopen() {
+        let mut timeline = timeline_with(vec![segment(), segment()]);
+        let indices = &[0, 1];
+        assert!(set_zoom_speed(
+            &mut timeline,
+            &[0],
+            ZoomSpeedTarget::Linked,
+            0.65
+        ));
+        assert!(set_separate_zoom_speeds(
+            &mut timeline.zoom_segments,
+            &[1],
+            true
+        ));
+        assert_eq!(separate_zoom_speeds(&timeline.zoom_segments, indices), None);
+        assert!(set_zoom_speed(
+            &mut timeline,
+            indices,
+            ZoomSpeedTarget::End,
+            2.15
+        ));
+        assert_eq!(
+            separate_zoom_speeds(&timeline.zoom_segments, indices),
+            Some(true)
+        );
+        assert_eq!(timeline.zoom_segments[0].in_speed, 0.65);
+        assert_eq!(timeline.zoom_segments[1].in_speed, 1.);
+        assert!(apply_zoom_speed(
+            &mut timeline,
+            &[0],
+            ZoomSpeedTarget::Start,
+            ZoomSpeed::Instant
+        ));
+        assert!(timeline.zoom_segments[0].cuts(ZoomSide::In));
+        assert!(!timeline.zoom_segments[0].cuts(ZoomSide::Out));
+        assert_eq!(timeline.zoom_segments[0].out_speed, 2.15);
+        let saved = serde_json::to_vec(&timeline.zoom_segments).unwrap();
+        let mut reopened: Vec<ZoomSegment> = serde_json::from_slice(&saved).unwrap();
+        assert_eq!(reopened, timeline.zoom_segments);
+        assert!(set_separate_zoom_speeds(&mut reopened, indices, false));
+        assert!(!set_separate_zoom_speeds(&mut reopened, indices, false));
+        assert!(reopened[0].cuts_both_sides());
+        assert_eq!(reopened[1].transition_speed(ZoomSide::Out), 1.);
+        assert_eq!(separate_zoom_speeds(&reopened, indices), Some(false));
+    }
+
+    #[test]
+    fn one_choice_writes_every_selected_zoom_and_leaves_the_rest() {
+        let mut second = segment();
+        second.start = 5.0;
+        second.end = 7.0;
+        ZoomSpeed::Slow.apply(&mut second, ZoomSide::Out);
+        let mut third = segment();
+        third.start = 9.0;
+        third.end = 11.0;
+        let mut timeline = timeline_with(vec![segment(), second, third.clone()]);
+
+        assert!(apply_zoom_speed(
+            &mut timeline,
+            &[0, 1, 7],
+            ZoomSpeedTarget::Start,
+            ZoomSpeed::Fast
+        ));
+        for zoom in &timeline.zoom_segments[..2] {
+            assert_eq!(ZoomSpeed::of(zoom, ZoomSide::In), Some(ZoomSpeed::Fast));
+        }
+        assert_eq!(
+            ZoomSpeed::of(&timeline.zoom_segments[0], ZoomSide::Out),
+            Some(ZoomSpeed::Normal)
+        );
+        assert_eq!(
+            ZoomSpeed::of(&timeline.zoom_segments[1], ZoomSide::Out),
+            Some(ZoomSpeed::Slow)
+        );
+        assert_eq!(timeline.zoom_segments[2], third);
+        assert!(!apply_zoom_speed(
+            &mut timeline,
+            &[0, 1],
+            ZoomSpeedTarget::Start,
+            ZoomSpeed::Fast
+        ));
+    }
+
+    #[test]
+    fn splitting_a_zoom_keeps_both_speeds_on_both_halves() {
+        let mut zoom = segment();
+        ZoomSpeed::Fast.apply(&mut zoom, ZoomSide::In);
+        ZoomSpeed::Slow.apply(&mut zoom, ZoomSide::Out);
+        let mut cut = segment();
+        cut.start = 5.0;
+        cut.end = 9.0;
+        ZoomSpeed::Instant.apply(&mut cut, ZoomSide::In);
+        let mut timeline = timeline_with(vec![zoom, cut]);
+
+        assert!(crate::editor_edits::split_segment(
+            &mut timeline,
+            TrackKind::Zoom,
+            1,
+            2.0
+        ));
+        assert!(crate::editor_edits::split_segment(
+            &mut timeline,
+            TrackKind::Zoom,
+            0,
+            1.0
+        ));
+        assert_eq!(timeline.zoom_segments.len(), 4);
+        for half in &timeline.zoom_segments[..2] {
+            assert_eq!(ZoomSpeed::of(half, ZoomSide::In), Some(ZoomSpeed::Fast));
+            assert_eq!(ZoomSpeed::of(half, ZoomSide::Out), Some(ZoomSpeed::Slow));
+        }
+        for half in &timeline.zoom_segments[2..] {
+            assert_eq!(ZoomSpeed::of(half, ZoomSide::In), Some(ZoomSpeed::Instant));
+            assert_eq!(ZoomSpeed::of(half, ZoomSide::Out), Some(ZoomSpeed::Normal));
+        }
     }
 }

@@ -23,11 +23,24 @@ export default defineConfig({
 			optimizer: {
 				ssr: {
 					enabled: true,
-					include: ["next/link", "next/image", "react-remove-scroll"],
+					include: [
+						"next/link",
+						"next/image",
+						"react-remove-scroll",
+						"react-hook-form",
+						"@virtual-grid/react",
+					],
 				},
-				web: {
+				client: {
 					enabled: true,
-					include: ["next/link", "next/image", "react-remove-scroll"],
+					include: [
+						"next/link",
+						"next/image",
+						"react-remove-scroll",
+						"react-hook-form",
+						"@virtual-grid/react",
+						"cmdk",
+					],
 					esbuildOptions: {
 						banner: {
 							js: `import { createRequire } from "node:module"; const require = createRequire(import.meta.url);`,
@@ -37,7 +50,7 @@ export default defineConfig({
 			},
 		},
 		environment: "node",
-		include: ["__tests__/**/*.test.ts"],
+		include: ["__tests__/**/*.test.{ts,tsx}"],
 		exclude: ["**/node_modules/**", "**/dist/**", "**/.next/**"],
 		globals: true,
 		setupFiles: ["./__tests__/setup.ts"],

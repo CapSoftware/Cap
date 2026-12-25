@@ -179,8 +179,55 @@ export const getVideosByFolderId = Effect.fn(function* (
 	const db = yield* Database;
 	const imageUploads = yield* ImageUploads;
 
-	const videoData = yield* db.use((db) =>
-		db
+	const videoData = yield* db.use((db) => {
+		const folderVideosPage =
+			root.variant === "space"
+				? db
+						.selectDistinct({
+							id: videos.id,
+							effectiveCreatedAt: videos.effectiveCreatedAt,
+						})
+						.from(spaceVideos)
+						.innerJoin(videos, eq(spaceVideos.videoId, videos.id))
+						.leftJoin(organizations, eq(videos.orgId, organizations.id))
+						.where(
+							and(
+								eq(spaceVideos.folderId, folderId),
+								isNull(organizations.tombstoneAt),
+							),
+						)
+						.orderBy(desc(videos.effectiveCreatedAt), desc(videos.id))
+						.as("folder_videos_page")
+				: root.variant === "org"
+					? db
+							.selectDistinct({
+								id: videos.id,
+								effectiveCreatedAt: videos.effectiveCreatedAt,
+							})
+							.from(sharedVideos)
+							.innerJoin(videos, eq(sharedVideos.videoId, videos.id))
+							.leftJoin(
+								organizations,
+								eq(sharedVideos.organizationId, organizations.id),
+							)
+							.where(
+								and(
+									eq(sharedVideos.folderId, folderId),
+									isNull(organizations.tombstoneAt),
+								),
+							)
+							.orderBy(desc(videos.effectiveCreatedAt), desc(videos.id))
+							.as("folder_videos_page")
+					: db
+							.select({ id: videos.id })
+							.from(videos)
+							.where(
+								and(eq(videos.folderId, folderId), isNull(videos.archivedAt)),
+							)
+							.orderBy(desc(videos.effectiveCreatedAt), desc(videos.id))
+							.as("folder_videos_page");
+
+		return db
 			.select({
 				id: videos.id,
 				ownerId: videos.ownerId,
@@ -193,8 +240,8 @@ export const getVideosByFolderId = Effect.fn(function* (
 				duration: videos.duration,
 				settings: videos.settings,
 				orgId: videos.orgId,
-				totalComments: sql<number>`COUNT(DISTINCT CASE WHEN ${comments.type} = 'text' THEN ${comments.id} END)`,
-				totalReactions: sql<number>`COUNT(DISTINCT CASE WHEN ${comments.type} = 'emoji' THEN ${comments.id} END)`,
+				totalComments: sql<number>`(SELECT COUNT(*) FROM ${comments} WHERE ${comments.videoId} = ${videos.id} AND ${comments.type} = 'text')`,
+				totalReactions: sql<number>`(SELECT COUNT(*) FROM ${comments} WHERE ${comments.videoId} = ${videos.id} AND ${comments.type} = 'emoji')`,
 				sharedOrganizations: sql<
 					{
 						id: string;
@@ -223,28 +270,14 @@ export const getVideosByFolderId = Effect.fn(function* (
 					),
 			})
 			.from(videos)
-			.leftJoin(comments, eq(videos.id, comments.videoId))
+			.innerJoin(folderVideosPage, eq(videos.id, folderVideosPage.id))
 			.leftJoin(sharedVideos, eq(videos.id, sharedVideos.videoId))
-			.leftJoin(spaceVideos, eq(videos.id, spaceVideos.videoId))
 			.leftJoin(
 				organizations,
 				eq(sharedVideos.organizationId, organizations.id),
 			)
 			.leftJoin(users, eq(videos.ownerId, users.id))
 			.leftJoin(videoUploads, eq(videos.id, videoUploads.videoId))
-			.where(
-				root.variant === "space"
-					? and(
-							eq(spaceVideos.folderId, folderId),
-							isNull(organizations.tombstoneAt),
-						)
-					: root.variant === "org"
-						? and(
-								eq(sharedVideos.folderId, folderId),
-								isNull(organizations.tombstoneAt),
-							)
-						: eq(videos.folderId, folderId),
-			)
 			.groupBy(
 				videos.id,
 				videos.ownerId,
@@ -260,8 +293,8 @@ export const getVideosByFolderId = Effect.fn(function* (
 				videos.password,
 				users.name,
 			)
-			.orderBy(desc(videos.effectiveCreatedAt)),
-	);
+			.orderBy(desc(videos.effectiveCreatedAt), desc(videos.id));
+	});
 
 	const videoIds = videoData.map((video) => video.id);
 	const orgIds = Array.from(new Set(videoData.map((video) => video.orgId)));
@@ -387,6 +420,7 @@ export const getChildFolders = Effect.fn(function* (
 				: sql<number>`(
 						SELECT COUNT(*) FROM ${videos}
 						WHERE ${videos.folderId} = ${folders.id}
+							AND ${videos.archivedAt} IS NULL
 					)`;
 
 	const childFolders = yield* db.use((db) =>

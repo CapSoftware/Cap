@@ -74,6 +74,7 @@ export const SignInView = ({
 						: "cap-paper-cta cap-fade-up cap-fade-up-4"
 				}
 				disabled={busy}
+				aria-keyshortcuts="Enter"
 				onClick={onSignIn}
 			>
 				{authPending ? "Open the sign-in window again" : "Sign in to Cap"}
