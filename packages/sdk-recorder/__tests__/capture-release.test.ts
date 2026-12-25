@@ -384,6 +384,23 @@ test.each([
 	},
 );
 
+function captureTracks(method: "getUserMedia" | "getDisplayMedia") {
+	const tracks: Track[] = [];
+	Object.defineProperty(globalThis, "navigator", {
+		configurable: true,
+		value: {
+			mediaDevices: {
+				[method]: async () => {
+					const track = new Track("video");
+					tracks.push(track);
+					return new Stream([track]);
+				},
+			},
+		},
+	});
+	return tracks;
+}
+
 test.each([
 	{ event: "complete", destroyFirst: true },
 	{ event: "error", destroyFirst: true },
@@ -392,16 +409,7 @@ test.each([
 ] as const)(
 	"a restart from the $event callback (destroyFirst=$destroyFirst) retains its new capture",
 	async ({ event, destroyFirst }) => {
-		const cameras = [new Track("video"), new Track("video")];
-		let captures = 0;
-		Object.defineProperty(globalThis, "navigator", {
-			configurable: true,
-			value: {
-				mediaDevices: {
-					getUserMedia: async () => new Stream([cameras[captures++] as Track]),
-				},
-			},
-		});
+		const cameras = captureTracks("getUserMedia");
 		const uploadBlob = spyOn(MultipartClient.prototype, "uploadBlob");
 		if (event === "complete") uploadBlob.mockResolvedValue(undefined);
 		else uploadBlob.mockRejectedValue(new Error("Fixture upload failed"));
@@ -440,22 +448,10 @@ test.each([
 
 test("starts again after a failed upload without leaking the old capture", async () => {
 	let failing = true;
-	const tracks: Track[] = [];
+	const tracks = captureTracks("getDisplayMedia");
 	const successfulParts: string[] = [];
 	let uploads = 0;
 	let aborts = 0;
-	Object.defineProperty(globalThis, "navigator", {
-		configurable: true,
-		value: {
-			mediaDevices: {
-				getDisplayMedia: async () => {
-					const track = new Track("video");
-					tracks.push(track);
-					return new Stream([track]);
-				},
-			},
-		},
-	});
 	const server = createServer(async (req, res) => {
 		const chunks: Buffer[] = [];
 		for await (const chunk of req) chunks.push(chunk);
