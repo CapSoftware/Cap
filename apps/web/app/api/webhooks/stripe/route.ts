@@ -733,6 +733,11 @@ export const POST = async (req: Request) => {
 					return await grantDeveloperCredits(session);
 				}
 
+				// A one-off purchase has no plan to put on the account.
+				if (!session.subscription) {
+					return NextResponse.json({ received: true });
+				}
+
 				const customer = await stripe().customers.retrieve(
 					session.customer as string,
 				);
