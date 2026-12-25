@@ -12,10 +12,10 @@
 //! runs the finalization (trailer, final manifest) itself. When storage is
 //! still accepting writes after [`FINISH_DRAIN_LIMIT`], the packets still
 //! queued are discarded so finalization can start. If finalization has not
-//! completed within [`FINISH_LIMIT`], finishing
-//! returns [`StorageStalled`]: finalization is cancelled, the files keep the
-//! state recovery expects from an interrupted recording, and the packets
-//! still queued reach disk once storage recovers, as they would from an
+//! completed within [`FINISH_LIMIT`], finishing returns [`StorageStalled`].
+//! A finalizer still in the queue is cancelled. One already running can
+//! still publish files, so its original owner can retain its result.
+//! Packets still queued reach disk once storage recovers, as they would from an
 //! encoder blocked in an inline write. Dropping a writer that was never
 //! finished discards its queue and touches nothing after its current call.
 
@@ -78,6 +78,8 @@ pub(crate) trait MuxTarget: Send + 'static {
     fn writer_started(&mut self) {}
 
     fn packet_written(&mut self) {}
+
+    fn inline_write_failed(&mut self) {}
 
     /// The marker to raise around this target's writes, when someone waits
     /// on its writer.
@@ -177,6 +179,27 @@ impl<M: MuxTarget> MuxSink<M> {
         }
     }
 
+    pub fn on_packet_loss(&self, report: impl FnOnce() + Send + 'static) {
+        if let Self::Behind(writer) = self {
+            *lock(&writer.shared.on_loss) = Some(Box::new(report));
+        }
+    }
+
+    pub(super) fn on_incomplete_video(&mut self, report: impl Fn() + Send + Sync + 'static) {
+        if let Self::Behind(writer) = self {
+            let report = Arc::new(report);
+            writer.report_unclaimed = Some(report.clone());
+            self.on_packet_loss(move || report());
+        }
+    }
+
+    pub(super) fn video_failure_report(&self) -> Option<Arc<dyn Fn() + Send + Sync>> {
+        match self {
+            Self::Behind(writer) => writer.report_unclaimed.clone(),
+            Self::Direct(_) | Self::Detached => None,
+        }
+    }
+
     pub fn lost_packets_counter(&self) -> Option<Arc<AtomicU64>> {
         match self {
             Self::Behind(writer) => Some(writer.shared.packets_lost.clone()),
@@ -216,13 +239,22 @@ impl<M: MuxTarget> MuxSink<M> {
         flush: impl FnOnce(&mut Self) -> Result<(), ffmpeg::Error>,
         finalize: impl FnOnce(&mut M, Result<(), ffmpeg::Error>) -> R + Send + 'static,
     ) -> Result<R, StorageStalled> {
+        self.finish_tracking(flush, finalize, None)
+    }
+
+    pub(crate) fn finish_tracking<R: Send + 'static>(
+        &mut self,
+        flush: impl FnOnce(&mut Self) -> Result<(), ffmpeg::Error>,
+        finalize: impl FnOnce(&mut M, Result<(), ffmpeg::Error>) -> R + Send + 'static,
+        pending: Option<&mut Option<PendingFinish<R>>>,
+    ) -> Result<R, StorageStalled> {
         if let Self::Behind(writer) = self {
             writer.begin_finish();
         }
         let flush_result = flush(self);
         match self {
             Self::Direct(target) => Ok(finalize(target, flush_result)),
-            Self::Behind(writer) => writer.finish(flush_result, finalize),
+            Self::Behind(writer) => writer.finish(flush_result, finalize, pending),
             Self::Detached => unreachable!("mux sink detached"),
         }
     }
@@ -262,16 +294,18 @@ impl<M: MuxTarget> PacketSink for MuxSink<M> {
 
     fn write_packet(&mut self, packet: Packet) -> Result<(), ffmpeg::Error> {
         match self {
-            #[cfg(not(windows))]
-            Self::Direct(target) => packet.write_interleaved(target.output_mut()),
-            #[cfg(windows)]
             Self::Direct(target) => {
+                #[cfg(windows)]
                 if let Some(call) = target.storage_call() {
                     call.set(true);
                 }
                 let written = packet.write_interleaved(target.output_mut());
+                #[cfg(windows)]
                 if let Some(call) = target.storage_call() {
                     call.set(false);
+                }
+                if written.is_err() {
+                    target.inline_write_failed();
                 }
                 written
             }
@@ -313,13 +347,58 @@ struct Queue<M> {
     end_of_stream_error: Option<ffmpeg::Error>,
 }
 
+pub(crate) struct PendingFinish<R> {
+    scheduling_delayed: bool,
+    result: mpsc::Receiver<R>,
+    thread: JoinHandle<()>,
+}
+
+impl<R> PendingFinish<R> {
+    pub(crate) fn scheduling_delayed(&self) -> bool {
+        self.scheduling_delayed
+    }
+
+    #[cfg(test)]
+    fn wait_until(self, deadline: Instant) -> Result<R, StorageStalled> {
+        self.wait_while(deadline, || true)
+    }
+
+    pub(crate) fn wait_while(
+        self,
+        deadline: Instant,
+        active: impl Fn() -> bool,
+    ) -> Result<R, StorageStalled> {
+        let remaining = || {
+            let time = deadline.saturating_duration_since(Instant::now());
+            if time.is_zero() || !active() {
+                return Err(StorageStalled);
+            }
+            Ok(time)
+        };
+        let result = loop {
+            match self.result.recv_timeout(remaining()?.min(WAIT_POLL)) {
+                Ok(result) => break result,
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+                Err(mpsc::RecvTimeoutError::Disconnected) => return Err(StorageStalled),
+            }
+        };
+        while !self.thread.is_finished() {
+            std::thread::sleep(remaining()?.min(Duration::from_millis(2)));
+        }
+        self.thread.join().map_err(|_| StorageStalled)?;
+        remaining()?;
+        Ok(result)
+    }
+}
+
 struct Shared<M> {
     queue: Mutex<Queue<M>>,
     changed: Condvar,
     abandoned: AtomicBool,
-    finalize_cancelled: AtomicBool,
+    finalizer_claimed: AtomicBool,
     packets_written: Arc<AtomicU64>,
     packets_lost: Arc<AtomicU64>,
+    on_loss: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     target: Mutex<M>,
 }
 
@@ -339,6 +418,13 @@ impl<M> Shared<M> {
             .wait_timeout(queue, timeout)
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .0
+    }
+
+    fn report_loss(&self) {
+        let report = lock(&self.on_loss).take();
+        if let Some(report) = report {
+            report();
+        }
     }
 
     fn discard_packets(&self, queue: &mut Queue<M>) -> (usize, usize) {
@@ -361,7 +447,7 @@ impl<M> Shared<M> {
 
     fn abandon(&self, queue: &mut Queue<M>) {
         self.abandoned.store(true, Ordering::Release);
-        self.finalize_cancelled.store(true, Ordering::Release);
+        self.finalizer_claimed.store(true, Ordering::Release);
         let queued = queue
             .jobs
             .iter()
@@ -381,6 +467,7 @@ pub(crate) struct WriteBehind<M: MuxTarget> {
     budget: usize,
     label: &'static str,
     limits: FinishLimits,
+    report_unclaimed: Option<Arc<dyn Fn() + Send + Sync>>,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -410,9 +497,10 @@ impl<M: MuxTarget> WriteBehind<M> {
             }),
             changed: Condvar::new(),
             abandoned: AtomicBool::new(false),
-            finalize_cancelled: AtomicBool::new(false),
+            finalizer_claimed: AtomicBool::new(false),
             packets_written: Arc::new(AtomicU64::new(0)),
             packets_lost: Arc::new(AtomicU64::new(0)),
+            on_loss: Mutex::new(None),
             target: Mutex::new(target),
         });
         let spawned = std::thread::Builder::new()
@@ -439,6 +527,7 @@ impl<M: MuxTarget> WriteBehind<M> {
             budget,
             label,
             limits,
+            report_unclaimed: None,
             thread: Some(thread),
         })
     }
@@ -505,6 +594,7 @@ impl<M: MuxTarget> WriteBehind<M> {
         &mut self,
         flush_result: Result<(), ffmpeg::Error>,
         finalize: impl FnOnce(&mut M, Result<(), ffmpeg::Error>) -> R + Send + 'static,
+        pending: Option<&mut Option<PendingFinish<R>>>,
     ) -> Result<R, StorageStalled> {
         let Some(thread) = self.thread.take() else {
             return Err(StorageStalled);
@@ -523,7 +613,9 @@ impl<M: MuxTarget> WriteBehind<M> {
 
         let started = Instant::now();
         let mut truncated = false;
+        let mut scheduling_delayed = false;
         loop {
+            let poll_started = (pending.is_some() && !scheduling_delayed).then(Instant::now);
             match result_rx.recv_timeout(WAIT_POLL) {
                 Ok(result) => {
                     let _ = thread.join();
@@ -531,10 +623,17 @@ impl<M: MuxTarget> WriteBehind<M> {
                 }
                 Err(mpsc::RecvTimeoutError::Disconnected) => {
                     let _ = thread.join();
+                    if let Some(report) = &self.report_unclaimed {
+                        report();
+                    }
                     tracing::error!(writer = self.label, "Output writer exited before finishing");
                     return Err(StorageStalled);
                 }
-                Err(mpsc::RecvTimeoutError::Timeout) => {}
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    if let Some(poll_started) = poll_started {
+                        scheduling_delayed = poll_started.elapsed() >= Duration::from_millis(500);
+                    }
+                }
             }
             let storage_moving = lock(&self.shared.queue)
                 .last_write_completed
@@ -543,6 +642,7 @@ impl<M: MuxTarget> WriteBehind<M> {
                 truncated = true;
                 let (packets, bytes) = self.shared.discard_packets(&mut lock(&self.shared.queue));
                 if packets > 0 {
+                    self.shared.report_loss();
                     tracing::warn!(
                         writer = self.label,
                         discarded_packets = packets,
@@ -552,13 +652,37 @@ impl<M: MuxTarget> WriteBehind<M> {
                 }
             }
             if started.elapsed() >= self.limits.total {
-                self.shared
-                    .finalize_cancelled
-                    .store(true, Ordering::Release);
+                // The writer and the timeout compete for the same finalizer. Only
+                // the writer can have claimed it before this swap.
+                let running = self.shared.finalizer_claimed.swap(true, Ordering::AcqRel);
                 let queue = lock(&self.shared.queue);
+                // The writer can finish while the timed-out receiver waits for the queue.
+                if let Ok(result) = result_rx.try_recv() {
+                    drop(queue);
+                    let _ = thread.join();
+                    return Ok(result);
+                }
+                if running && let Some(pending) = pending {
+                    *pending = Some(PendingFinish {
+                        scheduling_delayed,
+                        result: result_rx,
+                        thread,
+                    });
+                    tracing::warn!(
+                        writer = self.label,
+                        "Output finalization still running at the storage deadline"
+                    );
+                    return Err(StorageStalled);
+                }
+                let queued_bytes = queue.bytes;
+                drop(queue);
+                if !running && let Some(report) = &self.report_unclaimed {
+                    // The writer may already have taken the packet callback but not yet run it.
+                    report();
+                }
                 tracing::error!(
                     writer = self.label,
-                    queued_bytes = queue.bytes,
+                    queued_bytes,
                     "Output storage stalled while finishing; leaving the recording for recovery and writing the buffer once storage recovers"
                 );
                 return Err(StorageStalled);
@@ -581,6 +705,9 @@ impl<M: MuxTarget> Drop for WriteBehind<M> {
         }
         let exited = queue.exited;
         drop(queue);
+        if let Some(report) = &self.report_unclaimed {
+            report();
+        }
         if exited {
             let _ = thread.join();
         }
@@ -639,7 +766,7 @@ fn run_writer<M: MuxTarget>(shared: &Shared<M>, label: &'static str) {
             Job::Finalize(finalize) => {
                 let end_of_stream_error = lock(&shared.queue).end_of_stream_error.take();
                 let mut target = lock(&shared.target);
-                if !shared.finalize_cancelled.load(Ordering::Acquire) {
+                if !shared.finalizer_claimed.swap(true, Ordering::AcqRel) {
                     finalize(&mut target, end_of_stream_error.map_or(Ok(()), Err));
                 }
                 drop(target);
@@ -693,6 +820,9 @@ fn run_writer<M: MuxTarget>(shared: &Shared<M>, label: &'static str) {
         if let Some(Err(error)) = result
             && (error_count == 1 || error_count.is_multiple_of(WRITE_ERROR_LOG_INTERVAL))
         {
+            if error_count == 1 {
+                shared.report_loss();
+            }
             tracing::warn!(
                 writer = label,
                 %error,
@@ -1008,6 +1138,8 @@ mod tests {
             total: Duration::from_secs(2),
         };
         let mut sink = behind(target, 1 << 20, limits);
+        let (tx, rx) = mpsc::channel();
+        sink.on_packet_loss(move || tx.send(()).unwrap());
         for pts in 0..40 {
             sink.write_packet(packet(pts * 1024, 64)).unwrap();
         }
@@ -1026,6 +1158,7 @@ mod tests {
         assert!(in_file < 40, "the tail was discarded");
         assert_eq!(written_packets(&sink), in_file);
         assert_eq!(lost_packets(&sink), 40 - in_file);
+        rx.try_recv().unwrap();
     }
 
     #[test]
@@ -1041,6 +1174,155 @@ mod tests {
         assert_eq!(written_pts(&path).len(), 2);
         assert_eq!(written_packets(&sink), 2);
         assert_eq!(lost_packets(&sink), 1);
+    }
+
+    #[test]
+    fn incomplete_video_warning_precedes_an_unclaimed_timeout() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("out.nut");
+        let mut sink = behind(
+            nut_target(&path),
+            1 << 20,
+            FinishLimits {
+                drain: Duration::from_millis(100),
+                total: Duration::from_millis(300),
+            },
+        );
+        let (tx, rx) = mpsc::channel();
+        let shared = shared(&sink);
+        let check = Arc::downgrade(&shared);
+        sink.on_incomplete_video(move || {
+            let shared = check.upgrade().unwrap();
+            assert!(shared.queue.try_lock().is_ok());
+            tx.send(()).unwrap();
+        });
+        let stalled = lock(&shared.target);
+        sink.write_packet(packet(0, 64)).unwrap();
+        assert_eq!(
+            sink.finish(|_| Ok(()), |_, _| panic!("unclaimed")),
+            Err::<(), _>(StorageStalled)
+        );
+        rx.try_recv().unwrap();
+        drop(stalled);
+        sink.drain();
+        assert_eq!(lost_packets(&sink), 0);
+        assert_eq!(written_packets(&sink), 1);
+    }
+
+    #[test]
+    fn unclaimed_timeout_reports_even_while_the_packet_warning_is_stalled() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("out.nut");
+        let mut sink = behind(
+            nut_target(&path),
+            1 << 20,
+            FinishLimits {
+                drain: Duration::from_millis(100),
+                total: Duration::from_millis(300),
+            },
+        );
+        let first = AtomicBool::new(true);
+        let (started, inside) = mpsc::channel();
+        let (resume, release) = mpsc::channel();
+        let release = Mutex::new(release);
+        let (marked, marker) = mpsc::channel();
+        sink.on_incomplete_video(move || {
+            if first.swap(false, Ordering::AcqRel) {
+                started.send(()).unwrap();
+                lock(&release).recv_timeout(Duration::from_secs(5)).unwrap();
+            }
+            marked.send(()).unwrap();
+        });
+        sink.write_packet(invalid_packet(0)).unwrap();
+        inside.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert_eq!(sink.finish(|_| Ok(()), |_, _| ()), Err(StorageStalled));
+        marker.try_recv().unwrap();
+        resume.send(()).unwrap();
+        marker.recv_timeout(Duration::from_secs(2)).unwrap();
+        sink.drain();
+        assert_eq!(lost_packets(&sink), 1);
+    }
+
+    #[test]
+    fn abandoning_unfinished_video_warns_before_drop_returns() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut sink = behind(
+            nut_target(&directory.path().join("out.nut")),
+            1 << 20,
+            FinishLimits::DEFAULT,
+        );
+        let (tx, rx) = mpsc::channel();
+        sink.on_incomplete_video(move || tx.send(()).unwrap());
+        let shared = shared(&sink);
+        let stalled = lock(&shared.target);
+        sink.write_packet(packet(0, 64)).unwrap();
+        sink.write_packet(packet(1, 64)).unwrap();
+        drop(sink);
+        rx.try_recv().unwrap();
+        assert!(shared.packets_lost.load(Ordering::Relaxed) > 0);
+        drop(stalled);
+    }
+
+    #[test]
+    fn claimed_trailer_delay_alone_never_reports_lost_video() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("out.nut");
+        let mut sink = behind(
+            nut_target(&path),
+            1 << 20,
+            FinishLimits {
+                drain: Duration::from_millis(100),
+                total: Duration::from_millis(300),
+            },
+        );
+        let (tx, rx) = mpsc::channel();
+        sink.on_incomplete_video(move || tx.send(()).unwrap());
+        let (resume, blocked) = mpsc::channel();
+        let mut pending = None;
+        assert_eq!(
+            sink.finish_tracking(
+                |_| Ok(()),
+                move |_, _| {
+                    blocked.recv_timeout(Duration::from_secs(5)).unwrap();
+                },
+                Some(&mut pending)
+            ),
+            Err(StorageStalled)
+        );
+        assert!(rx.try_recv().is_err());
+        resume.send(()).unwrap();
+        pending
+            .unwrap()
+            .wait_until(Instant::now() + Duration::from_secs(2))
+            .unwrap();
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn packet_loss_after_a_stalled_finish_is_still_reported() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("out.nut");
+        let limits = FinishLimits {
+            drain: Duration::from_millis(100),
+            total: Duration::from_millis(300),
+        };
+        let mut sink = behind(nut_target(&path), 1 << 20, limits);
+        let (tx, rx) = mpsc::channel();
+        sink.on_packet_loss(move || tx.send(()).unwrap());
+        let shared = shared(&sink);
+        let stalled = lock(&shared.target);
+        sink.write_packet(invalid_packet(0)).unwrap();
+        sink.write_packet(invalid_packet(1024)).unwrap();
+        assert_eq!(sink.finish(|_| Ok(()), |_, _| ()), Err(StorageStalled));
+        assert!(matches!(rx.try_recv(), Err(mpsc::TryRecvError::Empty)));
+        drop(stalled);
+        rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        sink.drain();
+        assert_eq!(lost_packets(&sink), 2);
+        assert!(matches!(
+            rx.try_recv(),
+            Err(mpsc::TryRecvError::Disconnected)
+        ));
     }
 
     #[test]
@@ -1120,6 +1402,216 @@ mod tests {
         let sink = MuxSink::Direct(nut_target(&directory.path().join("out.nut")));
         assert!(sink.written_packets_counter().is_none());
         assert!(sink.lost_packets_counter().is_none());
+    }
+
+    #[test]
+    fn a_completed_finalizer_wins_when_the_waiter_resumes_after_its_deadline() {
+        let directory = tempfile::tempdir().unwrap();
+        let limits = FinishLimits {
+            drain: WAIT_POLL * 2,
+            total: WAIT_POLL * 4,
+        };
+        let mut sink = behind(
+            nut_target(&directory.path().join("out.nut")),
+            1 << 20,
+            limits,
+        );
+        let shared = shared(&sink);
+        let (entered, finalizing) = mpsc::channel();
+        let (locked, waiting) = mpsc::channel();
+        let blocker = std::thread::spawn(move || {
+            finalizing.recv().unwrap();
+            let _queue = lock(&shared.queue);
+            locked.send(()).unwrap();
+            drop(lock(&shared.target));
+            std::thread::sleep(WAIT_POLL * 3);
+        });
+        let result = sink.finish(
+            |_| Ok(()),
+            move |target, _| {
+                entered.send(()).unwrap();
+                waiting.recv().unwrap();
+                std::thread::sleep(WAIT_POLL * 2);
+                target.output.write_trailer()
+            },
+        );
+        blocker.join().unwrap();
+        assert_eq!(result, Ok(Ok(())));
+    }
+
+    #[test]
+    fn pending_finish_stops_waiting_when_the_owner_leaves() {
+        let (sent, result) = mpsc::channel();
+        let (resume, blocked) = mpsc::channel();
+        let thread = std::thread::spawn(move || {
+            blocked.recv_timeout(Duration::from_secs(5)).unwrap();
+            let _ = sent.send(());
+        });
+        let pending = PendingFinish {
+            result,
+            thread,
+            scheduling_delayed: true,
+        };
+        let checks = std::cell::Cell::new(0);
+        let started = Instant::now();
+        let result = pending.wait_while(started + Duration::from_secs(4), || {
+            checks.set(checks.get() + 1);
+            checks.get() == 1
+        });
+        assert_eq!(result, Err(StorageStalled));
+        assert!(started.elapsed() < Duration::from_secs(1));
+        assert!(checks.get() >= 2);
+        resume.send(()).unwrap();
+    }
+
+    #[test]
+    fn pending_finish_reports_a_panic_after_the_result_was_sent() {
+        let (sent, result) = mpsc::channel();
+        let thread = std::thread::spawn(move || {
+            sent.send(()).unwrap();
+            panic!("simulated writer teardown failure");
+        });
+        let pending = PendingFinish {
+            result,
+            thread,
+            scheduling_delayed: true,
+        };
+        assert_eq!(
+            pending.wait_until(Instant::now() + Duration::from_secs(2)),
+            Err(StorageStalled)
+        );
+    }
+
+    #[test]
+    fn pending_finish_preserves_the_original_flush_error() {
+        let directory = tempfile::tempdir().unwrap();
+        let limits = FinishLimits {
+            drain: Duration::from_millis(100),
+            total: Duration::from_millis(300),
+        };
+        let mut sink = behind(
+            nut_target(&directory.path().join("out.nut")),
+            1 << 20,
+            limits,
+        );
+        let (resume, blocked) = mpsc::channel();
+        let mut pending = None;
+        let result = sink.finish_tracking(
+            |_| Err(ffmpeg::Error::InvalidData),
+            move |_, result| {
+                blocked.recv_timeout(Duration::from_secs(5)).unwrap();
+                result
+            },
+            Some(&mut pending),
+        );
+        assert_eq!(result, Err(StorageStalled));
+        drop(sink);
+        resume.send(()).unwrap();
+        assert_eq!(
+            pending
+                .unwrap()
+                .wait_until(Instant::now() + Duration::from_secs(2)),
+            Ok(Err(ffmpeg::Error::InvalidData))
+        );
+    }
+
+    #[test]
+    fn pending_finish_fails_when_the_original_writer_panics() {
+        let directory = tempfile::tempdir().unwrap();
+        let limits = FinishLimits {
+            drain: Duration::from_millis(100),
+            total: Duration::from_millis(300),
+        };
+        let mut sink = behind(
+            nut_target(&directory.path().join("out.nut")),
+            1 << 20,
+            limits,
+        );
+        let (resume, blocked) = mpsc::channel();
+        let mut pending = None;
+        let result: Result<(), _> = sink.finish_tracking(
+            |_| Ok(()),
+            move |_, _| {
+                blocked.recv_timeout(Duration::from_secs(5)).unwrap();
+                panic!("simulated trailer failure");
+            },
+            Some(&mut pending),
+        );
+        assert_eq!(result, Err(StorageStalled));
+        resume.send(()).unwrap();
+        assert_eq!(
+            pending
+                .unwrap()
+                .wait_until(Instant::now() + Duration::from_secs(2)),
+            Err(StorageStalled)
+        );
+    }
+
+    #[test]
+    fn pending_finish_never_waits_past_a_blocked_writer() {
+        let directory = tempfile::tempdir().unwrap();
+        let limits = FinishLimits {
+            drain: Duration::from_millis(100),
+            total: Duration::from_millis(300),
+        };
+        let mut sink = behind(
+            nut_target(&directory.path().join("out.nut")),
+            1 << 20,
+            limits,
+        );
+        let (resume, blocked) = mpsc::channel();
+        let (done, finished) = mpsc::channel();
+        let mut pending = None;
+        let result = sink.finish_tracking(
+            |_| Ok(()),
+            move |_, _| {
+                blocked.recv_timeout(Duration::from_secs(5)).unwrap();
+                done.send(()).unwrap();
+            },
+            Some(&mut pending),
+        );
+        assert_eq!(result, Err(StorageStalled));
+        let started = Instant::now();
+        assert_eq!(
+            pending
+                .unwrap()
+                .wait_until(started + Duration::from_millis(100)),
+            Err(StorageStalled)
+        );
+        assert!(started.elapsed() < Duration::from_secs(1));
+        assert!(finished.try_recv().is_err());
+        resume.send(()).unwrap();
+        finished.recv_timeout(Duration::from_secs(2)).unwrap();
+    }
+
+    #[test]
+    fn empty_queue_does_not_authorize_an_unstarted_finalizer() {
+        let directory = tempfile::tempdir().unwrap();
+        let limits = FinishLimits {
+            drain: Duration::from_millis(100),
+            total: Duration::from_millis(300),
+        };
+        let mut sink = behind(
+            nut_target(&directory.path().join("out.nut")),
+            1 << 20,
+            limits,
+        );
+        let shared = shared(&sink);
+        let held = lock(&shared.target);
+        let (started, called) = mpsc::channel();
+        let mut pending = None;
+        let result = sink.finish_tracking(
+            |_| Ok(()),
+            move |_, _| started.send(()).unwrap(),
+            Some(&mut pending),
+        );
+        assert_eq!(result, Err(StorageStalled));
+        assert!(pending.is_none());
+        drop(held);
+        assert_eq!(
+            called.recv_timeout(Duration::from_secs(2)),
+            Err(mpsc::RecvTimeoutError::Disconnected)
+        );
     }
 
     #[test]

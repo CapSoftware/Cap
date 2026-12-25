@@ -72,7 +72,6 @@ const GetPlaylistParams = Schema.Struct({
 	),
 	requireComplete: Schema.OptionFromUndefinedOr(Schema.String),
 	earlyPlayback: Schema.OptionFromUndefinedOr(Schema.String),
-	thumbnail: Schema.OptionFromUndefinedOr(Schema.String),
 	fileType: Schema.OptionFromUndefinedOr(Schema.String),
 });
 
@@ -810,10 +809,7 @@ const getPlaylistResponse = (
 				return yield* Effect.fail(new HttpApiError.NotFound());
 			}
 
-			const objects = yield* bucket.listObjects({
-				prefix,
-				maxKeys: urlParams.thumbnail ? 1 : undefined,
-			});
+			const objects = yield* bucket.listObjects({ prefix });
 
 			const streamValidity = streamUrlValidity();
 			const chunksUrls = yield* Effect.all(

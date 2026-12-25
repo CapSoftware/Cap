@@ -215,7 +215,8 @@ async fn effects_preserve_foreground_alpha_and_suppress_background_detail() {
         );
         assert!(
             processor
-                .readback_downsampled(&device, &queue, &input, true)
+                .readback_downsampled(&device, &queue, &input, true, |_| device
+                    .poll(wgpu::PollType::Wait))
                 .is_some()
         );
         assert_eq!(

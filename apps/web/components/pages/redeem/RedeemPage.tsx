@@ -5,7 +5,6 @@ import { Check, Copy, Download, FileDown } from "lucide-react";
 import Link from "next/link";
 import {
 	type FormEvent,
-	type ReactNode,
 	useCallback,
 	useEffect,
 	useId,
@@ -13,26 +12,16 @@ import {
 	useState,
 } from "react";
 import { trackEvent } from "@/app/utils/analytics";
-import { htMono, htSans, htSerif } from "@/components/pages/HomeTwo/fonts";
-import { HeroSky } from "@/components/pages/HomeTwo/HeroSky";
 import {
-	BAND,
-	BODY_TEXT,
 	BTN_PRIMARY,
 	BTN_SECONDARY,
-	CREAM,
-	grainBg,
-	H_HERO,
 	MONO,
-	SHELL,
 } from "@/components/pages/HomeTwo/theme";
 import {
 	claimGift,
 	extractLicenseKey,
 	giftLink,
-	groupLicenseKey,
 	isLicenseKey,
-	LICENSE_KEY_SLOTS,
 	type LicenseDuration,
 	licensesCsv,
 	lookupGift,
@@ -44,6 +33,8 @@ import {
 	redeemIntentFromLocation,
 	retryAfterText,
 } from "@/lib/license-redeem";
+import { fireConfetti } from "./confetti";
+import { CopyButton, GiftShell, NOTE, Panel, useCopied } from "./GiftShell";
 import { LicenseCard } from "./LicenseCard";
 
 type View =
@@ -75,12 +66,8 @@ type View =
 
 const PURCHASE_POLL_DELAYS_MS = [0, 1200, 1800, 2500, 3500, 5000, 7000, 9000];
 
-const CONFETTI_COLORS = ["#8FDCBB", "#8FC1F7", "#F5BE85", "#B9A5F2", "#FFFFFF"];
-
 const FIELD =
 	"h-[52px] w-full rounded-[12px] border border-[#D3DCE6] bg-white px-4 text-[16px] text-[#111111] outline-none transition-[border-color,box-shadow] duration-200 placeholder:text-[rgba(17,17,17,0.38)] hover:border-[#BCC8D6] focus:border-[#111111] focus:shadow-[0_0_0_3px_rgba(17,17,17,0.08)] disabled:opacity-60";
-
-const NOTE = "text-[13.5px] leading-[1.5] text-[rgba(17,17,17,0.55)]";
 
 const refusedMessage = (
 	result: { status: "rate_limited"; retryAfter: number } | { status: string },
@@ -123,70 +110,6 @@ const forgetIntent = () => {
 		window.sessionStorage.removeItem(REDEEM_INTENT_STORAGE_KEY);
 	} catch {}
 };
-
-const useCopied = () => {
-	const [copied, setCopied] = useState<string | null>(null);
-	const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
-	useEffect(
-		() => () => {
-			if (timer.current) clearTimeout(timer.current);
-		},
-		[],
-	);
-	const copy = useCallback(async (id: string, text: string) => {
-		try {
-			await navigator.clipboard.writeText(text);
-		} catch {
-			return;
-		}
-		setCopied(id);
-		if (timer.current) clearTimeout(timer.current);
-		timer.current = setTimeout(() => setCopied(null), 1800);
-	}, []);
-	return { copied, copy };
-};
-
-const CopyButton = ({
-	label,
-	copiedLabel = "Copied",
-	active,
-	onClick,
-}: {
-	label: string;
-	copiedLabel?: string;
-	active: boolean;
-	onClick: () => void;
-}) => (
-	<button
-		type="button"
-		onClick={onClick}
-		className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-[9px] border border-[#D3DCE6] bg-white px-3 text-[13.5px] font-medium text-[#111111] transition-colors duration-200 hover:bg-[#EDF1F6] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#111111] focus-visible:ring-offset-2"
-	>
-		{active ? (
-			<Check className="size-3.5 text-[#3F9974]" strokeWidth={2.5} />
-		) : (
-			<Copy className="size-3.5" strokeWidth={2} />
-		)}
-		<span aria-live="polite">{active ? copiedLabel : label}</span>
-	</button>
-);
-
-const Panel = ({
-	children,
-	className,
-}: {
-	children: ReactNode;
-	className?: string;
-}) => (
-	<div
-		className={classNames(
-			"rounded-[22px] bg-white p-5 shadow-[0_0_0_1px_rgba(17,17,17,0.06),0_24px_48px_-32px_rgba(17,17,17,0.28)] sm:p-7",
-			className,
-		)}
-	>
-		{children}
-	</div>
-);
 
 const ACTIVATE_STEPS = [
 	"Download Cap and open it.",
@@ -242,12 +165,10 @@ const KeyRow = ({
 			<span
 				className={classNames(
 					MONO,
-					"grid w-fit grid-cols-3 gap-x-[0.8em] gap-y-1 text-[13.5px] leading-none text-[#111111] sm:text-[14.5px]",
+					"block select-all break-all text-[13px] leading-[1.35] text-[#111111]",
 				)}
 			>
-				{LICENSE_KEY_SLOTS.map((slot, index) => (
-					<span key={slot}>{groupLicenseKey(licenseKey)[index]}</span>
-				))}
+				{licenseKey}
 			</span>
 		</span>
 		<CopyButton label="Copy key" active={copied} onClick={onCopy} />
@@ -394,17 +315,10 @@ const BulkLicenses = ({
 								<span
 									className={classNames(
 										MONO,
-										"min-w-0 flex-1 truncate whitespace-nowrap text-[11.5px] text-[#111111] min-[420px]:text-[12.5px] sm:text-[13.5px]",
+										"min-w-0 flex-1 select-all truncate whitespace-nowrap text-[11.5px] text-[#111111] min-[420px]:text-[12.5px] sm:text-[13.5px]",
 									)}
 								>
-									{groupLicenseKey(license.licenseKey).map((group, index) => (
-										<span
-											key={LICENSE_KEY_SLOTS[index]}
-											className={index ? "ml-[0.3em] sm:ml-[0.7em]" : undefined}
-										>
-											{group}
-										</span>
-									))}
+									{license.licenseKey}
 								</span>
 								<RowCopyButton
 									label={gift ? "Copy link" : "Copy"}
@@ -430,33 +344,6 @@ const BulkLicenses = ({
 			</ul>
 		</>
 	);
-};
-
-const fireConfetti = async (card: HTMLElement | null) => {
-	if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
-	const { default: confetti } = await import("canvas-confetti");
-	const rect = card?.getBoundingClientRect();
-	const origin = rect
-		? {
-				x: (rect.left + rect.width / 2) / window.innerWidth,
-				y: (rect.top + rect.height / 2) / window.innerHeight,
-			}
-		: { x: 0.5, y: 0.4 };
-	const burst = {
-		origin,
-		colors: CONFETTI_COLORS,
-		disableForReducedMotion: true,
-		scalar: 0.9,
-		ticks: 170,
-	};
-	confetti({ ...burst, particleCount: 60, spread: 70, startVelocity: 36 });
-	confetti({
-		...burst,
-		particleCount: 40,
-		spread: 120,
-		startVelocity: 24,
-		decay: 0.92,
-	});
 };
 
 export const RedeemPage = ({ licenseApiUrl }: { licenseApiUrl: string }) => {
@@ -1089,63 +976,17 @@ export const RedeemPage = ({ licenseApiUrl }: { licenseApiUrl: string }) => {
 	})();
 
 	return (
-		<div
-			data-header-flat
-			className={`overflow-x-clip ${htSans.className} ${htSans.variable} ${htSerif.variable} ${htMono.variable} text-[#111111]`}
-			style={grainBg(SHELL)}
-		>
-			<div className="px-2.5 pb-2.5 pt-[68px] sm:px-4 sm:pb-4 lg:pt-[76px]">
-				<div
-					className="rounded-[24px] shadow-[0_0_0_1px_rgba(17,17,17,0.045)]"
-					style={grainBg(CREAM)}
-				>
-					<div
-						className="rounded-[24px] rounded-b-[28px]"
-						style={grainBg(BAND)}
-					>
-						<section className="relative px-5 pb-[168px] pt-12 sm:pb-[196px] sm:pt-14 lg:pt-[60px]">
-							<HeroSky className="rounded-[24px] rounded-b-[28px]" />
-							<div
-								data-rd-boot
-								className="relative mx-auto flex min-h-[148px] max-w-[720px] flex-col items-center text-center sm:min-h-[168px]"
-								aria-live="polite"
-							>
-								<h1
-									className={`${H_HERO} text-balance text-[clamp(38px,5.4vw,68px)]`}
-								>
-									{heading.title}
-								</h1>
-								<p
-									className={`${BODY_TEXT} mt-5 max-w-[520px] text-balance text-[16.5px] leading-[1.5] text-[rgba(17,17,17,0.78)] sm:text-[18.5px]`}
-								>
-									{heading.body}
-								</p>
-								<span
-									data-header-sentinel
-									aria-hidden="true"
-									className="pointer-events-none absolute bottom-0 left-0 size-px"
-								/>
-							</div>
-						</section>
-					</div>
-
-					<section className="relative -mt-[132px] px-4 pb-20 sm:-mt-[156px] sm:px-5 lg:pb-28">
-						<div
-							className={classNames(
-								"mx-auto",
-								count > 1 ? "max-w-[600px]" : "max-w-[440px]",
-							)}
-						>
-							<div ref={cardRef} className="mx-auto max-w-[440px]">
-								<LicenseCard {...card} />
-							</div>
-							<div data-rd-boot className="mt-8 sm:mt-10">
-								{panel}
-							</div>
-						</div>
-					</section>
+		<GiftShell
+			title={heading.title}
+			body={heading.body}
+			wide={count > 1}
+			card={
+				<div ref={cardRef}>
+					<LicenseCard {...card} />
 				</div>
-			</div>
-		</div>
+			}
+		>
+			{panel}
+		</GiftShell>
 	);
 };

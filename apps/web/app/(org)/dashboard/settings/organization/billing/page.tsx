@@ -1,4 +1,4 @@
-import { buildEnv } from "@cap/env";
+import { buildEnv, serverEnv } from "@cap/env";
 import { redirect } from "next/navigation";
 import { Suspense } from "react";
 import { AddOnsSummary } from "../components/AddOnsSummary";
@@ -29,6 +29,8 @@ export default async function BillingPage({
 
 	return (
 		<BillingContent
+			cancelFlow={serverEnv().CAP_CANCEL_FLOW}
+			pauseReminders={serverEnv().CAP_PAUSE_REMINDER_EMAILS}
 			addOns={
 				<Suspense fallback={<AddOnsSummary />}>
 					<AddOnsStatus />

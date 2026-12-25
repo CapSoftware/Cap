@@ -87,6 +87,7 @@ const video = (
 	externalUserId: null,
 	duration: state === "ready" ? 12 : null,
 	createdAt: new Date(),
+	test: false,
 	state,
 	...overrides,
 });

@@ -77,7 +77,9 @@ describe("the Get Started guide", () => {
 			Array(4).fill("https://cap.so/api/developer/mcp"),
 		);
 		const keys = content.match(/\bc(?:sk|pk|ut)_[A-Za-z0-9._-]+/g) ?? [];
-		expect(keys.every((key) => key === "csk_your_secret_key")).toBe(true);
+		expect(
+			keys.every((key) => key === "csk_your_secret_key" || key === "csk_test_"),
+		).toBe(true);
 	});
 
 	it("paces its status checks under the secret key's limit", () => {

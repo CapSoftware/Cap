@@ -7,7 +7,7 @@ use std::{
 };
 
 use cap_meetings::{
-    library::{DocKind, DocMeta},
+    library::{DocKind, DocMeta, Folder},
     settings::{Language, Microphone},
     templates::{self, Template},
 };
@@ -25,7 +25,7 @@ use super::{
     ask::{self as ask_panel, AnswerLinks, AskEvent, AskPanel, LiveLine},
     bar::{BarEvent, RecordingBar},
     cap_ai::{self as ai_note, CardKind, NoteState, Placeholder},
-    commands, export, format,
+    commands, evidence, export, format,
     menu::{self, Entry, OpenMenu},
     store::{self, DocStore, StoreEvent},
     style::{self, COLUMN_WIDTH, DOCK_WIDTH, Palette, TOOLBAR_HEIGHT, column_padding},
@@ -45,8 +45,13 @@ use crate::{
     ui::{TextInput, TextInputEvent, TextInputState},
 };
 
+mod share;
+use crate::meetings::share::ShareOp;
+
 const SAVE_DEBOUNCE: Duration = Duration::from_millis(800);
 const SAVE_MAX_WAIT: Duration = Duration::from_secs(3);
+/// Recent "Same person as" summary changes kept for their undo.
+const MERGES_KEPT: usize = 8;
 const TITLE_DEBOUNCE: Duration = Duration::from_millis(600);
 const CONSENT_FOR: Duration = Duration::from_secs(8);
 const SIDEBAR_SPAN: f32 = style::SIDEBAR_WIDTH + 1.;
@@ -71,9 +76,13 @@ const DOCK_BOTTOM: f32 = 16.;
 const DOCK_BAR: f32 = 46.;
 const DOCK_GAP: f32 = 8.;
 const DOCK_LINE: f32 = 30.;
+const CAPTION_GAP: f32 = 14.;
 /// Longest the page waits for notes that should be starting after Stop.
 const AWAIT_NOTES_FOR: Duration = Duration::from_secs(8);
-const QUIET_RETRY_AFTER: Duration = Duration::from_secs(3);
+
+pub(super) fn captions_bottom(stacked: f32) -> f32 {
+    DOCK_BOTTOM + DOCK_BAR + stacked + CAPTION_GAP
+}
 
 fn in_column(width: f32, child: AnyElement) -> AnyElement {
     div()
@@ -125,11 +134,18 @@ enum PaneAction {
     Restore,
     DeleteForever,
     Folder(Option<String>),
+    NewFolder,
     Template(String),
     Regenerate,
     RegenerateWith(String),
     Microphone(Option<String>),
     Language(String),
+    ShareCopy,
+    ShareOpen,
+    ShareUpdate,
+    ShareMyNotes(bool),
+    ShareTranscript(bool),
+    ShareStop,
 }
 
 enum Popover {
@@ -267,7 +283,9 @@ pub struct Pane {
     pub doc: Option<DocMeta>,
     pub view: View,
     pub panel_open: bool,
-    load: Option<Task<()>>,
+    notes_load: Option<Task<()>>,
+    enhanced_load: Option<Task<()>>,
+    enhanced_epoch: u64,
     pub switch_started: Option<Instant>,
     pub last_switch_ms: Option<f64>,
     auto_title: Option<String>,
@@ -278,6 +296,7 @@ pub struct Pane {
     /// The person typed in the title since it was last set or saved; only
     /// then does leaving the field save it.
     title_dirty: bool,
+    new_note_edits: Option<u64>,
     pub notes: Entity<NotesEditor>,
     notes_save: SaveState,
     pub enhanced: Entity<NotesEditor>,
@@ -292,12 +311,13 @@ pub struct Pane {
     title_landed: u64,
     /// Summary changes that were speaker renames, not the person's edits.
     rename_echo: u32,
+    /// The summary before and after each recent "Same person as" renamed
+    /// someone in it, so that merge's undo puts back only its own change.
+    summary_merges: Vec<(u64, Document, Document)>,
     /// Notes are about to be written for the meeting that just stopped:
     /// the page shows the writing state before the request even starts.
     /// The task clears it if nothing starts.
     awaiting: Option<Task<()>>,
-    /// Failed notes are retried once, quietly, before saying so.
-    auto_retried: bool,
     stopped: Option<String>,
     generation: Option<Task<Result<(), NotesError>>>,
     gen_error: Option<NotesError>,
@@ -324,13 +344,13 @@ pub struct Pane {
     /// aside so it never rides up over the page.
     ask_open: bool,
     typed_at: Option<Instant>,
-    write_after_sign_in: bool,
+    pub(super) write_after_sign_in: bool,
     too_short: bool,
     notes_placeholder: &'static str,
     /// The note and its transcript in one scroll (a finished meeting).
     page_mode: bool,
     /// Where each sourced point of the summary came from, by mark key.
-    links: Rc<Vec<Vec<String>>>,
+    links: Vec<PointLink>,
     links_key: u64,
     links_task: Option<Task<()>>,
     relink_task: Option<Task<()>>,
@@ -349,6 +369,16 @@ pub struct Pane {
     /// The page's header as its own view, so a key typed in the summary
     /// below does not rebuild it (made when the page first shows).
     header_view: Option<Entity<HeaderView>>,
+    share: crate::meetings::share::ShareState,
+    share_asking: Option<(String, Task<()>)>,
+    share_changed: (bool, bool),
+    share_check: Option<Task<()>>,
+    share_check_transcript: bool,
+    share_retry_at: Option<Instant>,
+    share_after_sign_in: Option<(String, ShareOp)>,
+    /// The note whose share was sent right after a sign-in.
+    share_signed_in: Option<String>,
+    share_anchor: Rc<Cell<Option<Point<Pixels>>>>,
     #[cfg(debug_assertions)]
     debug_stream_text: String,
     _subscriptions: Vec<Subscription>,
@@ -384,7 +414,9 @@ pub(crate) fn summary_preview(doc: &Document) -> Option<String> {
 /// A summary point linked to the lines it came from.
 pub(super) struct PointLink {
     pub(super) block: usize,
-    pub(super) text_len: usize,
+    pub(super) text: String,
+    range: std::ops::Range<usize>,
+    excerpt: Option<evidence::Excerpt>,
     pub(super) start_ms: u64,
     pub(super) ids: Vec<String>,
 }
@@ -392,8 +424,9 @@ pub(super) struct PointLink {
 /// Link each point of the summary to its transcript lines. Off the main
 /// thread; pure.
 pub(super) fn link_points(
-    points: Vec<(usize, usize, String)>,
+    points: Vec<(usize, String)>,
     turns: Vec<(String, String, u64, String)>,
+    audio: Option<(&[evidence::Passage], &[super::player::Part])>,
 ) -> Vec<PointLink> {
     use cap_meetings::sources::{SourceTurn, Tuning, link};
     let source: Vec<SourceTurn<'_>> = turns
@@ -403,18 +436,45 @@ pub(super) fn link_points(
             speaker: label,
         })
         .collect();
-    let texts: Vec<&str> = points.iter().map(|(_, _, t)| t.as_str()).collect();
+    let texts: Vec<&str> = points.iter().map(|(_, t)| t.as_str()).collect();
+    let mut excerpts = audio
+        .map(|(passages, parts)| evidence::matches(&texts, passages, parts))
+        .into_iter()
+        .flatten();
     link(&texts, &source, Tuning::default())
         .into_iter()
         .zip(points)
-        .filter_map(|(found, (block, text_len, _))| {
+        .filter_map(|(found, (block, text))| {
+            if let Some(hit) = excerpts.next().flatten() {
+                return Some(PointLink {
+                    block,
+                    text,
+                    range: hit.range,
+                    start_ms: hit.start_ms,
+                    ids: hit.ids,
+                    excerpt: Some(hit.excerpt),
+                });
+            }
             let found = found?;
+            let said = &turns[found.turn..found.turn + found.span];
+            if !evidence::consistent(
+                &text,
+                &said
+                    .iter()
+                    .map(|t| t.0.as_str())
+                    .collect::<Vec<_>>()
+                    .join(" "),
+            ) {
+                return None;
+            }
             let ids = (found.turn..found.turn + found.span)
                 .filter_map(|t| turns.get(t).map(|turn| turn.3.clone()))
                 .collect();
             Some(PointLink {
                 block,
-                text_len,
+                range: 0..text.len(),
+                text,
+                excerpt: None,
                 start_ms: turns[found.turn].2,
                 ids,
             })
@@ -479,7 +539,7 @@ impl Pane {
             cx.subscribe_in(&title, window, Self::on_title_event),
             // The summary shows everyone the transcript names as pills.
             cx.observe(&transcript, |this, transcript, cx| {
-                let people = transcript.read(cx).people();
+                let people = transcript.read(cx).summary_people();
                 this.enhanced.update(cx, |e, cx| e.set_people(people, cx));
                 if this.page_mode {
                     this.sync_links(cx);
@@ -523,6 +583,7 @@ impl Pane {
                             StartSource::Into {
                                 doc_id: id,
                                 event_id: event_id.clone(),
+                                new_plain_note: this.new_plain_note(cx),
                             },
                             cx,
                         );
@@ -566,6 +627,9 @@ impl Pane {
                 AskEvent::CloseSheet => this.set_ask_sheet(false, cx),
                 AskEvent::Room => cx.notify(),
             }),
+            cx.on_release(|this: &mut Self, cx| {
+                this.drop_generation(false, cx);
+            }),
         ];
         if let Some(meetings) = Meetings::try_global(cx) {
             subscriptions.push(cx.subscribe_in(&meetings, window, Self::on_meeting_event));
@@ -579,6 +643,15 @@ impl Pane {
         if let Some(cap_ai) = CapAi::global(cx) {
             subscriptions.push(cx.subscribe(&cap_ai, Self::on_cap_ai_event));
         }
+        if let Some(sign_in) = crate::sign_in::SignIn::try_global(cx) {
+            subscriptions.push(cx.subscribe(&sign_in, |this, _, event, cx| {
+                this.on_sign_in(event, cx)
+            }));
+        }
+        let sharing = crate::meetings::share::Sharing::global(cx);
+        subscriptions.push(cx.subscribe(&sharing, |this, _, event, cx| {
+            this.on_sharing(event, cx)
+        }));
         let mut this = Self {
             store,
             root,
@@ -588,13 +661,16 @@ impl Pane {
             doc: None,
             view: View::Mine,
             panel_open: false,
-            load: None,
+            notes_load: None,
+            enhanced_load: None,
+            enhanced_epoch: 0,
             switch_started: None,
             last_switch_ms: None,
             auto_title: None,
             title,
             title_task: None,
             title_dirty: false,
+            new_note_edits: None,
             settle_after_drain: false,
             notes,
             notes_save: SaveState::default(),
@@ -607,8 +683,8 @@ impl Pane {
             writing_shown: false,
             title_landed: 0,
             rename_echo: 0,
+            summary_merges: Vec::new(),
             awaiting: None,
-            auto_retried: false,
             stopped: None,
             generation: None,
             gen_error: None,
@@ -637,7 +713,7 @@ impl Pane {
             too_short: false,
             notes_placeholder: tr::documents::editor::placeholder(),
             page_mode: false,
-            links: Rc::new(Vec::new()),
+            links: Vec::new(),
             links_key: 0,
             links_task: None,
             relink_task: None,
@@ -649,6 +725,15 @@ impl Pane {
             page_width: 800.,
             banner_height: Rc::new(Cell::new(0.)),
             header_view: None,
+            share: Default::default(),
+            share_asking: None,
+            share_changed: (false, false),
+            share_check: None,
+            share_check_transcript: false,
+            share_retry_at: None,
+            share_after_sign_in: None,
+            share_signed_in: None,
+            share_anchor: Rc::new(Cell::new(None)),
             #[cfg(debug_assertions)]
             debug_stream_text: String::new(),
             _subscriptions: subscriptions,
@@ -709,6 +794,15 @@ impl Pane {
         self.doc.as_ref().map(|d| d.id.clone())
     }
 
+    pub(super) fn new_plain_note(&self, cx: &App) -> bool {
+        self.new_note_edits == Some(self.notes_save.edits)
+            && self.notes_save.loaded
+            && self.notes_save.dirty_since.is_none()
+            && !self.title_dirty
+            && self.title.read(cx).text().is_empty()
+            && self.notes.read(cx).document().to_markdown().is_empty()
+    }
+
     fn is_meeting(&self) -> bool {
         self.doc
             .as_ref()
@@ -731,7 +825,16 @@ impl Pane {
         cx: &mut Context<Self>,
     ) {
         match event {
-            StoreEvent::Opened(id) => self.open(id.clone(), window, cx),
+            StoreEvent::Opened(id) => {
+                self.new_note_edits = None;
+                self.open(id.clone(), window, cx);
+            }
+            StoreEvent::Created(id)
+                if Some(id) == self.doc_id().as_ref()
+                    && self.store.read(cx).new_plain_note.as_ref() == Some(id) =>
+            {
+                self.new_note_edits = Some(self.notes_save.edits);
+            }
             StoreEvent::MetaChanged(id) if Some(id) == self.doc_id().as_ref() => {
                 self.refresh_meta(window, cx)
             }
@@ -753,6 +856,9 @@ impl Pane {
         let Some(mut meta) = self.store.read(cx).get(&id).cloned() else {
             return;
         };
+        if self.new_note_edits.is_some() && self.doc.as_ref() != Some(&meta) {
+            self.new_note_edits = None;
+        }
         let had_enhanced = self
             .doc
             .as_ref()
@@ -782,6 +888,8 @@ impl Pane {
         if has_enhanced_now && !had_enhanced && !self.streaming {
             self.settle_enhanced(cx);
         }
+        self.sync_share();
+        self.check_share(false, share::CHECK_AFTER, cx);
         self.sync_bar(cx);
         cx.notify();
     }
@@ -812,28 +920,45 @@ impl Pane {
 
     fn open(&mut self, id: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         self.switch_started = Some(Instant::now());
+        self.links.clear();
+        self.links_task = None;
+        self.relink_task = None;
+        self.links_key = 0;
+        self.enhanced
+            .update(cx, |e, cx| e.set_sources(Vec::new(), cx));
         self.loaded_id = None;
+        self.notes_load = None;
+        self.enhanced_load = None;
+        self.enhanced_epoch = self.enhanced_epoch.wrapping_add(1);
         self.flush_saves(cx);
         self.commit_title(cx);
         if self.doc.as_ref().map(|d| &d.id) != id.as_ref() {
+            self.write_after_sign_in = false;
             self.tidy_left_note(cx);
         }
         self.menu = None;
         self.popover = None;
         self.mention = None;
-        self.generation = None;
+        self.drop_generation(false, cx);
         self.gen_error = None;
         self.streaming = false;
         self.settle_after_drain = false;
         self.stream_offset = 0;
         self.awaiting = None;
-        self.auto_retried = false;
         self.stopped = None;
         self.enhanced_loaded = false;
         self.enhanced_edited = false;
         self.panel_open = false;
         let meta = id.and_then(|id| self.store.read(cx).get(&id).cloned());
         self.doc = meta.clone();
+        self.share = meta
+            .as_ref()
+            .map(crate::meetings::share::ShareState::of)
+            .unwrap_or_default();
+        self.share_changed = (false, false);
+        self.share_check = None;
+        self.share_check_transcript = false;
+        self.share_after_sign_in = None;
         let Some(meta) = meta else {
             self.transcript.update(cx, |t, cx| t.set_doc(None, cx));
             self.bar.update(cx, |b, cx| b.set_doc(None, false, cx));
@@ -932,8 +1057,9 @@ impl Pane {
         let started = self.switch_started;
         // The saves just flushed may be this note's own edits (left and
         // opened again): read it back only once they have landed.
+        let enhanced_epoch = self.enhanced_epoch;
         let saved = writer::run(|| ());
-        self.load = Some(cx.spawn(async move |this, cx| {
+        self.notes_load = Some(cx.spawn(async move |this, cx| {
             saved.await;
             let doc_id = id.clone();
             let (notes, enhanced) = cx
@@ -964,7 +1090,7 @@ impl Pane {
                         });
                     }
                 }
-                if want_enhanced {
+                if want_enhanced && !this.streaming && this.enhanced_epoch == enhanced_epoch {
                     match enhanced {
                         Ok(document) => {
                             if let Some(document) = document {
@@ -1002,6 +1128,7 @@ impl Pane {
         if std::mem::take(&mut self.focus_body_on_load) {
             self.focus_body(window, cx);
         }
+        self.check_share(true, Duration::ZERO, cx);
         self.sync_bar(cx);
         cx.notify();
     }
@@ -1021,10 +1148,11 @@ impl Pane {
         let (Some(id), Some(library)) = (self.doc_id(), self.library(cx)) else {
             return;
         };
+        self.enhanced_epoch = self.enhanced_epoch.wrapping_add(1);
         // Read-only and never saved until the saved summary is back.
         self.enhanced_save.loaded = false;
         self.enhanced.update(cx, |e, cx| e.set_read_only(true, cx));
-        self.load = Some(cx.spawn(async move |this, cx| {
+        self.enhanced_load = Some(cx.spawn(async move |this, cx| {
             let doc_id = id.clone();
             let document = cx
                 .background_executor()
@@ -1083,6 +1211,39 @@ impl Pane {
         }
     }
 
+    pub(super) fn merge_in_summary(
+        &mut self,
+        merge: u64,
+        from: &str,
+        to: &str,
+        cx: &mut Context<Self>,
+    ) {
+        let before = self.enhanced.read(cx).document().clone();
+        self.rename_in_summary(from, to, cx);
+        let after = self.enhanced.read(cx).document().clone();
+        if before != after {
+            self.summary_merges.push((merge, before, after));
+            let excess = self.summary_merges.len().saturating_sub(MERGES_KEPT);
+            self.summary_merges.drain(..excess);
+        }
+    }
+
+    /// A merge was undone: the summary goes back to how it was before that
+    /// merge, unless it changed since, when it is left as it is. Undoing by
+    /// a reverse rename would also rename the speaker's own earlier mentions.
+    pub(super) fn undo_merge_in_summary(&mut self, merge: u64, cx: &mut Context<Self>) {
+        let Some(index) = self.summary_merges.iter().position(|(m, _, _)| *m == merge) else {
+            return;
+        };
+        let (_, before, after) = self.summary_merges.remove(index);
+        if self.streaming || self.is_trashed() || *self.enhanced.read(cx).document() != after {
+            return;
+        }
+        self.rename_echo += 1;
+        self.enhanced
+            .update(cx, |e, cx| e.apply(|ed| ed.restore_blocks(&before), cx));
+    }
+
     /// After the last word: read the saved notes and only swap them in if
     /// they differ from what was streamed. Swapping rebuilds the page's
     /// layout and scroll, which is the flash people saw when notes landed.
@@ -1096,8 +1257,9 @@ impl Pane {
         let (Some(id), Some(library)) = (self.doc_id(), self.library(cx)) else {
             return;
         };
+        self.enhanced_epoch = self.enhanced_epoch.wrapping_add(1);
         let edits = self.enhanced_save.edits;
-        self.load = Some(cx.spawn(async move |this, cx| {
+        self.enhanced_load = Some(cx.spawn(async move |this, cx| {
             let doc_id = id.clone();
             let document = cx
                 .background_executor()
@@ -1116,6 +1278,7 @@ impl Pane {
                 let Some(document) = document else {
                     return;
                 };
+                let trashed = this.is_trashed();
                 if this.enhanced_save.edits != edits {
                     // Edited since: what is on screen is the page now.
                     this.enhanced_loaded = true;
@@ -1125,6 +1288,9 @@ impl Pane {
                 } else {
                     this.set_enhanced(document, cx);
                 }
+                this.enhanced_save.loaded = true;
+                this.enhanced
+                    .update(cx, |e, cx| e.set_read_only(trashed, cx));
                 this.sync_preview(cx);
                 this.sync_bar(cx);
                 cx.notify();
@@ -1466,6 +1632,7 @@ impl Pane {
     ) {
         match event {
             TextInputEvent::Changed => {
+                self.new_note_edits = None;
                 self.title_dirty = true;
                 self.title_task = Some(cx.spawn(async move |this, cx| {
                     cx.background_executor().timer(TITLE_DEBOUNCE).await;
@@ -1530,7 +1697,9 @@ impl Pane {
             LeaveAction::Delete => self
                 .store
                 .update(cx, |store, cx| store.delete_permanently(vec![id], cx)),
-            LeaveAction::Trash => self.store.update(cx, |store, cx| store.trash(vec![id], cx)),
+            LeaveAction::Trash => self
+                .store
+                .update(cx, |store, cx| store.trash_empty_meeting(id, cx)),
         }
     }
 
@@ -1672,6 +1841,7 @@ impl Pane {
             .items_center()
             .justify_end()
             .on_mouse_down(MouseButton::Left, |_, window, _| window.start_window_move())
+            .children(self.render_share(cx))
             .when(self.doc.is_some(), |el| {
                 el.child(
                     style::icon_button(
@@ -1892,7 +2062,12 @@ impl Pane {
     /// The latest lines while recording, just above the bar, so the call
     /// can be followed without opening the transcript. The newest line is
     /// full strength; the one before it steps back.
-    fn render_captions(&self, width: f32, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn render_captions(
+        &self,
+        width: f32,
+        stacked: f32,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         let lines = self.transcript.read(cx).latest(2);
         if lines.is_empty() {
             return None;
@@ -1963,7 +2138,7 @@ impl Pane {
                 .absolute()
                 .left_0()
                 .right_0()
-                .bottom(px(16. + 46. + 14.))
+                .bottom(px(captions_bottom(stacked)))
                 .px(px(pad))
                 .flex()
                 .justify_center()
@@ -2100,7 +2275,7 @@ impl Pane {
     }
 
     /// The summary's points that can carry a source, as the linker sees them.
-    fn summary_points(&self, cx: &App) -> Vec<(usize, usize, String)> {
+    fn summary_points(&self, cx: &App) -> Vec<(usize, String)> {
         self.enhanced
             .read(cx)
             .document()
@@ -2119,7 +2294,7 @@ impl Pane {
                             | cap_notes::BlockKind::Quote
                     )
             })
-            .map(|(i, b)| (i, b.text.len(), b.text.clone()))
+            .map(|(i, b)| (i, b.text.clone()))
             .collect()
     }
 
@@ -2131,9 +2306,10 @@ impl Pane {
         } else {
             Vec::new()
         };
-        let revision = self.transcript.read(cx).rows_revision();
+        let revision = self.transcript.read(cx).source_revision();
         let mut hasher = DefaultHasher::new();
         on.hash(&mut hasher);
+        self.loaded_id.hash(&mut hasher);
         revision.hash(&mut hasher);
         points.hash(&mut hasher);
         let key = hasher.finish();
@@ -2141,15 +2317,22 @@ impl Pane {
             return;
         }
         self.links_key = key;
+        self.links.clear();
+        self.links_task = None;
+        self.enhanced
+            .update(cx, |e, cx| e.set_sources(Vec::new(), cx));
         if points.is_empty() {
-            self.links = Rc::new(Vec::new());
-            self.links_task = None;
-            self.enhanced
-                .update(cx, |e, cx| e.set_sources(Vec::new(), cx));
             return;
         }
-        let turns = self.transcript.read(cx).turns();
-        let task = cx.background_spawn(async move { link_points(points, turns) });
+        let transcript = self.transcript.read(cx);
+        let turns = transcript.turns();
+        let audio = transcript.source_audio();
+        let task = cx.background_spawn(async move {
+            let sources = audio
+                .as_ref()
+                .map(|(passages, parts)| (passages.as_slice(), parts.as_slice()));
+            link_points(points, turns, sources)
+        });
         self.links_task = Some(cx.spawn(async move |this, cx| {
             let found = task.await;
             this.update(cx, |this, cx| {
@@ -2161,12 +2344,14 @@ impl Pane {
                     .enumerate()
                     .map(|(i, l)| SourceMark {
                         block: l.block,
-                        text_len: l.text_len,
+                        text: l.text.clone().into(),
+                        range: l.range.clone(),
+                        playable: l.excerpt.is_some(),
                         label: cap_meetings::transcript::format_timestamp(l.start_ms).into(),
                         key: i as u64,
                     })
                     .collect();
-                this.links = Rc::new(found.into_iter().map(|l| l.ids).collect());
+                this.links = found;
                 this.enhanced.update(cx, |e, cx| e.set_sources(marks, cx));
             })
             .ok();
@@ -2179,14 +2364,10 @@ impl Pane {
             return;
         };
         let sentences = ask_panel::answer_sentences(&answer);
-        let points: Vec<(usize, usize, String)> = sentences
-            .into_iter()
-            .enumerate()
-            .map(|(i, s)| (i, s.len(), s))
-            .collect();
+        let points: Vec<_> = sentences.into_iter().enumerate().collect();
         let count = points.len();
         let turns = self.transcript.read(cx).turns();
-        let task = cx.background_spawn(async move { link_points(points, turns) });
+        let task = cx.background_spawn(async move { link_points(points, turns, None) });
         let ask = self.ask.downgrade();
         if self.answer_tasks.len() >= 4 {
             drop(self.answer_tasks.remove(0));
@@ -2307,13 +2488,19 @@ impl Pane {
             NotesEvent::SelectionChanged => {}
             NotesEvent::SourceHovered(key) => {
                 let ids = key
-                    .and_then(|k| self.links.get(k as usize).cloned())
+                    .and_then(|k| self.links.get(k as usize).map(|l| l.ids.clone()))
                     .unwrap_or_default();
                 self.transcript.update(cx, |t, cx| t.light(&ids, cx));
             }
             NotesEvent::SourceClicked(key) => {
-                if let Some(ids) = self.links.get(*key as usize).cloned() {
-                    self.reveal_lines(ids, cx);
+                if let Some(link) = self.links.get(*key as usize) {
+                    self.reveal_lines(link.ids.clone(), cx);
+                }
+            }
+            NotesEvent::SourcePlay(key) => {
+                if let Some(excerpt) = self.links.get(*key as usize).and_then(|l| l.excerpt) {
+                    self.transcript
+                        .update(cx, |t, cx| t.play_excerpt(excerpt, cx));
                 }
             }
             NotesEvent::PersonClicked { name, at } => {
@@ -2380,6 +2567,7 @@ impl Pane {
                 tracing::warn!(%error, "could not save the notes");
             }
         });
+        self.check_share(false, share::CHECK_AFTER, cx);
     }
 
     pub fn flush_saves(&mut self, cx: &mut Context<Self>) {
@@ -2397,6 +2585,7 @@ impl Pane {
     pub fn closing(&mut self, cx: &mut Context<Self>) {
         self.commit_title(cx);
         self.flush_saves(cx);
+        self.drop_generation(false, cx);
         self.tidy_left_note(cx);
         self.transcript.update(cx, |t, cx| t.set_doc(None, cx));
     }
@@ -2443,6 +2632,25 @@ impl Pane {
             return;
         };
         match event {
+            MeetingEvent::CapabilitiesChanged => cx.notify(),
+            MeetingEvent::TranscriptChanged { doc_id }
+                if *doc_id == id && !self.bar.read(cx).recording(cx) =>
+            {
+                self.check_share(true, share::CHECK_AFTER, cx)
+            }
+            MeetingEvent::SpeakerRenamed { doc_id, .. }
+            | MeetingEvent::RecordingStopped { doc_id, .. }
+                if *doc_id == id =>
+            {
+                self.check_share(true, share::CHECK_AFTER, cx)
+            }
+            MeetingEvent::NotesProgress {
+                doc_id,
+                stage: NotesStage::Done,
+            } if *doc_id == id => self.check_share(false, share::CHECK_AFTER, cx),
+            _ => {}
+        }
+        match event {
             MeetingEvent::NotesProgress { doc_id, stage } if *doc_id == id => {
                 if self.stopped.as_deref() == Some(id.as_str()) {
                     if matches!(stage, NotesStage::Started) {
@@ -2464,6 +2672,10 @@ impl Pane {
                         self.streaming = true;
                         self.stream_offset = 0;
                         self.gen_error = None;
+                        self.enhanced_load = None;
+                        self.enhanced_epoch = self.enhanced_epoch.wrapping_add(1);
+                        self.enhanced_save.task = None;
+                        self.enhanced_save.dirty_since = None;
                         self.enhanced_loaded = true;
                         self.enhanced_save.suppress += 1;
                         self.enhanced
@@ -2505,21 +2717,6 @@ impl Pane {
                                 .ok();
                         }
                     }
-                    NotesStage::Failed(error)
-                        if !self.auto_retried
-                            && !self.has_enhanced()
-                            && matches!(
-                                error,
-                                NotesError::Offline(_)
-                                    | NotesError::Interrupted(_)
-                                    | NotesError::Failed(_)
-                            ) =>
-                    {
-                        self.streaming = false;
-                        self.generation = None;
-                        self.auto_retried = true;
-                        self.retry_quietly(cx);
-                    }
                     NotesStage::Failed(error) => {
                         self.streaming = false;
                         self.generation = None;
@@ -2536,8 +2733,17 @@ impl Pane {
                 self.sync_bar(cx);
                 cx.notify();
             }
-            MeetingEvent::SpeakerRenamed { doc_id, from, to } if *doc_id == id => {
-                self.rename_in_summary(from, to, cx);
+            MeetingEvent::SpeakerRenamed {
+                doc_id,
+                from,
+                to,
+                merge,
+            } if *doc_id == id => match merge {
+                Some(merge) => self.merge_in_summary(*merge, from, to, cx),
+                None => self.rename_in_summary(from, to, cx),
+            },
+            MeetingEvent::MergeUndone { doc_id, merge } if *doc_id == id => {
+                self.undo_merge_in_summary(*merge, cx);
             }
             MeetingEvent::RecordingStarted { doc_id } if *doc_id == id => {
                 self.view = View::Mine;
@@ -2555,17 +2761,20 @@ impl Pane {
                         settings.session_config().min_transcript_chars as u64,
                     )
                 };
-                let heard = self
+                let ready = self
                     .library(cx)
                     .and_then(|library| library.load(&id).ok())
+                    .filter(|meta| !meta.is_trashed())
                     .and_then(|meta| meta.meeting)
-                    .map_or(0, |meeting| meeting.transcript_chars);
-                if notes_follow_stop(self.access, auto, self.has_enhanced(), heard >= min_chars) {
+                    .is_some_and(|meeting| {
+                        meeting.transcript_chars >= min_chars
+                            && meetings.read(cx).can_summarize_automatically(&meeting)
+                    });
+                if notes_follow_stop(self.access, auto, self.has_enhanced(), ready) {
                     // Straight into the notes being written: no offer to
                     // write them, no transcript dump, and the panel that
                     // showed live captions steps aside.
                     self.await_notes(cx);
-                    self.auto_retried = false;
                     if !self.typed_recently() {
                         self.view = View::Generated;
                     }
@@ -2606,11 +2815,17 @@ impl Pane {
             return;
         };
         if !crate::meetings_ui::live::can_record(cx) {
-            cx.defer(crate::meetings_ui::setup::open);
+            cx.defer(move |cx| crate::meetings_ui::setup::open_for_recording(source, cx));
             return;
         }
         let fresh = !matches!(source, StartSource::Resume(_) | StartSource::Into { .. });
-        let result = meetings.update(cx, |m, cx| m.start_recording(source, cx));
+        let result = if super::recording_note_missing(&source, self.store.read(cx)) {
+            Err(MeetingError::NotFound)
+        } else {
+            meetings.update(cx, |m, cx| {
+                crate::meetings_ui::live::start_requested(m, source, cx)
+            })
+        };
         match result {
             Ok(doc_id) => {
                 self.focus_body_on_load =
@@ -2658,6 +2873,7 @@ impl Pane {
                 StartSource::Into {
                     doc_id: id,
                     event_id: None,
+                    new_plain_note: self.new_plain_note(cx),
                 },
                 cx,
             );
@@ -2698,29 +2914,14 @@ impl Pane {
         self.title.update(cx, |input, cx| input.set_text(saved, cx));
     }
 
-    /// One quiet retry a few seconds after a failed write; the writing
-    /// state stays up meanwhile.
-    fn retry_quietly(&mut self, cx: &mut Context<Self>) {
-        let doc = self.doc_id();
-        self.awaiting = Some(cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(QUIET_RETRY_AFTER).await;
-            this.update(cx, |this, cx| {
-                this.awaiting = None;
-                if this.doc_id() == doc {
-                    this.write_notes(None, cx);
-                }
-                this.sync_bar(cx);
-                cx.notify();
-            })
-            .ok();
-        }));
-    }
-
     pub fn write_notes(&mut self, options: Option<GenerateOptions>, cx: &mut Context<Self>) {
-        if !self.is_meeting() || self.streaming || self.is_trashed() {
+        if !self.is_meeting() || self.streaming || self.generation.is_some() || self.is_trashed() {
             return;
         }
         if self.has_enhanced() && self.enhanced_edited {
+            let Some(doc_id) = self.doc_id() else {
+                return;
+            };
             // Deferred: a click or menu action in the documents window is
             // still dispatching there, and the window can't be updated from
             // inside its own event.
@@ -2747,7 +2948,16 @@ impl Pane {
                         );
                         cx.spawn(async move |cx| {
                             if answer.await.ok() == Some(0) {
-                                pane.update(cx, |pane, cx| pane.generate(options, cx)).ok();
+                                pane.update(cx, |pane, cx| {
+                                    if pane.doc_id().as_deref() == Some(doc_id.as_str())
+                                        && !pane.streaming
+                                        && pane.generation.is_none()
+                                        && !pane.is_trashed()
+                                    {
+                                        pane.generate(options, cx);
+                                    }
+                                })
+                                .ok();
                             }
                         })
                         .detach();
@@ -2760,6 +2970,9 @@ impl Pane {
     }
 
     fn generate(&mut self, options: Option<GenerateOptions>, cx: &mut Context<Self>) {
+        if self.streaming || self.generation.is_some() {
+            return;
+        }
         let Some(id) = self.doc_id() else {
             return;
         };
@@ -2771,8 +2984,11 @@ impl Pane {
         self.stopped = None;
         self.view = View::Generated;
         let options = options.unwrap_or_default();
+        let access = crate::meetings::RepairAccess::manual();
         let task = self.after_saves(cx, move |cx| {
-            meetings.update(cx, |m, cx| m.generate_notes(&id, options, cx))
+            meetings.update(cx, |m, cx| {
+                m.generate_notes_for(access, &id, options, None, cx)
+            })
         });
         self.generation = Some(task);
         self.sync_bar(cx);
@@ -2795,8 +3011,20 @@ impl Pane {
         })
     }
 
-    fn stop_generation(&mut self, cx: &mut Context<Self>) {
+    fn drop_generation(&mut self, forget_unwritten: bool, cx: &mut App) -> bool {
         if self.generation.take().is_none() {
+            return false;
+        }
+        if let Some(id) = self.doc_id()
+            && let Some(meetings) = Meetings::try_global(cx)
+        {
+            meetings.update(cx, |m, cx| m.cancel_notes(&id, forget_unwritten, cx));
+        }
+        true
+    }
+
+    pub(super) fn stop_generation(&mut self, cx: &mut Context<Self>) {
+        if !self.drop_generation(true, cx) {
             return;
         }
         self.stopped = self.doc_id();
@@ -2936,26 +3164,58 @@ impl Pane {
         let Some(meta) = self.doc.as_ref() else {
             return;
         };
-        let store = self.store.read(cx);
-        let mut entries = vec![
-            Entry::new(tr::documents::menu::no_folder(), PaneAction::Folder(None))
-                .checked(meta.folder_id.is_none()),
-        ];
-        for folder in &store.snapshot.folders {
-            entries.push(
-                Entry::new(
-                    folder.name.clone(),
-                    PaneAction::Folder(Some(folder.id.clone())),
-                )
-                .checked(meta.folder_id.as_ref() == Some(&folder.id)),
-            );
-        }
+        let entries = Self::folder_menu(
+            &self.store.read(cx).snapshot.folders,
+            meta.folder_id.as_deref(),
+        );
         self.menu = Some(OpenMenu {
             id: "documents-folder-chip-menu",
             position,
             entries,
         });
         cx.notify();
+    }
+
+    /// Deferred: the window may open its sidebar for the name, and that
+    /// reaches back into this pane.
+    pub(super) fn name_new_folder(&self, id: String, window: &mut Window, cx: &mut Context<Self>) {
+        let root = self.root.clone();
+        window.defer(cx, move |window, cx| {
+            root.update(cx, |root, cx| root.new_folder_with(vec![id], window, cx))
+                .ok();
+        });
+    }
+
+    fn folder_menu(folders: &[Folder], current: Option<&str>) -> Vec<Entry<PaneAction>> {
+        let mut entries = vec![
+            Entry::new(tr::documents::menu::no_folder(), PaneAction::Folder(None))
+                .checked(current.is_none()),
+        ];
+        for folder in folders {
+            entries.push(
+                Entry::new(
+                    folder.name.clone(),
+                    PaneAction::Folder(Some(folder.id.clone())),
+                )
+                .checked(current == Some(folder.id.as_str())),
+            );
+        }
+        entries.push(Entry::new(
+            tr::documents::menu::new_folder_with(),
+            PaneAction::NewFolder,
+        ));
+        entries
+    }
+
+    #[cfg(test)]
+    pub(super) fn folder_menu_labels(
+        folders: &[Folder],
+        current: Option<&str>,
+    ) -> Vec<(String, bool)> {
+        Self::folder_menu(folders, current)
+            .into_iter()
+            .map(|entry| (entry.label.to_string(), entry.checked))
+            .collect()
     }
 
     fn current_template_id(&self, cx: &App) -> String {
@@ -3070,6 +3330,7 @@ impl Pane {
             PaneAction::Folder(folder) => self
                 .store
                 .update(cx, |store, cx| store.move_to_folder(vec![id], folder, cx)),
+            PaneAction::NewFolder => self.name_new_folder(id, window, cx),
             PaneAction::Template(template) => {
                 self.store.update(cx, |store, cx| {
                     store.update_meta(
@@ -3086,12 +3347,10 @@ impl Pane {
             PaneAction::Microphone(name) => {
                 if let Some(meetings) = Meetings::try_global(cx) {
                     meetings.update(cx, |m, cx| {
-                        m.update_settings(
-                            |s| {
-                                s.recording.microphone = match name {
-                                    Some(name) => Microphone::Named(name),
-                                    None => Microphone::Auto,
-                                }
+                        m.pick_microphone(
+                            match name {
+                                Some(name) => Microphone::Named(name),
+                                None => Microphone::Auto,
                             },
                             cx,
                         )
@@ -3124,8 +3383,125 @@ impl Pane {
                     cx,
                 );
             }
+            action @ (PaneAction::ShareCopy
+            | PaneAction::ShareOpen
+            | PaneAction::ShareUpdate
+            | PaneAction::ShareMyNotes(_)
+            | PaneAction::ShareTranscript(_)
+            | PaneAction::ShareStop) => self.run_share(&action, window, cx),
         }
         cx.notify();
+    }
+}
+
+fn mic_entries(
+    current: &Microphone,
+    microphones: &[String],
+    next_note_only: bool,
+) -> Vec<Entry<PaneAction>> {
+    let mut entries = vec![
+        Entry::new(
+            tr::documents::panel::mic_auto(),
+            PaneAction::Microphone(None),
+        )
+        .checked(*current == Microphone::Auto),
+    ];
+    for name in microphones {
+        entries.push(
+            Entry::new(name.clone(), PaneAction::Microphone(Some(name.clone())))
+                .checked(*current == Microphone::Named(name.clone())),
+        );
+    }
+    if next_note_only {
+        entries.push(Entry::separator());
+        entries.push(Entry::disabled(tr::documents::panel::mic_next_note()));
+    }
+    entries
+}
+
+#[cfg(test)]
+mod mic_menu_tests {
+    use super::*;
+
+    #[test]
+    fn the_picker_says_a_pick_waits_for_the_next_note_only_where_it_does() {
+        let mics = ["HD Pro Webcam C920".to_string()];
+        let current = Microphone::Named(mics[0].clone());
+        let recording = mic_entries(&current, &mics, true);
+        let last = recording.last().unwrap();
+        assert_eq!(
+            last.label,
+            SharedString::from(tr::documents::panel::mic_next_note())
+        );
+        assert!(last.action.is_none(), "a line, not a choice");
+        assert!(recording[1].checked);
+        let moves = mic_entries(&current, &mics, false);
+        assert_eq!(moves.len(), 2, "Automatic and the one input");
+        assert_eq!(
+            mic_entries(&current, &mics, !crate::meetings::MIC_FOLLOWS_SETTING).len(),
+            if cfg!(target_os = "macos") { 2 } else { 4 },
+            "this computer's picker while a note records"
+        );
+        let pick_moves_note = crate::meetings::pick_moves_note;
+        assert!(pick_moves_note(true, true));
+        assert!(
+            !pick_moves_note(true, false),
+            "a screen recording holds the microphone"
+        );
+        assert!(!pick_moves_note(false, true));
+        assert!(!pick_moves_note(false, false));
+        let pick_retries = crate::meetings::pick_retries;
+        let other = Microphone::Named("MacBook Pro Microphone".into());
+        assert!(
+            pick_retries(&current, &current),
+            "the same microphone picked again"
+        );
+        assert!(!pick_retries(&other, &current), "another microphone");
+        assert!(!pick_retries(&current, &Microphone::Auto));
+        assert!(!pick_retries(&Microphone::Auto, &Microphone::Auto));
+    }
+}
+
+/// A running note keeps the language it started with, so while one records
+/// the picker says so above the list (which is long).
+fn language_entries(current: &Language, next_note_only: bool) -> Vec<Entry<PaneAction>> {
+    let mut entries = Vec::new();
+    if next_note_only {
+        entries.push(Entry::disabled(tr::documents::panel::mic_next_note()));
+        entries.push(Entry::separator());
+    }
+    entries.extend(crate::editor_tabs::CAPTION_LANGUAGES.iter().map(|(code, label)| {
+        let checked = match current {
+            Language::Auto => *code == "auto",
+            Language::Code(c) => c == code,
+        };
+        Entry::new(label(), PaneAction::Language((*code).to_string())).checked(checked)
+    }));
+    entries
+}
+
+#[cfg(test)]
+mod language_menu_tests {
+    use super::*;
+
+    #[test]
+    fn the_language_picker_says_a_pick_waits_for_the_next_note_while_one_records() {
+        let current = Language::Code("de".into());
+        let all = crate::editor_tabs::CAPTION_LANGUAGES.len();
+        let recording = language_entries(&current, true);
+        assert_eq!(
+            recording[0].label,
+            SharedString::from(tr::documents::panel::mic_next_note())
+        );
+        assert!(recording[0].action.is_none(), "a line, not a choice");
+        assert_eq!(recording.len(), all + 2);
+        let idle = language_entries(&current, false);
+        assert_eq!(idle.len(), all, "no line between notes");
+        assert!(idle.iter().all(|e| e.action.is_some()));
+        let checked: Vec<_> = idle.iter().filter(|e| e.checked).collect();
+        assert_eq!(checked.len(), 1);
+        assert!(matches!(&checked[0].action, Some(PaneAction::Language(code)) if code == "de"));
+        assert_eq!(recording.iter().filter(|e| e.checked).count(), 1);
     }
 }
 
@@ -3134,19 +3510,9 @@ impl Pane {
         let current = Meetings::try_global(cx)
             .map(|m| m.read(cx).settings().recording.microphone.clone())
             .unwrap_or_default();
-        let mut entries = vec![
-            Entry::new(
-                tr::documents::panel::mic_auto(),
-                PaneAction::Microphone(None),
-            )
-            .checked(current == Microphone::Auto),
-        ];
-        for name in &self.microphones {
-            entries.push(
-                Entry::new(name.clone(), PaneAction::Microphone(Some(name.clone())))
-                    .checked(current == Microphone::Named(name.clone())),
-            );
-        }
+        let next_note_only = self.bar.read(cx).recording(cx)
+            && !Meetings::try_global(cx).is_some_and(|m| m.read(cx).mic_pick_moves_note(cx));
+        let entries = mic_entries(&current, &self.microphones, next_note_only);
         self.menu = Some(OpenMenu {
             id: "documents-mic-menu",
             position,
@@ -3156,7 +3522,11 @@ impl Pane {
             self.mic_task = Some(cx.spawn(async move |this, cx| {
                 let names = cx
                     .background_executor()
-                    .spawn(async { cap_recording::feeds::microphone::MicrophoneFeed::list_names() })
+                    .spawn(async {
+                        crate::meetings::pickable_inputs(
+                            cap_recording::feeds::microphone::MicrophoneFeed::list_names(),
+                        )
+                    })
                     .await;
                 this.update(cx, |this, cx| {
                     this.microphones = names;
@@ -3177,16 +3547,7 @@ impl Pane {
         let current = Meetings::try_global(cx)
             .map(|m| m.read(cx).settings().transcription.language.clone())
             .unwrap_or_default();
-        let entries = crate::editor_tabs::CAPTION_LANGUAGES
-            .iter()
-            .map(|(code, label)| {
-                let checked = match &current {
-                    Language::Auto => *code == "auto",
-                    Language::Code(c) => c == code,
-                };
-                Entry::new(label(), PaneAction::Language((*code).to_string())).checked(checked)
-            })
-            .collect();
+        let entries = language_entries(&current, self.bar.read(cx).recording(cx));
         self.menu = Some(OpenMenu {
             id: "documents-language-menu",
             position,
@@ -3424,7 +3785,7 @@ impl Pane {
             let mut names = people
                 .iter()
                 .take(2)
-                .cloned()
+                .map(|person| crate::streaming_mode::contact(person).into_owned())
                 .collect::<Vec<_>>()
                 .join(", ");
             if people.len() > 2 {
@@ -3553,17 +3914,25 @@ impl Pane {
         };
         // Everyone the transcript heard, as the same badges its lines carry;
         // a click renames or merges them.
-        let people_row =
-            meeting
-                .then(|| self.transcript.read(cx).people())
-                .filter(|people| !people.is_empty())
-                .map(|people| {
-                    div().flex().flex_wrap().gap(px(6.)).children(
-                        people.into_iter().enumerate().map(|(i, (name, color))| {
+        let people_row = meeting
+            .then(|| self.transcript.read(cx).people())
+            .filter(|people| !people.is_empty())
+            .map(|people| {
+                let transcript = self.transcript.read(cx);
+                let shown: Vec<String> = people
+                    .iter()
+                    .map(|(name, _)| transcript.shown_name(name))
+                    .collect();
+                div().flex().flex_wrap().gap(px(6.)).children(
+                    people
+                        .into_iter()
+                        .zip(shown)
+                        .enumerate()
+                        .map(|(i, ((name, color), shown))| {
                             let clicked = name.clone();
                             super::transcript::speaker_badge(
                                 SharedString::from(format!("page-person-{i}")),
-                                name,
+                                shown,
                                 None,
                                 color,
                                 false,
@@ -3628,15 +3997,49 @@ impl Pane {
                             .items_center()
                             .gap(px(12.))
                             .child({
-                                let title = div().flex_1().min_w_0().child(
-                                    TextInput::bare(&theme, "document-title", &self.title)
-                                        .text_size(px(30.))
-                                        .line_height(px(38.))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(palette.text)
-                                        .placeholder_color(palette.faint)
-                                        .height(px(40.)),
-                                );
+                                let title = if crate::streaming_mode::enabled() {
+                                    let kind = if meeting {
+                                        crate::streaming_mode::TitleKind::Meeting
+                                    } else {
+                                        crate::streaming_mode::TitleKind::Note
+                                    };
+                                    let real = self.title.read(cx).text().to_string();
+                                    div().flex_1().min_w_0().child(
+                                        div()
+                                            .id("document-title-hidden")
+                                            .h(px(40.))
+                                            .flex()
+                                            .items_center()
+                                            .text_size(px(30.))
+                                            .line_height(px(38.))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(palette.text)
+                                            .truncate()
+                                            .child(
+                                                crate::streaming_mode::title(kind, &real)
+                                                    .into_owned(),
+                                            )
+                                            .tooltip(|_, cx| {
+                                                crate::ui::Tooltip::new(
+                                                    &crate::theme::Theme::new(
+                                                        crate::theme::Appearance::Dark,
+                                                    ),
+                                                    tr::streaming_mode::rename_blocked(),
+                                                )
+                                                .view(cx)
+                                            }),
+                                    )
+                                } else {
+                                    div().flex_1().min_w_0().child(
+                                        TextInput::bare(&theme, "document-title", &self.title)
+                                            .text_size(px(30.))
+                                            .line_height(px(38.))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(palette.text)
+                                            .placeholder_color(palette.faint)
+                                            .height(px(40.)),
+                                    )
+                                };
                                 // The title Cap writes fades in once, when it
                                 // arrives; every other render is static.
                                 if self.title_landed > 0 && !style::reduce_motion() {
@@ -4261,7 +4664,13 @@ impl Pane {
                             div()
                                 .text_size(px(14.))
                                 .font_weight(FontWeight::SEMIBOLD)
-                                .child(event.title.clone()),
+                                .child(
+                                    crate::streaming_mode::title(
+                                        crate::streaming_mode::TitleKind::Meeting,
+                                        &event.title,
+                                    )
+                                    .into_owned(),
+                                ),
                         )
                         .when(!when.is_empty(), |el| {
                             el.child(
@@ -4275,7 +4684,7 @@ impl Pane {
                             div()
                                 .text_size(px(12.5))
                                 .text_color(palette.muted)
-                                .child(name)
+                                .child(crate::streaming_mode::contact(&name).into_owned())
                         }))
                         .child(
                             div()
@@ -4329,16 +4738,21 @@ impl Pane {
                             .flex_col()
                             .py(px(4.))
                             .child(
-                                div()
-                                    .text_size(px(13.))
-                                    .child(name.clone().or(email.clone()).unwrap_or_default()),
+                                div().text_size(px(13.)).child(
+                                    crate::streaming_mode::contact(
+                                        &name.clone().or(email.clone()).unwrap_or_default(),
+                                    )
+                                    .into_owned(),
+                                ),
                             )
                             .when(name.is_some() && email.is_some(), |el| {
                                 el.child(
-                                    div()
-                                        .text_size(px(12.))
-                                        .text_color(palette.muted)
-                                        .child(email.clone().unwrap_or_default()),
+                                    div().text_size(px(12.)).text_color(palette.muted).child(
+                                        crate::streaming_mode::email(
+                                            &email.clone().unwrap_or_default(),
+                                        )
+                                        .into_owned(),
+                                    ),
                                 )
                             })
                             .into_any_element(),
@@ -4360,7 +4774,11 @@ impl Pane {
                             .flex()
                             .items_center()
                             .justify_between()
-                            .child(div().text_size(px(13.)).child(person.clone()))
+                            .child(
+                                div()
+                                    .text_size(px(13.))
+                                    .child(crate::streaming_mode::contact(person).into_owned()),
+                            )
                             .child(
                                 div()
                                     .id(("participant-remove", i))
@@ -4600,7 +5018,7 @@ impl Pane {
                         .size(px(12.))
                         .text_color(palette.faint),
                 )
-                .child(name)
+                .child(crate::streaming_mode::contact(&name).into_owned())
                 .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                 .on_click(cx.listener(move |this, _, _, cx| this.insert_mention(label.clone(), cx)))
         });
@@ -4705,6 +5123,8 @@ impl Render for Pane {
             );
             if matches!(open.id, "documents-mic-menu" | "documents-language-menu") {
                 menu::float_above(open.position, panel)
+            } else if open.id == share::SHARE_MENU {
+                menu::float_from_right(open.position, panel)
             } else {
                 menu::float(open.position, panel)
             }
@@ -4934,7 +5354,7 @@ impl Render for Pane {
                 .child(inner)
         });
         let captions = (recording && !self.panel_open && !self.ask_sheet)
-            .then(|| self.render_captions(width, cx))
+            .then(|| self.render_captions(width, stacked, cx))
             .flatten();
         let main = div()
             .h_full()
@@ -5109,7 +5529,7 @@ impl Pane {
     /// Light the summary's n-th linked point and its lines (None puts them
     /// out), revealing the lines when asked.
     pub fn debug_lit_at(&mut self, index: usize, reveal: bool, cx: &mut Context<Self>) {
-        let Some(ids) = self.links.get(index).cloned() else {
+        let Some(ids) = self.links.get(index).map(|l| l.ids.clone()) else {
             self.enhanced
                 .update(cx, |e, cx| e.show_source_hover(None, cx));
             self.transcript.update(cx, |t, cx| t.light(&[], cx));
@@ -5179,8 +5599,8 @@ pub fn leave_action(
     match (meeting, titled) {
         (false, false) => LeaveAction::Delete,
         (false, true) => LeaveAction::Keep,
-        // A meeting note's title is usually the meeting's own; one that
-        // heard nothing is a false start either way, kept in Trash.
+        // Only the saved meeting can distinguish the event's title from a
+        // title the person typed, or show gaps that have no words yet.
         (true, _) => LeaveAction::Trash,
     }
 }
@@ -5288,3 +5708,40 @@ fn parse_payload(payload: Result<Option<String>, String>) -> Result<Option<Docum
     }
 }
 
+#[cfg(test)]
+impl Pane {
+    pub(super) fn set_generation_for_tests(
+        &mut self,
+        task: Task<Result<(), NotesError>>,
+        cx: &mut Context<Self>,
+    ) {
+        self.generation = Some(task);
+        self.sync_bar(cx);
+    }
+
+    pub(super) fn is_streaming(&self) -> bool {
+        self.streaming
+    }
+
+    pub(super) fn trigger_settle_enhanced_for_tests(&mut self, cx: &mut Context<Self>) {
+        self.settle_enhanced(cx);
+    }
+
+    pub(super) fn trigger_load_enhanced_for_tests(&mut self, cx: &mut Context<Self>) {
+        self.load_enhanced(cx);
+    }
+
+    pub(super) fn has_pending_enhanced_save(&self) -> bool {
+        self.enhanced_save.task.is_some() || self.enhanced_save.dirty_since.is_some()
+    }
+
+    pub(super) fn enhanced_save_loaded(&self) -> bool {
+        self.enhanced_save.loaded
+    }
+
+    pub(super) fn park_enhanced_load_for_tests(&mut self, cx: &mut Context<Self>) {
+        self.enhanced_load = Some(cx.spawn(async move |_, _| {
+            std::future::pending::<()>().await;
+        }));
+    }
+}

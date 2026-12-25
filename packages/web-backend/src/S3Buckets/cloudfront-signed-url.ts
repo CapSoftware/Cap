@@ -44,18 +44,24 @@ export const isCloudFrontSignedUrl = (url: string) => {
 	}
 };
 
+export const cloudFrontSigningAlgorithm = (
+	flag: string | undefined,
+): "SHA256" | undefined => (flag?.trim() === "1" ? "SHA256" : undefined);
+
 export const createCloudFrontSignedUrl = ({
 	bucketUrl,
 	key,
 	keyPairId,
 	privateKey,
 	expiresAt,
+	algorithm,
 }: {
 	bucketUrl: string;
 	key: string;
 	keyPairId: string;
 	privateKey: string;
 	expiresAt: number;
+	algorithm?: "SHA256";
 }) => {
 	const policy = {
 		Statement: [
@@ -79,5 +85,6 @@ export const createCloudFrontSignedUrl = ({
 		keyPairId,
 		privateKey,
 		policy: JSON.stringify(policy),
+		algorithm,
 	});
 };
