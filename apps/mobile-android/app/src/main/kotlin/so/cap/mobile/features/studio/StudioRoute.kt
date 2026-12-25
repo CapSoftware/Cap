@@ -172,6 +172,7 @@ fun StudioRoute(
     toasts: ToastCenter,
     speechModels: SpeechModels,
     onClose: () -> Unit,
+    offersHide: Boolean = OFFERS_HIDE,
 ) {
     val app = LocalContext.current.applicationContext
     val opening = retain {
@@ -209,7 +210,7 @@ fun StudioRoute(
     }
     val loaded = state.item
 
-    StudioSession(loaded, projects, client, uploads, toasts, speechModels, onClose)
+    StudioSession(loaded, projects, client, uploads, toasts, speechModels, onClose, offersHide)
 }
 
 @OptIn(UnstableApi::class)
@@ -222,6 +223,7 @@ private fun StudioSession(
     toasts: ToastCenter,
     speechModels: SpeechModels,
     onClose: () -> Unit,
+    offersHide: Boolean,
 ) {
     ContentMark("studio")
     val context = LocalContext.current
@@ -318,7 +320,8 @@ private fun StudioSession(
     LaunchedEffect(hidden) {
         preview.hidden = withContext(Dispatchers.IO) { hidden.onWholeFrames(screenFile) }
     }
-    LaunchedEffect(frames.screenStill) { hide.look(frames.screenStill) }
+    val hides = remember { offersHide || initial.hidden.isNotEmpty() }
+    LaunchedEffect(frames.screenStill) { if (hides) hide.look(frames.screenStill) }
     LaunchedEffect(frames.screenStill, hidden) { covered.show(frames.screenStill, hidden) }
     val find: suspend (report: (Float) -> Unit) -> List<ZoomSegment> = { report ->
         val recording = initial.recording
@@ -523,7 +526,7 @@ private fun StudioSession(
                         exportFailure,
                     )
                 },
-                hide = { modifier -> HideRow(model, hide, modifier) },
+                hide = if (hides) ({ modifier -> HideRow(model, hide, modifier) }) else null,
                 stage = { frame, _ -> HideStage(model, hide, covered, frame) },
             ),
         onClose = {

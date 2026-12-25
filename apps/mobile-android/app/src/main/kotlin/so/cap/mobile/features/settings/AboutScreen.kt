@@ -25,6 +25,7 @@ import so.cap.mobile.designsystem.CapType
 import so.cap.mobile.designsystem.LocalCapEnvironment
 import so.cap.mobile.designsystem.openInAppBrowser
 import so.cap.mobile.features.permissions.openAppSettings
+import so.cap.mobile.features.studio.OFFERS_HIDE
 
 @Composable
 fun AboutScreen(version: AppVersion, onLicences: () -> Unit, onBack: (() -> Unit)?) {
@@ -63,9 +64,9 @@ fun AboutScreen(version: AppVersion, onLicences: () -> Unit, onBack: (() -> Unit
 }
 
 private val whatsNew =
-    listOf(
+    listOfNotNull(
         R.string.about_new_draw,
-        R.string.about_new_hide,
+        R.string.about_new_hide.takeIf { OFFERS_HIDE },
         R.string.about_new_cut,
         R.string.about_new_share,
     )

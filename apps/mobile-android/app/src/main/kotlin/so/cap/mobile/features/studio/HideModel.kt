@@ -35,6 +35,13 @@ import so.cap.kit.hiding
 import so.cap.kit.trimmingHidden
 import so.cap.kit.unhiding
 
+/**
+ * Whether Studio offers to hide things. Off until a cover can be trusted on a list that moves fast,
+ * where it can still slip to the next row. A video that already hides something keeps its covers,
+ * and the tool to change them.
+ */
+internal const val OFFERS_HIDE = false
+
 /** The stretch of the recording in which an area has been followed so far. */
 class HideProgress(val area: String, start: Double) {
     var range by mutableStateOf(EditRange(start, start))

@@ -33,13 +33,17 @@ import so.cap.kit.BackgroundConfiguration
 import so.cap.kit.BackgroundSource
 import so.cap.kit.EditRange
 import so.cap.kit.HiddenArea
+import so.cap.kit.HideBox
+import so.cap.kit.HideKey
 import so.cap.kit.HideStyle
+import so.cap.kit.Rgb
 import so.cap.kit.StudioProject
 import so.cap.kit.StudioRecording
 import so.cap.kit.StudioTrack
 import so.cap.mobile.app.ToastCenter
 import so.cap.mobile.app.UploadCenter
 import so.cap.mobile.designsystem.CapTheme
+import so.cap.mobile.features.studio.OFFERS_HIDE
 import so.cap.mobile.features.studio.StudioBatchResult
 import so.cap.mobile.features.studio.StudioDelivery
 import so.cap.mobile.features.studio.StudioExportState
@@ -85,7 +89,17 @@ class HideEditorTest {
     private val hidden: List<HiddenArea>
         get() = checkNotNull(app.services.studioProjects.load(id)).hidden
 
-    private fun hiding(test: SemanticsNodeInteraction.() -> Unit) {
+    private fun hiding(test: SemanticsNodeInteraction.() -> Unit) =
+        editing(offersHide = true) {
+            openHide()
+            compose.onNodeWithTag("hide-stage").test()
+        }
+
+    private fun openHide() {
+        compose.onNodeWithTag("studio-tool-hide").performScrollTo().performClick()
+    }
+
+    private fun editing(offersHide: Boolean = OFFERS_HIDE, test: () -> Unit) {
         val services = app.services
         val intent = Intent(app, GalleryActivity::class.java)
         ActivityScenario.launch<GalleryActivity>(intent).use { scenario ->
@@ -102,15 +116,42 @@ class HideEditorTest {
                             toasts,
                             services.speechModels,
                             {},
+                            offersHide,
                         )
                     }
                 }
             }
             compose.waitUntil(OPENING_MILLIS) {
-                compose.onAllNodesWithTag("studio-tool-hide").fetchSemanticsNodes().isNotEmpty()
+                compose.onAllNodesWithTag("studio-tool-zoom").fetchSemanticsNodes().isNotEmpty()
             }
-            compose.onNodeWithTag("studio-tool-hide").performScrollTo().performClick()
-            compose.onNodeWithTag("hide-stage").test()
+            test()
+        }
+    }
+
+    @Test
+    fun aVideoWithNothingHiddenIsNotOfferedHide() = editing {
+        compose.onAllNodesWithTag("studio-tool-hide").assertCountEquals(0)
+    }
+
+    @Test
+    fun aVideoThatAlreadyHidesSomethingKeepsItAndTheToolToChangeIt() {
+        val projects = app.services.studioProjects
+        val box = HideBox(0.2, 0.4, 0.45, 0.05)
+        val area =
+            HiddenArea(
+                "a",
+                0.0,
+                SECONDS.toDouble(),
+                listOf(HideKey(0.0, box, placed = true)),
+                HideStyle.SOLID,
+                Rgb(9, 99, 199),
+            )
+        projects.save(checkNotNull(projects.load(id)).copy(hidden = listOf(area)))
+        editing {
+            openHide()
+            compose.onNodeWithTag("hide-stage").assertIsDisplayed()
+            compose.onNodeWithTag("hidden-area-1").assertExists()
+            assertEquals("a", hidden.single().id)
         }
     }
 
