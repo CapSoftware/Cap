@@ -15,6 +15,7 @@ import {
 	or,
 	type SQL,
 } from "drizzle-orm";
+import { videoPredatesOwnerPause } from "@/lib/paused-plan";
 
 const monthStartUtc = (reference: Date) =>
 	new Date(Date.UTC(reference.getUTCFullYear(), reference.getUTCMonth(), 1));
@@ -51,11 +52,13 @@ export async function isVideoOverShareableLinkLimit(video: {
 	if (video.isScreenshot) return false;
 	if (video.createdAt < Video.SHAREABLE_LINK_LIMIT_ENFORCED_FROM) return false;
 
-	// Counting rows from a subquery capped at the allowance keeps the scan
-	// bounded for owners with many videos this month, while the import check
-	// stays in the same round trip.
-	const earlierVideos = db()
-		.select({ id: videos.id })
+	const [row] = await db()
+		.select({
+			earlier: count(),
+			imported: exists(isImported(video.id)).mapWith(
+				(value) => Number(value) > 0,
+			),
+		})
 		.from(videos)
 		.where(
 			and(
@@ -68,80 +71,33 @@ export async function isVideoOverShareableLinkLimit(video: {
 					and(eq(videos.createdAt, video.createdAt), lt(videos.id, video.id)),
 				),
 			),
-		)
-		.limit(Video.FREE_PLAN_SHAREABLE_LINKS_PER_MONTH)
-		.as("earlier_videos");
-
-	const [row] = await db()
-		.select({
-			earlier: count(),
-			imported: exists(isImported(video.id)).mapWith(
-				(value) => Number(value) > 0,
-			),
-		})
-		.from(earlierVideos);
+		);
 
 	if (!row || row.imported) return false;
+	if (row.earlier < Video.FREE_PLAN_SHAREABLE_LINKS_PER_MONTH) return false;
 
-	return row.earlier >= Video.FREE_PLAN_SHAREABLE_LINKS_PER_MONTH;
+	return !(await videoPredatesOwnerPause(video.id));
 }
 
-type LoadedShareableLinkVideo = {
-	id: Video.VideoId;
-	ownerId: User.UserId;
-	createdAt: Date;
-	isScreenshot: boolean;
-	stripeSubscriptionStatus?: string | null;
-	thirdPartyStripeSubscriptionId?: string | null;
-};
-
 export async function isVideoLockedByShareableLinkLimit(
-	video: Video.VideoId | LoadedShareableLinkVideo,
+	videoId: Video.VideoId,
 ): Promise<boolean> {
-	const loaded =
-		typeof video === "string"
-			? await db()
-					.select({
-						id: videos.id,
-						ownerId: videos.ownerId,
-						createdAt: videos.createdAt,
-						isScreenshot: videos.isScreenshot,
-						stripeSubscriptionStatus: users.stripeSubscriptionStatus,
-						thirdPartyStripeSubscriptionId:
-							users.thirdPartyStripeSubscriptionId,
-					})
-					.from(videos)
-					.leftJoin(users, eq(users.id, videos.ownerId))
-					.where(eq(videos.id, video))
-					.limit(1)
-					.then(([row]) => row)
-			: video;
+	const [video] = await db()
+		.select({
+			ownerId: videos.ownerId,
+			createdAt: videos.createdAt,
+			isScreenshot: videos.isScreenshot,
+			stripeSubscriptionStatus: users.stripeSubscriptionStatus,
+			thirdPartyStripeSubscriptionId: users.thirdPartyStripeSubscriptionId,
+		})
+		.from(videos)
+		.leftJoin(users, eq(users.id, videos.ownerId))
+		.where(eq(videos.id, videoId))
+		.limit(1);
 
-	if (!loaded) return false;
+	if (!video || userIsPro(video)) return false;
 
-	const billing =
-		loaded.stripeSubscriptionStatus !== undefined &&
-		loaded.thirdPartyStripeSubscriptionId !== undefined
-			? loaded
-			: await db()
-					.select({
-						stripeSubscriptionStatus: users.stripeSubscriptionStatus,
-						thirdPartyStripeSubscriptionId:
-							users.thirdPartyStripeSubscriptionId,
-					})
-					.from(users)
-					.where(eq(users.id, loaded.ownerId))
-					.limit(1)
-					.then(([row]) => row);
-
-	if (userIsPro(billing)) return false;
-
-	return isVideoOverShareableLinkLimit({
-		id: loaded.id,
-		ownerId: loaded.ownerId,
-		createdAt: loaded.createdAt,
-		isScreenshot: loaded.isScreenshot,
-	});
+	return isVideoOverShareableLinkLimit({ id: videoId, ...video });
 }
 
 export async function getShareableLinkUsage(userId: User.UserId): Promise<{

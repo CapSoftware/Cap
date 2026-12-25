@@ -18,6 +18,9 @@ on:
       - "apps/desktop-gpui/src/platform.rs"
       - "apps/desktop-gpui/src/platform/**"
       - "scripts/picker-smoke/**"
+      - "scripts/linux-desktop-harness/panics.sh"
+      - "scripts/linux-desktop-harness/panics-test.sh"
+      - "scripts/linux-desktop-harness/check-results.sh"
       - ".github/workflows/picker-smoke.yml"
   workflow_dispatch:
 
@@ -184,6 +187,8 @@ jobs:
               xterm -geometry 100x30+300+200 &
               sleep 1
               scripts/picker-smoke/run.sh "$app" "$out"
+              CAP_PICKER_PROBE_AREA_WINDOW_CLICK=1 \
+                scripts/picker-smoke/run.sh "$app" "$out/area-window-click"
               ;;
           esac
 
@@ -305,6 +310,14 @@ jobs:
         env:
           RUST_TARGET_TRIPLE: x86_64-pc-windows-msvc
 
+      # An installed app has DXC next to its executable, where cap-rendering
+      # looks for it; setup.js fills the workspace target only.
+      - name: DXC beside the app
+        shell: bash
+        run: |
+          cp target/native-deps/dxc/dxcompiler.dll target/native-deps/dxc/dxil.dll \
+            apps/desktop-gpui/target/x86_64-pc-windows-msvc/debug/
+
       - name: Picker probe
         shell: bash
         run: |
@@ -315,6 +328,26 @@ jobs:
             "$GITHUB_WORKSPACE/apps/desktop-gpui/target/x86_64-pc-windows-msvc/debug/cap-gpui.exe" \
             "$RUNNER_TEMP/picker-smoke"
 
+      - name: Area window click probe
+        shell: bash
+        run: |
+          export PATH="$(cygpath "$GITHUB_WORKSPACE/target/debug"):$PATH"
+          notepad.exe &
+          sleep 2
+          CAP_PICKER_PROBE_AREA_WINDOW_CLICK=1 \
+            scripts/picker-smoke/run.sh \
+            "$GITHUB_WORKSPACE/apps/desktop-gpui/target/x86_64-pc-windows-msvc/debug/cap-gpui.exe" \
+            "$RUNNER_TEMP/picker-smoke/area-window-click"
+
+      - name: Display hides main window probe
+        shell: bash
+        run: |
+          export PATH="$(cygpath "$GITHUB_WORKSPACE/target/debug"):$PATH"
+          CAP_PICKER_PROBE_DISPLAY_HIDES_MAIN=1 \
+            scripts/picker-smoke/run.sh \
+            "$GITHUB_WORKSPACE/apps/desktop-gpui/target/x86_64-pc-windows-msvc/debug/cap-gpui.exe" \
+            "$RUNNER_TEMP/picker-smoke/display-hides-main"
+
       # An area recording keeps its outline on screen, out of the video and
       # out of the mouse's way (picker_probe/area_recording.rs). Windows only:
       # macOS leaves the outline out of the capture by window number, which a
@@ -324,6 +357,7 @@ jobs:
         run: |
           export PATH="$(cygpath "$GITHUB_WORKSPACE/target/debug"):$PATH"
           CAP_PICKER_PROBE_AREA_RECORDING=1 PICKER_SMOKE_POLLS=480 \
+            RUST_LOG=cap_gpui=info,cap_rendering=info \
             scripts/picker-smoke/run.sh \
             "$GITHUB_WORKSPACE/apps/desktop-gpui/target/x86_64-pc-windows-msvc/debug/cap-gpui.exe" \
             "$RUNNER_TEMP/picker-smoke/area-recording"

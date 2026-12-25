@@ -1,4 +1,5 @@
 import { getCurrentUser } from "@cap/database/auth/session";
+import { sendEmail } from "@cap/database/emails/config";
 import {
 	CurrentUser,
 	Policy,
@@ -76,6 +77,14 @@ vi.mock("@cap/database/auth/auth-options", () => ({
 
 vi.mock("@cap/database/schema", () => schema);
 
+const consent = vi.hoisted(() => ({ hasUnsubscribed: vi.fn() }));
+vi.mock("@/lib/marketing-consent", () => consent);
+
+vi.mock("next/server", async (importOriginal) => ({
+	...(await importOriginal<typeof import("next/server")>()),
+	after: (task: () => unknown) => void task(),
+}));
+
 vi.mock("@cap/database/emails/config", () => ({
 	sendEmail: vi.fn(),
 }));
@@ -111,6 +120,7 @@ vi.mock("@cap/web-backend", async () => {
 		Storage: {
 			getOrganizationWritableAccess: vi.fn(),
 			getS3WritableAccessForUser: vi.fn(),
+			getWritableAccessForUser: vi.fn(),
 		},
 	};
 });
@@ -160,6 +170,7 @@ vi.mock("@/lib/desktop-share-url", () => ({
 vi.mock("drizzle-orm", () => ({
 	and: vi.fn((...args: unknown[]) => args),
 	eq: vi.fn((field: unknown, value: unknown) => ({ field, value })),
+	inArray: vi.fn((field: unknown, values: unknown) => ({ field, values })),
 	count: vi.fn(() => "count()"),
 	lte: vi.fn(() => "lte()"),
 }));
@@ -253,13 +264,15 @@ function stubStorage() {
 		Storage.getOrganizationWritableAccess as ReturnType<typeof vi.fn>;
 	const getS3WritableAccessForUser =
 		Storage.getS3WritableAccessForUser as ReturnType<typeof vi.fn>;
+	const getWritableAccessForUser =
+		Storage.getWritableAccessForUser as ReturnType<typeof vi.fn>;
 	getOrganizationWritableAccess.mockReturnValue(Effect.succeed(Option.none()));
-	getS3WritableAccessForUser.mockReturnValue(
-		Effect.succeed({
-			bucketId: Option.some("bucket-1"),
-			storageIntegrationId: Option.none(),
-		}),
-	);
+	const writable = Effect.succeed({
+		bucketId: Option.some("bucket-1"),
+		storageIntegrationId: Option.none(),
+	});
+	getS3WritableAccessForUser.mockReturnValue(writable);
+	getWritableAccessForUser.mockReturnValue(writable);
 }
 
 describe("GET /new-id", () => {
@@ -600,7 +613,7 @@ describe("GET /create", () => {
 		expect(body.id).toBeTruthy();
 	});
 
-	const memberOfOrg = () => {
+	const memberOfOrg = (videoCount = 5) => {
 		mockGetCurrentUser.mockResolvedValue({
 			id: "user-1",
 			email: "someone@cap.test",
@@ -612,8 +625,33 @@ describe("GET /create", () => {
 				{ id: "org-1", name: "Acme", createdAt: new Date() },
 			])
 			.mockResolvedValueOnce([])
-			.mockResolvedValueOnce([{ count: 5 }]);
+			.mockResolvedValueOnce([{ count: videoCount }]);
 	};
+
+	it.each([
+		["sends the first Cap email", async () => false, 1],
+		["skips someone who unsubscribed", async () => true, 0],
+		[
+			"skips it when consent cannot be checked",
+			async () => {
+				throw new Error("Loops is down");
+			},
+			0,
+		],
+	])("%s", async (_, hasUnsubscribed, emails) => {
+		memberOfOrg(1);
+		consent.hasUnsubscribed.mockImplementationOnce(hasUnsubscribed);
+		vi.mocked(sendEmail).mockClear();
+
+		const response = await app.request(
+			"https://cap.test/create?recordingMode=desktopMP4",
+		);
+		await vi.dynamicImportSettled();
+
+		expect(response.status).toBe(200);
+		expect(consent.hasUnsubscribed).toHaveBeenCalledWith("someone@cap.test");
+		expect(sendEmail).toHaveBeenCalledTimes(emails);
+	});
 
 	it("returns the recording limit for a free plan recording", async () => {
 		freePlan.getFreePlanRecordingLimit.mockResolvedValue(300);
@@ -1041,6 +1079,110 @@ describe("GET /create", () => {
 			expect(response.status).toBe(200);
 			const body = await response.json();
 			expect(fixture.committed.videos.get(body.id)?.metadata).toEqual(expected);
+		},
+	);
+
+	const APP_FEATURES = "googleDriveUpload,gpui";
+
+	it.each<{
+		label: string;
+		headers: Record<string, string>;
+		limit: "free" | "pro" | "error";
+		stamped: boolean;
+	}>([
+		{
+			label: "the 0.6.4 app on a free plan",
+			headers: {
+				"X-Cap-Desktop-Version": "0.6.4",
+				"X-Cap-Desktop-Features": APP_FEATURES,
+			},
+			limit: "free",
+			stamped: true,
+		},
+		{
+			label: "the 0.6.4 app on Pro",
+			headers: {
+				"X-Cap-Desktop-Version": "0.6.4",
+				"X-Cap-Desktop-Features": APP_FEATURES,
+			},
+			limit: "pro",
+			stamped: true,
+		},
+		{
+			label: "the 0.6.4 app when its limit could not be read",
+			headers: {
+				"X-Cap-Desktop-Version": "0.6.4",
+				"X-Cap-Desktop-Features": APP_FEATURES,
+			},
+			limit: "error",
+			stamped: false,
+		},
+		{
+			label: "the 0.6.3 app",
+			headers: {
+				"X-Cap-Desktop-Version": "0.6.3",
+				"X-Cap-Desktop-Features": APP_FEATURES,
+			},
+			limit: "free",
+			stamped: false,
+		},
+		{
+			label: "a 0.6.4 nightly",
+			headers: {
+				"X-Cap-Desktop-Version": "0.6.4-nightly.202612060300",
+				"X-Cap-Desktop-Features": APP_FEATURES,
+			},
+			limit: "free",
+			stamped: false,
+		},
+		{
+			label: "a 0.6.4 client without the app feature",
+			headers: { "X-Cap-Desktop-Version": "0.6.4" },
+			limit: "free",
+			stamped: false,
+		},
+	])(
+		"stamps whether $label stops at the free limit",
+		async ({ headers, limit, stamped }) => {
+			if (limit === "free")
+				freePlan.getFreePlanRecordingLimit.mockResolvedValue(300);
+			if (limit === "error")
+				freePlan.getFreePlanRecordingLimit.mockRejectedValue(
+					new Error("Injected limit lookup failure"),
+				);
+			mockGetCurrentUser.mockResolvedValue({
+				id: "fixture-user",
+				email: "fixture@example.com",
+				defaultOrgId: "fixture-org",
+				activeOrganizationId: "fixture-org",
+			});
+			mockDb.where
+				.mockResolvedValueOnce([
+					{
+						id: "fixture-org",
+						name: "Fixture organization",
+						createdAt: new Date("2026-01-01T00:00:00.000Z"),
+					},
+				])
+				.mockResolvedValueOnce([]);
+			const fixture = recordingTransactionFixture(false);
+
+			const response = await app.request(
+				"https://cap.test/create?recordingMode=desktopMP4",
+				{ headers },
+			);
+
+			expect(response.status).toBe(200);
+			const body = await response.json();
+			const metadata = fixture.committed.videos.get(body.id)?.metadata as
+				| { desktopClient?: unknown }
+				| undefined;
+			const desktopClient = metadata?.desktopClient;
+			expect(desktopClient).toEqual({
+				version: headers["X-Cap-Desktop-Version"],
+				gpui: headers["X-Cap-Desktop-Features"] === APP_FEATURES,
+				...(stamped ? { stopsAtFreeLimit: true } : {}),
+			});
 		},
 	);
 

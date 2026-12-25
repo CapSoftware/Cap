@@ -193,6 +193,37 @@ describe("recording completion acknowledgement", () => {
 		},
 	);
 
+	it.each(["processing-retry-exhausted", "processing-budget-exhausted"])(
+		"keeps the uploaded MP4 when processing pauses with %s",
+		async (code) => {
+			const proof = {
+				version: 1,
+				artifact: {
+					kind: "mp4",
+					fileSize: 4096,
+					duration: 5,
+					objectIdentity: '"drive-file"',
+				},
+				requiredAudio: true,
+			};
+			mocks.queue.mockRejectedValue(
+				new DesktopRecordingSourceBlockedError(code, "Internal failure"),
+			);
+			for (const verification of [proof, proof, undefined]) {
+				setSource("desktopMP4");
+				const response = await request({ videoId: "recording", verification });
+				expect(response.status).toBe(409);
+				expect(response.headers.get("Retry-After")).toBeNull();
+				expect(await response.json()).toEqual({
+					success: false,
+					status: "processing-paused",
+					code,
+					error: expect.stringContaining("retain the local recording"),
+				});
+			}
+		},
+	);
+
 	it("keeps local data when required-track validation is unavailable", async () => {
 		setSource("desktopSegments");
 		mocks.validate.mockRejectedValueOnce(new Error("Storage unavailable"));

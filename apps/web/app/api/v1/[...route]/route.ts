@@ -3,6 +3,11 @@ import { HeadBucketCommand, S3Client } from "@aws-sdk/client-s3";
 import { isEmailShape } from "@cap/database/auth/domain-utils";
 import { revokeAllCredentials } from "@cap/database/auth/revoke-credentials";
 import {
+	isStripeCustomerOwnedByAnotherUser,
+	orderStripeCustomerCandidates,
+	STRIPE_CUSTOMER_LOOKUP_LIMIT,
+} from "@cap/database/auth/stripe-customer";
+import {
 	decrypt,
 	encrypt,
 	hashPassword,
@@ -10,9 +15,10 @@ import {
 } from "@cap/database/crypto";
 import { sendEmail } from "@cap/database/emails/config";
 import { OrganizationInvite } from "@cap/database/emails/organization-invite";
-import { nanoId, nanoIdLong } from "@cap/database/helpers";
+import { nanoId } from "@cap/database/helpers";
 import { releaseProSeatSubscription } from "@cap/database/pro-seat-subscription";
 import * as Db from "@cap/database/schema";
+import { serverSecrets } from "@cap/database/server-secrets";
 import { getNewVideoPublic } from "@cap/database/video-sharing-default";
 import { serverEnv } from "@cap/env";
 import { STRIPE_PLAN_IDS, stripe, userIsPro } from "@cap/utils";
@@ -70,6 +76,7 @@ import {
 } from "@/lib/agent-access-grant";
 import {
 	agentCapabilities,
+	agentCapComments,
 	agentStatus,
 	agentTranscriptRevision,
 	decodeAgentCursor,
@@ -107,6 +114,7 @@ import {
 	revokeAgentAccessToken,
 } from "@/lib/agent-token";
 import {
+	AGENT_UPLOAD_PLAN_LIMIT_MESSAGE,
 	isAgentUploadAllowedForMeasuredDuration,
 	isAgentUploadAllowedForPlan,
 } from "@/lib/agent-upload-entitlement";
@@ -140,7 +148,7 @@ import {
 	reserveDeveloperAppSlot,
 } from "@/lib/developer-app-limits";
 import { developerIdFromKey } from "@/lib/developer-ids";
-import { hashKey } from "@/lib/developer-key-hash";
+import { mintDeveloperKeyPair } from "@/lib/developer-keys";
 import {
 	createTranscriptFromUrl,
 	createTranscriptUpload,
@@ -176,6 +184,11 @@ import {
 } from "@/lib/infra-credit-checkout";
 import { normalizeEmbedOrigin } from "@/lib/infra-domain";
 import {
+	INFRA_PRO_CREDIT_NOTE,
+	infraBillingUrl,
+	infraKeysUrl,
+} from "@/lib/infra-routes";
+import {
 	settleFirstMonthAtDelete,
 	settleFirstMonthsForDeletedApp,
 } from "@/lib/infra-storage-minimum";
@@ -187,6 +200,7 @@ import {
 import { COMPLETION_IN_PROGRESS } from "@/lib/infra-upload";
 import { resolveLoomDownload } from "@/lib/loom-csv-import";
 import { probeVideoViaMediaServer } from "@/lib/media-client";
+import { deleteOrganizationMembership } from "@/lib/organization-member-removal";
 import {
 	InviteeRequiresAcceptanceError,
 	provisionOrganizationInvitee,
@@ -217,6 +231,11 @@ import { transcribeVideo } from "@/lib/transcribe";
 import { currentVideoDownloadAccess } from "@/lib/video-download-access";
 import { startVideoProcessingWorkflow } from "@/lib/video-processing";
 import { isVideoStorageKey } from "@/lib/video-storage-key";
+import {
+	ORGANIZATION_LIMIT_MESSAGE,
+	organizationCreationLimited,
+	reserveOrganizationSlot,
+} from "@/lib/workspace-creation-limits";
 import { isAiGenerationEnabled } from "@/utils/flags";
 import {
 	calculateProSeats,
@@ -302,8 +321,11 @@ const defaultProOrganizationSettings = {
 
 const DeveloperKeyOperationResult = Schema.Struct({
 	appId: Schema.String,
+	mode: Schema.optional(Schema.Literal("live", "test")),
 	publicKeyId: Schema.String,
 	secretKeyId: Schema.String,
+	testPublicKeyId: Schema.optional(Schema.String),
+	testSecretKeyId: Schema.optional(Schema.String),
 });
 
 const readDeveloperCredentials = Effect.fn("Agent.readDeveloperCredentials")(
@@ -312,6 +334,13 @@ const readDeveloperCredentials = Effect.fn("Agent.readDeveloperCredentials")(
 		result: (typeof DeveloperKeyOperationResult)["Type"],
 		requestId: string,
 	) {
+		const keyIds = [
+			result.publicKeyId,
+			result.secretKeyId,
+			...(result.testPublicKeyId && result.testSecretKeyId
+				? [result.testPublicKeyId, result.testSecretKeyId]
+				: []),
+		];
 		const database = yield* Database;
 		const rows = yield* database.use((db) =>
 			db
@@ -329,38 +358,38 @@ const readDeveloperCredentials = Effect.fn("Agent.readDeveloperCredentials")(
 						eq(Db.developerApps.id, result.appId),
 						eq(Db.developerApps.ownerId, principal.id),
 						isNull(Db.developerApps.deletedAt),
-						inArray(Db.developerApiKeys.id, [
-							result.publicKeyId,
-							result.secretKeyId,
-						]),
+						inArray(Db.developerApiKeys.id, keyIds),
 					),
 				),
 		);
-		const publicKey = rows.find((row) => row.id === result.publicKeyId);
-		const secretKey = rows.find((row) => row.id === result.secretKeyId);
-		if (!publicKey || !secretKey) {
+		const encrypted = keyIds.map(
+			(id) => rows.find((row) => row.id === id)?.encryptedKey,
+		);
+		if (encrypted.some((key) => key === undefined)) {
 			return yield* temporarilyUnavailable(
 				requestId,
 				"Developer credentials are temporarily unavailable",
 			);
 		}
-		const [publicKeyRaw, secretKeyRaw] = yield* Effect.tryPromise(() =>
-			Promise.all([
-				decrypt(publicKey.encryptedKey),
-				decrypt(secretKey.encryptedKey),
-			]),
-		).pipe(
-			Effect.mapError(() =>
-				temporarilyUnavailable(
-					requestId,
-					"Developer credentials are temporarily unavailable",
+		const [publicKeyRaw = "", secretKeyRaw = "", testPublicKey, testSecretKey] =
+			yield* Effect.tryPromise(() =>
+				Promise.all(encrypted.map((key) => decrypt(key ?? ""))),
+			).pipe(
+				Effect.mapError(() =>
+					temporarilyUnavailable(
+						requestId,
+						"Developer credentials are temporarily unavailable",
+					),
 				),
-			),
-		);
+			);
 		return {
 			appId: result.appId,
+			...(result.mode ? { mode: result.mode } : {}),
 			publicKey: publicKeyRaw,
 			secretKey: secretKeyRaw,
+			...(testPublicKey && testSecretKey
+				? { testPublicKey, testSecretKey }
+				: {}),
 			requestId,
 		};
 	},
@@ -373,8 +402,6 @@ const commonError = (requestId: string, message: string) => ({
 	requestId,
 });
 
-const AGENT_UPLOAD_PLAN_LIMIT_MESSAGE =
-	"Free plan uploads require a recording duration of 5 minutes or less. Upgrade to Cap Pro to upload longer recordings.";
 const AGENT_UPLOAD_PENDING_FILE_NAME = "agent-upload.mp4";
 const AGENT_UPLOAD_REJECTION_ERROR = "AGENT_UPLOAD_DURATION_LIMIT_EXCEEDED";
 
@@ -472,12 +499,13 @@ const approvalRequired = (requestId: string, message: string) =>
 const developerMediaFailure = (
 	requestId: string,
 	failure: { status: number; code: string; message: string },
+	appId: string,
 ) => {
 	if (failure.status === 402) {
 		return new Agent.AgentPaymentRequiredError({
 			...commonError(
 				requestId,
-				`${failure.message} Create a checkout link with \`cap developers credits purchase\`, then retry.`,
+				`${failure.message} Add credit with \`cap developers credits purchase\` or at ${infraBillingUrl(appId)}, then retry. To try the API for free, use the app's test key (csk_test_) from ${infraKeysUrl(appId)}: test videos are free, limited and deleted after 24 hours. ${INFRA_PRO_CREDIT_NOTE}`,
 			),
 			code: "INSUFFICIENT_CREDITS",
 		});
@@ -737,7 +765,7 @@ const toCapSummary = (
 		id: row.id,
 		shareUrl: `${serverEnv().WEB_URL}/s/${row.id}`,
 		title: row.name,
-		aiTitle: getMetadataString(metadata, "aiTitle"),
+		aiTitle: locked ? null : getMetadataString(metadata, "aiTitle"),
 		createdAt: row.createdAt.toISOString(),
 		updatedAt: row.updatedAt.toISOString(),
 		durationMs: row.duration === null ? null : Math.round(row.duration * 1000),
@@ -1004,6 +1032,7 @@ const readTranscript = Effect.fn("Agent.readTranscript")(function* (
 	const [bucket] = yield* storage.getAccessForVideo(video);
 	const object = yield* bucket.getObject(
 		`${video.ownerId}/${video.id}/transcription.vtt`,
+		{ allowCachedText: true },
 	);
 	if (Option.isNone(object)) {
 		return yield* notReady(
@@ -1032,6 +1061,7 @@ const getFeedback = Effect.fn("Agent.getFeedback")(function* (
 				type: Db.comments.type,
 				content: Db.comments.content,
 				timestamp: Db.comments.timestamp,
+				mediaDuration: Db.comments.mediaDuration,
 				parentCommentId: Db.comments.parentCommentId,
 				createdAt: Db.comments.createdAt,
 				updatedAt: Db.comments.updatedAt,
@@ -1099,7 +1129,8 @@ const getContext = Effect.fn("Agent.getContext")(function* (
 			content: item.content,
 			timestampMs:
 				item.timestamp === null ? null : Math.round(item.timestamp * 1000),
-			parentCommentId: item.parentCommentId,
+			// The web app stores top-level comments with an empty parent id.
+			parentCommentId: item.parentCommentId || null,
 			createdAt: item.createdAt.toISOString(),
 			updatedAt: item.updatedAt.toISOString(),
 			author: { id: item.authorId, name: item.authorName },
@@ -1184,6 +1215,22 @@ const getContext = Effect.fn("Agent.getContext")(function* (
 		},
 		requestId,
 	};
+});
+
+const getComments = Effect.fn("Agent.getComments")(function* (
+	videoId: Video.VideoId,
+	requestId: string,
+) {
+	const { cap } = yield* getViewableCap(videoId);
+	const feedback = cap.capabilities.comments.allowed
+		? yield* getFeedback(videoId)
+		: [];
+	return agentCapComments({
+		cap,
+		feedback,
+		webUrl: serverEnv().WEB_URL,
+		requestId,
+	});
 });
 
 const unlockCap = Effect.fn("Agent.unlockCap")(function* (
@@ -1374,36 +1421,63 @@ const ensureAgentStripeCustomer = Effect.fn("Agent.ensureStripeCustomer")(
 		);
 		if (!account) return yield* notFound(requestId);
 		if (account.stripeCustomerId) return account.stripeCustomerId;
-		const customer = yield* Effect.tryPromise(async () => {
-			const existing = await stripe().customers.list({
-				email: principal.email,
-				limit: 1,
-			});
-			const first = existing.data[0];
-			if (first) {
-				return stripe().customers.update(
-					first.id,
-					{
-						metadata: { ...first.metadata, userId: principal.id },
-					},
-					{ idempotencyKey: `${providerIdempotencyKey}:customer-update` },
-				);
-			}
-			return stripe().customers.create(
-				{
-					email: principal.email,
-					metadata: { userId: principal.id },
-				},
-				{ idempotencyKey: `${providerIdempotencyKey}:customer-create` },
+
+		const email = principal.email.trim();
+		const candidates = email
+			? orderStripeCustomerCandidates(
+					(yield* Effect.tryPromise(() =>
+						stripe().customers.list({
+							email,
+							limit: STRIPE_CUSTOMER_LOOKUP_LIMIT,
+						}),
+					)).data,
+					principal.id,
+				)
+			: [];
+
+		let claimable: (typeof candidates)[number] | undefined;
+		for (const candidate of candidates) {
+			const ownedByAnotherUser = yield* database.use((db) =>
+				isStripeCustomerOwnedByAnotherUser(db, candidate, principal.id),
 			);
-		});
-		yield* database.use((db) =>
-			db
+			if (!ownedByAnotherUser) {
+				claimable = candidate;
+				break;
+			}
+		}
+
+		const customer = yield* Effect.tryPromise(() =>
+			claimable
+				? stripe().customers.update(
+						claimable.id,
+						{
+							metadata: { ...claimable.metadata, userId: principal.id },
+						},
+						{ idempotencyKey: `${providerIdempotencyKey}:customer-update` },
+					)
+				: stripe().customers.create(
+						{
+							email: principal.email,
+							metadata: { userId: principal.id },
+						},
+						{ idempotencyKey: `${providerIdempotencyKey}:customer-create` },
+					),
+		);
+
+		return yield* database.use(async (db) => {
+			await db
 				.update(Db.users)
 				.set({ stripeCustomerId: customer.id })
-				.where(eq(Db.users.id, principal.id)),
-		);
-		return customer.id;
+				.where(
+					and(eq(Db.users.id, principal.id), isNull(Db.users.stripeCustomerId)),
+				);
+			const [persisted] = await db
+				.select({ stripeCustomerId: Db.users.stripeCustomerId })
+				.from(Db.users)
+				.where(eq(Db.users.id, principal.id))
+				.limit(1);
+			return persisted?.stripeCustomerId ?? customer.id;
+		});
 	},
 );
 
@@ -1422,7 +1496,10 @@ const createAgentGoogleDriveState = (
 			agent: true,
 		}),
 	).toString("base64url");
-	const signature = createHmac("sha256", serverEnv().NEXTAUTH_SECRET)
+	const signature = createHmac(
+		"sha256",
+		serverSecrets("google-drive-state").sign,
+	)
 		.update(payload)
 		.digest("base64url");
 	return `${payload}.${signature}`;
@@ -2813,6 +2890,10 @@ const AgentHandlersLive = HttpApiBuilder.group(
 				const requestId = makeRequestId();
 				return withMappedErrors(getContext(path.id, requestId), requestId);
 			})
+			.handle("getComments", ({ path }) => {
+				const requestId = makeRequestId();
+				return withMappedErrors(getComments(path.id, requestId), requestId);
+			})
 			.handle("getStatus", ({ path }) => {
 				const requestId = makeRequestId();
 				return withMappedErrors(
@@ -4002,20 +4083,9 @@ const AgentManagementHandlersLive = HttpApiBuilder.group(
 									};
 								}
 								const appId = nanoId();
-								const publicKeyId = nanoId();
-								const secretKeyId = nanoId();
-								const publicKeyRaw = `cpk_${nanoIdLong()}`;
-								const secretKeyRaw = `csk_${nanoIdLong()}`;
-								const [
-									publicKeyHash,
-									secretKeyHash,
-									encryptedPublicKey,
-									encryptedSecretKey,
-								] = await Promise.all([
-									hashKey(publicKeyRaw),
-									hashKey(secretKeyRaw),
-									encrypt(publicKeyRaw),
-									encrypt(secretKeyRaw),
+								const [live, test] = await Promise.all([
+									mintDeveloperKeyPair(appId, "live"),
+									mintDeveloperKeyPair(appId, "test"),
 								]);
 								await tx.insert(Db.developerApps).values({
 									id: appId,
@@ -4023,24 +4093,9 @@ const AgentManagementHandlersLive = HttpApiBuilder.group(
 									name,
 									environment: payload.environment,
 								});
-								await tx.insert(Db.developerApiKeys).values([
-									{
-										id: publicKeyId,
-										appId,
-										keyType: "public",
-										keyPrefix: publicKeyRaw.slice(0, 12),
-										keyHash: publicKeyHash,
-										encryptedKey: encryptedPublicKey,
-									},
-									{
-										id: secretKeyId,
-										appId,
-										keyType: "secret",
-										keyPrefix: secretKeyRaw.slice(0, 12),
-										keyHash: secretKeyHash,
-										encryptedKey: encryptedSecretKey,
-									},
-								]);
+								await tx
+									.insert(Db.developerApiKeys)
+									.values([...live.rows, ...test.rows]);
 								await tx.insert(Db.developerCreditAccounts).values({
 									id: nanoId(),
 									appId,
@@ -4048,7 +4103,13 @@ const AgentManagementHandlersLive = HttpApiBuilder.group(
 								});
 								return {
 									state: "success",
-									response: { appId, publicKeyId, secretKeyId },
+									response: {
+										appId,
+										publicKeyId: live.publicKeyId,
+										secretKeyId: live.secretKeyId,
+										testPublicKeyId: test.publicKeyId,
+										testSecretKeyId: test.secretKeyId,
+									},
 								};
 							},
 						});
@@ -4345,8 +4406,9 @@ const AgentManagementHandlersLive = HttpApiBuilder.group(
 					requestId,
 				);
 			})
-			.handle("rotateDeveloperKeys", ({ path }) => {
+			.handle("rotateDeveloperKeys", ({ path, urlParams }) => {
 				const requestId = makeRequestId();
+				const mode = urlParams.mode ?? "live";
 				return withMappedErrors(
 					Effect.gen(function* () {
 						yield* requireAgentWrites(requestId);
@@ -4367,7 +4429,7 @@ const AgentManagementHandlersLive = HttpApiBuilder.group(
 							principal,
 							operation: "rotate_developer_keys",
 							idempotencyKey: yield* requestIdempotencyKey,
-							request: path,
+							request: mode === "live" ? path : { ...path, mode },
 							requestId,
 							decodeReplay: Schema.decodeUnknownSync(
 								DeveloperKeyOperationResult,
@@ -4387,55 +4449,25 @@ const AgentManagementHandlersLive = HttpApiBuilder.group(
 									.limit(1)
 									.for("update");
 								if (!app) return { state: "not_found" };
-								const publicKeyId = nanoId();
-								const secretKeyId = nanoId();
-								const publicKeyRaw = `cpk_${nanoIdLong()}`;
-								const secretKeyRaw = `csk_${nanoIdLong()}`;
-								const [
-									publicKeyHash,
-									secretKeyHash,
-									encryptedPublicKey,
-									encryptedSecretKey,
-								] = await Promise.all([
-									hashKey(publicKeyRaw),
-									hashKey(secretKeyRaw),
-									encrypt(publicKeyRaw),
-									encrypt(secretKeyRaw),
-								]);
-								const now = new Date();
+								const keys = await mintDeveloperKeyPair(path.appId, mode);
 								await tx
 									.update(Db.developerApiKeys)
-									.set({ revokedAt: now })
+									.set({ revokedAt: new Date() })
 									.where(
 										and(
 											eq(Db.developerApiKeys.appId, path.appId),
+											eq(Db.developerApiKeys.mode, mode),
 											isNull(Db.developerApiKeys.revokedAt),
 										),
 									);
-								await tx.insert(Db.developerApiKeys).values([
-									{
-										id: publicKeyId,
-										appId: path.appId,
-										keyType: "public",
-										keyPrefix: publicKeyRaw.slice(0, 12),
-										keyHash: publicKeyHash,
-										encryptedKey: encryptedPublicKey,
-									},
-									{
-										id: secretKeyId,
-										appId: path.appId,
-										keyType: "secret",
-										keyPrefix: secretKeyRaw.slice(0, 12),
-										keyHash: secretKeyHash,
-										encryptedKey: encryptedSecretKey,
-									},
-								]);
+								await tx.insert(Db.developerApiKeys).values(keys.rows);
 								return {
 									state: "success",
 									response: {
 										appId: path.appId,
-										publicKeyId,
-										secretKeyId,
+										mode,
+										publicKeyId: keys.publicKeyId,
+										secretKeyId: keys.secretKeyId,
 									},
 								};
 							},
@@ -4761,7 +4793,7 @@ const AgentManagementHandlersLive = HttpApiBuilder.group(
 						);
 						if (!result.ok) {
 							return yield* Effect.fail(
-								developerMediaFailure(requestId, result),
+								developerMediaFailure(requestId, result, path.appId),
 							);
 						}
 						return { video: result.video, upload: result.upload, requestId };
@@ -4789,7 +4821,7 @@ const AgentManagementHandlersLive = HttpApiBuilder.group(
 						);
 						if (!result.ok) {
 							return yield* Effect.fail(
-								developerMediaFailure(requestId, result),
+								developerMediaFailure(requestId, result, path.appId),
 							);
 						}
 						const management = yield* AgentManagement;
@@ -4917,7 +4949,7 @@ const AgentManagementHandlersLive = HttpApiBuilder.group(
 							);
 							if (!result.ok) {
 								return yield* Effect.fail(
-									developerMediaFailure(requestId, result),
+									developerMediaFailure(requestId, result, path.appId),
 								);
 							}
 							return {
@@ -4935,7 +4967,7 @@ const AgentManagementHandlersLive = HttpApiBuilder.group(
 						);
 						if (!result.ok) {
 							return yield* Effect.fail(
-								developerMediaFailure(requestId, result),
+								developerMediaFailure(requestId, result, path.appId),
 							);
 						}
 						return {
@@ -4961,7 +4993,7 @@ const AgentManagementHandlersLive = HttpApiBuilder.group(
 						);
 						if (!result.ok) {
 							return yield* Effect.fail(
-								developerMediaFailure(requestId, result),
+								developerMediaFailure(requestId, result, path.appId),
 							);
 						}
 						return {
@@ -6033,47 +6065,10 @@ const AgentManagementHandlersLive = HttpApiBuilder.group(
 								) {
 									return { state: "forbidden" };
 								}
-								const result = await tx
-									.delete(Db.organizationMembers)
-									.where(
-										and(
-											eq(Db.organizationMembers.id, path.memberId),
-											eq(
-												Db.organizationMembers.organizationId,
-												path.organizationId,
-											),
-										),
-									);
-								if (affectedRows(result) === 0) return { state: "not_found" };
-								if (member.hasProSeat) {
-									await releaseProSeatSubscription(tx, member.userId);
-								}
-								const organizationSpaces = await tx
-									.select({ id: Db.spaces.id })
-									.from(Db.spaces)
-									.where(eq(Db.spaces.organizationId, path.organizationId));
-								const spaceIds = organizationSpaces.map((space) => space.id);
-								if (spaceIds.length > 0) {
-									await tx
-										.delete(Db.spaceMembers)
-										.where(
-											and(
-												eq(Db.spaceMembers.userId, member.userId),
-												inArray(Db.spaceMembers.spaceId, spaceIds),
-											),
-										);
-								}
-								await tx
-									.delete(Db.organizationInvites)
-									.where(
-										and(
-											eq(
-												Db.organizationInvites.organizationId,
-												path.organizationId,
-											),
-											sql`LOWER(TRIM(${Db.organizationInvites.invitedEmail})) = ${member.email.toLowerCase()}`,
-										),
-									);
+								await deleteOrganizationMembership(tx, path.organizationId, {
+									...member,
+									id: path.memberId,
+								});
 								const now = new Date();
 								return {
 									state: "success",
@@ -6355,7 +6350,17 @@ const AgentManagementHandlersLive = HttpApiBuilder.group(
 								idempotencyKey,
 							),
 						);
+						const headers = yield* requestHeaders;
 						return yield* runAgentMutation({
+							admit: Effect.gen(function* () {
+								if (
+									yield* Effect.promise(() =>
+										organizationCreationLimited(principal.id, headers),
+									)
+								) {
+									return yield* rateLimited(requestId, 60 * 60 * 1000);
+								}
+							}),
 							principal,
 							operation: "create_organization",
 							idempotencyKey,
@@ -6363,6 +6368,8 @@ const AgentManagementHandlersLive = HttpApiBuilder.group(
 							requestId,
 							decodeReplay: decodeMutationResponse,
 							execute: async (tx) => {
+								// Takes the owner's lock, so it comes before the first plain read.
+								const hasSlot = await reserveOrganizationSlot(tx, principal.id);
 								const [existingName] = await tx
 									.select({ id: Db.organizations.id })
 									.from(Db.organizations)
@@ -6375,6 +6382,20 @@ const AgentManagementHandlersLive = HttpApiBuilder.group(
 									.limit(1);
 								if (existingName && existingName.id !== organizationId) {
 									return { state: "conflict" };
+								}
+								if (!hasSlot) {
+									// A late retry of an earlier create still finds its organization.
+									const [created] = await tx
+										.select({ id: Db.organizations.id })
+										.from(Db.organizations)
+										.where(eq(Db.organizations.id, organizationId))
+										.limit(1);
+									if (!created) {
+										return {
+											state: "conflict",
+											message: ORGANIZATION_LIMIT_MESSAGE,
+										};
+									}
 								}
 								await tx
 									.insert(Db.organizations)
