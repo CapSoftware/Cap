@@ -113,16 +113,12 @@ export async function encodeHlsLadder(
 			return null;
 		},
 	);
-	// The audio is only copied, and the video only decoded on the GPU, when no
-	// part of the source is trimmed away.
-	const hiddenMedia = holdsHiddenMedia(inputPath, probeSignal);
-	const [{ rotation, hdr, hdrColor }, fastestFps, trimmed] = await Promise.all([
+	const [{ rotation, hdr, hdrColor }, fastestFps] = await Promise.all([
 		traits,
 		frameTiming,
-		hiddenMedia,
 	]).catch(async (error) => {
 		probing.abort();
-		await Promise.allSettled([traits, frameTiming, hiddenMedia]);
+		await Promise.allSettled([traits, frameTiming]);
 		throw error;
 	});
 	abortSignal?.throwIfAborted();
@@ -169,13 +165,21 @@ export async function encodeHlsLadder(
 		maxOutputSeconds,
 	};
 
+	// A trimmed source is not copied and not decoded on the GPU. Reading a long
+	// one takes seconds, so only a step that depends on it waits.
+	let hiddenMedia: Promise<boolean> | undefined;
+	const isTrimmed = () => {
+		hiddenMedia ??= holdsHiddenMedia(inputPath, signal);
+		return hiddenMedia;
+	};
+
 	const encodeVideo = async (): Promise<"nvenc" | "libx264"> => {
 		const nvenc = nvencOptionsFromEnv();
 		if (nvenc) {
 			const gpuDecode =
 				hdr === null &&
-				!trimmed &&
-				canDecodeOnGpu(metadata.videoCodec, rotation, nvenc.gpuDecodeCodecs);
+				canDecodeOnGpu(metadata.videoCodec, rotation, nvenc.gpuDecodeCodecs) &&
+				!(await isTrimmed());
 			try {
 				await runTranscodeCommand(
 					buildHlsLadderArgs({
@@ -230,13 +234,13 @@ export async function encodeHlsLadder(
 				? // The whole video's audio rides with the first slice, so encoding it
 					// would hold that slice to the speed of one AAC encode (about 90 s
 					// for an hour). Stereo AAC-LC is copied instead, in seconds.
-					sourceAudioCopiesToHls(inputPath, signal).then((copies) =>
+					sourceAudioCopiesToHls(inputPath, signal).then(async (copies) =>
 						runTranscodeCommand(
 							buildHlsAudioArgs({
 								inputPath,
 								outputDir: dir,
 								maxOutputSeconds,
-								copy: copies && !trimmed,
+								copy: copies && !(await isTrimmed()),
 							}),
 							join(dir, audioPlaylistName),
 							metadata.duration * 1_000_000,
