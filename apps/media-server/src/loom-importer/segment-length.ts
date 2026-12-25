@@ -8,6 +8,8 @@ export const RECORDING_TOLERANCE_SECONDS = 2;
 const TICKS = 90_000;
 const PACKET_BYTES = 188;
 const CHUNK_BYTES = 4096 * PACKET_BYTES;
+// A sound packet is at most 64 KB. Only a damaged segment goes on for longer.
+const MAX_PACKET_PARTS = Math.ceil(65_536 / 160);
 const AAC_STREAM = 0x0f;
 const AAC_FRAME_SAMPLES = 1024;
 const AAC_RATES = [
@@ -88,8 +90,12 @@ export async function readHeldSeconds(
 				const payload =
 					packet + 4 + (flags & 0x20 ? 1 + at(chunk, packet + 4) : 0);
 				if (!(at(chunk, packet + 1) & 0x40)) {
-					if (pid === aac)
-						track?.lastPacket.parts.push(
+					if (
+						pid === aac &&
+						track &&
+						track.lastPacket.parts.length < MAX_PACKET_PARTS
+					)
+						track.lastPacket.parts.push(
 							Uint8Array.prototype.slice.call(chunk, payload, end),
 						);
 					continue;

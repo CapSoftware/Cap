@@ -1075,7 +1075,7 @@ describe("runLoomImport", () => {
 		for (const [source, lengths] of [
 			["hls-long-segment/master.m3u8", [undefined, 9, 60]],
 			["hls-gap-in-time/master.m3u8", [9]],
-			["single.mp4", [undefined, 9]],
+			["single.mp4", [undefined, 9, 27]],
 		] as const)
 			for (const expectedDurationSeconds of lengths) {
 				const videoId = `mismatch-${source.replace("/", "-")}-${expectedDurationSeconds}`;
@@ -1096,7 +1096,7 @@ describe("runLoomImport", () => {
 			["hls/master.m3u8", 60],
 			["hls-gap-in-time/master.m3u8", 18],
 			["hls-gap-in-time/master.m3u8", undefined],
-			["single.mp4", 30],
+			["single.mp4", 29],
 		] as const) {
 			const job = await run(
 				request("one-length", `${base}/media/${source}?${SIGNATURE}`, {
