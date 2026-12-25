@@ -88,7 +88,7 @@ export const resolveShareWebUrl = async (
 	}
 };
 
-const findVerifiedDomainOrganization = async (hostname: string) => {
+export const findVerifiedDomainOrganization = async (hostname: string) => {
 	const [organization] = await db()
 		.select({
 			id: organizations.id,
@@ -99,6 +99,20 @@ const findVerifiedDomainOrganization = async (hostname: string) => {
 		.limit(1);
 
 	return organization?.domainVerified ? organization : null;
+};
+
+export const resolveShareDomainOrganization = async (headersList: Headers) => {
+	const hostname = requestShareHostname(headersList);
+	if (
+		isDefaultShareHostname(
+			hostname,
+			buildEnv.NEXT_PUBLIC_WEB_URL,
+			deploymentHostnames(),
+		)
+	)
+		return null;
+
+	return findVerifiedDomainOrganization(hostname);
 };
 
 const mainOriginShareUrl = (
@@ -146,17 +160,7 @@ export const resolveForeignShareRedirect = async (
 	videoId: Video.VideoId,
 	searchParams: Record<string, string | string[] | undefined>,
 ): Promise<string | null> => {
-	const hostname = requestShareHostname(headersList);
-	if (
-		isDefaultShareHostname(
-			hostname,
-			buildEnv.NEXT_PUBLIC_WEB_URL,
-			deploymentHostnames(),
-		)
-	)
-		return null;
-
-	const organization = await findVerifiedDomainOrganization(hostname);
+	const organization = await resolveShareDomainOrganization(headersList);
 	if (!organization) return null;
 
 	const [video] = await db()
