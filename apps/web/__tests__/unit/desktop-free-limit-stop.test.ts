@@ -25,23 +25,25 @@ async function read(headers: Record<string, string>) {
 }
 
 describe("desktop builds that stop at the free limit", () => {
-	it("starts at the 0.6.4 release", () => {
-		expect(FREE_LIMIT_STOP_VERSION).toEqual([0, 6, 4]);
+	it("starts at the 0.7.0 release", () => {
+		expect(FREE_LIMIT_STOP_VERSION).toEqual([0, 7, 0]);
 	});
 
 	it.each<[string, string, boolean]>([
-		["the 0.6.4 release", "0.6.4", true],
-		["a later patch", "0.6.5", true],
-		["a later minor", "0.7.0", true],
+		["the 0.7.0 release", "0.7.0", true],
+		["a later patch", "0.7.1", true],
+		["a later minor", "0.8.0", true],
 		["a later major", "1.0.0", true],
-		["a v-prefixed release", "v0.6.4", true],
-		["build metadata on the release", "0.6.4+20261210", true],
-		["a nightly after the 0.6.4 release", "0.6.5-nightly.202612110300", true],
+		["a v-prefixed release", "v0.7.0", true],
+		["build metadata on the release", "0.7.0+20261210", true],
+		["a nightly after the 0.7.0 release", "0.7.1-nightly.202612110300", true],
+		["a 0.6.4 build", "0.6.4", false],
+		["a 0.6.4 nightly", "0.6.4-nightly.202612060300", false],
 		["the 0.6.3 release", "0.6.3", false],
 		["an older release", "0.5.9", false],
-		["a 0.6.4 nightly", "0.6.4-nightly.202612060300", false],
-		["a 0.6.4 beta", "0.6.4-beta.1", false],
-		["a v-prefixed 0.6.4 prerelease", "v0.6.4-rc.1", false],
+		["a 0.7.0 nightly", "0.7.0-nightly.202612060300", false],
+		["a 0.7.0 beta", "0.7.0-beta.1", false],
+		["a v-prefixed 0.7.0 prerelease", "v0.7.0-rc.1", false],
 		["a dev build with no version", "0.0.0", false],
 	])("%s from the desktop app", async (_, version, stops) => {
 		const result = await read({
@@ -56,19 +58,19 @@ describe("desktop builds that stop at the free limit", () => {
 		["no desktop headers, as the CLI sends", {}],
 		[
 			"a version without the gpui feature",
-			{ "X-Cap-Desktop-Version": "0.6.4" },
+			{ "X-Cap-Desktop-Version": "0.7.0" },
 		],
 		[
 			"a version with other features only",
 			{
-				"X-Cap-Desktop-Version": "0.6.4",
+				"X-Cap-Desktop-Version": "0.7.0",
 				"X-Cap-Desktop-Features": "googleDriveUpload",
 			},
 		],
 		[
 			"a feature list that only contains gpui as a substring",
 			{
-				"X-Cap-Desktop-Version": "0.6.4",
+				"X-Cap-Desktop-Version": "0.7.0",
 				"X-Cap-Desktop-Features": "googleDriveUpload,notgpui",
 			},
 		],
@@ -93,7 +95,7 @@ describe("desktop builds that stop at the free limit", () => {
 		[
 			"an overlong version",
 			{
-				"X-Cap-Desktop-Version": "0.6.4-".concat("a".repeat(41)),
+				"X-Cap-Desktop-Version": "0.7.0-".concat("a".repeat(41)),
 				"X-Cap-Desktop-Features": APP_FEATURES,
 			},
 		],
