@@ -77,7 +77,7 @@ const faqs = [
 		answer: "The converter accepts WebM files up to 500 MB.",
 	},
 	{
-		question: "Which browsers does the converter work in?",
+		question: "What if my browser does not support WebCodecs?",
 		answer:
 			"The converter uses your browser's WebCodecs support. If your browser does not support WebCodecs, the converter asks you to use Chrome or Edge.",
 	},
@@ -130,7 +130,7 @@ const howToStructuredData = {
 	})),
 	tool: {
 		"@type": "HowToTool",
-		name: "A web browser with WebCodecs support, such as Chrome or Edge",
+		name: "A web browser",
 	},
 };
 
