@@ -2672,13 +2672,18 @@ impl RecoveryManager {
             return;
         };
 
-        let held = dir.join("display.held.mp4");
+        // Not in the segment, whose files are all published.
+        let held = project.join("display.held.mp4");
         let result = hold_last_picture(&display, &held, end)
             .map_err(RecoveryError::VideoConcat)
             .and_then(|()| {
                 validate_recovery_track(&held, ffmpeg::media::Type::Video, VideoValidation::Full)
             })
-            .and_then(|()| std::fs::rename(&held, &display).map_err(RecoveryError::Io));
+            .and_then(|()| {
+                probe_video_seek_points(&held, EXPORT_SEEK_PROBE_SAMPLE_COUNT)
+                    .map_err(RecoveryError::Validation)
+            })
+            .and_then(|()| rename_recovery_path(&held, &display).map_err(RecoveryError::Io));
         match result {
             Ok(()) => finalization_info!(
                 picture_secs = picture.as_secs_f64(),
@@ -2777,7 +2782,10 @@ impl RecoveryManager {
             };
             match Self::finalize_segment(recording, segment, video_validation) {
                 Ok(validations) => {
-                    if !matches!(purpose, RecoveryPurpose::Finalize) {
+                    // A stand-in was made as long as the sound.
+                    if !matches!(purpose, RecoveryPurpose::Finalize)
+                        && !stand_ins.contains(&segment.index)
+                    {
                         Self::hold_picture_to_the_end(&recording.project_path, segment, written);
                     }
                     audio_validations.push(Some(validations));
@@ -8533,7 +8541,7 @@ mod clean_studio_snapshot_tests {
         RecoveryManager::recover(&recording).unwrap();
         let output = project.join(OUTPUT);
         let before = fs::read(&output).unwrap();
-        let blocked = output.with_file_name("display.held.mp4");
+        let blocked = project.join("display.held.mp4");
         fs::create_dir(&blocked).unwrap();
 
         RecoveryManager::hold_picture_to_the_end(
