@@ -40,6 +40,15 @@ pub struct CursorActorResponse {
     pub moves: Vec<CursorMoveEvent>,
     pub clicks: Vec<CursorClickEvent>,
     pub keyboard_presses: Vec<KeyPressEvent>,
+    pub persisted: PersistedInputFiles,
+}
+
+/// Which incremental files already hold every event of the response, so the
+/// stop path does not need to write them again.
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub struct PersistedInputFiles {
+    pub cursor: bool,
+    pub keyboard: bool,
 }
 
 pub struct CursorActor {
@@ -480,6 +489,13 @@ impl IncrementalFiles {
         self.append(delta);
         self.write();
     }
+
+    fn persisted(&self) -> PersistedInputFiles {
+        PersistedInputFiles {
+            cursor: self.outputs.cursor.is_some() && !self.cursor_pending,
+            keyboard: self.outputs.keyboard.is_some() && !self.keyboard_pending,
+        }
+    }
 }
 
 fn append_json(buffer: &mut Vec<u8>, event: &impl serde::Serialize) {
@@ -511,7 +527,13 @@ enum WriterMessage {
 struct CursorFileWriter {
     tx: std::sync::mpsc::Sender<WriterMessage>,
     pending_deltas: Arc<AtomicUsize>,
-    thread: std::thread::JoinHandle<Vec<PathBuf>>,
+    thread: std::thread::JoinHandle<WriterOutcome>,
+}
+
+#[derive(Default)]
+struct WriterOutcome {
+    unsaved_images: Vec<PathBuf>,
+    persisted: PersistedInputFiles,
 }
 
 const CURSOR_IMAGE_RETRY_INTERVAL: std::time::Duration = std::time::Duration::from_secs(1);
@@ -557,7 +579,10 @@ impl CursorFileWriter {
                     }
                 }
                 failed_images.retain(|(path, image)| !save_cursor_image(path, image));
-                failed_images.into_iter().map(|(path, _)| path).collect()
+                WriterOutcome {
+                    unsaved_images: failed_images.into_iter().map(|(path, _)| path).collect(),
+                    persisted: files.persisted(),
+                }
             })?;
         Ok(Self {
             tx,
@@ -581,14 +606,14 @@ impl CursorFileWriter {
         let _ = self.tx.send(WriterMessage::Delta(delta));
     }
 
-    fn finish(self, delta: Option<IncrementalDelta>) -> Vec<PathBuf> {
+    fn finish(self, delta: Option<IncrementalDelta>) -> WriterOutcome {
         if let Some(delta) = delta {
             self.flush(delta);
         }
         drop(self.tx);
         self.thread.join().unwrap_or_else(|_| {
             tracing::error!("Cursor writer thread panicked");
-            Vec::new()
+            WriterOutcome::default()
         })
     }
 }
@@ -789,6 +814,7 @@ pub fn spawn_cursor_recorder(
             moves: vec![],
             clicks: vec![],
             keyboard_presses: vec![],
+            persisted: PersistedInputFiles::default(),
         });
         return CursorActor {
             stop: None,
@@ -881,6 +907,7 @@ pub fn spawn_cursor_recorder(
             moves: vec![],
             clicks: vec![],
             keyboard_presses: vec![],
+            persisted: PersistedInputFiles::default(),
         };
 
         let has_incremental_outputs =
@@ -1149,15 +1176,20 @@ pub fn spawn_cursor_recorder(
         let delta = has_incremental_outputs.then(|| flushed.take(&incremental_outputs, &response));
         match writer {
             Some(writer) => {
-                let unsaved = writer.finish(delta);
+                let outcome = writer.finish(delta);
                 response.cursors.retain(|_, cursor| {
-                    !unsaved.iter().any(|path| path.ends_with(&cursor.file_name))
+                    !outcome
+                        .unsaved_images
+                        .iter()
+                        .any(|path| path.ends_with(&cursor.file_name))
                 });
+                response.persisted = outcome.persisted;
             }
             None => {
                 if let Some(delta) = delta {
                     inline_files.flush(delta);
                 }
+                response.persisted = inline_files.persisted();
             }
         }
 
@@ -2290,7 +2322,7 @@ mod incremental_writer_tests {
     }
 
     /// Joins the writer, failing instead of hanging if it never finishes.
-    fn finish_writer(writer: CursorFileWriter, delta: Option<IncrementalDelta>) -> Vec<PathBuf> {
+    fn finish_writer(writer: CursorFileWriter, delta: Option<IncrementalDelta>) -> WriterOutcome {
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             let _ = tx.send(writer.finish(delta));
@@ -2336,6 +2368,7 @@ mod incremental_writer_tests {
             moves: vec![],
             clicks: vec![],
             keyboard_presses: vec![],
+            persisted: PersistedInputFiles::default(),
         };
         let mut flushed = FlushedEvents::default();
         let mut handed_over = IncrementalDelta::default();
@@ -2436,6 +2469,44 @@ mod incremental_writer_tests {
         assert_files_hold(&threaded, 500);
     }
 
+    #[test]
+    fn only_files_holding_every_event_are_reported_as_persisted() {
+        let dir = tempfile::tempdir().unwrap();
+        let saved = outputs(dir.path(), "saved");
+        let writer = CursorFileWriter::spawn(saved.clone()).unwrap();
+        writer.flush(delta(0..10));
+        let outcome = finish_writer(writer, Some(delta(10..20)));
+        assert_eq!(
+            outcome.persisted,
+            PersistedInputFiles {
+                cursor: true,
+                keyboard: true,
+            }
+        );
+        assert_files_hold(&saved, 20);
+
+        let unwritable = outputs(&dir.path().join("missing"), "unwritable");
+        let writer = CursorFileWriter::spawn(unwritable).unwrap();
+        let outcome = finish_writer(writer, Some(delta(0..20)));
+        assert_eq!(outcome.persisted, PersistedInputFiles::default());
+
+        let removed = dir.path().join("removed");
+        std::fs::create_dir(&removed).unwrap();
+        let mut files = IncrementalFiles::new(outputs(&removed, "removed"));
+        files.flush(delta(0..10));
+        assert!(files.persisted().cursor && files.persisted().keyboard);
+        std::fs::remove_dir_all(&removed).unwrap();
+        files.flush(delta(10..20));
+        assert_eq!(files.persisted(), PersistedInputFiles::default());
+
+        let mut files = IncrementalFiles::new(IncrementalCaptureOutputs {
+            cursor: None,
+            keyboard: None,
+        });
+        files.flush(delta(0..10));
+        assert_eq!(files.persisted(), PersistedInputFiles::default());
+    }
+
     #[cfg(unix)]
     #[test]
     fn flushes_do_not_wait_for_a_blocked_writer() {
@@ -2498,7 +2569,7 @@ mod incremental_writer_tests {
             );
             std::thread::sleep(Duration::from_millis(5));
         }
-        let unsaved = finish_writer(writer, Some(delta(40..50)));
+        let unsaved = finish_writer(writer, Some(delta(40..50))).unsaved_images;
         done.store(true, Ordering::Release);
         drainer.join().unwrap();
 
@@ -2588,7 +2659,7 @@ mod incremental_writer_tests {
             saved.clone(),
             image::RgbaImage::from_pixel(8, 8, image::Rgba([20, 40, 80, 255])),
         ));
-        assert_eq!(finish_writer(writer, None), vec![missing]);
+        assert_eq!(finish_writer(writer, None).unsaved_images, vec![missing]);
         assert!(saved.exists());
     }
 
@@ -2614,7 +2685,7 @@ mod incremental_writer_tests {
             std::thread::sleep(Duration::from_millis(20));
         }
         assert!(path.exists());
-        assert!(finish_writer(writer, None).is_empty());
+        assert!(finish_writer(writer, None).unsaved_images.is_empty());
     }
 }
 
@@ -2646,6 +2717,7 @@ mod cursor_image_tests {
             moves: vec![],
             clicks: vec![],
             keyboard_presses: vec![],
+            persisted: PersistedInputFiles::default(),
         }
     }
 
