@@ -34,17 +34,15 @@ impl Plane<'_> {
         for y in 0..self.height {
             let source = &self.data[(self.height - 1 - y) * self.stride..][..row_bytes];
             let target = &mut dst[y * dst_stride..][..row_bytes];
-            let mut words = target.chunks_exact_mut(8);
-            let mut source_words = source.rchunks_exact(8);
-            for (to, from) in words.by_ref().zip(source_words.by_ref()) {
-                to.copy_from_slice(&reverse_samples::<SAMPLE>(load(from)).to_le_bytes());
+            let (words, rest) = target.as_chunks_mut::<8>();
+            let (source_rest, source_words) = source.as_rchunks::<8>();
+            for (to, from) in words.iter_mut().zip(source_words.iter().rev()) {
+                *to = reverse_samples::<SAMPLE>(u64::from_le_bytes(*from)).to_le_bytes();
             }
-            for (to, from) in words
-                .into_remainder()
-                .chunks_exact_mut(SAMPLE)
-                .zip(source_words.remainder().rchunks_exact(SAMPLE))
-            {
-                to.copy_from_slice(from);
+            let samples = rest.as_chunks_mut::<SAMPLE>().0;
+            let source_samples = source_rest.as_chunks::<SAMPLE>().0;
+            for (to, from) in samples.iter_mut().zip(source_samples.iter().rev()) {
+                *to = *from;
             }
         }
     }
