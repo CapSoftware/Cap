@@ -731,12 +731,37 @@ const cleanupActiveRecording = async (recording: ActiveRecording) => {
 };
 
 const requestRecovery = async (action: RecoveryAction) => {
-	const response = await sendServiceWorkerMessage({
-		target: "service-worker",
-		type: "recording-recovery",
-		action,
-	});
-	if (!response.ok) throw new Error(response.error);
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	try {
+		const response = await Promise.race([
+			sendServiceWorkerMessage({
+				target: "service-worker",
+				type: "recording-recovery",
+				action,
+			}),
+			new Promise<never>((_, reject) => {
+				timer = setTimeout(
+					() => reject(new Error("Recording recovery timed out.")),
+					action.kind === "failure" ? 5000 : 500,
+				);
+			}),
+		]);
+		if (!response.ok) throw new Error(response.error);
+	} finally {
+		clearTimeout(timer);
+	}
+};
+
+const createTakeSpool = async (mimeType: string) => {
+	try {
+		return await RecordingSpool.create({ lock: true, mimeType });
+	} catch (error) {
+		if (error instanceof Error && error.name === "QuotaExceededError")
+			throw new Error(
+				"Storage is full. Download any recordings you want to keep from Recovered recordings in Settings, then free up space and try again.",
+			);
+		throw error;
+	}
 };
 
 const cleanupRecordingSpool = async (
@@ -1208,10 +1233,7 @@ const startRecording = async (request: StartRecordingRequest) => {
 		};
 		const uploadSession = await openSessionUpload(session);
 		throwIfStartCanceled();
-		const spool = await RecordingSpool.create({
-			lock: true,
-			mimeType: pipeline.mimeType,
-		});
+		const spool = await createTakeSpool(pipeline.mimeType);
 		ownedSpool = spool;
 		throwIfStartCanceled();
 		await countdownPromise;
@@ -1309,10 +1331,7 @@ const restartRecording = async (startedAt: number) => {
 	const { session } = previous;
 	let spool: RecordingSpool | null = null;
 	try {
-		spool = await RecordingSpool.create({
-			lock: true,
-			mimeType: session.mimeType,
-		});
+		spool = await createTakeSpool(session.mimeType);
 		await saveTakeManifest(session, spool);
 		if (
 			activeRecording !== previous ||
@@ -1357,12 +1376,10 @@ const recoverFailedSpool = async (recording: ActiveRecording) => {
 	return new Blob(parts, { type: recording.session.mimeType });
 };
 
-// Returns whether the recording bytes are persisted and retryable from the
-// upload page.
 const rememberFailedRecording = async (
 	recording: ActiveRecording,
 	error: unknown,
-): Promise<boolean> => {
+): Promise<boolean | "partial"> => {
 	await recording.chunkChain;
 	if (recording.recordedBytes === 0) {
 		await cleanupRecordingSpool(recording.spool.sessionId, recording.spool);
@@ -1416,7 +1433,7 @@ const rememberFailedRecording = async (
 					message: "Only part of this recording was saved.",
 				},
 			}).catch(() => undefined);
-			return false;
+			return "partial";
 		}
 		await cleanupRecordingSpool(sessionId, recording.spool);
 		sessionId = replacement.sessionId;
@@ -1472,38 +1489,22 @@ const finalizeRecording = async (recording: ActiveRecording) => {
 		broadcastStatus();
 		return status;
 	} catch (error) {
-		if (error instanceof MultipartCompletionUncertainError) {
-			// The parts are uploaded but the completion call never got a
-			// definitive answer (it is retried internally first). If it never
-			// reached the server the S3 object was never assembled, so the
-			// spooled bytes are the only remaining copy — keep them and the
-			// failed-recording entry so the user can verify via the share link
-			// and then retry or download (mirrors the dashboard recorder).
-			const recoverable = await rememberFailedRecording(
-				recording,
-				new Error(UNCERTAIN_COMPLETION_MESSAGE),
-			);
-			status = {
-				phase: "error",
-				message: UNCERTAIN_COMPLETION_MESSAGE,
-				videoId: recording.session.videoId,
-				shareUrl: recording.session.shareUrl,
-				recoverable,
-			};
-			broadcastStatus(recoverable);
-			return status;
-		}
-		// Keep the spooled bytes and remember the recording so the upload page
-		// can retry the upload or download the file; disposing here would lose
-		// the captured data forever.
-		const recoverable = await rememberFailedRecording(recording, error);
+		const uncertain = error instanceof MultipartCompletionUncertainError;
+		const failure = uncertain ? new Error(UNCERTAIN_COMPLETION_MESSAGE) : error;
+		const saved = await rememberFailedRecording(recording, failure);
+		const message =
+			failure instanceof Error ? failure.message : String(failure);
 		status = {
 			phase: "error",
-			message: error instanceof Error ? error.message : String(error),
+			message:
+				saved === "partial"
+					? `${message} Only part of this recording was saved. Download it from Recovered recordings in Settings.`
+					: message,
 			videoId: recording.session.videoId,
-			recoverable,
+			...(uncertain ? { shareUrl: recording.session.shareUrl } : {}),
+			recoverable: saved === true,
 		};
-		broadcastStatus(recoverable);
+		broadcastStatus(Boolean(saved));
 		return status;
 	} finally {
 		recording.spool.releaseLock();
@@ -1570,7 +1571,17 @@ async function stopRecording() {
 			uploadStatus: snapshot.uploadStatus,
 		};
 		broadcastStatus();
-		playRecordingSound("stop-recording", recording.session.settings);
+		void sendServiceWorkerMessage({
+			target: "service-worker",
+			type: "recording-sound-settings",
+		})
+			.then((response) => {
+				playRecordingSound(
+					"stop-recording",
+					(response.ok && response.settings) || recording.session.settings,
+				);
+			})
+			.catch(() => undefined);
 	}
 
 	if (!recording.finalizePromise) {

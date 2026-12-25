@@ -44,6 +44,7 @@ export type MediaAccessState = {
 // stay in the IndexedDB recording spool under sessionId until the upload is
 // retried successfully or the entry is pruned.
 export type FailedRecording = {
+	discoveredAt?: number;
 	sessionId: string;
 	videoId: string | null;
 	shareUrl: string | null;

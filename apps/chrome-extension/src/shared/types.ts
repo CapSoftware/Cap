@@ -342,6 +342,7 @@ export type RecoveryAction =
 	| { kind: "sweep" };
 
 export type ServiceWorkerRequest =
+	| { target: "service-worker"; type: "recording-sound-settings" }
 	| {
 			target: "service-worker";
 			type: "recording-recovery";
