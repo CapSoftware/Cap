@@ -109,7 +109,6 @@ const LISTING_EVERY: u32 = 2;
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum WindowReading {
     Listed(scap_targets::platform::WindowListing),
-    /// Shown, at this alpha. Its size was not read.
     ShownAt(f64),
 }
 
@@ -131,7 +130,6 @@ fn read_window(
     listing().map(WindowReading::Listed)
 }
 
-/// The window a region recording watches, with what it looked like shown.
 #[derive(Clone, Copy)]
 struct WatchedWindow {
     window: scap_targets::WindowImpl,
@@ -169,8 +167,6 @@ impl WatchedWindow {
         }
     }
 
-    /// `None` when the window server gave no answer. `away` is whether the
-    /// window counts as away now.
     fn sighting(&mut self, away: bool) -> Option<WindowSighting> {
         use scap_targets::platform::{WindowListing, app_is_hidden};
 
@@ -343,10 +339,8 @@ struct RegionWindow {
     /// away, and the time from which captured frames are recorded again.
     last_away: AtomicU64,
     screen_from: AtomicU64,
-    /// The time from which a frame held is recorded if no newer one came.
     held_from: AtomicU64,
     frame_interval: Duration,
-    /// The last frame captured while black ones were recorded in its place.
     held_back: Mutex<Option<arc::R<cm::SampleBuf>>>,
     holding: AtomicBool,
 }
@@ -494,8 +488,6 @@ impl RegionWindow {
     }
 }
 
-/// Sends a frame the watcher records itself, stamped `now`. Gives the frame
-/// back when the pipeline had no room for it.
 fn record_now(
     sample_buf: arc::R<cm::SampleBuf>,
     now: u64,
@@ -3358,7 +3350,6 @@ mod tests {
         assert!(!shown(300.0));
     }
 
-    /// A window is sighted by its alpha at one check after another.
     fn sighted_at(usual: f64, alphas: &[f64]) -> Vec<WindowSighting> {
         use scap_targets::platform::WindowListing;
         let mut last = usual;

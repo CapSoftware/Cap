@@ -671,7 +671,6 @@ impl<TCaptureFormat: ScreenCaptureFormat> ScreenCaptureConfig<TCaptureFormat> {
         &self.d3d_device
     }
 
-    /// The window this capture records as a region of its display, if any.
     #[cfg(target_os = "macos")]
     pub fn with_region_window(mut self, window: Option<WindowId>) -> Self {
         self.config.region_window = window;

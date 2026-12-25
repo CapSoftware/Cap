@@ -2994,7 +2994,6 @@ fn capture_ended_cleanly<E>(
         && matches!(outcome, Ok(Ok(())))
 }
 
-/// What the "Recording stopped" notice says ended the recording.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CaptureEndNotice {
     SourceLost,
@@ -3009,8 +3008,6 @@ fn capture_end_notice(source_lost: bool, window_closed: bool) -> Option<CaptureE
     })
 }
 
-/// Whether to show the end-of-recording notice now: once each time a
-/// recording comes to rest, however often the session is observed there.
 #[cfg(any(target_os = "macos", test))]
 #[derive(Default)]
 pub(crate) struct EndedNoticeOnce {

@@ -57,18 +57,15 @@ pub enum Picture {
     Black,
 }
 
-/// What one sighting changed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Watched {
     /// The picture just changed to this. Capture only delivers a frame when
     /// the screen changes, so when it turns black the watcher has to record
     /// a black frame itself.
     pub turned: Option<Picture>,
-    /// The window has been gone for good for [`WINDOW_CLOSED_STOP_AFTER`].
     pub stop: bool,
 }
 
-/// All the capture callback reads for a frame: one flag, set by the watcher.
 #[derive(Default)]
 pub struct WindowGate {
     away: AtomicBool,
@@ -180,8 +177,6 @@ impl WindowWatch {
         self.interval.tick().await;
     }
 
-    /// `sighting` is `None` when the window server gave no answer, which
-    /// changes nothing. `recording` is false while the recording is paused.
     pub fn sighted(&mut self, sighting: Option<WindowSighting>, recording: bool) -> Watched {
         self.presence
             .sighted(&self.gate, sighting, self.started.elapsed(), recording)

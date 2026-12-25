@@ -106,8 +106,6 @@ pub enum CursorCaptureMode {
     Hidden,
 }
 
-/// The window a capture records as a region of its display: a window target
-/// that is not captured by itself.
 #[cfg(target_os = "macos")]
 pub fn region_window_target(
     target: &ScreenCaptureTarget,

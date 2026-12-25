@@ -460,8 +460,6 @@ impl WindowImpl {
         })
     }
 
-    /// Which Space the window is on. `None` when the window server does not
-    /// say.
     pub fn space(&self) -> Option<WindowSpace> {
         spaces::window_space(spaces::api(), self.0)
     }
@@ -813,7 +811,6 @@ mod spaces {
         display_spaces: CopyManagedDisplaySpaces,
     }
 
-    /// An answer the caller owns, of whatever type it turns out to be.
     struct Answer(CFTypeRef);
 
     impl Drop for Answer {
@@ -941,7 +938,6 @@ mod spaces {
         )
     }
 
-    /// The Spaces a window is on: an array of numbers.
     fn window_spaces(answer: CFTypeRef) -> Option<Vec<i64>> {
         items(answer)?.into_iter().map(number).collect()
     }

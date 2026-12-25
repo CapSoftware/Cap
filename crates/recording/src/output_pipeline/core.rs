@@ -2689,7 +2689,6 @@ impl SetupCtx {
         }
     }
 
-    /// Set while the pipeline is paused.
     pub fn paused(&self) -> Arc<AtomicBool> {
         self.paused.clone()
     }

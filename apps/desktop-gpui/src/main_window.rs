@@ -10743,9 +10743,6 @@ pub fn auto_overlay_kind() -> Option<TargetType> {
     }
 }
 
-/// Tells the person how the last recording ended when it was not their own
-/// Stop: storage ran out, what was captured went away, the screen stopped
-/// updating, or the recording is still being saved.
 pub(crate) fn show_recording_ended_notice(session: &Entity<RecordingSession>, cx: &mut gpui::App) {
     let notice = {
         let session = session.read(cx);
