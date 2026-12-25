@@ -42,35 +42,20 @@ describe("progressivePrefetchKeys", () => {
 });
 
 describe("isPrefetchSettled", () => {
-	const now = 1_000_000;
-
-	it("treats a missing or unreadable manifest as settled", () => {
-		expect(isPrefetchSettled(null, now)).toBe(true);
-		expect(isPrefetchSettled("not json", now)).toBe(true);
+	it.each([
+		null,
+		"not json",
+		"null",
+		"{}",
+		'{"state":"unknown"}',
+		'{"state":"running"}',
+		'{"state":"running","heartbeatAt":1}',
+	])("keeps the files without a final manifest (%s)", (manifest) => {
+		expect(isPrefetchSettled(manifest)).toBe(false);
 	});
 
-	it("waits for a prefetch that is still heartbeating", () => {
-		expect(
-			isPrefetchSettled(
-				JSON.stringify({ state: "running", heartbeatAt: now - 5_000 }),
-				now,
-			),
-		).toBe(false);
-	});
-
-	it("stops waiting once the prefetch is final or its heartbeat has stopped", () => {
-		expect(isPrefetchSettled(JSON.stringify({ state: "ready" }), now)).toBe(
-			true,
-		);
-		expect(
-			isPrefetchSettled(JSON.stringify({ state: "failed", reason: "x" }), now),
-		).toBe(true);
-		expect(
-			isPrefetchSettled(
-				JSON.stringify({ state: "running", heartbeatAt: now - 20_000 }),
-				now,
-			),
-		).toBe(true);
+	it.each(["ready", "failed"])("accepts a %s manifest", (state) => {
+		expect(isPrefetchSettled(JSON.stringify({ state }))).toBe(true);
 	});
 });
 
