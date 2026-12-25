@@ -4,7 +4,7 @@ import { Button } from "@cap/ui";
 import * as MediaParser from "@remotion/media-parser";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { trackEvent } from "@/app/utils/analytics";
 import {
 	convertGifToMp4,
@@ -184,12 +184,12 @@ export const MediaFormatConverter = ({
 	const conversionIdRef = useRef(0);
 	const outputUrlRef = useRef<string | null>(null);
 
-	const revokeOutputUrl = () => {
+	const revokeOutputUrl = useCallback(() => {
 		if (outputUrlRef.current) {
 			URL.revokeObjectURL(outputUrlRef.current);
 			outputUrlRef.current = null;
 		}
-	};
+	}, []);
 
 	const publishOutputUrl = (blob: Blob): string => {
 		revokeOutputUrl();
@@ -206,7 +206,7 @@ export const MediaFormatConverter = ({
 			parserControllerRef.current = null;
 			revokeOutputUrl();
 		};
-	}, []);
+	}, [revokeOutputUrl]);
 
 	useEffect(() => {
 		if (
@@ -531,6 +531,15 @@ export const MediaFormatConverter = ({
 	): Promise<void> => {
 		const videoElement = document.createElement("video");
 		let videoUrl: string | undefined;
+		const releaseVideo = () => {
+			if (!videoUrl) return;
+			URL.revokeObjectURL(videoUrl);
+			videoUrl = undefined;
+			videoElement.pause();
+			videoElement.removeAttribute("src");
+			videoElement.load();
+		};
+		run.onAbort(releaseVideo);
 		const waitVideo = async (
 			event: "loadedmetadata" | "loadeddata" | "seeked",
 			trigger: () => void,
@@ -777,12 +786,7 @@ export const MediaFormatConverter = ({
 
 			throw error;
 		} finally {
-			if (videoUrl) {
-				URL.revokeObjectURL(videoUrl);
-				videoElement.pause();
-				videoElement.removeAttribute("src");
-				videoElement.load();
-			}
+			releaseVideo();
 		}
 	};
 

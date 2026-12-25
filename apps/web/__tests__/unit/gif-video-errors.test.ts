@@ -101,9 +101,17 @@ beforeEach(async () => {
 			});
 		},
 	);
+	let seeking = false;
+	vi.spyOn(HTMLMediaElement.prototype, "seeking", "get").mockImplementation(
+		() => seeking,
+	);
 	vi.spyOn(HTMLMediaElement.prototype, "currentTime", "set").mockImplementation(
 		function (this: HTMLMediaElement) {
-			queueMicrotask(() => this.dispatchEvent(new Event(seekEvent)));
+			seeking = true;
+			queueMicrotask(() => {
+				seeking = false;
+				this.dispatchEvent(new Event(seekEvent));
+			});
 		},
 	);
 	vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue();
@@ -199,6 +207,19 @@ it("releases the input when assigning the video source throws", async () => {
 	sourceThrows = true;
 	await convert();
 	await expectFailure("Video source unavailable");
+});
+
+it("uses the loaded first frame when the browser ignores the 1 ms seek", async () => {
+	vi.spyOn(
+		HTMLMediaElement.prototype,
+		"currentTime",
+		"set",
+	).mockImplementationOnce(() => {});
+	await convert();
+	await vi.waitFor(() =>
+		expect(container.textContent).toContain("Download GIF"),
+	);
+	expect(encoder.frames).toBe(15);
 });
 
 it("keeps successful frame capture and the downloadable GIF", async () => {

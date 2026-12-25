@@ -298,6 +298,31 @@ describe("MediaFormatConverter", () => {
 		expect(beforeDraw).toContain("seeked:0");
 	});
 
+	it("releases the file on unmount even when play is pending", async () => {
+		const started = Promise.withResolvers<void>();
+		const playback = Promise.withResolvers<void>();
+		vi.mocked(HTMLMediaElement.prototype.play).mockImplementationOnce(() => {
+			started.resolve();
+			return playback.promise;
+		});
+		await mountAndSelectFile(
+			"mp4-to-gif",
+			new File(["mp4"], "clip.mp4", { type: "video/mp4" }),
+		);
+		await act(async () => {
+			findButton("Convert to GIF")?.click();
+			await started.promise;
+			root.unmount();
+			mounted = false;
+		});
+		expect(revokedUrls).toEqual(["blob:input-1"]);
+		expect(HTMLMediaElement.prototype.load).toHaveBeenCalledOnce();
+		playback.resolve();
+		await flushMicrotasks();
+		expect(revokedUrls).toEqual(["blob:input-1"]);
+		expect(mocks.framesAdded).toHaveLength(0);
+	});
+
 	it("handles clips shorter than one frame interval", async () => {
 		videoDuration = 0.05;
 		const finished = Promise.withResolvers<void>();

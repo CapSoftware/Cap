@@ -22,6 +22,13 @@ export function waitForVideoEvent(
 		video.addEventListener("error", onError);
 		try {
 			start();
+			if (
+				event === "seeked" &&
+				!video.seeking &&
+				video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA
+			) {
+				onReady();
+			}
 		} catch (error) {
 			cleanup();
 			reject(error);
