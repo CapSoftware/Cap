@@ -73,7 +73,7 @@ fn decode_image(bytes: &[u8]) -> Result<RgbImage> {
     if image.color().has_alpha() {
         let rgba = image.as_rgba8().context("Unsupported alpha channel")?;
         ensure!(
-            rgba.as_raw().chunks_exact(4).all(|pixel| pixel[3] == 255),
+            cap_gpui_kernels::screenshot::is_opaque(rgba.as_raw()),
             "Non-opaque selection"
         );
     }
