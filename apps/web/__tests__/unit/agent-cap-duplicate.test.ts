@@ -98,6 +98,7 @@ beforeEach(() => {
 	objects.set(`${outputPrefix}/preview.gif`, "preview");
 	objects.set(`${sourcePrefix}transcription.vtt`, "captions");
 	objects.set(`${sourcePrefix}comments/comment/audio.webm`, "voice note");
+	objects.set(`${sourcePrefix}source/original.mp4`, "untrimmed video");
 	selectResults.splice(
 		0,
 		selectResults.length,
@@ -176,6 +177,7 @@ describe("agent duplicate_cap workflow", () => {
 			[...objects.keys()].filter(
 				(key) =>
 					key.startsWith(`${destinationPrefix}.recording/`) ||
+					key.startsWith(`${destinationPrefix}source/`) ||
 					key.startsWith(`${destinationPrefix}comments/`),
 			),
 		).toEqual([]);

@@ -18,6 +18,9 @@ export function planVideoDuplicate<V extends DuplicatedVideo>(video: V) {
 			!key.includes("/comments/") &&
 			!isInternalRecordingKey(key) &&
 			!publishedKeys.includes(key) &&
+			// The untrimmed original is only meaningful with the edit that names it,
+			// and edits are not duplicated.
+			!key.startsWith(`${prefix}source/`) &&
 			!(published && key.startsWith(`${prefix}segments/`)),
 		source,
 	};
