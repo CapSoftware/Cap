@@ -206,6 +206,135 @@ pub fn vignette_alpha(x: f32, y: f32, width: f32, height: f32, vignette: f32) ->
     (((distance - 0.4) / 0.6).clamp(0., 1.)) * peak
 }
 
+#[derive(Clone, Copy)]
+struct GradientAxis {
+    sin: f32,
+    cos: f32,
+    length: f32,
+    half_w: f32,
+    half_h: f32,
+}
+
+impl GradientAxis {
+    fn new(width: f32, height: f32, angle: f32) -> Self {
+        let radians = angle.to_radians();
+        let (sin, cos) = (radians.sin(), radians.cos());
+        let length = (width * sin).abs() + (height * cos).abs();
+        Self {
+            sin,
+            cos,
+            length,
+            half_w: width / 2.,
+            half_h: height / 2.,
+        }
+    }
+
+    #[inline(always)]
+    fn position_for_row(&self, dy_term: f32, x: f32) -> f32 {
+        if self.length <= 0. {
+            return 0.;
+        }
+        let dx = x - self.half_w;
+        (0.5 + (dx * self.sin - dy_term) / self.length).clamp(0., 1.)
+    }
+
+    #[inline(always)]
+    fn row_term(&self, y: f32) -> f32 {
+        (y - self.half_h) * self.cos
+    }
+}
+
+#[derive(Clone, Copy)]
+enum PreparedFilter {
+    Brightness(f32),
+    Contrast(f32),
+    Matrix([[f32; 3]; 3]),
+}
+
+impl PreparedFilter {
+    fn from_filter(filter: Filter) -> Self {
+        match filter {
+            Filter::Brightness(amount) => Self::Brightness(amount),
+            Filter::Contrast(amount) => Self::Contrast(amount),
+            Filter::Saturate(amount) | Filter::Grayscale(amount) => {
+                let amount = if matches!(filter, Filter::Grayscale(_)) {
+                    1. - amount
+                } else {
+                    amount
+                };
+                Self::Matrix([
+                    [
+                        0.213 + 0.787 * amount,
+                        0.715 - 0.715 * amount,
+                        0.072 - 0.072 * amount,
+                    ],
+                    [
+                        0.213 - 0.213 * amount,
+                        0.715 + 0.285 * amount,
+                        0.072 - 0.072 * amount,
+                    ],
+                    [
+                        0.213 - 0.213 * amount,
+                        0.715 - 0.715 * amount,
+                        0.072 + 0.928 * amount,
+                    ],
+                ])
+            }
+            Filter::Sepia(amount) => {
+                let lerp = |identity: f32, sepia: f32| identity + amount * (sepia - identity);
+                Self::Matrix([
+                    [lerp(1., 0.393), lerp(0., 0.769), lerp(0., 0.189)],
+                    [lerp(0., 0.349), lerp(1., 0.686), lerp(0., 0.168)],
+                    [lerp(0., 0.272), lerp(0., 0.534), lerp(1., 0.131)],
+                ])
+            }
+            Filter::HueRotate(degrees) => {
+                let radians = degrees.to_radians();
+                let (sin, cos) = (radians.sin(), radians.cos());
+                Self::Matrix([
+                    [
+                        0.213 + cos * 0.787 - sin * 0.213,
+                        0.715 - cos * 0.715 - sin * 0.715,
+                        0.072 - cos * 0.072 + sin * 0.928,
+                    ],
+                    [
+                        0.213 - cos * 0.213 + sin * 0.143,
+                        0.715 + cos * 0.285 + sin * 0.140,
+                        0.072 - cos * 0.072 - sin * 0.283,
+                    ],
+                    [
+                        0.213 - cos * 0.213 - sin * 0.787,
+                        0.715 - cos * 0.715 + sin * 0.715,
+                        0.072 + cos * 0.928 + sin * 0.072,
+                    ],
+                ])
+            }
+        }
+    }
+
+    #[inline(always)]
+    fn apply(self, [r, g, b]: [f32; 3]) -> [f32; 3] {
+        let out = match self {
+            Self::Brightness(amount) => [r * amount, g * amount, b * amount],
+            Self::Contrast(amount) => [
+                (r - 0.5) * amount + 0.5,
+                (g - 0.5) * amount + 0.5,
+                (b - 0.5) * amount + 0.5,
+            ],
+            Self::Matrix(m) => [
+                m[0][0] * r + m[0][1] * g + m[0][2] * b,
+                m[1][0] * r + m[1][1] * g + m[1][2] * b,
+                m[2][0] * r + m[2][1] * g + m[2][2] * b,
+            ],
+        };
+        [
+            out[0].clamp(0., 1.),
+            out[1].clamp(0., 1.),
+            out[2].clamp(0., 1.),
+        ]
+    }
+}
+
 pub fn preset_preview_bgra(
     filter: &[Filter],
     overlay: Option<Overlay>,
@@ -219,32 +348,80 @@ pub fn preset_preview_bgra(
     let mut rgba = image::RgbaImage::new(w, h);
     let grain_opacity = (grain * 1.2).min(1.);
 
-    for (x, y, pixel) in rgba.enumerate_pixels_mut() {
-        let (xf, yf) = (x as f32 + 0.5, y as f32 + 0.5);
-        let scene = gradient_color(gradient_position(xf, yf, wf, hf, SCENE_ANGLE), &SCENE_STOPS);
-        let mut color = apply_filters(scene, filter);
+    let scene_axis = GradientAxis::new(wf, hf, SCENE_ANGLE);
+    let prepared_filters: Vec<PreparedFilter> = filter
+        .iter()
+        .copied()
+        .map(PreparedFilter::from_filter)
+        .collect();
+    let overlay_prepared = overlay.map(|ov| {
+        let axis = GradientAxis::new(wf, hf, ov.angle);
+        let delta = [
+            ov.to[0] - ov.from[0],
+            ov.to[1] - ov.from[1],
+            ov.to[2] - ov.from[2],
+            ov.to[3] - ov.from[3],
+        ];
+        (axis, ov.from, delta)
+    });
 
-        if let Some(overlay) = overlay {
-            let position = gradient_position(xf, yf, wf, hf, overlay.angle);
-            let source = [
-                overlay.from[0] + position * (overlay.to[0] - overlay.from[0]),
-                overlay.from[1] + position * (overlay.to[1] - overlay.from[1]),
-                overlay.from[2] + position * (overlay.to[2] - overlay.from[2]),
-                overlay.from[3] + position * (overlay.to[3] - overlay.from[3]),
-            ];
-            color = composite_overlay(color, source);
+    let has_vignette = vignette > 0.;
+    let (half_w, half_h) = (wf / 2., hf / 2.);
+    let (rx, ry) = (
+        half_w * std::f32::consts::SQRT_2,
+        half_h * std::f32::consts::SQRT_2,
+    );
+    let vignette_peak = if has_vignette {
+        ((vignette * 0.75) * 1000.).round() / 1000.
+    } else {
+        0.
+    };
+
+    let row_bytes = w as usize * 4;
+    for (y, row) in rgba.as_mut().chunks_exact_mut(row_bytes).enumerate() {
+        let yf = y as f32 + 0.5;
+        let scene_dy = scene_axis.row_term(yf);
+        let overlay_dy = overlay_prepared.map(|(axis, _, _)| axis.row_term(yf));
+        let dy_sq = if has_vignette {
+            let dy = (yf - half_h) / ry;
+            dy * dy
+        } else {
+            0.
+        };
+        let grain_y = yf * 0.9 / 2.;
+
+        for (x, pixel) in row.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            let xf = x as f32 + 0.5;
+            let scene = gradient_color(scene_axis.position_for_row(scene_dy, xf), &SCENE_STOPS);
+            let mut color = prepared_filters.iter().fold(scene, |acc, f| f.apply(acc));
+
+            if let (Some((axis, from, delta)), Some(ov_dy)) = (overlay_prepared, overlay_dy) {
+                let position = axis.position_for_row(ov_dy, xf);
+                let source = [
+                    from[0] + position * delta[0],
+                    from[1] + position * delta[1],
+                    from[2] + position * delta[2],
+                    from[3] + position * delta[3],
+                ];
+                color = composite_overlay(color, source);
+            }
+
+            if has_vignette {
+                let dx = (xf - half_w) / rx;
+                let distance = (dx * dx + dy_sq).sqrt();
+                let alpha = ((distance - 0.4) / 0.6).clamp(0., 1.) * vignette_peak;
+                let shade = 1. - alpha;
+                color = [color[0] * shade, color[1] * shade, color[2] * shade];
+            }
+
+            if grain_opacity > 0. {
+                let level = fractal_noise_octaves(xf * 0.9 / 2., grain_y, 11, 2).clamp(0., 1.);
+                color = composite_overlay(color, [level, level, level, grain_opacity]);
+            }
+
+            let byte = |value: f32| (value.clamp(0., 1.) * 255.).round() as u8;
+            *pixel = [byte(color[2]), byte(color[1]), byte(color[0]), 255];
         }
-
-        let shade = 1. - vignette_alpha(xf, yf, wf, hf, vignette);
-        color = [color[0] * shade, color[1] * shade, color[2] * shade];
-
-        if grain_opacity > 0. {
-            let level = fractal_noise_octaves(xf * 0.9 / 2., yf * 0.9 / 2., 11, 2).clamp(0., 1.);
-            color = composite_overlay(color, [level, level, level, grain_opacity]);
-        }
-
-        let byte = |value: f32| (value.clamp(0., 1.) * 255.).round() as u8;
-        *pixel = image::Rgba([byte(color[2]), byte(color[1]), byte(color[0]), 255]);
     }
 
     rgba
@@ -276,5 +453,92 @@ mod tests {
     #[test]
     fn gradient_color_handles_empty_stops() {
         assert_eq!(gradient_color(0.5, &[]), [0., 0., 0.]);
+    }
+
+    #[test]
+    fn preset_preview_matches_unhoisted_reference_byte_for_byte() {
+        let reference = |filter: &[Filter],
+                         overlay: Option<Overlay>,
+                         vignette: f32,
+                         grain: f32,
+                         width: u32,
+                         height: u32| {
+            let (w, h) = (width.max(1), height.max(1));
+            let (wf, hf) = (w as f32, h as f32);
+            let mut rgba = image::RgbaImage::new(w, h);
+            let grain_opacity = (grain * 1.2).min(1.);
+            for (x, y, pixel) in rgba.enumerate_pixels_mut() {
+                let (xf, yf) = (x as f32 + 0.5, y as f32 + 0.5);
+                let scene =
+                    gradient_color(gradient_position(xf, yf, wf, hf, SCENE_ANGLE), &SCENE_STOPS);
+                let mut color = apply_filters(scene, filter);
+                if let Some(overlay) = overlay {
+                    let position = gradient_position(xf, yf, wf, hf, overlay.angle);
+                    let source = [
+                        overlay.from[0] + position * (overlay.to[0] - overlay.from[0]),
+                        overlay.from[1] + position * (overlay.to[1] - overlay.from[1]),
+                        overlay.from[2] + position * (overlay.to[2] - overlay.from[2]),
+                        overlay.from[3] + position * (overlay.to[3] - overlay.from[3]),
+                    ];
+                    color = composite_overlay(color, source);
+                }
+                let shade = 1. - vignette_alpha(xf, yf, wf, hf, vignette);
+                color = [color[0] * shade, color[1] * shade, color[2] * shade];
+                if grain_opacity > 0. {
+                    let level =
+                        fractal_noise_octaves(xf * 0.9 / 2., yf * 0.9 / 2., 11, 2).clamp(0., 1.);
+                    color = composite_overlay(color, [level, level, level, grain_opacity]);
+                }
+                let byte = |value: f32| (value.clamp(0., 1.) * 255.).round() as u8;
+                *pixel = image::Rgba([byte(color[2]), byte(color[1]), byte(color[0]), 255]);
+            }
+            rgba
+        };
+
+        let filters = [
+            Filter::Brightness(1.08),
+            Filter::Contrast(1.15),
+            Filter::Saturate(1.25),
+            Filter::Sepia(0.22),
+            Filter::HueRotate(37.5),
+            Filter::Grayscale(0.1),
+        ];
+        let zero_filters = [
+            Filter::Brightness(0.0),
+            Filter::Contrast(0.0),
+            Filter::Saturate(0.0),
+            Filter::Sepia(0.0),
+            Filter::HueRotate(0.0),
+            Filter::Grayscale(0.0),
+        ];
+        let edge_filters = [
+            Filter::Brightness(1.75),
+            Filter::Contrast(2.0),
+            Filter::Saturate(2.5),
+            Filter::Sepia(1.5),
+            Filter::HueRotate(-45.0),
+            Filter::HueRotate(-215.5),
+            Filter::Grayscale(1.8),
+        ];
+        let overlay = Overlay {
+            angle: 135.,
+            from: [0.95, 0.45, 0.2, 0.35],
+            to: [0.1, 0.3, 0.85, 0.25],
+        };
+        for (w, h) in [(1, 1), (1, 68), (11, 29), (17, 11), (120, 68)] {
+            for (f, ov, vig, gr) in [
+                (&filters[..], Some(overlay), 0.45, 0.3),
+                (&filters[..2], None, 0.0, 0.0),
+                (&[][..], Some(overlay), 0.8, 0.0),
+                (&zero_filters[..], Some(overlay), -0.2, 0.0),
+                (&edge_filters[..], Some(overlay), 1.5, 0.25),
+            ] {
+                assert_eq!(
+                    preset_preview_bgra(f, ov, vig, gr, w, h),
+                    reference(f, ov, vig, gr, w, h),
+                    "{w}x{h} vig={vig} gr={gr}"
+                );
+            }
+        }
     }
 }
