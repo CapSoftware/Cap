@@ -203,7 +203,9 @@ export const MembersCard = ({ setIsInviteDialogOpen }: MembersCardProps) => {
 
 	const members = activeOrganization?.members ?? [];
 	const invites = (activeOrganization?.invites ?? []).filter(
-		(invite) => !memberEmails.has(invite.invitedEmail.toLowerCase()),
+		(invite) =>
+			invite.status === "pending" &&
+			!memberEmails.has(invite.invitedEmail.toLowerCase()),
 	);
 	const query = search.trim().toLowerCase();
 	const showSearch =
