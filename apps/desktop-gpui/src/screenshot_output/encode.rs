@@ -491,14 +491,8 @@ mod mac {
     }
 
     fn unpremultiply(rgba: &mut [u8]) {
-        for pixel in rgba.chunks_exact_mut(4) {
-            let alpha = u32::from(pixel[3]);
-            if alpha == 0 || alpha == 255 {
-                continue;
-            }
-            for channel in &mut pixel[..3] {
-                *channel = ((u32::from(*channel) * 255 + alpha / 2) / alpha).min(255) as u8;
-            }
+        for block in rgba.chunks_mut(1024) {
+            cap_gpui_kernels::screenshot::demultiply(block);
         }
     }
 
