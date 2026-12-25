@@ -326,6 +326,9 @@ struct RegionWindow {
     /// away, and the time from which captured frames are recorded again.
     last_away: AtomicU64,
     screen_from: AtomicU64,
+    /// The time from which a frame held is recorded if no newer one came.
+    held_from: AtomicU64,
+    frame_interval: Duration,
     /// The last frame captured while black ones were recorded in its place.
     held_back: Mutex<Option<arc::R<cm::SampleBuf>>>,
     holding: AtomicBool,
@@ -347,10 +350,16 @@ impl RegionWindow {
             window,
             WindowGate::starting(window.sighting(true)),
             (video_info.width as usize, video_info.height as usize),
+            Duration::from_secs(1) / config.fps.max(1),
         ))
     }
 
-    fn watching(window: WatchedWindow, gate: WindowGate, frame_size: (usize, usize)) -> Self {
+    fn watching(
+        window: WatchedWindow,
+        gate: WindowGate,
+        frame_size: (usize, usize),
+        frame_interval: Duration,
+    ) -> Self {
         Self {
             window,
             frame_size,
@@ -358,6 +367,8 @@ impl RegionWindow {
             black: std::sync::OnceLock::new(),
             last_away: AtomicU64::new(0),
             screen_from: AtomicU64::new(0),
+            held_from: AtomicU64::new(0),
+            frame_interval,
             held_back: Mutex::new(None),
             holding: AtomicBool::new(false),
         }
@@ -374,11 +385,16 @@ impl RegionWindow {
     }
 
     /// The window is away, and the check at `host_secs` may find it back:
-    /// captured frames are then recorded a margin after that check. Set
-    /// before the check, because the gate opens within it.
+    /// captured frames are then recorded a margin after that check, and a
+    /// frame held a frame interval later, by when capture has delivered the
+    /// window coming back. Set before the check, because the gate opens
+    /// within it.
     fn checking_at(&self, host_secs: f64) {
-        self.screen_from.store(
-            (host_secs + RETURN_MARGIN.as_secs_f64()).to_bits(),
+        let screen_from = host_secs + RETURN_MARGIN.as_secs_f64();
+        self.screen_from
+            .store(screen_from.to_bits(), atomic::Ordering::Release);
+        self.held_from.store(
+            (screen_from + self.frame_interval.as_secs_f64()).to_bits(),
             atomic::Ordering::Release,
         );
     }
@@ -432,7 +448,7 @@ impl RegionWindow {
     /// shows what was behind it, and is let go.
     fn show_held(&self, host_secs: f64, video_tx: &flume::Sender<VideoFrame>) {
         if self.gate.away()
-            || host_secs < Self::secs(&self.screen_from)
+            || host_secs < Self::secs(&self.held_from)
             || !self.holding.load(atomic::Ordering::Acquire)
         {
             return;
@@ -1949,8 +1965,9 @@ impl output_pipeline::VideoSource for VideoSource {
                         if away {
                             region.checking_at(now);
                         }
-                        let watched = watch.sighted(window.sighting(away), recording);
-                        if region.gate.away() {
+                        let sighting = window.sighting(away);
+                        let watched = watch.sighted(sighting, recording);
+                        if sighting.is_some() && region.gate.away() {
                             region.away_at(now);
                         }
                         // Owed at the turn and at the check after it: a frame
@@ -3412,6 +3429,7 @@ mod tests {
             WatchedWindow::of(*window.raw_handle()),
             WindowGate::default(),
             frame_size,
+            Duration::from_secs(1) / 30,
         )
     }
 
@@ -3479,12 +3497,14 @@ mod tests {
         region.show_held(20.02, &video_tx);
         assert_eq!(watcher_recorded(), None);
         region.show_held(20.05, &video_tx);
-        assert_eq!(watcher_recorded(), Some(91));
+        assert_eq!(watcher_recorded(), None);
         region.show_held(20.1, &video_tx);
+        assert_eq!(watcher_recorded(), Some(91));
+        region.show_held(20.15, &video_tx);
         assert_eq!(watcher_recorded(), None);
 
         assert_eq!(recorded(92, 20.045), Some(16));
-        region.show_held(20.1, &video_tx);
+        region.show_held(20.15, &video_tx);
         assert_eq!(watcher_recorded(), Some(92));
 
         assert_eq!(recorded(120, 20.2), Some(120));
@@ -3510,9 +3530,12 @@ mod tests {
         );
         region.checking_at(20.0);
         watch.sighted(Some(WindowSighting::Present), true);
-        region.show_held(20.0, &video_tx);
-        assert!(video_rx.try_recv().is_err());
         region.show_held(20.05, &video_tx);
+        assert!(
+            video_rx.try_recv().is_err(),
+            "a newer frame can still be on its way"
+        );
+        region.show_held(20.1, &video_tx);
         assert!(video_rx.try_recv().is_ok());
     }
 
@@ -3532,10 +3555,10 @@ mod tests {
         region.away_at(20.0);
         region.checking_at(20.0);
         watch.sighted(Some(WindowSighting::Present), true);
-        region.show_held(20.05, &video_tx);
+        region.show_held(20.1, &video_tx);
         assert!(video_rx.try_recv().is_err());
         assert!(!region.holding.load(atomic::Ordering::Acquire));
-        region.show_held(20.1, &video_tx);
+        region.show_held(20.15, &video_tx);
         assert!(video_rx.try_recv().is_err());
 
         let shown = region.frame(captured(21.0)).unwrap();
