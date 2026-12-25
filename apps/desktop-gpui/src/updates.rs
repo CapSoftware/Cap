@@ -216,6 +216,11 @@ fn select_available_release(
 
 pub(crate) fn work_in_flight(cx: &mut App) -> bool {
     RecordingSession::recording_in_flight(cx)
+        || cx
+            .try_global::<crate::app_windows::AppWindows>()
+            .is_some_and(|windows| !windows.overlays.is_empty())
+        || crate::screenshot::in_flight(cx)
+        || crate::scrolling_capture::capture_pending(cx)
         || crate::app_windows::export_in_flight(cx)
         || crate::import::imports_in_flight(cx)
         || crate::transcription::work_in_flight()

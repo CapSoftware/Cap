@@ -12839,6 +12839,19 @@ mod tests {
         assert_eq!(at_once.get(), Some(false));
     }
 
+    #[cfg(target_os = "linux")]
+    #[gpui::test]
+    fn an_open_capture_picker_blocks_updates(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            let mut windows = test_app_windows(Vec::new());
+            windows
+                .overlays
+                .push(("1".parse().unwrap(), WindowHandle::new(1_u64.into())));
+            cx.set_global(windows);
+            assert!(crate::updates::work_in_flight(cx));
+        });
+    }
+
     #[gpui::test]
     fn a_picker_or_capture_takes_over_held_captures(cx: &mut gpui::TestAppContext) {
         cx.update(|cx| {
