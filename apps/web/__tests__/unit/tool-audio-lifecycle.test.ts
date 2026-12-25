@@ -6,6 +6,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SpeedController } from "@/components/tools/SpeedController";
 import { TrimmingTool } from "@/components/tools/TrimmingTool";
 
+const needsAudioTrack = vi.hoisted(() => vi.fn());
+vi.mock("@/lib/tool-audio", async (original) => ({
+	...(await original<typeof import("@/lib/tool-audio")>()),
+	needsAudioTrack,
+}));
 vi.mock("@cap/ui", () => ({
 	Button: (props: ButtonHTMLAttributes<HTMLButtonElement>) =>
 		createElement("button", { ...props, type: "button" }),
@@ -25,6 +30,7 @@ interface MockStream {
 }
 
 class MockAudioContext {
+	state = "running";
 	static instances: MockAudioContext[] = [];
 	static sharedAudioStopCalls: ReturnType<typeof vi.fn>[] = [];
 	close = vi.fn().mockResolvedValue(undefined);
@@ -63,6 +69,7 @@ class MockAudioContext {
 }
 
 class MockRecorder {
+	onerror: (() => void) | null = null;
 	static instances: MockRecorder[] = [];
 	static supportedTypes = new Set<string>();
 	static isTypeSupported(type: string) {
@@ -136,6 +143,7 @@ beforeEach(() => {
 	vi.useFakeTimers();
 	vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
 	MockRecorder.instances = [];
+	needsAudioTrack.mockReset().mockResolvedValue(true);
 	MockRecorder.supportedTypes = new Set(["video/mp4"]);
 	MockAudioContext.instances = [];
 	MockAudioContext.sharedAudioStopCalls = [];
@@ -264,6 +272,7 @@ describe("SpeedController and TrimmingTool", () => {
 		await act(async () => {
 			findButton("Speed Up Video")?.click();
 		});
+		expect(MockAudioContext.instances).toHaveLength(1);
 		const processingVideo = createdVideos.at(-1) as HTMLVideoElement;
 		Object.defineProperty(processingVideo, "duration", {
 			configurable: true,
@@ -467,8 +476,8 @@ describe("SpeedController and TrimmingTool", () => {
 		expect(MockAudioContext.sharedAudioStopCalls[0]).toHaveBeenCalledOnce();
 	});
 
-	it("cleans up active trim handlers on unmount", async () => {
-		MockRecorder.supportedTypes = new Set(["video/webm;codecs=vp9,opus"]);
+	async function trimBeforePlaying(mime = "video/webm;codecs=vp9,opus") {
+		MockRecorder.supportedTypes = new Set([mime]);
 		await act(async () => {
 			root.render(createElement(TrimmingTool));
 			mounted = true;
@@ -490,7 +499,9 @@ describe("SpeedController and TrimmingTool", () => {
 			duration: { configurable: true, value: 10 },
 			videoWidth: { configurable: true, value: 320 },
 			videoHeight: { configurable: true, value: 180 },
-			mozHasAudio: { configurable: true, value: true },
+			mozHasAudio: { configurable: true, value: false },
+			audioTracks: { configurable: true, value: [] },
+			readyState: { configurable: true, value: HTMLMediaElement.HAVE_METADATA },
 			currentTime: { configurable: true, writable: true, value: 0 },
 		});
 		await act(async () => {
@@ -501,7 +512,49 @@ describe("SpeedController and TrimmingTool", () => {
 			findButton("Trim Video")?.click();
 			await flushMicrotasks();
 		});
+	}
 
+	it("trims a video without audio when only a video codec is available", async () => {
+		needsAudioTrack.mockResolvedValue(false);
+		await trimBeforePlaying("video/webm;codecs=vp9");
+		expect(MockRecorder.instances[0]?.state).toBe("recording");
+		expect(MockRecorder.instances[0]?.stream.tracks).toEqual([]);
+		expect(MockAudioContext.instances).toHaveLength(0);
+	});
+
+	it("refuses a video-only codec for a file with audio", async () => {
+		await trimBeforePlaying("video/webm;codecs=vp9");
+		expect(container.textContent).toContain("Could not record the audio");
+		expect(MockRecorder.instances).toHaveLength(0);
+	});
+
+	it("shows an error instead of exporting without the source audio", async () => {
+		vi.spyOn(
+			MockAudioContext.prototype,
+			"createMediaStreamDestination",
+		).mockImplementation(() => {
+			throw new Error("unavailable");
+		});
+		await trimBeforePlaying();
+		expect(container.textContent).toContain("Could not record the audio");
+		expect(MockRecorder.instances).toHaveLength(0);
+		expect(MockAudioContext.instances[0]?.close).toHaveBeenCalledOnce();
+	});
+
+	it("discards the trim when the recorder fails", async () => {
+		await trimBeforePlaying();
+		const recorder = MockRecorder.instances[0];
+		await act(async () => {
+			recorder?.onerror?.();
+			await flushMicrotasks();
+		});
+		expect(container.textContent).toContain("Recording failed");
+		expect(findButton("Download Trimmed Video")).toBeUndefined();
+		expect(recorder?.onstop).toBeNull();
+	});
+
+	it("keeps audio before playback and cleans up active trim handlers on unmount", async () => {
+		await trimBeforePlaying();
 		const recorder = MockRecorder.instances.at(-1) as MockRecorder;
 		expect(recorder.state).toBe("recording");
 		expect(vi.getTimerCount()).toBeGreaterThan(0);

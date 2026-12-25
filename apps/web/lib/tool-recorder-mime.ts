@@ -73,7 +73,12 @@ export function selectToolRecorderConfig(
 		: WEBM_PREFERRED_MIME_TYPES;
 
 	const selectedMimeType =
-		candidates.find((type) => isTypeSupported(type)) ?? "";
+		candidates.find(
+			(type) =>
+				isTypeSupported(type) && mimeTypeSupportsAudio(type, isTypeSupported),
+		) ??
+		candidates.find((type) => isTypeSupported(type)) ??
+		"";
 	if (!selectedMimeType) {
 		return { selectedMimeType: "", includeAudio: false };
 	}

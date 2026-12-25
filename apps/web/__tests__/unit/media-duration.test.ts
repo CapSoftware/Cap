@@ -8,6 +8,7 @@ import { SpeedController } from "@/components/tools/SpeedController";
 import { TrimmingTool } from "@/components/tools/TrimmingTool";
 import { resolveMediaDuration } from "@/lib/media-duration";
 
+vi.mock("@/lib/tool-audio", () => ({ needsAudioTrack: async () => false }));
 vi.mock("@cap/ui", () => ({
 	Button: (props: ButtonHTMLAttributes<HTMLButtonElement>) =>
 		createElement("button", { ...props, type: "button" }),

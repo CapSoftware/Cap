@@ -6,6 +6,11 @@ import { trackEvent } from "@/app/utils/analytics";
 import { resolveMediaDuration } from "@/lib/media-duration";
 import { formatClock } from "@/lib/player-time";
 import {
+	audioCaptureError,
+	needsAudioTrack,
+	startToolAudio,
+} from "@/lib/tool-audio";
+import {
 	detectVideoInputMimeType,
 	selectToolRecorderConfig,
 } from "@/lib/tool-recorder-mime";
@@ -178,7 +183,24 @@ export const SpeedController = () => {
 
 			const fileUrl = URL.createObjectURL(file);
 			try {
-				await adjustVideoSpeed(fileUrl, signal);
+				let audio: AudioContext | null;
+				try {
+					audio = new AudioContext();
+				} catch {
+					audio = null;
+				}
+				const ready = audio
+					? startToolAudio(audio, signal).then(
+							() => audio,
+							() => null,
+						)
+					: Promise.resolve(null);
+				try {
+					await adjustVideoSpeed(fileUrl, signal, file, ready);
+				} finally {
+					controller.abort();
+					if (audio) void audio.close().catch(() => {});
+				}
 			} finally {
 				URL.revokeObjectURL(fileUrl);
 			}
@@ -215,6 +237,8 @@ export const SpeedController = () => {
 	const adjustVideoSpeed = async (
 		videoUrl: string,
 		signal: AbortSignal,
+		inputFile: File,
+		audioReady: Promise<AudioContext | null>,
 	): Promise<void> => {
 		return new Promise((resolve, reject) => {
 			const video = document.createElement("video");
@@ -249,9 +273,13 @@ export const SpeedController = () => {
 				// Reading a WebM's duration seeks the video, which fires canplay again.
 				video.oncanplay = null;
 				let activeStream: MediaStream | null = null;
-				let closeAudioContext = () => {};
+
 				try {
 					const duration = await resolveMediaDuration(video, { signal });
+					if (settled) return;
+					const hasAudio = await needsAudioTrack(inputFile);
+					const audioContext = hasAudio ? await audioReady : null;
+					if (settled) return;
 					const canvas = document.createElement("canvas");
 					canvas.width = video.videoWidth;
 					canvas.height = video.videoHeight;
@@ -276,38 +304,25 @@ export const SpeedController = () => {
 						`Input format: ${inputFormat}, Selected output format: ${selectedMimeType}`,
 					);
 
-					if (!includeAudio) {
-						console.warn(
-							`Selected MIME type does not support audio: ${selectedMimeType}`,
-						);
-					}
+					if (hasAudio && !includeAudio) throw new Error(audioCaptureError);
 
 					const stream = canvas.captureStream(60);
 					activeStream = stream;
 
 					video.muted = false;
-					let audioContext: AudioContext | null = null;
-					closeAudioContext = () => {
-						const ctxToClose = audioContext;
-						audioContext = null;
-						if (ctxToClose && typeof ctxToClose.close === "function") {
-							void ctxToClose.close().catch(() => {});
-						}
-					};
-
-					if (includeAudio) {
+					if (hasAudio) {
 						try {
-							audioContext = new AudioContext();
+							if (!audioContext || audioContext.state !== "running")
+								throw new Error(audioCaptureError);
 							const source = audioContext.createMediaElementSource(video);
 							const destination = audioContext.createMediaStreamDestination();
 							source.connect(destination);
-
-							destination.stream.getAudioTracks().forEach((track) => {
-								stream.addTrack(track);
-							});
-						} catch (audioErr) {
-							closeAudioContext();
-							console.warn("Could not add audio track", audioErr);
+							const [track] = destination.stream.getAudioTracks();
+							if (!track || track.readyState === "ended")
+								throw new Error(audioCaptureError);
+							stream.addTrack(track);
+						} catch {
+							throw new Error(audioCaptureError);
 						}
 					}
 
@@ -343,7 +358,7 @@ export const SpeedController = () => {
 						for (const track of stream.getTracks?.() ?? []) {
 							track.stop?.();
 						}
-						closeAudioContext();
+
 						const chunks = recordedChunksRef.current;
 						const blob = new Blob(chunks, {
 							type: selectedMimeType.split(";")[0],
@@ -445,7 +460,7 @@ export const SpeedController = () => {
 						for (const track of stream.getTracks?.() ?? []) {
 							track.stop?.();
 						}
-						closeAudioContext();
+
 						video.pause();
 						videoRef.current = null;
 						mediaRecorderRef.current = null;
@@ -456,6 +471,8 @@ export const SpeedController = () => {
 						discardRecording(
 							new DOMException("Processing cancelled", "AbortError"),
 						);
+					recorder.onerror = () =>
+						discardRecording(new Error("Recording failed"));
 					video.onerror = () =>
 						discardRecording(new Error("Error loading video"));
 
@@ -498,7 +515,7 @@ export const SpeedController = () => {
 							track.stop?.();
 						}
 					}
-					closeAudioContext();
+
 					rejectOnce(err);
 				}
 			};
@@ -558,6 +575,7 @@ export const SpeedController = () => {
 	};
 
 	const resetController = () => {
+		durationReadRef.current?.abort();
 		cancelProcessingRef.current?.();
 
 		if (outputUrl) {

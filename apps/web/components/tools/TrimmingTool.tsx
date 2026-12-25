@@ -6,6 +6,11 @@ import { trackEvent } from "@/app/utils/analytics";
 import { resolveMediaDuration } from "@/lib/media-duration";
 import { formatClock } from "@/lib/player-time";
 import {
+	audioCaptureError,
+	needsAudioTrack,
+	startToolAudio,
+} from "@/lib/tool-audio";
+import {
 	detectVideoInputMimeType,
 	selectToolRecorderConfig,
 } from "@/lib/tool-recorder-mime";
@@ -26,7 +31,7 @@ export const TrimmingTool = () => {
 	});
 
 	const [videoState, setVideoState] = useState<{
-		info: { duration: number; dimensions: string } | null;
+		info: { duration: number; dimensions: string; hasAudio: boolean } | null;
 		currentTime: number;
 		selectedMimeType: string;
 		isSafari: boolean;
@@ -64,7 +69,7 @@ export const TrimmingTool = () => {
 	const previewAudioRef = useRef<{
 		video: HTMLVideoElement;
 		destination: MediaStreamAudioDestinationNode;
-		context?: AudioContext;
+		context: AudioContext;
 	} | null>(null);
 	const recordedChunksRef = useRef<Blob[]>([]);
 	const durationReadRef = useRef<AbortController | null>(null);
@@ -231,6 +236,7 @@ export const TrimmingTool = () => {
 	const handleVideoLoaded = async () => {
 		if (videoPreviewRef.current) {
 			const video = videoPreviewRef.current;
+			durationReadRef.current?.abort();
 			const controller = new AbortController();
 			const { signal } = controller;
 			durationReadRef.current = controller;
@@ -255,11 +261,15 @@ export const TrimmingTool = () => {
 				return;
 			}
 
+			const hasAudio = fileState.file
+				? await needsAudioTrack(fileState.file)
+				: true;
+			if (signal.aborted) return;
 			const dimensions = `${video.videoWidth}x${video.videoHeight}`;
 
 			setVideoState((prev) => ({
 				...prev,
-				info: { duration, dimensions },
+				info: { duration, dimensions, hasAudio },
 			}));
 
 			setTrimState((prev) => ({
@@ -299,8 +309,10 @@ export const TrimmingTool = () => {
 			}
 		}
 
+		cleanupResources();
 		setFileState((prev) => ({
 			...prev,
+			file: null,
 			error: errorMsg,
 			isLoading: false,
 		}));
@@ -329,7 +341,7 @@ export const TrimmingTool = () => {
 		});
 
 		try {
-			await processTrim();
+			await processTrim(videoState.info.hasAudio);
 		} catch (err: unknown) {
 			if (err instanceof DOMException && err.name === "AbortError") {
 				return;
@@ -365,7 +377,7 @@ export const TrimmingTool = () => {
 		}
 	};
 
-	const processTrim = async (): Promise<void> => {
+	const processTrim = async (hasAudio: boolean): Promise<void> => {
 		return new Promise((resolve, reject) => {
 			if (!videoPreviewRef.current || !fileState.file) {
 				reject(new Error("Video not loaded"));
@@ -392,7 +404,9 @@ export const TrimmingTool = () => {
 				ownedTracks = [];
 			};
 
+			const audioStart = new AbortController();
 			const clearActiveHandles = () => {
+				audioStart.abort();
 				if (safetyTimeout !== undefined) {
 					clearTimeout(safetyTimeout);
 					safetyTimeout = undefined;
@@ -422,7 +436,9 @@ export const TrimmingTool = () => {
 				resolve();
 			};
 
-			const cancelTrim = () => {
+			const cancelTrim = (
+				error: unknown = new DOMException("Trimming cancelled", "AbortError"),
+			) => {
 				clearActiveHandles();
 				if (recorder) {
 					recorder.ondataavailable = null;
@@ -437,7 +453,7 @@ export const TrimmingTool = () => {
 				stopOwnedTracks();
 				video.pause();
 				recordedChunksRef.current = [];
-				rejectOnce(new DOMException("Trimming cancelled", "AbortError"));
+				rejectOnce(error);
 			};
 
 			cancelProcessingRef.current = cancelTrim;
@@ -467,61 +483,37 @@ export const TrimmingTool = () => {
 					selectedMimeType,
 				}));
 
-				if (!includeAudio) {
-					console.warn(
-						`Selected MIME type does not support audio: ${selectedMimeType}`,
-					);
-				}
-
+				if (hasAudio && !includeAudio) throw new Error(audioCaptureError);
 				stream = canvas.captureStream(60);
 				ownedTracks.push(...(stream.getTracks?.() ?? []));
 
 				video.muted = false;
-				if (includeAudio) {
+				if (hasAudio) {
 					try {
-						if (
-							(video as any).mozHasAudio ||
-							Boolean((video as any).webkitAudioDecodedByteCount) ||
-							Boolean((video as any).audioTracks?.length)
-						) {
-							// A media element can only ever feed one MediaElementAudioSourceNode,
-							// so later trims of the preview reuse the first one.
-							let previewAudio = previewAudioRef.current;
-							if (previewAudio?.video !== video) {
-								disposePreviewAudio();
-								const audioContext = new (
-									window.AudioContext || (window as any).webkitAudioContext
-								)();
-								const source = audioContext.createMediaElementSource(video);
-								const destination = audioContext.createMediaStreamDestination();
-
+						let preview = previewAudioRef.current;
+						if (preview?.video !== video) {
+							disposePreviewAudio();
+							const context = new AudioContext();
+							try {
+								const destination = context.createMediaStreamDestination();
+								const source = context.createMediaElementSource(video);
 								source.connect(destination);
-								source.connect(audioContext.destination);
-								previewAudio = { video, destination, context: audioContext };
-								previewAudioRef.current = previewAudio;
+								source.connect(context.destination);
+								preview = { video, destination, context };
+								previewAudioRef.current = preview;
+							} catch (error) {
+								void context.close().catch(() => {});
+								throw error;
 							}
-
-							const audioTracks =
-								previewAudio.destination.stream.getAudioTracks();
-
-							if (audioTracks.length > 0) {
-								// Clone so per-trim cleanup never stops the shared preview audio track.
-								audioTracks.forEach((track) => {
-									const trackToAdd =
-										typeof track.clone === "function" ? track.clone() : track;
-									if (trackToAdd !== track) {
-										ownedTracks.push(trackToAdd);
-									}
-									stream?.addTrack(trackToAdd);
-								});
-							} else {
-								console.warn("No audio tracks found in destination stream");
-							}
-						} else {
-							console.warn("Source video does not appear to have audio tracks");
 						}
-					} catch (audioErr) {
-						console.error("Error setting up audio:", audioErr);
+						const [track] = preview.destination.stream.getAudioTracks();
+						if (!track || track.readyState === "ended")
+							throw new Error(audioCaptureError);
+						const copy = track.clone();
+						ownedTracks.push(copy);
+						stream.addTrack(copy);
+					} catch {
+						throw new Error(audioCaptureError);
 					}
 				}
 
@@ -533,6 +525,8 @@ export const TrimmingTool = () => {
 				mediaRecorderRef.current = activeRecorder;
 				recordedChunksRef.current = [];
 
+				activeRecorder.onerror = () =>
+					cancelTrim(new Error("Recording failed"));
 				activeRecorder.ondataavailable = (e) => {
 					if (e.data.size > 0) {
 						recordedChunksRef.current.push(e.data);
@@ -614,10 +608,22 @@ export const TrimmingTool = () => {
 				};
 
 				const startPlaybackAndCapture = async () => {
+					if (hasAudio && previewAudioRef.current) {
+						await startToolAudio(
+							previewAudioRef.current.context,
+							audioStart.signal,
+						);
+						if (settled) return;
+					}
 					video.currentTime = trimState.startTime;
 					if (video.seeking) {
 						await new Promise<void>((resolveSeek, rejectSeek) => {
+							const timer = setTimeout(() => {
+								cleanupSeek();
+								rejectSeek(new Error("Timed out seeking to trim start time"));
+							}, 10_000);
 							const cleanupSeek = () => {
+								clearTimeout(timer);
 								video.removeEventListener("seeked", onSeeked);
 								video.removeEventListener("error", onSeekError);
 								seekCleanup = null;
@@ -658,14 +664,7 @@ export const TrimmingTool = () => {
 				void startPlaybackAndCapture().catch((err) => {
 					if (settled) return;
 					console.error("Error playing video:", err);
-					clearActiveHandles();
-					activeRecorder.ondataavailable = null;
-					activeRecorder.onstop = null;
-					if (activeRecorder.state === "recording") {
-						activeRecorder.stop();
-					}
-					stopOwnedTracks();
-					rejectOnce(err);
+					cancelTrim(err);
 				});
 			} catch (err) {
 				stopOwnedTracks();

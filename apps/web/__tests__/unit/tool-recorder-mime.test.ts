@@ -25,6 +25,17 @@ describe("detectVideoInputMimeType", () => {
 });
 
 describe("selectToolRecorderConfig", () => {
+	it("uses MP4 audio when WebM only supports video", () => {
+		const config = selectToolRecorderConfig(
+			"video/webm",
+			(type) => type === "video/webm;codecs=vp9" || type === "video/mp4",
+		);
+		expect(config).toEqual({
+			selectedMimeType: "video/mp4",
+			includeAudio: true,
+		});
+	});
+
 	it("preserves audio for MP4 when only bare video/mp4 is supported", () => {
 		const probed: string[] = [];
 		const config = selectToolRecorderConfig("video/mp4", (type) => {
