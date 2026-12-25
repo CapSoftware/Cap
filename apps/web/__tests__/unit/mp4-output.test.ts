@@ -21,6 +21,7 @@ async function checkResult(options: {
 	trimEnd?: number;
 	end?: number;
 	delay?: number;
+	alternativeEnd?: number;
 }) {
 	const bytes = await readFile(
 		join(__dirname, "../fixtures/mp4-with-audio.mp4"),
@@ -46,6 +47,10 @@ async function checkResult(options: {
 		if (!output.target.buffer) throw new Error("No MP4");
 		const track = await input.getPrimaryAudioTrack();
 		if (!track) throw new Error("The source needs sound");
+		const video =
+			options.alternativeEnd === undefined
+				? null
+				: await input.getPrimaryVideoTrack();
 		const end = options.end;
 		if (end !== undefined) {
 			const duration = await track.computeDuration();
@@ -69,6 +74,10 @@ async function checkResult(options: {
 			{
 				start: Math.min(0, await input.getFirstTimestamp()),
 				end: options.trimEnd,
+				videoEnds:
+					video && options.alternativeEnd !== undefined
+						? new Map([[video.id, options.alternativeEnd]])
+						: undefined,
 			},
 			new AbortController().signal,
 		);
@@ -78,6 +87,9 @@ async function checkResult(options: {
 	}
 }
 
+it("accepts the original end when the muxer used its own picture length", async () => {
+	await checkResult({ alternativeEnd: 99 });
+});
 it("rejects a finished video if the sound track is missing", async () => {
 	await expect(checkResult({ audio: false })).rejects.toThrow("incomplete");
 });

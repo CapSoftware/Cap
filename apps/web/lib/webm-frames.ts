@@ -69,6 +69,11 @@ export async function webmToAvc(
 	avc: Pick<ReturnType<typeof createAvcOptions>, "forTrack">,
 ) {
 	if ((await track.getCodec()) === "avc") return { codec: "avc" as const };
+	// Firefox can leave the H.264 colour matrix unspecified and mislabel full-range samples.
+	if (navigator.userAgent.includes("Firefox/"))
+		throw new Error(
+			"Your browser can't convert this WebM to MP4. Try the latest Chrome or Edge on a computer.",
+		);
 	const encoder = await avc.forTrack(track);
 	const options = { codec: "avc" as const, forceTranscode: true, ...encoder };
 	if (!(await track.canBeTransparent())) return options;

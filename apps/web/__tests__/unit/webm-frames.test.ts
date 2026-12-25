@@ -11,9 +11,25 @@ function track(alpha: boolean, codec = "vp9") {
 	} as unknown as InputVideoTrack;
 }
 
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => {
+	vi.restoreAllMocks();
+	vi.unstubAllGlobals();
+});
+
+it.each(["vp8", "vp9", "av1"])(
+	"stops before encoding %s in Firefox",
+	async (codec) => {
+		vi.stubGlobal("navigator", { userAgent: "Mozilla/5.0 Firefox/151.0" });
+		const forTrack = vi.fn();
+		await expect(webmToAvc(track(false, codec), { forTrack })).rejects.toThrow(
+			"Your browser can't convert this WebM to MP4. Try the latest Chrome or Edge on a computer.",
+		);
+		expect(forTrack).not.toHaveBeenCalled();
+	},
+);
 
 it("copies H.264 packets without asking for encoder options", async () => {
+	vi.stubGlobal("navigator", { userAgent: "Mozilla/5.0 Firefox/151.0" });
 	const forTrack = vi.fn();
 	expect(await webmToAvc(track(false, "avc"), { forTrack })).toEqual({
 		codec: "avc",

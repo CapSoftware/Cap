@@ -1342,7 +1342,7 @@ export const MediaFormatConverter = ({
 						<p>
 							<strong>Safari Compatibility Notice:</strong> Safari has limited
 							support for some media conversion features. For best results,
-							consider using Chrome or Firefox.
+							consider using Chrome or Edge.
 						</p>
 					</div>
 				)}

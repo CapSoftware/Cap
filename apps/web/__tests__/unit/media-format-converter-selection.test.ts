@@ -66,8 +66,8 @@ describe("media converter file selection", () => {
 		);
 	};
 
-	it("uses the checked MP4 path for silent WebM recordings on Firefox", async () => {
-		vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Firefox");
+	it("offers a download when Firefox can copy H.264 from WebM", async () => {
+		vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Firefox/151.0");
 		vi.stubGlobal(
 			"URL",
 			class extends URL {
