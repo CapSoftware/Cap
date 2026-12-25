@@ -541,7 +541,10 @@ function MediaPlayerRootImpl(props: MediaPlayerRootProps) {
 
 			rootImplProps.onKeyDown?.(event);
 
-			if (event.defaultPrevented) return;
+			if (event.defaultPrevented) {
+				if (autoHide) onControlsShow();
+				return;
+			}
 
 			const mediaElement = mediaRef.current;
 			if (!mediaElement) return;
@@ -2230,6 +2233,18 @@ function MediaPlayerSeek(props: MediaPlayerSeekProps) {
 		[dispatch, store.getState, store.setState],
 	);
 
+	const onSeekKeyDown = (event: React.KeyboardEvent<HTMLSpanElement>) => {
+		if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+		if (hasBrowserShortcutModifier(event)) return;
+
+		event.preventDefault();
+		onSeekCommit([
+			event.key === "ArrowLeft"
+				? Math.max(seekableStart, displayValue - SEEK_STEP_SHORT)
+				: Math.min(effectiveDuration, displayValue + SEEK_STEP_SHORT),
+		]);
+	};
+
 	React.useEffect(() => {
 		return () => {
 			if (seekThrottleRef.current) {
@@ -2324,6 +2339,7 @@ function MediaPlayerSeek(props: MediaPlayerSeekProps) {
 				value={[displayValue]}
 				onValueChange={onSeek}
 				onValueCommit={onSeekCommit}
+				onKeyDown={onSeekKeyDown}
 				onPointerEnter={onPointerEnter}
 				onPointerLeave={onPointerLeave}
 				onPointerMove={onPointerMove}
