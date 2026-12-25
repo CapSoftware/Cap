@@ -414,6 +414,7 @@ describe("rate limit shared across servers", () => {
 
 	beforeEach(() => {
 		vi.stubEnv("NODE_ENV", "production");
+		vi.stubEnv("VERCEL", "1");
 	});
 
 	it("rejects when the shared rule says so, whatever this server has counted", async () => {
@@ -706,6 +707,7 @@ describe("one account's keys share a budget", () => {
 
 	it("asks the shared rule about the account by its id", async () => {
 		vi.stubEnv("NODE_ENV", "production");
+		vi.stubEnv("VERCEL", "1");
 		ownedBy("owner-asked");
 
 		await getUsage(freshKey("csk"));
@@ -720,6 +722,7 @@ describe("one account's keys share a budget", () => {
 
 	it("rejects when the shared rule for the account says so", async () => {
 		vi.stubEnv("NODE_ENV", "production");
+		vi.stubEnv("VERCEL", "1");
 		ownedBy("owner-limited");
 		mocks.firewall.mockImplementation(async (ruleId: string) => ({
 			rateLimited: ruleId === "rl_developer_api_owner",
@@ -759,6 +762,7 @@ describe("the console's webhook actions share the account budget", () => {
 
 	it("asks the shared rule about the account by its id", async () => {
 		vi.stubEnv("NODE_ENV", "production");
+		vi.stubEnv("VERCEL", "1");
 
 		await developerOwnerRequestLimited("owner-console-asked", new Headers());
 
@@ -772,6 +776,7 @@ describe("the console's webhook actions share the account budget", () => {
 
 	it("is refused when the shared rule for the account says so", async () => {
 		vi.stubEnv("NODE_ENV", "production");
+		vi.stubEnv("VERCEL", "1");
 		mocks.firewall.mockResolvedValue({ rateLimited: true });
 
 		expect(
@@ -863,6 +868,7 @@ describe("credentials that are not accepted", () => {
 		"refuses %s without hashing, looking up or counting anything",
 		async (_label, authorization, status, code) => {
 			vi.stubEnv("NODE_ENV", "production");
+			vi.stubEnv("VERCEL", "1");
 
 			const response = await call(rest, "GET", "/api/developer/v1/usage", {
 				headers: authorization ? { Authorization: authorization } : {},
@@ -984,6 +990,7 @@ describe("credentials that are not accepted", () => {
 
 	it("refuses a key it already refused at once, without a lookup or a count, so a stale worker cannot block its address", async () => {
 		vi.stubEnv("NODE_ENV", "production");
+		vi.stubEnv("VERCEL", "1");
 		vi.useFakeTimers();
 		vi.setSystemTime(new Date("2026-11-12T13:10:00Z"));
 		const address = { "x-real-ip": "203.0.113.91" };
@@ -1013,6 +1020,7 @@ describe("credentials that are not accepted", () => {
 
 	it("counts a burst of parallel retries with one refused key once, so a valid key from that address still passes", async () => {
 		vi.stubEnv("NODE_ENV", "production");
+		vi.stubEnv("VERCEL", "1");
 		const address = { "x-real-ip": "203.0.113.93" };
 		const accepted = mocks.keyRows;
 		mocks.keyRows = [];
@@ -1081,6 +1089,7 @@ describe("credentials that are not accepted", () => {
 
 	it("asks the shared rule about the address, sending it no credential", async () => {
 		vi.stubEnv("NODE_ENV", "production");
+		vi.stubEnv("VERCEL", "1");
 		mocks.keyRows = [];
 		const key = freshKey("csk");
 
@@ -1097,6 +1106,7 @@ describe("credentials that are not accepted", () => {
 
 	it("answers 429 as soon as the shared rule says the address has sent too many", async () => {
 		vi.stubEnv("NODE_ENV", "production");
+		vi.stubEnv("VERCEL", "1");
 		mocks.keyRows = [];
 		mocks.firewall.mockResolvedValue({ rateLimited: true });
 		const address = { "x-real-ip": "203.0.113.60" };
@@ -1111,6 +1121,7 @@ describe("credentials that are not accepted", () => {
 
 	it("does not count an upload token that is malformed, expired or simply absent", async () => {
 		vi.stubEnv("NODE_ENV", "production");
+		vi.stubEnv("VERCEL", "1");
 		const send = (authorization?: string) =>
 			call(sdk, "POST", "/api/developer/sdk/v1/upload/multipart/initiate", {
 				headers: {
