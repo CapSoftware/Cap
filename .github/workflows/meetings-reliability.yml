@@ -35,6 +35,10 @@ concurrency:
 
 env:
   # Release speed for live transcription, with the debug assertions the scripted-meeting hooks need.
+  # Shipped builds compile the app crate as one unit and link it with LTO, which takes 11 to 18
+  # minutes on one core. This build never ships, so it uses every core instead.
+  CARGO_PROFILE_RELEASE_LTO: "off"
+  CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
   CARGO_PROFILE_RELEASE_DEBUG: "0"
   CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS: "true"
 
