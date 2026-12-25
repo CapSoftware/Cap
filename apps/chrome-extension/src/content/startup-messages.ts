@@ -22,6 +22,26 @@ export const remainingCountdown = (message: Countdown) => {
 	};
 };
 
+export const scheduleCountdown = (
+	message: Countdown,
+	onTick: (seconds: number | null) => void,
+) => {
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	const stepMs = message.durationMs / message.seconds;
+	const tick = () => {
+		const remaining = remainingCountdown(message);
+		if (!remaining) {
+			onTick(null);
+			return;
+		}
+		onTick(remaining.seconds);
+		const nextTickMs = remaining.durationMs - (remaining.seconds - 1) * stepMs;
+		timer = setTimeout(tick, Math.max(1, Math.ceil(nextTickMs)));
+	};
+	tick();
+	return () => clearTimeout(timer);
+};
+
 export const getStartupCountdown = () => {
 	for (let index = startupMessages.length - 1; index >= 0; index--) {
 		const message = startupMessages[index];

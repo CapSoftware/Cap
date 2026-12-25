@@ -1,12 +1,14 @@
 import { type CSSProperties, useCallback, useEffect, useState } from "react";
 import { isOverlayMessage } from "../shared/messages";
 import { sendServiceWorkerMessage } from "../shared/runtime";
-import { getStartupCountdown, remainingCountdown } from "./startup-messages";
+import type { OverlayMessage } from "../shared/types";
+import {
+	getStartupCountdown,
+	remainingCountdown,
+	scheduleCountdown,
+} from "./startup-messages";
 
-type ActiveCountdown = {
-	seconds: number;
-	durationMs: number;
-};
+type ActiveCountdown = Extract<OverlayMessage, { type: "overlay-countdown" }>;
 
 // The offscreen recorder waits the full countdown duration before capturing,
 // but the relay to this tab adds latency, so the overlay must clear with margin
@@ -56,7 +58,7 @@ export function CountdownOverlay() {
 				if (!remaining || remaining.durationMs <= REMOVE_LEAD_MS) return false;
 				setLeaving(false);
 				setValue(remaining.seconds);
-				setCountdown(remaining);
+				setCountdown(message);
 				return false;
 			}
 			// A stop or teardown elsewhere (panel stop button, capture ended)
@@ -76,19 +78,16 @@ export function CountdownOverlay() {
 
 	useEffect(() => {
 		if (!countdown) return;
-		const perNumberMs = countdown.durationMs / countdown.seconds;
-		let current = countdown.seconds;
-		setValue(current);
-
-		const interval = window.setInterval(() => {
-			current -= 1;
-			if (current <= 0) {
-				window.clearInterval(interval);
-				return;
-			}
-			setValue(current);
-		}, perNumberMs);
-		const removeAt = Math.max(0, countdown.durationMs - REMOVE_LEAD_MS);
+		const remaining = remainingCountdown(countdown);
+		if (!remaining || remaining.durationMs <= REMOVE_LEAD_MS) {
+			dismiss();
+			return;
+		}
+		const cancelTimer = scheduleCountdown(countdown, (seconds) => {
+			if (seconds === null) dismiss();
+			else setValue(seconds);
+		});
+		const removeAt = Math.max(0, remaining.durationMs - REMOVE_LEAD_MS);
 		const hideTimer = window.setTimeout(
 			() => setLeaving(true),
 			Math.max(0, removeAt - FADE_MS),
@@ -99,11 +98,11 @@ export function CountdownOverlay() {
 		}, removeAt);
 
 		return () => {
-			window.clearInterval(interval);
+			cancelTimer();
 			window.clearTimeout(hideTimer);
 			window.clearTimeout(removeTimer);
 		};
-	}, [countdown]);
+	}, [countdown, dismiss]);
 
 	useEffect(() => {
 		if (!countdown) return;
