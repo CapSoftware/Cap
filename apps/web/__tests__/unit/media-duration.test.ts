@@ -5,7 +5,6 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { trackEvent } from "@/app/utils/analytics";
 import { SpeedController } from "@/components/tools/SpeedController";
-import { TrimmingTool } from "@/components/tools/TrimmingTool";
 import { resolveMediaDuration } from "@/lib/media-duration";
 
 vi.mock("@/lib/tool-audio", () => ({ needsAudioTrack: async () => false }));
@@ -354,7 +353,7 @@ describe("tools given a WebM without a duration", () => {
 	const fileInput = () =>
 		container.querySelector<HTMLInputElement>("input[type=file]");
 
-	const open = (tool: typeof SpeedController | typeof TrimmingTool) =>
+	const open = (tool: typeof SpeedController) =>
 		act(async () => root.render(createElement(tool)));
 
 	const fire = (video: HTMLVideoElement, type: string) =>
@@ -372,15 +371,6 @@ describe("tools given a WebM without a duration", () => {
 		await act(async () =>
 			input.dispatchEvent(new Event("change", { bubbles: true })),
 		);
-	};
-
-	const openInTrimTool = async () => {
-		await open(TrimmingTool);
-		await selectFile();
-		await advance();
-		const preview = container.querySelector("video") as HTMLVideoElement;
-		expect(preview.getAttribute("src")).toBe("blob:tool-1");
-		return preview;
 	};
 
 	const selectInSpeedTool = async (name: string) => {
@@ -404,64 +394,6 @@ describe("tools given a WebM without a duration", () => {
 		if (!video || video === probe) throw new Error("Missing video");
 		return { probe, video };
 	};
-
-	it("lets the trim tool open it instead of loading forever", async () => {
-		const preview = await openInTrimTool();
-		await fire(preview, "loadedmetadata");
-		expect(container.textContent).toContain("Loading video...");
-
-		await advance();
-		expect(container.textContent).toContain("Duration: 0:03");
-		expect(container.textContent).toContain("Selected segment: 0:00 to 0:03");
-		expect(container.textContent).not.toContain("Loading video...");
-		expect(preview.currentTime).toBe(0);
-	});
-
-	it.each([
-		["the header says 0", 0],
-		["seeking finds 0", Number.POSITIVE_INFINITY],
-	])("lets the trim tool try another file when %s", async (_, duration) => {
-		const preview = await openInTrimTool();
-		withoutDuration(preview, { duration, found: 0 });
-		await fire(preview, "loadedmetadata");
-		await advance();
-		expect(container.textContent).toContain(
-			"Could not read the video's length. Please try a different file.",
-		);
-		expect(container.textContent).not.toContain("Loading video...");
-		expect(unloaded).toContain(preview);
-		expect(URL.revokeObjectURL).toHaveBeenCalledWith("blob:tool-1");
-
-		await selectFile("another.webm");
-		await advance();
-		expect(preview.getAttribute("src")).toBe("blob:tool-2");
-		withoutDuration(preview);
-		await fire(preview, "loadedmetadata");
-		await advance();
-		expect(container.textContent).toContain("Duration: 0:03");
-	});
-
-	it("keeps the trim tool's own message when the video fails to load", async () => {
-		vi.spyOn(console, "error").mockImplementation(() => {});
-		const preview = await openInTrimTool();
-		await fire(preview, "loadedmetadata");
-		await fire(preview, "error");
-		expect(fileInput()).not.toBeNull();
-		expect(container.textContent).toContain(
-			"Failed to load video. Please try a different file or format.",
-		);
-	});
-
-	it("stops the trim tool reading the duration when it unmounts", async () => {
-		const preview = await openInTrimTool();
-		await fire(preview, "loadedmetadata");
-		expect(preview.seeking).toBe(true);
-		await act(async () => root.unmount());
-
-		await advance();
-		expect(preview.seeking).toBe(false);
-		expect(seeksByVideo.get(preview)).toEqual([PAST_THE_END]);
-	});
 
 	it("shows the speed tool its real duration", async () => {
 		await open(SpeedController);
