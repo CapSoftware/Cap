@@ -36,7 +36,10 @@ export async function GET(request: NextRequest) {
 			Schema.is(Video.VerifyVideoPasswordError)(error)
 		) {
 			return new Response(
-				JSON.stringify({ error: true, message: "Video not found" }),
+				JSON.stringify({
+					error: true,
+					message: "No thumbnail found for this video",
+				}),
 				{
 					status: 404,
 					headers: getHeaders(origin),

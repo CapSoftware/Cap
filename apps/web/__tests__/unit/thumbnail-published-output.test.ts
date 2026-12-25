@@ -88,7 +88,7 @@ describe("GET /api/thumbnail", () => {
 		expect(response.status).toBe(404);
 		expect(await response.json()).toEqual({
 			error: true,
-			message: "Video not found",
+			message: "No thumbnail found for this video",
 		});
 	});
 
@@ -107,7 +107,7 @@ describe("GET /api/thumbnail", () => {
 		expect(response.status).toBe(404);
 		expect(await response.json()).toEqual({
 			error: true,
-			message: "Video not found",
+			message: "No thumbnail found for this video",
 		});
 	});
 
