@@ -107,14 +107,15 @@ export const InviteDialog = ({ isOpen, setIsOpen }: InviteDialogProps) => {
 			if (!activeOrganization?.organization.id) {
 				throw new Error("No active organization");
 			}
-			return await sendOrganizationInvites(
+			const result = await sendOrganizationInvites(
 				emails,
 				activeOrganization.organization.id,
 				"member",
 				{ sendEmailNotifications },
 			);
+			return { ...result, sendEmailNotifications };
 		},
-		onSuccess: (result) => {
+		onSuccess: ({ sendEmailNotifications, ...result }) => {
 			if (result.skippedEmails.length > 0) {
 				toast.warning(
 					`Invites created but not emailed because email is not configured. Share the invite links with: ${result.skippedEmails.join(", ")}`,

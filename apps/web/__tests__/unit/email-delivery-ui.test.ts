@@ -254,6 +254,35 @@ describe("invitation email delivery messages", () => {
 		);
 	};
 
+	it("reports people added without email even when the dialog is closed meanwhile", async () => {
+		const adding =
+			Promise.withResolvers<
+				Awaited<ReturnType<typeof sendOrganizationInvites>>
+			>();
+		mocks.invites.mockReturnValue(adding.promise);
+		await addWithoutEmail("someone@elsewhere.dev");
+		await render(
+			createElement(InviteDialog, { isOpen: false, setIsOpen: mocks.close }),
+		);
+		const closed = Promise.withResolvers<void>();
+		mocks.close.mockImplementationOnce(() => closed.resolve());
+		await act(async () => {
+			adding.resolve({
+				success: true,
+				failedEmails: [],
+				skippedEmails: [],
+				pendingEmails: ["someone@elsewhere.dev"],
+				addedEmails: [],
+				sentEmails: [],
+			});
+			await closed.promise;
+		});
+		expect(mocks.toast.info).not.toHaveBeenCalled();
+		expect(mocks.toast.success).toHaveBeenCalledExactlyOnceWith(
+			"someone@elsewhere.dev join after they sign in and accept the invite.",
+		);
+	});
+
 	it("says which people still need to accept when adding without email", async () => {
 		mocks.invites.mockResolvedValue({
 			success: true,
