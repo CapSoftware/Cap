@@ -5296,7 +5296,7 @@ mod tests {
             .collect();
         let music = cap_editor::MusicTracks::from([(
             "music.wav".into(),
-            Arc::new(cap_audio::AudioData::from_samples(source, 2)),
+            Arc::from([Arc::new(cap_audio::AudioData::from_samples(source, 2))]),
         )]);
         let sample_at = |project: &ProjectConfiguration, time| {
             let mut renderer = cap_editor::AudioRenderer::new(Vec::new()).with_music(music.clone());

@@ -16,6 +16,7 @@ export type VoiceRecorderPhase =
 	| "idle"
 	| "requesting"
 	| "denied"
+	| "error"
 	| "recording"
 	| "paused"
 	| "processing";
@@ -67,6 +68,7 @@ export function useVoiceRecorder(options: {
 
 	const {
 		mediaRecorderRef,
+		recorderError,
 		setLocalRecordingStrategy,
 		onRecorderDataAvailable,
 		onRecorderStop,
@@ -101,6 +103,26 @@ export function useVoiceRecorder(options: {
 		mixerRef.current = null;
 		if (mixer) void mixer.close();
 	}, []);
+
+	useEffect(() => {
+		if (!recorderError || (phase !== "recording" && phase !== "paused")) return;
+		runIdRef.current += 1;
+		micRunRef.current += 1;
+		discardRef.current = true;
+		cleanupStreams();
+		clearTimer();
+		resetRecorder();
+		resetTimer();
+		updatePhase("error");
+	}, [
+		recorderError,
+		phase,
+		cleanupStreams,
+		clearTimer,
+		resetRecorder,
+		resetTimer,
+		updatePhase,
+	]);
 
 	/** Point the level meter at a (new) mic stream on the mixer's context. */
 	const attachMeter = useCallback(
@@ -169,7 +191,7 @@ export function useVoiceRecorder(options: {
 		}
 		if (runId !== runIdRef.current || discardRef.current) {
 			if (mixer) void mixer.close();
-			cleanupStreams();
+			for (const track of stream.getTracks()) track.stop();
 			return;
 		}
 		mixerRef.current = mixer;
@@ -213,16 +235,28 @@ export function useVoiceRecorder(options: {
 			}, LEVEL_SAMPLE_MS);
 		}
 
-		recorder.start(1000);
+		try {
+			recorder.start(1000);
+		} catch {
+			resetRecorder();
+			cleanupStreams();
+			clearTimer();
+			resetTimer();
+			updatePhase("error");
+			return;
+		}
 		startTimer();
 		updatePhase("recording");
 	}, [
 		attachMeter,
 		cleanupStreams,
+		clearTimer,
 		mediaRecorderRef,
 		onRecorderDataAvailable,
 		onRecorderError,
 		onRecorderStop,
+		resetRecorder,
+		resetTimer,
 		setLocalRecordingStrategy,
 		startTimer,
 		updatePhase,
@@ -302,7 +336,16 @@ export function useVoiceRecorder(options: {
 		next.onerror = onRecorderError;
 		mediaRecorderRef.current = next;
 		peaksRef.current = new LivePeaksAccumulator();
-		next.start(1000);
+		try {
+			next.start(1000);
+		} catch {
+			resetRecorder();
+			cleanupStreams();
+			clearTimer();
+			resetTimer();
+			updatePhase("error");
+			return;
+		}
 		startTimer();
 		updatePhase("recording");
 	}, [
@@ -367,6 +410,9 @@ export function useVoiceRecorder(options: {
 	const stop = useCallback(async () => {
 		if (phaseRef.current !== "recording" && phaseRef.current !== "paused")
 			return;
+		const runId = runIdRef.current;
+		// A microphone switch still waiting for its stream must not outlive the take.
+		micRunRef.current += 1;
 		// Pause accounting folds any open pause in, so this is active time only.
 		const recordedMs = syncDurationFromClock();
 		const mime =
@@ -376,15 +422,22 @@ export function useVoiceRecorder(options: {
 		updatePhase("processing");
 
 		let blob: Blob | null = null;
+		let failed = false;
 		try {
 			blob = await stopRecordingInternal(cleanupStreams, clearTimer);
 		} catch (cause) {
+			failed = true;
 			console.error("Failed to finalize voice note", cause);
 		}
+		if (runId !== runIdRef.current) return;
 		const livePeaks = peaksRef.current?.finish();
 		peaksRef.current = null;
 		resetRecorder();
 		resetTimer();
+		if (failed && !discardRef.current) {
+			updatePhase("error");
+			return;
+		}
 
 		if (discardRef.current || !blob || blob.size === 0) {
 			updatePhase("idle");
@@ -393,6 +446,7 @@ export function useVoiceRecorder(options: {
 
 		const typedBlob = blob.type ? blob : new Blob([blob], { type: mime });
 		const waveform = livePeaks ?? (await decodeToPeaks(typedBlob));
+		if (runId !== runIdRef.current || discardRef.current) return;
 		optionsRef.current.onFinish({
 			blob: typedBlob,
 			mime,
