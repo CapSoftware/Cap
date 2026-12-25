@@ -1,18 +1,21 @@
 import { mkdir, mkdtemp, rm, statfs } from "node:fs/promises";
 import { join } from "node:path";
 import { z } from "zod";
+import { holdsHiddenMedia } from "../lib/hidden-media";
 import {
 	type Job,
 	sendWebhook,
 	updateJob,
 	type VideoMetadata,
 } from "../lib/job-manager";
+import { PROCESS_TIMEOUT_MS } from "../lib/media-common";
 import { trustLocalPlaylist } from "../lib/media-input-policy";
 import {
 	abortStorageUploadTarget,
 	generatePreviewGif,
 	generateThumbnail,
 	getFfmpegHlsCapabilities,
+	getProcessTimeoutMs,
 	LOOM_IMPORT_MAX_BYTES,
 	materializeStreamingInput,
 	type StorageUploadTarget,
@@ -423,10 +426,16 @@ export async function runLoomImport(
 				signal,
 			);
 			const codecs = await probeCodecs(source.inputArgs, source.input, signal);
+			const trimmed =
+				source.playlists === null &&
+				(await holdsHiddenMedia(source.input, signal));
+			const copied = chooseContainer(codecs);
 			const container =
 				codecs.video === null && codecs.audio !== null
 					? "audio-only"
-					: chooseContainer(codecs);
+					: copied && trimmed
+						? "mp4"
+						: copied;
 			if (!container)
 				throw new UnsupportedStreamError(
 					`Loom source codecs are not supported (${codecs.video ?? "none"}/${codecs.audio ?? "none"})`,
@@ -462,12 +471,18 @@ export async function runLoomImport(
 								audioCodec !== null,
 								audio,
 								codecs.h264Level,
+								trimmed ? "encode" : "copy",
 							),
-					settings.remuxTimeoutMs,
+					trimmed
+						? Math.max(
+								settings.remuxTimeoutMs,
+								getProcessTimeoutMs(codecs.duration ?? 0, PROCESS_TIMEOUT_MS),
+							)
+						: settings.remuxTimeoutMs,
 					signal,
 				);
 			try {
-				await packageOutput("copy");
+				await packageOutput(trimmed ? "encode" : "copy");
 			} catch (error) {
 				if (
 					signal.aborted ||
