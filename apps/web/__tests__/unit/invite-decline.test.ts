@@ -131,11 +131,7 @@ describe("POST /api/invite/decline", () => {
 			email: "attacker@example.com",
 		});
 		mockDb.for.mockResolvedValueOnce([
-			{
-				id: "invite-1",
-				invitedEmail: "invitee@example.com",
-				status: "pending",
-			},
+			{ id: "invite-1", invitedEmail: "invitee@example.com" },
 		]);
 
 		const response = await POST(makeRequest({ inviteId: "invite-1" }));
@@ -155,7 +151,6 @@ describe("POST /api/invite/decline", () => {
 			{
 				id: "invite-1",
 				invitedEmail: "invitee@example.com",
-				status: "pending",
 				organizationId: "org-1",
 			},
 		]);

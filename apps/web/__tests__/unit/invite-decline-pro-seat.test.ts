@@ -105,7 +105,6 @@ async function declineProSeat(
 			{
 				id: "invite-1",
 				invitedEmail: "invitee@example.com",
-				status: "pending",
 				organizationId: "org-1",
 			},
 		],

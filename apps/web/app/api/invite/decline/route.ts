@@ -41,7 +41,7 @@ export async function POST(request: NextRequest) {
 				.where(eq(organizationInvites.id, inviteId))
 				.for("update");
 
-			if (!invite || invite.status !== "pending") {
+			if (!invite) {
 				throw new Error("INVITE_NOT_FOUND");
 			}
 

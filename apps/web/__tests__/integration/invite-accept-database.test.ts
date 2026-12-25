@@ -25,6 +25,10 @@ vi.mock("@cap/database", async (importOriginal) => ({
 	...(await importOriginal<typeof import("@cap/database")>()),
 	db: () => fixture.database,
 }));
+vi.mock("@cap/env", () => ({
+	serverEnv: () => ({ WEB_URL: "https://cap.example" }),
+	buildEnv: { NEXT_PUBLIC_IS_CAP: "true" },
+}));
 vi.mock("@cap/database/auth/session", () => ({
 	getCurrentUser: async () => {
 		const [user] = await database()
@@ -191,12 +195,37 @@ describe.runIf(Boolean(databaseUrl))(
 			).toEqual([{ userId: personId }]);
 		});
 
-		it("keeps the membership when an accepted invite is declined later", async () => {
-			const accepted = await invite(organizationId, ownerId, email, "accepted");
-			await addMember(organizationId, personId, "member");
+		it("lets one of two open invites through when both are accepted at once", async () => {
+			const first = await invite(organizationId, ownerId, email);
+			const second = await invite(organizationId, ownerId, email);
 
-			expect(await answer(decline, personId, accepted)).toBe(404);
+			const answers = await Promise.all([
+				answer(accept, personId, first),
+				answer(accept, personId, second),
+			]);
+
+			expect(answers.sort()).toEqual([200, 404]);
 			expect(await membershipsOf(personId)).toHaveLength(1);
+		});
+
+		it("answers when one invite is accepted and another declined at once", async () => {
+			for (let round = 0; round < 10; round++) {
+				const roundEmail = `round-${id()}@elsewhere.example`;
+				const roundPersonId = await createUser(roundEmail);
+				const first = await invite(organizationId, ownerId, roundEmail);
+				const second = await invite(organizationId, ownerId, roundEmail);
+
+				const [accepted, declined] = await Promise.all([
+					answer(accept, roundPersonId, first),
+					answer(decline, roundPersonId, second),
+				]);
+
+				// Declining works when it comes first. Otherwise the invite is gone.
+				expect(accepted).toBe(200);
+				expect([200, 404]).toContain(declined);
+				expect(await membershipsOf(roundPersonId)).toHaveLength(1);
+				expect(await inviteExists(second)).toBe(false);
+			}
 		});
 
 		it("leaves other invites alone", async () => {
@@ -208,6 +237,17 @@ describe.runIf(Boolean(databaseUrl))(
 				ownerId,
 				`other-${email}`,
 			);
+			const similarAddress = await invite(
+				organizationId,
+				ownerId,
+				email.replace("person", "p\u00e9rson"),
+			);
+			const answeredBefore = await invite(
+				organizationId,
+				ownerId,
+				email,
+				"accepted",
+			);
 
 			expect(await answer(accept, personId, somebodyElse)).toBe(403);
 			expect(await inviteExists(accepted)).toBe(true);
@@ -216,6 +256,8 @@ describe.runIf(Boolean(databaseUrl))(
 			expect(await inviteExists(accepted)).toBe(false);
 			expect(await inviteExists(elsewhere)).toBe(true);
 			expect(await inviteExists(somebodyElse)).toBe(true);
+			expect(await inviteExists(similarAddress)).toBe(true);
+			expect(await inviteExists(answeredBefore)).toBe(true);
 		});
 
 		it("still lets somebody who was added directly leave by declining", async () => {
