@@ -48,10 +48,6 @@ export function clampEditTime(value: number, min: number, max: number) {
 	return Math.min(Math.max(value, min), max);
 }
 
-function hasMinRangeDuration(start: number, end: number) {
-	return roundEditTime(end - start) >= MIN_RANGE_DURATION;
-}
-
 function normalizeDuration(duration: number) {
 	return isFiniteNumber(duration) && duration > 0 ? roundEditTime(duration) : 0;
 }
@@ -86,7 +82,7 @@ export function normalizeKeepRanges(
 				end: roundEditTime(Math.max(start, end)),
 			};
 		})
-		.filter((range) => hasMinRangeDuration(range.start, range.end))
+		.filter((range) => range.end - range.start >= MIN_RANGE_DURATION)
 		.sort((a, b) => a.start - b.start || a.end - b.end);
 
 	const mergedRanges: VideoEditRange[] = [];
@@ -272,7 +268,7 @@ function mapOutputRangeToNormalizedSourceRanges(
 		const overlapStart = Math.max(outputRange.start, outputStart);
 		const overlapEnd = Math.min(outputRange.end, outputEnd);
 
-		if (hasMinRangeDuration(overlapStart, overlapEnd)) {
+		if (overlapEnd - overlapStart >= MIN_RANGE_DURATION) {
 			sourceRanges.push({
 				start: roundEditTime(sourceRange.start + overlapStart - outputStart),
 				end: roundEditTime(sourceRange.start + overlapEnd - outputStart),
@@ -338,13 +334,13 @@ export function subtractRanges(
 			}
 
 			const nextRanges: VideoEditRange[] = [];
-			if (hasMinRangeDuration(range.start, deletedRange.start)) {
+			if (deletedRange.start - range.start >= MIN_RANGE_DURATION) {
 				nextRanges.push({
 					start: range.start,
 					end: roundEditTime(deletedRange.start),
 				});
 			}
-			if (hasMinRangeDuration(deletedRange.end, range.end)) {
+			if (range.end - deletedRange.end >= MIN_RANGE_DURATION) {
 				nextRanges.push({
 					start: roundEditTime(deletedRange.end),
 					end: range.end,
@@ -384,8 +380,8 @@ export function normalizeTimelineState(
 				.map((point) => roundEditTime(clampEditTime(point, start, end)))
 				.filter(
 					(point) =>
-						hasMinRangeDuration(start, point) &&
-						hasMinRangeDuration(point, end),
+						point - start >= MIN_RANGE_DURATION &&
+						end - point >= MIN_RANGE_DURATION,
 				),
 		),
 	).sort((a, b) => a - b);
@@ -441,7 +437,7 @@ export function getTimelineSegments(
 	for (let index = 0; index < boundaries.length - 1; index++) {
 		const start = boundaries[index] ?? 0;
 		const end = boundaries[index + 1] ?? 0;
-		if (!hasMinRangeDuration(start, end)) continue;
+		if (end - start < MIN_RANGE_DURATION) continue;
 
 		const id = getSegmentId(start, end);
 		const midpoint = start + (end - start) / 2;
@@ -552,12 +548,12 @@ export function getTimelineDisplaySegments(
 		for (let index = 0; index < boundaries.length - 1; index++) {
 			const start = boundaries[index] ?? 0;
 			const end = boundaries[index + 1] ?? 0;
-			if (!hasMinRangeDuration(start, end)) continue;
+			if (end - start < MIN_RANGE_DURATION) continue;
 
 			const id = getSegmentId(start, end);
 			const displayStart = roundEditTime(Math.max(0, start - deletedBefore));
 			const displayEnd = roundEditTime(Math.max(0, end - deletedBefore));
-			if (!hasMinRangeDuration(displayStart, displayEnd)) continue;
+			if (displayEnd - displayStart < MIN_RANGE_DURATION) continue;
 
 			segments.push({
 				id,
@@ -704,10 +700,10 @@ export function removeTimelineDisplaySplitPoint(
 		}
 
 		const nextRanges: VideoEditRange[] = [];
-		if (hasMinRangeDuration(range.start, restoreStart)) {
+		if (restoreStart - range.start >= MIN_RANGE_DURATION) {
 			nextRanges.push({ start: range.start, end: restoreStart });
 		}
-		if (hasMinRangeDuration(restoreEnd, range.end)) {
+		if (range.end - restoreEnd >= MIN_RANGE_DURATION) {
 			nextRanges.push({ start: restoreEnd, end: range.end });
 		}
 		return nextRanges;
