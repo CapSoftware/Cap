@@ -1347,7 +1347,12 @@ pub fn content_bounds(
         }
     }
 
-    Some((left as u32, top as u32, (right - left) as u32, (bottom - top) as u32))
+    Some((
+        left as u32,
+        top as u32,
+        (right - left) as u32,
+        (bottom - top) as u32,
+    ))
 }
 
 #[cfg(test)]
