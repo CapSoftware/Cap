@@ -252,7 +252,6 @@ export function readSound(path: string, everySample = false) {
 	return { soundSeconds: samples.length / 48_000, trimmedSound };
 }
 
-// Counts the pictures of each part as well.
 export function readFilm(path: string, everySample = false) {
 	const pixels = ffmpeg([
 		...inputArgs(path, everySample),
