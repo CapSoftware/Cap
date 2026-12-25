@@ -1528,6 +1528,8 @@ fn capture_pipewire_node(
     stop_requested.store(true, Ordering::Relaxed);
     thread_loop.stop();
     // Aliases own dup'd fds and mappings; MemPtr frames are already copied.
+    // Detaching copies what is still borrowed, so it has to come before the
+    // stream drops: disconnecting lets the producer write those buffers again.
     // The muxer's static tail can outlive the stream without retaining any
     // PipeWire-owned memory or requeueing a buffer into a destroyed stream.
     video_tx_shutdown.lock().take();
@@ -6446,65 +6448,85 @@ mod system_audio_tests {
 mod pipewire_frame_tests {
     use super::{
         FrameScaler, LinuxCaptureSource, PipewireFrames, PipewireNodeInput, VideoInfo,
-        capture_pipewire_node, frame_from_pipewire_data, pipewire_dmabuf_format_param,
-        pipewire_format_param, prefers_wayland_environment, prepare_pipewire_frame, spa,
-        wayland_area_matches_display, wayland_video_info,
+        capture_pipewire_node, frame_from_pipewire_data, native_size_video_info,
+        pipewire_dmabuf_format_param, pipewire_format_param, prefers_wayland_environment,
+        prepare_pipewire_frame, spa, wayland_area_matches_display, wayland_video_info,
     };
     use std::os::fd::AsRawFd;
 
-    /// GitHub #2941: niri 26.04 shares screencasts only as DMA-BUFs with a
-    /// mandatory modifier, which 0.6.1 never offered, so nothing was ever
-    /// captured. This records from a producer that negotiates and shares
-    /// frames the way niri does (scripts/linux-desktop-harness/niri-screencast)
-    /// through Cap's real PipeWire capture loop.
-    #[test]
-    #[ignore = "needs a PipeWire daemon and CAP_FAKE_NIRI_PRODUCER"]
-    fn frames_from_a_producer_that_shares_only_dmabufs_are_captured() {
-        use std::io::BufRead;
+    /// The producer in scripts/linux-desktop-harness/niri-screencast.
+    struct Producer {
+        child: std::process::Child,
+        lines: std::sync::mpsc::Receiver<String>,
+        node_id: u32,
+    }
 
-        let producer = std::env::var("CAP_FAKE_NIRI_PRODUCER")
-            .expect("set CAP_FAKE_NIRI_PRODUCER to the built producer");
-        let mut child = std::process::Command::new(producer)
-            .stdout(std::process::Stdio::piped())
-            .spawn()
-            .unwrap();
-        struct Kill(std::process::Child);
-        impl Drop for Kill {
-            fn drop(&mut self) {
-                let _ = self.0.kill();
-                let _ = self.0.wait();
+    impl Producer {
+        fn start(reuse_memory: bool) -> Self {
+            use std::io::BufRead;
+
+            let mut command = std::process::Command::new(
+                std::env::var("CAP_FAKE_NIRI_PRODUCER")
+                    .expect("set CAP_FAKE_NIRI_PRODUCER to the built producer"),
+            );
+            if reuse_memory {
+                command.env("CAP_TEST_REUSE_MEMORY", "1");
             }
-        }
-        let stdout = child.stdout.take().unwrap();
-        let child = Kill(child);
-        let (node_tx, node_rx) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            for line in std::io::BufReader::new(stdout)
-                .lines()
-                .map_while(Result::ok)
-            {
-                if let Some(node) = line.strip_prefix("node ") {
-                    let _ = node_tx.send(node.trim().parse::<u32>().unwrap());
+            let mut child = command
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::piped())
+                .spawn()
+                .unwrap();
+            let stdout = child.stdout.take().unwrap();
+            let (line_tx, lines) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                for line in std::io::BufReader::new(stdout)
+                    .lines()
+                    .map_while(Result::ok)
+                {
+                    let _ = line_tx.send(line);
                 }
-            }
-        });
-        let node_id = node_rx
-            .recv_timeout(std::time::Duration::from_secs(10))
-            .expect("the producer announced no node");
+            });
+            let mut producer = Self {
+                child,
+                lines,
+                node_id: 0,
+            };
+            let node = producer.line();
+            producer.node_id = node
+                .strip_prefix("node ")
+                .and_then(|node| node.trim().parse().ok())
+                .expect("the producer announced no node");
+            producer
+        }
 
-        let runtime = std::env::var("PIPEWIRE_RUNTIME_DIR")
-            .or_else(|_| std::env::var("XDG_RUNTIME_DIR"))
-            .unwrap();
-        let socket =
-            std::os::unix::net::UnixStream::connect(format!("{runtime}/pipewire-0")).unwrap();
-        let (video_tx, mut video_rx) = futures::channel::mpsc::channel(4);
-        let (health_tx, _health_rx) = tokio::sync::mpsc::channel(16);
-        let stop = tokio_util::sync::CancellationToken::new();
-        let capture = std::thread::spawn({
-            let stop = stop.clone();
-            move || {
+        fn line(&self) -> String {
+            self.lines
+                .recv_timeout(std::time::Duration::from_secs(10))
+                .expect("the producer said nothing")
+        }
+
+        fn send(&mut self, command: &[u8]) {
+            let stdin = self.child.stdin.as_mut().unwrap();
+            std::io::Write::write_all(stdin, command).unwrap();
+        }
+
+        fn capture(
+            &self,
+            video_info: VideoInfo,
+            video_tx: futures::channel::mpsc::Sender<crate::ffmpeg::FFmpegVideoFrame>,
+            stop: tokio_util::sync::CancellationToken,
+        ) -> std::thread::JoinHandle<anyhow::Result<()>> {
+            let runtime = std::env::var("PIPEWIRE_RUNTIME_DIR")
+                .or_else(|_| std::env::var("XDG_RUNTIME_DIR"))
+                .unwrap();
+            let socket =
+                std::os::unix::net::UnixStream::connect(format!("{runtime}/pipewire-0")).unwrap();
+            let node_id = self.node_id;
+            std::thread::spawn(move || {
+                let (health_tx, _health_rx) = tokio::sync::mpsc::channel(16);
                 capture_pipewire_node(
-                    VideoInfo::from_raw_ffmpeg(ffmpeg::format::Pixel::BGRZ, 640, 360, 30),
+                    video_info,
                     PipewireNodeInput {
                         memfd_only: false,
                         fd: socket.into(),
@@ -6519,8 +6541,103 @@ mod pipewire_frame_tests {
                     stop,
                     health_tx,
                 )
+            })
+        }
+    }
+
+    impl Drop for Producer {
+        fn drop(&mut self) {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
+    }
+
+    /// A producer may keep its memory and hand it back in the buffers of the
+    /// next negotiation, or write it once Cap has stopped. Frames the encoder
+    /// already holds must not change either way.
+    #[test]
+    #[ignore = "needs a PipeWire daemon and CAP_FAKE_NIRI_PRODUCER"]
+    fn frames_from_a_producer_that_reuses_its_memory_keep_their_pixels() {
+        let mut producer = Producer::start(true);
+        let (video_tx, mut video_rx) = futures::channel::mpsc::channel(4);
+        let stop = tokio_util::sync::CancellationToken::new();
+        let capture = producer.capture(native_size_video_info(), video_tx, stop.clone());
+
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap();
+        let mut hold = |width: u32| {
+            let mut held = Vec::new();
+            while held.len() < 3 {
+                let frame = runtime
+                    .block_on(async {
+                        tokio::time::timeout(
+                            std::time::Duration::from_secs(10),
+                            futures::StreamExt::next(&mut video_rx),
+                        )
+                        .await
+                    })
+                    .expect("the producer shared no frame")
+                    .expect("the capture ended")
+                    .inner;
+                if frame.width() != width {
+                    continue;
+                }
+                assert_eq!(
+                    unsafe { ffmpeg::sys::av_frame_is_writable(frame.as_ptr().cast_mut()) },
+                    0,
+                    "the frame was not borrowed"
+                );
+                let pixel: [u8; 4] = frame.data(0)[..4].try_into().unwrap();
+                assert_eq!(&pixel[1..], &[0x40, 0x80, 0xff]);
+                held.push((frame, pixel));
             }
-        });
+            held
+        };
+        let assert_unchanged = |held: &[(ffmpeg::frame::Video, [u8; 4])], after: &str| {
+            for (index, (frame, expected)) in held.iter().enumerate() {
+                let row_bytes = frame.width() as usize * 4;
+                let changed = frame
+                    .data(0)
+                    .chunks(frame.stride(0))
+                    .take(frame.height() as usize)
+                    .flat_map(|row| row[..row_bytes].chunks_exact(4))
+                    .filter(|pixel| pixel != expected)
+                    .count();
+                assert_eq!(changed, 0, "held frame {index} changed after {after}");
+            }
+        };
+
+        let before_resize = hold(640);
+        producer.send(b"r");
+        let before_stop = hold(480);
+        assert_unchanged(&before_resize, "the resize");
+
+        stop.cancel();
+        capture.join().unwrap().unwrap();
+        producer.send(b"o");
+        assert_eq!(producer.line(), "overwritten");
+        assert_unchanged(&before_resize, "the stop");
+        assert_unchanged(&before_stop, "the stop");
+    }
+
+    /// GitHub #2941: niri 26.04 shares screencasts only as DMA-BUFs with a
+    /// mandatory modifier, which 0.6.1 never offered, so nothing was ever
+    /// captured. This records from a producer that negotiates and shares
+    /// frames the way niri does (scripts/linux-desktop-harness/niri-screencast)
+    /// through Cap's real PipeWire capture loop.
+    #[test]
+    #[ignore = "needs a PipeWire daemon and CAP_FAKE_NIRI_PRODUCER"]
+    fn frames_from_a_producer_that_shares_only_dmabufs_are_captured() {
+        let producer = Producer::start(false);
+        let (video_tx, mut video_rx) = futures::channel::mpsc::channel(4);
+        let stop = tokio_util::sync::CancellationToken::new();
+        let capture = producer.capture(
+            VideoInfo::from_raw_ffmpeg(ffmpeg::format::Pixel::BGRZ, 640, 360, 30),
+            video_tx,
+            stop.clone(),
+        );
 
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
         let target_frames = std::env::var("CAP_PIPEWIRE_TEST_FRAMES")
@@ -6593,7 +6710,7 @@ mod pipewire_frame_tests {
                 "held frame changed while the producer was still running after stop"
             );
         }
-        drop(child);
+        drop(producer);
         let mut samples = Vec::with_capacity(frames.len());
         for (frame, expected) in frames.iter().zip(&pixels) {
             assert_eq!(

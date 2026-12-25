@@ -6,6 +6,15 @@
 //! be repeated. DMA-BUF and memfd mappings are cached and replaced only when
 //! the fd, the map offset, or the mapped size changes.
 //!
+//! The producer must not write a buffer Cap has not queued back, but that
+//! promise ends when the buffer is removed or the stream stops. A mapping that
+//! is still borrowed then has its pages replaced, at the same address, with a
+//! private copy, so frames already with the encoder keep their pixels.
+//! PipeWire tells the producer first, so this covers memory reused for the
+//! buffers of the next negotiation, which waits for Cap's removal to finish,
+//! but not a producer that writes it from its own `remove_buffer`, or once
+//! it has ended the stream itself.
+//!
 //! Two paths still allocate a private writable copy:
 //! - Instant mode with a camera. The alias is created with
 //!   `AV_BUFFER_FLAG_READONLY`, so `av_frame_make_writable` copies before the
@@ -82,7 +91,101 @@ struct MappedBuffer {
     len: usize,
     pointer: usize,
     leases: usize,
+    /// End of the furthest byte any lease reads, so a retired view of a file
+    /// that holds a whole pool copies its own frame, not the rest of the pool.
+    leased_end: usize,
     retire: bool,
+}
+
+impl MappedBuffer {
+    /// Swaps the producer's pages for a private copy at the same address.
+    ///
+    /// `MREMAP_FIXED` replaces the range under the kernel's mapping lock, so a
+    /// concurrent reader sees the old pages or the new ones, never a gap.
+    fn detach_from_producer(&self) -> std::io::Result<()> {
+        let copy = unsafe {
+            libc::mmap(
+                std::ptr::null_mut(),
+                self.len,
+                libc::PROT_READ | libc::PROT_WRITE,
+                libc::MAP_PRIVATE | libc::MAP_ANONYMOUS,
+                -1,
+                0,
+            )
+        };
+        if copy == libc::MAP_FAILED {
+            return Err(std::io::Error::last_os_error());
+        }
+        // Faulting in a 4K frame page by page takes longer than copying it.
+        unsafe { libc::madvise(copy, self.len, libc::MADV_HUGEPAGE) };
+        let replaced = self.copy_leased_bytes(copy.cast()).and_then(|()| {
+            let moved = unsafe {
+                libc::mremap(
+                    copy,
+                    self.len,
+                    self.len,
+                    libc::MREMAP_MAYMOVE | libc::MREMAP_FIXED,
+                    self.pointer as *mut libc::c_void,
+                )
+            };
+            if moved == libc::MAP_FAILED {
+                Err(std::io::Error::last_os_error())
+            } else {
+                Ok(())
+            }
+        });
+        if replaced.is_err() {
+            unsafe { libc::munmap(copy, self.len) };
+        }
+        replaced
+    }
+
+    /// A memfd is read through its descriptor: one the producer shrank ends
+    /// early, where reading the mapping would raise SIGBUS, and the lost tail
+    /// stays zero. A DMA-BUF cannot be read that way, but cannot shrink either.
+    fn copy_leased_bytes(&self, target: *mut u8) -> std::io::Result<()> {
+        let mut copied = 0;
+        while copied < self.leased_end {
+            let read = unsafe {
+                libc::pread(
+                    self.owned,
+                    target.add(copied).cast(),
+                    self.leased_end - copied,
+                    (self.map_offset + copied) as libc::off_t,
+                )
+            };
+            if read > 0 {
+                copied += read as usize;
+                continue;
+            }
+            if read == 0 {
+                tracing::warn!(
+                    copied,
+                    expected = self.leased_end,
+                    "the PipeWire producer shrank a screen capture buffer that was still borrowed"
+                );
+                return Ok(());
+            }
+            let error = std::io::Error::last_os_error();
+            match error.raw_os_error() {
+                Some(libc::EINTR) => {}
+                Some(libc::EINVAL | libc::ESPIPE) if copied == 0 => {
+                    dma_buf_sync(self.owned, DMA_BUF_SYNC_READ)?;
+                    unsafe {
+                        std::ptr::copy_nonoverlapping(
+                            self.pointer as *const u8,
+                            target,
+                            self.leased_end,
+                        );
+                    }
+                    end_dma_read(self.owned);
+                    return Ok(());
+                }
+                _ => return Err(error),
+            }
+        }
+        Ok(())
+    }
 }
 
 struct DmaBufCache {
@@ -107,8 +210,7 @@ impl DmaBufCache {
             if self.maps[index].len == len {
                 return Ok((self.maps[index].pointer as *mut u8, len));
             }
-            self.maps[index].retire = true;
-            self.unmap_retired();
+            self.retire(|map| map.fd == fd && map.map_offset == map_offset);
         }
         let owned = unsafe { libc::fcntl(fd, libc::F_DUPFD_CLOEXEC, 0) };
         if owned < 0 {
@@ -144,6 +246,7 @@ impl DmaBufCache {
             len,
             pointer,
             leases: 0,
+            leased_end: 0,
             retire: false,
         });
         Ok((pointer as *mut u8, len))
@@ -157,10 +260,11 @@ impl DmaBufCache {
             .map(|map| map.owned)
     }
 
-    fn lease(&mut self, pointer: *mut u8) {
+    fn lease(&mut self, pointer: *mut u8, end: usize) {
         let pointer = pointer as usize;
         if let Some(map) = self.maps.iter_mut().find(|map| map.pointer == pointer) {
             map.leases += 1;
+            map.leased_end = map.leased_end.max(end);
         }
     }
 
@@ -193,17 +297,30 @@ impl DmaBufCache {
         if fd < 0 {
             return;
         }
-        for map in &mut self.maps {
-            if map.fd == fd {
-                map.retire = true;
-            }
-        }
-        self.unmap_retired();
+        self.retire(|map| map.fd == fd);
     }
 
     fn retire_all(&mut self) {
+        self.retire(|_| true);
+    }
+
+    /// Runs under the cache lock, so a last frame drop on an encoder thread
+    /// waits for the copy instead of unmapping beneath it.
+    fn retire(&mut self, matches: impl Fn(&MappedBuffer) -> bool) {
         for map in &mut self.maps {
+            if map.retire || !matches(map) {
+                continue;
+            }
             map.retire = true;
+            if map.leases > 0
+                && let Err(error) = map.detach_from_producer()
+            {
+                tracing::warn!(
+                    %error,
+                    leases = map.leases,
+                    "could not copy a borrowed PipeWire screen capture buffer; its frames change if the producer reuses the memory"
+                );
+            }
         }
         self.unmap_retired();
     }
@@ -639,7 +756,8 @@ fn alias_frame(
         return Ok(None);
     }
     if map_base != 0 {
-        frames.inner.cache.lock().lease(plane.base);
+        let end = plane.start + geometry.source_stride * geometry.crop_height;
+        frames.inner.cache.lock().lease(plane.base, end);
     }
     let mut frame = ffmpeg::frame::Video::empty();
     frame.set_format(geometry.pixel_format);
@@ -784,7 +902,11 @@ unsafe fn first_data_fd(buffer: *mut pw::sys::pw_buffer) -> i32 {
 
 #[cfg(test)]
 mod tests {
-    use std::{os::fd::AsRawFd, time::Instant};
+    use std::{
+        fs::File,
+        os::fd::{AsRawFd, FromRawFd},
+        time::Instant,
+    };
 
     use super::*;
 
@@ -1173,6 +1295,293 @@ mod tests {
             assert_eq!(frames.inner.releases.load(Ordering::Acquire), 1);
             assert_eq!(frames.inner.cache.lock().unmap_calls, 1);
             assert!(frames.inner.buffers.lock().is_empty());
+        }
+    }
+
+    /// A producer's memfd, written through its own shared mapping.
+    struct ProducerMemory {
+        file: File,
+        pixels: *mut u8,
+        len: usize,
+    }
+
+    impl ProducerMemory {
+        fn new(len: usize) -> Self {
+            let fd = unsafe { libc::memfd_create(c"producer".as_ptr(), libc::MFD_CLOEXEC) };
+            assert!(fd >= 0);
+            let file = unsafe { File::from_raw_fd(fd) };
+            file.set_len(len as u64).unwrap();
+            let pixels = unsafe {
+                libc::mmap(
+                    std::ptr::null_mut(),
+                    len,
+                    libc::PROT_READ | libc::PROT_WRITE,
+                    libc::MAP_SHARED,
+                    fd,
+                    0,
+                )
+            };
+            assert_ne!(pixels, libc::MAP_FAILED);
+            Self {
+                file,
+                pixels: pixels.cast(),
+                len,
+            }
+        }
+
+        fn fill(&self, range: std::ops::Range<usize>, value: u8) {
+            assert!(range.end <= self.len);
+            unsafe { std::ptr::write_bytes(self.pixels.add(range.start), value, range.len()) };
+        }
+
+        fn plane(&self, map_offset: usize, pw_buffer: usize) -> SourcePlane {
+            SourcePlane {
+                map_offset,
+                pw_buffer,
+                ..memfd_plane(&self.file)
+            }
+        }
+    }
+
+    impl Drop for ProducerMemory {
+        fn drop(&mut self) {
+            unsafe { libc::munmap(self.pixels.cast(), self.len) };
+        }
+    }
+
+    /// A `pw_buffer` whose first plane is `fd`, as `remove_buffer` hands it over.
+    struct PoolBuffer {
+        buffer: Box<pw::sys::pw_buffer>,
+        _spa: Box<pw::spa::sys::spa_buffer>,
+        _data: Box<pw::spa::sys::spa_data>,
+    }
+
+    impl PoolBuffer {
+        fn new(fd: RawFd) -> Self {
+            let mut data = Box::new(unsafe { std::mem::zeroed::<pw::spa::sys::spa_data>() });
+            data.fd = i64::from(fd);
+            let mut spa = Box::new(unsafe { std::mem::zeroed::<pw::spa::sys::spa_buffer>() });
+            spa.n_datas = 1;
+            spa.datas = &mut *data;
+            let mut buffer = Box::new(unsafe { std::mem::zeroed::<pw::sys::pw_buffer>() });
+            buffer.buffer = &mut *spa;
+            Self {
+                buffer,
+                _spa: spa,
+                _data: data,
+            }
+        }
+
+        fn address(&mut self) -> *mut pw::sys::pw_buffer {
+            &mut *self.buffer
+        }
+    }
+
+    fn frame_is(frame: &ffmpeg::frame::Video, value: u8) -> bool {
+        let row_bytes = frame.width() as usize * 4;
+        frame
+            .data(0)
+            .chunks(frame.stride(0))
+            .take(frame.height() as usize)
+            .all(|row| row[..row_bytes].iter().all(|byte| *byte == value))
+    }
+
+    fn duplicate(frame: &ffmpeg::frame::Video) -> ffmpeg::frame::Video {
+        let mut duplicate = ffmpeg::frame::Video::empty();
+        let status = unsafe { ffmpeg::sys::av_frame_ref(duplicate.as_mut_ptr(), frame.as_ptr()) };
+        assert!(status >= 0);
+        assert_eq!(duplicate.data(0).as_ptr(), frame.data(0).as_ptr());
+        duplicate
+    }
+
+    #[test]
+    fn a_removed_buffer_can_be_overwritten_without_changing_held_frames() {
+        ffmpeg::init().expect("ffmpeg");
+        let (width, height, stride) = (50usize, 40usize, 256usize);
+        let memory = ProducerMemory::new(stride * height);
+        let mut buffer = PoolBuffer::new(memory.file.as_raw_fd());
+        let address = buffer.address();
+        let frames = PipewireFrames::new();
+        frames.add_pool_buffer(address);
+        let (frame, leased) = linear_frame(
+            &frames,
+            &memory.plane(0, address as usize),
+            &geometry(width, height, stride, 0, 0, width, height),
+            true,
+        )
+        .unwrap();
+        assert!(leased);
+        let clone = duplicate(&frame);
+        let pointer = frame.data(0).as_ptr();
+        memory.fill(0..memory.len, 0x11);
+        assert!(frame_is(&frame, 0x11), "a frame in use is not a copy");
+
+        frames.remove_pool_buffer(address);
+        memory.fill(0..memory.len, 0xEE);
+        assert_eq!(frame.data(0).as_ptr(), pointer);
+        assert!(frame_is(&frame, 0x11));
+        assert!(frame_is(&clone, 0x11));
+
+        frames.retire_all();
+        frames.detach_stream();
+        assert!(frame_is(&clone, 0x11));
+        drop(frame);
+        assert_eq!(frames.inner.cache.lock().unmap_calls, 0);
+        assert!(frame_is(&clone, 0x11));
+        drop(clone);
+        assert_eq!(frames.inflight(), 0);
+        let cache = frames.inner.cache.lock();
+        assert_eq!((cache.map_calls, cache.unmap_calls), (1, 1));
+        assert!(cache.maps.is_empty());
+    }
+
+    #[test]
+    fn a_stopped_stream_keeps_every_held_region_of_a_shared_fd() {
+        ffmpeg::init().expect("ffmpeg");
+        let page = page_size();
+        let (width, height, stride) = (64usize, 8usize, 256usize);
+        let chunk = stride * height;
+        let memory = ProducerMemory::new(page * 6);
+        let frames = PipewireFrames::new();
+        let hold = |map_offset: usize, chunk_offset: usize| {
+            let mut geometry = geometry(width, height, stride, 0, 0, width, height);
+            geometry.offset = chunk_offset;
+            let (frame, leased) =
+                linear_frame(&frames, &memory.plane(map_offset, 0), &geometry, true).unwrap();
+            assert!(leased);
+            frame
+        };
+        let held = [
+            (hold(0, 0), 0x21u8, 0),
+            (hold(0, chunk), 0x22, chunk),
+            (hold(page * 2, 0), 0x23, page * 2),
+            (hold(page * 4, page), 0x24, page * 5),
+        ];
+        for (frame, value, start) in &held {
+            memory.fill(*start..start + chunk, *value);
+            assert!(frame_is(frame, *value), "a frame in use is not a copy");
+        }
+        drop(hold(page * 3, 0));
+
+        frames.detach_stream();
+        assert_eq!(frames.inner.cache.lock().unmap_calls, 1);
+        memory.fill(0..memory.len, 0xEE);
+        for (frame, value, _) in &held {
+            assert!(frame_is(frame, *value), "{value:#x} changed after stop");
+        }
+        drop(memory);
+        for (frame, value, _) in &held {
+            assert!(frame_is(frame, *value), "{value:#x} changed after close");
+        }
+        drop(held);
+        assert_eq!(frames.inflight(), 0);
+        let cache = frames.inner.cache.lock();
+        assert_eq!((cache.map_calls, cache.unmap_calls), (4, 4));
+        assert!(cache.maps.is_empty());
+    }
+
+    #[test]
+    fn a_buffer_that_changes_size_leaves_held_frames_alone() {
+        ffmpeg::init().expect("ffmpeg");
+        let (width, height, stride) = (64usize, 32usize, 256usize);
+        let memory = ProducerMemory::new(stride * height);
+        memory.fill(0..memory.len, 0x31);
+        let frames = PipewireFrames::new();
+        let geometry = geometry(width, height, stride, 0, 0, width, height);
+        let (held, leased) = linear_frame(&frames, &memory.plane(0, 0), &geometry, true).unwrap();
+        assert!(leased);
+
+        memory.file.set_len((memory.len * 2) as u64).unwrap();
+        let (current, leased) =
+            linear_frame(&frames, &memory.plane(0, 0), &geometry, true).unwrap();
+        assert!(leased);
+        memory.fill(0..memory.len, 0xEE);
+        assert!(frame_is(&held, 0x31));
+        assert!(frame_is(&current, 0xEE), "the new mapping is not a copy");
+        drop(held);
+        assert_eq!(frames.inner.cache.lock().unmap_calls, 1);
+        assert!(frame_is(&current, 0xEE));
+    }
+
+    #[test]
+    fn a_shrunk_buffer_keeps_the_rows_it_still_has() {
+        ffmpeg::init().expect("ffmpeg");
+        let page = page_size();
+        let stride = 256usize;
+        let height = page * 3 / stride;
+        let memory = ProducerMemory::new(page * 3);
+        memory.fill(0..memory.len, 0x41);
+        let frames = PipewireFrames::new();
+        let (held, leased) = linear_frame(
+            &frames,
+            &memory.plane(0, 0),
+            &geometry(64, height, stride, 0, 0, 64, height),
+            true,
+        )
+        .unwrap();
+        assert!(leased);
+
+        memory.file.set_len(page as u64).unwrap();
+        frames.detach_stream();
+        memory.fill(0..page, 0xEE);
+        assert!(held.data(0)[..page].iter().all(|byte| *byte == 0x41));
+        assert!(held.data(0)[page..].iter().all(|byte| *byte == 0));
+        drop(held);
+        assert_eq!(frames.inner.cache.lock().unmap_calls, 1);
+    }
+
+    #[test]
+    fn an_encoder_can_read_a_frame_while_its_buffer_is_retired_and_overwritten() {
+        ffmpeg::init().expect("ffmpeg");
+        let (width, height, stride) = (640usize, 360usize, 2560usize);
+        for round in 0..32u8 {
+            let memory = ProducerMemory::new(stride * height);
+            let value = 0x40 + round;
+            memory.fill(0..memory.len, value);
+            let mut buffer = PoolBuffer::new(memory.file.as_raw_fd());
+            let address = buffer.address();
+            let frames = PipewireFrames::new();
+            frames.add_pool_buffer(address);
+            let (frame, leased) = linear_frame(
+                &frames,
+                &memory.plane(0, address as usize),
+                &geometry(width, height, stride, 0, 0, width, height),
+                true,
+            )
+            .unwrap();
+            assert!(leased);
+            let finishing = duplicate(&frame);
+            let overwritten = Arc::new(AtomicBool::new(false));
+            let (reading, started) = std::sync::mpsc::channel();
+            let encoder = std::thread::spawn({
+                let overwritten = overwritten.clone();
+                move || {
+                    loop {
+                        let last_pass = overwritten.load(Ordering::Acquire);
+                        let intact = frame_is(&frame, value);
+                        let _ = reading.send(());
+                        if last_pass || !intact {
+                            return intact;
+                        }
+                    }
+                }
+            });
+            started.recv().unwrap();
+            let dropping = std::thread::spawn(move || drop(finishing));
+            if round % 2 == 0 {
+                frames.remove_pool_buffer(address);
+            } else {
+                frames.detach_stream();
+            }
+            memory.fill(0..memory.len, 0xEE);
+            overwritten.store(true, Ordering::Release);
+            dropping.join().unwrap();
+            assert!(
+                encoder.join().unwrap(),
+                "round {round} changed under a read"
+            );
+            assert_eq!(frames.inflight(), 0);
+            assert_eq!(frames.inner.cache.lock().unmap_calls, 1);
         }
     }
 

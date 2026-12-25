@@ -19,7 +19,7 @@ gcc -Wall -Wextra -Werror "${gpu_flags[@]}" -o "$CAP_FAKE_NIRI_PRODUCER" "$here/
   $(pkg-config --cflags --libs libpipewire-0.3 "${gpu_libraries[@]}")
 if [[ "${CAP_TEST_USE_EXISTING_PIPEWIRE:-0}" == 1 ]]; then
   cargo test -p cap-recording --locked --lib \
-    frames_from_a_producer_that_shares_only_dmabufs_are_captured -- --ignored --nocapture
+    frames_from_a_producer_that -- --ignored --nocapture --test-threads=1
   exit
 fi
 export XDG_RUNTIME_DIR="$work/runtime"
@@ -35,5 +35,5 @@ WORK="$work" dbus-run-session -- bash -euc '
   daemons="$daemons $!"
   sleep 2
   cargo test -p cap-recording --locked --lib \
-    frames_from_a_producer_that_shares_only_dmabufs_are_captured -- --ignored --nocapture
+    frames_from_a_producer_that -- --ignored --nocapture --test-threads=1
 '

@@ -138,6 +138,9 @@ real login activates.
   and a chunk size of 1 (GitHub #2941). It needs a host with PipeWire and
   WirePlumber, and runs in the GNOME job. The test holds borrowed frames across
   capture stop and checks their pixels after both the stream and producer exit.
+  A second test holds frames while the producer reuses their memory, for the
+  buffers of a resized stream and again after capture stop, and checks that no
+  held pixel changes.
   For real GPU DMA-BUFs, install the GBM development package and set
   `CAP_TEST_DRM_RENDER_NODE=/dev/dri/renderD128` to the hardware render node.
   This allocates LINEAR GBM buffers and requires real DMA-BUF read sync ioctls
