@@ -5,7 +5,7 @@ import type { Input } from "mediabunny";
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import { trackEvent } from "@/app/utils/analytics";
-import { avcOptions } from "@/lib/avc-encoder";
+import { createAvcOptions } from "@/lib/avc-encoder";
 import { getMp4Trim } from "@/lib/mp4-presentation";
 import { applyPlaybackColor } from "@/lib/playback-color";
 import { runMediaConversion } from "@/lib/run-media-conversion";
@@ -151,6 +151,7 @@ export const VideoCompressor = () => {
 		runRef.current += 1;
 		const run = runRef.current;
 		const controller = new AbortController();
+		const avc = createAvcOptions();
 		cancelRef.current = () => controller.abort();
 		const isStale = () => run !== runRef.current;
 
@@ -226,21 +227,20 @@ export const VideoCompressor = () => {
 			});
 
 			await applyPlaybackColor(videoTrack, file, controller.signal);
-			const avc = await avcOptions(videoTrack);
 			controller.signal.throwIfAborted();
 			const conversion = await Conversion.init({
 				input,
 				output,
 				trim,
-				video: {
+				video: async (track) => ({
 					codec: "avc",
-					...avc,
+					...(await avc.forTrack(track)),
 					width,
 					height,
 					fit: "contain",
 					bitrate: bitrates.video,
 					forceTranscode: true,
-				},
+				}),
 				audio: {
 					codec: "aac",
 					...(canEncodeAac && { bitrate: bitrates.audio }),
@@ -314,6 +314,7 @@ export const VideoCompressor = () => {
 				error: err instanceof Error ? err.message : "Unknown error",
 			});
 		} finally {
+			await avc.close();
 			input?.dispose();
 			if (!isStale()) {
 				cancelRef.current = null;

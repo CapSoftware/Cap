@@ -106,7 +106,7 @@ it.each([{}, { matrix: "bt709" as const }, { ...sdr, transfer: null }])(
 
 it("recognises a limited-range SPS and keeps its range", () => {
 	const c = config(headers[0][2].replace("5c05b810", "5c05a810"));
-	c.colorSpace = { fullRange: false };
+	c.colorSpace = { fullRange: true };
 	const original = bits(c);
 	expect(original.slice(163, 189)).toBe(`01${"00000010".repeat(3)}`);
 	setAvcColor(c, { ...sdr, fullRange: true });
@@ -114,24 +114,21 @@ it("recognises a limited-range SPS and keeps its range", () => {
 	expect(bits(c).slice(163, 189)).toBe(`01${"00000001".repeat(3)}`);
 });
 
-it("does not rewrite the SPS if its range differs from the encoder's", () => {
+it("takes full range from the stream even when the encoder reports limited", () => {
 	const c = config(headers[0][2]);
 	c.colorSpace = { fullRange: false };
-	const original = bits(c);
-	setAvcColor(c, { ...sdr, fullRange: true });
-	expect(c.colorSpace).toEqual({ ...sdr, fullRange: false });
-	expect(bits(c)).toBe(original);
+	setAvcColor(c, sdr);
+	expect(c.colorSpace).toEqual({ ...sdr, fullRange: true });
+	expect(bits(c).slice(163, 189)).toBe(`11${"00000001".repeat(3)}`);
 });
 
 it.each([undefined, { fullRange: null }, { matrix: "bt709" as const }])(
-	"does not guess when the encoder supplies no range in %j",
+	"reads the encoded range even if the encoder omits it in %j",
 	(space) => {
 		const c = config(headers[0][2]);
 		c.colorSpace = space;
-		const original = bits(c);
 		setAvcColor(c, sdr);
-		expect(c.colorSpace).toBeUndefined();
-		expect(bits(c)).toBe(original);
+		expect(c.colorSpace).toEqual({ ...sdr, fullRange: true });
 	},
 );
 
@@ -149,11 +146,11 @@ it("leaves a truncated or unfamiliar description unchanged", () => {
 		example.replace("b8101011", "b8201011"),
 		example.replace("280bfe", "000003"),
 		example.replace("5230280bfe5c", "52300000035c"),
-		example.replace("b810", "a810"),
 	]) {
 		const c = config(hex);
 		const before = structuredClone(c);
 		setAvcColor(c, sdr);
 		expect(c.description).toEqual(before.description);
+		expect(c.colorSpace).toBeUndefined();
 	}
 });

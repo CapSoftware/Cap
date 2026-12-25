@@ -30,7 +30,18 @@ vi.mock("mediabunny", () => ({
 	BufferTarget: class {
 		buffer = new ArrayBuffer(128);
 	},
-	Conversion: { init: async () => encoder },
+	Conversion: {
+		init: async ({
+			video,
+			input,
+		}: {
+			video: (track: unknown) => Promise<unknown>;
+			input: { getPrimaryVideoTrack: () => Promise<unknown> };
+		}) => {
+			await video(await input.getPrimaryVideoTrack());
+			return encoder;
+		},
+	},
 	Input: class {
 		getPrimaryVideoTrack = async () => ({
 			displayWidth: 1920,

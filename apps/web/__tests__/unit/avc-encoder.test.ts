@@ -86,8 +86,9 @@ function input(space: object = {}) {
 }
 
 async function setup() {
-	const { avcOptions } = await import("@/lib/avc-encoder");
-	const probing = avcOptions(input());
+	const { createAvcOptions } = await import("@/lib/avc-encoder");
+	const avcOptions = createAvcOptions();
+	const probing = avcOptions.forTrack(input());
 	await vi.advanceTimersByTimeAsync(2400);
 	const options = await probing;
 	const [encoder] = register.mock.calls[0] ?? [];
@@ -105,7 +106,7 @@ async function setup() {
 	writer.init();
 	const native = encoders.at(-1);
 	if (!native) throw new Error("Missing encoder");
-	return { options, native, writer, onPacket, encoder, config };
+	return { avcOptions, options, native, writer, onPacket, encoder, config };
 }
 function picture(timestamp: number) {
 	return {
@@ -116,8 +117,13 @@ function picture(timestamp: number) {
 
 it("leaves a working encoder alone and checks the page once", async () => {
 	stall = false;
-	const { avcOptions } = await import("@/lib/avc-encoder");
-	await Promise.all([avcOptions(input()), avcOptions(input())]);
+	const { createAvcOptions } = await import("@/lib/avc-encoder");
+	const avcOptions = createAvcOptions();
+	await Promise.all([
+		avcOptions.forTrack(input()),
+		avcOptions.forTrack(input()),
+	]);
+	await createAvcOptions().forTrack(input());
 	expect(register).not.toHaveBeenCalled();
 	expect(encoders).toHaveLength(1);
 	expect(encoders[0]?.state).toBe("closed");
@@ -125,7 +131,8 @@ it("leaves a working encoder alone and checks the page once", async () => {
 });
 it("gives a cold encoder and its next batch independent time limits", async () => {
 	stall = false;
-	const { avcOptions } = await import("@/lib/avc-encoder");
+	const { createAvcOptions } = await import("@/lib/avc-encoder");
+	const avcOptions = createAvcOptions();
 	const flush = FakeEncoder.prototype.flush;
 	vi.spyOn(FakeEncoder.prototype, "flush").mockImplementation(async function (
 		this: FakeEncoder,
@@ -133,7 +140,7 @@ it("gives a cold encoder and its next batch independent time limits", async () =
 		await new Promise((resolve) => setTimeout(resolve, 1500));
 		return flush.call(this);
 	});
-	const probing = avcOptions(input());
+	const probing = avcOptions.forTrack(input());
 	await vi.advanceTimersByTimeAsync(3000);
 	expect(await probing).toBeUndefined();
 	expect(register).not.toHaveBeenCalled();
@@ -143,7 +150,8 @@ it("gives a cold encoder and its next batch independent time limits", async () =
 });
 
 it("does not treat a partial batch as a stall", async () => {
-	const { avcOptions } = await import("@/lib/avc-encoder");
+	const { createAvcOptions } = await import("@/lib/avc-encoder");
+	const avcOptions = createAvcOptions();
 	const flush = FakeEncoder.prototype.flush;
 	vi.spyOn(FakeEncoder.prototype, "flush").mockImplementation(async function (
 		this: FakeEncoder,
@@ -152,7 +160,7 @@ it("does not treat a partial batch as a stall", async () => {
 		this.emit(this.times[0] ?? 0);
 		await new Promise<void>(() => {});
 	});
-	const probing = avcOptions(input());
+	const probing = avcOptions.forTrack(input());
 	await vi.advanceTimersByTimeAsync(4100);
 	expect(await probing).toBeUndefined();
 	expect(encoders).toHaveLength(1);
@@ -200,11 +208,12 @@ it.each([{ out: [] }, { out: [2] }, { out: [1, 1] }])(
 	},
 );
 it("only opts in when separate flushes actually work", async () => {
-	const { avcOptions } = await import("@/lib/avc-encoder");
+	const { createAvcOptions } = await import("@/lib/avc-encoder");
+	const avcOptions = createAvcOptions();
 	vi.spyOn(FakeEncoder.prototype, "flush").mockImplementation(
 		() => new Promise<void>(() => {}),
 	);
-	const probe = avcOptions(input());
+	const probe = avcOptions.forTrack(input());
 	await vi.advanceTimersByTimeAsync(2400);
 	expect(await probe).toBeUndefined();
 	expect(register).not.toHaveBeenCalled();
@@ -212,11 +221,12 @@ it("only opts in when separate flushes actually work", async () => {
 	expect(encoders[0]?.state).toBe("closed");
 });
 it("does not replace an encoder that rejects the configuration", async () => {
-	const { avcOptions } = await import("@/lib/avc-encoder");
+	const { createAvcOptions } = await import("@/lib/avc-encoder");
+	const avcOptions = createAvcOptions();
 	vi.spyOn(FakeEncoder.prototype, "configure").mockImplementationOnce(() => {
 		throw new Error("disabled");
 	});
-	expect(await avcOptions(input())).toBeUndefined();
+	expect(await avcOptions.forTrack(input())).toBeUndefined();
 	expect(register).not.toHaveBeenCalled();
 	expect(encoders[0]?.state).toBe("closed");
 });
@@ -248,35 +258,117 @@ it.each([
 	{ matrix: "bt2020-ncl" },
 ])("refuses %j before starting a serial export", async (space) => {
 	await setup();
-	const { avcOptions } = await import("@/lib/avc-encoder");
-	await expect(avcOptions(input(space))).rejects.toThrow("HDR video");
+	const { createAvcOptions } = await import("@/lib/avc-encoder");
+	const avcOptions = createAvcOptions();
+	await expect(avcOptions.forTrack(input(space))).rejects.toThrow(
+		"video's colours",
+	);
+});
+
+it("retries an inconclusive probe once on a later export, sharing it across tracks", async () => {
+	const { createAvcOptions } = await import("@/lib/avc-encoder");
+	vi.spyOn(FakeEncoder.prototype, "configure").mockImplementationOnce(() => {
+		throw new Error("cold");
+	});
+	const first = createAvcOptions();
+	expect(await first.forTrack(input())).toBeUndefined();
+	expect(await first.forTrack(input())).toBeUndefined();
+	expect(encoders).toHaveLength(1);
+	const retry = createAvcOptions();
+	const requests = Promise.all([
+		retry.forTrack(input()),
+		createAvcOptions().forTrack(input()),
+	]);
+	await vi.advanceTimersByTimeAsync(2400);
+	for (const result of await requests)
+		expect(result?.hardwareAcceleration).toBe("no-preference");
+	expect(register).toHaveBeenCalledTimes(1);
+	await createAvcOptions().forTrack(input());
+	expect(encoders).toHaveLength(3);
+});
+
+it("releases a hung flush without stopping the next conversion", async () => {
+	const { avcOptions, writer, native, onPacket, options } = await setup();
+	const frame = picture(1);
+	options?.process(frame);
+	native.flush = () => new Promise<void>(() => {});
+	const pending = writer.encode(frame, {});
+	expect(native.times).toEqual([1]);
+	const closed = avcOptions.close();
+	expect(native.state).toBe("closed");
+	await pending;
+	await vi.advanceTimersByTimeAsync(1);
+	await closed;
+	native.emit(1);
+	expect(onPacket).not.toHaveBeenCalled();
+	const retry = await setup();
+	const next = picture(2);
+	retry.options?.process(next);
+	await retry.writer.encode(next, {});
+	expect(retry.onPacket).toHaveBeenCalledTimes(1);
+	retry.writer.close();
+});
+
+it("keeps each track's encoder separate when one export is cancelled", async () => {
+	const one = await setup();
+	const two = await setup();
+	const a = picture(1);
+	const b = picture(2);
+	one.options?.process(a);
+	two.options?.process(b);
+	await one.writer.encode(a, {});
+	await two.writer.encode(b, {});
+	await one.avcOptions.close();
+	await one.writer.encode(a, {});
+	expect(one.onPacket).toHaveBeenCalledTimes(1);
+	expect(one.native.state).toBe("closed");
+	expect(two.native.state).toBe("configured");
+	two.writer.close();
+});
+
+it("rejects an alternate HDR track after an ordinary primary track in the same conversion", async () => {
+	const { avcOptions } = await setup();
+	const other = input({
+		primaries: "bt2020",
+		transfer: "bt709",
+		matrix: "bt2020-ncl",
+	});
+	await expect(avcOptions.forTrack(other)).rejects.toThrow("video's colours");
+	expect(other.getColorSpace).toHaveBeenCalledOnce();
+	expect(register).toHaveBeenCalledOnce();
+	await avcOptions.close();
 });
 
 it("does not check HDR with the default encoder", async () => {
 	stall = false;
-	const { avcOptions } = await import("@/lib/avc-encoder");
+	const { createAvcOptions } = await import("@/lib/avc-encoder");
+	const avcOptions = createAvcOptions();
 	const track = input({ transfer: "hlg" });
-	expect(await avcOptions(track)).toBeUndefined();
+	expect(await avcOptions.forTrack(track)).toBeUndefined();
 	expect(track.getColorSpace).not.toHaveBeenCalled();
 });
 
 it("only associates complete declarations with their own track", async () => {
 	const { writer, native, onPacket } = await setup();
-	const { avcOptions } = await import("@/lib/avc-encoder");
+	const { createAvcOptions } = await import("@/lib/avc-encoder");
+	const avcOptions = createAvcOptions();
 	const space = {
 		primaries: "bt709",
 		transfer: "bt709",
 		matrix: "bt709",
 	} as const;
-	const tagged = await avcOptions(input(space));
-	const p3 = await avcOptions(input({ ...space, primaries: "smpte432" }));
-	const partial = await avcOptions(input({ matrix: "bt709" }));
-	expect(partial?.process).toBeUndefined();
+	const tagged = await avcOptions.forTrack(input(space));
+	const p3 = await avcOptions.forTrack(
+		input({ ...space, primaries: "smpte432" }),
+	);
+	const partial = await avcOptions.forTrack(input({ matrix: "bt709" }));
+
 	const a = picture(1);
 	const b = picture(2);
 	const c = picture(3);
 	tagged?.process?.(a);
 	p3?.process?.(c);
+	partial?.process(b);
 	native.flush = async () => {
 		const config = {
 			codec: "avc1.64001f",
@@ -284,7 +376,15 @@ it("only associates complete declarations with their own track", async () => {
 		} as const;
 		for (const timestamp of native.times.splice(0)) {
 			native.callbacks.output({ timestamp } as EncodedVideoChunk, {
-				decoderConfig: { ...config },
+				decoderConfig: {
+					...config,
+					description: Uint8Array.from(
+						Buffer.from(
+							"0164001effe100152764001eac5230280bfe5c05b8101011856bdef80801000428fe09cb",
+							"hex",
+						),
+					).buffer,
+				},
 			});
 		}
 	};

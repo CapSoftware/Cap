@@ -1,5 +1,5 @@
 import type { ConversionVideoOptions, InputVideoTrack } from "mediabunny";
-import { avcOptions } from "./avc-encoder";
+import { createAvcOptions } from "./avc-encoder";
 import { checkMp4, createMp4Output } from "./mp4-output";
 import { getMp4Trim } from "./mp4-presentation";
 import { applyPlaybackColor } from "./playback-color";
@@ -187,6 +187,7 @@ async function convertMp4(
 		target: stream?.target ?? new mediabunny.BufferTarget(),
 	});
 
+	const avc = createAvcOptions();
 	let conversion: Awaited<
 		ReturnType<typeof mediabunny.Conversion.init>
 	> | null = null;
@@ -198,13 +199,9 @@ async function convertMp4(
 		signal.throwIfAborted();
 		const trim = await getMp4Trim(file, input, signal);
 		signal.throwIfAborted();
-		let avc: Awaited<ReturnType<typeof avcOptions>>;
 		if (trim && target !== "webm") {
 			const track = await input.getPrimaryVideoTrack();
-			if (track) {
-				await applyPlaybackColor(track, file, signal);
-				if (target === "mov") avc = await avcOptions(track);
-			}
+			if (track) await applyPlaybackColor(track, file, signal);
 		}
 		const start = trim ? 0 : Math.min(await input.getFirstTimestamp(), 0);
 		signal.throwIfAborted();
@@ -238,7 +235,7 @@ async function convertMp4(
 							}
 							return {
 								codec: "avc",
-								...(trim ? await avcOptions(track) : undefined),
+								...(trim ? await avc.forTrack(track) : undefined),
 								forceTranscode: !!trim,
 							};
 						},
@@ -250,7 +247,10 @@ async function convertMp4(
 							audio: { codec: "opus" },
 						}
 					: trim && {
-							video: { ...avc, forceTranscode: true },
+							video: async (track) => ({
+								...(await avc.forTrack(track)),
+								forceTranscode: true,
+							}),
 							audio: { forceTranscode: true },
 						}),
 			showWarnings: false,
@@ -307,6 +307,7 @@ async function convertMp4(
 			type: target === "mov" ? "video/quicktime" : "video/webm",
 		});
 	} finally {
+		await avc.close();
 		signal.removeEventListener("abort", cancel);
 		input.dispose();
 	}
