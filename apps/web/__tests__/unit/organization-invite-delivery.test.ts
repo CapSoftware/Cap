@@ -46,8 +46,15 @@ vi.mock("@cap/database", () => {
 	const tx = {
 		select: () => ({
 			from: () => ({
-				where: async () =>
-					mocks.existingInviteEmails.map((invitedEmail) => ({ invitedEmail })),
+				where: () =>
+					Object.assign(
+						Promise.resolve(
+							mocks.existingInviteEmails.map((invitedEmail) => ({
+								invitedEmail,
+							})),
+						),
+						{ for: async () => [] },
+					),
 				innerJoin: () => ({
 					where: async () =>
 						mocks.existingMemberEmails.map((email) => ({ email })),
@@ -58,9 +65,14 @@ vi.mock("@cap/database", () => {
 	};
 	return {
 		db: () => ({
-			select: () => ({
-				from: () => ({ where: async () => [{ id: "org-1", name: "Team" }] }),
-			}),
+			select: (fields?: unknown) =>
+				fields
+					? tx.select()
+					: {
+							from: () => ({
+								where: async () => [{ id: "org-1", name: "Team" }],
+							}),
+						},
 			transaction: async (callback: (value: typeof tx) => Promise<unknown>) =>
 				callback(tx),
 			delete: () => ({ where: mocks.delete }),
