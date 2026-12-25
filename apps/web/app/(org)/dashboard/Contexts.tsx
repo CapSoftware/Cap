@@ -34,6 +34,7 @@ export function DashboardContexts({
 	initialSidebarCollapsed,
 	referClicked,
 	shareableLinkUsage,
+	seatRequestOffer,
 }: {
 	children: React.ReactNode;
 	organizationData: SharedContext["organizationData"];
@@ -47,6 +48,7 @@ export function DashboardContexts({
 	initialSidebarCollapsed: boolean;
 	referClicked: boolean;
 	shareableLinkUsage: SharedContext["shareableLinkUsage"];
+	seatRequestOffer: SharedContext["seatRequestOffer"];
 }) {
 	const user = useCurrentUser();
 	if (!user) redirect("/login");
@@ -159,6 +161,7 @@ export function DashboardContexts({
 					referClickedState,
 					setReferClickedStateHandler,
 					shareableLinkUsage,
+					seatRequestOffer,
 				}}
 			>
 				{children}

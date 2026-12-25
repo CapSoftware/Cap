@@ -2,6 +2,7 @@
 
 import { Button } from "@cap/ui";
 import { faBolt } from "@fortawesome/free-solid-svg-icons/faBolt";
+import { faCalendarDays } from "@fortawesome/free-solid-svg-icons/faCalendarDays";
 import { faCamera } from "@fortawesome/free-solid-svg-icons/faCamera";
 import { faChartLine } from "@fortawesome/free-solid-svg-icons/faChartLine";
 import { faCheckCircle } from "@fortawesome/free-solid-svg-icons/faCheckCircle";
@@ -17,8 +18,10 @@ import { faExpand } from "@fortawesome/free-solid-svg-icons/faExpand";
 import { faGlobe } from "@fortawesome/free-solid-svg-icons/faGlobe";
 import { faInfinity } from "@fortawesome/free-solid-svg-icons/faInfinity";
 import { faKeyboard } from "@fortawesome/free-solid-svg-icons/faKeyboard";
+import { faListCheck } from "@fortawesome/free-solid-svg-icons/faListCheck";
 import { faLock } from "@fortawesome/free-solid-svg-icons/faLock";
 import { faMagic } from "@fortawesome/free-solid-svg-icons/faMagic";
+import { faMicrophone } from "@fortawesome/free-solid-svg-icons/faMicrophone";
 import { faMobileAlt } from "@fortawesome/free-solid-svg-icons/faMobileAlt";
 import { faPalette } from "@fortawesome/free-solid-svg-icons/faPalette";
 import { faRocket } from "@fortawesome/free-solid-svg-icons/faRocket";
@@ -36,7 +39,14 @@ interface Feature {
 	icon: any;
 	title: string;
 	description: string;
-	category: "recording" | "ai" | "sharing" | "editing" | "platform" | "privacy";
+	category:
+		| "recording"
+		| "notes"
+		| "ai"
+		| "sharing"
+		| "editing"
+		| "platform"
+		| "privacy";
 	isPro?: boolean;
 	isComingSoon?: boolean;
 	size?: "small" | "medium" | "large";
@@ -114,6 +124,60 @@ const features: Feature[] = [
 		category: "editing",
 	},
 
+	{
+		icon: faMicrophone,
+		title: "Cap Notes: AI Meeting Notes, No Bot",
+		description:
+			"Built into the Cap desktop app. Nothing joins your call: Cap records your mic and your computer's audio, shows a live transcript, and writes up the decisions and action items when the call ends",
+		category: "notes",
+		size: "large",
+	},
+	{
+		icon: faBolt,
+		title: "Meeting Detection",
+		description:
+			"Cap notices calls in about 30 apps, including Zoom, Teams, Google Meet, Slack huddles and FaceTime, and offers to take notes. It can start on its own and stop when the call ends",
+		category: "notes",
+		size: "medium",
+	},
+	{
+		icon: faComments,
+		title: "Live Meeting Transcript",
+		description:
+			"Words appear as they're spoken, with your lines labelled Me and everyone else by speaker. Rename or merge speakers in a click",
+		category: "notes",
+	},
+	{
+		icon: faListCheck,
+		title: "AI Notes & Templates",
+		description:
+			"A summary of decisions and action items from 10 templates such as Stand-up and Sales discovery. Every point links to its moment in the transcript",
+		category: "notes",
+		isPro: true,
+	},
+	{
+		icon: faMagic,
+		title: "Ask About Any Meeting",
+		description:
+			"Ask questions and get answers linked to timestamps, or have Cap draft the follow-up email",
+		category: "notes",
+		isPro: true,
+	},
+	{
+		icon: faShieldAlt,
+		title: "Free, Offline Transcription",
+		description:
+			"Transcribe meetings on your own computer for free, with no account and no internet. Cap Cloud transcription is the most accurate and comes with Cap Pro",
+		category: "notes",
+		size: "medium",
+	},
+	{
+		icon: faCalendarDays,
+		title: "Calendar Aware",
+		description:
+			"Connect the macOS Calendar app or a private iCal link from Google, Outlook or iCloud. Cap names notes after events and reminds you before meetings",
+		category: "notes",
+	},
 	{
 		icon: faWandMagicSparkles,
 		title: "AI-Generated Titles",
@@ -326,6 +390,7 @@ const features: Feature[] = [
 
 const categoryColors = {
 	recording: "bg-gray-1 dark:bg-gray-2 border-gray-3",
+	notes: "bg-gray-1 dark:bg-gray-2 border-gray-3",
 	ai: "bg-gray-1 dark:bg-gray-2 border-gray-3",
 	sharing: "bg-gray-1 dark:bg-gray-2 border-gray-3",
 	editing: "bg-gray-1 dark:bg-gray-2 border-gray-3",
@@ -335,6 +400,7 @@ const categoryColors = {
 
 const categoryIcons = {
 	recording: { icon: faVideo, color: "text-gray-11" },
+	notes: { icon: faMicrophone, color: "text-gray-11" },
 	ai: { icon: faWandMagicSparkles, color: "text-gray-11" },
 	sharing: { icon: faShareNodes, color: "text-gray-11" },
 	editing: { icon: faEdit, color: "text-gray-11" },
@@ -354,9 +420,9 @@ export const FeaturesPage = () => {
 					</h1>
 					<p className="mx-auto mb-8 max-w-3xl text-md sm:text-xl text-gray-10">
 						Whether you're a solo creator or a global agency, Cap scales with
-						you. Record in 4K, collaborate seamlessly, maintain brand
-						consistency, and ship content faster. All while keeping full control
-						of your data.
+						you. Record in 4K, take meeting notes with no bot in the call,
+						collaborate seamlessly, maintain brand consistency, and ship content
+						faster. All while keeping full control of your data.
 					</p>
 
 					<div className="flex flex-col justify-center items-center space-y-2 sm:flex-row sm:space-y-0 sm:space-x-2">

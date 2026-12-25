@@ -6,6 +6,7 @@ const mocks = vi.hoisted(() => ({
 	video: null as Record<string, unknown> | null,
 	startAiGeneration: vi.fn(),
 	isAiGenerationEnabled: vi.fn(),
+	retryLimited: vi.fn(),
 	ownerLookups: 0,
 }));
 
@@ -60,15 +61,20 @@ vi.mock("@/lib/server", async () => {
 vi.mock("@/lib/generate-ai", () => ({
 	startAiGeneration: mocks.startAiGeneration,
 }));
+vi.mock("@/lib/processing-retry-limit", () => ({
+	PROCESSING_RETRY_RATE_MESSAGE: "Too many processing retries.",
+	processingRetryLimited: mocks.retryLimited,
+}));
 vi.mock("@/utils/flags", () => ({
 	isAiGenerationEnabled: mocks.isAiGenerationEnabled,
 }));
 
 const { GET } = await import("@/app/api/video/ai/route");
 
-const request = () =>
+const request = (headers: Record<string, string> = {}) =>
 	({
 		url: "https://cap.test/api/video/ai?videoId=video-1",
+		headers: new Headers(headers),
 	}) as NextRequest;
 
 const videoWithStatus = (aiGenerationStatus: string) => ({
@@ -89,6 +95,8 @@ beforeEach(() => {
 	});
 	mocks.isAiGenerationEnabled.mockReset();
 	mocks.isAiGenerationEnabled.mockResolvedValue(true);
+	mocks.retryLimited.mockReset();
+	mocks.retryLimited.mockResolvedValue(false);
 });
 
 describe("GET /api/video/ai retry", () => {
@@ -110,6 +118,18 @@ describe("GET /api/video/ai retry", () => {
 		},
 	);
 
+	it("starts generation only for requests from Cap itself", async () => {
+		mocks.video = videoWithStatus("ERROR");
+
+		const other = await GET(request({ "sec-fetch-site": "cross-site" }));
+		expect(other.status).toBe(403);
+		expect(mocks.startAiGeneration).not.toHaveBeenCalled();
+
+		const own = await GET(request({ "sec-fetch-site": "same-origin" }));
+		expect(own.status).toBe(200);
+		expect(mocks.startAiGeneration).toHaveBeenCalledOnce();
+	});
+
 	it("starts generation for the owner", async () => {
 		mocks.video = videoWithStatus("ERROR");
 
@@ -121,6 +141,24 @@ describe("GET /api/video/ai retry", () => {
 			aiGenerationStatus: "QUEUED",
 		});
 		expect(mocks.startAiGeneration).toHaveBeenCalledWith("video-1", "owner-1");
+		expect(mocks.retryLimited).toHaveBeenCalledWith(
+			"owner-1",
+			expect.any(Headers),
+		);
+	});
+
+	it("does not start generation once the owner's retries are limited", async () => {
+		mocks.video = videoWithStatus("SKIPPED");
+		mocks.retryLimited.mockResolvedValue(true);
+
+		const response = await GET(request());
+
+		expect(response.status).toBe(429);
+		await expect(response.json()).resolves.toMatchObject({
+			processing: false,
+			aiGenerationStatus: "SKIPPED",
+		});
+		expect(mocks.startAiGeneration).not.toHaveBeenCalled();
 	});
 
 	it.each(["QUEUED", "PROCESSING"])(

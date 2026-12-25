@@ -9,6 +9,7 @@ import {
 	FREE_PLAN_MEASURED_DURATION_ENFORCED_FROM,
 	ownerOrOrganizationHasPro,
 } from "@/lib/free-plan-duration";
+import { videoPredatesOwnerPause } from "@/lib/paused-plan";
 
 const FREE_PLAN_MEASURE_KEY = "freePlanMeasure";
 const FREE_PLAN_UPLOAD_OPEN_UNTIL_KEY = "freePlanUploadOpenUntil";
@@ -85,6 +86,7 @@ async function desktopLimitApplies(videoId: Video.VideoId): Promise<boolean> {
 			ownerId: videos.ownerId,
 			source: videos.source,
 			createdAt: videos.createdAt,
+			metadata: videos.metadata,
 		})
 		.from(videos)
 		.where(eq(videos.id, videoId))
@@ -110,7 +112,8 @@ export async function isVideoOverFreePlanDuration(video: {
 		.where(eq(importedVideos.id, video.id))
 		.limit(1);
 	if (imported) return false;
-	return !(await ownerOrOrganizationHasPro(video.ownerId, video.orgId));
+	if (await ownerOrOrganizationHasPro(video.ownerId, video.orgId)) return false;
+	return !(await videoPredatesOwnerPause(video.id));
 }
 
 export async function isVideoLockedByFreePlanDuration(
@@ -205,6 +208,7 @@ export async function loadLimitedVideo(
 		remember(notLimitedUntil, videoId);
 		return null;
 	}
+	if (await videoPredatesOwnerPause(videoId)) return null;
 	return video;
 }
 

@@ -19,15 +19,19 @@ import {
 	clearAuthError,
 	clearCachedBootstrap,
 	clearPendingAuth,
+	effectiveApiBaseUrl,
 	isOverlayTokenRegistered,
 	loadAuth,
 	loadAuthError,
 	loadCachedBootstrap,
+	loadFailedRecordings,
 	loadPendingAuth,
+	loadSavedServer,
 	loadSettings,
 	loadSharedRecordingState,
 	loadSharedUiState,
-	loadUploadProgressTabId,
+	loadStoredAuth,
+	loadUploadProgressTab,
 	loadWebcamPreviewDismissed,
 	registerOverlayToken,
 	saveAuth,
@@ -36,8 +40,10 @@ import {
 	savePendingAuth,
 	saveSettings,
 	saveSharedRecordingState,
-	saveUploadProgressTabId,
+	saveUploadProgressTab,
 	saveWebcamPreviewDismissed,
+	serverOrigin,
+	type UploadProgressTab,
 	updateSharedUiState,
 } from "../shared/storage";
 import type {
@@ -61,6 +67,7 @@ import type {
 	ServiceWorkerResponse,
 	StartRecordingRequest,
 } from "../shared/types";
+import { runRecovery } from "./recovery";
 
 // popup.html is web-accessible with use_dynamic_url so sites cannot fingerprint
 // the extension via the overlay iframe's static URL; that same flag makes its
@@ -83,7 +90,8 @@ let mediaPermissionsCache: MediaPermissionSnapshot = {
 	camera: "unknown",
 	microphone: "unknown",
 };
-let uploadProgressTabId: number | null = null;
+let recoveryVideoId: string | undefined;
+let uploadProgressTab: UploadProgressTab | null = null;
 let activePreviewTabId: number | null = null;
 let pendingPreviewTabId: number | null = null;
 let offscreenDocumentCreation: Promise<void> | null = null;
@@ -362,6 +370,9 @@ const sendOverlay = async (
 	const delivered = await sendOverlayMessage(tabId, message);
 	if (delivered) return true;
 	if (!injectIfMissing) return false;
+	if (isRecorderHostPage((await getTab(tabId))?.url)) {
+		return sendOverlayMessageWithRetries(tabId, message);
+	}
 
 	const injected = await new Promise<boolean>((resolve) => {
 		chrome.scripting.executeScript(
@@ -667,6 +678,14 @@ const showOverlayInTab = async (
 		return false;
 	}
 
+	return sendWebcamPreview(tab, settings, recording);
+};
+
+const sendWebcamPreview = async (
+	tab: chrome.tabs.Tab | null,
+	settings: ExtensionSettings,
+	recording: boolean,
+) => {
 	if (!tab || !canInjectIntoTab(tab) || tab.id === undefined) return false;
 	const delivered = await sendOverlay(tab.id, {
 		type: "overlay-settings",
@@ -687,6 +706,7 @@ const showOverlayInTab = async (
 };
 
 const closeAllExtensionUi = async () => {
+	recoveryVideoId = undefined;
 	const currentStatus = await syncRecordingStatus().catch(
 		() => recordingStatus,
 	);
@@ -905,6 +925,7 @@ const broadcastOverlayHide = async () => {
 const broadcastOverlayCountdown = async (
 	seconds: number,
 	durationMs: number,
+	endsAt: number,
 	recordedTabId?: number,
 ) => {
 	const tabs = await getTabs();
@@ -913,6 +934,7 @@ const broadcastOverlayCountdown = async (
 			if (!canInjectIntoTab(tab) || tab.id === undefined) {
 				return undefined;
 			}
+			if (!tab.active && tab.id !== recordedTabId) return undefined;
 			// The recorded tab may still be lazy-loading its overlay when the
 			// countdown starts, so it gets the injecting, retrying send that keeps
 			// the count visible there.
@@ -922,6 +944,7 @@ const broadcastOverlayCountdown = async (
 					type: "overlay-countdown",
 					seconds,
 					durationMs,
+					endsAt,
 				},
 				tab.id === recordedTabId,
 			).catch(() => undefined);
@@ -1057,29 +1080,23 @@ const getUploadProgressUrl = (videoId: string) => {
 	return url.toString();
 };
 
-// Module state dies whenever the MV3 service worker is recycled, so the
-// uploading-tab id is mirrored into session storage; a restarted worker
-// rehydrates it before deciding to open another tab.
-const setUploadProgressTabId = (tabId: number | null) => {
-	uploadProgressTabId = tabId;
-	void saveUploadProgressTabId(tabId).catch(() => undefined);
+// Keep the video id even after the tab closes. A delayed save must not
+// reopen a tab the user closed or navigated away from, even across worker restarts.
+const setUploadProgressTab = (tab: UploadProgressTab | null) => {
+	uploadProgressTab = tab;
+	void saveUploadProgressTab(tab).catch(() => undefined);
 };
 
-const getUploadProgressTabId = async (videoId?: string) => {
-	const tabId =
-		uploadProgressTabId ?? (await loadUploadProgressTabId().catch(() => null));
-	if (tabId === null) return null;
-	const tab = await getTab(tabId);
-	const url = tab?.pendingUrl ?? tab?.url;
-	if (!url?.startsWith(`${chrome.runtime.getURL("uploading.html")}?`)) {
-		setUploadProgressTabId(null);
-		return null;
-	}
+const getUploadProgressTab = async () =>
+	uploadProgressTab ?? (await loadUploadProgressTab().catch(() => null));
 
-	uploadProgressTabId = tabId;
-	return videoId === undefined || url === getUploadProgressUrl(videoId)
-		? tabId
-		: null;
+const getUploadProgressTabId = async (videoId: string) => {
+	const progress = await getUploadProgressTab();
+	if (progress?.videoId !== videoId) return null;
+	const tab = await getTab(progress.tabId).catch(() => null);
+	if ((tab?.pendingUrl || tab?.url) !== getUploadProgressUrl(videoId))
+		return null;
+	return progress.tabId;
 };
 
 const openRecordingDestinationInner = async (status: RecordingStatus) => {
@@ -1088,21 +1105,17 @@ const openRecordingDestinationInner = async (status: RecordingStatus) => {
 		return;
 	}
 
-	if (status.phase !== "uploading" || !status.videoId) return;
-
+	if (
+		(status.phase !== "uploading" && status.phase !== "error") ||
+		!status.videoId
+	)
+		return;
+	if ((await getUploadProgressTab())?.videoId === status.videoId) return;
+	if (status.phase === "error" && status.videoId !== recoveryVideoId) return;
 	const url = getUploadProgressUrl(status.videoId);
-	const existingTabId = await getUploadProgressTabId();
-	if (existingTabId !== null) {
-		const updated = await updateTab(existingTabId, url).then(
-			() => true,
-			() => false,
-		);
-		if (updated) return;
-		setUploadProgressTabId(null);
-	}
-
 	const tab = await createTab(url);
-	setUploadProgressTabId(tab.id ?? null);
+	if (tab.id !== undefined)
+		setUploadProgressTab({ tabId: tab.id, videoId: status.videoId });
 };
 
 // Serialised: concurrent callers (the free-plan auto-stop tick re-sends
@@ -1138,6 +1151,71 @@ const requireBootstrapGeneration = (generation: number) => {
 		throw new Error("Sign-in changed. Please try again.");
 	}
 };
+
+let retryInFlight = false;
+let authWrites: Promise<unknown> = Promise.resolve();
+const queueAuthWrite = <T>(write: () => Promise<T>) => {
+	const run = authWrites.then(write);
+	authWrites = run.catch(() => undefined);
+	return run;
+};
+
+const bindStoredAuth = async () => {
+	const auth = await loadStoredAuth();
+	if (!auth) return null;
+	const source = auth.apiBaseUrl ?? (await loadSavedServer());
+	if (auth.apiBaseUrl === undefined && source !== effectiveApiBaseUrl(source)) {
+		await clearAuth();
+		await resetBootstrapCache();
+		await clearAuthError();
+		return null;
+	}
+	let apiBaseUrl: string;
+	try {
+		apiBaseUrl = serverOrigin(source);
+	} catch {
+		await clearAuth();
+		await resetBootstrapCache();
+		return null;
+	}
+	const bound = { ...auth, apiBaseUrl };
+	if (auth.apiBaseUrl !== undefined) return bound;
+	await saveAuth(bound);
+	return bound;
+};
+
+const savePreferences = (settings: ExtensionSettings) =>
+	queueAuthWrite(async () => {
+		const next = { ...settings, apiBaseUrl: await loadSavedServer() };
+		await saveSettings(next);
+		return next;
+	});
+
+const signOutOfOtherServer = async (
+	settings: ExtensionSettings,
+	auth: Awaited<ReturnType<typeof bindStoredAuth>>,
+) => {
+	if (!auth || auth.apiBaseUrl === serverOrigin(settings.apiBaseUrl)) return;
+	let warning: string | undefined;
+	try {
+		await revokeAuth(auth, 5000);
+	} catch (error) {
+		if (!(error instanceof ApiRequestError && error.status === 401))
+			warning = `Saved. We couldn't sign you out of ${new URL(auth.apiBaseUrl).host}. If it's still running, sign out there too.`;
+	}
+	await saveAuthError(
+		`Signed out because the Cap URL changed. Sign in to ${new URL(settings.apiBaseUrl).host} to keep recording.`,
+	);
+	await clearAuth();
+	await resetBootstrapCache();
+	await clearPendingAuth();
+	return warning;
+};
+
+const reconcileServer = () =>
+	queueAuthWrite(async () =>
+		signOutOfOtherServer(await loadSettings(), await bindStoredAuth()),
+	);
 
 const refreshBootstrap = (settings: ExtensionSettings, auth: ExtensionAuth) => {
 	if (bootstrapRefreshInFlight) return bootstrapRefreshInFlight;
@@ -1209,7 +1287,7 @@ const loadSignedInState = async () => {
 		await clearPendingAuth();
 	}
 	requireBootstrapGeneration(generation);
-	if (!auth) {
+	if (!auth || auth.apiBaseUrl !== serverOrigin(settings.apiBaseUrl)) {
 		return { settings, auth: null, bootstrap: null, authPending, authError };
 	}
 
@@ -1240,6 +1318,7 @@ const loadSignedInState = async () => {
 };
 
 const requireSignedInState = async () => {
+	await reconcileServer();
 	const state = await loadSignedInState();
 	if (!state.auth || !state.bootstrap) {
 		throw new Error("Sign in to Cap first");
@@ -1318,14 +1397,9 @@ const resolveMicWarning = async (
 		type: "probe-microphone",
 		microphone: settings.microphone,
 	}).catch(() => null);
-	if (
-		response?.ok &&
-		response.micProbe?.available &&
-		!response.micProbe.hasSound
-	) {
-		return "no-sound";
-	}
-	return null;
+	if (!response?.ok || !response.micProbe) return null;
+	if (!response.micProbe.available) return "unavailable";
+	return response.micProbe.hasSound ? null : "no-sound";
 };
 
 // How long a start may sit in "creating" before it is abandoned. Nearly all
@@ -1489,7 +1563,7 @@ const performRecordingStart = async (
 			? settings
 			: rememberRecordingMode(settings, mode);
 	if (recordingSettings !== settings) {
-		await saveSettings(recordingSettings);
+		await savePreferences(recordingSettings);
 	}
 	if (mode === "camera" && !recordingSettings.webcam.deviceId) {
 		throw new Error("Select a camera before recording.");
@@ -1530,6 +1604,7 @@ const performRecordingStart = async (
 			: undefined;
 	await showOverlayInTab(tab ?? null, recordingSettings, true);
 
+	recoveryVideoId = undefined;
 	const creatingStatus = { phase: "creating" } satisfies RecordingStatus;
 	setRecordingStatusAndBroadcast(creatingStatus);
 	// The manifest injects the bootstrap content script into every page at
@@ -1584,6 +1659,7 @@ const syncRecordingStatus = async () => {
 			isActiveRecordingStatus(recordingStatus) ||
 			(recordingStatus.phase === "creating" && !recordingStartInFlight)
 		) {
+			void runRecovery({ kind: "sweep" }).catch(() => undefined);
 			setRecordingStatusAndBroadcast({ phase: "idle" });
 		} else {
 			// A restarted service worker boots as "idle" while session storage may
@@ -1644,18 +1720,11 @@ const syncActivePreview = async (tabId?: number) => {
 	);
 	const settings = await loadSettings();
 	const recording = isRecordingPreviewStatus(currentStatus);
-	if (tabId !== undefined) {
-		const shown = await showOverlayInTab(
-			await getTab(tabId),
-			settings,
-			recording,
-		);
-		if (!shown && (await shouldShowWebcamPreview(settings, recording))) {
-			await enterActivePreviewAutoPip();
-		}
-		return;
-	}
-	const shown = await showOverlayInActiveTab(settings, recording);
+	// A focus event can see the panel as closed just before its opening
+	// toggle commits. Only an explicit close or stop should hide the preview.
+	if (!(await shouldShowWebcamPreview(settings, recording))) return;
+	const tab = tabId === undefined ? await getActiveTab() : await getTab(tabId);
+	const shown = await sendWebcamPreview(tab, settings, recording);
 	if (!shown && (await shouldShowWebcamPreview(settings, recording))) {
 		await enterActivePreviewAutoPip();
 	}
@@ -1682,27 +1751,35 @@ const launchWebAuthFlow = (url: string) =>
 
 // Chrome rejects a second interactive auth flow while one is open, so a
 // repeat click must not relaunch; the open window stays authoritative.
-let authFlowInFlight = false;
+let authFlowInFlight: symbol | null = null;
 
 const beginAuthFlow = async (settings: ExtensionSettings) => {
 	if (authFlowInFlight) return;
 	// Claimed synchronously: the guard sits before several awaits (storage,
 	// the createAuthStart round trip), so a second click in that window would
 	// otherwise launch a duplicate interactive flow that Chrome rejects.
-	authFlowInFlight = true;
+	const flow = Symbol();
+	authFlowInFlight = flow;
 
 	let authStart: Awaited<ReturnType<typeof createAuthStart>>;
 	try {
-		await clearAuthError();
-		await clearPendingAuth();
 		authStart = await createAuthStart(settings);
-		await savePendingAuth({
-			state: authStart.state,
-			redirectUri: authStart.redirectUri,
-			startedAt: Date.now(),
+		await queueAuthWrite(async () => {
+			if (
+				authFlowInFlight !== flow ||
+				serverOrigin((await loadSettings()).apiBaseUrl) !==
+					serverOrigin(settings.apiBaseUrl)
+			)
+				throw new Error("The Cap URL changed. Sign in again.");
+			await clearAuthError();
+			await savePendingAuth({
+				state: authStart.state,
+				redirectUri: authStart.redirectUri,
+				startedAt: Date.now(),
+			});
 		});
 	} catch (error) {
-		authFlowInFlight = false;
+		if (authFlowInFlight === flow) authFlowInFlight = null;
 		throw error;
 	}
 	// launchWebAuthFlow keeps the whole exchange inside an isolated auth
@@ -1711,30 +1788,52 @@ const beginAuthFlow = async (settings: ExtensionSettings) => {
 	// co-installed extensions can observe.
 	void launchWebAuthFlow(authStart.url)
 		.then(async (responseUrl) => {
-			const auth = parseAuthResponse(responseUrl, authStart.state);
-			// Server-minted keys never expire, so a re-auth would otherwise leave
-			// the previous key live in auth_api_keys forever; revoke it
-			// best-effort before it is forgotten locally.
-			const previousAuth = await loadAuth().catch(() => null);
-			if (previousAuth && previousAuth.authApiKey !== auth.authApiKey) {
-				await revokeAuth(settings, previousAuth).catch(() => undefined);
-			}
-			await saveAuth(auth);
-			await resetBootstrapCache();
-			void refreshBootstrap(settings, auth).catch(() => undefined);
+			const auth = {
+				...parseAuthResponse(responseUrl, authStart.state),
+				apiBaseUrl: serverOrigin(settings.apiBaseUrl),
+			};
+			await queueAuthWrite(async () => {
+				const current = await loadSettings();
+				const pending = await loadPendingAuth();
+				if (
+					authFlowInFlight !== flow ||
+					pending?.state !== authStart.state ||
+					serverOrigin(current.apiBaseUrl) !== auth.apiBaseUrl
+				) {
+					void revokeAuth(auth).catch(() => undefined);
+					return;
+				}
+				const previousAuth = await bindStoredAuth();
+				await resetBootstrapCache();
+				await clearAuthError();
+				await saveAuth(auth);
+				if (
+					previousAuth &&
+					(previousAuth.apiBaseUrl !== auth.apiBaseUrl ||
+						previousAuth.authApiKey !== auth.authApiKey)
+				)
+					void revokeAuth(previousAuth).catch(() => undefined);
+				void refreshBootstrap(settings, auth).catch(() => undefined);
+			});
 		})
 		.catch(async (error: unknown) => {
 			// This rejection has no open message channel to land in; persist it
 			// so the popup's pending-auth poll can show the failure instead of
 			// silently snapping back to the sign-in button.
-			await saveAuthError(
-				error instanceof Error ? error.message : String(error),
-			).catch(() => undefined);
+			await queueAuthWrite(async () => {
+				if (authFlowInFlight === flow)
+					await saveAuthError(
+						error instanceof Error ? error.message : String(error),
+					);
+			}).catch(() => undefined);
 		})
-		.finally(() => {
-			authFlowInFlight = false;
-			void clearPendingAuth();
-		});
+		.finally(() =>
+			queueAuthWrite(async () => {
+				if (authFlowInFlight !== flow) return;
+				authFlowInFlight = null;
+				await clearPendingAuth();
+			}).catch(() => undefined),
+		);
 };
 
 const handlePreviewReady = async (tabId?: number) => {
@@ -1805,6 +1904,28 @@ const handleRequest = async (
 	message: ServiceWorkerRequest,
 	sender: chrome.runtime.MessageSender,
 ): Promise<ServiceWorkerResponse> => {
+	if (message.type === "recording-sound-settings")
+		return { ok: true, settings: await loadSettings() };
+	if (message.type === "recording-recovery") {
+		if (sender.url !== chrome.runtime.getURL(OFFSCREEN_URL))
+			return { ok: false, error: "Expected the recorder." };
+		await runRecovery(message.action);
+		return { ok: true };
+	}
+	if (message.type === "refresh-recovery") {
+		await runRecovery({ kind: "sweep" });
+		return { ok: true };
+	}
+	if (message.type === "remove-recovery") {
+		if (
+			!isRecorderHostSender(sender) ||
+			!sender.url ||
+			new URL(sender.url).pathname !== "/options.html"
+		)
+			return { ok: false, error: "Expected Settings." };
+		await runRecovery({ kind: "remove", sessionId: message.sessionId });
+		return { ok: true };
+	}
 	if (message.type === "auth-start") {
 		const settings = await loadSettings();
 		await beginAuthFlow(settings);
@@ -1812,32 +1933,37 @@ const handleRequest = async (
 	}
 
 	if (message.type === "auth-revoke") {
-		const settings = await loadSettings();
-		const auth = await loadAuth();
-		if (auth) {
-			try {
-				await revokeAuth(settings, auth);
-			} catch (error) {
-				// A definitive 4xx means the server saw the request and the key
-				// is unusable or already gone, so clearing local state is right.
-				// Anything else (network failure, timeout, 5xx) leaves a live
-				// key on the server; keep the session and surface the failure
-				// instead of pretending the sign-out worked.
-				const status = error instanceof ApiRequestError ? error.status : null;
-				if (status === null || status >= 500) {
-					throw new Error(
-						"Could not reach Cap to revoke this sign-in. Check your connection and try again.",
-					);
+		return queueAuthWrite(async () => {
+			const settings = await loadSettings();
+			const auth = await bindStoredAuth();
+			if (auth) {
+				try {
+					await revokeAuth(auth);
+				} catch (error) {
+					// A definitive 4xx means the server saw the request and the key
+					// is unusable or already gone, so clearing local state is right.
+					// Anything else (network failure, timeout, 5xx) leaves a live
+					// key on the server; keep the session and surface the failure
+					// instead of pretending the sign-out worked.
+					const status = error instanceof ApiRequestError ? error.status : null;
+					if (status === null || status >= 500) {
+						throw new Error(
+							"Could not reach Cap to revoke this sign-in. Check your connection and try again.",
+						);
+					}
 				}
 			}
-		}
-		await clearAuth();
-		await resetBootstrapCache();
-		await clearPendingAuth();
-		return { ok: true, auth: null, settings };
+			authFlowInFlight = null;
+			await clearAuthError();
+			await clearAuth();
+			await resetBootstrapCache();
+			await clearPendingAuth();
+			return { ok: true as const, auth: null, settings };
+		});
 	}
 
 	if (message.type === "bootstrap") {
+		await reconcileServer();
 		const generation = bootstrapGeneration;
 		const state = await loadSignedInState();
 		await syncRecordingStatus().catch(() => recordingStatus);
@@ -1941,17 +2067,60 @@ const handleRequest = async (
 	}
 
 	if (message.type === "retry-upload") {
-		const response = await sendOffscreen({
-			target: "offscreen",
-			type: "retry-upload",
-			videoId: message.videoId,
-		});
-		if (response.ok && response.status) {
-			setRecordingStatusAndBroadcast(response.status);
+		if (retryInFlight)
+			throw new Error("An upload retry is already in progress.");
+		retryInFlight = true;
+		try {
+			await authWrites;
+			const [settings, auth, entries] = await Promise.all([
+				loadSettings(),
+				loadAuth(),
+				loadFailedRecordings(),
+			]);
+			if (!auth)
+				return { ok: false, error: "Sign in to Cap to retry this upload." };
+			const matches = entries.filter(
+				(entry) =>
+					entry.videoId === message.videoId &&
+					(message.sessionId === undefined ||
+						entry.sessionId === message.sessionId),
+			);
+			if (matches.length > 1)
+				return {
+					ok: false,
+					error: "Choose the recording in Recovered recordings in Settings.",
+				};
+			const failed = matches[0];
+			if (!failed?.videoId)
+				return {
+					ok: false,
+					error: "This recording is no longer available to retry.",
+				};
+			if (
+				failed.partial ||
+				failed.userId !== auth.userId ||
+				failed.apiOrigin !== new URL(settings.apiBaseUrl).origin
+			)
+				return {
+					ok: false,
+					error: "Sign in to the original Cap account to retry this upload.",
+				};
+			const response = await sendOffscreen({
+				target: "offscreen",
+				type: "retry-upload",
+				failed,
+				settings,
+				auth,
+			});
+			if (response.ok && response.status) {
+				setRecordingStatusAndBroadcast(response.status);
+			}
+			return response.ok
+				? { ok: true, status: response.status }
+				: { ok: false, error: response.error };
+		} finally {
+			retryInFlight = false;
 		}
-		return response.ok
-			? { ok: true, status: response.status }
-			: { ok: false, error: response.error };
 	}
 
 	if (message.type === "get-recording-status") {
@@ -1986,9 +2155,10 @@ const handleRequest = async (
 
 	if (
 		message.type === "pause-recording" ||
-		message.type === "resume-recording"
+		message.type === "resume-recording" ||
+		message.type === "restart-recording"
 	) {
-		const response = await forwardToOffscreen(message.type);
+		const response = await sendOffscreen({ ...message, target: "offscreen" });
 		if (response.ok && response.status) {
 			setRecordingStatusAndBroadcast(response.status);
 		}
@@ -2024,18 +2194,68 @@ const handleRequest = async (
 		return { ok: true };
 	}
 
-	if (message.type === "settings-updated") {
-		await saveSettings(message.settings);
-		if (isWebcamPreviewEnabled(message.settings)) {
+	if (message.type === "save-preferences") {
+		return { ok: true, settings: await savePreferences(message.settings) };
+	}
+	if (message.type === "settings-updated" || message.type === "save-options") {
+		const fromOptions =
+			message.type === "save-options" &&
+			isRecorderHostSender(sender) &&
+			sender.url &&
+			new URL(sender.url).pathname === "/options.html";
+		let signOutWarning: string | undefined;
+		const settings = fromOptions
+			? await queueAuthWrite(async () => {
+					const next = {
+						...message.settings,
+						apiBaseUrl: effectiveApiBaseUrl(message.settings.apiBaseUrl),
+					};
+					const origin = serverOrigin(next.apiBaseUrl);
+					const saved = (await loadSettings()).apiBaseUrl;
+					let previousOrigin: string | null = null;
+					try {
+						previousOrigin = serverOrigin(saved);
+					} catch {}
+					const auth = await bindStoredAuth();
+					if (previousOrigin !== origin) {
+						const current: OffscreenResponse = (await hasOffscreenDocument())
+							? await sendOffscreenRuntimeMessage({
+									target: "offscreen",
+									type: "get-recording-status",
+								})
+							: { ok: true, status: { phase: "idle" } };
+						if (
+							recordingStartInFlight ||
+							retryInFlight ||
+							!current.ok ||
+							current.retryInProgress ||
+							!current.status ||
+							current.status.phase === "creating" ||
+							isActiveRecordingStatus(current.status)
+						)
+							throw new Error(
+								"Change the Cap URL after your recording finishes uploading.",
+							);
+						const pending = authFlowInFlight || (await loadPendingAuth());
+						authFlowInFlight = null;
+						await clearPendingAuth();
+						if (pending)
+							await saveAuthError("The Cap URL changed. Sign in again.");
+						else await clearAuthError();
+					}
+					signOutWarning = await signOutOfOtherServer(next, auth);
+					await saveSettings(next);
+					return next;
+				})
+			: await savePreferences(message.settings);
+		if (isWebcamPreviewEnabled(settings)) {
 			await saveWebcamPreviewDismissed(false);
 			await showOverlayInActiveTab(
-				message.settings,
+				settings,
 				isRecordingPreviewStatus(recordingStatus),
 			);
-		} else {
-			await broadcastOverlayHide();
-		}
-		return { ok: true, settings: message.settings };
+		} else await broadcastOverlayHide();
+		return { ok: true, settings, signOutWarning };
 	}
 
 	if (message.type === "close-webcam-preview") {
@@ -2128,6 +2348,7 @@ const handleRequest = async (
 		await broadcastOverlayCountdown(
 			message.seconds,
 			message.durationMs,
+			message.endsAt,
 			message.tabId,
 		);
 		return { ok: true };
@@ -2151,8 +2372,27 @@ const handleRequest = async (
 	return { ok: false, error: "Unknown request" };
 };
 
+const showLateRecovery = async (status: RecordingStatus) => {
+	while (recordingStartInFlight)
+		await recordingStartInFlight.catch(() => undefined);
+	if (
+		status.phase !== "error" ||
+		!status.videoId ||
+		status.videoId !== recoveryVideoId
+	)
+		return;
+	setRecordingStatus(status);
+	await openRecordingDestination(status);
+};
+
 chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
 	if (isRecordingStatusBroadcast(message)) {
+		if (message.openRecovery === "late") {
+			void showLateRecovery(message.status).catch(() => undefined);
+			return false;
+		}
+		recoveryVideoId =
+			message.status.phase === "error" ? message.status.videoId : undefined;
 		setRecordingStatusAndBroadcast(message.status);
 		if (isCapturingRecordingStatus(message.status)) return false;
 
@@ -2160,10 +2400,15 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
 		void (async () => {
 			await saveWebcamPreviewDismissed(true);
 			await broadcastOverlayHide();
+			if (message.openRecovery && message.status.phase === "error") {
+				await openRecordingDestination(message.status);
+				return;
+			}
 			if (message.status.phase !== "completed") return;
+			if (!message.status.videoId) return;
 			const tabId = await getUploadProgressTabId(message.status.videoId);
 			if (tabId === null) return;
-			setUploadProgressTabId(null);
+			setUploadProgressTab(null);
 			await updateTab(tabId, message.status.shareUrl);
 		})()
 			.then(() => sendResponse({ ok: true }))
@@ -2186,6 +2431,10 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
 });
 
 chrome.runtime.onInstalled.addListener((details) => {
+	if (details.reason === "update") {
+		void queueAuthWrite(bindStoredAuth).catch(() => undefined);
+		void runRecovery({ kind: "sweep" }).catch(() => undefined);
+	}
 	void updateActionForStatus(recordingStatus);
 	void injectOverlayIntoOpenTabs();
 	if (details.reason === "install") {
@@ -2231,16 +2480,6 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
 });
 
 chrome.tabs.onRemoved.addListener((tabId) => {
-	if (uploadProgressTabId === tabId) {
-		setUploadProgressTabId(null);
-	} else if (uploadProgressTabId === null) {
-		// A restarted worker may only hold the id in session storage.
-		void loadUploadProgressTabId()
-			.then((persisted) =>
-				persisted === tabId ? saveUploadProgressTabId(null) : undefined,
-			)
-			.catch(() => undefined);
-	}
 	if (activePreviewTabId === tabId) {
 		activePreviewTabId = null;
 	}

@@ -270,7 +270,7 @@ describe("agent API contract", () => {
 		);
 		expect(memberSource).toContain("canChangeOrganizationMemberRole");
 		expect(memberSource).toContain("canRemoveOrganizationMember");
-		expect(memberSource).toContain("Db.spaceMembers");
+		expect(memberSource).toContain("deleteOrganizationMembership");
 	});
 
 	it("ignores tombstones during organization creation", () => {
@@ -302,12 +302,13 @@ describe("agent API contract", () => {
 			source.indexOf('.handle("createDeveloperApp"'),
 			source.indexOf('.handle("getOperation"'),
 		);
-		expect(developerSource).toContain(
-			"response: { appId, publicKeyId, secretKeyId }",
+		expect(developerSource).toContain("publicKeyId: live.publicKeyId");
+		expect(developerSource).toContain("testSecretKeyId: test.secretKeyId");
+		expect(developerSource).toContain("secretKeyId: keys.secretKeyId");
+		expect(developerSource).not.toMatch(
+			/response: \{[^}]*(publicKey|secretKey):/,
 		);
-		expect(developerSource).not.toContain(
-			"response: { appId, publicKey: publicKeyRaw",
-		);
+		expect(developerSource).not.toContain("secretKey: live.secretKey");
 		expect(developerSource).toContain("readDeveloperCredentials");
 	});
 

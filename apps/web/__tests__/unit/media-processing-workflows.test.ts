@@ -499,6 +499,39 @@ describe("media processing workflows", () => {
 		expect(mocks.remove).not.toHaveBeenCalled();
 	});
 
+	it("retries Loom import setup when storage is briefly unavailable", async () => {
+		const driveUnavailable = {
+			_tag: "StorageError",
+			cause: Object.assign(new Error("Google Drive request failed: 503"), {
+				name: "GoogleDriveRequestError",
+				status: 503,
+			}),
+		};
+		mocks.put.mockReturnValueOnce(Effect.fail(driveUnavailable));
+		mocks.rows = [[video], [video], [pending], [], [metadata]];
+		await expect(importLoomVideoWorkflow(payload)).resolves.toMatchObject({
+			success: true,
+		});
+		expect(mocks.fetch.mock.calls.map(([url]) => url)).toEqual([
+			"https://www.loom.com/api/campaigns/sessions/loom-video/transcoded-url",
+			"https://worker.example.com/video/import",
+		]);
+	});
+
+	it("does not retry Loom import setup on a permanent storage error", async () => {
+		mocks.put.mockReturnValue(
+			Effect.fail(storageError(s3Error("AccessDenied", 403))),
+		);
+		mocks.rows = [[video], [video], [pending], [], [metadata]];
+		await expect(importLoomVideoWorkflow(payload)).rejects.toBeDefined();
+		expect(mocks.put).toHaveBeenCalledTimes(1);
+		expect(
+			mocks.fetch.mock.calls.some(([url]) =>
+				String(url).startsWith("https://worker.example.com/video/"),
+			),
+		).toBe(false);
+	});
+
 	describe("with the dedicated Loom importer", () => {
 		const importerUrl = "https://media.example.com/loom-importer";
 		const dispatchedBody = () => {
@@ -546,6 +579,22 @@ describe("media processing workflows", () => {
 			expect(body.sourcePresignedUrl).toBeUndefined();
 			expect(body.sourceUpload).toBeUndefined();
 			expect(body.importPriority).toBe("customer");
+		});
+
+		it("tells the importer how long Loom says the recording is", async () => {
+			mocks.loomSourceUrl = "https://luna.loom.com/id/x/playlist.m3u8";
+			mocks.rows = [[{ ...video, duration: 18 }], [], [metadata]];
+			mocks.sleep.mockImplementation(() => new Promise(() => undefined));
+			await importLoomVideoWorkflow(payload);
+			expect(dispatchedBody()?.expectedDurationSeconds).toBe(18);
+		});
+
+		it("leaves the length out when Loom did not report one", async () => {
+			mocks.loomSourceUrl = "https://luna.loom.com/id/x/playlist.m3u8";
+			mocks.rows = [[{ ...video, duration: null }], [], [metadata]];
+			mocks.sleep.mockImplementation(() => new Promise(() => undefined));
+			await importLoomVideoWorkflow(payload);
+			expect(dispatchedBody()).not.toHaveProperty("expectedDurationSeconds");
 		});
 
 		it("keeps operator redrives in the importer's bulk lane", async () => {
