@@ -61,10 +61,6 @@ const SpaceDialog = ({
 	const formRef = useRef<HTMLFormElement | null>(null);
 	const [spaceName, setSpaceName] = useState(space?.name || "");
 
-	useEffect(() => {
-		setSpaceName(space?.name || "");
-	}, [space]);
-
 	return (
 		<Dialog open={open} onOpenChange={(open) => !open && onClose()}>
 			<DialogContent className="p-0 w-[calc(100%-20px)] max-w-2xl rounded-xl border bg-gray-2 border-gray-4">
@@ -207,36 +203,46 @@ const SpaceForm: React.FC<NewSpaceFormProps> = (props) => {
 		mode: "onChange",
 	});
 
+	// Reading dirtyFields makes the form track them for keepDirtyValues.
+	void form.formState.dirtyFields;
+	const { onNameChange } = props;
+	useEffect(() => {
+		form.reset(
+			{ name: space?.name || "", members: space?.members || [] },
+			{ keepDirtyValues: true },
+		);
+		onNameChange?.(form.getValues("name"));
+	}, [space, form, onNameChange]);
+
 	const [selectedFile, setSelectedFile] = useState<File | null>();
 	const [isUploading, setIsUploading] = useState(false);
 	const { activeOrganization, user, setUpgradeModalOpen } =
 		useDashboardContext();
-	const [settings, setSettings] = useState<OrganizationSettings>({
+	// Only what was changed here is kept. Everything else follows the space, so
+	// saving does not undo what somebody else changed in the meantime.
+	const [editedSettings, setEditedSettings] =
+		useState<Partial<OrganizationSettings>>();
+	const [editedPassword, setEditedPassword] = useState<boolean>();
+	const [editedPublic, setEditedPublic] = useState<boolean>();
+	const settings: OrganizationSettings = {
 		...defaultSettings,
 		...space?.settings,
-	});
-	const [passwordEnabled, setPasswordEnabled] = useState(
-		Boolean(space?.hasPassword),
-	);
-	const [publicEnabled, setPublicEnabled] = useState(Boolean(space?.public));
+		...editedSettings,
+	};
+	const passwordEnabled = editedPassword ?? Boolean(space?.hasPassword);
+	const publicEnabled = editedPublic ?? Boolean(space?.public);
 	const [passwordValue, setPasswordValue] = useState("");
 	const iconInputId = useId();
 
 	const handleToggleSetting = (key: keyof OrganizationSettings) => {
-		setSettings((prev) => {
-			const nextValue = !prev[key];
-
-			if (key === "disableTranscript" && nextValue) {
-				return {
-					...prev,
-					[key]: nextValue,
-					disableSummary: true,
-					disableChapters: true,
-				};
-			}
-
-			return { ...prev, [key]: nextValue };
-		});
+		const nextValue = !settings[key];
+		setEditedSettings((prev) => ({
+			...prev,
+			[key]: nextValue,
+			...(key === "disableTranscript" && nextValue
+				? { disableSummary: true, disableChapters: true }
+				: {}),
+		}));
 	};
 
 	const handlePasswordToggle = (checked: boolean) => {
@@ -244,7 +250,7 @@ const SpaceForm: React.FC<NewSpaceFormProps> = (props) => {
 			setUpgradeModalOpen(true);
 			return;
 		}
-		setPasswordEnabled(checked);
+		setEditedPassword(checked);
 		if (!checked) {
 			setPasswordValue("");
 		}
@@ -458,7 +464,7 @@ const SpaceForm: React.FC<NewSpaceFormProps> = (props) => {
 							<PublicCollectionField
 								kind="space"
 								enabled={publicEnabled}
-								onChange={setPublicEnabled}
+								onChange={setEditedPublic}
 								isPro={Boolean(activeOrganization?.ownerIsPro)}
 								onUpgrade={() => setUpgradeModalOpen(true)}
 								collectionId={edit && space?.id ? space.id : undefined}
