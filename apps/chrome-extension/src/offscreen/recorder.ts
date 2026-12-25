@@ -99,7 +99,7 @@ type RecordingSession = Pick<StartRecordingRequest, "settings" | "auth"> & {
 type ActiveRecording = {
 	session: RecordingSession;
 	recorder: MediaRecorder;
-	stopPromise: Promise<void>;
+	stopPromise: Promise<Error | null>;
 	statusTimer: number | null;
 	spool: RecordingSpool;
 	upload: ReturnType<typeof createTakeUpload>;
@@ -1038,7 +1038,7 @@ const beginTake = (
 	const recording: ActiveRecording = {
 		session,
 		recorder,
-		stopPromise: Promise.resolve(),
+		stopPromise: Promise.resolve(null),
 		statusTimer: null,
 		spool,
 		upload: createTakeUpload(session, recorder, openUpload()),
@@ -1059,16 +1059,18 @@ const beginTake = (
 		memoryBackup: initialLocalRecordingState(),
 	};
 
-	recording.stopPromise = new Promise<void>((resolve, reject) => {
-		recorder.onstop = () => resolve();
-		recorder.onerror = () => reject(new Error("MediaRecorder failed"));
+	let recorderError: Error | null = null;
+	recording.stopPromise = new Promise<Error | null>((resolve) => {
+		// The recorder can deliver one last dataavailable event after an error.
+		recorder.onerror = () => {
+			recorderError = new Error("MediaRecorder failed");
+			window.setTimeout(() => resolve(recorderError), 5_000);
+		};
+		recorder.onstop = () => resolve(recorderError);
 	});
-	// A mid-recording recorder failure must stop the session right away;
-	// without this the rejection sits unhandled while the timer keeps
-	// ticking over a recorder that no longer produces chunks, and nothing
-	// surfaces until the user stops manually.
-	recording.stopPromise.catch(() => {
-		if (activeRecording !== recording || recording.finalizePromise) return;
+	void recording.stopPromise.then((error) => {
+		if (!error || activeRecording !== recording || recording.finalizePromise)
+			return;
 		status = {
 			phase: "error",
 			message: "Recording failed: the recorder stopped unexpectedly",
@@ -1482,9 +1484,10 @@ const rememberFailedRecording = async (
 
 const finalizeRecording = async (recording: ActiveRecording) => {
 	try {
-		await recording.stopPromise;
+		const recorderError = await recording.stopPromise;
 		await cleanupActiveRecording(recording);
 		await recording.chunkChain;
+		if (recorderError) throw recorderError;
 		if (recording.recordedBytes === 0) {
 			throw new Error("No recording data was captured");
 		}

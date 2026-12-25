@@ -52,7 +52,12 @@ class Stream {
 
 let onMessage: MessageListener;
 let capturedStream: Stream;
-let latestRecorder: { ondataavailable?: (event: { data: Blob }) => void };
+let latestRecorder: {
+	ondataavailable?: (event: { data: Blob }) => void;
+	onerror?: () => void;
+	onstop?: () => void;
+	state: string;
+};
 let speakerStreams: Stream[];
 let mixContextOptions: unknown[];
 let spool: Pick<
@@ -106,6 +111,7 @@ beforeEach(async () => {
 		class {
 			ondataavailable?: (event: { data: Blob }) => void;
 			onstop?: () => void;
+			onerror?: () => void;
 			state = "inactive";
 
 			static isTypeSupported() {
@@ -442,6 +448,72 @@ describe("streaming upload completion", () => {
 			expect(recovery.some((action) => action.kind === "cleanup")).toBe(false);
 		},
 	);
+
+	it("waits for the last local write before offering recovery after a recorder error", async () => {
+		const failures = () => recovery.filter(({ kind }) => kind === "failure");
+		let completeWrite = () => {};
+		const pendingWrite = new Promise<void>((resolve) => {
+			completeWrite = resolve;
+		});
+		vi.mocked(spool.appendChunk).mockReturnValueOnce(pendingWrite);
+
+		expect(
+			await start({ microphone: { enabled: false, deviceId: null } }),
+		).toMatchObject({ status: { phase: "recording" } });
+		latestRecorder.state = "inactive";
+		latestRecorder.onerror?.();
+		await vi.advanceTimersByTimeAsync(10);
+		latestRecorder.ondataavailable?.({ data: new Blob(["last"]) });
+		latestRecorder.onstop?.();
+		await vi.advanceTimersByTimeAsync(0);
+
+		try {
+			expect(spool.appendChunk).toHaveBeenCalledOnce();
+			expect(failures()).toEqual([]);
+		} finally {
+			completeWrite();
+			await vi.advanceTimersByTimeAsync(0);
+		}
+
+		expect(failures()).toMatchObject([
+			{
+				entry: {
+					sessionId: spool.sessionId,
+					videoId: "video-test",
+					totalBytes: 4,
+				},
+			},
+		]);
+		expect(await send({ type: "get-recording-status" })).toMatchObject({
+			status: { phase: "error", recoverable: true },
+		});
+	});
+
+	it("offers recovery when the recorder never reports a stop after an error", async () => {
+		const failures = () => recovery.filter(({ kind }) => kind === "failure");
+		expect(
+			await start({ microphone: { enabled: false, deviceId: null } }),
+		).toMatchObject({ status: { phase: "recording" } });
+		latestRecorder.ondataavailable?.({ data: new Blob(["saved"]) });
+		latestRecorder.state = "inactive";
+		latestRecorder.onerror?.();
+		await vi.advanceTimersByTimeAsync(4_999);
+		expect(failures()).toEqual([]);
+		await vi.advanceTimersByTimeAsync(10);
+
+		expect(failures()).toMatchObject([
+			{
+				entry: {
+					sessionId: spool.sessionId,
+					videoId: "video-test",
+					totalBytes: 5,
+				},
+			},
+		]);
+		expect(await send({ type: "get-recording-status" })).toMatchObject({
+			status: { phase: "error", recoverable: true },
+		});
+	});
 
 	it("refuses to complete an empty recording", async () => {
 		const { InstantRecordingUploader } = await import("@cap/recorder-core");
