@@ -8116,7 +8116,11 @@ const AgentManagementHandlersLive = HttpApiBuilder.group(
 						yield* requireUserConfirmedRequest(requestId);
 						const principal = yield* Agent.AgentPrincipal;
 						yield* requireScope(principal, "caps:write", requestId);
-						if (!/^[a-f0-9]{64}$/.test(payload.expectedRevision)) {
+						const importing = payload.expectedRevision === null;
+						if (
+							payload.expectedRevision !== null &&
+							!/^[a-f0-9]{64}$/.test(payload.expectedRevision)
+						) {
 							return yield* badRequest(
 								requestId,
 								"expectedRevision is invalid",
@@ -8130,11 +8134,12 @@ const AgentManagementHandlersLive = HttpApiBuilder.group(
 							);
 						}
 						const { video, cap } = yield* getViewableCap(path.id);
-						if (!cap.capabilities.editTranscript.allowed) {
-							return yield* capabilityFailure(
-								requestId,
-								cap.capabilities.editTranscript,
-							);
+						const access = cap.capabilities.editTranscript;
+						if (
+							!access.allowed &&
+							!(importing && access.reason === "NOT_READY")
+						) {
+							return yield* capabilityFailure(requestId, access);
 						}
 						const storage = yield* Storage;
 						const [bucket] = yield* storage.getAccessForVideo(video);
@@ -8155,7 +8160,10 @@ const AgentManagementHandlersLive = HttpApiBuilder.group(
 							),
 							execute: async (tx) => {
 								const [ownedVideo] = await tx
-									.select({ id: Db.videos.id })
+									.select({
+										id: Db.videos.id,
+										transcriptionStatus: Db.videos.transcriptionStatus,
+									})
 									.from(Db.videos)
 									.where(
 										and(
@@ -8166,16 +8174,38 @@ const AgentManagementHandlersLive = HttpApiBuilder.group(
 									.limit(1)
 									.for("update");
 								if (!ownedVideo) return { state: "not_found" };
+								if (
+									importing &&
+									ownedVideo.transcriptionStatus === "PROCESSING"
+								) {
+									return {
+										state: "conflict",
+										message: "A transcript is being generated for this Cap",
+									};
+								}
 								const object = await Effect.runPromise(
 									bucket.getObject(transcriptKey),
 								);
-								if (Option.isNone(object)) return { state: "not_found" };
-								const currentRevision = agentTranscriptRevision(object.value);
+								// A failed or replaced run can leave a file behind. Only a
+								// COMPLETE status makes it the transcript viewers see.
+								const currentRevision =
+									Option.isSome(object) &&
+									(!importing || ownedVideo.transcriptionStatus === "COMPLETE")
+										? agentTranscriptRevision(object.value)
+										: null;
+								if (currentRevision === null && !importing) {
+									return { state: "not_found" };
+								}
 								if (
 									currentRevision !== payload.expectedRevision &&
 									currentRevision !== desiredRevision
 								) {
-									return { state: "conflict" };
+									return {
+										state: "conflict",
+										...(importing
+											? { message: "This Cap already has a transcript" }
+											: {}),
+									};
 								}
 								if (currentRevision !== desiredRevision) {
 									await Effect.runPromise(
@@ -8187,7 +8217,10 @@ const AgentManagementHandlersLive = HttpApiBuilder.group(
 								const now = new Date();
 								await tx
 									.update(Db.videos)
-									.set({ updatedAt: now })
+									.set({
+										updatedAt: now,
+										...(importing ? { transcriptionStatus: "COMPLETE" } : {}),
+									})
 									.where(eq(Db.videos.id, path.id));
 								return {
 									state: "success",
