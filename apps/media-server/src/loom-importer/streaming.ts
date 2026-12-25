@@ -481,7 +481,9 @@ export async function prefetchMaterializedHls(
 			);
 	}
 	const listed = downloads
-		.filter((download) => !download.resource.attribute)
+		.filter(
+			(download) => !download.resource.attribute && !trimmed.has(download),
+		)
 		.map((download) => ({
 			path: download.path,
 			playlist: download.playlist,

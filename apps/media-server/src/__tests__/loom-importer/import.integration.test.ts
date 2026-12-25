@@ -410,6 +410,19 @@ describe("runLoomImport", () => {
 					],
 					join(root, "hls-gap-in-time"),
 				);
+		await cp(join(root, "hls-gap-in-time"), join(root, "hls-gap-and-tail"), {
+			recursive: true,
+		});
+		for (const variant of [0, 1, 2]) {
+			const playlist = join(root, "hls-gap-and-tail", `stream${variant}.m3u8`);
+			await writeFile(
+				playlist,
+				(await readFile(playlist, "utf8")).replace(
+					"#EXT-X-ENDLIST",
+					`#EXTINF:12.000000,\nstream${variant}-never-written.ts\n#EXT-X-ENDLIST`,
+				),
+			);
+		}
 		await cp(hls, join(root, "hls-holes"), { recursive: true });
 		await rm(join(root, "hls-holes", "stream2-001.ts"));
 		await rm(join(root, "hls-holes", "stream2-003.ts"));
@@ -1075,6 +1088,7 @@ describe("runLoomImport", () => {
 		for (const [source, lengths] of [
 			["hls-long-segment/master.m3u8", [undefined, 9, 60]],
 			["hls-gap-in-time/master.m3u8", [9]],
+			["hls-gap-and-tail/master.m3u8", [9]],
 			["single.mp4", [undefined, 9, 27]],
 		] as const)
 			for (const expectedDurationSeconds of lengths) {
