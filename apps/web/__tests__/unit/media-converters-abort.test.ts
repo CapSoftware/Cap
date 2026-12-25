@@ -1,5 +1,6 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
+import type { StreamTargetChunk } from "mediabunny";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
 	convertGifToMp4,
@@ -10,6 +11,7 @@ import {
 
 const state = vi.hoisted(() => ({
 	MatroskaInputFormat: class {},
+	stream: null as WritableStream<StreamTargetChunk> | null,
 	dispose: vi.fn(),
 	abortInAdd: null as AbortController | null,
 	cancelOutput: vi.fn().mockResolvedValue(undefined),
@@ -41,7 +43,11 @@ vi.mock("mediabunny", () => ({
 	MovOutputFormat: class {},
 	WebMOutputFormat: class {},
 	Mp4OutputFormat: class {},
-	StreamTarget: class {},
+	StreamTarget: class {
+		constructor(stream: WritableStream<StreamTargetChunk>) {
+			state.stream = stream;
+		}
+	},
 	Output: class {
 		target = { buffer: new ArrayBuffer(8) };
 		addVideoTrack() {}
@@ -64,6 +70,7 @@ vi.mock("mediabunny", () => ({
 
 beforeEach(() => {
 	state.abortInAdd = null;
+	state.stream = null;
 	state.dispose.mockClear();
 	state.cancelOutput.mockClear();
 	state.cancelConversion.mockClear();
@@ -79,6 +86,17 @@ afterEach(() => {
 	vi.unstubAllGlobals();
 	vi.restoreAllMocks();
 });
+
+async function writeWebm() {
+	const writer = state.stream?.getWriter();
+	if (!writer) throw new Error("Missing WebM stream");
+	await writer.write({
+		type: "write",
+		position: 0,
+		data: new Uint8Array([26]),
+	});
+	await writer.close();
+}
 
 describe("media-converters abort handling", () => {
 	it("encodes both tracks for an edited MP4", async () => {
@@ -219,7 +237,7 @@ describe("media-converters abort handling", () => {
 		state.conversionInit.mockResolvedValueOnce({
 			isValid: true,
 			discardedTracks: [],
-			execute: vi.fn(),
+			execute: writeWebm,
 		});
 		await convertMp4ToWebm(new Blob(["mp4"]), {
 			signal: new AbortController().signal,
@@ -258,7 +276,7 @@ describe("media-converters abort handling", () => {
 		state.conversionInit.mockResolvedValueOnce({
 			isValid: true,
 			discardedTracks: [],
-			execute: async () => {},
+			execute: writeWebm,
 		});
 		const out = await convertMp4ToWebm(
 			new Blob([new Uint8Array(source)], { type: "video/mp4" }),
@@ -275,6 +293,7 @@ describe("media-converters abort handling", () => {
 			}),
 		);
 		expect(out.type).toBe("video/webm");
+		expect(out.size).toBe(1);
 	});
 
 	it("honors the end when converting a trimmed MP4 to WebM", async () => {
@@ -283,7 +302,7 @@ describe("media-converters abort handling", () => {
 		state.conversionInit.mockResolvedValueOnce({
 			isValid: true,
 			discardedTracks: [],
-			execute: vi.fn(),
+			execute: writeWebm,
 		});
 		await convertMp4ToWebm(new Blob(["mp4"]), {
 			signal: new AbortController().signal,

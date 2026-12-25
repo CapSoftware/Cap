@@ -5,7 +5,7 @@ import type {
 } from "mediabunny";
 import { createAvcOptions } from "./avc-encoder";
 import { initVideoConversion } from "./last-picture";
-import { checkMp4, createMp4Output } from "./mp4-output";
+import { checkMp4, createMediaOutput } from "./mp4-output";
 import { getMp4Trim } from "./mp4-presentation";
 import { applyPlaybackColor } from "./playback-color";
 import { runMediaConversion } from "./run-media-conversion";
@@ -185,13 +185,16 @@ async function convertMp4(
 		formats: mediabunny.ALL_FORMATS,
 	});
 	const stream =
-		target === "mp4" ? createMp4Output(mediabunny.StreamTarget) : null;
+		target === "mov"
+			? null
+			: createMediaOutput(mediabunny.StreamTarget, target);
 	const output = new mediabunny.Output({
-		format: stream
-			? new mediabunny.Mp4OutputFormat({ fastStart: false })
-			: target === "webm"
-				? new mediabunny.WebMOutputFormat()
-				: new mediabunny.MovOutputFormat({ fastStart: "in-memory" }),
+		format:
+			target === "mp4"
+				? new mediabunny.Mp4OutputFormat({ fastStart: false })
+				: target === "webm"
+					? new mediabunny.WebMOutputFormat()
+					: new mediabunny.MovOutputFormat({ fastStart: "in-memory" }),
 		target: stream?.target ?? new mediabunny.BufferTarget(),
 	});
 
@@ -302,7 +305,7 @@ async function convertMp4(
 			);
 		}
 
-		if (trim || stream || target === "webm") {
+		if (trim || stream) {
 			await runMediaConversion(
 				conversion,
 				output,
@@ -323,16 +326,16 @@ async function convertMp4(
 		signal.throwIfAborted();
 
 		if (stream) {
-			const mp4 = stream.finish();
-			await checkMp4(input, mp4, { ...range, videoEnds }, signal);
-			signal.throwIfAborted();
-			return mp4;
+			const result = stream.finish();
+			if (target === "mp4") {
+				await checkMp4(input, result, { ...range, videoEnds }, signal);
+				signal.throwIfAborted();
+			}
+			return result;
 		}
 		if (!("buffer" in output.target) || !output.target.buffer)
-			throw new Error(`The ${target.toUpperCase()} file could not be created.`);
-		return new Blob([output.target.buffer], {
-			type: target === "mov" ? "video/quicktime" : "video/webm",
-		});
+			throw new Error("The MOV file could not be created.");
+		return new Blob([output.target.buffer], { type: "video/quicktime" });
 	} finally {
 		await avc.close();
 		signal.removeEventListener("abort", cancel);

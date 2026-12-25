@@ -12,7 +12,7 @@ import {
 	type StreamTargetChunk,
 } from "mediabunny";
 import { expect, it, vi } from "vitest";
-import { checkMp4, createMp4Output } from "@/lib/mp4-output";
+import { checkMp4, createMediaOutput } from "@/lib/mp4-output";
 
 async function checkResult(options: {
 	audio?: boolean;
@@ -116,7 +116,7 @@ it("allows sound to be absent if it starts after the cut", async () => {
 	});
 });
 
-it("rejects a short block before the last one", async () => {
+function captureStream(format: "mp4" | "webm") {
 	let stream: WritableStream<StreamTargetChunk> | undefined;
 	class Target extends StreamTarget {
 		constructor(sink: WritableStream<StreamTargetChunk>) {
@@ -124,12 +124,47 @@ it("rejects a short block before the last one", async () => {
 			stream = sink;
 		}
 	}
-	const output = createMp4Output(Target);
+	const output = createMediaOutput(Target, format);
 	if (!stream) throw new Error("Missing stream");
-	const writer = stream.getWriter();
+	return { writer: stream.getWriter(), finish: output.finish };
+}
+
+it("keeps WebM data when the muxer rewrites the start of a full block", async () => {
+	const { writer, finish } = captureStream("webm");
+	const block = new Uint8Array(4 * 1024 * 1024).fill(7);
+	await writer.write({ type: "write", position: 0, data: block });
+	await writer.write({
+		type: "write",
+		position: block.length,
+		data: new Uint8Array([8]),
+	});
+	await writer.write({ type: "write", position: 1, data: new Uint8Array([9]) });
+	await writer.close();
+	const file = finish();
+	expect(file.type).toBe("video/webm");
+	expect(file.size).toBe(block.length + 1);
+	expect(await file.slice(0, 3).bytes()).toEqual(new Uint8Array([7, 9, 7]));
+	expect(await file.slice(-2).bytes()).toEqual(new Uint8Array([7, 8]));
+});
+
+it("rejects a short block before the last one", async () => {
+	const { writer, finish } = captureStream("mp4");
 	for (const position of [0, 4 * 1024 * 1024]) {
 		await writer.write({ type: "write", position, data: new Uint8Array([1]) });
 	}
 	await writer.close();
-	expect(output.finish).toThrow("incomplete");
+	expect(finish).toThrow("incomplete");
+});
+
+it("refuses a WebM with a missing middle block", async () => {
+	const { writer, finish } = captureStream("webm");
+	const block = new Uint8Array(4 * 1024 * 1024);
+	await writer.write({ type: "write", position: 0, data: block });
+	await writer.write({
+		type: "write",
+		position: 2 * block.length,
+		data: new Uint8Array([1]),
+	});
+	await writer.close();
+	expect(finish).toThrow("The WebM is incomplete");
 });
