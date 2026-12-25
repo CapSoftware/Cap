@@ -96,6 +96,9 @@ const isRecordingStatus = (
 	status.phase === "paused" ||
 	status.phase === "uploading";
 
+const savedKey = (auth: unknown) =>
+	(auth as ExtensionAuth | undefined)?.authApiKey;
+
 const savedServer = (settings: unknown) =>
 	serverOrigin(
 		(settings as ExtensionSettings | undefined)?.apiBaseUrl ??
@@ -409,9 +412,9 @@ function App() {
 		};
 	}, []);
 
-	// The sign-in can change while the panel is open (a background refresh found
-	// the key rejected, or the Cap URL changed in Options); follow it, with the
-	// reason when it ended.
+	// The sign-in can change while the panel is open (a sign-in finished, a
+	// background refresh found the key rejected, or the Cap URL changed in
+	// Options); follow it, with the reason when it ended.
 	useEffect(() => {
 		const handleStorageChange = (
 			changes: Record<string, chrome.storage.StorageChange>,
@@ -420,12 +423,13 @@ function App() {
 			if (areaName !== "local") return;
 			const signIn = changes[AUTH_KEY];
 			const settingsChange = changes[SETTINGS_KEY];
-			const signedOut = !!signIn && signIn.newValue === undefined;
+			const signInChanged =
+				!!signIn && savedKey(signIn.oldValue) !== savedKey(signIn.newValue);
 			const serverChanged =
 				!!settingsChange &&
 				savedServer(settingsChange.oldValue) !==
 					savedServer(settingsChange.newValue);
-			if (!signedOut && !serverChanged) return;
+			if (!signInChanged && !serverChanged) return;
 			setAuth(null);
 			setBootstrap(null);
 			sendServiceWorkerMessage({ target: "service-worker", type: "bootstrap" })

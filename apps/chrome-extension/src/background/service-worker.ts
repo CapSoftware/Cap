@@ -1817,7 +1817,7 @@ const beginAuthFlow = async (settings: ExtensionSettings) => {
 			// The Cap URL can change while the sign-in window is open.
 			const { apiBaseUrl } = await loadSettings();
 			if (serverOrigin(apiBaseUrl) !== auth.apiBaseUrl) {
-				await revokeAuth(auth).catch(() => undefined);
+				void revokeAuth(auth).catch(() => undefined);
 				return;
 			}
 			const previousAuth = await queueAuthWrite(async () => {
