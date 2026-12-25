@@ -123,6 +123,7 @@ const postJson = async <TResponse>(
 	body: Record<string, unknown>,
 	api: RecorderApiOptions = {},
 	defaultTimeoutMs: number = DEFAULT_API_REQUEST_TIMEOUT_MS,
+	cancelSignal?: AbortSignal,
 ): Promise<TResponse> => {
 	const headers: Record<string, string> = {
 		"Content-Type": "application/json",
@@ -132,20 +133,44 @@ const postJson = async <TResponse>(
 		headers.Authorization = `Bearer ${api.authToken}`;
 	}
 
-	const response = await fetch(resolveApiUrl(url, api), {
-		method: "POST",
-		headers,
-		credentials: api.credentials ?? (api.authToken ? "omit" : "same-origin"),
-		body: JSON.stringify({ ...body, ...api.extraBody }),
-		signal: AbortSignal.timeout(api.requestTimeoutMs ?? defaultTimeoutMs),
-	});
-
-	if (!response.ok) {
-		const message = await response.text();
-		throw new HttpRequestError(url, response.status, message);
+	const timeout = AbortSignal.timeout(api.requestTimeoutMs ?? defaultTimeoutMs);
+	const request = cancelSignal ? new AbortController() : null;
+	const abortRequest = () => {
+		request?.abort(
+			cancelSignal?.aborted ? cancelSignal.reason : timeout.reason,
+		);
+	};
+	if (request && cancelSignal) {
+		if (cancelSignal.aborted) abortRequest();
+		else {
+			cancelSignal.addEventListener("abort", abortRequest, {
+				signal: request.signal,
+			});
+			timeout.addEventListener("abort", abortRequest, {
+				signal: request.signal,
+			});
+		}
 	}
 
-	return (await response.json()) as TResponse;
+	try {
+		const response = await fetch(resolveApiUrl(url, api), {
+			method: "POST",
+			headers,
+			credentials: api.credentials ?? (api.authToken ? "omit" : "same-origin"),
+			body: JSON.stringify({ ...body, ...api.extraBody }),
+			signal: request?.signal ?? timeout,
+		});
+
+		if (!response.ok) {
+			const message = await response.text();
+			throw new HttpRequestError(url, response.status, message);
+		}
+
+		return (await response.json()) as TResponse;
+	} finally {
+		cancelSignal?.removeEventListener("abort", abortRequest);
+		timeout.removeEventListener("abort", abortRequest);
+	}
 };
 
 const resolveApiUrl = (url: string, api: RecorderApiOptions) =>
@@ -199,6 +224,7 @@ const presignMultipartPart = async (
 	partNumber: number,
 	subpath: string,
 	api: RecorderApiOptions,
+	signal: AbortSignal,
 ): Promise<{ url: string; provider: "s3" | "googleDrive" }> => {
 	const result = await postJson<{
 		presignedUrl: string;
@@ -212,6 +238,8 @@ const presignMultipartPart = async (
 			subpath,
 		},
 		api,
+		DEFAULT_API_REQUEST_TIMEOUT_MS,
+		signal,
 	);
 
 	if (!result.presignedUrl) {
@@ -345,6 +373,7 @@ export class InstantRecordingUploader {
 	private finalTotalBytes: number | null = null;
 	private readonly chunkStates = new Map<number, ChunkUploadState>();
 	private readonly activeRequests = new Map<number, XMLHttpRequest>();
+	private readonly presignAbort = new AbortController();
 	private readonly retryTimeouts = new Set<number>();
 	private readonly retryWaiters = new Set<
 		(error: CancelledUploadError) => void
@@ -821,6 +850,7 @@ export class InstantRecordingUploader {
 			partNumber,
 			this.subpath,
 			this.api,
+			this.presignAbort.signal,
 		);
 
 		const etag = await this.uploadBlobWithProgress({
@@ -1084,6 +1114,7 @@ export class InstantRecordingUploader {
 		this.clearRetryTimeouts();
 		this.cancelPendingRetryWaiters();
 		this.clearStallTimeouts();
+		this.presignAbort.abort();
 		this.abortActiveRequests();
 		this.clearChunkStates();
 	}
