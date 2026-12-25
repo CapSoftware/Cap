@@ -21,7 +21,18 @@ unsafe extern "C" {
 /// thread first copies the frame into its own buffer with a hardware pixel
 /// transfer and releases this one before any Vision work: a slow
 /// segmentation can never read a slot the ring has already rewritten.
-pub struct SharedPixelBuffer(pub arc::R<cv::PixelBuf>);
+pub struct SharedPixelBuffer {
+    pub pixels: arc::R<cv::PixelBuf>,
+    pub immutable_export: bool,
+}
+
+impl SharedPixelBuffer {
+    fn repeats(&self, previous: &Self) -> bool {
+        self.immutable_export
+            && previous.immutable_export
+            && std::ptr::eq(self.pixels.as_ref(), previous.pixels.as_ref())
+    }
+}
 unsafe impl Send for SharedPixelBuffer {}
 
 pub type VisionMask<'a> = (&'a [u8], (u32, u32));
@@ -207,6 +218,7 @@ impl Session {
         self.request = Request::new();
         self.cleanup.previous.clear();
         self.repeat.mask_dimensions = None;
+        self.repeat.buffer = None;
     }
 
     fn segment(&mut self, job: &mut VisionJob) -> Result<(), String> {
@@ -217,7 +229,7 @@ impl Session {
         let input = match std::mem::replace(&mut job.input, VisionInput::None) {
             VisionInput::PixelBuffer(buffer) => {
                 let (width, height) =
-                    input_dimensions(buffer.0.width() as u32, buffer.0.height() as u32);
+                    input_dimensions(buffer.pixels.width() as u32, buffer.pixels.height() as u32);
                 let (width, height) = (width as usize, height as usize);
                 let transfer = match &mut self.transfer {
                     Some(transfer) => transfer,
@@ -238,14 +250,14 @@ impl Session {
                     self.repeat
                         .buffer
                         .as_ref()
-                        .is_some_and(|last| std::ptr::eq(last.0.as_ref(), buffer.0.as_ref()))
+                        .is_some_and(|last| buffer.repeats(last))
                 });
                 if repeated.is_none() {
                     transfer
-                        .transfer(&buffer.0, input)
+                        .transfer(&buffer.pixels, input)
                         .map_err(|error| format!("copy segmentation frame: {error:?}"))?;
                 }
-                from_buffer = Some(buffer);
+                from_buffer = buffer.immutable_export.then_some(buffer);
                 input.clone()
             }
             VisionInput::Pixels => {
@@ -655,7 +667,7 @@ impl VisionSegmenter {
 
     pub fn submit_pixel_buffer(&mut self, buffer: SharedPixelBuffer) -> anyhow::Result<()> {
         let mut job = self.take_idle()?;
-        job.dimensions = (buffer.0.width() as u32, buffer.0.height() as u32);
+        job.dimensions = (buffer.pixels.width() as u32, buffer.pixels.height() as u32);
         job.input = VisionInput::PixelBuffer(buffer);
         self.send(job)
     }
@@ -741,6 +753,23 @@ pub fn input_dimensions(width: u32, height: u32) -> (u32, u32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_export_frames_can_repeat_by_address() {
+        let pixels = create_input(16, 16).unwrap();
+        let live = SharedPixelBuffer {
+            pixels: pixels.clone(),
+            immutable_export: false,
+        };
+        let export = SharedPixelBuffer {
+            pixels,
+            immutable_export: true,
+        };
+        assert!(!live.repeats(&live));
+        assert!(!live.repeats(&export));
+        assert!(!export.repeats(&live));
+        assert!(export.repeats(&export));
+    }
 
     #[test]
     fn input_is_bounded_and_keeps_aspect() {
