@@ -1,11 +1,9 @@
 module.exports = (__app, _options) => {
 	// Function to generate color scales for Radix colors
-	function getColorScale(name, alpha = false) {
+	function getColorScale(name) {
 		const scale = {};
 		for (let i = 1; i <= 12; i++) {
 			scale[i] = `var(--${name}-${i})`;
-			// next line only needed if using alpha values
-			if (alpha) scale[`a${i}`] = `var(--${name}-a${i})`;
 		}
 
 		return scale;
@@ -73,7 +71,6 @@ module.exports = (__app, _options) => {
 				},
 				colors: {
 					gray: getColorScale("gray"),
-					"gray-a": getColorScale("gray-a", true),
 					blue: getColorScale("blue"),
 					border: "hsl(var(--border))",
 					input: "hsl(var(--input))",
@@ -84,23 +81,14 @@ module.exports = (__app, _options) => {
 						DEFAULT: "var(--primary)",
 						foreground: "hsl(var(--primary-foreground))",
 					},
-					"primary-2": "var(--primary-2)",
-					"primary-3": "var(--primary-3)",
 					secondary: {
 						DEFAULT: "var(--secondary)",
 						foreground: "var(--secondary-foreground)",
 					},
 					"secondary-2": "var(--secondary-2)",
 					"secondary-3": "var(--secondary-3)",
-					tertiary: "var(--tertiary)",
-					"tertiary-2": "var(--tertiary-2)",
-					"tertiary-3": "var(--tertiary-3)",
 					filler: "var(--filler)",
-					"filler-2": "var(--filler-2)",
 					"filler-3": "var(--filler-3)",
-					"filler-txt": "var(--filler-txt)",
-					"hover-1": "var(--hover-1)",
-					"hover-2": "var(--hover-2)",
 					destructive: {
 						DEFAULT: "hsl(var(--destructive))",
 						foreground: "hsl(var(--destructive-foreground))",
@@ -135,10 +123,6 @@ module.exports = (__app, _options) => {
 						20: "rgba(255,255,255,0.2)",
 						40: "rgba(255,255,255,0.4)",
 					},
-					"blue-transparent": {
-						10: "rgba(34,64,122,0.1)",
-						20: "rgba(34,64,122,0.2)",
-					},
 					red: {
 						50: "#FFEBEE",
 						100: "#FFADBB",
@@ -150,25 +134,7 @@ module.exports = (__app, _options) => {
 						20: "rgba(255,71,102,0.2)",
 					},
 				},
-				backgroundImage: {
-					"gradient-radial": "radial-gradient(var(--tw-gradient-stops))",
-					"gradient-conic":
-						"conic-gradient(from 180deg at 50% 50%, var(--tw-gradient-stops))",
-				},
-				fontFamily: {
-					primary: ["var(--font-sf-pro-display)", "sans-serif"],
-				},
 				keyframes: {
-					flyEmoji: {
-						"0%": {
-							transform: "translateY(0) scale(1)",
-							opacity: "0.7",
-						},
-						"100%": {
-							transform: "translateY(-150px) scale(2.5)",
-							opacity: "0",
-						},
-					},
 					// Prefixed on purpose. goober (the CSS-in-JS runtime behind
 					// react-hot-toast) injects its own `@keyframes fadeIn` with a
 					// 10px translateY in it, from a <style> tag appended to head
@@ -229,7 +195,6 @@ module.exports = (__app, _options) => {
 					},
 				},
 				animation: {
-					flyEmoji: "flyEmoji 1.5s forwards",
 					fadeIn: "capFadeIn 200ms ease-out",
 					fadeOut: "capFadeOut 150ms ease-in",
 					"bf-draw":

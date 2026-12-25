@@ -145,7 +145,16 @@ it.each([
 		);
 		vi.spyOn(HTMLMediaElement.prototype, "src", "set").mockImplementation(
 			function (this: HTMLMediaElement) {
-				queueMicrotask(() => this.dispatchEvent(new Event("loadedmetadata")));
+				queueMicrotask(() => {
+					this.dispatchEvent(new Event("loadedmetadata"));
+					queueMicrotask(() => {
+						Object.defineProperty(this, "readyState", {
+							configurable: true,
+							value: 2,
+						});
+						this.dispatchEvent(new Event("loadeddata"));
+					});
+				});
 			},
 		);
 		vi.spyOn(

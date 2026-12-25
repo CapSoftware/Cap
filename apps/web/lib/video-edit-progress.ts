@@ -6,6 +6,7 @@ import {
 	getEditProcessingState,
 	matchesEditOperation,
 } from "./video-edit-operation";
+import { isEditSourceKey } from "./video-edit-processing";
 
 interface EditProgress {
 	videoId: string;
@@ -44,8 +45,11 @@ export async function applyEditProgress(
 					.for("update");
 				if (
 					!currentUpload ||
-					currentUpload.rawFileKey ===
-						`${video.ownerId}/${video.id}/source/original.mp4`
+					isEditSourceKey({
+						ownerId: video.ownerId,
+						videoId: video.id,
+						rawFileKey: currentUpload.rawFileKey,
+					})
 				)
 					return true;
 			}

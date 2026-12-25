@@ -68,6 +68,7 @@ const initial: RecorderOptions = {
 let root: Root;
 let container: HTMLDivElement;
 let tracks: Track[];
+let failPart: boolean;
 let now: number;
 let intervals: Map<number, () => void>;
 const render = async (options = initial) => {
@@ -78,6 +79,7 @@ beforeEach(() => {
 	current = undefined;
 	tracks = [];
 	now = 1000;
+	failPart = false;
 	intervals = new Map();
 	let nextInterval = 0;
 	vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
@@ -102,6 +104,8 @@ beforeEach(() => {
 	});
 	createUpload.mockClear();
 	vi.stubGlobal("fetch", async (url: string) => {
+		if (failPart && url === "https://storage.test/part")
+			return new Response(null, { status: 500 });
 		if (url.endsWith("/initiate")) return Response.json({ uploadId: "upload" });
 		if (url.endsWith("/presign-part"))
 			return Response.json({
@@ -165,6 +169,45 @@ describe("SDK React recorder ownership", () => {
 		expect(value().phase).toBe("idle");
 		expect(value().videoId).toBeNull();
 		expect(value().durationMs).toBe(0);
+	});
+
+	it("clears the previous result when the next recording asks for permission", async () => {
+		await render();
+		await start();
+		await act(async () => {
+			await value().stop();
+		});
+		expect(value().phase).toBe("complete");
+		expect(value().videoId).toBe("first-video");
+		expect(value().durationMs).toBe(2000);
+		await start();
+		expect(value().phase).toBe("recording");
+		expect(value().videoId).toBeNull();
+		expect(value().durationMs).toBe(0);
+		now = 4500;
+		await act(async () => {
+			for (const interval of intervals.values()) interval();
+		});
+		expect(value().durationMs).toBe(1500);
+	});
+
+	it("does not publish the video id of a failed part", async () => {
+		await render();
+		await start();
+		failPart = true;
+		await act(async () => {
+			await expect(value().stop()).rejects.toThrow("Failed to upload part 1");
+		});
+		expect(value().phase).toBe("error");
+		expect(value().videoId).toBeNull();
+		failPart = false;
+		await act(async () => value().start());
+		expect(value().durationMs).toBe(0);
+		expect(value().videoId).toBeNull();
+		await act(async () => {
+			await value().stop();
+		});
+		expect(value().videoId).toBe("first-video");
 	});
 
 	it("retains the same capture across equivalent rerenders and limit-only changes", async () => {

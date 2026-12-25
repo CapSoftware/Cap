@@ -1,6 +1,6 @@
 export function waitForVideoEvent(
 	video: HTMLVideoElement,
-	event: "loadedmetadata" | "seeked",
+	event: "loadedmetadata" | "loadeddata" | "seeked",
 	start: () => void,
 ) {
 	return new Promise<void>((resolve, reject) => {
@@ -22,6 +22,13 @@ export function waitForVideoEvent(
 		video.addEventListener("error", onError);
 		try {
 			start();
+			if (
+				event === "seeked" &&
+				!video.seeking &&
+				video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA
+			) {
+				onReady();
+			}
 		} catch (error) {
 			cleanup();
 			reject(error);
