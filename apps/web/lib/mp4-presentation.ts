@@ -156,9 +156,8 @@ export async function getMp4Trim(
 		end = Math.max(end, Math.min(visible, finish));
 		if (
 			picture &&
-			last.duration > 0 &&
 			last.timestamp >= visible - 0.001 &&
-			finish > visible + 0.001
+			finish > visible + 0.002
 		)
 			cutEnd = Math.min(cutEnd, visible, last.timestamp);
 		if (!picture && finish > visible + 0.1) cutEnd = Math.min(cutEnd, visible);

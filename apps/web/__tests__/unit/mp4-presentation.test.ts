@@ -189,9 +189,22 @@ describe("MP4 presentation", () => {
 		expect(await trim(track(7, 0, 2.067, "video", 0.1))).toBeUndefined();
 	});
 
-	it("ignores a zero-length picture at the written end", async () => {
-		expect(await trim(track(7, 0, 2, "video", 0))).toBeUndefined();
-	});
+	it.each([2.067, 9])(
+		"trims earlier hidden pictures when the last packet at %s has no duration",
+		async (timestamp) => {
+			expect(await trim(track(7, 0, timestamp, "video", 0))).toEqual({
+				start: 0,
+				end: 2,
+			});
+		},
+	);
+
+	it.each([2, 2.0016])(
+		"ignores an empty last picture at %s within movie clock rounding",
+		async (timestamp) => {
+			expect(await trim(track(7, 0, timestamp, "video", 0))).toBeUndefined();
+		},
+	);
 
 	it("omits the last reference picture when the written end rounds up", async () => {
 		const clip = movie([2501, 0]);
