@@ -119,8 +119,9 @@ export const SharingDialog: React.FC<SharingDialogProps> = ({
 	const [publicToggle, setPublicToggle] = useState(isPublic);
 	const [initialPublicState, setInitialPublicState] = useState(isPublic);
 	const [linkAnyone, setLinkAnyone] = useState(linkOpenToAnyone);
+	const [initialLinkAnyone, setInitialLinkAnyone] = useState(linkOpenToAnyone);
 	const linkAccessChanged =
-		publicToggle && canOverrideLink && linkAnyone !== linkOpenToAnyone;
+		publicToggle && canOverrideLink && linkAnyone !== initialLinkAnyone;
 	const linkRestricted =
 		Boolean(allowedEmailDomain?.trim()) && !(canOverrideLink && linkAnyone);
 	const [passwordEnabled, setPasswordEnabled] = useState(hasPassword);
@@ -192,29 +193,49 @@ export const SharingDialog: React.FC<SharingDialogProps> = ({
 			spaceIds: Space.SpaceIdOrOrganisationId[];
 			public: boolean;
 		}) => {
-			const result = await shareCap({
-				capId,
-				spaceIds,
-				public: isPublic,
-				...(linkAccessChanged
-					? { linkAccess: linkAnyone ? "anyone" : "restricted" }
-					: {}),
-			});
-
-			if (!result.success) {
-				throw new Error(result.error || "Failed to update sharing settings");
-			}
-
-			if (passwordEnabled && passwordValue.trim()) {
+			const savePassword = passwordEnabled && passwordValue.trim().length > 0;
+			if (savePassword) {
 				const pwResult = await setVideoPassword(capId, passwordValue);
 				if (!pwResult.success) {
 					throw new Error(pwResult.error || "Failed to set password");
 				}
-			} else if (!passwordEnabled && initialPasswordEnabled) {
-				const pwResult = await removeVideoPassword(capId);
-				if (!pwResult.success) {
-					throw new Error(pwResult.error || "Failed to remove password");
+			}
+
+			let sharingSaved = false;
+			try {
+				const result = await shareCap({
+					capId,
+					spaceIds,
+					public: isPublic,
+					...(linkAccessChanged
+						? { linkAccess: linkAnyone ? "anyone" : "restricted" }
+						: {}),
+				});
+
+				if (!result.success) {
+					throw new Error(result.error || "Failed to update sharing settings");
 				}
+
+				sharingSaved = true;
+				if (!passwordEnabled && initialPasswordEnabled) {
+					const pwResult = await removeVideoPassword(capId);
+					if (!pwResult.success) {
+						throw new Error(pwResult.error || "Failed to remove password");
+					}
+				}
+			} catch (error) {
+				if (savePassword) {
+					setInitialPasswordEnabled(true);
+					setPasswordValue((value) => (value === passwordValue ? "" : value));
+					onPasswordUpdated?.(true);
+				}
+				if (sharingSaved) {
+					setInitialSelectedSpaces(new Set(spaceIds));
+					setInitialPublicState(isPublic);
+					setInitialLinkAnyone(isPublic && linkAnyone);
+					onSharingUpdated(spaceIds);
+				}
+				throw error;
 			}
 		},
 		onSuccess: () => {
@@ -345,6 +366,7 @@ export const SharingDialog: React.FC<SharingDialogProps> = ({
 			setPublicToggle(isPublic);
 			setInitialPublicState(isPublic);
 			setLinkAnyone(linkOpenToAnyone);
+			setInitialLinkAnyone(linkOpenToAnyone);
 			setPasswordEnabled(hasPassword);
 			setPasswordValue("");
 			setInitialPasswordEnabled(hasPassword);
