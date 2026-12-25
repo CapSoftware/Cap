@@ -33,7 +33,7 @@ export function formatToWebVTT(result: AssemblyAIResult): string {
 	}
 
 	let group: string[] = [];
-	let start = formatTimestamp(words[0]?.start ?? 0);
+	let groupStart = words[0]?.start ?? 0;
 	let groupEnd = 0;
 
 	for (let i = 0; i < words.length; i++) {
@@ -45,17 +45,21 @@ export function formatToWebVTT(result: AssemblyAIResult): string {
 
 		const nextWord = words[i + 1];
 		const shouldBreak =
-			/[,.!?;:]$/.test(word.text) ||
 			!nextWord ||
-			nextWord.start - groupEnd > 500 ||
-			group.length === 8;
+			(nextWord.start > groupStart &&
+				(/[,.!?;:]$/.test(word.text) ||
+					nextWord.start - groupEnd > 500 ||
+					group.length >= 8));
 
 		if (shouldBreak) {
-			const end = formatTimestamp(groupEnd);
+			const start = formatTimestamp(groupStart);
+			const end = formatTimestamp(
+				Math.min(groupEnd, nextWord?.start ?? groupEnd),
+			);
 			output += `${captionIndex}\n${start} --> ${end}\n${group.join(" ")}\n\n`;
 			captionIndex++;
 			group = [];
-			start = nextWord ? formatTimestamp(nextWord.start) : start;
+			groupStart = nextWord?.start ?? groupStart;
 			groupEnd = 0;
 		}
 	}

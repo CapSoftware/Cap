@@ -76,6 +76,35 @@ describe("formatToWebVTT", () => {
 		expect(vtt).toContain("00:00:02.500 --> 00:00:03.200\nAgreed OK");
 	});
 
+	it("ends a cue when the next one starts so it cannot reappear", () => {
+		const vtt = formatToWebVTT({
+			words: [
+				{ text: "Tomorrow", start: 400, end: 2300 },
+				{ text: "Yes.", start: 500, end: 900 },
+				{ text: "Short.", start: 1000, end: 1400 },
+			],
+		});
+
+		expect(vtt).toBe(
+			"WEBVTT\n\n" +
+				"1\n00:00:00.400 --> 00:00:01.000\nTomorrow Yes.\n\n" +
+				"2\n00:00:01.000 --> 00:00:01.400\nShort.\n\n",
+		);
+	});
+
+	it("keeps words that start together in one visible cue", () => {
+		const vtt = formatToWebVTT({
+			words: [
+				{ text: "Yes.", start: 1000, end: 1800 },
+				{ text: "No.", start: 1000, end: 1300 },
+				{ text: "Maybe.", start: 2000, end: 2400 },
+			],
+		});
+
+		expect(vtt).toContain("00:00:01.000 --> 00:00:01.800\nYes. No.");
+		expect(vtt).toContain("00:00:02.000 --> 00:00:02.400\nMaybe.");
+	});
+
 	it("generates valid WebVTT header", () => {
 		expect(formatToWebVTT({ words: [] })).toBe("WEBVTT\n\n");
 	});
