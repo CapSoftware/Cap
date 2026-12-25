@@ -373,6 +373,25 @@ describe("edit transcript", () => {
 });
 
 describe("remapEditTranscriptThroughSpec", () => {
+	it("keeps a nested word when the longer word is cut", () => {
+		const transcript = createEditTranscript(
+			{
+				words: [
+					{ text: "Tomorrow", start: 1000, end: 1900, speaker: "A" },
+					{ text: "Yes", start: 1100, end: 1300, speaker: "B" },
+				],
+			},
+			3000,
+		);
+		const spec = editSpec(3, [{ start: 0, end: 1.35 }]);
+
+		const ids = getDeletedTranscriptWordIds(transcript.words, spec.keepRanges);
+		expect(ids).toEqual(new Set(["word-0-1000-1900"]));
+		expect(remapEditTranscriptThroughSpec(transcript, spec).words).toEqual([
+			transcript.words[1],
+		]);
+	});
+
 	it("leaves word timing untouched for an identity spec", () => {
 		const transcript = createEditTranscript(assemblyAIEditResponse, 4_000);
 		const remapped = remapEditTranscriptThroughSpec(
