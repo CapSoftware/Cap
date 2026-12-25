@@ -8,8 +8,10 @@ import {
 	rememberMicrophoneSelection,
 	rememberRecordingMode,
 } from "../shared/preferences";
+import { enablePrimaryAction } from "../shared/primary-action";
 import { sendServiceWorkerMessage } from "../shared/runtime";
 import {
+	AUTH_KEY,
 	defaultSettings,
 	FAILED_RECORDINGS_KEY,
 	loadAuth,
@@ -20,7 +22,6 @@ import {
 	MEDIA_ACCESS_KEY,
 	type MediaAccessState,
 	SETTINGS_KEY,
-	saveSettings,
 	updateMediaAccessState,
 } from "../shared/storage";
 import type {
@@ -133,7 +134,7 @@ function App() {
 		settingsRef.current = next;
 		setSettings(next);
 		setMode(next.capture.recordingMode);
-		await saveSettings(next);
+
 		await sendServiceWorkerMessage({
 			target: "service-worker",
 			type: "settings-updated",
@@ -264,7 +265,12 @@ function App() {
 	useEffect(() => {
 		if (!IS_EMBEDDED) return;
 		const handleKeyDown = (event: KeyboardEvent) => {
-			if (event.key === "Escape") postPanelMessage({ type: "dismiss" });
+			if (
+				event.key === "Escape" &&
+				!event.defaultPrevented &&
+				!document.querySelector("[role=listbox]")
+			)
+				postPanelMessage({ type: "dismiss" });
 		};
 		window.addEventListener("keydown", handleKeyDown);
 		return () => window.removeEventListener("keydown", handleKeyDown);
@@ -371,10 +377,15 @@ function App() {
 	// here instead of only from the options page.
 	useEffect(() => {
 		let disposed = false;
+		let latestRead = 0;
+		let shownRead = 0;
 		const refreshFailedRecordings = () => {
+			const read = ++latestRead;
 			loadFailedRecordings()
 				.then((entries) => {
-					if (!disposed) setFailedRecordingsCount(entries.length);
+					if (disposed || read < shownRead) return;
+					shownRead = read;
+					setFailedRecordingsCount(entries.length);
 				})
 				.catch(() => undefined);
 		};
@@ -388,11 +399,31 @@ function App() {
 		};
 
 		refreshFailedRecordings();
+		void sendServiceWorkerMessage({
+			target: "service-worker",
+			type: "refresh-recovery",
+		}).catch(() => undefined);
 		chrome.storage.onChanged.addListener(handleStorageChange);
 		return () => {
 			disposed = true;
 			chrome.storage.onChanged.removeListener(handleStorageChange);
 		};
+	}, []);
+
+	useEffect(() => {
+		const handleStorageChange = (
+			changes: Record<string, chrome.storage.StorageChange>,
+			areaName: string,
+		) => {
+			const change = changes[AUTH_KEY];
+			if (areaName !== "local" || !change) return;
+			setAuth(null);
+			setBootstrap(null);
+			setError(null);
+			setAuthPending(true);
+		};
+		chrome.storage.onChanged.addListener(handleStorageChange);
+		return () => chrome.storage.onChanged.removeListener(handleStorageChange);
 	}, []);
 
 	useEffect(() => {
@@ -418,10 +449,11 @@ function App() {
 
 	useEffect(() => {
 		if (!authPending || auth) return;
-		const interval = window.setInterval(() => {
+		let disposed = false;
+		const refresh = () => {
 			sendServiceWorkerMessage({ target: "service-worker", type: "bootstrap" })
 				.then((response) => {
-					if (!response.ok) return;
+					if (disposed || !response.ok) return;
 					setAuth(response.auth ?? null);
 					setAuthPending(Boolean(response.authPending && !response.auth));
 					setBootstrap(response.bootstrap ?? null);
@@ -435,8 +467,13 @@ function App() {
 					if (response.status) setStatus(response.status);
 				})
 				.catch(() => undefined);
-		}, 1000);
-		return () => window.clearInterval(interval);
+		};
+		refresh();
+		const interval = window.setInterval(refresh, 1000);
+		return () => {
+			disposed = true;
+			window.clearInterval(interval);
+		};
 	}, [authPending, auth, applySettings]);
 
 	useEffect(() => {
@@ -714,10 +751,11 @@ function App() {
 							<div className="cap-fade-up">
 								<RecordingBar
 									status={recordingBarStatus}
-									hasAudioTrack={settings.microphone.enabled}
+									hasAudioTrack={recordingBarStatus.microphone === "live"}
 									disabled={busy}
 									onStop={() => void stop()}
 									onPauseResume={() => void pauseOrResume()}
+									onStatus={setStatus}
 								/>
 							</div>
 						)}
@@ -768,4 +806,5 @@ function App() {
 	);
 }
 
+enablePrimaryAction();
 createRoot(document.getElementById("root") as HTMLElement).render(<App />);
