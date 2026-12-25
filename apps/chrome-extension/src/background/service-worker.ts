@@ -28,7 +28,7 @@ import {
 	loadSettings,
 	loadSharedRecordingState,
 	loadSharedUiState,
-	loadUploadProgressTabId,
+	loadUploadProgressTab,
 	loadWebcamPreviewDismissed,
 	registerOverlayToken,
 	saveAuth,
@@ -37,8 +37,9 @@ import {
 	savePendingAuth,
 	saveSettings,
 	saveSharedRecordingState,
-	saveUploadProgressTabId,
+	saveUploadProgressTab,
 	saveWebcamPreviewDismissed,
+	type UploadProgressTab,
 	updateSharedUiState,
 } from "../shared/storage";
 import type {
@@ -86,7 +87,7 @@ let mediaPermissionsCache: MediaPermissionSnapshot = {
 	microphone: "unknown",
 };
 let recoveryVideoId: string | undefined;
-let uploadProgressTabId: number | null = null;
+let uploadProgressTab: UploadProgressTab | null = null;
 let activePreviewTabId: number | null = null;
 let pendingPreviewTabId: number | null = null;
 let offscreenDocumentCreation: Promise<void> | null = null;
@@ -1075,22 +1076,23 @@ const getUploadProgressUrl = (videoId: string) => {
 	return url.toString();
 };
 
-// Module state dies whenever the MV3 service worker is recycled, so the
-// uploading-tab id is mirrored into session storage; a restarted worker
-// rehydrates it before deciding to open another tab.
-const setUploadProgressTabId = (tabId: number | null) => {
-	uploadProgressTabId = tabId;
-	void saveUploadProgressTabId(tabId).catch(() => undefined);
+// Keep the video id even after the tab closes. A delayed save must not
+// reopen a tab the user closed or navigated away from, even across worker restarts.
+const setUploadProgressTab = (tab: UploadProgressTab | null) => {
+	uploadProgressTab = tab;
+	void saveUploadProgressTab(tab).catch(() => undefined);
 };
 
+const getUploadProgressTab = async () =>
+	uploadProgressTab ?? (await loadUploadProgressTab().catch(() => null));
+
 const getUploadProgressTabId = async (videoId: string) => {
-	const id =
-		uploadProgressTabId ?? (await loadUploadProgressTabId().catch(() => null));
-	if (id === null) return null;
-	const tab = await getTab(id).catch(() => null);
+	const progress = await getUploadProgressTab();
+	if (progress?.videoId !== videoId) return null;
+	const tab = await getTab(progress.tabId).catch(() => null);
 	if ((tab?.pendingUrl || tab?.url) !== getUploadProgressUrl(videoId))
 		return null;
-	return id;
+	return progress.tabId;
 };
 
 const openRecordingDestinationInner = async (status: RecordingStatus) => {
@@ -1104,11 +1106,12 @@ const openRecordingDestinationInner = async (status: RecordingStatus) => {
 		!status.videoId
 	)
 		return;
-	if ((await getUploadProgressTabId(status.videoId)) !== null) return;
+	if ((await getUploadProgressTab())?.videoId === status.videoId) return;
 	if (status.phase === "error" && status.videoId !== recoveryVideoId) return;
 	const url = getUploadProgressUrl(status.videoId);
 	const tab = await createTab(url);
-	setUploadProgressTabId(tab.id ?? null);
+	if (tab.id !== undefined)
+		setUploadProgressTab({ tabId: tab.id, videoId: status.videoId });
 };
 
 // Serialised: concurrent callers (the free-plan auto-stop tick re-sends
@@ -2227,7 +2230,7 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
 			if (!message.status.videoId) return;
 			const tabId = await getUploadProgressTabId(message.status.videoId);
 			if (tabId === null) return;
-			setUploadProgressTabId(null);
+			setUploadProgressTab(null);
 			await updateTab(tabId, message.status.shareUrl);
 		})()
 			.then(() => sendResponse({ ok: true }))
@@ -2297,16 +2300,6 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
 });
 
 chrome.tabs.onRemoved.addListener((tabId) => {
-	if (uploadProgressTabId === tabId) {
-		setUploadProgressTabId(null);
-	} else if (uploadProgressTabId === null) {
-		// A restarted worker may only hold the id in session storage.
-		void loadUploadProgressTabId()
-			.then((persisted) =>
-				persisted === tabId ? saveUploadProgressTabId(null) : undefined,
-			)
-			.catch(() => undefined);
-	}
 	if (activePreviewTabId === tabId) {
 		activePreviewTabId = null;
 	}

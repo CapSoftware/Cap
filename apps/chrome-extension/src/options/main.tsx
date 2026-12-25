@@ -3,7 +3,7 @@ import {
 	listRecordingSpoolSessions,
 	recoverRecordingSpoolSession,
 } from "@cap/recorder-core";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { CapBrand, DoodleBoilFilter } from "../shared/cap-brand";
 import { formatRecordedDuration } from "../shared/format-duration";
@@ -117,19 +117,22 @@ function RecoveredRecordingsSection() {
 	const [retryingSession, setRetryingSession] = useState<string | null>(null);
 	const [notice, setNotice] = useState<RecoveryNotice | null>(null);
 
+	const latestRead = useRef(0);
 	const refresh = useCallback(() => {
+		const read = ++latestRead.current;
 		loadRecoveredRecordings()
-			.then(setEntries)
-			.catch(() => setEntries([]));
+			.then((rows) => {
+				if (read === latestRead.current) setEntries(rows);
+			})
+			.catch(() => undefined);
 	}, []);
 
 	useEffect(() => {
+		refresh();
 		void sendServiceWorkerMessage({
 			target: "service-worker",
 			type: "refresh-recovery",
-		})
-			.catch(() => undefined)
-			.then(refresh);
+		}).catch(() => undefined);
 		const handleStorageChange = (
 			changes: Record<string, chrome.storage.StorageChange>,
 			areaName: string,

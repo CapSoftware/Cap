@@ -393,12 +393,11 @@ function App() {
 			refreshFailedRecordings();
 		};
 
+		refreshFailedRecordings();
 		void sendServiceWorkerMessage({
 			target: "service-worker",
 			type: "refresh-recovery",
-		})
-			.catch(() => undefined)
-			.then(refreshFailedRecordings);
+		}).catch(() => undefined);
 		chrome.storage.onChanged.addListener(handleStorageChange);
 		return () => {
 			disposed = true;

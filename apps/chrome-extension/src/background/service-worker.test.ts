@@ -209,6 +209,59 @@ describe("signed-in requests", () => {
 		vi.stubGlobal("fetch", requests);
 	});
 
+	it("keeps the upload tab when another start is refused", async () => {
+		requests.mockImplementation(async () => Response.json(oldBootstrap));
+		offscreenPresent = true;
+		stored[SETTINGS_KEY] = {
+			...defaultSettings,
+			microphoneWarning: { enabled: false },
+		};
+		const videoId = failedStatus.videoId;
+		const shareUrl = "https://example.test/share/previous";
+		stored["cap-extension-upload-progress-tab"] = { tabId: 99, videoId };
+		Object.assign(chrome.tabs, {
+			get: (id: number, callback: (tab: object) => void) =>
+				callback({
+					id,
+					url: chrome.runtime.getURL("uploading.html?videoId=previous"),
+				}),
+		});
+		sendRuntimeMessage.mockImplementation((_message, reply) =>
+			reply({ ok: false, error: "Recording is already active" }),
+		);
+		const started = await new Promise<ServiceWorkerResponse>((resolve) =>
+			onMessage(
+				{
+					target: "service-worker",
+					type: "start-recording",
+					mode: "fullscreen",
+				},
+				{},
+				resolve,
+			),
+		);
+		expect(started).toMatchObject({
+			ok: false,
+			error: "Recording is already active",
+		});
+		await new Promise<void>((resolve) =>
+			onMessage(
+				{
+					target: "recording-status",
+					type: "recording-status-changed",
+					status: { phase: "completed", videoId, shareUrl },
+				},
+				{},
+				() => resolve(),
+			),
+		);
+		expect(tabsApi.update).toHaveBeenCalledWith(
+			99,
+			{ url: shareUrl, active: true },
+			expect.any(Function),
+		);
+	});
+
 	it("asks before recording when the selected microphone cannot be opened", async () => {
 		requests.mockImplementation(async () => Response.json(oldBootstrap));
 		await showFailedRecording();
@@ -431,6 +484,31 @@ describe("recording status synchronization", () => {
 			status: { ...failedStatus, recoverable: true },
 		});
 	});
+	it("keeps a closed progress tab closed after a late save", async () => {
+		stored["cap-extension-upload-progress-tab"] = {
+			tabId: 99,
+			videoId: failedStatus.videoId,
+		};
+		await showFailedRecording();
+		lateSave();
+		await new Promise<void>((resolve) =>
+			onMessage(
+				{
+					target: "recording-status",
+					type: "recording-status-changed",
+					openRecovery: true,
+					status: { ...failedStatus, recoverable: true },
+				},
+				{},
+				() => resolve(),
+			),
+		);
+		expect(stored[RECORDING_STATE_KEY]).toMatchObject({
+			status: { ...failedStatus, recoverable: true },
+		});
+		expect(tabsApi.create).not.toHaveBeenCalled();
+	});
+
 	it("ignores a late save while the offscreen error is being dismissed", async () => {
 		await showFailedRecording();
 		offscreenPresent = true;
