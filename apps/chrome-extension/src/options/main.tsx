@@ -333,15 +333,18 @@ function RecoveredRecordingsSection() {
 const DoodleCheckbox = ({
 	label,
 	checked,
+	disabled,
 	onChange,
 }: {
 	label: string;
 	checked: boolean;
+	disabled: boolean;
 	onChange: (checked: boolean) => void;
 }) => (
 	<label className="doodle-check">
 		<input
 			type="checkbox"
+			disabled={disabled}
 			checked={checked}
 			onChange={(event) => onChange(event.currentTarget.checked)}
 		/>
@@ -358,11 +361,34 @@ const DoodleCheckbox = ({
 	</label>
 );
 
+type OptionChanges = {
+	apiBaseUrl?: string;
+	webcam?: Partial<Omit<ExtensionSettings["webcam"], "deviceId">>;
+	microphone?: Pick<ExtensionSettings["microphone"], "enabled">;
+	systemAudio?: ExtensionSettings["systemAudio"];
+	sounds?: ExtensionSettings["sounds"];
+	countdown?: Partial<ExtensionSettings["countdown"]>;
+	microphoneWarning?: ExtensionSettings["microphoneWarning"];
+};
+
+const applyOptionChanges = (
+	settings: ExtensionSettings,
+	changes: OptionChanges,
+): ExtensionSettings => ({
+	...settings,
+	...changes,
+	webcam: { ...settings.webcam, ...changes.webcam },
+	microphone: { ...settings.microphone, ...changes.microphone },
+	countdown: { ...settings.countdown, ...changes.countdown },
+});
+
 function App() {
-	const [settings, setSettings] = useState<ExtensionSettings>(defaultSettings);
+	const [savedSettings, setSavedSettings] =
+		useState<ExtensionSettings>(defaultSettings);
+	const [changes, setChanges] = useState<OptionChanges>({});
+	const [busy, setBusy] = useState(true);
+	const settings = applyOptionChanges(savedSettings, changes);
 	const [auth, setAuth] = useState<ExtensionAuth | null>(null);
-	const [savedUrl, setSavedUrl] = useState(defaultSettings.apiBaseUrl);
-	const [saving, setSaving] = useState(false);
 	const [saved, setSaved] = useState<string | null>(null);
 	const [error, setError] = useState<string | null>(null);
 
@@ -371,14 +397,16 @@ function App() {
 		Promise.all([loadSettings(), loadAuth()])
 			.then(([nextSettings, nextAuth]) => {
 				if (disposed) return;
-				setSettings(nextSettings);
-				setSavedUrl(nextSettings.apiBaseUrl);
+				setSavedSettings(nextSettings);
 				setAuth(nextAuth);
 			})
 			.catch((err: unknown) => {
 				if (!disposed) {
 					setError(err instanceof Error ? err.message : String(err));
 				}
+			})
+			.finally(() => {
+				if (!disposed) setBusy(false);
 			});
 		return () => {
 			disposed = true;
@@ -386,31 +414,30 @@ function App() {
 	}, []);
 
 	const save = async () => {
-		if (saving) return;
-		setSaving(true);
+		if (busy) return;
+		setBusy(true);
 		setError(null);
 		setSaved(null);
 		try {
+			const latest = await loadSettings();
+			const next = applyOptionChanges(latest, changes);
+			if (changes.webcam?.enabled !== undefined) {
+				next.webcam.enabled =
+					changes.webcam.enabled && Boolean(latest.webcam.deviceId);
+			}
 			const result = await sendServiceWorkerMessage({
 				target: "service-worker",
 				type:
-					settings.apiBaseUrl === savedUrl
+					settings.apiBaseUrl === savedSettings.apiBaseUrl
 						? "settings-updated"
 						: "save-options",
-				settings,
+				settings: next,
 			});
 			if (!result.ok) throw new Error(result.error);
+			setSavedSettings(result.settings ?? next);
+			setChanges({});
 			const current = await loadAuth();
 			setAuth(current);
-			if (result.settings) {
-				const { apiBaseUrl } = result.settings;
-				setSavedUrl(apiBaseUrl);
-				setSettings((current) =>
-					current.apiBaseUrl === settings.apiBaseUrl
-						? { ...current, apiBaseUrl }
-						: current,
-				);
-			}
 			if (result.signOutWarning) {
 				setError(result.signOutWarning);
 				return;
@@ -421,7 +448,7 @@ function App() {
 		} catch (err) {
 			setError(err instanceof Error ? err.message : String(err));
 		} finally {
-			setSaving(false);
+			setBusy(false);
 		}
 	};
 
@@ -502,11 +529,12 @@ function App() {
 						<label className="field">
 							<span>Cap URL</span>
 							<input
+								disabled={busy}
 								type="url"
 								value={settings.apiBaseUrl}
 								onChange={(event) =>
-									setSettings({
-										...settings,
+									setChanges({
+										...changes,
 										apiBaseUrl: event.currentTarget.value,
 									})
 								}
@@ -520,15 +548,16 @@ function App() {
 							<label className="field">
 								<span>Camera size</span>
 								<input
+									disabled={busy}
 									type="number"
 									min="120"
 									max="420"
 									value={settings.webcam.size}
 									onChange={(event) =>
-										setSettings({
-											...settings,
+										setChanges({
+											...changes,
 											webcam: {
-												...settings.webcam,
+												...changes.webcam,
 												size: Number(event.currentTarget.value),
 											},
 										})
@@ -538,12 +567,13 @@ function App() {
 							<label className="field">
 								<span>Position</span>
 								<select
+									disabled={busy}
 									value={settings.webcam.position}
 									onChange={(event) =>
-										setSettings({
-											...settings,
+										setChanges({
+											...changes,
 											webcam: {
-												...settings.webcam,
+												...changes.webcam,
 												position: event.currentTarget
 													.value as ExtensionSettings["webcam"]["position"],
 											},
@@ -559,12 +589,13 @@ function App() {
 							<label className="field">
 								<span>Shape</span>
 								<select
+									disabled={busy}
 									value={settings.webcam.shape}
 									onChange={(event) =>
-										setSettings({
-											...settings,
+										setChanges({
+											...changes,
 											webcam: {
-												...settings.webcam,
+												...changes.webcam,
 												shape: event.currentTarget
 													.value as ExtensionSettings["webcam"]["shape"],
 											},
@@ -580,12 +611,12 @@ function App() {
 								<span>Countdown</span>
 								<select
 									value={String(settings.countdown.seconds)}
-									disabled={!settings.countdown.enabled}
+									disabled={busy || !settings.countdown.enabled}
 									onChange={(event) =>
-										setSettings({
-											...settings,
+										setChanges({
+											...changes,
 											countdown: {
-												...settings.countdown,
+												...changes.countdown,
 												seconds: Number(event.currentTarget.value),
 											},
 										})
@@ -599,91 +630,98 @@ function App() {
 						</div>
 						<div className="checks">
 							<DoodleCheckbox
+								disabled={busy}
 								label="Show camera preview by default"
 								checked={settings.webcam.enabled}
 								onChange={(checked) =>
-									setSettings({
-										...settings,
+									setChanges({
+										...changes,
 										webcam: {
-											...settings.webcam,
-											enabled: checked && Boolean(settings.webcam.deviceId),
+											...changes.webcam,
+											enabled: checked,
 										},
 									})
 								}
 							/>
 							<DoodleCheckbox
+								disabled={busy}
 								label="Enable microphone by default"
 								checked={settings.microphone.enabled}
 								onChange={(checked) =>
-									setSettings({
-										...settings,
+									setChanges({
+										...changes,
 										microphone: {
-											...settings.microphone,
+											...changes.microphone,
 											enabled: checked,
 										},
 									})
 								}
 							/>
 							<DoodleCheckbox
+								disabled={busy}
 								label="Enable system audio by default"
 								checked={settings.systemAudio.enabled}
 								onChange={(checked) =>
-									setSettings({
-										...settings,
+									setChanges({
+										...changes,
 										systemAudio: {
-											...settings.systemAudio,
+											...changes.systemAudio,
 											enabled: checked,
 										},
 									})
 								}
 							/>
 							<DoodleCheckbox
+								disabled={busy}
 								label="Play recording sounds"
 								checked={settings.sounds.enabled}
 								onChange={(checked) =>
-									setSettings({
-										...settings,
+									setChanges({
+										...changes,
 										sounds: {
-											...settings.sounds,
+											...changes.sounds,
 											enabled: checked,
 										},
 									})
 								}
 							/>
 							<DoodleCheckbox
+								disabled={busy}
 								label="Show countdown before recording"
 								checked={settings.countdown.enabled}
 								onChange={(checked) =>
-									setSettings({
-										...settings,
+									setChanges({
+										...changes,
 										countdown: {
-											...settings.countdown,
+											...changes.countdown,
 											enabled: checked,
 										},
 									})
 								}
 							/>
 							<DoodleCheckbox
+								disabled={busy}
 								label="Warn about microphone issues"
 								checked={settings.microphoneWarning.enabled}
 								onChange={(checked) =>
-									setSettings({
-										...settings,
+									setChanges({
+										...changes,
 										microphoneWarning: {
-											...settings.microphoneWarning,
+											...changes.microphoneWarning,
 											enabled: checked,
 										},
 									})
 								}
 							/>
 							<DoodleCheckbox
+								disabled={busy}
 								label="Mirror webcam"
 								checked={settings.webcam.mirror}
 								onChange={(checked) =>
-									setSettings({
-										...settings,
+									setChanges({
+										...changes,
 										webcam: {
-											...settings.webcam,
+											...changes.webcam,
 											mirror: checked,
 										},
 									})
@@ -697,7 +735,7 @@ function App() {
 					<div className="actions">
 						<button
 							type="submit"
-							disabled={saving}
+							disabled={busy}
 							className="cta"
 							aria-keyshortcuts="Enter"
 						>
@@ -706,7 +744,7 @@ function App() {
 						<button
 							type="button"
 							className="cta ghost"
-							disabled={saving || !auth}
+							disabled={busy || !auth}
 							onClick={() => void signOut()}
 						>
 							Sign out
