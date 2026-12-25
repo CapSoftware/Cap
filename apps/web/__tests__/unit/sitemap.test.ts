@@ -38,6 +38,7 @@ const nonIndexablePaths = [
 	"/download/started",
 	"/gift/sent",
 	"/redeem",
+	"/blackfriday",
 	"/blackfriday/plan",
 	"/cli/authorize",
 	"/cli/complete",

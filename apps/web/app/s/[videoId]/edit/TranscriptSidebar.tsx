@@ -23,11 +23,11 @@ import {
 	useRef,
 	useState,
 } from "react";
-import { toast } from "sonner";
 import {
 	getEditTranscript,
 	requestEditTranscript,
 } from "@/actions/videos/get-edit-transcript";
+import { toast } from "@/components/lazy-toast";
 import {
 	type EditTranscriptGroup,
 	type EditTranscriptWord,

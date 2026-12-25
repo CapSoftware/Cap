@@ -2,11 +2,14 @@
 
 import { useEffect, useState } from "react";
 import { Toaster } from "sonner";
+import { toasterEffect } from "./lazy-toast";
 
 type Theme = "light" | "dark" | "system";
 
 export function SonnerToaster() {
 	const [theme, setTheme] = useState<Theme>("light");
+
+	useEffect(toasterEffect, []);
 
 	useEffect(() => {
 		const updateTheme = () => {

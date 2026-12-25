@@ -5,6 +5,7 @@ import { howToRecordSoftwareTutorialsContent } from "../content/blog-content/how
 import { howToScreenRecordOnMacContent } from "../content/blog-content/how-to-screen-record-on-mac";
 import { howToScreenRecordOnWindowsContent } from "../content/blog-content/how-to-screen-record-on-windows";
 import { recordScreenMacContent } from "../content/blog-content/record-screen-mac-system-audio";
+import { whereToFindTeamsRecordingsContent } from "../content/blog-content/where-to-find-teams-recordings";
 import { recordScreenWindowsContent } from "../content/blog-content/windows-11-record-screen-system-audio-no-stereo-mix";
 
 export const INTERACTIVE_BLOG_REGISTRY = {
@@ -17,6 +18,7 @@ export const INTERACTIVE_BLOG_REGISTRY = {
 	[howToScreenRecordOnWindowsContent.slug]: howToScreenRecordOnWindowsContent,
 	[recordScreenMacContent.slug]: recordScreenMacContent,
 	[recordScreenWindowsContent.slug]: recordScreenWindowsContent,
+	[whereToFindTeamsRecordingsContent.slug]: whereToFindTeamsRecordingsContent,
 } as const;
 
 export type InteractiveBlogSlug = keyof typeof INTERACTIVE_BLOG_REGISTRY;
