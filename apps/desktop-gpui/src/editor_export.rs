@@ -663,6 +663,11 @@ impl ExportUi {
         }
     }
 
+    fn finish_estimate(&mut self, result: Option<ExportEstimates>) {
+        self.estimate = result;
+        self.estimate_loading = false;
+    }
+
     fn can_keep_preview(&self, destination: ExportDestination) -> bool {
         self.destination.shares_quality_with(destination)
             && self.preview_error.is_none()
@@ -1348,12 +1353,7 @@ impl EditorWindow {
             };
             let _ = this.update(cx, |this, cx| {
                 if let Some(ui) = this.export.as_mut()
-                    && ui.update_preview(&request, |ui| {
-                        if let Some(estimate) = result {
-                            ui.estimate = Some(estimate);
-                        }
-                        ui.estimate_loading = false;
-                    })
+                    && ui.update_preview(&request, |ui| ui.finish_estimate(result))
                 {
                     cx.notify();
                 }
@@ -5772,6 +5772,31 @@ mod tests {
         ui.preview_error = None;
         ui.estimate_cancel.store(true, Ordering::Release);
         assert!(!ui.can_keep_preview(Clipboard));
+    }
+
+    #[test]
+    fn failed_estimate_drops_partial_figures_before_switching_to_clipboard() {
+        use ExportDestination::{Clipboard, File};
+
+        let mut ui = clipboard_export();
+        ui.set_destination(File);
+        ui.preview = Some(Arc::new(gpui::RenderImage::new([image::Frame::new(
+            image::RgbaImage::new(1, 1),
+        )])));
+        ui.estimate_loading = true;
+        ui.estimate = Some(super::ExportEstimates {
+            duration_seconds: 30.,
+            estimated_time_seconds: 5.,
+            estimated_size_mb: 10.,
+            time_range_seconds: [4., 6.],
+            size_range_mb: [9., 11.],
+        });
+        assert!(ui.can_keep_preview(Clipboard));
+        ui.finish_estimate(None);
+        assert!(!ui.estimate_loading);
+        assert!(!ui.can_keep_preview(Clipboard));
+        ui.set_destination(Clipboard);
+        assert!(ui.estimate.is_none());
     }
 
     #[test]
