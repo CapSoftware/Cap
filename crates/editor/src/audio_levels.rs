@@ -8,13 +8,12 @@ use std::{
     thread,
 };
 
-use cap_audio::{AudioData, AudioStream, AudioStreamError, ChunkRead, waveform_peaks};
+use cap_audio::{AudioData, AudioStream, ChunkRead, waveform_peaks};
 use cap_project::{RecordingMeta, StudioRecordingMeta};
 use cap_rendering::AudioLevels;
 
-/// A second at a time: a whole number of the tenth-of-a-second waveform
-/// blocks, so each chunk's peaks are the ones a full decode would give.
-const CHUNK_FRAMES: usize = AudioData::SAMPLE_RATE as usize;
+const STREAM_CHUNK_FRAMES: usize = AudioData::SAMPLE_RATE as usize;
+const MAX_DECODE_WORKERS: usize = 4;
 
 pub fn compute_audio_levels(
     recording: &RecordingMeta,
@@ -45,36 +44,49 @@ fn all_track_peaks(
     cancel: &AtomicBool,
     peaks: impl Fn(&Path, &dyn Fn() -> bool) -> Result<Vec<f32>, String> + Sync,
 ) -> Result<Vec<Vec<f32>>, String> {
+    let active_tracks = tracks.iter().flatten().count();
+    let workers = thread::available_parallelism()
+        .map_or(1, NonZero::get)
+        .min(MAX_DECODE_WORKERS)
+        .min(active_tracks);
+    if workers <= 1 {
+        let stop = || cancel.load(Ordering::Relaxed);
+        let mut all = Vec::with_capacity(tracks.len());
+        for track in tracks {
+            all.push(match track {
+                Some(path) => peaks(path, &stop)?,
+                None => Vec::new(),
+            });
+        }
+        return Ok(all);
+    }
     let results: Vec<OnceLock<Result<Vec<f32>, String>>> =
         tracks.iter().map(|_| OnceLock::new()).collect();
     let next = AtomicUsize::new(0);
     let first_error = AtomicUsize::new(usize::MAX);
-    let workers = thread::available_parallelism()
-        .map_or(1, NonZero::get)
-        .min(tracks.iter().flatten().count());
-    thread::scope(|scope| {
-        for _ in 0..workers {
-            scope.spawn(|| {
-                while !cancel.load(Ordering::Relaxed) {
-                    let index = next.fetch_add(1, Ordering::Relaxed);
-                    if index >= tracks.len() || index > first_error.load(Ordering::Relaxed) {
-                        break;
-                    }
-                    let Some(path) = &tracks[index] else {
-                        continue;
-                    };
-                    let stop = || {
-                        cancel.load(Ordering::Relaxed)
-                            || first_error.load(Ordering::Relaxed) < index
-                    };
-                    let result = peaks(path, &stop);
-                    if result.is_err() {
-                        first_error.fetch_min(index, Ordering::Relaxed);
-                    }
-                    let _ = results[index].set(result);
-                }
-            });
+    let run_worker = || {
+        while !cancel.load(Ordering::Relaxed) {
+            let index = next.fetch_add(1, Ordering::Relaxed);
+            if index >= tracks.len() || index > first_error.load(Ordering::Relaxed) {
+                break;
+            }
+            let Some(path) = &tracks[index] else {
+                continue;
+            };
+            let stop =
+                || cancel.load(Ordering::Relaxed) || first_error.load(Ordering::Relaxed) < index;
+            let result = peaks(path, &stop);
+            if result.is_err() {
+                first_error.fetch_min(index, Ordering::Relaxed);
+            }
+            let _ = results[index].set(result);
         }
+    };
+    thread::scope(|scope| {
+        for _ in 1..workers {
+            let _ = thread::Builder::new().spawn_scoped(scope, run_worker);
+        }
+        run_worker();
     });
     let mut all = Vec::with_capacity(tracks.len());
     for (track, result) in tracks.iter().zip(results) {
@@ -91,27 +103,100 @@ fn track_peaks(path: &Path, stop: &dyn Fn() -> bool) -> Result<Vec<f32>, String>
     if stop() {
         return Err("Cancelled".into());
     }
-    let read_error =
-        |error: AudioStreamError| format!("Could not read {}: {error}", path.display());
-    let mut stream =
-        AudioStream::open(path, Arc::new(AtomicBool::new(false))).map_err(read_error)?;
+    let mut stream = AudioStream::open(path, Arc::new(AtomicBool::new(false)))
+        .map_err(|error| format!("Could not read {}: {error}", path.display()))?;
+    let channels = stream.channels();
+    let block_samples = AudioData::SAMPLE_RATE as usize / 10 * usize::from(channels.max(1));
     let mut peaks = Vec::new();
+    let mut carry = Vec::new();
     loop {
         if stop() {
             return Err("Cancelled".into());
         }
-        match stream.read_chunk(CHUNK_FRAMES).map_err(read_error)? {
+        match stream
+            .read_chunk(STREAM_CHUNK_FRAMES)
+            .map_err(|error| format!("Could not read {}: {error}", path.display()))?
+        {
             ChunkRead::Chunk(chunk) => {
-                peaks.extend(waveform_peaks([chunk.samples.as_slice()], chunk.channels));
+                if carry.is_empty() && chunk.samples.len().is_multiple_of(block_samples) {
+                    peaks.extend(waveform_peaks([chunk.samples.as_slice()], chunk.channels));
+                } else {
+                    carry.extend_from_slice(&chunk.samples);
+                    let complete = carry.len() / block_samples * block_samples;
+                    if complete > 0 {
+                        peaks.extend(waveform_peaks([&carry[..complete]], channels));
+                        carry.copy_within(complete.., 0);
+                        carry.truncate(carry.len() - complete);
+                    }
+                }
             }
-            ChunkRead::Eof { .. } => return Ok(peaks),
+            ChunkRead::Eof { .. } => {
+                if !carry.is_empty() {
+                    peaks.extend(waveform_peaks([carry.as_slice()], channels));
+                }
+                break;
+            }
         }
     }
+    Ok(peaks)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::Write;
+
+    fn write_test_wav(path: &Path, samples: &[i16], channels: u16, sample_rate: u32) {
+        let data_bytes = (samples.len() * 2) as u32;
+        let byte_rate = sample_rate * u32::from(channels) * 2;
+        let block_align = channels * 2;
+        let mut file = std::fs::File::create(path).unwrap();
+        file.write_all(b"RIFF").unwrap();
+        file.write_all(&(36 + data_bytes).to_le_bytes()).unwrap();
+        file.write_all(b"WAVEfmt ").unwrap();
+        file.write_all(&16u32.to_le_bytes()).unwrap();
+        file.write_all(&1u16.to_le_bytes()).unwrap();
+        file.write_all(&channels.to_le_bytes()).unwrap();
+        file.write_all(&sample_rate.to_le_bytes()).unwrap();
+        file.write_all(&byte_rate.to_le_bytes()).unwrap();
+        file.write_all(&block_align.to_le_bytes()).unwrap();
+        file.write_all(&16u16.to_le_bytes()).unwrap();
+        file.write_all(b"data").unwrap();
+        file.write_all(&data_bytes.to_le_bytes()).unwrap();
+        for &sample in samples {
+            file.write_all(&sample.to_le_bytes()).unwrap();
+        }
+    }
+
+    #[test]
+    fn track_peaks_matches_full_decode_across_stream_chunks() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("tone.wav");
+        let frames = AudioData::SAMPLE_RATE as usize * 3 + 1_234;
+        let mut pcm = Vec::with_capacity(frames * 2);
+        for frame in 0..frames {
+            let t = frame as f32 / AudioData::SAMPLE_RATE as f32;
+            let left = ((t * 440.0 * std::f32::consts::TAU).sin() * 16_000.0) as i16;
+            let right = ((t * 880.0 * std::f32::consts::TAU).sin() * 12_000.0) as i16;
+            pcm.push(left);
+            pcm.push(right);
+        }
+        write_test_wav(&path, &pcm, 2, AudioData::SAMPLE_RATE);
+
+        let full = AudioData::from_file(&path).unwrap();
+        let expected = waveform_peaks([full.samples()], full.channels());
+        let actual = track_peaks(&path, &|| false).unwrap();
+        assert_eq!(actual, expected);
+    }
+
+    #[test]
+    fn track_peaks_respects_cancellation() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("empty.wav");
+        let err = track_peaks(&path, &|| true).unwrap_err();
+        assert_eq!(err, "Cancelled");
+    }
+
     use cap_project::RecordingMetaInner;
 
     fn encode(dir: &Path, name: &str, source: &str, codec: &[&str]) -> Option<PathBuf> {
@@ -278,7 +363,9 @@ mod tests {
 
     #[test]
     fn the_earliest_failing_track_stops_the_rest() {
-        let workers = thread::available_parallelism().map_or(1, NonZero::get);
+        let workers = thread::available_parallelism()
+            .map_or(1, NonZero::get)
+            .min(MAX_DECODE_WORKERS);
         let mut tracks = vec![
             Some(PathBuf::from("ok")),
             None,

@@ -7,14 +7,14 @@ use std::{
 };
 
 use windows_sys::Win32::{
-    Foundation::{CloseHandle, ERROR_SUCCESS, HANDLE, WAIT_FAILED},
+    Foundation::{CloseHandle, ERROR_SUCCESS, HANDLE, WAIT_FAILED, WAIT_OBJECT_0},
     System::{
         Registry::{
             HKEY, HKEY_CURRENT_USER, KEY_NOTIFY, KEY_READ, REG_NOTIFY_CHANGE_LAST_SET,
             REG_NOTIFY_CHANGE_NAME, REG_QWORD, RegCloseKey, RegEnumKeyExW, RegNotifyChangeKeyValue,
             RegOpenKeyExW, RegQueryValueExW,
         },
-        Threading::{CreateEventW, INFINITE, SetEvent, WaitForMultipleObjects},
+        Threading::{CreateEventW, SetEvent, WaitForMultipleObjects},
     },
 };
 
@@ -118,7 +118,7 @@ fn own_executable() -> Option<String> {
         .map(|name| name.to_string_lossy().to_lowercase())
 }
 
-pub fn snapshot_now() -> MicSnapshot {
+fn registry_snapshot() -> MicSnapshot {
     let mut snapshot = MicSnapshot {
         attributed: true,
         ..MicSnapshot::default()
@@ -166,13 +166,28 @@ pub fn snapshot_now() -> MicSnapshot {
         }
     }
 
+    snapshot
+}
+
+pub fn snapshot_now() -> MicSnapshot {
+    snapshot_with(&mut super::follow::CaptureSessions::new())
+}
+
+fn snapshot_with(capture: &mut super::follow::CaptureSessions) -> MicSnapshot {
+    let mut snapshot = registry_snapshot();
+    crate::call_output::add_discord_capture_clients(
+        &mut snapshot,
+        &capture.list(),
+        super::procs::executable,
+    );
+
     // The consent store names executables, not processes: look up one
     // running process per app so its windows can be read (call check,
     // speaker names). 0 when it has already exited.
     let names: Vec<&str> = snapshot.clients.iter().map(|c| c.id.as_str()).collect();
     let running = super::procs::processes_for(&names);
     for client in &mut snapshot.clients {
-        client.pid = running.get(&client.id).copied().unwrap_or(0);
+        client.pid = running.get(&client.id).copied().unwrap_or(client.pid);
     }
 
     snapshot.clients.sort();
@@ -241,21 +256,24 @@ fn run(updates: &flume::Sender<MicSnapshot>, stop: &AtomicBool, wake: &Event) {
     let Some(changed) = Event::new() else { return };
     let store = Key::open(HKEY_CURRENT_USER, CONSENT_STORE, KEY_READ | KEY_NOTIFY);
     let mut last = None;
+    let mut armed = false;
+    let mut capture = super::follow::CaptureSessions::new();
 
     while !stop.load(Ordering::Acquire) {
-        let armed = store.as_ref().is_some_and(|store| {
-            (unsafe {
-                RegNotifyChangeKeyValue(
-                    store.0,
-                    1,
-                    REG_NOTIFY_CHANGE_NAME | REG_NOTIFY_CHANGE_LAST_SET,
-                    changed.0,
-                    1,
-                )
-            }) == ERROR_SUCCESS
-        });
+        armed = armed
+            || store.as_ref().is_some_and(|store| {
+                (unsafe {
+                    RegNotifyChangeKeyValue(
+                        store.0,
+                        1,
+                        REG_NOTIFY_CHANGE_NAME | REG_NOTIFY_CHANGE_LAST_SET,
+                        changed.0,
+                        1,
+                    )
+                }) == ERROR_SUCCESS
+            });
 
-        let snapshot = snapshot_now();
+        let snapshot = snapshot_with(&mut capture);
         if last.as_ref() != Some(&snapshot) {
             last = Some(snapshot.clone());
             if updates.send(snapshot).is_err() {
@@ -264,8 +282,10 @@ fn run(updates: &flume::Sender<MicSnapshot>, stop: &AtomicBool, wake: &Event) {
         }
 
         let handles = [wake.0, changed.0];
-        let timeout = if armed { INFINITE } else { 5_000 };
-        if unsafe { WaitForMultipleObjects(2, handles.as_ptr(), 0, timeout) } == WAIT_FAILED {
+        let result = unsafe { WaitForMultipleObjects(2, handles.as_ptr(), 0, 3_000) };
+        if result == WAIT_OBJECT_0 + 1 {
+            armed = false;
+        } else if result == WAIT_FAILED {
             std::thread::sleep(std::time::Duration::from_secs(5));
         }
     }

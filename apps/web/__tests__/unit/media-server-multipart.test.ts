@@ -9,6 +9,7 @@ const mocks = vi.hoisted(() => ({
 	getState: vi.fn(),
 	storage: vi.fn(),
 	signPart: vi.fn(),
+	signPublicPart: vi.fn(),
 	complete: vi.fn(),
 	abort: vi.fn(),
 	head: vi.fn(),
@@ -139,7 +140,8 @@ function useStorage(provider = "s3") {
 				provider,
 				headObject: mocks.head,
 				multipart: {
-					getPresignedUploadPartUrl: mocks.signPart,
+					getInternalPresignedUploadPartUrl: mocks.signPart,
+					getPresignedUploadPartUrl: mocks.signPublicPart,
 					complete: mocks.complete,
 					abort: mocks.abort,
 				},
@@ -155,6 +157,9 @@ describe("media-server multipart fencing", () => {
 			{ id: videoId, ownerId, source: { type: "desktopSegments" } },
 		];
 		mocks.getState.mockReset().mockResolvedValue(currentJob());
+		mocks.signPublicPart
+			.mockReset()
+			.mockReturnValue(Effect.succeed("https://public.test/part"));
 		mocks.signPart
 			.mockReset()
 			.mockReturnValue(Effect.succeed("https://storage.test/part"));
@@ -200,6 +205,7 @@ describe("media-server multipart fencing", () => {
 			"multipart-upload",
 			1,
 		);
+		expect(mocks.signPublicPart).not.toHaveBeenCalled();
 	});
 
 	it.each([
@@ -475,6 +481,32 @@ describe("media-server multipart fencing", () => {
 			);
 		},
 	);
+
+	it.each([
+		["importer", "https://public.test/part"],
+		["media", "https://storage.test/part"],
+	])("signs parts for the %s worker at %s", async (worker, url) => {
+		const { row, body } = loomUpload();
+		mocks.rows = [
+			{
+				...row,
+				metadata: {
+					...row.metadata,
+					loomImportRun: {
+						runId: "loom-run",
+						dispatch: "accepted",
+						mediaDispatch: {
+							attemptId: "loom-run:0",
+							videoId,
+							state: "uncertain",
+							worker,
+						},
+					},
+				},
+			},
+		];
+		expect(await (await request("sign-part", body)).json()).toEqual({ url });
+	});
 
 	it.each([
 		{ loomImportAttemptId: "old-run:0" },

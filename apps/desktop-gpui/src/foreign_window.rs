@@ -59,8 +59,8 @@ pub fn in_order<T: Send + 'static>(
     }
 }
 
-/// How a window sits beyond its bounds (maximized), where bounds alone
-/// cannot put it back.
+/// How a window sits beyond its bounds (maximized, or full screen on X11),
+/// where bounds alone cannot put it back.
 #[derive(Clone, Copy)]
 pub struct Placement(imp::RawPlacement);
 
@@ -351,8 +351,13 @@ mod imp {
 
 #[cfg(target_os = "linux")]
 mod imp {
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+    use std::time::{Duration, Instant};
+
     use x11rb::connection::Connection as _;
-    use x11rb::protocol::xproto::{ClientMessageEvent, ConnectionExt as _, EventMask};
+    use x11rb::protocol::xproto::{AtomEnum, ClientMessageEvent, ConnectionExt as _, EventMask};
+    use x11rb::rust_connection::RustConnection;
 
     use super::*;
 
@@ -360,21 +365,100 @@ mod imp {
         !cap_recording::screenshot::uses_wayland_portal()
     }
 
-    pub type RawPlacement = std::convert::Infallible;
-
-    pub fn placement(_: &WindowId) -> Option<RawPlacement> {
-        None
+    /// The window manager states that a window's bounds alone cannot put
+    /// back: maximized (either way) and full screen.
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+    pub struct RawPlacement {
+        maximized_vert: bool,
+        maximized_horz: bool,
+        fullscreen: bool,
     }
 
-    pub fn restore_placement(_: &WindowId, placement: &RawPlacement) -> bool {
-        match *placement {}
+    impl RawPlacement {
+        fn any(self) -> bool {
+            self.maximized_vert || self.maximized_horz || self.fullscreen
+        }
     }
 
-    fn send(window: u32, message: &[u8], data: [u32; 5]) -> anyhow::Result<()> {
-        let (connection, screen) = x11rb::connect(None)?;
-        let root = connection.setup().roots[screen].root;
-        let atom = connection.intern_atom(false, message)?.reply()?.atom;
-        let event = ClientMessageEvent::new(32, window, atom, data);
+    const MAXIMIZED_VERT: &[u8] = b"_NET_WM_STATE_MAXIMIZED_VERT";
+    const MAXIMIZED_HORZ: &[u8] = b"_NET_WM_STATE_MAXIMIZED_HORZ";
+    const FULLSCREEN: &[u8] = b"_NET_WM_STATE_FULLSCREEN";
+    const STATE_REMOVE: u32 = 0;
+    const STATE_ADD: u32 = 1;
+    /// How long a move waits for the window manager to take a window out of
+    /// maximized or full screen before it moves the window anyway.
+    const STATE_WAIT: Duration = Duration::from_millis(500);
+
+    /// A client area in root pixels: x, y, width, height.
+    type Frame = (i32, i32, u32, u32);
+
+    /// Where the window manager put each window the picker took out of
+    /// maximized or full screen. Putting it back starts from there, so
+    /// un-maximizing it later still lands where the user had it.
+    static NORMAL: Mutex<Option<HashMap<u32, Frame>>> = Mutex::new(None);
+
+    fn atom(connection: &RustConnection, name: &[u8]) -> anyhow::Result<u32> {
+        Ok(connection.intern_atom(false, name)?.reply()?.atom)
+    }
+
+    fn read_placement(connection: &RustConnection, window: u32) -> anyhow::Result<RawPlacement> {
+        let state = atom(connection, b"_NET_WM_STATE")?;
+        let (vert, horz, full) = (
+            atom(connection, MAXIMIZED_VERT)?,
+            atom(connection, MAXIMIZED_HORZ)?,
+            atom(connection, FULLSCREEN)?,
+        );
+        let reply = connection
+            .get_property(false, window, state, AtomEnum::ATOM, 0, 64)?
+            .reply()?;
+        let atoms: Vec<u32> = reply.value32().map(Iterator::collect).unwrap_or_default();
+        Ok(RawPlacement {
+            maximized_vert: atoms.contains(&vert),
+            maximized_horz: atoms.contains(&horz),
+            fullscreen: atoms.contains(&full),
+        })
+    }
+
+    pub fn placement(id: &WindowId) -> Option<RawPlacement> {
+        let window = id.to_string().parse::<u32>().ok()?;
+        let (connection, _) = x11rb::connect(None).ok()?;
+        read_placement(&connection, window)
+            .inspect_err(|error| tracing::debug!(%error, %id, "window state not read"))
+            .ok()
+            .filter(|placement| placement.any())
+    }
+
+    /// Put `placement` back: the frame the window had before the picker took
+    /// it out of that state, then the state itself.
+    pub fn restore_placement(id: &WindowId, placement: &RawPlacement) -> bool {
+        let Ok(window) = id.to_string().parse::<u32>() else {
+            return false;
+        };
+        let restore = || -> anyhow::Result<()> {
+            let (connection, screen) = x11rb::connect(None)?;
+            let root = connection.setup().roots[screen].root;
+            let normal = NORMAL
+                .lock()
+                .ok()
+                .and_then(|mut normal| normal.as_mut()?.remove(&window));
+            if let Some(frame) = normal {
+                move_resize(&connection, root, window, frame)?;
+            }
+            change_state(&connection, root, window, STATE_ADD, *placement)
+        };
+        restore()
+            .inspect_err(|error| tracing::warn!(%error, %id, "window state not put back"))
+            .is_ok()
+    }
+
+    fn send(
+        connection: &RustConnection,
+        root: u32,
+        window: u32,
+        message: &[u8],
+        data: [u32; 5],
+    ) -> anyhow::Result<()> {
+        let event = ClientMessageEvent::new(32, window, atom(connection, message)?, data);
         connection
             .send_event(
                 false,
@@ -387,6 +471,163 @@ mod imp {
         Ok(())
     }
 
+    /// Ask the window manager to add or remove the states set in `states`,
+    /// as a pager does (source 2).
+    fn change_state(
+        connection: &RustConnection,
+        root: u32,
+        window: u32,
+        action: u32,
+        states: RawPlacement,
+    ) -> anyhow::Result<()> {
+        let mut maximized = Vec::new();
+        if states.maximized_vert {
+            maximized.push(atom(connection, MAXIMIZED_VERT)?);
+        }
+        if states.maximized_horz {
+            maximized.push(atom(connection, MAXIMIZED_HORZ)?);
+        }
+        if let Some(&first) = maximized.first() {
+            let second = maximized.get(1).copied().unwrap_or(0);
+            send(
+                connection,
+                root,
+                window,
+                b"_NET_WM_STATE",
+                [action, first, second, 2, 0],
+            )?;
+        }
+        if states.fullscreen {
+            let full = atom(connection, FULLSCREEN)?;
+            send(
+                connection,
+                root,
+                window,
+                b"_NET_WM_STATE",
+                [action, full, 0, 2, 0],
+            )?;
+        }
+        Ok(())
+    }
+
+    /// The window's client area in root pixels.
+    fn frame(connection: &RustConnection, root: u32, window: u32) -> anyhow::Result<Frame> {
+        let geometry = connection.get_geometry(window)?.reply()?;
+        let origin = connection
+            .translate_coordinates(window, root, 0, 0)?
+            .reply()?;
+        Ok((
+            i32::from(origin.dst_x),
+            i32::from(origin.dst_y),
+            u32::from(geometry.width),
+            u32::from(geometry.height),
+        ))
+    }
+
+    fn request_move_resize(
+        connection: &RustConnection,
+        root: u32,
+        window: u32,
+        (x, y, width, height): Frame,
+    ) -> anyhow::Result<()> {
+        // StaticGravity, so x/y place the client area as scap-targets
+        // measures it; x, y, width and height present; from a pager.
+        const STATIC_GRAVITY: u32 = 10;
+        let flags = STATIC_GRAVITY | (0b1111 << 8) | (2 << 12);
+        send(
+            connection,
+            root,
+            window,
+            b"_NET_MOVERESIZE_WINDOW",
+            [flags, x as u32, y as u32, width.max(1), height.max(1)],
+        )
+    }
+
+    /// The frame `window` shows once the window manager has handled a move
+    /// from `before`, or `before` if it did not move in time.
+    fn landed(
+        connection: &RustConnection,
+        root: u32,
+        window: u32,
+        before: Frame,
+    ) -> anyhow::Result<Frame> {
+        let deadline = Instant::now() + STATE_WAIT;
+        let mut now = frame(connection, root, window)?;
+        while now == before && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(16));
+            now = frame(connection, root, window)?;
+        }
+        Ok(now)
+    }
+
+    /// Move and resize the client area to `target`. Window managers read a
+    /// static-gravity origin differently (Openbox lands it a pixel off), so
+    /// where the window landed decides one corrected request.
+    fn move_resize(
+        connection: &RustConnection,
+        root: u32,
+        window: u32,
+        target: Frame,
+    ) -> anyhow::Result<()> {
+        let before = frame(connection, root, window)?;
+        if before == target {
+            return Ok(());
+        }
+        request_move_resize(connection, root, window, target)?;
+        let after = landed(connection, root, window, before)?;
+        if let Some(corrected) = corrected_origin(target, after) {
+            request_move_resize(connection, root, window, corrected)?;
+            landed(connection, root, window, after)?;
+        }
+        Ok(())
+    }
+
+    /// The request that puts a window at `target` when asking for `target`
+    /// put it at `landed`: the origin less the offset the window manager
+    /// added. None when it is already there, or when the offset is too large
+    /// to be a misread origin (the window manager kept it on screen, say).
+    fn corrected_origin(target: Frame, landed: Frame) -> Option<Frame> {
+        const MAX_OFFSET: i32 = 64;
+        let (dx, dy) = (landed.0 - target.0, landed.1 - target.1);
+        ((dx, dy) != (0, 0) && dx.abs() <= MAX_OFFSET && dy.abs() <= MAX_OFFSET).then_some((
+            target.0 - dx,
+            target.1 - dy,
+            target.2,
+            target.3,
+        ))
+    }
+
+    /// A maximized or full screen window ignores moves: take it out of that
+    /// state first, and remember where the window manager put it.
+    fn leave_state(connection: &RustConnection, root: u32, window: u32) -> anyhow::Result<()> {
+        let placement = read_placement(connection, window)?;
+        if !placement.any() {
+            return Ok(());
+        }
+        change_state(connection, root, window, STATE_REMOVE, placement)?;
+        let deadline = Instant::now() + STATE_WAIT;
+        while read_placement(connection, window)?.any() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(16));
+        }
+        let normal = frame(connection, root, window)?;
+        if let Ok(mut map) = NORMAL.lock() {
+            let map = map.get_or_insert_with(HashMap::new);
+            // A move a recording kept never comes back through
+            // `restore_placement`: drop the frames of windows that are gone.
+            map.retain(|&saved, _| exists(connection, saved));
+            map.insert(window, normal);
+        }
+        Ok(())
+    }
+
+    fn exists(connection: &RustConnection, window: u32) -> bool {
+        connection
+            .get_geometry(window)
+            .ok()
+            .and_then(|cookie| cookie.reply().ok())
+            .is_some()
+    }
+
     pub fn arrange(id: &WindowId, display: &scap_targets::Display, frame: AreaRect) -> bool {
         if !can_arrange() {
             return false;
@@ -397,18 +638,19 @@ mod imp {
         let Some(origin) = display.raw_handle().physical_bounds().map(|b| b.position()) else {
             return false;
         };
-        // StaticGravity, so x/y place the client area as scap-targets
-        // measures it; x, y, width and height present; from a pager.
-        const STATIC_GRAVITY: u32 = 10;
-        let flags = STATIC_GRAVITY | (0b1111 << 8) | (2 << 12);
-        let data = [
-            flags,
-            (origin.x() + f64::from(frame.x)).round() as i32 as u32,
-            (origin.y() + f64::from(frame.y)).round() as i32 as u32,
+        let target = (
+            (origin.x() + f64::from(frame.x)).round() as i32,
+            (origin.y() + f64::from(frame.y)).round() as i32,
             frame.width.round().max(1.) as u32,
             frame.height.round().max(1.) as u32,
-        ];
-        match send(window, b"_NET_MOVERESIZE_WINDOW", data) {
+        );
+        let arrange = || -> anyhow::Result<()> {
+            let (connection, screen) = x11rb::connect(None)?;
+            let root = connection.setup().roots[screen].root;
+            leave_state(&connection, root, window)?;
+            move_resize(&connection, root, window, target)
+        };
+        match arrange() {
             Ok(()) => true,
             Err(error) => {
                 tracing::warn!(%error, %id, "arrange window: the window manager refused");
@@ -421,7 +663,155 @@ mod imp {
         let Ok(window) = id.to_string().parse::<u32>() else {
             return false;
         };
-        send(window, b"_NET_ACTIVE_WINDOW", [2, 0, 0, 0, 0]).is_ok()
+        let raise = || -> anyhow::Result<()> {
+            let (connection, screen) = x11rb::connect(None)?;
+            let root = connection.setup().roots[screen].root;
+            send(
+                &connection,
+                root,
+                window,
+                b"_NET_ACTIVE_WINDOW",
+                [2, 0, 0, 0, 0],
+            )
+        };
+        raise().is_ok()
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use x11rb::connection::Connection as _;
+        use x11rb::protocol::xproto::{
+            AtomEnum, ConnectionExt as _, CreateWindowAux, PropMode, WindowClass,
+        };
+        use x11rb::wrapper::ConnectionExt as _;
+
+        use super::*;
+
+        /// A window with `_NET_WM_STATE` set the way a window manager sets
+        /// it. None (the test is skipped) when no X server is reachable.
+        fn window_with_state(names: &[&[u8]]) -> Option<(RustConnection, WindowId)> {
+            if std::env::var_os("DISPLAY").is_none() {
+                eprintln!("no X display; skipping");
+                return None;
+            }
+            let (connection, screen) = x11rb::connect(None).ok()?;
+            let root = connection.setup().roots[screen].root;
+            let window = connection.generate_id().ok()?;
+            connection
+                .create_window(
+                    0,
+                    window,
+                    root,
+                    0,
+                    0,
+                    64,
+                    64,
+                    0,
+                    WindowClass::INPUT_OUTPUT,
+                    0,
+                    &CreateWindowAux::new(),
+                )
+                .ok()?
+                .check()
+                .ok()?;
+            let state = atom(&connection, b"_NET_WM_STATE").ok()?;
+            let atoms = names
+                .iter()
+                .map(|name| atom(&connection, name))
+                .collect::<anyhow::Result<Vec<u32>>>()
+                .ok()?;
+            connection
+                .change_property32(PropMode::REPLACE, window, state, AtomEnum::ATOM, &atoms)
+                .ok()?
+                .check()
+                .ok()?;
+            connection.flush().ok()?;
+            Some((connection, window.to_string().parse().ok()?))
+        }
+
+        fn placement_of(id: &WindowId) -> Option<RawPlacement> {
+            crate::foreign_window::placement(id).map(|placement| placement.0)
+        }
+
+        #[test]
+        fn a_window_manager_offset_is_taken_off_the_next_request() {
+            let target = (200, 150, 480, 270);
+            assert_eq!(
+                corrected_origin(target, (201, 151, 480, 270)),
+                Some((199, 149, 480, 270))
+            );
+            assert_eq!(corrected_origin(target, target), None);
+            // Kept on screen far from where it was asked to go: not a misread.
+            assert_eq!(corrected_origin(target, (900, 150, 480, 270)), None);
+        }
+
+        #[test]
+        fn a_closed_window_does_not_keep_its_saved_frame() {
+            let Some((connection, gone)) = window_with_state(&[MAXIMIZED_VERT, MAXIMIZED_HORZ])
+            else {
+                return;
+            };
+            let Some((_other_connection, open)) =
+                window_with_state(&[MAXIMIZED_VERT, MAXIMIZED_HORZ])
+            else {
+                return;
+            };
+            let (gone, open): (u32, u32) = (
+                gone.to_string().parse().unwrap(),
+                open.to_string().parse().unwrap(),
+            );
+            let root = connection.setup().roots[0].root;
+            leave_state(&connection, root, gone).unwrap();
+            connection.destroy_window(gone).unwrap().check().unwrap();
+            leave_state(&connection, root, open).unwrap();
+            let saved: Vec<u32> = NORMAL
+                .lock()
+                .unwrap()
+                .as_ref()
+                .map(|map| map.keys().copied().collect())
+                .unwrap_or_default();
+            assert!(saved.contains(&open));
+            assert!(!saved.contains(&gone));
+        }
+
+        #[test]
+        fn a_maximized_x11_window_keeps_its_state_to_put_back() {
+            let Some((_connection, id)) = window_with_state(&[MAXIMIZED_VERT, MAXIMIZED_HORZ])
+            else {
+                return;
+            };
+            assert_eq!(
+                placement_of(&id),
+                Some(RawPlacement {
+                    maximized_vert: true,
+                    maximized_horz: true,
+                    fullscreen: false,
+                })
+            );
+        }
+
+        #[test]
+        fn a_full_screen_x11_window_keeps_its_state_to_put_back() {
+            let Some((_connection, id)) = window_with_state(&[FULLSCREEN]) else {
+                return;
+            };
+            assert_eq!(
+                placement_of(&id),
+                Some(RawPlacement {
+                    maximized_vert: false,
+                    maximized_horz: false,
+                    fullscreen: true,
+                })
+            );
+        }
+
+        #[test]
+        fn a_normal_x11_window_is_put_back_by_its_bounds() {
+            let Some((_connection, id)) = window_with_state(&[]) else {
+                return;
+            };
+            assert_eq!(placement_of(&id), None);
+        }
     }
 }
 

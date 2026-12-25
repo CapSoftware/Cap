@@ -200,6 +200,7 @@ export const developerDocumentationVideosContent: SeoPageContent = {
 		title: "Start Recording Developer Documentation Videos",
 		buttonText: "Download Cap Free",
 		secondaryButtonText: "View Pricing",
+		secondaryButtonHref: "/pricing",
 	},
 };
 
