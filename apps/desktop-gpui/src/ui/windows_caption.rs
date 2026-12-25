@@ -5,6 +5,67 @@ use gpui::{
 
 use crate::{i18n::tr, theme::Theme};
 
+pub fn needs_client_caption_controls(window: &gpui::Window) -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        let _ = window;
+        true
+    }
+    #[cfg(target_os = "linux")]
+    {
+        matches!(
+            window.window_decorations(),
+            gpui::Decorations::Client { .. }
+        )
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
+    {
+        let _ = window;
+        false
+    }
+}
+
+#[cfg(target_os = "linux")]
+thread_local! {
+    // Wait for pointer motion before starting a Wayland window move so the
+    // compositor grab does not swallow the second click of a double-click.
+    static TITLEBAR_MOVE_ARMED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+pub fn attach_client_titlebar_drag(el: Div, allow_zoom: bool) -> Div {
+    #[cfg(target_os = "linux")]
+    {
+        el.on_mouse_down(gpui::MouseButton::Left, move |event, window, _| {
+            if !allow_zoom {
+                window.start_window_move();
+                return;
+            }
+            TITLEBAR_MOVE_ARMED.set(event.click_count == 1);
+            if event.click_count == 2 {
+                window.zoom_window();
+            }
+        })
+        .on_mouse_move(|event, window, _| {
+            if event.pressed_button == Some(gpui::MouseButton::Left)
+                && TITLEBAR_MOVE_ARMED.replace(false)
+            {
+                window.start_window_move();
+            }
+        })
+        .on_mouse_up(gpui::MouseButton::Left, |_, _, _| {
+            TITLEBAR_MOVE_ARMED.set(false);
+        })
+        .on_mouse_up_out(gpui::MouseButton::Left, |_, _, _| {
+            TITLEBAR_MOVE_ARMED.set(false);
+        })
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = allow_zoom;
+        el
+    }
+}
+
 pub fn windows_caption_controls(
     theme: Theme,
     active: bool,
@@ -24,6 +85,7 @@ pub fn windows_caption_controls(
 
             div()
                 .id(id)
+                .debug_selector(|| id.to_string())
                 .group(id)
                 .when(enabled, |button| button.tab_index(0))
                 .role(gpui::Role::Button)
@@ -105,9 +167,12 @@ pub fn windows_caption_controls(
                     true,
                 )
                 .on_click(|_, window, _| {
+                    #[cfg(target_os = "windows")]
                     if let Some(native) = crate::platform::native_window(window) {
                         crate::platform::zoom_native(&native);
                     }
+                    #[cfg(not(target_os = "windows"))]
+                    window.zoom_window();
                 }),
             )
         })

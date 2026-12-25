@@ -19,7 +19,12 @@ import {
 } from "vitest";
 import { Share } from "@/app/s/[videoId]/Share";
 
-vi.mock("motion/react", async () => {
+vi.mock("motion/react", () => ({
+	AnimatePresence: ({ children }: { children?: ReactNode }) => children,
+	useReducedMotion: () => false,
+}));
+
+vi.mock("motion/react-m", async () => {
 	const { createElement } = await import("react");
 	type MotionProps = Record<string, unknown> & { children?: ReactNode };
 	const strip = (props: MotionProps) => {
@@ -44,9 +49,8 @@ vi.mock("motion/react", async () => {
 			return createElement(tag, rest, children);
 		};
 	return {
-		AnimatePresence: ({ children }: { children?: ReactNode }) => children,
-		useReducedMotion: () => false,
-		motion: { div: host("div"), span: host("span") },
+		div: host("div"),
+		span: host("span"),
 	};
 });
 

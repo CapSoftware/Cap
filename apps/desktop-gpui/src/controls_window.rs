@@ -761,6 +761,7 @@ impl ControlsWindow {
         let session = self.session.read(cx);
         let starting = session.phase == Phase::Starting;
         let stopping = session.phase == Phase::Stopping;
+        let saving_percent = session.saving_percent.filter(|_| stopping);
         let countdown = session.countdown_remaining();
         let can_stop = (!starting && !stopping) || countdown.is_some();
         #[cfg(target_os = "linux")]
@@ -778,6 +779,8 @@ impl ControlsWindow {
             tr::controls::stop::starting().into()
         } else if cancelling {
             tr::controls::stop::cancelling().into()
+        } else if let Some(percent) = saving_percent {
+            tr::controls::stop::saving_percent(percent).into()
         } else if stopping {
             tr::controls::stop::saving().into()
         } else if session.pause_pending() {
@@ -801,6 +804,8 @@ impl ControlsWindow {
 
         div()
             .id("stop")
+            .relative()
+            .overflow_hidden()
             .min_w_0()
             .flex_1()
             .flex()
@@ -819,6 +824,18 @@ impl ControlsWindow {
                     }))
             })
             .when(!can_stop, |this| this.opacity(0.6))
+            .when_some(saving_percent, |this, percent| {
+                this.child(
+                    div()
+                        .absolute()
+                        .left_0()
+                        .top_0()
+                        .bottom_0()
+                        .w(gpui::relative(f32::from(percent) / 100.))
+                        .rounded_l(px(8.))
+                        .bg(Theme::with_alpha(theme.red_300, 0.12)),
+                )
+            })
             .child(
                 svg()
                     .path("icons/stop-circle.svg")
