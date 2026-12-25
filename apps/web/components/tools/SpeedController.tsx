@@ -375,6 +375,7 @@ export const SpeedController = () => {
 
 					let flushing = false;
 					let stopping = false;
+					let flushedBytes = 0;
 					let emptyFinalChunk = false;
 					const stopAfterChunk = () => {
 						if (settled || stopping) return;
@@ -386,7 +387,10 @@ export const SpeedController = () => {
 					};
 					recorder.ondataavailable = (e) => {
 						if (settled) return;
-						if (e.data.size > 0) recordedChunksRef.current.push(e.data);
+						if (e.data.size > 0) {
+							recordedChunksRef.current.push(e.data);
+							if (flushing) flushedBytes += e.data.size;
+						}
 						if (stopping) emptyFinalChunk = e.data.size === 0;
 						else if (flushing) stopAfterChunk();
 					};
@@ -394,7 +398,13 @@ export const SpeedController = () => {
 					recorder.onstop = () => {
 						if (settled) return;
 						recorder.onerror = null;
-						if (emptyFinalChunk && isSafari && !wasHidden && !document.hidden) {
+						if (
+							emptyFinalChunk &&
+							flushedBytes === 0 &&
+							isSafari &&
+							!wasHidden &&
+							!document.hidden
+						) {
 							discardRecording(new EmptyFinalChunk(recordingError));
 							return;
 						}
