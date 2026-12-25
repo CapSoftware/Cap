@@ -4,6 +4,7 @@ on:
     branches:
       - main
   pull_request:
+  merge_group:
   workflow_dispatch:
 
 permissions:
@@ -22,9 +23,11 @@ jobs:
     runs-on: blacksmith-8vcpu-ubuntu-2404
     outputs:
       rust: ${{ steps.filter.outputs.rust }}
-      gpui: ${{ steps.filter.outputs.rust == 'true' || steps.filter.outputs.gpui == 'true' || steps.desktop-resources.outputs.desktop-resources == 'true' }}
-      tauri-plugins: ${{ steps.filter.outputs.tauri-plugins }}
+      # apps/cli is in the root workspace only; the GPUI app is its own
+      # workspace and never builds it, so CLI-only changes skip the app jobs.
+      gpui: ${{ steps.filter.outputs.rust-without-cli == 'true' || steps.filter.outputs.gpui == 'true' }}
       gpui-patches: ${{ steps.filter.outputs.gpui-patches }}
+      ios: ${{ steps.filter.outputs.ios }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -33,6 +36,10 @@ jobs:
         uses: dorny/paths-filter@v3
         id: filter
         with:
+          # In the merge queue, compare the queued commit with the commit it
+          # was built on, so only this pull request's changes pick the jobs.
+          base: ${{ github.event.merge_group.base_sha }}
+          ref: ${{ github.event.merge_group.head_sha }}
           filters: |
             rust:
               - '.cargo/**'
@@ -46,13 +53,24 @@ jobs:
               - 'scripts/setup*'
               - 'Cargo.toml'
               - 'Cargo.lock'
+              - 'rust-toolchain.toml'
+            rust-without-cli:
+              - '.cargo/**'
+              - '.github/actions/install-desktop-deps/**'
+              - '.github/actions/setup-rust-cache/**'
+              - '.github/workflows/ci.yml'
+              - 'crates/**'
+              - 'vendor/**'
+              - 'scripts/diagnostic-build.rs'
+              - 'scripts/setup*'
+              - 'Cargo.toml'
+              - 'Cargo.lock'
+              - 'rust-toolchain.toml'
             gpui:
               - '.gitattributes'
+              - 'scripts/setup.js'
               - 'apps/desktop-gpui/**'
-              - 'apps/desktop/src/assets/**'
-              - 'apps/desktop/src-tauri/src/recording_start_sound.rs'
               - 'apps/media-server/src/__tests__/fixtures/**'
-              - 'packages/ui-solid/icons/**'
               - 'scripts/build-desktop-binaries*'
               - 'scripts/build-gpui-binary.sh'
               - 'scripts/build-linux-packages.mjs'
@@ -62,33 +80,13 @@ jobs:
               - 'scripts/finalize-macos-*'
               - 'scripts/linux-bundle-config*'
               - 'scripts/prepare-gpui-dependency*'
-              - 'scripts/run-gpui-build*'
               - 'scripts/sync-desktop-versions.mjs'
-              - 'scripts/verify-gpui-release-inputs.mjs'
               - 'scripts/verify-windows-stack.mjs'
             gpui-patches:
               - 'apps/desktop-gpui/patches/**'
               - 'scripts/prepare-gpui-dependency.sh'
-            tauri-plugins:
-              - 'Cargo.lock'
-              - 'bun.lock'
-              - 'scripts/check-tauri-plugin-versions*'
-              - 'apps/desktop/package.json'
-
-      # Cap ships as the GPUI app, which embeds icons, sounds, assets and test
-      # data from apps/desktop. Only the Tauri app's own sources are skipped.
-      - name: Check for GPUI resources in apps/desktop
-        uses: dorny/paths-filter@v3
-        id: desktop-resources
-        with:
-          predicate-quantifier: every
-          filters: |
-            desktop-resources:
-              - 'apps/desktop/**'
-              - '!apps/desktop/src/**'
-              - '!apps/desktop/src-tauri/src/**'
-              - '!apps/desktop/src-tauri/tests/**'
-              - '!apps/desktop/src-tauri/gen/**'
+            ios:
+              - 'apps/mobile-ios/**'
 
   typecheck:
     name: Typecheck
@@ -99,6 +97,9 @@ jobs:
 
       - uses: ./.github/actions/setup-js
 
+      - name: Lint tests
+        run: bun run lint:tests
+
       - run: bun run --cwd apps/web next typegen
 
       - name: Check MCP card bundle
@@ -106,12 +107,11 @@ jobs:
 
       - name: Test workspace tooling
         run: |
-          node --test scripts/bun-scripts.test.mjs scripts/check-tauri-plugin-versions.test.mjs
-          bun run --cwd apps/desktop vitest run scripts/prepare.test.js
+          node --test scripts/bun-scripts.test.mjs
 
       - name: Test Loops profile sync
         run: |
-          bun test scripts/loops/profile.test.ts scripts/loops/lifecycle.test.ts
+          bun test scripts/loops/profile.test.ts scripts/loops/lifecycle.test.ts scripts/loops/behaviour.test.ts
           bun run tsc --noEmit --strict --jsx react-jsx --allowImportingTsExtensions --target ESNext --module ESNext --moduleResolution bundler --resolveJsonModule --types bun --skipLibCheck scripts/loops/*.ts
 
       - name: Test Chrome extension
@@ -125,60 +125,11 @@ jobs:
           bun test apps/render-farm
           bun run --cwd apps/render-farm typecheck
 
-      - name: Test web React compatibility
-        run: >-
-          bun run --cwd apps/web test
-          __tests__/unit/analytics-track-route.test.ts
-          __tests__/unit/caps-analytics-round-trips.test.ts
-          __tests__/unit/caps-keyboard.test.ts
-          __tests__/unit/comment-composer-composition.test.ts
-          __tests__/unit/dashboard-analytics-cap-access.test.ts
-          __tests__/unit/dashboard-analytics-space-access.test.ts
-          __tests__/unit/embed-video-playback-chrome.test.ts
-          __tests__/unit/folder-videos.test.ts
-          __tests__/unit/homepage-demo-accessibility.test.ts
-          __tests__/unit/invite-decline-pro-seat.test.ts
-          __tests__/unit/invite-decline.test.ts
-          __tests__/unit/linkified-text.test.ts
-          __tests__/unit/loom-import-ui.test.ts
-          __tests__/unit/loom-downloader-lifecycle.test.ts
-          __tests__/unit/loom-conversion-abort.test.ts
-          __tests__/unit/media-comment-playback-cleanup.test.ts
-          __tests__/unit/media-format-converter-selection.test.ts
-          __tests__/unit/media-format-converter.test.ts
-          __tests__/unit/media-player-store-refs.test.ts
-          __tests__/unit/mobile-caps-list.test.ts
-          __tests__/unit/notification-read-state.test.ts
-          __tests__/unit/playback-store.test.ts
-          __tests__/unit/remove-organization-member.test.ts
-          __tests__/unit/reply-notification.test.ts
-          __tests__/unit/seo-demo-videos.test.ts
-          __tests__/unit/share-page-round-trips.test.ts
-          __tests__/unit/share-transcript-rendering.test.ts
-          __tests__/unit/share-video-quota-loading.test.ts
-          __tests__/unit/signed-baa-card.test.ts
-          __tests__/unit/space-folder-page-access.test.ts
-          __tests__/unit/space-page-round-trips.test.ts
-          __tests__/unit/speed-controller-playback-failure.test.ts
-          __tests__/unit/speed-controller.test.ts
-          __tests__/unit/summary-chapters.test.ts
-          __tests__/unit/summary-editor.test.ts
-          __tests__/unit/sso-login-pages.test.ts
-          __tests__/unit/timeline-paused-window.test.ts
-          __tests__/unit/toggle-pro-seat.test.ts
-          __tests__/unit/transcript-hours.test.ts
-          __tests__/unit/transcript-numbers.test.ts
-          __tests__/unit/video-analytics-access.test.ts
-          __tests__/unit/video-analytics-bulk.test.ts
-          __tests__/unit/video-create-atomicity.test.ts
-          __tests__/unit/video-download-permissions.test.ts
-          __tests__/unit/voice-note-playback.test.ts
-
       - name: Typecheck
         run: bun run typecheck
 
-  mobile:
-    name: Mobile
+  web-tests:
+    name: Web tests
     runs-on: blacksmith-8vcpu-ubuntu-2404
     steps:
       - name: Checkout
@@ -186,22 +137,57 @@ jobs:
 
       - uses: ./.github/actions/setup-js
 
-      - name: Check Expo dependencies
-        env:
-          EXPO_OFFLINE: "1"
-        run: bun run --cwd apps/mobile expo install --check
+      - run: bun run --cwd apps/web next typegen
 
-      - name: Run Expo Doctor
-        env:
-          EXPO_OFFLINE: "1"
-        working-directory: apps/mobile
-        run: bunx expo-doctor@1.20.1
+      # The whole web unit suite, about a minute on this runner. The
+      # transcribe integration files mock every service, so they run here too.
+      - name: Test web
+        run: bun run --cwd apps/web test __tests__/unit __tests__/integration/transcribe
 
-      - name: Typecheck
-        run: bun run --cwd apps/mobile typecheck
+  package-tests:
+    name: Package tests
+    runs-on: blacksmith-8vcpu-ubuntu-2404
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
 
-      - name: Test
-        run: bun run --cwd apps/mobile test
+      - uses: ./.github/actions/setup-js
+
+      - name: Test infra MCP
+        run: |
+          bun run --cwd packages/infra-mcp test
+          bun run --cwd packages/infra-mcp typecheck
+
+      - name: Test recorder core
+        if: ${{ !cancelled() }}
+        run: bun run --cwd packages/recorder-core test
+
+      - name: Test embed SDK
+        if: ${{ !cancelled() }}
+        run: |
+          bun run --cwd packages/sdk-embed test
+          bun run --cwd packages/sdk-embed typecheck
+
+  ios:
+    name: iOS
+    needs: changes
+    if: needs.changes.outputs.ios == 'true'
+    runs-on: macos-26
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Test CapKit
+        working-directory: apps/mobile-ios/CapKit
+        run: swift test
+
+      - name: Build app
+        working-directory: apps/mobile-ios
+        run: >-
+          xcodebuild -project Cap.xcodeproj -scheme Cap -configuration Release
+          -destination "generic/platform=iOS Simulator"
+          -derivedDataPath "$RUNNER_TEMP/cap-ios"
+          CODE_SIGNING_ALLOWED=NO build
 
   format-biome:
     name: Format (Biome)
@@ -274,25 +260,8 @@ jobs:
         shell: bash
         run: cargo test --locked -p cap-utils -p cap-cli-install --lib
 
-      # cap-desktop is the Tauri app, which no longer ships; Cap is the GPUI app
-      # plus the cap-muxer and cap-cli sidecars built from this workspace.
       - name: Run Clippy
-        run: cargo clippy --workspace --exclude cap-desktop --all-features --locked -- -D warnings
-
-  lint-biome:
-    name: Lint (Biome)
-    runs-on: blacksmith-8vcpu-ubuntu-2404
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Setup Biome
-        uses: biomejs/setup-biome@v2
-        with:
-          version: latest
-
-      - name: Run Biome
-        run: biome ci . || true
+        run: cargo clippy --workspace --all-features --locked -- -D warnings
 
   rust-tests:
     name: Rust tests (Linux)
@@ -328,15 +297,28 @@ jobs:
       - name: Test desktop regressions
         run: |
           cargo test --locked -p cap-utils -p cap-cli-install --lib
-          cargo test --locked -p cap --bin cap record::tests
-          cargo test --locked -p cap --bin cap recordings::tests
-          cargo test --locked -p cap --test cli recordings_list
-          cargo test --locked -p cap --test cli project_config_get_without_file_returns_default
-          cargo test --locked -p cap --test cli caps_json_errors_include_the_standard_error_field
+          cargo test --locked -p cap-automation
           cargo test --locked -p cap-recording --lib -- --test-threads=1
           cargo test --locked -p cap-recording --test x11_shm_capture -- --test-threads=1
           cargo test --locked -p scap-targets --lib --test linux_targets
-          cargo test --locked -p cap-enc-ffmpeg
+          cargo test --locked -p cap-enc-ffmpeg -p cap-camera-ffmpeg
+
+      # The whole CLI suite, under Xvfb for the commands that read displays.
+      - name: Test CLI
+        if: ${{ !cancelled() }}
+        run: xvfb-run -a -s "-screen 0 1280x1024x24 -noreset" cargo test --locked -p cap
+
+      - name: Test muxers, decoders and project files
+        if: ${{ !cancelled() }}
+        run: |
+          cargo test --locked -p cap-muxer -p cap-muxer-protocol -p cap-enc-gif -p cap-cursor-info -p cap-verify-expect -p cap-video-decode
+          cargo test --locked -p cap-project --tests
+          command -v setfacl >/dev/null || sudo apt-get install -y --no-install-recommends acl
+          cargo test --locked -p cap-export --lib staged_export_ -- --include-ignored
+
+      - name: Test recording integration targets
+        if: ${{ !cancelled() }}
+        run: cargo test --locked -p cap-recording --features test-utils --test oop_muxer --test recovery --test segmented_pipeline --test synthetic_recording -- --test-threads=1
 
   build-gpui:
     name: Build GPUI Desktop
@@ -349,13 +331,12 @@ jobs:
         settings:
           - target: aarch64-apple-darwin
             runner: blacksmith-6vcpu-macos-15
-          # Cap still ships an Intel build, and Blacksmith has no Intel Macs.
-          - target: x86_64-apple-darwin
-            runner: macos-26-intel
           - target: x86_64-pc-windows-msvc
             runner: blacksmith-8vcpu-windows-2025
           - target: x86_64-unknown-linux-gnu
             runner: blacksmith-8vcpu-ubuntu-2404
+        # The Intel macOS build runs only in nightly and release builds
+        # (desktop-release.yml), not in CI.
     runs-on: ${{ matrix.settings.runner }}
     env:
       # Full debuginfo for the opt-level 2 dependency tree is most of the
@@ -394,6 +375,18 @@ jobs:
         env:
           RUST_TARGET_TRIPLE: ${{ matrix.settings.target }}
 
+      # The ONNX Runtime setup.js prepares must load through ort's C API and
+      # run a real inference on every platform Cap ships. On macOS setup.js
+      # also strips the dylib's local symbols, so check the API still resolves.
+      - name: Test the prepared ONNX Runtime
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "$RUNNER_OS" == "macOS" ]]; then
+            nm -gU target/native-deps/onnxruntime/lib/libonnxruntime.dylib | grep -q OrtGetApiBase
+          fi
+          cargo test --locked -p cap-camera-effects --lib segmentation::tests::inference_runs_from_a_caller_with_a_tiny_stack -- --ignored --exact
+
       # The test build compiles every line the binary build does (the app has
       # no cfg(not(test)) code), so a separate binary build only repeated the
       # app crate's compile and link. Release builds still produce the binary.
@@ -409,6 +402,11 @@ jobs:
           if [[ "$RUNNER_OS" == "Windows" ]]; then
             debug_path="$(cygpath "$GITHUB_WORKSPACE/target/debug")"
             export PATH="$debug_path:$PATH"
+            # cap-rendering only looks for DXC next to the test binary or in
+            # its profile dir, and setup.js fills the workspace target only.
+            profile="apps/desktop-gpui/target/${{ matrix.settings.target }}/debug"
+            mkdir -p "$profile"
+            cp target/native-deps/dxc/dxcompiler.dll target/native-deps/dxc/dxil.dll "$profile/"
           elif [[ "$RUNNER_OS" == "macOS" ]]; then
             frameworks="$GITHUB_WORKSPACE/apps/desktop-gpui/target/${{ matrix.settings.target }}/debug/Frameworks"
             mkdir -p "$frameworks"
@@ -418,12 +416,14 @@ jobs:
           fi
           if [[ "$RUNNER_OS" == "Linux" ]]; then
             xvfb-run -a --server-args="-screen 0 1920x1080x24 -noreset" \
-              cargo +1.95.0 test --manifest-path apps/desktop-gpui/Cargo.toml --locked --target ${{ matrix.settings.target }} --bin cap-gpui
+              cargo +1.95.0 test --manifest-path apps/desktop-gpui/Cargo.toml --locked --target ${{ matrix.settings.target }} --bin cap-gpui --tests
           else
-            cargo +1.95.0 test --manifest-path apps/desktop-gpui/Cargo.toml --locked --target ${{ matrix.settings.target }} --bin cap-gpui
+            cargo +1.95.0 test --manifest-path apps/desktop-gpui/Cargo.toml --locked --target ${{ matrix.settings.target }} --bin cap-gpui --tests
           fi
           cargo +1.95.0 test --manifest-path apps/desktop-gpui/Cargo.toml --locked --target ${{ matrix.settings.target }} -p cap-gpui-kernels
+          cargo +1.95.0 test --manifest-path apps/desktop-gpui/Cargo.toml --locked --target ${{ matrix.settings.target }} -p cap-glass
           cargo +1.95.0 test --manifest-path apps/desktop-gpui/Cargo.toml --locked --target ${{ matrix.settings.target }} -p cap-i18n-build
+          cargo +1.95.0 test --manifest-path apps/desktop-gpui/Cargo.toml --locked --target ${{ matrix.settings.target }} -p cap-notes -p cap-calendar -p cap-meetings -p cap-meeting-platform -p cap-notes-ui -p cap-diarize
 
   # Cap only builds gpui's crates as dependencies, so their own tests never run
   # in the app jobs above. Run the ones covering Cap's patches against real
@@ -479,9 +479,11 @@ jobs:
           GPUI_REQUIRE_TEST_DEVICE: "1"
         run: |
           cargo +1.95.0 test -p gpui --lib stream
+          cargo +1.95.0 test -p gpui --lib mirror_tests
           if [[ "$RUNNER_OS" == "Linux" ]]; then
             WGPU_BACKEND=vulkan cargo +1.95.0 test -p gpui_wgpu --lib wgpu_atlas -- --nocapture
             WGPU_BACKEND=gl cargo +1.95.0 test -p gpui_wgpu --lib wgpu_atlas -- --nocapture
+            cargo +1.95.0 test -p gpui_linux --lib -- unmapped_frame retained_visibility
           elif [[ "$RUNNER_OS" == "macOS" ]]; then
             cargo +1.95.0 test -p gpui_wgpu --lib wgpu_atlas -- --nocapture
             # Run under lldb: a SIGSEGV in these tests (1 run in about 36 so
@@ -501,18 +503,3 @@ jobs:
           else
             cargo +1.95.0 test -p gpui_windows --lib directx_atlas
           fi
-
-  tauri-plugins:
-    name: Verify Tauri plugin versions
-    runs-on: blacksmith-8vcpu-ubuntu-2404
-    needs: changes
-    if: needs.changes.outputs.tauri-plugins == 'true'
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - uses: ./.github/actions/setup-js
-
-      - name: Run verify
-        shell: bash
-        run: node scripts/check-tauri-plugin-versions.js
