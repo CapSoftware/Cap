@@ -3,7 +3,13 @@ import { cp, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawnSync } from "bun";
-import { type ClipSegment, joinClips } from "../../loom-importer/join-clips";
+import {
+	type ClipSegment,
+	joinClips as joinWithSignal,
+} from "../../loom-importer/join-clips";
+
+const joinClips = (lists: ClipSegment[][]) =>
+	joinWithSignal(lists, new AbortController().signal);
 
 describe("joinClips", () => {
 	let root: string;
@@ -292,5 +298,67 @@ describe("joinClips", () => {
 	test("writes nothing when sound runs far past its picture", async () => {
 		make("much-sound", 0, { v: 2, a: 5 });
 		await untouched(await playlists(["much-sound", "zero"], [0, 1]));
+	});
+
+	test("sees a restart when the first piece of a clip is missing", async () => {
+		const lists = await playlists(["intro", "zero", "two"], [0, 1, 1]);
+		for (const segments of lists) {
+			segments[0] = { ...(segments[0] as ClipSegment), seconds: 0.3 };
+			segments[1] = { ...(segments[1] as ClipSegment), missing: true };
+		}
+		expect(await joinClips(lists)).toBe(true);
+		expect(Math.abs((starts(lists[0])[2] ?? 0) - 2.3)).toBeLessThan(0.15);
+	});
+
+	test("writes nothing for a length that is no number or a cancelled import", async () => {
+		const lists = await playlists(["zero", "zero"], [0, 1]);
+		for (const one of lists.flat()) one.seconds = Number.POSITIVE_INFINITY;
+		await untouched(lists);
+		const cancelled = await playlists(["zero", "zero"], [0, 1]);
+		const before = await readFile(cancelled[0]?.[1]?.path ?? "");
+		await expect(
+			joinWithSignal(cancelled, AbortSignal.abort(new Error("stop"))),
+		).rejects.toThrow("stop");
+		expect(await readFile(cancelled[0]?.[1]?.path ?? "")).toEqual(before);
+	});
+
+	test("holds the last picture of a slow clip as long as the playlist says", async () => {
+		const slow = join(root, "slow-v.ts");
+		run([
+			"ffmpeg",
+			"-v",
+			"error",
+			"-f",
+			"lavfi",
+			"-i",
+			"testsrc2=size=160x120:rate=1",
+			"-t",
+			"2",
+			"-c:v",
+			"libx264",
+			"-bf",
+			"0",
+			"-muxdelay",
+			"0",
+			"-muxpreload",
+			"0",
+			"-f",
+			"mpegts",
+			slow,
+		]);
+		const [[next] = []] = await playlists(["zero"], [1]);
+		const segments = [
+			{ path: slow, seconds: 2, clip: 0, missing: false },
+			next as ClipSegment,
+		];
+		expect(await joinClips([segments])).toBe(true);
+		expect(Math.abs((starts(segments)[1] ?? 0) - 2)).toBeLessThan(0.1);
+	});
+
+	test("joins clips when only the last one has much more sound", async () => {
+		make("much-sound", 0, { v: 2, a: 5 });
+		const lists = await playlists(["zero", "much-sound"], [0, 1]);
+		expect(await joinClips(lists)).toBe(true);
+		expect(Math.abs((starts(lists[0])[1] ?? 0) - 2)).toBeLessThan(0.1);
 	});
 });

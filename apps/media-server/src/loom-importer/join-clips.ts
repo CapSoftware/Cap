@@ -24,6 +24,8 @@ interface Clip {
 	lastPts: number;
 	// Where the last packet ends, as far as can be told.
 	end: number;
+	// The same, for a picture that can stand still.
+	held: number;
 	// Where the playlist says the clip ends.
 	listed: number;
 }
@@ -124,6 +126,7 @@ async function readSpan(
 				firstDts: decoded,
 				lastPts: shown,
 				end: 0,
+				held: 0,
 				listed: 0,
 			};
 			lastDts = decoded;
@@ -138,16 +141,24 @@ async function readSpan(
 		}
 	}
 	if (!span) return null;
-	// A sound packet holds many frames, so it lasts as long as the step before
-	// it. A picture can stand still for seconds, which says nothing about the
-	// last one.
-	const last = isPicture
-		? Math.min(step || FRAME_TICKS, LONGEST_FRAME_TICKS)
-		: Math.min(step || listedTicks, LONGEST_SOUND_PACKET_TICKS);
+	// The last packet lasts as long as the step before it, unless the playlist
+	// ends sooner. A picture can stand still for seconds, so for finding a
+	// restart its last frame counts as a short one.
+	const listed = wrap(span.start + listedTicks);
+	const rest = after(listed, lastDts);
+	const longest = isPicture ? LONGEST_FRAME_TICKS : LONGEST_SOUND_PACKET_TICKS;
+	const held = Math.min(
+		step || (isPicture ? FRAME_TICKS : listedTicks),
+		rest > 0 ? Math.max(rest, FRAME_TICKS) : longest,
+	);
+	const end = isPicture ? Math.min(held, LONGEST_FRAME_TICKS) : held;
+	const shown = wrap(span.lastPts + Math.min(end, FRAME_TICKS));
+	const decoded = wrap(lastDts + end);
 	return {
 		...span,
-		end: wrap(lastDts + last),
-		listed: wrap(span.start + listedTicks),
+		end: after(shown, decoded) > 0 ? shown : decoded,
+		held: wrap(lastDts + held),
+		listed,
 	};
 }
 
@@ -183,6 +194,7 @@ async function shiftSegment(path: string, ticks: number) {
 async function readClips(
 	segments: ClipSegment[],
 	isPicture: boolean,
+	signal: AbortSignal,
 ): Promise<Clip[] | null> {
 	const clips: Clip[] = [];
 	const count = (segments.at(-1)?.clip ?? 0) + 1;
@@ -191,11 +203,14 @@ async function readClips(
 		let missing = 0;
 		for (const segment of segments) {
 			if (segment.clip !== index) continue;
+			signal.throwIfAborted();
+			if (!Number.isFinite(segment.seconds)) return null;
 			const ticks = Math.round(segment.seconds * TICKS);
 			if (segment.missing) {
 				if (clip) {
 					clip.listed = wrap(clip.listed + ticks);
 					clip.end = wrap(clip.end + ticks);
+					clip.held = wrap(clip.held + ticks);
 				} else missing += ticks;
 				continue;
 			}
@@ -203,7 +218,11 @@ async function readClips(
 			if (!span) return null;
 			clip = clip
 				? { ...span, start: clip.start, firstDts: clip.firstDts }
-				: { ...span, start: wrap(span.start - missing) };
+				: {
+						...span,
+						start: wrap(span.start - missing),
+						firstDts: wrap(span.firstDts - missing),
+					};
 		}
 		if (!clip) return null;
 		clips.push(clip);
@@ -214,7 +233,7 @@ async function readClips(
 // How long a clip lasts: as long as the playlist says, but not longer than its
 // sound and its picture, and not shorter than its last picture.
 function clipTicks(clips: Clip[], picture: Clip): number {
-	const ends = clips.map((clip) => after(clip.end, picture.start));
+	const ends = clips.map((clip) => after(clip.held, picture.start));
 	const frame = after(picture.end, picture.lastPts);
 	return Math.max(
 		after(picture.lastPts, picture.start) + (frame > 0 ? frame : FRAME_TICKS),
@@ -227,9 +246,12 @@ function clipTicks(clips: Clip[], picture: Clip): number {
 // other, which counts a clip twice and leaves a freeze. Every later clip is
 // moved to where the one before it ends, sound and picture by the same amount.
 // The first playlist is the picture. Nothing is written unless every clip has
-// all its tracks, every segment can be read, and no sound runs far past its
-// picture. A join where sound and picture disagree is left to ffmpeg.
-export async function joinClips(playlists: ClipSegment[][]): Promise<boolean> {
+// all its tracks, every segment can be read, no sound runs far past its
+// picture, and sound and picture restart at the same joins.
+export async function joinClips(
+	playlists: ClipSegment[][],
+	signal: AbortSignal,
+): Promise<boolean> {
 	const count = (playlists[0]?.at(-1)?.clip ?? 0) + 1;
 	if (
 		count < 2 ||
@@ -238,7 +260,7 @@ export async function joinClips(playlists: ClipSegment[][]): Promise<boolean> {
 		return false;
 	const tracks: Clip[][] = [];
 	for (const [index, segments] of playlists.entries()) {
-		const clips = await readClips(segments, index === 0);
+		const clips = await readClips(segments, index === 0, signal);
 		if (!clips) return false;
 		tracks.push(clips);
 	}
@@ -249,6 +271,7 @@ export async function joinClips(playlists: ClipSegment[][]): Promise<boolean> {
 		const picture = clips[0];
 		if (!picture) return false;
 		if (
+			index < count - 1 &&
 			clips.some(
 				(clip) =>
 					after(clip.end, picture.end) > LONGEST_EXTRA_SOUND_TICKS &&
@@ -260,8 +283,13 @@ export async function joinClips(playlists: ClipSegment[][]): Promise<boolean> {
 		const joins = last.map((clip, track) =>
 			after(clips[track]?.firstDts ?? clip.end, clip.end),
 		);
+		const starts = last.map((clip, track) =>
+			after(clips[track]?.start ?? clip.end, clip.end),
+		);
 		let shift = shifts.at(-1) ?? 0;
-		if (before && joins.every((ticks) => ticks < -RESTART_TICKS)) {
+		const restarts = starts.filter((ticks) => ticks < -RESTART_TICKS).length;
+		if (restarts !== 0 && restarts !== starts.length) return false;
+		if (before && restarts !== 0) {
 			const move = after(before.start, picture.start) + clipTicks(last, before);
 			// ffmpeg takes a step back of 100 ms for another restart.
 			shift +=
@@ -275,6 +303,7 @@ export async function joinClips(playlists: ClipSegment[][]): Promise<boolean> {
 	for (const segments of playlists)
 		for (const { path, clip, missing } of segments) {
 			const ticks = shifts[clip] ?? 0;
+			signal.throwIfAborted();
 			if (!missing && ticks !== 0) await shiftSegment(path, ticks);
 		}
 	return true;

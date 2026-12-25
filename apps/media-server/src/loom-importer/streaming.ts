@@ -511,6 +511,7 @@ export async function prefetchMaterializedHls(
 					};
 				});
 		}),
+		options.signal,
 	);
 	for (const download of downloads) {
 		if (missing.has(download)) {
