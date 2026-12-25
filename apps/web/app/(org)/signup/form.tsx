@@ -100,8 +100,12 @@ export function SignupForm() {
 
 	useEffect(() => {
 		const nextPath = getNextPath();
-		if (nextPath) rememberOnboardingNextPath(nextPath);
-		else clearOnboardingNextPath();
+		// Checkout opens right after sign-in, so onboarding must not go back to it.
+		if (nextPath && !nextPath.startsWith("/checkout?")) {
+			rememberOnboardingNextPath(nextPath);
+		} else {
+			clearOnboardingNextPath();
+		}
 	}, [getNextPath]);
 
 	useEffect(() => {
@@ -162,34 +166,6 @@ export function SignupForm() {
 		};
 		handleErrors();
 	}, [searchParams]);
-
-	useEffect(() => {
-		const pendingPriceId = localStorage.getItem("pendingPriceId");
-		const pendingQuantity = localStorage.getItem("pendingQuantity") ?? "1";
-		if (emailSent && pendingPriceId) {
-			localStorage.removeItem("pendingPriceId");
-			localStorage.removeItem("pendingQuantity");
-
-			// Wait a bit to ensure the user is created
-			setTimeout(async () => {
-				const response = await fetch(`/api/settings/billing/subscribe`, {
-					method: "POST",
-					headers: {
-						"Content-Type": "application/json",
-					},
-					body: JSON.stringify({
-						priceId: pendingPriceId,
-						quantity: parseInt(pendingQuantity, 10),
-					}),
-				});
-				const data = await response.json();
-
-				if (data.url) {
-					window.location.href = data.url;
-				}
-			}, 2000);
-		}
-	}, [emailSent]);
 
 	const handleGoogleSignIn = () => {
 		cancelGoogleOneTap();
