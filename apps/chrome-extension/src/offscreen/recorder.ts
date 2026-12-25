@@ -889,11 +889,15 @@ const saveTakeManifest = (
 const uploadApi = ({
 	settings,
 	auth,
-}: Pick<RecordingSession, "settings" | "auth">) => ({
-	baseUrl: settings.apiBaseUrl,
-	authToken: auth.authApiKey,
-	requestTimeoutMs: DEFAULT_API_REQUEST_TIMEOUT_MS,
-});
+}: Pick<RecordingSession, "settings" | "auth">) => {
+	if (auth.apiBaseUrl !== new URL(settings.apiBaseUrl).origin)
+		throw new Error("Sign in to this Cap server.");
+	return {
+		baseUrl: settings.apiBaseUrl,
+		authToken: auth.authApiKey,
+		requestTimeoutMs: DEFAULT_API_REQUEST_TIMEOUT_MS,
+	};
+};
 
 const openSessionUpload = (session: RecordingSession) =>
 	initiateMultipartUpload({
@@ -1986,7 +1990,7 @@ const handleRequest = async (
 		return { ok: true, status };
 	}
 
-	return { ok: true, status };
+	return { ok: true, status, ...(retryInProgress ? { retryInProgress } : {}) };
 };
 
 chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {

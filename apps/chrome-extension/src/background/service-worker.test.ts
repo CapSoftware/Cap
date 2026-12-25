@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
 	AUTH_KEY,
 	defaultSettings,
+	FAILED_RECORDINGS_KEY,
 	SETTINGS_KEY,
 	WEBCAM_PREVIEW_DISMISSED_KEY,
 } from "../shared/storage";
@@ -504,7 +505,10 @@ describe("signed-in requests", () => {
 			await send("bootstrap");
 			await signIn(newAuth);
 			await freshRequested.promise;
-			expect(stored[AUTH_KEY]).toEqual(newAuth);
+			expect(stored[AUTH_KEY]).toEqual({
+				...newAuth,
+				apiBaseUrl: new URL(defaultSettings.apiBaseUrl).origin,
+			});
 			expect(requests).toHaveBeenCalledWith(
 				expect.stringContaining("/bootstrap"),
 				expect.objectContaining({
@@ -549,6 +553,300 @@ describe("signed-in requests", () => {
 		expect(stored[cacheKey]).toBeUndefined();
 	});
 
+	describe("server the sign-in belongs to", () => {
+		const defaultOrigin = new URL(defaultSettings.apiBaseUrl).origin;
+		const otherServer = "https://cap.example.invalid";
+
+		const updateSettings = (apiBaseUrl: string) =>
+			new Promise<ServiceWorkerResponse>((resolve) => {
+				onMessage(
+					{
+						target: "service-worker",
+						type: "save-options",
+						settings: { ...defaultSettings, apiBaseUrl },
+					},
+					{
+						tab: { id: 2 } as chrome.tabs.Tab,
+						frameId: 0,
+						url: chrome.runtime.getURL("options.html"),
+					},
+					resolve,
+				);
+			});
+
+		it.each(["offline", "500", "timeout"])(
+			"saves the new address and reports an unconfirmed sign-out (%s)",
+			async (reason) => {
+				const timeout = vi.spyOn(AbortSignal, "timeout");
+				try {
+					requests.mockImplementationOnce(async (_url, init) => {
+						if (reason === "500") return new Response(null, { status: 500 });
+						if (reason === "timeout") {
+							expect(init?.signal).toBeDefined();
+							throw new DOMException("Timed out", "TimeoutError");
+						}
+						throw new TypeError("Offline");
+					});
+					expect(await updateSettings(otherServer)).toMatchObject({
+						ok: true,
+						settings: { apiBaseUrl: otherServer },
+						signOutWarning: `Saved. We couldn't sign you out of ${new URL(defaultOrigin).host}. If it's still running, sign out there too.`,
+					});
+					expect(timeout).toHaveBeenCalledWith(5000);
+					expect(stored[AUTH_KEY]).toBeUndefined();
+					expect(stored[cacheKey]).toBeUndefined();
+					expect(await updateSettings(defaultOrigin)).toMatchObject({
+						ok: true,
+					});
+					expect(await send("bootstrap")).toMatchObject({
+						ok: true,
+						auth: null,
+					});
+					expect(requests).toHaveBeenCalledTimes(1);
+				} finally {
+					timeout.mockRestore();
+				}
+			},
+		);
+		it("keeps the sign-in if explicit sign-out cannot reach Cap", async () => {
+			requests.mockRejectedValueOnce(new TypeError("Offline"));
+			expect(await send("auth-revoke")).toMatchObject({ ok: false });
+			expect(stored[AUTH_KEY]).toMatchObject(oldAuth);
+		});
+		it("allows a server change when the recorder closed during a recording", async () => {
+			offscreenPresent = true;
+			const probe = nextOffscreenRequest();
+			const reading = pollStatus();
+			(await probe)({ ok: true, status: liveStatus });
+			expect(await reading).toMatchObject({ ok: true, status: liveStatus });
+			offscreenPresent = false;
+
+			expect(stored[RECORDING_STATE_KEY]).toMatchObject({ status: liveStatus });
+			expect(await updateSettings(otherServer)).toMatchObject({
+				ok: true,
+				settings: { apiBaseUrl: otherServer },
+			});
+			expect(stored[AUTH_KEY]).toBeUndefined();
+		});
+		it("checks the offscreen retry after a worker restart", async () => {
+			offscreenPresent = true;
+			const probe = nextOffscreenRequest();
+			const saving = updateSettings(otherServer);
+			(await probe)({
+				ok: true,
+				status: { phase: "idle" },
+				retryInProgress: true,
+			});
+			expect(await saving).toMatchObject({
+				ok: false,
+				error: expect.stringContaining("finishes uploading"),
+			});
+			expect(stored[AUTH_KEY]).toMatchObject(oldAuth);
+			expect(requests).not.toHaveBeenCalled();
+		});
+		it("retries only the selected session when two servers share a video id", async () => {
+			offscreenPresent = true;
+			const original = {
+				sessionId: "older",
+				videoId: "same",
+				userId: oldAuth.userId,
+				apiOrigin: defaultOrigin,
+				mimeType: "video/webm",
+				createdAt: 1,
+				totalBytes: 10,
+			};
+			stored[FAILED_RECORDINGS_KEY] = [
+				{
+					...original,
+					sessionId: "newer",
+					apiOrigin: otherServer,
+					createdAt: 2,
+				},
+				original,
+			];
+			const retry = (sessionId?: string) =>
+				new Promise<ServiceWorkerResponse>((resolve) =>
+					onMessage(
+						{
+							target: "service-worker",
+							type: "retry-upload",
+							videoId: "same",
+							sessionId,
+						},
+						{},
+						resolve,
+					),
+				);
+			expect(await retry()).toMatchObject({
+				ok: false,
+				error: expect.stringContaining("Settings"),
+			});
+			expect(await retry("gone")).toMatchObject({
+				ok: false,
+				error: expect.stringContaining("no longer available"),
+			});
+			expect(await retry("newer")).toMatchObject({
+				ok: false,
+				error: expect.stringContaining("original Cap account"),
+			});
+			expect(sendRuntimeMessage).not.toHaveBeenCalled();
+			sendRuntimeMessage.mockImplementation((_message, reply) =>
+				reply({ ok: true, status: { phase: "idle" } }),
+			);
+			expect(await retry("older")).toMatchObject({ ok: true });
+			expect(sendRuntimeMessage).toHaveBeenCalledWith(
+				expect.objectContaining({
+					type: "retry-upload",
+					failed: expect.objectContaining({ sessionId: "older" }),
+				}),
+				expect.any(Function),
+			);
+		});
+		it("keeps the server while a retry is preparing its upload", async () => {
+			offscreenPresent = true;
+			stored[FAILED_RECORDINGS_KEY] = [
+				{
+					sessionId: "retry",
+					videoId: "v",
+					userId: oldAuth.userId,
+					apiOrigin: defaultOrigin,
+					mimeType: "video/webm",
+					createdAt: 1,
+					totalBytes: 10,
+				},
+			];
+			const preparing = nextOffscreenRequest();
+			const retry = new Promise<ServiceWorkerResponse>((resolve) =>
+				onMessage(
+					{ target: "service-worker", type: "retry-upload", videoId: "v" },
+					{},
+					resolve,
+				),
+			);
+			const finish = await preparing;
+			const probe = nextOffscreenRequest();
+			const saving = updateSettings(otherServer);
+			(await probe)({ ok: true, status: { phase: "idle" } });
+			expect(await saving).toMatchObject({
+				ok: false,
+				error: expect.stringContaining("finishes uploading"),
+			});
+			expect(requests).not.toHaveBeenCalled();
+			finish({ ok: true, status: { phase: "idle" } });
+			expect(await retry).toMatchObject({ ok: true });
+			offscreenPresent = false;
+			expect(await updateSettings(otherServer)).toMatchObject({ ok: true });
+		});
+		it("returns a signed-out state on the first read after a server change", async () => {
+			stored[AUTH_KEY] = { ...oldAuth, apiBaseUrl: otherServer };
+			expect(await send("bootstrap")).toMatchObject({
+				ok: true,
+				auth: null,
+				bootstrap: undefined,
+				authError: expect.stringContaining("Cap URL changed"),
+			});
+			expect(requests).toHaveBeenCalledWith(
+				`${otherServer}/api/extension/auth/revoke`,
+				expect.objectContaining({ method: "POST" }),
+			);
+		});
+		it("allows an invalid saved URL to be corrected", async () => {
+			stored[SETTINGS_KEY] = {
+				...defaultSettings,
+				apiBaseUrl: "htps://cap.example.invalid",
+			};
+			expect(await updateSettings(defaultOrigin)).toMatchObject({ ok: true });
+			expect(stored[AUTH_KEY]).toBeUndefined();
+			expect(requests).not.toHaveBeenCalled();
+		});
+		it("rejects an unsupported URL before changing the account", async () => {
+			expect(await updateSettings("ftp://cap.example.invalid")).toMatchObject({
+				ok: false,
+			});
+			expect(stored[AUTH_KEY]).toEqual(oldAuth);
+		});
+		it("cancels pending sign-in when the server changes", async () => {
+			delete stored[AUTH_KEY];
+			expect(await send("auth-start")).toMatchObject({ ok: true });
+			expect(await updateSettings(otherServer)).toMatchObject({ ok: true });
+			expect(await send("bootstrap")).toMatchObject({
+				ok: true,
+				auth: null,
+				authPending: false,
+			});
+			expect(await send("auth-start")).toMatchObject({ ok: true });
+			expect(chrome.identity.launchWebAuthFlow).toHaveBeenCalledTimes(2);
+			const stale = vi.mocked(chrome.identity.launchWebAuthFlow).mock.calls[0];
+			if (!stale?.[1]) throw new Error("Expected the first sign-in");
+			const state = new URL(stale[0].url).searchParams.get("state");
+			const revoke = deferred<string>();
+			requests.mockImplementationOnce(async (url) => {
+				revoke.resolve(String(url));
+				return Response.json({ success: true });
+			});
+			stale[1](
+				`https://test.chromiumapp.org/#state=${state}&userId=user&authApiKey=fixture`,
+			);
+			expect(await revoke.promise).toBe(
+				`${defaultOrigin}/api/extension/auth/revoke`,
+			);
+			expect(await send("bootstrap")).toMatchObject({
+				ok: true,
+				auth: null,
+				authPending: true,
+			});
+		});
+		it.each([undefined, defaultOrigin])(
+			"signs out when changing server from %s",
+			async (apiBaseUrl) => {
+				stored[AUTH_KEY] = { ...oldAuth, apiBaseUrl };
+				await updateSettings(otherServer);
+				expect(stored[AUTH_KEY]).toBeUndefined();
+				expect(stored[cacheKey]).toBeUndefined();
+				expect(requests).toHaveBeenCalledWith(
+					`${defaultOrigin}/api/extension/auth/revoke`,
+					expect.objectContaining({ method: "POST" }),
+				);
+				const state = await send("bootstrap");
+				expect(state).toMatchObject({ ok: true, auth: null });
+				expect(state.ok && state.authError).toContain("cap.example.invalid");
+			},
+		);
+		it.each(["popup.html", "options.html"])(
+			"keeps the current server when a stale overlay saves preferences from %s",
+			async (path) => {
+				await updateSettings(otherServer);
+				const response = await new Promise<ServiceWorkerResponse>((resolve) =>
+					onMessage(
+						{
+							target: "service-worker",
+							type: "settings-updated",
+							settings: defaultSettings,
+						},
+						{
+							tab: { id: 2 } as chrome.tabs.Tab,
+							frameId: 0,
+							url: chrome.runtime.getURL(path),
+						},
+						resolve,
+					),
+				);
+				expect(response).toMatchObject({
+					ok: true,
+					settings: { apiBaseUrl: otherServer },
+				});
+			},
+		);
+		it("keeps the sign-in when the Cap URL still points at the same server", async () => {
+			stored[AUTH_KEY] = { ...oldAuth, apiBaseUrl: defaultOrigin };
+			await updateSettings(`${defaultOrigin}/`);
+
+			expect(stored[AUTH_KEY]).toEqual({
+				...oldAuth,
+				apiBaseUrl: defaultOrigin,
+			});
+		});
+	});
 	it("ignores another account's persisted cache after a worker restart", async () => {
 		stored[AUTH_KEY] = { ...oldAuth, userId: "new-account" };
 		const newBootstrap: BootstrapData = {

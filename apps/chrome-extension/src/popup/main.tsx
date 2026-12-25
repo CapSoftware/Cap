@@ -11,6 +11,7 @@ import {
 import { enablePrimaryAction } from "../shared/primary-action";
 import { sendServiceWorkerMessage } from "../shared/runtime";
 import {
+	AUTH_KEY,
 	defaultSettings,
 	FAILED_RECORDINGS_KEY,
 	loadAuth,
@@ -21,7 +22,6 @@ import {
 	MEDIA_ACCESS_KEY,
 	type MediaAccessState,
 	SETTINGS_KEY,
-	saveSettings,
 	updateMediaAccessState,
 } from "../shared/storage";
 import type {
@@ -134,7 +134,7 @@ function App() {
 		settingsRef.current = next;
 		setSettings(next);
 		setMode(next.capture.recordingMode);
-		await saveSettings(next);
+
 		await sendServiceWorkerMessage({
 			target: "service-worker",
 			type: "settings-updated",
@@ -411,6 +411,22 @@ function App() {
 	}, []);
 
 	useEffect(() => {
+		const handleStorageChange = (
+			changes: Record<string, chrome.storage.StorageChange>,
+			areaName: string,
+		) => {
+			const change = changes[AUTH_KEY];
+			if (areaName !== "local" || !change) return;
+			setAuth(null);
+			setBootstrap(null);
+			setError(null);
+			setAuthPending(true);
+		};
+		chrome.storage.onChanged.addListener(handleStorageChange);
+		return () => chrome.storage.onChanged.removeListener(handleStorageChange);
+	}, []);
+
+	useEffect(() => {
 		if (!auth) return;
 
 		void loadDevices();
@@ -433,10 +449,11 @@ function App() {
 
 	useEffect(() => {
 		if (!authPending || auth) return;
-		const interval = window.setInterval(() => {
+		let disposed = false;
+		const refresh = () => {
 			sendServiceWorkerMessage({ target: "service-worker", type: "bootstrap" })
 				.then((response) => {
-					if (!response.ok) return;
+					if (disposed || !response.ok) return;
 					setAuth(response.auth ?? null);
 					setAuthPending(Boolean(response.authPending && !response.auth));
 					setBootstrap(response.bootstrap ?? null);
@@ -450,8 +467,13 @@ function App() {
 					if (response.status) setStatus(response.status);
 				})
 				.catch(() => undefined);
-		}, 1000);
-		return () => window.clearInterval(interval);
+		};
+		refresh();
+		const interval = window.setInterval(refresh, 1000);
+		return () => {
+			disposed = true;
+			window.clearInterval(interval);
+		};
 	}, [authPending, auth, applySettings]);
 
 	useEffect(() => {
