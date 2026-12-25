@@ -14,8 +14,9 @@ use windows::{
             HiDpi::{PROCESS_PER_MONITOR_DPI_AWARE, SetProcessDpiAwareness},
             WindowsAndMessaging::{
                 CreateWindowExW, DestroyWindow, DispatchMessageW, GetCursorPos, IDI_APPLICATION,
-                IDI_WARNING, LoadIconW, MSG, PM_REMOVE, PeekMessageW, SW_MINIMIZE, SendMessageW,
-                ShowWindow, TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE, WM_SETICON, WS_CHILD,
+                IDI_WARNING, LoadIconW, MSG, PM_REMOVE, PeekMessageW, SW_MINIMIZE, SWP_NOACTIVATE,
+                SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SendMessageW, SetWindowPos, ShowWindow,
+                TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE, WM_SETICON, WS_CHILD,
                 WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_OVERLAPPEDWINDOW, WS_POPUP,
                 WS_VISIBLE,
             },
@@ -244,17 +245,15 @@ fn picker_fixture_process() {
     }
 
     set_dpi_awareness();
-    let mut point = POINT::default();
-    unsafe { GetCursorPos(&mut point) }.expect("read pointer position");
     let window = TestWindow(
         unsafe {
             CreateWindowExW(
                 WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
                 w!("EDIT"),
                 w!("Cap window picker regression"),
-                WS_POPUP | WS_VISIBLE,
-                point.x - 80,
-                point.y - 80,
+                WS_POPUP,
+                0,
+                0,
                 160,
                 160,
                 None,
@@ -300,7 +299,30 @@ fn the_picker_finds_an_app_with_cap_in_its_file_name() {
         .recv_timeout(Duration::from_secs(15))
         .expect("native picker fixture must become ready");
 
-    let picked = Window::get_topmost_at_cursor().map(|window| window.id().to_string());
+    let hwnd = HWND(id.parse::<usize>().unwrap() as *mut _);
+    let mut picked = None;
+    for _ in 0..10 {
+        let mut point = POINT::default();
+        unsafe {
+            GetCursorPos(&mut point).expect("read pointer position");
+            SetWindowPos(
+                hwnd,
+                None,
+                point.x - 80,
+                point.y - 80,
+                0,
+                0,
+                SWP_NOACTIVATE | SWP_NOSIZE | SWP_NOZORDER | SWP_SHOWWINDOW,
+            )
+            .expect("place the fixture under the pointer");
+        }
+        picked = Window::get_topmost_at_cursor().map(|window| window.id().to_string());
+        let mut after = POINT::default();
+        unsafe { GetCursorPos(&mut after) }.expect("check pointer position");
+        if picked.as_ref() == Some(&id) || point == after {
+            break;
+        }
+    }
     drop(fixture);
     std::fs::remove_dir_all(&folder).unwrap();
     assert_eq!(picked, Some(id));
