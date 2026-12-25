@@ -26,14 +26,16 @@ const NON_INDEXABLE_PATHS = new Set([
 	"/login",
 	"/signup",
 	"/verify-otp",
+	"/unsubscribe",
 	"/onboarding",
 	"/checkout",
 	"/checkout/complete",
 	"/download/started",
 	"/redeem",
+	"/blackfriday",
 	"/blackfriday/plan",
 ]);
-const NON_INDEXABLE_PREFIXES = ["/admin", "/cli", "/mcp", "/lp"];
+const NON_INDEXABLE_PREFIXES = ["/admin", "/cli", "/gift", "/mcp", "/lp"];
 
 function isIndexablePath(routePath: string) {
 	if (NON_INDEXABLE_PATHS.has(routePath)) return false;

@@ -32,6 +32,9 @@ vi.mock("@cap/database/auth/session", () => ({
 }));
 vi.mock("@cap/database/schema", () => ({ users: {}, videos: {} }));
 vi.mock("next/cache", () => ({ revalidatePath: vi.fn() }));
+vi.mock("@/lib/transcript-file", () => ({
+	transcriptFileExists: async () => false,
+}));
 vi.mock("@/lib/generate-ai", () => ({
 	startAiGeneration: mocks.startAiGeneration,
 }));
@@ -67,6 +70,7 @@ beforeEach(() => {
 			email: "owner@example.com",
 		},
 	]);
+	mocks.update.mockResolvedValue([{ affectedRows: 1 }]);
 	mocks.aiEnabled.mockResolvedValue(true);
 	mocks.startAiGeneration.mockResolvedValue({ success: true, message: "ok" });
 });

@@ -50,18 +50,16 @@ import {
 	timeUtils,
 	useMediaDispatch,
 } from "media-chrome/react/media-store";
-import { AnimatePresence, motion } from "motion/react";
+import { AnimatePresence } from "motion/react";
+import * as motion from "motion/react-m";
 import * as React from "react";
 import { forwardRef, useEffect } from "react";
 import * as ReactDOM from "react-dom";
 import { useComposedRefs } from "@/app/lib/compose-refs";
 import { cn } from "@/app/lib/utils";
-import {
-	formatPlaybackDuration,
-	normalizePlaybackSpeed,
-	PLAYBACK_SPEEDS,
-} from "@/lib/playback-speed";
+import { formatPlaybackDuration, PLAYBACK_SPEEDS } from "@/lib/playback-speed";
 import { seekLength } from "../early-length";
+import { EnteringDiv, entering } from "../MotionFeatures";
 import { displayedMediaTime } from "../media-source-refresh";
 import { Badge } from "./badge";
 import { Button as PlayerButton } from "./button";
@@ -81,6 +79,13 @@ const SEEK_NAME = "MediaPlayerSeek";
 const SETTINGS_NAME = "MediaPlayerSettings";
 const VOLUME_NAME = "MediaPlayerVolume";
 const PLAYBACK_SPEED_NAME = "MediaPlayerPlaybackSpeed";
+
+// The dial's spring settles in about this time and shape.
+const DIAL_ENTRANCE = { opacity: 0, y: 6, scale: 0.94 };
+const DIAL_TIMING = {
+	duration: 220,
+	easing: "cubic-bezier(0.22, 1, 0.36, 1)",
+};
 
 const FLOATING_MENU_SIDE_OFFSET = 10;
 const SPEEDS: number[] = [...PLAYBACK_SPEEDS];
@@ -306,6 +311,7 @@ interface MediaPlayerContextValue {
 	disabled: boolean;
 	isVideo: boolean;
 	withoutTooltip: boolean;
+	onControlsShow: () => void;
 }
 
 const MediaPlayerContext = React.createContext<MediaPlayerContextValue | null>(
@@ -874,6 +880,7 @@ function MediaPlayerRootImpl(props: MediaPlayerRootProps) {
 			disabled,
 			isVideo,
 			withoutTooltip,
+			onControlsShow,
 		}),
 		[
 			mediaId,
@@ -886,6 +893,7 @@ function MediaPlayerRootImpl(props: MediaPlayerRootProps) {
 			disabled,
 			isVideo,
 			withoutTooltip,
+			onControlsShow,
 		],
 	);
 
@@ -2221,6 +2229,26 @@ function MediaPlayerSeek(props: MediaPlayerSeekProps) {
 		[dispatch, store.getState, store.setState],
 	);
 
+	const onSeekKeyDown = (event: React.KeyboardEvent<HTMLSpanElement>) => {
+		if (isDisabled) return;
+		if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+		if (hasBrowserShortcutModifier(event)) return;
+
+		const mediaElement = context.mediaRef.current;
+		if (!mediaElement) return;
+
+		event.preventDefault();
+		context.onControlsShow();
+		setSeekState((prev) => ({ ...prev, pendingSeekTime: null }));
+		const { currentTime } = mediaElement;
+		const time =
+			event.key === "ArrowLeft"
+				? Math.max(seekableStart, currentTime - SEEK_STEP_SHORT)
+				: Math.min(effectiveDuration, currentTime + SEEK_STEP_SHORT);
+		if (time === currentTime && seekState.pendingSeekTime === null) return;
+		dispatch({ type: MediaActionTypes.MEDIA_SEEK_REQUEST, detail: time });
+	};
+
 	React.useEffect(() => {
 		return () => {
 			if (seekThrottleRef.current) {
@@ -2315,6 +2343,7 @@ function MediaPlayerSeek(props: MediaPlayerSeekProps) {
 				value={[displayValue]}
 				onValueChange={onSeek}
 				onValueCommit={onSeekCommit}
+				onKeyDown={onSeekKeyDown}
 				onPointerEnter={onPointerEnter}
 				onPointerLeave={onPointerLeave}
 				onPointerMove={onPointerMove}
@@ -2809,7 +2838,6 @@ function MediaPlayerPlaybackSpeed(props: MediaPlayerPlaybackSpeedProps) {
 }
 
 interface MediaPlayerPlaybackSpeedDialProps {
-	defaultSpeed?: number;
 	fallbackDuration?: number | null;
 	speeds?: number[];
 	show?: boolean;
@@ -2819,13 +2847,7 @@ interface MediaPlayerPlaybackSpeedDialProps {
 function MediaPlayerPlaybackSpeedDial(
 	props: MediaPlayerPlaybackSpeedDialProps,
 ) {
-	const {
-		defaultSpeed,
-		fallbackDuration,
-		speeds = SPEEDS,
-		show = false,
-		className,
-	} = props;
+	const { fallbackDuration, speeds = SPEEDS, show = false, className } = props;
 
 	const dispatch = useMediaDispatch();
 	const mediaPlaybackRate = useMediaSelector(selectPlaybackRate);
@@ -2869,19 +2891,6 @@ function MediaPlayerPlaybackSpeedDial(
 		return 0;
 	}, [mediaDuration, seekableEnd, fallbackDuration]);
 
-	const appliedDefaultRef = React.useRef(false);
-	React.useEffect(() => {
-		if (appliedDefaultRef.current) return;
-		appliedDefaultRef.current = true;
-		const normalized = normalizePlaybackSpeed(defaultSpeed);
-		if (normalized !== 1) {
-			dispatch({
-				type: MediaActionTypes.MEDIA_PLAYBACK_RATE_REQUEST,
-				detail: normalized,
-			});
-		}
-	}, [defaultSpeed, dispatch]);
-
 	const onSelectSpeed = React.useCallback(
 		(rate: number) => {
 			dispatch({
@@ -2902,10 +2911,11 @@ function MediaPlayerPlaybackSpeedDial(
 			<div className="translate-y-[3.5rem] xs:translate-y-20 md:translate-y-28">
 				<AnimatePresence>
 					{show && (
-						<motion.div
+						<EnteringDiv
 							ref={dialRef}
 							data-slot="media-player-speed-dial"
-							initial={{ opacity: 0, y: 6, scale: 0.94 }}
+							from={DIAL_ENTRANCE}
+							timing={DIAL_TIMING}
 							animate={{ opacity: 1, y: 0, scale: 1 }}
 							exit={{ opacity: 0, y: 6, scale: 0.94 }}
 							transition={{
@@ -2914,8 +2924,11 @@ function MediaPlayerPlaybackSpeedDial(
 								damping: 34,
 								mass: 0.7,
 							}}
-							onHoverStart={() => setHovered(true)}
-							onHoverEnd={() => {
+							onPointerEnter={(event) => {
+								if (event.pointerType !== "touch") setHovered(true);
+							}}
+							onPointerLeave={(event) => {
+								if (event.pointerType === "touch") return;
 								setHovered(false);
 								setPreviewSpeed(null);
 							}}
@@ -2938,7 +2951,7 @@ function MediaPlayerPlaybackSpeedDial(
 											<motion.div
 												key="speeds"
 												layout="position"
-												initial={{ opacity: 0 }}
+												initial={entering({ opacity: 0 })}
 												animate={{ opacity: 1 }}
 												exit={{ opacity: 0 }}
 												transition={{ duration: 0.13, ease: "easeOut" }}
@@ -2955,8 +2968,14 @@ function MediaPlayerPlaybackSpeedDial(
 																setPinned(false);
 																setPreviewSpeed(null);
 															}}
-															onHoverStart={() => setPreviewSpeed(speed)}
-															onHoverEnd={() => setPreviewSpeed(null)}
+															onPointerEnter={(event) => {
+																if (event.pointerType !== "touch")
+																	setPreviewSpeed(speed);
+															}}
+															onPointerLeave={(event) => {
+																if (event.pointerType !== "touch")
+																	setPreviewSpeed(null);
+															}}
 															whileHover={{ scale: 1.18 }}
 															whileTap={{ scale: 0.92 }}
 															transition={{
@@ -2981,7 +3000,7 @@ function MediaPlayerPlaybackSpeedDial(
 												key="current"
 												type="button"
 												layout="position"
-												initial={{ opacity: 0 }}
+												initial={entering({ opacity: 0 })}
 												animate={{ opacity: 1 }}
 												exit={{ opacity: 0 }}
 												transition={{ duration: 0.13, ease: "easeOut" }}
@@ -3024,7 +3043,7 @@ function MediaPlayerPlaybackSpeedDial(
 									</motion.div>
 								)}
 							</motion.div>
-						</motion.div>
+						</EnteringDiv>
 					)}
 				</AnimatePresence>
 			</div>
