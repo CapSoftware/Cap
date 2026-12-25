@@ -22,7 +22,6 @@ const sendRuntimeMessage =
 const cacheKey = "cap-extension-bootstrap-cache";
 let cacheSaved: ReturnType<typeof deferred<void>>;
 let tabOpened: ReturnType<typeof deferred<void>>;
-let authChanged: ReturnType<typeof deferred<void>>;
 let offscreenPresent: boolean;
 let closeOffscreenDocument: ReturnType<typeof vi.fn>;
 let onActionClicked: (tab: chrome.tabs.Tab) => void;
@@ -41,7 +40,6 @@ beforeEach(async () => {
 	sendRuntimeMessage.mockReset();
 	cacheSaved = deferred<void>();
 	tabOpened = deferred<void>();
-	authChanged = deferred<void>();
 	offscreenPresent = false;
 	const storage = {
 		get: (_keys: string[], callback: (items: object) => void) =>
@@ -50,14 +48,12 @@ beforeEach(async () => {
 			Object.assign(stored, items);
 			callback();
 			if (cacheKey in items) cacheSaved.resolve();
-			if (AUTH_KEY in items) authChanged.resolve();
 		},
 		remove: (keys: string | string[], callback: () => void) => {
 			for (const key of typeof keys === "string" ? [keys] : keys) {
 				delete stored[key];
 			}
 			callback();
-			if (keys.includes(AUTH_KEY)) authChanged.resolve();
 		},
 		setAccessLevel: vi.fn(),
 	};
@@ -142,11 +138,9 @@ const nextOffscreenRequest = () => {
 };
 
 describe("signed-in requests", () => {
-	const defaultOrigin = new URL(defaultSettings.apiBaseUrl).origin;
 	const oldAuth: ExtensionAuth = {
 		authApiKey: "old-fixture-key",
 		userId: "old-account",
-		apiBaseUrl: defaultOrigin,
 	};
 	const oldBootstrap: BootstrapData = {
 		user: {
@@ -166,7 +160,7 @@ describe("signed-in requests", () => {
 			onMessage({ target: "service-worker", type }, {}, resolve);
 		});
 
-	const openSignIn = async (auth: Omit<ExtensionAuth, "apiBaseUrl">) => {
+	const signIn = async (auth: ExtensionAuth) => {
 		expect(await send("auth-start")).toMatchObject({ ok: true });
 		const call = vi.mocked(chrome.identity.launchWebAuthFlow).mock.calls[0];
 		if (!call?.[1]) throw new Error("No pending sign-in");
@@ -175,16 +169,7 @@ describe("signed-in requests", () => {
 			state: state ?? "",
 			...auth,
 		});
-		const [, finish] = call;
-		return () => finish(`https://test.chromiumapp.org/#${fragment}`);
-	};
-
-	const signIn = async (auth: Omit<ExtensionAuth, "apiBaseUrl">) => {
-		const finish = await openSignIn(auth);
-		authChanged = deferred<void>();
-		finish();
-		await authChanged.promise;
-		expect(stored[AUTH_KEY]).toMatchObject(auth);
+		call[1](`https://test.chromiumapp.org/#${fragment}`);
 	};
 
 	beforeEach(() => {
@@ -305,7 +290,10 @@ describe("signed-in requests", () => {
 			await send("bootstrap");
 			await signIn(newAuth);
 			await freshRequested.promise;
-			expect(stored[AUTH_KEY]).toMatchObject(newAuth);
+			expect(stored[AUTH_KEY]).toEqual({
+				...newAuth,
+				apiBaseUrl: new URL(defaultSettings.apiBaseUrl).origin,
+			});
 			expect(requests).toHaveBeenCalledWith(
 				expect.stringContaining("/bootstrap"),
 				expect.objectContaining({
@@ -346,19 +334,13 @@ describe("signed-in requests", () => {
 		await send("auth-revoke");
 		stale.resolve(Response.json(oldBootstrap));
 
-		expect(await loading).toMatchObject({ ok: true, auth: null });
+		expect(await loading).toMatchObject({ ok: false });
 		expect(stored[cacheKey]).toBeUndefined();
 	});
 
 	describe("server the sign-in belongs to", () => {
+		const defaultOrigin = new URL(defaultSettings.apiBaseUrl).origin;
 		const otherServer = "https://cap.example.invalid";
-		const sentTo = (origin: string) =>
-			requests.mock.calls
-				.filter(([url]) => new URL(String(url)).origin === origin)
-				.map(([url, options]) => ({
-					path: new URL(String(url)).pathname,
-					key: new Headers(options?.headers).get("Authorization"),
-				}));
 
 		const updateSettings = (apiBaseUrl: string) =>
 			new Promise<ServiceWorkerResponse>((resolve) => {
@@ -368,211 +350,118 @@ describe("signed-in requests", () => {
 						type: "settings-updated",
 						settings: { ...defaultSettings, apiBaseUrl },
 					},
-					{},
+					{
+						tab: { id: 2 } as chrome.tabs.Tab,
+						frameId: 0,
+						url: chrome.runtime.getURL("options.html"),
+					},
 					resolve,
 				);
 			});
 
-		it("records the server a new sign-in came from", async () => {
-			const newAuth = { authApiKey: "new-fixture-key", userId: "new-account" };
-			await signIn(newAuth);
+		it("returns a signed-out state on the first read after a server change", async () => {
+			stored[AUTH_KEY] = { ...oldAuth, apiBaseUrl: otherServer };
+			expect(await send("bootstrap")).toMatchObject({
+				ok: true,
+				auth: null,
+				bootstrap: undefined,
+				authError: expect.stringContaining("Cap URL changed"),
+			});
+			expect(requests).toHaveBeenCalledWith(
+				`${otherServer}/api/extension/auth/revoke`,
+				expect.objectContaining({ method: "POST" }),
+			);
+		});
+		it("allows an invalid saved URL to be corrected", async () => {
+			stored[SETTINGS_KEY] = {
+				...defaultSettings,
+				apiBaseUrl: "htps://cap.example.invalid",
+			};
+			expect(await updateSettings(defaultOrigin)).toMatchObject({ ok: true });
+			expect(stored[AUTH_KEY]).toBeUndefined();
+			expect(requests).not.toHaveBeenCalled();
+		});
+		it("rejects an unsupported URL before changing the account", async () => {
+			expect(await updateSettings("ftp://cap.example.invalid")).toMatchObject({
+				ok: false,
+			});
+			expect(stored[AUTH_KEY]).toEqual(oldAuth);
+		});
+		it("cancels pending sign-in when the server changes", async () => {
+			delete stored[AUTH_KEY];
+			expect(await send("auth-start")).toMatchObject({ ok: true });
+			expect(await updateSettings(otherServer)).toMatchObject({ ok: true });
+			expect(await send("bootstrap")).toMatchObject({
+				ok: true,
+				auth: null,
+				authPending: false,
+			});
+			expect(await send("auth-start")).toMatchObject({ ok: true });
+			expect(chrome.identity.launchWebAuthFlow).toHaveBeenCalledTimes(2);
+			const stale = vi.mocked(chrome.identity.launchWebAuthFlow).mock.calls[0];
+			if (!stale?.[1]) throw new Error("Expected the first sign-in");
+			const state = new URL(stale[0].url).searchParams.get("state");
+			const revoke = deferred<string>();
+			requests.mockImplementationOnce(async (url) => {
+				revoke.resolve(String(url));
+				return Response.json({ success: true });
+			});
+			stale[1](
+				`https://test.chromiumapp.org/#state=${state}&userId=user&authApiKey=fixture`,
+			);
+			expect(await revoke.promise).toBe(
+				`${defaultOrigin}/api/extension/auth/revoke`,
+			);
+			expect(await send("bootstrap")).toMatchObject({
+				ok: true,
+				auth: null,
+				authPending: true,
+			});
+		});
+		it.each([undefined, defaultOrigin])(
+			"signs out when changing server from %s",
+			async (apiBaseUrl) => {
+				stored[AUTH_KEY] = { ...oldAuth, apiBaseUrl };
+				await updateSettings(otherServer);
+				expect(stored[AUTH_KEY]).toBeUndefined();
+				expect(stored[cacheKey]).toBeUndefined();
+				expect(requests).toHaveBeenCalledWith(
+					`${defaultOrigin}/api/extension/auth/revoke`,
+					expect.objectContaining({ method: "POST" }),
+				);
+				const state = await send("bootstrap");
+				expect(state).toMatchObject({ ok: true, auth: null });
+				expect(state.ok && state.authError).toContain("cap.example.invalid");
+			},
+		);
+		it("keeps the current server when a stale panel saves preferences", async () => {
+			await updateSettings(otherServer);
+			const response = await new Promise<ServiceWorkerResponse>((resolve) =>
+				onMessage(
+					{
+						target: "service-worker",
+						type: "settings-updated",
+						settings: defaultSettings,
+					},
+					{},
+					resolve,
+				),
+			);
+			expect(response).toMatchObject({
+				ok: true,
+				settings: { apiBaseUrl: otherServer },
+			});
+		});
+		it("keeps the sign-in when the Cap URL still points at the same server", async () => {
+			stored[AUTH_KEY] = { ...oldAuth, apiBaseUrl: defaultOrigin };
+			await updateSettings(`${defaultOrigin}/`);
+
 			expect(stored[AUTH_KEY]).toEqual({
-				...newAuth,
+				...oldAuth,
 				apiBaseUrl: defaultOrigin,
 			});
 		});
-
-		it("signs out when the Cap URL moves to another server", async () => {
-			await updateSettings(otherServer);
-
-			expect(stored[cacheKey]).toBeUndefined();
-			const state = await send("bootstrap");
-			expect(state).toMatchObject({ ok: true, auth: null });
-			expect(state.ok && state.authError).toContain("cap.example.invalid");
-			expect(sentTo(otherServer)).toEqual([]);
-		});
-
-		it("signs in again when the Cap URL moves back", async () => {
-			requests.mockImplementation(async () => Response.json(oldBootstrap));
-			await updateSettings(otherServer);
-			await updateSettings(defaultOrigin);
-
-			expect(await send("bootstrap")).toMatchObject({
-				ok: true,
-				auth: oldAuth,
-				bootstrap: oldBootstrap,
-			});
-			expect(sentTo(otherServer)).toEqual([]);
-		});
-
-		it.each([200, 503])(
-			"revokes a replaced sign-in on its own server, which answers %i",
-			async (status) => {
-				const newAuth = {
-					authApiKey: "new-fixture-key",
-					userId: "new-account",
-				};
-				const revoked = deferred<void>();
-				requests.mockImplementation(async (url) => {
-					if (!String(url).endsWith("/revoke"))
-						return Response.json(oldBootstrap);
-					revoked.resolve();
-					return Response.json({ success: true }, { status });
-				});
-				await updateSettings(otherServer);
-				await signIn(newAuth);
-				await revoked.promise;
-
-				expect(sentTo(defaultOrigin)).toEqual([
-					{
-						path: "/api/extension/auth/revoke",
-						key: `Bearer ${oldAuth.authApiKey}`,
-					},
-				]);
-				expect(stored[AUTH_KEY]).toEqual({
-					...newAuth,
-					apiBaseUrl: otherServer,
-				});
-				expect(
-					sentTo(otherServer).filter(
-						({ key }) => key !== null && key !== `Bearer ${newAuth.authApiKey}`,
-					),
-				).toEqual([]);
-			},
-		);
-
-		it("drops a sign-in that finishes after the Cap URL moved", async () => {
-			const revoked = deferred<string | null>();
-			requests.mockImplementation(async (url, options) => {
-				if (String(url).endsWith("/revoke"))
-					revoked.resolve(new Headers(options?.headers).get("Authorization"));
-				return Response.json({ success: true });
-			});
-			const finish = await openSignIn({
-				authApiKey: "late-fixture-key",
-				userId: "new-account",
-			});
-			await updateSettings(otherServer);
-			finish();
-
-			expect(await revoked.promise).toBe("Bearer late-fixture-key");
-			expect(stored[AUTH_KEY]).toEqual(oldAuth);
-			expect(sentTo(otherServer)).toEqual([]);
-		});
-
-		it("keeps a sign-in that finishes while the old one signs out", async () => {
-			const signOut = deferred<Response>();
-			const revoking = deferred<void>();
-			requests.mockImplementation(async (url) => {
-				if (!String(url).endsWith("/revoke"))
-					return Response.json(oldBootstrap);
-				revoking.resolve();
-				return signOut.promise;
-			});
-			const signedOut = send("auth-revoke");
-			await revoking.promise;
-			const newAuth = {
-				authApiKey: "new-fixture-key",
-				userId: "new-account",
-			};
-			await signIn(newAuth);
-			signOut.resolve(Response.json({ success: true }));
-
-			expect(await signedOut).toMatchObject({ ok: true, auth: newAuth });
-			expect(stored[AUTH_KEY]).toMatchObject(newAuth);
-		});
-
-		it("signs out on the server the sign-in came from", async () => {
-			await send("auth-revoke");
-			expect(stored[AUTH_KEY]).toBeUndefined();
-			expect(sentTo(defaultOrigin)).toEqual([
-				{
-					path: "/api/extension/auth/revoke",
-					key: `Bearer ${oldAuth.authApiKey}`,
-				},
-			]);
-		});
-
-		it("keeps a sign-in from an older version with the Cap URL it was saved under", async () => {
-			stored[AUTH_KEY] = {
-				authApiKey: oldAuth.authApiKey,
-				userId: oldAuth.userId,
-			};
-			await updateSettings(otherServer);
-
-			expect(stored[AUTH_KEY]).toEqual(oldAuth);
-			expect(await send("bootstrap")).toMatchObject({ ok: true, auth: null });
-			expect(sentTo(otherServer)).toEqual([]);
-		});
-
-		it("keeps the sign-in when the Cap URL still points at the same server", async () => {
-			await updateSettings(`${defaultOrigin}/`);
-
-			expect(stored[AUTH_KEY]).toEqual(oldAuth);
-			expect(await send("bootstrap")).toMatchObject({
-				ok: true,
-				auth: oldAuth,
-			});
-		});
-
-		it("signs out when the server rejects the key", async () => {
-			requests.mockImplementation(
-				async () => new Response("", { status: 401 }),
-			);
-			authChanged = deferred<void>();
-			expect(await send("bootstrap")).toMatchObject({ ok: true });
-			await authChanged.promise;
-			expect(stored[AUTH_KEY]).toBeUndefined();
-
-			const state = await send("bootstrap");
-			expect(state).toMatchObject({ ok: true, auth: null });
-			expect(state.ok && state.authError).toBe(
-				"Your Cap sign-in is no longer valid. Sign in again to keep recording.",
-			);
-		});
-
-		it("answers signed out when the server rejects the key and nothing is cached", async () => {
-			delete stored[cacheKey];
-			requests.mockImplementation(
-				async () => new Response("", { status: 401 }),
-			);
-
-			const state = await send("bootstrap");
-			expect(state).toMatchObject({ ok: true, auth: null });
-			expect(state.ok && state.authError).toBe(
-				"Your Cap sign-in is no longer valid. Sign in again to keep recording.",
-			);
-			expect(stored[AUTH_KEY]).toBeUndefined();
-		});
-
-		it("keeps a newer sign-in when the old key's rejection arrives late", async () => {
-			const rejection = deferred<Response>();
-			requests.mockImplementation(async (url, options) =>
-				String(url).endsWith("/bootstrap") &&
-				new Headers(options?.headers).get("Authorization") ===
-					`Bearer ${oldAuth.authApiKey}`
-					? rejection.promise
-					: Response.json(oldBootstrap),
-			);
-			await send("bootstrap");
-			const newAuth = { authApiKey: "new-fixture-key", userId: "old-account" };
-			await signIn(newAuth);
-			rejection.resolve(new Response("", { status: 401 }));
-			await new Promise<void>((resolve) => setImmediate(resolve));
-
-			expect(stored[AUTH_KEY]).toMatchObject(newAuth);
-		});
-
-		it("keeps the sign-in when the server is unreachable", async () => {
-			requests.mockImplementation(
-				async () => new Response("", { status: 503 }),
-			);
-			await send("bootstrap");
-			await new Promise<void>((resolve) => setImmediate(resolve));
-			expect(stored[AUTH_KEY]).toEqual(oldAuth);
-		});
 	});
-
 	it("ignores another account's persisted cache after a worker restart", async () => {
 		stored[AUTH_KEY] = { ...oldAuth, userId: "new-account" };
 		const newBootstrap: BootstrapData = {
@@ -925,5 +814,141 @@ describe("canceling a start after a worker restart", () => {
 			{ target: "offscreen", type: "stop-recording" },
 			expect.any(Function),
 		);
+	});
+});
+
+describe("recording recovery", () => {
+	const sweep = () =>
+		new Promise<ServiceWorkerResponse>((resolve) =>
+			onMessage(
+				{
+					target: "service-worker",
+					type: "recording-recovery",
+					action: { kind: "sweep" },
+				},
+				{ url: chrome.runtime.getURL("offscreen.html") },
+				resolve,
+			),
+		);
+	const day = 86400000;
+	const session = (sessionId: string, updatedAt = Date.now() - 30 * day) => ({
+		sessionId,
+		updatedAt,
+		createdAt: updatedAt,
+		mimeType: "video/webm",
+		chunkCount: 2,
+		totalBytes: 9,
+	});
+	afterEach(() => {
+		vi.restoreAllMocks();
+	});
+	it("gives every older recording fourteen days from the update", async () => {
+		vi.useFakeTimers();
+		const core = await import("@cap/recorder-core");
+		const storage = await import("../shared/storage");
+		vi.spyOn(core, "holdRecordingSpoolLock").mockResolvedValue(() => undefined);
+		const sessions = Array.from({ length: 7 }, (_, i) => session(String(i)));
+		await storage.saveFailedRecordings([
+			{
+				...sessions[0],
+				videoId: null,
+				shareUrl: null,
+				subpath: null,
+				durationMs: 0,
+				width: null,
+				height: null,
+				fps: null,
+				message: null,
+			},
+		]);
+		vi.spyOn(core, "listRecordingSpoolSessions")
+			.mockRejectedValueOnce(new Error("Busy"))
+			.mockResolvedValue(sessions);
+		const remove = vi
+			.spyOn(core, "deleteRecoveredRecordingSpool")
+			.mockResolvedValue();
+		expect(await sweep()).toMatchObject({ ok: false });
+		expect(remove).not.toHaveBeenCalled();
+		vi.advanceTimersByTime(3 * day);
+		expect(await sweep()).toEqual({ ok: true });
+		expect(await storage.loadFailedRecordings()).toHaveLength(7);
+		vi.advanceTimersByTime(11 * day);
+		await sweep();
+		expect(remove).not.toHaveBeenCalled();
+		vi.advanceTimersByTime(1);
+		await sweep();
+		expect(remove).toHaveBeenCalledTimes(7);
+		expect(await storage.loadFailedRecordings()).toHaveLength(0);
+	});
+	it("does not offer a live recording and only offers the saved part after a failed write", async () => {
+		const core = await import("@cap/recorder-core");
+		const storage = await import("../shared/storage");
+		const interrupted = { ...session("partial"), lockGuarded: true };
+		vi.spyOn(core, "listRecordingSpoolSessions").mockResolvedValue([
+			interrupted,
+		]);
+		const locks = vi
+			.spyOn(core, "listHeldRecordingSpoolLocks")
+			.mockResolvedValue(new Set(["partial"]));
+		await storage.saveLiveRecordingManifest({
+			sessionId: "partial",
+			videoId: "video",
+			userId: "user",
+			apiOrigin: "https://cap.test",
+			mimeType: "video/webm",
+			shareUrl: "https://cap.test/s/video",
+			width: 1280,
+			height: 720,
+			fps: 30,
+			startedAt: interrupted.createdAt,
+			subpath: "raw-upload.webm",
+			partial: true,
+		});
+		await sweep();
+		expect(await storage.loadFailedRecordings()).toEqual([]);
+		locks.mockResolvedValue(null);
+		await sweep();
+		expect(await storage.loadFailedRecordings()).toEqual([]);
+		locks.mockResolvedValue(new Set());
+		await sweep();
+		expect(await storage.loadFailedRecordings()).toMatchObject([
+			{ sessionId: "partial", videoId: null, partial: true },
+		]);
+	});
+	it("does no cleanup if recovery metadata is unavailable", async () => {
+		const core = await import("@cap/recorder-core");
+		const storage = await import("../shared/storage");
+		vi.spyOn(core, "listRecordingSpoolSessions").mockResolvedValue([
+			session("interrupted"),
+		]);
+		const remove = vi
+			.spyOn(core, "deleteRecoveredRecordingSpool")
+			.mockResolvedValue();
+		vi.spyOn(storage, "loadFailedRecordings").mockRejectedValue(
+			new Error("Unavailable"),
+		);
+		expect(await sweep()).toMatchObject({ ok: false });
+		expect(remove).not.toHaveBeenCalled();
+	});
+	it("keeps completed recordings out of recovery until cleanup succeeds", async () => {
+		const core = await import("@cap/recorder-core");
+		const storage = await import("../shared/storage");
+		const sessions = [session("uploaded"), session("interrupted")];
+		await storage.setSpoolCleanupPending("uploaded", true);
+		vi.spyOn(core, "listRecordingSpoolSessions").mockResolvedValue(sessions);
+		const remove = vi
+			.spyOn(core, "deleteRecoveredRecordingSpool")
+			.mockRejectedValueOnce(new Error("Busy"))
+			.mockResolvedValue();
+		await sweep();
+		expect(await storage.loadCompletedSpoolIds()).toEqual(
+			new Set(["uploaded"]),
+		);
+		await sweep();
+		expect(remove.mock.calls).toEqual([["uploaded"], ["uploaded"]]);
+		expect(await storage.loadCompletedSpoolIds()).toEqual(new Set());
+		expect(await storage.loadFailedRecordings()).toMatchObject([
+			{ sessionId: "interrupted" },
+		]);
 	});
 });

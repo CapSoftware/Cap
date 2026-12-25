@@ -55,6 +55,9 @@ export type FailedRecording = {
 	fps: number | null;
 	totalBytes: number;
 	createdAt: number;
+	partial?: boolean;
+	userId?: string;
+	apiOrigin?: string;
 	message: string | null;
 };
 
@@ -164,14 +167,6 @@ const removeSession = (keys: string[] | string) =>
 		chrome.storage.session.remove(keys, storageCallback(resolve, reject));
 	});
 
-export const serverOrigin = (apiBaseUrl: string) => {
-	try {
-		return new URL(apiBaseUrl).origin;
-	} catch {
-		return apiBaseUrl;
-	}
-};
-
 const readSettings = (saved: unknown): ExtensionSettings => {
 	if (!isSettings(saved)) return defaultSettings;
 	const apiBaseUrl =
@@ -201,40 +196,44 @@ const readSettings = (saved: unknown): ExtensionSettings => {
 export const loadSettings = async () =>
 	readSettings((await getLocal([SETTINGS_KEY]))[SETTINGS_KEY]);
 
-// One read for both, so the sign-in is never compared with settings from
-// another moment.
-const readSignIn = async () => {
-	const result = await getLocal([AUTH_KEY, SETTINGS_KEY]);
+export const saveSettings = (settings: ExtensionSettings) =>
+	setLocal({ [SETTINGS_KEY]: settings });
+
+export const loadSavedServer = async () => {
+	const saved = (await getLocal([SETTINGS_KEY]))[SETTINGS_KEY];
+	return isSettings(saved) ? saved.apiBaseUrl : defaultSettings.apiBaseUrl;
+};
+
+export const loadStoredAuth = async () => {
+	const result = await getLocal([AUTH_KEY]);
 	const saved = result[AUTH_KEY];
-	const server = serverOrigin(readSettings(result[SETTINGS_KEY]).apiBaseUrl);
-	return {
-		server,
-		auth: isSavedAuth(saved) ? { apiBaseUrl: server, ...saved } : null,
-		needsServer: isSavedAuth(saved) && saved.apiBaseUrl === undefined,
-	};
+	return isAuth(saved) ? saved : null;
 };
 
-// Older versions saved a sign-in without its server. It belongs to the Cap URL
-// saved at that moment, so this runs before the Cap URL can change.
-export const saveAuthServer = () =>
-	withKeyLock(AUTH_KEY, async () => {
-		const { auth, needsServer } = await readSignIn();
-		if (auth && needsServer) await saveAuth(auth);
-	});
-
-export const saveSettings = async (settings: ExtensionSettings) => {
-	await saveAuthServer();
-	await setLocal({ [SETTINGS_KEY]: settings });
+export const serverOrigin = (apiBaseUrl: string) => {
+	const url = new URL(apiBaseUrl);
+	if (url.protocol !== "https:" && url.protocol !== "http:")
+		throw new Error("Use an HTTP or HTTPS Cap URL.");
+	return url.origin;
 };
 
-// The saved sign-in, whichever server it belongs to. Only for replacing it or
-// signing out; everything else uses loadAuth.
-export const loadSavedAuth = async () => (await readSignIn()).auth;
-
-// A sign-in only counts while the Cap URL points at the server it came from.
 export const loadAuth = async () => {
-	const { auth, server } = await readSignIn();
-	return auth?.apiBaseUrl === server ? auth : null;
+	const result = await getLocal([AUTH_KEY, SETTINGS_KEY]);
+	const auth = result[AUTH_KEY];
+	if (!isAuth(auth)) return null;
+	const saved = result[SETTINGS_KEY];
+	const settings = readSettings(saved);
+	try {
+		const apiBaseUrl = serverOrigin(
+			auth.apiBaseUrl ??
+				(isSettings(saved) ? saved.apiBaseUrl : defaultSettings.apiBaseUrl),
+		);
+		return apiBaseUrl === serverOrigin(settings.apiBaseUrl)
+			? { ...auth, apiBaseUrl }
+			: null;
+	} catch {
+		return null;
+	}
 };
 
 export const saveAuth = (auth: ExtensionAuth) => setLocal({ [AUTH_KEY]: auth });
@@ -327,8 +326,6 @@ export const loadWebcamPreviewDismissed = async () => {
 export const saveWebcamPreviewDismissed = (dismissed: boolean) =>
 	setSession({ [WEBCAM_PREVIEW_DISMISSED_KEY]: dismissed });
 
-const MAX_FAILED_RECORDINGS = 5;
-
 const isFailedRecording = (value: unknown): value is FailedRecording => {
 	if (!value || typeof value !== "object") return false;
 	const candidate = value as Partial<FailedRecording>;
@@ -338,6 +335,16 @@ const isFailedRecording = (value: unknown): value is FailedRecording => {
 		typeof candidate.totalBytes === "number" &&
 		typeof candidate.createdAt === "number"
 	);
+};
+
+const RECOVERY_STARTED_KEY = "cap-extension-recovery-started";
+export const recoveryStartedAt = async () => {
+	const saved = (await getLocal([RECOVERY_STARTED_KEY]))[RECOVERY_STARTED_KEY];
+	if (typeof saved === "number" && Number.isFinite(saved) && saved > 0)
+		return saved;
+	const started = Date.now();
+	await setLocal({ [RECOVERY_STARTED_KEY]: started });
+	return started;
 };
 
 const completedSpoolIds = (value: unknown) =>
@@ -368,21 +375,12 @@ export const loadFailedRecordings = async (): Promise<FailedRecording[]> => {
 		.filter((entry) => !completed.has(entry.sessionId));
 };
 
-// The metadata list is capped; entries pushed out by newer failures are
-// returned so the caller can also reclaim their spooled bytes in IndexedDB.
-// Silently dropping them would leave multi-GB spools stranded (and later
-// re-surfaced by the orphan sweep with videoId null, i.e. unretryable).
-export const saveFailedRecordings = async (
-	recordings: FailedRecording[],
-): Promise<{ kept: FailedRecording[]; dropped: FailedRecording[] }> => {
-	const sorted = [...recordings].sort(
-		(left, right) => right.createdAt - left.createdAt,
-	);
-	const kept = sorted.slice(0, MAX_FAILED_RECORDINGS);
-	const dropped = sorted.slice(MAX_FAILED_RECORDINGS);
-	await setLocal({ [FAILED_RECORDINGS_KEY]: kept });
-	return { kept, dropped };
-};
+export const saveFailedRecordings = (recordings: FailedRecording[]) =>
+	setLocal({
+		[FAILED_RECORDINGS_KEY]: [...recordings].sort(
+			(a, b) => b.createdAt - a.createdAt,
+		),
+	});
 
 export const upsertFailedRecording = (recording: FailedRecording) =>
 	withKeyLock(FAILED_RECORDINGS_KEY, async () => {
@@ -407,6 +405,9 @@ export const removeFailedRecording = (sessionId: string) =>
 // orphan sweep to surface a retryable failed-recording entry (videoId,
 // subpath, dimensions) instead of a download-only one.
 export type LiveRecordingManifest = {
+	userId: string;
+	apiOrigin: string;
+	partial?: boolean;
 	sessionId: string;
 	videoId: string;
 	shareUrl: string;
@@ -897,9 +898,7 @@ const normalizeOverlayUiState = (value: unknown): OverlayUiState => {
 	};
 };
 
-type SavedAuth = Omit<ExtensionAuth, "apiBaseUrl"> & { apiBaseUrl?: string };
-
-const isSavedAuth = (value: unknown): value is SavedAuth => {
+const isAuth = (value: unknown): value is ExtensionAuth => {
 	if (!value || typeof value !== "object") return false;
 	const candidate = value as Partial<ExtensionAuth>;
 	return (

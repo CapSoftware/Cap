@@ -6,6 +6,8 @@ import type {
 } from "@cap/recorder-core";
 import type { Extension, Video } from "@cap/web-domain";
 
+import type { FailedRecording, LiveRecordingManifest } from "./storage";
+
 export const DEFAULT_CAMERA_DEVICE_ID = "__cap_default_camera__";
 export const DEFAULT_MICROPHONE_DEVICE_ID = "__cap_default_microphone__";
 
@@ -116,11 +118,9 @@ export type ExtensionSettings = {
 };
 
 export type ExtensionAuth = {
+	apiBaseUrl?: string;
 	authApiKey: string;
 	userId: string;
-	// Origin of the Cap server this sign-in came from. Its requests only go
-	// there, whatever the Cap URL in the settings says.
-	apiBaseUrl: string;
 };
 
 export type PendingAuth = {
@@ -257,7 +257,9 @@ export type AcknowledgeErrorRequest = {
 export type RetryUploadRequest = {
 	target: "offscreen";
 	type: "retry-upload";
-	videoId: string;
+	failed: FailedRecording;
+	settings: ExtensionSettings;
+	auth: ExtensionAuth;
 };
 
 export type EnumerateDevicesRequest = {
@@ -333,7 +335,20 @@ export type OffscreenResponse =
 			canceled?: boolean;
 	  };
 
+export type RecoveryAction =
+	| { kind: "manifest"; manifest: LiveRecordingManifest }
+	| { kind: "failure"; entry: FailedRecording }
+	| { kind: "cleanup"; sessionId: string; pending: boolean }
+	| { kind: "sweep" };
+
 export type ServiceWorkerRequest =
+	| {
+			target: "service-worker";
+			type: "recording-recovery";
+			action: RecoveryAction;
+	  }
+	| { target: "service-worker"; type: "refresh-recovery" }
+	| { target: "service-worker"; type: "remove-recovery"; sessionId: string }
 	| (RestartRecordingRequest & { target: "service-worker" })
 	| {
 			target: "service-worker";
@@ -414,7 +429,7 @@ export type ServiceWorkerRequest =
 	  }
 	| {
 			target: "service-worker";
-			type: "settings-updated";
+			type: "settings-updated" | "save-preferences";
 			settings: ExtensionSettings;
 	  }
 	| {
@@ -570,6 +585,7 @@ export type OverlayMessage =
 	  };
 
 export type RecordingStatusBroadcast = {
+	openRecovery?: boolean;
 	target: "recording-status";
 	type: "recording-status-changed";
 	status: RecordingStatus;

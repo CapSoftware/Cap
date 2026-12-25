@@ -6,15 +6,14 @@ import {
 	deleteRecoveredRecordingSpool,
 	describeRecordingCodecs,
 	detectRecordingModeFromTrack,
+	holdRecordingSpoolLock,
 	InstantRecordingUploader,
 	initialLocalRecordingState,
 	initiateMultipartUpload,
 	isUserCancellationError,
 	type LocalRecordingState,
-	listRecordingSpoolSessions,
 	MAX_PENDING_UPLOAD_BYTES,
 	MultipartCompletionUncertainError,
-	RECORDING_SPOOL_LIVE_MIN_IDLE_MS,
 	RecordingSpool,
 	recoverRecordingSpoolSession,
 	selectRecordingPipeline,
@@ -28,23 +27,9 @@ import {
 } from "../shared/api";
 import { toCameraDevices, toMicrophoneDevices } from "../shared/devices";
 import { isOffscreenRequest } from "../shared/messages";
-import {
-	loadAuth,
-	loadCompletedSpoolIds,
-	loadFailedRecordings,
-	loadLiveRecordingManifests,
-	loadSettings,
-	pruneLiveRecordingManifests,
-	removeFailedRecording,
-	removeLiveRecordingManifest,
-	saveFailedRecordings,
-	saveLiveRecordingManifest,
-	setSpoolCleanupPending,
-	upsertFailedRecording,
-} from "../shared/storage";
+import { sendServiceWorkerMessage } from "../shared/runtime";
 import type {
 	ConnectCameraPreviewRequest,
-	ExtensionAuth,
 	ExtensionSettings,
 	MediaPermissionSnapshot,
 	MediaPermissionState,
@@ -55,6 +40,8 @@ import type {
 	RecordingCaptureSource,
 	RecordingStatus,
 	RecordingStatusBroadcast,
+	RecoveryAction,
+	RetryUploadRequest,
 	ServiceWorkerRequest,
 	StartRecordingRequest,
 	UploadSummary,
@@ -79,9 +66,6 @@ const DEFAULT_FPS = DISPLAY_MEDIA_IDEAL.frameRate;
 // through broadcasts; throttle them so chunk-level callbacks do not flood
 // every open tab with messages.
 const PROGRESS_BROADCAST_INTERVAL_MS = 500;
-// Recordings stranded by a crash or abandoned after a failed upload are kept
-// recoverable for this long before the spool sweep reclaims the space.
-const ORPHAN_SPOOL_MAX_AGE_MS = 14 * 24 * 60 * 60 * 1000;
 // Cap on the in-memory continuation kept after a spool write failure. An
 // offscreen document cannot page memory out, so an unbounded backup would pin
 // the rest of an hour-long session in RAM (risking an OOM that also kills the
@@ -96,7 +80,7 @@ type RecordingSound = "start-recording" | "stop-recording";
 
 type UploadSession = Awaited<ReturnType<typeof initiateMultipartUpload>>;
 
-type RecordingSession = Pick<StartRecordingRequest, "auth"> & {
+type RecordingSession = Pick<StartRecordingRequest, "settings" | "auth"> & {
 	streams: MediaStream[];
 	microphoneTracks: MediaStreamTrack[];
 	recordingStream: MediaStream;
@@ -193,11 +177,12 @@ const playRecordingSound = (
 	void audio.play().catch(releaseAudio);
 };
 
-const broadcastStatus = () => {
+const broadcastStatus = (openRecovery = false) => {
 	chrome.runtime.sendMessage(
 		{
 			target: "recording-status",
 			type: "recording-status-changed",
+			...(openRecovery ? { openRecovery } : {}),
 			status,
 		} satisfies RecordingStatusBroadcast,
 		() => {
@@ -745,120 +730,29 @@ const cleanupActiveRecording = async (recording: ActiveRecording) => {
 	await recording.session.playbackAudioContext?.close().catch(() => undefined);
 };
 
-const retryCompletedSpoolCleanup = async (sessionId: string) => {
-	await deleteRecoveredRecordingSpool(sessionId);
-	await setSpoolCleanupPending(sessionId, false);
+const requestRecovery = async (action: RecoveryAction) => {
+	const response = await sendServiceWorkerMessage({
+		target: "service-worker",
+		type: "recording-recovery",
+		action,
+	});
+	if (!response.ok) throw new Error(response.error);
 };
 
 const cleanupRecordingSpool = async (
 	sessionId: string,
 	spool?: RecordingSpool,
 ) => {
+	let pending = false;
 	try {
 		if (spool) await spool.dispose();
 		else await deleteRecoveredRecordingSpool(sessionId);
 	} catch {
-		// A successful upload can outlive an IndexedDB outage. Keep its
-		// session out of crash recovery until the bytes can be deleted.
-		await setSpoolCleanupPending(sessionId, true).catch(() => undefined);
-		await retryCompletedSpoolCleanup(sessionId).catch(() => undefined);
+		pending = true;
 	}
-	await removeFailedRecording(sessionId).catch(() => undefined);
-	await removeLiveRecordingManifest(sessionId).catch(() => undefined);
-};
-
-// Reconcile the IndexedDB recording spool with the failed-recording metadata
-// whenever this document starts: drop metadata whose bytes are gone, record
-// spools stranded by a crash so they stay recoverable from the upload page,
-// and reclaim space from abandoned recordings. Works from session metadata
-// only — materialising every stranded recording's chunks just to take
-// inventory would re-read gigabytes of IndexedDB on each recorder spin-up.
-const sweepOrphanedRecordingSpools = async () => {
-	try {
-		const [sessions, failed, manifests, completed] = await Promise.all([
-			listRecordingSpoolSessions(),
-			loadFailedRecordings(),
-			loadLiveRecordingManifests(),
-			loadCompletedSpoolIds(),
-		]);
-		const now = Date.now();
-		const knownSessions = new Set(failed.map((entry) => entry.sessionId));
-		const manifestsBySession = new Map(
-			manifests.map((manifest) => [manifest.sessionId, manifest]),
-		);
-		const remainingSessions = new Set<string>();
-		let entries = [...failed];
-
-		for (const sessionId of completed) {
-			await retryCompletedSpoolCleanup(sessionId).catch(() => undefined);
-		}
-		for (const orphan of sessions) {
-			if (completed.has(orphan.sessionId)) continue;
-			if (activeRecording?.spool.sessionId === orphan.sessionId) {
-				remainingSessions.add(orphan.sessionId);
-				continue;
-			}
-			if (now - orphan.updatedAt < RECORDING_SPOOL_LIVE_MIN_IDLE_MS) {
-				remainingSessions.add(orphan.sessionId);
-				continue;
-			}
-
-			// Idle sessions that never received a chunk hold no recoverable data.
-			if (
-				orphan.chunkCount === 0 ||
-				now - orphan.updatedAt > ORPHAN_SPOOL_MAX_AGE_MS
-			) {
-				await deleteRecoveredRecordingSpool(orphan.sessionId).catch(
-					() => undefined,
-				);
-				entries = entries.filter(
-					(entry) => entry.sessionId !== orphan.sessionId,
-				);
-				continue;
-			}
-
-			remainingSessions.add(orphan.sessionId);
-			if (!knownSessions.has(orphan.sessionId) && orphan.totalBytes > 0) {
-				// A crash-stranded session whose live manifest survived keeps its
-				// videoId/subpath so the entry stays retryable, not download-only.
-				// The duration is a wall-clock estimate (it includes pauses); it
-				// only feeds the completion metadata on retry.
-				const manifest = manifestsBySession.get(orphan.sessionId);
-				entries.push({
-					sessionId: orphan.sessionId,
-					videoId: manifest?.videoId ?? null,
-					shareUrl: manifest?.shareUrl ?? null,
-					mimeType: orphan.mimeType,
-					subpath: manifest?.subpath ?? null,
-					durationMs: manifest
-						? Math.max(0, orphan.updatedAt - manifest.startedAt)
-						: 0,
-					width: manifest?.width ?? null,
-					height: manifest?.height ?? null,
-					fps: manifest?.fps ?? null,
-					totalBytes: orphan.totalBytes,
-					createdAt: orphan.updatedAt,
-					message: "The recording was interrupted before its upload finished.",
-				});
-			}
-		}
-
-		const { dropped } = await saveFailedRecordings(
-			entries.filter((entry) => remainingSessions.has(entry.sessionId)),
-		);
-		// Entries pushed out by the metadata cap can never be retried; reclaim
-		// their spooled bytes instead of leaving them for the 14-day sweep.
-		const survivingSessions = new Set(remainingSessions);
-		for (const entry of dropped) {
-			survivingSessions.delete(entry.sessionId);
-			await deleteRecoveredRecordingSpool(entry.sessionId).catch(
-				() => undefined,
-			);
-		}
-		await pruneLiveRecordingManifests(survivingSessions).catch(() => undefined);
-	} catch {
-		// Recovery bookkeeping must never block the recorder from starting.
-	}
+	await requestRecovery({ kind: "cleanup", sessionId, pending }).catch(
+		() => undefined,
+	);
 };
 
 function stopRecorderAfterError(recorder: MediaRecorder) {
@@ -934,31 +828,48 @@ const stopTakeTimers = (recording: ActiveRecording) => {
 	}
 };
 
-const saveTakeManifest = (session: RecordingSession, spool: RecordingSpool) =>
-	saveLiveRecordingManifest({
-		sessionId: spool.sessionId,
-		videoId: session.videoId,
-		shareUrl: session.shareUrl,
-		mimeType: session.mimeType,
-		subpath: session.subpath,
-		width: session.width,
-		height: session.height,
-		fps: session.fps,
-		startedAt: Date.now(),
+const saveTakeManifest = (
+	session: RecordingSession,
+	spool: RecordingSpool,
+	partial = false,
+) =>
+	requestRecovery({
+		kind: "manifest",
+		manifest: {
+			partial,
+			userId: session.auth.userId,
+			apiOrigin: new URL(session.settings.apiBaseUrl).origin,
+			sessionId: spool.sessionId,
+			videoId: session.videoId,
+			shareUrl: session.shareUrl,
+			mimeType: session.mimeType,
+			subpath: session.subpath,
+			width: session.width,
+			height: session.height,
+			fps: session.fps,
+			startedAt: Date.now(),
+		},
 	}).catch(() => undefined);
 
-const uploadApi = (auth: ExtensionAuth) => ({
-	baseUrl: auth.apiBaseUrl,
-	authToken: auth.authApiKey,
-	requestTimeoutMs: DEFAULT_API_REQUEST_TIMEOUT_MS,
-});
+const uploadApi = ({
+	settings,
+	auth,
+}: Pick<RecordingSession, "settings" | "auth">) => {
+	if (auth.apiBaseUrl !== new URL(settings.apiBaseUrl).origin)
+		throw new Error("Sign in to this Cap server.");
+	return {
+		baseUrl: settings.apiBaseUrl,
+		authToken: auth.authApiKey,
+		requestTimeoutMs: DEFAULT_API_REQUEST_TIMEOUT_MS,
+	};
+};
 
 const openSessionUpload = (session: RecordingSession) =>
 	initiateMultipartUpload({
 		videoId: session.videoId,
 		contentType: session.mimeType,
 		subpath: session.subpath,
-		api: uploadApi(session.auth),
+		api: uploadApi(session),
 	});
 
 const createTakeUploader = (
@@ -966,14 +877,14 @@ const createTakeUploader = (
 	recorder: MediaRecorder,
 	uploadSession: UploadSession,
 ) => {
-	const { videoId, auth, mimeType, subpath } = session;
+	const { videoId, settings, auth, mimeType, subpath } = session;
 	const ownsTake = () => activeRecording?.recorder === recorder;
 	return new InstantRecordingUploader({
 		videoId,
 		...uploadSession,
 		mimeType,
 		subpath,
-		api: uploadApi(session.auth),
+		api: uploadApi(session),
 		setUploadStatus: (uploadStatus) => {
 			if (!ownsTake()) return;
 			if (
@@ -987,7 +898,7 @@ const createTakeUploader = (
 		},
 		sendProgressUpdate: async (uploaded, total) => {
 			if (!ownsTake()) return;
-			await updateUploadProgress({ auth, videoId, uploaded, total });
+			await updateUploadProgress({ settings, auth, videoId, uploaded, total });
 		},
 		onChunkStateChange: (nextChunks) => {
 			if (!ownsTake()) return;
@@ -1161,6 +1072,7 @@ const beginTake = (
 				// it, so appending it here too would duplicate its bytes
 				// mid-file in every recovered blob.
 				recording.spoolFailed = true;
+				await saveTakeManifest(session, spool, true);
 				console.warn(
 					"Recording spool failed; keeping the local backup in memory",
 					error,
@@ -1257,6 +1169,7 @@ const startRecording = async (request: StartRecordingRequest) => {
 			hasAudio,
 		);
 		const creation = await createInstantRecording({
+			settings: request.settings,
 			auth: request.auth,
 			input: {
 				orgId: request.bootstrap.organization.id,
@@ -1274,6 +1187,7 @@ const startRecording = async (request: StartRecordingRequest) => {
 		const subpath = `raw-upload.${pipeline.fileExtension}`;
 		const plan = request.bootstrap.plan;
 		const session: RecordingSession = {
+			settings: request.settings,
 			auth: request.auth,
 			streams,
 			microphoneTracks: microphoneStream?.getAudioTracks() ?? [],
@@ -1294,7 +1208,10 @@ const startRecording = async (request: StartRecordingRequest) => {
 		};
 		const uploadSession = await openSessionUpload(session);
 		throwIfStartCanceled();
-		const spool = await RecordingSpool.create({ mimeType: pipeline.mimeType });
+		const spool = await RecordingSpool.create({
+			lock: true,
+			mimeType: pipeline.mimeType,
+		});
 		ownedSpool = spool;
 		throwIfStartCanceled();
 		await countdownPromise;
@@ -1335,9 +1252,11 @@ const startRecording = async (request: StartRecordingRequest) => {
 			stopTracks(stream);
 		}
 		if (ownedVideoId) {
-			await deleteInstantRecording(request.auth, ownedVideoId).catch(
-				() => undefined,
-			);
+			await deleteInstantRecording(
+				request.settings,
+				request.auth,
+				ownedVideoId,
+			).catch(() => undefined);
 		}
 		if (ownedRecording) {
 			if (activeRecording === ownedRecording) {
@@ -1349,10 +1268,7 @@ const startRecording = async (request: StartRecordingRequest) => {
 			await ownedAudio?.playbackAudioContext?.close().catch(() => undefined);
 		}
 		if (ownedSpool) {
-			await removeLiveRecordingManifest(ownedSpool.sessionId).catch(
-				() => undefined,
-			);
-			await ownedSpool.dispose().catch(() => undefined);
+			await cleanupRecordingSpool(ownedSpool.sessionId, ownedSpool);
 		}
 		if (status.phase === "creating" || ownedRecording) {
 			status = isUserCancellationError(error)
@@ -1393,7 +1309,10 @@ const restartRecording = async (startedAt: number) => {
 	const { session } = previous;
 	let spool: RecordingSpool | null = null;
 	try {
-		spool = await RecordingSpool.create({ mimeType: session.mimeType });
+		spool = await RecordingSpool.create({
+			lock: true,
+			mimeType: session.mimeType,
+		});
 		await saveTakeManifest(session, spool);
 		if (
 			activeRecording !== previous ||
@@ -1444,17 +1363,17 @@ const rememberFailedRecording = async (
 	recording: ActiveRecording,
 	error: unknown,
 ): Promise<boolean> => {
-	if (recording.recordedBytes === 0) return false;
+	await recording.chunkChain;
+	if (recording.recordedBytes === 0) {
+		await cleanupRecordingSpool(recording.spool.sessionId, recording.spool);
+		return false;
+	}
 
 	let sessionId = recording.spool.sessionId;
 	if (recording.spoolFailed) {
-		// The original spool is missing the tail that went to memory; a retry
-		// reading it would upload a truncated file. Persist the full recording
-		// into a fresh spool once, and if that also fails (quota), drop the
-		// partial spool so the entry is never offered as retryable.
 		const fullBlob = await recoverFailedSpool(recording).catch(() => null);
 		const replacement =
-			fullBlob && fullBlob.size >= recording.recordedBytes
+			fullBlob && fullBlob.size === recording.recordedBytes
 				? await RecordingSpool.create({
 						mimeType: recording.session.mimeType,
 						// One awaited write of the whole blob; the default budget
@@ -1462,42 +1381,69 @@ const rememberFailedRecording = async (
 						maxPendingChunkBytes: fullBlob.size,
 					})
 						.then(async (spool) => {
-							await spool.appendChunk(fullBlob);
-							await spool.flush();
-							return spool;
+							try {
+								await spool.appendChunk(fullBlob);
+								await spool.flush();
+								return spool;
+							} catch (error) {
+								if (!spool.totalBytes)
+									await spool.dispose().catch(() => undefined);
+								throw error;
+							}
 						})
 						.catch(() => null)
 				: null;
-		await recording.spool.dispose().catch(() => undefined);
-		if (!replacement) return false;
+		if (!replacement) {
+			if (!recording.spool.totalBytes) {
+				await cleanupRecordingSpool(sessionId, recording.spool);
+				return false;
+			}
+			await requestRecovery({
+				kind: "failure",
+				entry: {
+					sessionId,
+					videoId: null,
+					shareUrl: null,
+					mimeType: recording.session.mimeType,
+					subpath: null,
+					durationMs: 0,
+					width: null,
+					height: null,
+					fps: null,
+					totalBytes: recording.spool.totalBytes,
+					createdAt: Date.now(),
+					partial: true,
+					message: "Only part of this recording was saved.",
+				},
+			}).catch(() => undefined);
+			return false;
+		}
+		await cleanupRecordingSpool(sessionId, recording.spool);
 		sessionId = replacement.sessionId;
 	}
 
-	const saved = await upsertFailedRecording({
-		sessionId,
-		videoId: recording.session.videoId,
-		shareUrl: recording.session.shareUrl,
-		mimeType: recording.session.mimeType,
-		subpath: recording.session.subpath,
-		durationMs: recording.durationMs,
-		width: recording.session.width,
-		height: recording.session.height,
-		fps: recording.session.fps,
-		totalBytes: recording.recordedBytes,
-		createdAt: Date.now(),
-		message: error instanceof Error ? error.message : String(error),
-	}).catch(() => null);
-	if (!saved) return false;
-
-	// Entries pushed out by the metadata cap can no longer be retried;
-	// reclaim their spooled bytes right away.
-	for (const dropped of saved.dropped) {
-		await deleteRecoveredRecordingSpool(dropped.sessionId).catch(
-			() => undefined,
-		);
-	}
-
-	return saved.kept.some((entry) => entry.sessionId === sessionId);
+	return requestRecovery({
+		kind: "failure",
+		entry: {
+			sessionId,
+			videoId: recording.session.videoId,
+			shareUrl: recording.session.shareUrl,
+			mimeType: recording.session.mimeType,
+			subpath: recording.session.subpath,
+			durationMs: recording.durationMs,
+			width: recording.session.width,
+			height: recording.session.height,
+			fps: recording.session.fps,
+			totalBytes: recording.recordedBytes,
+			createdAt: Date.now(),
+			message: error instanceof Error ? error.message : String(error),
+			userId: recording.session.auth.userId,
+			apiOrigin: new URL(recording.session.settings.apiBaseUrl).origin,
+		},
+	}).then(
+		() => true,
+		() => false,
+	);
 };
 
 const finalizeRecording = async (recording: ActiveRecording) => {
@@ -1544,7 +1490,7 @@ const finalizeRecording = async (recording: ActiveRecording) => {
 				shareUrl: recording.session.shareUrl,
 				recoverable,
 			};
-			broadcastStatus();
+			broadcastStatus(recoverable);
 			return status;
 		}
 		// Keep the spooled bytes and remember the recording so the upload page
@@ -1557,9 +1503,10 @@ const finalizeRecording = async (recording: ActiveRecording) => {
 			videoId: recording.session.videoId,
 			recoverable,
 		};
-		broadcastStatus();
+		broadcastStatus(recoverable);
 		return status;
 	} finally {
+		recording.spool.releaseLock();
 		if (activeRecording === recording) {
 			activeRecording = null;
 		}
@@ -1623,9 +1570,7 @@ async function stopRecording() {
 			uploadStatus: snapshot.uploadStatus,
 		};
 		broadcastStatus();
-		void loadSettings()
-			.then((settings) => playRecordingSound("stop-recording", settings))
-			.catch(() => undefined);
+		playRecordingSound("stop-recording", recording.session.settings);
 	}
 
 	if (!recording.finalizePromise) {
@@ -1678,47 +1623,69 @@ const resumeRecording = () => {
 // Re-upload a recording whose bytes are still spooled in IndexedDB after a
 // failed upload. A fresh multipart session is started for the same video and
 // the whole blob is re-sent.
-const retryFailedUpload = async (videoId: string): Promise<RecordingStatus> => {
+const retryFailedUpload = async (
+	request: RetryUploadRequest,
+): Promise<RecordingStatus> => {
 	if (activeRecording || startInProgress || retryInProgress) {
 		throw new Error("A recording is already in progress");
 	}
 	retryInProgress = true;
 	try {
-		return await runFailedUploadRetry(videoId);
+		const release = await holdRecordingSpoolLock(request.failed.sessionId);
+		if (!release) throw new Error("This recording is in use.");
+		try {
+			return await runFailedUploadRetry(request);
+		} finally {
+			release();
+		}
 	} finally {
 		retryInProgress = false;
 	}
 };
 
-const runFailedUploadRetry = async (
-	videoId: string,
-): Promise<RecordingStatus> => {
-	const failed = (await loadFailedRecordings()).find(
-		(entry) => entry.videoId === videoId,
-	);
-	if (!failed?.videoId) {
+const runFailedUploadRetry = async ({
+	failed,
+	settings,
+	auth,
+}: RetryUploadRequest): Promise<RecordingStatus> => {
+	if (!failed.videoId)
 		throw new Error("This recording is no longer available to retry.");
-	}
-
 	const orphan = await recoverRecordingSpoolSession(failed.sessionId);
 	if (!orphan || orphan.blob.size === 0) {
-		await removeFailedRecording(failed.sessionId).catch(() => undefined);
+		await requestRecovery({
+			kind: "cleanup",
+			sessionId: failed.sessionId,
+			pending: false,
+		}).catch(() => undefined);
 		throw new Error("The recorded data is no longer available.");
 	}
-
-	const auth = await loadAuth();
-	if (!auth) {
-		throw new Error("Sign in to Cap to retry this upload.");
+	if (
+		orphan.partial ||
+		orphan.blob.size !== failed.totalBytes ||
+		orphan.blob.size !== orphan.totalBytes
+	) {
+		const message =
+			"Only part of this recording is available. Download it in Settings.";
+		await requestRecovery({
+			kind: "failure",
+			entry: {
+				...failed,
+				partial: true,
+				videoId: null,
+				totalBytes: orphan.blob.size,
+				message,
+			},
+		}).catch(() => undefined);
+		throw new Error(message);
 	}
-
 	const typedVideoId = failed.videoId as VideoId;
 	const shareUrl =
 		failed.shareUrl ??
-		new URL(`/s/${failed.videoId}`, auth.apiBaseUrl).toString();
+		new URL(`/s/${failed.videoId}`, settings.apiBaseUrl).toString();
 	const subpath =
 		failed.subpath ??
 		`raw-upload.${failed.mimeType.includes("webm") ? "webm" : "mp4"}`;
-	const api = uploadApi(auth);
+	const api = uploadApi({ settings, auth });
 
 	status = {
 		phase: "uploading",
@@ -1763,6 +1730,7 @@ const runFailedUploadRetry = async (
 			},
 			sendProgressUpdate: (uploaded, total) =>
 				updateUploadProgress({
+					settings,
 					auth,
 					videoId: typedVideoId,
 					uploaded,
@@ -1796,9 +1764,12 @@ const runFailedUploadRetry = async (
 			// Keep the spooled bytes and the entry: if the retried completion
 			// never reached the server, this is still the only copy. The user
 			// can verify via the share link, then retry again or download.
-			await upsertFailedRecording({
-				...failed,
-				message: UNCERTAIN_COMPLETION_MESSAGE,
+			await requestRecovery({
+				kind: "failure",
+				entry: {
+					...failed,
+					message: UNCERTAIN_COMPLETION_MESSAGE,
+				},
 			}).catch(() => undefined);
 			setRetryStatus({
 				phase: "error",
@@ -1960,7 +1931,7 @@ const handleRequest = async (
 	}
 
 	if (message.type === "retry-upload") {
-		return { ok: true, status: await retryFailedUpload(message.videoId) };
+		return { ok: true, status: await retryFailedUpload(message) };
 	}
 
 	if (message.type === "enumerate-devices") {
@@ -2013,7 +1984,7 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
 	return true;
 });
 
-void sweepOrphanedRecordingSpools();
+void requestRecovery({ kind: "sweep" }).catch(() => undefined);
 
 // After the first recording this document would otherwise live for the rest
 // of the browser session, fielding a status round trip on every tab switch.

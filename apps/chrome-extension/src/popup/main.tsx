@@ -22,8 +22,6 @@ import {
 	MEDIA_ACCESS_KEY,
 	type MediaAccessState,
 	SETTINGS_KEY,
-	saveSettings,
-	serverOrigin,
 	updateMediaAccessState,
 } from "../shared/storage";
 import type {
@@ -96,15 +94,6 @@ const isRecordingStatus = (
 	status.phase === "paused" ||
 	status.phase === "uploading";
 
-const savedKey = (auth: unknown) =>
-	(auth as ExtensionAuth | undefined)?.authApiKey;
-
-const savedServer = (settings: unknown) =>
-	serverOrigin(
-		(settings as ExtensionSettings | undefined)?.apiBaseUrl ??
-			defaultSettings.apiBaseUrl,
-	);
-
 function App() {
 	// This page is web accessible, so any site can put it in an iframe and
 	// overlay it for clickjacking. When embedded, render nothing until the
@@ -145,7 +134,7 @@ function App() {
 		settingsRef.current = next;
 		setSettings(next);
 		setMode(next.capture.recordingMode);
-		await saveSettings(next);
+
 		await sendServiceWorkerMessage({
 			target: "service-worker",
 			type: "settings-updated",
@@ -404,7 +393,12 @@ function App() {
 			refreshFailedRecordings();
 		};
 
-		refreshFailedRecordings();
+		void sendServiceWorkerMessage({
+			target: "service-worker",
+			type: "refresh-recovery",
+		})
+			.catch(() => undefined)
+			.then(refreshFailedRecordings);
 		chrome.storage.onChanged.addListener(handleStorageChange);
 		return () => {
 			disposed = true;
@@ -412,34 +406,17 @@ function App() {
 		};
 	}, []);
 
-	// The sign-in can change while the panel is open (a sign-in finished, a
-	// background refresh found the key rejected, or the Cap URL changed in
-	// Options); follow it, with the reason when it ended.
 	useEffect(() => {
 		const handleStorageChange = (
 			changes: Record<string, chrome.storage.StorageChange>,
 			areaName: string,
 		) => {
-			if (areaName !== "local") return;
-			const signIn = changes[AUTH_KEY];
-			const settingsChange = changes[SETTINGS_KEY];
-			const signInChanged =
-				!!signIn && savedKey(signIn.oldValue) !== savedKey(signIn.newValue);
-			const serverChanged =
-				!!settingsChange &&
-				savedServer(settingsChange.oldValue) !==
-					savedServer(settingsChange.newValue);
-			if (!signInChanged && !serverChanged) return;
+			const change = changes[AUTH_KEY];
+			if (areaName !== "local" || !change) return;
 			setAuth(null);
 			setBootstrap(null);
-			sendServiceWorkerMessage({ target: "service-worker", type: "bootstrap" })
-				.then((response) => {
-					if (!response.ok) return;
-					setAuth(response.auth ?? null);
-					setBootstrap(response.bootstrap ?? null);
-					setError(response.authError ?? null);
-				})
-				.catch(() => undefined);
+			setError(null);
+			setAuthPending(true);
 		};
 		chrome.storage.onChanged.addListener(handleStorageChange);
 		return () => chrome.storage.onChanged.removeListener(handleStorageChange);
@@ -468,10 +445,11 @@ function App() {
 
 	useEffect(() => {
 		if (!authPending || auth) return;
-		const interval = window.setInterval(() => {
+		let disposed = false;
+		const refresh = () => {
 			sendServiceWorkerMessage({ target: "service-worker", type: "bootstrap" })
 				.then((response) => {
-					if (!response.ok) return;
+					if (disposed || !response.ok) return;
 					setAuth(response.auth ?? null);
 					setAuthPending(Boolean(response.authPending && !response.auth));
 					setBootstrap(response.bootstrap ?? null);
@@ -485,8 +463,13 @@ function App() {
 					if (response.status) setStatus(response.status);
 				})
 				.catch(() => undefined);
-		}, 1000);
-		return () => window.clearInterval(interval);
+		};
+		refresh();
+		const interval = window.setInterval(refresh, 1000);
+		return () => {
+			disposed = true;
+			window.clearInterval(interval);
+		};
 	}, [authPending, auth, applySettings]);
 
 	useEffect(() => {

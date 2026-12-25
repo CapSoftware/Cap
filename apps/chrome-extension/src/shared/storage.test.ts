@@ -1,17 +1,15 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import {
-	AUTH_KEY,
 	defaultSettings,
 	type FailedRecording,
 	loadAuth,
 	loadFailedRecordings,
 	loadOverlayTokens,
-	loadSavedAuth,
 	loadSharedRecordingState,
 	loadSharedUiState,
+	loadStoredAuth,
 	registerOverlayToken,
 	saveAuth,
-	saveAuthServer,
 	saveSettings,
 	saveSharedRecordingState,
 	updateSharedUiState,
@@ -88,14 +86,6 @@ describe("the server a saved sign-in belongs to", () => {
 		...defaultSettings,
 		apiBaseUrl,
 	});
-	const saveOldSignIn = () =>
-		new Promise<void>((resolve) => {
-			chrome.storage.local.set(
-				{ [AUTH_KEY]: { authApiKey: "fixture-key", userId: "user" } },
-				resolve,
-			);
-		});
-
 	it("only counts while the Cap URL points at that server", async () => {
 		await saveSettings(settingsFor(first));
 		await saveAuth({
@@ -115,35 +105,16 @@ describe("the server a saved sign-in belongs to", () => {
 		]) {
 			await saveSettings(settingsFor(otherServer));
 			expect(await loadAuth()).toBeNull();
-			expect(await loadSavedAuth()).toMatchObject({ apiBaseUrl: first });
+			expect(await loadStoredAuth()).toMatchObject({ apiBaseUrl: first });
 		}
 		await saveSettings(settingsFor(first));
 		expect(await loadAuth()).toMatchObject({ apiBaseUrl: first });
 	});
 
-	it("gives a sign-in from an older version the Cap URL saved before the change", async () => {
+	it("reads a sign-in saved by an older version with its saved server", async () => {
 		await saveSettings(settingsFor(first));
-		await saveOldSignIn();
+		await saveAuth({ authApiKey: "fixture-key", userId: "user" });
 		expect(await loadAuth()).toMatchObject({ apiBaseUrl: first });
-
-		await saveSettings(settingsFor(second));
-
-		expect(await loadAuth()).toBeNull();
-		expect(await loadSavedAuth()).toEqual({
-			authApiKey: "fixture-key",
-			userId: "user",
-			apiBaseUrl: first,
-		});
-	});
-
-	it("does not move a sign-in that already has its server", async () => {
-		await saveOldSignIn();
-		await saveAuthServer();
-		await saveSettings(settingsFor(second));
-		await saveAuthServer();
-		expect(await loadSavedAuth()).toMatchObject({
-			apiBaseUrl: new URL(defaultSettings.apiBaseUrl).origin,
-		});
 	});
 });
 

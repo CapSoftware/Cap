@@ -90,16 +90,7 @@ const recording = (sessionId: string): FailedRecording => ({
 describe("Chrome storage callback errors", () => {
 	it.each([
 		["local", "get", () => loadFailedRecordings()],
-		[
-			"local",
-			"set",
-			() =>
-				saveAuth({
-					authApiKey: "key",
-					userId: "user",
-					apiBaseUrl: "https://cap.test",
-				}),
-		],
+		["local", "set", () => saveAuth({ authApiKey: "key", userId: "user" })],
 		["local", "remove", () => clearAuth()],
 		["session", "get", () => loadSharedRecordingState()],
 		[
@@ -154,21 +145,15 @@ describe("Chrome storage callback errors", () => {
 		).toEqual(["next", "older"]);
 	});
 
-	it("does not report recordings as dropped until the replacement list is persisted", async () => {
+	it("keeps earlier recordings when a sixth recording is saved", async () => {
 		const existing = Array.from({ length: 5 }, (_, index) =>
 			recording(`old-${index}`),
 		);
 		local.data.set(FAILED_RECORDINGS_KEY, existing);
-		local.failures.set = { message: "QUOTA_BYTES quota exceeded" };
-		const reclaim = vi.fn();
-		const persist = upsertFailedRecording({
-			...recording("new"),
-			createdAt: 2000,
-		}).then(({ dropped }) => {
-			for (const entry of dropped) reclaim(entry.sessionId);
-		});
-		await expect(persist).rejects.toThrow("QUOTA_BYTES");
-		expect(reclaim).not.toHaveBeenCalled();
-		expect(await loadFailedRecordings()).toEqual(existing);
+		await upsertFailedRecording({ ...recording("new"), createdAt: 2000 });
+		expect(await loadFailedRecordings()).toEqual([
+			{ ...recording("new"), createdAt: 2000 },
+			...existing,
+		]);
 	});
 });
