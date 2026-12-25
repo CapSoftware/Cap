@@ -2243,7 +2243,7 @@ function MediaPlayerSeek(props: MediaPlayerSeekProps) {
 		event.preventDefault();
 		context.onControlsShow();
 		setSeekState((prev) => ({ ...prev, pendingSeekTime: null }));
-		const { currentTime } = mediaElement;
+		const currentTime = displayedMediaTime(mediaElement);
 		const time =
 			event.key === "ArrowLeft"
 				? Math.max(seekableStart, currentTime - SEEK_STEP_SHORT)
