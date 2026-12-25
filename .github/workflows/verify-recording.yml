@@ -438,7 +438,7 @@ jobs:
           name: windows-recording-tests
           path: ${{ runner.temp }}/stage
           if-no-files-found: error
-          retention-days: 3
+          retention-days: 14
           compression-level: 1
 
   # GitHub-hosted Windows runs jobs in the runner's interactive console
