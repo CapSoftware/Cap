@@ -31,9 +31,13 @@ export function resolveMediaDuration(
 
 	return new Promise((resolve, reject) => {
 		let rewinding = false;
+		let waitingForRange = false;
 		const cleanup = () => {
 			clearTimeout(timeout);
 			media.removeEventListener("durationchange", onProgress);
+			media.removeEventListener("progress", onProgress);
+			media.removeEventListener("loadeddata", onProgress);
+			media.removeEventListener("canplay", onProgress);
 			media.removeEventListener("seeked", onProgress);
 			media.removeEventListener("error", onFailure);
 			media.removeEventListener("emptied", onFailure);
@@ -47,18 +51,25 @@ export function resolveMediaDuration(
 			cleanup();
 			reject(signal?.reason);
 		};
-		// Relies on seeking rather than currentTime, which already reads as the
-		// target while the seek is still running.
 		const onProgress = () => {
 			if (!isUsable(media.duration)) {
-				const stillLooking =
-					media.duration === Number.POSITIVE_INFINITY && media.seeking;
-				if (!stillLooking) onFailure();
+				if (media.duration !== Number.POSITIVE_INFINITY || rewinding) {
+					onFailure();
+					return;
+				}
+				if (media.seeking) return;
+				if (waitingForRange) {
+					if (media.seekable.length === 0) return;
+					waitingForRange = false;
+					media.currentTime = Number.MAX_SAFE_INTEGER;
+				}
+				if (!media.seeking) onFailure();
 			} else if (!rewinding) {
 				rewinding = true;
 				media.currentTime =
 					media.seekable.length > 0 ? media.seekable.start(0) : 0;
-			} else if (!media.seeking) {
+			}
+			if (rewinding && !media.seeking) {
 				cleanup();
 				resolve(media.duration);
 			}
@@ -66,13 +77,15 @@ export function resolveMediaDuration(
 
 		const timeout = setTimeout(onFailure, timeoutMs);
 		media.addEventListener("durationchange", onProgress);
+		media.addEventListener("progress", onProgress);
+		media.addEventListener("loadeddata", onProgress);
+		media.addEventListener("canplay", onProgress);
 		media.addEventListener("seeked", onProgress);
 		media.addEventListener("error", onFailure);
 		media.addEventListener("emptied", onFailure);
 		signal?.addEventListener("abort", onAbort);
 		media.currentTime = Number.MAX_SAFE_INTEGER;
-		// No event follows if the browser ignores the seek, as Firefox does for a
-		// recording with a single frame.
+		waitingForRange = !media.seeking && media.seekable.length === 0;
 		onProgress();
 	});
 }

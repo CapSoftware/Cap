@@ -148,11 +148,39 @@ describe("resolveMediaDuration", () => {
 		expect(seeks).toEqual([PAST_THE_END]);
 	});
 
-	it("rejects if the browser ignores the seek", async () => {
+	it("retries an ignored seek when the first range loads", async () => {
+		const video = document.createElement("video");
+		const seeks = withoutDuration(video);
+		const range = { length: 0, start: () => 0 };
+		Object.defineProperty(video, "seekable", { value: range });
+		const result = resolveMediaDuration(video);
+		video.dispatchEvent(new Event("progress"));
+		range.length = 1;
+		video.dispatchEvent(new Event("loadeddata"));
+		await expect(result).resolves.toBe(REAL_DURATION);
+		expect(seeks).toEqual([PAST_THE_END, PAST_THE_END, 0]);
+	});
+
+	it("accepts a duration that arrives before a seekable range", async () => {
 		const video = document.createElement("video");
 		withoutDuration(video);
 		Object.defineProperty(video, "seekable", { value: { length: 0 } });
-		await expect(resolveMediaDuration(video)).rejects.toThrow(UNREADABLE);
+		const result = resolveMediaDuration(video);
+		Object.defineProperty(video, "duration", { value: REAL_DURATION });
+		video.dispatchEvent(new Event("durationchange"));
+		await expect(result).resolves.toBe(REAL_DURATION);
+	});
+
+	it("times out if the recording never becomes seekable", async () => {
+		vi.useFakeTimers();
+		const video = document.createElement("video");
+		withoutDuration(video);
+		Object.defineProperty(video, "seekable", { value: { length: 0 } });
+		const assertion = expect(
+			resolveMediaDuration(video, { timeoutMs: 1000 }),
+		).rejects.toThrow(UNREADABLE);
+		await vi.advanceTimersByTimeAsync(1000);
+		await assertion;
 	});
 
 	it("gives up on a seek that never ends", async () => {

@@ -65,12 +65,20 @@ function mimeTypeSupportsAudio(
 
 export function selectToolRecorderConfig(
 	inputFormat: string,
+	hasAudio: boolean,
 	isTypeSupported: (type: string) => boolean = (type) =>
 		MediaRecorder.isTypeSupported(type),
 ): { selectedMimeType: string; includeAudio: boolean } {
 	const candidates = inputFormat.includes("mp4")
 		? MP4_PREFERRED_MIME_TYPES
 		: WEBM_PREFERRED_MIME_TYPES;
+
+	if (!hasAudio) {
+		const selectedMimeType = candidates.find(
+			(type) => !hasExplicitAudioCodec(type) && isTypeSupported(type),
+		);
+		return { selectedMimeType: selectedMimeType ?? "", includeAudio: false };
+	}
 
 	const selectedMimeType =
 		candidates.find(

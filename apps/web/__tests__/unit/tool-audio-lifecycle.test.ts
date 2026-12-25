@@ -368,6 +368,7 @@ describe("SpeedController and TrimmingTool", () => {
 		seeking = false;
 		await act(async () => {
 			findButton("Trim Video")?.click();
+			expect(previewVideo.play).toHaveBeenCalledOnce();
 			await flushMicrotasks();
 		});
 
@@ -393,7 +394,11 @@ describe("SpeedController and TrimmingTool", () => {
 		});
 
 		expect(firstRecorder.state).toBe("inactive");
+		await act(async () => {
+			previewVideo.dispatchEvent(new Event("error"));
+		});
 		expect(findButton("Download Trimmed Video")).toBeDefined();
+		expect(container.querySelector("input[type=file]")).toBeNull();
 		expect(vi.getTimerCount()).toBe(0);
 		expect(firstRecorder.stream.tracks[0]?.stop).toHaveBeenCalledOnce();
 		expect(MockAudioContext.sharedAudioStopCalls[0]).not.toHaveBeenCalled();
@@ -539,6 +544,59 @@ describe("SpeedController and TrimmingTool", () => {
 		expect(container.textContent).toContain("Could not record the audio");
 		expect(MockRecorder.instances).toHaveLength(0);
 		expect(MockAudioContext.instances[0]?.close).toHaveBeenCalledOnce();
+	});
+
+	it("keeps the clip paused while audio starts and seeks back before recording", async () => {
+		const resume = Promise.withResolvers<void>();
+		vi.stubGlobal(
+			"AudioContext",
+			class extends MockAudioContext {
+				state = "suspended";
+				async resume() {
+					await resume.promise;
+					this.state = "running";
+				}
+			},
+		);
+		vi.mocked(HTMLMediaElement.prototype.play).mockRejectedValueOnce(
+			new DOMException("Paused", "AbortError"),
+		);
+		await trimBeforePlaying();
+		const preview = container.querySelector("video") as HTMLVideoElement;
+		expect(preview.pause).toHaveBeenCalled();
+		expect(MockRecorder.instances[0]?.state).toBe("inactive");
+		preview.currentTime = 2;
+		await act(async () => {
+			resume.resolve();
+			await flushMicrotasks();
+		});
+		expect(preview.currentTime).toBe(0);
+		expect(preview.play).toHaveBeenCalledTimes(2);
+		expect(MockRecorder.instances[0]?.state).toBe("recording");
+	});
+
+	it("reports an interrupted playback request", async () => {
+		vi.mocked(HTMLMediaElement.prototype.play).mockRejectedValueOnce(
+			new DOMException("Playback interrupted", "AbortError"),
+		);
+		await trimBeforePlaying();
+		expect(container.textContent).toContain("Playback interrupted");
+		expect(findButton("Download Trimmed Video")).toBeUndefined();
+	});
+
+	it("restores a native preview after audio startup fails", async () => {
+		vi.stubGlobal(
+			"AudioContext",
+			class extends MockAudioContext {
+				state = "suspended";
+				resume = vi.fn().mockRejectedValue(new Error("blocked"));
+			},
+		);
+		await trimBeforePlaying();
+		expect(container.textContent).toContain("Could not record the audio");
+		expect(MockAudioContext.instances[0]?.close).toHaveBeenCalledOnce();
+		expect(document.querySelector("video")).not.toBe(createdVideos[0]);
+		expect(container.querySelector("video")?.src).toContain("blob:test-");
 	});
 
 	it("discards the trim when the recorder fails", async () => {

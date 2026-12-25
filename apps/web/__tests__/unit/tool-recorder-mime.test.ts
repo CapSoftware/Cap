@@ -25,9 +25,21 @@ describe("detectVideoInputMimeType", () => {
 });
 
 describe("selectToolRecorderConfig", () => {
+	it.each(["video/webm", "video/mp4"])(
+		"omits audio codecs for silent %s",
+		(type) => {
+			const config = selectToolRecorderConfig(type, false, () => true);
+			expect(config.includeAudio).toBe(false);
+			expect(config.selectedMimeType).toBe(
+				type === "video/mp4" ? type : "video/webm;codecs=vp9",
+			);
+		},
+	);
+
 	it("uses MP4 audio when WebM only supports video", () => {
 		const config = selectToolRecorderConfig(
 			"video/webm",
+			true,
 			(type) => type === "video/webm;codecs=vp9" || type === "video/mp4",
 		);
 		expect(config).toEqual({
@@ -38,7 +50,7 @@ describe("selectToolRecorderConfig", () => {
 
 	it("preserves audio for MP4 when only bare video/mp4 is supported", () => {
 		const probed: string[] = [];
-		const config = selectToolRecorderConfig("video/mp4", (type) => {
+		const config = selectToolRecorderConfig("video/mp4", true, (type) => {
 			probed.push(type);
 			return type === "video/mp4";
 		});
@@ -52,7 +64,7 @@ describe("selectToolRecorderConfig", () => {
 
 	it("preserves audio for WebM vp9,opus without probing duplicate ,opus", () => {
 		const probed: string[] = [];
-		const config = selectToolRecorderConfig("video/webm", (type) => {
+		const config = selectToolRecorderConfig("video/webm", true, (type) => {
 			probed.push(type);
 			return type === "video/webm;codecs=vp9,opus" || type === "video/webm";
 		});
@@ -67,6 +79,7 @@ describe("selectToolRecorderConfig", () => {
 	it("marks audio unsupported when a codecs=vp9 selection lacks opus support", () => {
 		const config = selectToolRecorderConfig(
 			"video/webm",
+			true,
 			(type) => type === "video/webm;codecs=vp9",
 		);
 
@@ -77,7 +90,7 @@ describe("selectToolRecorderConfig", () => {
 	});
 
 	it("returns an empty selection when no recorder MIME type is supported", () => {
-		expect(selectToolRecorderConfig("video/mp4", () => false)).toEqual({
+		expect(selectToolRecorderConfig("video/mp4", true, () => false)).toEqual({
 			selectedMimeType: "",
 			includeAudio: false,
 		});

@@ -17,7 +17,10 @@ import {
 
 const SUPPORTED_VIDEO_FORMATS = ["mp4", "webm", "mov", "avi", "mkv"];
 
+const trimCancelled = Symbol("trimCancelled");
+
 export const TrimmingTool = () => {
+	const [previewKey, setPreviewKey] = useState(0);
 	const [fileState, setFileState] = useState<{
 		file: File | null;
 		isLoading: boolean;
@@ -274,7 +277,10 @@ export const TrimmingTool = () => {
 
 			setTrimState((prev) => ({
 				...prev,
-				endTime: duration,
+				endTime:
+					prev.endTime > prev.startTime
+						? Math.min(prev.endTime, duration)
+						: duration,
 			}));
 
 			setFileState((prev) => ({
@@ -287,6 +293,7 @@ export const TrimmingTool = () => {
 	};
 
 	const handleVideoError = () => {
+		if (processingState.outputUrl) return;
 		const video = videoPreviewRef.current;
 		console.error("Video error:", video?.error);
 
@@ -343,13 +350,16 @@ export const TrimmingTool = () => {
 		try {
 			await processTrim(videoState.info.hasAudio);
 		} catch (err: unknown) {
-			if (err instanceof DOMException && err.name === "AbortError") {
+			if (err === trimCancelled) {
 				return;
 			}
 			console.error("Detailed processing error:", err);
 
 			let errorMessage = "Trimming failed: ";
-			if (err instanceof Error && err.message) {
+			if (
+				(err instanceof Error || err instanceof DOMException) &&
+				err.message
+			) {
 				errorMessage += err.message;
 			} else if (typeof err === "string") {
 				errorMessage += err;
@@ -365,7 +375,10 @@ export const TrimmingTool = () => {
 			trackEvent("trimming_tool_trim_failed", {
 				fileSize: fileState.file.size,
 				fileName: fileState.file.name,
-				error: err instanceof Error ? err.message : "Unknown error",
+				error:
+					err instanceof Error || err instanceof DOMException
+						? err.message
+						: "Unknown error",
 				startTime: trimState.startTime,
 				endTime: trimState.endTime,
 			});
@@ -436,11 +449,10 @@ export const TrimmingTool = () => {
 				resolve();
 			};
 
-			const cancelTrim = (
-				error: unknown = new DOMException("Trimming cancelled", "AbortError"),
-			) => {
+			const cancelTrim = (error: unknown = trimCancelled) => {
 				clearActiveHandles();
 				if (recorder) {
+					recorder.onerror = null;
 					recorder.ondataavailable = null;
 					recorder.onstop = null;
 					if (recorder.state === "recording") {
@@ -469,8 +481,10 @@ export const TrimmingTool = () => {
 				}
 
 				const inputFormat = detectVideoInputMimeType(fileState.file);
-				const { selectedMimeType, includeAudio } =
-					selectToolRecorderConfig(inputFormat);
+				const { selectedMimeType, includeAudio } = selectToolRecorderConfig(
+					inputFormat,
+					hasAudio,
+				);
 
 				if (!selectedMimeType) {
 					throw new Error(
@@ -607,23 +621,11 @@ export const TrimmingTool = () => {
 					rafId = requestAnimationFrame(captureFrame);
 				};
 
-				const startPlaybackAndCapture = async () => {
-					if (hasAudio && previewAudioRef.current) {
-						await startToolAudio(
-							previewAudioRef.current.context,
-							audioStart.signal,
-						);
-						if (settled) return;
-					}
+				const seekToTrimStart = async () => {
 					video.currentTime = trimState.startTime;
 					if (video.seeking) {
 						await new Promise<void>((resolveSeek, rejectSeek) => {
-							const timer = setTimeout(() => {
-								cleanupSeek();
-								rejectSeek(new Error("Timed out seeking to trim start time"));
-							}, 10_000);
 							const cleanupSeek = () => {
-								clearTimeout(timer);
 								video.removeEventListener("seeked", onSeeked);
 								video.removeEventListener("error", onSeekError);
 								seekCleanup = null;
@@ -641,8 +643,34 @@ export const TrimmingTool = () => {
 							video.addEventListener("error", onSeekError, { once: true });
 						});
 					}
-					if (settled) return;
+				};
 
+				const startPlaybackAndCapture = async () => {
+					safetyTimeout = setTimeout(() => {
+						cancelTrim(new Error("Timed out starting playback"));
+					}, 10_000);
+					const preview = hasAudio ? previewAudioRef.current : null;
+					if (preview && preview.context.state !== "running") {
+						// Unlock playback on the click, but keep the clip paused while audio starts.
+						const unlock = video.play();
+						video.pause();
+						await Promise.all([
+							startToolAudio(preview.context, audioStart.signal),
+							unlock.catch((error: unknown) => {
+								if (
+									!(
+										error instanceof DOMException && error.name === "AbortError"
+									)
+								)
+									throw error;
+							}),
+						]);
+						if (settled) return;
+					}
+					await Promise.all([seekToTrimStart(), video.play()]);
+					if (settled) return;
+					clearTimeout(safetyTimeout);
+					ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
 					activeRecorder.start(100);
 					safetyTimeout = setTimeout(
 						() => {
@@ -655,16 +683,18 @@ export const TrimmingTool = () => {
 						stopTrimCapture();
 					};
 
-					await video.play();
-					if (!settled) {
-						rafId = requestAnimationFrame(captureFrame);
-					}
+					rafId = requestAnimationFrame(captureFrame);
 				};
 
 				void startPlaybackAndCapture().catch((err) => {
 					if (settled) return;
-					console.error("Error playing video:", err);
 					cancelTrim(err);
+					const preview = previewAudioRef.current;
+					if (preview?.video === video && preview.context.state !== "running") {
+						// A media element cannot be detached from its failed audio context.
+						disposePreviewAudio();
+						setPreviewKey((key) => key + 1);
+					}
 				});
 			} catch (err) {
 				stopOwnedTracks();
@@ -881,15 +911,16 @@ export const TrimmingTool = () => {
 
 			<div
 				className={
-					!fileState.file || !fileState.videoSrc
+					!fileState.file || !fileState.videoSrc || processingState.outputUrl
 						? "hidden"
 						: "bg-black rounded-lg overflow-hidden mb-4"
 				}
 			>
 				<video
+					key={previewKey}
 					ref={videoPreviewRef}
 					src={fileState.videoSrc || undefined}
-					controls
+					controls={!processingState.isProcessing}
 					className="w-full max-h-[500px]"
 					onTimeUpdate={handleTimeUpdate}
 					onLoadedMetadata={handleVideoLoaded}

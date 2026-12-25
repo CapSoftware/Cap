@@ -290,8 +290,10 @@ export const SpeedController = () => {
 					}
 
 					const inputFormat = detectVideoInputMimeType(file);
-					const { selectedMimeType, includeAudio } =
-						selectToolRecorderConfig(inputFormat);
+					const { selectedMimeType, includeAudio } = selectToolRecorderConfig(
+						inputFormat,
+						hasAudio,
+					);
 
 					if (!selectedMimeType) {
 						throw new Error(
