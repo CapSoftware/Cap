@@ -18,9 +18,6 @@ struct DecoderHealthMonitor {
     total_frames_decoded: u64,
     total_errors: u64,
     last_successful_decode: Instant,
-    // When a request last arrived with none waiting. The decoder had nothing to decode
-    // before then, so time without a decode counts from here, not from its last decode or
-    // from when it was created.
     busy_since: Instant,
     last_unhealthy_warning: Option<Instant>,
     frame_decode_times: [Duration; 32],
@@ -43,8 +40,6 @@ impl DecoderHealthMonitor {
         }
     }
 
-    // `none_waiting`: no earlier request was still waiting for an answer. A request that
-    // queued behind a slow seek or read is not one, however long it took to be taken.
     fn record_request(&mut self, now: Instant, none_waiting: bool) {
         if none_waiting {
             self.busy_since = now;
@@ -268,9 +263,7 @@ impl MFDecoder {
                             Vec::new()
                         }
                         Err(e) => {
-                            // A failed seek answers what waits, so the next request finds
-                            // none waiting; counting it as an error keeps a decoder whose
-                            // every seek fails from looking idle.
+                            // A failed seek clears the queue, so the stall timer alone misses repeated failures.
                             health.record_error();
                             warn!(
                                 consecutive_errors = health.consecutive_errors,
@@ -507,8 +500,6 @@ mod tests {
         Duration::from_secs_f64(secs)
     }
 
-    // Requests at `times` (seconds after `created`), the first with none waiting and the rest
-    // queued behind it, and the ones that warned.
     fn warned_at(health: &mut DecoderHealthMonitor, created: Instant, times: &[f64]) -> Vec<f64> {
         let mut warned = Vec::new();
         for (index, &at) in times.iter().enumerate() {
@@ -523,8 +514,6 @@ mod tests {
 
     #[test]
     fn a_decoder_first_asked_long_after_it_was_created_is_healthy() {
-        // An export creates every segment's decoders up front and asks the second
-        // segment's several frames at once when it gets there.
         let created = Instant::now();
         let mut health = DecoderHealthMonitor::new(created);
         assert!(warned_at(&mut health, created, &[7.5, 7.5001, 7.5002]).is_empty());
@@ -551,8 +540,6 @@ mod tests {
 
     #[test]
     fn a_request_queued_behind_a_slow_seek_still_warns() {
-        // The first request's seek blocks the decoder thread for six seconds, so the next
-        // request is only taken after it, while the first still waits for its sample.
         let created = Instant::now();
         let mut health = DecoderHealthMonitor::new(created);
         assert_eq!(warned_at(&mut health, created, &[0.0, 6.0]), [6.0]);
@@ -573,8 +560,6 @@ mod tests {
 
     #[test]
     fn requests_that_each_end_in_a_failed_seek_warn_after_ten() {
-        // Each failed seek answers the waiting request, so every request finds none waiting
-        // and restarts the clock; the error count is what still catches it.
         let created = Instant::now();
         let mut health = DecoderHealthMonitor::new(created);
         let mut warned = Vec::new();
