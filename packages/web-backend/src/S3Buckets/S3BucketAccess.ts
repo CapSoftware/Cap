@@ -10,6 +10,7 @@ import * as HttpServerRequest from "@effect/platform/HttpServerRequest";
 import type { RequestPresigningArguments } from "@smithy/types";
 import { type Cause, Effect, Option, Stream } from "effect";
 
+import { attachmentContentDisposition } from "../Storage/content-disposition.ts";
 import { S3BucketClientProvider } from "./S3BucketClientProvider.ts";
 
 const DEFAULT_PRESIGNED_GET_EXPIRES_SECONDS = 3600;
@@ -65,6 +66,7 @@ export const getRequestAccessibleS3Endpoint = (
 
 const wrapS3Promise = <T>(
 	promise: Promise<T> | Effect.Effect<Promise<T>, Cause.UnknownException>,
+	operation?: "HeadObject",
 ): Effect.Effect<T, S3Error, never> =>
 	Effect.gen(function* () {
 		if (promise instanceof Promise) {
@@ -79,7 +81,19 @@ const wrapS3Promise = <T>(
 				Effect.tryPromise({
 					try: () => cbResult,
 					catch: (cause) => new S3Error({ cause }),
-				}).pipe(Effect.tapError(Effect.logError)),
+				}).pipe(
+					Effect.tapError((error) => {
+						const cause = error.cause;
+						if (
+							operation === "HeadObject" &&
+							cause instanceof S3.S3ServiceException &&
+							cause.$metadata.httpStatusCode === 404
+						) {
+							return Effect.logDebug(error);
+						}
+						return Effect.logError(error);
+					}),
+				),
 			),
 		);
 	}).pipe(
@@ -226,6 +240,24 @@ export const createS3BucketAccess = Effect.gen(function* () {
 					},
 				),
 			).pipe(Effect.withSpan("getSignedObjectUrl")),
+		getSignedDownloadUrl: (
+			key: string,
+			fileName: string,
+			signingArgs?: RequestPresigningArguments,
+		) =>
+			withPublicSigningClient((client) =>
+				S3Presigner.getSignedUrl(
+					client,
+					new S3.GetObjectCommand({
+						Bucket: provider.bucket,
+						Key: key,
+						ResponseContentDisposition: attachmentContentDisposition(fileName),
+					}),
+					signingArgs ?? {
+						expiresIn: DEFAULT_PRESIGNED_GET_EXPIRES_SECONDS,
+					},
+				),
+			).pipe(Effect.withSpan("getSignedDownloadUrl")),
 		getInternalSignedObjectUrl: (
 			key: string,
 			signingArgs?: RequestPresigningArguments,
@@ -294,6 +326,7 @@ export const createS3BucketAccess = Effect.gen(function* () {
 						),
 					),
 				),
+				"HeadObject",
 			),
 		getObjectWithETag: (key: string) =>
 			wrapS3Promise(
@@ -496,6 +529,40 @@ export const createS3BucketAccess = Effect.gen(function* () {
 						),
 					),
 				),
+			getPresignedReadPartUrl: (
+				key: string,
+				uploadId: string,
+				partNumber: number,
+				signingArgs: RequestPresigningArguments,
+			) =>
+				wrapS3Promise(
+					provider.getInternal.pipe(
+						Effect.map((client) => {
+							// The installed SDK predates GetPart, so the request is a GetObject
+							// for the part with GetPart's two query parameters added before it
+							// is signed.
+							const command = new S3.GetObjectCommand({
+								Bucket: provider.bucket,
+								Key: key,
+								PartNumber: partNumber,
+							});
+							command.middlewareStack.add(
+								(next) => (args) => {
+									const request = args.request as {
+										query?: Record<string, string | string[] | null>;
+									};
+									if (request.query) {
+										request.query.part = "";
+										request.query.uploadId = uploadId;
+									}
+									return next(args);
+								},
+								{ step: "build", name: "capGetPartQuery" },
+							);
+							return S3Presigner.getSignedUrl(client, command, signingArgs);
+						}),
+					),
+				).pipe(Effect.withSpan("getPresignedReadPartUrl")),
 			getPresignedUploadPartUrl: (
 				key: string,
 				uploadId: string,
@@ -516,6 +583,32 @@ export const createS3BucketAccess = Effect.gen(function* () {
 							PartNumber: partNumber,
 						}),
 						{ expiresIn: 3600 },
+					),
+				),
+			getInternalPresignedUploadPartUrl: (
+				key: string,
+				uploadId: string,
+				partNumber: number,
+				args?: Omit<
+					S3.UploadPartCommandInput,
+					"Key" | "Bucket" | "PartNumber" | "UploadId"
+				>,
+			) =>
+				wrapS3Promise(
+					provider.getInternal.pipe(
+						Effect.map((client) =>
+							S3Presigner.getSignedUrl(
+								client,
+								new S3.UploadPartCommand({
+									...args,
+									Bucket: provider.bucket,
+									Key: key,
+									UploadId: uploadId,
+									PartNumber: partNumber,
+								}),
+								{ expiresIn: 3600 },
+							),
+						),
 					),
 				),
 			complete: (
@@ -577,6 +670,25 @@ export const createS3BucketAccess = Effect.gen(function* () {
 						partNumberMarker = nextMarker;
 					}
 				}),
+			listUploads: (config: {
+				prefix: string;
+				keyMarker?: string;
+				uploadIdMarker?: string;
+			}) =>
+				wrapS3Promise(
+					provider.getInternal.pipe(
+						Effect.map((client) =>
+							client.send(
+								new S3.ListMultipartUploadsCommand({
+									Bucket: provider.bucket,
+									Prefix: config.prefix,
+									KeyMarker: config.keyMarker,
+									UploadIdMarker: config.uploadIdMarker,
+								}),
+							),
+						),
+					),
+				),
 			copyPart: (
 				key: string,
 				uploadId: string,

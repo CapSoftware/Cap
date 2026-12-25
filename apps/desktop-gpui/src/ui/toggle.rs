@@ -4,6 +4,8 @@
 //! *solely* so the macOS material layer can re-skin the track, which is why
 //! this has one constructor per surface rather than one palette.
 
+use std::time::{Duration, Instant};
+
 use gpui::{
     App, ClickEvent, ElementId, Hsla, InteractiveElement, IntoElement, ParentElement, Pixels,
     RenderOnce, SharedString, StatefulInteractiveElement, Styled, Window, div,
@@ -61,6 +63,7 @@ pub struct Toggle {
     on_fill: Hsla,
     /// `bg-white` -- the thumb is white on every surface.
     thumb: Hsla,
+    ring: Hsla,
     disabled: bool,
     label: Option<SharedString>,
     on_click: Option<crate::ui::button::ClickHandler>,
@@ -73,9 +76,10 @@ impl Toggle {
             id: id.into(),
             checked,
             size: ToggleSize::Sm,
-            off_fill: Hsla::from(theme.editor.ctl_active),
+            off_fill: Hsla::from(theme.editor.track),
             on_fill: Hsla::from(theme.editor.accent),
             thumb: gpui::white(),
+            ring: Hsla::from(theme.editor.line),
             disabled: false,
             label: None,
             on_click: None,
@@ -139,6 +143,28 @@ impl Toggle {
     }
 }
 
+struct Travel {
+    checked: bool,
+    from: f32,
+    since: Option<Instant>,
+}
+
+impl Travel {
+    fn level_at(&self, now: Instant) -> (f32, bool) {
+        let target = if self.checked { 1. } else { 0. };
+        let Some(since) = self.since else {
+            return (target, false);
+        };
+        let t = (now.saturating_duration_since(since).as_secs_f32() / TRAVEL.as_secs_f32())
+            .clamp(0., 1.);
+        let eased = 1. - (1. - t).powi(3);
+        (self.from + (target - self.from) * eased, t < 1.)
+    }
+}
+
+const TRAVEL: Duration = Duration::from_millis(160);
+const PRESS_STRETCH: f32 = 4.;
+
 impl RenderOnce for Toggle {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let Toggle {
@@ -148,14 +174,52 @@ impl RenderOnce for Toggle {
             off_fill,
             on_fill,
             thumb,
+            ring,
             disabled,
             label,
             on_click,
         } = self;
         let (width, height, padding) = size.track();
+        let (thumb_width, thumb_height) = size.thumb();
+
+        let travel = window.use_keyed_state(
+            ElementId::Name(format!("{id}-travel").into()),
+            cx,
+            |_, _| Travel {
+                checked,
+                from: if checked { 1. } else { 0. },
+                since: None,
+            },
+        );
+        let now = Instant::now();
+        if travel.read(cx).checked != checked {
+            travel.update(cx, |travel, _| {
+                travel.from = travel.level_at(now).0;
+                travel.checked = checked;
+                travel.since = Some(now);
+            });
+        }
+        let (level, moving) = if cx.reduce_motion() {
+            (if checked { 1. } else { 0. }, false)
+        } else {
+            travel.read(cx).level_at(now)
+        };
+        if moving {
+            window.request_animation_frame();
+        }
+
+        let span = width - padding * 2. - thumb_width;
+        let left = padding + span * level;
+        let group: SharedString = format!("{id}-group").into();
+        let stretch = px(PRESS_STRETCH);
+        let ring = Hsla {
+            a: ring.a * (1. - level),
+            ..ring
+        };
 
         div()
             .id(id)
+            .group(group.clone())
             .when(
                 keyboard_nav::active(window, cx) && !disabled,
                 keyboard_nav::stop,
@@ -167,33 +231,60 @@ impl RenderOnce for Toggle {
                 gpui::Toggled::False
             })
             .when_some(label, |this, label| this.aria_label(label))
+            .relative()
             .w(width)
             .h(height)
-            .p(padding)
-            .flex()
-            .flex_row()
             .flex_shrink_0()
             .rounded_full()
-            // `data-checked:translate-x-[calc(100%)]` on the thumb -- the same
-            // end position a flex justification reaches, without a transform.
-            .when(checked, |this| this.justify_end())
             .when(!disabled, |this| this.cursor_pointer())
-            .bg(if checked { on_fill } else { off_fill })
-            .child({
-                let (thumb_width, thumb_height) = size.thumb();
+            .bg(super::hover_fade::blend(off_fill, on_fill, level))
+            .when(ring.a > 0., |this| {
+                this.shadow(vec![gpui::BoxShadow {
+                    color: ring,
+                    offset: gpui::point(px(0.), px(0.)),
+                    blur_radius: px(0.),
+                    spread_radius: px(1.),
+                    inset: true,
+                }])
+            })
+            .child(
                 div()
+                    .id("thumb")
+                    .absolute()
+                    .top(padding)
+                    .left(left)
                     .w(thumb_width)
                     .h(thumb_height)
                     .rounded_full()
                     .bg(thumb)
-                    .shadow(vec![gpui::BoxShadow {
-                        color: gpui::hsla(0., 0., 0., 0.18),
-                        offset: gpui::point(px(0.), px(0.5)),
-                        blur_radius: px(1.5),
-                        spread_radius: px(0.),
-                        inset: false,
-                    }])
-            })
+                    .shadow(vec![
+                        gpui::BoxShadow {
+                            color: gpui::hsla(0., 0., 0., 0.16),
+                            offset: gpui::point(px(0.), px(0.5)),
+                            blur_radius: px(1.5),
+                            spread_radius: px(0.),
+                            inset: false,
+                        },
+                        gpui::BoxShadow {
+                            color: gpui::hsla(0., 0., 0., 0.06),
+                            offset: gpui::point(px(0.), px(2.)),
+                            blur_radius: px(4.),
+                            spread_radius: px(0.),
+                            inset: false,
+                        },
+                    ])
+                    // gpui only tracks a group's press for elements with a
+                    // hitbox, and a cursor is what gives the thumb one.
+                    .when(!disabled, |this| {
+                        this.cursor_pointer().group_active(group, move |style| {
+                            if checked {
+                                style.left(left - stretch).w(thumb_width + stretch)
+                            } else {
+                                style.w(thumb_width + stretch)
+                            }
+                        })
+                    }),
+            )
             .when_some(on_click.filter(|_| !disabled), |this, handler| {
                 this.on_click(move |event, window, cx| handler(event, window, cx))
             })

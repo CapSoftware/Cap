@@ -1,4 +1,4 @@
-import { getServerSession } from "@cap/database/auth/auth-options";
+import { authApiKeyRowFor } from "@cap/database/auth/api-keys";
 import { isBlockedAccountEmail } from "@cap/database/auth/domain-utils";
 import { isCrossSiteCookieWrite } from "@cap/database/auth/request-site";
 import * as Db from "@cap/database/schema";
@@ -30,11 +30,17 @@ export const getCurrentUser = Effect.gen(function* () {
 	)
 		return Option.none<typeof Db.users.$inferSelect>();
 
-	return yield* Option.fromNullable(
-		yield* Effect.tryPromise(() => getServerSession()),
-	).pipe(
+	const { session, user } = yield* Effect.tryPromise(async () => {
+		const { getSessionUser } = await import("@cap/database/auth/session");
+		return getSessionUser();
+	});
+
+	return yield* Option.fromNullable(session).pipe(
 		Option.map((session) =>
 			Effect.gen(function* () {
+				if (user && user.id === (session.user as { id: string }).id)
+					return Option.some(user);
+
 				const [currentUser] = yield* db.use((db) =>
 					db
 						.select()
@@ -93,7 +99,7 @@ export const HttpAuthMiddlewareLive = Layer.effect(
 									Db.authApiKeys,
 									Dz.eq(Db.users.id, Db.authApiKeys.userId),
 								)
-								.where(Dz.eq(Db.authApiKeys.id, authHeader)),
+								.where(authApiKeyRowFor(authHeader)),
 						)
 						.pipe(
 							Effect.map(([entry]) =>

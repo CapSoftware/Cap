@@ -14,6 +14,7 @@ const candidate = (
 	hasPassword: false,
 	hasInheritedPassword: false,
 	allowedEmailDomain: null,
+	linkOpenToAnyone: false,
 	isScreenshot: false,
 	hasActiveUpload: false,
 	sourceType: "desktopMP4",
@@ -35,12 +36,62 @@ describe("public share video eligibility", () => {
 		{ hasPassword: true },
 		{ hasInheritedPassword: true },
 		{ allowedEmailDomain: "@cap.so" },
-		{ isScreenshot: true },
 		{ hasActiveUpload: true },
-	])("rejects restricted or non-video candidates", (override) => {
+	])("rejects restricted candidates", (override) => {
 		expect(isPublicShareVideoCandidateEligible(candidate(override))).toBe(
 			false,
 		);
+	});
+
+	it("accepts an unrestricted public screenshot", () => {
+		expect(
+			isPublicShareVideoCandidateEligible(candidate({ isScreenshot: true })),
+		).toBe(true);
+	});
+
+	it.each([
+		{ public: false },
+		{ hasPassword: true },
+		{ hasInheritedPassword: true },
+		{ allowedEmailDomain: "@cap.so" },
+	])("keeps a screenshot behind %j", (override) => {
+		expect(
+			isPublicShareVideoCandidateEligible(
+				candidate({ isScreenshot: true, ...override }),
+			),
+		).toBe(false);
+	});
+
+	it("accepts a screenshot whose web upload row was never completed", () => {
+		expect(
+			isPublicShareVideoCandidateEligible(
+				candidate({ isScreenshot: true, hasActiveUpload: true }),
+			),
+		).toBe(true);
+	});
+
+	it("accepts a restricted organization's recording once its link is opened to anyone", () => {
+		expect(
+			isPublicShareVideoCandidateEligible(
+				candidate({ allowedEmailDomain: "cap.so", linkOpenToAnyone: true }),
+			),
+		).toBe(true);
+	});
+
+	it.each([
+		{ public: false },
+		{ hasPassword: true },
+		{ hasInheritedPassword: true },
+	])("keeps an opened link behind %j", (override) => {
+		expect(
+			isPublicShareVideoCandidateEligible(
+				candidate({
+					allowedEmailDomain: "cap.so",
+					linkOpenToAnyone: true,
+					...override,
+				}),
+			),
+		).toBe(false);
 	});
 
 	it("requires MediaConvert playback to be complete or explicitly skipped", () => {

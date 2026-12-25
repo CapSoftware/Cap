@@ -1,4 +1,5 @@
 import { db } from "@cap/database";
+import { isCrossSiteRequest } from "@cap/database/auth/request-site";
 import { getCurrentUser } from "@cap/database/auth/session";
 import { users, videos } from "@cap/database/schema";
 import type { VideoMetadata } from "@cap/database/types";
@@ -8,6 +9,10 @@ import { eq } from "drizzle-orm";
 import { Effect, Exit } from "effect";
 import type { NextRequest } from "next/server";
 import { startAiGeneration } from "@/lib/generate-ai";
+import {
+	PROCESSING_RETRY_RATE_MESSAGE,
+	processingRetryLimited,
+} from "@/lib/processing-retry-limit";
 import * as EffectRuntime from "@/lib/server";
 import { isAiGenerationEnabled } from "@/utils/flags";
 
@@ -105,6 +110,28 @@ export async function GET(request: NextRequest) {
 			);
 		}
 
+		if (video.ownerId !== user.id) {
+			return Response.json(
+				{
+					processing: false,
+					message: "Only the video owner can retry AI generation",
+					aiGenerationStatus: metadata.aiGenerationStatus ?? null,
+				},
+				{ status: 403 },
+			);
+		}
+
+		if (isCrossSiteRequest(request)) {
+			return Response.json(
+				{
+					processing: false,
+					message: "Retry AI generation from Cap",
+					aiGenerationStatus: metadata.aiGenerationStatus ?? null,
+				},
+				{ status: 403 },
+			);
+		}
+
 		if (video.transcriptionStatus !== "COMPLETE") {
 			return Response.json(
 				{
@@ -137,6 +164,17 @@ export async function GET(request: NextRequest) {
 					message: "AI generation feature is not available for this user",
 				},
 				{ status: 403 },
+			);
+		}
+
+		if (await processingRetryLimited(user.id, request.headers)) {
+			return Response.json(
+				{
+					processing: false,
+					message: PROCESSING_RETRY_RATE_MESSAGE,
+					aiGenerationStatus: metadata.aiGenerationStatus ?? null,
+				},
+				{ status: 429 },
 			);
 		}
 

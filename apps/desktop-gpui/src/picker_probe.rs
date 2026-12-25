@@ -8,6 +8,11 @@ use crate::{
     target_overlay::AreaRect,
 };
 
+mod area_recording;
+mod area_window_click;
+mod crosshair_hold;
+mod display_hides_main;
+
 pub fn run(main: WindowHandle<MainWindow>, cx: &mut App) {
     let Some(output) = std::env::var_os("CAP_PICKER_PROBE_OUTPUT") else {
         return;
@@ -18,6 +23,42 @@ pub fn run(main: WindowHandle<MainWindow>, cx: &mut App) {
             .and_then(|delay| delay.parse().ok())
             .unwrap_or(2000);
         sleep(cx, delay).await;
+        if std::env::var("CAP_PICKER_PROBE_AREA_RECORDING").is_ok_and(|value| value == "1") {
+            let report = area_recording::run(&output, main, cx).await;
+            let passed = report["passed"].as_bool() == Some(true);
+            if let Err(error) = std::fs::write(
+                &output,
+                format!("{{\"passed\":{passed},\"areaRecording\":{report}}}"),
+            ) {
+                tracing::error!(%error, "Could not write area recording probe results");
+            }
+            cx.update(|cx| cx.quit());
+            return;
+        }
+        if std::env::var("CAP_PICKER_PROBE_AREA_WINDOW_CLICK").is_ok_and(|value| value == "1") {
+            let report = area_window_click::run(cx).await;
+            let passed = report["passed"].as_bool() == Some(true);
+            if let Err(error) = std::fs::write(
+                &output,
+                format!("{{\"passed\":{passed},\"areaWindowClick\":{report}}}"),
+            ) {
+                tracing::error!(%error, "Could not write area window click probe results");
+            }
+            cx.update(|cx| cx.quit());
+            return;
+        }
+        if std::env::var("CAP_PICKER_PROBE_DISPLAY_HIDES_MAIN").is_ok_and(|value| value == "1") {
+            let report = display_hides_main::run(cx).await;
+            let passed = report["passed"].as_bool() == Some(true);
+            if let Err(error) = std::fs::write(
+                &output,
+                format!("{{\"passed\":{passed},\"displayHidesMain\":{report}}}"),
+            ) {
+                tracing::error!(%error, "Could not write display hides main probe results");
+            }
+            cx.update(|cx| cx.quit());
+            return;
+        }
         // `CAP_PICKER_PROBE_HOLD=window` (or `display`, `area`) arms that
         // picker and leaves it up, for a script to drive the pointer over it.
         if let Ok(hold) = std::env::var("CAP_PICKER_PROBE_HOLD") {
@@ -59,6 +100,7 @@ pub fn run(main: WindowHandle<MainWindow>, cx: &mut App) {
         let mut modes = Vec::new();
         let mut window_arrangement = None;
         let mut perf = None;
+        let mut crosshair = None;
         for (label, kind) in [
             ("display", TargetType::Display),
             ("window", TargetType::Window),
@@ -113,6 +155,7 @@ pub fn run(main: WindowHandle<MainWindow>, cx: &mut App) {
             }
             if kind == TargetType::Area {
                 perf = Some(probe_perf(cx).await);
+                crosshair = Some(crosshair_hold::run(cx).await);
             }
             cx.update(app_windows::dismiss_target_overlays);
             sleep(cx, 400).await;
@@ -121,7 +164,11 @@ pub fn run(main: WindowHandle<MainWindow>, cx: &mut App) {
         let arrangement_passed = window_arrangement
             .as_ref()
             .is_none_or(|report: &serde_json::Value| report["passed"].as_bool() != Some(false));
+        let crosshair_passed = crosshair
+            .as_ref()
+            .is_none_or(|report: &serde_json::Value| report["passed"].as_bool() != Some(false));
         let passed = arrangement_passed
+            && crosshair_passed
             && modes.iter().all(|mode| {
                 mode["cameraAboveOverlays"].as_bool() == Some(true)
                     && mode["backdrop"]["passed"].as_bool() != Some(false)
@@ -130,6 +177,7 @@ pub fn run(main: WindowHandle<MainWindow>, cx: &mut App) {
             "modes": modes,
             "windowArrangement": window_arrangement,
             "perf": perf,
+            "crosshairHold": crosshair,
         });
         // The verdict leads so `run.sh` can read it without parsing JSON:
         // nested checks carry `passed` keys of their own.

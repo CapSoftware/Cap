@@ -2,15 +2,17 @@
 
 import { Button } from "@cap/ui";
 import type { Video } from "@cap/web-domain";
-import {
-	faRectangleList,
-	faRotateRight,
-} from "@fortawesome/free-solid-svg-icons";
-import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
+import { faRectangleList } from "@fortawesome/free-solid-svg-icons/faRectangleList";
+import { faRotateRight } from "@fortawesome/free-solid-svg-icons/faRotateRight";
 import { Edit3 } from "lucide-react";
 import { useRef, useState } from "react";
-import ReactMarkdown from "react-markdown";
+import { FontAwesomeIcon } from "@/components/FontAwesomeIcon";
 import { formatPlayerTime } from "@/lib/player-time";
+import {
+	loadMarkdown,
+	type RenderedSummary,
+	SummaryText,
+} from "../SummaryText";
 import { type SummaryEditingState, SummaryEditor } from "./SummaryEditor";
 
 type AiGenerationStatus =
@@ -36,11 +38,13 @@ interface SummaryProps {
 	};
 	aiGenerationEnabled?: boolean;
 	isSummaryDisabled?: boolean;
+	areChaptersDisabled?: boolean;
 	ownerIsPro: boolean;
 	isOwner?: boolean;
 	transcriptionStatus?: string | null;
 	duration?: number | null;
 	onEditingStateChange?: (state: SummaryEditingState) => void;
+	renderedSummary?: RenderedSummary | null;
 }
 
 const SkeletonLoader = () => (
@@ -76,12 +80,14 @@ export const Summary: React.FC<SummaryProps> = ({
 	onSeek,
 	initialAiData,
 	isSummaryDisabled = false,
+	areChaptersDisabled = false,
 	aiGenerationEnabled = false,
 	ownerIsPro,
 	isOwner = false,
 	transcriptionStatus,
 	duration,
 	onEditingStateChange,
+	renderedSummary,
 }) => {
 	const [isEditing, setIsEditing] = useState(false);
 	const [saved, setSaved] = useState(false);
@@ -91,6 +97,7 @@ export const Summary: React.FC<SummaryProps> = ({
 
 	const aiData = initialAiData || null;
 	const aiGenerationStatus = aiData?.aiGenerationStatus;
+	const chapters = areChaptersDisabled ? [] : (aiData?.chapters ?? []);
 
 	const isLoading =
 		aiGenerationEnabled &&
@@ -115,6 +122,8 @@ export const Summary: React.FC<SummaryProps> = ({
 			aria-label="Edit summary and chapters"
 			onClick={() => {
 				setSaved(false);
+				// Shows the saved text, which the server has not rendered.
+				void loadMarkdown();
 				setIsEditing(true);
 			}}
 		>
@@ -229,7 +238,7 @@ export const Summary: React.FC<SummaryProps> = ({
 		);
 	}
 
-	if (!aiData?.summary && !aiData?.chapters?.length) {
+	if (!aiData?.summary && chapters.length === 0) {
 		return (
 			<div className="flex flex-col justify-center items-center p-8 h-full text-center">
 				<FontAwesomeIcon
@@ -294,16 +303,16 @@ export const Summary: React.FC<SummaryProps> = ({
 						<div>
 							<h3 className="text-lg font-medium">Summary</h3>
 							<div className="text-sm text-gray-12 prose prose-sm prose-gray max-w-none prose-p:my-2 prose-ul:my-2 prose-li:my-0 prose-strong:text-gray-12">
-								<ReactMarkdown>{aiData.summary}</ReactMarkdown>
+								<SummaryText text={aiData.summary} rendered={renderedSummary} />
 							</div>
 						</div>
 					)}
 
-					{aiData?.chapters && aiData.chapters.length > 0 && (
+					{chapters.length > 0 && (
 						<div className={aiData?.summary ? "mt-6" : ""}>
 							<h3 className="mb-2 text-lg font-medium">Chapters</h3>
 							<div className="divide-y">
-								{aiData.chapters.map((chapter) => (
+								{chapters.map((chapter) => (
 									<button
 										type="button"
 										key={chapter.start}

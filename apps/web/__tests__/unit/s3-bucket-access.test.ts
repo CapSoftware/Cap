@@ -2,7 +2,7 @@ import { createServer, type IncomingMessage, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import * as S3 from "@aws-sdk/client-s3";
 import * as HttpServerRequest from "@effect/platform/HttpServerRequest";
-import { Effect, Exit } from "effect";
+import { Effect, Exit, Logger, LogLevel } from "effect";
 import { afterEach, describe, expect, it } from "vitest";
 
 import {
@@ -86,6 +86,107 @@ describe("getRequestAccessibleS3Endpoint", () => {
 				port: "9000",
 			});
 			expect(signedUrl).toContain("X-Amz-Signature=");
+		} finally {
+			client.destroy();
+		}
+	});
+
+	it("signs upload parts for the browser and the media server on their own endpoints", async () => {
+		const createClient = (endpoint: string) =>
+			new S3.S3Client({
+				credentials: {
+					accessKeyId: "test-access-key",
+					secretAccessKey: "test-secret-key",
+				},
+				endpoint,
+				forcePathStyle: true,
+				region: "us-east-1",
+			});
+		const internal = createClient("http://minio:9000");
+		const external = createClient("http://localhost:9000");
+
+		try {
+			const { multipart } = await Effect.runPromise(
+				createS3BucketAccess.pipe(
+					Effect.provideService(S3BucketClientProvider, {
+						bucket: "capso",
+						getInternal: Effect.succeed(internal),
+						getPublic: Effect.succeed(external),
+						isPathStyle: true,
+					}),
+				),
+			);
+			const sign = async (
+				method:
+					| typeof multipart.getPresignedUploadPartUrl
+					| typeof multipart.getInternalPresignedUploadPartUrl,
+			) =>
+				new URL(
+					await Effect.runPromise(
+						method("owner/video/result.mp4", "upload", 2, {
+							ContentLength: 1024,
+						}),
+					),
+				);
+			const forBrowser = await sign(multipart.getPresignedUploadPartUrl);
+			const forMediaServer = await sign(
+				multipart.getInternalPresignedUploadPartUrl,
+			);
+
+			expect(forBrowser.host).toBe("localhost:9000");
+			expect(forMediaServer.host).toBe("minio:9000");
+			for (const url of [forBrowser, forMediaServer]) {
+				expect(url.pathname).toBe("/capso/owner/video/result.mp4");
+				expect(url.searchParams.get("partNumber")).toBe("2");
+				expect(url.searchParams.get("uploadId")).toBe("upload");
+				expect(url.searchParams.get("X-Amz-Expires")).toBe("3600");
+				expect(url.searchParams.get("X-Amz-SignedHeaders")).toBe(
+					"content-length;host",
+				);
+			}
+		} finally {
+			internal.destroy();
+			external.destroy();
+		}
+	});
+
+	it("signs download URLs that save the file as an attachment", async () => {
+		const client = new S3.S3Client({
+			credentials: {
+				accessKeyId: "test-access-key",
+				secretAccessKey: "test-secret-key",
+			},
+			endpoint: "https://storage.example.com",
+			forcePathStyle: true,
+			region: "us-east-1",
+		});
+
+		try {
+			const access = await Effect.runPromise(
+				createS3BucketAccess.pipe(
+					Effect.provideService(S3BucketClientProvider, {
+						bucket: "capso",
+						getInternal: Effect.succeed(client),
+						getPublic: Effect.succeed(client),
+						isPathStyle: true,
+					}),
+				),
+			);
+			const signedUrl = new URL(
+				await Effect.runPromise(
+					access.getSignedDownloadUrl(
+						"owner/video/result.mp4",
+						"Two hour recording.mp4",
+					),
+				),
+			);
+
+			expect(signedUrl.pathname).toBe("/capso/owner/video/result.mp4");
+			expect(signedUrl.searchParams.get("response-content-disposition")).toBe(
+				"attachment; filename=\"Two hour recording.mp4\"; filename*=UTF-8''Two%20hour%20recording.mp4",
+			);
+			expect(signedUrl.searchParams.get("X-Amz-SignedHeaders")).toBe("host");
+			expect(signedUrl.searchParams.get("X-Amz-Signature")).toBeTruthy();
 		} finally {
 			client.destroy();
 		}
@@ -355,6 +456,71 @@ describe("conditional writes on storage without If-None-Match support", () => {
 	});
 });
 
+describe("HeadObject error logging", () => {
+	it.each([
+		[404, "DEBUG"],
+		[403, "ERROR"],
+		[500, "ERROR"],
+	])(
+		"logs HTTP %i at %s without swallowing the error",
+		async (status, level) => {
+			const server = createServer((_request, response) => {
+				response.writeHead(status);
+				response.end();
+			});
+			await new Promise<void>((resolve) =>
+				server.listen(0, "127.0.0.1", resolve),
+			);
+			const { port } = server.address() as AddressInfo;
+			const client = new S3.S3Client({
+				credentials: {
+					accessKeyId: "test-access-key",
+					secretAccessKey: "test-secret-key",
+				},
+				endpoint: `http://127.0.0.1:${port}`,
+				forcePathStyle: true,
+				region: "us-east-1",
+				maxAttempts: 1,
+			});
+			try {
+				const access = await Effect.runPromise(
+					createS3BucketAccess.pipe(
+						Effect.provideService(S3BucketClientProvider, {
+							bucket: "capso",
+							getInternal: Effect.succeed(client),
+							getPublic: Effect.succeed(client),
+							isPathStyle: true,
+						}),
+					),
+				);
+				const levels: string[] = [];
+				const logger = Logger.make(({ logLevel }) => {
+					levels.push(logLevel.label);
+				});
+				const result = await Effect.runPromise(
+					access
+						.headObject("missing")
+						.pipe(
+							Effect.either,
+							Logger.withMinimumLogLevel(LogLevel.Debug),
+							Effect.provide(Logger.replace(Logger.defaultLogger, logger)),
+						),
+				);
+				expect(result._tag).toBe("Left");
+				if (result._tag === "Left") {
+					expect(result.left.cause).toMatchObject({
+						$metadata: { httpStatusCode: status },
+					});
+				}
+				expect(levels).toEqual([level]);
+			} finally {
+				client.destroy();
+				await new Promise<void>((resolve) => server.close(() => resolve()));
+			}
+		},
+	);
+});
+
 describe("multipart part listing", () => {
 	let server: Server | undefined;
 	let client: S3.S3Client | undefined;
@@ -435,5 +601,91 @@ describe("multipart part listing", () => {
 		expect(requestedUrls).toHaveLength(2);
 		expect(requestedUrls[0]).toContain("uploadId=upload-1");
 		expect(requestedUrls[1]).toContain("part-number-marker=2");
+	});
+});
+
+describe("multipart upload listing", () => {
+	let server: Server | undefined;
+	let client: S3.S3Client | undefined;
+
+	afterEach(async () => {
+		client?.destroy();
+		client = undefined;
+		await new Promise<void>((resolve) =>
+			server ? server.close(() => resolve()) : resolve(),
+		);
+		server = undefined;
+	});
+
+	it("lists incomplete uploads under a prefix from the given markers", async () => {
+		const requestedUrls: string[] = [];
+		const listening = createServer((request, response) => {
+			request.resume();
+			request.on("end", () => {
+				requestedUrls.push(request.url ?? "");
+				response.writeHead(200, { "Content-Type": "application/xml" });
+				response.end(
+					`<?xml version="1.0" encoding="UTF-8"?><ListMultipartUploadsResult><Bucket>capso</Bucket><Prefix>developer/</Prefix><IsTruncated>true</IsTruncated><NextKeyMarker>developer/app-1/video-2/video</NextKeyMarker><NextUploadIdMarker>upload-2</NextUploadIdMarker><Upload><Key>developer/app-1/video-2/video</Key><UploadId>upload-2</UploadId><Initiated>2026-11-01T10:00:00.000Z</Initiated></Upload></ListMultipartUploadsResult>`,
+				);
+			});
+		});
+		server = listening;
+		await new Promise<void>((resolve) =>
+			listening.listen(0, "127.0.0.1", resolve),
+		);
+		const { port } = listening.address() as AddressInfo;
+		const s3 = new S3.S3Client({
+			credentials: {
+				accessKeyId: "test-access-key",
+				secretAccessKey: "test-secret-key",
+			},
+			endpoint: `http://127.0.0.1:${port}`,
+			forcePathStyle: true,
+			region: "us-east-1",
+		});
+		client = s3;
+		const access = await Effect.runPromise(
+			createS3BucketAccess.pipe(
+				Effect.provideService(S3BucketClientProvider, {
+					bucket: "capso",
+					getInternal: Effect.succeed(s3),
+					getPublic: Effect.succeed(s3),
+					isPathStyle: true,
+				}),
+			),
+		);
+
+		const page = await Effect.runPromise(
+			access.multipart.listUploads({
+				prefix: "developer/",
+				keyMarker: "developer/app-1/video-1/video",
+				uploadIdMarker: "upload-1",
+			}),
+		);
+
+		expect(
+			page.Uploads?.map(({ Key, UploadId, Initiated }) => ({
+				Key,
+				UploadId,
+				Initiated: Initiated?.toISOString(),
+			})),
+		).toEqual([
+			{
+				Key: "developer/app-1/video-2/video",
+				UploadId: "upload-2",
+				Initiated: "2026-11-01T10:00:00.000Z",
+			},
+		]);
+		expect(page.IsTruncated).toBe(true);
+		expect(page.NextKeyMarker).toBe("developer/app-1/video-2/video");
+		expect(page.NextUploadIdMarker).toBe("upload-2");
+		const url = new URL(requestedUrls[0] ?? "", "http://storage");
+		expect(url.pathname).toBe("/capso/");
+		expect(url.searchParams.has("uploads")).toBe(true);
+		expect(url.searchParams.get("prefix")).toBe("developer/");
+		expect(url.searchParams.get("key-marker")).toBe(
+			"developer/app-1/video-1/video",
+		);
+		expect(url.searchParams.get("upload-id-marker")).toBe("upload-1");
 	});
 });

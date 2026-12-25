@@ -4,7 +4,7 @@ import { serverEnv } from "@cap/env";
 import { Storage } from "@cap/web-backend/src/Storage/index";
 import { Video } from "@cap/web-domain";
 import { and, eq, sql } from "drizzle-orm";
-import { Effect } from "effect";
+import { Effect, Schedule } from "effect";
 import {
 	createHook,
 	FatalError,
@@ -16,6 +16,7 @@ import {
 	getLoomDownloadUrl,
 	getReusableLoomDownloadUrl,
 	LoomDownloadTemporaryError,
+	LoomDownloadUnavailableError,
 } from "@/lib/loom-download-url";
 import { cleanupLoomFileSource } from "@/lib/loom-file-cleanup";
 import { getLoomImportSignalToken } from "@/lib/loom-import-signal-token";
@@ -25,6 +26,7 @@ import {
 	prepareLoomMultipartUploads,
 } from "@/lib/loom-import-upload";
 import {
+	endLoomMediaAttempt,
 	isLoomMediaJobFailed,
 	recordLoomMediaDispatch,
 } from "@/lib/loom-media-dispatch";
@@ -33,7 +35,10 @@ import {
 	createMediaServerCapacityError,
 	isMediaServerCapacityError,
 } from "@/lib/media-server-backpressure";
-import { isStorageObjectNotFound } from "@/lib/storage-not-found";
+import {
+	isStorageObjectNotFound,
+	isTransientStorageFailure,
+} from "@/lib/storage-not-found";
 import { runWorkflowPromise } from "@/lib/workflow-runtime";
 import {
 	type ProcessedVideoMetadata,
@@ -75,6 +80,9 @@ function isMp4Url(url: string): boolean {
 
 type LoomWorker = "importer" | "media";
 
+const LOOM_SETUP_RETRIES = 3;
+const LOOM_SETUP_RETRY_DELAY = "1 second";
+
 function getLoomWorkerUrl(worker: LoomWorker): string | undefined {
 	const env = serverEnv();
 	return worker === "importer" ? env.LOOM_IMPORTER_URL : env.MEDIA_SERVER_URL;
@@ -96,6 +104,9 @@ async function fetchFreshLoomDownloadUrl(
 			throw new RetryableError(error.message, {
 				retryAfter: error.retryAfterMs,
 			});
+		}
+		if (error instanceof LoomDownloadUnavailableError) {
+			throw new FatalError(error.message);
 		}
 		throw error;
 	}
@@ -299,6 +310,7 @@ export async function importLoomVideoWorkflow(
 							mediaJob.jobId,
 							payload.videoId,
 							mediaJob.worker,
+							`${workflowRunId}:${processingAttempt}`,
 						))
 					) {
 						throw new FatalError(
@@ -352,10 +364,14 @@ async function confirmLoomMediaJobFailure(
 	jobId: string,
 	videoId: string,
 	worker: LoomWorker,
+	attemptId: string,
 ) {
 	"use step";
 
-	return isLoomMediaJobFailed(jobId, videoId, getLoomWorkerUrl(worker));
+	if (!(await isLoomMediaJobFailed(jobId, videoId, getLoomWorkerUrl(worker))))
+		return false;
+	await endLoomMediaAttempt(db(), videoId, attemptId);
+	return true;
 }
 
 async function hasExistingLoomUpload(
@@ -430,6 +446,7 @@ async function startMediaServerProcessJob(
 		inputExtension?: string;
 		priority: "bulk";
 		importPriority?: "customer" | "bulk";
+		expectedDurationSeconds?: number;
 	},
 	recordDispatch: (
 		state: "accepted" | "rejected" | "uncertain",
@@ -543,6 +560,7 @@ async function processVideoOnMediaServer(
 		sourceUpload,
 		outputUpload,
 		existingOutput,
+		expectedDurationSeconds,
 		abortUploads,
 	} = await Effect.gen(function* () {
 		const [video] = yield* Effect.promise(() =>
@@ -663,6 +681,12 @@ async function processVideoOnMediaServer(
 			thumbnailPresignedUrl,
 			previewGifPresignedUrl,
 			...multipart,
+			// The length Loom reported at import, so the importer can tell
+			// segments Loom never wrote past the end from lost media.
+			expectedDurationSeconds:
+				worker === "importer" && video.duration
+					? getValidDuration(video.duration)
+					: undefined,
 			abortUploads: async () => {
 				await Promise.all(
 					[multipart.sourceUpload, multipart.outputUpload]
@@ -679,7 +703,15 @@ async function processVideoOnMediaServer(
 				);
 			},
 		};
-	}).pipe(runWorkflowPromise);
+	}).pipe(
+		// Nothing has been dispatched yet, so a storage hiccup here is safe to retry.
+		Effect.retry({
+			schedule: Schedule.exponential(LOOM_SETUP_RETRY_DELAY),
+			times: LOOM_SETUP_RETRIES,
+			while: isTransientStorageFailure,
+		}),
+		runWorkflowPromise,
+	);
 
 	const webhookUrl = `${webhookBaseUrl}/api/webhooks/media-server/progress?retryable=true&signal=${encodeURIComponent(getLoomImportSignalToken(videoId, attemptId))}${worker === "importer" ? "&transcription=on-view&preview=on-view" : ""}`;
 	const webhookSecret = serverEnv().MEDIA_SERVER_WEBHOOK_SECRET;
@@ -725,6 +757,7 @@ async function processVideoOnMediaServer(
 					worker === "importer"
 						? (payload.importPriority ?? "customer")
 						: undefined,
+				expectedDurationSeconds,
 			},
 			(state, jobId) =>
 				recordLoomMediaDispatch({

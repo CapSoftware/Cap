@@ -26,12 +26,14 @@ vi.mock("@cap/database/auth/auth-options", () => ({ authOptions: () => ({}) }));
 vi.mock("@cap/database/emails/config", () => ({}));
 vi.mock("@/actions/loom", () => ({}));
 vi.mock("@/app/(org)/dashboard/analytics/data", () => ({}));
+vi.mock("@/lib/developer-video-upload", () => ({}));
 vi.mock("@/lib/generate-ai", () => ({}));
 vi.mock("@/lib/loom-csv-import", () => ({}));
 vi.mock("@/lib/Notification", () => ({}));
 vi.mock("@/lib/organization-provisioning", () => ({}));
 vi.mock("@/lib/sync-video-storage-names", () => ({}));
 vi.mock("@/lib/transcribe", () => ({}));
+vi.mock("@/lib/video-download-access", () => ({}));
 vi.mock("@/lib/video-processing", () => ({}));
 vi.mock("@/workflows/agent-cap-operation", () => ({}));
 vi.mock("@/workflows/import-loom-video", () => ({}));
@@ -48,6 +50,7 @@ vi.mock("@cap/web-backend", async () => {
 		Database,
 		resolveEffectiveVideoRules,
 		Videos: Context.GenericTag("agent-detail-test/Videos"),
+		Storage: Context.GenericTag("agent-detail-test/Storage"),
 	};
 });
 
@@ -129,6 +132,26 @@ const client = drizzle(async (sql) => {
 		if (sql.includes("from `shared_videos`")) {
 			return { rows: [["org", "Organization", "folder", date]] };
 		}
+		if (sql.includes("from `comments`")) {
+			return {
+				rows: [
+					["root", "", "First comment"],
+					["reply", "root", "First reply"],
+				].map(([id, parentCommentId, content]) => [
+					id,
+					"video",
+					"text",
+					content,
+					null,
+					null,
+					parentCommentId,
+					date,
+					date,
+					"viewer",
+					"Viewer",
+				]),
+			};
+		}
 		throw new Error(`Unexpected query: ${sql}`);
 	} finally {
 		activeQueries--;
@@ -137,7 +160,7 @@ const client = drizzle(async (sql) => {
 
 let dispose: () => Promise<void>;
 vi.mock("@/lib/agent-server", async () => {
-	const { Videos } = await import("@cap/web-backend");
+	const { Storage, Videos } = await import("@cap/web-backend");
 	return {
 		agentApiToHandler: (
 			api: Layer.Layer<
@@ -161,8 +184,18 @@ vi.mock("@/lib/agent-server", async () => {
 						),
 					),
 					Layer.provide(
+						Layer.mock(Storage, {
+							_tag: "Storage",
+							getAccessForVideo: () =>
+								Effect.succeed([
+									{ getObject: () => Effect.succeedNone },
+								] as never),
+						}),
+					),
+					Layer.provide(
 						Layer.mock(Videos, {
 							_tag: "Videos",
+							getAnalytics: () => Effect.succeed({ count: 0 }),
 							getByIdForViewing: () =>
 								Effect.gen(function* () {
 									authorizationCalls++;
@@ -302,11 +335,49 @@ describe("agent Cap detail reads", () => {
 		},
 	);
 
+	it.each([
+		{ viewer: "the owner", owner: "viewer", spaces: 3, aiTitle: "Demo" },
+		{ viewer: "a member", owner: "owner", spaces: 0, aiTitle: "Demo" },
+		{ viewer: "a member", owner: "owner", spaces: 3, aiTitle: null },
+	])(
+		"lists a Cap in $spaces spaces for $viewer like the share page",
+		async ({ owner, spaces, aiTitle }) => {
+			ownerId = owner;
+			spaceCount = spaces;
+			authorized = true;
+			const response = await GET(new Request("http://localhost/api/v1/caps"));
+			expect(response.status).toBe(200);
+			expect((await response.json()).caps).toEqual([
+				expect.objectContaining({
+					id: "video",
+					title: "Demo recording",
+					aiTitle,
+					capabilities: expect.objectContaining({
+						view: expect.objectContaining({ allowed: aiTitle !== null }),
+					}),
+				}),
+			]);
+		},
+	);
+
 	it("preserves empty space rules", async () => {
 		spaceCount = 0;
 		const response = await request();
 		expect(response.status).toBe(200);
 		expect(await response.json()).toEqual(expectedCap());
+	});
+
+	it("gives top-level comments a null parent in the Cap context", async () => {
+		const response = await request("/context");
+		expect(response.status).toBe(200);
+		expect(await response.json()).toMatchObject({
+			comments: {
+				value: [
+					{ id: "root", parentCommentId: null },
+					{ id: "reply", parentCommentId: "root" },
+				],
+			},
+		});
 	});
 
 	it("preserves disabled content and settings inheritance", async () => {

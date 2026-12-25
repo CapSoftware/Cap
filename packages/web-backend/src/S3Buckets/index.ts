@@ -6,7 +6,11 @@ import { Config, Effect, Layer, Option } from "effect";
 
 import { AwsCredentials } from "../Aws.ts";
 import { Database } from "../Database.ts";
-import { createCloudFrontSignedUrl } from "./cloudfront-signed-url.ts";
+import {
+	cloudFrontExpiresAt,
+	cloudFrontSigningAlgorithm,
+	createCloudFrontSignedUrl,
+} from "./cloudfront-signed-url.ts";
 import { createS3BucketAccess } from "./S3BucketAccess.ts";
 import { S3BucketClientProvider } from "./S3BucketClientProvider.ts";
 import { S3BucketsRepo } from "./S3BucketsRepo.ts";
@@ -92,10 +96,13 @@ export class S3Buckets extends Effect.Service<S3Buckets>()("S3Buckets", {
 		};
 
 		const cloudfrontEnvs = yield* Config.all({
-			distributionId: Config.string("CAP_CLOUDFRONT_DISTRIBUTION_ID"),
-			keypairId: Config.string("CLOUDFRONT_KEYPAIR_ID"),
-			privateKey: Config.string("CLOUDFRONT_KEYPAIR_PRIVATE_KEY"),
-			bucketUrl: Config.string("CAP_AWS_BUCKET_URL"),
+			distributionId: Config.nonEmptyString("CAP_CLOUDFRONT_DISTRIBUTION_ID"),
+			keypairId: Config.nonEmptyString("CLOUDFRONT_KEYPAIR_ID"),
+			privateKey: Config.nonEmptyString("CLOUDFRONT_KEYPAIR_PRIVATE_KEY"),
+			bucketUrl: Config.nonEmptyString("CAP_AWS_BUCKET_URL"),
+			signingSha256: Config.string("CAP_CLOUDFRONT_SIGNING_SHA256").pipe(
+				Config.withDefault(""),
+			),
 		}).pipe(
 			Effect.match({
 				onSuccess: (v) => v,
@@ -110,19 +117,19 @@ export class S3Buckets extends Effect.Service<S3Buckets>()("S3Buckets", {
 					const getCloudFrontSignedUrl = (
 						key: string,
 						signingArgs?: RequestPresigningArguments,
-					) => {
-						const expiresIn = signingArgs?.expiresIn ?? 3600;
-
-						return Effect.succeed(
+					) =>
+						Effect.succeed(
 							createCloudFrontSignedUrl({
 								bucketUrl: cloudfrontEnvs.bucketUrl,
 								key,
 								keyPairId: cloudfrontEnvs.keypairId,
 								privateKey: cloudfrontEnvs.privateKey,
-								expiresAt: Math.floor((Date.now() + expiresIn * 1000) / 1000),
+								expiresAt: cloudFrontExpiresAt(signingArgs, Date.now()),
+								algorithm: cloudFrontSigningAlgorithm(
+									cloudfrontEnvs.signingSha256,
+								),
 							}),
 						);
-					};
 
 					return Effect.succeed<typeof s3>({
 						...s3,

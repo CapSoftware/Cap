@@ -1,11 +1,16 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import {
+	defaultSettings,
 	type FailedRecording,
+	loadAuth,
 	loadFailedRecordings,
 	loadOverlayTokens,
 	loadSharedRecordingState,
 	loadSharedUiState,
+	loadStoredAuth,
 	registerOverlayToken,
+	saveAuth,
+	saveSettings,
 	saveSharedRecordingState,
 	updateSharedUiState,
 	upsertFailedRecording,
@@ -72,6 +77,45 @@ beforeEach(() => {
 			session: createAsyncStorageArea(),
 		},
 	};
+});
+
+describe("the server a saved sign-in belongs to", () => {
+	const first = "https://first.test";
+	const second = "https://second.test";
+	const settingsFor = (apiBaseUrl: string) => ({
+		...defaultSettings,
+		apiBaseUrl,
+	});
+	it("only counts while the Cap URL points at that server", async () => {
+		await saveSettings(settingsFor(first));
+		await saveAuth({
+			authApiKey: "fixture-key",
+			userId: "user",
+			apiBaseUrl: first,
+		});
+		for (const sameServer of [`${first}/`, `${first}:443/dashboard`]) {
+			await saveSettings(settingsFor(sameServer));
+			expect(await loadAuth()).toMatchObject({ apiBaseUrl: first });
+		}
+		for (const otherServer of [
+			second,
+			"http://first.test",
+			"https://www.first.test",
+			`${first}:8443`,
+		]) {
+			await saveSettings(settingsFor(otherServer));
+			expect(await loadAuth()).toBeNull();
+			expect(await loadStoredAuth()).toMatchObject({ apiBaseUrl: first });
+		}
+		await saveSettings(settingsFor(first));
+		expect(await loadAuth()).toMatchObject({ apiBaseUrl: first });
+	});
+
+	it("reads a sign-in saved by an older version with its saved server", async () => {
+		await saveSettings(settingsFor(first));
+		await saveAuth({ authApiKey: "fixture-key", userId: "user" });
+		expect(await loadAuth()).toMatchObject({ apiBaseUrl: first });
+	});
 });
 
 describe("storage read-modify-write serialization", () => {

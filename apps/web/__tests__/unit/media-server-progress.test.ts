@@ -19,6 +19,12 @@ const mocks = vi.hoisted(() => ({
 	audio: vi.fn(),
 	signal: vi.fn(),
 	strike: vi.fn(),
+	developerVideo: vi.fn(),
+	deleteObjects: vi.fn(),
+	freePlanLimit: vi.fn(),
+	recordMeasure: vi.fn(),
+	measureObject: vi.fn(),
+	noUploadRow: false,
 	tables: {
 		videos: {
 			id: "videos.id",
@@ -26,11 +32,18 @@ const mocks = vi.hoisted(() => ({
 			metadata: "videos.metadata",
 		},
 		jobs: { videoId: "jobs.videoId" },
-		uploads: { videoId: "uploads.videoId", rawFileKey: "uploads.rawFileKey" },
+		uploads: {
+			videoId: "uploads.videoId",
+			rawFileKey: "uploads.rawFileKey",
+			startedAt: "uploads.startedAt",
+		},
 	},
 }));
 
 vi.mock("@cap/database", () => ({ db: mocks.db }));
+vi.mock("@/lib/developer-video-processing", () => ({
+	applyDeveloperVideoProgress: mocks.developerVideo,
+}));
 vi.mock("@/lib/audio-level-publication", () => ({
 	handleAudioLevelPublication: mocks.audio,
 }));
@@ -79,6 +92,18 @@ vi.mock("@/lib/queue-video-transcription", () => ({
 
 vi.mock("@/lib/loom-import-signal", () => ({
 	signalLoomImportFinished: mocks.signal,
+}));
+vi.mock("@/lib/free-plan-measure", async (importOriginal) => ({
+	...(await importOriginal<typeof import("@/lib/free-plan-measure")>()),
+	recordFreePlanMeasure: mocks.recordMeasure,
+}));
+vi.mock("@/lib/free-plan-measure-probe", () => ({
+	measureFreePlanObject: mocks.measureObject,
+	runAfterResponse: (task: () => Promise<unknown>) => void task(),
+}));
+vi.mock("@/lib/free-plan-duration", async (importOriginal) => ({
+	...(await importOriginal<typeof import("@/lib/free-plan-duration")>()),
+	getFreePlanDurationLimit: mocks.freePlanLimit,
 }));
 vi.mock("@/lib/media-input-policy-strikes", () => ({
 	recordMediaInputPolicyStrike: mocks.strike,
@@ -181,6 +206,8 @@ type Mutation = {
 	values?: Record<string, unknown>;
 };
 
+const uploadStartedAt = new Date("2026-11-27T09:00:00Z");
+
 function databaseFixture(initial: DesktopRecordingJob | null = fixture().job) {
 	let current = initial;
 	let rawFileKey: string | null = null;
@@ -193,25 +220,33 @@ function databaseFixture(initial: DesktopRecordingJob | null = fixture().job) {
 		bucket: null,
 	};
 	const mutations: Mutation[] = [];
+	const beforeWrite = vi.fn<(mutation: Mutation) => void>();
 	const rows = (table: unknown) => {
 		if (table === mocks.tables.videos) return [{ ...video }];
 		if (table === mocks.tables.jobs)
 			return current ? [structuredClone(current)] : [];
-		if (table === mocks.tables.uploads) return [{ rawFileKey }];
+		if (table === mocks.tables.uploads)
+			return mocks.noUploadRow
+				? []
+				: [{ rawFileKey, startedAt: uploadStartedAt }];
 		throw new Error("Unexpected table");
 	};
 	const writes = (pending: Mutation[]) => ({
 		update: (table: unknown) => ({
 			set: (values: Record<string, unknown>) => ({
 				where: async () => {
-					pending.push({ operation: "update", table, values });
+					const mutation: Mutation = { operation: "update", table, values };
+					beforeWrite(mutation);
+					pending.push(mutation);
 					return [{ affectedRows: 1 }];
 				},
 			}),
 		}),
 		delete: (table: unknown) => ({
 			where: async () => {
-				pending.push({ operation: "delete", table });
+				const mutation: Mutation = { operation: "delete", table };
+				beforeWrite(mutation);
+				pending.push(mutation);
 				return [{ affectedRows: 1 }];
 			},
 		}),
@@ -256,6 +291,7 @@ function databaseFixture(initial: DesktopRecordingJob | null = fixture().job) {
 	);
 	return {
 		mutations,
+		beforeWrite,
 		video,
 		transaction,
 		setRawFileKey: (key: string) => {
@@ -346,6 +382,29 @@ describe("media-server recording progress webhook", () => {
 			expect(mocks.transcribe).not.toHaveBeenCalled();
 		},
 	);
+
+	it("hands developer video callbacks to their own handler after authenticating", async () => {
+		mocks.developerVideo
+			.mockReset()
+			.mockResolvedValue({ success: true, applied: true });
+		const body = { videoId: "developer-video", phase: "complete" };
+		const search = "?developerVideo=hls&token=attempt-1";
+
+		expect((await request(body, "wrong-secret", search)).status).toBe(401);
+		expect(mocks.developerVideo).not.toHaveBeenCalled();
+
+		const response = await request(body, "media-secret", search);
+
+		expect(await response.json()).toEqual({ success: true, applied: true });
+		expect(mocks.developerVideo).toHaveBeenCalledExactlyOnceWith(
+			body,
+			"hls",
+			"attempt-1",
+		);
+		expect(mocks.db).not.toHaveBeenCalled();
+		expect(mocks.getState).not.toHaveBeenCalled();
+		expect(mocks.strike).not.toHaveBeenCalled();
+	});
 
 	it("refuses callbacks when the webhook secret is not configured", async () => {
 		databaseFixture();
@@ -845,14 +904,270 @@ describe("Loom importer completions", () => {
 	beforeEach(() => {
 		mocks.transcribe.mockReset().mockResolvedValue({ success: true });
 		mocks.queue.mockReset();
+		mocks.signal.mockReset().mockResolvedValue(undefined);
 		vi.spyOn(console, "log").mockImplementation(() => undefined);
 	});
 
 	function loomVideo() {
 		const database = databaseFixture(null);
 		database.video.source = { type: "webMP4" };
+		database.video.metadata = {
+			loomImportRun: {
+				runId: "run-1",
+				dispatch: "accepted",
+				mediaDispatch: {
+					attemptId: "run-1:0",
+					videoId,
+					state: "accepted",
+					jobId: "importer-1",
+				},
+			},
+		};
 		return database;
 	}
+
+	it.each(["processing", "complete", "error", "cancelled"])(
+		"ignores a previous Loom attempt's %s callback after a retry starts",
+		async (phase) => {
+			const database = databaseFixture(null);
+			database.video.source = { type: "webMP4" };
+			database.video.metadata = {
+				loomImportRun: {
+					runId: "current-run",
+					dispatch: "accepted",
+					mediaDispatch: {
+						attemptId: "current-run:1",
+						videoId,
+						state: "accepted",
+						jobId: "current-job",
+					},
+				},
+			};
+			const response = await request(
+				{
+					jobId: "previous-job",
+					videoId,
+					phase,
+					progress: 50,
+					metadata,
+					error: "Old failure",
+					errorCode: "input-policy-violation",
+				},
+				"media-secret",
+				`?retryable=true&signal=loom-import:${videoId}:current-run:0`,
+			);
+			expect(response.status).toBe(200);
+			expect(database.mutations).toEqual([]);
+			expect(mocks.signal).not.toHaveBeenCalled();
+			expect(mocks.strike).not.toHaveBeenCalled();
+			expect(mocks.transcribe).not.toHaveBeenCalled();
+		},
+	);
+
+	it.each(["processing", "complete", "error", "cancelled"])(
+		"ignores a Loom %s callback superseded after its initial check",
+		async (phase) => {
+			const database = loomVideo();
+			mocks.getState.mockImplementationOnce(async () => {
+				database.video.metadata = {
+					loomImportRun: {
+						runId: "run-1",
+						dispatch: "accepted",
+						mediaDispatch: {
+							attemptId: "run-1:1",
+							videoId,
+							state: "accepted",
+							jobId: "importer-2",
+						},
+					},
+				};
+				return null;
+			});
+			const response = await request(
+				complete({ phase, errorCode: "input-policy-violation" }),
+				"media-secret",
+				`?retryable=true&signal=loom-import:${videoId}:run-1:0`,
+			);
+			expect(response.status).toBe(200);
+			expect(database.mutations).toEqual([]);
+			expect(mocks.signal).not.toHaveBeenCalled();
+			expect(mocks.strike).not.toHaveBeenCalled();
+			expect(mocks.transcribe).not.toHaveBeenCalled();
+		},
+	);
+
+	it.each(["error", "cancelled"])(
+		"ends the Loom attempt in the same write that records its %s",
+		async (phase) => {
+			const database = loomVideo();
+			const response = await request(
+				complete({ phase, error: "Upload failed", message: "Upload failed" }),
+				"media-secret",
+				`?retryable=true&signal=loom-import:${videoId}:run-1:0`,
+			);
+			expect(response.status).toBe(200);
+			const [ended] = metadataWrites(database.mutations);
+			expect(ended?.sql).toContain(
+				"'$.loomImportRun.mediaDispatch.endedAttemptId'",
+			);
+			expect(ended?.params).toContain("run-1:0");
+			expect(mocks.signal).toHaveBeenCalledTimes(1);
+		},
+	);
+
+	it.each([
+		["processing", false],
+		["generating_thumbnail", false],
+		["complete", false],
+		["error", true],
+		["cancelled", true],
+	])(
+		"after a Loom attempt has ended, a late %s changes nothing and wakes the import: %s",
+		async (phase, wakes) => {
+			const database = loomVideo();
+			database.video.metadata = {
+				loomImportRun: {
+					runId: "run-1",
+					dispatch: "accepted",
+					mediaDispatch: {
+						attemptId: "run-1:0",
+						endedAttemptId: "run-1:0",
+						videoId,
+						state: "accepted",
+						jobId: "importer-1",
+					},
+				},
+			};
+			const response = await request(
+				complete({ phase, error: "Upload failed" }),
+				"media-secret",
+				`?retryable=true&signal=loom-import:${videoId}:run-1:0`,
+			);
+			expect(response.status).toBe(200);
+			expect(database.mutations).toEqual([]);
+			expect(mocks.signal).toHaveBeenCalledTimes(wakes ? 1 : 0);
+			expect(mocks.transcribe).not.toHaveBeenCalled();
+		},
+	);
+
+	it("accepts the next attempt after an earlier one has ended", async () => {
+		const database = loomVideo();
+		database.video.metadata = {
+			loomImportRun: {
+				runId: "run-1",
+				dispatch: "accepted",
+				mediaDispatch: {
+					attemptId: "run-1:1",
+					endedAttemptId: "run-1:0",
+					videoId,
+					state: "accepted",
+					jobId: "importer-1",
+				},
+			},
+		};
+		await request(
+			complete(),
+			"media-secret",
+			`?retryable=true&signal=loom-import:${videoId}:run-1:1`,
+		);
+		expect(
+			database.mutations.some(({ operation }) => operation === "delete"),
+		).toBe(true);
+		expect(mocks.signal).toHaveBeenCalledTimes(1);
+	});
+
+	it.each([
+		{ runId: "run-1", attemptId: "run-1:0", jobId: "other-job" },
+		{ runId: "run-2", attemptId: "run-1:0", jobId: "importer-1" },
+		{ videoId: "other-video" },
+		{ state: "rejected" },
+	])("ignores a mismatched Loom dispatch %j", async (change) => {
+		const database = loomVideo();
+		database.video.metadata = {
+			loomImportRun: {
+				runId: change.runId ?? "run-1",
+				dispatch: "accepted",
+				mediaDispatch: {
+					attemptId: "run-1:0",
+					videoId,
+					state: "accepted",
+					jobId: "importer-1",
+					...change,
+				},
+			},
+		};
+		const response = await request(
+			complete(),
+			"media-secret",
+			`?signal=loom-import:${videoId}:run-1:0`,
+		);
+		expect(response.status).toBe(200);
+		expect(database.mutations).toEqual([]);
+		expect(mocks.signal).not.toHaveBeenCalled();
+		expect(mocks.transcribe).not.toHaveBeenCalled();
+	});
+
+	it.each([
+		null,
+		{},
+		{ loomImportRun: { runId: "run-1", dispatch: "pending" } },
+	])(
+		"ignores a Loom callback without a saved dispatch %j",
+		async (savedMetadata) => {
+			const database = loomVideo();
+			database.video.metadata = savedMetadata;
+			const response = await request(
+				complete(),
+				"media-secret",
+				`?signal=loom-import:${videoId}:run-1:0`,
+			);
+			expect(response.status).toBe(200);
+			expect(database.mutations).toEqual([]);
+			expect(mocks.signal).not.toHaveBeenCalled();
+		},
+	);
+
+	it("ignores a signal token belonging to another video", async () => {
+		const database = loomVideo();
+		const response = await request(
+			complete(),
+			"media-secret",
+			"?signal=loom-import:other-video:run-1:0",
+		);
+		expect(response.status).toBe(200);
+		expect(database.mutations).toEqual([]);
+		expect(mocks.signal).not.toHaveBeenCalled();
+	});
+
+	it.each(["processing", "complete"])(
+		"accepts current %s before the worker acceptance is saved",
+		async (phase) => {
+			const database = loomVideo();
+			database.video.metadata = {
+				loomImportRun: {
+					runId: "run-1",
+					dispatch: "accepted",
+					mediaDispatch: {
+						attemptId: "run-1:0",
+						videoId,
+						state: "uncertain",
+					},
+				},
+			};
+			const response = await request(
+				complete({ phase }),
+				"media-secret",
+				`?signal=loom-import:${videoId}:run-1:0`,
+			);
+			expect(response.status).toBe(200);
+			expect(database.mutations).toContainEqual(
+				expect.objectContaining({
+					table: mocks.tables.uploads,
+					operation: phase === "complete" ? "delete" : "update",
+				}),
+			);
+		},
+	);
 
 	it("leaves transcription for the first view of importer completions", async () => {
 		const database = loomVideo();
@@ -974,6 +1289,42 @@ describe("Loom importer completions", () => {
 		expect(mocks.signal).toHaveBeenCalledWith(token, videoId, "complete");
 	});
 
+	it("rolls back Loom completion writes if the upload deletion fails", async () => {
+		const database = loomVideo();
+		database.beforeWrite.mockImplementation((mutation) => {
+			if (mutation.operation === "delete")
+				throw new Error("upload deletion failed");
+		});
+		const response = await request(
+			complete(),
+			"media-secret",
+			`?signal=loom-import:${videoId}:run-1:0`,
+		);
+		expect(response.status).toBe(500);
+		expect(database.mutations).toEqual([]);
+		expect(mocks.signal).not.toHaveBeenCalled();
+		expect(mocks.transcribe).not.toHaveBeenCalled();
+	});
+
+	it("records current Loom policy strikes after the error is committed", async () => {
+		const database = loomVideo();
+		let committedAtStrike = false;
+		mocks.strike.mockImplementationOnce(async () => {
+			committedAtStrike = database.mutations.some(
+				({ table, values }) =>
+					table === mocks.tables.uploads && values?.phase === "error",
+			);
+		});
+		const response = await request(
+			complete({ phase: "error", errorCode: "input-policy-violation" }),
+			"media-secret",
+			`?retryable=true&signal=loom-import:${videoId}:run-1:0`,
+		);
+		expect(response.status).toBe(200);
+		expect(mocks.strike).toHaveBeenCalledExactlyOnceWith({ videoId });
+		expect(committedAtStrike).toBe(true);
+	});
+
 	it("wakes the waiting import when the worker fails", async () => {
 		loomVideo();
 		mocks.signal.mockReset().mockResolvedValue(undefined);
@@ -1085,6 +1436,315 @@ describe("Loom importer completions", () => {
 		expect(
 			metadataWrites(database.mutations).some(({ sql }) =>
 				sql.includes("transcribeOnView"),
+			),
+		).toBe(false);
+	});
+});
+
+describe("free plan duration limit at processing", () => {
+	const freePlanSearch = `?retryable=true&freePlanLimit=${uploadStartedAt.getTime()}`;
+	const earlierUploadSearch = `?retryable=true&freePlanLimit=${uploadStartedAt.getTime() - 60_000}`;
+	const rawFileKey = `${ownerId}/${videoId}/raw-upload.mp4`;
+	const complete = (measured: Record<string, unknown>) => ({
+		jobId: "media-job-1",
+		videoId,
+		phase: "complete",
+		progress: 100,
+		metadata: { ...metadata, ...measured },
+	});
+	const uploadWrites = (mutations: Mutation[]) =>
+		mutations.filter(({ table }) => table === mocks.tables.uploads);
+
+	function freeUpload() {
+		const database = databaseFixture(null);
+		database.video.source = { type: "webMP4" };
+		database.setRawFileKey(rawFileKey);
+		return database;
+	}
+
+	beforeEach(() => {
+		mocks.transcribe.mockReset().mockResolvedValue({ success: true });
+		mocks.queue.mockReset();
+		mocks.invalidateQuota.mockResolvedValue(undefined);
+		mocks.deleteObjects.mockReset().mockReturnValue(Effect.void);
+		mocks.freePlanLimit.mockReset().mockResolvedValue(330);
+		mocks.recordMeasure.mockReset().mockResolvedValue(undefined);
+		mocks.measureObject.mockReset().mockResolvedValue(undefined);
+		mocks.noUploadRow = false;
+		mocks.storage.mockReturnValue(
+			Effect.succeed([{ deleteObjects: mocks.deleteObjects }]),
+		);
+		vi.spyOn(console, "log").mockImplementation(() => undefined);
+	});
+
+	function expectRejected(
+		database: ReturnType<typeof freeUpload>,
+		measuredSeconds?: number,
+	) {
+		expect(mocks.deleteObjects).not.toHaveBeenCalled();
+		if (measuredSeconds === undefined) {
+			expect(mocks.measureObject).toHaveBeenCalledExactlyOnceWith(
+				videoId,
+				rawFileKey,
+				{ anyAge: true, fresh: true },
+			);
+			expect(mocks.recordMeasure).not.toHaveBeenCalled();
+		} else {
+			expect(mocks.recordMeasure).toHaveBeenCalledExactlyOnceWith(
+				videoId,
+				rawFileKey,
+				measuredSeconds,
+			);
+		}
+		expect(uploadWrites(database.mutations)).toEqual([
+			{
+				operation: "update",
+				table: mocks.tables.uploads,
+				values: expect.objectContaining({
+					phase: "error",
+					processingError: expect.stringMatching(
+						/^free-plan-duration-exceeded: /,
+					),
+				}),
+			},
+		]);
+		expect(uploadWrites(database.mutations)[0]?.values).not.toHaveProperty(
+			"rawFileKey",
+		);
+		expect(
+			database.mutations.some(
+				({ table, values }) =>
+					table === mocks.tables.videos && values?.duration !== undefined,
+			),
+		).toBe(false);
+		expect(mocks.transcribe).not.toHaveBeenCalled();
+	}
+
+	it.each([
+		["a header that matches the file", { duration: 360 }, 360],
+		[
+			"a header that understates the file",
+			{ duration: 200, timestampSpan: 360 },
+			360,
+		],
+		["a header with no length", { duration: 0, timestampSpan: 360 }, 360],
+		["just past the grace", { duration: 330.001 }, 330.001],
+	])(
+		"holds a free plan upload measured over the limit with %s",
+		async (_, measured, seconds) => {
+			const database = freeUpload();
+			const response = await request(
+				complete(measured),
+				"media-secret",
+				freePlanSearch,
+			);
+			expect(response.status).toBe(200);
+			expect(await response.json()).toEqual({
+				success: true,
+				status: "rejected",
+			});
+			expectRejected(database, seconds);
+		},
+	);
+
+	it.each([
+		["an honest five minute recording", { duration: 300 }],
+		["one that ends inside the grace", { duration: 330, timestampSpan: 329.5 }],
+		["a short recording", { duration: 299, timestampSpan: 299 }],
+	])("publishes %s", async (_, measured) => {
+		const database = freeUpload();
+		const response = await request(
+			complete(measured),
+			"media-secret",
+			freePlanSearch,
+		);
+		expect(await response.json()).toEqual({ success: true });
+		expect(mocks.deleteObjects).not.toHaveBeenCalled();
+		expect(database.mutations).toContainEqual({
+			operation: "delete",
+			table: mocks.tables.uploads,
+		});
+		expect(mocks.transcribe).toHaveBeenCalledWith(videoId);
+	});
+
+	it("never limits uploads processed without the free plan marker", async () => {
+		const database = freeUpload();
+		const response = await request(
+			complete({ duration: 3_600, timestampSpan: 3_600 }),
+			"media-secret",
+			"?retryable=true",
+		);
+		expect(await response.json()).toEqual({ success: true });
+		expect(mocks.deleteObjects).not.toHaveBeenCalled();
+		expect(database.mutations).toContainEqual({
+			operation: "update",
+			table: mocks.tables.videos,
+			values: expect.objectContaining({ duration: 3_600 }),
+		});
+	});
+
+	it("holds a source the media server refused for running past the limit", async () => {
+		const database = freeUpload();
+		const response = await request(
+			{
+				jobId: "media-job-1",
+				videoId,
+				phase: "error",
+				progress: 5,
+				error:
+					"media-length-limit-exceeded: the source runs longer than 330 seconds",
+			},
+			"media-secret",
+			freePlanSearch,
+		);
+		expect(await response.json()).toEqual({
+			success: true,
+			status: "rejected",
+		});
+		expectRejected(database);
+	});
+
+	it("ignores a late refusal once a newer upload has been published", async () => {
+		const database = freeUpload();
+		mocks.noUploadRow = true;
+		const response = await request(
+			{
+				jobId: "media-job-old",
+				videoId,
+				phase: "error",
+				progress: 5,
+				error:
+					"media-length-limit-exceeded: the source runs longer than 330 seconds",
+			},
+			"media-secret",
+			freePlanSearch,
+		);
+		expect(await response.json()).toEqual({
+			success: true,
+			status: "no-upload",
+		});
+		expect(mocks.deleteObjects).not.toHaveBeenCalled();
+		expect(database.mutations).toEqual([]);
+	});
+
+	it("treats a refusal for an earlier upload like any other worker error", async () => {
+		const database = freeUpload();
+		const error =
+			"media-length-limit-exceeded: the source runs longer than 330 seconds";
+		const response = await request(
+			{ jobId: "media-job-old", videoId, phase: "error", progress: 5, error },
+			"media-secret",
+			earlierUploadSearch,
+		);
+		expect(await response.json()).toEqual({ success: true });
+		expect(mocks.measureObject).not.toHaveBeenCalled();
+		expect(uploadWrites(database.mutations)).toEqual([
+			{
+				operation: "update",
+				table: mocks.tables.uploads,
+				values: expect.objectContaining({
+					phase: "processing",
+					processingError: error,
+				}),
+			},
+		]);
+	});
+
+	it("never fails the current upload for an earlier upload's over-limit completion", async () => {
+		const database = freeUpload();
+		await request(
+			complete({ duration: 900 }),
+			"media-secret",
+			earlierUploadSearch,
+		);
+		expect(
+			uploadWrites(database.mutations).some(({ values }) =>
+				String(values?.processingError ?? "").startsWith(
+					"free-plan-duration-exceeded",
+				),
+			),
+		).toBe(false);
+	});
+
+	it("retries a refusal without the limit after the owner upgrades", async () => {
+		const database = freeUpload();
+		mocks.freePlanLimit.mockResolvedValue(null);
+		const error =
+			"media-length-limit-exceeded: the source runs longer than 330 seconds";
+		const response = await request(
+			{ jobId: "media-job-old", videoId, phase: "error", progress: 5, error },
+			"media-secret",
+			freePlanSearch,
+		);
+		expect(await response.json()).toEqual({ success: true });
+		expect(mocks.deleteObjects).not.toHaveBeenCalled();
+		expect(uploadWrites(database.mutations)).toEqual([
+			{
+				operation: "update",
+				table: mocks.tables.uploads,
+				values: expect.objectContaining({
+					phase: "processing",
+					processingError: error,
+				}),
+			},
+		]);
+	});
+
+	it("publishes a late over-limit completion after the owner upgrades", async () => {
+		const database = freeUpload();
+		mocks.freePlanLimit.mockResolvedValue(null);
+		const response = await request(
+			complete({ duration: 900 }),
+			"media-secret",
+			freePlanSearch,
+		);
+		expect(await response.json()).toEqual({ success: true });
+		expect(mocks.deleteObjects).not.toHaveBeenCalled();
+		expect(database.mutations).toContainEqual({
+			operation: "update",
+			table: mocks.tables.videos,
+			values: expect.objectContaining({ duration: 900 }),
+		});
+	});
+
+	it("leaves ordinary worker errors retryable for free plan uploads", async () => {
+		const database = freeUpload();
+		await request(
+			{
+				jobId: "media-job-1",
+				videoId,
+				phase: "error",
+				progress: 10,
+				error: "Server busy",
+			},
+			"media-secret",
+			freePlanSearch,
+		);
+		expect(mocks.deleteObjects).not.toHaveBeenCalled();
+		expect(uploadWrites(database.mutations)).toEqual([
+			{
+				operation: "update",
+				table: mocks.tables.uploads,
+				values: expect.objectContaining({
+					phase: "processing",
+					processingError: "Server busy",
+				}),
+			},
+		]);
+	});
+
+	it("keeps the source and its key so an upgrade can retry processing", async () => {
+		const database = freeUpload();
+		const response = await request(
+			complete({ duration: 900 }),
+			"media-secret",
+			freePlanSearch,
+		);
+		expect(response.status).toBe(200);
+		expect(mocks.deleteObjects).not.toHaveBeenCalled();
+		expect(
+			uploadWrites(database.mutations).some(
+				({ values }) => values && "rawFileKey" in values,
 			),
 		).toBe(false);
 	});

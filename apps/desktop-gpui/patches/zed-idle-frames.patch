@@ -1,11 +1,36 @@
 diff --git a/crates/gpui/src/platform.rs b/crates/gpui/src/platform.rs
-index 0294b7d..09adcdd 100644
+index 0294b7d..27692ad 100644
 --- a/crates/gpui/src/platform.rs
 +++ b/crates/gpui/src/platform.rs
-@@ -793,6 +793,18 @@ pub enum TextInputStateChange {
+@@ -793,6 +793,43 @@ pub enum TextInputStateChange {
      ContentChanged,
  }
  
++/// Decides whether a window asks for another frame after one that did not reach the screen. While
++/// frame requests are stopped nothing else would, and the last picture would stay old until the
++/// next input.
++#[derive(Default)]
++pub struct FrameRetries(u8);
++
++impl FrameRetries {
++    /// How many frames in a row are asked for again. A window that cannot be drawn at all must not
++    /// keep the main thread awake.
++    pub const LIMIT: u8 = 10;
++
++    /// Call after every frame. A lost device always needs the next frame, which recovers it.
++    pub fn retry(&mut self, presented: bool, device_lost: bool) -> bool {
++        if presented {
++            self.0 = 0;
++            return false;
++        }
++        if device_lost {
++            return true;
++        }
++        self.0 = self.0.saturating_add(1);
++        self.0 <= Self::LIMIT
++    }
++}
++
 +/// What [`PlatformWindow::frame_request_toggle`] asks of the platform.
 +#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 +pub enum FrameRequests {
@@ -21,7 +46,7 @@ index 0294b7d..09adcdd 100644
  #[expect(missing_docs)]
  pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
      #[cfg(all(target_os = "linux", feature = "wayland"))]
-@@ -843,6 +855,12 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
+@@ -843,6 +880,12 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
      fn toggle_fullscreen(&self);
      fn is_fullscreen(&self) -> bool;
      fn on_request_frame(&self, callback: Box<dyn FnMut(RequestFrameOptions)>);
@@ -35,7 +60,7 @@ index 0294b7d..09adcdd 100644
      fn on_active_status_change(&self, callback: Box<dyn FnMut(bool)>);
      fn on_hover_status_change(&self, callback: Box<dyn FnMut(bool)>);
 diff --git a/crates/gpui/src/window.rs b/crates/gpui/src/window.rs
-index 393e517..bb20879 100644
+index 393e517..439daee 100644
 --- a/crates/gpui/src/window.rs
 +++ b/crates/gpui/src/window.rs
 @@ -9,7 +9,8 @@ use crate::{
@@ -331,14 +356,29 @@ index 393e517..bb20879 100644
      }
  
      /// Schedule a frame to be drawn on the next animation frame.
-@@ -6807,6 +6942,114 @@ pub fn outline(
+@@ -6807,6 +6942,129 @@ pub fn outline(
      }
  }
  
 +#[cfg(test)]
 +mod frame_pacer_tests {
 +    use super::{FramePacer, FrameRequests, Instant};
++    use crate::FrameRetries;
 +    use std::{cell::RefCell, rc::Rc, time::Duration};
++
++    #[test]
++    fn a_frame_that_did_not_reach_the_screen_is_asked_for_again_a_limited_number_of_times() {
++        let mut retries = FrameRetries::default();
++        assert!(!retries.retry(true, false));
++        for _ in 0..FrameRetries::LIMIT {
++            assert!(retries.retry(false, false));
++        }
++        assert!(!retries.retry(false, false));
++        // The device is recovered by the next frame, however many failed before.
++        assert!(retries.retry(false, true));
++        assert!(!retries.retry(true, false));
++        assert!(retries.retry(false, false));
++    }
 +
 +    fn recording_pacer() -> (FramePacer, Rc<RefCell<Vec<FrameRequests>>>, Instant) {
 +        let calls = Rc::new(RefCell::new(Vec::new()));
@@ -520,7 +560,7 @@ index 701ae28..0a18864 100644
              | (false, refresh_state @ None)
              | (true, refresh_state @ Some(RefreshState::PeriodicRefresh { .. })) => {
 diff --git a/crates/gpui_linux/src/linux/x11/window.rs b/crates/gpui_linux/src/linux/x11/window.rs
-index 169a2cd..3995127 100644
+index 169a2cd..d11e9d4 100644
 --- a/crates/gpui_linux/src/linux/x11/window.rs
 +++ b/crates/gpui_linux/src/linux/x11/window.rs
 @@ -3,11 +3,12 @@ use x11rb::connection::RequestConnection;
@@ -533,7 +573,7 @@ index 169a2cd..3995127 100644
 -    Tiling, WindowAppearance, WindowBackgroundAppearance, WindowBounds, WindowControlArea,
 -    WindowDecorations, WindowKind, WindowParams, popup::PopupNotSupportedError, px,
 +    AnyWindowHandle, Bounds, Decorations, DevicePixels, ForegroundExecutor, FrameRequests,
-+    GpuSpecs, Modifiers, Pixels, PlatformAtlas, PlatformDisplay, PlatformInput,
++    FrameRetries, GpuSpecs, Modifiers, Pixels, PlatformAtlas, PlatformDisplay, PlatformInput,
 +    PlatformInputHandler, PlatformWindow, Point, PromptButton, PromptLevel, RequestFrameOptions,
 +    ResizeEdge, ScaledPixels, Scene, Size, Tiling, WindowAppearance, WindowBackgroundAppearance,
 +    WindowBounds, WindowControlArea, WindowDecorations, WindowKind, WindowParams,
@@ -541,7 +581,23 @@ index 169a2cd..3995127 100644
  };
  use gpui_wgpu::{CompositorGpuHint, WgpuRenderer, WgpuSurfaceConfig};
  
-@@ -1665,6 +1666,24 @@ impl PlatformWindow for X11Window {
+@@ -279,6 +280,7 @@ pub struct X11WindowState {
+     active: bool,
+     hovered: bool,
+     pub(crate) force_render_after_recovery: bool,
++    frame_retries: FrameRetries,
+     fullscreen: bool,
+     client_side_decorations_supported: bool,
+     decorations: WindowDecorations,
+@@ -796,6 +798,7 @@ impl X11WindowState {
+                 active: false,
+                 hovered: false,
+                 force_render_after_recovery: false,
++                frame_retries: FrameRetries::default(),
+                 fullscreen: false,
+                 maximized_vertical: false,
+                 maximized_horizontal: false,
+@@ -1665,6 +1668,24 @@ impl PlatformWindow for X11Window {
          self.0.callbacks.borrow_mut().request_frame = Some(callback);
      }
  
@@ -565,6 +621,20 @@ index 169a2cd..3995127 100644
 +
      fn on_input(&self, callback: Box<dyn FnMut(PlatformInput) -> gpui::DispatchEventResult>) {
          self.0.callbacks.borrow_mut().input = Some(callback);
+     }
+@@ -1727,9 +1748,11 @@ impl PlatformWindow for X11Window {
+             return;
+         }
+ 
+-        inner.renderer.draw(scene);
++        let presented = inner.renderer.draw(scene);
++        let device_lost = inner.renderer.device_lost();
++        let retry = inner.frame_retries.retry(presented, device_lost);
+ 
+-        if inner.renderer.needs_redraw() {
++        if inner.renderer.needs_redraw() || retry {
+             inner.force_render_after_recovery = true;
+         }
      }
 diff --git a/crates/gpui_macos/src/window.rs b/crates/gpui_macos/src/window.rs
 index f5b2c1a..96f7826 100644

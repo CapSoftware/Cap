@@ -1,0 +1,95 @@
+@font-face {
+	font-family: Geist;
+	src: url("/fonts/Geist-Regular.woff2") format("woff2");
+}
+@font-face {
+	font-family: Geist;
+	font-weight: 600;
+	src: url("/fonts/Geist-SemiBold.woff2") format("woff2");
+}
+body {
+	margin: 0;
+	font:
+		16px / 1.55 Geist,
+		system-ui,
+		sans-serif;
+	color: #485363;
+	background: #f7f9fc;
+}
+main {
+	max-width: 34rem;
+	margin: 8vh auto;
+	padding: clamp(24px, 5vw, 44px);
+	border: 1px solid #e3e8ef;
+	border-radius: 24px;
+	background: white;
+	box-shadow: 0 8px 28px #16264408;
+}
+header,
+h1,
+strong {
+	color: #141b26;
+	font-weight: 600;
+}
+header {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	font-size: 23px;
+	letter-spacing: -0.04em;
+}
+h1 {
+	margin: 32px 0 12px;
+	font-size: clamp(26px, 5vw, 34px);
+	line-height: 1.15;
+	letter-spacing: -0.04em;
+}
+p {
+	margin: 0 0 14px;
+}
+button,
+a {
+	display: inline-block;
+	border: none;
+	border-radius: 11px;
+	padding: 11px 18px;
+	background: #145ad6;
+	color: white;
+	font:
+		600 15px / 1.5 Geist,
+		system-ui,
+		sans-serif;
+	cursor: pointer;
+	text-decoration: none;
+}
+button:hover,
+a:hover {
+	background: #1049b0;
+}
+button:disabled {
+	opacity: 0.65;
+	cursor: wait;
+}
+#scan {
+	margin-top: 8px;
+}
+#status:not(:empty),
+ul:not(:empty) {
+	margin: 22px 0 0;
+}
+ul {
+	padding: 0;
+	margin: 0;
+	list-style: none;
+}
+li {
+	border-top: 1px solid #e3e8ef;
+	padding: 18px 0;
+}
+li:last-child {
+	padding-bottom: 0;
+}
+li p {
+	font-size: 14px;
+	margin: 4px 0 12px;
+}
