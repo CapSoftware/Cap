@@ -2121,7 +2121,7 @@ fn decode_scaled_rgba(path: &Path, max: u32) -> Option<image::RgbaImage> {
     // Same split as `library::decode_thumbnail`: box sampling for the big
     // ratios (a 4000px wallpaper down to a 128px tile), Triangle where the
     // sizes are close enough that box would alias.
-    Some(if scale <= 0.5 {
+    let scaled = if scale <= 0.5 {
         decoded
             .thumbnail_exact(target_width, target_height)
             .into_rgba8()
@@ -2135,7 +2135,8 @@ fn decode_scaled_rgba(path: &Path, max: u32) -> Option<image::RgbaImage> {
             .into_rgba8()
     } else {
         decoded.into_rgba8()
-    })
+    };
+    Some(cap_gpui_kernels::codec::turn_upright(scaled, &bytes))
 }
 
 fn decode_jpeg_thumbnail(bytes: &[u8], max: u32) -> Option<(image::DynamicImage, u32, u32)> {
@@ -4856,6 +4857,17 @@ mod tests {
             (image.width() as f64 / image.height() as f64 - width as f64 / height as f64).abs()
                 < 0.025
         );
+    }
+
+    #[test]
+    fn a_background_photo_preview_stands_the_way_its_camera_recorded_it() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("photo.jpg");
+        for (width, height, upright) in [(64, 32, (32, 64)), (2048, 1024, (64, 128))] {
+            std::fs::write(&path, crate::jpeg_thumbnail::sideways_photo(width, height)).unwrap();
+            let image = decode_scaled_rgba(&path, 128).unwrap();
+            assert_eq!(image.dimensions(), upright);
+        }
     }
 
     #[test]
