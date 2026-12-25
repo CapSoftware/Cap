@@ -43,11 +43,16 @@ export async function deleteOrganizationMembership(
 	const organizationSpaces = await tx
 		.select({ id: spaces.id })
 		.from(spaces)
-		.where(eq(spaces.organizationId, organizationId))
-		.for("update");
+		.where(eq(spaces.organizationId, organizationId));
 	const spaceIds = organizationSpaces.map((space) => space.id);
 
 	if (spaceIds.length > 0) {
+		// Locked by id, the order in which deleting a space locks it.
+		await tx
+			.select({ id: spaces.id })
+			.from(spaces)
+			.where(inArray(spaces.id, spaceIds))
+			.for("update");
 		await tx
 			.delete(spaceMembers)
 			.where(

@@ -184,8 +184,7 @@ export class Organisations extends Effect.Service<Organisations>()(
 						const spaceRows = await tx
 							.select({ id: Db.spaces.id })
 							.from(Db.spaces)
-							.where(Dz.eq(Db.spaces.organizationId, id))
-							.for("update");
+							.where(Dz.eq(Db.spaces.organizationId, id));
 						const integrationRows = await tx
 							.select({ id: Db.storageIntegrations.id })
 							.from(Db.storageIntegrations)
@@ -226,6 +225,12 @@ export class Organisations extends Effect.Service<Organisations>()(
 						}
 
 						if (spaceIds.length > 0) {
+							// Locked by id, the order in which deleting a space locks it.
+							await tx
+								.select({ id: Db.spaces.id })
+								.from(Db.spaces)
+								.where(Dz.inArray(Db.spaces.id, spaceIds))
+								.for("update");
 							await tx
 								.delete(Db.spaceVideos)
 								.where(Dz.inArray(Db.spaceVideos.spaceId, spaceIds));

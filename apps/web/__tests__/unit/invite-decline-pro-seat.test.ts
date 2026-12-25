@@ -177,14 +177,13 @@ describe("POST /api/invite/decline with a Pro seat", () => {
 		expect(userIsStillPro()).toBe(true);
 	});
 
-	it("locks the invite, the membership, the user row and the spaces", async () => {
+	it("locks the invite, the membership and the user row", async () => {
 		await declineProSeat([{ stripeSubscriptionId: "sub_other" }]);
 
 		expect(lockRows.mock.calls).toEqual([
 			["update", tables.organizationInvites],
 			["update", tables.organizationMembers],
 			["update", tables.users],
-			["update", tables.spaces],
 		]);
 	});
 
