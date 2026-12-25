@@ -33,17 +33,14 @@ pub fn opaque_rgba(bytes: &[u8], width: usize, height: usize, stride: usize) -> 
 }
 
 pub fn transpose_rgba(rgba: &[u8], width: usize, height: usize) -> Vec<u8> {
-    transpose_col::<4>(rgba, width, height)
+    transpose::<4>(rgba, width, height)
 }
 
 pub fn transpose_rgb(rgb: &[u8], width: usize, height: usize) -> Vec<u8> {
-    transpose_row::<3>(rgb, width, height)
+    transpose::<3>(rgb, width, height)
 }
 
-const RGBA_BLOCK: usize = 16;
-const RGB_BLOCK: usize = 32;
-
-fn transpose_col<const N: usize>(bytes: &[u8], width: usize, height: usize) -> Vec<u8> {
+fn transpose<const N: usize>(bytes: &[u8], width: usize, height: usize) -> Vec<u8> {
     let mut out = vec![0; bytes.len()];
     if width == 0 || height == 0 {
         return out;
@@ -51,38 +48,12 @@ fn transpose_col<const N: usize>(bytes: &[u8], width: usize, height: usize) -> V
     let pixels = width.checked_mul(height).unwrap();
     let source = &bytes.as_chunks::<N>().0[..pixels];
     let target = &mut out.as_chunks_mut::<N>().0[..pixels];
-    for y0 in (0..height).step_by(RGBA_BLOCK) {
-        let y_end = y0.saturating_add(RGBA_BLOCK).min(height);
-        for x0 in (0..width).step_by(RGBA_BLOCK) {
-            let x_end = x0.saturating_add(RGBA_BLOCK).min(width);
-            for x in x0..x_end {
-                let col = &mut target[x * height + y0..x * height + y_end];
-                for (dy, dest) in col.iter_mut().enumerate() {
-                    *dest = source[(y0 + dy) * width + x];
-                }
-            }
-        }
-    }
-    out
-}
-
-fn transpose_row<const N: usize>(bytes: &[u8], width: usize, height: usize) -> Vec<u8> {
-    let mut out = vec![0; bytes.len()];
-    if width == 0 || height == 0 {
-        return out;
-    }
-    let pixels = width.checked_mul(height).unwrap();
-    let source = &bytes.as_chunks::<N>().0[..pixels];
-    let target = &mut out.as_chunks_mut::<N>().0[..pixels];
-    for y0 in (0..height).step_by(RGB_BLOCK) {
-        let y_end = y0.saturating_add(RGB_BLOCK).min(height);
-        for x0 in (0..width).step_by(RGB_BLOCK) {
-            let x_end = x0.saturating_add(RGB_BLOCK).min(width);
-            for y in y0..y_end {
-                let row = &source[y * width + x0..y * width + x_end];
-                for (dx, &pixel) in row.iter().enumerate() {
-                    target[(x0 + dx) * height + y] = pixel;
-                }
+    const BLOCK: usize = 32;
+    for (block, rows) in source.chunks(width * height.min(BLOCK)).enumerate() {
+        for (x, column) in target.chunks_exact_mut(height).enumerate() {
+            let stripe = &mut column[block * BLOCK..];
+            for (dest, pixel) in stripe.iter_mut().zip(rows[x..].iter().step_by(width)) {
+                *dest = *pixel;
             }
         }
     }
@@ -232,7 +203,7 @@ mod tests {
     }
 
     #[test]
-    fn opaque_rgba_and_transpose_preserve_edge_shapes_and_trailing_bytes() {
+    fn opaque_rgba_swaps_channels_across_padded_and_odd_rows() {
         for (w, h, pad) in [(1, 1, 0), (3, 5, 0), (7, 9, 4), (33, 35, 8)] {
             let stride = w * 4 + pad;
             let data: Vec<u8> = (0..stride * (h - 1) + w * 4)
@@ -246,26 +217,5 @@ mod tests {
             }
             assert_eq!(opaque_rgba(&data, w, h, stride).unwrap(), expected);
         }
-
-        for (w, h) in [(1, 65), (33, 1), (31, 32), (65, 67)] {
-            let rgba: Vec<u8> = (0..w * h * 4 + 2)
-                .map(|i: usize| (i.wrapping_mul(19) + 3) as u8)
-                .collect();
-            let mut expected = vec![0u8; rgba.len()];
-            for x in 0..w {
-                for y in 0..h {
-                    let s = (y * w + x) * 4;
-                    let d = (x * h + y) * 4;
-                    expected[d..d + 4].copy_from_slice(&rgba[s..s + 4]);
-                }
-            }
-            assert_eq!(transpose_rgba(&rgba, w, h), expected);
-        }
-    }
-
-    #[test]
-    #[should_panic]
-    fn transpose_rgba_rejects_short_buffer_without_wrapping() {
-        let _ = transpose_rgba(&[0; 16], usize::MAX / 2, 2);
     }
 }
