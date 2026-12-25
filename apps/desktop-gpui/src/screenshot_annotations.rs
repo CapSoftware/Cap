@@ -4565,24 +4565,25 @@ fn paint_disc(window: &mut Window, center: Point<Pixels>, radius: f32, color: Hs
     paint_fill(builder, color, window);
 }
 
+fn paint_overlay(overlay: &MaskOverlay, origin: Point<Pixels>, scale: f32, window: &mut Window) {
+    let region = Bounds {
+        origin: map_point(origin, scale, overlay.rect.x, overlay.rect.y),
+        size: gpui::size(
+            px(overlay.rect.width as f32 * scale),
+            px(overlay.rect.height as f32 * scale),
+        ),
+    };
+    let _ = window.paint_image(region, Corners::default(), overlay.image.clone(), 0, false);
+}
+
 fn paint_layer(paint: &LayerPaint, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
     let origin = bounds.origin;
     let scale = paint.scale;
 
     // The blur/pixelate regions sit between the frame and the annotations, the
     // way the second canvas does over there.
-    let paint_image = |overlay: &MaskOverlay, window: &mut Window| {
-        let region = Bounds {
-            origin: map_point(origin, scale, overlay.rect.x, overlay.rect.y),
-            size: gpui::size(
-                px(overlay.rect.width as f32 * scale),
-                px(overlay.rect.height as f32 * scale),
-            ),
-        };
-        let _ = window.paint_image(region, Corners::default(), overlay.image.clone(), 0, false);
-    };
     for overlay in &paint.masks {
-        paint_image(overlay, window);
+        paint_overlay(overlay, origin, scale, window);
     }
 
     let mut all = paint.annotations.clone();
@@ -4617,9 +4618,6 @@ fn paint_layer(paint: &LayerPaint, bounds: Bounds<Pixels>, window: &mut Window, 
         match layer {
             crate::screenshot_tools::Layer::At(index) => {
                 let annotation = &paint.annotations[index];
-                if let Some(lens) = paint.lenses.get(&index) {
-                    paint_image(lens, window);
-                }
                 let editing = paint.editing.as_deref() == Some(annotation.id.as_str());
                 if !editing
                     && paint.selected.as_deref() == Some(annotation.id.as_str())
@@ -4632,8 +4630,8 @@ fn paint_layer(paint: &LayerPaint, bounds: Bounds<Pixels>, window: &mut Window, 
                         annotation,
                         labels.get(&annotation.id).map(String::as_str),
                         editing,
-                        origin,
-                        scale,
+                        paint.lenses.get(&index),
+                        (origin, scale),
                         window,
                         cx,
                     );
@@ -4723,8 +4721,8 @@ fn paint_layer(paint: &LayerPaint, bounds: Bounds<Pixels>, window: &mut Window, 
                 temp,
                 labels.get(&temp.id).map(String::as_str),
                 false,
-                origin,
-                scale,
+                None,
+                (origin, scale),
                 window,
                 cx,
             );
@@ -5059,8 +5057,8 @@ fn paint_styled(
     annotation: &Annotation,
     label: Option<&str>,
     editing: bool,
-    origin: Point<Pixels>,
-    scale: f32,
+    lens: Option<&MaskOverlay>,
+    (origin, scale): (Point<Pixels>, f32),
     window: &mut Window,
     cx: &mut App,
 ) {
@@ -5071,6 +5069,9 @@ fn paint_styled(
     let ops = crate::screenshot_tools::shape_ops(annotation, 1.);
     for op in crate::screenshot_tools::shadow_ops(annotation, &ops, 1.) {
         paint_op(&op, origin, scale, window);
+    }
+    if let Some(lens) = lens {
+        paint_overlay(lens, origin, scale, window);
     }
     for op in &ops {
         paint_op(op, origin, scale, window);
@@ -7028,6 +7029,24 @@ mod tests {
                     );
                 });
             }
+        }
+
+        #[gpui::test]
+        fn lens_release_skips_empty_frames(cx: &mut gpui::TestAppContext) {
+            let (editor, cx) = fixture(cx, Vec::new());
+            editor.update_in(cx, |editor, window, cx| {
+                for size in [(0., 0.), (0., 120.), (120., 0.)] {
+                    editor.frame_size = size;
+                    editor.annotation_state.lens.armed = true;
+                    assert!(editor.lens_press((0., 0.), false));
+                    assert!(editor.annotation_mouse_up(window, cx));
+                    assert!(editor.project.annotations.is_empty());
+                    assert!(editor.selected_annotation.is_none());
+                    assert!(!editor.annotation_state.gesture_active());
+                    assert!(!editor.annotation_state.lens.armed);
+                    assert!(!editor.history.can_undo());
+                }
+            });
         }
 
         #[gpui::test]

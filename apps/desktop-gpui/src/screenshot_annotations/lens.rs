@@ -258,6 +258,10 @@ impl ScreenshotEditorWindow {
             let side = 160_f64
                 .min(self.frame_size.0 as f64)
                 .min(self.frame_size.1 as f64);
+            if side <= 0. {
+                cx.notify();
+                return true;
+            }
             let pos = (
                 (drag.end.0 - side / 2.).clamp(0., self.frame_size.0 as f64 - side),
                 (drag.end.1 - side / 2.).clamp(0., self.frame_size.1 as f64 - side),
@@ -416,6 +420,50 @@ mod tests {
             .unwrap()
             .zoom = 0.;
         assert!(Sample::for_annotation(&lens, &[], (20, 20), 1, (0, 0)).is_none());
+    }
+
+    #[test]
+    fn lens_shadow_stays_behind_sampled_pixels() {
+        use crate::screenshot_export::{RawFrame, composite};
+
+        let raw = RawFrame {
+            rgba: image::RgbaImage::from_fn(160, 160, |x, _| {
+                image::Rgba(if x < 60 { [17, 68, 119, 255] } else { [255; 4] })
+            })
+            .into_raw(),
+            width: 160,
+            height: 160,
+            base_width: 160,
+            base_height: 160,
+        };
+        let render = |shadow| {
+            let mut lens = example();
+            lens.x = 78.;
+            lens.y = 48.;
+            lens.width = 64.;
+            lens.height = 64.;
+            lens.stroke_width = 6.;
+            lens.stroke_color = "#ff0000".into();
+            let style = lens.style.as_mut().unwrap();
+            style.shadow = Some(shadow);
+            style.magnifier = Some(Magnifier {
+                x: 30.,
+                y: 80.,
+                zoom: 2.,
+            });
+            let config = cap_project::ProjectConfiguration {
+                annotations: vec![lens],
+                ..Default::default()
+            };
+            let out = composite(&raw, &config);
+            image::RgbaImage::from_raw(out.width, out.height, out.rgba).unwrap()
+        };
+        let off = render(false);
+        let on = render(true);
+        assert_eq!(off[(110, 53)].0, [17, 68, 119, 255]);
+        assert_eq!(on[(110, 53)], off[(110, 53)]);
+        assert_eq!(on[(110, 48)].0, [255, 0, 0, 255]);
+        assert_ne!(on[(110, 118)], off[(110, 118)]);
     }
 
     #[test]

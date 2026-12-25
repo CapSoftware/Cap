@@ -419,15 +419,14 @@ fn draw_annotations_at(
                     if !painted(annotation) {
                         continue;
                     }
-                    if let Some((raw, offset)) = source {
-                        annotations::lens::draw(&mut pixmap, raw, offset, annotation, scaled);
-                    }
                     if annotation.style.is_some() {
                         draw_styled(
                             &mut pixmap,
                             annotation,
                             labels.get(&annotation.id).map(String::as_str),
                             unit,
+                            source,
+                            scaled,
                         );
                     } else {
                         draw_one(&mut pixmap, annotation);
@@ -543,6 +542,8 @@ fn draw_styled(
     annotation: &Annotation,
     label: Option<&str>,
     unit: f64,
+    source: Option<(&RawFrame, (i64, i64))>,
+    scaled: &[Annotation],
 ) {
     let canvas_size = (pixmap.width(), pixmap.height());
     if annotation.annotation_type == AnnotationType::Text {
@@ -561,6 +562,9 @@ fn draw_styled(
     let ops = tools::shape_ops(annotation, unit);
     for op in tools::shadow_ops(annotation, &ops, unit) {
         draw_op(pixmap, &op);
+    }
+    if let Some((raw, offset)) = source {
+        annotations::lens::draw(pixmap, raw, offset, annotation, scaled);
     }
     for op in &ops {
         draw_op(pixmap, op);
