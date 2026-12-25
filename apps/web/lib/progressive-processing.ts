@@ -42,18 +42,27 @@ export function progressivePrefetchKeys(
 	};
 }
 
-export function isPrefetchSettled(manifest: string | null): boolean {
-	if (!manifest) return false;
+const PREFETCH_HEARTBEAT_STALE_MS = 20_000;
+
+// A prefetch writes its manifest last, so once the manifest is final or its
+// heartbeat has stopped, nothing more of the prefetch will be written.
+export function isPrefetchSettled(
+	manifest: string | null,
+	now = Date.now(),
+): boolean {
+	if (!manifest) return true;
 	try {
-		const parsed: unknown = JSON.parse(manifest);
+		const parsed = JSON.parse(manifest) as {
+			state?: unknown;
+			heartbeatAt?: unknown;
+		};
 		return (
-			typeof parsed === "object" &&
-			parsed !== null &&
-			"state" in parsed &&
-			(parsed.state === "ready" || parsed.state === "failed")
+			parsed.state !== "running" ||
+			typeof parsed.heartbeatAt !== "number" ||
+			now - parsed.heartbeatAt >= PREFETCH_HEARTBEAT_STALE_MS
 		);
 	} catch {
-		return false;
+		return true;
 	}
 }
 
