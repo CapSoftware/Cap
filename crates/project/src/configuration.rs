@@ -117,7 +117,14 @@ impl Default for BackgroundSource {
     }
 }
 
-fn bundled_background(project: &Path, saved: &Path) -> Option<std::path::PathBuf> {
+fn bundled_background(project: &Path, saved: &Path) -> Option<String> {
+    use std::path::{Component, Prefix};
+
+    if let Some(Component::Prefix(prefix)) = saved.components().next()
+        && matches!(prefix.kind(), Prefix::UNC(..) | Prefix::VerbatimUNC(..))
+    {
+        return None;
+    }
     let assets = saved.parent()?;
     let bundle = assets.parent()?;
     let in_bundle = bundle.as_os_str().is_empty()
@@ -128,7 +135,11 @@ fn bundled_background(project: &Path, saved: &Path) -> Option<std::path::PathBuf
     if assets.file_name()? != "assets" || !in_bundle {
         return None;
     }
-    Some(project.join("assets").join(saved.file_name()?))
+    std::path::absolute(project.join("assets").join(saved.file_name()?))
+        .ok()?
+        .into_os_string()
+        .into_string()
+        .ok()
 }
 
 impl BackgroundSource {
@@ -143,18 +154,22 @@ impl BackgroundSource {
             }
             bundled_background(project_path, Path::new(&path.replace('\\', "/")))
         });
-        let Some(candidate) = candidate else {
+        let Some(local) = candidate else {
             return;
         };
-        if saved.is_absolute() && !matches!(saved.try_exists(), Ok(false)) {
+        if saved == Path::new(&local) || !Path::new(&local).is_file() {
             return;
         }
-        if let Ok(local) = std::path::absolute(candidate)
-            && local.is_file()
-            && let Ok(local) = local.into_os_string().into_string()
-        {
-            *path = local;
+        if saved.is_absolute() {
+            use std::io::ErrorKind;
+            match saved.metadata() {
+                Ok(metadata) if !metadata.is_file() => {}
+                Err(error)
+                    if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {}
+                _ => return,
+            }
         }
+        *path = local;
     }
 }
 

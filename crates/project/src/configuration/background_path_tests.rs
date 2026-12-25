@@ -161,6 +161,24 @@ fn an_existing_background_in_another_recording_wins_over_a_local_namesake() {
 }
 
 #[test]
+fn an_old_location_that_is_no_longer_an_image_uses_the_bundled_file() {
+    let root = tempfile::tempdir().unwrap();
+    let original = root.path().join("original.cap");
+    let saved = original.join("assets/background.jpg");
+    let moved = root.path().join("moved.cap");
+    let local = moved.join("assets/background.jpg");
+    std::fs::create_dir_all(local.parent().unwrap()).unwrap();
+    std::fs::write(&local, b"local").unwrap();
+
+    std::fs::write(&original, b"not a project").unwrap();
+    let selected = saved.to_str().unwrap();
+    assert_eq!(Path::new(&load_background(&moved, selected)), local);
+    std::fs::remove_file(&original).unwrap();
+    std::fs::create_dir_all(&saved).unwrap();
+    assert_eq!(Path::new(&load_background(&moved, selected)), local);
+}
+
+#[test]
 fn a_dot_between_the_bundle_and_assets_still_resolves() {
     let root = tempfile::tempdir().unwrap();
     let project = root.path().join("moved.cap");
@@ -196,14 +214,20 @@ fn a_backslash_in_a_unix_filename_is_not_a_separator() {
 #[test]
 fn an_unrepresentable_local_path_never_replaces_the_saved_path() {
     use std::os::unix::ffi::OsStrExt;
-    let root = tempfile::tempdir().unwrap();
-    let project = root
-        .path()
-        .join(std::ffi::OsStr::from_bytes(b"moved-\xff.cap"));
-    std::fs::create_dir_all(project.join("assets")).unwrap();
-    std::fs::write(project.join("assets/background.jpg"), b"image").unwrap();
 
-    let saved = root.path().join("original.cap/assets/background.jpg");
-    let saved = saved.to_str().unwrap();
-    assert_eq!(load_background(&project, saved), saved);
+    let project = Path::new(std::ffi::OsStr::from_bytes(b"/moved-\xff.cap"));
+    let saved = Path::new("/original.cap/assets/background.jpg");
+    assert_eq!(bundled_background(project, saved), None);
+}
+
+#[cfg(windows)]
+#[test]
+fn network_backgrounds_are_not_probed_for_local_replacements() {
+    let project = Path::new(r"C:\moved.cap");
+    for saved in [
+        r"\\server\share\original.cap\assets\background.jpg",
+        r"\\?\UNC\server\share\original.cap\assets\background.jpg",
+    ] {
+        assert_eq!(bundled_background(project, Path::new(saved)), None);
+    }
 }
