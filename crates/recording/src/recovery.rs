@@ -8250,7 +8250,7 @@ mod clean_studio_snapshot_tests {
     fn a_picture_that_ends_before_the_sound_lasts_until_the_sound_ends() {
         let (directory, fragments) = torn_fixture();
         let project = directory.path();
-        add_fragmented_audio(project, "audio-input", 320);
+        add_fragmented_audio(project, "audio-input", 560);
         tear_fragment(fragments.last().unwrap());
         fs::write(
             fragments[0]
