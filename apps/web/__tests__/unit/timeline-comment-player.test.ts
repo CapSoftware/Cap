@@ -10,11 +10,17 @@ import TimelineView from "@/app/s/[videoId]/_components/timeline/TimelineView";
 import type { CommentType } from "@/app/s/[videoId]/Share";
 
 vi.mock("next/dynamic", () => ({
-	default: () => () =>
-		createPortal(
-			createElement("button", { type: "button", "data-mini-player": "" }),
-			document.body,
-		),
+	default:
+		() =>
+		({ onClose }: { onClose: () => void }) =>
+			createPortal(
+				createElement("button", {
+					type: "button",
+					"data-mini-player": "",
+					onClick: onClose,
+				}),
+				document.body,
+			),
 }));
 vi.mock("@/app/s/[videoId]/_components/timeline/useFilmstripFrames", () => ({
 	useFilmstripFrames: () => ({ frames: [], complete: true }),
@@ -91,11 +97,20 @@ beforeEach(async () => {
 	document.body.append(container);
 	root = createRoot(container);
 	await act(async () => root.render(createElement(Page)));
+});
 
-	await pointer("pointerover", find("[data-comment-id]"), document.body);
+const openPlayer = async () => {
 	await act(async () => find("[aria-label^='Play video comment']").click());
 	await act(async () => find("[aria-label='Open in mini player']").click());
-});
+};
+const hoverMarker = () =>
+	pointer("pointerover", find("[data-comment-id]"), document.body);
+const moveToPlayer = () =>
+	pointer(
+		"pointerout",
+		find("[data-timeline-card]"),
+		find("[data-mini-player]"),
+	);
 
 afterEach(async () => {
 	await act(async () => root.unmount());
@@ -108,16 +123,34 @@ afterEach(async () => {
 
 describe("a video comment opened from its timeline card", () => {
 	it("stays open when the pointer moves from the card to the player", async () => {
-		await pointer(
-			"pointerout",
-			find("[data-timeline-card]"),
-			find("[data-mini-player]"),
-		);
+		await hoverMarker();
+		await openPlayer();
+		await moveToPlayer();
 
 		expect(document.querySelector("[data-mini-player]")).not.toBeNull();
 	});
 
+	it("takes a hovered card with it when it closes", async () => {
+		await hoverMarker();
+		await openPlayer();
+		await moveToPlayer();
+		await act(async () => find("[data-mini-player]").click());
+
+		expect(document.querySelector("[data-timeline-card]")).toBeNull();
+	});
+
+	it("leaves a card the viewer pinned open when it closes", async () => {
+		await act(async () => find("[data-comment-id]").click());
+		await openPlayer();
+		await moveToPlayer();
+		await act(async () => find("[data-mini-player]").click());
+
+		expect(document.querySelector("[data-timeline-card]")).not.toBeNull();
+	});
+
 	it("keeps its keys away from the main video", async () => {
+		await hoverMarker();
+		await openPlayer();
 		const main = find("video") as HTMLVideoElement;
 		const keys = ["ArrowRight", " "].map(
 			(key) =>

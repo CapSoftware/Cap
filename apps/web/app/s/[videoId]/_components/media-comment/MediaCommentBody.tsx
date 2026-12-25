@@ -16,8 +16,8 @@ export interface MediaCommentBodyProps {
 	className?: string;
 	/** Fewer waveform bars / tighter sizing for narrow containers. */
 	compact?: boolean;
-	/** The viewer opened a video comment in the mini player. */
-	onExpand?: () => void;
+	/** The viewer opened or closed a video comment's mini player. */
+	onPlayerOpenChange?: (open: boolean) => void;
 }
 
 export const MediaCommentBody = ({
@@ -25,7 +25,7 @@ export const MediaCommentBody = ({
 	localUrl,
 	className,
 	compact,
-	onExpand,
+	onPlayerOpenChange,
 }: MediaCommentBodyProps) => {
 	// Refcounted: N mounted bodies still cost one main-video listener.
 	useMainVideoInterlock();
@@ -40,7 +40,7 @@ export const MediaCommentBody = ({
 				comment={comment}
 				localUrl={effectiveLocalUrl}
 				className={className}
-				onExpand={onExpand}
+				onPlayerOpenChange={onPlayerOpenChange}
 			/>
 		);
 
