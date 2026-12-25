@@ -1081,17 +1081,14 @@ const setUploadProgressTabId = (tabId: number | null) => {
 	void saveUploadProgressTabId(tabId).catch(() => undefined);
 };
 
-const getUploadProgressTabId = async () => {
-	if (uploadProgressTabId !== null) return uploadProgressTabId;
-	const persisted = await loadUploadProgressTabId().catch(() => null);
-	if (persisted === null) return null;
-	const tab = await getTab(persisted);
-	if (!tab) {
-		void saveUploadProgressTabId(null).catch(() => undefined);
+const getUploadProgressTabId = async (videoId: string) => {
+	const id =
+		uploadProgressTabId ?? (await loadUploadProgressTabId().catch(() => null));
+	if (id === null) return null;
+	const tab = await getTab(id).catch(() => null);
+	if ((tab?.pendingUrl || tab?.url) !== getUploadProgressUrl(videoId))
 		return null;
-	}
-	uploadProgressTabId = persisted;
-	return persisted;
+	return id;
 };
 
 const openRecordingDestinationInner = async (status: RecordingStatus) => {
@@ -1101,24 +1098,12 @@ const openRecordingDestinationInner = async (status: RecordingStatus) => {
 	}
 
 	if (
-		(status.phase !== "uploading" &&
-			!(status.phase === "error" && status.recoverable)) ||
+		(status.phase !== "uploading" && status.phase !== "error") ||
 		!status.videoId
 	)
 		return;
-
+	if ((await getUploadProgressTabId(status.videoId)) !== null) return;
 	const url = getUploadProgressUrl(status.videoId);
-	const existingTabId = await getUploadProgressTabId();
-	if (existingTabId !== null) {
-		if ((await getTab(existingTabId).catch(() => null))?.url === url) return;
-		const updated = await updateTab(existingTabId, url).then(
-			() => true,
-			() => false,
-		);
-		if (updated) return;
-		setUploadProgressTabId(null);
-	}
-
 	const tab = await createTab(url);
 	setUploadProgressTabId(tab.id ?? null);
 };
@@ -1812,6 +1797,8 @@ const handleRequest = async (
 	message: ServiceWorkerRequest,
 	sender: chrome.runtime.MessageSender,
 ): Promise<ServiceWorkerResponse> => {
+	if (message.type === "recording-sound-settings")
+		return { ok: true, settings: await loadSettings() };
 	if (message.type === "recording-recovery") {
 		if (sender.url !== chrome.runtime.getURL(OFFSCREEN_URL))
 			return { ok: false, error: "Expected the recorder." };
@@ -2213,16 +2200,13 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
 		void (async () => {
 			await saveWebcamPreviewDismissed(true);
 			await broadcastOverlayHide();
-			if (
-				message.openRecovery &&
-				message.status.phase === "error" &&
-				message.status.recoverable
-			) {
+			if (message.openRecovery && message.status.phase === "error") {
 				await openRecordingDestination(message.status);
 				return;
 			}
 			if (message.status.phase !== "completed") return;
-			const tabId = await getUploadProgressTabId();
+			if (!message.status.videoId) return;
+			const tabId = await getUploadProgressTabId(message.status.videoId);
 			if (tabId === null) return;
 			setUploadProgressTabId(null);
 			await updateTab(tabId, message.status.shareUrl);

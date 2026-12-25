@@ -788,6 +788,82 @@ describe("recording recovery", () => {
 			{ sessionId: "partial", videoId: null, partial: true },
 		]);
 	});
+	it("saves a new manifest while an older recording is being deleted", async () => {
+		const core = await import("@cap/recorder-core");
+		const storage = await import("../shared/storage");
+		const { runRecovery } = await import("./recovery");
+		await storage.setSpoolCleanupPending("finished", true);
+		vi.spyOn(core, "listRecordingSpoolSessions").mockResolvedValue([]);
+		const deleting = deferred<void>();
+		const finish = deferred<void>();
+		vi.spyOn(core, "deleteRecoveredRecordingSpool").mockImplementation(
+			async () => {
+				deleting.resolve();
+				await finish.promise;
+			},
+		);
+		const cleaning = sweep();
+		await deleting.promise;
+		const manifest = {
+			sessionId: "current",
+			userId: "user",
+			apiOrigin: "https://cap.test",
+			videoId: "video",
+			shareUrl: "https://cap.test/s/video",
+			mimeType: "video/webm",
+			subpath: "raw-upload.webm",
+			width: 1280,
+			height: 720,
+			fps: 30,
+			startedAt: Date.now(),
+		};
+		await runRecovery({ kind: "manifest", manifest });
+		expect(await storage.loadLiveRecordingManifests()).toEqual([manifest]);
+		finish.resolve();
+		expect(await cleaning).toEqual({ ok: true });
+		expect(await storage.loadLiveRecordingManifests()).toEqual([manifest]);
+	});
+	it("keeps a late discovery available when Settings refreshes the popup list", async () => {
+		vi.useFakeTimers();
+		const storage = await import("../shared/storage");
+		const core = await import("@cap/recorder-core");
+		await storage.recoveryStartedAt();
+		vi.advanceTimersByTime(20 * day);
+		const old = session("old");
+		vi.spyOn(core, "listRecordingSpoolSessions").mockResolvedValue([old]);
+		vi.spyOn(core, "holdRecordingSpoolLock").mockResolvedValue(() => undefined);
+		const remove = vi
+			.spyOn(core, "deleteRecoveredRecordingSpool")
+			.mockResolvedValue();
+		await sweep();
+		await sweep();
+		expect(remove).not.toHaveBeenCalled();
+		expect(await storage.loadFailedRecordings()).toMatchObject([
+			{ sessionId: "old", videoId: null },
+		]);
+		vi.advanceTimersByTime(14 * day + 1);
+		await sweep();
+		expect(remove).toHaveBeenCalledWith("old");
+	});
+	it("allows confirmed removal of an idle Settings fallback only with the lock", async () => {
+		const { runRecovery } = await import("./recovery");
+		const core = await import("@cap/recorder-core");
+		vi.spyOn(core, "listRecordingSpoolSessions").mockResolvedValue([
+			session("fallback"),
+		]);
+		const lock = vi
+			.spyOn(core, "holdRecordingSpoolLock")
+			.mockResolvedValue(null);
+		const remove = vi
+			.spyOn(core, "deleteRecoveredRecordingSpool")
+			.mockResolvedValue();
+		const action = { kind: "remove", sessionId: "fallback" } as const;
+		await expect(runRecovery(action)).rejects.toThrow("in use");
+		expect(remove).not.toHaveBeenCalled();
+		lock.mockResolvedValue(() => undefined);
+		await runRecovery(action);
+		expect(remove).toHaveBeenCalledWith("fallback");
+	});
 	it("does no cleanup if recovery metadata is unavailable", async () => {
 		const core = await import("@cap/recorder-core");
 		const storage = await import("../shared/storage");
@@ -807,6 +883,19 @@ describe("recording recovery", () => {
 		const core = await import("@cap/recorder-core");
 		const storage = await import("../shared/storage");
 		const sessions = [session("uploaded"), session("interrupted")];
+		await storage.saveFailedRecordings(
+			sessions.map((item) => ({
+				...item,
+				videoId: null,
+				shareUrl: null,
+				subpath: null,
+				durationMs: 0,
+				width: null,
+				height: null,
+				fps: null,
+				message: null,
+			})),
+		);
 		await storage.setSpoolCleanupPending("uploaded", true);
 		vi.spyOn(core, "listRecordingSpoolSessions").mockResolvedValue(sessions);
 		const remove = vi

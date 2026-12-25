@@ -38,7 +38,7 @@ const removeIdleSpool = async (sessionId: string) => {
 	}
 };
 
-const sweep = async () => {
+const inventory = async () => {
 	const started = await recoveryStartedAt();
 	const [sessions, failed, manifests, completed] = await Promise.all([
 		listRecordingSpoolSessions(),
@@ -52,7 +52,7 @@ const sweep = async () => {
 	const live = new Map(manifests.map((entry) => [entry.sessionId, entry]));
 	const entries: FailedRecording[] = [];
 	const remaining = new Set<string>();
-	for (const id of completed) await retryCleanup(id).catch(() => undefined);
+	const expired: string[] = [];
 	for (const session of sessions) {
 		const { sessionId, updatedAt, totalBytes, mimeType } = session;
 		if (completed.has(sessionId)) continue;
@@ -65,16 +65,11 @@ const sweep = async () => {
 		const empty = session.chunkCount === 0 && totalBytes === 0;
 		if (
 			(empty && now - updatedAt > RECORDING_SPOOL_LIVE_MIN_IDLE_MS) ||
-			(previous && now - Math.max(started, updatedAt) > retentionMs)
+			(previous &&
+				now - Math.max(started, updatedAt, previous.discoveredAt ?? 0) >
+					retentionMs)
 		) {
-			const removed = await removeIdleSpool(sessionId).then(
-				() => true,
-				() => false,
-			);
-			if (removed) {
-				remaining.delete(sessionId);
-				continue;
-			}
+			expired.push(sessionId);
 		}
 		if (!session.chunkCount || !totalBytes) continue;
 		if (previous) {
@@ -84,7 +79,13 @@ const sweep = async () => {
 		const manifest = live.get(sessionId);
 		entries.push({
 			sessionId,
-			videoId: manifest?.partial ? null : (manifest?.videoId ?? null),
+			...(now - Math.max(started, updatedAt) > retentionMs
+				? { discoveredAt: now }
+				: {}),
+			videoId:
+				manifest?.partial || !manifest?.userId || !manifest.apiOrigin
+					? null
+					: manifest.videoId,
 			partial: manifest?.partial,
 			userId: manifest?.userId,
 			apiOrigin: manifest?.apiOrigin,
@@ -101,19 +102,21 @@ const sweep = async () => {
 		});
 	}
 	if (
+		completed.size > 0 ||
 		entries.length !== failed.length ||
 		entries.some((entry) => !known.has(entry.sessionId))
 	)
 		await saveFailedRecordings(entries);
 	await pruneLiveRecordingManifests(remaining);
+	return { expired, completed };
 };
 
 const performRecovery = async (
-	action: RecoveryAction | { kind: "remove"; sessionId: string },
+	action:
+		| Exclude<RecoveryAction, { kind: "sweep" }>
+		| { kind: "remove"; sessionId: string },
 ) => {
 	switch (action.kind) {
-		case "sweep":
-			return sweep();
 		case "manifest":
 			return saveLiveRecordingManifest(action.manifest);
 		case "failure":
@@ -121,13 +124,21 @@ const performRecovery = async (
 		case "cleanup":
 			if (action.pending) {
 				await setSpoolCleanupPending(action.sessionId, true);
-				await retryCleanup(action.sessionId).catch(() => undefined);
 			}
 			break;
 		case "remove": {
 			const entries = await loadFailedRecordings();
-			if (!entries.some((entry) => entry.sessionId === action.sessionId))
-				throw new Error("This recording is unavailable.");
+			if (!entries.some((entry) => entry.sessionId === action.sessionId)) {
+				const sessions = await listRecordingSpoolSessions();
+				const session = sessions.find(
+					(item) => item.sessionId === action.sessionId,
+				);
+				if (
+					!session ||
+					Date.now() - session.updatedAt < RECORDING_SPOOL_LIVE_MIN_IDLE_MS
+				)
+					throw new Error("This recording is unavailable.");
+			}
 			await removeIdleSpool(action.sessionId);
 			break;
 		}
@@ -139,8 +150,34 @@ const performRecovery = async (
 };
 
 let pending = Promise.resolve();
-export const runRecovery = (action: Parameters<typeof performRecovery>[0]) => {
-	const result = pending.then(() => performRecovery(action));
-	pending = result.catch(() => undefined);
+const enqueue = <T>(work: () => Promise<T>) => {
+	const result = pending.then(work);
+	pending = result.then(
+		() => undefined,
+		() => undefined,
+	);
 	return result;
+};
+
+export const runRecovery = async (
+	action: RecoveryAction | { kind: "remove"; sessionId: string },
+) => {
+	if (action.kind !== "sweep") {
+		await enqueue(() => performRecovery(action));
+		if (action.kind === "cleanup" && action.pending)
+			await retryCleanup(action.sessionId).catch(() => undefined);
+		return;
+	}
+	const { expired, completed } = await enqueue(inventory);
+	// Deleting old video can take seconds. Let a new take save its manifest in the meantime.
+	for (const id of completed) await retryCleanup(id).catch(() => undefined);
+	for (const sessionId of expired) {
+		await removeIdleSpool(sessionId).then(
+			() =>
+				enqueue(() =>
+					performRecovery({ kind: "cleanup", sessionId, pending: false }),
+				),
+			() => undefined,
+		);
+	}
 };

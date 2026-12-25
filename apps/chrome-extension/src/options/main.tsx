@@ -257,9 +257,11 @@ function RecoveredRecordingsSection() {
 									: ""}
 								{entry.partial
 									? " · only part of this recording was saved"
-									: entry.videoId
-										? ""
-										: " · interrupted before upload"}
+									: !entry.userId || !entry.apiOrigin
+										? " · download only"
+										: entry.videoId
+											? ""
+											: " · interrupted before upload"}
 							</span>
 						</div>
 						<div className="recovery-actions">
