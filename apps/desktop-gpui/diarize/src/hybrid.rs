@@ -385,10 +385,13 @@ fn cut(tv: &TrackVoices, start_ms: u64, end_ms: u64) -> Vec<(u64, u64, Option<us
             _ => runs.push((ms, ms + 10, v)),
         }
     }
-    // runs shorter than MIN_PIECE_MS join a neighbour (leading ones fold forward)
     let mut kept: Vec<(u64, u64, usize)> = Vec::new();
-    for r in runs {
-        if r.1 - r.0 < MIN_PIECE_MS {
+    let keep_first = match runs.as_slice() {
+        [first, next, ..] => next.0.saturating_sub(first.0) >= MIN_PIECE_MS,
+        _ => false,
+    };
+    for (index, r) in runs.into_iter().enumerate() {
+        if r.1 - r.0 < MIN_PIECE_MS && (index != 0 || !keep_first) {
             if let Some(last) = kept.last_mut() {
                 last.1 = r.1;
             }

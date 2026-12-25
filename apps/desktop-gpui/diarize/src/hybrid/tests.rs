@@ -399,3 +399,24 @@ fn leading_short_voice_run_is_absorbed_instead_of_emitting_a_short_piece() {
     let single = voices(2_000, &[(0, 100, 1), (100, 1_500, 0)]);
     assert!(cut(&single, 0, 1_500).is_empty());
 }
+
+#[test]
+fn a_short_first_word_keeps_its_speaker_when_the_pause_makes_a_full_piece() {
+    for next in [300, 500] {
+        let tv = voices(1_500, &[(0, 200, 0), (next, 1_500, 1)]);
+        assert_eq!(
+            cut(&tv, 0, 1_500),
+            vec![(0, next, Some(0)), (next, 1_500, Some(1))]
+        );
+    }
+}
+
+#[test]
+fn discarded_speech_does_not_lengthen_the_next_short_voice() {
+    let blip = voices(1_500, &[(0, 200, 0), (200, 300, 1), (300, 1_500, 0)]);
+    let silence = voices(1_500, &[(290, 300, 1), (300, 1_500, 0)]);
+    let short = voices(1_500, &[(0, 200, 0), (290, 1_500, 1)]);
+    for tv in [blip, silence, short] {
+        assert!(cut(&tv, 0, 1_500).is_empty());
+    }
+}
