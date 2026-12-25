@@ -202,13 +202,26 @@ describe("retry button in the transcript tab", () => {
 		expect(retryButton()).toBeDefined();
 	});
 
-	it("makes the transcript anew when its file is gone", async () => {
+	it.each([
+		["gone", missing],
+		["empty", { success: true, content: "", message: "ok" }],
+		["blank", { success: true, content: " \n\n", message: "ok" }],
+	])("makes the transcript anew when its file is %s", async (_case, result) => {
 		serverStatus = "COMPLETE";
-		mocks.getTranscript.mockResolvedValue(missing);
+		mocks.getTranscript.mockResolvedValue(result);
 		await open("COMPLETE");
 		await clickRetry();
 		expect(retries).toBe(1);
 		expect(container.textContent).toContain("Transcribing audio");
+	});
+
+	it("keeps a finished transcript that has only its header", async () => {
+		await open("ERROR");
+		serverStatus = "COMPLETE";
+		mocks.getTranscript.mockResolvedValue({ ...loaded, content: "WEBVTT" });
+		await clickRetry();
+		expect(retries).toBe(0);
+		expect(retryButton()).toBeUndefined();
 	});
 
 	it.each<Status>(["ERROR", "NO_AUDIO", null])(

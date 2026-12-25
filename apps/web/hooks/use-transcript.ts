@@ -10,8 +10,9 @@ export const transcriptQueryOptions = (videoId: Video.VideoId) => ({
 	queryFn: async () => {
 		const result = await getTranscript(videoId);
 
-		if (result.success && result.content) {
-			return result.content;
+		if (result.success) {
+			if (result.content?.trim()) return result.content;
+			throw new Error(TRANSCRIPT_FILE_MISSING);
 		}
 		if (result.message === "Transcript is not ready yet") {
 			throw new Error("TRANSCRIPT_NOT_READY");

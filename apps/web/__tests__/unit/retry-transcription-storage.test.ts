@@ -61,6 +61,8 @@ import { Storage } from "../../../../packages/web-backend/src/Storage";
 import { StorageRepo } from "../../../../packages/web-backend/src/Storage/StorageRepo";
 
 const transcriptKey = "owner/video-1/transcription.vtt";
+const transcript =
+	"WEBVTT\n\n1\n00:00:00.000 --> 00:00:03.000\nTyped by the owner\n";
 
 const retry = () =>
 	POST(new Request("https://cap.test/retry", { method: "POST" }), {
@@ -171,8 +173,10 @@ describe.each([
 	});
 
 	it.each([
-		["the file is there", 200, "WEBVTT\n\n", "refused"],
-		["the file is there but empty", 200, "", "refused"],
+		["the file has a cue", 200, transcript, "refused"],
+		["the file has only its header", 200, "WEBVTT", "refused"],
+		["the file is empty", 200, "", "started"],
+		["the file has only blanks", 200, " \n\n", "started"],
 		["the file is missing", 404, s3Error("NoSuchKey"), "started"],
 		["the bucket is missing", 404, s3Error("NoSuchBucket"), "failed"],
 		["access is denied", 403, s3Error("AccessDenied"), "failed"],
@@ -241,9 +245,14 @@ describe("retrying a finished transcript in Google Drive", () => {
 		);
 	});
 
-	it("when the file is there", async () => {
-		download = () => new Response("WEBVTT\n\n");
+	it("when the file has a cue", async () => {
+		download = () => new Response(transcript);
 		await expectRetry("refused");
+	});
+
+	it("when the file is empty", async () => {
+		download = () => new Response("");
+		await expectRetry("started");
 	});
 
 	it("when no file was ever stored", async () => {

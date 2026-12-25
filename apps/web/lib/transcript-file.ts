@@ -4,7 +4,7 @@ import { Effect, Option } from "effect";
 import { runPromise } from "@/lib/server";
 import { decodeStorageVideo } from "@/lib/video-storage";
 
-/** False only when storage says the file is not there; any other storage error rejects. */
+/** False only when storage says the file is not there, or it is blank; any other storage error rejects. */
 export function transcriptFileExists(
 	video: typeof videos.$inferSelect,
 ): Promise<boolean> {
@@ -15,6 +15,6 @@ export function transcriptFileExists(
 		const transcript = yield* bucket.getObject(
 			`${video.ownerId}/${video.id}/transcription.vtt`,
 		);
-		return Option.isSome(transcript);
+		return Option.exists(transcript, (content) => content.trim() !== "");
 	}).pipe(runPromise);
 }
