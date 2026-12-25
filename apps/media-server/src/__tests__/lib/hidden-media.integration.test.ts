@@ -12,6 +12,7 @@ import {
 } from "../../lib/media-video";
 import type { TempFileHandle } from "../../lib/temp-files";
 import {
+	endWithoutLength,
 	ffmpeg,
 	readFilm,
 	TRIMMED,
@@ -232,6 +233,27 @@ describe("a source that is not trimmed", () => {
 		const { args = [], inputArgs = [] } = kinds[name] ?? {};
 		ffmpeg([...inputArgs, "-i", plain, ...args, "-y", at(name)]);
 		expect(await holdsHiddenMedia(at(name))).toBe(false);
+	});
+
+	test("is not mistaken for one when its last picture has no length", async () => {
+		const whole = at("whole-no-b-frames.mp4");
+		ffmpeg([
+			...["-i", plain, "-c:a", "copy", "-c:v", "libx264", "-bf", "0"],
+			...["-y", whole],
+		]);
+		endWithoutLength(whole, at("no-length.mp4"));
+		expect(await holdsHiddenMedia(at("no-length.mp4"))).toBe(false);
+		trimFilm(whole, at("one-picture-less.mp4"), [[0, 3.95]]);
+		expect(await holdsHiddenMedia(at("one-picture-less.mp4"))).toBe(true);
+	});
+
+	test("may hide two packets of sound at a low sample rate", async () => {
+		const whole = at("whole-16khz.mp4");
+		ffmpeg(["-i", plain, "-vn", "-ar", "16000", "-c:a", "aac", "-y", whole]);
+		trimFilm(whole, at("two-packets.mp4"), [[0.07, 4]]);
+		expect(await holdsHiddenMedia(at("two-packets.mp4"))).toBe(false);
+		trimFilm(whole, at("three-packets.mp4"), [[0.14, 4]]);
+		expect(await holdsHiddenMedia(at("three-packets.mp4"))).toBe(true);
 	});
 
 	test("keeps its length when it starts late", async () => {
