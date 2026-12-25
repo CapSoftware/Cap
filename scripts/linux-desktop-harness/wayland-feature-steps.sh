@@ -201,26 +201,29 @@ if want live-area; then
     settle
     reference "$shots-after.png"
     for phase in before after; do
-      verdict=$(python3 - "$shots-picker-$phase.png" "$shots-$phase.png" <<'PY'
+      verdict=$(python3 - "$shots-picker-$phase.png" "$shots-$phase.png" "$shots-before.png" <<'PY'
 import sys
 from PIL import Image
 
 picker = Image.open(sys.argv[1]).convert("RGB")
 desktop = Image.open(sys.argv[2]).convert("RGB").resize(picker.size)
-visible = dark = total = 0
+opening = Image.open(sys.argv[3]).convert("RGB").resize(picker.size)
+visible = still = dark = total = 0
 for x in range(0, picker.width, 13):
     for y in range(64, picker.height, 17):
         r, g, _ = desktop.getpixel((x, y))
+        or_, og, _ = opening.getpixel((x, y))
         if abs(r - g) < 64:
             continue
         pixel = picker.getpixel((x, y))
         # Dimming preserves which channel is brighter. The wallpaper swap reverses it.
         visible += (pixel[0] - pixel[1]) * (r - g) > 0 and abs(pixel[0] - pixel[1]) > 12
+        still += (pixel[0] - pixel[1]) * (or_ - og) > 0 and abs(pixel[0] - pixel[1]) > 12
         dark += max(pixel) <= 12
         total += 1
 if total < 100:
     sys.exit("too few distinct wallpaper samples")
-print("live" if visible / total > 0.8 else "black" if dark / total > 0.8 else "mismatch")
+print("live" if visible / total > 0.8 else "still" if still / total > 0.8 else "black" if dark / total > 0.8 else "mismatch")
 PY
 )
       result "live_area_picker_$phase" "${verdict:-no-sample}"

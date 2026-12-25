@@ -115,6 +115,7 @@ pub struct RecordingBaseInputs {
     pub cursor_mode: CursorCaptureMode,
     pub capture_system_audio: bool,
     pub mic_feed: Option<Arc<MicrophoneFeedLock>>,
+    pub stereo_mic: bool,
     pub camera_feed: Option<Arc<CameraFeedLock>>,
     #[cfg(target_os = "macos")]
     pub shareable_content: Option<SendableShareableContent>,

@@ -12,7 +12,7 @@ use std::{
     collections::{HashSet, VecDeque},
     num::NonZeroUsize,
     sync::{
-        Arc, RwLock,
+        Arc, RwLock, Weak,
         atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
         mpsc as std_mpsc,
     },
@@ -44,9 +44,6 @@ const MAX_PREFETCH_BUFFER_BYTES: usize = 128 * 1024 * 1024;
 const BOOSTED_PREFETCH_BUFFER_BYTES: usize = 192 * 1024 * 1024;
 const BOOST_CLEAN_WINDOW: Duration = Duration::from_secs(6);
 const CUT_PREWARM_LEAD_SECS: f64 = 1.0;
-const SAME_CLIP_CUT_BOOST_LEAD_SECS: f64 = 0.75;
-const SAME_CLIP_JUMP_FORWARD_THRESHOLD_SECS: f64 = 0.5;
-const SAME_CLIP_JUMP_BACKWARD_THRESHOLD_SECS: f64 = 0.05;
 const PARALLEL_DECODE_TASKS: usize = 4;
 const INITIAL_PARALLEL_DECODE_TASKS: usize = 4;
 const FRAME_CACHE_SIZE: usize = 4;
@@ -73,15 +70,36 @@ fn clip_audio_changed(previous: &ProjectConfiguration, next: &ProjectConfigurati
             offsets.system_audio,
         )
     };
+    fn music_settings(
+        clip: &cap_project::AudioTrackSegment,
+    ) -> (&str, bool, f64, f64, f64, f32, f64, f64) {
+        (
+            &clip.path,
+            clip.enabled,
+            clip.start,
+            clip.end,
+            clip.trim_start,
+            clip.volume_db,
+            clip.fade_in,
+            clip.fade_out,
+        )
+    }
     match (&previous.timeline, &next.timeline) {
-        (Some(previous_timeline), Some(next_timeline)) => !previous_timeline
-            .segments
-            .iter()
-            .map(|segment| settings(previous, segment))
-            .eq(next_timeline
-                .segments
+        (Some(previous_timeline), Some(next_timeline)) => {
+            !previous_timeline
+                .audio_segments
                 .iter()
-                .map(|segment| settings(next, segment))),
+                .map(music_settings)
+                .eq(next_timeline.audio_segments.iter().map(music_settings))
+                || !previous_timeline
+                    .segments
+                    .iter()
+                    .map(|segment| settings(previous, segment))
+                    .eq(next_timeline
+                        .segments
+                        .iter()
+                        .map(|segment| settings(next, segment)))
+        }
         (None, None) => false,
         _ => true,
     }
@@ -108,6 +126,19 @@ impl BuiltAudio {
     fn rebuilt_from(&mut self, project: &ProjectConfiguration) {
         self.project = Arc::new(project.clone());
         self.sounds_stale = false;
+    }
+
+    fn poll_music(
+        &mut self,
+        rebuild: &mut BackgroundRebuild<u64, crate::audio::MusicTracks>,
+        start: impl FnOnce(&u64, std_mpsc::Sender<crate::audio::MusicTracks>),
+    ) -> Option<crate::audio::MusicTracks> {
+        let tracks = rebuild.poll(start)?;
+        if rebuild.is_pending() {
+            return None;
+        }
+        self.sounds_stale = true;
+        Some(tracks)
     }
 
     fn changed_by(&mut self, next: &Arc<ProjectConfiguration>) -> bool {
@@ -305,6 +336,10 @@ impl<K: PartialEq, T> BackgroundRebuild<K, T> {
             wanted: None,
             in_flight: None,
         }
+    }
+
+    fn is_pending(&self) -> bool {
+        self.wanted.is_some() || self.in_flight.is_some()
     }
 
     /// Asks for `key`, replacing any key still waiting for its turn.
@@ -570,22 +605,12 @@ fn boosted_prefetch_frame_limit(frame_bytes: usize) -> usize {
         .clamp(base, MAX_PREFETCH_BUFFER_SIZE)
 }
 
-fn effective_prefetch_limit(
-    frame_bytes: usize,
-    boosted: bool,
-    approaching_same_clip_cut: bool,
-) -> usize {
-    if boosted || approaching_same_clip_cut {
+fn effective_prefetch_limit(frame_bytes: usize, boosted: bool) -> usize {
+    if boosted {
         boosted_prefetch_frame_limit(frame_bytes)
     } else {
         prefetch_frame_limit(frame_bytes)
     }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum UpcomingCutKind {
-    CrossClip,
-    SameClipJump,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -594,7 +619,6 @@ struct UpcomingCut {
     to_segment_index: usize,
     to_clip: u32,
     to_source_time: f64,
-    kind: UpcomingCutKind,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -670,13 +694,8 @@ fn next_seeking_cut(
             next_mapping = timeline.get_frame_mapping(next_probe)?;
         }
 
-        let outgoing_end = if in_hold {
-            current.source_time
-        } else {
-            current.segment.end
-        };
-        let (next, outgoing_end_source_time) = match next_mapping {
-            TimelineFrameMapping::Single { source, .. } => (source, outgoing_end),
+        let next = match next_mapping {
+            TimelineFrameMapping::Single { source, .. } => source,
             TimelineFrameMapping::Hold {
                 source,
                 output_end: hold_end,
@@ -688,11 +707,9 @@ fn next_seeking_cut(
                     probe_time = hold_end;
                     continue;
                 }
-                (source, outgoing_end)
+                source
             }
-            TimelineFrameMapping::Transition {
-                incoming, outgoing, ..
-            } => (incoming, outgoing.source_time),
+            TimelineFrameMapping::Transition { incoming, .. } => incoming,
         };
 
         if next.segment_index == current.segment_index {
@@ -712,21 +729,6 @@ fn next_seeking_cut(
                 to_segment_index: next.segment_index,
                 to_clip,
                 to_source_time: next.source_time,
-                kind: UpcomingCutKind::CrossClip,
-            });
-        }
-
-        let delta = next.source_time - outgoing_end_source_time;
-        if !(-SAME_CLIP_JUMP_BACKWARD_THRESHOLD_SECS..=SAME_CLIP_JUMP_FORWARD_THRESHOLD_SECS)
-            .contains(&delta)
-        {
-            let timeline_frame = (output_end * f64::from(fps)).ceil().max(0.0) as u32;
-            return Some(UpcomingCut {
-                timeline_frame,
-                to_segment_index: next.segment_index,
-                to_clip,
-                to_source_time: next.source_time,
-                kind: UpcomingCutKind::SameClipJump,
             });
         }
 
@@ -753,13 +755,12 @@ fn refresh_prefetch_limit(
     limit: &AtomicUsize,
     largest_frame_bytes: usize,
     boost_until: Option<Instant>,
-    approaching_same_clip_cut: bool,
 ) -> usize {
     if largest_frame_bytes == 0 {
         return limit.load(Ordering::Relaxed);
     }
     let boosted = boost_until.is_some_and(|until| Instant::now() < until);
-    let value = effective_prefetch_limit(largest_frame_bytes, boosted, approaching_same_clip_cut);
+    let value = effective_prefetch_limit(largest_frame_bytes, boosted);
     limit.store(value, Ordering::Relaxed);
     value
 }
@@ -998,8 +999,15 @@ impl Playback {
         resolution_base: XY<u32>,
         adoption: crate::PreparingPlaybackAdoption,
     ) -> Result<PlaybackHandle, PlaybackStartError> {
-        self.start_inner(fps, resolution_base, None, Some(adoption), true)
-            .await
+        self.start_inner(
+            fps,
+            resolution_base,
+            None,
+            Some(adoption),
+            true,
+            Weak::new(),
+        )
+        .await
     }
 
     pub async fn start_with_diagnostics(
@@ -1008,7 +1016,7 @@ impl Playback {
         resolution_base: XY<u32>,
         resource: Option<u64>,
     ) -> Result<PlaybackHandle, PlaybackStartError> {
-        self.start_inner(fps, resolution_base, resource, None, true)
+        self.start_inner(fps, resolution_base, resource, None, true, Weak::new())
             .await
     }
 
@@ -1019,6 +1027,7 @@ impl Playback {
         resource: Option<u64>,
         adopted: Option<crate::PreparingPlaybackAdoption>,
         audio_enabled: bool,
+        editor: Weak<crate::EditorInstance>,
     ) -> Result<PlaybackHandle, PlaybackStartError> {
         let start_call = Instant::now();
         let mut diagnostic = Operation::start(
@@ -1144,7 +1153,6 @@ impl Playback {
                             fps,
                             CUT_PREWARM_LEAD_SECS * speed_scale,
                         )
-                        .filter(|cut| cut.kind == UpcomingCutKind::CrossClip)
                         .is_some_and(|cut| {
                             prewarm_key(seek_generation, cut, &cached_project) == prev_key
                         });
@@ -1253,7 +1261,6 @@ impl Playback {
                         fps,
                         CUT_PREWARM_LEAD_SECS * speed.as_f64().max(1.0),
                     )
-                    && cut.kind == UpcomingCutKind::CrossClip
                     && next_prefetch_frame < cut.timeline_frame
                 {
                     let key = prewarm_key(seek_generation, cut, &cached_project);
@@ -1421,47 +1428,67 @@ impl Playback {
             }
         });
 
-        // Resolve the background audio decodes before entering the sync
-        // playback thread. This only waits when playback starts before the
-        // decode kicked off at editor open has finished.
         diagnostic.stage("waiting_for_audio_decode");
         let audio_wait_start = Instant::now();
-        let audio_segments = if audio_enabled {
-            get_audio_segments(&self.segment_medias).await
-        } else {
-            Vec::new()
-        };
         // The project the sounds are built from, to catch an edit made while
         // the video warms up.
         let sounds_project = Arc::new(self.project.borrow().clone());
-        let input_sounds = if audio_enabled {
-            let project = sounds_project.clone();
-            let segment_medias = self.segment_medias.clone();
-            tokio::task::spawn_blocking(move || {
-                InputSounds::for_segments(&project, &segment_medias)
-            })
-            .await
-            .ok()
-            .flatten()
-        } else {
-            None
-        };
-        if let Some(telemetry) = &self.telemetry {
-            telemetry.emit(PlaybackTelemetryEvent::AudioSegmentsResolved {
-                elapsed: audio_wait_start.elapsed(),
+        // A play pressed while the tracks are still decoding must not hold the
+        // editor's state lock or the caller's transport for the whole decode
+        // (CapSoftware/Cap#5909): that wait moves onto the playback thread,
+        // where a stop can cancel it.
+        let decode_pending = audio_enabled
+            && self.segment_medias.iter().any(|segment| {
+                [&segment.audio, &segment.system_audio]
+                    .into_iter()
+                    .any(|track| {
+                        let progress = track.progress();
+                        !progress.complete && progress.error.is_none()
+                    })
             });
-        }
-        let has_extra_audio = audio_enabled && (!self.music.is_empty() || input_sounds.is_some());
-        // Restarts an idle-paused output stream while the video warms up, so
-        // the play request after warmup finds it already running.
-        if adopted.is_none() && has_playback_audio(&audio_segments, has_extra_audio) {
+        let resolve_audio = audio_enabled.then(|| {
+            tokio_util::task::AbortOnDropHandle::new(tokio::spawn(resolve_playback_audio(
+                self.segment_medias.clone(),
+                sounds_project.clone(),
+            )))
+        });
+        let mut pending_audio = None;
+        let resolved_audio = match resolve_audio {
+            None => Some(ResolvedPlaybackAudio::default()),
+            Some(task) if decode_pending => {
+                pending_audio = Some(task);
+                None
+            }
+            Some(task) => Some(match task.await {
+                Ok(resolved) => resolved,
+                Err(error) if error.is_panic() => std::panic::resume_unwind(error.into_panic()),
+                Err(error) => {
+                    warn!(%error, "Resolving playback audio was cancelled");
+                    ResolvedPlaybackAudio::default()
+                }
+            }),
+        };
+        if let Some(resolved) = &resolved_audio {
+            if let Some(telemetry) = &self.telemetry {
+                telemetry.emit(PlaybackTelemetryEvent::AudioSegmentsResolved {
+                    elapsed: audio_wait_start.elapsed(),
+                });
+            }
+            diagnostic.field(Field::number(
+                "audio_decode_wait_ms",
+                audio_wait_start.elapsed().as_millis() as u64,
+            ));
+            let has_extra_audio =
+                audio_enabled && (!self.music.is_empty() || resolved.input_sounds.is_some());
+            // Restarts an idle-paused output stream while the video warms up,
+            // so the play request after warmup finds it already running.
+            if adopted.is_none() && has_playback_audio(&resolved.segments, has_extra_audio) {
+                self.audio_output.prewarm();
+            }
+        } else if adopted.is_none() {
             self.audio_output.prewarm();
         }
 
-        diagnostic.field(Field::number(
-            "audio_decode_wait_ms",
-            audio_wait_start.elapsed().as_millis() as u64,
-        ));
         diagnostic.stage("preparing_playback");
         let playback_body = move || {
             let mut adopted_guard = AdoptedPlaybackGuard(adopted);
@@ -1514,121 +1541,189 @@ impl Playback {
             let mut boost_until: Option<Instant> = None;
             let mut starvation_skips = 0u64;
 
-            while !*stop_rx.borrow() {
-                if adopted
-                    .as_ref()
-                    .is_some_and(|adoption| adoption.invalidated())
-                {
-                    let _ = stop_tx.send(true);
-                    break;
-                }
-                if let Some(snapshot) = adopted.as_ref().and_then(|adoption| adoption.snapshot()) {
-                    let target = crate::preparing_handoff::presentation_frame(&snapshot, fps);
-                    if target > frame_number {
-                        frame_number = target;
-                        prefetch_buffer.retain(|frame| frame.frame_number >= target);
-                        let _ = frame_request_tx.send((seek_generation, target));
-                        let _ = playback_position_tx.send(target);
+            let mut ready_audio = resolved_audio;
+            let mut post_warmup_wait = Duration::ZERO;
+            let resolved_audio = loop {
+                // Adopted playback follows the preparing preview's live
+                // position, so it waits for its audio before warm-up and warms
+                // up at wherever that preview is by then.
+                let waits_before_warmup =
+                    adopted.is_some() && ready_audio.is_none() && pending_audio.is_some();
+                if !waits_before_warmup {
+                    while !*stop_rx.borrow() {
+                        if adopted
+                            .as_ref()
+                            .is_some_and(|adoption| adoption.invalidated())
+                        {
+                            let _ = stop_tx.send(true);
+                            break;
+                        }
+                        if let Some(snapshot) =
+                            adopted.as_ref().and_then(|adoption| adoption.snapshot())
+                        {
+                            let target =
+                                crate::preparing_handoff::presentation_frame(&snapshot, fps);
+                            if target > frame_number {
+                                frame_number = target;
+                                prefetch_buffer.retain(|frame| frame.frame_number >= target);
+                                let _ = frame_request_tx.send((seek_generation, target));
+                                let _ = playback_position_tx.send(target);
+                            }
+                        }
+                        refresh_prefetch_limit(
+                            &prefetch_frame_limit,
+                            largest_prefetched_frame_bytes,
+                            boost_until,
+                        );
+
+                        if adopted.is_none() && seek_rx.has_changed().unwrap_or(false) {
+                            (seek_generation, frame_number) = *seek_rx.borrow_and_update();
+                            prefetch_buffer.clear();
+                            first_frame_time = None;
+                            warmup_start = Instant::now();
+                            let _ = frame_request_tx.send((seek_generation, frame_number));
+                            let _ = playback_position_tx.send(frame_number);
+                            event_tx.send(PlaybackEvent::Frame(frame_number)).ok();
+                        }
+
+                        let should_start = if let Some(first_time) = first_frame_time {
+                            prefetch_buffer
+                                .iter()
+                                .any(|p| p.frame_number == frame_number)
+                                || prefetch_buffer.len()
+                                    >= warmup_target_frames
+                                        .min(prefetch_frame_limit.load(Ordering::Relaxed))
+                                || first_time.elapsed() > warmup_after_first_timeout
+                        } else {
+                            false
+                        };
+
+                        if should_start {
+                            break;
+                        }
+
+                        if first_frame_time.is_none()
+                            && warmup_start.elapsed() > warmup_no_frames_timeout
+                        {
+                            warn!(
+                                "Playback warmup timed out waiting for first frame after {:?}",
+                                warmup_start.elapsed()
+                            );
+                            // Without the stop signal the prefetch producer task keeps
+                            // decoding forever after an aborted warmup.
+                            stop_tx.send(true).ok();
+                            let _ = event_tx.send(PlaybackEvent::Stop);
+                            return;
+                        }
+
+                        match receive_prefetched_frame(
+                            &prefetch_rx,
+                            seek_generation,
+                            Duration::from_millis(50),
+                        ) {
+                            Ok(prefetched) => {
+                                if prefetched.frame_number >= frame_number {
+                                    observe_prefetched_frame(
+                                        &prefetched,
+                                        &mut largest_prefetched_frame_bytes,
+                                    );
+                                    prefetch_buffer.push_back(prefetched);
+                                    if first_frame_time.is_none() {
+                                        first_frame_time = Some(Instant::now());
+                                    }
+                                }
+                                while prefetch_buffer.len()
+                                    < warmup_target_frames
+                                        .min(prefetch_frame_limit.load(Ordering::Relaxed))
+                                {
+                                    match receive_prefetched_frame(
+                                        &prefetch_rx,
+                                        seek_generation,
+                                        Duration::ZERO,
+                                    ) {
+                                        Ok(p) => {
+                                            if p.frame_number >= frame_number {
+                                                observe_prefetched_frame(
+                                                    &p,
+                                                    &mut largest_prefetched_frame_bytes,
+                                                );
+                                                prefetch_buffer.push_back(p);
+                                            }
+                                        }
+                                        Err(_) => break,
+                                    }
+                                }
+                            }
+                            Err(std_mpsc::RecvTimeoutError::Timeout) => {}
+                            Err(std_mpsc::RecvTimeoutError::Disconnected) => break,
+                        }
+                    }
+                    if let Some(resolved) = ready_audio.take() {
+                        break resolved;
                     }
                 }
-                let warmup_speed = if adopted.is_some() {
-                    1.0
-                } else {
-                    self.preview_speed.get().as_f64().max(1.0)
+                let Some(task) = pending_audio.as_mut() else {
+                    break ResolvedPlaybackAudio::default();
                 };
-                let approaching_same_clip_cut = next_seeking_cut(
-                    &self.project.borrow(),
-                    frame_number as f64 / fps_f64,
-                    fps,
-                    SAME_CLIP_CUT_BOOST_LEAD_SECS * warmup_speed,
-                )
-                .is_some_and(|cut| cut.kind == UpcomingCutKind::SameClipJump);
-                refresh_prefetch_limit(
-                    &prefetch_frame_limit,
-                    largest_prefetched_frame_bytes,
-                    boost_until,
-                    approaching_same_clip_cut,
-                );
-
-                if adopted.is_none() && seek_rx.has_changed().unwrap_or(false) {
-                    (seek_generation, frame_number) = *seek_rx.borrow_and_update();
-                    prefetch_buffer.clear();
-                    first_frame_time = None;
-                    warmup_start = Instant::now();
-                    let _ = frame_request_tx.send((seek_generation, frame_number));
-                    let _ = playback_position_tx.send(frame_number);
-                    event_tx.send(PlaybackEvent::Frame(frame_number)).ok();
-                }
-
-                let should_start = if let Some(first_time) = first_frame_time {
-                    prefetch_buffer
-                        .iter()
-                        .any(|p| p.frame_number == frame_number)
-                        || prefetch_buffer.len()
-                            >= warmup_target_frames
-                                .min(prefetch_frame_limit.load(Ordering::Relaxed))
-                        || first_time.elapsed() > warmup_after_first_timeout
-                } else {
-                    false
-                };
-
-                if should_start {
-                    break;
-                }
-
-                if first_frame_time.is_none() && warmup_start.elapsed() > warmup_no_frames_timeout {
-                    warn!(
-                        "Playback warmup timed out waiting for first frame after {:?}",
-                        warmup_start.elapsed()
-                    );
-                    // Without the stop signal the prefetch producer task keeps
-                    // decoding forever after an aborted warmup.
-                    stop_tx.send(true).ok();
+                if *stop_rx.borrow() {
+                    diagnostic.stage("stopped_before_audio_was_ready");
+                    diagnostic.finish(true);
                     let _ = event_tx.send(PlaybackEvent::Stop);
                     return;
                 }
-
-                match receive_prefetched_frame(
-                    &prefetch_rx,
-                    seek_generation,
-                    Duration::from_millis(50),
-                ) {
-                    Ok(prefetched) => {
-                        if prefetched.frame_number >= frame_number {
-                            observe_prefetched_frame(
-                                &prefetched,
-                                &mut largest_prefetched_frame_bytes,
-                            );
-                            prefetch_buffer.push_back(prefetched);
-                            if first_frame_time.is_none() {
-                                first_frame_time = Some(Instant::now());
-                            }
-                        }
-                        while prefetch_buffer.len()
-                            < warmup_target_frames.min(prefetch_frame_limit.load(Ordering::Relaxed))
-                        {
-                            match receive_prefetched_frame(
-                                &prefetch_rx,
-                                seek_generation,
-                                Duration::ZERO,
-                            ) {
-                                Ok(p) => {
-                                    if p.frame_number >= frame_number {
-                                        observe_prefetched_frame(
-                                            &p,
-                                            &mut largest_prefetched_frame_bytes,
-                                        );
-                                        prefetch_buffer.push_back(p);
-                                    }
-                                }
-                                Err(_) => break,
-                            }
-                        }
-                    }
-                    Err(std_mpsc::RecvTimeoutError::Timeout) => {}
-                    Err(std_mpsc::RecvTimeoutError::Disconnected) => break,
+                diagnostic.stage("waiting_for_audio_decode");
+                let wait_started = Instant::now();
+                if let Some(telemetry) = &self.telemetry {
+                    telemetry.emit(PlaybackTelemetryEvent::WaitingForRecordedAudio {
+                        elapsed: audio_wait_start.elapsed(),
+                    });
                 }
-            }
+                match wait_for_recorded_audio(&runtime, &stop_rx, &seek_rx, adopted.is_none(), task)
+                {
+                    AudioWait::Stopped => {
+                        diagnostic.stage("stopped_waiting_for_audio");
+                        diagnostic.finish(true);
+                        let _ = event_tx.send(PlaybackEvent::Stop);
+                        return;
+                    }
+                    AudioWait::Seeked => continue,
+                    AudioWait::Ready(Err(error)) => {
+                        warn!(%error, "Resolving playback audio failed");
+                        diagnostic.stage("audio_decode_failed");
+                        diagnostic.finish(false);
+                        stop_tx.send(true).ok();
+                        let _ = event_tx.send(PlaybackEvent::Stop);
+                        return;
+                    }
+                    AudioWait::Ready(Ok(resolved)) => {
+                        pending_audio = None;
+                        if let Some(telemetry) = &self.telemetry {
+                            telemetry.emit(PlaybackTelemetryEvent::AudioSegmentsResolved {
+                                elapsed: audio_wait_start.elapsed(),
+                            });
+                        }
+                        diagnostic.field(Field::number(
+                            "audio_decode_wait_ms",
+                            audio_wait_start.elapsed().as_millis() as u64,
+                        ));
+                        if waits_before_warmup {
+                            ready_audio = Some(resolved);
+                            warmup_start = Instant::now();
+                            first_frame_time = None;
+                            diagnostic.stage("preparing_playback");
+                            continue;
+                        }
+                        post_warmup_wait = wait_started.elapsed();
+                        break resolved;
+                    }
+                }
+            };
+            let ResolvedPlaybackAudio {
+                segments: audio_segments,
+                input_sounds,
+            } = resolved_audio;
+            let has_extra_audio =
+                audio_enabled && (!self.music.is_empty() || input_sounds.is_some());
 
             prefetch_buffer
                 .make_contiguous()
@@ -1726,6 +1821,15 @@ impl Playback {
             // Once playback runs, a cursor change is rebuilt off this thread
             // and swapped in when it is ready, so frames keep coming.
             let mut cursor_rebuild = BackgroundRebuild::new();
+            let mut music_rebuild = BackgroundRebuild::new();
+            let mut music_revision = 0u64;
+            let refresh_music = audio_enabled && editor.strong_count() > 0;
+            if refresh_music
+                && crate::music_track_ranges(&sounds_project)
+                    != crate::music_track_ranges(&cached_project)
+            {
+                music_rebuild.request(music_revision);
+            }
             let cursor_timeline_sources = || -> CursorTimelineSources {
                 self.segment_medias
                     .iter()
@@ -1881,7 +1985,7 @@ impl Playback {
 
             if let Some(telemetry) = &self.telemetry {
                 telemetry.emit(PlaybackTelemetryEvent::WarmupComplete {
-                    elapsed: warmup_start.elapsed(),
+                    elapsed: warmup_start.elapsed().saturating_sub(post_warmup_wait),
                     buffered_frames: prefetch_buffer.len(),
                     target_frames: warmup_target_frames,
                     start_frame_number: playback_start_frame,
@@ -1898,7 +2002,10 @@ impl Playback {
             // video clock starts when that sample reaches the device.
             diagnostic.field(Field::number(
                 "warmup_ms",
-                warmup_start.elapsed().as_millis() as u64,
+                warmup_start
+                    .elapsed()
+                    .saturating_sub(post_warmup_wait)
+                    .as_millis() as u64,
             ));
             diagnostic.stage("initializing_audio_output");
             let audio_spawn_start = Instant::now();
@@ -2027,18 +2134,10 @@ impl Playback {
                     frame_number = target;
                     let _ = playback_position_tx.send(target);
                 }
-                let approaching_same_clip_cut = next_seeking_cut(
-                    &cached_project,
-                    frame_number as f64 / fps_f64,
-                    fps,
-                    SAME_CLIP_CUT_BOOST_LEAD_SECS * speed.as_f64().max(1.0),
-                )
-                .is_some_and(|cut| cut.kind == UpcomingCutKind::SameClipJump);
                 let limit_now = refresh_prefetch_limit(
                     &prefetch_frame_limit,
                     largest_prefetched_frame_bytes,
                     boost_until,
-                    approaching_same_clip_cut,
                 );
 
                 if adopted.is_none() && seek_rx.has_changed().unwrap_or(false) {
@@ -2074,9 +2173,28 @@ impl Playback {
                     continue;
                 }
 
+                if let Some(music) = built_audio.poll_music(&mut music_rebuild, |_, done| {
+                    if let Some(editor) = editor.upgrade() {
+                        let project = Arc::clone(&cached_project);
+                        runtime.spawn(async move {
+                            let tracks = editor.load_music_tracks_for((*project).clone()).await;
+                            let _ = done.send(tracks);
+                        });
+                    }
+                }) {
+                    self.music = music;
+                }
+
                 if self.project.has_changed().unwrap_or(false) || built_audio.sounds_stale {
                     let next_project = Arc::new(self.project.borrow_and_update().clone());
                     let audio_changed = built_audio.changed_by(&next_project);
+                    if refresh_music
+                        && crate::music_track_ranges(&cached_project)
+                            != crate::music_track_ranges(&next_project)
+                    {
+                        music_revision += 1;
+                        music_rebuild.request(music_revision);
+                    }
                     let cursor_changed = cursor_timeline_settings(&cached_project.cursor)
                         != cursor_timeline_settings(&next_project.cursor);
                     let zoom_changed = !ZoomTransformTimeline::project_inputs_match(
@@ -2742,6 +2860,55 @@ impl Playback {
     }
 }
 
+enum AudioWait {
+    Stopped,
+    Seeked,
+    Ready(Result<ResolvedPlaybackAudio, tokio::task::JoinError>),
+}
+
+fn wait_for_recorded_audio(
+    runtime: &tokio::runtime::Handle,
+    stop: &watch::Receiver<bool>,
+    seek: &watch::Receiver<(u64, u32)>,
+    follows_seeks: bool,
+    task: &mut tokio_util::task::AbortOnDropHandle<ResolvedPlaybackAudio>,
+) -> AudioWait {
+    if *stop.borrow() {
+        return AudioWait::Stopped;
+    }
+    let mut stopped = stop.clone();
+    let mut seeked = seek.clone();
+    runtime.block_on(async {
+        tokio::select! {
+            biased;
+            _ = stopped.changed() => AudioWait::Stopped,
+            Ok(()) = seeked.changed(), if follows_seeks => AudioWait::Seeked,
+            resolved = task => AudioWait::Ready(resolved),
+        }
+    })
+}
+
+#[derive(Default)]
+struct ResolvedPlaybackAudio {
+    segments: Vec<crate::audio::AudioSegment>,
+    input_sounds: Option<Arc<InputSounds>>,
+}
+
+async fn resolve_playback_audio(
+    segment_medias: Arc<Vec<SegmentMedia>>,
+    project: Arc<ProjectConfiguration>,
+) -> ResolvedPlaybackAudio {
+    let sound_medias = Arc::clone(&segment_medias);
+    let (segments, input_sounds) = tokio::join!(
+        get_audio_segments(&segment_medias),
+        tokio::task::spawn_blocking(move || InputSounds::for_segments(&project, &sound_medias)),
+    );
+    ResolvedPlaybackAudio {
+        segments,
+        input_sounds: input_sounds.ok().flatten(),
+    }
+}
+
 async fn wait_for_audio<T>(
     stop: &mut watch::Receiver<bool>,
     seek: &watch::Receiver<(u64, u32)>,
@@ -2925,12 +3092,14 @@ mod tests {
         // built next. The one in between never is.
         builds.borrow()[0].send("one").unwrap();
         assert_eq!(rebuild.poll(start), Some("one"));
+        assert!(rebuild.is_pending());
         assert_eq!(*started.borrow(), [1, 3]);
         // Asking again for the value being built queues nothing.
         rebuild.request(4);
         rebuild.request(3);
         builds.borrow()[1].send("three").unwrap();
         assert_eq!(rebuild.poll(start), Some("three"));
+        assert!(!rebuild.is_pending());
         assert_eq!(rebuild.poll(start), None);
 
         // A build that died is forgotten, and the next request starts.
@@ -3185,6 +3354,56 @@ mod tests {
         });
         project.cursor.click_sounds = false;
         project
+    }
+
+    #[test]
+    fn audio_edits_apply_while_music_loads_and_refresh_once_more_when_ready() {
+        let mut project = silent_input_project();
+        let mut built = BuiltAudio {
+            project: Arc::new(project.clone()),
+            sounds_stale: false,
+        };
+        let mut rebuild = BackgroundRebuild::new();
+        rebuild.request(1);
+        let mut pending = None;
+        assert!(
+            built
+                .poll_music(&mut rebuild, |_, done| pending = Some(done))
+                .is_none()
+        );
+        project.audio.mute = true;
+        assert!(built.changed_by(&Arc::new(project.clone())));
+        project.timeline.as_mut().unwrap().segments[0].volume = Some(0.5);
+        assert!(built.changed_by(&Arc::new(project.clone())));
+        project.timeline.as_mut().unwrap().segments[0].end = 1.5;
+        let live = Arc::new(project);
+        assert!(built.changed_by(&live));
+        assert!(!built.changed_by(&live));
+
+        pending.unwrap().send(Default::default()).unwrap();
+        assert!(
+            built
+                .poll_music(&mut rebuild, |_, _| unreachable!())
+                .is_some()
+        );
+        assert!(built.changed_by(&live));
+        assert!(!built.changed_by(&live));
+    }
+
+    #[test]
+    fn music_mix_edits_refresh_audio_without_changing_decode_ranges() {
+        let mut before = silent_input_project();
+        before.timeline.as_mut().unwrap().audio_segments.push(
+            serde_json::from_value(serde_json::json!({"path":"music", "start":0, "end":1}))
+                .unwrap(),
+        );
+        let mut after = before.clone();
+        after.timeline.as_mut().unwrap().audio_segments[0].volume_db = -6.;
+        assert_eq!(
+            crate::music_track_ranges(&before),
+            crate::music_track_ranges(&after)
+        );
+        assert!(clip_audio_changed(&before, &after));
     }
 
     #[test]
@@ -3618,7 +3837,7 @@ mod tests {
     }
 
     #[test]
-    fn next_seeking_cut_classifies_cross_clip_jump_and_contiguous_splits() {
+    fn next_seeking_cut_skips_jumps_and_splits_within_a_clip() {
         let cross_clip = project_with_segments(
             vec![
                 timeline_segment(0, 0.0, 5.0),
@@ -3628,7 +3847,6 @@ mod tests {
         );
         assert!(next_seeking_cut(&cross_clip, 2.0, 60, 2.0).is_none());
         let cut = next_seeking_cut(&cross_clip, 3.5, 60, 2.0).expect("cut within lead window");
-        assert_eq!(cut.kind, UpcomingCutKind::CrossClip);
         assert_eq!(cut.to_clip, 1);
         assert_eq!(cut.timeline_frame, 300);
         assert!((cut.to_source_time - 19.5).abs() < 1e-6);
@@ -3641,15 +3859,8 @@ mod tests {
             ],
             Vec::new(),
         );
-        let forward = next_seeking_cut(&same_clip_jump, 1.0, 60, 1.5).expect("forward jump");
-        assert_eq!(forward.kind, UpcomingCutKind::SameClipJump);
-        assert_eq!(forward.to_clip, 0);
-        assert_eq!(forward.timeline_frame, 120);
-
-        let backward = next_seeking_cut(&same_clip_jump, 3.0, 60, 1.5).expect("backward jump");
-        assert_eq!(backward.kind, UpcomingCutKind::SameClipJump);
-        assert_eq!(backward.to_segment_index, 2);
-        assert!((backward.to_source_time - 9.5).abs() < 1e-6);
+        assert!(next_seeking_cut(&same_clip_jump, 1.0, 60, 1.5).is_none());
+        assert!(next_seeking_cut(&same_clip_jump, 3.0, 60, 1.5).is_none());
 
         let contiguous = project_with_segments(
             vec![timeline_segment(0, 0.0, 2.0), timeline_segment(0, 2.0, 4.0)],
@@ -3658,30 +3869,28 @@ mod tests {
         assert!(next_seeking_cut(&contiguous, 1.5, 60, 2.0).is_none());
         assert!(next_seeking_cut(&contiguous, 3.5, 60, 2.0).is_none());
 
-        let split_before_jump = project_with_segments(
+        let split_before_cut = project_with_segments(
             vec![
                 timeline_segment(0, 0.0, 2.0),
                 timeline_segment(0, 2.0, 2.4),
-                timeline_segment(0, 15.0, 18.0),
+                timeline_segment(1, 15.0, 18.0),
             ],
             Vec::new(),
         );
-        let walked = next_seeking_cut(&split_before_jump, 1.5, 60, 1.5)
-            .expect("should walk past short contiguous split to upcoming jump");
-        assert_eq!(walked.kind, UpcomingCutKind::SameClipJump);
+        let walked = next_seeking_cut(&split_before_cut, 1.5, 60, 1.5)
+            .expect("should walk past short contiguous split to upcoming clip");
         assert_eq!(walked.to_segment_index, 2);
         assert_eq!(walked.timeline_frame, 144);
 
         let mut fast_segment = timeline_segment(0, 0.0, 6.0);
         fast_segment.timescale = 2.0;
         let scaled = project_with_segments(
-            vec![fast_segment, timeline_segment(0, 18.0, 21.0)],
+            vec![fast_segment, timeline_segment(1, 18.0, 21.0)],
             Vec::new(),
         );
         assert!(next_seeking_cut(&scaled, 1.0, 60, 1.5).is_none());
         let scaled_cut =
             next_seeking_cut(&scaled, 2.0, 60, 1.5).expect("scaled segment ends at 3.0s output");
-        assert_eq!(scaled_cut.kind, UpcomingCutKind::SameClipJump);
         assert_eq!(scaled_cut.timeline_frame, 180);
     }
 
@@ -3700,7 +3909,6 @@ mod tests {
         );
         let cut =
             next_seeking_cut(&with_transition, 2.5, 60, 2.0).expect("cut before transition start");
-        assert_eq!(cut.kind, UpcomingCutKind::CrossClip);
         assert_eq!(cut.to_clip, 1);
         assert_eq!(cut.timeline_frame, 210);
         assert!((cut.to_source_time - 12.0).abs() < 1e-6);
@@ -3730,7 +3938,6 @@ mod tests {
             .push(fullscreen_hold(2.0, 2.5));
         let hold_cut = next_seeking_cut(&with_hold_at_cut, 1.0, 60, 2.0)
             .expect("hold starting at cut should still report incoming clip");
-        assert_eq!(hold_cut.kind, UpcomingCutKind::CrossClip);
         assert_eq!(hold_cut.to_clip, 1);
         assert_eq!(hold_cut.timeline_frame, 120);
 
@@ -3749,22 +3956,7 @@ mod tests {
             .push(fullscreen_hold(1.0, 1.5));
         let from_inside_hold = next_seeking_cut(&with_mid_hold, 1.2, 60, 2.0)
             .expect("starting inside a hold should still find the cut after it");
-        assert_eq!(from_inside_hold.kind, UpcomingCutKind::CrossClip);
         assert_eq!(from_inside_hold.to_clip, 1);
         assert_eq!(from_inside_hold.timeline_frame, 150);
-    }
-
-    #[test]
-    fn same_clip_cut_runway_never_exceeds_the_starvation_boost() {
-        for frame_bytes in [1920 * 1080 * 3 / 2, 3840 * 2160 * 3 / 2, 64 * 1024 * 1024] {
-            let boosted = boosted_prefetch_frame_limit(frame_bytes);
-            assert_eq!(effective_prefetch_limit(frame_bytes, false, true), boosted);
-            assert_eq!(effective_prefetch_limit(frame_bytes, true, true), boosted);
-            assert_eq!(effective_prefetch_limit(frame_bytes, true, false), boosted);
-            assert_eq!(
-                effective_prefetch_limit(frame_bytes, false, false),
-                prefetch_frame_limit(frame_bytes)
-            );
-        }
     }
 }
