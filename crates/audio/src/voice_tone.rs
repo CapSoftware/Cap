@@ -773,6 +773,7 @@ impl VoiceTone {
 #[cfg(test)]
 thread_local! {
     static FAIL_VOICE_WORKER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static WORKER_COUNT_OVERRIDE: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
 }
 
 fn run_workers<I: Send, T: Send>(
@@ -803,6 +804,10 @@ fn run_workers<I: Send, T: Send>(
 }
 
 fn available_workers() -> usize {
+    #[cfg(test)]
+    if let Some(workers) = WORKER_COUNT_OVERRIDE.get() {
+        return workers;
+    }
     std::thread::available_parallelism()
         .map(usize::from)
         .unwrap_or(1)
@@ -1986,6 +1991,15 @@ mod tests {
 
     #[test]
     fn unavailable_workers_preserve_stereo_and_multi_block_output() {
+        struct WorkerOverrideGuard(Option<usize>);
+        impl Drop for WorkerOverrideGuard {
+            fn drop(&mut self) {
+                WORKER_COUNT_OVERRIDE.set(self.0);
+                FAIL_VOICE_WORKER.set(false);
+            }
+        }
+
+        let _guard = WorkerOverrideGuard(WORKER_COUNT_OVERRIDE.replace(Some(2)));
         let source = Samples {
             data: voice(1.5, 44)
                 .into_iter()
@@ -2003,6 +2017,7 @@ mod tests {
                     .render(&source, 0, count)
                     .samples
             };
+            WORKER_COUNT_OVERRIDE.set(Some(2));
             let expected = render();
             FAIL_VOICE_WORKER.set(true);
             let actual = render();
@@ -2011,7 +2026,18 @@ mod tests {
             assert!(
                 actual
                     .iter()
-                    .zip(expected)
+                    .zip(&expected)
+                    .all(|(a, b)| a.to_bits() == b.to_bits())
+            );
+
+            WORKER_COUNT_OVERRIDE.set(Some(1));
+            FAIL_VOICE_WORKER.set(true);
+            let single_worker = render();
+            assert!(FAIL_VOICE_WORKER.replace(false));
+            assert!(
+                single_worker
+                    .iter()
+                    .zip(&expected)
                     .all(|(a, b)| a.to_bits() == b.to_bits())
             );
         }
