@@ -308,11 +308,20 @@ describe("renderEditedVideo integration tests", () => {
 	});
 
 	test("counts frames the same wherever the kept part starts", () => {
-		const filterFor = (start: number, end: number) =>
-			buildTranscodeEditArgs("in.mp4", [{ start, end }], "out.mp4", false, 30);
+		const filterFor = (end: number, fps: number) =>
+			buildTranscodeEditArgs(
+				"in.mp4",
+				[{ start: 1, end }],
+				"out.mp4",
+				false,
+				fps,
+			);
 
-		expect(filterFor(1, 1.15)).toEqual(
+		expect(filterFor(1.15, 30)).toEqual(
 			expect.arrayContaining([expect.stringContaining("trim=end_frame=5[")]),
+		);
+		expect(filterFor(1.58, 25)).toEqual(
+			expect.arrayContaining([expect.stringContaining("trim=end_frame=15[")]),
 		);
 	});
 
