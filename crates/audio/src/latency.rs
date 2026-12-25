@@ -981,7 +981,6 @@ mod windows {
 }
 
 #[cfg(test)]
-#[allow(clippy::unchecked_duration_subtraction)]
 mod tests {
     use super::*;
     use std::time::Instant;
@@ -1034,7 +1033,11 @@ mod tests {
     fn latency_estimator_increases_quickly() {
         let mut estimator = OutputLatencyEstimator::new();
         estimator.observe_latency(Some(Duration::from_millis(5)));
-        estimator.last_update_at = Some(Instant::now() - Duration::from_millis(300));
+        estimator.last_update_at = Some(
+            Instant::now()
+                .checked_sub(Duration::from_millis(300))
+                .unwrap(),
+        );
         estimator.observe_latency(Some(Duration::from_millis(120)));
 
         let latency = estimator.current_secs().unwrap();
@@ -1047,7 +1050,11 @@ mod tests {
         estimator.observe_latency(Some(Duration::from_millis(150)));
         let first = estimator.current_secs().unwrap();
 
-        estimator.last_update_at = Some(Instant::now() - Duration::from_millis(60));
+        estimator.last_update_at = Some(
+            Instant::now()
+                .checked_sub(Duration::from_millis(60))
+                .unwrap(),
+        );
         estimator.observe_latency(Some(Duration::from_millis(10)));
         let second = estimator.current_secs().unwrap();
 
@@ -1061,7 +1068,11 @@ mod tests {
         estimator.observe_latency(Some(Duration::from_millis(0)));
         assert!(estimator.current_secs().is_none());
 
-        estimator.last_update_at = Some(Instant::now() - Duration::from_millis(60));
+        estimator.last_update_at = Some(
+            Instant::now()
+                .checked_sub(Duration::from_millis(60))
+                .unwrap(),
+        );
         estimator.observe_latency(Some(Duration::from_millis(120)));
 
         assert!(estimator.current_secs().unwrap() > 0.1);
@@ -1073,7 +1084,11 @@ mod tests {
         let mut estimator = OutputLatencyEstimator::from_hint(hint);
         assert!(estimator.current_secs().unwrap() >= WIRELESS_MIN_LATENCY_SECS);
 
-        estimator.last_update_at = Some(Instant::now() - Duration::from_millis(60));
+        estimator.last_update_at = Some(
+            Instant::now()
+                .checked_sub(Duration::from_millis(60))
+                .unwrap(),
+        );
         estimator.observe_latency(Some(Duration::from_millis(20)));
 
         assert!(estimator.current_secs().unwrap() >= WIRELESS_MIN_LATENCY_SECS);

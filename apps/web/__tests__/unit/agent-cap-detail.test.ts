@@ -304,6 +304,31 @@ describe("agent Cap detail reads", () => {
 		},
 	);
 
+	it.each([
+		{ viewer: "the owner", owner: "viewer", spaces: 3, aiTitle: "Demo" },
+		{ viewer: "a member", owner: "owner", spaces: 0, aiTitle: "Demo" },
+		{ viewer: "a member", owner: "owner", spaces: 3, aiTitle: null },
+	])(
+		"lists a Cap in $spaces spaces for $viewer like the share page",
+		async ({ owner, spaces, aiTitle }) => {
+			ownerId = owner;
+			spaceCount = spaces;
+			authorized = true;
+			const response = await GET(new Request("http://localhost/api/v1/caps"));
+			expect(response.status).toBe(200);
+			expect((await response.json()).caps).toEqual([
+				expect.objectContaining({
+					id: "video",
+					title: "Demo recording",
+					aiTitle,
+					capabilities: expect.objectContaining({
+						view: expect.objectContaining({ allowed: aiTitle !== null }),
+					}),
+				}),
+			]);
+		},
+	);
+
 	it("preserves empty space rules", async () => {
 		spaceCount = 0;
 		const response = await request();
