@@ -210,10 +210,10 @@ fn precomputed_with(
         pointer,
         spring,
         duration,
-        CursorCropMaps {
+        Arc::new(CursorCropMaps {
             base: None,
             styles: Vec::new(),
-        },
+        }),
         RecordingClipSelection {
             recording_clip: None,
             prefer_outgoing: false,

@@ -105,12 +105,12 @@ impl BlurLayer {
     }
 
     pub fn prepare(&mut self, queue: &wgpu::Queue, uniforms: &ProjectUniforms) {
-        self.blur_amount = uniforms.project.background.blur;
+        self.blur_amount = uniforms.project.background().blur;
         if self.blur_amount <= 0.0 {
             return;
         }
 
-        let blur_strength = uniforms.project.background.blur as f32 / 100.0;
+        let blur_strength = uniforms.project.background().blur as f32 / 100.0;
         let blur_uniform = BlurUniforms {
             output_size: [uniforms.output_size.0 as f32, uniforms.output_size.1 as f32],
             blur_strength,

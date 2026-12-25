@@ -451,7 +451,10 @@ async fn restricted_late_uniforms_fail_before_prepare_or_direct_render_work() {
     let late_project = uniforms(&constants, &with_overlay("image", "must-not-open.png"), 30);
     let mut late_text = uniforms(&constants, &with_overlay("text", ""), 30);
     assert!(!late_text.texts.is_empty());
-    late_text.project = std::sync::Arc::new(project);
+    late_text.project = cap_project::StyledProject::new(
+        std::sync::Arc::new(project),
+        cap_project::StyleSelection::default(),
+    );
     let mut session =
         RenderSession::new(&constants.device, clean.output_size.0, clean.output_size.1);
     let mut encoder = constants.device.create_command_encoder(&Default::default());
