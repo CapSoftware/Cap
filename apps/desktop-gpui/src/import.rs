@@ -1477,12 +1477,27 @@ struct ImportAudio {
     samples: u64,
 }
 
+/// `Streams::best` passes no decoder, so FFmpeg can return a track it cannot
+/// decode. Spatial audio iPhone videos carry one (`apac`, sometimes the default)
+/// beside their AAC track.
+fn best_decodable_audio(input: &avformat::context::Input) -> Option<usize> {
+    let mut decoder = std::ptr::null();
+    let index = unsafe {
+        ffmpeg::ffi::av_find_best_stream(
+            input.as_ptr().cast_mut(),
+            ffmpeg::ffi::AVMediaType::AVMEDIA_TYPE_AUDIO,
+            -1,
+            -1,
+            &mut decoder,
+            0,
+        )
+    };
+    usize::try_from(index).ok()
+}
+
 impl ImportAudio {
     fn open_decoder(input: &avformat::context::Input, strict: bool) -> Result<Self, String> {
-        let stream_index = input
-            .streams()
-            .best(ffmpeg::media::Type::Audio)
-            .map(|stream| stream.index());
+        let stream_index = best_decodable_audio(input);
         if strict
             && stream_index.is_none()
             && input
@@ -5235,6 +5250,98 @@ mod tests {
         );
         let audio_seconds = decoded_audio_seconds(&audio);
         assert!((0.9..=1.1).contains(&audio_seconds), "{audio_seconds}");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// The fixture's video and AAC, plus a default audio track labelled as Apple
+    /// labels its spatial audio.
+    fn write_spatial_audio_source(path: &Path, with_aac: bool) {
+        let fixture = path.with_file_name("fixture.mp4");
+        std::fs::write(
+            &fixture,
+            include_bytes!("../../media-server/src/__tests__/fixtures/test-with-audio.mp4"),
+        )
+        .unwrap();
+        let mut input = avformat::input(&fixture).unwrap();
+        let mut output = avformat::output(path).unwrap();
+        let mut mapping = Vec::new();
+        for stream in input.streams() {
+            let audio = stream.parameters().medium() == ffmpeg::media::Type::Audio;
+            for spatial in [false, true] {
+                if (spatial && !audio) || (!spatial && audio && !with_aac) {
+                    continue;
+                }
+                let mut copy = output
+                    .add_stream(ffmpeg::encoder::find(ffmpeg::codec::Id::None))
+                    .unwrap();
+                copy.set_parameters(stream.parameters());
+                unsafe {
+                    let copy = copy.as_mut_ptr();
+                    (*(*copy).codecpar).codec_tag = 0;
+                    (*copy).disposition = if spatial || !audio {
+                        ffmpeg::ffi::AV_DISPOSITION_DEFAULT
+                    } else {
+                        0
+                    };
+                }
+                mapping.push((stream.index(), stream.time_base(), copy.index()));
+            }
+        }
+        output.write_header().unwrap();
+        for (stream, packet) in input.packets() {
+            for &(index, time_base, target) in &mapping {
+                if stream.index() != index {
+                    continue;
+                }
+                let mut packet = packet.clone();
+                packet.set_stream(target);
+                packet.set_position(-1isize);
+                packet.rescale_ts(time_base, output.stream(target).unwrap().time_base());
+                packet.write_interleaved(&mut output).unwrap();
+            }
+        }
+        output.write_trailer().unwrap();
+        drop(output);
+
+        let mut bytes = std::fs::read(path).unwrap();
+        for (aac, spatial) in [(b"mp4a", b"apac"), (b"esds", b"dapa")] {
+            let tag = bytes.windows(4).rposition(|tag| tag == aac).unwrap();
+            bytes[tag..tag + 4].copy_from_slice(spatial);
+        }
+        std::fs::write(path, bytes).unwrap();
+    }
+
+    #[test]
+    fn spatial_audio_videos_import_with_their_readable_track() {
+        ffmpeg::init().unwrap();
+        let root = temp_dir("spatial-audio");
+        let source = root.join("source.mp4");
+        write_spatial_audio_source(&source, true);
+        std::fs::write(root.join("recording-meta.json"), b"{}").unwrap();
+        let output = root.join("display.mp4");
+        let audio = root.join("audio.ogg");
+        for cancelled in [None, Some(&AtomicBool::new(false))] {
+            let (_, sample_rate) =
+                import_video(&source, &output, Some(&audio), &root, &|_| {}, cancelled).unwrap();
+            assert!(sample_rate.is_some());
+            let audio_seconds = decoded_audio_seconds(&audio);
+            assert!((0.9..=1.1).contains(&audio_seconds), "{audio_seconds}");
+            std::fs::remove_file(&audio).unwrap();
+        }
+
+        write_spatial_audio_source(&source, false);
+        let result = import_video(
+            &source,
+            &output,
+            Some(&audio),
+            &root,
+            &|_| {},
+            Some(&AtomicBool::new(false)),
+        );
+        assert_eq!(
+            result,
+            Err("The imported audio track cannot be decoded".to_string())
+        );
         std::fs::remove_dir_all(root).unwrap();
     }
 
