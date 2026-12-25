@@ -573,13 +573,21 @@ impl CameraLayer {
     #[cfg(target_os = "macos")]
     pub fn segmentation_source_for_blur(
         &mut self,
-        frame: &DecodedFrame,
+        frame: Option<&DecodedFrame>,
     ) -> Option<cidre::arc::R<cidre::cv::PixelBuf>> {
-        if self.hidden
-            || !self
-                .last_frame_storage
-                .as_ref()?
-                .matches(&frame.storage_identity())
+        if self.hidden {
+            return None;
+        }
+        let Some(frame) = frame else {
+            return self
+                .segmentation_source
+                .as_ref()
+                .map(|source| source.0.clone());
+        };
+        if !self
+            .last_frame_storage
+            .as_ref()?
+            .matches(&frame.storage_identity())
         {
             return None;
         }
@@ -860,7 +868,13 @@ mod tests {
         .await;
         assert!(layers.camera.source_texture_for_blur().is_some());
         assert!(layers.camera.segmentation_source.is_none());
-        assert!(layers.camera.segmentation_source_for_blur(&frame).is_some());
+        assert!(
+            layers
+                .camera
+                .segmentation_source_for_blur(Some(&frame))
+                .is_some()
+        );
+        assert!(layers.camera.segmentation_source_for_blur(None).is_some());
     }
 
     #[cfg(target_os = "macos")]

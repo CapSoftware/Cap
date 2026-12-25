@@ -10564,13 +10564,11 @@ impl RendererLayers {
         };
 
         #[cfg(target_os = "macos")]
-        let segmentation_source = frame.and_then(|frame| {
-            if self.camera.source_texture_for_blur().is_some() {
-                self.camera.segmentation_source_for_blur(frame)
-            } else {
-                self.camera_only.segmentation_source_for_blur(frame)
-            }
-        });
+        let segmentation_source = if self.camera.source_texture_for_blur().is_some() {
+            self.camera.segmentation_source_for_blur(frame)
+        } else {
+            self.camera_only.segmentation_source_for_blur(frame)
+        };
 
         let source_texture = self
             .camera
@@ -10591,11 +10589,7 @@ impl RendererLayers {
         }
         #[cfg(target_os = "macos")]
         if let Some(buffer) = segmentation_source {
-            if self.realtime_camera_effects {
-                processor.set_segmentation_source(buffer);
-            } else {
-                processor.set_export_segmentation_source(buffer);
-            }
+            processor.set_immutable_segmentation_source(buffer);
         }
         // YUV conversion in the caller's encoder must complete before segmentation reads this frame.
         let pending = std::mem::replace(

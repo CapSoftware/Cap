@@ -594,15 +594,18 @@ impl BlurProcessor {
     pub fn set_segmentation_source(&mut self, buffer: cidre::arc::R<cidre::cv::PixelBuf>) {
         self.segmentation_source = Some(vision::SharedPixelBuffer {
             pixels: buffer,
-            immutable_export: false,
+            immutable: false,
         });
     }
 
     #[cfg(target_os = "macos")]
-    pub fn set_export_segmentation_source(&mut self, buffer: cidre::arc::R<cidre::cv::PixelBuf>) {
+    pub fn set_immutable_segmentation_source(
+        &mut self,
+        buffer: cidre::arc::R<cidre::cv::PixelBuf>,
+    ) {
         self.segmentation_source = Some(vision::SharedPixelBuffer {
             pixels: buffer,
-            immutable_export: true,
+            immutable: true,
         });
     }
 

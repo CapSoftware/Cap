@@ -23,13 +23,13 @@ unsafe extern "C" {
 /// segmentation can never read a slot the ring has already rewritten.
 pub struct SharedPixelBuffer {
     pub pixels: arc::R<cv::PixelBuf>,
-    pub immutable_export: bool,
+    pub immutable: bool,
 }
 
 impl SharedPixelBuffer {
     fn repeats(&self, previous: &Self) -> bool {
-        self.immutable_export
-            && previous.immutable_export
+        self.immutable
+            && previous.immutable
             && std::ptr::eq(self.pixels.as_ref(), previous.pixels.as_ref())
     }
 }
@@ -257,7 +257,7 @@ impl Session {
                         .transfer(&buffer.pixels, input)
                         .map_err(|error| format!("copy segmentation frame: {error:?}"))?;
                 }
-                from_buffer = buffer.immutable_export.then_some(buffer);
+                from_buffer = buffer.immutable.then_some(buffer);
                 input.clone()
             }
             VisionInput::Pixels => {
@@ -301,6 +301,9 @@ impl Session {
                 job.mask_dimensions
             })
         };
+        if reusable.is_none() {
+            self.repeat.buffer = None;
+        }
         self.cleanup.motion_frame(&input, job.mask_dimensions)?;
         self.cleanup.finish(job.mask_dimensions, &mut job.mask);
         self.repeat.mask_dimensions = reusable;
@@ -755,20 +758,20 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_export_frames_can_repeat_by_address() {
+    fn only_immutable_frames_can_repeat_by_address() {
         let pixels = create_input(16, 16).unwrap();
         let live = SharedPixelBuffer {
             pixels: pixels.clone(),
-            immutable_export: false,
+            immutable: false,
         };
-        let export = SharedPixelBuffer {
+        let decoded = SharedPixelBuffer {
             pixels,
-            immutable_export: true,
+            immutable: true,
         };
         assert!(!live.repeats(&live));
-        assert!(!live.repeats(&export));
-        assert!(!export.repeats(&live));
-        assert!(export.repeats(&export));
+        assert!(!live.repeats(&decoded));
+        assert!(!decoded.repeats(&live));
+        assert!(decoded.repeats(&decoded));
     }
 
     #[test]
