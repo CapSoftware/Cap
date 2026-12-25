@@ -106,7 +106,6 @@ const MINIMIZING_AREA: f64 = 0.25;
 /// whether the window is shown and its alpha.
 const LISTING_EVERY: u32 = 2;
 
-/// What one check read of the window.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum WindowReading {
     Listed(scap_targets::platform::WindowListing),
@@ -319,6 +318,10 @@ impl BlackFrame {
 /// little under one check, so the check that finds the window back is past it.
 const RETURN_MARGIN: Duration = Duration::from_millis(40);
 
+/// How late capture may deliver the window coming back before the last frame
+/// held is taken for it. On a still screen no other frame follows.
+const LATE_FRAME: Duration = Duration::from_millis(100);
+
 /// A window recorded as a region of its display. While the window is closed
 /// or put away the region shows whatever is behind it, so black frames are
 /// recorded in place of the captured ones.
@@ -398,11 +401,12 @@ impl RegionWindow {
     /// window coming back. Set before the check, because the gate opens
     /// within it.
     fn checking_at(&self, host_secs: f64) {
-        let screen_from = host_secs + RETURN_MARGIN.as_secs_f64();
-        self.screen_from
-            .store(screen_from.to_bits(), atomic::Ordering::Release);
+        self.screen_from.store(
+            (host_secs + RETURN_MARGIN.as_secs_f64()).to_bits(),
+            atomic::Ordering::Release,
+        );
         self.held_from.store(
-            (screen_from + self.frame_interval.as_secs_f64()).to_bits(),
+            (host_secs + (self.frame_interval + LATE_FRAME).as_secs_f64()).to_bits(),
             atomic::Ordering::Release,
         );
     }
@@ -3513,19 +3517,19 @@ mod tests {
         assert_eq!(recorded(91, 20.01), Some(16));
         region.show_held(20.02, &video_tx);
         assert_eq!(watcher_recorded(), None);
-        region.show_held(20.05, &video_tx);
-        assert_eq!(watcher_recorded(), None);
         region.show_held(20.1, &video_tx);
-        assert_eq!(watcher_recorded(), Some(91));
+        assert_eq!(watcher_recorded(), None);
         region.show_held(20.15, &video_tx);
+        assert_eq!(watcher_recorded(), Some(91));
+        region.show_held(20.2, &video_tx);
         assert_eq!(watcher_recorded(), None);
 
         assert_eq!(recorded(92, 20.045), None);
-        region.show_held(20.15, &video_tx);
+        region.show_held(20.2, &video_tx);
         assert_eq!(watcher_recorded(), Some(92));
 
-        assert_eq!(recorded(120, 20.2), Some(120));
-        region.show_held(20.25, &video_tx);
+        assert_eq!(recorded(120, 20.25), Some(120));
+        region.show_held(20.3, &video_tx);
         assert_eq!(watcher_recorded(), None);
     }
 
@@ -3547,12 +3551,12 @@ mod tests {
         );
         region.checking_at(20.0);
         watch.sighted(Some(WindowSighting::Present), true);
-        region.show_held(20.05, &video_tx);
+        region.show_held(20.1, &video_tx);
         assert!(
             video_rx.try_recv().is_err(),
             "a newer frame can still be on its way"
         );
-        region.show_held(20.1, &video_tx);
+        region.show_held(20.15, &video_tx);
         assert!(video_rx.try_recv().is_ok());
     }
 
@@ -3572,10 +3576,10 @@ mod tests {
         region.away_at(20.0);
         region.checking_at(20.0);
         watch.sighted(Some(WindowSighting::Present), true);
-        region.show_held(20.1, &video_tx);
+        region.show_held(20.15, &video_tx);
         assert!(video_rx.try_recv().is_err());
         assert!(!region.holding.load(atomic::Ordering::Acquire));
-        region.show_held(20.15, &video_tx);
+        region.show_held(20.2, &video_tx);
         assert!(video_rx.try_recv().is_err());
 
         let shown = region.frame(captured(21.0)).unwrap();

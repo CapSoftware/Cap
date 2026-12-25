@@ -472,7 +472,6 @@ pub struct RecordingSession {
     pub storage_notice: Option<String>,
     /// The last recording stopped because what it captured went away.
     pub capture_source_lost: bool,
-    /// What went away was the recorded window, which closed.
     pub recorded_window_closed: bool,
     /// Where the picture of the last recording stops changing, when screen
     /// capture lost its device and the recording carried on without it.

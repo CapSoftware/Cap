@@ -157,7 +157,6 @@ impl WindowPresence {
     }
 }
 
-/// The watcher's side of a [`WindowGate`].
 pub struct WindowWatch {
     gate: Arc<WindowGate>,
     presence: WindowPresence,
