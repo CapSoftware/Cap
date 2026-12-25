@@ -1,8 +1,8 @@
 diff --git a/crates/gpui/src/platform.rs b/crates/gpui/src/platform.rs
-index 0294b7d..27692ad 100644
+index 0294b7d..01cc1fb 100644
 --- a/crates/gpui/src/platform.rs
 +++ b/crates/gpui/src/platform.rs
-@@ -793,6 +793,43 @@ pub enum TextInputStateChange {
+@@ -793,6 +793,48 @@ pub enum TextInputStateChange {
      ContentChanged,
  }
  
@@ -13,8 +13,8 @@ index 0294b7d..27692ad 100644
 +pub struct FrameRetries(u8);
 +
 +impl FrameRetries {
-+    /// How many frames in a row are asked for again. A window that cannot be drawn at all must not
-+    /// keep the main thread awake.
++    /// How many frames in a row are asked for again after one change. A window that cannot be drawn
++    /// at all must not keep the main thread awake.
 +    pub const LIMIT: u8 = 10;
 +
 +    /// Call after every frame. A lost device always needs the next frame, which recovers it.
@@ -26,8 +26,13 @@ index 0294b7d..27692ad 100644
 +        if device_lost {
 +            return true;
 +        }
-+        self.0 = self.0.saturating_add(1);
-+        self.0 <= Self::LIMIT
++        if self.0 == Self::LIMIT {
++            // Whatever changes next starts anew.
++            self.0 = 0;
++            return false;
++        }
++        self.0 += 1;
++        true
 +    }
 +}
 +
@@ -46,7 +51,7 @@ index 0294b7d..27692ad 100644
  #[expect(missing_docs)]
  pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
      #[cfg(all(target_os = "linux", feature = "wayland"))]
-@@ -843,6 +880,12 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
+@@ -843,6 +885,12 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
      fn toggle_fullscreen(&self);
      fn is_fullscreen(&self) -> bool;
      fn on_request_frame(&self, callback: Box<dyn FnMut(RequestFrameOptions)>);
@@ -60,7 +65,7 @@ index 0294b7d..27692ad 100644
      fn on_active_status_change(&self, callback: Box<dyn FnMut(bool)>);
      fn on_hover_status_change(&self, callback: Box<dyn FnMut(bool)>);
 diff --git a/crates/gpui/src/window.rs b/crates/gpui/src/window.rs
-index 393e517..439daee 100644
+index 393e517..7ac6708 100644
 --- a/crates/gpui/src/window.rs
 +++ b/crates/gpui/src/window.rs
 @@ -9,7 +9,8 @@ use crate::{
@@ -356,7 +361,7 @@ index 393e517..439daee 100644
      }
  
      /// Schedule a frame to be drawn on the next animation frame.
-@@ -6807,6 +6942,129 @@ pub fn outline(
+@@ -6807,6 +6942,133 @@ pub fn outline(
      }
  }
  
@@ -374,6 +379,10 @@ index 393e517..439daee 100644
 +            assert!(retries.retry(false, false));
 +        }
 +        assert!(!retries.retry(false, false));
++        // The next change gets as many again.
++        for _ in 0..FrameRetries::LIMIT {
++            assert!(retries.retry(false, false));
++        }
 +        // The device is recovered by the next frame, however many failed before.
 +        assert!(retries.retry(false, true));
 +        assert!(!retries.retry(true, false));
@@ -734,7 +743,7 @@ index f5b2c1a..96f7826 100644
          self.0.as_ref().lock().event_callback = Some(callback);
      }
 diff --git a/crates/gpui_windows/src/direct_manipulation.rs b/crates/gpui_windows/src/direct_manipulation.rs
-index 9adcbed..308f320 100644
+index 9adcbed..81b7c09 100644
 --- a/crates/gpui_windows/src/direct_manipulation.rs
 +++ b/crates/gpui_windows/src/direct_manipulation.rs
 @@ -26,6 +26,10 @@ pub(crate) struct DirectManipulationHandler {
@@ -771,14 +780,17 @@ index 9adcbed..308f320 100644
              })
          }
      }
-@@ -100,11 +107,17 @@ impl DirectManipulationHandler {
+@@ -98,13 +105,19 @@ impl DirectManipulationHandler {
+         unsafe {
+             let pointer_id = wparam.loword() as u32;
              let mut pointer_type = POINTER_INPUT_TYPE::default();
-             if GetPointerType(pointer_id, &mut pointer_type).is_ok() && pointer_type == PT_TOUCHPAD
+-            if GetPointerType(pointer_id, &mut pointer_type).is_ok() && pointer_type == PT_TOUCHPAD
++            if GetPointerType(pointer_id, &mut pointer_type).is_ok()
++                && pointer_type == PT_TOUCHPAD
++                && self.viewport.SetContact(pointer_id).log_err().is_some()
              {
 -                self.viewport.SetContact(pointer_id).log_err();
-+                if self.viewport.SetContact(pointer_id).log_err().is_some() {
-+                    self.manipulating.set(true);
-+                }
++                self.manipulating.set(true);
              }
          }
      }
@@ -814,20 +826,59 @@ index 9adcbed..308f320 100644
          }
      }
  
-@@ -214,6 +230,12 @@ impl IDirectManipulationViewportEventHandler_Impl for DirectManipulationEventHan
+@@ -214,6 +230,10 @@ impl IDirectManipulationViewportEventHandler_Impl for DirectManipulationEventHan
              return Ok(());
          }
  
 +        if current == DIRECTMANIPULATION_RUNNING || current == DIRECTMANIPULATION_INERTIA {
 +            self.manipulating.set(true);
-+        } else if current == DIRECTMANIPULATION_READY {
-+            self.manipulating.set(false);
 +        }
 +
          // A new gesture interrupted inertia, so end the old sequence.
          if current == DIRECTMANIPULATION_RUNNING && previous == DIRECTMANIPULATION_INERTIA {
              self.end_gesture();
-@@ -357,3 +379,38 @@ fn float_equals(f1: f32, f2: f32) -> bool {
+@@ -224,24 +244,23 @@ impl IDirectManipulationViewportEventHandler_Impl for DirectManipulationEventHan
+ 
+             // Reset the content transform so the viewport is ready for the next gesture.
+             // ZoomToRect triggers a second RUNNING -> READY cycle, so prevent an infinite loop here.
+-            if self.last_scale.get() != 1.0
++            let resetting = (self.last_scale.get() != 1.0
+                 || self.last_x_offset.get() != 0.0
+-                || self.last_y_offset.get() != 0.0
+-            {
+-                if let Some(viewport) = viewport.as_ref() {
+-                    unsafe {
+-                        viewport
+-                            .ZoomToRect(
+-                                0.0,
+-                                0.0,
+-                                DEFAULT_VIEWPORT_SIZE as f32,
+-                                DEFAULT_VIEWPORT_SIZE as f32,
+-                                false,
+-                            )
+-                            .log_err();
+-                    }
+-                }
+-            }
++                || self.last_y_offset.get() != 0.0)
++                && viewport.as_ref().is_some_and(|viewport| unsafe {
++                    viewport
++                        .ZoomToRect(
++                            0.0,
++                            0.0,
++                            DEFAULT_VIEWPORT_SIZE as f32,
++                            DEFAULT_VIEWPORT_SIZE as f32,
++                            false,
++                        )
++                        .log_err()
++                        .is_some()
++                });
++            // `update` also carries out the reset, so it runs until the second READY.
++            self.manipulating.set(resetting);
+ 
+             self.last_scale.set(1.0);
+             self.last_x_offset.set(0.0);
+@@ -357,3 +376,38 @@ fn float_equals(f1: f32, f2: f32) -> bool {
      const EPSILON_SCALE: f32 = 0.00001;
      (f1 - f2).abs() < EPSILON_SCALE * f1.abs().max(f2.abs()).max(EPSILON_SCALE)
  }
@@ -867,7 +918,7 @@ index 9adcbed..308f320 100644
 +    }
 +}
 diff --git a/crates/gpui_windows/src/events.rs b/crates/gpui_windows/src/events.rs
-index 44f5505..b957e4b 100644
+index 44f5505..65f58d8 100644
 --- a/crates/gpui_windows/src/events.rs
 +++ b/crates/gpui_windows/src/events.rs
 @@ -111,7 +111,7 @@ impl WindowsWindowInner {
@@ -879,7 +930,7 @@ index 44f5505..b957e4b 100644
              WM_GETOBJECT => self.handle_wm_getobject(wparam, lparam),
              _ => None,
          };
-@@ -1240,8 +1240,11 @@ impl WindowsWindowInner {
+@@ -1240,8 +1240,13 @@ impl WindowsWindowInner {
          Some(0)
      }
  
@@ -888,7 +939,9 @@ index 44f5505..b957e4b 100644
          self.state.direct_manipulation.on_pointer_hit_test(wparam);
 +        // `draw_window` pumps Direct Manipulation, so a touchpad gesture on an
 +        // idle window needs the vsync redraws back.
-+        set_frame_requests_paused(&self.paused_windows, handle, false);
++        if self.state.direct_manipulation.is_manipulating() {
++            set_frame_requests_paused(&self.paused_windows, handle, false);
++        }
          None
      }
  
