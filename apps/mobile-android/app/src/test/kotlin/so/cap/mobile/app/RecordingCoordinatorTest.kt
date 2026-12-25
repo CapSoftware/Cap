@@ -572,6 +572,7 @@ class RecordingCoordinatorTest {
         assertEquals(listOf(job.title to listOf("video_init.mp4", "video_000001.m4s")), saves)
 
         coordinator.uploadAfterAsNewCap()
+        awaitPhase(coordinator, LivePhase.Uploading)
         assertTrue(coordinator.failedRecordings.isEmpty())
         awaitPhase(coordinator, LivePhase.Done)
         val ready = checkNotNull(coordinator.afterItem())
