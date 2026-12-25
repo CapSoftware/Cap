@@ -4,7 +4,10 @@ import { registerSubprocess, terminateProcess } from "./subprocess";
 
 // An encoder's own start is hidden too, about 0.02 to 0.05 seconds of sound.
 export const HIDDEN_MEDIA_SECONDS = 0.1;
-const HIDDEN_MEDIA_TIMEOUT_MS = 60_000;
+// The last picture of an untrimmed file can have no length and count as hidden.
+const HIDDEN_PICTURE_SECONDS = 0.001;
+const CHECK_TIMEOUT_MS = 60_000;
+const CHECK_BYTES_PER_MS = 20_000;
 const MATROSKA_MAGIC = [0x1a, 0x45, 0xdf, 0xa3];
 
 // Matroska and WebM have no edit list, so nothing in them can be hidden.
@@ -15,70 +18,40 @@ async function isMatroska(source: BunFile): Promise<boolean> {
 	return MATROSKA_MAGIC.every((byte, index) => head[index] === byte);
 }
 
-interface PacketMarks {
-	hides: boolean;
-	// Where the last packet to be shown starts and where the last one ends.
-	lastShownStart: number;
-	shownEnd: number;
-	hiddenStarts: number[];
-}
-
-const NOTHING_HIDDEN: PacketMarks = {
-	hides: false,
-	lastShownStart: 0,
-	shownEnd: 0,
-	hiddenStarts: [],
-};
-
-async function readPacketMarks(
+async function marksHiddenMedia(
 	stdout: ReadableStream<Uint8Array>,
-	stopWhenHidden: boolean,
-): Promise<PacketMarks> {
-	const hidden = new Map<string, number>();
-	const marks: PacketMarks = { ...NOTHING_HIDDEN, hiddenStarts: [] };
+): Promise<boolean> {
+	const hiddenSeconds = new Map<string, number>();
 	const decoder = new TextDecoder();
 	let rest = "";
 	for await (const chunk of stdout) {
 		const lines = (rest + decoder.decode(chunk, { stream: true })).split("\n");
 		rest = lines.pop() ?? "";
 		for (const line of lines) {
-			const [type = "", pts = "", length = "", flags = ""] = line.split(",");
+			const [type, stream = "", length, flags] = line.split(",");
 			if (type !== "video" && type !== "audio") continue;
-			const start = Number(pts) || 0;
-			const duration = Number(length) || 0;
-			if (!flags.includes("D")) {
-				marks.lastShownStart = Math.max(marks.lastShownStart, start);
-				marks.shownEnd = Math.max(marks.shownEnd, start + duration);
-				continue;
-			}
-			marks.hiddenStarts.push(start);
-			const total = (hidden.get(type) ?? 0) + duration;
-			hidden.set(type, total);
-			if (total > HIDDEN_MEDIA_SECONDS) {
-				marks.hides = true;
-				if (stopWhenHidden) return marks;
-			}
+			if (!flags?.includes("D")) continue;
+			const total = (hiddenSeconds.get(stream) ?? 0) + (Number(length) || 0);
+			const allowed =
+				type === "video" ? HIDDEN_PICTURE_SECONDS : HIDDEN_MEDIA_SECONDS;
+			if (total > allowed) return true;
+			hiddenSeconds.set(stream, total);
 		}
 	}
-	return marks;
+	return false;
 }
 
-// Reads which packets of a local file its edit list hides. FFmpeg marks those
-// packets as discarded. It drops them when it decodes and keeps them when it
-// copies. Null when the file cannot be read to the end in time.
-async function readHiddenMedia(
+// Whether a file holds picture or sound that its edit list hides. FFmpeg marks
+// those packets as discarded: it drops them when it decodes and keeps them when
+// it copies. A file FFmpeg cannot open counts as holding some, and one it does
+// not finish reading in time as holding none.
+export async function holdsHiddenMedia(
 	inputPath: string,
-	stopWhenHidden: boolean,
 	abortSignal?: AbortSignal,
-	timeoutMs = HIDDEN_MEDIA_TIMEOUT_MS,
-): Promise<PacketMarks | null> {
+	timeoutMs = CHECK_TIMEOUT_MS + file(inputPath).size / CHECK_BYTES_PER_MS,
+): Promise<boolean> {
 	abortSignal?.throwIfAborted();
-	if (/^https?:\/\//i.test(inputPath)) {
-		console.warn("[hidden-media] Only a local file is checked");
-		return null;
-	}
-	if (await isMatroska(file(inputPath)).catch(() => false))
-		return NOTHING_HIDDEN;
+	if (await isMatroska(file(inputPath)).catch(() => false)) return false;
 	const proc = registerSubprocess(
 		spawn({
 			cmd: [
@@ -86,7 +59,7 @@ async function readHiddenMedia(
 				"-v",
 				"error",
 				"-show_entries",
-				"packet=codec_type,pts_time,duration_time,flags",
+				"packet=codec_type,stream_index,duration_time,flags",
 				"-of",
 				"csv=p=0",
 				inputPath,
@@ -103,49 +76,18 @@ async function readHiddenMedia(
 	}, timeoutMs);
 	abortSignal?.addEventListener("abort", stop, { once: true });
 	try {
-		const marks = await readPacketMarks(
-			proc.stdout as ReadableStream<Uint8Array>,
-			stopWhenHidden,
-		);
-		if (marks.hides && stopWhenHidden) return marks;
+		if (await marksHiddenMedia(proc.stdout as ReadableStream<Uint8Array>))
+			return true;
 		const exitCode = await proc.exited;
 		abortSignal?.throwIfAborted();
-		if (!timedOut && exitCode === 0) return marks;
+		if (exitCode === 0) return false;
 		console.warn(
 			`[hidden-media] Could not read every packet of the source (${timedOut ? "timed out" : `exit ${exitCode}`})`,
 		);
-		return null;
+		return !timedOut;
 	} finally {
 		clearTimeout(timer);
 		abortSignal?.removeEventListener("abort", stop);
 		await terminateProcess(proc);
 	}
-}
-
-// Whether a local file holds picture or sound that its edit list hides. One
-// that cannot be read in time counts as hiding nothing.
-export async function holdsHiddenMedia(
-	inputPath: string,
-	abortSignal?: AbortSignal,
-	timeoutMs?: number,
-): Promise<boolean> {
-	const marks = await readHiddenMedia(inputPath, true, abortSignal, timeoutMs);
-	return marks?.hides ?? false;
-}
-
-// How long the part of a trimmed file is that it shows. Null for a file that
-// is not trimmed. The length the file names is used when its packets agree, and
-// otherwise the last picture shown lasts until the first hidden one.
-export async function visibleSecondsOfTrimmed(
-	inputPath: string,
-	namedSeconds: number,
-): Promise<number | null> {
-	const marks = await readHiddenMedia(inputPath, false);
-	if (!marks?.hides) return null;
-	const { lastShownStart, shownEnd, hiddenStarts } = marks;
-	if (namedSeconds > lastShownStart) return namedSeconds;
-	const nextHidden = hiddenStarts
-		.filter((start) => start > lastShownStart)
-		.reduce((first, start) => Math.min(first, start), Number.POSITIVE_INFINITY);
-	return Number.isFinite(nextHidden) ? nextHidden : shownEnd;
 }

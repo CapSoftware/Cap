@@ -1,4 +1,4 @@
-import { HIDDEN_MEDIA_SECONDS, visibleSecondsOfTrimmed } from "./hidden-media";
+import { HIDDEN_MEDIA_SECONDS, holdsHiddenMedia } from "./hidden-media";
 import type { VideoMetadata } from "./job-manager";
 import { createGuardedMediaFetch, normalizeLocalPath } from "./media-common";
 import {
@@ -159,19 +159,19 @@ const PACKETS_READ_PAST_DECLARED_END = 2000;
 // such a file really is as short as it declares. The read starts at the
 // keyframe before the declared end and stops after a bounded number of
 // packets. Null when unknown.
-async function hasPacketsBeyond(
+async function packetsBeyond(
 	path: string,
-	declaredEnd: number,
-): Promise<boolean | null> {
+	end: number,
+): Promise<"shown" | "hidden" | "none" | null> {
 	const result = await runFfprobe([
 		"-v",
 		"error",
 		"-select_streams",
 		"v:0",
 		"-read_intervals",
-		`${declaredEnd}%+#${PACKETS_READ_PAST_DECLARED_END}`,
+		`${end}%+#${PACKETS_READ_PAST_DECLARED_END}`,
 		"-show_entries",
-		"packet=pts_time",
+		"packet=pts_time,flags",
 		"-of",
 		"csv=p=0",
 		path,
@@ -179,11 +179,14 @@ async function hasPacketsBeyond(
 	if (result === null || (result.exitCode !== 0 && result.stdout === "")) {
 		return null;
 	}
+	let found: "hidden" | "none" = "none";
 	for (const line of result.stdout.split("\n")) {
-		const time = Number.parseFloat(line);
-		if (Number.isFinite(time) && time >= declaredEnd) return true;
+		const [time = "", flags] = line.split(",");
+		if (!(Number.parseFloat(time) >= end)) continue;
+		if (!flags?.includes("D")) return "shown";
+		found = "hidden";
 	}
-	return false;
+	return found;
 }
 
 // A header can declare a shorter length than the file plays for. The length
@@ -198,7 +201,7 @@ async function withTrueDuration(
 	if (declaredDuration === null || measuredDuration === null) return metadata;
 	const declaredEnd = declaredDuration + durationTolerance(declaredDuration);
 	if (measuredDuration <= declaredEnd) return metadata;
-	if (probed.mayTrim && (await hasPacketsBeyond(path, declaredEnd)) === false) {
+	if (probed.mayTrim && (await packetsBeyond(path, declaredEnd)) === "none") {
 		return metadata;
 	}
 	return {
@@ -212,30 +215,39 @@ async function withTrueDuration(
 	};
 }
 
-// A trimmed file is as long as the part it shows. The parser counts every
-// sample of one, so when FFmpeg names a shorter length the packets decide.
+// The parser counts the samples an edit list hides. FFmpeg does not, so the
+// end it names is reported when packets are hidden. Behind an address only the
+// packets past that end are read, as reading all would download the file.
 async function withVisibleDuration(
 	path: string,
 	{ mayTrim }: ProbedMedia,
 	metadata: VideoMetadata,
 ): Promise<VideoMetadata> {
-	if (!mayTrim || /^https?:\/\//i.test(path)) return metadata;
+	if (!mayTrim) return metadata;
+	const isRemote = /^https?:\/\//i.test(path);
 	const result = await runFfprobe([
 		"-v",
 		"error",
 		"-show_entries",
-		"format=duration",
+		"format=start_time,duration",
 		"-of",
 		"csv=p=0",
 		path,
 	]);
-	const named = Number.parseFloat(result?.stdout ?? "");
-	if (!(named > 0) || metadata.duration - named <= HIDDEN_MEDIA_SECONDS)
+	const [start = 0, length = 0] = (result?.stdout ?? "").split(",").map(Number);
+	const end = (start || 0) + length;
+	if (!(length > 0) || metadata.duration - end <= HIDDEN_MEDIA_SECONDS)
 		return metadata;
-	const visible = await visibleSecondsOfTrimmed(path, named);
-	return visible !== null && visible < metadata.duration
-		? { ...metadata, duration: visible }
-		: metadata;
+	const beyond = await packetsBeyond(path, end);
+	const trimmed =
+		beyond === "hidden" ||
+		(beyond === "none" && !isRemote && (await holdsHiddenMedia(path)));
+	if (!trimmed) return metadata;
+	return {
+		...metadata,
+		duration: end,
+		timestampSpan: metadata.timestampSpan && end,
+	};
 }
 
 // Whether a file the parser found no video in has a video stream in a codec

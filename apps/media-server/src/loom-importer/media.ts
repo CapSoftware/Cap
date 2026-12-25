@@ -343,6 +343,8 @@ const H264_ENCODE_ARGS = [
 	"20",
 	"-pix_fmt",
 	"yuv420p",
+	"-vf",
+	"scale=trunc(iw/2)*2:trunc(ih/2)*2",
 ];
 
 export function isAudioCopyFailure(error: unknown): boolean {
@@ -364,7 +366,7 @@ export function buildRemuxArgs(
 	h264Level: string | null = null,
 	video: VideoHandling = "copy",
 ): string[] {
-	const encodeVideo = container === "mp4" && video === "encode";
+	const encodeVideo = video === "encode";
 	return [
 		"ffmpeg",
 		"-hide_banner",

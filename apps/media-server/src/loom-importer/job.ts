@@ -426,10 +426,16 @@ export async function runLoomImport(
 				signal,
 			);
 			const codecs = await probeCodecs(source.inputArgs, source.input, signal);
+			const trimmed =
+				source.playlists === null &&
+				(await holdsHiddenMedia(source.input, signal));
+			const copied = chooseContainer(codecs);
 			const container =
 				codecs.video === null && codecs.audio !== null
 					? "audio-only"
-					: chooseContainer(codecs);
+					: copied && trimmed
+						? "mp4"
+						: copied;
 			if (!container)
 				throw new UnsupportedStreamError(
 					`Loom source codecs are not supported (${codecs.video ?? "none"}/${codecs.audio ?? "none"})`,
@@ -444,10 +450,6 @@ export async function runLoomImport(
 				container === "webm" ? "original.webm" : "result.mp4",
 			);
 			const audioCodec = codecs.audio;
-			// Only a source that is one file is checked for trimmed media.
-			const trimmed =
-				source.playlists === null &&
-				(await holdsHiddenMedia(source.input, signal));
 			const packageOutput = (audio: AudioHandling) =>
 				runCommand(
 					container === "audio-only" && audioCodec

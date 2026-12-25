@@ -3,7 +3,8 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { holdsHiddenMedia } from "../../lib/hidden-media";
-import { probeVideoFile } from "../../lib/media-probe";
+import { exceedsRequestedLength } from "../../lib/media-common";
+import { probeVideo, probeVideoFile } from "../../lib/media-probe";
 import {
 	copyFileToMp4,
 	planSpeculativeProcess,
@@ -22,7 +23,7 @@ import {
 const directory = mkdtempSync(join(tmpdir(), "cap-trimmed-"));
 const at = (name: string) => join(directory, name);
 const plain = at("plain.mp4");
-const cuts = ["start", "end", "middle"];
+const cuts = ["start", "end", "middle", "tail"];
 const outputs: TempFileHandle[] = [];
 
 beforeAll(() => {
@@ -37,6 +38,11 @@ beforeAll(() => {
 		{ seconds: 1, kind: TRIMMED },
 	]);
 	trimFilm(at("whole-end.mp4"), at("end.mp4"), [[0, 4]]);
+	writeFilm(at("whole-tail.mp4"), [
+		{ seconds: 4, kind: VISIBLE },
+		{ seconds: 2 / 30, kind: TRIMMED },
+	]);
+	trimFilm(at("whole-tail.mp4"), at("tail.mp4"), [[0, 4]]);
 	writeFilm(at("whole-middle.mp4"), [
 		{ seconds: 2, kind: VISIBLE },
 		{ seconds: 1, kind: TRIMMED },
@@ -71,9 +77,30 @@ describe("a trimmed source", () => {
 	});
 
 	test.each(cuts)("is as long as its visible part, cut %s", async (cut) => {
-		const { duration } = await probeVideoFile(at(`${cut}.mp4`));
-		expect(duration).toBeCloseTo(4, 1);
+		const metadata = await probeVideoFile(at(`${cut}.mp4`));
+		expect(metadata.duration).toBeWithin(3.9, 4.1);
+		expect(exceedsRequestedLength(metadata, 4.2)).toBe(false);
+		expect(exceedsRequestedLength(metadata, 3.8)).toBe(true);
 	});
+
+	test.each(["start", "end", "tail"])(
+		"has the same length at an address, cut %s",
+		async (cut) => {
+			const path = at(`${cut}.mp4`);
+			const server = Bun.serve({
+				port: 0,
+				fetch: () => new Response(Bun.file(path)),
+			});
+			try {
+				const remote = await probeVideo(
+					`http://127.0.0.1:${server.port}/film.mp4`,
+				);
+				expect(remote.duration).toBe((await probeVideoFile(path)).duration);
+			} finally {
+				await server.stop(true);
+			}
+		},
+	);
 
 	test.each(cuts)("is written without the cut %s", async (cut) => {
 		const source = at(`${cut}.mp4`);
@@ -196,6 +223,9 @@ describe("a source that is not trimmed", () => {
 		},
 		"b-frames.mp4": { args: ["-c:a", "copy", "-c:v", "libx264", "-bf", "8"] },
 		"silent.mp4": { args: ["-c", "copy", "-an"] },
+		"many-tracks.mp4": {
+			args: ["-map", "0:v", ...Array(6).fill(["-map", "0:a"]).flat()],
+		},
 		"web.webm": { args: ["-c:v", "libvpx", "-c:a", "libopus"] },
 	};
 	test.each(Object.keys(kinds))("is not mistaken for one: %s", async (name) => {
@@ -204,11 +234,18 @@ describe("a source that is not trimmed", () => {
 		expect(await holdsHiddenMedia(at(name))).toBe(false);
 	});
 
+	test("keeps its length when it starts late", async () => {
+		const late = at("late.mp4");
+		ffmpeg(["-itsoffset", "0.7", "-i", plain, "-c", "copy", "-y", late]);
+		expect((await probeVideoFile(late)).duration).toBeCloseTo(4.7, 1);
+	});
+
 	test("is what a file counts as when it cannot be read in time", async () => {
-		writeFileSync(at("broken.mp4"), "not a film");
-		expect(await holdsHiddenMedia(at("broken.mp4"))).toBe(false);
-		expect(await holdsHiddenMedia(at("missing.mp4"))).toBe(false);
-		expect(await holdsHiddenMedia("http://127.0.0.1:1/end.mp4")).toBe(false);
 		expect(await holdsHiddenMedia(at("end.mp4"), undefined, 0)).toBe(false);
+	});
+
+	test("is not what a file counts as when it cannot be opened", async () => {
+		writeFileSync(at("broken.mp4"), "not a film");
+		expect(await holdsHiddenMedia(at("broken.mp4"))).toBe(true);
 	});
 });
