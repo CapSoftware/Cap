@@ -2135,7 +2135,8 @@ mod tests {
         let mut packets: Vec<_> = input.packets().map(|(_, packet)| packet).collect();
         let early = packets.len() - 2;
         let frame = packets[early + 1].pts().unwrap() - packets[early].pts().unwrap();
-        packets[early].set_pts(packets[early].pts().map(|pts| pts + 2 * frame));
+        let later = packets[early].pts().map(|pts| pts + 2 * frame);
+        packets[early].set_pts(later);
         for mut packet in packets {
             packet.rescale_ts(time_base, output_time_base);
             packet.set_stream(0);
