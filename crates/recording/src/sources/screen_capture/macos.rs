@@ -416,8 +416,8 @@ impl RegionWindow {
     /// held for the next check, because a black one there would flash.
     fn frame(&self, sample_buf: arc::R<cm::SampleBuf>) -> Option<arc::R<cm::SampleBuf>> {
         let pts = sample_buf.pts();
-        let back = self.gate.frame() == Picture::Screen
-            && pts.as_secs() >= Self::secs(&self.screen_from);
+        let back =
+            self.gate.frame() == Picture::Screen && pts.as_secs() >= Self::secs(&self.screen_from);
         let late = back && pts.as_secs() < Self::secs(&self.replayed_at);
         if back && !late {
             if self.holding.load(atomic::Ordering::Acquire)
