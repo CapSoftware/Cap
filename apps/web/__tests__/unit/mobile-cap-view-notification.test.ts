@@ -13,6 +13,7 @@ import {
 
 const mocks = vi.hoisted(() => ({
 	updatedAt: new Date(0),
+	pageHits: [] as object[],
 	createNotification: vi.fn(async () => undefined),
 	sendFirstViewEmail: vi.fn(async () => undefined),
 	dispose: async () => {},
@@ -86,7 +87,10 @@ vi.mock("@/lib/server", async () => {
 	const tinybird = Layer.mock(Tinybird, {
 		_tag: "Tinybird",
 		enabled: false,
-		appendEvents: () => Effect.void,
+		appendEvents: (rows) =>
+			Effect.sync(() => {
+				mocks.pageHits.push(...rows);
+			}),
 	});
 	const videos = Layer.succeed(
 		Videos,
@@ -148,16 +152,17 @@ describe("mobile Cap views", () => {
 	beforeEach(() => {
 		mocks.updatedAt = new Date(Date.now() - 10 * 60 * 1000);
 		mocks.createNotification.mockClear();
+		mocks.pageHits = [];
 	});
 
 	afterAll(() => mocks.dispose());
 
-	const trackView = () =>
+	const trackView = (platform?: string) =>
 		POST(
 			new Request("http://localhost/api/mobile/caps/video/views", {
 				method: "POST",
 				headers: { "Content-Type": "application/json" },
-				body: JSON.stringify({ sessionId: "mobile-session" }),
+				body: JSON.stringify({ sessionId: "mobile-session", platform }),
 			}),
 		);
 
@@ -171,6 +176,35 @@ describe("mobile Cap views", () => {
 				authorId: "viewer",
 			}),
 		);
+	});
+
+	it.each([
+		[undefined, "Cap for iOS", "iOS"],
+		["ios", "Cap for iOS", "iOS"],
+		["android", "Cap for Android", "Android"],
+	])(
+		"records a view from platform %s as %s on %s",
+		async (platform, browser, os) => {
+			expect((await trackView(platform)).status).toBe(200);
+
+			expect(mocks.pageHits).toHaveLength(1);
+			expect(mocks.pageHits[0]).toMatchObject({
+				action: "page_hit",
+				session_id: "mobile-session",
+				video_id: "video",
+				browser,
+				device: "mobile",
+				os,
+				user_id: "viewer",
+			});
+		},
+	);
+
+	it("rejects a view from a platform it does not know", async () => {
+		expect((await trackView("windows")).status).toBe(400);
+
+		expect(mocks.pageHits).toHaveLength(0);
+		expect(mocks.createNotification).not.toHaveBeenCalled();
 	});
 
 	it("does not notify for a Cap that was just updated", async () => {

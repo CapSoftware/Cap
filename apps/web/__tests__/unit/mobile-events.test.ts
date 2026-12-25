@@ -325,6 +325,43 @@ describe("mobile usage events", () => {
 		expect(paths.sort()).toEqual(["/settings/profile", undefined]);
 	});
 
+	it("labels a batch that names iOS exactly like one that names no platform", async () => {
+		const event = { name: "app_opened", timestamp: NOW };
+		await post(batch([event]));
+		await post({
+			sentAt: NOW,
+			app: { ...app, platform: "ios" },
+			events: [event],
+		});
+		expect(forwarded).toHaveLength(2);
+		expect(forwarded[1]?.headers).toEqual(forwarded[0]?.headers);
+		expect(forwarded[1]?.body).toEqual(forwarded[0]?.body);
+		expect(forwarded[0]?.headers["User-Agent"]).toBe(
+			"Cap-iOS/1.0.4 (iPhone; CPU iPhone OS 26_1 like Mac OS X; Apple)",
+		);
+		expect(forwarded[0]?.body.payload.properties.platform).toBe("ios");
+	});
+
+	it.each([
+		["phone", "16", "Cap/1.0.4 (Linux; Mobile; Android 16)"],
+		["tablet", "8.1.0", "Cap/1.0.4 (Linux; Tablet; Android 8.1.0)"],
+	])("reports an Android %s as Android", async (device, os, userAgent) => {
+		const response = await post({
+			sentAt: NOW,
+			app: { ...app, platform: "android", device, os },
+			events: [{ name: "app_opened", timestamp: NOW }],
+		});
+		expect(response.status).toBe(200);
+		expect(forwarded).toHaveLength(1);
+		expect(forwarded[0]?.headers["User-Agent"]).toBe(userAgent);
+		expect(forwarded[0]?.body.payload.properties).toEqual({
+			platform: "android",
+			app_version: "1.0.4",
+			app_build: "2026111201",
+			__timestamp: "2026-11-12T10:00:00.000Z",
+		});
+	});
+
 	it("rejects batches that are empty, too large or badly shaped", async () => {
 		const event = { name: "app_opened", timestamp: NOW };
 		const rejected = [
@@ -341,6 +378,7 @@ describe("mobile usage events", () => {
 				events: [event],
 			},
 			{ sentAt: NOW, app: { ...app, device: "watch" }, events: [event] },
+			{ sentAt: NOW, app: { ...app, platform: "windows" }, events: [event] },
 		];
 		for (const body of rejected) {
 			expect((await post(body)).status).toBe(400);
