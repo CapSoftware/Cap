@@ -331,8 +331,21 @@ export function chooseContainer(
 }
 
 export type AudioHandling = "copy" | "encode";
+export type VideoHandling = "copy" | "encode";
 
 const AAC_ENCODE_ARGS = ["-c:a", "aac", "-b:a", "128k"];
+const H264_ENCODE_ARGS = [
+	"-c:v",
+	"libx264",
+	"-preset",
+	"fast",
+	"-crf",
+	"20",
+	"-pix_fmt",
+	"yuv420p",
+	"-vf",
+	"scale=trunc(iw/2)*2:trunc(ih/2)*2",
+];
 
 export function isAudioCopyFailure(error: unknown): boolean {
 	return (
@@ -351,7 +364,9 @@ export function buildRemuxArgs(
 	hasAudio: boolean,
 	audio: AudioHandling = "copy",
 	h264Level: string | null = null,
+	video: VideoHandling = "copy",
 ): string[] {
+	const encodeVideo = video === "encode";
 	return [
 		"ffmpeg",
 		"-hide_banner",
@@ -366,10 +381,12 @@ export function buildRemuxArgs(
 		...(hasAudio ? ["-map", "0:a:0"] : []),
 		"-dn",
 		"-sn",
-		...(hasAudio && audio === "encode"
-			? ["-c:v", "copy", ...AAC_ENCODE_ARGS]
-			: ["-c", "copy"]),
-		...(container === "mp4" && h264Level
+		...(encodeVideo
+			? [...H264_ENCODE_ARGS, ...(hasAudio ? AAC_ENCODE_ARGS : [])]
+			: hasAudio && audio === "encode"
+				? ["-c:v", "copy", ...AAC_ENCODE_ARGS]
+				: ["-c", "copy"]),
+		...(container === "mp4" && h264Level && !encodeVideo
 			? ["-bsf:v", `h264_metadata=level=${h264Level}`]
 			: []),
 		...(container === "mp4"

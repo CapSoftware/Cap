@@ -20,6 +20,13 @@ import {
 	runLoomImport,
 } from "../../loom-importer/job";
 import { selectHlsTracks } from "../../loom-importer/streaming";
+import {
+	readFilm,
+	TRIMMED,
+	trimFilm,
+	VISIBLE,
+	writeFilm,
+} from "../lib/trimmed-source";
 
 const SIGNATURE = "Policy=signed&Signature=s&Key-Pair-Id=k";
 const LOOM_ID = "0123456789abcdef0123456789abcdef";
@@ -1286,6 +1293,38 @@ describe("runLoomImport", () => {
 			),
 		).toBe(0);
 	}, 60_000);
+
+	test.each([
+		["H.264", []],
+		["VP9", ["-c:v", "libvpx-vp9", "-deadline", "realtime", "-c:a", "libopus"]],
+		["odd-sized", ["-s", "161x91", "-pix_fmt", "yuv444p"]],
+	])("imports only the visible part of a trimmed %s file", async (_, args) => {
+		writeFilm(
+			join(root, "whole.mp4"),
+			[
+				{ seconds: 3, kind: VISIBLE },
+				{ seconds: 1, kind: TRIMMED },
+			],
+			args,
+		);
+		trimFilm(join(root, "whole.mp4"), join(root, "trimmed.mp4"), [[0, 3]]);
+		const job = await run(
+			request("trimmed", `${base}/media/trimmed.mp4?${SIGNATURE}`),
+		);
+		expect(job?.phase).toBe("complete");
+		expect(job?.metadata?.videoCodec).toBe("h264");
+		expect(job?.metadata?.duration).toBeCloseTo(3, 1);
+		const imported = join(root, "imported-trimmed.mp4");
+		await writeFile(
+			imported,
+			uploads.get("trimmed/result.mp4") ?? new Uint8Array(),
+		);
+		expect(readFilm(imported, true)).toMatchObject({
+			trimmedPictures: 0,
+			trimmedSound: 0,
+		});
+		expect(readFilm(imported).pictures).toBeWithin(89, 92);
+	});
 
 	test("imports an Opus-only file as an MP4 with AAC audio", async () => {
 		const job = await run(

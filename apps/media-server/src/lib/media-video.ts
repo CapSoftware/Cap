@@ -19,6 +19,7 @@ import {
 	hdrTransferFrom,
 	SDR_COLOR_ARGS,
 } from "./hdr";
+import { holdsHiddenMedia } from "./hidden-media";
 import { HLS_LADDER_COPIED_AUDIO_MAX_KBPS } from "./hls-ladder";
 import type { VideoMetadata } from "./job-manager";
 import {
@@ -1919,7 +1920,13 @@ async function decideProcessVideo(
 	) as VideoProcessingOptions;
 	const opts = { ...DEFAULT_OPTIONS, ...definedOptions };
 
-	const remuxOnly = opts.remuxOnly;
+	// Trimmed media is encoded, so that only the visible part is written.
+	const trimmed = await holdsHiddenMedia(inputPath, abortSignal);
+	const remuxOnly = opts.remuxOnly && !trimmed;
+	if (opts.remuxOnly && trimmed) {
+		opts.maxWidth = Math.max(opts.maxWidth, metadata.width);
+		opts.maxHeight = Math.max(opts.maxHeight, metadata.height);
+	}
 	const [sourceH264Level, sourcePixelFormat] =
 		!remuxOnly && metadata.videoCodec === "h264"
 			? await Promise.all([
@@ -1944,6 +1951,7 @@ async function decideProcessVideo(
 	const hdr = traits?.hdr ?? null;
 	const targetH264Level = pickMobileSafeH264Level(metadata, opts);
 	const normalizeH264Level =
+		!trimmed &&
 		opts.normalizeH264Level &&
 		metadata.videoCodec === "h264" &&
 		browserPixelFormat &&
@@ -1953,14 +1961,15 @@ async function decideProcessVideo(
 		metadata.height <= opts.maxHeight;
 	const videoTranscode = remuxOnly
 		? false
-		: hdr !== null ||
+		: trimmed ||
+			hdr !== null ||
 			!browserPixelFormat ||
 			needsVideoTranscode(metadata, opts, sourceH264Level);
 	// A remux copies audio as it is, but a codec the probe cannot name is not
 	// known to fit in an MP4, so that one is still encoded.
 	const audioTranscode = remuxOnly
 		? sourceHasAudio(metadata) && !metadata.audioCodec
-		: needsAudioTranscode(metadata);
+		: needsAudioTranscode(metadata) || (trimmed && sourceHasAudio(metadata));
 	const extraInputArgs = resilientFlags
 		? buildExtraInputFlags(resilientFlags)
 		: [];
@@ -1979,7 +1988,7 @@ async function decideProcessVideo(
 		options.maxOutputSeconds,
 	);
 	const capcodec =
-		videoTranscode && !normalizeH264Level && hdr === null
+		videoTranscode && !normalizeH264Level && hdr === null && !trimmed
 			? capcodecOptionsForJob(opts)
 			: null;
 	const argsInput: Omit<ProcessVideoArgsInput, "outputPath"> = {
@@ -2011,8 +2020,10 @@ async function decideProcessVideo(
 	const nvenc = nvencOptions
 		? {
 				options: nvencOptions,
+				// Trimmed media is decoded on the CPU, which drops the hidden part.
 				gpuDecode:
 					hdr === null &&
+					!trimmed &&
 					canDecodeOnGpu(
 						metadata.videoCodec,
 						traits
