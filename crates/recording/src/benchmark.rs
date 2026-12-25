@@ -48,6 +48,48 @@ impl FrameTiming {
     }
 }
 
+pub const MAX_METRIC_SAMPLES: usize = 4096;
+
+#[derive(Default, Debug, Clone)]
+pub struct MetricTracker {
+    pub samples: Vec<u64>,
+    pub total_count: u64,
+    pub sum_ns: u128,
+    pub max_ns: u64,
+}
+
+impl MetricTracker {
+    pub fn record(&mut self, value: u64) {
+        self.total_count += 1;
+        self.sum_ns += value as u128;
+        if value > self.max_ns {
+            self.max_ns = value;
+        }
+        if self.samples.len() >= MAX_METRIC_SAMPLES {
+            let drop_count = self.samples.len() - MAX_METRIC_SAMPLES + 1;
+            self.samples.drain(..drop_count);
+        }
+        self.samples.push(value);
+    }
+
+    pub fn avg(&self) -> Option<Duration> {
+        if self.total_count == 0 {
+            None
+        } else {
+            let avg_ns = (self.sum_ns / self.total_count as u128) as u64;
+            Some(Duration::from_nanos(avg_ns))
+        }
+    }
+
+    pub fn max(&self) -> Option<Duration> {
+        if self.total_count == 0 {
+            None
+        } else {
+            Some(Duration::from_nanos(self.max_ns))
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct PipelineMetrics {
     pub frames_received: AtomicU64,
@@ -56,9 +98,9 @@ pub struct PipelineMetrics {
     pub frames_dropped_input: AtomicU64,
     pub frames_dropped_output: AtomicU64,
     pub frames_dropped_conversion: AtomicU64,
-    conversion_times_ns: RwLock<Vec<u64>>,
-    encode_times_ns: RwLock<Vec<u64>>,
-    pipeline_latencies_ns: RwLock<Vec<u64>>,
+    conversion_tracker: RwLock<MetricTracker>,
+    encode_tracker: RwLock<MetricTracker>,
+    pipeline_latency_tracker: RwLock<MetricTracker>,
     pub start_time: RwLock<Option<Instant>>,
     pub end_time: RwLock<Option<Instant>>,
 }
@@ -82,22 +124,22 @@ impl PipelineMetrics {
 
     pub fn record_frame_converted(&self, duration: Duration) {
         self.frames_converted.fetch_add(1, Ordering::Relaxed);
-        self.conversion_times_ns
+        self.conversion_tracker
             .write()
             .unwrap()
-            .push(duration.as_nanos() as u64);
+            .record(duration.as_nanos() as u64);
     }
 
     pub fn record_frame_encoded(&self, encode_duration: Duration, pipeline_latency: Duration) {
         self.frames_encoded.fetch_add(1, Ordering::Relaxed);
-        self.encode_times_ns
+        self.encode_tracker
             .write()
             .unwrap()
-            .push(encode_duration.as_nanos() as u64);
-        self.pipeline_latencies_ns
+            .record(encode_duration.as_nanos() as u64);
+        self.pipeline_latency_tracker
             .write()
             .unwrap()
-            .push(pipeline_latency.as_nanos() as u64);
+            .record(pipeline_latency.as_nanos() as u64);
     }
 
     pub fn record_dropped_input(&self) {
@@ -114,9 +156,9 @@ impl PipelineMetrics {
     }
 
     pub fn snapshot(&self) -> MetricsSnapshot {
-        let conversion_times = self.conversion_times_ns.read().unwrap().clone();
-        let encode_times = self.encode_times_ns.read().unwrap().clone();
-        let pipeline_latencies = self.pipeline_latencies_ns.read().unwrap().clone();
+        let conv = self.conversion_tracker.read().unwrap().clone();
+        let enc = self.encode_tracker.read().unwrap().clone();
+        let lat = self.pipeline_latency_tracker.read().unwrap().clone();
 
         let start = *self.start_time.read().unwrap();
         let end = *self.end_time.read().unwrap();
@@ -133,9 +175,15 @@ impl PipelineMetrics {
             frames_dropped_input: self.frames_dropped_input.load(Ordering::Relaxed),
             frames_dropped_output: self.frames_dropped_output.load(Ordering::Relaxed),
             frames_dropped_conversion: self.frames_dropped_conversion.load(Ordering::Relaxed),
-            conversion_times_ns: conversion_times,
-            encode_times_ns: encode_times,
-            pipeline_latencies_ns: pipeline_latencies,
+            avg_conversion: conv.avg(),
+            max_conversion: conv.max(),
+            conversion_times_ns: conv.samples,
+            avg_encode: enc.avg(),
+            max_encode: enc.max(),
+            encode_times_ns: enc.samples,
+            avg_pipeline_latency: lat.avg(),
+            max_pipeline_latency: lat.max(),
+            pipeline_latencies_ns: lat.samples,
             duration,
         }
     }
@@ -149,8 +197,14 @@ pub struct MetricsSnapshot {
     pub frames_dropped_input: u64,
     pub frames_dropped_output: u64,
     pub frames_dropped_conversion: u64,
+    pub avg_conversion: Option<Duration>,
+    pub max_conversion: Option<Duration>,
     pub conversion_times_ns: Vec<u64>,
+    pub avg_encode: Option<Duration>,
+    pub max_encode: Option<Duration>,
     pub encode_times_ns: Vec<u64>,
+    pub avg_pipeline_latency: Option<Duration>,
+    pub max_pipeline_latency: Option<Duration>,
     pub pipeline_latencies_ns: Vec<u64>,
     pub duration: Option<Duration>,
 }
@@ -176,36 +230,15 @@ impl MetricsSnapshot {
     }
 
     pub fn avg_conversion_time(&self) -> Option<Duration> {
-        if self.conversion_times_ns.is_empty() {
-            None
-        } else {
-            let sum: u64 = self.conversion_times_ns.iter().sum();
-            Some(Duration::from_nanos(
-                sum / self.conversion_times_ns.len() as u64,
-            ))
-        }
+        self.avg_conversion
     }
 
     pub fn avg_encode_time(&self) -> Option<Duration> {
-        if self.encode_times_ns.is_empty() {
-            None
-        } else {
-            let sum: u64 = self.encode_times_ns.iter().sum();
-            Some(Duration::from_nanos(
-                sum / self.encode_times_ns.len() as u64,
-            ))
-        }
+        self.avg_encode
     }
 
     pub fn avg_pipeline_latency(&self) -> Option<Duration> {
-        if self.pipeline_latencies_ns.is_empty() {
-            None
-        } else {
-            let sum: u64 = self.pipeline_latencies_ns.iter().sum();
-            Some(Duration::from_nanos(
-                sum / self.pipeline_latencies_ns.len() as u64,
-            ))
-        }
+        self.avg_pipeline_latency
     }
 
     pub fn percentile_encode_time(&self, p: f64) -> Option<Duration> {
@@ -221,24 +254,15 @@ impl MetricsSnapshot {
     }
 
     pub fn max_encode_time(&self) -> Option<Duration> {
-        self.encode_times_ns
-            .iter()
-            .max()
-            .map(|&ns| Duration::from_nanos(ns))
+        self.max_encode
     }
 
     pub fn max_conversion_time(&self) -> Option<Duration> {
-        self.conversion_times_ns
-            .iter()
-            .max()
-            .map(|&ns| Duration::from_nanos(ns))
+        self.max_conversion
     }
 
     pub fn max_pipeline_latency(&self) -> Option<Duration> {
-        self.pipeline_latencies_ns
-            .iter()
-            .max()
-            .map(|&ns| Duration::from_nanos(ns))
+        self.max_pipeline_latency
     }
 
     pub fn print_report(&self) {
@@ -261,7 +285,10 @@ impl MetricsSnapshot {
         println!("  Total Dropped:        {}", self.total_frames_dropped());
         println!("  Drop Rate:            {:.2}%", self.drop_rate());
 
-        println!("\n--- Conversion Timing ---");
+        println!(
+            "\n--- Conversion Timing (All-time avg/max; percentiles over recent window of {} samples) ---",
+            self.conversion_times_ns.len()
+        );
         if let Some(avg) = self.avg_conversion_time() {
             println!("  Average:  {avg:?}");
         }
@@ -278,7 +305,10 @@ impl MetricsSnapshot {
             println!("  Max:      {max:?}");
         }
 
-        println!("\n--- Encoding Timing ---");
+        println!(
+            "\n--- Encoding Timing (All-time avg/max; percentiles over recent window of {} samples) ---",
+            self.encode_times_ns.len()
+        );
         if let Some(avg) = self.avg_encode_time() {
             println!("  Average:  {avg:?}");
         }
@@ -295,7 +325,10 @@ impl MetricsSnapshot {
             println!("  Max:      {max:?}");
         }
 
-        println!("\n--- Total Pipeline Latency ---");
+        println!(
+            "\n--- Total Pipeline Latency (All-time avg/max; percentiles over recent window of {} samples) ---",
+            self.pipeline_latencies_ns.len()
+        );
         if let Some(avg) = self.avg_pipeline_latency() {
             println!("  Average:  {avg:?}");
         }
@@ -364,6 +397,7 @@ impl MetricsSnapshot {
                 "p95": self.percentile_conversion_time(95.0).map(|d| d.as_secs_f64() * 1000.0),
                 "p99": self.percentile_conversion_time(99.0).map(|d| d.as_secs_f64() * 1000.0),
                 "max": self.max_conversion_time().map(|d| d.as_secs_f64() * 1000.0),
+                "recent_samples_window": self.conversion_times_ns.len(),
             },
             "encoding_ms": {
                 "avg": self.avg_encode_time().map(|d| d.as_secs_f64() * 1000.0),
@@ -371,6 +405,7 @@ impl MetricsSnapshot {
                 "p95": self.percentile_encode_time(95.0).map(|d| d.as_secs_f64() * 1000.0),
                 "p99": self.percentile_encode_time(99.0).map(|d| d.as_secs_f64() * 1000.0),
                 "max": self.max_encode_time().map(|d| d.as_secs_f64() * 1000.0),
+                "recent_samples_window": self.encode_times_ns.len(),
             },
             "pipeline_latency_ms": {
                 "avg": self.avg_pipeline_latency().map(|d| d.as_secs_f64() * 1000.0),
@@ -378,6 +413,7 @@ impl MetricsSnapshot {
                 "p95": self.percentile_pipeline_latency(95.0).map(|d| d.as_secs_f64() * 1000.0),
                 "p99": self.percentile_pipeline_latency(99.0).map(|d| d.as_secs_f64() * 1000.0),
                 "max": self.max_pipeline_latency().map(|d| d.as_secs_f64() * 1000.0),
+                "recent_samples_window": self.pipeline_latencies_ns.len(),
             },
         })
         .to_string()
@@ -481,4 +517,74 @@ fn detect_windows_encoder() -> (String, Option<String>) {
         }
     }
     ("libx264".to_string(), None)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pipeline_metrics_bounds_sample_buffers_for_long_recordings() {
+        let metrics = PipelineMetrics::new();
+        // Record an early spike at frame 5
+        metrics.record_frame_converted(Duration::from_millis(500));
+        metrics.record_frame_encoded(Duration::from_millis(600), Duration::from_millis(700));
+
+        for i in 1..50_000u64 {
+            metrics.record_frame_converted(Duration::from_micros(i % 1000));
+            metrics.record_frame_encoded(
+                Duration::from_micros((i + 1) % 1000),
+                Duration::from_millis(5),
+            );
+        }
+
+        let snap = metrics.snapshot();
+        assert_eq!(snap.frames_converted, 50_000);
+        assert_eq!(snap.frames_encoded, 50_000);
+        assert_eq!(snap.conversion_times_ns.len(), MAX_METRIC_SAMPLES);
+        assert_eq!(snap.encode_times_ns.len(), MAX_METRIC_SAMPLES);
+        assert_eq!(snap.pipeline_latencies_ns.len(), MAX_METRIC_SAMPLES);
+
+        // Verify that all-time max and average preserve the early stall
+        assert_eq!(snap.max_conversion_time(), Some(Duration::from_millis(500)));
+        assert_eq!(snap.max_encode_time(), Some(Duration::from_millis(600)));
+        assert_eq!(snap.max_pipeline_latency(), Some(Duration::from_millis(700)));
+        assert!(snap.avg_conversion_time().is_some());
+    }
+
+    #[test]
+    fn benchmark_memory_delta_109() {
+        use crate::memory_profiling::get_memory_usage;
+
+        let base_rss = get_memory_usage().map(|s| s.resident_mb).unwrap_or(0.0);
+        // Simulate 1,000,000 frame timing events (unbounded Vec vs bounded MetricTracker)
+        let mut unbounded: Vec<u64> = Vec::new();
+        for i in 0..1_000_000u64 {
+            unbounded.push(i);
+        }
+        let unbounded_bytes = unbounded.capacity() * std::mem::size_of::<u64>();
+        drop(unbounded);
+
+        let metrics = PipelineMetrics::new();
+        for i in 0..1_000_000u64 {
+            metrics.record_frame_converted(Duration::from_micros(i % 1000));
+            metrics.record_frame_encoded(Duration::from_micros(i % 1000), Duration::from_millis(5));
+        }
+        let snap = metrics.snapshot();
+        let bounded_bytes = (snap.conversion_times_ns.capacity()
+            + snap.encode_times_ns.capacity()
+            + snap.pipeline_latencies_ns.capacity())
+            * std::mem::size_of::<u64>();
+        let after_rss = get_memory_usage().map(|s| s.resident_mb).unwrap_or(0.0);
+        println!(
+            "CAP109_MEM_BENCH: unbounded_vec_bytes={} ({:.2} MB) | bounded_3vecs_bytes={} ({:.2} KB) | rss_before_mb={:.2} | rss_after_mb={:.2}",
+            unbounded_bytes,
+            unbounded_bytes as f64 / (1024.0 * 1024.0),
+            bounded_bytes,
+            bounded_bytes as f64 / 1024.0,
+            base_rss,
+            after_rss
+        );
+        assert!(bounded_bytes < 256 * 1024);
+    }
 }
