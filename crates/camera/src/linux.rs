@@ -510,17 +510,25 @@ fn frame_rate_candidates(interval: FrameInterval) -> Vec<(f32, v4l::Fraction)> {
             let continuous =
                 interval.typ == v4l::v4l_sys::v4l2_frmivaltypes_V4L2_FRMIVAL_TYPE_CONTINUOUS;
 
-            PREFERRED_STEPWISE_FPS
+            let mut rates = PREFERRED_STEPWISE_FPS
                 .iter()
                 .copied()
                 .filter(|&fps| {
                     (min_fps..=max_fps).contains(&(fps as f32))
                         && (continuous || interval_on_step(fps, stepwise.min, stepwise.step))
                 })
-                .map(|fps| v4l::Fraction::new(1, fps))
-                .chain([stepwise.min, stepwise.max])
-                .filter_map(|fraction| fps_from_fraction(fraction).map(|fps| (fps, fraction)))
-                .collect()
+                .map(|fps| (fps as f32, v4l::Fraction::new(1, fps)))
+                .collect::<Vec<_>>();
+            if !continuous || rates.is_empty() {
+                rates.extend(
+                    [stepwise.min, stepwise.max]
+                        .into_iter()
+                        .filter_map(|fraction| {
+                            fps_from_fraction(fraction).map(|fps| (fps, fraction))
+                        }),
+                );
+            }
+            rates
         }
     }
 }
@@ -561,13 +569,38 @@ mod tests {
             }),
         };
         let rates = frame_rate_candidates(interval);
-        assert!(rates.iter().any(|(fps, _)| *fps == 50.0));
-        assert!(rates.iter().any(|(fps, _)| *fps == 25.0));
+        let mut fps = rates.iter().map(|rate| rate.0).collect::<Vec<_>>();
+        fps.sort_by(f32::total_cmp);
+        assert_eq!(fps, [10.0, 25.0, 50.0]);
         assert!(
             rates
                 .iter()
                 .all(|(_, f)| (50 * f.numerator).is_multiple_of(f.denominator))
         );
+    }
+
+    fn continuous_rates(min: u32, max: u32) -> Vec<f32> {
+        frame_rate_candidates(FrameInterval {
+            index: 0,
+            fourcc: FourCC::new(b"YUYV"),
+            width: 640,
+            height: 480,
+            typ: v4l::v4l_sys::v4l2_frmivaltypes_V4L2_FRMIVAL_TYPE_CONTINUOUS,
+            interval: FrameIntervalEnum::Stepwise(v4l::frameinterval::Stepwise {
+                min: v4l::Fraction::new(1, max),
+                max: v4l::Fraction::new(1, min),
+                step: v4l::Fraction::new(0, 1),
+            }),
+        })
+        .into_iter()
+        .map(|rate| rate.0)
+        .collect()
+    }
+
+    #[test]
+    fn continuous_ranges_offer_endpoints_only_without_a_preferred_rate() {
+        assert_eq!(continuous_rates(1, 1_000), [60.0, 30.0, 25.0, 24.0, 15.0]);
+        assert_eq!(continuous_rates(31, 35), [35.0, 31.0]);
     }
 
     #[test]
