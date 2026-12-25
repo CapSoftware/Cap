@@ -136,7 +136,9 @@ fn read_window(
 struct WatchedWindow {
     window: scap_targets::WindowImpl,
     owner_pid: Option<i32>,
-    alpha: f64,
+    /// Its usual alpha: `None` until a window not shown at the start has kept
+    /// one from one check to the next.
+    alpha: Option<f64>,
     last_alpha: f64,
     /// Its size at rest: the last size it kept from one check to the next.
     area: f64,
@@ -152,15 +154,14 @@ impl WatchedWindow {
         use scap_targets::platform::WindowListing;
 
         let (alpha, area) = match window.listing() {
-            Some(WindowListing::Shown { alpha, area }) => (alpha, area),
-            // It fades in when it is shown.
-            _ => (1.0, 0.0),
+            Some(WindowListing::Shown { alpha, area }) => (Some(alpha), area),
+            _ => (None, 0.0),
         };
         Self {
             window,
             owner_pid: window.owner_pid(),
             alpha,
-            last_alpha: alpha,
+            last_alpha: alpha.unwrap_or(0.0),
             area,
             last_area: area,
             minimizing: false,
@@ -192,9 +193,8 @@ impl WatchedWindow {
             if matches!(reading, WindowReading::Listed(_)) {
                 self.minimizing = minimizing(&mut self.area, &mut self.last_area, area);
             }
-            // Watching can start on a window that is not shown or still fading in.
-            self.alpha = self.alpha.max(alpha);
-            fading = in_a_fade(self.alpha, self.last_alpha, alpha);
+            self.alpha = usual_alpha(self.alpha, self.last_alpha, alpha);
+            fading = in_a_fade(self.alpha.unwrap_or(1.0), self.last_alpha, alpha);
             self.last_alpha = alpha;
         }
         // Only a window that is not shown is asked about further: these are
@@ -217,6 +217,15 @@ fn minimizing(usual: &mut f64, last: &mut f64, area: f64) -> bool {
     }
     *last = area;
     area < *usual * MINIMIZING_AREA
+}
+
+/// Watching can start on a window still fading in, so a higher alpha counts
+/// as the usual one.
+fn usual_alpha(usual: Option<f64>, last: f64, alpha: f64) -> Option<f64> {
+    match usual {
+        Some(usual) => Some(usual.max(alpha)),
+        None => (alpha > 0.0 && (alpha - last).abs() <= SAME_ALPHA).then_some(alpha),
+    }
 }
 
 /// Whether a window shown at `alpha` is in a fade: nothing of it can be
@@ -336,8 +345,6 @@ struct RegionWindow {
     screen_from: AtomicU64,
     /// The time from which a frame held is recorded if no newer one came.
     held_from: AtomicU64,
-    /// The time the watcher last recorded a frame held.
-    replayed_at: AtomicU64,
     frame_interval: Duration,
     /// The last frame captured while black ones were recorded in its place.
     held_back: Mutex<Option<arc::R<cm::SampleBuf>>>,
@@ -378,7 +385,6 @@ impl RegionWindow {
             last_away: AtomicU64::new(0),
             screen_from: AtomicU64::new(0),
             held_from: AtomicU64::new(0),
-            replayed_at: AtomicU64::new(0),
             frame_interval,
             held_back: Mutex::new(None),
             holding: AtomicBool::new(false),
@@ -420,15 +426,11 @@ impl RegionWindow {
 
     /// What to record for a captured frame: the frame, or a black one while
     /// the window is away and for a margin after, with the frame held for
-    /// [`Self::show_held`]. `None` when no black frame could be made, or for
-    /// a frame that arrives after the watcher recorded a later time: it is
-    /// held for the next check, because a black one there would flash.
+    /// [`Self::show_held`]. `None` when no black frame could be made: the
+    /// frame is then dropped, never shown.
     fn frame(&self, sample_buf: arc::R<cm::SampleBuf>) -> Option<arc::R<cm::SampleBuf>> {
         let pts = sample_buf.pts();
-        let back =
-            self.gate.frame() == Picture::Screen && pts.as_secs() >= Self::secs(&self.screen_from);
-        let late = back && pts.as_secs() < Self::secs(&self.replayed_at);
-        if back && !late {
+        if self.gate.frame() == Picture::Screen && pts.as_secs() >= Self::secs(&self.screen_from) {
             if self.holding.load(atomic::Ordering::Acquire)
                 && let Ok(mut held_back) = self.held_back.lock()
             {
@@ -437,9 +439,7 @@ impl RegionWindow {
             }
             return Some(sample_buf);
         }
-        let black = (!late)
-            .then(|| self.black().and_then(|black| black.at(pts)))
-            .flatten();
+        let black = self.black().and_then(|black| black.at(pts));
         if let Ok(mut held_back) = self.held_back.lock() {
             *held_back = Some(sample_buf);
             self.holding.store(true, atomic::Ordering::Release);
@@ -481,8 +481,12 @@ impl RegionWindow {
         if sample_buf.pts().as_secs() < Self::secs(&self.last_away) {
             return;
         }
-        self.replayed_at
-            .store(host_secs.to_bits(), atomic::Ordering::Release);
+        // The picture is back, so a frame of it that arrives even later is
+        // recorded as it is. The pipeline keeps the timestamps in order.
+        self.screen_from.store(
+            self.last_away.load(atomic::Ordering::Acquire),
+            atomic::Ordering::Release,
+        );
         if let Err(sample_buf) = record_now(sample_buf, cidre::mach::abs_time(), video_tx) {
             *held_back = Some(sample_buf);
             self.holding.store(true, atomic::Ordering::Release);
@@ -3426,6 +3430,26 @@ mod tests {
     }
 
     #[test]
+    fn a_window_not_shown_at_the_start_has_the_alpha_it_comes_to_rest_at() {
+        let away = |alphas: &[f64]| -> Vec<bool> {
+            let (mut usual, mut last) = (None, 0.0);
+            alphas
+                .iter()
+                .map(|&alpha| {
+                    usual = usual_alpha(usual, last, alpha);
+                    let fading = in_a_fade(usual.unwrap_or(1.0), last, alpha);
+                    last = alpha;
+                    fading
+                })
+                .collect()
+        };
+        assert_eq!(away(&[0.0, 0.3, 0.7, 1.0]), [true, true, true, false]);
+        assert_eq!(away(&[0.85, 0.85, 0.85]), [true, false, false]);
+        assert_eq!(away(&[0.05, 0.05, 0.05]), [true, false, false]);
+        assert_eq!(away(&[1.0, 1.0]), [false, false]);
+    }
+
+    #[test]
     fn a_window_at_its_usual_alpha_is_never_away() {
         use scap_targets::platform::WindowListing;
         assert!(
@@ -3524,9 +3548,8 @@ mod tests {
         region.show_held(20.2, &video_tx);
         assert_eq!(watcher_recorded(), None);
 
-        assert_eq!(recorded(92, 20.045), None);
-        region.show_held(20.2, &video_tx);
-        assert_eq!(watcher_recorded(), Some(92));
+        assert_eq!(recorded(92, 20.02), Some(92), "late, but of the window");
+        assert_eq!(recorded(93, 19.9), Some(16), "of what was behind it");
 
         assert_eq!(recorded(120, 20.25), Some(120));
         region.show_held(20.3, &video_tx);
