@@ -76,7 +76,8 @@ export async function POST(request: NextRequest) {
 				const organizationSpaces = await tx
 					.select({ id: spaces.id })
 					.from(spaces)
-					.where(eq(spaces.organizationId, invite.organizationId));
+					.where(eq(spaces.organizationId, invite.organizationId))
+					.for("update");
 				const spaceIds = organizationSpaces.map((space) => space.id);
 
 				if (spaceIds.length > 0) {

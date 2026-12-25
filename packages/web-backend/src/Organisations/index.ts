@@ -184,7 +184,8 @@ export class Organisations extends Effect.Service<Organisations>()(
 						const spaceRows = await tx
 							.select({ id: Db.spaces.id })
 							.from(Db.spaces)
-							.where(Dz.eq(Db.spaces.organizationId, id));
+							.where(Dz.eq(Db.spaces.organizationId, id))
+							.for("update");
 						const integrationRows = await tx
 							.select({ id: Db.storageIntegrations.id })
 							.from(Db.storageIntegrations)
