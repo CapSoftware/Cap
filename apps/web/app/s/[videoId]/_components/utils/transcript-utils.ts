@@ -13,6 +13,10 @@ export const formatTime = (seconds: number): string => {
 	return formatTimestamp(seconds * 1000);
 };
 
+// The last chapter runs to the end of the video. The saved duration can be
+// missing while a recording is processing, so its cue ends past any video.
+const LAST_CHAPTER_SECONDS = 24 * 60 * 60;
+
 export function formatChaptersAsVTT(
 	chapters: { title: string; start: number }[],
 ): string {
@@ -32,7 +36,7 @@ export function formatChaptersAsVTT(
 			index < sortedChapters.length - 1 ? sortedChapters[index + 1] : null;
 		const endTime = nextChapter
 			? formatTime(nextChapter.start)
-			: formatTime(chapter.start + 60);
+			: formatTime(chapter.start + LAST_CHAPTER_SECONDS);
 
 		vttContent += `${index + 1}\n${startTime} --> ${endTime}\n${
 			chapter.title
