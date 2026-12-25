@@ -1123,7 +1123,8 @@ const getContext = Effect.fn("Agent.getContext")(function* (
 			content: item.content,
 			timestampMs:
 				item.timestamp === null ? null : Math.round(item.timestamp * 1000),
-			parentCommentId: item.parentCommentId,
+			// The web app stores top-level comments with an empty parent id.
+			parentCommentId: item.parentCommentId || null,
 			createdAt: item.createdAt.toISOString(),
 			updatedAt: item.updatedAt.toISOString(),
 			author: { id: item.authorId, name: item.authorName },
