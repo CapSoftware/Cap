@@ -101,9 +101,11 @@ vi.mock("@/app/s/[videoId]/_components/Sidebar", async () => {
 	const { createElement } = await import("react");
 	return {
 		Sidebar: ({
+			canLeaveSummary,
 			onCollapse,
 			onSummaryEditingStateChange,
 		}: {
+			canLeaveSummary?: () => boolean;
 			onCollapse?: () => void;
 			onSummaryEditingStateChange?: (state: "dirty") => void;
 		}) =>
@@ -117,6 +119,11 @@ vi.mock("@/app/s/[videoId]/_components/Sidebar", async () => {
 						onClick: () => onSummaryEditingStateChange?.("dirty"),
 					},
 					"Edit summary",
+				),
+				createElement(
+					"button",
+					{ type: "button", onClick: () => canLeaveSummary?.() },
+					"Open comments",
 				),
 				createElement(
 					"button",
@@ -381,16 +388,20 @@ describe("Share", () => {
 
 			await act(async () => findButton(container, "Timeline")?.click());
 			await act(async () => {
-				document.body.dispatchEvent(
-					new KeyboardEvent("keydown", { key: "t", bubbles: true }),
-				);
+				for (const repeat of [false, true]) {
+					document.body.dispatchEvent(
+						new KeyboardEvent("keydown", { key: "t", bubbles: true, repeat }),
+					);
+				}
 			});
 			expect(confirm).toHaveBeenCalledTimes(2);
 			expect(container.querySelector("[data-sidebar]")).not.toBeNull();
 			expect(container.querySelector("[data-timeline-view]")).toBeNull();
 
 			confirm.mockReturnValue(true);
+			await act(async () => findButton(container, "Open comments")?.click());
 			await act(async () => findButton(container, "Timeline")?.click());
+			expect(confirm).toHaveBeenCalledTimes(3);
 			expect(container.querySelector("[data-timeline-view]")).not.toBeNull();
 		} finally {
 			await act(async () => root.unmount());

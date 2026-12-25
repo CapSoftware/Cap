@@ -683,13 +683,19 @@ export const Share = ({
 
 	const [summaryEditingState, setSummaryEditingState] =
 		useState<SummaryEditingState>("clean");
-	const canLeaveSummary = useCallback(
-		() =>
-			summaryEditingState !== "saving" &&
-			(summaryEditingState !== "dirty" ||
-				window.confirm("Discard your unsaved summary and chapter changes?")),
-		[summaryEditingState],
-	);
+	const canLeaveSummary = useCallback(() => {
+		if (summaryEditingState === "clean") return true;
+		if (
+			summaryEditingState === "saving" ||
+			!window.confirm("Discard your unsaved summary and chapter changes?")
+		) {
+			return false;
+		}
+		// The editor stays mounted while its tab animates out, so it would report
+		// its edits as unsaved for a moment longer.
+		setSummaryEditingState("clean");
+		return true;
+	}, [summaryEditingState]);
 
 	const setViewAndUrl = useCallback(
 		(next: ShareView) => {
@@ -734,7 +740,7 @@ export const Share = ({
 		if (!timelineAvailable) return;
 
 		const handleKeyDown = (event: KeyboardEvent) => {
-			if (event.key !== "t" && event.key !== "T") return;
+			if (event.repeat || (event.key !== "t" && event.key !== "T")) return;
 			if (event.metaKey || event.ctrlKey || event.altKey) return;
 			const target = event.target as HTMLElement | null;
 			if (
