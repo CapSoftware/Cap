@@ -973,8 +973,9 @@ pub fn synchronize_legacy_keyboard(
             && !source.keys.iter().any(|old| {
                 is_modifier_key(&old.key)
                     || (old.key == key.key
-                        && !segment.display_text.contains(['⌘', '⌃'])
-                        && (source.start + old.time_offset / 1000.0 - captured).abs() < 0.001)
+                        && (source.start + old.time_offset / 1000.0 - captured).abs() < 0.001
+                        && is_manual_shortcut_text(&source.display_text)
+                            == is_manual_shortcut_text(&segment.display_text))
             })
         {
             continue;
@@ -2739,6 +2740,14 @@ mod timing_tests {
         assert_eq!(segments[0].color_override.as_deref(), Some("#123456"));
         assert_eq!(segments[1].display_text, "⌃⌫");
         assert_eq!(segments[1].color_override, None);
+    }
+
+    #[test]
+    fn control_backspace_keeps_legacy_style_when_control_held_past_grouping() {
+        let segments = migrated_editing_shortcut(&[("LControl", 0.0), ("Backspace", 2.0)]);
+        let shortcut = segments.last().unwrap();
+        assert_eq!(shortcut.display_text, "⌃⌫");
+        assert_eq!(shortcut.color_override.as_deref(), Some("#123456"));
     }
 
     #[test]

@@ -3054,7 +3054,7 @@ mod tests {
             result,
             Err(SystemAudioCopyError::SourceTooShort {
                 needed: 8192,
-                available: 4196
+                available: 4196,
             })
         ));
     }

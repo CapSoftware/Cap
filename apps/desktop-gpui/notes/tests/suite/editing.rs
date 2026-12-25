@@ -735,9 +735,23 @@ fn url_paste_replaces_selected_code_literally() {
 #[test]
 fn url_paste_replaces_code_selection_ending_at_next_paragraph_start() {
     for paste in [Editor::paste_plain, Editor::paste_markdown] {
-        let mut editor = editor("```\nuse old\n```\n\nnext");
+        let mut editor = editor("```\nuse old\n```\n\n# [next](https://example.com)");
         select(&mut editor, (0, 4), (1, 0));
         paste(&mut editor, "https://cap.so");
-        assert_eq!(texts(&editor), ["use https://cap.sonext"]);
+        assert_eq!(texts(&editor), ["use https://cap.so", "next"]);
+        assert_eq!(
+            kinds(&editor),
+            vec![
+                BlockKind::Code {
+                    language: String::new(),
+                },
+                BlockKind::Heading(1),
+            ]
+        );
+        assert_eq!(
+            md(&editor),
+            "```\nuse https://cap.so\n```\n\n# [next](https://example.com)\n"
+        );
+        check(&editor).unwrap();
     }
 }
