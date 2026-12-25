@@ -52,7 +52,11 @@ export async function GET(request: NextRequest) {
 			return Response.json({ error: "Forbidden" }, { status: 403 });
 		}
 
-		const data = await getOrgAnalyticsData(orgId, range, spaceId, capId);
+		const data = await getOrgAnalyticsData(orgId, range, spaceId, capId, [
+			"text",
+			"video",
+			"audio",
+		]);
 		return Response.json({ data });
 	} catch (error) {
 		console.error("Failed to load analytics", error);

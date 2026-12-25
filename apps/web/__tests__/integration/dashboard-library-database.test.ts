@@ -316,8 +316,14 @@ describe.runIf(Boolean(databaseUrl))(
 			const { getOrgAnalyticsData } = await import(
 				"@/app/(org)/dashboard/analytics/data"
 			);
-			const analytics = await getOrgAnalyticsData(orgId, "7d");
-			expect(analytics.counts).toMatchObject({ comments: 3, reactions: 1 });
+			const web = await getOrgAnalyticsData(orgId, "7d", undefined, undefined, [
+				"text",
+				"video",
+				"audio",
+			]);
+			expect(web.counts).toMatchObject({ comments: 3, reactions: 1 });
+			const mobile = await getOrgAnalyticsData(orgId, "7d");
+			expect(mobile.counts).toMatchObject({ comments: 1, reactions: 1 });
 		});
 
 		it("persists a custom space order for everyone and only lets managers change it", async () => {

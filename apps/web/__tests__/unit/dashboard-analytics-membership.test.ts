@@ -81,6 +81,7 @@ describe("dashboard analytics organization membership", () => {
 			"30d",
 			undefined,
 			undefined,
+			["text", "video", "audio"],
 		);
 	});
 
