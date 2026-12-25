@@ -494,7 +494,6 @@ pub struct Capturer {
     is_using_warp: bool,
 }
 
-/// Changes the running session's `MinUpdateInterval`.
 pub type SetMinUpdateInterval<'a> = dyn Fn(Duration) -> windows::core::Result<()> + 'a;
 
 fn admit_before_copy<T, E>(

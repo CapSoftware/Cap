@@ -402,7 +402,6 @@ pub fn window_capture_size(window: &WindowId) -> Option<PhysicalSize> {
 struct RefreshPacer {
     fps: f64,
     frame_interval: i64,
-    /// The fastest display's, or the frame interval when that is shorter.
     refresh_interval: f64,
     /// The shortest and the longest wait, while Windows does the holding back.
     waits: Option<(f64, f64)>,
@@ -423,7 +422,6 @@ const HIGHEST_MEASURED_REFRESH_HZ: f64 = 64.0;
 const REFRESH_READ_INTERVAL: i64 = 10_000_000;
 
 impl RefreshPacer {
-    /// Takes the refresh rate of every display the target can be on.
     fn new(fps: u32, refresh_rates: &[f64]) -> Self {
         let fps = f64::from(fps.max(1));
         let mut pacer = Self {
@@ -483,8 +481,6 @@ impl RefreshPacer {
         Duration::from_nanos(self.interval as u64 * 100)
     }
 
-    /// Lets every refresh through up to the highest measured one, and never fewer
-    /// than the frame rate.
     fn open_interval(&self) -> i64 {
         let let_through = self
             .refresh_interval
@@ -493,7 +489,6 @@ impl RefreshPacer {
         (let_through / 2.0) as i64
     }
 
-    /// Half a refresh short of the one nearest a slot `until_due` away.
     fn wait(&self, until_due: i64) -> i64 {
         let Some((shortest, longest)) = self.waits else {
             return self.open_interval();
@@ -502,8 +497,6 @@ impl RefreshPacer {
         ((refreshes - 0.5) * self.refresh_interval).clamp(shortest, longest) as i64
     }
 
-    /// Whether to keep a frame. `refresh_rates` is asked once a second, since
-    /// a display can change its refresh during a recording.
     fn pace(
         &mut self,
         time: i64,
@@ -516,6 +509,7 @@ impl RefreshPacer {
         if last == Some(time) {
             return self.last_kept;
         }
+        // A display can change its refresh during a recording.
         if self
             .refresh_read
             .is_none_or(|read| !(0..REFRESH_READ_INTERVAL).contains(&(time - read)))
@@ -2334,7 +2328,6 @@ mod update_interval_tests {
     };
 
     impl Windows {
-        /// The pictures `pace` kept, each with its time.
         fn deliver(
             self,
             presents: impl IntoIterator<Item = (f64, usize)>,
@@ -2391,7 +2384,6 @@ mod update_interval_tests {
         pacer.pace(time, || vec![refresh_hz], |_| Ok(()))
     }
 
-    /// One frame interval between any two frames, whatever the display.
     fn on_the_frame_interval(
         fps: u32,
         presents: impl IntoIterator<Item = (f64, usize)>,
@@ -2400,8 +2392,6 @@ mod update_interval_tests {
         Windows::default().deliver(presents, interval, |_, _| true)
     }
 
-    /// A display that shows a new picture on every refresh, each up to 0.1 ms
-    /// early or late.
     fn moving(refresh_hz: f64, seconds: f64) -> impl Iterator<Item = (f64, usize)> {
         (0..(seconds * refresh_hz) as usize).map(move |n| {
             let jitter = ((n * 7919) % 201) as f64 / 1e6 - 1e-4;
