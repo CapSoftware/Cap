@@ -6,6 +6,7 @@ import { saveLoomStreamAsMp4 } from "@/lib/loom-browser-conversion";
 const mocks = vi.hoisted(() => ({
 	hasAudio: false,
 	noHardware: false,
+	videoOptions: vi.fn(),
 	canEncodeVideo: vi.fn(),
 	canEncodeAudio: vi.fn(),
 	dispose: vi.fn(),
@@ -14,6 +15,7 @@ const mocks = vi.hoisted(() => ({
 }));
 vi.mock("mediabunny", () => {
 	const validateVideoConfig = (options?: { hardwareAcceleration?: string }) => {
+		mocks.videoOptions(options);
 		if (
 			mocks.noHardware &&
 			options?.hardwareAcceleration === "prefer-hardware"
@@ -95,6 +97,7 @@ beforeEach(() => {
 	vi.stubGlobal("showSaveFilePicker", undefined);
 	mocks.hasAudio = false;
 	mocks.noHardware = false;
+	mocks.videoOptions.mockClear();
 	mocks.canEncodeVideo.mockReset().mockResolvedValue(true);
 	mocks.canEncodeAudio.mockReset().mockResolvedValue(false);
 	mocks.dispose.mockClear();
@@ -131,6 +134,14 @@ describe.each(["video.webm", "manifest.mpd"])(
 			expect(mocks.canEncodeVideo).toHaveBeenCalledWith("avc");
 			expect(mocks.canEncodeAudio).not.toHaveBeenCalled();
 			expect(mocks.dispose).toHaveBeenCalled();
+		});
+
+		it("lets the browser select the encoder for Loom", async () => {
+			await convert();
+			expect(mocks.videoOptions).toHaveBeenCalledTimes(1);
+			const [config] = mocks.videoOptions.mock.calls[0] ?? [];
+			expect(config).toMatchObject({ codec: "avc" });
+			expect(config.hardwareAcceleration).toBeUndefined();
 		});
 
 		it("completes when the browser has software AVC but no hardware encoder", async () => {

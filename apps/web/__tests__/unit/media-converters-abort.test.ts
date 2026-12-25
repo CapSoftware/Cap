@@ -91,10 +91,12 @@ describe("media-converters abort handling", () => {
 		expect(state.conversionInit).toHaveBeenCalledWith(
 			expect.objectContaining({
 				trim: { start: 0, end: 2 },
-				video: { forceTranscode: true },
+				video: expect.any(Function),
 				audio: { forceTranscode: true },
 			}),
 		);
+		const { video } = state.conversionInit.mock.calls[0]?.[0] ?? {};
+		expect(await video({})).toMatchObject({ forceTranscode: true });
 	});
 
 	it("does not read playback colour when copying an unedited MP4", async () => {
