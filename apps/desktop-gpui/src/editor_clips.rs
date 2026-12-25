@@ -2338,6 +2338,9 @@ fn decode_thumbnail_frame_with_budget(
     if src_width == 0 || src_height == 0 {
         return Err("Invalid video dimensions".to_string());
     }
+    if decoder.format() == ffmpeg::format::Pixel::None {
+        return Err("Video has no known pixel format".to_string());
+    }
 
     let scale = (THUMB_MAX_WIDTH as f32 / src_width as f32).min(1.0);
     let target_width = ((src_width as f32 * scale).round() as u32).max(1);
@@ -4059,6 +4062,48 @@ mod tests {
                 "requested {time}s, got {pixel:?}"
             );
         }
+    }
+
+    /// Runs in a process of its own.
+    #[test]
+    fn a_clip_without_a_readable_picture_has_no_thumbnail() {
+        const CHILD: &str = "CAP_GPUI_TEST_CLIP_WITHOUT_PICTURES";
+        if std::env::var_os(CHILD).is_none() {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "editor_clips::tests::a_clip_without_a_readable_picture_has_no_thumbnail",
+                    "--nocapture",
+                ])
+                .env(CHILD, "1")
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}\n{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        }
+
+        let mut clip = include_bytes!("../tests/data/clip-thumbnail-gop.mp4").to_vec();
+        let (mut at, mut blanked) = (0, false);
+        while at + 8 <= clip.len() {
+            let size = u32::from_be_bytes(clip[at..at + 4].try_into().unwrap()) as usize;
+            assert!(size >= 8, "box size {size}");
+            if &clip[at + 4..at + 8] == b"mdat" {
+                clip[at + 8..at + size].fill(0);
+                blanked = true;
+            }
+            at += size;
+        }
+        assert!(blanked);
+        let fixture = ImportFixture::new(&clip);
+        assert_eq!(
+            decode_thumbnail_frame(&fixture.source, 0.0).err(),
+            Some("Video has no known pixel format".to_string())
+        );
     }
 
     #[test]

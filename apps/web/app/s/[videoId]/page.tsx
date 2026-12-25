@@ -36,6 +36,8 @@ import { headers } from "next/headers";
 import { notFound, redirect } from "next/navigation";
 import { after } from "next/server";
 import { cache, type JSX } from "react";
+import { preconnect } from "react-dom";
+import ReactMarkdown from "react-markdown";
 import {
 	getDashboardSpacesData,
 	type OrganizationSettings,
@@ -1101,6 +1103,15 @@ async function AuthorizedContent({
 		aiGenerationStatus,
 	};
 
+	// Rendered here so viewers do not download a markdown parser to read it.
+	const renderedSummary =
+		initialAiData.summary && !rules.settings.disableSummary
+			? {
+					source: initialAiData.summary,
+					content: <ReactMarkdown>{initialAiData.summary}</ReactMarkdown>,
+				}
+			: null;
+
 	const resolvedCallToAction = ownerIsPro
 		? resolveShareCallToAction({
 				videoSettings: video.videoSettings,
@@ -1163,6 +1174,22 @@ async function AuthorizedContent({
 	// Recording media comments rides on the VIDEO OWNER's Pro plan; the
 	// upload/create paths re-check server-side via canUseMediaComments.
 	const canRecordMedia = Boolean(user) && videoWithOrganizationInfo.owner.isPro;
+
+	// Safari gets the film's address only after hydration, so it connects to
+	// Cap's own storage before that.
+	if (
+		!ownerIsOverShareLimit &&
+		!ownerIsOverDurationLimit &&
+		!playbackPending &&
+		!isEditProcessing &&
+		env.CAP_AWS_BUCKET_URL &&
+		buildEnv.NEXT_PUBLIC_IS_CAP === "true" &&
+		!video.bucket &&
+		!video.storageIntegrationId &&
+		initialPlaybackSourcePromise &&
+		serverPlaybackSource?.defaultStorage !== false
+	)
+		preconnect(env.CAP_AWS_BUCKET_URL, { crossOrigin: "anonymous" });
 
 	// Bottom padding lives in Share (classic view only): the timeline view's
 	// theater strip must end flush with the viewport, and Share is the one that
@@ -1239,6 +1266,7 @@ async function AuthorizedContent({
 				earlySegmentPlayback={earlySegmentPlayback}
 				defaultPlaybackSpeed={defaultPlaybackSpeed}
 				initialAiData={initialAiData}
+				renderedSummary={renderedSummary}
 				aiGenerationAvailable={aiGenerationEnabled && aiProviderAvailable}
 				transcriptionGenerationAvailable={transcriptionGenerationAvailable}
 			/>

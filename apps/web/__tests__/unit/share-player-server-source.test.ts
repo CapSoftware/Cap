@@ -419,4 +419,46 @@ describe("share MP4 source rendered on the server", () => {
 			player.client.clear();
 		}
 	});
+
+	it.each([
+		[undefined, 1.2],
+		[1, 1],
+		[1.5, 1.5],
+	])(
+		"starts a film that has already loaded at the default %s",
+		async (defaultPlaybackSpeed, speed) => {
+			vi.stubGlobal("fetch", vi.fn<typeof fetch>());
+			const { props, videoRef } = playerProps({
+				defaultPlaybackSpeed,
+				videoId: `speed-${speed}` as ComponentProps<
+					typeof CapVideoPlayer
+				>["videoId"],
+			});
+			const player = await hydratePlayer(props, (video) =>
+				setMediaState(video, { readyState: 4 }),
+			);
+			try {
+				expect(videoRef.current?.playbackRate).toBe(speed);
+				expect(videoRef.current?.defaultPlaybackRate).toBe(speed);
+			} finally {
+				await act(async () => player.root?.unmount());
+				player.client.clear();
+			}
+		},
+	);
+
+	it("leaves the speed alone without the speed dial", async () => {
+		vi.stubGlobal("fetch", vi.fn<typeof fetch>());
+		const { props, videoRef } = playerProps({
+			defaultPlaybackSpeed: 1.5,
+			disablePlaybackSpeedDial: true,
+		});
+		const player = await hydratePlayer(props);
+		try {
+			expect(videoRef.current?.playbackRate).toBe(1);
+		} finally {
+			await act(async () => player.root?.unmount());
+			player.client.clear();
+		}
+	});
 });
