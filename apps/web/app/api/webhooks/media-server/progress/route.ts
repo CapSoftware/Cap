@@ -27,6 +27,7 @@ import { recordFreePlanMeasure } from "@/lib/free-plan-measure";
 import { invalidateGoogleDriveStorageQuotaCache } from "@/lib/google-drive-storage-quota";
 import { signalLoomImportFinished } from "@/lib/loom-import-signal";
 import { getLoomImportSignalToken } from "@/lib/loom-import-signal-token";
+import { endLoomMediaAttempt } from "@/lib/loom-media-dispatch";
 import { MEDIA_SERVER_SHUTDOWN_MESSAGE } from "@/lib/media-client";
 import { recordMediaInputPolicyStrike } from "@/lib/media-input-policy-strikes";
 import {
@@ -112,6 +113,8 @@ function isCurrentLoomProgress(
 ) {
 	const run = metadata?.loomImportRun;
 	const dispatch = run?.mediaDispatch;
+	// A failure can be reported again until it is acknowledged.
+	const isFailure = payload.phase === "error" || payload.phase === "cancelled";
 	return Boolean(
 		run &&
 			run.dispatch !== "rejected" &&
@@ -121,6 +124,7 @@ function isCurrentLoomProgress(
 			dispatch.attemptId.startsWith(`${run.runId}:`) &&
 			signalToken ===
 				getLoomImportSignalToken(payload.videoId, dispatch.attemptId) &&
+			(isFailure || dispatch.endedAttemptId !== dispatch.attemptId) &&
 			(!dispatch.jobId || dispatch.jobId === payload.jobId),
 	);
 }
@@ -524,6 +528,14 @@ export async function POST(request: NextRequest) {
 				? `${MEDIA_INPUT_REJECTED_ERROR_PREFIX}: ${detail}`
 				: detail;
 			const saved = await commitProgress(async (database) => {
+				if (signalToken !== null)
+					await endLoomMediaAttempt(
+						database,
+						payload.videoId,
+						signalToken.slice(
+							getLoomImportSignalToken(payload.videoId, "").length,
+						),
+					);
 				if (isRetryableWorkflowError && !isInputPolicyViolation) {
 					await database
 						.update(videoUploads)

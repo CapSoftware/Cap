@@ -996,6 +996,86 @@ describe("Loom importer completions", () => {
 		},
 	);
 
+	it.each(["error", "cancelled"])(
+		"ends the Loom attempt in the same write that records its %s",
+		async (phase) => {
+			const database = loomVideo();
+			const response = await request(
+				complete({ phase, error: "Upload failed", message: "Upload failed" }),
+				"media-secret",
+				`?retryable=true&signal=loom-import:${videoId}:run-1:0`,
+			);
+			expect(response.status).toBe(200);
+			const [ended] = metadataWrites(database.mutations);
+			expect(ended?.sql).toContain(
+				"'$.loomImportRun.mediaDispatch.endedAttemptId'",
+			);
+			expect(ended?.params).toContain("run-1:0");
+			expect(mocks.signal).toHaveBeenCalledTimes(1);
+		},
+	);
+
+	it.each([
+		["processing", false],
+		["generating_thumbnail", false],
+		["complete", false],
+		["error", true],
+		["cancelled", true],
+	])(
+		"after a Loom attempt has ended, a late %s counts: %s",
+		async (phase, counts) => {
+			const database = loomVideo();
+			database.video.metadata = {
+				loomImportRun: {
+					runId: "run-1",
+					dispatch: "accepted",
+					mediaDispatch: {
+						attemptId: "run-1:0",
+						endedAttemptId: "run-1:0",
+						videoId,
+						state: "accepted",
+						jobId: "importer-1",
+					},
+				},
+			};
+			const response = await request(
+				complete({ phase, error: "Upload failed" }),
+				"media-secret",
+				`?retryable=true&signal=loom-import:${videoId}:run-1:0`,
+			);
+			expect(response.status).toBe(200);
+			expect(database.mutations.length > 0).toBe(counts);
+			expect(mocks.signal).toHaveBeenCalledTimes(counts ? 1 : 0);
+			expect(mocks.transcribe).not.toHaveBeenCalled();
+		},
+	);
+
+	it("accepts the next attempt after an earlier one has ended", async () => {
+		const database = loomVideo();
+		database.video.metadata = {
+			loomImportRun: {
+				runId: "run-1",
+				dispatch: "accepted",
+				mediaDispatch: {
+					attemptId: "run-1:1",
+					endedAttemptId: "run-1:0",
+					videoId,
+					state: "accepted",
+					jobId: "importer-1",
+				},
+			},
+		};
+		await request(
+			complete(),
+			"media-secret",
+			`?retryable=true&signal=loom-import:${videoId}:run-1:1`,
+		);
+		expect(
+			database.mutations.some(({ operation }) => operation === "delete"),
+		).toBe(true);
+		expect(mocks.signal).toHaveBeenCalledTimes(1);
+	});
+
 	it.each([
 		{ runId: "run-1", attemptId: "run-1:0", jobId: "other-job" },
 		{ runId: "run-2", attemptId: "run-1:0", jobId: "importer-1" },
