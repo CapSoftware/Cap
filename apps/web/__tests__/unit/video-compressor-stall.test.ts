@@ -71,7 +71,11 @@ beforeEach(async () => {
 	vi.mocked(trackEvent).mockClear();
 	encoder.cancel.mockReset().mockReturnValue(new Promise<void>(() => {}));
 	finish = Promise.withResolvers<void>();
-	encoder.execute.mockReset().mockReturnValue(finish.promise);
+	const started = Promise.withResolvers<void>();
+	encoder.execute.mockReset().mockImplementationOnce(() => {
+		started.resolve();
+		return finish.promise;
+	});
 	encoder.dispose.mockClear();
 	encoder.onProgress = undefined;
 	container = document.createElement("div");
@@ -99,7 +103,8 @@ beforeEach(async () => {
 		],
 	});
 	button("Compress video")?.click();
-	await vi.waitFor(() => expect(encoder.execute).toHaveBeenCalledOnce());
+	await started.promise;
+	expect(encoder.execute).toHaveBeenCalledOnce();
 });
 afterEach(() => {
 	root.unmount();
