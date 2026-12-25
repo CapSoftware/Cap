@@ -245,57 +245,67 @@ function findButton(label: string) {
 }
 
 describe("SpeedController and TrimmingTool", () => {
-	it("keeps MP4 audio and closes AudioContext after speeding up", async () => {
-		await act(async () => {
-			root.render(createElement(SpeedController));
-			mounted = true;
-		});
-		const input = container.querySelector(
-			"input[type=file]",
-		) as HTMLInputElement;
-		Object.defineProperty(input, "files", {
-			configurable: true,
-			value: [new File(["mp4"], "clip.mp4", { type: "video/mp4" })],
-		});
-		await act(async () => {
-			input.dispatchEvent(new Event("change", { bubbles: true }));
-		});
-		const probeVideo = createdVideos.at(-1) as HTMLVideoElement;
-		Object.defineProperty(probeVideo, "duration", {
-			configurable: true,
-			value: 4,
-		});
-		await act(async () => {
-			probeVideo.dispatchEvent(new Event("loadedmetadata"));
-		});
+	it.each([true, false])(
+		"closes Speed audio and only offers nonempty output (data: %s)",
+		async (hasData) => {
+			await act(async () => {
+				root.render(createElement(SpeedController));
+				mounted = true;
+			});
+			const input = container.querySelector(
+				"input[type=file]",
+			) as HTMLInputElement;
+			Object.defineProperty(input, "files", {
+				configurable: true,
+				value: [new File(["mp4"], "clip.mp4", { type: "video/mp4" })],
+			});
+			await act(async () => {
+				input.dispatchEvent(new Event("change", { bubbles: true }));
+			});
+			const probeVideo = createdVideos.at(-1) as HTMLVideoElement;
+			Object.defineProperty(probeVideo, "duration", {
+				configurable: true,
+				value: 4,
+			});
+			await act(async () => {
+				probeVideo.dispatchEvent(new Event("loadedmetadata"));
+			});
 
-		await act(async () => {
-			findButton("Speed Up Video")?.click();
-		});
-		expect(MockAudioContext.instances).toHaveLength(1);
-		const processingVideo = createdVideos.at(-1) as HTMLVideoElement;
-		Object.defineProperty(processingVideo, "duration", {
-			configurable: true,
-			value: 4,
-		});
-		await act(async () => {
-			processingVideo.dispatchEvent(new Event("canplay"));
-			await flushMicrotasks();
-		});
+			await act(async () => {
+				findButton("Speed Up Video")?.click();
+			});
+			expect(MockAudioContext.instances).toHaveLength(1);
+			const processingVideo = createdVideos.at(-1) as HTMLVideoElement;
+			Object.defineProperty(processingVideo, "duration", {
+				configurable: true,
+				value: 4,
+			});
+			await act(async () => {
+				processingVideo.dispatchEvent(new Event("canplay"));
+				await flushMicrotasks();
+			});
 
-		expect(MockRecorder.instances).toHaveLength(1);
-		expect(MockRecorder.instances[0]?.stream.tracks).toHaveLength(1);
-		expect(MockAudioContext.instances).toHaveLength(1);
+			expect(MockRecorder.instances).toHaveLength(1);
+			expect(MockRecorder.instances[0]?.stream.tracks).toHaveLength(1);
+			expect(MockAudioContext.instances).toHaveLength(1);
 
-		await act(async () => {
-			processingVideo.dispatchEvent(new Event("ended"));
-			await vi.advanceTimersByTimeAsync(500);
-			await flushMicrotasks();
-		});
+			await act(async () => {
+				if (!hasData) {
+					const recorder = MockRecorder.instances[0];
+					if (recorder) recorder.ondataavailable = null;
+				}
+				processingVideo.dispatchEvent(new Event("ended"));
+				await vi.advanceTimersByTimeAsync(500);
+				await flushMicrotasks();
+			});
 
-		expect(MockAudioContext.instances[0]?.close).toHaveBeenCalledOnce();
-		expect(vi.getTimerCount()).toBe(0);
-	});
+			expect(container.textContent?.includes("Download")).toBe(hasData);
+			if (!hasData)
+				expect(container.textContent).toContain("couldn't record the video");
+			expect(MockAudioContext.instances[0]?.close).toHaveBeenCalledOnce();
+			expect(vi.getTimerCount()).toBe(0);
+		},
+	);
 
 	it("waits for start seek, clears safety timeout, and preserves audio on Trim Again", async () => {
 		MockRecorder.supportedTypes = new Set(["video/webm;codecs=vp9,opus"]);
@@ -599,6 +609,18 @@ describe("SpeedController and TrimmingTool", () => {
 		expect(container.querySelector("video")?.src).toContain("blob:test-");
 	});
 
+	it("discards a trim with no recorded bytes", async () => {
+		await trimBeforePlaying();
+		await act(async () => {
+			const recorder = MockRecorder.instances[0];
+			recorder?.ondataavailable?.({ data: new Blob([]) });
+			recorder?.onstop?.();
+			await flushMicrotasks();
+		});
+		expect(container.textContent).toContain("couldn't record the video");
+		expect(findButton("Download Trimmed Video")).toBeUndefined();
+	});
+
 	it("discards the trim when the recorder fails", async () => {
 		await trimBeforePlaying();
 		const recorder = MockRecorder.instances[0];
@@ -606,7 +628,7 @@ describe("SpeedController and TrimmingTool", () => {
 			recorder?.onerror?.();
 			await flushMicrotasks();
 		});
-		expect(container.textContent).toContain("Recording failed");
+		expect(container.textContent).toContain("couldn't record the video");
 		expect(findButton("Download Trimmed Video")).toBeUndefined();
 		expect(recorder?.onstop).toBeNull();
 	});

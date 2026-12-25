@@ -1,3 +1,6 @@
+export const recordingError =
+	"This browser couldn't record the video. Try another browser.";
+
 const MP4_PREFERRED_MIME_TYPES = [
 	"video/mp4;codecs=avc1.42E01E,mp4a.40.2",
 	"video/mp4;codecs=avc1,mp4a.40.2",

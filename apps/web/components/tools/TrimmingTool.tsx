@@ -12,6 +12,7 @@ import {
 } from "@/lib/tool-audio";
 import {
 	detectVideoInputMimeType,
+	recordingError,
 	selectToolRecorderConfig,
 } from "@/lib/tool-recorder-mime";
 
@@ -417,6 +418,11 @@ export const TrimmingTool = () => {
 				ownedTracks = [];
 			};
 
+			const restorePreview = () => {
+				disposePreviewAudio();
+				setFileState((prev) => ({ ...prev, isLoading: true }));
+				setPreviewKey((key) => key + 1);
+			};
 			const audioStart = new AbortController();
 			const clearActiveHandles = () => {
 				audioStart.abort();
@@ -450,6 +456,7 @@ export const TrimmingTool = () => {
 			};
 
 			const cancelTrim = (error: unknown = trimCancelled) => {
+				if (settled) return;
 				clearActiveHandles();
 				if (recorder) {
 					recorder.onerror = null;
@@ -466,6 +473,14 @@ export const TrimmingTool = () => {
 				video.pause();
 				recordedChunksRef.current = [];
 				rejectOnce(error);
+				const preview = previewAudioRef.current;
+				if (preview?.video === video && preview.context.state !== "running") {
+					// A media element cannot be detached from its failed audio context.
+					if (error === trimCancelled) {
+						disposePreviewAudio();
+						setPreviewKey((key) => key + 1);
+					} else restorePreview();
+				}
 			};
 
 			cancelProcessingRef.current = cancelTrim;
@@ -487,9 +502,7 @@ export const TrimmingTool = () => {
 				);
 
 				if (!selectedMimeType) {
-					throw new Error(
-						"None of the media formats are supported by this browser",
-					);
+					throw new Error(recordingError);
 				}
 
 				setVideoState((prev) => ({
@@ -511,12 +524,14 @@ export const TrimmingTool = () => {
 							try {
 								const destination = context.createMediaStreamDestination();
 								const source = context.createMediaElementSource(video);
-								source.connect(destination);
-								source.connect(context.destination);
 								preview = { video, destination, context };
 								previewAudioRef.current = preview;
+								source.connect(destination);
+								source.connect(context.destination);
 							} catch (error) {
-								void context.close().catch(() => {});
+								if (previewAudioRef.current?.context === context)
+									restorePreview();
+								else void context.close().catch(() => {});
 								throw error;
 							}
 						}
@@ -539,8 +554,7 @@ export const TrimmingTool = () => {
 				mediaRecorderRef.current = activeRecorder;
 				recordedChunksRef.current = [];
 
-				activeRecorder.onerror = () =>
-					cancelTrim(new Error("Recording failed"));
+				activeRecorder.onerror = () => cancelTrim(new Error(recordingError));
 				activeRecorder.ondataavailable = (e) => {
 					if (e.data.size > 0) {
 						recordedChunksRef.current.push(e.data);
@@ -548,6 +562,7 @@ export const TrimmingTool = () => {
 				};
 
 				activeRecorder.onstop = () => {
+					activeRecorder.onerror = null;
 					try {
 						clearActiveHandles();
 						stopOwnedTracks();
@@ -557,6 +572,7 @@ export const TrimmingTool = () => {
 						if (settled) return;
 
 						const chunks = recordedChunksRef.current;
+						if (chunks.length === 0) throw new Error(recordingError);
 						const blob = new Blob(chunks, {
 							type: selectedMimeType.split(";")[0],
 						});
@@ -689,16 +705,9 @@ export const TrimmingTool = () => {
 				void startPlaybackAndCapture().catch((err) => {
 					if (settled) return;
 					cancelTrim(err);
-					const preview = previewAudioRef.current;
-					if (preview?.video === video && preview.context.state !== "running") {
-						// A media element cannot be detached from its failed audio context.
-						disposePreviewAudio();
-						setPreviewKey((key) => key + 1);
-					}
 				});
 			} catch (err) {
-				stopOwnedTracks();
-				rejectOnce(err);
+				cancelTrim(err);
 			}
 		});
 	};

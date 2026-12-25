@@ -12,6 +12,7 @@ import {
 } from "@/lib/tool-audio";
 import {
 	detectVideoInputMimeType,
+	recordingError,
 	selectToolRecorderConfig,
 } from "@/lib/tool-recorder-mime";
 
@@ -296,9 +297,7 @@ export const SpeedController = () => {
 					);
 
 					if (!selectedMimeType) {
-						throw new Error(
-							"None of the media formats are supported by this browser",
-						);
+						throw new Error(recordingError);
 					}
 
 					setSelectedMimeType(selectedMimeType);
@@ -346,6 +345,12 @@ export const SpeedController = () => {
 					};
 
 					recorder.onstop = () => {
+						if (settled) return;
+						recorder.onerror = null;
+						if (recordedChunksRef.current.length === 0) {
+							discardRecording(new Error(recordingError));
+							return;
+						}
 						if (safetyTimeout !== undefined) {
 							clearTimeout(safetyTimeout);
 						}
@@ -473,8 +478,7 @@ export const SpeedController = () => {
 						discardRecording(
 							new DOMException("Processing cancelled", "AbortError"),
 						);
-					recorder.onerror = () =>
-						discardRecording(new Error("Recording failed"));
+					recorder.onerror = () => discardRecording(new Error(recordingError));
 					video.onerror = () =>
 						discardRecording(new Error("Error loading video"));
 
