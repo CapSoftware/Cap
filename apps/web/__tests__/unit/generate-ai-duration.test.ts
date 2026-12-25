@@ -114,6 +114,17 @@ describe.each([false, true])("AI duration with multiChunk=%s", (multiChunk) => {
 		);
 	});
 
+	it("gives the model the time each line was spoken", async () => {
+		await generate(301.5, [], multiChunk);
+
+		const transcriptPrompts = generateTextMock.mock.calls.map(
+			([{ prompt }]) => prompt,
+		);
+		expect(transcriptPrompts).toContainEqual(
+			expect.stringContaining("[5:00] I finish the demonstration."),
+		);
+	});
+
 	it.each([null, 0])(
 		"keeps the transcript estimate when stored duration is %s",
 		async (duration) => {
