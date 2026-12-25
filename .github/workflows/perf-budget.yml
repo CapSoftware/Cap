@@ -13,6 +13,7 @@ on:
     branches: [main]
     paths:
       - "Cargo.lock"
+      - "Cargo.toml"
       - "rust-toolchain.toml"
       - "scripts/verify/perf-build.py"
       - ".github/workflows/perf-budget.yml"
@@ -25,8 +26,8 @@ on:
         default: ""
 
 concurrency:
-  group: perf-budget-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+  group: perf-budget-${{ (github.event_name == 'push' || github.event_name == 'schedule') && 'cache' || github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name != 'push' && github.event_name != 'schedule' }}
 
 permissions:
   contents: read
@@ -47,7 +48,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: target/perf-verify/
-          key: perf-verify-v2-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
+          key: perf-verify-v2-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'rust-toolchain.toml', 'scripts/verify/perf-build.py') }}
 
       - name: Setup
         if: steps.cache.outputs.cache-hit != 'true'
@@ -156,7 +157,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: target/perf-verify/
-          key: perf-verify-v2-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
+          key: perf-verify-v2-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'rust-toolchain.toml', 'scripts/verify/perf-build.py') }}
           restore-keys: |
             perf-verify-v2-
 
