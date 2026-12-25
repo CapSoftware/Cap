@@ -16,6 +16,7 @@ let storageListener: StorageListener;
 let dom: JSDOM;
 let polledStatus: RecordingStatus;
 let entries: FailedRecording[];
+let completedSpools: string[];
 let deferFailedLookup: boolean;
 let pendingFailedLookup: ((items: unknown) => void) | undefined;
 let sendMessage: ReturnType<typeof vi.fn>;
@@ -49,6 +50,7 @@ beforeEach(async () => {
 	vi.useFakeTimers();
 	polledStatus = failed;
 	entries = [entry];
+	completedSpools = [];
 	deferFailedLookup = false;
 	pendingFailedLookup = undefined;
 	sendMessage = vi.fn(
@@ -80,7 +82,11 @@ beforeEach(async () => {
 			local: {
 				get: (_keys: unknown, callback: (items: unknown) => void) => {
 					if (deferFailedLookup) pendingFailedLookup = callback;
-					else callback({ "cap-extension-failed-recordings": entries });
+					else
+						callback({
+							"cap-extension-failed-recordings": entries,
+							"cap-extension-completed-spools": completedSpools,
+						});
 				},
 			},
 			session: {
@@ -414,3 +420,176 @@ it.each([{ partial: true }, { userId: undefined }, { apiOrigin: undefined }])(
 		);
 	},
 );
+
+const uncertain = {
+	...entry,
+	shareUrl: "https://cap.test/s/video-a",
+	message: "Open the video to verify it processed before retrying.",
+};
+
+const recoveryChanged = async (next: FailedRecording[]) => {
+	entries = next;
+	storageListener(
+		{ "cap-extension-failed-recordings": { newValue: entries } },
+		"local",
+	);
+	await vi.advanceTimersByTimeAsync(0);
+};
+
+it("restores the saved verification link for an uncertain completion", async () => {
+	polledStatus = { phase: "idle" };
+	entries = [uncertain];
+	await mountPage();
+	expect(document.getElementById("upload-detail")?.textContent).toBe(
+		uncertain.message,
+	);
+	const link = document.getElementById("share-link");
+	expect(link?.hidden).toBe(false);
+	expect(link?.getAttribute("href")).toBe(uncertain.shareUrl);
+	expect(document.getElementById("error-actions")?.hidden).toBe(false);
+});
+
+it("restores the remaining session and its verification link when an ambiguous recovery becomes unique", async () => {
+	polledStatus = { phase: "idle" };
+	const otherSession = {
+		...uncertain,
+		sessionId: "session-other",
+		shareUrl: "https://cap.test/s/other",
+	};
+	entries = [otherSession, uncertain];
+	await mountPage();
+	const link = document.getElementById("share-link");
+	expect(link?.hidden).toBe(true);
+	expect(link?.getAttribute("href")).toBeNull();
+	expect(document.getElementById("error-actions")?.hidden).toBe(true);
+	await recoveryChanged([uncertain]);
+	expect(document.getElementById("upload-detail")?.textContent).toBe(
+		uncertain.message,
+	);
+	expect(link?.hidden).toBe(false);
+	expect(link?.getAttribute("href")).toBe(uncertain.shareUrl);
+	expect(document.getElementById("error-actions")?.hidden).toBe(false);
+	document.getElementById("retry-upload")?.click();
+	await vi.advanceTimersByTimeAsync(0);
+	expect(sendMessage).toHaveBeenCalledWith(
+		{
+			target: "service-worker",
+			type: "retry-upload",
+			videoId: videoA,
+			sessionId: uncertain.sessionId,
+		},
+		expect.any(Function),
+	);
+});
+
+it("clears the recovered actions and link when the saved session is deleted, and restores a replacement", async () => {
+	polledStatus = { phase: "idle" };
+	entries = [uncertain];
+	await mountPage();
+	const link = document.getElementById("share-link");
+	expect(document.getElementById("error-actions")?.hidden).toBe(false);
+	await recoveryChanged([]);
+	expect(document.getElementById("error-actions")?.hidden).toBe(true);
+	expect(link?.hidden).toBe(true);
+	expect(link?.getAttribute("href")).toBeNull();
+	expect(document.getElementById("upload-detail")?.textContent).toContain(
+		"no longer available",
+	);
+	const replacement = {
+		...uncertain,
+		sessionId: "session-new",
+		shareUrl: "https://cap.test/s/replacement",
+	};
+	await recoveryChanged([replacement]);
+	expect(document.getElementById("error-actions")?.hidden).toBe(false);
+	expect(link?.getAttribute("href")).toBe(replacement.shareUrl);
+	document.getElementById("retry-upload")?.click();
+	await vi.advanceTimersByTimeAsync(0);
+	expect(sendMessage).toHaveBeenCalledWith(
+		{
+			target: "service-worker",
+			type: "retry-upload",
+			videoId: videoA,
+			sessionId: replacement.sessionId,
+		},
+		expect.any(Function),
+	);
+});
+
+it("hides both actions and the previously restored link when a second matching session appears", async () => {
+	polledStatus = { phase: "idle" };
+	entries = [uncertain];
+	await mountPage();
+	await recoveryChanged([
+		uncertain,
+		{ ...uncertain, sessionId: "session-other" },
+	]);
+	expect(document.getElementById("upload-detail")?.textContent).toContain(
+		"Settings",
+	);
+	expect(document.getElementById("error-actions")?.hidden).toBe(true);
+	const link = document.getElementById("share-link");
+	expect(link?.hidden).toBe(true);
+	expect(link?.getAttribute("href")).toBeNull();
+});
+
+it("does not overwrite matching live progress when a restored recovery refresh returns late", async () => {
+	polledStatus = { phase: "idle" };
+	entries = [uncertain];
+	await mountPage();
+	deferFailedLookup = true;
+	await recoveryChanged([uncertain]);
+	expect(pendingFailedLookup).toBeDefined();
+	broadcast({
+		phase: "uploading",
+		videoId: videoA,
+		startedAt: 0,
+		updatedAt: 1,
+		durationMs: 1,
+	});
+	pendingFailedLookup?.({ "cap-extension-failed-recordings": [uncertain] });
+	await vi.advanceTimersByTimeAsync(0);
+	expect(document.getElementById("upload-title")?.textContent).toBe(
+		"Uploading your Cap",
+	);
+	expect(document.getElementById("error-actions")?.hidden).toBe(true);
+	expect(document.getElementById("share-link")?.hidden).toBe(true);
+});
+
+it("withdraws restored recovery actions if the matching spool is marked completed", async () => {
+	polledStatus = { phase: "idle" };
+	entries = [uncertain];
+	await mountPage();
+	expect(document.getElementById("error-actions")?.hidden).toBe(false);
+	completedSpools = [entry.sessionId];
+	storageListener(
+		{ "cap-extension-completed-spools": { newValue: completedSpools } },
+		"local",
+	);
+	await vi.advanceTimersByTimeAsync(0);
+	expect(document.getElementById("error-actions")?.hidden).toBe(true);
+	expect(document.getElementById("share-link")?.hidden).toBe(true);
+	expect(
+		document.getElementById("share-link")?.getAttribute("href"),
+	).toBeNull();
+});
+
+it("keeps a matching live error and its verification link over later recovery updates", async () => {
+	polledStatus = { phase: "idle" };
+	entries = [uncertain];
+	await mountPage();
+	const live = {
+		...failed,
+		message: "Current upload failed",
+		shareUrl: "https://cap.test/s/live-a",
+	};
+	broadcast(live);
+	await vi.advanceTimersByTimeAsync(0);
+	await recoveryChanged([{ ...uncertain, message: "Old saved failure" }]);
+	expect(document.getElementById("upload-detail")?.textContent).toBe(
+		live.message,
+	);
+	expect(document.getElementById("share-link")?.getAttribute("href")).toBe(
+		live.shareUrl,
+	);
+});

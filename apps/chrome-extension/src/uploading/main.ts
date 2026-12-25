@@ -3,6 +3,7 @@ import { isRecordingStatusBroadcast } from "../shared/messages";
 import { enablePrimaryAction } from "../shared/primary-action";
 import { sendServiceWorkerMessage } from "../shared/runtime";
 import {
+	COMPLETED_SPOOLS_KEY,
 	FAILED_RECORDINGS_KEY,
 	type FailedRecording,
 	loadFailedRecordings,
@@ -29,6 +30,7 @@ type ActiveStatus = Extract<
 	{ phase: "recording" | "paused" | "uploading" }
 >;
 type ErrorStatus = Extract<RecordingStatus, { phase: "error" }>;
+type RecoveryMatch = FailedRecording | null | "ambiguous";
 type StageMode = "waiting" | "uploading" | "finalizing" | "completed" | "error";
 
 const byId = <T extends Element>(id: string): T => {
@@ -67,6 +69,7 @@ let consecutivePollFailures = 0;
 let currentErrorVideoId: string | null = null;
 let currentErrorSessionId: string | undefined;
 let recoveryLookup = 0;
+let restoredFromStorage = false;
 let frameHandle: number | null = null;
 let lastPercentText: string | null = null;
 let lastDashOffset: string | null = null;
@@ -242,7 +245,8 @@ const renderCompleted = (
 
 const findFailedRecording = async (
 	videoId: string | null,
-): Promise<FailedRecording | null | "ambiguous"> => {
+	sessionId?: string,
+): Promise<RecoveryMatch> => {
 	if (!videoId) return null;
 	const failed = await loadFailedRecordings().catch(
 		() => [] as FailedRecording[],
@@ -250,8 +254,7 @@ const findFailedRecording = async (
 	const matches = failed.filter(
 		(entry) =>
 			entry.videoId === videoId &&
-			(currentErrorSessionId === undefined ||
-				entry.sessionId === currentErrorSessionId),
+			(sessionId === undefined || entry.sessionId === sessionId),
 	);
 	return matches.length > 1 ? "ambiguous" : (matches[0] ?? null);
 };
@@ -259,32 +262,48 @@ const findFailedRecording = async (
 const fileExtensionForMimeType = (mimeType: string) =>
 	mimeType.includes("webm") ? "webm" : "mp4";
 
-const syncErrorActions = (status: ErrorStatus, videoId: string | null) => {
+const applyErrorActions = (entry: RecoveryMatch) => {
+	if (entry === "ambiguous") {
+		currentErrorSessionId = undefined;
+		errorActions.hidden = true;
+		detailElement.textContent =
+			"Choose the recording in Recovered recordings in Settings.";
+		return;
+	}
+	currentErrorSessionId = entry?.sessionId;
+	retryButton.hidden =
+		!entry || Boolean(entry.partial || !entry.userId || !entry.apiOrigin);
+	errorActions.hidden = !entry;
+};
+
+const syncErrorActions = (
+	status: ErrorStatus,
+	videoId: string | null,
+	entry?: RecoveryMatch,
+) => {
+	const lookup = ++recoveryLookup;
 	if (!status.recoverable || !videoId) {
 		hideErrorActions();
 		return;
 	}
 	if (currentErrorVideoId !== videoId) currentErrorSessionId = undefined;
 	currentErrorVideoId = videoId;
-	void findFailedRecording(videoId).then((entry) => {
-		if (mode !== "error" || currentErrorVideoId !== videoId) return;
-		if (entry === "ambiguous") {
-			errorActions.hidden = true;
-			detailElement.textContent =
-				"Choose the recording in Recovered recordings in Settings.";
+	if (entry !== undefined) {
+		applyErrorActions(entry);
+		return;
+	}
+	void findFailedRecording(videoId, currentErrorSessionId).then((match) => {
+		if (
+			lookup !== recoveryLookup ||
+			mode !== "error" ||
+			currentErrorVideoId !== videoId
+		)
 			return;
-		}
-		if (entry) {
-			currentErrorSessionId = entry.sessionId;
-			retryButton.hidden = Boolean(
-				entry.partial || !entry.userId || !entry.apiOrigin,
-			);
-		}
-		errorActions.hidden = !entry;
+		applyErrorActions(match);
 	});
 };
 
-const renderError = (status: ErrorStatus) => {
+const renderError = (status: ErrorStatus, entry?: RecoveryMatch) => {
 	setMode("error");
 	applyStageState(
 		`error:${status.message}`,
@@ -301,8 +320,9 @@ const renderError = (status: ErrorStatus) => {
 		shareLink.hidden = false;
 	} else {
 		shareLink.hidden = true;
+		shareLink.removeAttribute("href");
 	}
-	syncErrorActions(status, recordingId ?? null);
+	syncErrorActions(status, recordingId ?? null, entry);
 };
 
 const renderWaiting = () => {
@@ -360,6 +380,8 @@ const renderStatus = (status: RecordingStatus) => {
 			clearRetryPending();
 		}
 	}
+	restoredFromStorage = false;
+	recoveryLookup += 1;
 	if (status.phase === "completed") {
 		renderCompleted(status);
 	} else if (
@@ -377,20 +399,42 @@ const renderStatus = (status: RecordingStatus) => {
 	ensureFrameLoop();
 };
 
+const canRestoreStoredFailure = () =>
+	!redirecting &&
+	!retrying &&
+	!retryPendingFreshStatus &&
+	(mode === "waiting" || (mode === "error" && restoredFromStorage));
+
 const restoreStoredFailure = async () => {
-	if (!urlVideoId || mode !== "waiting" || redirecting) return;
+	if (!urlVideoId || !canRestoreStoredFailure()) return;
 	const lookup = ++recoveryLookup;
+	if (restoredFromStorage) {
+		hideErrorActions();
+		shareLink.hidden = true;
+		shareLink.removeAttribute("href");
+	}
 	const entry = await findFailedRecording(urlVideoId);
-	if (!entry || lookup !== recoveryLookup || mode !== "waiting" || redirecting)
-		return;
-	renderError({
-		phase: "error",
-		message:
-			entry === "ambiguous"
-				? "Choose the recording in Recovered recordings in Settings."
-				: (entry.message ?? "An interrupted upload is available to recover."),
-		recoverable: true,
-	});
+	if (lookup !== recoveryLookup || !canRestoreStoredFailure()) return;
+	if (!entry && !restoredFromStorage) return;
+	restoredFromStorage = true;
+	renderError(
+		{
+			phase: "error",
+			message:
+				entry === "ambiguous"
+					? "Choose the recording in Recovered recordings in Settings."
+					: entry
+						? (entry.message ??
+							"An interrupted upload is available to recover.")
+						: "This recording is no longer available to recover.",
+			shareUrl:
+				entry && entry !== "ambiguous"
+					? (entry.shareUrl ?? undefined)
+					: undefined,
+			recoverable: Boolean(entry),
+		},
+		entry,
+	);
 	syncTabTitle();
 	ensureFrameLoop();
 };
@@ -441,7 +485,7 @@ const downloadRecording = async () => {
 	if (!videoId) return;
 	downloadButton.disabled = true;
 	try {
-		const entry = await findFailedRecording(videoId);
+		const entry = await findFailedRecording(videoId, currentErrorSessionId);
 		if (!entry) throw new Error("The recorded data is no longer available.");
 		if (entry === "ambiguous")
 			throw new Error(
@@ -505,7 +549,10 @@ chrome.runtime.onMessage.addListener((message) => {
 // the change events keep this page live without polling round trips.
 chrome.storage.onChanged.addListener((changes, areaName) => {
 	if (redirecting) return;
-	if (areaName === "local" && changes[FAILED_RECORDINGS_KEY]) {
+	if (
+		areaName === "local" &&
+		(changes[FAILED_RECORDINGS_KEY] || changes[COMPLETED_SPOOLS_KEY])
+	) {
 		void restoreStoredFailure();
 		return;
 	}
