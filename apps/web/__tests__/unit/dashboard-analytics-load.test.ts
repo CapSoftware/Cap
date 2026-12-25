@@ -87,7 +87,7 @@ function installQueries() {
 					rows: [
 						[
 							statement.includes("%H") ? hourlyBucket : bucket,
-							params.includes("text")
+							statement.includes("`type` <> ?")
 								? mocks.size * 4
 								: params.includes("emoji")
 									? mocks.size * 6
