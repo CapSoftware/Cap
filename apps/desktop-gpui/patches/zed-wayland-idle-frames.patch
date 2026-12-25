@@ -63,7 +63,7 @@ diff --git a/crates/gpui_linux/src/linux/wayland/window.rs b/crates/gpui_linux/s
  #[derive(Clone, Copy, Debug, PartialEq, Eq)]
  enum VisibilityPhase {
      Visible,
-@@ -229,6 +235,184 @@
+@@ -229,6 +235,187 @@
      }
  }
  
@@ -137,6 +137,9 @@ diff --git a/crates/gpui_linux/src/linux/wayland/window.rs b/crates/gpui_linux/s
 +    fn pause(&mut self) {
 +        self.paused = true;
 +        self.requested_while_running = false;
++        if !self.owed {
++            self.stalls_ended();
++        }
 +    }
 +
 +    fn resume(&mut self) -> bool {
@@ -248,7 +251,7 @@ diff --git a/crates/gpui_linux/src/linux/wayland/window.rs b/crates/gpui_linux/s
  #[derive(Clone, Debug)]
  pub(crate) struct VisibilitySync {
      pub surface: ObjectId,
-@@ -692,6 +876,7 @@
+@@ -692,6 +879,7 @@
  pub struct WaylandWindowStatePtr {
      state: Rc<RefCell<WaylandWindowState>>,
      callbacks: Rc<RefCell<Callbacks>>,
@@ -256,7 +259,7 @@ diff --git a/crates/gpui_linux/src/linux/wayland/window.rs b/crates/gpui_linux/s
  }
  
  impl WaylandWindowState {
-@@ -1059,6 +1244,7 @@
+@@ -1059,6 +1247,7 @@
                  target_output,
              )?)),
              callbacks: Rc::new(RefCell::new(Callbacks::default())),
@@ -264,7 +267,7 @@ diff --git a/crates/gpui_linux/src/linux/wayland/window.rs b/crates/gpui_linux/s
          });
  
          // Kick things off
-@@ -1184,6 +1370,7 @@
+@@ -1184,6 +1373,7 @@
                  state.surface.attach(None, 0, 0);
                  state.surface.commit();
                  state.buffer_attached = false;
@@ -272,7 +275,7 @@ diff --git a/crates/gpui_linux/src/linux/wayland/window.rs b/crates/gpui_linux/s
                  state.visibility.phase = VisibilityPhase::Unmapping(transition);
                  Self::visibility_sync(&state, transition, false);
              })
-@@ -1316,6 +1503,36 @@
+@@ -1316,6 +1506,36 @@
          self.advance_visibility();
      }
  
@@ -309,7 +312,7 @@ diff --git a/crates/gpui_linux/src/linux/wayland/window.rs b/crates/gpui_linux/s
      pub fn frame(&self) {
          let mut state = self.state.borrow_mut();
          if !state
-@@ -1325,7 +1542,11 @@
+@@ -1325,7 +1545,11 @@
          {
              return;
          }
@@ -322,7 +325,7 @@ diff --git a/crates/gpui_linux/src/linux/wayland/window.rs b/crates/gpui_linux/s
          state.resize_throttle = false;
          let force_render = state.force_render_after_recovery;
          state.force_render_after_recovery = false;
-@@ -1339,6 +1560,46 @@
+@@ -1339,6 +1563,46 @@
              });
              self.update_ime_enabled();
          }
@@ -369,7 +372,7 @@ diff --git a/crates/gpui_linux/src/linux/wayland/window.rs b/crates/gpui_linux/s
      }
  
      fn update_ime_enabled(&self) {
-@@ -1401,6 +1662,9 @@
+@@ -1401,6 +1665,9 @@
                      // Limit interactive resizes to once per vblank
                      if configure.resizing && state.resize_throttle {
                          state.surface_state.ack_configure(serial);
@@ -379,7 +382,7 @@ diff --git a/crates/gpui_linux/src/linux/wayland/window.rs b/crates/gpui_linux/s
                          return;
                      } else if configure.resizing {
                          state.resize_throttle = true;
-@@ -1490,6 +1754,10 @@
+@@ -1490,6 +1757,10 @@
                  state.acknowledged_first_configure = true;
                  drop(state);
                  self.frame();
@@ -390,7 +393,7 @@ diff --git a/crates/gpui_linux/src/linux/wayland/window.rs b/crates/gpui_linux/s
              }
          }
      }
-@@ -1839,6 +2107,7 @@
+@@ -1839,6 +2110,7 @@
                      .set_destination(f32::from(size.width) as i32, f32::from(size.height) as i32);
              }
          }
@@ -398,7 +401,7 @@ diff --git a/crates/gpui_linux/src/linux/wayland/window.rs b/crates/gpui_linux/s
      }
  
      pub fn resize(&self, size: Size<Pixels>) {
-@@ -2068,7 +2337,10 @@
+@@ -2068,7 +2340,10 @@
          state
              .globals
              .executor
@@ -410,7 +413,7 @@ diff --git a/crates/gpui_linux/src/linux/wayland/window.rs b/crates/gpui_linux/s
              .detach();
      }
  
-@@ -2264,6 +2536,7 @@
+@@ -2264,6 +2539,7 @@
          state.acknowledged_first_configure = false;
          state.surface.attach(None, 0, 0);
          state.surface.commit();
@@ -418,7 +421,7 @@ diff --git a/crates/gpui_linux/src/linux/wayland/window.rs b/crates/gpui_linux/s
          true
      }
  
-@@ -2297,6 +2570,7 @@
+@@ -2297,6 +2573,7 @@
          let mut state = self.borrow_mut();
          state.background_appearance = background_appearance;
          update_window(state);
@@ -426,7 +429,7 @@ diff --git a/crates/gpui_linux/src/linux/wayland/window.rs b/crates/gpui_linux/s
      }
  
      fn background_appearance(&self) -> WindowBackgroundAppearance {
-@@ -2349,6 +2623,35 @@
+@@ -2349,6 +2626,35 @@
          self.0.callbacks.borrow_mut().request_frame = Some(callback);
      }
  
@@ -462,7 +465,7 @@ diff --git a/crates/gpui_linux/src/linux/wayland/window.rs b/crates/gpui_linux/s
      fn on_input(&self, callback: Box<dyn FnMut(PlatformInput) -> gpui::DispatchEventResult>) {
          self.0.callbacks.borrow_mut().input = Some(callback);
      }
-@@ -2417,11 +2720,15 @@
+@@ -2417,11 +2723,15 @@
              }
  
              state.force_render_after_recovery = true;
@@ -478,7 +481,7 @@ diff --git a/crates/gpui_linux/src/linux/wayland/window.rs b/crates/gpui_linux/s
          if state.renderer_presented
              && let VisibilityPhase::Configuring(transition) = state.visibility.phase
          {
-@@ -2429,12 +2736,12 @@
+@@ -2429,12 +2739,12 @@
              WaylandWindowStatePtr::visibility_sync(&state, transition, true);
          }
  
@@ -496,7 +499,7 @@ diff --git a/crates/gpui_linux/src/linux/wayland/window.rs b/crates/gpui_linux/s
          }
      }
  
-@@ -2612,6 +2919,7 @@
+@@ -2612,6 +2922,7 @@
                  update_window(state);
              }
          }
@@ -504,7 +507,7 @@ diff --git a/crates/gpui_linux/src/linux/wayland/window.rs b/crates/gpui_linux/s
      }
  
      fn window_controls(&self) -> WindowControls {
-@@ -2624,6 +2932,7 @@
+@@ -2624,6 +2935,7 @@
              state.client_inset = Some(inset);
              state.update_size_constraints();
              update_window(state);
@@ -512,7 +515,7 @@ diff --git a/crates/gpui_linux/src/linux/wayland/window.rs b/crates/gpui_linux/s
          }
      }
  
-@@ -2941,6 +3250,248 @@
+@@ -2941,6 +3253,269 @@
      }
  }
  
@@ -696,6 +699,27 @@ diff --git a/crates/gpui_linux/src/linux/wayland/window.rs b/crates/gpui_linux/s
 +        let answered = frame(&mut frame_loop, false);
 +        assert!(frame_loop.callback_done(answered));
 +        assert_eq!(frame_loop.stall_timeout(), EMPTY_COMMIT_TIMEOUT);
++    }
++
++    #[test]
++    fn going_idle_resets_the_backoff_unless_a_draw_still_fails() {
++        for draw_fails in [false, true] {
++            let mut frame_loop = FrameLoop::default();
++            for _ in 0..2 {
++                frame(&mut frame_loop, false);
++                let watched = frame_loop.watch().unwrap();
++                assert_eq!(frame_loop.watch_expired(watched), ExpiredWatch::Stalled);
++            }
++            frame_loop.begin_frame();
++            if draw_fails {
++                frame_loop.owe_frame();
++            }
++            frame_loop.pause();
++            frame_loop.end_frame();
++            assert_eq!(frame_loop.watch().is_some(), draw_fails);
++            let expected = if draw_fails { 4 } else { 1 };
++            assert_eq!(frame_loop.stall_timeout(), EMPTY_COMMIT_TIMEOUT * expected);
++        }
 +    }
 +
 +    #[test]
