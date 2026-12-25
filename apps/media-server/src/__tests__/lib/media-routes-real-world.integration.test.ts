@@ -1262,6 +1262,51 @@ describe("media routes real-world integration tests", () => {
 		expectMp3(await responseBytes(response));
 	});
 
+	test("streams mono audio for the speech profile", async () => {
+		const stereoPath = join(tempDir, "stereo-speech.m4a");
+		execFileSync("ffmpeg", [
+			"-v",
+			"error",
+			"-f",
+			"lavfi",
+			"-i",
+			"sine=frequency=440:duration=1",
+			"-ac",
+			"2",
+			"-c:a",
+			"aac",
+			"-y",
+			stereoPath,
+		]);
+		const response = await app.fetch(
+			mediaPostRequest("/audio/extract", {
+				videoUrl: fileUrl(stereoPath),
+				profile: "speech",
+			}),
+		);
+
+		expect(response.status).toBe(200);
+		const audio = await responseBytes(response);
+		expectMp3(audio);
+		const probe = JSON.parse(
+			execFileSync(
+				"ffprobe",
+				[
+					"-v",
+					"error",
+					"-show_entries",
+					"stream=channels",
+					"-of",
+					"json",
+					"-i",
+					"pipe:0",
+				],
+				{ input: audio },
+			).toString(),
+		) as { streams: { channels: number }[] };
+		expect(probe.streams).toEqual([{ channels: 1 }]);
+	});
+
 	test("probes and thumbnails a real video through the route stack", async () => {
 		const probeResponse = await app.fetch(
 			mediaPostRequest("/video/probe", {

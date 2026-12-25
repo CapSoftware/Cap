@@ -195,6 +195,30 @@ describe("media-client", () => {
 			);
 		});
 
+		it("asks the media server for the speech profile when requested", async () => {
+			mockFetch.mockResolvedValueOnce({
+				ok: true,
+				arrayBuffer: async () => new ArrayBuffer(4),
+			});
+
+			await extractAudioViaMediaServer("https://example.com/video.mp4", {
+				profile: "speech",
+			});
+
+			expect(mockFetch).toHaveBeenCalledWith(
+				"http://localhost:3456/audio/extract",
+				{
+					method: "POST",
+					headers: mediaServerHeaders,
+					body: JSON.stringify({
+						videoUrl: "https://example.com/video.mp4",
+						stream: true,
+						profile: "speech",
+					}),
+				},
+			);
+		});
+
 		it("throws NO_AUDIO_TRACK error when video has no audio", async () => {
 			mockFetch.mockResolvedValueOnce({
 				ok: false,

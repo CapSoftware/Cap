@@ -692,7 +692,9 @@ async function extractAudio(
 			return null;
 		}
 
-		audioBuffer = await extractAudioViaMediaServer(videoUrl);
+		audioBuffer = await extractAudioViaMediaServer(videoUrl, {
+			profile: "speech",
+		});
 	} else {
 		hasAudio = await checkHasAudioTrack(videoUrl);
 		console.log(

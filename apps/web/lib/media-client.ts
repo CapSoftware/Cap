@@ -142,8 +142,13 @@ export async function checkHasAudioTrackViaMediaServer(
 	return data.hasAudio;
 }
 
+export interface ExtractAudioViaMediaServerOptions {
+	profile?: "speech";
+}
+
 export async function extractAudioViaMediaServer(
 	videoUrl: string,
+	options: ExtractAudioViaMediaServerOptions = {},
 ): Promise<Buffer> {
 	const { mediaServerUrl, mediaServerSecret } = getMediaServerConfig();
 
@@ -153,6 +158,7 @@ export async function extractAudioViaMediaServer(
 		body: JSON.stringify({
 			videoUrl,
 			stream: true,
+			...options,
 		}),
 	});
 
