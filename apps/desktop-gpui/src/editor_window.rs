@@ -14847,7 +14847,10 @@ impl EditorWindow {
         let display = self.display_timeline_model();
         let model = display.as_ref().unwrap_or(&self.timeline);
         let ui = timeline::SegmentUi {
-            selection: self.selection.as_ref(),
+            selection: self
+                .selection
+                .as_ref()
+                .map(timeline::PreparedSelection::new),
             group: &self.range.group,
             split_mode: self.split_mode,
             marker_mode: self.markers.mode
