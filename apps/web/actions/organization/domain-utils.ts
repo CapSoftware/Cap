@@ -198,11 +198,13 @@ export const checkDomainStatus = async (domain: string) => {
 			recommendedIPv4 = [{ rank: 0, value: [VERCEL_A_RECORD] }];
 		}
 
-		// While the domain points elsewhere, these are its current records. The
+		// While the domain points elsewhere, this can be its current record. The
 		// setup UI then shows recommendedIPv4.
-		const requiredAValue = configJson.misconfigured
-			? undefined
-			: requiredConfigJson.aValues?.[0];
+		const foundAValue = requiredConfigJson.aValues?.[0];
+		const requiredAValue =
+			configJson.misconfigured && currentAValues.includes(foundAValue)
+				? undefined
+				: foundAValue;
 
 		return {
 			verified,

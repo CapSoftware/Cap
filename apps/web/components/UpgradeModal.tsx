@@ -27,13 +27,13 @@ import {
 import { AnimatePresence, motion } from "motion/react";
 import { useRouter } from "next/navigation";
 import { memo, type RefObject, useContext, useRef, useState } from "react";
-import { toast } from "sonner";
 import {
 	getSeatRequestOffer,
 	requestProSeat,
 } from "@/actions/organization/seat-requests";
 import { DashboardContext } from "@/app/(org)/dashboard/DashboardContext";
 import { useStripeContext } from "@/app/Layout/StripeContext";
+import { toast } from "@/components/lazy-toast";
 import { PRICING } from "@/data/pricing";
 import { CHECKOUT_RATE_LIMITED_MESSAGE } from "@/lib/checkout/messages";
 import type { CheckoutSource } from "@/lib/checkout/plans";
