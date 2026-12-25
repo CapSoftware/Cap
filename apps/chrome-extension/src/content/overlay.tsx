@@ -389,7 +389,7 @@ function RecorderPanelOverlay({
 	);
 }
 
-function OverlayApp() {
+function OverlayApp({ onReady }: { onReady: () => void }) {
 	const [extensionSettings, setExtensionSettings] =
 		useState<ExtensionSettings | null>(null);
 	const [position, setPosition] = useState<{ x: number; y: number } | null>(
@@ -949,9 +949,10 @@ function OverlayApp() {
 		if (!startupReplayedRef.current) {
 			startupReplayedRef.current = true;
 			replayStartupMessages(handleMessage);
+			onReady();
 		}
 		return () => chrome.runtime.onMessage.removeListener(handleMessage);
-	}, [parentPipSupported, postPreviewMessage, stopLocalPreview]);
+	}, [onReady, parentPipSupported, postPreviewMessage, stopLocalPreview]);
 
 	const beginDrag = useCallback((clientX: number, clientY: number) => {
 		isDraggingRef.current = true;
@@ -1923,7 +1924,7 @@ const watchExtensionContext = (root: HTMLElement, teardown: () => void) => {
 	return () => window.clearInterval(interval);
 };
 
-const mountOverlay = () => {
+const mountOverlay = (onReady: () => void) => {
 	// Re-initializing this module (extension reload loads a fresh copy in a
 	// new isolated world) must fully unmount the previous React tree:
 	// removing only its DOM node would leak the tree's chrome listeners,
@@ -1945,7 +1946,7 @@ const mountOverlay = () => {
 	shadow.append(style, app);
 	document.documentElement.append(root);
 	const reactRoot = createRoot(app);
-	reactRoot.render(<OverlayApp />);
+	reactRoot.render(<OverlayApp onReady={onReady} />);
 	const unmount = () => {
 		try {
 			reactRoot.unmount();
@@ -1962,7 +1963,7 @@ const mountOverlay = () => {
 	);
 };
 
-let initialized = false;
+let ready: Promise<void> | null = null;
 
 // This module is lazily imported by the bootstrap content script, which is
 // the only manifest-declared script; nothing mounts as an import side
@@ -1970,12 +1971,17 @@ let initialized = false;
 // acknowledged while the module was downloading so they replay into the
 // freshly mounted tree.
 export const init = (pendingMessages: readonly unknown[] = []) => {
-	if (initialized) return;
-	initialized = true;
-	setStartupMessages(pendingMessages);
-	if (document.documentElement) {
-		mountOverlay();
-	} else {
-		document.addEventListener("DOMContentLoaded", mountOverlay, { once: true });
-	}
+	ready ??= new Promise<void>((resolve) => {
+		setStartupMessages(pendingMessages);
+		if (document.documentElement) {
+			mountOverlay(resolve);
+		} else {
+			document.addEventListener(
+				"DOMContentLoaded",
+				() => mountOverlay(resolve),
+				{ once: true },
+			);
+		}
+	});
+	return ready;
 };

@@ -33,11 +33,12 @@ import {
 	useRef,
 	useState,
 } from "react";
-import { toast } from "sonner";
 import {
 	restoreVideoToOriginal,
 	saveVideoEdits,
 } from "@/actions/videos/save-edits";
+import { toast } from "@/components/lazy-toast";
+import { getClientErrorMessage } from "@/lib/client-error-message";
 import { formatClock, formatClockWithHundredths } from "@/lib/player-time";
 import {
 	clearTimelineDraft,
@@ -78,6 +79,7 @@ import {
 } from "@/lib/video-edits";
 import { navigateWithTransition } from "@/utils/view-transition";
 import { CapVideoPlayer } from "../_components/CapVideoPlayer";
+import { isMediaTimeHeld } from "../_components/media-source-refresh";
 import { VideoDownloadMenu } from "../_components/VideoDownloadMenu";
 import { captureVideoFrameDataUrl } from "../_components/video-frame-thumbnail";
 import { TranscriptSidebar } from "./TranscriptSidebar";
@@ -1002,9 +1004,7 @@ export function EditVideoClient({
 			router.push(`/s/${video.id}`);
 			router.refresh();
 		} catch (error) {
-			toast.error(
-				error instanceof Error ? error.message : "Failed to start video edit",
-			);
+			toast.error(getClientErrorMessage(error, "Failed to start video edit"));
 			setIsSaving(false);
 		}
 	}, [
@@ -1050,9 +1050,7 @@ export function EditVideoClient({
 			router.push(`/s/${video.id}`);
 			router.refresh();
 		} catch (error) {
-			toast.error(
-				error instanceof Error ? error.message : "Failed to restore video",
-			);
+			toast.error(getClientErrorMessage(error, "Failed to restore video"));
 			setIsRestoring(false);
 		}
 	}, [
@@ -1268,6 +1266,7 @@ export function EditVideoClient({
 				videoElement.muted = false;
 			};
 			const syncPlayhead = (updatePlayhead: boolean) => {
+				if (isMediaTimeHeld(videoElement)) return;
 				if (previewWithoutPlayheadRef.current) {
 					// Trimming a clip edge: scrub the preview but keep the cursor put.
 					return;

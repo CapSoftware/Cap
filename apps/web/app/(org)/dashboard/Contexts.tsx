@@ -15,7 +15,6 @@ import {
 	ThemeContext,
 } from "./DashboardContext";
 import type { Spaces } from "./dashboard-data";
-import type { DeveloperApp } from "./developers/developer-data";
 
 // The context objects and hooks live in `DashboardContext.ts` (so the share
 // page can read the context without pulling this file's dialogs); re-exported
@@ -35,6 +34,7 @@ export function DashboardContexts({
 	initialSidebarCollapsed,
 	referClicked,
 	shareableLinkUsage,
+	seatRequestOffer,
 }: {
 	children: React.ReactNode;
 	organizationData: SharedContext["organizationData"];
@@ -48,6 +48,7 @@ export function DashboardContexts({
 	initialSidebarCollapsed: boolean;
 	referClicked: boolean;
 	shareableLinkUsage: SharedContext["shareableLinkUsage"];
+	seatRequestOffer: SharedContext["seatRequestOffer"];
 }) {
 	const user = useCurrentUser();
 	if (!user) redirect("/login");
@@ -59,11 +60,7 @@ export function DashboardContexts({
 	const [upgradeModalOpen, setUpgradeModalOpen] = useState(false);
 	const [inviteDialogOpen, setInviteDialogOpen] = useState(false);
 	const [referClickedState, setReferClickedState] = useState(referClicked);
-	const [developerApps, setDeveloperApps] = useState<DeveloperApp[] | null>(
-		null,
-	);
 	const pathname = usePathname();
-	const isDeveloperSection = pathname.startsWith("/dashboard/developers");
 
 	// Calculate user's spaces (both owned and member of)
 	const userSpaces =
@@ -163,10 +160,8 @@ export function DashboardContexts({
 					setInviteDialogOpen,
 					referClickedState,
 					setReferClickedStateHandler,
-					isDeveloperSection,
-					developerApps,
-					setDeveloperApps,
 					shareableLinkUsage,
+					seatRequestOffer,
 				}}
 			>
 				{children}

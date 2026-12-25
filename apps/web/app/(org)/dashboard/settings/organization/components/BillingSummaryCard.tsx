@@ -1,23 +1,38 @@
 "use client";
 
-import { Button, Card, CardDescription, CardHeader, CardTitle } from "@cap/ui";
-import { useQuery } from "@tanstack/react-query";
+import { Button } from "@cap/ui";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { format } from "date-fns";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useCallback, useState } from "react";
 import { toast } from "sonner";
+import { resumeSubscription } from "@/actions/billing/cancel-flow";
 import {
 	getSubscriptionDetails,
 	type SubscriptionDetails,
 } from "@/actions/organization/get-subscription-details";
 import { manageBilling } from "@/actions/organization/manage-billing";
 import { useDashboardContext } from "@/app/(org)/dashboard/Contexts";
+import { trackEvent } from "@/app/utils/analytics";
 import { formatAmount } from "@/utils/currency";
+import { PlanDoodle } from "../_components/doodles";
+import { SettingsRow, StatusChip } from "../_components/settings-ui";
+import { CancelPlanDialog } from "./CancelPlanDialog";
 
-export function BillingSummaryCard() {
+export function BillingSummaryCard({
+	cancelFlow = false,
+	pauseReminders = false,
+}: {
+	cancelFlow?: boolean;
+	pauseReminders?: boolean;
+}) {
 	const { activeOrganization, setUpgradeModalOpen } = useDashboardContext();
 	const router = useRouter();
+	const queryClient = useQueryClient();
 	const [billingLoading, setBillingLoading] = useState(false);
+	const [cancelOpen, setCancelOpen] = useState(false);
+	const [resuming, setResuming] = useState(false);
 	const organizationId = activeOrganization?.organization.id;
 
 	const {
@@ -46,58 +61,94 @@ export function BillingSummaryCard() {
 		}
 	}, [router]);
 
+	const refreshPlan = useCallback(() => {
+		void queryClient.invalidateQueries({
+			queryKey: ["subscription-details", organizationId],
+		});
+		router.refresh();
+	}, [queryClient, organizationId, router]);
+
+	const handleResume = useCallback(async () => {
+		setResuming(true);
+		const result = await resumeSubscription().catch(() => ({
+			ok: false as const,
+			message: "Couldn't resume your plan.",
+		}));
+		setResuming(false);
+		if (!result.ok) {
+			toast.error(result.message);
+			return;
+		}
+		trackEvent("plan_pause_resumed");
+		toast.success("Cap Pro is back on");
+		refreshPlan();
+	}, [refreshPlan]);
+
+	const icon = <PlanDoodle />;
+
 	if (isLoading) {
 		return (
-			<Card>
-				<div className="flex flex-col gap-3 animate-pulse">
-					<div className="h-5 w-32 bg-gray-4 rounded" />
-					<div className="h-4 w-48 bg-gray-4 rounded" />
-					<div className="h-4 w-40 bg-gray-4 rounded" />
-				</div>
-			</Card>
+			<SettingsRow
+				icon={icon}
+				title="Cap Pro"
+				description="Loading your plan..."
+			/>
 		);
 	}
 
 	if (isError) {
 		return (
-			<Card>
-				<p className="text-sm text-gray-10">
-					Unable to load billing details. Please try again later.
-				</p>
-			</Card>
+			<SettingsRow
+				icon={icon}
+				title="Plan"
+				description="Unable to load billing details. Please try again later."
+			/>
 		);
 	}
 
 	if (!subscription) {
 		return (
-			<Card className="flex flex-wrap gap-6 justify-between items-center w-full">
-				<CardHeader>
-					<CardTitle>Upgrade to Cap Pro</CardTitle>
-					<CardDescription>
-						Get unlimited sharing, custom domains, Cap AI, and more.
-					</CardDescription>
-				</CardHeader>
-				<Button
-					type="button"
-					size="sm"
-					variant="primary"
-					onClick={() => setUpgradeModalOpen(true)}
-				>
-					Upgrade to Pro
-				</Button>
-			</Card>
+			<SettingsRow
+				icon={icon}
+				title="Upgrade to Cap Pro"
+				description="Get unlimited sharing, custom domains, Cap AI, and more."
+				control={
+					<Button
+						type="button"
+						size="xs"
+						variant="dark"
+						className="px-4"
+						onClick={() => setUpgradeModalOpen(true)}
+					>
+						Upgrade to Pro
+					</Button>
+				}
+			/>
 		);
 	}
 
 	const pastDue = subscription.status === "past_due";
 	const canceling = subscription.cancelAtPeriodEnd && !pastDue;
+	const pause = pastDue || canceling ? null : subscription.pause;
+	const gift = subscription.gift && canceling;
 	const statusLabel = pastDue
 		? "Payment failed"
-		: canceling
-			? "Canceling"
-			: subscription.status === "trialing"
-				? "Trialing"
-				: "Active";
+		: gift
+			? "Gift"
+			: canceling
+				? "Canceling"
+				: pause?.started
+					? "Paused"
+					: subscription.status === "trialing"
+						? "Trialing"
+						: "Active";
+	const canCancelInApp =
+		cancelFlow &&
+		(pastDue ||
+			(!subscription.cancelAtPeriodEnd &&
+				!subscription.collectionPaused &&
+				(subscription.status === "active" ||
+					subscription.status === "trialing")));
 	const intervalLabel =
 		subscription.billingInterval === "year" ? "annually" : "monthly";
 	const totalAmount = subscription.pricePerSeat * subscription.currentQuantity;
@@ -112,57 +163,130 @@ export function BillingSummaryCard() {
 	);
 
 	return (
-		<Card>
-			<div className="flex flex-wrap gap-6 justify-between items-center w-full">
-				<div className="flex flex-col gap-3">
-					<div className="flex items-center gap-3">
-						<h3 className="text-lg font-semibold text-gray-12">
-							{subscription.planName}
-						</h3>
-						<span
-							className={`inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium ${
-								pastDue
-									? "bg-red-100 text-red-700"
-									: canceling
-										? "bg-amber-100 text-amber-700"
-										: "bg-gray-4 text-gray-11"
-							}`}
-						>
-							{statusLabel}
-						</span>
-					</div>
-					<div className="flex flex-col gap-1 text-sm text-gray-11">
-						<p>
-							{seatAmountLabel}/seat/mo ({subscription.currentQuantity}{" "}
-							{subscription.currentQuantity === 1 ? "seat" : "seats"} ={" "}
-							{totalAmountLabel}/mo, billed {intervalLabel})
-						</p>
-						{pastDue ? (
-							<p className="text-red-700">
-								Your last payment failed. Update your payment method to keep Pro
-								active; we'll keep retrying in the meantime.
-							</p>
-						) : canceling ? (
-							<p className="text-amber-700">
-								Your subscription ends on {nextBillingDate}. You keep Pro until
-								then; add seats or use Manage Billing to resume.
-							</p>
-						) : (
-							<p>Next billing date: {nextBillingDate}</p>
-						)}
-					</div>
-				</div>
-				<Button
-					type="button"
-					size="sm"
-					variant="dark"
-					spinner={billingLoading}
-					onClick={handleManageBilling}
-					disabled={billingLoading}
+		<SettingsRow
+			icon={icon}
+			title={subscription.planName}
+			meta={
+				<StatusChip
+					tone={
+						pastDue
+							? "danger"
+							: (canceling && !gift) || pause?.started
+								? "warning"
+								: "positive"
+					}
 				>
-					{billingLoading ? "Loading..." : "Manage Billing"}
-				</Button>
-			</div>
-		</Card>
+					{statusLabel}
+				</StatusChip>
+			}
+			description={
+				<>
+					{gift ? null : <>{seatAmountLabel}/seat/mo · </>}
+					{subscription.currentQuantity}{" "}
+					{subscription.currentQuantity === 1 ? "seat" : "seats"}
+					{gift ? (
+						", paid for as a gift"
+					) : (
+						<>
+							{" "}
+							· {totalAmountLabel}/mo, billed {intervalLabel}
+						</>
+					)}
+					<br />
+					{pastDue ? (
+						<span className="text-red-700">
+							Your last payment failed. Update your payment method to keep Pro
+							active; we'll keep retrying in the meantime. You can also cancel
+							without adding a card.
+						</span>
+					) : gift ? (
+						<>
+							Cap Pro is yours until {nextBillingDate}. It ends then unless you
+							choose to renew in Manage billing.
+						</>
+					) : canceling ? (
+						<span className="text-amber-700">
+							Your subscription ends on {nextBillingDate}. You keep Pro until
+							then; add seats or use Manage billing to resume.
+						</span>
+					) : pause ? (
+						<span className="text-amber-700">
+							{pause.started
+								? "Paused"
+								: `Pausing from ${format(new Date(pause.startsAt * 1000), "MMM d, yyyy")}`}
+							{pause.resumesAt
+								? ` until ${format(new Date(pause.resumesAt * 1000), "MMM d, yyyy")}`
+								: ""}
+							. Your videos stay shareable and new recordings use the free plan
+							while paused.
+						</span>
+					) : (
+						<>Next billing date: {nextBillingDate}</>
+					)}
+					{subscription.canSwitchToYearly ? (
+						<>
+							{" · "}
+							<Link
+								href="/checkout?plan=yearly"
+								className="font-medium underline underline-offset-4 text-gray-12 hover:text-gray-11"
+							>
+								Switch to yearly billing and save
+							</Link>
+						</>
+					) : null}
+				</>
+			}
+			control={
+				<>
+					{pause ? (
+						<Button
+							type="button"
+							size="xs"
+							variant="dark"
+							className="px-4"
+							spinner={resuming}
+							onClick={handleResume}
+							disabled={resuming}
+						>
+							{pause.started ? "Resume now" : "Don't pause"}
+						</Button>
+					) : canCancelInApp ? (
+						<Button
+							type="button"
+							size="xs"
+							variant="gray"
+							className="px-4"
+							onClick={() => {
+								trackEvent("cancel_flow_opened");
+								setCancelOpen(true);
+							}}
+						>
+							Cancel plan
+						</Button>
+					) : null}
+					<Button
+						type="button"
+						size="xs"
+						variant="outline"
+						className="px-4"
+						spinner={billingLoading}
+						onClick={handleManageBilling}
+						disabled={billingLoading}
+					>
+						{billingLoading ? "Loading..." : "Manage billing"}
+					</Button>
+					{cancelFlow ? (
+						<CancelPlanDialog
+							open={cancelOpen}
+							onOpenChange={setCancelOpen}
+							details={subscription}
+							onChanged={refreshPlan}
+							onManageBilling={handleManageBilling}
+							pauseReminders={pauseReminders}
+						/>
+					) : null}
+				</>
+			}
+		/>
 	);
 }

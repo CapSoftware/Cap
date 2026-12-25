@@ -1,4 +1,5 @@
 import {
+	listHeldRecordingSpoolLocks,
 	RECORDING_SPOOL_LIVE_MIN_IDLE_MS,
 	type RecoveredRecordingSpool,
 	recoverOrphanedRecordingSpools,
@@ -25,7 +26,10 @@ export const loadRecoveredRecordingSpools = async () => {
 		// session's crash backup.
 		recoveredRecordingSpoolsPromise = recoverOrphanedRecordingSpools(
 			undefined,
-			{ minIdleMs: RECORDING_SPOOL_LIVE_MIN_IDLE_MS },
+			{
+				minIdleMs: RECORDING_SPOOL_LIVE_MIN_IDLE_MS,
+				listHeldLocks: listHeldRecordingSpoolLocks,
+			},
 		)
 			.then((recovered) => {
 				recoveredRecordingSpoolsCache = recovered;

@@ -8,6 +8,7 @@ pub(super) fn is_dialogs_surface_key(key: &str) -> bool {
         "import.",
         "overlay.",
         "permission.",
+        "recordings_overlay.",
         "screenshot_editor.",
         "transcription.",
         "upload.",
@@ -17,6 +18,8 @@ pub(super) fn is_dialogs_surface_key(key: &str) -> bool {
 }
 
 const FORMATTED: &[&str] = &[
+    "permission.help.window_step_choose_app",
+    "permission.help.window_step_add_app",
     "dialog.teleprompter.words_per_minute",
     "diagnostics.error.create_folder",
     "diagnostics.error.exited",
@@ -32,10 +35,13 @@ const FORMATTED: &[&str] = &[
     "dialog.delete_recording.in_use",
     "dialog.capture.cleanup_incomplete",
     "dialog.capture.shortcut_hint",
+    "dialog.capture.stopped_updating",
     "dialog.clipboard.copy_file",
     "dialog.clipboard.copy_image",
     "dialog.clipboard.unavailable_error",
     "dialog.file.failed",
+    "import.audio_failed",
+    "import.blank_failed",
     "import.image_failed",
     "import.video_failed",
     "import.progress.converting",
@@ -44,18 +50,16 @@ const FORMATTED: &[&str] = &[
     "overlay.area.too_small",
     "screenshot_editor.error.encode",
     "screenshot_editor.error.load_meta",
-    "screenshot_editor.error.load_metadata",
     "screenshot_editor.error.no_image",
     "screenshot_editor.error.open_image",
     "screenshot_editor.error.renderer_failed",
-    "screenshot_editor.error.save_project",
-    "screenshot_editor.error.serialize",
     "screenshot_editor.error.too_large",
-    "screenshot_editor.error.upload_task",
     "transcription.download.failed",
     "transcription.download.file_progress",
+    "transcription.download.no_space",
     "transcription.download.progress",
     "dialog.quit.canceled",
+    "dialog.startup.failed",
     "dialog.update.already_getting",
     "dialog.update.available",
     "dialog.update.check_failed",
@@ -202,7 +206,7 @@ fn dialog_surfaces_match_the_literals_they_replaced() {
         ),
         (
             tr::dialog::capture::approve_shortcut(),
-            "Approve a recording shortcut, or activate the Cap Stop tray icon when it appears. Recording has not started.",
+            "Approve a recording shortcut, or activate the Cap record tray icon when it appears. Recording has not started.",
         ),
         (
             tr::dialog::capture::area_unavailable(),
@@ -244,14 +248,26 @@ fn dialog_surfaces_match_the_literals_they_replaced() {
             tr::dialog::capture::shortcut_description(),
             "Start or stop this Cap recording",
         ),
+        (tr::dialog::capture::tray_start_entry(), "Start recording"),
+        (
+            tr::dialog::capture::tray_start_title(),
+            "Start Cap recording",
+        ),
+        (tr::dialog::capture::tray_stop_entry(), "Stop recording"),
         (
             tr::dialog::capture::tray_stop_hint(),
-            "Activate the Cap Stop tray icon to start. Activate the same icon again to stop. Recording will not start until you use that control.",
+            "Activate the Cap record tray icon to start. It turns into a stop icon while recording. Activate it again to stop.",
         ),
+        (tr::dialog::capture::tray_stop_title(), "Stop Cap recording"),
         (
             tr::dialog::capture::window_unavailable(),
             "The selected window is no longer available. Select it again.",
         ),
+        (
+            tr::dialog::linux::picker_window(),
+            "Select window when recording",
+        ),
+        (tr::dialog::linux::picker_window_source(), "Wayland Portal"),
         (
             tr::dialog::clipboard::copy_file_failed(),
             "Failed to copy file to clipboard",
@@ -284,6 +300,28 @@ fn dialog_surfaces_match_the_literals_they_replaced() {
             "Cap could not confirm that the file dialog closed. Close any remaining file dialog and restart Cap before trying again.",
         ),
         (
+            tr::dialog::capture::source_lost(),
+            "Cap stopped recording because what it was capturing went away, for example the display went to sleep or the window closed. Everything recorded up to then was saved.",
+        ),
+        (
+            tr::dialog::capture::source_lost_title(),
+            "Recording stopped",
+        ),
+        (
+            tr::dialog::capture::stopped_updating_title(),
+            "Screen stopped updating",
+        ),
+        (
+            tr::dialog::saving::in_background(),
+            "Your recording is still saving and will appear in your library when it is done. You can start a new recording now.",
+        ),
+        (
+            tr::dialog::saving::stalled(),
+            "Your recording stopped making progress while it was saving. Nothing was deleted. If it does not appear in your library, Cap will offer to recover it the next time it starts. You can start a new recording now.",
+        ),
+        (tr::dialog::saving::stalled_title(), "Not saved yet"),
+        (tr::dialog::saving::title(), "Still saving"),
+        (
             tr::dialog::storage::stopped_kept(),
             "Recording stopped because storage is low. Your recording files were kept. Free up space, then recover the recording below.",
         ),
@@ -309,12 +347,18 @@ fn dialog_surfaces_match_the_literals_they_replaced() {
             tr::dialog::teleprompter::placeholder(),
             "Paste or type your script…",
         ),
+        (
+            tr::dialog::teleprompter::shows_in_recordings(),
+            "Shows in screen recordings",
+        ),
         (tr::auth::sign_in_failed(), "Sign in failed"),
-        (tr::import::error_title(), "Import Error"),
+        (tr::import::error_title(), "Import error"),
+        (tr::import::blank_name(), "Untitled"),
         (tr::import::unsupported(), "Unsupported media file."),
-        (tr::import::filter::image(), "Image Files"),
-        (tr::import::filter::media(), "Media Files"),
-        (tr::import::filter::video(), "Video Files"),
+        (tr::import::filter::image(), "Image files"),
+        (tr::import::filter::media(), "Media files"),
+        (tr::import::filter::video(), "Video files"),
+        (tr::import::filter::audio(), "Audio files"),
         (tr::import::progress::analyzing(), "Analyzing video file..."),
         (tr::import::progress::complete(), "Import complete!"),
         (tr::import::progress::image(), "Importing image..."),
@@ -327,6 +371,8 @@ fn dialog_surfaces_match_the_literals_they_replaced() {
         (tr::upload::status::paused(), "Upload paused"),
         (tr::upload::status::prepared(), "Upload prepared"),
         (tr::upload::status::processing(), "Processing upload"),
+        (tr::upload::status::queued(), "Upload queued"),
+        (tr::upload::status::replaced(), "Replaced on the web"),
         (tr::upload::status::retrying(), "Upload will retry"),
         (tr::upload::status::sign_in(), "Sign in to retry upload"),
         (tr::upload::status::uploaded(), "Uploaded"),
@@ -387,12 +433,12 @@ fn dialog_surfaces_match_the_literals_they_replaced() {
             "Resize the window to a ratio or an exact size before you record.",
         ),
         (
-            tr::overlay::window::size_needs_accessibility_title(),
-            "Resizing needs Accessibility",
+            tr::overlay::window::size_needs_permission_title(),
+            "Resizing needs your OK",
         ),
         (
-            tr::overlay::window::size_needs_accessibility_body(),
-            "Turn on Accessibility for Cap in System Settings to resize other apps' windows.",
+            tr::overlay::window::size_needs_permission_body(),
+            "Click to see how to let Cap resize windows.",
         ),
         (
             tr::overlay::window::size_unavailable_title(),
@@ -408,8 +454,8 @@ fn dialog_surfaces_match_the_literals_they_replaced() {
             "Recording only this window",
         ),
         (tr::overlay::window::focus_off(), "Record only this window"),
-        (tr::overlay::window::focus_enable(), "Enable Focus mode"),
-        (tr::overlay::window::focus_disable(), "Turn off Focus mode"),
+        (tr::overlay::window::focus_enable(), "Enable focus mode"),
+        (tr::overlay::window::focus_disable(), "Turn off focus mode"),
         (
             tr::overlay::window::focus_body(),
             "Only what's inside this window is recorded. Other windows, even ones on top of it, and the rest of your screen stay out of the video.",
@@ -434,6 +480,22 @@ fn dialog_surfaces_match_the_literals_they_replaced() {
             "Record using only your camera and microphone",
         ),
         (
+            tr::overlay::audio_only::description(),
+            "Record your microphone and your computer's sound, without the screen or camera",
+        ),
+        (
+            tr::overlay::audio_only::meter_hint(),
+            "Say something to check your level",
+        ),
+        (
+            tr::overlay::audio_only::system_audio_only(),
+            "Recording system audio only",
+        ),
+        (
+            tr::overlay::audio_only::choose_source(),
+            "Choose a microphone or turn on system audio",
+        ),
+        (
             tr::overlay::camera_only::select_camera(),
             "Please select a camera",
         ),
@@ -452,19 +514,19 @@ fn dialog_surfaces_match_the_literals_they_replaced() {
         ),
         (
             tr::overlay::start::instant(),
-            "Instant Mode — Record shareable link",
+            "Instant mode · Record shareable link",
         ),
         (
             tr::overlay::start::instant_sign_in(),
-            "Instant Mode — Sign in to record instantly",
+            "Instant mode · Share with a link",
         ),
-        (tr::overlay::start::sign_in(), "Sign In To Use"),
-        (tr::overlay::start::start_recording(), "Start Recording"),
+        (tr::overlay::start::sign_in(), "Sign in to Cap"),
+        (tr::overlay::start::start_recording(), "Start recording"),
         (
             tr::overlay::start::studio(),
-            "Studio Mode — Record and edit locally",
+            "Studio mode · Record and edit locally",
         ),
-        (tr::overlay::start::take_screenshot(), "Take Screenshot"),
+        (tr::overlay::start::take_screenshot(), "Take screenshot"),
         (
             tr::dialog::mode_select::instant(),
             "Share instantly with a link. Uploads as you record.",
@@ -481,7 +543,7 @@ fn dialog_surfaces_match_the_literals_they_replaced() {
             tr::dialog::mode_select::subtitle(),
             "Select how you want to capture your screen",
         ),
-        (tr::dialog::mode_select::title(), "Choose Recording Mode"),
+        (tr::dialog::mode_select::title(), "Choose recording mode"),
         (
             tr::permission::onboarding::open_settings_again(),
             "Open System Settings again",
@@ -555,6 +617,10 @@ fn dialog_surfaces_match_the_literals_they_replaced() {
         (
             tr::permission::onboarding::checklist::title(),
             "Let's get Cap ready",
+        ),
+        (
+            tr::permission::onboarding::hint::add_with_plus(),
+            "Click + under the Screen & System Audio Recording list in System Settings, then choose Cap. Already listed? Just switch it on.",
         ),
         (
             tr::permission::onboarding::hint::drag_into_list(),
@@ -661,17 +727,156 @@ fn dialog_surfaces_match_the_literals_they_replaced() {
             "Drop it on the Screen & System Audio Recording list above, then make sure its switch is on.",
         ),
         (tr::permission::guide::title(), "Drag Cap into the list"),
+        (
+            tr::permission::guide::plus_title(),
+            "Add Cap with the + button",
+        ),
+        (
+            tr::permission::guide::screen_plus_body(),
+            "Click + under the Screen & System Audio Recording list above, then choose Cap.",
+        ),
         (tr::permission::name::accessibility(), "Accessibility"),
         (tr::permission::name::camera(), "Camera"),
         (tr::permission::name::microphone(), "Microphone"),
         (tr::permission::name::screen_recording(), "Screen Recording"),
+        (tr::permission::name::input_monitoring(), "Input Monitoring"),
+        (
+            tr::permission::guide::input_monitoring_plus_body(),
+            "Click + under the Input Monitoring list above, then choose Cap.",
+        ),
+        (
+            tr::permission::guide::override_title(),
+            "Add Cap, then choose apps",
+        ),
+        (
+            tr::permission::guide::override_body(),
+            "Click + above and choose Cap. Then pick Choose Apps and add the apps Cap should resize.",
+        ),
+        (
+            tr::permission::onboarding::hint::input_monitoring_plus(),
+            "Click + under the Input Monitoring list in System Settings, then choose Cap. Already listed? Just switch it on.",
+        ),
+        (
+            tr::permission::onboarding::keystrokes::allow(),
+            "Set up keystrokes",
+        ),
+        (
+            tr::permission::onboarding::keystrokes::body(),
+            "Cap can show the keys you press in your recordings. macOS calls this Input Monitoring. Skip it if you don't need it.",
+        ),
+        (
+            tr::permission::onboarding::keystrokes::done_body(),
+            "Your recordings can show the keys you press.",
+        ),
+        (
+            tr::permission::onboarding::keystrokes::done_title(),
+            "Keystrokes are on",
+        ),
+        (
+            tr::permission::onboarding::keystrokes::title(),
+            "Show your keystrokes",
+        ),
+        (tr::permission::help::done(), "Done"),
+        (
+            tr::permission::help::window_step_info(),
+            "Click ⓘ next to Cap.",
+        ),
+        (
+            tr::permission::help::window_step_add_apps(),
+            "Click + and add the app you're recording.",
+        ),
+        (
+            tr::permission::help::relaunch_keystrokes(),
+            "macOS turns on keystrokes once Cap restarts.",
+        ),
+        (
+            tr::permission::onboarding::relaunch::keystrokes_body(),
+            "macOS turns on keystrokes once Cap restarts. You'll pick up right here.",
+        ),
+        (
+            tr::permission::help::done_keystrokes(),
+            "Your next recording will include the keys you press.",
+        ),
+        (tr::permission::help::done_title(), "You're all set"),
+        (
+            tr::permission::help::done_window(),
+            "Cap can resize windows now.",
+        ),
+        (
+            tr::permission::help::keystrokes_body(),
+            "macOS needs your OK before Cap can see the keys you press while recording.",
+        ),
+        (
+            tr::permission::help::keystrokes_title(),
+            "Show your keystrokes",
+        ),
+        (tr::permission::help::not_now(), "Not now"),
+        (
+            tr::permission::help::step_accessibility(),
+            "Find Cap under Accessibility and switch it on.",
+        ),
+        (
+            tr::permission::help::step_choose_cap(),
+            "Choose Cap and enter your Mac password.",
+        ),
+        (
+            tr::permission::help::step_input_monitoring(),
+            "Click + under Input Monitoring.",
+        ),
+        (
+            tr::permission::help::step_open(),
+            "Click Open System Settings below.",
+        ),
+        (
+            tr::permission::help::window_body(),
+            "macOS needs your OK before Cap can move or resize another app's window.",
+        ),
+        (
+            tr::permission::help::window_step_any_time(),
+            "Set it to At Any Time so macOS doesn't ask again every day.",
+        ),
+        (
+            tr::permission::help::window_step_choose_apps(),
+            "Pick Choose Apps, then add the app you're recording.",
+        ),
+        (
+            tr::permission::help::window_step_override(),
+            "Click + in the pane that opens and choose Cap.",
+        ),
+        (
+            tr::permission::help::window_title(),
+            "Let Cap resize windows",
+        ),
+        (
+            tr::permission::help::meeting_title(),
+            "Name speakers from meeting apps",
+        ),
+        (
+            tr::permission::help::meeting_body(),
+            "macOS needs your OK before Cap can see who’s talking in Zoom, Teams or your browser.",
+        ),
+        (
+            tr::permission::help::done_meeting(),
+            "Cap can name speakers from your meeting apps now.",
+        ),
+        (
+            tr::permission::help::meeting_step_choose_apps(),
+            "Pick Choose Apps, then add Zoom, Teams or your browser.",
+        ),
+        (
+            tr::permission::help::meeting_step_add_apps(),
+            "Click + and add Zoom, Teams or your browser.",
+        ),
         (
             tr::screenshot_editor::loading_preview(),
             "Loading preview...",
         ),
-        (tr::screenshot_editor::zoom_in(), "Zoom In"),
-        (tr::screenshot_editor::zoom_out(), "Zoom Out"),
-        (tr::screenshot_editor::annotation::default_text(), "Text"),
+        (
+            tr::screenshot_editor::project_lost(),
+            "Cap couldn't read this capture's edits. Its redactions aren't shown, so add them again before sharing.",
+        ),
+        (tr::screenshot_editor::zoom_in(), "Zoom in"),
+        (tr::screenshot_editor::zoom_out(), "Zoom out"),
         (tr::screenshot_editor::annotation::done(), "Done"),
         (tr::screenshot_editor::annotation::fill(), "Fill"),
         (tr::screenshot_editor::annotation::intensity(), "Intensity"),
@@ -682,19 +887,13 @@ fn dialog_surfaces_match_the_literals_they_replaced() {
             tr::screenshot_editor::annotation::transparent(),
             "Transparent",
         ),
-        (tr::screenshot_editor::aspect::auto(), "Auto"),
-        (tr::screenshot_editor::aspect::classic(), "Classic ⋅4:3"),
-        (tr::screenshot_editor::aspect::square(), "Square ⋅1:1"),
-        (tr::screenshot_editor::aspect::tall(), "Tall ⋅3:4"),
-        (tr::screenshot_editor::aspect::vertical(), "Vertical ⋅9:16"),
-        (tr::screenshot_editor::aspect::wide(), "Wide ⋅16:9"),
         (
             tr::screenshot_editor::background::animated_gradient(),
             "Animated Gradient is rendered as a still image for screenshots. Choose another background to replace it.",
         ),
         (
             tr::screenshot_editor::background::blur_title(),
-            "Background Blur",
+            "Background blur",
         ),
         (
             tr::screenshot_editor::background::choose_image(),
@@ -706,18 +905,32 @@ fn dialog_surfaces_match_the_literals_they_replaced() {
         (tr::screenshot_editor::background::image_files(), "Image"),
         (
             tr::screenshot_editor::background::image_title(),
-            "Background Image",
+            "Background image",
         ),
         (tr::screenshot_editor::background::wallpaper(), "Wallpaper"),
         (tr::screenshot_editor::corner::rounded(), "Rounded"),
         (tr::screenshot_editor::corner::squircle(), "Squircle"),
-        (tr::screenshot_editor::corner::style(), "CORNER STYLE"),
+        (tr::screenshot_editor::corner::style(), "Corner style"),
         (tr::screenshot_editor::crop::full(), "Full"),
         (
             tr::screenshot_editor::crop::loading_frame(),
             "Loading frame…",
         ),
         (tr::screenshot_editor::crop::position(), "Position"),
+        (tr::screenshot_editor::emoji::activities(), "Activities"),
+        (tr::screenshot_editor::emoji::flags(), "Flags"),
+        (tr::screenshot_editor::emoji::food(), "Food and drink"),
+        (tr::screenshot_editor::emoji::nature(), "Animals and nature"),
+        (tr::screenshot_editor::emoji::no_results(), "No emoji found"),
+        (tr::screenshot_editor::emoji::objects(), "Objects"),
+        (tr::screenshot_editor::emoji::recent(), "Recently used"),
+        (tr::screenshot_editor::emoji::search(), "Search emoji"),
+        (
+            tr::screenshot_editor::emoji::smileys(),
+            "Smileys and people",
+        ),
+        (tr::screenshot_editor::emoji::symbols(), "Symbols"),
+        (tr::screenshot_editor::emoji::travel(), "Travel and places"),
         (
             tr::screenshot_editor::error::not_screenshot(),
             "Not a screenshot bundle",
@@ -730,24 +943,6 @@ fn dialog_surfaces_match_the_literals_they_replaced() {
             tr::screenshot_editor::error::renderer_stopped(),
             "The renderer stopped before the export finished",
         ),
-        (
-            tr::screenshot_editor::error::sign_in_to_share(),
-            "Sign in to Cap in your browser, then share again",
-        ),
-        (
-            tr::screenshot_editor::error::upgrade_required(),
-            "This feature requires an upgraded plan",
-        ),
-        (
-            tr::screenshot_editor::header::aspect_ratio(),
-            "Aspect Ratio",
-        ),
-        (tr::screenshot_editor::header::copy(), "Copy to Clipboard"),
-        (tr::screenshot_editor::header::crop_image(), "Crop Image"),
-        (
-            tr::screenshot_editor::header::more_actions(),
-            "More Actions",
-        ),
         (tr::screenshot_editor::layers::empty(), "No layers yet"),
         (
             tr::screenshot_editor::layers::empty_hint(),
@@ -758,12 +953,6 @@ fn dialog_surfaces_match_the_literals_they_replaced() {
             "Drag to reorder • Top = front",
         ),
         (tr::screenshot_editor::layers::title(), "Layers"),
-        (tr::screenshot_editor::menu::delete(), "Delete"),
-        (tr::screenshot_editor::menu::open_folder(), "Open Folder"),
-        (
-            tr::screenshot_editor::share::create_link(),
-            "Create shareable link",
-        ),
         (
             tr::screenshot_editor::share::preparing(),
             "Preparing upload",
@@ -786,11 +975,10 @@ fn dialog_surfaces_match_the_literals_they_replaced() {
         (tr::screenshot_editor::style::color(), "Color"),
         (
             tr::screenshot_editor::style::corner_rounding(),
-            "Corner Rounding",
+            "Corner rounding",
         ),
         (tr::screenshot_editor::style::opacity(), "Opacity"),
         (tr::screenshot_editor::style::padding(), "Padding"),
-        (tr::screenshot_editor::style::rounding(), "Rounding"),
         (tr::screenshot_editor::style::shadow(), "Shadow"),
         (tr::screenshot_editor::style::size_label(), "Size"),
         (tr::screenshot_editor::style::width(), "Width"),
@@ -800,7 +988,7 @@ fn dialog_surfaces_match_the_literals_they_replaced() {
         ),
         (
             tr::screenshot_editor::toast::link_copied(),
-            "Share link copied to clipboard",
+            "Link copied to clipboard",
         ),
         (tr::screenshot_editor::toast::saved(), "Screenshot saved!"),
         (tr::screenshot_editor::tool::arrow(), "Arrow"),
@@ -808,9 +996,12 @@ fn dialog_surfaces_match_the_literals_they_replaced() {
         (tr::screenshot_editor::tool::draw(), "Draw"),
         (tr::screenshot_editor::tool::mask(), "Mask"),
         (tr::screenshot_editor::tool::rectangle(), "Rectangle"),
-        (tr::screenshot_editor::tool::select(), "Select"),
         (tr::screenshot_editor::tool::text_label(), "Text"),
         (tr::transcription::download::complete(), "Download complete"),
+        (
+            tr::transcription::download::try_other(),
+            "Try another model",
+        ),
         (
             tr::transcription::download::preparing(),
             "Preparing model download",
@@ -833,15 +1024,35 @@ fn dialog_surfaces_match_the_literals_they_replaced() {
         ),
         (
             tr::transcription::error::unsupported_language(),
-            "The Recommended and High Accuracy models only transcribe English and 24 other European languages. Download the Small or Medium model to caption this language",
+            "This model doesn't support the selected language. Choose another model or change the language.",
         ),
         (tr::dialog::quit::still_open(), "Cap is still open"),
+        (tr::dialog::startup::failed_title(), "Cap couldn't start"),
+        (tr::dialog::startup::quit_and_reopen(), "Quit and reopen"),
+        (
+            tr::dialog::startup::unresponsive(),
+            "Cap is already running but isn't responding. Quit that copy and open Cap again?",
+        ),
+        (
+            tr::dialog::startup::unresponsive_title(),
+            "Cap isn't responding",
+        ),
         (
             tr::dialog::quit::files_kept(),
             "Everything recorded so far stays in the recording's folder.",
         ),
-        (tr::dialog::quit::keep_open(), "Keep Cap Open"),
-        (tr::dialog::quit::quit_anyway(), "Quit Anyway"),
+        (tr::dialog::quit::keep_open(), "Keep Cap open"),
+        (
+            tr::dialog::quit::meeting_title(),
+            "Stop recording this meeting?",
+        ),
+        (
+            tr::dialog::quit::meeting_message(),
+            "Quitting stops the recording. Cap keeps everything so far and finishes the transcript.",
+        ),
+        (tr::dialog::quit::meeting_quit(), "Stop and quit"),
+        (tr::dialog::quit::meeting_keep(), "Keep recording"),
+        (tr::dialog::quit::quit_anyway(), "Quit anyway"),
         (
             tr::dialog::quit::pending(),
             "Quit canceled because recording shutdown is still pending. Cap will stay open. Use Stop once available, then try Quit again.",
@@ -856,18 +1067,98 @@ fn dialog_surfaces_match_the_literals_they_replaced() {
             tr::dialog::update::busy(),
             "Finish your recording, export, upload, import, or transcription task before updating Cap.",
         ),
-        (tr::dialog::update::no_update_title(), "No Update Available"),
+        (tr::dialog::update::no_update_title(), "No update available"),
         (
             tr::dialog::update::no_update(),
             "You're already using the latest version of Cap.",
         ),
         (tr::dialog::update::download(), "Download"),
-        (tr::dialog::update::not_now(), "Not Now"),
-        (tr::dialog::update::restart_now(), "Restart Now"),
+        (tr::dialog::update::not_now(), "Not now"),
+        (tr::dialog::update::restart_now(), "Restart now"),
         (tr::dialog::update::later(), "Later"),
         (
             tr::dialog::update::package_not_installed(),
             "The package wasn't installed. Approve the system prompt, or install it from Cap.so/download.",
+        ),
+        (
+            tr::dialog::update::pkexec_missing(),
+            "Cap can't ask for permission to install updates on this system. Install the latest version from Cap.so/download.",
+        ),
+        (tr::recordings_overlay::close(), "Close"),
+        (tr::recordings_overlay::copy(), "Copy to clipboard"),
+        (tr::recordings_overlay::copy_link(), "Copy shareable link"),
+        (
+            tr::recordings_overlay::create_link(),
+            "Create shareable link",
+        ),
+        (tr::recordings_overlay::edit(), "Edit"),
+        (tr::recordings_overlay::export(), "Export"),
+        (tr::recordings_overlay::open(), "Open"),
+        (tr::recordings_overlay::retry(), "Retry"),
+        (
+            tr::recordings_overlay::progress::choose_image(),
+            "Choose where to save the image",
+        ),
+        (
+            tr::recordings_overlay::progress::choose_video(),
+            "Choose where to export the video",
+        ),
+        (
+            tr::recordings_overlay::progress::copied(),
+            "Copied to clipboard",
+        ),
+        (
+            tr::recordings_overlay::progress::copy_failed(),
+            "Couldn't copy",
+        ),
+        (
+            tr::recordings_overlay::progress::copying(),
+            "Copying to clipboard",
+        ),
+        (
+            tr::recordings_overlay::progress::creating_link(),
+            "Creating shareable link",
+        ),
+        (
+            tr::recordings_overlay::progress::failed_hint(),
+            "Something went wrong. Try again.",
+        ),
+        (
+            tr::recordings_overlay::progress::link_copied(),
+            "Shareable link copied",
+        ),
+        (tr::recordings_overlay::progress::preparing(), "Preparing"),
+        (
+            tr::recordings_overlay::progress::rendering_video(),
+            "Rendering video",
+        ),
+        (
+            tr::recordings_overlay::progress::save_failed(),
+            "Couldn't save",
+        ),
+        (
+            tr::recordings_overlay::progress::saved_image(),
+            "Image saved",
+        ),
+        (
+            tr::recordings_overlay::progress::saved_video(),
+            "Video saved",
+        ),
+        (
+            tr::recordings_overlay::progress::saving_image(),
+            "Saving image",
+        ),
+        (
+            tr::recordings_overlay::progress::saving_video(),
+            "Saving video",
+        ),
+        (
+            tr::recordings_overlay::progress::share_failed(),
+            "Couldn't create the link",
+        ),
+        (
+            tr::recordings_overlay::progress::share_failed_hint(),
+            "Check your connection and try again.",
         ),
     ];
     for (translated, literal) in pairs {
@@ -949,9 +1240,14 @@ fn assembled_dialog_messages_match_the_code_they_replaced() {
     for (media, formatted) in [
         ("video", tr::import::video_failed(message)),
         ("image", tr::import::image_failed(message)),
+        ("audio", tr::import::audio_failed(message)),
     ] {
         assert_eq!(formatted, format!("Failed to import {media}: {message}"));
     }
+    assert_eq!(
+        tr::import::blank_failed(message),
+        format!("Failed to create a project: {message}")
+    );
     assert_eq!(
         tr::dialog::capture::shortcut_hint("Ctrl+Shift+F9"),
         "Press and release Ctrl+Shift+F9 to start. Use the same shortcut to stop. This temporary shortcut does not change your settings."
@@ -959,6 +1255,14 @@ fn assembled_dialog_messages_match_the_code_they_replaced() {
     for permission in crate::permissions::OSPermission::ALL {
         assert_eq!(permission.display_name(), permission.label());
     }
+    assert_eq!(
+        tr::permission::help::window_step_choose_app("Safari"),
+        "Pick Choose Apps, then add Safari."
+    );
+    assert_eq!(
+        tr::permission::help::window_step_add_app("Safari"),
+        "Click + and add Safari."
+    );
 }
 
 #[test]
@@ -1020,6 +1324,13 @@ fn dialog_messages_format_like_the_code_they_replaced() {
             ),
         ),
         (
+            tr::dialog::capture::stopped_updating("0:20"),
+            format!(
+                "Your graphics driver stopped or restarted during this recording, so the picture stops changing at {}. Sound was recorded to the end.",
+                "0:20"
+            ),
+        ),
+        (
             tr::dialog::clipboard::copy_file(error),
             format!("Could not copy the file to the clipboard: {error}"),
         ),
@@ -1044,10 +1355,6 @@ fn dialog_messages_format_like_the_code_they_replaced() {
             format!("Failed to load screenshot meta: {error}"),
         ),
         (
-            tr::screenshot_editor::error::load_metadata(error),
-            format!("Failed to load screenshot metadata: {error}"),
-        ),
-        (
             tr::screenshot_editor::error::no_image(path.display()),
             format!("No PNG found in {}", path.display()),
         ),
@@ -1058,18 +1365,6 @@ fn dialog_messages_format_like_the_code_they_replaced() {
         (
             tr::screenshot_editor::error::renderer_failed(error),
             format!("The GPU renderer failed to start: {error}"),
-        ),
-        (
-            tr::screenshot_editor::error::save_project(error),
-            format!("Error saving project: {error}"),
-        ),
-        (
-            tr::screenshot_editor::error::serialize(error),
-            format!("Failed to serialize screenshot config: {error}"),
-        ),
-        (
-            tr::screenshot_editor::error::upload_task(error),
-            format!("The upload task failed: {error}"),
         ),
         (
             tr::transcription::download::failed(error),
@@ -1107,6 +1402,12 @@ fn dialog_messages_format_like_the_code_they_replaced() {
         assert_eq!(
             tr::transcription::download::file_progress(filename, format!("{progress:.0}")),
             format!("Downloading {filename}: {progress:.0}%")
+        );
+    }
+    for size in ["420 MB", "1.3 GB"] {
+        assert_eq!(
+            tr::transcription::download::no_space(size),
+            format!("Not enough free space. Free up {size} and try again")
         );
     }
     for progress in [0.0_f64, 0.5, 0.999, 1.0] {
@@ -1176,6 +1477,10 @@ fn update_and_quit_messages_format_like_the_code_they_replaced() {
         (
             tr::dialog::update::failed(error),
             format!("{error}\n\nYou can always download the latest version from Cap.so/download."),
+        ),
+        (
+            tr::dialog::startup::failed(error, "C:\\logs"),
+            format!("{error}\n\nDetails were saved in C:\\logs."),
         ),
     ];
     for (translated, literal) in pairs {

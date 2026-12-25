@@ -19,7 +19,10 @@
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
-    sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError},
+    sync::{
+        Arc, LazyLock, Mutex, MutexGuard, PoisonError, Weak,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, SystemTime},
 };
 
@@ -109,6 +112,44 @@ pub struct PersistedState {
     pub screenshot_crop_snap_to_ratio: Option<bool>,
     #[serde(default)]
     pub editor_window: Option<EditorWindowMemory>,
+    #[serde(default)]
+    pub meeting_indicator: Option<MeetingIndicatorMemory>,
+    /// The main window library's last tab (`recordings`, `screenshots` or
+    /// `notes`), so the Library button opens where the person left it.
+    #[serde(default)]
+    pub library_tab: Option<String>,
+    /// The picture last chosen as the camera, and whether it is the current
+    /// camera. Kept apart from `recording_settings.cameraId`, which the
+    /// shared store reads as a device.
+    #[serde(default)]
+    pub camera_picture: Option<CameraPictureChoice>,
+    /// Settings > General > Pinned screenshots. Absent means the defaults.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pinned_screenshots: Option<crate::pinned_screenshots::PinSettings>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct MeetingIndicatorMemory {
+    #[serde(default)]
+    pub last_display: Option<String>,
+    #[serde(default)]
+    pub docks: Vec<RememberedIndicatorDock>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RememberedIndicatorDock {
+    pub display: String,
+    pub right: bool,
+    pub y: f64,
+    /// Where across the display, 0 to 1. Older files only knew the edge.
+    #[serde(default)]
+    pub x: Option<f64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CameraPictureChoice {
+    pub path: PathBuf,
+    pub selected: bool,
 }
 
 /// Where the editor window last sat on each display, keyed by display UUID.
@@ -154,7 +195,26 @@ pub struct ExportPrefs {
     pub turbo: bool,
     #[serde(default)]
     pub gif_quality: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub excluded_tracks: Option<Vec<String>>,
+    #[serde(default)]
+    pub resolution_from_source: bool,
+    #[serde(default)]
+    pub fps_from_source: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audio_format: Option<String>,
+    #[serde(default)]
+    pub enhance_quality: bool,
+    /// Shareable links keep their own quality: `compression` and
+    /// `custom_bpp` above belong to File and Clipboard. `None` means the
+    /// link default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link_compression: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link_custom_bpp: Option<f32>,
 }
+
+pub(crate) use cap_cli_install::app_data_override;
 
 /// `so.cap.desktop`'s app-data dir -- where both stores live.
 ///
@@ -162,10 +222,13 @@ pub struct ExportPrefs {
 /// the way each OS's app-data convention spells it, so recordings and
 /// settings from 0.6.0 and earlier are found where those builds left them.
 pub fn app_data_dir() -> PathBuf {
-    if let Ok(dir) = std::env::var("CAP_GPUI_APP_DATA_DIR")
-        && !dir.trim().is_empty()
-    {
-        return PathBuf::from(dir);
+    if let Some(dir) = app_data_override() {
+        return dir;
+    }
+    // A test that never redirects the store or a data folder must not write
+    // into the developer's own Cap profile (the Notes dictionary mirror did).
+    if cfg!(test) {
+        return std::env::temp_dir().join(format!("cap-gpui-tests-{}", std::process::id()));
     }
 
     #[cfg(target_os = "macos")]
@@ -217,6 +280,9 @@ fn bundled_resource_dirs_for(
             && let Some(prefix) = parent.parent()
         {
             directories.push(prefix.join("lib").join("cap"));
+            // The Linux packages (deb, rpm, AppImage) install bundled
+            // resources under the product name, `/usr/lib/Cap/assets`.
+            directories.push(prefix.join("lib").join("Cap"));
         }
         directories.push(parent.join("resources"));
         directories.push(parent.to_path_buf());
@@ -316,6 +382,24 @@ static STORE_UPDATE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 /// is returned as `None` so no write path can silently replace
 /// someone's settings with a fresh object.
 fn read_store(path: &std::path::Path) -> Option<Map<String, Value>> {
+    read_store_with(path, || read_store_file(path))
+}
+
+fn read_store_with(
+    path: &Path,
+    read: impl FnOnce() -> Option<Map<String, Value>>,
+) -> Option<Map<String, Value>> {
+    // A shared-store sign-out can be undone before a second read. Observe
+    // this snapshot before another recording can register its session.
+    let sessions = auth_sessions();
+    let store = read();
+    if let Some(session) = sessions.get(path) {
+        session.observe(store.as_ref());
+    }
+    store
+}
+
+fn read_store_file(path: &Path) -> Option<Map<String, Value>> {
     #[cfg(test)]
     TEST_STORE_FILE_READS.with(|reads| reads.set(reads.get() + 1));
     let bytes = match std::fs::read(path) {
@@ -454,6 +538,18 @@ pub fn notification_sounds_enabled() -> bool {
         .unwrap_or(false)
 }
 
+/// Read once per stroke, so it goes through the cached store too.
+pub fn keep_drawings() -> bool {
+    cached_store(&tauri_store_path())
+        .and_then(|store| {
+            store
+                .get(GENERAL_SETTINGS)
+                .and_then(Value::as_object)
+                .map(|settings| bool_at(settings, KEEP_DRAWINGS_KEY, false))
+        })
+        .unwrap_or(false)
+}
+
 /// Write one key of one section, preserving every other byte of meaning in
 /// the file.
 ///
@@ -479,6 +575,20 @@ pub fn set_store_setting(section: &str, key: &str, value: Value) -> bool {
             .as_object_mut()
             .expect("just replaced any non-object with an object")
             .insert(key.to_string(), value);
+        true
+    })
+}
+
+pub fn set_editor_preview_quality(quality: EditorPreviewQuality) -> bool {
+    update_store_section(GENERAL_SETTINGS, |general| {
+        general.insert(
+            "editorPreviewQuality".to_string(),
+            Value::from(quality.as_json()),
+        );
+        general.insert(
+            EDITOR_PREVIEW_QUALITY_CHOSEN_KEY.to_string(),
+            Value::Bool(true),
+        );
         true
     })
 }
@@ -515,6 +625,72 @@ pub fn update_store_section(
     })
 }
 
+// A request spanning sign-out and sign-in must stay revoked even if the same
+// account is back by the time the request runs.
+struct AuthSession {
+    owner: Option<(String, String)>,
+    active: Weak<AtomicBool>,
+}
+
+static AUTH_SESSIONS: LazyLock<Mutex<HashMap<PathBuf, AuthSession>>> =
+    LazyLock::new(Default::default);
+
+pub(crate) fn watch_auth_session() -> Arc<AtomicBool> {
+    let _guard = STORE_UPDATE_LOCK
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    let path = tauri_store_path();
+    let mut sessions = auth_sessions();
+    let owner = read_store_file(&path).as_ref().and_then(signed_in_owner);
+    if let Some(session) = sessions.get(&path)
+        && let Some(current) = session.active.upgrade()
+    {
+        if session.owner == owner && current.load(Ordering::Acquire) {
+            return current;
+        }
+        current.store(false, Ordering::Release);
+    }
+    let current = Arc::new(AtomicBool::new(true));
+    sessions.insert(
+        path,
+        AuthSession {
+            owner,
+            active: Arc::downgrade(&current),
+        },
+    );
+    current
+}
+
+fn auth_sessions() -> MutexGuard<'static, HashMap<PathBuf, AuthSession>> {
+    AUTH_SESSIONS.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+impl AuthSession {
+    fn observe(&self, store: Option<&Map<String, Value>>) {
+        if self.owner != store.and_then(signed_in_owner)
+            && let Some(active) = self.active.upgrade()
+        {
+            active.store(false, Ordering::Release);
+        }
+    }
+}
+
+fn signed_in_owner(store: &Map<String, Value>) -> Option<(String, String)> {
+    let auth = store.get("auth")?;
+    let secret = auth.get("secret")?;
+    let token = secret
+        .get("api_key")
+        .or_else(|| secret.get("token"))?
+        .as_str()?;
+    let id = auth.get("user_id")?.as_str()?;
+    let server = store
+        .get(GENERAL_SETTINGS)
+        .and_then(|general| general.get("serverUrl"))
+        .and_then(Value::as_str)
+        .unwrap_or(DEFAULT_SERVER_URL);
+    (!token.trim().is_empty()).then(|| (crate::auth::normalize_server_url(server), id.to_owned()))
+}
+
 /// Reads, mutates and rewrites the store as one step, so two writers cannot
 /// both start from the same snapshot and drop each other's changes. Returning
 /// false from `mutate` leaves the file untouched.
@@ -529,15 +705,86 @@ fn update_store(mutate: impl FnOnce(&mut Map<String, Value>) -> bool) -> bool {
     if !mutate(&mut store) {
         return false;
     }
+    if let Some(session) = auth_sessions().get(&path) {
+        session.observe(Some(&store));
+    }
     let written = write_store(&path, &Value::Object(store));
     store_cache().remove(&path);
     written
+}
+
+/// A store that reads but does not parse as a JSON object (zero-filled after a
+/// power loss, truncated by a crash) refuses every write, so onboarding could
+/// never save its progress and stayed on "Could not save onboarding progress"
+/// forever. While it does not parse, its onboarding flags, auth and presets are
+/// already invisible to Cap, so its bytes are kept beside it and the progress
+/// is saved to a fresh store. A store that could not be read at all is left
+/// alone.
+fn set_aside_unparseable_store(path: &Path) -> bool {
+    let _guard = STORE_UPDATE_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let Ok(bytes) = std::fs::read(path) else {
+        return false;
+    };
+    if bytes.iter().all(u8::is_ascii_whitespace) {
+        return false;
+    }
+    if matches!(
+        serde_json::from_slice::<Value>(&bytes),
+        Ok(Value::Object(_))
+    ) {
+        return false;
+    }
+    let stamp = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_millis())
+        .unwrap_or_default();
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(format!(".unreadable-{stamp}"));
+    let kept = path.with_file_name(name);
+    match std::fs::rename(path, &kept) {
+        Ok(()) => {
+            store_cache().remove(path);
+            tracing::error!(
+                kept = %kept.display(),
+                "the settings store did not parse; kept it aside and started a new one"
+            );
+            true
+        }
+        Err(error) => {
+            tracing::error!(%error, "could not set aside the unparseable settings store");
+            false
+        }
+    }
 }
 
 /// Pretty JSON, two-space indent, no trailing newline -- byte-shape identical
 /// to what tauri-plugin-store writes, so a store the two apps take turns on
 /// does not churn.
 ///
+/// The store holds the sign-in, so on Unix only its owner may read it.
+fn write_owner_only(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::io::Write as _;
+        use std::os::unix::fs::OpenOptionsExt as _;
+
+        // A leftover temp file would keep its old mode if it were reopened.
+        let _ = std::fs::remove_file(path);
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(path)?;
+        file.write_all(bytes)
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::write(path, bytes)
+    }
+}
+
 /// Written to a sibling temp file and renamed, so a crash mid-write cannot
 /// leave a half-written store behind (the Tauri app would refuse to parse it,
 /// and the user would lose every setting).
@@ -558,8 +805,9 @@ fn write_store(path: &std::path::Path, store: &Value) -> bool {
     }
 
     let temp = path.with_extension("gpui-tmp");
-    if let Err(error) = std::fs::write(&temp, bytes) {
+    if let Err(error) = write_owner_only(&temp, &bytes) {
         tracing::warn!("writing the Tauri store: {error}");
+        let _ = std::fs::remove_file(&temp);
         return false;
     }
     if let Err(error) = std::fs::rename(&temp, path) {
@@ -722,6 +970,16 @@ impl From<StudioQuality> for cap_recording::StudioQuality {
     }
 }
 
+type InstantResolutionTier = (u32, &'static str, fn() -> &'static str);
+
+pub(crate) const INSTANT_RESOLUTION_TIERS: &[InstantResolutionTier] = &[
+    (854, "480p", tr::settings::quality::instant::res_480p),
+    (1280, "720p", tr::settings::quality::instant::res_720p),
+    (1920, "1080p", tr::settings::quality::instant::res_1080p),
+    (2560, "1440p", tr::settings::quality::instant::res_1440p),
+    (3840, "4K", tr::settings::quality::instant::res_4k),
+];
+
 settings_enum! {
     /// `MainWindowRecordingStartBehaviour`. British spelling in both the JSON
     /// and the label, as shipped.
@@ -747,7 +1005,7 @@ settings_enum! {
     /// `PostStudioRecordingBehaviour`.
     PostStudioBehaviour {
         OpenEditor = "openEditor", tr::settings::options::post_studio::open_editor();
-        ShowOverlay = "showOverlay", tr::settings::options::post_studio::show_cap();
+        ShowOverlay = "showOverlay", tr::settings::options::post_studio::show_overlay();
         DoNothing = "doNothing", tr::settings::options::post_studio::do_nothing();
     }
     default = OpenEditor
@@ -819,7 +1077,49 @@ impl EditorPreviewQuality {
             Self::Quarter => 0.25,
         }
     }
+
+    /// Every earlier build wrote the whole settings object, so a stored `half`
+    /// without [`EDITOR_PREVIEW_QUALITY_CHOSEN_KEY`] is the old default, not a
+    /// choice. Full and Quarter were only ever picked by hand.
+    fn from_general(general: &Map<String, Value>) -> Self {
+        let stored = general
+            .get("editorPreviewQuality")
+            .and_then(Value::as_str)
+            .and_then(Self::from_json);
+        match stored {
+            Some(quality)
+                if quality != Self::Half
+                    || bool_at(general, EDITOR_PREVIEW_QUALITY_CHOSEN_KEY, false) =>
+            {
+                quality
+            }
+            _ => Self::for_this_machine(),
+        }
+    }
+
+    /// Full on Apple Silicon, where the GPU draws it at no measurable cost,
+    /// and Half elsewhere until Full is measured there. A renderer that fell
+    /// back to (or was forced onto) a software adapter reads back every frame
+    /// on the CPU, so it stays on Half too.
+    pub fn for_this_machine() -> Self {
+        let software = SOFTWARE_RENDERING.load(std::sync::atomic::Ordering::Acquire)
+            || cap_rendering::force_software_wgpu_adapter();
+        if cfg!(all(target_os = "macos", target_arch = "aarch64")) && !software {
+            Self::Full
+        } else {
+            Self::Half
+        }
+    }
+
+    /// Called with the shared render device's adapter, or `true` when no
+    /// hardware device could be made.
+    pub fn note_rendering_adapter(software: bool) {
+        SOFTWARE_RENDERING.store(software, std::sync::atomic::Ordering::Release);
+    }
 }
+
+static SOFTWARE_RENDERING: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
 
 /// One entry of `general_settings.excludedWindows` (`WindowExclusion`).
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -951,9 +1251,8 @@ pub const DEFAULT_PROJECT_NAME_TEMPLATE: &str = "{target_name} ({target_kind}) {
 ///
 /// The defaults are `createDefaultGeneralSettings()` plus the per-row `??`
 /// fallbacks in `general.tsx` -- i.e. what the shipping page *shows* for a key
-/// that is not in the file. Two of them disagree with the Rust struct's own
-/// `#[serde(default)]`: `autoZoomOnClicks` (Rust `default_true`, the page
-/// false) and `enableNativeCameraPreview`. The page is the authority here
+/// that is not in the file. `enableNativeCameraPreview` disagrees with the
+/// Rust struct's own `#[serde(default)]`; the page is the authority here
 /// because this is a page.
 #[derive(Debug, Clone, PartialEq)]
 pub struct GeneralSettings {
@@ -962,8 +1261,10 @@ pub struct GeneralSettings {
     /// GPUI-only key; the Tauri app keeps it as an unknown field.
     pub ui_language: Option<String>,
     pub hide_dock_icon: bool,
+    pub hide_menu_bar_icon: bool,
     pub enable_notifications: bool,
     pub instant_mode_max_resolution: u32,
+    pub instant_mode_auto_resolution: bool,
     pub disable_auto_open_links: bool,
     /// GPUI-only `showMainWindowAfterInstantRecording`: whether the main
     /// window comes back after an Instant recording whose link did not open.
@@ -971,12 +1272,16 @@ pub struct GeneralSettings {
     /// way in [`Self::post_instant_behaviour`].
     pub show_main_window_after_instant: Option<bool>,
     pub studio_recording_quality: StudioQuality,
+    pub studio_custom_video_bitrate: bool,
+    pub studio_video_bitrate_mbps: Option<u32>,
     pub recording_countdown: Option<u32>,
     pub main_window_recording_start_behaviour: MainWindowStartBehaviour,
     pub window_capture_style: WindowCaptureStyle,
+    pub hide_desktop_icons: bool,
     pub focus_center: bool,
     pub post_studio_recording_behaviour: PostStudioBehaviour,
     pub post_screenshot_behaviour: PostScreenshotBehaviour,
+    pub capture_hdr_screenshots: bool,
     /// GPUI-only: a cancelled picker leaves the main window hidden unless it
     /// was on screen when the picker opened.
     pub keep_main_hidden_on_cancel: bool,
@@ -994,7 +1299,17 @@ pub struct GeneralSettings {
     /// during a Studio recording. Off by default, because a microphone or
     /// system audio capture can record the cue.
     pub recording_marker_sound: bool,
+    /// GPUI-only `keepDrawingsOnScreen`: strokes drawn on screen while
+    /// recording stay until cleared instead of fading out.
+    pub keep_drawings: bool,
+    /// GPUI-only `stereoMicrophone`: Studio records a stereo microphone input
+    /// in stereo instead of mixing it to mono.
+    pub stereo_microphone: bool,
+    /// GPUI-only `streamingMode`: hide titles, emails, names and stills in
+    /// what the app draws. See [`crate::streaming_mode`].
+    pub streaming_mode: bool,
     pub max_fps: u32,
+    pub max_fps_match_display: bool,
     pub recordings_path: Option<String>,
     /// Custom folders the library has been pointed at before. Not rendered by
     /// any page -- the recordings scan reads it, because
@@ -1011,6 +1326,9 @@ pub struct GeneralSettings {
     /// How fast the editor preview plays. Preview only: export and the
     /// project never see it. Anything but one of the offered steps reads as 1x.
     pub editor_preview_speed: cap_editor::PreviewSpeed,
+    /// Whether the editor's paused preview shows the enhanced frame. Preview
+    /// only: exports use the export page's own option.
+    pub editor_preview_enhance: bool,
     /// The Experimental page's two toggles. Both default false the way the
     /// page shows them (`!!settings.enableNativeCameraPreview` /
     /// `!!settings.outOfProcessMuxer` in experimental.tsx).
@@ -1026,10 +1344,91 @@ pub struct GeneralSettings {
     pub studio_sound_by_default: bool,
 }
 
+pub const HIDE_DESKTOP_ICONS_KEY: &str = "hideDesktopIcons";
+pub const CAPTURE_HDR_SCREENSHOTS_KEY: &str = "captureHdrScreenshots";
+pub const INSTANT_MODE_AUTO_RESOLUTION_KEY: &str = "instantModeAutoResolution";
 pub const SHOW_MAIN_WINDOW_AFTER_INSTANT_KEY: &str = "showMainWindowAfterInstantRecording";
 pub const EDITOR_PREVIEW_SPEED_KEY: &str = "editorPreviewSpeed";
+pub const EDITOR_PREVIEW_QUALITY_CHOSEN_KEY: &str = "editorPreviewQualityChosen";
+pub const EDITOR_PREVIEW_ENHANCE_KEY: &str = "editorPreviewEnhance";
 
 pub const RECORDING_MARKER_SOUND_KEY: &str = "recordingMarkerSound";
+pub const KEEP_DRAWINGS_KEY: &str = "keepDrawingsOnScreen";
+pub const STEREO_MICROPHONE_KEY: &str = "stereoMicrophone";
+pub const MAX_FPS_MATCH_DISPLAY_KEY: &str = "maxFpsMatchDisplay";
+pub const MATCH_DISPLAY_STORED_FPS: u32 = 240;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StudioFrameRate {
+    Fixed(u32),
+    MatchDisplay,
+}
+
+/// Match display is stored as `maxFps` at 240 plus its own
+/// flag, so versions that only read `maxFps` clamp it and record at the
+/// display's rate. If one of them later saves another rate, `maxFps` moves
+/// off 240 and the leftover flag no longer applies.
+pub fn set_studio_frame_rate(rate: StudioFrameRate) -> bool {
+    update_store_section(GENERAL_SETTINGS, |general| {
+        match rate {
+            StudioFrameRate::Fixed(fps) => {
+                general.insert("maxFps".to_string(), Value::from(fps));
+                general.remove(MAX_FPS_MATCH_DISPLAY_KEY);
+            }
+            StudioFrameRate::MatchDisplay => {
+                general.insert("maxFps".to_string(), Value::from(MATCH_DISPLAY_STORED_FPS));
+                general.insert(MAX_FPS_MATCH_DISPLAY_KEY.to_string(), Value::Bool(true));
+            }
+        }
+        true
+    })
+}
+
+pub const STUDIO_CUSTOM_VIDEO_BITRATE_KEY: &str = "studioCustomVideoBitrate";
+pub const STUDIO_VIDEO_BITRATE_MBPS_KEY: &str = "studioVideoBitrateMbps";
+
+pub const MIN_STUDIO_VIDEO_BITRATE_MBPS: u32 = cap_recording::MIN_STUDIO_VIDEO_BITRATE / 1_000_000;
+pub const MAX_STUDIO_VIDEO_BITRATE_MBPS: u32 = cap_recording::MAX_STUDIO_VIDEO_BITRATE / 1_000_000;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StudioQualityChoice {
+    Tier(StudioQuality),
+    Custom { mbps: u32 },
+}
+
+/// Custom is stored as the Balanced tier plus its own keys, so versions that
+/// only read `studioRecordingQuality` record at Balanced. If one of them later
+/// picks another tier, the leftover keys no longer apply.
+pub fn set_studio_quality_choice(choice: StudioQualityChoice) -> bool {
+    update_store_section(GENERAL_SETTINGS, |general| {
+        match choice {
+            StudioQualityChoice::Tier(quality) => {
+                general.insert(
+                    "studioRecordingQuality".to_string(),
+                    Value::String(quality.as_json().to_string()),
+                );
+                general.remove(STUDIO_CUSTOM_VIDEO_BITRATE_KEY);
+            }
+            StudioQualityChoice::Custom { mbps } => {
+                general.insert(
+                    "studioRecordingQuality".to_string(),
+                    Value::String(StudioQuality::Balanced.as_json().to_string()),
+                );
+                general.insert(
+                    STUDIO_CUSTOM_VIDEO_BITRATE_KEY.to_string(),
+                    Value::Bool(true),
+                );
+                general.insert(
+                    STUDIO_VIDEO_BITRATE_MBPS_KEY.to_string(),
+                    Value::from(
+                        mbps.clamp(MIN_STUDIO_VIDEO_BITRATE_MBPS, MAX_STUDIO_VIDEO_BITRATE_MBPS),
+                    ),
+                );
+            }
+        }
+        true
+    })
+}
 
 /// Read on every marker press, so it goes through the cached store rather
 /// than a full [`GeneralSettings::load`].
@@ -1304,6 +1703,19 @@ pub fn set_recording_microphone_name(name: Option<&str>) -> bool {
     )
 }
 
+/// Kept apart from a null `micName`, which the Tauri app also wrote when no
+/// microphone had ever been picked.
+pub fn recording_microphone_off() -> bool {
+    store_section(RECORDING_SETTINGS)
+        .get("microphoneOff")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+}
+
+pub fn set_recording_microphone_off(off: bool) -> bool {
+    set_store_setting(RECORDING_SETTINGS, "microphoneOff", Value::Bool(off))
+}
+
 /// `RecordingSettingsStore.mode`, i.e. `cap_recording::RecordingMode` under
 /// `#[serde(rename_all = "camelCase")]` -- one lowercase word per variant
 /// (`studio`, `instant`, `screenshot`). `None` when the key is absent, which
@@ -1334,7 +1746,13 @@ pub fn has_completed_startup() -> bool {
 }
 
 pub fn set_has_completed_startup(value: bool) -> bool {
-    set_store_setting(GENERAL_SETTINGS, "hasCompletedStartup", Value::Bool(value))
+    set_onboarding_progress("hasCompletedStartup", value)
+}
+
+fn set_onboarding_progress(key: &str, value: bool) -> bool {
+    set_store_setting(GENERAL_SETTINGS, key, Value::Bool(value))
+        || (set_aside_unparseable_store(&tauri_store_path())
+            && set_store_setting(GENERAL_SETTINGS, key, Value::Bool(value)))
 }
 
 pub fn has_completed_onboarding() -> bool {
@@ -1345,11 +1763,40 @@ pub fn has_completed_onboarding() -> bool {
 }
 
 pub fn set_has_completed_onboarding(value: bool) -> bool {
-    set_store_setting(
-        GENERAL_SETTINGS,
-        "hasCompletedOnboarding",
-        Value::Bool(value),
-    )
+    set_onboarding_progress("hasCompletedOnboarding", value)
+}
+
+/// Whether `general` (the `general_settings` section) belongs to an install
+/// that used Cap before: startup or onboarding was completed. The one test
+/// every "keep what existing users had" migration uses, so they all agree.
+pub fn is_existing_install(general: &Map<String, Value>) -> bool {
+    let flag = |key: &str| general.get(key).and_then(Value::as_bool) == Some(true);
+    flag("hasCompletedStartup") || flag("hasCompletedOnboarding")
+}
+
+/// The install states each screenshot migration is tested against: name,
+/// `general_settings`, and whether it counts as an existing install.
+#[cfg(test)]
+pub fn install_profiles() -> [(&'static str, Map<String, Value>, bool); 3] {
+    let section = |value: Value| value.as_object().cloned().unwrap_or_default();
+    [
+        ("fresh", Map::new(), false),
+        (
+            "onboarded",
+            section(serde_json::json!({ "hasCompletedStartup": true, "hasCompletedOnboarding": true })),
+            true,
+        ),
+        (
+            "started, not onboarded",
+            section(serde_json::json!({ "hasCompletedStartup": true, "hasCompletedOnboarding": false })),
+            true,
+        ),
+    ]
+}
+
+/// [`is_existing_install`] for the stored settings.
+pub fn existing_install_now() -> bool {
+    is_existing_install(&store_section(GENERAL_SETTINGS))
 }
 
 /// `should_show_onboarding` (`lib.rs:463-477`): first-run flags or missing
@@ -1360,6 +1807,8 @@ pub fn should_show_onboarding() -> bool {
         || !crate::permissions::necessary_granted()
 }
 
+pub const HIDE_MENU_BAR_ICON_KEY: &str = "hideMenuBarIcon";
+
 impl Default for GeneralSettings {
     fn default() -> Self {
         Self::from_sections(&Map::new(), &Map::new(), &Map::new())
@@ -1367,6 +1816,44 @@ impl Default for GeneralSettings {
 }
 
 impl GeneralSettings {
+    pub(crate) fn instant_resolution_limit(&self, upgraded: bool) -> u32 {
+        if upgraded {
+            self.instant_mode_max_resolution
+        } else {
+            self.instant_mode_max_resolution
+                .min(cap_recording::FREE_INSTANT_MODE_MAX_RESOLUTION)
+        }
+    }
+
+    pub fn studio_frame_rate(&self) -> StudioFrameRate {
+        if self.max_fps_match_display && self.max_fps == MATCH_DISPLAY_STORED_FPS {
+            StudioFrameRate::MatchDisplay
+        } else {
+            StudioFrameRate::Fixed(self.max_fps)
+        }
+    }
+
+    pub fn studio_quality_choice(&self) -> StudioQualityChoice {
+        match self.studio_video_bitrate_mbps {
+            Some(mbps)
+                if self.studio_custom_video_bitrate
+                    && self.studio_recording_quality == StudioQuality::Balanced =>
+            {
+                StudioQualityChoice::Custom {
+                    mbps: mbps.clamp(MIN_STUDIO_VIDEO_BITRATE_MBPS, MAX_STUDIO_VIDEO_BITRATE_MBPS),
+                }
+            }
+            _ => StudioQualityChoice::Tier(self.studio_recording_quality),
+        }
+    }
+
+    pub fn studio_video_bitrate(&self) -> Option<u32> {
+        match self.studio_quality_choice() {
+            StudioQualityChoice::Custom { mbps } => Some(mbps * 1_000_000),
+            StudioQualityChoice::Tier(_) => None,
+        }
+    }
+
     pub fn post_instant_behaviour(&self) -> PostInstantBehaviour {
         if !self.disable_auto_open_links {
             PostInstantBehaviour::OpenLink
@@ -1379,21 +1866,43 @@ impl GeneralSettings {
         }
     }
 
-    /// `defaultZoomAmount ?? 1.5`: what the settings slider shows and what a
-    /// zoom segment drawn on the timeline starts at (`TL/ZoomTrack.tsx:226`).
+    /// What the settings slider shows: the chosen amount, else the amount
+    /// new projects start their zooms at.
     pub fn new_zoom_amount(&self) -> f32 {
-        self.default_zoom_amount.unwrap_or(1.5)
+        self.zoom_amount_for(cap_project::auto_zoom::AUTO_ZOOM_VERSION)
+    }
+
+    /// What a drawn or generated zoom starts at in a project on the given
+    /// auto zoom rules. Projects from before the rules changed keep 1.5x
+    /// when no amount was chosen.
+    pub fn zoom_amount_for(&self, auto_zoom_version: u32) -> f32 {
+        self.default_zoom_amount.unwrap_or(
+            if auto_zoom_version >= cap_project::auto_zoom::AUTO_ZOOM_VERSION {
+                cap_project::auto_zoom::DEFAULT_AUTO_ZOOM_AMOUNT as f32
+            } else {
+                1.5
+            },
+        )
     }
 
     pub fn load() -> Self {
         let store = cached_store(&tauri_store_path()).unwrap_or_default();
         let empty = Map::new();
         let section = |name: &str| store.get(name).and_then(Value::as_object).unwrap_or(&empty);
-        Self::from_sections(
+        let mut settings = Self::from_sections(
             section(GENERAL_SETTINGS),
             section(RECORDING_START_SAFETY),
             section(AUDIO_ENHANCEMENT),
-        )
+        );
+        // Once the after-capture settings exist (written at launch), they
+        // decide what a screenshot does; this older field follows them for
+        // the readers that still describe it.
+        if let Some(after) = crate::screenshot_card::settings::after_capture_in(section(
+            crate::screenshot_card::settings::SECTION,
+        )) {
+            settings.post_screenshot_behaviour = after.legacy();
+        }
+        settings
     }
 
     fn from_sections(
@@ -1405,22 +1914,36 @@ impl GeneralSettings {
             theme: enum_at(general, "theme"),
             ui_language: opt_string_at(general, crate::i18n::SETTING_KEY),
             hide_dock_icon: bool_at(general, "hideDockIcon", false),
+            hide_menu_bar_icon: bool_at(general, HIDE_MENU_BAR_ICON_KEY, false),
             enable_notifications: bool_at(general, "enableNotifications", true),
-            instant_mode_max_resolution: u32_at(general, "instantModeMaxResolution", 1920),
+            instant_mode_max_resolution: general
+                .get("instantModeMaxResolution")
+                .and_then(Value::as_u64)
+                .and_then(|saved| {
+                    INSTANT_RESOLUTION_TIERS
+                        .iter()
+                        .find_map(|&(width, _, _)| (u64::from(width) == saved).then_some(width))
+                })
+                .unwrap_or(cap_recording::DEFAULT_INSTANT_MODE_MAX_RESOLUTION),
+            instant_mode_auto_resolution: bool_at(general, INSTANT_MODE_AUTO_RESOLUTION_KEY, false),
             disable_auto_open_links: bool_at(general, "disableAutoOpenLinks", false),
             show_main_window_after_instant: general
                 .get(SHOW_MAIN_WINDOW_AFTER_INSTANT_KEY)
                 .and_then(Value::as_bool),
             studio_recording_quality: enum_at(general, "studioRecordingQuality"),
+            studio_custom_video_bitrate: bool_at(general, STUDIO_CUSTOM_VIDEO_BITRATE_KEY, false),
+            studio_video_bitrate_mbps: opt_u32_at(general, STUDIO_VIDEO_BITRATE_MBPS_KEY),
             recording_countdown: opt_u32_at(general, "recordingCountdown"),
             main_window_recording_start_behaviour: enum_at(
                 general,
                 "mainWindowRecordingStartBehaviour",
             ),
             window_capture_style: enum_at(general, "windowCaptureStyle"),
+            hide_desktop_icons: bool_at(general, HIDE_DESKTOP_ICONS_KEY, false),
             focus_center: bool_at(general, "focusCenter", false),
             post_studio_recording_behaviour: enum_at(general, "postStudioRecordingBehaviour"),
             post_screenshot_behaviour: enum_at(general, "postScreenshotBehaviour"),
+            capture_hdr_screenshots: bool_at(general, CAPTURE_HDR_SCREENSHOTS_KEY, false),
             keep_main_hidden_on_cancel: bool_at(general, "keepMainHiddenOnCancel", false),
             keep_main_hidden_after_editor: bool_at(general, "keepMainHiddenAfterEditor", false),
             post_deletion_behaviour: enum_at(general, "postDeletionBehaviour"),
@@ -1435,12 +1958,16 @@ impl GeneralSettings {
             // is how the setting was re-defaulted without inheriting the old
             // key's values.
             custom_cursor_capture: bool_at(general, "custom_cursor_capture2", true),
-            auto_zoom_on_clicks: bool_at(general, "autoZoomOnClicks", false),
+            auto_zoom_on_clicks: bool_at(general, "autoZoomOnClicks", true),
             default_zoom_amount: opt_f32_at(general, "defaultZoomAmount"),
             capture_keyboard_events: bool_at(general, "captureKeyboardEvents", true),
             macbook_notch_overlay: bool_at(general, "macbookNotchOverlay", false),
             recording_marker_sound: bool_at(general, RECORDING_MARKER_SOUND_KEY, false),
+            keep_drawings: bool_at(general, KEEP_DRAWINGS_KEY, false),
+            stereo_microphone: bool_at(general, STEREO_MICROPHONE_KEY, false),
+            streaming_mode: bool_at(general, crate::streaming_mode::STORE_KEY, false),
             max_fps: u32_at(general, "maxFps", 60),
+            max_fps_match_display: bool_at(general, MAX_FPS_MATCH_DISPLAY_KEY, false),
             recordings_path: opt_string_at(general, "recordingsPath"),
             previous_recordings_paths: strings_at(general, "previousRecordingsPaths"),
             default_project_name_template: opt_string_at(general, "defaultProjectNameTemplate"),
@@ -1461,12 +1988,13 @@ impl GeneralSettings {
             update_download_policy: enum_at(general, "updateDownloadPolicy"),
             server_url: string_at(general, "serverUrl", DEFAULT_SERVER_URL),
             enable_telemetry: bool_at(general, "enableTelemetry", true),
-            editor_preview_quality: enum_at(general, "editorPreviewQuality"),
+            editor_preview_quality: EditorPreviewQuality::from_general(general),
             editor_preview_speed: general
                 .get(EDITOR_PREVIEW_SPEED_KEY)
                 .and_then(Value::as_f64)
                 .and_then(cap_editor::PreviewSpeed::from_f64)
                 .unwrap_or_default(),
+            editor_preview_enhance: bool_at(general, EDITOR_PREVIEW_ENHANCE_KEY, false),
             enable_native_camera_preview: bool_at(general, "enableNativeCameraPreview", false),
             out_of_process_muxer: bool_at(general, "outOfProcessMuxer", false),
             confirm_without_microphone: bool_at(
@@ -1629,29 +2157,55 @@ pub fn default_recording_marker_hotkey() -> Hotkey {
 /// unless the user already bound it, or bound something else to the default
 /// combo. Later launches leave the map alone.
 pub fn seed_recording_marker_hotkey() {
-    if store_section(HOTKEYS)
-        .get(RECORDING_MARKER_HOTKEY_SEEDED)
-        .and_then(Value::as_bool)
-        == Some(true)
-    {
+    seed_default_hotkey(
+        RECORDING_MARKER_HOTKEY,
+        RECORDING_MARKER_HOTKEY_SEEDED,
+        default_recording_marker_hotkey(),
+    );
+}
+
+pub const DRAW_HOTKEY: &str = "toggleDrawing";
+
+const DRAW_HOTKEY_SEEDED: &str = "toggleDrawingSeeded";
+
+/// ⌃⌘D is the system's look-up shortcut, so drawing takes ⌃⌘P (pen).
+pub fn default_draw_hotkey() -> Hotkey {
+    Hotkey {
+        code: "KeyP".into(),
+        meta: true,
+        ctrl: true,
+        alt: false,
+        shift: false,
+    }
+}
+
+/// The drawing shortcut's default, offered once the same way as the
+/// marker's. Only where drawing on screen is offered.
+pub fn seed_draw_hotkey() {
+    if crate::live_draw::SUPPORTED {
+        seed_default_hotkey(DRAW_HOTKEY, DRAW_HOTKEY_SEEDED, default_draw_hotkey());
+    }
+}
+
+fn seed_default_hotkey(key: &str, seeded: &str, default: Hotkey) {
+    if store_section(HOTKEYS).get(seeded).and_then(Value::as_bool) == Some(true) {
         return;
     }
     let mut map = hotkeys_raw();
-    let default = default_recording_marker_hotkey();
     let taken = map
         .values()
         .filter_map(hotkey_from_value)
         .any(|hotkey| hotkey == default);
-    if !map.contains_key(RECORDING_MARKER_HOTKEY) && !taken {
+    if !map.contains_key(key) && !taken {
         let Ok(value) = serde_json::to_value(&default) else {
             return;
         };
-        map.insert(RECORDING_MARKER_HOTKEY.into(), value);
+        map.insert(key.into(), value);
         if !set_hotkeys_raw(&map) {
             return;
         }
     }
-    set_store_setting(HOTKEYS, RECORDING_MARKER_HOTKEY_SEEDED, Value::Bool(true));
+    set_store_setting(HOTKEYS, seeded, Value::Bool(true));
 }
 
 // -- Transcription hints --------------------------------------------------------
@@ -1681,7 +2235,9 @@ where
 
 /// `deriveGeneralSettings(store).transcriptionHints ?? []`: the stored array
 /// as-is when the key exists (normalisation happens on write, not read), the
-/// four defaults when it does not.
+/// four defaults when it does not. Reading goes through the dictionary now;
+/// the tests keep pinning the stored shape.
+#[cfg(test)]
 pub fn transcription_hints() -> Vec<String> {
     match store_section(GENERAL_SETTINGS).get("transcriptionHints") {
         Some(Value::Array(entries)) => entries
@@ -1697,6 +2253,35 @@ pub fn transcription_hints() -> Vec<String> {
     }
 }
 
+/// The caption words exactly as saved, or `None` when nobody ever saved any.
+pub fn transcription_hints_saved() -> Option<Vec<String>> {
+    match store_section(GENERAL_SETTINGS).get("transcriptionHints") {
+        Some(Value::Array(entries)) => Some(
+            entries
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect(),
+        ),
+        _ => None,
+    }
+}
+
+/// The one dictionary's spellings, written where the caption settings and
+/// the older app read them, whenever the dictionary changes.
+pub fn mirror_transcription_hints(spellings: &[String]) {
+    set_store_setting(
+        GENERAL_SETTINGS,
+        "transcriptionHints",
+        Value::Array(
+            normalize_transcription_hints(spellings)
+                .into_iter()
+                .map(Value::String)
+                .collect(),
+        ),
+    );
+}
+
 // -- The auth section -----------------------------------------------------------
 
 /// What the settings pages need from `AuthStore` (`src-tauri/src/auth.rs`):
@@ -1704,9 +2289,12 @@ pub fn transcription_hints() -> Vec<String> {
 #[derive(Debug, Clone, Default)]
 pub struct AuthSnapshot {
     pub server_url: String,
+    pub user_id: Option<String>,
     pub token: Option<String>,
     pub plan_upgraded: bool,
     pub plan_manual: bool,
+    /// When the plan was last fetched from the server, in Unix seconds.
+    pub plan_checked_at: Option<i64>,
     pub organizations: Vec<AuthOrganization>,
 }
 
@@ -1753,6 +2341,10 @@ pub fn auth_snapshot() -> AuthSnapshot {
                 .and_then(Value::as_str)
         })
         .map(str::to_string);
+    let user_id = auth
+        .get("user_id")
+        .and_then(Value::as_str)
+        .map(str::to_string);
     let plan = auth.get("plan").and_then(Value::as_object);
     let plan_upgraded = plan
         .and_then(|plan| plan.get("upgraded"))
@@ -1762,6 +2354,9 @@ pub fn auth_snapshot() -> AuthSnapshot {
         .and_then(|plan| plan.get("manual"))
         .and_then(Value::as_bool)
         .unwrap_or(false);
+    let plan_checked_at = plan
+        .and_then(|plan| plan.get("last_checked"))
+        .and_then(Value::as_i64);
     let organizations = auth
         .get("organizations")
         .and_then(Value::as_array)
@@ -1788,9 +2383,11 @@ pub fn auth_snapshot() -> AuthSnapshot {
     }
     AuthSnapshot {
         server_url,
+        user_id,
         token,
         plan_upgraded,
         plan_manual,
+        plan_checked_at,
         organizations,
     }
 }
@@ -1890,9 +2487,8 @@ pub fn new_uuid_v4() -> String {
 /// `set_automations` (`src-tauri/src/automation.rs:834-837`).
 pub const AUTOMATIONS: &str = "automations";
 
-/// The model, serde-identical to `crates/automation/src/types.rs` (which this
-/// standalone workspace cannot depend on). Every attribute below is copied
-/// from there so the JSON both apps exchange stays byte-compatible.
+pub use cap_automation::{MeetingField, Trigger};
+
 #[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct AutomationsStore {
@@ -1928,18 +2524,6 @@ pub enum MatchMode {
     #[default]
     All,
     Any,
-}
-
-#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[serde(rename_all = "camelCase")]
-pub enum Trigger {
-    ScreenshotTaken,
-    StudioRecordingFinished,
-    InstantRecordingFinished,
-    RecordingStarted,
-    UploadCompleted,
-    VideoImported,
-    RecordingDeleted,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
@@ -2018,6 +2602,8 @@ pub enum Action {
         headers: std::collections::HashMap<String, String>,
         #[serde(default)]
         body_template: Option<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        meeting_fields: Vec<MeetingField>,
     },
     RecognizeTextToClipboard,
     #[serde(rename_all = "camelCase")]
@@ -2118,6 +2704,10 @@ pub fn automations() -> AutomationsStore {
     }
 }
 
+pub fn automations_value() -> Option<Value> {
+    cached_store(&tauri_store_path()).and_then(|store| store.get(AUTOMATIONS).cloned())
+}
+
 /// `set_automations` (`automation.rs:834-837`): `store.set("automations",
 /// json!(store))` -- the key replaced wholesale, unlike the per-key
 /// [`set_store_setting`] writes.
@@ -2152,6 +2742,33 @@ pub fn preset_names() -> Vec<String> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_settings_write_replaces_the_file_each_time() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("store.gpui-tmp");
+        write_owner_only(&path, b"first").unwrap();
+        write_owner_only(&path, b"second").unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"second");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+    }
+
+    #[test]
+    fn tests_never_reach_the_real_cap_profile() {
+        if std::env::var("CAP_GPUI_APP_DATA_DIR").is_ok_and(|dir| !dir.trim().is_empty()) {
+            return;
+        }
+        assert!(app_data_dir().starts_with(std::env::temp_dir()));
+        assert!(
+            tauri_store_path().starts_with(std::env::temp_dir())
+                || TEST_TAURI_STORE_PATH.with(|path| path.borrow().is_some())
+        );
+    }
+
     struct TempStore {
         path: PathBuf,
     }
@@ -2183,6 +2800,54 @@ mod tests {
             let _ = std::fs::remove_file(&self.path);
             TEST_TAURI_STORE_PATH.with(|current| *current.borrow_mut() = None);
         }
+    }
+
+    #[test]
+    fn a_delayed_store_read_checks_a_session_started_before_the_file_was_read() {
+        let store = TempStore::new("overlapping-read", None);
+        assert!(set_auth(Some(serde_json::json!({
+            "user_id": "first", "secret": {"api_key":"stub"}
+        }))));
+        let original = std::fs::read(&store.path).unwrap();
+        let active = watch_auth_session();
+        let logged_out = read_store_with(&store.path, || {
+            assert!(AUTH_SESSIONS.try_lock().is_err());
+            std::fs::write(&store.path, b"{}").unwrap();
+            let observed = read_store_file(&store.path);
+            std::fs::write(&store.path, &original).unwrap();
+            observed
+        })
+        .unwrap();
+        assert!(logged_out.is_empty());
+        assert!(!active.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn a_delayed_store_read_cannot_revoke_a_new_session() {
+        let store = TempStore::new("delayed-read", None);
+        let login = |user: &str| {
+            assert!(set_auth(Some(serde_json::json!({
+                "user_id": user, "secret": {"api_key":"stub"}
+            }))));
+            watch_auth_session()
+        };
+        let first = login("first");
+        let previous = read_store_with(&store.path, || {
+            let snapshot = read_store_file(&store.path);
+            assert!(AUTH_SESSIONS.try_lock().is_err());
+            std::fs::write(
+                &store.path,
+                br#"{"auth":{"user_id":"next","secret":{"api_key":"stub"}}}"#,
+            )
+            .unwrap();
+            snapshot
+        })
+        .unwrap();
+        let next = watch_auth_session();
+        assert_eq!(previous["auth"]["user_id"], "first");
+        assert!(!first.load(Ordering::Acquire));
+        assert!(next.load(Ordering::Acquire));
+        assert_eq!(auth_snapshot().user_id.as_deref(), Some("next"));
     }
 
     fn load_general_settings_separately() -> GeneralSettings {
@@ -2304,7 +2969,11 @@ mod tests {
         std::fs::write(&store.path, "{ not json").unwrap();
         backdate(&store.path, seconds_ago(30));
         assert!(!has_completed_startup());
-        assert!(!set_has_completed_onboarding(true));
+        assert!(!set_store_setting(
+            GENERAL_SETTINGS,
+            "hideDockIcon",
+            Value::Bool(true)
+        ));
         std::fs::remove_file(&store.path).unwrap();
         assert!(!has_completed_startup());
         assert!(store_section(GENERAL_SETTINGS).is_empty());
@@ -2357,6 +3026,15 @@ mod tests {
         )));
         assert!(auth_snapshot().signed_in());
         assert!(auth_snapshot().is_upgraded());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let mode = std::fs::metadata(tauri_store_path())
+                .unwrap()
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o777, 0o600, "the store holds the sign-in");
+        }
 
         settle();
         assert!(set_auth(None));
@@ -2797,6 +3475,22 @@ mod tests {
     }
 
     #[test]
+    fn a_null_microphone_name_is_not_a_choice_to_turn_it_off() {
+        let store = TempStore::new(
+            "recording-inputs-microphone-off",
+            Some(r#"{"recording_settings":{"micName":null,"systemAudio":true}}"#),
+        );
+        assert!(!recording_microphone_off());
+
+        assert!(set_recording_microphone_off(true));
+        assert!(recording_microphone_off());
+        assert_eq!(store.read()[RECORDING_SETTINGS]["systemAudio"], true);
+
+        assert!(set_recording_microphone_off(false));
+        assert!(!recording_microphone_off());
+    }
+
+    #[test]
     fn system_audio_restores_and_saves_without_touching_devices() {
         let store = TempStore::new(
             "recording-inputs-system-audio",
@@ -3022,6 +3716,71 @@ mod tests {
     }
 
     #[test]
+    fn the_menu_bar_icon_shows_unless_hidden() {
+        let store = TempStore::new(
+            "menu-bar-icon",
+            Some(r#"{"general_settings":{"hasCompletedStartup":true}}"#),
+        );
+        assert!(!GeneralSettings::load().hide_menu_bar_icon);
+        assert!(super::set_store_setting(
+            GENERAL_SETTINGS,
+            HIDE_MENU_BAR_ICON_KEY,
+            Value::Bool(true)
+        ));
+        assert!(GeneralSettings::load().hide_menu_bar_icon);
+        assert_eq!(
+            store.read()["general_settings"]["hasCompletedStartup"],
+            Value::Bool(true)
+        );
+    }
+
+    #[test]
+    fn instant_resolution_limit_preserves_lower_caps_on_both_plans() {
+        let settings = GeneralSettings::default();
+        assert_eq!(settings.instant_resolution_limit(false), 1280);
+        assert_eq!(settings.instant_resolution_limit(true), 1920);
+        for (saved, free, pro) in [
+            (854_u64, 854, 854),
+            (1280, 1280, 1280),
+            (1920, 1280, 1920),
+            (2560, 1280, 2560),
+            (3840, 1280, 3840),
+            (0, 1280, 1920),
+            (1080, 1280, 1920),
+            ((1_u64 << 32) + 3840, 1280, 1920),
+        ] {
+            let mut general = Map::new();
+            general.insert("instantModeMaxResolution".into(), Value::from(saved));
+            let settings = GeneralSettings::from_sections(&general, &Map::new(), &Map::new());
+            assert_eq!(settings.instant_resolution_limit(false), free);
+            assert_eq!(settings.instant_resolution_limit(true), pro);
+        }
+    }
+
+    #[test]
+    fn instant_auto_resolution_is_opt_in_and_preserves_the_maximum() {
+        let store = TempStore::new(
+            "instant-auto-resolution",
+            Some(r#"{"general_settings":{"instantModeMaxResolution":2560}}"#),
+        );
+        assert!(!GeneralSettings::load().instant_mode_auto_resolution);
+        for enabled in [true, false] {
+            assert!(set_store_setting(
+                GENERAL_SETTINGS,
+                INSTANT_MODE_AUTO_RESOLUTION_KEY,
+                Value::Bool(enabled)
+            ));
+            let reloaded = GeneralSettings::load();
+            assert_eq!(reloaded.instant_mode_auto_resolution, enabled);
+            assert_eq!(reloaded.instant_mode_max_resolution, 2560);
+            assert_eq!(
+                store.read()[GENERAL_SETTINGS]["instantModeAutoResolution"],
+                enabled
+            );
+        }
+    }
+
+    #[test]
     fn ui_language_round_trips_without_touching_other_keys() {
         let store = TempStore::new(
             "ui-language",
@@ -3064,6 +3823,67 @@ mod tests {
         }
     }
 
+    /// A zero-filled store (NTFS after a power loss) or one cut off mid-object
+    /// blocked onboarding forever. Onboarding sets the unreadable bytes aside
+    /// and saves its progress; every other writer still refuses.
+    #[test]
+    fn onboarding_progress_sets_aside_an_unparseable_store() {
+        for contents in [
+            "\0\0\0\0\0\0\0\0",
+            "{ this is not json",
+            r#"{"auth":"token""#,
+            "null",
+            "[]",
+        ] {
+            let store = TempStore::new("unparseable-onboarding", Some(contents));
+            assert!(!set_store_setting(
+                GENERAL_SETTINGS,
+                "hideDockIcon",
+                Value::Bool(true)
+            ));
+            assert_eq!(std::fs::read_to_string(&store.path).unwrap(), contents);
+            assert!(!has_completed_startup());
+
+            assert!(set_has_completed_startup(true));
+            assert!(set_has_completed_onboarding(true));
+            assert!(has_completed_startup());
+            assert!(has_completed_onboarding());
+            assert_eq!(
+                store.read(),
+                serde_json::json!({
+                    "general_settings": {
+                        "hasCompletedStartup": true,
+                        "hasCompletedOnboarding": true
+                    }
+                })
+            );
+
+            let directory = store.path.parent().unwrap();
+            let prefix = format!(
+                "{}.unreadable-",
+                store.path.file_name().unwrap().to_string_lossy()
+            );
+            let kept = std::fs::read_dir(directory)
+                .unwrap()
+                .filter_map(Result::ok)
+                .filter(|entry| entry.file_name().to_string_lossy().starts_with(&prefix))
+                .map(|entry| entry.path())
+                .collect::<Vec<_>>();
+            assert_eq!(kept.len(), 1, "{kept:?}");
+            assert_eq!(std::fs::read_to_string(&kept[0]).unwrap(), contents);
+            std::fs::remove_file(&kept[0]).unwrap();
+        }
+    }
+
+    #[test]
+    fn onboarding_progress_leaves_an_unreadable_store_alone() {
+        let store = TempStore::new("unreadable-onboarding", None);
+        std::fs::create_dir_all(&store.path).unwrap();
+        assert!(!set_has_completed_startup(true));
+        assert!(store.path.is_dir());
+        std::fs::remove_dir(&store.path).unwrap();
+    }
+
     #[test]
     fn onboarding_progress_recovers_an_empty_store() {
         for contents in ["", " \t\r\n"] {
@@ -3084,6 +3904,163 @@ mod tests {
                         "hasCompletedOnboarding": true
                     }
                 })
+            );
+        }
+    }
+
+    #[test]
+    fn frame_rates_saved_by_earlier_versions_load_unchanged() {
+        for (stored, expected) in [
+            (None, 60),
+            (Some(24), 24),
+            (Some(25), 25),
+            (Some(30), 30),
+            (Some(60), 60),
+            (Some(120), 120),
+        ] {
+            let contents = match stored {
+                Some(fps) => format!(r#"{{"general_settings":{{"maxFps":{fps}}}}}"#),
+                None => r#"{"general_settings":{"theme":"dark"}}"#.to_string(),
+            };
+            let _store = TempStore::new(&format!("frame-rate-{expected}"), Some(&contents));
+            let settings = GeneralSettings::load();
+            assert_eq!(settings.max_fps, expected);
+            assert!(!settings.max_fps_match_display);
+            assert_eq!(
+                settings.studio_frame_rate(),
+                StudioFrameRate::Fixed(expected)
+            );
+        }
+    }
+
+    #[test]
+    fn studio_quality_saved_by_earlier_versions_loads_unchanged() {
+        for (stored, expected) in [
+            (None, StudioQuality::Balanced),
+            (Some("balanced"), StudioQuality::Balanced),
+            (Some("compatibility"), StudioQuality::Compatibility),
+            (Some("ultra"), StudioQuality::Ultra),
+        ] {
+            let contents = match stored {
+                Some(quality) => {
+                    format!(r#"{{"general_settings":{{"studioRecordingQuality":"{quality}"}}}}"#)
+                }
+                None => r#"{"general_settings":{"theme":"dark"}}"#.to_string(),
+            };
+            let _store = TempStore::new(
+                &format!("studio-quality-{}", expected.as_json()),
+                Some(&contents),
+            );
+            let settings = GeneralSettings::load();
+            assert_eq!(settings.studio_recording_quality, expected);
+            assert_eq!(
+                settings.studio_quality_choice(),
+                StudioQualityChoice::Tier(expected)
+            );
+            assert_eq!(settings.studio_video_bitrate(), None);
+        }
+    }
+
+    #[test]
+    fn match_display_round_trips_and_stays_readable_by_earlier_versions() {
+        let store = TempStore::new(
+            "frame-rate-match-display",
+            Some(r#"{"general_settings":{"maxFps":60,"future":true}}"#),
+        );
+
+        assert!(set_studio_frame_rate(StudioFrameRate::MatchDisplay));
+        let general = &store.read()[GENERAL_SETTINGS];
+        assert_eq!(general["maxFps"], MATCH_DISPLAY_STORED_FPS);
+        assert_eq!(general[MAX_FPS_MATCH_DISPLAY_KEY], true);
+        assert_eq!(general["future"], true);
+        assert_eq!(
+            GeneralSettings::load().studio_frame_rate(),
+            StudioFrameRate::MatchDisplay
+        );
+
+        assert!(set_store_setting(
+            GENERAL_SETTINGS,
+            "maxFps",
+            Value::from(30)
+        ));
+        assert_eq!(
+            GeneralSettings::load().studio_frame_rate(),
+            StudioFrameRate::Fixed(30)
+        );
+
+        assert!(set_studio_frame_rate(StudioFrameRate::MatchDisplay));
+        assert!(set_studio_frame_rate(StudioFrameRate::Fixed(240)));
+        let general = &store.read()[GENERAL_SETTINGS];
+        assert_eq!(general["maxFps"], 240);
+        assert!(general.get(MAX_FPS_MATCH_DISPLAY_KEY).is_none());
+        assert_eq!(
+            GeneralSettings::load().studio_frame_rate(),
+            StudioFrameRate::Fixed(240)
+        );
+
+        assert!(set_studio_frame_rate(StudioFrameRate::Fixed(144)));
+        let settings = GeneralSettings::load();
+        assert_eq!(settings.max_fps, 144);
+        assert_eq!(settings.studio_frame_rate(), StudioFrameRate::Fixed(144));
+    }
+
+    #[test]
+    fn custom_bitrate_round_trips_and_stays_readable_by_earlier_versions() {
+        let store = TempStore::new(
+            "studio-custom-bitrate",
+            Some(r#"{"general_settings":{"studioRecordingQuality":"ultra","future":true}}"#),
+        );
+
+        assert!(set_studio_quality_choice(StudioQualityChoice::Custom {
+            mbps: 45
+        }));
+        let general = &store.read()[GENERAL_SETTINGS];
+        assert_eq!(general["studioRecordingQuality"], "balanced");
+        assert_eq!(general[STUDIO_CUSTOM_VIDEO_BITRATE_KEY], true);
+        assert_eq!(general[STUDIO_VIDEO_BITRATE_MBPS_KEY], 45);
+        assert_eq!(general["future"], true);
+        let settings = GeneralSettings::load();
+        assert_eq!(
+            settings.studio_quality_choice(),
+            StudioQualityChoice::Custom { mbps: 45 }
+        );
+        assert_eq!(settings.studio_video_bitrate(), Some(45_000_000));
+
+        assert!(set_store_setting(
+            GENERAL_SETTINGS,
+            "studioRecordingQuality",
+            Value::from("ultra")
+        ));
+        let settings = GeneralSettings::load();
+        assert_eq!(
+            settings.studio_quality_choice(),
+            StudioQualityChoice::Tier(StudioQuality::Ultra)
+        );
+        assert_eq!(settings.studio_video_bitrate(), None);
+
+        assert!(set_studio_quality_choice(StudioQualityChoice::Tier(
+            StudioQuality::Balanced
+        )));
+        let general = &store.read()[GENERAL_SETTINGS];
+        assert!(general.get(STUDIO_CUSTOM_VIDEO_BITRATE_KEY).is_none());
+        assert_eq!(general[STUDIO_VIDEO_BITRATE_MBPS_KEY], 45);
+        assert_eq!(GeneralSettings::load().studio_video_bitrate(), None);
+
+        for (stored, expected) in [
+            (9999, MAX_STUDIO_VIDEO_BITRATE_MBPS),
+            (0, MIN_STUDIO_VIDEO_BITRATE_MBPS),
+        ] {
+            assert!(set_studio_quality_choice(StudioQualityChoice::Custom {
+                mbps: 30
+            }));
+            assert!(set_store_setting(
+                GENERAL_SETTINGS,
+                STUDIO_VIDEO_BITRATE_MBPS_KEY,
+                Value::from(stored)
+            ));
+            assert_eq!(
+                GeneralSettings::load().studio_video_bitrate(),
+                Some(expected * 1_000_000)
             );
         }
     }
@@ -3134,7 +4111,10 @@ mod tests {
         assert!(settings.confirm_without_microphone);
         assert!(settings.studio_sound_by_default);
         assert_eq!(settings.instant_mode_max_resolution, 1920);
-        assert_eq!(GeneralSettings::default().new_zoom_amount(), 1.5);
+        assert_eq!(GeneralSettings::default().new_zoom_amount(), 2.0);
+        assert_eq!(GeneralSettings::default().zoom_amount_for(0), 1.5);
+        assert!(GeneralSettings::default().auto_zoom_on_clicks);
+        assert_eq!(settings.zoom_amount_for(0), 2.5);
     }
 
     /// The teleprompter's own section: defaults when absent, and a per-key
@@ -3226,9 +4206,26 @@ mod tests {
             super::bundled_resource_dirs_for(Some(executable), None),
             vec![
                 std::path::PathBuf::from("/usr/lib/cap"),
+                std::path::PathBuf::from("/usr/lib/Cap"),
                 std::path::PathBuf::from("/usr/bin/resources"),
                 std::path::PathBuf::from("/usr/bin"),
             ]
+        );
+    }
+
+    #[test]
+    fn bundled_resources_resolve_in_the_linux_package_layout() {
+        let root = tempfile::tempdir().unwrap();
+        let executable = root.path().join("usr/bin/Cap");
+        std::fs::create_dir_all(executable.parent().unwrap()).unwrap();
+        std::fs::write(&executable, b"").unwrap();
+        std::fs::create_dir_all(root.path().join("usr/lib/Cap/assets/backgrounds/macOS")).unwrap();
+
+        assert!(
+            super::bundled_resource_dirs_for(Some(&executable), None)
+                .iter()
+                .any(|directory| directory.join("assets/backgrounds").is_dir()),
+            "no resource directory holds the packaged backgrounds"
         );
     }
 
@@ -3346,6 +4343,117 @@ mod tests {
     }
 
     #[test]
+    fn the_draw_shortcut_default_is_offered_once_and_never_over_a_combo_in_use() {
+        let store = TempStore::new("draw-seed", Some(r#"{ "hotkeys": { "hotkeys": {} } }"#));
+        seed_draw_hotkey();
+        if !crate::live_draw::SUPPORTED {
+            assert!(!hotkeys_raw().contains_key(DRAW_HOTKEY));
+            return;
+        }
+        assert_eq!(
+            hotkey_from_value(&hotkeys_raw()[DRAW_HOTKEY]),
+            Some(default_draw_hotkey())
+        );
+        assert_eq!(store.read()["hotkeys"][DRAW_HOTKEY_SEEDED], true);
+        let mut cleared = hotkeys_raw();
+        cleared.remove(DRAW_HOTKEY);
+        assert!(set_hotkeys_raw(&cleared));
+        seed_draw_hotkey();
+        assert!(!hotkeys_raw().contains_key(DRAW_HOTKEY));
+        drop(store);
+
+        let default = serde_json::to_string(&default_draw_hotkey()).unwrap();
+        let _taken = TempStore::new(
+            "draw-seed-taken",
+            Some(&format!(
+                r#"{{ "hotkeys": {{ "hotkeys": {{ "stopRecording": {default} }} }} }}"#
+            )),
+        );
+        seed_draw_hotkey();
+        assert!(!hotkeys_raw().contains_key(DRAW_HOTKEY));
+    }
+
+    #[test]
+    fn drawings_fade_unless_kept() {
+        let _store = TempStore::new("keep-drawings", Some(r#"{ "general_settings": {} }"#));
+        assert!(!keep_drawings());
+        assert!(!GeneralSettings::load().keep_drawings);
+        assert!(set_store_setting(
+            GENERAL_SETTINGS,
+            KEEP_DRAWINGS_KEY,
+            Value::Bool(true)
+        ));
+        assert!(keep_drawings());
+        assert!(GeneralSettings::load().keep_drawings);
+    }
+
+    #[test]
+    fn stereo_microphone_is_opt_in() {
+        let _store = TempStore::new("stereo-microphone", Some(r#"{ "general_settings": {} }"#));
+        assert!(!GeneralSettings::load().stereo_microphone);
+        assert!(!GeneralSettings::default().stereo_microphone);
+        assert!(set_store_setting(
+            GENERAL_SETTINGS,
+            STEREO_MICROPHONE_KEY,
+            Value::Bool(true)
+        ));
+        assert!(GeneralSettings::load().stereo_microphone);
+    }
+
+    #[test]
+    fn hiding_desktop_icons_in_recordings_is_opt_in_and_independent_of_screenshots() {
+        let store = TempStore::new(
+            "hide-desktop-icons-in-recordings",
+            Some(
+                r#"{"general_settings":{"hideDesktopIconsWhileCapturing":true,"excludedWindows":[]}}"#,
+            ),
+        );
+        assert!(!GeneralSettings::load().hide_desktop_icons);
+        for enabled in [true, false] {
+            assert!(set_store_setting(
+                GENERAL_SETTINGS,
+                HIDE_DESKTOP_ICONS_KEY,
+                Value::Bool(enabled)
+            ));
+            let saved = store.read();
+            assert_eq!(saved[GENERAL_SETTINGS]["hideDesktopIcons"], enabled);
+            assert_eq!(
+                saved[GENERAL_SETTINGS]["hideDesktopIconsWhileCapturing"],
+                true
+            );
+            let settings = GeneralSettings::load();
+            assert_eq!(settings.hide_desktop_icons, enabled);
+            assert!(settings.excluded_windows.is_empty());
+        }
+    }
+
+    #[test]
+    fn hdr_screenshots_are_opt_in_and_persist_across_reloads() {
+        let store = TempStore::new(
+            "hdr-screenshots",
+            Some(r#"{ "general_settings": { "postScreenshotBehaviour": "copy" } }"#),
+        );
+        assert!(!GeneralSettings::load().capture_hdr_screenshots);
+        for enabled in [true, false] {
+            assert!(set_store_setting(
+                GENERAL_SETTINGS,
+                CAPTURE_HDR_SCREENSHOTS_KEY,
+                Value::Bool(enabled)
+            ));
+            assert_eq!(
+                store.read()[GENERAL_SETTINGS]["captureHdrScreenshots"],
+                enabled
+            );
+            let settings = GeneralSettings::load();
+            assert_eq!(settings.capture_hdr_screenshots, enabled);
+            assert_eq!(
+                settings.post_screenshot_behaviour,
+                PostScreenshotBehaviour::Copy
+            );
+        }
+    }
+
+    #[test]
     fn the_marker_sound_is_off_until_turned_on() {
         let _store = TempStore::new("marker-sound", Some(r#"{ "general_settings": {} }"#));
         assert!(!recording_marker_sound_enabled());
@@ -3357,6 +4465,18 @@ mod tests {
         ));
         assert!(recording_marker_sound_enabled());
         assert!(GeneralSettings::load().recording_marker_sound);
+    }
+
+    #[test]
+    fn streaming_mode_is_off_until_turned_on() {
+        let _store = TempStore::new("streaming-mode", Some(r#"{ "general_settings": {} }"#));
+        assert!(!GeneralSettings::load().streaming_mode);
+        assert!(set_store_setting(
+            GENERAL_SETTINGS,
+            crate::streaming_mode::STORE_KEY,
+            Value::Bool(true)
+        ));
+        assert!(GeneralSettings::load().streaming_mode);
     }
 
     /// The automations model against the JSON `crates/automation/src/types.rs`
@@ -3506,6 +4626,65 @@ mod tests {
     }
 
     #[test]
+    fn editor_preview_quality_defaults_per_machine_until_chosen() {
+        let read = |quality: Option<&str>, chosen: Option<bool>| {
+            let mut general = Map::new();
+            if let Some(quality) = quality {
+                general.insert("editorPreviewQuality".to_string(), Value::from(quality));
+            }
+            if let Some(chosen) = chosen {
+                general.insert(
+                    EDITOR_PREVIEW_QUALITY_CHOSEN_KEY.to_string(),
+                    Value::from(chosen),
+                );
+            }
+            GeneralSettings::from_sections(&general, &Map::new(), &Map::new())
+                .editor_preview_quality
+        };
+        let machine = EditorPreviewQuality::for_this_machine();
+        if cfg!(all(target_os = "macos", target_arch = "aarch64"))
+            && !cap_rendering::force_software_wgpu_adapter()
+        {
+            assert_eq!(machine, EditorPreviewQuality::Full);
+        }
+        if cfg!(target_os = "linux") {
+            assert_eq!(machine, EditorPreviewQuality::Half);
+        }
+        assert_eq!(read(None, None), machine);
+        assert_eq!(read(Some("half"), None), machine);
+        assert_eq!(read(Some("half"), Some(false)), machine);
+        assert_eq!(read(Some("bogus"), Some(true)), machine);
+        assert_eq!(read(Some("half"), Some(true)), EditorPreviewQuality::Half);
+        assert_eq!(read(Some("full"), None), EditorPreviewQuality::Full);
+        assert_eq!(read(Some("quarter"), None), EditorPreviewQuality::Quarter);
+        assert_eq!(read(Some("full"), Some(true)), EditorPreviewQuality::Full);
+    }
+
+    #[test]
+    fn choosing_half_keeps_it_over_the_machine_default() {
+        let store = TempStore::new(
+            "preview-quality",
+            Some(r#"{ "general_settings": { "editorPreviewQuality": "half", "theme": "dark" } }"#),
+        );
+        assert_eq!(
+            GeneralSettings::load().editor_preview_quality,
+            EditorPreviewQuality::for_this_machine()
+        );
+        assert!(set_editor_preview_quality(EditorPreviewQuality::Half));
+        let written = store.read();
+        assert_eq!(written["general_settings"]["editorPreviewQuality"], "half");
+        assert_eq!(
+            written["general_settings"][EDITOR_PREVIEW_QUALITY_CHOSEN_KEY],
+            true
+        );
+        assert_eq!(written["general_settings"]["theme"], "dark");
+        assert_eq!(
+            GeneralSettings::load().editor_preview_quality,
+            EditorPreviewQuality::Half
+        );
+    }
+
+    #[test]
     fn editor_preview_speed_reads_offered_steps_and_falls_back_to_normal() {
         let read = |value: Option<Value>| {
             let mut general = Map::new();
@@ -3547,6 +4726,59 @@ mod tests {
         general.insert("excludedWindows".to_string(), Value::Array(Vec::new()));
         let cleared = GeneralSettings::from_sections(&general, &Map::new(), &Map::new());
         assert!(cleared.excluded_windows.is_empty());
+    }
+
+    /// 0.6.0 (Tauri) wrote the whole `general_settings` object with
+    /// `"showOverlay"` for its overlay; 0.6.1 to 0.6.3 wrote only this key,
+    /// with the same value, for the option labelled "Show Cap". Both read
+    /// back as the overlay, labelled as the Tauri app labelled it, and the
+    /// value written for it stays one 0.6.0 can read after a downgrade.
+    #[test]
+    fn post_studio_overlay_reads_tauri_and_gpui_stores() {
+        let tauri: Map<String, Value> = serde_json::from_str(
+            r#"{
+                "uploadIndividualFiles": false,
+                "hideDockIcon": false,
+                "autoCreateShareableLink": false,
+                "enableNotifications": true,
+                "disableAutoOpenLinks": false,
+                "hasCompletedStartup": true,
+                "theme": "system",
+                "recordingCountdown": 3,
+                "mainWindowRecordingStartBehaviour": "close",
+                "postStudioRecordingBehaviour": "showOverlay",
+                "postDeletionBehaviour": "doNothing"
+            }"#,
+        )
+        .unwrap();
+        let gpui: Map<String, Value> =
+            serde_json::from_str(r#"{ "postStudioRecordingBehaviour": "showOverlay" }"#).unwrap();
+        for general in [&tauri, &gpui] {
+            let settings = GeneralSettings::from_sections(general, &Map::new(), &Map::new());
+            assert_eq!(
+                settings.post_studio_recording_behaviour,
+                PostStudioBehaviour::ShowOverlay
+            );
+        }
+        assert_eq!(PostStudioBehaviour::ShowOverlay.as_json(), "showOverlay");
+        assert_eq!(PostStudioBehaviour::ShowOverlay.label(), "Show in overlay");
+        assert_eq!(
+            PostStudioBehaviour::from_json("showOverlay"),
+            Some(PostStudioBehaviour::ShowOverlay)
+        );
+
+        let unknown: Map<String, Value> =
+            serde_json::from_str(r#"{ "postStudioRecordingBehaviour": "showCap" }"#).unwrap();
+        assert_eq!(
+            GeneralSettings::from_sections(&unknown, &Map::new(), &Map::new())
+                .post_studio_recording_behaviour,
+            PostStudioBehaviour::OpenEditor
+        );
+        assert_eq!(
+            GeneralSettings::from_sections(&Map::new(), &Map::new(), &Map::new())
+                .post_studio_recording_behaviour,
+            PostStudioBehaviour::OpenEditor
+        );
     }
 
     /// A store written before `showMainWindowAfterInstantRecording` keeps

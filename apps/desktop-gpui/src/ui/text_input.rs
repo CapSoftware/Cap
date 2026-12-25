@@ -66,7 +66,7 @@ use std::{cell::RefCell, ops::Range, rc::Rc};
 
 use gpui::{
     App, Bounds, ClipboardItem, Context, Element, ElementId, ElementInputHandler, Entity,
-    EntityInputHandler, EventEmitter, FocusHandle, Focusable, Font, FontWeight, GlobalElementId,
+    EntityId, EntityInputHandler, EventEmitter, FocusHandle, Focusable, Font, FontWeight, GlobalElementId,
     Hsla, InteractiveElement, IntoElement, KeyBinding, LayoutId, MouseButton, MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, RenderOnce, SharedString, Size,
     Style, Styled, TextAlign, TextRun, UTF16Selection, UnderlineStyle, WeakEntity, Window,
@@ -538,6 +538,7 @@ pub struct TextInputState {
     layout: Rc<RefCell<Option<InputLayout>>>,
     /// Bounds of the *text* (inside the field's padding), in window space.
     text_bounds: Option<Bounds<Pixels>>,
+    mirror: Option<Rc<RefCell<gpui::MirroredText>>>,
     line_height: Pixels,
     /// Single-line fields scroll horizontally to keep the caret visible.
     scroll_x: Pixels,
@@ -552,6 +553,8 @@ pub struct TextInputState {
     undo_stack: Vec<Snapshot>,
     redo_stack: Vec<Snapshot>,
     last_group: Option<UndoGroup>,
+    /// The view the field was last drawn in, written back by the element.
+    painted_in: Option<EntityId>,
 
     /// Fires `Blurred` so commit-on-blur has somewhere to live.
     _blur: gpui::Subscription,
@@ -576,6 +579,7 @@ impl TextInputState {
             disabled: false,
             layout: Rc::new(RefCell::new(None)),
             text_bounds: None,
+            mirror: None,
             line_height: px(16.),
             scroll_x: px(0.),
             drag: None,
@@ -584,7 +588,18 @@ impl TextInputState {
             undo_stack: Vec::new(),
             redo_stack: Vec::new(),
             last_group: None,
+            painted_in: None,
             _blur: blur,
+        }
+    }
+
+    /// Every change ends here. The field is drawn by the view that holds it,
+    /// and a cached view keeps reusing its last paint until that view is told
+    /// to redraw, so notifying this state alone left typed text off screen.
+    fn changed(&self, cx: &mut Context<Self>) {
+        cx.notify();
+        if let Some(view) = self.painted_in {
+            App::notify(cx, view);
         }
     }
 
@@ -628,6 +643,22 @@ impl TextInputState {
         self.content.is_empty()
     }
 
+    pub fn set_mirrored(&mut self, mirrored: bool) {
+        if mirrored {
+            self.mirror.get_or_insert_with(Default::default);
+        } else {
+            self.mirror = None;
+        }
+    }
+
+    fn reflect_x(&self, x: Pixels, bounds: Bounds<Pixels>) -> Pixels {
+        if self.mirror.is_some() {
+            bounds.left() + bounds.right() - x
+        } else {
+            x
+        }
+    }
+
     pub fn set_placeholder(&mut self, placeholder: impl Into<SharedString>) {
         self.placeholder = placeholder.into();
     }
@@ -635,7 +666,7 @@ impl TextInputState {
     pub fn set_disabled(&mut self, disabled: bool, cx: &mut Context<Self>) {
         if self.disabled != disabled {
             self.disabled = disabled;
-            cx.notify();
+            self.changed(cx);
         }
     }
 
@@ -659,20 +690,26 @@ impl TextInputState {
         self.undo_stack.clear();
         self.redo_stack.clear();
         self.last_group = None;
-        cx.notify();
+        self.changed(cx);
+    }
+
+    pub fn clear_history(&mut self) {
+        self.undo_stack.clear();
+        self.redo_stack.clear();
+        self.last_group = None;
     }
 
     pub fn select_all_text(&mut self, cx: &mut Context<Self>) {
         self.selected_range = 0..self.content.len();
         self.selection_reversed = false;
-        cx.notify();
+        self.changed(cx);
     }
 
     pub fn move_to_end(&mut self, cx: &mut Context<Self>) {
         let end = self.content.len();
         self.selected_range = end..end;
         self.selection_reversed = false;
-        cx.notify();
+        self.changed(cx);
     }
 
     pub fn has_selection(&self) -> bool {
@@ -728,7 +765,7 @@ impl TextInputState {
         self.selected_range = offset..offset;
         self.selection_reversed = false;
         self.last_group = None;
-        cx.notify();
+        self.changed(cx);
     }
 
     fn select_to(&mut self, offset: usize, cx: &mut Context<Self>) {
@@ -738,7 +775,7 @@ impl TextInputState {
         self.selected_range = range;
         self.selection_reversed = reversed;
         self.last_group = None;
-        cx.notify();
+        self.changed(cx);
     }
 
     fn clamp_to_boundary(&self, offset: usize) -> usize {
@@ -820,7 +857,7 @@ impl TextInputState {
         self.invalidate_layout();
         self.goal_x = None;
         cx.emit(TextInputEvent::Changed);
-        cx.notify();
+        self.changed(cx);
     }
 
     fn restore(&mut self, snapshot: Snapshot, cx: &mut Context<Self>) {
@@ -833,7 +870,7 @@ impl TextInputState {
         self.goal_x = None;
         self.last_group = None;
         cx.emit(TextInputEvent::Changed);
-        cx.notify();
+        self.changed(cx);
     }
 
     // -- Action handlers ------------------------------------------------------
@@ -1161,6 +1198,7 @@ impl TextInputState {
         let Some(bounds) = self.text_bounds else {
             return 0;
         };
+        let position = point(self.reflect_x(position.x, bounds), position.y);
         let layout = self.layout.borrow();
         let Some(layout) = layout.as_ref() else {
             return 0;
@@ -1223,7 +1261,7 @@ impl TextInputState {
                 self.selected_range = range.clone();
                 self.selection_reversed = false;
                 self.drag = Some((DragGranularity::Word, range));
-                cx.notify();
+                self.changed(cx);
             }
             _ => {
                 let range =
@@ -1231,7 +1269,7 @@ impl TextInputState {
                 self.selected_range = range.clone();
                 self.selection_reversed = false;
                 self.drag = Some((DragGranularity::Line, range));
-                cx.notify();
+                self.changed(cx);
             }
         }
     }
@@ -1257,7 +1295,7 @@ impl TextInputState {
         let end = anchor.end.max(extent.end);
         self.selection_reversed = extent.start < anchor.start;
         self.selected_range = start..end;
-        cx.notify();
+        self.changed(cx);
     }
 
     fn on_mouse_up(&mut self, _: &MouseUpEvent, _window: &mut Window, _cx: &mut Context<Self>) {
@@ -1409,7 +1447,7 @@ impl EntityInputHandler for TextInputState {
         self.invalidate_layout();
         self.goal_x = None;
         cx.emit(TextInputEvent::Changed);
-        cx.notify();
+        self.changed(cx);
     }
 
     /// Where the IME's candidate window should sit.
@@ -1432,6 +1470,14 @@ impl EntityInputHandler for TextInputState {
         let end_x = bounds.left() + align + layout.x_for_offset(range.end, self.line_height)
             - self.scroll_x;
         let top = bounds.top() + self.line_height * row as f32;
+        let (start_x, end_x) = if self.mirror.is_some() {
+            (
+                self.reflect_x(end_x, bounds),
+                self.reflect_x(start_x, bounds),
+            )
+        } else {
+            (start_x, end_x)
+        };
         Some(Bounds::from_corners(
             point(start_x, top),
             point(end_x.max(start_x), top + self.line_height),
@@ -1761,6 +1807,12 @@ impl TextInput {
         }
     }
 
+    /// The search chrome without the magnifier, for plain one-line fields.
+    pub fn without_icon(mut self) -> Self {
+        self.icon = None;
+        self
+    }
+
     pub fn placeholder_color(mut self, color: Hsla) -> Self {
         self.muted = color;
         self
@@ -1889,12 +1941,14 @@ macro_rules! input_actions {
 impl RenderOnce for TextInput {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let state = self.state.clone();
-        let (focus, multi_line, disabled) = {
+        let (focus, multi_line, disabled, label, value) = {
             let read = state.read(cx);
             (
                 read.focus.clone().tab_stop(!read.disabled),
                 read.multi_line,
                 read.disabled,
+                read.placeholder.clone(),
+                read.content.clone(),
             )
         };
         let focused = focus.is_focused(window);
@@ -1905,6 +1959,7 @@ impl RenderOnce for TextInput {
             .unwrap_or(px((f32::from(self.text_size) * 1.35).round()));
 
         let body = TextBody {
+            view: Some(window.current_view()),
             layout: state.read(cx).shared_layout(),
             state: state.clone(),
             fit_content: self.fit_content,
@@ -1928,6 +1983,13 @@ impl RenderOnce for TextInput {
 
         let element = div()
             .id(self.id.clone())
+            .role(if multi_line {
+                gpui::Role::MultilineTextInput
+            } else {
+                gpui::Role::TextInput
+            })
+            .when(!label.is_empty(), |this| this.aria_label(label))
+            .aria_value(value)
             .key_context(KEY_CONTEXT)
             .track_focus(&focus)
             .when(keyboard_nav::active(window, cx), keyboard_nav::ring)
@@ -2024,6 +2086,9 @@ struct TextBody {
     selection_color: Hsla,
     multi_line: bool,
     focused: bool,
+    /// The view drawing the field, taken while the element is built (always
+    /// inside a draw). `None` for a body drawn outside any view.
+    view: Option<EntityId>,
 }
 
 struct BodyPrepaint {
@@ -2223,6 +2288,73 @@ impl TextBody {
             state.align = self.align;
         });
         size
+    }
+
+    fn paint_contents(
+        &self,
+        bounds: Bounds<Pixels>,
+        prepaint: &mut BodyPrepaint,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        for quad in prepaint.selection.drain(..) {
+            window.paint_quad(quad);
+        }
+
+        if let Some(placeholder) = prepaint.placeholder.take() {
+            let x = match self.align {
+                TextAlign::Left => bounds.left(),
+                TextAlign::Center => bounds.left() + (bounds.size.width - placeholder.width()) / 2.,
+                TextAlign::Right => bounds.left() + bounds.size.width - placeholder.width(),
+            };
+            placeholder
+                .paint(
+                    point(x, bounds.top()),
+                    self.line_height,
+                    TextAlign::Left,
+                    None,
+                    window,
+                    cx,
+                )
+                .ok();
+        } else {
+            let mut origin = point(bounds.left() - prepaint.scroll_x, bounds.top());
+            // `WrappedLine` is not `Clone`, so the layout is borrowed for the
+            // whole paint rather than lifted out of the cell one line at a
+            // time -- which is exactly why it lives in an `Rc<RefCell<..>>`
+            // and not inside the entity.
+            let layout = self.layout.borrow();
+            if let Some(layout) = layout.as_ref() {
+                let clip = window.content_mask().bounds;
+                for line in layout.lines.iter() {
+                    let height = line.size(self.line_height).height;
+                    if layout.key.marked.is_some()
+                        || paragraph_is_visible(
+                            line,
+                            origin.y,
+                            self.line_height,
+                            layout.max_glyph_height,
+                            clip,
+                        )
+                    {
+                        line.paint(
+                            origin,
+                            self.line_height,
+                            self.align,
+                            Some(bounds),
+                            window,
+                            cx,
+                        )
+                        .ok();
+                    }
+                    origin.y += height;
+                }
+            }
+        }
+
+        if let Some(caret) = prepaint.caret.take() {
+            window.paint_quad(caret);
+        }
     }
 }
 
@@ -2470,67 +2602,22 @@ impl Element for TextBody {
             ElementInputHandler::new(bounds, self.state.clone()),
             cx,
         );
+        let view = self.view;
         self.state.update(cx, |state, _| {
             state.scroll_x = prepaint.scroll_x;
+            if view.is_some() {
+                state.painted_in = view;
+            }
         });
 
-        for quad in prepaint.selection.drain(..) {
-            window.paint_quad(quad);
-        }
-
-        if let Some(placeholder) = prepaint.placeholder.take() {
-            let x = match self.align {
-                TextAlign::Left => bounds.left(),
-                TextAlign::Center => bounds.left() + (bounds.size.width - placeholder.width()) / 2.,
-                TextAlign::Right => bounds.left() + bounds.size.width - placeholder.width(),
-            };
-            placeholder
-                .paint(
-                    point(x, bounds.top()),
-                    self.line_height,
-                    TextAlign::Left,
-                    None,
-                    window,
-                    cx,
-                )
-                .ok();
+        if let Some(mirror) = self.state.read(cx).mirror.clone() {
+            mirror
+                .borrow_mut()
+                .paint(bounds.center().x, window, |window| {
+                    self.paint_contents(bounds, prepaint, window, cx);
+                });
         } else {
-            let mut origin = point(bounds.left() - prepaint.scroll_x, bounds.top());
-            // `WrappedLine` is not `Clone`, so the layout is borrowed for the
-            // whole paint rather than lifted out of the cell one line at a
-            // time -- which is exactly why it lives in an `Rc<RefCell<..>>`
-            // and not inside the entity.
-            let layout = self.layout.borrow();
-            if let Some(layout) = layout.as_ref() {
-                let clip = window.content_mask().bounds;
-                for line in layout.lines.iter() {
-                    let height = line.size(self.line_height).height;
-                    if layout.key.marked.is_some()
-                        || paragraph_is_visible(
-                            line,
-                            origin.y,
-                            self.line_height,
-                            layout.max_glyph_height,
-                            clip,
-                        )
-                    {
-                        line.paint(
-                            origin,
-                            self.line_height,
-                            self.align,
-                            Some(bounds),
-                            window,
-                            cx,
-                        )
-                        .ok();
-                    }
-                    origin.y += height;
-                }
-            }
-        }
-
-        if let Some(caret) = prepaint.caret.take() {
-            window.paint_quad(caret);
+            self.paint_contents(bounds, prepaint, window, cx);
         }
 
         // Drag-select keeps tracking outside the field's own bounds, which a
@@ -2770,6 +2857,64 @@ mod tests {
             cx.update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text())),
             Some("pasted from the clipboard".to_string())
         );
+    }
+
+    struct CachedHost {
+        field: Entity<FieldView>,
+    }
+
+    impl Render for CachedHost {
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            div().size_full().child(
+                gpui::AnyView::from(self.field.clone())
+                    .cached(gpui::StyleRefinement::default().size_full()),
+            )
+        }
+    }
+
+    struct FieldView {
+        state: Entity<TextInputState>,
+        renders: usize,
+    }
+
+    impl Render for FieldView {
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            self.renders += 1;
+            div().size_full().child(TextInput::settings(
+                &Theme::light(),
+                "cached-field",
+                &self.state,
+            ))
+        }
+    }
+
+    /// Typed text never showed in a field inside a cached view (the notes
+    /// window's title and Ask): the state notified only itself, so the view
+    /// that drew the field kept reusing its last paint. Each key must redraw
+    /// that view.
+    #[gpui::test]
+    fn each_key_redraws_the_view_that_holds_the_field(cx: &mut gpui::TestAppContext) {
+        let (host, cx) = cx.add_window_view(|window, cx| {
+            let state = cx.new(|cx| TextInputState::single_line(window, cx));
+            CachedHost {
+                field: cx.new(|_| FieldView { state, renders: 0 }),
+            }
+        });
+        cx.simulate_resize(gpui::size(gpui::px(400.), gpui::px(200.)));
+        let field = host.read_with(cx, |host, _| host.field.clone());
+        let state = field.read_with(cx, |field, _| field.state.clone());
+        cx.update(|window, cx| window.focus(&state.read(cx).focus_handle(), cx));
+        cx.run_until_parked();
+        for key in ["a", "b", "c"] {
+            let before = field.read_with(cx, |field, _| field.renders);
+            cx.simulate_input(key);
+            cx.run_until_parked();
+            assert!(
+                field.read_with(cx, |field, _| field.renders) > before,
+                "typing {key} redraws the view that holds the field"
+            );
+        }
+        assert_eq!(state.read_with(cx, |state, _| state.text().to_string()), "abc");
     }
 
     // -- Word navigation ------------------------------------------------------
@@ -3107,6 +3252,7 @@ mod tests {
             selection_color: gpui::black(),
             multi_line: true,
             focused: false,
+            view: None,
         }
     }
 
@@ -3135,6 +3281,66 @@ mod tests {
                 expected
             );
         }
+    }
+
+    #[gpui::test]
+    fn a_mirrored_field_maps_pointer_and_ime_positions_through_the_mirror(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.add_empty_window().update(|window, cx| {
+            let body = measurement_body("mirror me", window, cx);
+            body.ensure_layout(body.layout_key(window, cx), Some(px(400.)), window, cx);
+            let bounds = Bounds::new(point(px(100.), px(20.)), size(px(400.), px(45.)));
+            let x = body
+                .layout
+                .borrow()
+                .as_ref()
+                .unwrap()
+                .x_for_offset(3, px(45.));
+            body.state.update(cx, |state, _| {
+                state.text_bounds = Some(bounds);
+                state.line_height = px(45.);
+            });
+            let offset_at = |x: Pixels, cx: &mut App| {
+                body.state.read(cx).offset_for_position(point(x, px(30.)))
+            };
+            assert_eq!(offset_at(bounds.left() + x, cx), 3);
+            body.state.update(cx, |state, _| state.set_mirrored(true));
+            assert_eq!(offset_at(bounds.right() - x, cx), 3);
+            let ime = body
+                .state
+                .update(cx, |state, cx| {
+                    state.bounds_for_range(0..3, bounds, window, cx)
+                })
+                .unwrap();
+            assert_eq!(ime.right(), bounds.right());
+            assert_eq!(ime.left(), bounds.right() - x);
+            body.state.update(cx, |state, cx| {
+                state.on_mouse_down(
+                    &MouseDownEvent {
+                        position: point(bounds.right(), px(30.)),
+                        ..Default::default()
+                    },
+                    window,
+                    cx,
+                );
+                state.on_mouse_move(
+                    &MouseMoveEvent {
+                        position: point(bounds.right() - x, px(30.)),
+                        pressed_button: Some(MouseButton::Left),
+                        ..Default::default()
+                    },
+                    window,
+                    cx,
+                );
+                state.on_mouse_up(&MouseUpEvent::default(), window, cx);
+                assert_eq!(state.selection(), 0..3);
+                state.replace_text_in_range(None, "Mir", window, cx);
+                state.set_mirrored(false);
+                assert_eq!(state.text(), "Mirror me");
+                assert_eq!(state.selection(), 3..3);
+            });
+        });
     }
 
     #[gpui::test]

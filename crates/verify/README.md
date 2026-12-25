@@ -106,6 +106,50 @@ CAP_VERIFY_CASE='export/backward-hold/backward-jumps/mp460/avf' CAP_VERIFY_TIER=
 CAP_DECODER_MODEL_CASE=decoder-model/avf/syn/edlist/playback CAP_DECODER_MODEL_SEED_INDEX=3 cargo test -p cap-rendering --lib decoder::model::avassetreader_answers_match_the_reference_model -- --nocapture
 ```
 
+## Bluetooth audio sync without a headset
+
+Run these checks from the repo root on macOS, Windows or Linux. They use
+synthetic audio and video. They do not change the system audio device.
+
+```sh
+cargo test --locked -p cap-recording --lib wireless_capture_clocks
+cargo test --locked -p cap-audio --lib latency::tests
+cargo test --locked -p cap-editor --lib audio_output::tests
+cargo test --locked -p cap-verify --test export wireless_microphones_in_export -- --nocapture
+```
+
+The capture tests model how Core Audio, WASAPI and ALSA timestamp the same
+samples. The export test sends delayed packets through the microphone feed,
+records three segments and decodes the MP4. Each chirp has a number and a
+known time within a video frame. The test checks the mic against the camera
+and screen, and system audio against the screen. It fails on a missing or
+repeated marker or a timing error over 10 ms.
+
+To add a mic, add its sample rate, delivery delay in milliseconds and clock
+error in parts per million to `wireless_microphones_in_export`. The packet
+sizes and delivery times vary within each segment.
+
+For a real-time editor run, use a Bash shell and leave the machine idle
+while the test plays. The output runs in memory.
+
+```sh
+CAP_VERIFY_SYNC_SPEED=1 CAP_VERIFY_SYNC_SECS=125 CAP_VERIFY_SYNC_LATENCY_MS=220 \
+  cargo test --locked -p cap-verify --test playback preview_speed_av_sync -- --ignored --nocapture
+```
+
+At 1× the test checks every chirp from the start, then seeks to zero and
+checks the first two again. The clock limit is 40 ms. The last frame the
+renderer delivered gets one extra display interval. To check that the test
+can catch a bad device estimate, add `CAP_VERIFY_SYNC_REPORTED_MS=80` to the
+same command. The 140 ms mismatch should fail on the first chirp.
+
+These tests cannot measure delay hidden by a headset or a driver. For a
+hardware check, record a clap on camera and compare the clap with the audio
+in the MP4. Then play a synchronized flash and click in the editor and
+record the display and earpiece together with an external camera and mic.
+Repeat with the headset mic off and on, since that can change the Bluetooth
+profile. Measure the first and last events to catch drift.
+
 ## Known failures: strict expectations
 
 Known bugs on `main` are strict expected failures. They are listed in
@@ -176,7 +220,11 @@ blessed failure is a bug that the suite keeps checking.
   once with `CAP_VERIFY_RETRY=1`; a case that is inconclusive again fails as
   `environment`, and the job passes only if every failure was retryable and
   every retry passed. Content, frame identity, timestamps and sync never
-  become inconclusive. Any other failed test is rerun once only so that the
+  become inconclusive. On Windows a test is also retried once when its
+  process crashed after libtest reported it passed and the crash dump shows
+  the fault in avfilter_10.dll's own teardown at process exit (that FFmpeg
+  build flushes libstdc++'s `std::cerr` there and does not survive a failed
+  allocation). Any other failed test is rerun once only so that the
   summary can label it flaky; the job still fails.
 - **Summary.** Each job summary lists the failing cases, their exact frames
   or samples, and a repro command. The report records are uploaded as the
