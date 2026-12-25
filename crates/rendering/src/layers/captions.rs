@@ -13,6 +13,8 @@ use wgpu::{Device, Queue, include_wgsl, util::DeviceExt};
 
 use crate::{DecodedSegmentFrames, ProjectUniforms, RenderVideoConstants, parse_color_component};
 
+mod lookup;
+
 #[repr(C)]
 #[derive(Copy, Clone, Pod, Zeroable, Debug)]
 pub struct CaptionSettings {
@@ -564,9 +566,7 @@ pub struct CaptionsLayer {
     text_atlas: TextAtlas,
     text_renderer: TextRenderer,
     text: CaptionText,
-    current_text: Option<String>,
-    current_segment_start: f32,
-    current_segment_end: f32,
+    lookup: lookup::CaptionLookup,
     viewport: Viewport,
     background_pipeline: wgpu::RenderPipeline,
     background_bind_group: wgpu::BindGroup,
@@ -708,9 +708,7 @@ impl CaptionsLayer {
             text_atlas,
             text_renderer,
             text: CaptionText::new(),
-            current_text: None,
-            current_segment_start: 0.0,
-            current_segment_end: 0.0,
+            lookup: lookup::CaptionLookup::default(),
             viewport,
             background_pipeline,
             background_bind_group,
@@ -732,12 +730,6 @@ impl CaptionsLayer {
         queue.write_buffer(&self._settings_buffer, 0, bytemuck::cast_slice(&[settings]));
     }
 
-    pub fn update_caption(&mut self, text: Option<String>, start: f32, end: f32) {
-        self.current_text = text;
-        self.current_segment_start = start;
-        self.current_segment_end = end;
-    }
-
     pub fn prepare(
         &mut self,
         uniforms: &ProjectUniforms,
@@ -755,25 +747,10 @@ impl CaptionsLayer {
         self.output_size = (output_size.x, output_size.y);
 
         let Some(caption_data) = &uniforms.project.captions else {
-            self.current_text = None;
             return;
         };
 
         if !caption_data.settings.enabled {
-            self.current_text = None;
-            return;
-        }
-
-        let timeline = match &uniforms.project.timeline {
-            Some(t) => t,
-            None => {
-                self.current_text = None;
-                return;
-            }
-        };
-
-        if timeline.caption_segments.is_empty() {
-            self.current_text = None;
             return;
         }
 
@@ -781,13 +758,7 @@ impl CaptionsLayer {
         let default_fade = caption_data.settings.fade_duration;
         let word_transition_duration = caption_data.settings.word_transition_duration;
 
-        let Some(active) = find_active_caption_segment(
-            current_time,
-            &timeline.caption_segments,
-            default_fade,
-            caption_data.settings.hides_fillers(),
-        ) else {
-            self.current_text = None;
+        let Some(active) = self.lookup.at(&uniforms.project, current_time) else {
             return;
         };
 
@@ -798,14 +769,9 @@ impl CaptionsLayer {
 
         let effective_end = caption_segment_effective_end(&active.segment);
 
-        self.update_caption(
-            Some(active.segment.text.clone()),
-            active.segment.start as f32,
-            effective_end as f32,
-        );
-
-        let raw_caption_text = self.current_text.clone().unwrap_or_default();
-        let joined_caption_text = raw_caption_text
+        let joined_caption_text = active
+            .segment
+            .text
             .split_whitespace()
             .collect::<Vec<_>>()
             .join(" ");
@@ -824,7 +790,6 @@ impl CaptionsLayer {
             segment_fade,
         ) * uniforms.takeover_overlay_fade();
         if fade_opacity <= 0.0 {
-            self.current_text = None;
             return;
         }
 
@@ -1337,11 +1302,29 @@ fn find_active_caption_segment<'a>(
     default_fade_duration: f32,
     hide_fillers: bool,
 ) -> Option<ActiveCaptionSegment<'a>> {
+    if !hide_fillers {
+        return select_caption(time, segments, default_fade_duration, |segment| {
+            Some(Cow::Borrowed(segment))
+        });
+    }
+    select_caption(time, segments, default_fade_duration, |segment| {
+        caption_display_segment(segment, true)
+    })
+}
+
+fn select_caption<'a>(
+    time: f64,
+    segments: &'a [cap_project::CaptionTrackSegment],
+    default_fade_duration: f32,
+    display_for: impl Fn(
+        &'a cap_project::CaptionTrackSegment,
+    ) -> Option<Cow<'a, cap_project::CaptionTrackSegment>>,
+) -> Option<ActiveCaptionSegment<'a>> {
     for segment in segments {
         if time < segment.start || time >= caption_segment_effective_end(segment) {
             continue;
         }
-        if let Some(display) = caption_display_segment(segment, hide_fillers)
+        if let Some(display) = display_for(segment)
             && time >= display.start
             && time < caption_segment_effective_end(&display)
         {
@@ -1357,7 +1340,7 @@ fn find_active_caption_segment<'a>(
         if time < segment.start.min(raw_end) || time >= raw_end + fade {
             continue;
         }
-        if let Some(display) = caption_display_segment(segment, hide_fillers) {
+        if let Some(display) = display_for(segment) {
             let effective_end = caption_segment_effective_end(&display);
             if time >= effective_end && time < effective_end + fade {
                 return Some(ActiveCaptionSegment { segment: display });
@@ -1728,6 +1711,70 @@ mod tests {
         let verbatim = find_active_caption_segment(1.2, &segments, 0.0, false).unwrap();
         assert_eq!(verbatim.segment.text, "Um, we ship uh.");
         assert!(find_active_caption_segment(3.0, &segments, 0.0, false).is_some());
+    }
+
+    #[test]
+    fn indexed_caption_lookup_matches_linear_selection_across_seeks_and_edits() {
+        use super::lookup::CaptionLookup;
+        use cap_project::{CaptionsData, ProjectConfiguration, TimelineConfiguration};
+        use std::sync::Arc;
+
+        let mut captions = CaptionsData::default();
+        captions.settings.fade_duration = 0.25;
+        captions.settings.show_filler_words = false;
+        captions.settings.filler_language = Some("en".into());
+        let mut timeline: TimelineConfiguration =
+            serde_json::from_value(serde_json::json!({ "segments": [], "zoomSegments": [] }))
+                .unwrap();
+        timeline.caption_segments = (0..40)
+            .map(|index| {
+                let start = f64::from(index) * 2.0;
+                CaptionTrackSegment {
+                    id: index.to_string(),
+                    ..segment(start, start + 1.0, vec![])
+                }
+            })
+            .collect();
+        let segments = &mut timeline.caption_segments;
+        // Caption 19 ends before 20, but its fade outlasts 20's fade.
+        segments[19].end = 40.5;
+        segments[19].fade_duration_override = Some(1.25);
+        segments[30].text = "Um, hello".into();
+        let mut project = Arc::new(ProjectConfiguration {
+            captions: Some(captions),
+            timeline: Some(timeline),
+            ..Default::default()
+        });
+
+        let mut lookup = CaptionLookup::default();
+        let mut compare = |project: &Arc<ProjectConfiguration>, times: &[f64]| {
+            let segments = &project.timeline.as_ref().unwrap().caption_segments;
+            let settings = &project.captions.as_ref().unwrap().settings;
+            let snapshot =
+                |active: super::ActiveCaptionSegment<'_>| serde_json::json!(active.segment);
+            for &time in times {
+                let expected = find_active_caption_segment(
+                    time,
+                    segments,
+                    settings.fade_duration,
+                    settings.hides_fillers(),
+                );
+                assert_eq!(
+                    lookup.at(project, time).map(snapshot),
+                    expected.map(snapshot),
+                    "at {time}s"
+                );
+            }
+        };
+        compare(
+            &project,
+            &[0.0, 40.0, 40.5, 41.0, 41.5, 41.75, 79.25, 40.25, 60.0, 60.5],
+        );
+
+        let timeline = Arc::make_mut(&mut project).timeline.as_mut().unwrap();
+        timeline.caption_segments[30].text = "Um, edited".into();
+        timeline.caption_segments[30].end = 61.5;
+        compare(&project, &[60.0, 60.5, 61.25, 61.5, 61.75, 40.5]);
     }
 
     #[test]
