@@ -48,6 +48,7 @@ const uploadGates = new Map<string, () => Promise<void> | void>();
 const uploadRequests: string[] = [];
 const fixtureReads: string[] = [];
 const webhookPhases: JobProgress["phase"][] = [];
+let onWebhookPhase: ((phase: JobProgress["phase"]) => void) | undefined;
 const recordingSources = new Map<string, Uint8Array>();
 const sourceReads: {
 	path: string;
@@ -287,6 +288,7 @@ beforeAll(async () => {
 			if (request.method === "POST" && url.pathname === "/ignored-webhook") {
 				const payload = (await request.json()) as JobProgress;
 				webhookPhases.push(payload.phase);
+				onWebhookPhase?.(payload.phase);
 				if (!payload.recordingWorker)
 					return new Response(null, { status: 200 });
 				if (
@@ -507,6 +509,7 @@ beforeEach(() => {
 	uploadRequests.length = 0;
 	fixtureReads.length = 0;
 	webhookPhases.length = 0;
+	onWebhookPhase = undefined;
 	transientFixtureFailures = 0;
 	permanentFixtureFailures = 0;
 	slowFixtureCancellations = 0;
@@ -1720,7 +1723,12 @@ describe("media routes real-world integration tests", () => {
 		}
 	}, 15_000);
 
-	test("imports a real video and preserves the original bytes before processing", async () => {
+	test("imports a real video and saves the original bytes while it transcodes", async () => {
+		const transcoding = Promise.withResolvers<void>();
+		onWebhookPhase = (phase) => {
+			if (phase === "processing") transcoding.resolve();
+		};
+		uploadGates.set("/uploads/import-original.mp4", () => transcoding.promise);
 		const response = await app.fetch(
 			mediaPostRequest("/video/import", {
 				videoId: "direct-import",
@@ -1728,6 +1736,7 @@ describe("media routes real-world integration tests", () => {
 				videoUrl: fixtureUrl(),
 				sourcePresignedUrl: uploadUrl("import-original.mp4"),
 				outputPresignedUrl: uploadUrl("import-output.mp4"),
+				webhookUrl: `${baseUrl}/ignored-webhook`,
 				inputExtension: ".mp4",
 				maxWidth: 160,
 				maxHeight: 120,
@@ -1758,8 +1767,7 @@ describe("media routes real-world integration tests", () => {
 		}
 	}, 90000);
 
-	test("fails an import when the original cannot be saved without processing it", async () => {
-		const process = spyOn(mediaVideo, "processVideo");
+	test("fails an import when the original cannot be saved without uploading the output", async () => {
 		const response = await app.fetch(
 			mediaPostRequest("/video/import", {
 				videoId: "failed-import",
@@ -1775,12 +1783,54 @@ describe("media routes real-world integration tests", () => {
 		try {
 			const job = await waitForTerminalJob(jobId);
 			expect(job.phase).toBe("error");
-			expect(process).not.toHaveBeenCalled();
+			expect(job.error).toStartWith("Storage upload failed: 404");
+			expect(uploadRequests).toEqual([]);
 			expect(uploadedArtifacts.size).toBe(0);
 		} finally {
 			deleteJob(jobId);
 		}
 	}, 90000);
+
+	test("finishes saving the original before failing an import that cannot be processed", async () => {
+		const originalPath = "/uploads/rejected-import-original.mp4";
+		const probing = Promise.withResolvers<void>();
+		onWebhookPhase = (phase) => {
+			if (phase === "probing") probing.resolve();
+		};
+		let originalAttempts = 0;
+		uploadFailures.set(originalPath, 503);
+		uploadGates.set(originalPath, async () => {
+			originalAttempts++;
+			if (originalAttempts === 1) await probing.promise;
+			else uploadFailures.delete(originalPath);
+		});
+		const response = await app.fetch(
+			mediaPostRequest("/video/import", {
+				videoId: "rejected-import",
+				userId: "import-owner",
+				videoUrl: fixtureUrl(),
+				sourcePresignedUrl: uploadUrl("rejected-import-original.mp4"),
+				outputPresignedUrl: uploadUrl("rejected-import-output.mp4"),
+				webhookUrl: `${baseUrl}/ignored-webhook`,
+				inputExtension: ".mp4",
+				maxOutputSeconds: 0.25,
+			}),
+		);
+		expect(response.status).toBe(200);
+		const { jobId } = (await response.json()) as { jobId: string };
+		try {
+			const job = await waitForTerminalJob(jobId);
+			expect(job.phase).toBe("error");
+			expect(job.error).toStartWith("media-length-limit-exceeded");
+			expect(originalAttempts).toBe(2);
+			expect(uploadedBytes(originalPath)).toEqual(
+				new Uint8Array(await Bun.file(TEST_VIDEO_WITH_AUDIO).arrayBuffer()),
+			);
+			expect([...uploadedArtifacts.keys()]).toEqual([originalPath]);
+		} finally {
+			deleteJob(jobId);
+		}
+	});
 
 	test("rejects imports that omit original storage", async () => {
 		const response = await app.fetch(
