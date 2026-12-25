@@ -9256,6 +9256,7 @@ mod export_order_tests {
 #[cfg(test)]
 mod nv12_flush_tests {
     use super::*;
+    use frame_pipeline::readback_output_tests::assert_rgba_active_pixels_eq;
 
     async fn nv12_test_constants(is_software_adapter: bool) -> Option<RenderVideoConstants> {
         let instance = create_wgpu_instance_sync();
@@ -9590,10 +9591,7 @@ mod nv12_flush_tests {
             )
             .await
             .unwrap();
-        assert_eq!(
-            immediate_rgba.data.as_slice(),
-            expected_rgba.data.as_slice()
-        );
+        assert_rgba_active_pixels_eq(&expected_rgba, &immediate_rgba, "immediate RGBA");
 
         let mut nv12_renderer = FrameRenderer::new(&constants);
         nv12_renderer.set_pipeline_depth(2);
@@ -9703,8 +9701,7 @@ mod nv12_flush_tests {
             assert_eq!(ref_frames.len(), count as usize);
             assert_eq!(deep_frames.len(), count as usize);
             for (expected, actual) in ref_frames.iter().zip(&deep_frames) {
-                assert_eq!(actual.frame_number, expected.frame_number);
-                assert_eq!(actual.data.as_slice(), expected.data.as_slice());
+                assert_rgba_active_pixels_eq(expected, actual, "pipelined RGBA");
             }
 
             let mut nv12_ref = FrameRenderer::new(&constants);

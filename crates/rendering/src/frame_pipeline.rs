@@ -2949,7 +2949,7 @@ pub async fn flush_pending_readback(
 }
 
 #[cfg(test)]
-mod readback_output_tests {
+pub(super) mod readback_output_tests {
     use super::*;
 
     #[tokio::test]
@@ -3360,7 +3360,7 @@ mod readback_output_tests {
         tx.send(Err(wgpu::BufferAsyncError)).unwrap();
         readback_delay::inject(112, timeout + std::time::Duration::from_millis(1));
         assert!(matches!(
-            wait_for_map(
+            wait_for_map_non_gl(
                 &device,
                 &submission,
                 &mut rx,
@@ -3371,7 +3371,7 @@ mod readback_output_tests {
                 timeout,
             )
             .await,
-            Err(RenderingError::BufferMapFailed(wgpu::BufferAsyncError))
+            Some(Err(wgpu::BufferAsyncError))
         ));
 
         let (tx, mut rx) = oneshot::channel::<Result<(), wgpu::BufferAsyncError>>();
@@ -3392,7 +3392,11 @@ mod readback_output_tests {
         ));
     }
 
-    fn assert_rgba_active_pixels_eq(expected: &RenderedFrame, actual: &RenderedFrame, ctx: &str) {
+    pub(crate) fn assert_rgba_active_pixels_eq(
+        expected: &RenderedFrame,
+        actual: &RenderedFrame,
+        ctx: &str,
+    ) {
         assert_eq!(actual.frame_number, expected.frame_number, "{ctx}");
         assert_eq!(actual.target_time_ns, expected.target_time_ns, "{ctx}");
         assert_eq!(
