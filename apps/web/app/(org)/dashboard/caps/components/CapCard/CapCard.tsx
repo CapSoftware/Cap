@@ -484,7 +484,7 @@ export const CapCard = ({
 					className={clsx(
 						"flex absolute duration-200",
 						anyCapSelected
-							? "opacity-0"
+							? "opacity-0 pointer-events-none"
 							: isDropdownOpen
 								? "opacity-100"
 								: "opacity-0 group-hover:opacity-100",
