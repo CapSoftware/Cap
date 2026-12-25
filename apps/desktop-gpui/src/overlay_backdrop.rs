@@ -303,6 +303,22 @@ async fn capture_bgra(display: DisplayId, cx: &mut AsyncApp) -> Option<image::Rg
         .into()
 }
 
+#[cfg(any(target_os = "macos", test))]
+fn opaque_bgra(bytes: &[u8], width: usize, height: usize, stride: usize) -> Vec<u8> {
+    let row_bytes = width * 4;
+    let mut pixels = Vec::with_capacity(width * height);
+    for row in bytes.chunks_exact(stride).take(height) {
+        pixels.extend(
+            row[..row_bytes]
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|&[b, g, r, _]| [b, g, r, 255]),
+        );
+    }
+    pixels.into_flattened()
+}
+
 #[cfg(target_os = "macos")]
 mod mac {
     use std::ffi::c_void;
@@ -514,13 +530,7 @@ mod mac {
             if width == 0 || height == 0 || stride < width * 4 || bytes.len() < stride * height {
                 return None;
             }
-            let mut pixels = Vec::with_capacity(width * height * 4);
-            for row in bytes.chunks_exact(stride).take(height) {
-                pixels.extend_from_slice(&row[..width * 4]);
-            }
-            for pixel in pixels.chunks_exact_mut(4) {
-                pixel[3] = 255;
-            }
+            let pixels = super::opaque_bgra(bytes, width, height, stride);
             image::RgbaImage::from_raw(width as u32, height as u32, pixels)
         };
         pixels
@@ -637,6 +647,12 @@ pub fn native(window: &Window) -> Option<crate::platform::NativeWindow> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn backdrop_keeps_bgra_order_and_skips_row_padding() {
+        let bytes = [1, 2, 3, 0, 9, 9, 4, 5, 6, 128, 8, 8];
+        assert_eq!(opaque_bgra(&bytes, 1, 2, 6), [1, 2, 3, 255, 4, 5, 6, 255]);
+    }
 
     #[test]
     fn the_controls_bar_joins_every_grab_exclusion_while_it_is_up() {

@@ -6,7 +6,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const writeText = vi.hoisted(() => vi.fn<(text: string) => Promise<void>>());
 
-vi.mock("sonner", () => ({ toast: { error: vi.fn(), success: vi.fn() } }));
+vi.mock("@/components/lazy-toast", () => ({
+	toast: { error: vi.fn(), success: vi.fn() },
+}));
 vi.mock("@/utils/public-env", () => ({
 	usePublicEnv: () => ({ webUrl: "https://cap.so" }),
 }));

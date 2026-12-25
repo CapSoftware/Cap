@@ -180,12 +180,6 @@ export const recordScreenMacContent = {
 		],
 	},
 
-	videoDemo: {
-		title: "See It in Action",
-		videoSrc: "https://cap.link/video/system-audio-demo.mp4",
-		caption: "Recording a Mac screen with system audio in two clicks",
-	},
-
 	faqs: [
 		{
 			question: "Can Cap record internal audio on a Mac without BlackHole?",

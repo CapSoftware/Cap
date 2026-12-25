@@ -35,8 +35,7 @@ for (const [network, prefix] of [
 
 // BlockList already applies the IPv4 rules to IPv4-mapped addresses
 // (::ffff:a.b.c.d and ::ffff:7f00:1). Adding ::ffff:0:0/96 here would also
-// match every plain IPv4 address, so only the IPv4-compatible (::/96) and NAT64
-// (64:ff9b::/96) forms are blocked outright.
+// match every plain IPv4 address, so only the other forms are listed.
 for (const [network, prefix] of [
 	["::", 96],
 	["::ffff:0:0:0", 96],

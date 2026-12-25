@@ -5,7 +5,8 @@ import type { ViewerSettingKey } from "@cap/web-backend";
 import type { ImageUpload, Video } from "@cap/web-domain";
 import { useQuery } from "@tanstack/react-query";
 import clsx from "clsx";
-import { AnimatePresence, motion, useReducedMotion } from "motion/react";
+import { AnimatePresence, useReducedMotion } from "motion/react";
+import * as motion from "motion/react-m";
 import dynamic from "next/dynamic";
 import Image from "next/image";
 import { useRouter, useSearchParams } from "next/navigation";
@@ -32,6 +33,7 @@ import {
 import { CaptionProvider } from "./_components/CaptionContext";
 import { DashboardBackLink } from "./_components/DashboardBackLink";
 import { seekLength } from "./_components/early-length";
+import { entering } from "./_components/MotionFeatures";
 import { PlaybackProvider } from "./_components/playback/PlaybackContext";
 import { RelativeTime } from "./_components/RelativeTime";
 import { ShareVideo } from "./_components/ShareVideo";
@@ -1028,7 +1030,7 @@ export const Share = ({
 											<motion.div
 												key="toolbar"
 												className="lg:col-span-full lg:row-start-2"
-												initial={{ opacity: 0 }}
+												initial={entering({ opacity: 0 })}
 												animate={{ opacity: 1 }}
 												exit={{ opacity: 0 }}
 												transition={{ duration: reduceMotion ? 0 : 0.14 }}
@@ -1108,7 +1110,7 @@ export const Share = ({
 											<motion.div
 												key="summary"
 												className="hidden lg:block lg:col-span-full lg:row-start-3"
-												initial={{ opacity: 0 }}
+												initial={entering({ opacity: 0 })}
 												animate={{ opacity: 1 }}
 												exit={{ opacity: 0 }}
 												transition={{ duration: reduceMotion ? 0 : 0.14 }}
