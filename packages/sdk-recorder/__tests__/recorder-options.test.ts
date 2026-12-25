@@ -457,6 +457,43 @@ test.each(["complete", "error"] as const)(
 	},
 );
 
+test.each(["complete", "error"] as const)(
+	"finishes notifying listeners before restarting from the %s phase",
+	async (event) => {
+		const calls = serveUploads();
+		calls.setFailPart(event === "error");
+		const recorder = createRecorder();
+		let restart: Promise<void> | undefined;
+		const events: string[] = [];
+		try {
+			await recorder.start();
+			recorder.on("phasechange", ({ phase }) => {
+				if (phase === event) restart = recorder.start();
+			});
+			recorder.on("phasechange", ({ phase }) => events.push(phase));
+			recorder.on(event, () => events.push(event + ":" + recorder.videoId));
+			if (event === "error")
+				await expect(recorder.stop()).rejects.toThrow(
+					"Failed to upload part 1",
+				);
+			else await recorder.stop();
+			expect(restart).toBeDefined();
+			await restart;
+			expect(events).toEqual([
+				"stopping",
+				"uploading",
+				event,
+				event + ":test-video-1",
+				"requesting-permission",
+				"recording",
+			]);
+			expect(recorder.videoId).toBeNull();
+		} finally {
+			recorder.destroy();
+		}
+	},
+);
+
 test("starts again after a completed recording with fresh state", async () => {
 	const calls = serveUploads();
 	const recorder = createRecorder();
@@ -527,7 +564,7 @@ test.each(["phasechange", "durationchange"] as const)(
 			await recorder.start();
 			expect(recorder.phase).toBe("idle");
 			expect(displayTracks).toHaveLength(1);
-			expect(resets).toEqual(event === "phasechange" ? [] : [0]);
+			expect(resets).toEqual([0]);
 		} finally {
 			recorder.destroy();
 		}
