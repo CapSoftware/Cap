@@ -139,7 +139,7 @@ impl WatchedWindow {
             WindowListing::Closed => WindowSighting::Closed,
             WindowListing::Shown { alpha, .. } => {
                 self.usual_alpha = self.usual_alpha.max(alpha);
-                if alpha < self.usual_alpha * FADED_OUT_ALPHA {
+                if alpha <= self.usual_alpha * FADED_OUT_ALPHA {
                     WindowSighting::PutAway
                 } else if away && !at_rest {
                     WindowSighting::Returning
