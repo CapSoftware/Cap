@@ -58,8 +58,14 @@ const INFRA_CONSOLE_ORIGIN = "https://cap.so";
 export const infraBillingUrl = (appId: string) =>
 	`${INFRA_CONSOLE_ORIGIN}${infraAppPath(appId, "billing")}`;
 
+export const infraKeysUrl = (appId: string) =>
+	`${INFRA_CONSOLE_ORIGIN}${infraAppPath(appId, "keys")}`;
+
+export const INFRA_PRO_CREDIT_NOTE =
+	"Cap Pro includes $5 of Infra credit every month.";
+
 export const infraAddCreditsHint = (appId: string) =>
-	`Add credits to this app at ${infraBillingUrl(appId)}, then retry.`;
+	`Add credit to this app at ${infraBillingUrl(appId)}, then retry. To try the API for free, use the app's test key (csk_test_) from ${infraKeysUrl(appId)}: test videos are free, limited and deleted after 24 hours. ${INFRA_PRO_CREDIT_NOTE}`;
 
 export function parseInfraPathname(pathname: string): {
 	appId: string | null;

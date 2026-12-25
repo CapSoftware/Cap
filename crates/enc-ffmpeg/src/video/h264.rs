@@ -16,6 +16,8 @@ use crate::video::HwUpload;
 use crate::video::h264_packet::H264PacketEncoder;
 use crate::video::hardware_crash::{self, HardwareEncoderSession};
 use crate::video::isolated_self_test;
+#[cfg(windows)]
+use crate::video::retired_encoder;
 #[cfg(target_os = "macos")]
 use crate::video::videotoolbox_hw::VideoToolboxHwFrames;
 use std::sync::Arc;
@@ -1208,6 +1210,10 @@ struct InjectedCodecFailure {
     frames_until_failure: usize,
     error: ffmpeg::Error,
     healthy_frames_between_failures: Option<usize>,
+    #[cfg(windows)]
+    posing_as: Option<&'static str>,
+    #[cfg(windows)]
+    retire_hold: Option<&'static retired_encoder::DropHold>,
 }
 
 pub struct ConversionRequirements {
@@ -1298,6 +1304,11 @@ impl H264Encoder {
             .take()
             .ok_or(H264EncoderError::CodecNotFound)?;
         let opened = builder.open_software(self.output_width, self.output_height)?;
+        #[cfg(windows)]
+        if let Some(release) = self.release_thread_for_failed_encoder() {
+            self.install_software_retiring(opened, release);
+            return Ok(());
+        }
         self.install_software(opened);
         Ok(())
     }
@@ -1357,6 +1368,67 @@ impl H264Encoder {
         }
     }
 
+    /// The thread that frees this failed encoder, for the one encoder whose
+    /// free can stay inside its driver once the device is gone. `None` keeps
+    /// the free on this thread, as for every other encoder.
+    #[cfg(windows)]
+    fn release_thread_for_failed_encoder(&self) -> Option<retired_encoder::ReleaseThread> {
+        let codec = self.failed_codec_name();
+        if !retired_encoder::frees_off_thread(&codec) {
+            return None;
+        }
+        match retired_encoder::ReleaseThread::spawn(&codec) {
+            Ok(release) => Some(release),
+            Err(error) => {
+                warn!(
+                    encoder = %codec,
+                    %error,
+                    "Could not start a thread to free the failed hardware video encoder; freeing it on the encoder thread"
+                );
+                None
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    fn failed_codec_name(&self) -> String {
+        #[cfg(test)]
+        if let Some(codec) = self.injected_failure.and_then(|failure| failure.posing_as) {
+            return codec.to_owned();
+        }
+        self.codec_name()
+    }
+
+    /// [`Self::install_software`] for an encoder that `release` frees: the
+    /// old encoder, its session marker and its upload context leave
+    /// together, and none of them is freed on this thread.
+    #[cfg(windows)]
+    fn install_software_retiring(
+        &mut self,
+        opened: OpenedVideoEncoder,
+        release: retired_encoder::ReleaseThread,
+    ) {
+        #[cfg(test)]
+        let hold = self
+            .injected_failure
+            .and_then(|failure| failure.retire_hold);
+        release.free(retired_encoder::RetiredEncoder {
+            encoder: std::mem::replace(&mut self.encoder, opened.encoder),
+            hardware_session: self.hardware_session.take(),
+            hw_upload: std::mem::replace(&mut self.hw_upload, opened.hw_upload),
+            #[cfg(test)]
+            hold,
+        });
+        self.past_ceiling_hardware = false;
+        self.converter = opened.converter;
+        self.converted_frame_pool = opened.converted_frame_pool;
+        self.output_format = opened.output_format;
+        #[cfg(test)]
+        {
+            self.injected_failure = None;
+        }
+    }
+
     pub fn frames_in_codec(&self) -> u64 {
         self.base.frames_in_codec()
     }
@@ -1377,6 +1449,10 @@ impl H264Encoder {
             frames_until_failure: frames,
             error,
             healthy_frames_between_failures: None,
+            #[cfg(windows)]
+            posing_as: None,
+            #[cfg(windows)]
+            retire_hold: None,
         });
         let builder = self.software_fallback.take();
         self.software_fallback = replacement_preset
@@ -1396,6 +1472,19 @@ impl H264Encoder {
             replacement_preset,
         );
         self.past_ceiling_hardware = true;
+    }
+
+    #[cfg(all(test, windows))]
+    pub(crate) fn pose_as_failed_hardware(
+        &mut self,
+        codec: &'static str,
+        hold: &'static retired_encoder::DropHold,
+    ) {
+        self.hardware_session = Some(HardwareEncoderSession::begin(codec));
+        if let Some(failure) = &mut self.injected_failure {
+            failure.posing_as = Some(codec);
+            failure.retire_hold = Some(hold);
+        }
     }
 
     /// Makes the next handover fail like a hardware encoder that dies while

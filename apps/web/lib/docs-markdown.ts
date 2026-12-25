@@ -9,7 +9,7 @@ const fenceOf = (text: string) => {
 };
 
 const COPYABLE_PROMPT = /^<CopyablePrompt\s*\/>$/;
-const CAP_EMBED = /^<CapEmbed\s+src="([^"]+)"\s*\/>$/;
+const CAP_EMBED = /^<CapEmbed\s+src="([^"]+)"(?:\s+\w+="[^"]*")*\s*\/>$/;
 const WARNING_OPEN = /^<Warning(?:\s+title="([^"]*)")?\s*>$/;
 const WARNING_CLOSE = /^<\/Warning>$/;
 const COMPONENT_TAG = /^<\/?[A-Z][\w.]*(?:\s[^>]*)?\/?>$/;

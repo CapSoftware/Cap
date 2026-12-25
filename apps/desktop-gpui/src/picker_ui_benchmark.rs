@@ -44,6 +44,7 @@ pub fn run(main: WindowHandle<MainWindow>, cx: &mut App) {
                 view.arm_overlay(kind, cx);
                 Feeds::global(cx).read(cx).input_readiness()
             });
+            let armed_ms = started.elapsed().as_secs_f64() * 1000.0;
             let mut errors = Vec::new();
             if let Ok(readiness) = readiness {
                 for input in [readiness.camera, readiness.microphone]
@@ -54,6 +55,8 @@ pub fn run(main: WindowHandle<MainWindow>, cx: &mut App) {
                         errors.push(error);
                     }
                 }
+            } else {
+                errors.push("The picker window closed before the inputs were ready".to_owned());
             }
             let inputs_ms = started.elapsed().as_secs_f64() * 1000.0;
             let (sender, receiver) = flume::bounded(1);
@@ -66,8 +69,9 @@ pub fn run(main: WindowHandle<MainWindow>, cx: &mut App) {
                 if let Some(overlay) = overlay {
                     let _ = overlay.update(cx, |_, window, cx| {
                         cx.on_next_frame(window, move |_, window, cx| {
+                            let first_callback_ms = started.elapsed().as_secs_f64() * 1000.0;
                             cx.on_next_frame(window, move |_, _, _| {
-                                let _ = sender.send(());
+                                let _ = sender.send(first_callback_ms);
                             });
                             window.refresh();
                         });
@@ -75,21 +79,24 @@ pub fn run(main: WindowHandle<MainWindow>, cx: &mut App) {
                     });
                 }
             });
-            let ready = matches!(
-                futures_util::future::select(
-                    Box::pin(receiver.recv_async()),
-                    Box::pin(cx.background_executor().timer(Duration::from_secs(20))),
-                )
-                .await,
-                futures_util::future::Either::Left((Ok(()), _))
-            );
+            let first_callback_ms = match futures_util::future::select(
+                Box::pin(receiver.recv_async()),
+                Box::pin(cx.background_executor().timer(Duration::from_secs(20))),
+            )
+            .await
+            {
+                futures_util::future::Either::Left((Ok(ms), _)) => Some(ms),
+                _ => None,
+            };
             samples.push(serde_json::json!({
                 "sample": sample,
                 "mode": if kind == TargetType::Display { "display" } else { "window" },
                 "elapsedMs": started.elapsed().as_secs_f64() * 1000.0,
                 "enumerationMs": enumeration_ms,
                 "inputsMs": inputs_ms,
-                "ready": ready && errors.is_empty(),
+                "armedMs": armed_ms,
+                "firstCallbackMs": first_callback_ms,
+                "ready": first_callback_ms.is_some() && errors.is_empty(),
                 "errors": errors,
             }));
             cx.update(app_windows::dismiss_target_overlays);

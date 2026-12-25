@@ -50,6 +50,7 @@ vi.mock("@/lib/account-deletion-request", () => ({
 vi.mock("@cap/database/auth/auth-options", () => ({
 	authOptions: () => ({ adapter: {} }),
 	getServerSession: async () => null,
+	getServerSessionWithUser: async () => ({ session: null, user: null }),
 }));
 
 vi.mock("@/lib/server", async () => {

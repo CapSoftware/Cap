@@ -41,7 +41,6 @@ import dynamic from "next/dynamic";
 import Image from "next/image";
 import { useRouter } from "next/navigation";
 import { Suspense, use, useEffect, useRef, useState } from "react";
-import { toast } from "sonner";
 import {
 	hideShareableLinkCapLogo,
 	selectShareableLinkBrandingOrganization,
@@ -52,8 +51,10 @@ import { useDashboardContext } from "@/app/(org)/dashboard/DashboardContext";
 import type { Spaces } from "@/app/(org)/dashboard/dashboard-data";
 import { useCurrentUser } from "@/app/Layout/AuthContext";
 import { FontAwesomeIcon } from "@/components/FontAwesomeIcon";
+import { toast } from "@/components/lazy-toast";
 import { SignedImageUrl } from "@/components/SignedImageUrl";
 import { Tooltip } from "@/components/Tooltip";
+import { getClientErrorMessage } from "@/lib/client-error-message";
 import type { ShareDashboardDestination } from "@/lib/share-dashboard-destination";
 import {
 	copyRichVideoLink,
@@ -323,6 +324,16 @@ export const ShareHeader = ({
 
 	const isOwner = user && user.id === data.owner.id;
 
+	useEffect(() => {
+		if (!isOwner) return;
+		const url = new URL(window.location.href);
+		if (url.searchParams.get("share") !== "1") return;
+		url.searchParams.delete("share");
+		window.history.replaceState(window.history.state, "", url);
+		setSharingDialogMounted(true);
+		setIsSharingDialogOpenRaw(true);
+	}, [isOwner]);
+
 	const { webUrl } = usePublicEnv();
 	const { download, isDownloading } = useVideoDownload(data.id);
 
@@ -428,9 +439,10 @@ export const ShareHeader = ({
 			pendingTitleRef.current = null;
 			setTitleEverywhere(previous);
 			toast.error(
-				error instanceof Error
-					? error.message
-					: "Failed to update title - please try again.",
+				getClientErrorMessage(
+					error,
+					"Failed to update title - please try again.",
+				),
 			);
 		}
 	};
@@ -711,9 +723,7 @@ export const ShareHeader = ({
 			toast.success("Cap logo hidden");
 			refresh();
 		} catch (error) {
-			toast.error(
-				error instanceof Error ? error.message : "Failed to hide Cap logo",
-			);
+			toast.error(getClientErrorMessage(error, "Failed to hide Cap logo"));
 		} finally {
 			setIsHidingBranding(false);
 		}
@@ -732,9 +742,7 @@ export const ShareHeader = ({
 			push("/dashboard/settings/organization");
 		} catch (error) {
 			toast.error(
-				error instanceof Error
-					? error.message
-					: "Failed to open organization settings",
+				getClientErrorMessage(error, "Failed to open organization settings"),
 			);
 			setIsOpeningBrandingSettings(false);
 		}
@@ -1457,6 +1465,7 @@ export const ShareHeader = ({
 				<UpgradeModal
 					open={upgradeModalOpen}
 					onOpenChange={setUpgradeModalOpen}
+					organizationId={data.orgId ?? undefined}
 				/>
 			)}
 		</>
