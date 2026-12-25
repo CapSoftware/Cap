@@ -401,11 +401,18 @@ impl PlaybackPosition {
     }
 }
 
-fn hidden_camera_spans(project: &ProjectConfiguration, has_camera: bool) -> Vec<Range<f64>> {
-    // Restart the camera decoder before the first visible sample. Short gaps
-    // can cost more to seek across than to decode continuously.
-    const PREROLL: f64 = 0.5;
+fn hidden_camera_spans(
+    project: &ProjectConfiguration,
+    has_camera: bool,
+    fps: f64,
+) -> Vec<Range<f64>> {
+    // Reserve at least 0.5 s of wall time before the first visible sample at
+    // the fastest preview speed plus one displayed tick, so speed jumps and
+    // seeks near a reveal always wake the camera on time.
+    const WALL_PREROLL: f64 = 0.5;
     const MIN_SKIP: f64 = 1.0;
+    let max_speed = PreviewSpeed::ALL.into_iter().max().unwrap().as_f64();
+    let preroll = WALL_PREROLL * max_speed + max_speed / fps.max(1.0);
     let Some(timeline) = project.timeline.as_ref().filter(|_| has_camera) else {
         return Vec::new();
     };
@@ -421,7 +428,7 @@ fn hidden_camera_spans(project: &ProjectConfiguration, has_camera: bool) -> Vec<
             return Vec::new();
         }
         previous_end = scene.end;
-        let end = scene.end - scene.transition_out.max(0.0) - PREROLL;
+        let end = scene.end - scene.transition_out.max(0.0) - preroll;
         if matches!(scene.mode, cap_project::SceneMode::HideCamera) && end - scene.start >= MIN_SKIP
         {
             spans.push(scene.start..end);
@@ -452,7 +459,7 @@ impl PrefetchControl {
         buffer: &mut VecDeque<PrefetchedFrame>,
         cache: &mut FrameCache,
     ) {
-        let spans = hidden_camera_spans(project, self.has_camera);
+        let spans = hidden_camera_spans(project, self.has_camera, self.fps);
         let previous = self.positions.borrow().clone();
         if previous.hidden_camera.as_ref() == spans {
             return;
@@ -474,6 +481,7 @@ impl PrefetchControl {
         let fastest = PreviewSpeed::ALL.into_iter().max().unwrap();
         let horizon = previous
             .frame
+            .max(frame)
             .saturating_add((MAX_PREFETCH_BUFFER_SIZE as f64 * fastest.as_f64()).ceil() as u32);
         let first_reveal = (frame..=horizon).find(|&number| revealed(number));
         self.positions.send_replace(next);
@@ -1011,7 +1019,7 @@ impl Playback {
             watch::channel((0u64, self.start_frame_number));
         let (positions, mut playback_position_rx) = watch::channel(PlaybackPosition {
             frame: self.start_frame_number,
-            hidden_camera: hidden_camera_spans(&self.project.borrow(), has_camera).into(),
+            hidden_camera: hidden_camera_spans(&self.project.borrow(), has_camera, fps_f64).into(),
         });
         let prefetch = PrefetchControl {
             positions,
@@ -3182,18 +3190,18 @@ mod tests {
         assert!(project.requires_camera());
         let request = PlaybackPosition {
             frame: 0,
-            hidden_camera: hidden_camera_spans(&project, true).into(),
+            hidden_camera: hidden_camera_spans(&project, true, 30.0).into(),
         };
         let skipped = (0..300)
             .filter(|&frame| request.skip_camera(f64::from(frame) / 30.0, false))
             .collect::<Vec<_>>();
-        assert_eq!(skipped, (30..210).collect::<Vec<_>>());
+        assert_eq!(skipped, (30..177).collect::<Vec<_>>());
         assert!(!request.skip_camera(3.0, true));
-        assert!(hidden_camera_spans(&project, false).is_empty());
+        assert!(hidden_camera_spans(&project, false, 30.0).is_empty());
 
         let mut overlapping = project;
         overlapping.timeline.as_mut().unwrap().scene_segments[1].start = 5.0;
-        assert!(hidden_camera_spans(&overlapping, true).is_empty());
+        assert!(hidden_camera_spans(&overlapping, true, 30.0).is_empty());
     }
 
     fn camera_prefetch(
@@ -3201,7 +3209,7 @@ mod tests {
     ) -> (PrefetchControl, watch::Receiver<(u64, u32)>) {
         let (positions, _) = watch::channel(PlaybackPosition {
             frame: 90,
-            hidden_camera: hidden_camera_spans(project, true).into(),
+            hidden_camera: hidden_camera_spans(project, true, 30.0).into(),
         });
         let (requests, producer) = watch::channel((0, 90));
         let prefetch = PrefetchControl {
@@ -3244,7 +3252,7 @@ mod tests {
 
     #[test]
     fn a_reveal_keeps_the_ready_prefix_without_a_gap_to_jump_over() {
-        for frame in [180, 175] {
+        for frame in [147, 142] {
             let mut project = camera_project();
             let (prefetch, producer) = camera_prefetch(&project);
             prefetch.set_position(frame);
@@ -3265,7 +3273,7 @@ mod tests {
             project.timeline.as_mut().unwrap().scene_segments[0].end = 7.0;
             prefetch.refresh_camera(&project, frame, &mut generation, &mut buffer, &mut cache);
             assert_eq!(*producer.borrow(), (1, frame));
-            assert!(buffer.iter().map(|p| p.frame_number).eq(frame..180));
+            assert!(buffer.iter().map(|p| p.frame_number).eq(frame..147));
         }
     }
 
