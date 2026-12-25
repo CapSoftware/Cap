@@ -4,7 +4,6 @@ import { Dialog, DialogContent, DialogTitle } from "@cap/ui";
 import clsx from "clsx";
 import { Check, CodeXml, Link2, Lock, Megaphone, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { toast } from "sonner";
 import {
 	DEFAULT_EMBED_TOGGLES,
 	EmbedOptionsFields,
@@ -16,6 +15,7 @@ import {
 	LinkedInIcon,
 	XIcon,
 } from "@/components/icons/Social";
+import { toast } from "@/components/lazy-toast";
 import { buildEmbedCode } from "@/lib/embed-code";
 import {
 	type ShareTargetId,
