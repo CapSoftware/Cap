@@ -1,5 +1,6 @@
 #![allow(dead_code)]
 
+use cap_video_decode::ffmpeg::NextFrame;
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 use ffmpeg::sys::AVHWDeviceType;
 use ffmpeg::{format, frame};
@@ -535,27 +536,25 @@ fn insert_cached_frame(
     last_active_frame: Option<u32>,
     max_bytes: usize,
 ) {
+    cache.remove(&number);
     let frame_bytes = frame.estimated_bytes();
     let mut cache_bytes = cache
         .values()
         .map(CachedFrame::estimated_bytes)
         .fold(0usize, usize::saturating_add);
 
+    let moving_backward = last_active_frame.is_some_and(|prev| requested_frame < prev);
     while !cache.is_empty()
         && (cache.len() >= FRAME_CACHE_SIZE || cache_bytes.saturating_add(frame_bytes) > max_bytes)
     {
-        let Some(last_active_frame) = last_active_frame else {
-            cache.clear();
-            break;
-        };
         let first = *cache.keys().next().unwrap();
         let last = *cache.keys().next_back().unwrap();
-        let evicted = if requested_frame > last_active_frame {
+        let evicted = if moving_backward {
+            if last > requested_frame { last } else { first }
+        } else if first < requested_frame {
             first
-        } else if requested_frame < last_active_frame || number <= last {
-            last
         } else {
-            first
+            last
         };
         if let Some(frame) = cache.remove(&evicted) {
             cache_bytes = cache_bytes.saturating_sub(frame.estimated_bytes());
@@ -563,6 +562,155 @@ fn insert_cached_frame(
     }
 
     cache.insert(number, frame);
+}
+
+fn resolve_hold(
+    requested_frame: u32,
+    cache: &mut BTreeMap<u32, CachedFrame>,
+    converter: &mut FrameConverter,
+    hold_candidate: &mut Option<(u32, CachedFrame)>,
+    gap_hold: &mut Option<OutputFrame>,
+    pts_holes: &BTreeMap<u32, u32>,
+    last_sent_frame: &RefCell<Option<OutputFrame>>,
+) -> Option<OutputFrame> {
+    let cached_before = cache.range(..=requested_frame).next_back().map(|(&n, _)| n);
+    let candidate_number = hold_candidate
+        .as_ref()
+        .map(|(n, _)| *n)
+        .filter(|&n| n <= requested_frame);
+    let hold_before = gap_hold.as_ref().filter(|h| {
+        pts_holes
+            .get(&h.number)
+            .is_some_and(|&end| h.number <= requested_frame && requested_frame < end)
+    });
+    let last_sent = last_sent_frame.borrow();
+    let last_before = last_sent.as_ref().filter(|l| l.number <= requested_frame);
+    let best_number = [
+        cached_before,
+        candidate_number,
+        hold_before.map(|h| h.number),
+        last_before.map(|l| l.number),
+    ]
+    .into_iter()
+    .flatten()
+    .max()?;
+
+    let output = if cached_before == Some(best_number) {
+        cache.get_mut(&best_number).unwrap().produce(converter)
+    } else if candidate_number == Some(best_number) {
+        let (_, mut candidate) = hold_candidate.take().unwrap();
+        candidate.produce(converter)
+    } else if hold_before.map(|h| h.number) == Some(best_number) {
+        hold_before.unwrap().clone()
+    } else {
+        last_before.unwrap().clone()
+    };
+    *gap_hold = Some(output.clone());
+    Some(output)
+}
+
+fn preserve_hold_candidate(
+    hold_candidate: &mut Option<(u32, CachedFrame)>,
+    cache: &mut BTreeMap<u32, CachedFrame>,
+    converter: &mut FrameConverter,
+    requested_frame: u32,
+    last_active_frame: Option<u32>,
+    max_bytes: usize,
+) {
+    if let Some((number, mut frame)) = hold_candidate.take() {
+        if cache.range(number..).next().is_some() {
+            return;
+        }
+        frame.produce(converter);
+        insert_cached_frame(
+            cache,
+            number,
+            frame,
+            requested_frame,
+            last_active_frame,
+            max_bytes,
+        );
+    }
+}
+
+fn needs_position_reset(requested_frame: u32, reader_at: Option<u32>) -> bool {
+    reader_at.is_none_or(|at| {
+        requested_frame <= at || requested_frame.saturating_sub(at) > FRAME_CACHE_SIZE as u32
+    })
+}
+
+struct AbandonedDecodeState<'a> {
+    time_base: ffmpeg::Rational,
+    fps: u32,
+    requested_frame: u32,
+    last_active_frame: Option<u32>,
+    max_bytes: usize,
+    cache: &'a mut BTreeMap<u32, CachedFrame>,
+    converter: &'a mut FrameConverter,
+    hold_candidate: &'a mut Option<(u32, CachedFrame)>,
+    pts_holes: &'a mut BTreeMap<u32, u32>,
+    prev_vended: &'a mut Option<u32>,
+    reader_at: &'a mut Option<u32>,
+    decode_error: &'a mut bool,
+    first_ever_frame: &'a RefCell<Option<OutputFrame>>,
+}
+
+fn retain_abandoned_frame(
+    frame: Result<frame::Video, ffmpeg::Error>,
+    state: AbandonedDecodeState<'_>,
+) {
+    let Ok(frame) = frame else {
+        *state.prev_vended = None;
+        *state.reader_at = None;
+        *state.decode_error = true;
+        return;
+    };
+    let Some(pts) = frame.pts() else {
+        *state.prev_vended = None;
+        *state.reader_at = None;
+        return;
+    };
+
+    let current_frame = pts_to_frame(pts, state.time_base, state.fps);
+    let current_secs = super::pts_secs(pts, state.time_base);
+
+    if let Some(prev) = *state.prev_vended
+        && current_frame > prev + 1
+    {
+        record_pts_hole(state.pts_holes, prev, current_frame);
+    }
+    *state.prev_vended = Some(current_frame);
+    *state.reader_at = Some(current_frame);
+
+    // Preserve any pending pre-window VFR hold before caching `current_frame`
+    // so both survive when the budget allows, while `current_frame` at
+    // `reader_at` still wins under tight budgets.
+    preserve_hold_candidate(
+        state.hold_candidate,
+        state.cache,
+        state.converter,
+        state.requested_frame,
+        state.last_active_frame,
+        state.max_bytes,
+    );
+
+    let mut cache_frame = CachedFrame::Raw {
+        frame,
+        number: current_frame,
+        presentation_secs: current_secs,
+    };
+    let output = cache_frame.produce(state.converter);
+    if state.first_ever_frame.borrow().is_none() {
+        *state.first_ever_frame.borrow_mut() = Some(output);
+    }
+    insert_cached_frame(
+        state.cache,
+        current_frame,
+        cache_frame,
+        state.requested_frame,
+        state.last_active_frame,
+        state.max_bytes,
+    );
 }
 
 enum DecoderInput {
@@ -770,7 +918,7 @@ impl FfmpegDecoder {
         let worker = move || {
             if let Some(control) = &managed {
                 control.run_worker(|| {
-                    Self::run(
+                    Self::run::<MAX_FRAME_CACHE_BYTES>(
                         name,
                         input,
                         fps,
@@ -781,7 +929,15 @@ impl FfmpegDecoder {
                     );
                 });
             } else {
-                Self::run(name, input, fps, rx, ready_tx, use_hw_acceleration, None);
+                Self::run::<MAX_FRAME_CACHE_BYTES>(
+                    name,
+                    input,
+                    fps,
+                    rx,
+                    ready_tx,
+                    use_hw_acceleration,
+                    None,
+                );
             }
         };
         if is_managed {
@@ -794,7 +950,7 @@ impl FfmpegDecoder {
         }
     }
 
-    fn run(
+    fn run<const CACHE_BYTES: usize>(
         name: &'static str,
         input: DecoderInput,
         fps: u32,
@@ -1151,6 +1307,7 @@ impl FfmpegDecoder {
                             .map(|last| requested_frame < last)
                             .unwrap_or(false);
 
+                    let mut did_reset = false;
                     if is_backward_seek {
                         if let Err(error) = sw_this.reset(requested_time)
                             && let Some(control) = &managed
@@ -1167,6 +1324,7 @@ impl FfmpegDecoder {
                         sw_prev_vended = None;
                         sw_reader_at = None;
                         sw_decode_error = false;
+                        did_reset = true;
                     }
 
                     // An export frame after a decode error is decoded again
@@ -1188,6 +1346,7 @@ impl FfmpegDecoder {
                             continue;
                         }
                         sw_decode_error = false;
+                        did_reset = true;
                     }
 
                     if reply.is_closed() {
@@ -1213,33 +1372,9 @@ impl FfmpegDecoder {
                     };
 
                     let cache_min = requested_frame.saturating_sub(FRAME_CACHE_SIZE as u32 / 2);
-                    let cache_max = requested_frame + FRAME_CACHE_SIZE as u32 / 2;
+                    let cache_max = requested_frame.saturating_add(FRAME_CACHE_SIZE as u32 / 2);
 
-                    // The reader has already passed this uncached frame: it fell
-                    // outside the cache window, or the last sent frame was a cache
-                    // hit away from the reader. Reading on cannot reach it.
-                    let behind_reader = sw_reader_at.is_some_and(|at| requested_frame <= at);
-
-                    let is_far_forward = sw_last_sent_frame.borrow().as_ref().map_or_else(
-                        || {
-                            if sw_first_ever_frame.borrow().is_some() {
-                                let first_frame_num = sw_first_ever_frame
-                                    .borrow()
-                                    .as_ref()
-                                    .map(|f| f.number)
-                                    .unwrap_or(0);
-                                requested_frame.saturating_sub(first_frame_num)
-                                    > FRAME_CACHE_SIZE as u32
-                            } else {
-                                requested_frame != 0
-                            }
-                        },
-                        |last| {
-                            requested_frame.saturating_sub(last.number) > FRAME_CACHE_SIZE as u32
-                        },
-                    );
-
-                    if is_far_forward || behind_reader {
+                    if !did_reset && needs_position_reset(requested_frame, sw_reader_at) {
                         if let Err(error) = sw_this.reset(requested_time)
                             && let Some(control) = &managed
                         {
@@ -1257,14 +1392,40 @@ impl FfmpegDecoder {
                         sw_decode_error = false;
                     }
 
-                    let mut exit = false;
                     // Newest vended frame below the cache window: after a reset
                     // the reader re-vends from the keyframe before the request,
                     // and that frame is the true VFR hold for a request inside
                     // a pts hole.
                     let mut hold_candidate: Option<(u32, CachedFrame)> = None;
 
-                    while let Some(frame) = sw_frames.next() {
+                    let reply_is_closed = || {
+                        reply_cell
+                            .borrow()
+                            .as_ref()
+                            .is_none_or(oneshot::Sender::is_closed)
+                    };
+                    let mut abandoned = false;
+                    loop {
+                        let frame = match sw_frames.next_unless_cancelled(|| {
+                            managed_stopped(managed.as_ref()) || reply_is_closed()
+                        }) {
+                            NextFrame::Frame(frame) => frame,
+                            NextFrame::Eof => break,
+                            NextFrame::Cancelled => {
+                                if let Some(control) = &managed
+                                    && control.is_cancelled()
+                                {
+                                    control.fail(ManagedVideoError::Cancelled);
+                                    return;
+                                }
+                                if managed_stopped(managed.as_ref()) {
+                                    return;
+                                }
+                                abandoned = true;
+                                respond.take();
+                                break;
+                            }
+                        };
                         if let Some(control) = &managed {
                             if control.is_cancelled() {
                                 control.fail(ManagedVideoError::Cancelled);
@@ -1275,19 +1436,27 @@ impl FfmpegDecoder {
                                 return;
                             }
                         }
-                        if reply_cell.borrow().as_ref().is_none_or(|r| r.is_closed()) {
+                        if reply_is_closed() {
+                            abandoned = true;
                             respond.take();
-                            // The frame just pulled is discarded: it breaks
-                            // the vend continuity that hole discovery
-                            // relies on.
-                            sw_prev_vended = None;
-                            // The reader has still moved past it.
-                            if let Ok(frame) = &frame
-                                && let Some(pts) = frame.pts()
-                            {
-                                sw_reader_at = Some(pts_to_frame(pts, sw_time_base, fps));
-                            }
-                            sw_decode_error |= frame.is_err();
+                            retain_abandoned_frame(
+                                frame,
+                                AbandonedDecodeState {
+                                    time_base: sw_time_base,
+                                    fps,
+                                    requested_frame,
+                                    last_active_frame: sw_last_active_frame,
+                                    max_bytes: CACHE_BYTES,
+                                    cache: &mut sw_cache,
+                                    converter: &mut sw_converter,
+                                    hold_candidate: &mut hold_candidate,
+                                    pts_holes: &mut sw_pts_holes,
+                                    prev_vended: &mut sw_prev_vended,
+                                    reader_at: &mut sw_reader_at,
+                                    decode_error: &mut sw_decode_error,
+                                    first_ever_frame: &sw_first_ever_frame,
+                                },
+                            );
                             break;
                         }
 
@@ -1371,161 +1540,68 @@ impl FfmpegDecoder {
                             continue;
                         }
 
-                        {
-                            cache_frame.produce(&mut sw_converter);
-
-                            insert_cached_frame(
-                                &mut sw_cache,
-                                current_frame,
-                                cache_frame,
+                        if current_frame > requested_frame
+                            && respond.is_some()
+                            && let Some(output) = resolve_hold(
                                 requested_frame,
-                                sw_last_active_frame,
-                                MAX_FRAME_CACHE_BYTES,
-                            );
-
-                            // Serve exact matches from the cache so
-                            // sequentially played frames stay available as
-                            // at-or-before holds for later gap requests.
-                            if current_frame == requested_frame
-                                && let Some(respond) = respond.take()
-                            {
-                                let output = sw_cache
-                                    .get_mut(&current_frame)
-                                    .unwrap()
-                                    .produce(&mut sw_converter);
-                                (respond)(output);
-                                break;
-                            }
+                                &mut sw_cache,
+                                &mut sw_converter,
+                                &mut hold_candidate,
+                                &mut sw_gap_hold,
+                                &sw_pts_holes,
+                                &sw_last_sent_frame,
+                            )
+                            && let Some(respond) = respond.take()
+                        {
+                            respond(output);
                         }
 
-                        if current_frame > requested_frame && respond.is_some() {
-                            // A frame at-or-before the request is the true content for
-                            // that time in a VFR recording: a pts gap means the frame
-                            // stayed on screen, however long the gap is. Prefer the
-                            // newest such frame among the cache, the hold candidate a
-                            // reset re-vended, and the persistent gap hold.
-                            let cached_before = sw_cache
-                                .range(..=requested_frame)
-                                .next_back()
-                                .map(|(&n, _)| n);
-                            let candidate_number = hold_candidate
-                                .as_ref()
-                                .map(|(n, _)| *n)
-                                .filter(|&n| n <= requested_frame);
-                            let hold_before = sw_gap_hold.clone().filter(|h| {
-                                sw_pts_holes.get(&h.number).is_some_and(|&end| {
-                                    h.number <= requested_frame && requested_frame < end
-                                })
-                            });
-                            let last_before = sw_last_sent_frame
-                                .borrow()
-                                .as_ref()
-                                .filter(|l| l.number <= requested_frame)
-                                .cloned();
-                            let best_number = [
-                                cached_before,
-                                candidate_number,
-                                hold_before.as_ref().map(|h| h.number),
-                                last_before.as_ref().map(|l| l.number),
-                            ]
-                            .into_iter()
-                            .flatten()
-                            .max();
-
-                            if let Some(best_number) = best_number
-                                && let Some(respond) = respond.take()
-                            {
-                                let output = if cached_before == Some(best_number) {
-                                    sw_cache
-                                        .get_mut(&best_number)
-                                        .unwrap()
-                                        .produce(&mut sw_converter)
-                                } else if candidate_number == Some(best_number) {
-                                    let (_, mut candidate) = hold_candidate.take().unwrap();
-                                    candidate.produce(&mut sw_converter)
-                                } else if hold_before.as_ref().map(|h| h.number)
-                                    == Some(best_number)
-                                {
-                                    hold_before.unwrap()
-                                } else {
-                                    last_before.unwrap()
-                                };
-                                sw_gap_hold = Some(output.clone());
-                                (respond)(output);
-                            } else if let Some(respond) = respond.take() {
-                                let output = sw_cache
-                                    .get_mut(&current_frame)
-                                    .unwrap()
-                                    .produce(&mut sw_converter);
-                                (respond)(output);
-                            }
-
-                            // The request is answered; stop here so the
-                            // next sample stays in the decoder for the
-                            // next request. Pulling it now would discard
-                            // it at the reply guard and poison the vend
-                            // continuity that hole discovery relies on.
-                            break;
+                        let output = cache_frame.produce(&mut sw_converter);
+                        insert_cached_frame(
+                            &mut sw_cache,
+                            current_frame,
+                            cache_frame,
+                            requested_frame,
+                            sw_last_active_frame,
+                            CACHE_BYTES,
+                        );
+                        if current_frame <= requested_frame {
+                            hold_candidate = None;
                         }
-
-                        exit = exit || exceeds_cache_bounds;
-
-                        if exit {
+                        if current_frame >= requested_frame
+                            && let Some(respond) = respond.take()
+                        {
+                            respond(output);
+                        }
+                        if respond.is_none() || exceeds_cache_bounds {
                             break;
                         }
                     }
 
+                    if abandoned {
+                        preserve_hold_candidate(
+                            &mut hold_candidate,
+                            &mut sw_cache,
+                            &mut sw_converter,
+                            requested_frame,
+                            sw_last_active_frame,
+                            CACHE_BYTES,
+                        );
+                        continue;
+                    }
                     sw_last_active_frame = Some(requested_frame);
 
                     if let Some(respond) = respond.take() {
-                        // The newest frame at-or-before the request is always a
-                        // valid VFR hold, regardless of how far back it is —
-                        // whether it is cached, was re-vended below the cache
-                        // window by a reset, or is the persistent gap hold.
-                        let cached_before = sw_cache
-                            .range(..=requested_frame)
-                            .next_back()
-                            .map(|(&n, _)| n);
-                        let candidate_number = hold_candidate
-                            .as_ref()
-                            .map(|(n, _)| *n)
-                            .filter(|&n| n <= requested_frame);
-                        let hold_before = sw_gap_hold.clone().filter(|h| {
-                            sw_pts_holes.get(&h.number).is_some_and(|&end| {
-                                h.number <= requested_frame && requested_frame < end
-                            })
-                        });
-                        let last_before = sw_last_sent_frame
-                            .borrow()
-                            .as_ref()
-                            .filter(|l| l.number <= requested_frame)
-                            .cloned();
-                        let best_number = [
-                            cached_before,
-                            candidate_number,
-                            hold_before.as_ref().map(|h| h.number),
-                            last_before.as_ref().map(|l| l.number),
-                        ]
-                        .into_iter()
-                        .flatten()
-                        .max();
-
-                        if let Some(best_number) = best_number {
-                            let output = if cached_before == Some(best_number) {
-                                sw_cache
-                                    .get_mut(&best_number)
-                                    .unwrap()
-                                    .produce(&mut sw_converter)
-                            } else if candidate_number == Some(best_number) {
-                                let (_, mut candidate) = hold_candidate.take().unwrap();
-                                candidate.produce(&mut sw_converter)
-                            } else if hold_before.as_ref().map(|h| h.number) == Some(best_number) {
-                                hold_before.unwrap()
-                            } else {
-                                last_before.unwrap()
-                            };
-                            sw_gap_hold = Some(output.clone());
-                            (respond)(output);
+                        if let Some(output) = resolve_hold(
+                            requested_frame,
+                            &mut sw_cache,
+                            &mut sw_converter,
+                            &mut hold_candidate,
+                            &mut sw_gap_hold,
+                            &sw_pts_holes,
+                            &sw_last_sent_frame,
+                        ) {
+                            respond(output);
                         } else {
                             let last_frame_clone = sw_last_sent_frame.borrow().clone();
                             let first_frame_clone = sw_first_ever_frame.borrow().clone();
@@ -1616,7 +1692,7 @@ impl FfmpegDecoder {
         // playback keeps its on-demand behaviour.
         // More than the cache holds would evict the frames just decoded ahead.
         #[cfg(target_os = "linux")]
-        let readahead_limit = (MAX_FRAME_CACHE_BYTES / CUDA_FRAME_CACHE_WEIGHT) as u32;
+        let readahead_limit = (CACHE_BYTES / CUDA_FRAME_CACHE_WEIGHT) as u32;
         #[cfg(not(target_os = "linux"))]
         let readahead_limit = FRAME_CACHE_SIZE as u32;
         let readahead = std::env::var("CAP_DECODER_READAHEAD")
@@ -1632,13 +1708,11 @@ impl FfmpegDecoder {
                     Ok(message) => message,
                     Err(mpsc::TryRecvError::Disconnected) => break,
                     Err(mpsc::TryRecvError::Empty) => {
-                        // Cache hits don't touch `last_active_frame`; the
-                        // last frame actually sent is the renderer's position.
-                        let anchor = last_sent_frame
-                            .borrow()
-                            .as_ref()
-                            .map(|sent| sent.number)
-                            .or(last_active_frame);
+                        // Cache hits don't touch `last_active_frame`; the last
+                        // frame actually sent is the renderer's position, and
+                        // an abandoned reset leaves `last_sent_frame` empty so
+                        // idle read-ahead does not chase a pre-reset anchor.
+                        let anchor = last_sent_frame.borrow().as_ref().map(|sent| sent.number);
                         if !readahead_exhausted && wants_readahead(&cache, anchor, readahead) {
                             clips.leave();
                             if managed_stopped(managed.as_ref()) {
@@ -1668,7 +1742,7 @@ impl FfmpegDecoder {
                                             cache_frame,
                                             current_frame,
                                             last_active_frame,
-                                            MAX_FRAME_CACHE_BYTES,
+                                            CACHE_BYTES,
                                         );
                                     } else {
                                         prev_vended = None;
@@ -1838,6 +1912,7 @@ impl FfmpegDecoder {
                         .map(|last| requested_frame < last)
                         .unwrap_or(false);
 
+                let mut did_reset = false;
                 if is_backward_seek {
                     if let Err(error) = this.reset(requested_time)
                         && let Some(control) = &managed
@@ -1855,6 +1930,7 @@ impl FfmpegDecoder {
                     prev_vended = None;
                     reader_at = None;
                     decode_error = false;
+                    did_reset = true;
                 }
 
                 // An export frame after a decode error is decoded again from
@@ -1884,6 +1960,7 @@ impl FfmpegDecoder {
                         continue;
                     }
                     decode_error = false;
+                    did_reset = true;
                 }
 
                 if reply.is_closed() {
@@ -1909,31 +1986,9 @@ impl FfmpegDecoder {
                 };
 
                 let cache_min = requested_frame.saturating_sub(FRAME_CACHE_SIZE as u32 / 2);
-                let cache_max = requested_frame + FRAME_CACHE_SIZE as u32 / 2;
+                let cache_max = requested_frame.saturating_add(FRAME_CACHE_SIZE as u32 / 2);
 
-                // The reader has already passed this uncached frame: it fell
-                // outside the cache window, or the last sent frame was a cache
-                // hit away from the reader. Reading on cannot reach it.
-                let behind_reader = reader_at.is_some_and(|at| requested_frame <= at);
-
-                let is_far_forward = last_sent_frame.borrow().as_ref().map_or_else(
-                    || {
-                        if first_ever_frame.borrow().is_some() {
-                            let first_frame_num = first_ever_frame
-                                .borrow()
-                                .as_ref()
-                                .map(|f| f.number)
-                                .unwrap_or(0);
-                            requested_frame.saturating_sub(first_frame_num)
-                                > FRAME_CACHE_SIZE as u32
-                        } else {
-                            requested_frame != 0
-                        }
-                    },
-                    |last| requested_frame.saturating_sub(last.number) > FRAME_CACHE_SIZE as u32,
-                );
-
-                if is_far_forward || behind_reader {
+                if !did_reset && needs_position_reset(requested_frame, reader_at) {
                     if let Err(error) = this.reset(requested_time)
                         && let Some(control) = &managed
                     {
@@ -1952,14 +2007,40 @@ impl FfmpegDecoder {
                     decode_error = false;
                 }
 
-                let mut exit = false;
                 // Newest vended frame below the cache window: after a reset
                 // the reader re-vends from the keyframe before the request,
                 // and that frame is the true VFR hold for a request inside
                 // a pts hole.
                 let mut hold_candidate: Option<(u32, CachedFrame)> = None;
 
-                while let Some(frame) = frames.next() {
+                let reply_is_closed = || {
+                    reply_cell
+                        .borrow()
+                        .as_ref()
+                        .is_none_or(oneshot::Sender::is_closed)
+                };
+                let mut abandoned = false;
+                loop {
+                    let frame = match frames.next_unless_cancelled(|| {
+                        managed_stopped(managed.as_ref()) || reply_is_closed()
+                    }) {
+                        NextFrame::Frame(frame) => frame,
+                        NextFrame::Eof => break,
+                        NextFrame::Cancelled => {
+                            if let Some(control) = &managed
+                                && control.is_cancelled()
+                            {
+                                control.fail(ManagedVideoError::Cancelled);
+                                return;
+                            }
+                            if managed_stopped(managed.as_ref()) {
+                                return;
+                            }
+                            abandoned = true;
+                            respond.take();
+                            break;
+                        }
+                    };
                     if let Some(control) = &managed {
                         if control.is_cancelled() {
                             control.fail(ManagedVideoError::Cancelled);
@@ -1970,18 +2051,27 @@ impl FfmpegDecoder {
                             return;
                         }
                     }
-                    if reply_cell.borrow().as_ref().is_none_or(|r| r.is_closed()) {
+                    if reply_is_closed() {
+                        abandoned = true;
                         respond.take();
-                        // The frame just pulled is discarded: it breaks the
-                        // vend continuity that hole discovery relies on.
-                        prev_vended = None;
-                        // The reader has still moved past it.
-                        if let Ok(frame) = &frame
-                            && let Some(pts) = frame.pts()
-                        {
-                            reader_at = Some(pts_to_frame(pts, time_base, fps));
-                        }
-                        decode_error |= frame.is_err();
+                        retain_abandoned_frame(
+                            frame,
+                            AbandonedDecodeState {
+                                time_base,
+                                fps,
+                                requested_frame,
+                                last_active_frame,
+                                max_bytes: CACHE_BYTES,
+                                cache: &mut cache,
+                                converter: &mut converter,
+                                hold_candidate: &mut hold_candidate,
+                                pts_holes: &mut pts_holes,
+                                prev_vended: &mut prev_vended,
+                                reader_at: &mut reader_at,
+                                decode_error: &mut decode_error,
+                                first_ever_frame: &first_ever_frame,
+                            },
+                        );
                         break;
                     }
 
@@ -2073,149 +2163,68 @@ impl FfmpegDecoder {
                         continue;
                     }
 
-                    {
-                        cache_frame.produce(&mut converter);
-
-                        insert_cached_frame(
-                            &mut cache,
-                            current_frame,
-                            cache_frame,
+                    if current_frame > requested_frame
+                        && respond.is_some()
+                        && let Some(output) = resolve_hold(
                             requested_frame,
-                            last_active_frame,
-                            MAX_FRAME_CACHE_BYTES,
-                        );
-
-                        // Serve exact matches from the cache so
-                        // sequentially played frames stay available as
-                        // at-or-before holds for later gap requests.
-                        if current_frame == requested_frame
-                            && let Some(respond) = respond.take()
-                        {
-                            let output = cache
-                                .get_mut(&current_frame)
-                                .unwrap()
-                                .produce(&mut converter);
-                            (respond)(output);
-                            break;
-                        }
+                            &mut cache,
+                            &mut converter,
+                            &mut hold_candidate,
+                            &mut gap_hold,
+                            &pts_holes,
+                            &last_sent_frame,
+                        )
+                        && let Some(respond) = respond.take()
+                    {
+                        respond(output);
                     }
 
-                    if current_frame > requested_frame && respond.is_some() {
-                        // A frame at-or-before the request is the true content for
-                        // that time in a VFR recording: a pts gap means the frame
-                        // stayed on screen, however long the gap is. Prefer the
-                        // newest such frame among the cache, the hold candidate a
-                        // reset re-vended, and the persistent gap hold.
-                        let cached_before =
-                            cache.range(..=requested_frame).next_back().map(|(&n, _)| n);
-                        let candidate_number = hold_candidate
-                            .as_ref()
-                            .map(|(n, _)| *n)
-                            .filter(|&n| n <= requested_frame);
-                        let hold_before = gap_hold.clone().filter(|h| {
-                            pts_holes.get(&h.number).is_some_and(|&end| {
-                                h.number <= requested_frame && requested_frame < end
-                            })
-                        });
-                        let last_before = last_sent_frame
-                            .borrow()
-                            .as_ref()
-                            .filter(|l| l.number <= requested_frame)
-                            .cloned();
-                        let best_number = [
-                            cached_before,
-                            candidate_number,
-                            hold_before.as_ref().map(|h| h.number),
-                            last_before.as_ref().map(|l| l.number),
-                        ]
-                        .into_iter()
-                        .flatten()
-                        .max();
-
-                        if let Some(best_number) = best_number
-                            && let Some(respond) = respond.take()
-                        {
-                            let output = if cached_before == Some(best_number) {
-                                cache.get_mut(&best_number).unwrap().produce(&mut converter)
-                            } else if candidate_number == Some(best_number) {
-                                let (_, mut candidate) = hold_candidate.take().unwrap();
-                                candidate.produce(&mut converter)
-                            } else if hold_before.as_ref().map(|h| h.number) == Some(best_number) {
-                                hold_before.unwrap()
-                            } else {
-                                last_before.unwrap()
-                            };
-                            gap_hold = Some(output.clone());
-                            (respond)(output);
-                        } else if let Some(respond) = respond.take() {
-                            let output = cache
-                                .get_mut(&current_frame)
-                                .unwrap()
-                                .produce(&mut converter);
-                            (respond)(output);
-                        }
-
-                        // The request is answered; stop here so the next
-                        // sample stays in the decoder for the next
-                        // request. Pulling it now would discard it at the
-                        // reply guard and poison the vend continuity that
-                        // hole discovery relies on.
-                        break;
+                    let output = cache_frame.produce(&mut converter);
+                    insert_cached_frame(
+                        &mut cache,
+                        current_frame,
+                        cache_frame,
+                        requested_frame,
+                        last_active_frame,
+                        CACHE_BYTES,
+                    );
+                    if current_frame <= requested_frame {
+                        hold_candidate = None;
                     }
-
-                    exit = exit || exceeds_cache_bounds;
-
-                    if exit {
+                    if current_frame >= requested_frame
+                        && let Some(respond) = respond.take()
+                    {
+                        respond(output);
+                    }
+                    if respond.is_none() || exceeds_cache_bounds {
                         break;
                     }
                 }
 
+                if abandoned {
+                    preserve_hold_candidate(
+                        &mut hold_candidate,
+                        &mut cache,
+                        &mut converter,
+                        requested_frame,
+                        last_active_frame,
+                        CACHE_BYTES,
+                    );
+                    continue;
+                }
                 last_active_frame = Some(requested_frame);
 
                 if let Some(respond) = respond.take() {
-                    // The newest frame at-or-before the request is always a valid
-                    // VFR hold, regardless of how far back it is — whether it is
-                    // cached, was re-vended below the cache window by a reset, or
-                    // is the persistent gap hold.
-                    let cached_before =
-                        cache.range(..=requested_frame).next_back().map(|(&n, _)| n);
-                    let candidate_number = hold_candidate
-                        .as_ref()
-                        .map(|(n, _)| *n)
-                        .filter(|&n| n <= requested_frame);
-                    let hold_before = gap_hold.clone().filter(|h| {
-                        pts_holes.get(&h.number).is_some_and(|&end| {
-                            h.number <= requested_frame && requested_frame < end
-                        })
-                    });
-                    let last_before = last_sent_frame
-                        .borrow()
-                        .as_ref()
-                        .filter(|l| l.number <= requested_frame)
-                        .cloned();
-                    let best_number = [
-                        cached_before,
-                        candidate_number,
-                        hold_before.as_ref().map(|h| h.number),
-                        last_before.as_ref().map(|l| l.number),
-                    ]
-                    .into_iter()
-                    .flatten()
-                    .max();
-
-                    if let Some(best_number) = best_number {
-                        let output = if cached_before == Some(best_number) {
-                            cache.get_mut(&best_number).unwrap().produce(&mut converter)
-                        } else if candidate_number == Some(best_number) {
-                            let (_, mut candidate) = hold_candidate.take().unwrap();
-                            candidate.produce(&mut converter)
-                        } else if hold_before.as_ref().map(|h| h.number) == Some(best_number) {
-                            hold_before.unwrap()
-                        } else {
-                            last_before.unwrap()
-                        };
-                        gap_hold = Some(output.clone());
-                        (respond)(output);
+                    if let Some(output) = resolve_hold(
+                        requested_frame,
+                        &mut cache,
+                        &mut converter,
+                        &mut hold_candidate,
+                        &mut gap_hold,
+                        &pts_holes,
+                        &last_sent_frame,
+                    ) {
+                        respond(output);
                     } else {
                         let last_frame_clone = last_sent_frame.borrow().clone();
                         let first_frame_clone = first_ever_frame.borrow().clone();
@@ -2315,6 +2324,126 @@ mod cache_tests {
                 .sum::<usize>(),
             10
         );
+    }
+
+    #[test]
+    fn backward_seek_ascending_gop_decode_keeps_frames_nearest_request() {
+        let mut cache = BTreeMap::new();
+        for number in 135..=180 {
+            insert_cached_frame(&mut cache, number, frame(number, 12), 180, Some(200), 128);
+        }
+        assert!(cache.keys().copied().eq(171..=180));
+    }
+
+    #[test]
+    fn initial_seek_without_last_active_frame_evicts_oldest_instead_of_clearing() {
+        let mut cache = BTreeMap::new();
+        for number in 0..=6 {
+            insert_cached_frame(&mut cache, number, frame(number, 6), 6, None, 18);
+        }
+        assert!(cache.keys().copied().eq(4..=6));
+    }
+
+    #[test]
+    fn backward_seek_into_vfr_gap_preserves_pre_gap_hold_frame() {
+        use cap_video_decode::scripted::{self, Script, ScriptFrame};
+
+        let registration = scripted::register(Script {
+            time_base: (1, 30),
+            frames: (0..=178)
+                .chain(185..240)
+                .map(|pts| ScriptFrame {
+                    pts,
+                    keyframe: pts % 60 == 0,
+                })
+                .collect(),
+            last_duration: 1,
+        });
+        tests::with_software_decoder::<1>(registration.path().to_path_buf(), 30, |read| {
+            let sample = |number| scripted::frame_id(read(number).y_plane().unwrap());
+            assert_eq!(sample(200), Some(194));
+            assert_eq!(sample(180), Some(178));
+            let seeks = registration.seeks();
+            assert_eq!(sample(182), Some(178));
+            assert_eq!(sample(185), Some(179));
+            assert_eq!(registration.seeks(), seeks);
+        });
+    }
+
+    #[test]
+    fn replacing_existing_frame_does_not_evict_neighbors() {
+        let mut cache = BTreeMap::new();
+        for number in [4, 5, 6, 5] {
+            insert_cached_frame(&mut cache, number, frame(number, 6), 5, Some(7), 18);
+        }
+        assert!(cache.keys().copied().eq(4..=6));
+    }
+
+    #[test]
+    fn abandoned_hold_candidate_survives_for_subsequent_vfr_resolve() {
+        for max_bytes in [MAX_FRAME_CACHE_BYTES, 1] {
+            let mut converter = FrameConverter::new();
+            let mut cache = BTreeMap::from([(0, frame(0, 6))]);
+            let mut hold_candidate = Some((40, frame(40, 6)));
+            preserve_hold_candidate(
+                &mut hold_candidate,
+                &mut cache,
+                &mut converter,
+                90,
+                Some(0),
+                max_bytes,
+            );
+            assert!(hold_candidate.is_none());
+
+            let mut gap_hold = None;
+            let pts_holes = BTreeMap::from([(0, 40), (40, 200)]);
+            let last_sent = RefCell::new(None);
+            let output = resolve_hold(
+                60,
+                &mut cache,
+                &mut converter,
+                &mut hold_candidate,
+                &mut gap_hold,
+                &pts_holes,
+                &last_sent,
+            )
+            .expect("expected preserved hold frame");
+            assert_eq!(output.number, 40);
+        }
+    }
+
+    #[test]
+    fn preserve_hold_candidate_skips_when_newer_frame_is_cached() {
+        let mut converter = FrameConverter::new();
+        let mut cache = BTreeMap::from([(69, frame(69, 6)), (70, frame(70, 6))]);
+        let mut hold_candidate = Some((40, frame(40, 6)));
+        preserve_hold_candidate(
+            &mut hold_candidate,
+            &mut cache,
+            &mut converter,
+            90,
+            Some(30),
+            12,
+        );
+        assert!(hold_candidate.is_none());
+        assert!(cache.keys().copied().eq([69, 70]));
+    }
+
+    #[test]
+    fn needs_position_reset_handles_unknown_and_nearby_reader_positions() {
+        assert!(needs_position_reset(15, None));
+        assert!(needs_position_reset(31, Some(31)));
+        assert!(!needs_position_reset(40, Some(31)));
+        assert!(needs_position_reset(130, Some(31)));
+    }
+
+    #[test]
+    fn cache_straddling_requested_frame_respects_direction() {
+        for (previous, expected) in [(7, [4, 5]), (3, [5, 6])] {
+            let mut cache = BTreeMap::from([(4, frame(4, 6)), (6, frame(6, 6))]);
+            insert_cached_frame(&mut cache, 5, frame(5, 6), 5, Some(previous), 12);
+            assert!(cache.keys().copied().eq(expected));
+        }
     }
 
     #[test]

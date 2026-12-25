@@ -785,17 +785,19 @@ impl FramesIter<'_> {
             .as_ref()
             .is_some_and(|device| !device.is_software_fallback())
     }
-}
 
-impl<'a> Iterator for FramesIter<'a> {
-    type Item = Result<avframe::Video, avutil::error::Error>;
+    pub fn next_unless_cancelled(&mut self, mut cancelled: impl FnMut() -> bool) -> NextFrame {
+        if cancelled() {
+            return NextFrame::Cancelled;
+        }
 
-    fn next(&mut self) -> Option<Self::Item> {
         #[cfg(feature = "scripted")]
         if let DecoderPackets::Scripted(demuxer) = &mut self.packets {
             self.first_packet
                 .get_or_insert_with(|| demuxer.next_keyframe_pts());
-            return demuxer.next_frame();
+            return demuxer
+                .next_frame()
+                .map_or(NextFrame::Eof, NextFrame::Frame);
         }
 
         let mut frame = avframe::Video::empty();
@@ -806,30 +808,34 @@ impl<'a> Iterator for FramesIter<'a> {
                     return match &self.hw_device {
                         Some(hw_device) => {
                             let hw_result = hw_device.get_hwframe(&frame);
-                            Some(Ok(hw_result.unwrap_or(frame)))
+                            NextFrame::Frame(Ok(hw_result.unwrap_or(frame)))
                         }
-                        None => Some(Ok(frame)),
+                        None => NextFrame::Frame(Ok(frame)),
                     };
                 }
                 Err(ffmpeg::Error::Eof) => {
-                    return None;
+                    return NextFrame::Eof;
                 }
                 Err(ffmpeg::Error::Other { errno }) if errno == EAGAIN => {}
-                Err(e) => return Some(Err(e)),
+                Err(e) => return NextFrame::Frame(Err(e)),
+            }
+
+            if cancelled() {
+                return NextFrame::Cancelled;
             }
 
             // Frame threads hold up to thread_count - 1 decoded frames; only
             // an end-of-stream signal drains them at the end of the input.
             let packet = match self.next_video_packet() {
                 Some(Ok(packet)) => packet,
-                Some(Err(error)) => return Some(Err(error)),
-                None if self.eof_sent => return None,
+                Some(Err(error)) => return NextFrame::Frame(Err(error)),
+                None if self.eof_sent => return NextFrame::Eof,
                 None => {
                     self.eof_sent = true;
                     match self.decoder.send_eof() {
                         Ok(()) => continue,
-                        Err(ffmpeg::Error::Eof) => return None,
-                        Err(e) => return Some(Err(e)),
+                        Err(ffmpeg::Error::Eof) => return NextFrame::Eof,
+                        Err(e) => return NextFrame::Frame(Err(e)),
                     }
                 }
             };
@@ -842,10 +848,28 @@ impl<'a> Iterator for FramesIter<'a> {
             });
             match self.decoder.send_packet(&packet) {
                 Ok(_) => {}
-                Err(ffmpeg::Error::Eof) => return None,
+                Err(ffmpeg::Error::Eof) => return NextFrame::Eof,
                 Err(ffmpeg::Error::Other { errno }) if errno == EAGAIN => {}
-                Err(e) => return Some(Err(e)),
+                Err(e) => return NextFrame::Frame(Err(e)),
             }
+        }
+    }
+}
+
+pub enum NextFrame {
+    Frame(Result<avframe::Video, avutil::error::Error>),
+    Eof,
+    Cancelled,
+}
+
+impl Iterator for FramesIter<'_> {
+    type Item = Result<avframe::Video, avutil::error::Error>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        match self.next_unless_cancelled(|| false) {
+            NextFrame::Frame(frame) => Some(frame),
+            NextFrame::Eof => None,
+            NextFrame::Cancelled => unreachable!(),
         }
     }
 }
@@ -1102,6 +1126,54 @@ mod tests {
             let context = unsafe { &*decoder.decoder.as_ptr() };
             assert!(context.thread_count >= 2);
             assert_ne!(context.active_thread_type & ffmpeg::sys::FF_THREAD_FRAME, 0);
+        }
+    }
+
+    #[test]
+    fn next_unless_cancelled_preserves_packet_and_pts_continuity() {
+        let directory = tempfile::tempdir().unwrap();
+        let source = directory.path().join("segments");
+        encode_segments(&source);
+        let expected = frames(&mut FFmpegDecoder::new(&source, None).unwrap());
+        assert_eq!(expected.len(), 120);
+
+        let mut decoder = FFmpegDecoder::new(&source, None).unwrap();
+        let mut iter = decoder.frames();
+        assert!(matches!(
+            iter.next_unless_cancelled(|| true),
+            NextFrame::Cancelled
+        ));
+        let mut checks = 0;
+        assert!(matches!(
+            iter.next_unless_cancelled(|| {
+                checks += 1;
+                checks == 2
+            }),
+            NextFrame::Cancelled
+        ));
+        assert_eq!(iter.opening_keyframe_pts(), None);
+
+        let mut actual = Vec::new();
+        while actual.len() < 8 {
+            actual.push(frame_data(iter.next().unwrap().unwrap()));
+        }
+        assert!(matches!(
+            iter.next_unless_cancelled(|| true),
+            NextFrame::Cancelled
+        ));
+        loop {
+            let mut at_entry = true;
+            match iter.next_unless_cancelled(|| !std::mem::take(&mut at_entry)) {
+                NextFrame::Frame(frame) => actual.push(frame_data(frame.unwrap())),
+                NextFrame::Cancelled => break,
+                NextFrame::Eof => panic!("expected another packet before EOF"),
+            }
+        }
+        actual.extend(iter.map(|frame| frame_data(frame.unwrap())));
+        assert_eq!(actual.len(), expected.len());
+        for (index, (actual, expected)) in actual.iter().zip(expected).enumerate() {
+            assert_eq!(actual.0, expected.0, "PTS at frame {index}");
+            assert!(actual.1 == expected.1, "pixels at frame {index}");
         }
     }
 
