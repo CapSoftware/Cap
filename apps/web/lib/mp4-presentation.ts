@@ -18,7 +18,7 @@ function fields(bytes: Uint8Array, box: Box | undefined) {
 	return { view, wide: version === 1 };
 }
 
-function trackEnd(
+function trackRange(
 	bytes: Uint8Array,
 	list: Box,
 	timescale: number,
@@ -43,22 +43,26 @@ function trackEnd(
 		if (!Number.isSafeInteger(duration)) throw unreadable();
 		if (start === -1) continue;
 		if (i !== count - 1) throw unreadable();
-		if (start > 0 && (duration > length || length === 0)) {
-			const header = fields(
-				bytes,
-				media.find((box) => box.type === "mdhd"),
-			);
-			const scale = header.view.getUint32(header.wide ? 20 : 12);
-			if (!scale || start / scale > 0.1) throw unreadable();
-		}
-		return length === 0 ? Infinity : duration / timescale;
+		if (length)
+			return {
+				begin: (duration - length) / timescale,
+				end: duration / timescale,
+			};
+		// Mediabunny ignores an open-ended entry, so its packets are still in media time.
+		const header = fields(
+			bytes,
+			media.find((box) => box.type === "mdhd"),
+		);
+		const scale = header.view.getUint32(header.wide ? 20 : 12);
+		if (!scale) throw unreadable();
+		return { begin: start / scale, end: Infinity };
 	}
 	throw unreadable();
 }
 
-function readTrackEnds(bytes: Uint8Array, contentStart: number) {
+function readTrackRanges(bytes: Uint8Array, contentStart: number) {
 	const movie = children(bytes, { contentStart, end: bytes.length });
-	const ends = new Map<number, number>();
+	const ranges = new Map<number, { begin: number; end: number }>();
 	for (const track of movie.filter((box) => box.type === "trak")) {
 		const parts = children(bytes, track);
 		const media = parts.find((box) => box.type === "mdia");
@@ -86,11 +90,11 @@ function readTrackEnds(bytes: Uint8Array, contentStart: number) {
 			parts.find((box) => box.type === "tkhd"),
 		);
 		const id = header.view.getUint32(header.wide ? 20 : 12);
-		if (!timescale || !id || ends.has(id)) throw unreadable();
-		const end = trackEnd(bytes, lists[0], timescale, mediaParts);
-		if (end !== undefined) ends.set(id, end);
+		if (!timescale || !id || ranges.has(id)) throw unreadable();
+		const range = trackRange(bytes, lists[0], timescale, mediaParts);
+		if (range) ranges.set(id, range);
 	}
-	return ends;
+	return ranges;
 }
 
 export async function readMp4Presentation(file: Blob, signal?: AbortSignal) {
@@ -109,7 +113,7 @@ export async function readMp4Presentation(file: Blob, signal?: AbortSignal) {
 			const bytes = new Uint8Array(
 				await file.slice(offset, offset + size).arrayBuffer(),
 			);
-			return readTrackEnds(bytes, header.header);
+			return readTrackRanges(bytes, header.header);
 		}
 		offset += size;
 	}
@@ -126,8 +130,8 @@ export async function getMp4Trim(
 ) {
 	const { mimeType } = await input.getFormat();
 	if (mimeType !== "video/mp4" && mimeType !== "video/quicktime") return;
-	const ends = await readMp4Presentation(file, signal);
-	if (ends.size === 0) return;
+	const ranges = await readMp4Presentation(file, signal);
+	if (ranges.size === 0) return;
 	const { EncodedPacketSink } = await import("mediabunny");
 	const tracks = await input.getTracks();
 	let edited = false;
@@ -138,18 +142,33 @@ export async function getMp4Trim(
 		signal?.throwIfAborted();
 		const sink = new EncodedPacketSink(track);
 		const first = await sink.getFirstPacket({ metadataOnly: true });
+		if (!first) continue;
 		const last = await sink.getPacket(Infinity, { metadataOnly: true });
-		if (!first || !last) throw unreadable();
+		if (!last) throw unreadable();
 		const finish = last.timestamp + last.duration;
 		if (!Number.isFinite(first.timestamp) || !Number.isFinite(finish))
 			throw unreadable();
-		const visible = ends.get(track.id) ?? Infinity;
+		const { begin, end: visible } = ranges.get(track.id) ?? {
+			begin: 0,
+			end: Infinity,
+		};
 		const picture = track.type === "video";
 		end = Math.max(end, Math.min(visible, finish));
-		if (picture && last.duration > 0 && last.timestamp >= visible - 0.001)
+		if (
+			picture &&
+			last.duration > 0 &&
+			last.timestamp >= visible - 0.001 &&
+			finish > visible + 0.001
+		)
 			cutEnd = Math.min(cutEnd, visible, last.timestamp);
 		if (!picture && finish > visible + 0.1) cutEnd = Math.min(cutEnd, visible);
-		if (first.timestamp < -(picture ? first.duration / 2 : 0.1)) edited = true;
+		const allowance = picture
+			? first.duration / 2
+			: Math.max(0.1, 3 * first.duration);
+		if (first.timestamp < begin - allowance) {
+			if (begin > 0) throw unreadable();
+			edited = true;
+		}
 	}
 	if (!edited && cutEnd === Infinity) return;
 	if (end <= 0 || !Number.isFinite(end) || cutEnd < end - 0.1)

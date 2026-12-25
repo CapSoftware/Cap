@@ -55,11 +55,15 @@ function read(...parts: Uint8Array[]) {
 
 vi.mock("mediabunny", () => ({
 	EncodedPacketSink: class {
-		constructor(private track: { first: number; end: number; frame: number }) {}
+		constructor(
+			private track: { first: number | null; end: number; frame: number },
+		) {}
 		async getFirstPacket() {
+			if (this.track.first === null) return null;
 			return { timestamp: this.track.first, duration: this.track.frame };
 		}
 		async getPacket() {
+			if (this.track.first === null) return null;
 			return {
 				timestamp: this.track.end - this.track.frame,
 				duration: this.track.frame,
@@ -70,7 +74,7 @@ vi.mock("mediabunny", () => ({
 
 const track = (
 	id: number,
-	first: number,
+	first: number | null,
 	end: number,
 	type: "video" | "audio" = "video",
 	frame = 1 / 30,
@@ -111,6 +115,23 @@ describe("MP4 presentation", () => {
 			),
 		).toBeUndefined();
 	});
+	it("allows HE-AAC priming but trims a longer hidden start", async () => {
+		const clip = box(
+			"moov",
+			movieHeader,
+			movieTrack(7, "vide", [2000, 0]),
+			movieTrack(8, "soun", [2000, 5058]),
+		);
+		const sound = (start: number) => track(8, start, 2, "audio", 2048 / 44100);
+		expect(
+			await trimMovie(clip, track(7, 0, 2), sound(-5058 / 44100)),
+		).toBeUndefined();
+		expect(await trimMovie(clip, track(7, 0, 2), sound(-0.3))).toEqual({
+			start: 0,
+			end: 2,
+		});
+	});
+
 	it("ignores multiple timecode edits alongside picture and sound", async () => {
 		const clip = box(
 			"moov",
@@ -121,8 +142,8 @@ describe("MP4 presentation", () => {
 		);
 		expect(await read(clip)).toEqual(
 			new Map([
-				[7, 2],
-				[8, 2],
+				[7, { begin: 0, end: 2 }],
+				[8, { begin: 0, end: 2 }],
 			]),
 		);
 	});
@@ -208,17 +229,63 @@ describe("MP4 presentation", () => {
 		).toEqual({ start: 0, end: 1.95 });
 	});
 
-	it("rejects a delayed track whose earlier samples would fill the gap", async () => {
-		await expect(read(movie([250, -1], [1750, 48000]))).rejects.toThrow(
+	it.each([10, 15])(
+		"copies a delayed %i fps track with decoder lead-in",
+		async (fps) => {
+			const clip = movie([250, -1], [1750, 96000 / fps]);
+			expect(
+				await trimMovie(clip, track(7, 0.25, 2, "video", 1 / fps)),
+			).toBeUndefined();
+		},
+	);
+
+	it("rejects earlier pictures that could fill a leading gap", async () => {
+		const clip = movie([250, -1], [1750, 48000]);
+		await expect(trimMovie(clip, track(7, 0, 2))).rejects.toThrow(
 			"visible part",
 		);
 	});
 
-	it("rejects an open-ended edit with a later media start", async () => {
-		await expect(read(movie([0, 4801]))).rejects.toThrow("visible part");
-		expect(await read(movie([0, 4800]))).toEqual(new Map([[7, Infinity]]));
+	it.each([10, 15, 30])(
+		"allows a %i fps open edit with two pictures of decoder delay",
+		async (fps) => {
+			const first = 2 / fps;
+			expect(
+				await trimMovie(
+					movie([0, 96000 / fps]),
+					track(7, first, 2, "video", 1 / fps),
+				),
+			).toBeUndefined();
+		},
+	);
+
+	it("rejects real earlier packets in an open edit", async () => {
+		await expect(trimMovie(movie([0, 24000]), track(7, 0, 2))).rejects.toThrow(
+			"visible part",
+		);
 	});
 
+	it("uses media time for an open edit even after an empty edit", async () => {
+		const clip = movie([250, -1], [0, 4800]);
+		expect(await trimMovie(clip, track(7, 0.1, 2))).toBeUndefined();
+		await expect(trimMovie(clip, track(7, 0, 2))).rejects.toThrow();
+	});
+
+	it("keeps a short final picture that finishes at the visible end", async () => {
+		expect(await trim(track(7, 0, 2, "video", 0.0005))).toBeUndefined();
+	});
+
+	it("skips an empty audio track beside an edited picture", async () => {
+		const clip = box(
+			"moov",
+			movieHeader,
+			movieTrack(7, "vide", [2000, 48000]),
+			movieTrack(8, "soun", [2000, 0]),
+		);
+		expect(
+			await trimMovie(clip, track(7, -1, 2), track(8, null, 0, "audio")),
+		).toEqual({ start: 0, end: 2 });
+	});
 	it("allows an edit list with no entries", async () => {
 		const clip = box(
 			"moov",
@@ -234,12 +301,14 @@ describe("MP4 presentation", () => {
 	});
 
 	it("includes the empty edit before a delayed track", async () => {
-		expect(await read(movie([250, -1], [1750, 0]))).toEqual(new Map([[7, 2]]));
+		expect(await read(movie([250, -1], [1750, 0]))).toEqual(
+			new Map([[7, { begin: 0.25, end: 2 }]]),
+		);
 	});
 	it("allows an open-ended edit before many fragments", async () => {
 		const fragments = Array.from({ length: 1050 }, () => box("moof"));
 		expect(await read(movie([0, 1024]), ...fragments)).toEqual(
-			new Map([[7, Infinity]]),
+			new Map([[7, { begin: 1024 / 48000, end: Infinity }]]),
 		);
 	});
 	it("copies a movie with no edit list", async () => {
@@ -251,7 +320,7 @@ describe("MP4 presentation", () => {
 				box("ftyp", new TextEncoder().encode("hvc1")),
 				movie([2000, 1000]),
 			),
-		).toEqual(new Map([[7, 2]]));
+		).toEqual(new Map([[7, { begin: 0, end: 2 }]]));
 	});
 	it("rejects separate parts of a track", async () => {
 		await expect(read(movie([1000, 0], [1000, 48000]))).rejects.toThrow();
