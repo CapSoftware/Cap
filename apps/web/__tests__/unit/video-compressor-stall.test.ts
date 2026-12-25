@@ -11,6 +11,7 @@ const encoder = vi.hoisted(() => ({
 	cancel: vi.fn<() => Promise<void>>(),
 	dispose: vi.fn(),
 	onProgress: undefined as ((progress: number) => void) | undefined,
+	outputState: "started",
 	isValid: true,
 	discardedTracks: [],
 }));
@@ -38,6 +39,9 @@ vi.mock("mediabunny", () => ({
 	Mp4OutputFormat: class {},
 	Output: class {
 		target = new Uint8Array(128);
+		get state() {
+			return encoder.outputState;
+		}
 	},
 	canEncodeVideo: async () => true,
 	canEncodeAudio: async () => true,
@@ -78,6 +82,7 @@ beforeEach(async () => {
 	});
 	encoder.dispose.mockClear();
 	encoder.onProgress = undefined;
+	encoder.outputState = "started";
 	container = document.createElement("div");
 	document.body.append(container);
 	root = createRoot(container);
@@ -166,4 +171,29 @@ it("counts a five-minute sleep as one tick and finishes after progress resumes",
 	expect(encoder.cancel).not.toHaveBeenCalled();
 	expect(encoder.dispose).toHaveBeenCalledOnce();
 	expect(container.querySelector('[role="alert"]')).toBeNull();
+});
+it("keeps a file that finishes after 90 seconds of finalizing", async () => {
+	encoder.outputState = "finalizing";
+	await vi.advanceTimersByTimeAsync(90_000);
+	finish.resolve();
+	vi.useRealTimers();
+	await vi.waitFor(() => expect(button("Download MP4")).toBeDefined());
+	expect(encoder.cancel).not.toHaveBeenCalled();
+	expect(encoder.dispose).toHaveBeenCalledOnce();
+	expect(container.querySelector('[role="alert"]')).toBeNull();
+});
+it("allows reset after 120 seconds without progress when finalizing", async () => {
+	encoder.outputState = "finalizing";
+	await vi.advanceTimersByTimeAsync(119_000);
+	expect(encoder.cancel).not.toHaveBeenCalled();
+	await vi.advanceTimersByTimeAsync(1000);
+	vi.useRealTimers();
+	await vi.waitFor(() =>
+		expect(container.querySelector('[role="alert"]')?.textContent).toBe(
+			"Your browser can't compress video on this device. Try the latest Chrome or Edge on a desktop computer.",
+		),
+	);
+	expect(encoder.cancel).toHaveBeenCalledOnce();
+	expect(encoder.dispose).toHaveBeenCalledOnce();
+	expect(button("Reset")?.disabled).toBe(false);
 });

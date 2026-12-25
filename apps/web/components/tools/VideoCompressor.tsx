@@ -261,7 +261,8 @@ export const VideoCompressor = () => {
 					let idleSeconds = 0;
 					timer = setInterval(() => {
 						idleSeconds += 1;
-						if (idleSeconds >= 30) cancel();
+						if (idleSeconds >= (output.state === "finalizing" ? 120 : 30))
+							cancel();
 					}, 1000);
 					let previous = 0;
 					conversion.onProgress = (value) => {
