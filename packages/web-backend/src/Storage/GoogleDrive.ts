@@ -856,45 +856,71 @@ export const listGoogleDriveFolders = (
 		url.searchParams.set("pageSize", "1000");
 		const folders: Array<Required<GoogleDriveFolderLocation>> = [];
 		const seenPageTokens = new Set<string>();
-		for (let page = 0; page < MAX_DRIVE_FOLDER_PAGES; page += 1) {
+		const seenFolderIds = new Set<string>();
+		const controller = new AbortController();
+		const readPage = Effect.gen(function* () {
 			const response = yield* driveFetch(
 				config,
 				url.toString(),
-				undefined,
+				{ signal: controller.signal },
 				tokenStore,
 			);
-			const body = yield* Effect.tryPromise({
+			return yield* Effect.tryPromise({
 				try: () => parseDriveJson<GoogleDriveListResponse>(response),
 				catch: (cause) => new Storage.StorageError({ cause }),
 			});
-			for (const folder of body.files ?? []) {
-				if (!folder.id || !folder.name) continue;
-				folders.push({
-					id: folder.id,
-					name: folder.name,
-					driveId: folder.driveId ?? null,
-					driveName: null,
-				});
+		});
+		const firstPage = yield* readPage;
+		const remaining = Effect.gen(function* () {
+			let body = firstPage;
+			for (let page = 0; page < MAX_DRIVE_FOLDER_PAGES; page += 1) {
+				for (const folder of body.files ?? []) {
+					if (!folder.id || !folder.name || seenFolderIds.has(folder.id))
+						continue;
+					seenFolderIds.add(folder.id);
+					folders.push({
+						id: folder.id,
+						name: folder.name,
+						driveId: folder.driveId ?? null,
+						driveName: null,
+					});
+				}
+				const nextPageToken = body.nextPageToken;
+				if (!nextPageToken) return folders;
+				if (seenPageTokens.has(nextPageToken)) {
+					return yield* Effect.fail(
+						new Storage.StorageError({
+							cause: new Error(
+								"Google Drive returned a repeated folder page token",
+							),
+						}),
+					);
+				}
+				if (page + 1 === MAX_DRIVE_FOLDER_PAGES) break;
+				seenPageTokens.add(nextPageToken);
+				url.searchParams.set("pageToken", nextPageToken);
+				body = yield* readPage;
 			}
-			const nextPageToken = body.nextPageToken;
-			if (!nextPageToken) return folders;
-			if (seenPageTokens.has(nextPageToken)) {
-				return yield* Effect.fail(
+			return yield* Effect.fail(
+				new Storage.StorageError({
+					cause: new Error(
+						`Google Drive folder listing exceeded ${MAX_DRIVE_FOLDER_PAGES} pages`,
+					),
+				}),
+			);
+		});
+		return yield* remaining.pipe(
+			Effect.timeoutFail({
+				duration: "10 seconds",
+				onTimeout: () =>
 					new Storage.StorageError({
-						cause: new Error(
-							"Google Drive returned a repeated folder page token",
-						),
+						cause: new Error("Google Drive folder listing timed out"),
 					}),
-				);
-			}
-			seenPageTokens.add(nextPageToken);
-			url.searchParams.set("pageToken", nextPageToken);
-		}
-		return yield* Effect.fail(
-			new Storage.StorageError({
-				cause: new Error(
-					`Google Drive folder listing exceeded ${MAX_DRIVE_FOLDER_PAGES} pages`,
-				),
+			}),
+			Effect.onInterrupt(() => Effect.sync(() => controller.abort())),
+			Effect.catchAll((error) => {
+				controller.abort();
+				return folders.length ? Effect.succeed(folders) : Effect.fail(error);
 			}),
 		);
 	});

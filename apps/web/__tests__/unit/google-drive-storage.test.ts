@@ -2880,15 +2880,10 @@ describe("Google Drive folder listing", () => {
 		expect(fetchMock).toHaveBeenCalledTimes(1);
 	});
 
-	it("reports a later page failure instead of returning an incomplete folder list", async () => {
-		vi.spyOn(globalThis, "fetch")
-			.mockResolvedValueOnce(
-				jsonResponse({
-					files: [{ id: "folder", name: "Recordings" }],
-					nextPageToken: "next-page",
-				}),
-			)
-			.mockResolvedValueOnce(new Response("Permission lost", { status: 403 }));
+	it("reports a failure on the first page", async () => {
+		vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+			new Response("Permission lost", { status: 403 }),
+		);
 		const error = await Effect.runPromise(
 			listGoogleDriveFolders(makeConfig(), "root", makeTokenStore()).pipe(
 				Effect.flip,
@@ -2897,6 +2892,39 @@ describe("Google Drive folder listing", () => {
 		expect(error.cause).toBeInstanceOf(Error);
 		expect((error.cause as Error).message).toContain("403 Permission lost");
 	});
+
+	it.each(["error", "timeout", "repeated token"])(
+		"keeps folders from earlier pages after a later %s",
+		async (failure) => {
+			vi.useFakeTimers();
+			try {
+				const folder = { id: "folder", name: "Recordings" };
+				const fetchMock = vi
+					.spyOn(globalThis, "fetch")
+					.mockResolvedValueOnce(
+						jsonResponse({ files: [folder], nextPageToken: "next" }),
+					)
+					.mockImplementationOnce(async () => {
+						if (failure === "timeout") return new Promise<Response>(() => {});
+						if (failure === "repeated token")
+							return jsonResponse({ files: [folder], nextPageToken: "next" });
+						return new Response("Permission lost", { status: 403 });
+					});
+				const pending = Effect.runPromise(
+					listGoogleDriveFolders(makeConfig(), "root", makeTokenStore()),
+				);
+				await vi.advanceTimersByTimeAsync(10_001);
+				await expect(pending).resolves.toEqual([
+					{ ...folder, driveId: null, driveName: null },
+				]);
+				expect(fetchMock).toHaveBeenCalledTimes(2);
+				if (failure === "timeout")
+					expect(fetchMock.mock.calls[1]?.[1]?.signal?.aborted).toBe(true);
+			} finally {
+				vi.useRealTimers();
+			}
+		},
+	);
 
 	it("stops when Drive repeats a page token", async () => {
 		const fetchMock = vi
