@@ -50,16 +50,14 @@ async function checkTracks(
 	range: Range,
 	signal: AbortSignal,
 ) {
-	const { EncodedPacketSink } = await import("mediabunny");
 	let index = 0;
 	for (const source of originals) {
 		signal.throwIfAborted();
-		const packets = new EncodedPacketSink(source);
-		if (!(await packets.getFirstPacket({ metadataOnly: true }))) continue;
-		const track = tracks[index++];
-		if (!track) throw new Error(INCOMPLETE);
 		const start = Math.max(range.start, await source.getFirstTimestamp());
 		const end = Math.min(range.end ?? Infinity, await source.computeDuration());
+		if (start >= end) continue;
+		const track = tracks[index++];
+		if (!track) throw new Error(INCOMPLETE);
 		const first = await track.getFirstTimestamp();
 		const last = await track.computeDuration();
 		if (

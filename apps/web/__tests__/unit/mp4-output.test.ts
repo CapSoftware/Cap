@@ -4,7 +4,6 @@ import {
 	BlobSource,
 	BufferTarget,
 	Conversion,
-	EncodedPacketSink,
 	Input,
 	MP4,
 	Mp4OutputFormat,
@@ -18,7 +17,8 @@ import { checkMp4, createMp4Output } from "@/lib/mp4-output";
 async function checkResult(options: {
 	audio?: boolean;
 	soundOnly?: boolean;
-	emptySound?: boolean;
+	sound?: { start: number; end: number };
+	trimEnd?: number;
 	end?: number;
 	delay?: number;
 }) {
@@ -38,7 +38,7 @@ async function checkResult(options: {
 			input,
 			output,
 			trim: { start: Math.min(await input.getFirstTimestamp(), 0) },
-			audio: { discard: options.audio === false || options.emptySound },
+			audio: { discard: options.audio === false },
 			video: { discard: options.soundOnly },
 			showWarnings: false,
 		});
@@ -58,19 +58,18 @@ async function checkResult(options: {
 		}
 		if (options.soundOnly)
 			vi.spyOn(input, "getVideoTracks").mockResolvedValue([]);
-		if (options.emptySound) {
-			vi.spyOn(input, "getAudioTracks").mockImplementationOnce(async () => {
-				vi.spyOn(
-					EncodedPacketSink.prototype,
-					"getFirstPacket",
-				).mockResolvedValueOnce(null);
-				return [track];
-			});
+		const sound = options.sound;
+		if (sound) {
+			track.getFirstTimestamp = async () => sound.start;
+			track.computeDuration = async () => sound.end;
 		}
 		await checkMp4(
 			input,
 			new Blob([output.target.buffer]),
-			{ start: Math.min(0, await input.getFirstTimestamp()) },
+			{
+				start: Math.min(0, await input.getFirstTimestamp()),
+				end: options.trimEnd,
+			},
 			new AbortController().signal,
 		);
 	} finally {
@@ -94,7 +93,15 @@ it("accepts an audio-only movie", async () => {
 });
 
 it("allows a declared sound track with no packets", async () => {
-	await checkResult({ emptySound: true });
+	await checkResult({ audio: false, sound: { start: 0, end: 0 } });
+});
+
+it("allows sound to be absent if it starts after the cut", async () => {
+	await checkResult({
+		audio: false,
+		sound: { start: 2.01, end: 2.05 },
+		trimEnd: 2,
+	});
 });
 
 it("rejects a short block before the last one", async () => {
