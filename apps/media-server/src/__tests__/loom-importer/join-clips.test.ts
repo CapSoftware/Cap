@@ -394,4 +394,44 @@ describe("joinClips", () => {
 		expect(await joinClips([segments])).toBe(true);
 		expect((starts(segments)[1] ?? 0) - (before[1] ?? 0)).toBeCloseTo(2, 2);
 	});
+
+	test("keeps the last picture of a slow clip that has a piece of its own", async () => {
+		const pieces = await Promise.all(
+			[
+				[0, 6],
+				[6, 1],
+			].map(async ([start = 0, seconds = 0]): Promise<ClipSegment> => {
+				const path = join(root, `one-frame-${start}-v.ts`);
+				run([
+					"ffmpeg",
+					"-v",
+					"error",
+					"-f",
+					"lavfi",
+					"-i",
+					"testsrc2=size=160x120:rate=1",
+					"-t",
+					String(seconds),
+					"-c:v",
+					"libx264",
+					"-bf",
+					"0",
+					"-muxdelay",
+					"0",
+					"-muxpreload",
+					"0",
+					"-output_ts_offset",
+					String(start),
+					"-f",
+					"mpegts",
+					path,
+				]);
+				return { path, seconds, clip: 0, missing: false };
+			}),
+		);
+		const [[next] = []] = await playlists(["zero"], [1]);
+		const segments = [...pieces, next as ClipSegment];
+		expect(await joinClips([segments])).toBe(true);
+		expect(Math.abs((starts(segments)[2] ?? 0) - 7)).toBeLessThan(0.1);
+	});
 });

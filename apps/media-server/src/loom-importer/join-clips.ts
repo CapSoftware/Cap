@@ -152,7 +152,7 @@ async function readSpan(
 	const rest = after(listed, last);
 	const longest = isPicture ? LONGEST_FRAME_TICKS : LONGEST_SOUND_PACKET_TICKS;
 	const held = Math.min(
-		step || (isPicture ? FRAME_TICKS : listedTicks),
+		step || listedTicks,
 		rest > 0 ? Math.max(rest, FRAME_TICKS) : longest,
 	);
 	const short = isPicture ? Math.min(held, LONGEST_FRAME_TICKS) : held;
