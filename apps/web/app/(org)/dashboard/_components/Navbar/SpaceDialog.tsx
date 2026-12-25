@@ -25,6 +25,7 @@ import { useEffect, useId, useRef, useState } from "react";
 import { useForm } from "react-hook-form";
 import { toast } from "sonner";
 import * as z from "zod";
+import { createSpace } from "@/actions/organization/create-space";
 import { updateSpace } from "@/actions/organization/update-space";
 import { FileInput } from "@/components/FileInput";
 import { FontAwesomeIcon } from "@/components/FontAwesomeIcon";
@@ -32,7 +33,6 @@ import { useDashboardContext } from "../../Contexts";
 import type { OrganizationSettings } from "../../dashboard-data";
 import { MemberSelect } from "../../spaces/[spaceId]/components/MemberSelect";
 import { PublicCollectionField } from "../PublicCollectionField";
-import { createSpace } from "./server";
 
 interface SpaceDialogProps {
 	open: boolean;
@@ -135,6 +135,8 @@ const formSchema = z.object({
 		.max(25, "Space name must be at most 25 characters"),
 	members: z.array(z.string()).optional(),
 });
+
+const MAX_ICON_BYTES = 1024 * 1024;
 
 const defaultSettings: OrganizationSettings = {
 	disableComments: false,
@@ -257,18 +259,6 @@ const SpaceForm: React.FC<NewSpaceFormProps> = (props) => {
 	};
 
 	const handleFileChange = (file: File | null) => {
-		if (file) {
-			// Validate file size (1MB = 1024 * 1024 bytes)
-			if (file.size > 1024 * 1024) {
-				toast.error("File size must be less than 1MB");
-				return;
-			}
-			// Validate file type
-			if (!file.type.startsWith("image/")) {
-				toast.error("File must be an image");
-				return;
-			}
-		}
 		setSelectedFile(file);
 	};
 
@@ -410,6 +400,7 @@ const SpaceForm: React.FC<NewSpaceFormProps> = (props) => {
 										name="icon"
 										initialPreviewUrl={space?.iconUrl || null}
 										notDraggingClassName="hover:bg-gray-3"
+										maxFileSizeBytes={MAX_ICON_BYTES}
 										onChange={handleFileChange}
 										disabled={isUploading}
 										isLoading={isUploading}
