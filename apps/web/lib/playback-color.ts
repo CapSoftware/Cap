@@ -49,7 +49,9 @@ function isSdr(space: VideoColorSpaceInit) {
 }
 
 export async function applyPlaybackColor(
-	track: Pick<InputVideoTrack, "getColorSpace" | "getDecoderConfig">,
+	track: Pick<InputVideoTrack, "getColorSpace" | "getDecoderConfig"> & {
+		input: { getVideoTracks(): Promise<readonly unknown[]> };
+	},
 	file: Blob,
 	signal: AbortSignal,
 ) {
@@ -57,6 +59,8 @@ export async function applyPlaybackColor(
 	const declared = await track.getColorSpace();
 	signal.throwIfAborted();
 	if (Object.values(declared).some((value) => value != null)) return;
+	if ((await track.input.getVideoTracks()).length !== 1) return;
+	signal.throwIfAborted();
 	const space = await playbackColor(file, signal).catch(() => undefined);
 	signal.throwIfAborted();
 	if (!space || !isSdr(space) || space.fullRange == null) return;

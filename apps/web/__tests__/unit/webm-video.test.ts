@@ -15,7 +15,7 @@ const decoded = {
 } as const;
 const file = new Blob(["mp4"]);
 
-function makeTrack() {
+function makeTrack(count = 1) {
 	const config: VideoDecoderConfig = {
 		codec: "avc1.64001f",
 		codedWidth: 720,
@@ -25,6 +25,7 @@ function makeTrack() {
 		description: new Uint8Array([1, 2]),
 	};
 	const track = {
+		input: { getVideoTracks: async () => Array.from({ length: count }) },
 		getColorSpace: async () => ({}),
 		getDecoderConfig: async (): Promise<VideoDecoderConfig | null> => config,
 	};
@@ -93,6 +94,27 @@ describe("WebM playback color", () => {
 			expect(create).not.toHaveBeenCalled();
 		},
 	);
+
+	it("does not probe a file with two video tracks", async () => {
+		const create = vi.spyOn(URL, "createObjectURL");
+		const { track } = makeTrack(2);
+		const original = track.getDecoderConfig;
+		const element = vi.fn(() => ({ removeAttribute: vi.fn(), load: vi.fn() }));
+		vi.stubGlobal("document", { createElement: element });
+		vi.stubGlobal("VideoFrame", class {});
+		await applyPlaybackColor(track, file, new AbortController().signal);
+		expect(element).not.toHaveBeenCalled();
+		expect(create).not.toHaveBeenCalled();
+		expect(track.getDecoderConfig).toBe(original);
+	});
+
+	it("probes a file with one untagged video track", async () => {
+		const { result, video, released } = await probe();
+		expect(URL.createObjectURL).toHaveBeenCalledExactlyOnceWith(file);
+		video.onloadeddata?.();
+		await result;
+		released();
+	});
 
 	it("sets the playback space on this decoder before any geometry change", async () => {
 		const { video, close, result, released, track, config } = await probe();

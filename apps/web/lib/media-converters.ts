@@ -197,6 +197,10 @@ async function convertMp4(
 		signal.throwIfAborted();
 		const trim = await getMp4Trim(file, input, signal);
 		signal.throwIfAborted();
+		if (trim && target !== "webm") {
+			const track = await input.getPrimaryVideoTrack();
+			if (track) await applyPlaybackColor(track, file, signal);
+		}
 		const start = trim ? 0 : Math.min(await input.getFirstTimestamp(), 0);
 		signal.throwIfAborted();
 		const range = trim ?? { start };

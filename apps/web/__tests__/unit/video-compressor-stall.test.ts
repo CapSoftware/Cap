@@ -10,6 +10,7 @@ const encoder = vi.hoisted(() => ({
 	execute: vi.fn<() => Promise<void>>(),
 	cancel: vi.fn<() => Promise<void>>(),
 	dispose: vi.fn(),
+	getColorSpace: vi.fn(async () => ({ matrix: "bt709" })),
 	onProgress: undefined as ((progress: number) => void) | undefined,
 	outputState: "started",
 	isValid: true,
@@ -33,6 +34,7 @@ vi.mock("mediabunny", () => ({
 	Input: class {
 		getPrimaryVideoTrack = async () => ({
 			displayWidth: 1920,
+			getColorSpace: encoder.getColorSpace,
 			displayHeight: 1080,
 			computePacketStats: async () => ({ averagePacketRate: 30 }),
 		});
@@ -84,6 +86,7 @@ beforeEach(async () => {
 		return finish.promise;
 	});
 	encoder.dispose.mockClear();
+	encoder.getColorSpace.mockClear();
 	encoder.onProgress = undefined;
 	encoder.outputState = "started";
 	container = document.createElement("div");
@@ -121,6 +124,14 @@ afterEach(() => {
 	vi.restoreAllMocks();
 	vi.unstubAllGlobals();
 });
+it("reads the track colour before compression begins", async () => {
+	expect(encoder.getColorSpace).toHaveBeenCalledOnce();
+	expect(encoder.getColorSpace).toHaveBeenCalledBefore(encoder.execute);
+	await act(async () => {
+		finish.resolve();
+	});
+});
+
 it("releases a stalled conversion even if cancellation never resolves, then allows reset", async () => {
 	act(() => encoder.onProgress?.(0.08));
 	await vi.advanceTimersByTimeAsync(20_000);
