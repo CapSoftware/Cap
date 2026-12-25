@@ -42,6 +42,18 @@ fn total_memory_bytes() -> Option<u64> {
 }
 
 const STREAM_TIME_BASE: i32 = 90_000;
+// QuickTime may refuse a faster timescale (FFmpeg's movenc warns above it).
+const MAX_STREAM_TIME_BASE: i32 = 100_000;
+
+/// Ticks a second that give every frame the same whole length: 90 kHz where it
+/// divides evenly, else the largest multiple of the rate QuickTime accepts.
+fn stream_time_base(frame_rate: ffmpeg::Rational) -> i32 {
+    let rate = frame_rate.numerator();
+    if !(1..=MAX_STREAM_TIME_BASE).contains(&rate) || STREAM_TIME_BASE % rate == 0 {
+        return STREAM_TIME_BASE;
+    }
+    MAX_STREAM_TIME_BASE / rate * rate
+}
 
 pub struct ProResEncoderBuilder {
     input_config: VideoInfo,
@@ -179,7 +191,7 @@ impl ProResEncoderBuilder {
         // per frame at common frame rates, where the input's microsecond time
         // base gives 33333/33334-tick frames at 30 fps and exceeds the 100000
         // QuickTime expects.
-        output_stream.set_time_base((1, STREAM_TIME_BASE));
+        output_stream.set_time_base((1, stream_time_base(input_config.frame_rate)));
         output_stream.set_rate(input_config.frame_rate);
         output_stream.set_parameters(&encoder);
 
@@ -276,7 +288,7 @@ mod frame_thread_tests {
     use cap_media_info::{RawVideoFormat, VideoInfo};
     use ffmpeg::{format, frame};
 
-    use super::{ProResEncoder, QueueFrameError, frame_thread_count};
+    use super::{ProResEncoder, QueueFrameError, frame_thread_count, stream_time_base};
 
     fn decode_prores_active_planes(path: &std::path::Path) -> Vec<Vec<u8>> {
         let mut input = format::input(path).unwrap();
@@ -369,7 +381,7 @@ mod frame_thread_tests {
     #[test]
     fn prores_frames_at_whole_fps_get_equal_durations_in_a_quicktime_timescale() {
         ffmpeg::init().unwrap();
-        for fps in [24, 25, 30, 60] {
+        for fps in [24, 25, 30, 32, 60, 64, 144, 160] {
             let dir = tempfile::tempdir().unwrap();
             let path = dir.path().join("even.mov");
             let mut output = format::output(&path).unwrap();
@@ -418,6 +430,21 @@ mod frame_thread_tests {
                     time_base.denominator()
                 );
             }
+        }
+    }
+
+    #[test]
+    fn stream_time_base_stays_at_90_khz_unless_the_rate_does_not_divide_it() {
+        for (fps, expected) in [
+            (24, 90_000),
+            (30, 90_000),
+            (60, 90_000),
+            (32, 100_000),
+            (64, 99_968),
+            (0, 90_000),
+            (i32::MAX, 90_000),
+        ] {
+            assert_eq!(stream_time_base((fps, 1).into()), expected, "{fps} fps");
         }
     }
 
