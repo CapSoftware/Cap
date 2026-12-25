@@ -127,6 +127,14 @@ async function checkFirewallRateLimit(
 			request,
 			...(key ? { rateLimitKey: key } : {}),
 		});
+		console.info(
+			"sample-runtime",
+			Reflect.get(process.env, "VERCEL") === "1" ? "VERCEL=1" : "unset-or-other",
+			result.error || typeof result.rateLimited !== "boolean"
+				? "unconfirmed"
+				: "shared",
+			result.rateLimited ? "limited" : "allowed",
+		);
 		return result.error === "not-found" ? undefined : result.rateLimited;
 	} catch (error) {
 		console.warn(`Rate limit check failed for "${ruleId}":`, error);
