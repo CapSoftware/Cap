@@ -755,3 +755,14 @@ fn url_paste_replaces_code_selection_ending_at_next_paragraph_start() {
         check(&editor).unwrap();
     }
 }
+
+#[test]
+fn url_paste_over_a_paragraph_break_still_joins_the_paragraphs() {
+    for paste in [Editor::paste_plain, Editor::paste_markdown] {
+        let mut editor = editor("one\n\ntwo");
+        select(&mut editor, (0, 3), (1, 0));
+        paste(&mut editor, "https://cap.so");
+        assert_eq!(texts(&editor), ["onehttps://cap.sotwo"]);
+        check(&editor).unwrap();
+    }
+}

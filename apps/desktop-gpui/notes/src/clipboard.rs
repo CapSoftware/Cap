@@ -147,14 +147,19 @@ impl Editor {
         if start != end
             && let Some(url) = single_url(text)
         {
-            if self
-                .selected_ranges()
+            let ranges = self.selected_ranges();
+            if ranges
                 .iter()
                 .any(|(block, range)| !range.is_empty() && self.block(*block).kind.takes_marks())
             {
                 return self.set_link(Some(url.to_string()));
             }
-            if end.block > start.block && end.offset == 0 {
+            if end.block > start.block
+                && end.offset == 0
+                && ranges.iter().any(|(block, range)| {
+                    !range.is_empty() && !self.block(*block).kind.takes_marks()
+                })
+            {
                 let previous = end.block - 1;
                 end = Pos::new(previous, self.block(previous).len());
             }
