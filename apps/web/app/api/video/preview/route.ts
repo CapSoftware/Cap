@@ -1,3 +1,4 @@
+import { buildEnv } from "@cap/env";
 import { provideOptionalAuth, Storage, Videos } from "@cap/web-backend";
 import { Video } from "@cap/web-domain";
 import { Effect, Option } from "effect";
@@ -17,6 +18,14 @@ function getPreviewGifKey(ownerId: string, videoId: string) {
 function getFallbackResponse(request: NextRequest, videoId: string) {
 	if (request.nextUrl.searchParams.get("fallback") !== "og") {
 		return new NextResponse(null, { status: 404 });
+	}
+
+	if (buildEnv.NEXT_PUBLIC_IS_CAP === "true") {
+		const fallbackUrl = new URL("/api/video/og", request.url);
+		fallbackUrl.searchParams.set("videoId", videoId);
+		const response = NextResponse.redirect(fallbackUrl, 302);
+		response.headers.set("Cache-Control", "private, no-store, max-age=0");
+		return response;
 	}
 
 	// Relative on purpose: behind a proxy `request.url` carries the server's
