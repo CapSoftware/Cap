@@ -242,7 +242,7 @@ export function useVoiceRecorder(options: {
 			cleanupStreams();
 			clearTimer();
 			resetTimer();
-			updatePhase("denied");
+			updatePhase("error");
 			return;
 		}
 		startTimer();
@@ -343,7 +343,7 @@ export function useVoiceRecorder(options: {
 			cleanupStreams();
 			clearTimer();
 			resetTimer();
-			updatePhase("denied");
+			updatePhase("error");
 			return;
 		}
 		startTimer();
@@ -411,6 +411,8 @@ export function useVoiceRecorder(options: {
 		if (phaseRef.current !== "recording" && phaseRef.current !== "paused")
 			return;
 		const runId = runIdRef.current;
+		// A microphone switch still waiting for its stream must not outlive the take.
+		micRunRef.current += 1;
 		// Pause accounting folds any open pause in, so this is active time only.
 		const recordedMs = syncDurationFromClock();
 		const mime =

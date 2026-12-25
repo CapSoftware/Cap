@@ -232,7 +232,7 @@ it.each(["start", "restart"])(
 			if (operation === "start") await recorder.start();
 			else recorder.restart();
 		});
-		expect(recorder.phase).toBe("denied");
+		expect(recorder.phase).toBe("error");
 		expect(stream.track.stop).toHaveBeenCalled();
 		expect(activeMixer.close).toHaveBeenCalled();
 		expect(onFinish).not.toHaveBeenCalled();

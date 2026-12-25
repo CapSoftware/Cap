@@ -71,11 +71,11 @@ describe("Mac download architecture", () => {
 			expect(href()).toBe("/download/apple-silicon");
 		},
 	);
-	it("keeps the safe default when the hint is empty and WebGL is unavailable", async () => {
+	it("offers the app that runs on every Mac when the hint is empty and WebGL is unavailable", async () => {
 		navigatorInfo(mac, async () => ({ architecture: "" }));
 		renderer(null);
 		await render();
-		expect(href()).toBe("/download/apple-silicon");
+		expect(href()).toBe("/download/apple-intel");
 	});
 	it("uses WebGL to identify Intel when the hint is unknown", async () => {
 		navigatorInfo(mac, async () => ({ architecture: "" }));

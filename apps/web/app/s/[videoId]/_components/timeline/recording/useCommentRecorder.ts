@@ -197,6 +197,8 @@ export function useCommentRecorder(options: {
 	const stop = useCallback(async () => {
 		if (phaseRef.current !== "recording" && phaseRef.current !== "paused")
 			return;
+		// A microphone switch still waiting for its stream must not outlive the take.
+		micRunRef.current += 1;
 		// The timer's pause accounting rolls any open pause into the sync, so a
 		// stop from "paused" reports only the actively recorded time.
 		const recordedMs = syncDurationFromClock();

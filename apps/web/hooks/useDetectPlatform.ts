@@ -86,6 +86,7 @@ export const useDetectPlatform = (): PlatformInfo => {
 					};
 				}
 			).userAgentData;
+			let unknownHint = false;
 			if (userAgentData?.getHighEntropyValues) {
 				try {
 					const uaData = await userAgentData.getHighEntropyValues([
@@ -106,6 +107,7 @@ export const useDetectPlatform = (): PlatformInfo => {
 						setIsIntel(true);
 						return;
 					}
+					unknownHint = true;
 				} catch {}
 			}
 
@@ -115,7 +117,9 @@ export const useDetectPlatform = (): PlatformInfo => {
 				return;
 			}
 
-			if (isMounted) setIsIntel(false);
+			// The browser hides both the chip and the GPU. The Intel app runs on
+			// every Mac, the Apple Silicon one does not.
+			if (isMounted) setIsIntel(unknownHint);
 		};
 		detect();
 		return () => {
