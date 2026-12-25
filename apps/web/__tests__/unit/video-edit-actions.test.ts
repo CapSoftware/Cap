@@ -139,7 +139,7 @@ beforeEach(() => {
 			{
 				bucketName: "bucket",
 				headObject: mocks.head,
-				copyObjectForRecording: mocks.copy,
+				copyObject: mocks.copy,
 				getInternalSignedObjectUrl: () =>
 					Effect.succeed("https://storage.test/original.mp4"),
 			},

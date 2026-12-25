@@ -63,7 +63,7 @@ vi.mock("@cap/web-backend", () => ({
 				{
 					bucketName: "cap-bucket",
 					headObject: headObjectMock,
-					copyObjectForRecording: copyObjectMock,
+					copyObject: copyObjectMock,
 				},
 			]),
 	},
