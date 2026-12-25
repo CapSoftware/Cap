@@ -40,6 +40,7 @@ export async function POST(request: NextRequest) {
 	try {
 		const [opened] = await db()
 			.select({
+				id: organizationInvites.id,
 				organizationId: organizationInvites.organizationId,
 				invitedEmail: organizationInvites.invitedEmail,
 			})
@@ -66,10 +67,9 @@ export async function POST(request: NextRequest) {
 					invitedEmail.toLowerCase() === opened.invitedEmail.toLowerCase(),
 			)
 			.map(({ id }) => id);
-		if (!inviteIds.includes(inviteId)) throw new Error("INVITE_NOT_FOUND");
+		if (!inviteIds.includes(opened.id)) throw new Error("INVITE_NOT_FOUND");
 
 		await db().transaction(async (tx) => {
-			// Every open invite of this person to this organization ends with this one.
 			const openInvites = (
 				await tx
 					.select()
@@ -77,7 +77,7 @@ export async function POST(request: NextRequest) {
 					.where(inArray(organizationInvites.id, inviteIds))
 					.for("update")
 			).filter(({ status }) => status === "pending");
-			const invite = openInvites.find(({ id }) => id === inviteId);
+			const invite = openInvites.find(({ id }) => id === opened.id);
 
 			if (!invite) {
 				throw new Error("INVITE_NOT_FOUND");

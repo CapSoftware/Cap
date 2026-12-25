@@ -251,7 +251,7 @@ describe.runIf(Boolean(databaseUrl))(
 
 			expect(await answer(accept, personId, somebodyElse)).toBe(403);
 			expect(await inviteExists(accepted)).toBe(true);
-			expect(await answer(accept, personId, accepted)).toBe(200);
+			expect(await answer(accept, personId, accepted.toUpperCase())).toBe(200);
 
 			expect(await inviteExists(accepted)).toBe(false);
 			expect(await inviteExists(elsewhere)).toBe(true);
