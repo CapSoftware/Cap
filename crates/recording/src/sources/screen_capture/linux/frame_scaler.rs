@@ -810,10 +810,10 @@ mod tests {
     #[test]
     fn non_matching_ratio_matches_bilinear_bytes() {
         ffmpeg::init().expect("FFmpeg initializes");
-        let frame = painted(Pixel::BGRZ, 18, 12, Some(3), |x, y| {
+        let frame = painted(Pixel::BGRZ, 20, 10, Some(3), |x, y| {
             [(x * 19) as u8, (y * 17) as u8, ((x + y) % 2) as u8 * 255, 0]
         });
-        let output = VideoInfo::from_raw_ffmpeg(Pixel::BGRZ, 12, 8, 60);
+        let output = VideoInfo::from_raw_ffmpeg(Pixel::BGRZ, 16, 8, 60);
         let scaled = scale_twice(&frame, output);
         assert_eq!(scaled.format(), Pixel::BGRZ);
         assert_eq!(scaled.pts(), Some(3));
