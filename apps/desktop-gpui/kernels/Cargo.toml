@@ -59,7 +59,3 @@ harness = false
 [[bench]]
 name = "screenshot_blur"
 harness = false
-
-[[bench]]
-name = "screenshot_bounds_crop"
-harness = false
