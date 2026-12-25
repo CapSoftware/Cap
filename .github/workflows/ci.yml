@@ -260,11 +260,15 @@ jobs:
         shell: bash
         run: cargo test --locked -p cap-utils -p cap-cli-install --lib
 
+      - name: Run Clippy
+        run: cargo clippy --workspace --all-features --locked -- -D warnings
+
       # The ONNX Runtime setup.js prepares must load through ort's C API and
       # run a real inference on every platform Cap ships. On macOS setup.js
       # also strips the dylib's local symbols, so check the API still resolves.
       # It runs here and in the Linux tests because their caches hold its crates.
       - name: Test the prepared ONNX Runtime
+        if: ${{ !cancelled() }}
         shell: bash
         run: |
           set -euo pipefail
@@ -272,9 +276,6 @@ jobs:
             nm -gU target/native-deps/onnxruntime/lib/libonnxruntime.dylib | grep -q OrtGetApiBase
           fi
           cargo test --locked -p cap-camera-effects --lib segmentation::tests::inference_runs_from_a_caller_with_a_tiny_stack -- --ignored --exact
-
-      - name: Run Clippy
-        run: cargo clippy --workspace --all-features --locked -- -D warnings
 
   rust-tests:
     name: Rust tests (Linux)
@@ -307,9 +308,6 @@ jobs:
       - name: Run setup
         run: node scripts/setup.js
 
-      - name: Test the prepared ONNX Runtime
-        run: cargo test --locked -p cap-camera-effects --lib segmentation::tests::inference_runs_from_a_caller_with_a_tiny_stack -- --ignored --exact
-
       - name: Test desktop regressions
         run: |
           cargo test --locked -p cap-utils -p cap-cli-install --lib
@@ -335,6 +333,10 @@ jobs:
       - name: Test recording integration targets
         if: ${{ !cancelled() }}
         run: cargo test --locked -p cap-recording --features test-utils --test oop_muxer --test recovery --test segmented_pipeline --test synthetic_recording -- --test-threads=1
+
+      - name: Test the prepared ONNX Runtime
+        if: ${{ !cancelled() }}
+        run: cargo test --locked -p cap-camera-effects --lib segmentation::tests::inference_runs_from_a_caller_with_a_tiny_stack -- --ignored --exact
 
   build-gpui:
     name: Build GPUI Desktop
@@ -421,14 +423,18 @@ jobs:
           elif [[ "$RUNNER_OS" == "Linux" ]]; then
             export LD_LIBRARY_PATH="$GITHUB_WORKSPACE/target/native-deps/lib:$GITHUB_WORKSPACE/target/debug:$GITHUB_WORKSPACE/target/${{ matrix.settings.target }}/debug${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
           fi
-          suite=(cargo +1.95.0 test --manifest-path apps/desktop-gpui/Cargo.toml --locked --target ${{ matrix.settings.target }} --tests -p cap-desktop-gpui)
-          for crate in kernels:cap-gpui-kernels glass:cap-glass i18n-build:cap-i18n-build notes:cap-notes calendar:cap-calendar             meetings:cap-meetings meeting-platform:cap-meeting-platform notes-ui:cap-notes-ui diarize:cap-diarize; do
-            suite+=(-p "${crate#*:}")
+          workspace=(--manifest-path apps/desktop-gpui/Cargo.toml --locked --target ${{ matrix.settings.target }} -p cap-desktop-gpui)
+          examples=()
+          for crate in kernels:cap-gpui-kernels glass:cap-glass i18n-build:cap-i18n-build notes:cap-notes calendar:cap-calendar \
+            meetings:cap-meetings meeting-platform:cap-meeting-platform notes-ui:cap-notes-ui diarize:cap-diarize; do
+            workspace+=(-p "${crate#*:}")
             for example in "apps/desktop-gpui/${crate%%:*}"/examples/*.rs; do
-              [[ ! -f "$example" ]] || suite+=(--example "$(basename "$example" .rs)")
+              [[ ! -f "$example" ]] || examples+=(--example "$(basename "$example" .rs)")
             done
           done
+          suite=(cargo +1.95.0 test "${workspace[@]}" --tests)
           "${suite[@]}" --no-run
+          cargo +1.95.0 build "${workspace[@]}" "${examples[@]}"
           if [[ "$RUNNER_OS" == "Linux" ]]; then
             suite=(xvfb-run -a --server-args="-screen 0 1920x1080x24 -noreset" "${suite[@]}")
           fi
