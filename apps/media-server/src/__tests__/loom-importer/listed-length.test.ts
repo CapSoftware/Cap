@@ -78,6 +78,7 @@ describe("keepListedLength", () => {
 			[10, 2],
 			[10, 9],
 			[19, 2],
+			[1, 4],
 		] as const)
 			make("a", start, seconds);
 		make("v", 1, 2);
@@ -97,7 +98,7 @@ describe("keepListedLength", () => {
 		] as const) {
 			const list = await segments(kind, [...parts]);
 			const before = await Promise.all(list.map(({ path }) => readFile(path)));
-			expect(await keepListedLength(list, signal)).toEqual({
+			expect(await keepListedLength(list, signal)).toMatchObject({
 				shortened: 0,
 				checked: true,
 			});
@@ -141,27 +142,95 @@ describe("keepListedLength", () => {
 		expect(third.at(-1)).toBeLessThan(7.2);
 	});
 
-	test("counts a missing segment when it moves the ones after it", async () => {
+	test("does not guess where a segment after a missing one belongs", async () => {
 		const list = await segments("a", [
 			[1, 9],
 			[10, 9],
 			[19, 2],
 		]);
 		if (list[1]) list[1].missing = true;
-		expect((await keepListedLength(list, signal)).shortened).toBe(1);
-		expect(
-			Math.abs((times(list[2]?.path ?? "", "a")[0] ?? 0) - 5),
-		).toBeLessThan(0.05);
+		expect(keepListedLength(list, signal)).rejects.toThrow(
+			"kept to its length",
+		);
 	});
 
-	test("keeps sound and picture that share a segment to its length", async () => {
-		const list = await segments("av", [[1, 9]]);
+	test("does not close a gap that was there before", async () => {
+		const list = await segments("a", [
+			[1, 4],
+			[10, 2],
+		]);
 		expect((await keepListedLength(list, signal)).shortened).toBe(1);
-		for (const stream of ["a", "v"] as const) {
-			const kept = times(list[0]?.path ?? "", stream);
-			expect(kept.length).toBeGreaterThan(50);
-			expect(kept.at(-1)).toBeLessThan(3.2);
-		}
+		expect(times(list[0]?.path ?? "", "a").at(-1)).toBeLessThan(3.2);
+		expect(times(list[1]?.path ?? "", "a")[0]).toBeCloseTo(10, 1);
+	});
+
+	test("sees sound that sits in a single packet", async () => {
+		const path = join(root, "one-packet.ts");
+		run([
+			"ffmpeg",
+			"-v",
+			"error",
+			"-y",
+			"-i",
+			join(root, "a-1-4.ts"),
+			"-c",
+			"copy",
+			"-muxdelay",
+			"12",
+			"-pes_payload_size",
+			"60000",
+			"-f",
+			"mpegts",
+			path,
+		]);
+		const whole = times(path, "a");
+		const list = [{ path, seconds: 0.06, clip: 0, missing: false }];
+		expect((await keepListedLength(list, signal)).shortened).toBe(1);
+		const kept = times(path, "a");
+		expect(kept).toEqual(whole.slice(0, kept.length));
+		expect((kept.at(-1) ?? 0) - (kept[0] ?? 0)).toBeLessThan(0.1);
+	});
+
+	test("sees a picture that starts far before the end of the file", async () => {
+		const path = join(root, "late-picture.ts");
+		run([
+			"ffmpeg",
+			"-v",
+			"error",
+			"-y",
+			"-f",
+			"lavfi",
+			"-i",
+			"testsrc2=size=1920x1080:rate=10,noise=alls=100:allf=t,select='lt(t,2)+gte(t,5)'",
+			"-frames:v",
+			"21",
+			"-fps_mode",
+			"vfr",
+			"-c:v",
+			"libx264",
+			"-preset",
+			"ultrafast",
+			"-g",
+			"1",
+			"-qp",
+			"1",
+			"-f",
+			"mpegts",
+			path,
+		]);
+		const list = [{ path, seconds: 2, clip: 0, missing: false }];
+		expect((await keepListedLength(list, signal)).shortened).toBe(1);
+		expect(times(path, "v")).toHaveLength(20);
+	});
+
+	test("leaves segments with more than one track to the check of the file", async () => {
+		const list = await segments("av", [[1, 9]]);
+		const before = await readFile(list[0]?.path ?? "");
+		expect(await keepListedLength(list, signal)).toMatchObject({
+			shortened: 0,
+			checked: false,
+		});
+		expect((await readFile(list[0]?.path ?? "")).equals(before)).toBe(true);
 	});
 
 	test("joins clips after a long segment was kept to its length", async () => {
@@ -187,7 +256,7 @@ describe("keepListedLength", () => {
 		const list = await segments("a", [[1, 2]]);
 		const before = await readFile(list[0]?.path ?? "");
 		if (list[0]) list[0].seconds = 0;
-		expect(await keepListedLength(list, signal)).toEqual({
+		expect(await keepListedLength(list, signal)).toMatchObject({
 			shortened: 0,
 			checked: false,
 		});
@@ -197,7 +266,7 @@ describe("keepListedLength", () => {
 	test("says when a segment cannot be compared with its length", async () => {
 		const list = await segments("a", [[1, 2]]);
 		await Bun.write(list[0]?.path ?? "", "not a transport stream");
-		expect(await keepListedLength(list, signal)).toEqual({
+		expect(await keepListedLength(list, signal)).toMatchObject({
 			shortened: 0,
 			checked: false,
 		});

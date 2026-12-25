@@ -19,6 +19,7 @@ import {
 	type ImportRequest,
 	runLoomImport,
 } from "../../loom-importer/job";
+import { buildRemuxArgs, runCommand } from "../../loom-importer/media";
 import { selectHlsTracks } from "../../loom-importer/streaming";
 
 const SIGNATURE = "Policy=signed&Signature=s&Key-Pair-Id=k";
@@ -392,6 +393,30 @@ describe("runLoomImport", () => {
 		ffmpeg(
 			["-i", "single.mp4", "-c", "copy", "-t", "9", "single-even.mp4"],
 			root,
+		);
+		ffmpeg(
+			[
+				"-i",
+				"single.mp4",
+				"-c:v",
+				"libvpx-vp9",
+				"-deadline",
+				"realtime",
+				"-cpu-used",
+				"8",
+				"-c:a",
+				"libopus",
+				"-t",
+				"20",
+				"single-vp9.mp4",
+			],
+			root,
+		);
+		await mkdir(join(root, "hls-one-track"));
+		ffmpeg(["-i", "single.mp4", "-c", "copy", "hls-one-track/both.ts"], root);
+		await writeFile(
+			join(root, "hls-one-track", "both.m3u8"),
+			"#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:9\n#EXTINF:9.0,\nboth.ts\n#EXT-X-ENDLIST\n",
 		);
 		await cp(hls, join(root, "hls-holes"), { recursive: true });
 		await rm(join(root, "hls-holes", "stream2-001.ts"));
@@ -1104,9 +1129,70 @@ describe("runLoomImport", () => {
 		}
 	}, 60_000);
 
+	test("refuses a file that is too long when its segments cannot be compared", async () => {
+		const source = `${base}/media/hls-one-track/both.m3u8?${SIGNATURE}`;
+		for (const expectedDurationSeconds of [undefined, 9]) {
+			const job = await run(
+				request("length-refused", source, { expectedDurationSeconds }),
+			);
+			expect(job?.phase).toBe("error");
+			expect(job?.error).toContain("recording's length");
+		}
+		const job = await run(
+			request("length-fine", source, { expectedDurationSeconds: 30 }),
+		);
+		expect(job?.phase).toBe("complete");
+	}, 60_000);
+
+	test("keeps an original WebM to the length of its picture", async () => {
+		const job = await run(
+			request("length-webm", `${base}/media/single-vp9.mp4?${SIGNATURE}`, {
+				originalUpload: {
+					key: "length-webm/original.webm",
+					upload: { type: "put", url: `${base}/put/length-webm/original.webm` },
+				},
+			}),
+		);
+		expect(job?.phase).toBe("complete");
+		expect(job?.metadata?.duration).toBeGreaterThan(8.9);
+		expect(job?.metadata?.duration).toBeLessThan(9.2);
+	}, 60_000);
+
+	test("does not trust the lengths in playlists it made itself", async () => {
+		const files: number[] = [];
+		for (const expectedDurationSeconds of [undefined, 10]) {
+			const videoId = `length-rebuilt-${expectedDurationSeconds}`;
+			const job = await run(
+				request(
+					videoId,
+					`${base}/media/loom-lost/${LOOM_RESOURCE}/playlist.m3u8?${SIGNATURE}`,
+					{ expectedDurationSeconds },
+				),
+			);
+			expect(job?.phase).toBe("complete");
+			expect(job?.metadata?.duration).toBeCloseTo(10, 0);
+			files.push(uploads.get(`${videoId}/result.mp4`)?.byteLength ?? 0);
+		}
+		expect(files[0]).toBe(files[1] ?? -1);
+	}, 60_000);
+
 	test("changes nothing in an import that has the recording's length", async () => {
+		const packaged = join(root, "packaged.mp4");
+		await runCommand(
+			buildRemuxArgs(
+				[],
+				join(root, "single-even.mp4"),
+				packaged,
+				"mp4",
+				true,
+				"copy",
+			),
+			60_000,
+			new AbortController().signal,
+		);
 		for (const source of ["hls/master.m3u8", "single-even.mp4"]) {
-			const files: Uint8Array[] = [];
+			const files: Uint8Array[] =
+				source === "single-even.mp4" ? [await readFile(packaged)] : [];
 			for (const expectedDurationSeconds of [undefined, 9, 3600]) {
 				const videoId = `same-${source.length}-${expectedDurationSeconds}`;
 				const job = await run(

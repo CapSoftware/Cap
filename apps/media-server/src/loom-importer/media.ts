@@ -75,6 +75,7 @@ interface ProbeStream {
 	nb_read_packets?: string;
 	duration?: string;
 	start_time?: string;
+	tags?: { DURATION?: string };
 	channels?: number;
 	sample_rate?: string;
 	level?: number;
@@ -259,6 +260,11 @@ export async function probeOutput(
 	};
 }
 
+const parseClock = (value: string | undefined) => {
+	const [hours, minutes, seconds] = (value ?? "").split(":").map(Number);
+	return (hours ?? Number.NaN) * 3600 + (minutes ?? 0) * 60 + (seconds ?? 0);
+};
+
 // Where the picture and the longest track of a file end.
 export async function probeEnds(
 	path: string,
@@ -271,7 +277,7 @@ export async function probeEnds(
 				"-v",
 				"error",
 				"-show_entries",
-				"format=duration:stream=codec_type,start_time,duration",
+				"format=duration:stream=codec_type,start_time,duration:stream_tags=DURATION",
 				"-of",
 				"json",
 				path,
@@ -280,8 +286,11 @@ export async function probeEnds(
 			signal,
 		),
 	) as ProbeOutput;
+	// WebM only says where a track ends, in a tag.
 	const endOf = (stream: ProbeStream) =>
-		(Number(stream.start_time) || 0) + Number(stream.duration);
+		stream.duration === undefined
+			? parseClock(stream.tags?.DURATION)
+			: (Number(stream.start_time) || 0) + Number(stream.duration);
 	const streams = output.streams ?? [];
 	const video = streams.find((stream) => stream.codec_type === "video");
 	const picture = video ? endOf(video) : Number.NaN;
@@ -290,6 +299,50 @@ export async function probeEnds(
 		...streams.map(endOf).filter(Number.isFinite),
 	);
 	return { picture: Number.isFinite(picture) ? picture : null, last };
+}
+
+// How long the longest track of a file is without its gaps. A packet that lasts
+// far longer than most is one that stands before a gap.
+export async function probeHeldSeconds(
+	path: string,
+	signal: AbortSignal,
+): Promise<number> {
+	const output = await runCommand(
+		[
+			"ffprobe",
+			"-v",
+			"error",
+			"-show_entries",
+			"packet=stream_index,pts_time",
+			"-of",
+			"csv=p=0",
+			path,
+		],
+		10 * 60_000,
+		signal,
+	);
+	const tracks = new Map<string, number[]>();
+	for (const line of output.split("\n")) {
+		const [track = "", time = ""] = line.split(",");
+		const seconds = Number.parseFloat(time);
+		if (!Number.isFinite(seconds)) continue;
+		const times = tracks.get(track);
+		if (times) times.push(seconds);
+		else tracks.set(track, [seconds]);
+	}
+	let longest = 0;
+	for (const times of tracks.values()) {
+		times.sort((a, b) => a - b);
+		const steps = times
+			.slice(1)
+			.map((time, index) => time - (times[index] ?? 0));
+		const usual = [...steps].sort((a, b) => a - b)[steps.length >> 1] ?? 0;
+		longest = Math.max(
+			longest,
+			steps.reduce((sum, step) => sum + (step > 1 ? usual : step), usual),
+		);
+	}
+	return longest;
 }
 
 export type ImportContainer = "mp4" | "webm";

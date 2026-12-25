@@ -39,6 +39,7 @@ import {
 	PLAYLIST_INPUT_ARGS,
 	probeCodecs,
 	probeEnds,
+	probeHeldSeconds,
 	probeOutput,
 	runCommand,
 } from "./media";
@@ -186,8 +187,9 @@ interface PreparedSource {
 	input: string;
 	inputArgs: string[];
 	skippedSeconds: number;
-	// What the playlists say, for a source that has them.
-	listed: { seconds: number; kept: boolean } | null;
+	// For a source with playlists: the length they give, if they do, and how much
+	// the segments hold, if every one was kept to its part of that length.
+	playlists: { listed: number | null; held: number | null } | null;
 }
 
 async function prepareSource(
@@ -219,7 +221,7 @@ async function prepareSource(
 			input: sourcePath,
 			inputArgs: [],
 			skippedSeconds: 0,
-			listed: null,
+			playlists: null,
 		};
 	}
 	const manifestDir = join(workDir, "manifest");
@@ -227,6 +229,7 @@ async function prepareSource(
 	await mkdir(manifestDir);
 	await mkdir(segmentDir);
 	let master: string;
+	let listedDurationsKnown = true;
 	try {
 		master = await materializeStreamingInput(
 			request.videoUrl,
@@ -246,6 +249,7 @@ async function prepareSource(
 			: null;
 		if (!rebuilt) throw error;
 		master = rebuilt;
+		listedDurationsKnown = false;
 	}
 	if (!master.endsWith(".m3u8"))
 		throw new UnsupportedStreamError("This Loom DASH layout is not supported");
@@ -259,6 +263,7 @@ async function prepareSource(
 		priority: request.importPriority === "customer",
 		maxBytes,
 		expectedDurationSeconds: request.expectedDurationSeconds,
+		listedDurationsKnown,
 		onProgress: (progress) => {
 			if (
 				progress.completedSegments % 50 === 0 ||
@@ -283,45 +288,69 @@ async function prepareSource(
 		input: prefetched.masterPath,
 		inputArgs: PLAYLIST_INPUT_ARGS(await getFfmpegHlsCapabilities()),
 		skippedSeconds: prefetched.skippedSeconds,
-		listed: {
-			seconds: prefetched.listedSeconds,
-			kept: prefetched.listedLengthKept,
+		playlists: {
+			listed: prefetched.listedSeconds,
+			held: prefetched.heldSeconds,
 		},
 	};
 }
 
-// Keeps a packaged import to the length of the recording: the one Loom reports,
-// else the one its playlists give, else the picture's. The reported length is in
-// whole seconds, so it can be off by up to half a second.
+// Where a recording ends: at the length its playlists give or Loom reports,
+// whichever is later, unless the playlists are far off. The reported one is in
+// whole seconds. Segments that were each kept to their listed length can overlap
+// a little, which adds up. Without any length, a single file ends with its
+// picture.
+function recordingEnd(
+	reported: number | undefined,
+	playlists: PreparedSource["playlists"],
+	picture: number | null,
+): number | null {
+	const listed = playlists?.listed ?? null;
+	const held = playlists?.held ?? 0;
+	if (reported === undefined)
+		return playlists ? listed && Math.max(listed, held) : picture;
+	return listed !== null && listed <= reported + 1
+		? Math.max(listed, held, reported)
+		: reported + 0.5;
+}
+
+// Keeps a packaged import to the length of the recording. A file that only has a
+// gap in it is left alone. One whose segments could not be compared with their
+// playlist is refused, because the part that is too long can be anywhere in it.
 async function keepRecordingLength(
 	job: Job,
 	request: ImportRequest,
-	source: PreparedSource,
+	{ playlists }: PreparedSource,
 	container: ImportContainer,
 	path: string,
 	workDir: string,
 	settings: ImporterSettings,
 	signal: AbortSignal,
 ): Promise<string> {
-	const { listed } = source;
 	const ends = await probeEnds(path, signal);
-	const limit =
-		request.expectedDurationSeconds === undefined
-			? (listed?.seconds ?? ends.picture)
-			: request.expectedDurationSeconds + 0.5;
-	const length = listed?.kept ? listed.seconds : ends.last;
-	if (!limit || length <= limit + LENGTH_TOLERANCE_SECONDS) return path;
+	const limit = recordingEnd(
+		request.expectedDurationSeconds,
+		playlists,
+		ends.picture,
+	);
+	const longest = (limit ?? 0) + LENGTH_TOLERANCE_SECONDS;
+	if (!limit || ends.last <= longest) return path;
+	if (playlists && (await probeHeldSeconds(path, signal)) <= longest)
+		return path;
+	const label = `[loom-importer] ${job.jobId} video ${request.videoId}:`;
+	if (playlists?.held === null) {
+		console.warn(`${label} longer than the recording`);
+		throw new Error("The import could not be kept to the recording's length");
+	}
 	const kept = join(workDir, `length.${container}`);
 	await runCommand(
 		buildLengthArgs(path, kept, container, limit),
 		settings.remuxTimeoutMs,
 		signal,
 	);
-	if ((await probeEnds(kept, signal)).last > limit + LENGTH_TOLERANCE_SECONDS)
+	if ((await probeEnds(kept, signal)).last > longest)
 		throw new Error("The import could not be kept to the recording's length");
-	console.warn(
-		`[loom-importer] ${job.jobId} video ${request.videoId}: kept the import to ${limit.toFixed(1)} s`,
-	);
+	console.warn(`${label} kept the import to ${limit.toFixed(1)} s`);
 	await rm(path);
 	return kept;
 }
