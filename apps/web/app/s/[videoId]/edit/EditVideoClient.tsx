@@ -1,5 +1,6 @@
 "use client";
 
+import type { VideoEditSpec } from "@cap/database/types";
 import {
 	Button,
 	Dialog,
@@ -27,11 +28,14 @@ import {
 import { useRouter } from "next/navigation";
 import {
 	Fragment,
+	memo,
 	useCallback,
 	useEffect,
+	useLayoutEffect,
 	useMemo,
 	useRef,
 	useState,
+	useSyncExternalStore,
 } from "react";
 import {
 	restoreVideoToOriginal,
@@ -75,6 +79,7 @@ import {
 	type TimelineHistory,
 	trimTimelineClipEdge,
 	undoTimelineHistory,
+	type VideoTimelineSegment,
 	type VideoTimelineState,
 } from "@/lib/video-edits";
 import { navigateWithTransition } from "@/utils/view-transition";
@@ -83,6 +88,11 @@ import { isMediaTimeHeld } from "../_components/media-source-refresh";
 import { VideoDownloadMenu } from "../_components/VideoDownloadMenu";
 import { captureVideoFrameDataUrl } from "../_components/video-frame-thumbnail";
 import { TranscriptSidebar } from "./TranscriptSidebar";
+
+const MemoCapVideoPlayer = memo(CapVideoPlayer);
+const MemoTranscriptSidebar = memo(TranscriptSidebar);
+const useIsomorphicLayoutEffect =
+	typeof window !== "undefined" ? useLayoutEffect : useEffect;
 
 type EditableVideo = {
 	id: Video.VideoId;
@@ -262,6 +272,86 @@ function getTimelineSourceTimeFromClientX(
 	const x = Math.min(Math.max(clientX - rect.left, 0), rect.width);
 	const displayTime = (x / rect.width) * displayDuration;
 	return mapTimelineDisplayTimeToSourceTime(state, displayTime);
+}
+
+function clampPlayhead(time: number, committedState: VideoTimelineState) {
+	return Math.min(
+		Math.max(time, committedState.trimStart),
+		committedState.trimEnd,
+	);
+}
+
+function computeOutputPlayhead(
+	playhead: number,
+	committedState: VideoTimelineState,
+	editSpec: VideoEditSpec,
+) {
+	const time = clampPlayhead(playhead, committedState);
+	const mapped = mapSourceTimeToOutputTime(time, editSpec);
+	if (mapped !== null) return mapped;
+	let cumulative = 0;
+	for (const range of editSpec.keepRanges) {
+		if (time < range.start) return cumulative;
+		if (time <= range.end) return cumulative + (time - range.start);
+		cumulative += range.end - range.start;
+	}
+	return cumulative;
+}
+
+function findActiveSegmentId(
+	time: number,
+	segments: readonly VideoTimelineSegment[],
+) {
+	if (segments.length <= 1) return null;
+	return (
+		segments.find(
+			(segment) => time >= segment.start - 0.001 && time <= segment.end + 0.001,
+		)?.id ?? null
+	);
+}
+
+function createPlayheadClock() {
+	let time = 0;
+	const listeners = new Set<() => void>();
+	return {
+		subscribe(listener: () => void) {
+			listeners.add(listener);
+			return () => listeners.delete(listener);
+		},
+		getTime: () => time,
+		setTime(next: number) {
+			if (time === next) return;
+			time = next;
+			for (const listener of listeners) listener();
+		},
+	};
+}
+
+function PlayheadClock({
+	clock,
+	format,
+}: {
+	clock: ReturnType<typeof createPlayheadClock>;
+	format: (seconds: number) => string;
+}) {
+	const getSnapshot = () => format(clock.getTime());
+	return useSyncExternalStore(clock.subscribe, getSnapshot, getSnapshot);
+}
+
+function scrollPlayheadIntoView(
+	container: HTMLDivElement,
+	playheadX: number,
+	isPlaying: boolean,
+) {
+	const visibleStart = container.scrollLeft;
+	const visibleEnd = visibleStart + container.clientWidth;
+	const padding = 32;
+	if (playheadX < visibleStart + padding || playheadX > visibleEnd - padding) {
+		container.scrollTo({
+			left: Math.max(0, playheadX - container.clientWidth / 2),
+			behavior: isPlaying ? "auto" : "smooth",
+		});
+	}
 }
 
 function HeaderIconButton({
@@ -620,9 +710,6 @@ export function EditVideoClient({
 	const timelineRef = useRef<HTMLDivElement | null>(null);
 	const scrollContainerRef = useRef<HTMLDivElement | null>(null);
 	const playheadOverlayRef = useRef<HTMLDivElement | null>(null);
-	const stateRef = useRef<VideoTimelineState>(
-		createTimelineState(video.duration),
-	);
 	const dragDraftRef = useRef<VideoTimelineState | null>(null);
 	// While trimming a clip edge we scrub the <video> to preview the edge frame
 	// but deliberately leave the timeline cursor where the user paused it.
@@ -632,7 +719,6 @@ export function EditVideoClient({
 	const playheadFrameRef = useRef(0);
 	const pendingVideoSeekRef = useRef<number | null>(null);
 	const videoSeekFrameRef = useRef(0);
-	const zoomRef = useRef(1);
 	const thumbnailCount = useThumbnailCount(timelineRef);
 	const draftStorageKey = useMemo(
 		() => getTimelineDraftKey(video.id),
@@ -648,7 +734,9 @@ export function EditVideoClient({
 	const [hydratedDraftKey, setHydratedDraftKey] = useState<string | null>(null);
 	const [draftState, setDraftState] = useState<VideoTimelineState | null>(null);
 	const [activeHandle, setActiveHandle] = useState<DragHandle | null>(null);
-	const [playhead, setPlayhead] = useState(0);
+	const [playheadClock] = useState(createPlayheadClock);
+	const [activeSegmentId, setActiveSegmentId] = useState<string | null>(null);
+	const activeSegmentIdRef = useRef<string | null>(null);
 	const [isPlaying, setIsPlaying] = useState(false);
 	const [zoom, setZoom] = useState(1);
 	const [isSaving, setIsSaving] = useState(false);
@@ -753,47 +841,88 @@ export function EditVideoClient({
 		trimEndDisplayTime,
 		timelineDisplayDuration,
 	);
-	// Clamp the rendered cursor against the COMMITTED trim bounds, not the live
-	// draft: while dragging a trim edge past the paused cursor, the cursor must
-	// stay put rather than get dragged along with the moving handle.
-	const clampedPlayhead = Math.min(
-		Math.max(playhead, committedState.trimStart),
-		committedState.trimEnd,
-	);
-	const displayPlayhead = mapTimelineSourceTimeToDisplayTime(
-		state,
-		clampedPlayhead,
-	);
 	const isTrimming = activeHandle !== null || draftState !== null;
 	const outputDuration = useMemo(
 		() => getEditSpecOutputDuration(editSpec),
 		[editSpec],
 	);
-	const outputPlayhead = useMemo(() => {
-		const mapped = mapSourceTimeToOutputTime(clampedPlayhead, editSpec);
-		if (mapped !== null) return mapped;
-		let cumulative = 0;
-		for (const range of editSpec.keepRanges) {
-			if (clampedPlayhead < range.start) return cumulative;
-			if (clampedPlayhead <= range.end) {
-				return cumulative + (clampedPlayhead - range.start);
-			}
-			cumulative += range.end - range.start;
+	const stateRef = useRef(state);
+	const committedStateRef = useRef(committedState);
+	const editSpecRef = useRef(editSpec);
+	const visibleSegmentsRef = useRef(visibleSegments);
+	const timelineDisplayDurationRef = useRef(timelineDisplayDuration);
+	const timelineDisplaySplitPointsRef = useRef(timelineDisplaySplitPoints);
+	const zoomRef = useRef(zoom);
+	const isPlayingRef = useRef(isPlaying);
+	const isTrimmingRef = useRef(isTrimming);
+
+	const updatePlayheadOverlay = useCallback((follow = false) => {
+		const container = scrollContainerRef.current;
+		const overlay = playheadOverlayRef.current;
+		if (!container || !overlay) return;
+		const displayTime = mapTimelineSourceTimeToDisplayTime(
+			stateRef.current,
+			clampPlayhead(playheadRef.current, committedStateRef.current),
+		);
+		const duration = timelineDisplayDurationRef.current;
+		const playheadX =
+			duration > 0 ? (displayTime / duration) * container.scrollWidth : 0;
+		if (follow && zoomRef.current > 1 && !isTrimmingRef.current) {
+			scrollPlayheadIntoView(container, playheadX, isPlayingRef.current);
 		}
-		return cumulative;
-	}, [clampedPlayhead, editSpec]);
+		const x = playheadX - container.scrollLeft;
+		overlay.style.transform = `translate3d(${x}px, 0, 0) translateX(-50%)`;
+	}, []);
 
-	useEffect(() => {
+	const refreshPlayhead = useCallback(() => {
+		const time = playheadRef.current;
+		updatePlayheadOverlay(true);
+		playheadClock.setTime(
+			computeOutputPlayhead(
+				time,
+				committedStateRef.current,
+				editSpecRef.current,
+			),
+		);
+		const id = findActiveSegmentId(time, visibleSegmentsRef.current);
+		if (id !== activeSegmentIdRef.current) {
+			activeSegmentIdRef.current = id;
+			setActiveSegmentId(id);
+		}
+	}, [playheadClock, updatePlayheadOverlay]);
+
+	const setPlayhead = useCallback(
+		(time: number) => {
+			if (playheadRef.current === time) return;
+			playheadRef.current = time;
+			refreshPlayhead();
+		},
+		[refreshPlayhead],
+	);
+
+	useIsomorphicLayoutEffect(() => {
 		stateRef.current = state;
-	}, [state]);
-
-	useEffect(() => {
-		playheadRef.current = playhead;
-	}, [playhead]);
-
-	useEffect(() => {
+		committedStateRef.current = committedState;
+		editSpecRef.current = editSpec;
+		visibleSegmentsRef.current = visibleSegments;
+		timelineDisplayDurationRef.current = timelineDisplayDuration;
+		timelineDisplaySplitPointsRef.current = timelineDisplaySplitPoints;
 		zoomRef.current = zoom;
-	}, [zoom]);
+		isPlayingRef.current = isPlaying;
+		isTrimmingRef.current = isTrimming;
+		refreshPlayhead();
+	}, [
+		state,
+		committedState,
+		editSpec,
+		visibleSegments,
+		timelineDisplayDuration,
+		timelineDisplaySplitPoints,
+		zoom,
+		isPlaying,
+		isTrimming,
+		refreshPlayhead,
+	]);
 
 	useEffect(() => {
 		const draftStorage = getTimelineDraftStorage();
@@ -806,7 +935,7 @@ export function EditVideoClient({
 		setHistory(createTimelineHistory(nextState));
 		setPlayhead(nextState.trimStart);
 		setHydratedDraftKey(draftStorageKey);
-	}, [draftStorageKey, initialState, video.duration]);
+	}, [draftStorageKey, initialState, setPlayhead, video.duration]);
 
 	useEffect(() => {
 		if (hydratedDraftKey !== draftStorageKey) return;
@@ -830,27 +959,30 @@ export function EditVideoClient({
 		video.duration,
 	]);
 
-	const setPlayheadOnFrame = useCallback((time: number, immediate = false) => {
-		if (immediate) {
-			if (playheadFrameRef.current !== 0) {
-				cancelAnimationFrame(playheadFrameRef.current);
-				playheadFrameRef.current = 0;
+	const setPlayheadOnFrame = useCallback(
+		(time: number, immediate = false) => {
+			if (immediate) {
+				if (playheadFrameRef.current !== 0) {
+					cancelAnimationFrame(playheadFrameRef.current);
+					playheadFrameRef.current = 0;
+				}
+				pendingPlayheadRef.current = null;
+				setPlayhead(time);
+				return;
 			}
-			pendingPlayheadRef.current = null;
-			setPlayhead(time);
-			return;
-		}
 
-		pendingPlayheadRef.current = time;
-		if (playheadFrameRef.current !== 0) return;
+			pendingPlayheadRef.current = time;
+			if (playheadFrameRef.current !== 0) return;
 
-		playheadFrameRef.current = requestAnimationFrame(() => {
-			playheadFrameRef.current = 0;
-			const nextTime = pendingPlayheadRef.current;
-			pendingPlayheadRef.current = null;
-			if (nextTime !== null) setPlayhead(nextTime);
-		});
-	}, []);
+			playheadFrameRef.current = requestAnimationFrame(() => {
+				playheadFrameRef.current = 0;
+				const nextTime = pendingPlayheadRef.current;
+				pendingPlayheadRef.current = null;
+				if (nextTime !== null) setPlayhead(nextTime);
+			});
+		},
+		[setPlayhead],
+	);
 
 	const setVideoTimeOnFrame = useCallback((time: number, immediate = false) => {
 		const applySeek = () => {
@@ -893,18 +1025,6 @@ export function EditVideoClient({
 		},
 		[],
 	);
-
-	const updatePlayheadOverlay = useCallback(() => {
-		const container = scrollContainerRef.current;
-		const overlay = playheadOverlayRef.current;
-		if (!container || !overlay) return;
-		const fraction =
-			timelineDisplayDuration > 0
-				? displayPlayhead / timelineDisplayDuration
-				: 0;
-		const x = fraction * container.scrollWidth - container.scrollLeft;
-		overlay.style.transform = `translate3d(${x}px, 0, 0) translateX(-50%)`;
-	}, [displayPlayhead, timelineDisplayDuration]);
 
 	const commitState = useCallback((nextState: VideoTimelineState) => {
 		setDraftState(null);
@@ -952,35 +1072,27 @@ export function EditVideoClient({
 		[commitState],
 	);
 
-	const activeSegmentAtPlayhead = useMemo(
-		() =>
-			visibleSegments.find(
-				(segment) =>
-					playhead >= segment.start - 0.001 && playhead <= segment.end + 0.001,
-			),
-		[playhead, visibleSegments],
-	);
-	const canDeleteSegment =
-		activeSegmentAtPlayhead !== undefined && visibleSegmentCount > 1;
+	const canDeleteSegment = activeSegmentId !== null && visibleSegmentCount > 1;
 
 	const handleDelete = useCallback(() => {
-		if (!activeSegmentAtPlayhead) return;
-		if (visibleSegments.length <= 1) return;
-		const withSelection = selectTimelineSegment(
-			stateRef.current,
-			activeSegmentAtPlayhead.id,
+		const id = findActiveSegmentId(
+			playheadRef.current,
+			visibleSegmentsRef.current,
 		);
+		if (id === null) return;
+		const withSelection = selectTimelineSegment(stateRef.current, id);
 		commitState(deleteSelectedTimelineSegment(withSelection));
-	}, [activeSegmentAtPlayhead, commitState, visibleSegments.length]);
+	}, [commitState]);
 
 	const handleBackspace = useCallback(() => {
 		const SPLIT_SNAP = 0.25;
-		const splitAtPlayheadIndex = timelineDisplaySplitPoints.findIndex(
-			(splitPoint) =>
+		const playhead = playheadRef.current;
+		const splitAtPlayheadIndex =
+			timelineDisplaySplitPointsRef.current.findIndex((splitPoint) =>
 				splitPoint.sourceTimes.some(
 					(sourceTime) => Math.abs(sourceTime - playhead) <= SPLIT_SNAP,
 				),
-		);
+			);
 		if (splitAtPlayheadIndex !== -1) {
 			commitState(
 				removeTimelineDisplaySplitPoint(stateRef.current, splitAtPlayheadIndex),
@@ -988,7 +1100,7 @@ export function EditVideoClient({
 			return;
 		}
 		handleDelete();
-	}, [commitState, handleDelete, playhead, timelineDisplaySplitPoints]);
+	}, [commitState, handleDelete]);
 
 	const handleDone = useCallback(async () => {
 		if (isSaving) return;
@@ -1030,7 +1142,7 @@ export function EditVideoClient({
 		setHistory(createTimelineHistory(initialState));
 		setPlayhead(initialState.trimStart);
 		if (draftStorage) clearTimelineDraft(draftStorage, draftStorageKey);
-	}, [draftStorageKey, initialState]);
+	}, [draftStorageKey, initialState, setPlayhead]);
 
 	const canRestore = hasExistingEdits || hasTimelineChanges;
 
@@ -1398,28 +1510,6 @@ export function EditVideoClient({
 
 	useEffect(() => {
 		const container = scrollContainerRef.current;
-		if (!container || zoom <= 1 || isTrimming) return;
-		const playheadFraction =
-			timelineDisplayDuration > 0
-				? displayPlayhead / timelineDisplayDuration
-				: 0;
-		const playheadX = playheadFraction * container.scrollWidth;
-		const visibleStart = container.scrollLeft;
-		const visibleEnd = visibleStart + container.clientWidth;
-		const padding = 32;
-		if (
-			playheadX < visibleStart + padding ||
-			playheadX > visibleEnd - padding
-		) {
-			container.scrollTo({
-				left: Math.max(0, playheadX - container.clientWidth / 2),
-				behavior: isPlaying ? "auto" : "smooth",
-			});
-		}
-	}, [displayPlayhead, zoom, isPlaying, isTrimming, timelineDisplayDuration]);
-
-	useEffect(() => {
-		const container = scrollContainerRef.current;
 		if (!container) return;
 		const handleWheel = (event: WheelEvent) => {
 			if (!event.ctrlKey && !event.metaKey) return;
@@ -1434,13 +1524,12 @@ export function EditVideoClient({
 	}, [updateZoomAround]);
 
 	useEffect(() => {
-		updatePlayheadOverlay();
 		const container = scrollContainerRef.current;
 		if (!container) return;
 		let frameId = 0;
 		const onScroll = () => {
 			cancelAnimationFrame(frameId);
-			frameId = requestAnimationFrame(updatePlayheadOverlay);
+			frameId = requestAnimationFrame(() => updatePlayheadOverlay());
 		};
 		container.addEventListener("scroll", onScroll, { passive: true });
 		const resizeObserver = new ResizeObserver(onScroll);
@@ -1487,14 +1576,14 @@ export function EditVideoClient({
 			if (event.key === "ArrowLeft") {
 				event.preventDefault();
 				const step = event.shiftKey ? 1 : 0.1;
-				seekTo(playhead - step, true);
+				seekTo(playheadRef.current - step, true);
 				return;
 			}
 
 			if (event.key === "ArrowRight") {
 				event.preventDefault();
 				const step = event.shiftKey ? 1 : 0.1;
-				seekTo(playhead + step, true);
+				seekTo(playheadRef.current + step, true);
 				return;
 			}
 
@@ -1536,7 +1625,6 @@ export function EditVideoClient({
 		handleRedo,
 		handleSplit,
 		handleUndo,
-		playhead,
 		seekTo,
 		togglePlayPause,
 		updateZoomAround,
@@ -1633,7 +1721,7 @@ export function EditVideoClient({
 							].join(", "),
 						}}
 					>
-						<CapVideoPlayer
+						<MemoCapVideoPlayer
 							videoSrc={playbackSrc}
 							videoId={video.id}
 							chaptersSrc=""
@@ -1742,7 +1830,7 @@ export function EditVideoClient({
 									const isFirst = index === 0;
 									const isLast = index === timelineDisplaySegments.length - 1;
 									const hasMultipleClips = timelineDisplaySegments.length > 1;
-									const isActive = activeSegmentAtPlayhead?.id === clip.id;
+									const isActive = activeSegmentId === clip.id;
 									const startPct = getTimePercent(
 										clip.displayStart,
 										timelineDisplayDuration,
@@ -1889,7 +1977,10 @@ export function EditVideoClient({
 								}}
 							>
 								<div className="absolute left-1/2 top-0 -translate-x-1/2 whitespace-nowrap rounded-md bg-white px-1.5 py-0.5 font-mono text-[10px] font-semibold tabular-nums text-black shadow-[0_2px_8px_rgba(0,0,0,0.45)]">
-									{formatClockWithHundredths(outputPlayhead)}
+									<PlayheadClock
+										clock={playheadClock}
+										format={formatClockWithHundredths}
+									/>
 								</div>
 
 								<div className="absolute left-1/2 top-6 size-2.5 -translate-x-1/2 rounded-full bg-white shadow-[0_0_0_1.5px_rgba(0,0,0,0.55),0_2px_4px_rgba(0,0,0,0.45)]" />
@@ -1913,7 +2004,7 @@ export function EditVideoClient({
 					<div className="flex items-center gap-3">
 						<div className="inline-flex items-baseline gap-1.5 font-mono text-[12px] tabular-nums">
 							<span className="font-semibold text-gray-12">
-								{formatClock(outputPlayhead)}
+								<PlayheadClock clock={playheadClock} format={formatClock} />
 							</span>
 							<span className="text-gray-9">/</span>
 							<span
@@ -1976,7 +2067,7 @@ export function EditVideoClient({
 			</main>
 
 			{video.transcriptionStatus === "COMPLETE" && (
-				<TranscriptSidebar
+				<MemoTranscriptSidebar
 					videoId={video.id}
 					videoRef={videoRef}
 					keepRanges={keepRanges}
