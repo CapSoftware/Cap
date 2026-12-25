@@ -234,6 +234,32 @@ describe("space settings icon edits", () => {
 		expect(formData.get("name")).toBe("New design");
 	});
 
+	it("keeps what somebody else changed while the form is open", async () => {
+		await render();
+		await renameSpace("New design");
+		await render({
+			...space,
+			name: "Renamed elsewhere",
+			members: ["user-2"],
+			hasPassword: true,
+			public: true,
+			settings: { disableComments: true },
+		} as typeof space);
+		const formData = await submit();
+		expect(formData.get("name")).toBe("New design");
+		expect(formData.getAll("members[]")).toEqual(["user-2"]);
+		expect(formData.get("passwordAction")).toBe("keep");
+		expect(formData.get("public")).toBe("true");
+		expect(formData.get("disableComments")).toBe("true");
+	});
+
+	it("takes over a new name when the name was not edited", async () => {
+		await render();
+		await render({ ...space, name: "Renamed elsewhere" });
+		const formData = await submit();
+		expect(formData.get("name")).toBe("Renamed elsewhere");
+	});
+
 	it("initializes the draft from the next space when switching", async () => {
 		await render();
 		await renameSpace("Unsaved name");
