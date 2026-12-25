@@ -19,9 +19,11 @@ const fixture = vi.hoisted(() => ({
 	user: undefined as { id: string; email: string } | undefined,
 	emails: [] as string[],
 	askLimit: async () => {},
+	beforeWriting: async () => {},
 	writing: 0,
 	bothWriting: Promise.withResolvers<void>(),
-	met: false,
+	locking: 0,
+	bothLocking: Promise.withResolvers<void>(),
 }));
 
 vi.mock("server-only", () => ({}));
@@ -57,18 +59,6 @@ const { sendOrganizationInvites } = await import(
 
 type Transaction = Parameters<Parameters<MySql2Database["transaction"]>[0]>[0];
 
-// Two calls that are not held apart meet here, after reading the existing
-// invites and before writing the new ones.
-const meet = async () => {
-	if (++fixture.writing === 2) fixture.bothWriting.resolve();
-	await Promise.race([
-		fixture.bothWriting.promise.then(() => {
-			fixture.met = true;
-		}),
-		new Promise((resolve) => setTimeout(resolve, 500)),
-	]);
-};
-
 const override = <T extends object>(target: T, methods: Partial<T>) =>
 	new Proxy(target, {
 		get: (object, key) =>
@@ -85,7 +75,8 @@ function meetBeforeWriting(database: MySql2Database) {
 							values: async (
 								rows: (typeof Db.organizationInvites.$inferInsert)[],
 							) => {
-								await meet();
+								if (++fixture.writing === 2) fixture.bothWriting.resolve();
+								await fixture.beforeWriting();
 								await tx.insert(table).values(rows);
 							},
 						})) as unknown as Transaction["insert"],
@@ -132,15 +123,24 @@ describe.runIf(Boolean(databaseUrl))(
 			)
 				throw new Error("These tests require a session-scoped local database.");
 			pool = createPool({ uri: databaseUrl, connectionLimit: 4 });
-			fixture.database = drizzle(pool);
+			fixture.database = drizzle(pool, {
+				logger: {
+					logQuery: (query) => {
+						if (!/from `organizations` .*for update/.test(query)) return;
+						if (++fixture.locking === 2) fixture.bothLocking.resolve();
+					},
+				},
+			});
 		});
 
 		beforeEach(async () => {
 			fixture.emails = [];
 			fixture.askLimit = async () => {};
+			fixture.beforeWriting = async () => {};
 			fixture.writing = 0;
 			fixture.bothWriting = Promise.withResolvers<void>();
-			fixture.met = false;
+			fixture.locking = 0;
+			fixture.bothLocking = Promise.withResolvers<void>();
 			ownerId = User.UserId.make(id());
 			const email = `owner-${ownerId}@acme.example`;
 			await database()
@@ -160,6 +160,12 @@ describe.runIf(Boolean(databaseUrl))(
 		it("sends one invite when two are sent at once", async () => {
 			const organizationId = await createOrganization(ownerId);
 			const email = `new-${id()}@elsewhere.example`;
+			// Nobody writes before the other call is about to write too, or has to wait.
+			fixture.beforeWriting = () =>
+				Promise.race([
+					fixture.bothWriting.promise,
+					fixture.bothLocking.promise,
+				]);
 
 			await Promise.all([
 				sendOrganizationInvites([email], organizationId),
@@ -190,13 +196,13 @@ describe.runIf(Boolean(databaseUrl))(
 			const first = await createOrganization(ownerId);
 			const second = await createOrganization(ownerId);
 			const email = `new-${id()}@elsewhere.example`;
+			fixture.beforeWriting = () => fixture.bothWriting.promise;
 
 			await Promise.all([
 				sendOrganizationInvites([email], first),
 				sendOrganizationInvites([email], second),
 			]);
 
-			expect(fixture.met).toBe(true);
 			expect(await invitesOf(first)).toEqual([{ email }]);
 			expect(await invitesOf(second)).toEqual([{ email }]);
 		});
