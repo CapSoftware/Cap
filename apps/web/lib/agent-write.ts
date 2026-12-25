@@ -476,9 +476,13 @@ export const createAgentFeedback = Effect.fn("Agent.createFeedback")(
 						),
 					};
 				}
+				let parentCommentId = input.parentCommentId;
 				if (input.parentCommentId) {
 					const [parent] = await tx
-						.select({ id: Db.comments.id })
+						.select({
+							id: Db.comments.id,
+							parentCommentId: Db.comments.parentCommentId,
+						})
 						.from(Db.comments)
 						.where(
 							and(
@@ -492,6 +496,7 @@ export const createAgentFeedback = Effect.fn("Agent.createFeedback")(
 						await releaseIdempotency(tx, idempotency.record.id);
 						return { state: "not_found" as const };
 					}
+					parentCommentId = parent.parentCommentId || parent.id;
 				}
 				const now = new Date();
 				const id = Comment.CommentId.make(nanoId());
@@ -503,7 +508,7 @@ export const createAgentFeedback = Effect.fn("Agent.createFeedback")(
 					videoId: input.videoId,
 					timestamp:
 						input.timestampMs === null ? null : input.timestampMs / 1_000,
-					parentCommentId: input.parentCommentId,
+					parentCommentId,
 					createdAt: now,
 					updatedAt: now,
 				});
@@ -513,7 +518,7 @@ export const createAgentFeedback = Effect.fn("Agent.createFeedback")(
 					type: input.type,
 					content,
 					timestampMs: input.timestampMs,
-					parentCommentId: input.parentCommentId,
+					parentCommentId,
 					createdAt: now.toISOString(),
 					updatedAt: now.toISOString(),
 					author: { id: input.principal.id, name: null },
@@ -548,7 +553,7 @@ export const createAgentFeedback = Effect.fn("Agent.createFeedback")(
 						id: result.response.id,
 						content: result.response.content,
 					},
-					parentCommentId: input.parentCommentId ?? undefined,
+					parentCommentId: result.response.parentCommentId ?? undefined,
 				}),
 			).pipe(Effect.catchAll(() => Effect.void));
 		}
