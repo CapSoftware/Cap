@@ -950,12 +950,7 @@ const ensureNonCaptureOverlaysHidden = async () => {
 		if (overlayHideInFlight) {
 			// A run that failed leaves the work to whoever waited for it.
 			await overlayHideInFlight.catch(() => undefined);
-			if (
-				!needsNonCaptureOverlayHide() ||
-				isRecordingPreviewStatus(recordingStatus)
-			) {
-				return;
-			}
+			if (isRecordingPreviewStatus(recordingStatus)) return;
 			continue;
 		}
 		if (!needsNonCaptureOverlayHide()) return;

@@ -1859,44 +1859,49 @@ describe("upload progress broadcasts", () => {
 		expect(overlayHideSends).toHaveLength(2);
 	});
 
-	it("hides overlays on completion when the hide it waited for failed", async () => {
-		openTabs = [{ id: 1, url: "https://example.com/tab-1" }];
-		await sendRecordingBroadcast(liveStatus);
-		tabsApi.sendMessage.mockClear();
-		const failFirstWrite = deferred<() => void>();
-		sessionSet.mockImplementation((items: object, callback: () => void) => {
-			if (WEBCAM_PREVIEW_DISMISSED_KEY in items) {
-				sessionSet.mockImplementation((later: object, done: () => void) => {
-					Object.assign(stored, later);
-					done();
-				});
-				failFirstWrite.resolve(() => {
+	it.each([1, 2])(
+		"hides overlays on completion when %i hides before it failed",
+		async (failures) => {
+			openTabs = [{ id: 1, url: "https://example.com/tab-1" }];
+			await sendRecordingBroadcast(liveStatus);
+			tabsApi.sendMessage.mockClear();
+			const firstWrite = deferred<() => void>();
+			let writes = 0;
+			sessionSet.mockImplementation((items: object, callback: () => void) => {
+				if (!(WEBCAM_PREVIEW_DISMISSED_KEY in items) || ++writes > failures) {
+					Object.assign(stored, items);
+					callback();
+					return;
+				}
+				const fail = () => {
 					const runtime = chrome.runtime as { lastError?: { message: string } };
 					runtime.lastError = { message: "Storage error" };
 					callback();
 					delete runtime.lastError;
-				});
-				return;
-			}
-			callback();
-		});
+				};
+				if (writes === 1) firstWrite.resolve(fail);
+				else fail();
+			});
 
-		const uploading = sendRecordingBroadcast(uploadingStatus(1));
-		const fail = await failFirstWrite.promise;
-		const completed = sendRecordingBroadcast({
-			phase: "completed",
-			videoId: "video" as VideoId,
-			shareUrl: "https://cap.so/s/done",
-		});
-		fail();
-		await Promise.all([uploading, completed]);
+			const uploading = Array.from({ length: failures }, (_, index) =>
+				sendRecordingBroadcast(uploadingStatus(index + 1)),
+			);
+			const failFirstWrite = await firstWrite.promise;
+			const completed = sendRecordingBroadcast({
+				phase: "completed",
+				videoId: "video" as VideoId,
+				shareUrl: "https://cap.so/s/done",
+			});
+			failFirstWrite();
+			await Promise.all([...uploading, completed]);
 
-		expect(tabsApi.sendMessage).toHaveBeenCalledWith(
-			1,
-			{ type: "overlay-hide" },
-			expect.any(Function),
-		);
-	});
+			expect(tabsApi.sendMessage).toHaveBeenCalledWith(
+				1,
+				{ type: "overlay-hide" },
+				expect.any(Function),
+			);
+		},
+	);
 
 	it("turns off a camera preview that connects after the upload hide", async () => {
 		offscreenPresent = true;
