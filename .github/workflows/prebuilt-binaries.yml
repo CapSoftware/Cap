@@ -1,0 +1,347 @@
+name: Prebuilt binaries
+
+# Builds the release desktop app and the cap CLI once per set of build inputs
+# (scripts/proof/build-inputs.txt) and keeps them as the artifact
+# cap-bin-<inputs key>-<target>. Proofs on worker machines and runners fetch
+# them with scripts/proof/fetch_binaries.py instead of compiling. A commit
+# whose inputs match an earlier build reuses that build and costs only the
+# plan job.
+#
+# Builds run only on request, so other pull requests and main pushes start
+# nothing here:
+#   - a pull request with the proof-kit or prebuilt-all-targets label builds
+#     its head and its merge base with main (each skipped when already built),
+#     and its head again on each push while the label stays;
+#   - a push to prebuilt/<name> builds that commit (fetch_binaries.py
+#     --build-if-missing pushes any commit there with the tools on top, and the
+#     result keys the same as the commit itself).
+# macOS arm64 by default; the prebuilt-all-targets label adds Windows and Linux.
+# There is no dispatch: nothing here runs in the default branch's context.
+
+on:
+  # No paths filter: a build request is often a commit whose tree matches
+  # its parent's, which a filter would never start. Only build requests push
+  # here, and the plan reuses any build that exists.
+  push:
+    branches:
+      - "prebuilt/**"
+  pull_request:
+    types: [opened, synchronize, reopened, labeled]
+    paths:
+      - ".cargo/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "rust-toolchain.toml"
+      - "crates/**"
+      - "vendor/**"
+      - "licenses/**"
+      - "apps/cli/**"
+      - "apps/desktop-gpui/**"
+      - "apps/web/public/backgrounds/**"
+      - "apps/media-server/src/__tests__/fixtures/**"
+      - "scripts/setup.js"
+      - "scripts/diagnostic-build.rs"
+      - "scripts/build-desktop-binaries.sh"
+      - "scripts/build-gpui-binary.sh"
+      - "scripts/build-macos-packages.mjs"
+      - "scripts/prepare-gpui-dependency.sh"
+      - "scripts/sync-desktop-versions.mjs"
+      - "scripts/proof/**"
+      - ".github/actions/install-desktop-deps/**"
+      - ".github/workflows/prebuilt-binaries.yml"
+
+# Adding an unrelated label lands in its own group, so it never cancels a build.
+concurrency:
+  group: prebuilt-binaries-${{ github.event.pull_request.number || github.sha }}-${{ github.event.action == 'labeled' && !contains(fromJSON('["proof-kit", "prebuilt-all-targets"]'), github.event.label.name) && github.event.label.name || 'build' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  plan:
+    name: Plan
+    if: >-
+      github.event_name != 'pull_request' ||
+      (github.event.pull_request.head.repo.full_name == github.repository &&
+       (contains(github.event.pull_request.labels.*.name, 'proof-kit') || contains(github.event.pull_request.labels.*.name, 'prebuilt-all-targets')) &&
+       (github.event.action != 'labeled' || github.event.label.name == 'proof-kit' || github.event.label.name == 'prebuilt-all-targets'))
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 10
+    outputs:
+      sha: ${{ steps.key.outputs.sha }}
+      key: ${{ steps.key.outputs.key }}
+      build: ${{ steps.targets.outputs.build }}
+      any: ${{ steps.targets.outputs.any }}
+      macos: ${{ steps.targets.outputs.macos }}
+    steps:
+      - name: Checkout the commit to build
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+          path: src
+          fetch-depth: ${{ github.event_name == 'pull_request' && '0' || '1' }}
+          filter: ${{ github.event_name == 'pull_request' && 'blob:none' || '' }}
+
+      - name: Checkout the proof tools
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          path: tools
+          sparse-checkout: scripts/proof
+
+      - name: Test the proof tools
+        run: python3 -m unittest discover -s tools/scripts/proof -p 'test_build_tools.py' -v
+
+      # prebuilt/ pushes can carry an old tree (a release tag) that predates
+      # the inputs list; the list is checked on everything else.
+      - name: Build inputs cover what the Rust build reads
+        if: ${{ !startsWith(github.ref, 'refs/heads/prebuilt/') }}
+        run: python3 tools/scripts/proof/build_key.py check --repo src
+
+      # A pull request also builds its merge base with main, the base a proof
+      # compares against (stacked pull requests too: proofs are against main).
+      - name: Inputs key
+        id: key
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          key="$(python3 tools/scripts/proof/build_key.py key --repo src --verbose HEAD)"
+          sha="$(git -C src rev-parse HEAD)"
+          commits="$(jq -nc --arg s "$sha" --arg k "$key" '[{sha: $s, key: $k}]')"
+          echo "Commit \`${sha:0:10}\`, inputs key \`$key\`" >> "$GITHUB_STEP_SUMMARY"
+          if [[ "$EVENT" == pull_request ]]; then
+            base="$(git -C src merge-base HEAD origin/main)"
+            base_key="$(python3 tools/scripts/proof/build_key.py key --repo src "$base")"
+            echo "Merge base \`${base:0:10}\`, inputs key \`$base_key\`" >> "$GITHUB_STEP_SUMMARY"
+            if [[ "$base_key" != "$key" ]]; then
+              commits="$(jq -c --arg s "$base" --arg k "$base_key" '. + [{sha: $s, key: $k}]' <<< "$commits")"
+            fi
+          fi
+          echo "key=$key" >> "$GITHUB_OUTPUT"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "commits=$commits" >> "$GITHUB_OUTPUT"
+
+      - name: Targets to build
+        id: targets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          COMMITS: ${{ steps.key.outputs.commits }}
+          ALL_TARGETS_LABEL: ${{ contains(github.event.pull_request.labels.*.name, 'prebuilt-all-targets') }}
+        run: |
+          set -euo pipefail
+          if [[ "$ALL_TARGETS_LABEL" == true ]]; then
+            wanted="macos,windows,linux"
+          else
+            wanted="macos"
+          fi
+          build="[]"
+          # A lookup by file name only finds workflows on the default branch.
+          for status in in_progress queued pending waiting requested; do
+            gh api "repos/$GITHUB_REPOSITORY/actions/runs?status=$status&per_page=100" \
+              --jq ".workflow_runs[] | select(.name == \"$GITHUB_WORKFLOW\" and .id < $GITHUB_RUN_ID) | .id" || true
+          done | sort -u > "$RUNNER_TEMP/earlier-runs"
+          IFS=',' read -ra names <<< "$wanted"
+          for commit in $(jq -r '.[] | "\(.sha):\(.key)"' <<< "$COMMITS"); do
+            SHA="${commit%%:*}"; KEY="${commit##*:}"
+            for name in "${names[@]}"; do
+              name="$(echo "$name" | tr -d ' ')"
+              case "$name" in
+                macos) target=aarch64-apple-darwin; runner=blacksmith-6vcpu-macos-15 ;;
+                windows) target=x86_64-pc-windows-msvc; runner=blacksmith-8vcpu-windows-2025 ;;
+                linux) target=x86_64-unknown-linux-gnu; runner=blacksmith-8vcpu-ubuntu-2404 ;;
+                *) echo "::error::unknown target $name"; exit 1 ;;
+              esac
+              artifact="cap-bin-$KEY-$target"
+              existing="$(python3 tools/scripts/proof/fetch_binaries.py --find "$artifact")"
+              # Waiting is only safe on a build that is already under way for
+              # this target and key; otherwise building twice is the safe side.
+              running=""
+              for id in $(cat "$RUNNER_TEMP/earlier-runs"); do
+                if gh api "repos/$GITHUB_REPOSITORY/actions/runs/$id/jobs" \
+                    --jq '.jobs[] | select(.conclusion != "failure" and .conclusion != "cancelled") | .name' \
+                    | grep -qxF "Release binaries ($name, $KEY)"; then
+                  running="$id"; break
+                fi
+              done
+              if [[ -n "$existing" ]]; then
+                echo "- $name: reusing \`$artifact\` from run $existing" >> "$GITHUB_STEP_SUMMARY"
+              elif [[ -n "$running" ]]; then
+                echo "- $name: run $running is building \`$artifact\`; verify waits for it" >> "$GITHUB_STEP_SUMMARY"
+              else
+                echo "- $name: building \`$artifact\`" >> "$GITHUB_STEP_SUMMARY"
+                build="$(jq -c --arg n "$name" --arg t "$target" --arg r "$runner" --arg s "$SHA" --arg k "$KEY" '. + [{name: $n, target: $t, runner: $r, sha: $s, key: $k}]' <<< "$build")"
+              fi
+            done
+          done
+          echo "build=$build" >> "$GITHUB_OUTPUT"
+          echo "any=$([[ "$build" == "[]" ]] && echo false || echo true)" >> "$GITHUB_OUTPUT"
+          echo "macos=$(tr -d ' ' <<< ",$wanted," | grep -q ',macos,' && echo true || echo false)" >> "$GITHUB_OUTPUT"
+
+  build:
+    # The key in the name lets another run's plan see this build is under way.
+    name: Release binaries (${{ matrix.settings.name }}, ${{ matrix.settings.key }})
+    needs: plan
+    if: needs.plan.outputs.any == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        settings: ${{ fromJSON(needs.plan.outputs.build) }}
+    runs-on: ${{ matrix.settings.runner }}
+    timeout-minutes: 90
+    env:
+      TARGET: ${{ matrix.settings.target }}
+    steps:
+      # The checkout of the commit below replaces the workspace, so this copy
+      # serves only the check before it.
+      - name: Checkout the proof tools for the check
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          path: .proof-tools
+          sparse-checkout: scripts/proof
+
+      - name: Built while this job waited?
+        id: again
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NAME: cap-bin-${{ matrix.settings.key }}-${{ matrix.settings.target }}
+        run: |
+          py=python3; command -v python3 >/dev/null || py=python
+          if [[ -n "$("$py" .proof-tools/scripts/proof/fetch_binaries.py --find "$NAME")" ]]; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            echo "\`$NAME\` was built by another run while this one waited" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Checkout the commit to build
+        if: steps.again.outputs.skip != 'true'
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ matrix.settings.sha }}
+          persist-credentials: false
+
+      - name: Checkout the proof tools
+        if: steps.again.outputs.skip != 'true'
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          path: .proof-tools
+          sparse-checkout: scripts/proof
+
+      - name: Install Linux desktop dependencies
+        if: ${{ steps.again.outputs.skip != 'true' && (runner.os == 'Linux') }}
+        uses: ./.github/actions/install-desktop-deps
+
+      - name: Allow long paths in Zed's git dependencies
+        if: ${{ steps.again.outputs.skip != 'true' && (runner.os == 'Windows') }}
+        run: git config --global core.longpaths true
+
+      - name: Rust setup
+        if: steps.again.outputs.skip != 'true'
+        uses: dtolnay/rust-toolchain@1.88.0
+        with:
+          targets: ${{ matrix.settings.target }}
+
+      - uses: ./.github/actions/setup-rust-cache
+        if: steps.again.outputs.skip != 'true'
+        with:
+          target: ${{ matrix.settings.target }}
+          prefix-key: v1-rust-prebuilt
+          save-cache: false
+          workspaces: |
+            . -> target
+            apps/desktop-gpui -> target
+
+      # How the binaries are built lives in a script that is part of the build
+      # inputs; this workflow can change without changing any key.
+      - name: Build
+        if: steps.again.outputs.skip != 'true'
+        shell: bash
+        run: ./.proof-tools/scripts/proof/build-release.sh "$TARGET"
+
+      - name: Stage
+        if: steps.again.outputs.skip != 'true'
+        shell: bash
+        env:
+          KEY: ${{ matrix.settings.key }}
+          SHA: ${{ matrix.settings.sha }}
+        run: |
+          set -euo pipefail
+          py=python3; command -v python3 >/dev/null || py=python
+          "$py" .proof-tools/scripts/proof/stage_binaries.py --target "$TARGET" --key "$KEY" --sha "$SHA" --out "$RUNNER_TEMP/cap-bin"
+          ls -la "$RUNNER_TEMP/cap-bin"
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: steps.again.outputs.skip != 'true'
+        with:
+          name: cap-bin-${{ matrix.settings.key }}-${{ matrix.settings.target }}
+          path: ${{ runner.temp }}/cap-bin
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: ${{ (github.event_name == 'pull_request' || startsWith(github.ref, 'refs/heads/prebuilt/')) && 30 || 90 }}
+
+  # Fetches what was just built (or reused) on a fresh Mac through the same
+  # script the proofs use, verifies every file's hash and load-checks the
+  # binaries. Blacksmith, not GitHub-hosted: hosted macOS jobs queued for
+  # more than ten minutes behind the other macOS workflows.
+  # Stacked pull requests wait here, on a small Linux runner, for the run
+  # that is building their key; a Mac is taken only once the build exists.
+  wait:
+    name: Wait for the build
+    needs: [plan, build]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.macos == 'true' && (needs.build.result == 'success' || needs.build.result == 'skipped') }}
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 50
+    steps:
+      - name: Checkout the proof tools
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout: scripts/proof
+
+      - name: Wait
+        env:
+          GH_TOKEN: ${{ github.token }}
+          KEY: ${{ needs.plan.outputs.key }}
+        run: python3 scripts/proof/fetch_binaries.py --await-keys "$KEY" --target macos --wait-min 45
+
+  verify:
+    name: Fetch and verify (macOS)
+    needs: [plan, build, wait]
+    if: ${{ !cancelled() && needs.wait.result == 'success' }}
+    runs-on: blacksmith-6vcpu-macos-15
+    timeout-minutes: 15
+    steps:
+      - name: Checkout the commit
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+          fetch-depth: 1
+
+      - name: Checkout the proof tools
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          path: .proof-tools
+          sparse-checkout: scripts/proof
+
+      - name: Fetch and verify
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ needs.plan.outputs.sha }}
+        run: |
+          set -euo pipefail
+          start=$(date +%s)
+          dir="$(python3 .proof-tools/scripts/proof/fetch_binaries.py "$SHA" --target macos --repo . --dest "$RUNNER_TEMP/cap-bin" --wait --wait-min 40 | tail -1)"
+          echo "Fetched and verified in $(( $(date +%s) - start )) s: $dir" >> "$GITHUB_STEP_SUMMARY"
+          ls -la "$dir/bin"

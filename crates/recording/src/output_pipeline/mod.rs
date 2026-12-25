@@ -12,6 +12,8 @@ mod mjpeg;
 #[cfg(target_os = "macos")]
 mod oop_fragmented_m4s;
 pub mod oop_muxer;
+#[cfg(any(windows, test))]
+mod screen_conversion;
 mod start_gate;
 
 pub use async_camera::*;

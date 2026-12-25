@@ -10,6 +10,7 @@ const mocks = vi.hoisted(() => ({
 		ownerId?: string;
 		ownerEmail?: string;
 		environment?: string;
+		mode?: "live" | "test";
 	}[],
 	blockedEmails: new Set<string>(),
 	hashKey: vi.fn(),
@@ -68,7 +69,10 @@ vi.mock("@cap/env", () => ({
 		NEXTAUTH_SECRET: "unit-test-signing-secret",
 	}),
 }));
-vi.mock("@/lib/developer-key-hash", () => ({ hashKey: mocks.hashKey }));
+vi.mock("@/lib/developer-key-hash", () => ({
+	hashKey: mocks.hashKey,
+	keyHashCandidates: async (key: string) => [await mocks.hashKey(key)],
+}));
 vi.mock("@/lib/developer-video-start", () => ({
 	redriveDeveloperVideoProcessing: vi.fn(),
 }));
@@ -539,6 +543,89 @@ describe("rate limit shared across servers", () => {
 	});
 });
 
+describe("test and live keys", () => {
+	const testKey = () => `csk_test_key_${++keySerial}`;
+	const createWith = (key: string) =>
+		call(rest, "POST", "/api/developer/v1/uploads", {
+			key,
+			headers: { "Content-Type": "application/json" },
+			body: JSON.stringify({ name: "Demo" }),
+		});
+
+	it("creates test videos with a test key", async () => {
+		mocks.keyRows = [{ appId: "app-1", ownerId: "owner-test", mode: "test" }];
+
+		const response = await createWith(testKey());
+
+		expect(response.status).toBe(200);
+		expect(mocks.createVideo).toHaveBeenCalledExactlyOnceWith({
+			appId: "app-1",
+			name: "Demo",
+			test: true,
+		});
+	});
+
+	it("creates live videos with a live key", async () => {
+		mocks.keyRows = [{ appId: "app-1", ownerId: "owner-live", mode: "live" }];
+
+		const response = await createWith(freshKey("csk"));
+
+		expect(response.status).toBe(200);
+		expect(mocks.createVideo).toHaveBeenCalledExactlyOnceWith({
+			appId: "app-1",
+			name: "Demo",
+			test: false,
+		});
+	});
+
+	it("refuses a test-prefixed key whose stored key is live", async () => {
+		mocks.keyRows = [{ appId: "app-1", ownerId: "owner-mixed", mode: "live" }];
+
+		const response = await createWith(testKey());
+
+		expect(response.status).toBe(401);
+		expect(await response.json()).toMatchObject({ code: "invalid_secret_key" });
+		expect(mocks.createVideo).not.toHaveBeenCalled();
+	});
+
+	it("refuses a live-prefixed key whose stored key is a test key", async () => {
+		mocks.keyRows = [{ appId: "app-1", ownerId: "owner-mixed", mode: "test" }];
+
+		const response = await createWith(freshKey("csk"));
+
+		expect(response.status).toBe(401);
+		expect(mocks.createVideo).not.toHaveBeenCalled();
+	});
+
+	it("does not let a test key manage webhooks", async () => {
+		mocks.keyRows = [{ appId: "app-1", ownerId: "owner-test", mode: "test" }];
+
+		const response = await call(rest, "GET", "/api/developer/v1/webhooks", {
+			key: testKey(),
+		});
+
+		expect(response.status).toBe(403);
+		expect(await response.json()).toMatchObject({
+			code: "test_key_not_allowed",
+		});
+	});
+
+	it("does not let a test key import a video from a URL", async () => {
+		mocks.keyRows = [{ appId: "app-1", ownerId: "owner-test", mode: "test" }];
+
+		const response = await call(rest, "POST", "/api/developer/v1/videos", {
+			key: testKey(),
+			headers: { "Content-Type": "application/json" },
+			body: JSON.stringify({ url: "https://example.com/video.mp4" }),
+		});
+
+		expect(response.status).toBe(403);
+		expect(await response.json()).toMatchObject({
+			code: "test_key_not_allowed",
+		});
+	});
+});
+
 describe("one account's keys share a budget", () => {
 	const ownedBy = (ownerId: string) => {
 		mocks.keyRows = [{ appId: "app-1", ownerId }];
@@ -596,6 +683,7 @@ describe("one account's keys share a budget", () => {
 		expect(Object.keys(mocks.selected[0] ?? {}).sort()).toEqual([
 			"appId",
 			"keyId",
+			"mode",
 			"ownerEmail",
 			"ownerId",
 		]);
@@ -1516,6 +1604,7 @@ describe("creating an upload with the wrong content type", () => {
 			appId: "app-1",
 			name: "Demo",
 			userId: "user_42",
+			test: false,
 		});
 	});
 
@@ -1525,6 +1614,7 @@ describe("creating an upload with the wrong content type", () => {
 		expect(response.status).toBe(200);
 		expect(mocks.createVideo).toHaveBeenCalledExactlyOnceWith({
 			appId: "app-1",
+			test: false,
 		});
 	});
 
@@ -1653,6 +1743,7 @@ describe("Idempotency-Key on create upload", () => {
 			appId: "app-1",
 			name: "Demo",
 			idempotencyKey: "retry-upload-0001",
+			test: false,
 		});
 	});
 
