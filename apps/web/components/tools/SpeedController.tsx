@@ -28,6 +28,19 @@ const SPEED_OPTIONS = [
 
 const SUPPORTED_VIDEO_FORMATS = ["mp4", "webm", "mov", "avi", "mkv"];
 
+class EmptyFinalChunk extends Error {}
+
+class VideoLoadError extends Error {
+	readonly details;
+	constructor(video: HTMLVideoElement) {
+		super("Error loading video");
+		this.details = {
+			mediaErrorCode: video.error?.code,
+			mediaErrorMessage: video.error?.message?.slice(0, 120),
+		};
+	}
+}
+
 export const SpeedController = () => {
 	const [file, setFile] = useState<File | null>(null);
 	const [isProcessing, setIsProcessing] = useState(false);
@@ -38,6 +51,7 @@ export const SpeedController = () => {
 	const [selectedSpeed, setSelectedSpeed] = useState<number>(1.5);
 	const [videoInfo, setVideoInfo] = useState<{
 		duration: number | null;
+		start?: number;
 		dimensions: string;
 	} | null>(null);
 	const [isSafari, setIsSafari] = useState(false);
@@ -113,14 +127,18 @@ export const SpeedController = () => {
 		};
 		videoElement.preload = "metadata";
 		videoElement.onloadedmetadata = async () => {
+			const dimensions = `${videoElement.videoWidth}x${videoElement.videoHeight}`;
+			setVideoInfo({ dimensions, duration: null });
 			const duration = await resolveMediaDuration(videoElement, {
 				signal,
 			}).catch(() => null);
 			if (signal.aborted) return;
-			setVideoInfo({
-				duration,
-				dimensions: `${videoElement.videoWidth}x${videoElement.videoHeight}`,
-			});
+			if (duration !== null) {
+				const start = videoElement.seekable.length
+					? videoElement.seekable.start(0)
+					: 0;
+				setVideoInfo({ dimensions, duration, start });
+			}
 			dispose();
 		};
 		videoElement.onerror = dispose;
@@ -197,7 +215,14 @@ export const SpeedController = () => {
 						)
 					: Promise.resolve(null);
 				try {
-					await adjustVideoSpeed(fileUrl, signal, file, ready);
+					try {
+						await adjustVideoSpeed(fileUrl, signal, file, ready);
+					} catch (error) {
+						if (!(error instanceof EmptyFinalChunk) || signal.aborted)
+							throw error;
+						setProgress(0);
+						await adjustVideoSpeed(fileUrl, signal, file, ready);
+					}
 				} finally {
 					controller.abort();
 					if (audio) void audio.close().catch(() => {});
@@ -228,6 +253,7 @@ export const SpeedController = () => {
 				fileSize: file.size,
 				fileName: file.name,
 				error: err instanceof Error ? err.message : "Unknown error",
+				...(err instanceof VideoLoadError ? err.details : {}),
 				speedFactor: selectedSpeed,
 			});
 		} finally {
@@ -244,6 +270,11 @@ export const SpeedController = () => {
 		return new Promise((resolve, reject) => {
 			const video = document.createElement("video");
 			videoRef.current = video;
+			let wasHidden = document.hidden;
+			const rememberHidden = () => {
+				wasHidden ||= document.hidden;
+			};
+			document.addEventListener("visibilitychange", rememberHidden);
 			video.src = videoUrl;
 			video.muted = false;
 			let settled = false;
@@ -251,22 +282,26 @@ export const SpeedController = () => {
 			const rejectOnce = (err: unknown) => {
 				if (settled) return;
 				settled = true;
+				document.removeEventListener("visibilitychange", rememberHidden);
 				cancelProcessingRef.current = null;
+				video.oncanplay = null;
+				video.onended = null;
+				video.onerror = null;
+				video.removeAttribute("src");
+				video.load();
+				videoRef.current = null;
 				reject(err);
 			};
 
 			const resolveOnce = () => {
 				if (settled) return;
 				settled = true;
+				document.removeEventListener("visibilitychange", rememberHidden);
 				cancelProcessingRef.current = null;
 				resolve();
 			};
 
 			cancelProcessingRef.current = () => {
-				video.oncanplay = null;
-				video.onerror = null;
-				video.pause();
-				videoRef.current = null;
 				rejectOnce(new DOMException("Processing cancelled", "AbortError"));
 			};
 
@@ -338,15 +373,41 @@ export const SpeedController = () => {
 					let endDelayTimeout: ReturnType<typeof setTimeout> | undefined;
 					let safetyTimeout: ReturnType<typeof setTimeout> | undefined;
 
+					let flushing = false;
+					let stopping = false;
+					let flushedBytes = 0;
+					let emptyFinalChunk = false;
+					const stopAfterChunk = () => {
+						if (settled || stopping) return;
+						stopping = true;
+						if (animationFrameId !== undefined)
+							cancelAnimationFrame(animationFrameId);
+						if (endDelayTimeout !== undefined) clearTimeout(endDelayTimeout);
+						if (recorder.state === "recording") recorder.stop();
+					};
 					recorder.ondataavailable = (e) => {
+						if (settled) return;
 						if (e.data.size > 0) {
 							recordedChunksRef.current.push(e.data);
+							if (flushing) flushedBytes += e.data.size;
 						}
+						if (stopping) emptyFinalChunk = e.data.size === 0;
+						else if (flushing) stopAfterChunk();
 					};
 
 					recorder.onstop = () => {
 						if (settled) return;
 						recorder.onerror = null;
+						if (
+							emptyFinalChunk &&
+							flushedBytes === 0 &&
+							isSafari &&
+							!wasHidden &&
+							!document.hidden
+						) {
+							discardRecording(new EmptyFinalChunk(recordingError));
+							return;
+						}
 						if (recordedChunksRef.current.length === 0) {
 							discardRecording(new Error(recordingError));
 							return;
@@ -362,6 +423,10 @@ export const SpeedController = () => {
 						}
 						video.onerror = null;
 						video.onended = null;
+						recorder.ondataavailable = null;
+						recorder.onstop = null;
+						video.removeAttribute("src");
+						video.load();
 						for (const track of stream.getTracks?.() ?? []) {
 							track.stop?.();
 						}
@@ -387,21 +452,31 @@ export const SpeedController = () => {
 						resolveOnce();
 					};
 
-					recorder.start(1000);
-
 					video.playbackRate = selectedSpeed;
 
 					const finishProcessing = () => {
-						if (safetyTimeout !== undefined) {
-							clearTimeout(safetyTimeout);
-						}
-						if (animationFrameId !== undefined) {
+						if (settled || flushing) return;
+						flushing = true;
+						video.onended = null;
+						if (safetyTimeout !== undefined) clearTimeout(safetyTimeout);
+						if (endDelayTimeout !== undefined) clearTimeout(endDelayTimeout);
+						if (animationFrameId !== undefined)
 							cancelAnimationFrame(animationFrameId);
-						}
-						if (recorder.state === "recording") {
-							recorder.stop();
-						}
 						setProgress(100);
+						if (recorder.state !== "recording") return;
+						const drawLast = () => {
+							if (settled || stopping) return;
+							if (video.readyState >= 2)
+								ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+							animationFrameId = requestAnimationFrame(drawLast);
+						};
+						drawLast();
+						endDelayTimeout = setTimeout(stopAfterChunk, 1000);
+						try {
+							recorder.requestData();
+						} catch {
+							stopAfterChunk();
+						}
 					};
 
 					const totalDuration = duration / selectedSpeed;
@@ -411,7 +486,7 @@ export const SpeedController = () => {
 					let lastFrameTime = 0;
 
 					const renderFrame = () => {
-						if (settled) return;
+						if (settled || flushing) return;
 						if (video.readyState >= 2) {
 							const currentTime = video.currentTime;
 							const currentProgress = (currentTime / duration) * 100;
@@ -449,6 +524,7 @@ export const SpeedController = () => {
 					};
 
 					const discardRecording = (err: unknown) => {
+						if (settled) return;
 						if (safetyTimeout !== undefined) {
 							clearTimeout(safetyTimeout);
 						}
@@ -458,9 +534,7 @@ export const SpeedController = () => {
 						if (animationFrameId !== undefined) {
 							cancelAnimationFrame(animationFrameId);
 						}
-						video.oncanplay = null;
-						video.onerror = null;
-						video.onended = null;
+						recorder.onerror = null;
 						recorder.ondataavailable = null;
 						recorder.onstop = null;
 						if (recorder.state === "recording") recorder.stop();
@@ -468,8 +542,6 @@ export const SpeedController = () => {
 							track.stop?.();
 						}
 
-						video.pause();
-						videoRef.current = null;
 						mediaRecorderRef.current = null;
 						recordedChunksRef.current = [];
 						rejectOnce(err);
@@ -479,13 +551,13 @@ export const SpeedController = () => {
 							new DOMException("Processing cancelled", "AbortError"),
 						);
 					recorder.onerror = () => discardRecording(new Error(recordingError));
-					video.onerror = () =>
-						discardRecording(new Error("Error loading video"));
+					video.onerror = () => discardRecording(new VideoLoadError(video));
 
+					recorder.start(1000);
 					video
 						.play()
 						.then(() => {
-							if (!settled) {
+							if (!settled && !flushing) {
 								animationFrameId = requestAnimationFrame(renderFrame);
 							}
 						})
@@ -513,9 +585,15 @@ export const SpeedController = () => {
 						}, 500);
 					};
 				} catch (err) {
-					videoRef.current = null;
-					video.removeAttribute("src");
-					video.load();
+					if (settled) return;
+					const recorder = mediaRecorderRef.current;
+					if (recorder) {
+						recorder.ondataavailable = null;
+						recorder.onstop = null;
+						recorder.onerror = null;
+						if (recorder.state === "recording") recorder.stop();
+						mediaRecorderRef.current = null;
+					}
 					if (activeStream) {
 						for (const track of activeStream.getTracks?.() ?? []) {
 							track.stop?.();
@@ -527,7 +605,7 @@ export const SpeedController = () => {
 			};
 
 			video.onerror = () => {
-				rejectOnce(new Error("Error loading video"));
+				rejectOnce(new VideoLoadError(video));
 			};
 		});
 	};
@@ -620,7 +698,8 @@ export const SpeedController = () => {
 
 	const getEstimatedOutputDuration = () => {
 		if (!videoInfo?.duration) return null;
-		const estimatedDuration = videoInfo.duration / selectedSpeed;
+		const estimatedDuration =
+			(videoInfo.duration - (videoInfo.start ?? 0)) / selectedSpeed;
 		return formatClock(estimatedDuration);
 	};
 
