@@ -42,6 +42,7 @@ import { Sidebar } from "./_components/Sidebar";
 import type { RenderedSummary } from "./_components/SummaryText";
 import { Toolbar } from "./_components/Toolbar";
 import { formatTimeAgo } from "./_components/tabs/Activity/utils";
+import type { SummaryEditingState } from "./_components/tabs/SummaryEditor";
 import { TimelineSkeleton } from "./_components/timeline/TimelineSkeleton";
 import type { FilmstripSource } from "./_components/timeline/useFilmstripFrames";
 import type { VideoData } from "./types";
@@ -680,20 +681,35 @@ export const Share = ({
 	// (and returns there for fullscreen, which hides the deck).
 	const [controlsSlot, setControlsSlot] = useState<HTMLElement | null>(null);
 
-	const setViewAndUrl = useCallback((next: ShareView) => {
-		setSelectedView(next);
-		if (typeof window === "undefined") return;
-		const url = new URL(window.location.href);
-		if (next === "timeline") url.searchParams.set("view", "timeline");
-		else url.searchParams.delete("view");
-		// replaceState, not router.replace: the view is a presentation detail and
-		// a Next navigation here would re-render the tree and remount the player.
-		window.history.replaceState(
-			window.history.state,
-			"",
-			`${url.pathname}${url.search}${url.hash}`,
-		);
-	}, []);
+	const [summaryEditingState, setSummaryEditingState] =
+		useState<SummaryEditingState>("clean");
+	const canLeaveSummary = useCallback(
+		() =>
+			summaryEditingState !== "saving" &&
+			(summaryEditingState !== "dirty" ||
+				window.confirm("Discard your unsaved summary and chapter changes?")),
+		[summaryEditingState],
+	);
+
+	const setViewAndUrl = useCallback(
+		(next: ShareView) => {
+			// The timeline has no sidebar, so switching to it closes the editor.
+			if (next === "timeline" && !canLeaveSummary()) return;
+			setSelectedView(next);
+			if (typeof window === "undefined") return;
+			const url = new URL(window.location.href);
+			if (next === "timeline") url.searchParams.set("view", "timeline");
+			else url.searchParams.delete("view");
+			// replaceState, not router.replace: the view is a presentation detail and
+			// a Next navigation here would re-render the tree and remount the player.
+			window.history.replaceState(
+				window.history.state,
+				"",
+				`${url.pathname}${url.search}${url.hash}`,
+			);
+		},
+		[canLeaveSummary],
+	);
 
 	const prefetchTimeline = useCallback(() => {
 		void importTimelineView();
@@ -1214,6 +1230,8 @@ export const Share = ({
 									aiGenerationEnabled={aiGenerationAvailable}
 									recordingStopped={recordingStopped}
 									canRecordMedia={canRecordMedia}
+									canLeaveSummary={canLeaveSummary}
+									onSummaryEditingStateChange={setSummaryEditingState}
 									onCollapse={toggleRail}
 									ref={activityRef}
 								/>
