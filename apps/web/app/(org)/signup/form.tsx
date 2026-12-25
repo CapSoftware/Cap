@@ -100,8 +100,12 @@ export function SignupForm() {
 
 	useEffect(() => {
 		const nextPath = getNextPath();
-		if (nextPath) rememberOnboardingNextPath(nextPath);
-		else clearOnboardingNextPath();
+		// Checkout opens right after sign-in, so onboarding must not go back to it.
+		if (nextPath && !nextPath.startsWith("/checkout?")) {
+			rememberOnboardingNextPath(nextPath);
+		} else {
+			clearOnboardingNextPath();
+		}
 	}, [getNextPath]);
 
 	useEffect(() => {
