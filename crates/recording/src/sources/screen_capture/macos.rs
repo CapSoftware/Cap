@@ -183,14 +183,14 @@ impl WatchedWindow {
                 area: self.last_area,
             },
         };
-        let mut fading = false;
+        let mut shown = WindowSighting::Present;
         if let WindowListing::Shown { alpha, area } = listing {
             // Only a listing reads the size the window is shown at.
             if matches!(reading, WindowReading::Listed(_)) {
                 self.minimizing = minimizing(&mut self.area, &mut self.last_area, area);
             }
             self.alpha = usual_alpha(self.alpha, self.last_alpha, alpha);
-            fading = in_a_fade(self.alpha.unwrap_or(1.0), self.last_alpha, alpha);
+            shown = shown_at(self.alpha.unwrap_or(1.0), self.last_alpha, alpha);
             self.last_alpha = alpha;
         }
         // Only a window that is not shown is asked about further: these are
@@ -200,7 +200,7 @@ impl WatchedWindow {
         let space = (not_shown && !put_away && !away)
             .then(|| self.window.space())
             .flatten();
-        window_sighting(listing, fading, put_away, away, space)
+        window_sighting(listing, shown, put_away, away, space)
     }
 }
 
@@ -224,12 +224,14 @@ fn usual_alpha(usual: Option<f64>, last: f64, alpha: f64) -> Option<f64> {
     }
 }
 
-/// Whether a window shown at `alpha` is in a fade: nothing of it can be
-/// seen, or it is under [`FADING_ALPHA`] and its alpha has moved since the
-/// last check.
-fn in_a_fade(usual: f64, last: f64, alpha: f64) -> bool {
-    alpha < usual * FADED_OUT_ALPHA
-        || (alpha < usual * FADING_ALPHA && (alpha - last).abs() > SAME_ALPHA)
+fn shown_at(usual: f64, last: f64, alpha: f64) -> WindowSighting {
+    if alpha < usual * FADED_OUT_ALPHA {
+        WindowSighting::PutAway
+    } else if alpha < usual * FADING_ALPHA && (alpha - last).abs() > SAME_ALPHA {
+        WindowSighting::Fading
+    } else {
+        WindowSighting::Present
+    }
 }
 
 /// `space` is `None` when the window server does not say which Space a
@@ -239,7 +241,7 @@ fn in_a_fade(usual: f64, last: f64, alpha: f64) -> bool {
 /// shown has not come back, whatever Space is showing.
 fn window_sighting(
     listing: scap_targets::platform::WindowListing,
-    fading: bool,
+    shown: WindowSighting,
     put_away: bool,
     away: bool,
     space: Option<scap_targets::platform::WindowSpace>,
@@ -248,8 +250,7 @@ fn window_sighting(
 
     Some(match listing {
         WindowListing::Closed => WindowSighting::Closed,
-        WindowListing::Shown { .. } if fading => WindowSighting::PutAway,
-        WindowListing::Shown { .. } => WindowSighting::Present,
+        WindowListing::Shown { .. } => shown,
         WindowListing::NotShown if put_away => WindowSighting::PutAway,
         WindowListing::NotShown if away => WindowSighting::Unshown,
         WindowListing::NotShown => match space? {
@@ -340,6 +341,10 @@ struct RegionWindow {
     last_away: AtomicU64,
     screen_from: AtomicU64,
     held_from: AtomicU64,
+    /// The host clock ticks of the newest frame recorded. The watcher stamps
+    /// its frames with the time it records them, and one captured before that
+    /// can arrive after.
+    last_stamp: AtomicU64,
     frame_interval: Duration,
     held_back: Mutex<Option<arc::R<cm::SampleBuf>>>,
     holding: AtomicBool,
@@ -379,6 +384,7 @@ impl RegionWindow {
             last_away: AtomicU64::new(0),
             screen_from: AtomicU64::new(0),
             held_from: AtomicU64::new(0),
+            last_stamp: AtomicU64::new(0),
             frame_interval,
             held_back: Mutex::new(None),
             holding: AtomicBool::new(false),
@@ -389,6 +395,23 @@ impl RegionWindow {
         self.black
             .get_or_init(|| BlackFrame::new(self.frame_size.0, self.frame_size.1))
             .as_ref()
+    }
+
+    fn stamp(&self, host_ticks: u64) -> u64 {
+        let last = self
+            .last_stamp
+            .fetch_max(host_ticks, atomic::Ordering::AcqRel);
+        if host_ticks > last {
+            host_ticks
+        } else {
+            self.last_stamp.fetch_add(1, atomic::Ordering::AcqRel) + 1
+        }
+    }
+
+    fn stamped(&self, host_ticks: u64) -> Timestamp {
+        Timestamp::MachAbsoluteTime(cap_timestamp::MachAbsoluteTimestamp::new(
+            self.stamp(host_ticks),
+        ))
     }
 
     fn secs(of: &AtomicU64) -> f64 {
@@ -420,11 +443,12 @@ impl RegionWindow {
 
     /// What to record for a captured frame: the frame, or a black one while
     /// the window is away and for a margin after, with the frame held for
-    /// [`Self::show_held`]. `None` when no black frame could be made: the
-    /// frame is then dropped, never shown.
+    /// [`Self::show_held`]. `None` while the picture is held, and when no
+    /// black frame could be made: the frame is then dropped, never shown.
     fn frame(&self, sample_buf: arc::R<cm::SampleBuf>) -> Option<arc::R<cm::SampleBuf>> {
         let pts = sample_buf.pts();
-        if self.gate.frame() == Picture::Screen && pts.as_secs() >= Self::secs(&self.screen_from) {
+        let picture = self.gate.frame();
+        if picture == Picture::Screen && pts.as_secs() >= Self::secs(&self.screen_from) {
             if self.holding.load(atomic::Ordering::Acquire)
                 && let Ok(mut held_back) = self.held_back.lock()
             {
@@ -433,7 +457,9 @@ impl RegionWindow {
             }
             return Some(sample_buf);
         }
-        let black = self.black().and_then(|black| black.at(pts));
+        let black = (picture != Picture::Held)
+            .then(|| self.black()?.at(pts))
+            .flatten();
         if let Ok(mut held_back) = self.held_back.lock() {
             *held_back = Some(sample_buf);
             self.holding.store(true, atomic::Ordering::Release);
@@ -448,7 +474,7 @@ impl RegionWindow {
         let Some(black) = self.black() else {
             return true;
         };
-        let now = cidre::mach::abs_time();
+        let now = self.stamp(cidre::mach::abs_time());
         black
             .at(cm::Clock::make_host_time_from_sys_units(now))
             .is_none_or(|sample_buf| record_now(sample_buf, now, video_tx).is_ok())
@@ -459,7 +485,7 @@ impl RegionWindow {
     /// changed since. One captured before the window was last found away
     /// shows what was behind it, and is let go.
     fn show_held(&self, host_secs: f64, video_tx: &flume::Sender<VideoFrame>) {
-        if self.gate.away()
+        if self.gate.frame() != Picture::Screen
             || host_secs < Self::secs(&self.held_from)
             || !self.holding.load(atomic::Ordering::Acquire)
         {
@@ -476,12 +502,13 @@ impl RegionWindow {
             return;
         }
         // The picture is back, so a frame of it that arrives even later is
-        // recorded as it is. The pipeline keeps the timestamps in order.
+        // recorded as it is.
         self.screen_from.store(
             self.last_away.load(atomic::Ordering::Acquire),
             atomic::Ordering::Release,
         );
-        if let Err(sample_buf) = record_now(sample_buf, cidre::mach::abs_time(), video_tx) {
+        let now = self.stamp(cidre::mach::abs_time());
+        if let Err(sample_buf) = record_now(sample_buf, now, video_tx) {
             *held_back = Some(sample_buf);
             self.holding.store(true, atomic::Ordering::Release);
         }
@@ -1214,7 +1241,9 @@ impl ScreenCaptureConfig<CMSampleBufferCapture> {
                                 &video_tx,
                                 VideoFrame {
                                     sample_buf: final_sample_buf,
-                                    timestamp,
+                                    timestamp: region_window
+                                        .as_ref()
+                                        .map_or(timestamp, |region| region.stamped(mach_timestamp)),
                                     capture: Some(receipt),
                                 },
                                 "screen-video",
@@ -1980,7 +2009,11 @@ impl output_pipeline::VideoSource for VideoSource {
                         }
                         let sighting = window.sighting(away);
                         let watched = watch.sighted(sighting, recording);
-                        if sighting.is_some() && region.gate.away() {
+                        // A fading window is still shown, so the last frame
+                        // of it can be what is left on a still screen.
+                        if sighting.is_some_and(|sighting| sighting != WindowSighting::Fading)
+                            && region.gate.away()
+                        {
                             region.away_at(now);
                         }
                         // Owed at the turn and at the check after it: a frame
@@ -2680,7 +2713,9 @@ async fn rebuild_capturer(
                             &video_tx,
                             VideoFrame {
                                 sample_buf: final_sample_buf,
-                                timestamp,
+                                timestamp: region_window
+                                    .as_ref()
+                                    .map_or(timestamp, |region| region.stamped(mach_timestamp)),
                                 capture: Some(receipt),
                             },
                             "screen-video",
@@ -3356,11 +3391,11 @@ mod tests {
         alphas
             .iter()
             .map(|&alpha| {
-                let fading = in_a_fade(usual, last, alpha);
+                let shown = shown_at(usual, last, alpha);
                 last = alpha;
                 window_sighting(
                     WindowListing::Shown { alpha, area: 1.0 },
-                    fading,
+                    shown,
                     false,
                     false,
                     None,
@@ -3371,52 +3406,52 @@ mod tests {
     }
 
     #[test]
-    fn a_window_fading_out_is_away_from_the_check_that_sees_it_under_nine_tenths() {
-        use WindowSighting::{Present, PutAway};
+    fn a_window_fading_out_is_seen_to_fade_under_nine_tenths_and_is_away_under_one() {
+        use WindowSighting::{Fading, Present, PutAway};
         assert_eq!(
             sighted_at(1.0, &[1.0, 0.95, 0.84, 0.45, 0.13, 0.05, 0.0, 0.0]),
             [
-                Present, Present, PutAway, PutAway, PutAway, PutAway, PutAway, PutAway
+                Present, Present, Fading, Fading, Fading, PutAway, PutAway, PutAway
             ]
         );
-        assert_eq!(sighted_at(1.0, &[1.0, 0.57]), [Present, PutAway]);
+        assert_eq!(sighted_at(1.0, &[1.0, 0.57]), [Present, Fading]);
         assert_eq!(
             sighted_at(0.8, &[0.8, 0.73, 0.7]),
-            [Present, Present, PutAway]
+            [Present, Present, Fading]
         );
     }
 
     #[test]
     fn a_window_that_dims_and_stays_is_shown_again_at_the_second_check() {
-        use WindowSighting::{Present, PutAway};
+        use WindowSighting::{Fading, Present, PutAway};
         assert_eq!(
             sighted_at(1.0, &[1.0, 0.7, 0.7, 0.7, 0.7]),
-            [Present, PutAway, Present, Present, Present]
+            [Present, Fading, Present, Present, Present]
         );
         assert_eq!(
             sighted_at(1.0, &[1.0, 0.85, f64::from(0.85f32), 0.85]),
-            [Present, PutAway, Present, Present]
+            [Present, Fading, Present, Present]
         );
         assert_eq!(
             sighted_at(1.0, &[1.0, 0.8, 0.7, 0.7, 1.0]),
-            [Present, PutAway, PutAway, Present, Present]
+            [Present, Fading, Fading, Present, Present]
         );
         assert_eq!(
             sighted_at(1.0, &[0.7, 0.7, 0.3, 0.05, 0.05]),
-            [PutAway, Present, PutAway, PutAway, PutAway]
+            [Fading, Present, Fading, PutAway, PutAway]
         );
     }
 
     #[test]
-    fn a_window_fading_back_in_is_away_until_it_is_nearly_whole_or_stops_rising() {
-        use WindowSighting::{Present, PutAway};
+    fn a_window_fading_back_in_is_fading_until_it_is_nearly_whole_or_stops_rising() {
+        use WindowSighting::{Fading, Present, PutAway};
         assert_eq!(
             sighted_at(1.0, &[0.0, 0.2, 0.6, 0.95, 1.0]),
-            [PutAway, PutAway, PutAway, Present, Present]
+            [PutAway, Fading, Fading, Present, Present]
         );
         assert_eq!(
             sighted_at(1.0, &[0.0, 0.3, 0.5, 0.5]),
-            [PutAway, PutAway, PutAway, Present]
+            [PutAway, Fading, Fading, Present]
         );
     }
 
@@ -3428,9 +3463,9 @@ mod tests {
                 .iter()
                 .map(|&alpha| {
                     usual = usual_alpha(usual, last, alpha);
-                    let fading = in_a_fade(usual.unwrap_or(1.0), last, alpha);
+                    let shown = shown_at(usual.unwrap_or(1.0), last, alpha);
                     last = alpha;
-                    fading
+                    shown != WindowSighting::Present
                 })
                 .collect()
         };
@@ -3454,7 +3489,13 @@ mod tests {
                 .all(|sighting| *sighting == WindowSighting::Present)
         );
         assert_eq!(
-            window_sighting(WindowListing::Closed, false, false, false, None),
+            window_sighting(
+                WindowListing::Closed,
+                WindowSighting::Present,
+                false,
+                false,
+                None
+            ),
             Some(WindowSighting::Closed)
         );
     }
@@ -3572,6 +3613,40 @@ mod tests {
         );
         region.show_held(20.15, &video_tx);
         assert!(video_rx.try_recv().is_ok());
+    }
+
+    /// A window that only dims on a still screen: its last frame came before
+    /// the check that saw the change, or waits while the picture is held.
+    #[tokio::test]
+    async fn a_dimmed_window_on_a_still_screen_keeps_its_picture() {
+        let region = region_window((320, 180));
+        let mut watch = WindowWatch::new(region.gate.clone());
+        let (video_tx, video_rx) = flume::bounded(4);
+        let source = BlackFrame::new(320, 180).unwrap();
+        let captured = |host_secs: f64| source.at(cm::Time::with_secs(host_secs, 1000)).unwrap();
+
+        assert!(region.frame(captured(19.98)).is_some());
+        let dimming = watch.sighted(Some(WindowSighting::Fading), true);
+        assert_eq!(dimming.turned, None);
+        assert!(region.frame(captured(20.01)).is_none());
+        region.show_held(20.0, &video_tx);
+        assert!(video_rx.try_recv().is_err());
+
+        let rested = watch.sighted(Some(WindowSighting::Present), true);
+        assert_eq!(rested.turned, None);
+        region.show_held(20.05, &video_tx);
+        assert!(video_rx.try_recv().is_ok());
+        assert!(region.frame(captured(20.06)).is_some());
+    }
+
+    #[test]
+    fn a_frame_that_arrives_behind_a_newer_one_is_stamped_after_it() {
+        let region = region_window((320, 180));
+        assert_eq!(region.stamp(1_000), 1_000);
+        assert_eq!(region.stamp(2_000), 2_000);
+        assert_eq!(region.stamp(1_500), 2_001);
+        assert_eq!(region.stamp(1_600), 2_002);
+        assert_eq!(region.stamp(3_000), 3_000);
     }
 
     /// The last frame captured while the window was away shows what was
