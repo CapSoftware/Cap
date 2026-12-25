@@ -62,6 +62,23 @@ pub fn push_rgb(out: &mut Vec<u8>, rgba: &[u8]) {
 }
 
 pub fn copy_rgb(out: &mut [u8], rgba: &[u8]) {
+    #[cfg(target_arch = "x86_64")]
+    let (out, rgba) = {
+        let groups = (out.len() / 12).min(rgba.len() / 16);
+        let (packed, rest) = out.split_at_mut(groups * 12);
+        let (source, tail) = rgba.split_at(groups * 16);
+        for (dst, s) in packed
+            .as_chunks_mut::<12>()
+            .0
+            .iter_mut()
+            .zip(source.as_chunks::<16>().0)
+        {
+            *dst = [
+                s[0], s[1], s[2], s[4], s[5], s[6], s[8], s[9], s[10], s[12], s[13], s[14],
+            ];
+        }
+        (rest, tail)
+    };
     for (to, from) in out
         .as_chunks_mut::<3>()
         .0
