@@ -327,6 +327,20 @@ mod platform {
         thread: Option<JoinHandle<()>>,
     }
 
+    fn deliver_audio(bytes: &[u8], pending: &mut Vec<f32>, sink: &mut impl FnMut(&[f32])) {
+        pending.extend(
+            bytes
+                .chunks_exact(4)
+                .map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])),
+        );
+        // Steady 20 ms chunks, as the monitor
+        // reader delivers.
+        while pending.len() >= CHUNK {
+            sink(&pending[..CHUNK]);
+            pending.drain(..CHUNK);
+        }
+    }
+
     impl Capture {
         fn start(mut sink: impl FnMut(&[f32]) + Send + 'static) -> Result<Self, String> {
             let stop = Arc::new(AtomicBool::new(false));
@@ -394,17 +408,7 @@ mod platform {
                                     let Some(data) = datas.first_mut() else { return };
                                     let size = data.chunk().size() as usize;
                                     if let Some(bytes) = data.data() {
-                                        pending.extend(
-                                            bytes[..size.min(bytes.len())]
-                                                .chunks_exact(4)
-                                                .map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])),
-                                        );
-                                        // Steady 20 ms chunks, as the monitor
-                                        // reader delivers.
-                                        while pending.len() >= CHUNK {
-                                            sink(&pending[..CHUNK]);
-                                            pending.drain(..CHUNK);
-                                        }
+                                        deliver_audio(&bytes[..size.min(bytes.len())], pending, &mut sink);
                                     }
                                 })
                                 .register()
@@ -681,6 +685,57 @@ mod platform {
             }
             // Our node, and every link into it, goes with the capture.
             drop(self.capture.take());
+        }
+    }
+
+    #[cfg(test)]
+    mod monitor_blocks {
+        use super::*;
+        use std::hint::black_box;
+        use std::time::Instant;
+
+        #[test]
+        fn uneven_buffers_preserve_sample_order() {
+            let bytes: Vec<_> = (0..CHUNK * 7 + 29)
+                .flat_map(|i| (i as f32).to_le_bytes())
+                .collect();
+            let mut pending = Vec::new();
+            let mut heard = Vec::new();
+            for part in bytes.chunks(2033 * 4) {
+                deliver_audio(part, &mut pending, &mut |block| {
+                    assert_eq!(block.len(), CHUNK);
+                    heard.extend_from_slice(block);
+                });
+            }
+            assert_eq!(pending.len(), 29);
+            heard.extend(pending);
+            assert!(
+                heard
+                    .iter()
+                    .enumerate()
+                    .all(|(i, &sample)| sample == i as f32)
+            );
+        }
+
+        #[test]
+        #[ignore = "release benchmark"]
+        fn benchmark_monitor_blocks() {
+            for frames in [1024, 4096] {
+                let bytes = vec![27; frames * 4];
+                let mut pending = Vec::new();
+                let mut timings = [std::time::Duration::ZERO; 15];
+                for elapsed in &mut timings {
+                    let start = Instant::now();
+                    for _ in 0..4000 {
+                        deliver_audio(black_box(&bytes), &mut pending, &mut |samples| {
+                            black_box(samples);
+                        });
+                    }
+                    *elapsed = start.elapsed();
+                }
+                timings.sort_unstable();
+                eprintln!("{:?}", timings[7] / 4000);
+            }
         }
     }
 
