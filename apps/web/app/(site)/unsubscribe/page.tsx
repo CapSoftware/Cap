@@ -21,7 +21,7 @@ async function unsubscribe(email: string) {
 	"use server";
 
 	const link = await readUnsubscribeCookie();
-	if (link?.email !== email) redirect("/unsubscribe?invalid=1");
+	if (!link || link.email !== email) redirect("/unsubscribe?invalid=1");
 	const done = await unsubscribeFromMarketing(email).catch((error) => {
 		console.error("Failed to unsubscribe an email address:", error);
 		return false;
