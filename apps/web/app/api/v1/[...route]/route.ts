@@ -70,6 +70,7 @@ import { Effect, Layer, Option, Schema } from "effect";
 import { revalidatePath } from "next/cache";
 import { start } from "workflow/api";
 import { getOrgAnalyticsData } from "@/app/(org)/dashboard/analytics/data";
+import { NON_REACTION_COMMENT_TYPES } from "@/app/(org)/dashboard/analytics/types";
 import {
 	createAgentAccessGrant,
 	readAgentAccessGrant,
@@ -3525,6 +3526,7 @@ const AgentManagementHandlersLive = HttpApiBuilder.group(
 								dashboardRange[range],
 								spaceId ?? undefined,
 								capId ?? undefined,
+								[...NON_REACTION_COMMENT_TYPES],
 							),
 						);
 						return {
