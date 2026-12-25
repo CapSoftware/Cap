@@ -125,6 +125,8 @@ mod onboarding_audio;
 mod onboarding_doodles;
 mod onboarding_window;
 mod overlay_backdrop;
+#[cfg(not(all(target_os = "macos", target_arch = "x86_64")))]
+mod parakeet_split;
 mod permission_guide;
 mod permission_help;
 mod permissions;
@@ -158,6 +160,9 @@ mod screenshot_tool_window;
 mod screenshot_tools;
 mod screenshot_wiring;
 mod script_text;
+#[cfg(feature = "scroll-rubber-banding-test")]
+#[path = "dev/scroll_rubber_banding.rs"]
+mod scroll_rubber_banding_test;
 mod scroll_stitch;
 mod scrolling_capture;
 #[cfg(target_os = "linux")]
@@ -180,8 +185,6 @@ mod teleprompter_window;
 mod text_capture;
 mod theme;
 mod transcript;
-#[cfg(not(all(target_os = "macos", target_arch = "x86_64")))]
-mod parakeet_split;
 mod transcription;
 mod tray;
 mod ui;
@@ -794,6 +797,8 @@ fn main() {
             })
             .detach();
         }
+        #[cfg(feature = "scroll-rubber-banding-test")]
+        scroll_rubber_banding_test::open(cx);
         #[cfg(debug_assertions)]
         text_capture::demo::drive_from_env(cx);
         // `CAP_GPUI_AUTO_CLOSE=settings|main:<secs>`: run the ⌘W body against

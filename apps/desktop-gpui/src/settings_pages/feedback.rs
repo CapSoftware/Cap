@@ -344,6 +344,16 @@ impl SettingsWindow {
             .px(px(13.))
             .py(px(10.))
             .overflow_y_scroll()
+            .map(|el| {
+                #[cfg(feature = "gpui-scroll-rubber-banding")]
+                {
+                    el.overscroll_behavior(gpui::OverscrollBehavior::Chain)
+                }
+                #[cfg(not(feature = "gpui-scroll-rubber-banding"))]
+                {
+                    el
+                }
+            })
             .child(
                 ui::TextInput::bare(&theme, "feedback-input", &self.pages.feedback_input)
                     .text_size(px(13.))
