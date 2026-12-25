@@ -10,20 +10,34 @@ export async function keepLastPicture(
 	source: VideoSource,
 	start = 0,
 	videoEnds?: Map<number, number>,
+	visibleEnd = Infinity,
 ) {
 	const { EncodedPacketSink, EncodedVideoPacketSource, VideoSampleSource } =
 		await import("mediabunny");
 	const sink = new EncodedPacketSink(track);
 	const metadata = { metadataOnly: true };
 	const last = await sink.getPacket(Infinity, metadata).catch(() => null);
-	if (!last || last.duration || last.timestamp < start) return;
+	if (
+		!last ||
+		last.duration ||
+		last.timestamp < start ||
+		last.timestamp >= visibleEnd
+	)
+		return;
+	// MP4 muxing derives every earlier decode duration from the following packet.
+	const next = await sink.getNextPacket(last, metadata).catch(() => undefined);
+	if (next !== null) return;
 	const scale = await track.getTimeResolution().catch(() => 0);
 	if (!scale) return;
 	const previous = await sink
 		.getPacket(last.timestamp - 0.5 / scale, metadata)
 		.catch(() => null);
 	if (!previous || previous.timestamp >= last.timestamp) return;
-	const duration = Math.min(1, last.timestamp - previous.timestamp);
+	const duration = Math.min(
+		1,
+		last.timestamp - previous.timestamp,
+		visibleEnd - last.timestamp,
+	);
 	const time = last.timestamp - start;
 	const correctedEnd = last.timestamp + duration;
 	if (source instanceof EncodedVideoPacketSource) {
@@ -50,7 +64,7 @@ export async function keepLastPicture(
 export async function initVideoConversion(
 	options: ConversionOptions,
 	videoEnds?: Map<number, number>,
-	hiddenLastPictures?: ReadonlySet<number>,
+	visibleEnds?: ReadonlyMap<number, number>,
 ) {
 	const { Conversion } = await import("mediabunny");
 	const { output, input, trim } = options;
@@ -75,8 +89,9 @@ export async function initVideoConversion(
 	for (const track of tracks) {
 		if (!track.isVideoTrack()) continue;
 		const source = sources[index++];
-		if (!source || hiddenLastPictures?.has(track.id)) continue;
-		await keepLastPicture(track, source, start, videoEnds);
+		if (!source) continue;
+		const end = visibleEnds?.get(track.id);
+		await keepLastPicture(track, source, start, videoEnds, end);
 	}
 	return conversion;
 }

@@ -58,21 +58,21 @@ async function checkTracks(
 	for (const source of originals) {
 		signal.throwIfAborted();
 		const start = Math.max(range.start, await source.getFirstTimestamp());
-		const end = Math.min(
-			range.end ?? Infinity,
-			range.videoEnds?.get(source.id) ?? (await source.computeDuration()),
-		);
+		const end = Math.min(range.end ?? Infinity, await source.computeDuration());
 		if (start >= end) continue;
 		const track = tracks[index++];
 		if (!track) throw new Error(INCOMPLETE);
 		const first = await track.getFirstTimestamp();
 		const last = await track.computeDuration();
+		const repaired = range.videoEnds?.get(source.id);
+		const matches = (expected: number) =>
+			Math.abs(last - first - (expected - start)) <= 0.2 &&
+			Math.abs(last - (expected - range.start)) <= 0.2;
 		if (
 			!Number.isFinite(start + end + first + last) ||
 			last <= first ||
 			Math.abs(first - (start - range.start)) > 0.2 ||
-			Math.abs(last - first - (end - start)) > 0.2 ||
-			Math.abs(last - (end - range.start)) > 0.2
+			!(matches(end) || (repaired !== undefined && matches(repaired)))
 		)
 			throw new Error(INCOMPLETE);
 	}

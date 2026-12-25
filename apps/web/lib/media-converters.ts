@@ -202,8 +202,8 @@ async function convertMp4(
 
 	try {
 		signal.throwIfAborted();
-		const hiddenLastPictures = new Set<number>();
-		const trim = await getMp4Trim(file, input, signal, hiddenLastPictures);
+		const visibleEnds = new Map<number, number>();
+		const trim = await getMp4Trim(file, input, signal, visibleEnds);
 		signal.throwIfAborted();
 		if (trim && target !== "webm") {
 			const track = await input.getPrimaryVideoTrack();
@@ -264,7 +264,7 @@ async function convertMp4(
 		};
 		conversion = await (target === "webm"
 			? mediabunny.Conversion.init(options)
-			: initVideoConversion(options, videoEnds, hiddenLastPictures));
+			: initVideoConversion(options, videoEnds, visibleEnds));
 		if (signal.aborted) {
 			cancel();
 			signal.throwIfAborted();

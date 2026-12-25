@@ -127,7 +127,7 @@ export async function getMp4Trim(
 		getTracks: () => Promise<InputTrack[]>;
 	},
 	signal?: AbortSignal,
-	hiddenLastPictures?: Set<number>,
+	visibleEnds?: Map<number, number>,
 ) {
 	const { mimeType } = await input.getFormat();
 	if (mimeType !== "video/mp4" && mimeType !== "video/quicktime") return;
@@ -154,7 +154,7 @@ export async function getMp4Trim(
 			end: Infinity,
 		};
 		const picture = track.type === "video";
-		if (picture && last.timestamp >= visible) hiddenLastPictures?.add(track.id);
+		if (picture) visibleEnds?.set(track.id, visible);
 		end = Math.max(end, Math.min(visible, finish));
 		if (
 			picture &&

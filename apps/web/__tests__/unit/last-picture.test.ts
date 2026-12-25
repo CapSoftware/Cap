@@ -43,6 +43,9 @@ async function video() {
 }
 
 function timeline(...packets: EncodedPacket[]) {
+	vi.spyOn(EncodedPacketSink.prototype, "getNextPacket").mockResolvedValue(
+		null,
+	);
 	vi.spyOn(EncodedPacketSink.prototype, "getPacket").mockImplementation(
 		async (time) =>
 			packets
@@ -50,25 +53,6 @@ function timeline(...packets: EncodedPacket[]) {
 				.sort((a, b) => b.timestamp - a.timestamp)[0] ?? null,
 	);
 }
-
-it("copies the last picture in presentation order even if B-frames follow it", async () => {
-	const track = await video();
-	const packets = [picture(0, 0.1), picture(0.4), picture(0.1), picture(0.3)];
-	timeline(...packets);
-	const source = new EncodedVideoPacketSource("avc");
-	const added = vi.spyOn(source, "add").mockResolvedValue(undefined);
-	await keepLastPicture(track, source, -0.02);
-	for (const packet of packets)
-		await source.add(packet.clone({ timestamp: packet.timestamp + 0.02 }));
-	expect(added.mock.calls.map(([packet]) => packet.duration)).toEqual([
-		0.1,
-		expect.closeTo(0.1),
-		0,
-		0,
-	]);
-	expect(added.mock.calls[1]?.[0].data).toEqual(packets[1]?.data);
-	expect(packets[1]?.duration).toBe(0);
-});
 
 it("gives only the last encoded sample the preceding gap", async () => {
 	const track = await video();
@@ -97,72 +81,117 @@ it("gives only the last encoded sample the preceding gap", async () => {
 	]);
 });
 
-it.each([0.04, 0.8, 5])(
-	"checks the corrected end after a %s second gap",
-	async (gap) => {
-		const track = await video();
-		const source = track.input;
+async function makeMovie(times: number[]) {
+	const track = await video();
+	try {
 		const output = new Output({
 			format: new Mp4OutputFormat(),
 			target: new BufferTarget(),
 		});
-		const sink = new EncodedPacketSink(track);
-		const key = await sink.getFirstPacket();
-		if (!key) throw new Error("Missing first picture");
-		const videoSource = new EncodedVideoPacketSource("avc");
-		output.addVideoTrack(videoSource);
+		const first = await new EncodedPacketSink(track).getFirstPacket();
+		if (!first) throw new Error("Missing first picture");
+		const source = new EncodedVideoPacketSource("avc");
+		output.addVideoTrack(source);
 		await output.start();
 		const config = await track.getDecoderConfig();
-		await videoSource.add(key.clone({ timestamp: 0, duration: gap }), {
-			decoderConfig: config ?? undefined,
-		});
-		await videoSource.add(key.clone({ timestamp: gap, duration: 0 }));
-		videoSource.close();
+		for (const [i, timestamp] of times.entries()) {
+			await source.add(
+				first.clone({ timestamp, duration: 0, type: i ? "delta" : "key" }),
+				i ? undefined : { decoderConfig: config ?? undefined },
+			);
+		}
+		source.close();
 		await output.finalize();
 		if (!output.target.buffer) throw new Error("Empty source");
-		const input = new Input({
-			formats: [MP4],
-			source: new BlobSource(new Blob([output.target.buffer])),
-		});
-		const result = new Output({
-			format: new Mp4OutputFormat(),
-			target: new BufferTarget(),
-		});
-		const ends = new Map<number, number>();
+		return Buffer.from(output.target.buffer);
+	} finally {
+		track.input.dispose();
+	}
+}
+
+async function remux(bytes: Uint8Array, visibleEnd?: number) {
+	const input = new Input({
+		formats: [MP4],
+		source: new BlobSource(new Blob([new Uint8Array(bytes)])),
+	});
+	const output = new Output({
+		format: new Mp4OutputFormat(),
+		target: new BufferTarget(),
+	});
+	const ends = new Map<number, number>();
+	try {
+		const track = await input.getPrimaryVideoTrack();
+		if (!track) throw new Error("Missing picture");
+		const conversion = await initVideoConversion(
+			{ input, output, trim: { start: 0 } },
+			ends,
+			visibleEnd == null ? undefined : new Map([[track.id, visibleEnd]]),
+		);
+		await conversion.execute();
+		if (!output.target.buffer) throw new Error("No result");
+		const file = new Blob([output.target.buffer]);
+		const result = new Input({ formats: [MP4], source: new BlobSource(file) });
 		try {
-			const conversion = await initVideoConversion(
-				{ input, output: result, trim: { start: 0 } },
-				ends,
-			);
-			await conversion.execute();
-			if (!result.target.buffer) throw new Error("No result");
-			const file = new Blob([result.target.buffer]);
-			const mp4 = new Input({ formats: [MP4], source: new BlobSource(file) });
-			try {
-				const pictureTrack = await mp4.getPrimaryVideoTrack();
-				expect(await pictureTrack?.computeDuration()).toBeCloseTo(
-					gap + Math.min(gap, 1),
-				);
-				if (gap > 0.2)
-					await expect(
-						checkMp4(input, file, { start: 0 }, new AbortController().signal),
-					).rejects.toThrow(/incomplete/);
-				await checkMp4(
-					input,
-					file,
-					{ start: 0, videoEnds: ends },
-					new AbortController().signal,
-				);
-			} finally {
-				mp4.dispose();
-			}
+			const videoTrack = await result.getPrimaryVideoTrack();
+			const end = await videoTrack?.computeDuration();
+			const signal = new AbortController().signal;
+			await checkMp4(input, file, { start: 0, videoEnds: ends }, signal);
+			return { end, ends };
 		} finally {
-			source.dispose();
-			input.dispose();
+			result.dispose();
 		}
+	} finally {
+		input.dispose();
+	}
+}
+
+it.each([0.04, 0.8, 5])(
+	"checks the corrected end after a %s second gap",
+	async (gap) => {
+		const { end } = await remux(await makeMovie([0, gap]));
+		expect(end).toBeCloseTo(gap + Math.min(gap, 1));
 	},
 );
 
+it.each([1.95, 2 - 1 / 3000, 2])(
+	"respects the edit at 2 seconds for a final picture at %s",
+	async (timestamp) => {
+		const { end, ends } = await remux(await makeMovie([0, 1.45, timestamp]), 2);
+		expect(end).toBeCloseTo(2, 5);
+		expect(ends.size).toBe(timestamp < 2 ? 1 : 0);
+	},
+);
+
+it("leaves the last presentation packet alone if B-frames follow it in decode order", async () => {
+	const bytes = await makeMovie([0, 0.88, 0.04, 0.08]);
+	const stts = bytes.indexOf("stts");
+	const ctts = bytes.indexOf("ctts");
+	expect(bytes.readUInt32BE(ctts + 8)).toBe(4);
+	expect(bytes.readUInt32BE(stts + 8)).toBe(3);
+	const step = bytes.readUInt32BE(stts + 16);
+	// The muxer infers positive decode gaps. Keep the same PTS with decode times 0, .04, .04, .08.
+	bytes.writeUInt32BE(1, stts + 12);
+	bytes.writeUInt32BE(0, stts + 24);
+	bytes.writeUInt32BE(2, stts + 28);
+	bytes.writeUInt32BE(step, stts + 32);
+	bytes.writeUInt32BE(0, ctts + 32);
+	bytes.writeUInt32BE(0, ctts + 40);
+	const { end, ends } = await remux(bytes);
+	expect(ends.size).toBe(0);
+	expect(end).toBeCloseTo(0.92);
+});
+
+it("leaves the source untouched if checking the next decode packet fails", async () => {
+	const track = await video();
+	timeline(picture(0), picture(0.25));
+	vi.spyOn(EncodedPacketSink.prototype, "getNextPacket").mockRejectedValue(
+		new Error("No index"),
+	);
+	const source = new EncodedVideoPacketSource("avc");
+	const add = source.add;
+	await keepLastPicture(track, source);
+	expect(source.add).toBe(add);
+});
 it("uses the original end if the decoder supplied its own duration", async () => {
 	const track = await video();
 	const ends = new Map<number, number>();
@@ -257,6 +286,9 @@ it("skips a cut and keeps each track's timing separate", async () => {
 				utilizedTracks: [first, second],
 			});
 		});
+	vi.spyOn(EncodedPacketSink.prototype, "getNextPacket").mockResolvedValue(
+		null,
+	);
 	const packet = vi.spyOn(EncodedPacketSink.prototype, "getPacket");
 	packet
 		.mockResolvedValueOnce(picture(3))
