@@ -104,7 +104,6 @@ beforeEach(async () => {
 		set: sessionSet,
 	};
 	tabsApi = {
-		get: vi.fn(),
 		update: vi.fn((tabId, properties, callback) => {
 			callback({ id: tabId, windowId: 1, ...properties });
 			tabOpened.resolve();
