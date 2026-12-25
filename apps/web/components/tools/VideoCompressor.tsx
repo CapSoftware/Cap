@@ -5,6 +5,8 @@ import type { Input } from "mediabunny";
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import { trackEvent } from "@/app/utils/analytics";
+import { getMp4Trim } from "@/lib/mp4-presentation";
+import { runMediaConversion } from "@/lib/run-media-conversion";
 import {
 	COMPRESSION_PRESETS,
 	type CompressionPresetId,
@@ -180,9 +182,10 @@ export const VideoCompressor = () => {
 				throw new Error("This file has no video track.");
 			}
 
-			const [durationSeconds, packetStats] = await Promise.all([
+			const [durationSeconds, packetStats, trim] = await Promise.all([
 				input.computeDuration(),
 				videoTrack.computePacketStats(120).catch(() => null),
+				getMp4Trim(file, input),
 			]);
 
 			const { width, height } = getOutputDimensions(
@@ -221,6 +224,7 @@ export const VideoCompressor = () => {
 			const conversion = await Conversion.init({
 				input,
 				output,
+				trim,
 				video: {
 					codec: "avc",
 					width,
@@ -229,9 +233,11 @@ export const VideoCompressor = () => {
 					bitrate: bitrates.video,
 					forceTranscode: true,
 				},
-				audio: canEncodeAac
-					? { codec: "aac", bitrate: bitrates.audio }
-					: { codec: "aac" },
+				audio: {
+					codec: "aac",
+					...(canEncodeAac && { bitrate: bitrates.audio }),
+					forceTranscode: !!trim,
+				},
 			});
 
 			if (!conversion.isValid || conversion.discardedTracks.length > 0) {
@@ -250,38 +256,19 @@ export const VideoCompressor = () => {
 				return;
 			}
 
-			let timer: ReturnType<typeof setInterval> | undefined;
-			try {
-				await new Promise<void>((resolve, reject) => {
-					const cancel = () => {
-						reject(new Error(UNSUPPORTED_BROWSER_MESSAGE));
-						void conversion.cancel().catch(() => {});
-					};
-					cancelRef.current = cancel;
-					let idleSeconds = 0;
-					let idleLimit = 30;
-					timer = setInterval(() => {
-						if (idleLimit === 30 && output.state === "finalizing") {
-							idleSeconds = 0;
-							idleLimit = 120;
-						}
-						idleSeconds += 1;
-						if (idleSeconds >= idleLimit) cancel();
-					}, 1000);
-					let previous = 0;
-					conversion.onProgress = (value) => {
-						if (isStale()) return;
-						if (value <= previous) return;
-						previous = value;
-						idleSeconds = 0;
-						setProgress(Math.min(Math.round(value * 100), 99));
-					};
-					conversion.execute().then(resolve, reject);
-				});
-			} finally {
-				clearInterval(timer);
-				conversion.onProgress = undefined;
-			}
+			const controller = new AbortController();
+			cancelRef.current = () => controller.abort();
+			await runMediaConversion(
+				conversion,
+				output,
+				{
+					signal: controller.signal,
+					onProgress: (value) => {
+						if (!isStale()) setProgress(Math.min(Math.round(value * 100), 99));
+					},
+				},
+				UNSUPPORTED_BROWSER_MESSAGE,
+			);
 			if (isStale()) return;
 
 			const buffer = output.target.buffer;

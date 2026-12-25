@@ -20,6 +20,9 @@ vi.mock("@cap/ui", () => ({
 		createElement("button", { ...props, type: "button" }),
 }));
 vi.mock("@/app/utils/analytics", () => ({ trackEvent: vi.fn() }));
+vi.mock("@/lib/mp4-presentation", () => ({
+	getMp4Trim: async () => undefined,
+}));
 vi.mock("mediabunny", () => ({
 	ALL_FORMATS: [],
 	BlobSource: class {},

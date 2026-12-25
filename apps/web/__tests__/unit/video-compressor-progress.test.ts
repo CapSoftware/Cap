@@ -42,6 +42,9 @@ const mocks = vi.hoisted(() => ({
 	finishExecute: null as (() => void) | null,
 }));
 
+vi.mock("@/lib/mp4-presentation", () => ({
+	getMp4Trim: async () => undefined,
+}));
 vi.mock("mediabunny", () => ({
 	ALL_FORMATS: [],
 	BlobSource: class {},

@@ -7,6 +7,7 @@ import { usePathname, useRouter } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { trackEvent } from "@/app/utils/analytics";
 import {
+	convertEditedMovToMp4,
 	convertGifToMp4,
 	convertMp4ToMov,
 	isConversionCancelled,
@@ -424,6 +425,11 @@ export const MediaFormatConverter = ({
 				currentTargetFormat === "mov"
 			) {
 				await runInBrowserConversion(file, convertMp4ToMov, run);
+			} else if (
+				currentSourceFormat === "mov" &&
+				currentTargetFormat === "mp4"
+			) {
+				await runInBrowserConversion(file, convertEditedMovToMp4, run);
 			} else {
 				await convertVideoFormat(file, run);
 			}
@@ -461,7 +467,10 @@ export const MediaFormatConverter = ({
 
 	const runInBrowserConversion = async (
 		inputFile: File,
-		convert: (input: File, options: MediaConversionOptions) => Promise<Blob>,
+		convert: (
+			input: File,
+			options: MediaConversionOptions,
+		) => Promise<Blob | null>,
 		run: ConversionRun,
 	): Promise<void> => {
 		const blob = await convert(inputFile, {
@@ -473,6 +482,7 @@ export const MediaFormatConverter = ({
 			},
 		});
 		if (run.isStale()) return;
+		if (!blob) return convertVideoFormat(inputFile, run);
 
 		publishOutputUrl(blob);
 		setProgress(100);
