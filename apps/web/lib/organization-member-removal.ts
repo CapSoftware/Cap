@@ -57,14 +57,30 @@ export async function deleteOrganizationMembership(
 			);
 	}
 
+	const email = member.email.trim().toLowerCase();
+	const inOrganization = eq(organizationInvites.organizationId, organizationId);
 	await tx
 		.delete(organizationInvites)
+		.where(and(inOrganization, eq(organizationInvites.invitedEmail, email)));
+	// Older invites can hold the address with spaces or capitals. They are looked
+	// up with a plain read, so the organization's other invites stay unlocked.
+	const olderInvites = await tx
+		.select({ id: organizationInvites.id })
+		.from(organizationInvites)
 		.where(
 			and(
-				eq(organizationInvites.organizationId, organizationId),
-				sql`LOWER(TRIM(${organizationInvites.invitedEmail})) = ${member.email.trim().toLowerCase()}`,
+				inOrganization,
+				sql`LOWER(TRIM(${organizationInvites.invitedEmail})) = ${email}`,
 			),
 		);
+	if (olderInvites.length > 0) {
+		await tx.delete(organizationInvites).where(
+			inArray(
+				organizationInvites.id,
+				olderInvites.map((invite) => invite.id),
+			),
+		);
+	}
 
 	await moveOrganizationPointersAway(tx, organizationId, member.userId);
 }
