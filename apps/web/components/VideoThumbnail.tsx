@@ -11,6 +11,7 @@ import {
 	use,
 	useContext,
 	useEffect,
+	useMemo,
 	useRef,
 	useState,
 	useSyncExternalStore,
@@ -26,7 +27,11 @@ export type SeededThumbnails = {
 	urls: Promise<Record<string, string>>;
 };
 
-const SeededThumbnailsContext = createContext<SeededThumbnails | null>(null);
+type SeededThumbnailUrl = { url: string; signedAt: number };
+
+const SeededThumbnailsContext = createContext<
+	(SeededThumbnails & { signedAt: number }) | null
+>(null);
 
 export function SeededThumbnailsProvider({
 	value,
@@ -35,8 +40,14 @@ export function SeededThumbnailsProvider({
 	value: SeededThumbnails | undefined;
 	children: ReactNode;
 }) {
+	// Seeded URLs are signed while the page renders, so the time the page's
+	// seed arrives stands in for their signing time.
+	const seeded = useMemo(
+		() => (value ? { ...value, signedAt: Date.now() } : null),
+		[value],
+	);
 	return (
-		<SeededThumbnailsContext.Provider value={value ?? null}>
+		<SeededThumbnailsContext.Provider value={seeded}>
 			{children}
 		</SeededThumbnailsContext.Provider>
 	);
@@ -92,14 +103,19 @@ function getPreviewGifSrc(videoId: Video.VideoId) {
 	return `/api/video/preview?videoId=${encodeURIComponent(videoId)}&fallback=none`;
 }
 
-// Signed thumbnail URLs last an hour. A seeded URL skips the refetch on mount,
-// and is re-signed on later mounts once it is older than this, as before.
-const SEEDED_THUMBNAIL_STALE_TIME = 5 * 60 * 1000;
+// Signed thumbnail URLs expire an hour after signing. Mounted thumbnails are
+// re-signed once their URL is older than the stale time, in the background too,
+// and unused ones are dropped after the gc time, so a cached URL is at most 55
+// minutes old.
+const THUMBNAIL_STALE_TIME = 45 * 60 * 1000;
+const THUMBNAIL_GC_TIME = 10 * 60 * 1000;
+// Keeps a failing re-sign from retrying in a tight loop.
+const THUMBNAIL_MIN_REFETCH_INTERVAL = 60 * 1000;
 
 export const useThumnailQuery = (
 	videoId: Video.VideoId,
 	enabled: boolean = true,
-	seededUrl?: string,
+	seeded?: SeededThumbnailUrl,
 ) => {
 	return useEffectQuery({
 		queryKey: ThumbnailRequest.queryKey(videoId),
@@ -110,8 +126,21 @@ export const useThumnailQuery = (
 			);
 		}),
 		enabled,
-		initialData: seededUrl,
-		staleTime: seededUrl === undefined ? 0 : SEEDED_THUMBNAIL_STALE_TIME,
+		initialData: () =>
+			seeded && Date.now() - seeded.signedAt < THUMBNAIL_STALE_TIME
+				? seeded.url
+				: undefined,
+		initialDataUpdatedAt: seeded?.signedAt,
+		staleTime: THUMBNAIL_STALE_TIME,
+		gcTime: THUMBNAIL_GC_TIME,
+		refetchInterval: (query) =>
+			query.state.dataUpdatedAt === 0
+				? false
+				: Math.max(
+						query.state.dataUpdatedAt + THUMBNAIL_STALE_TIME - Date.now(),
+						THUMBNAIL_MIN_REFETCH_INTERVAL,
+					),
+		refetchIntervalInBackground: true,
 	});
 };
 
@@ -134,17 +163,30 @@ export const VideoThumbnail: React.FC<VideoThumbnailProps> = memo((props) => {
 	if (!hydrated) return pending;
 	return (
 		<Suspense fallback={pending}>
-			<SeededVideoThumbnail {...props} urls={seeded.urls} />
+			<SeededVideoThumbnail
+				{...props}
+				urls={seeded.urls}
+				signedAt={seeded.signedAt}
+			/>
 		</Suspense>
 	);
 });
 
 function SeededVideoThumbnail({
 	urls,
+	signedAt,
 	...props
-}: VideoThumbnailProps & { urls: SeededThumbnails["urls"] }) {
-	const seededUrl = use(urls)[props.videoId];
-	return <VideoThumbnailView {...props} seededUrl={seededUrl} />;
+}: VideoThumbnailProps & {
+	urls: SeededThumbnails["urls"];
+	signedAt: number;
+}) {
+	const url = use(urls)[props.videoId];
+	return (
+		<VideoThumbnailView
+			{...props}
+			seeded={url === undefined ? undefined : { url, signedAt }}
+		/>
+	);
 }
 
 const VideoThumbnailView = memo(
@@ -160,12 +202,15 @@ const VideoThumbnailView = memo(
 		hasActiveUpload = false,
 		showPreview = true,
 		awaitingSeed = false,
-		seededUrl,
-	}: VideoThumbnailProps & { awaitingSeed?: boolean; seededUrl?: string }) => {
+		seeded,
+	}: VideoThumbnailProps & {
+		awaitingSeed?: boolean;
+		seeded?: SeededThumbnailUrl;
+	}) => {
 		const thumbnailUrl = useThumnailQuery(
 			videoId,
 			!hasActiveUpload && !awaitingSeed,
-			seededUrl,
+			seeded,
 		);
 		const containerRef = useRef<HTMLDivElement>(null);
 		const imageRef = useRef<HTMLImageElement>(null);
@@ -268,7 +313,18 @@ const VideoThumbnailView = memo(
 							imageStatus === "loading" && "opacity-0",
 						)}
 						onLoad={() => setImageStatus("success")}
-						onError={() => setImageStatus("error")}
+						onError={() => {
+							setImageStatus("error");
+							// A URL that outlived its signature (after the computer slept,
+							// for example) is re-signed. A fresh URL that fails is left
+							// alone, so a broken image is not refetched in a loop.
+							if (
+								Date.now() - thumbnailUrl.dataUpdatedAt >
+								THUMBNAIL_STALE_TIME
+							) {
+								void thumbnailUrl.refetch();
+							}
+						}}
 					/>
 				)}
 				{shouldShowPreview && (
