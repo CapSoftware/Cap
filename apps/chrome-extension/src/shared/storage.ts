@@ -168,15 +168,15 @@ const removeSession = (keys: string[] | string) =>
 		chrome.storage.session.remove(keys, storageCallback(resolve, reject));
 	});
 
-export const loadSettings = async () => {
-	const result = await getLocal([SETTINGS_KEY]);
-	const saved = result[SETTINGS_KEY];
+export const effectiveApiBaseUrl = (url: string) =>
+	DEFAULT_API_BASE_URL !== PRODUCTION_API_BASE_URL &&
+	url === PRODUCTION_API_BASE_URL
+		? DEFAULT_API_BASE_URL
+		: url;
+
+const readSettings = (saved: unknown): ExtensionSettings => {
 	if (!isSettings(saved)) return defaultSettings;
-	const apiBaseUrl =
-		import.meta.env.MODE === "development" &&
-		saved.apiBaseUrl === PRODUCTION_API_BASE_URL
-			? DEFAULT_API_BASE_URL
-			: saved.apiBaseUrl;
+	const apiBaseUrl = effectiveApiBaseUrl(saved.apiBaseUrl);
 	return {
 		...defaultSettings,
 		...saved,
@@ -196,13 +196,47 @@ export const loadSettings = async () => {
 	};
 };
 
+export const loadSettings = async () =>
+	readSettings((await getLocal([SETTINGS_KEY]))[SETTINGS_KEY]);
+
 export const saveSettings = (settings: ExtensionSettings) =>
 	setLocal({ [SETTINGS_KEY]: settings });
 
-export const loadAuth = async () => {
+export const loadSavedServer = async () => {
+	const saved = (await getLocal([SETTINGS_KEY]))[SETTINGS_KEY];
+	return isSettings(saved) ? saved.apiBaseUrl : defaultSettings.apiBaseUrl;
+};
+
+export const loadStoredAuth = async () => {
 	const result = await getLocal([AUTH_KEY]);
 	const saved = result[AUTH_KEY];
 	return isAuth(saved) ? saved : null;
+};
+
+export const serverOrigin = (apiBaseUrl: string) => {
+	const url = new URL(apiBaseUrl);
+	if (url.protocol !== "https:" && url.protocol !== "http:")
+		throw new Error("Use an HTTP or HTTPS Cap URL.");
+	return url.origin;
+};
+
+export const loadAuth = async () => {
+	const result = await getLocal([AUTH_KEY, SETTINGS_KEY]);
+	const auth = result[AUTH_KEY];
+	if (!isAuth(auth)) return null;
+	const saved = result[SETTINGS_KEY];
+	const settings = readSettings(saved);
+	try {
+		const apiBaseUrl = serverOrigin(
+			auth.apiBaseUrl ??
+				(isSettings(saved) ? saved.apiBaseUrl : defaultSettings.apiBaseUrl),
+		);
+		return apiBaseUrl === serverOrigin(settings.apiBaseUrl)
+			? { ...auth, apiBaseUrl }
+			: null;
+	} catch {
+		return null;
+	}
 };
 
 export const saveAuth = (auth: ExtensionAuth) => setLocal({ [AUTH_KEY]: auth });
@@ -879,7 +913,9 @@ const isAuth = (value: unknown): value is ExtensionAuth => {
 	const candidate = value as Partial<ExtensionAuth>;
 	return (
 		typeof candidate.authApiKey === "string" &&
-		typeof candidate.userId === "string"
+		typeof candidate.userId === "string" &&
+		(candidate.apiBaseUrl === undefined ||
+			typeof candidate.apiBaseUrl === "string")
 	);
 };
 

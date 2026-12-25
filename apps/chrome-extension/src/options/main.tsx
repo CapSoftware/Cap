@@ -12,7 +12,6 @@ import { enablePrimaryAction } from "../shared/primary-action";
 import { sendServiceWorkerMessage } from "../shared/runtime";
 import {
 	COMPLETED_SPOOLS_KEY,
-	clearAuth,
 	defaultSettings,
 	FAILED_RECORDINGS_KEY,
 	type FailedRecording,
@@ -21,7 +20,6 @@ import {
 	loadFailedRecordings,
 	loadSettings,
 	loadSharedRecordingState,
-	saveSettings,
 } from "../shared/storage";
 import type { ExtensionAuth, ExtensionSettings } from "../shared/types";
 import "./styles.css";
@@ -223,6 +221,7 @@ function RecoveredRecordingsSection() {
 				target: "service-worker",
 				type: "retry-upload",
 				videoId,
+				sessionId: entry.sessionId,
 			});
 			refresh();
 			if (!response.ok) throw new Error(response.error);
@@ -362,7 +361,9 @@ const DoodleCheckbox = ({
 function App() {
 	const [settings, setSettings] = useState<ExtensionSettings>(defaultSettings);
 	const [auth, setAuth] = useState<ExtensionAuth | null>(null);
-	const [saved, setSaved] = useState(false);
+	const [savedUrl, setSavedUrl] = useState(defaultSettings.apiBaseUrl);
+	const [saving, setSaving] = useState(false);
+	const [saved, setSaved] = useState<string | null>(null);
 	const [error, setError] = useState<string | null>(null);
 
 	useEffect(() => {
@@ -371,6 +372,7 @@ function App() {
 			.then(([nextSettings, nextAuth]) => {
 				if (disposed) return;
 				setSettings(nextSettings);
+				setSavedUrl(nextSettings.apiBaseUrl);
 				setAuth(nextAuth);
 			})
 			.catch((err: unknown) => {
@@ -384,19 +386,42 @@ function App() {
 	}, []);
 
 	const save = async () => {
+		if (saving) return;
+		setSaving(true);
 		setError(null);
-		setSaved(false);
+		setSaved(null);
 		try {
-			new URL(settings.apiBaseUrl);
-			await saveSettings(settings);
-			await sendServiceWorkerMessage({
+			const result = await sendServiceWorkerMessage({
 				target: "service-worker",
-				type: "settings-updated",
+				type:
+					settings.apiBaseUrl === savedUrl
+						? "settings-updated"
+						: "save-options",
 				settings,
-			}).catch(() => undefined);
-			setSaved(true);
+			});
+			if (!result.ok) throw new Error(result.error);
+			const current = await loadAuth();
+			setAuth(current);
+			if (result.settings) {
+				const { apiBaseUrl } = result.settings;
+				setSavedUrl(apiBaseUrl);
+				setSettings((current) =>
+					current.apiBaseUrl === settings.apiBaseUrl
+						? { ...current, apiBaseUrl }
+						: current,
+				);
+			}
+			if (result.signOutWarning) {
+				setError(result.signOutWarning);
+				return;
+			}
+			setSaved(
+				auth && !current ? "Saved. Sign in to the new Cap server." : "Saved",
+			);
 		} catch (err) {
 			setError(err instanceof Error ? err.message : String(err));
+		} finally {
+			setSaving(false);
 		}
 	};
 
@@ -413,7 +438,7 @@ function App() {
 			setError(response.error);
 			return;
 		}
-		await clearAuth();
+
 		setAuth(null);
 	};
 
@@ -670,13 +695,18 @@ function App() {
 					<RecoveredRecordingsSection />
 
 					<div className="actions">
-						<button type="submit" className="cta" aria-keyshortcuts="Enter">
+						<button
+							type="submit"
+							disabled={saving}
+							className="cta"
+							aria-keyshortcuts="Enter"
+						>
 							Save changes
 						</button>
 						<button
 							type="button"
 							className="cta ghost"
-							disabled={!auth}
+							disabled={saving || !auth}
 							onClick={() => void signOut()}
 						>
 							Sign out
@@ -694,7 +724,7 @@ function App() {
 										d="M 4 13 L 9.5 18 L 20 6"
 									/>
 								</svg>
-								Saved
+								{saved}
 							</p>
 						)}
 					</div>

@@ -118,6 +118,7 @@ export type ExtensionSettings = {
 };
 
 export type ExtensionAuth = {
+	apiBaseUrl?: string;
 	authApiKey: string;
 	userId: string;
 };
@@ -325,6 +326,7 @@ export type OffscreenResponse =
 			devices?: MediaDeviceList;
 			permissions?: MediaPermissionSnapshot;
 			micProbe?: MicrophoneProbeResult;
+			retryInProgress?: boolean;
 	  }
 	| {
 			ok: false;
@@ -429,7 +431,7 @@ export type ServiceWorkerRequest =
 	  }
 	| {
 			target: "service-worker";
-			type: "settings-updated";
+			type: "settings-updated" | "save-preferences" | "save-options";
 			settings: ExtensionSettings;
 	  }
 	| {
@@ -496,6 +498,7 @@ export type ServiceWorkerRequest =
 			target: "service-worker";
 			type: "retry-upload";
 			videoId: string;
+			sessionId?: string;
 	  }
 	| {
 			// Offscreen recorder → service worker → recorded tab's content overlay.
@@ -529,6 +532,7 @@ export type ServiceWorkerResponse =
 			// Terminal failure of the most recent sign-in attempt; the popup
 			// shows it once the pending state clears.
 			authError?: string | null;
+			signOutWarning?: string;
 			bootstrap?: BootstrapData;
 			cameraDevices?: CameraDevice[];
 			microphoneDevices?: MicrophoneDevice[];
