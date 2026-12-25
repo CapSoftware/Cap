@@ -30,6 +30,16 @@ impl ExporterBase {
                 "Export frame rate must be at least 1 fps".to_string(),
             ));
         }
+        let preroll = if self.project_config.camera_picture.is_some()
+            || self
+                .segments
+                .iter()
+                .any(|segment| segment.decoders.has_camera())
+        {
+            crate::mp4::turbo::preroll_frames(fps, frame_number)
+        } else {
+            0
+        };
         let (tx, mut rx) = tokio::sync::mpsc::channel::<(RenderedFrame, u32)>(4);
         let render = cap_rendering::render_video_to_channel(
             &self.render_constants,
@@ -51,11 +61,7 @@ impl ExporterBase {
             resolution_base,
             &self.recordings,
             Some(FrameWindows::new(
-                std::iter::once(
-                    frame_number - crate::mp4::turbo::preroll_frames(fps, frame_number)
-                        ..frame_number + 1,
-                )
-                .collect(),
+                std::iter::once(frame_number - preroll..frame_number + 1).collect(),
             )),
             true,
         );
