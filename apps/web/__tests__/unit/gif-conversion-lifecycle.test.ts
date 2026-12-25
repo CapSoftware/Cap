@@ -31,9 +31,8 @@ vi.mock("@/lib/media-converters", async (importOriginal) => ({
 const mocks = vi.hoisted(() => ({
 	framesAdded: [] as { delay?: number }[],
 	gifAborted: false,
-	emitProgress: null as ((progress: number) => void) | null,
+	pending: [] as (() => void)[],
 	deferRender: false,
-	finishRender: null as (() => void) | null,
 	renderStarted: null as (() => void) | null,
 	renderCompleted: null as (() => void) | null,
 	webcodecsAborted: false,
@@ -68,37 +67,29 @@ vi.mock("@remotion/webcodecs", () => ({
 	},
 }));
 
-vi.mock("gif.js", () => ({
-	default: class {
-		private handlers = new Map<string, (...args: unknown[]) => void>();
-		addFrame(_canvas: unknown, options: { delay?: number }) {
-			mocks.framesAdded.push(options);
+class TestWorker {
+	onmessage?: (event: {
+		data: { index: number; data: Uint8Array[]; cursor: number };
+	}) => void;
+	terminate() {
+		mocks.gifAborted = true;
+	}
+	postMessage(frame: { index: number; delay: number; last: boolean }) {
+		mocks.framesAdded.push(frame);
+		const complete = () => {
+			this.onmessage?.({
+				data: { index: frame.index, data: [new Uint8Array([1])], cursor: 1 },
+			});
+			if (frame.last) mocks.renderCompleted?.();
+		};
+		if (mocks.deferRender) {
+			mocks.pending.push(complete);
+			if (mocks.pending.length === 2) mocks.renderStarted?.();
+		} else {
+			queueMicrotask(complete);
 		}
-		on(event: string, callback: (...args: unknown[]) => void) {
-			this.handlers.set(event, callback);
-		}
-		abort() {
-			mocks.gifAborted = true;
-		}
-		render() {
-			mocks.emitProgress = (progress: number) => {
-				this.handlers.get("progress")?.(progress);
-			};
-			const complete = () => {
-				this.handlers.get("finished")?.(
-					new Blob(["GIF89a"], { type: "image/gif" }),
-				);
-				mocks.renderCompleted?.();
-			};
-			if (mocks.deferRender) {
-				mocks.finishRender = complete;
-				mocks.renderStarted?.();
-			} else {
-				complete();
-			}
-		}
-	},
-}));
+	}
+}
 
 async function flushMicrotasks(turns = 6) {
 	for (let i = 0; i < turns; i++) {
@@ -122,9 +113,9 @@ let addedResizeShim: boolean;
 beforeEach(() => {
 	mocks.framesAdded = [];
 	mocks.gifAborted = false;
-	mocks.emitProgress = null;
+	mocks.pending = [];
+	vi.stubGlobal("Worker", TestWorker);
 	mocks.deferRender = false;
-	mocks.finishRender = null;
 	mocks.renderStarted = null;
 	mocks.renderCompleted = null;
 	mocks.webcodecsAborted = false;
@@ -226,6 +217,9 @@ beforeEach(() => {
 	vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => {});
 	vi.spyOn(HTMLMediaElement.prototype, "load").mockImplementation(() => {});
 	vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({
+		canvas: { width: 320, height: 180 },
+		fillRect: vi.fn(),
+		getImageData: () => ({ data: new Uint8ClampedArray(4) }),
 		drawImage: vi.fn(() => {
 			eventLog.push(`draw:${currentTime}`);
 		}),
@@ -387,20 +381,22 @@ describe("MediaFormatConverter", () => {
 			findButton("Convert to GIF")?.click();
 			await renderStarted.promise;
 		});
-		expect(container.textContent).toContain("Converting... 50%");
+		expect(container.textContent).toContain("Converting... 11%");
+		expect(mocks.framesAdded).toHaveLength(2);
+		expect(
+			eventLog.filter((event) => event.startsWith("seeked:")),
+		).toHaveLength(4);
 
 		await act(async () => {
-			mocks.emitProgress?.(0.02);
+			mocks.pending.pop()?.();
+			await flushMicrotasks();
 		});
-		expect(container.textContent).toContain("Converting... 51%");
+		expect(container.textContent).toContain("Converting... 17%");
+		expect(mocks.framesAdded).toHaveLength(3);
 
 		await act(async () => {
-			mocks.emitProgress?.(0.5);
-		});
-		expect(container.textContent).toContain("Converting... 73%");
-
-		await act(async () => {
-			mocks.finishRender?.();
+			mocks.deferRender = false;
+			for (const finish of mocks.pending) finish();
 			await finished.promise;
 			await flushMicrotasks();
 		});
@@ -427,7 +423,7 @@ describe("MediaFormatConverter", () => {
 		) as HTMLAnchorElement;
 		await act(async () => {
 			switchToWebm.click();
-			mocks.finishRender?.();
+			for (const finish of mocks.pending) finish();
 			await flushMicrotasks(10);
 		});
 

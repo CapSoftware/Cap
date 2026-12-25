@@ -6,6 +6,7 @@ import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { trackEvent } from "@/app/utils/analytics";
+import { encodeGif } from "@/lib/encode-gif";
 import {
 	convertGifToMp4,
 	convertMp4ToMov,
@@ -624,10 +625,6 @@ export const MediaFormatConverter = ({
 			const targetWidth = Math.max(1, Math.floor(originalWidth * scale));
 			const targetHeight = Math.max(1, Math.floor(originalHeight * scale));
 
-			const GifModule = await import("gif.js");
-			if (run.isStale()) throw abortError();
-			const GIF = GifModule.default;
-
 			videoElement.muted = true;
 			videoElement.playsInline = true;
 			videoElement.preload = "auto";
@@ -661,17 +658,11 @@ export const MediaFormatConverter = ({
 				throw new Error("Failed to get canvas context");
 			}
 
-			const gifEncoder = new GIF({
-				workers: 2,
-				quality: gifQuality,
-				width: targetWidth,
-				height: targetHeight,
-				workerScript: "/gif.worker.js",
-				dither: gifDithering,
-			});
-			run.onAbort(() => {
-				(gifEncoder as { abort?: () => void }).abort?.();
-			});
+			const copy = document.createElement("canvas");
+			copy.width = targetWidth;
+			copy.height = targetHeight;
+			const pixels = copy.getContext("2d");
+			if (!pixels) throw new Error("Failed to get canvas context");
 
 			const captureFrame = async (
 				time: number,
@@ -706,14 +697,9 @@ export const MediaFormatConverter = ({
 				}
 				if (run.isStale()) throw abortError();
 				ctx.drawImage(videoElement, 0, 0, targetWidth, targetHeight);
-				gifEncoder.addFrame(canvas, { delay: frameDelay, copy: true });
+				pixels.fillRect(0, 0, targetWidth, targetHeight);
+				pixels.drawImage(canvas, 0, 0);
 			};
-
-			gifEncoder.on("progress", (encodeProgress: number) => {
-				if (!run.isStale()) {
-					setProgress(Math.min(Math.round(50 + encodeProgress * 45), 95));
-				}
-			});
 
 			await videoElement.play();
 			videoElement.pause();
@@ -721,41 +707,15 @@ export const MediaFormatConverter = ({
 			if (run.isStale()) throw abortError();
 			setProgress(5);
 
-			const frameInterval = videoDuration / frameCount;
-			for (let i = 0; i < frameCount; i++) {
-				if (run.isStale()) throw abortError();
-				const frameTime = i * frameInterval;
-				await captureFrame(frameTime, i === 0);
-				if (run.isStale()) throw abortError();
-
-				const captureProgress = ((i + 1) / frameCount) * 45;
-				setProgress(Math.min(Math.round(5 + captureProgress), 50));
-			}
-
-			setProgress(50);
-
-			const gifBlob = await new Promise<Blob>((resolve, reject) => {
-				let settled = false;
-				const finishWith = (cb: () => void) => {
-					if (settled) return;
-					settled = true;
-					cb();
-				};
-				run.onAbort(() => {
-					finishWith(() => reject(abortError()));
-				});
-				gifEncoder.on("finished", (blob: Blob) => {
-					finishWith(() => resolve(blob));
-				});
-				gifEncoder.on("error", (err: unknown) => {
-					finishWith(() =>
-						reject(
-							err instanceof Error ? err : new Error("GIF encoding failed"),
-						),
-					);
-				});
-				gifEncoder.render();
-			});
+			const gifBlob = await encodeGif(
+				pixels,
+				frameCount,
+				{ delay: frameDelay, quality: gifQuality, dither: gifDithering },
+				(index) =>
+					captureFrame(index * (videoDuration / frameCount), index === 0),
+				setProgress,
+				run.signal,
+			);
 
 			if (run.isStale()) return;
 			publishOutputUrl(gifBlob);

@@ -31,24 +31,27 @@ vi.mock("@remotion/media-parser", () => ({
 	mediaParserController: () => ({ abort: vi.fn() }),
 	hasBeenAborted: () => false,
 }));
-const encoder = vi.hoisted(() => ({ fail: false, frames: 0 }));
-vi.mock("gif.js", () => ({
-	default: class {
-		private finish?: (blob: Blob) => void;
-		constructor() {
-			if (encoder.fail) throw new Error("Encoder unavailable");
-		}
-		addFrame() {
-			encoder.frames++;
-		}
-		on(event: string, callback: (blob: Blob) => void) {
-			if (event === "finished") this.finish = callback;
-		}
-		render() {
-			this.finish?.(new Blob(["GIF89a"], { type: "image/gif" }));
-		}
-	},
-}));
+const encoder = { fail: false, frames: 0, crash: false, terminated: vi.fn() };
+class TestWorker {
+	onmessage?: (event: MessageEvent) => void;
+	onerror?: () => void;
+	terminate = encoder.terminated;
+	constructor() {
+		if (encoder.fail) throw new Error("Encoder unavailable");
+	}
+	postMessage({ index }: { index: number }) {
+		encoder.frames++;
+		queueMicrotask(() => {
+			if (encoder.crash) this.onerror?.();
+			else
+				this.onmessage?.(
+					new MessageEvent("message", {
+						data: { index, data: [new Uint8Array([1])], cursor: 1 },
+					}),
+				);
+		});
+	}
+}
 
 let root: Root;
 let container: HTMLDivElement;
@@ -60,6 +63,9 @@ const drawImage = vi.fn();
 
 beforeEach(async () => {
 	encoder.fail = false;
+	encoder.terminated.mockClear();
+	encoder.crash = false;
+	vi.stubGlobal("Worker", TestWorker);
 	encoder.frames = 0;
 	srcEvent = "loadedmetadata";
 	seekEvent = "seeked";
@@ -119,6 +125,9 @@ beforeEach(async () => {
 	vi.spyOn(HTMLMediaElement.prototype, "load").mockImplementation(() => {});
 	vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({
 		drawImage,
+		canvas: { width: 160, height: 90 },
+		fillRect: vi.fn(),
+		getImageData: () => ({ data: new Uint8ClampedArray(4) }),
 	} as unknown as CanvasRenderingContext2D);
 	container = document.createElement("div");
 	document.body.append(container);
@@ -230,4 +239,17 @@ it("keeps successful frame capture and the downloadable GIF", async () => {
 	expect(encoder.frames).toBe(15);
 	expect(URL.revokeObjectURL).toHaveBeenCalledWith("blob:input");
 	expect(URL.revokeObjectURL).not.toHaveBeenCalledWith("blob:output");
+});
+
+it("stops both workers after an encoding error and allows another conversion", async () => {
+	encoder.crash = true;
+	await convert();
+	await expectFailure("GIF encoding failed");
+	expect(encoder.terminated).toHaveBeenCalledTimes(2);
+	encoder.crash = false;
+	await convert();
+	await vi.waitFor(() =>
+		expect(container.textContent).toContain("Download GIF"),
+	);
+	expect(encoder.terminated).toHaveBeenCalledTimes(4);
 });
