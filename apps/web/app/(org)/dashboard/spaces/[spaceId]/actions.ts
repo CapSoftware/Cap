@@ -3,7 +3,7 @@
 import { db } from "@cap/database";
 import { getCurrentUser } from "@cap/database/auth/session";
 import { nanoIdLength } from "@cap/database/helpers";
-import { spaceMembers } from "@cap/database/schema";
+import { spaceMembers, spaces } from "@cap/database/schema";
 import { Space, User } from "@cap/web-domain";
 import { eq, inArray } from "drizzle-orm";
 import { revalidatePath } from "next/cache";
@@ -230,12 +230,19 @@ export async function setSpaceMembers(
 	);
 	const now = new Date();
 	const count = await db().transaction(async (tx) => {
+		// Removing someone from the organization locks its spaces too, so this
+		// reads the members either before that starts or after it commits.
+		await tx
+			.select({ id: spaces.id })
+			.from(spaces)
+			.where(eq(spaces.id, spaceId))
+			.for("update");
 		const allowedMemberIds = new Set(
 			await filterUsersInOrganization(
 				access.organizationId,
 				access.organizationOwnerId,
 				[...submittedUserIds, access.createdById],
-				{ executor: tx, forShare: true },
+				tx,
 			),
 		);
 		if (submittedUserIds.some((userId) => !allowedMemberIds.has(userId))) {

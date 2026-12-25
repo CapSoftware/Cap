@@ -47,7 +47,7 @@ import {
 const dialect = new MySqlDialect();
 let organizationMemberships: { organizationId: string; userId: string }[];
 let existingSpaceMembers: { userId: string; role: string }[];
-let organizationLockCalls: Array<{
+let lockCalls: Array<{
 	executor: "db" | "tx";
 	table: string;
 	lock: string;
@@ -77,7 +77,7 @@ function insertedUserRoles() {
 beforeEach(() => {
 	insertedMembers.length = 0;
 	existingSpaceMembers = [];
-	organizationLockCalls = [];
+	lockCalls = [];
 	spaceMemberWrites = [];
 	organizationMemberships = [
 		{ organizationId: "org-1", userId: "creator" },
@@ -137,7 +137,7 @@ beforeEach(() => {
 				},
 				limit: () => query,
 				for: (lock: string) => {
-					organizationLockCalls.push({ executor, table, lock });
+					lockCalls.push({ executor, table, lock });
 					return query;
 				},
 			},
@@ -331,7 +331,7 @@ describe("updating a space's members", () => {
 		expect(insertedUserRoles()).toEqual([]);
 	});
 
-	it("locks organization_members inside the transaction so a concurrent creator removal is observed", async () => {
+	it("locks the space inside the transaction so a concurrent creator removal is observed", async () => {
 		mocks.user.mockResolvedValue({
 			id: "org-owner",
 			activeOrganizationId: "org-1",
@@ -356,8 +356,8 @@ describe("updating a space's members", () => {
 		);
 
 		expect(result).toEqual({ success: true });
-		expect(organizationLockCalls).toEqual([
-			{ executor: "tx", table: "organization_members", lock: "share" },
+		expect(lockCalls).toEqual([
+			{ executor: "tx", table: "spaces", lock: "update" },
 		]);
 		expect(spaceMemberWrites).toEqual([
 			{ executor: "tx", operation: "delete" },
@@ -370,7 +370,7 @@ describe("updating a space's members", () => {
 });
 
 describe("setting space members from the space page", () => {
-	it("does not re-add a removed creator and locks organization_members in the transaction", async () => {
+	it("does not re-add a removed creator and locks the space in the transaction", async () => {
 		mocks.user.mockResolvedValue({
 			id: "org-owner",
 			activeOrganizationId: "org-1",
@@ -392,8 +392,8 @@ describe("setting space members from the space page", () => {
 		});
 
 		expect(result).toEqual({ success: true, count: 1 });
-		expect(organizationLockCalls).toEqual([
-			{ executor: "tx", table: "organization_members", lock: "share" },
+		expect(lockCalls).toEqual([
+			{ executor: "tx", table: "spaces", lock: "update" },
 		]);
 		expect(spaceMemberWrites).toEqual([
 			{ executor: "tx", operation: "delete" },

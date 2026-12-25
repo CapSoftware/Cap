@@ -124,11 +124,18 @@ export async function updateSpace(formData: FormData) {
 	await db().update(spaces).set(spaceUpdate).where(eq(spaces.id, id));
 
 	await db().transaction(async (tx) => {
+		// Removing someone from the organization locks its spaces too, so this
+		// reads the members either before that starts or after it commits.
+		await tx
+			.select({ id: spaces.id })
+			.from(spaces)
+			.where(eq(spaces.id, id))
+			.for("update");
 		const memberIds = await filterUsersInOrganization(
 			access.organizationId,
 			access.organizationOwnerId,
 			[...members, space.createdById],
-			{ executor: tx, forShare: true },
+			tx,
 		);
 		const existingMembers = await tx
 			.select({ userId: spaceMembers.userId, role: spaceMembers.role })

@@ -7,22 +7,16 @@ type OrganizationMemberExecutor =
 	| ReturnType<typeof db>
 	| Parameters<Parameters<ReturnType<typeof db>["transaction"]>[0]>[0];
 
-type OrganizationMemberFilterOptions = {
-	executor?: OrganizationMemberExecutor;
-	forShare?: boolean;
-};
-
 export async function filterUsersInOrganization(
 	organizationId: Organisation.OrganisationId,
 	organizationOwnerId: User.UserId,
 	userIds: User.UserId[],
-	options?: OrganizationMemberFilterOptions,
+	executor: OrganizationMemberExecutor = db(),
 ) {
 	const uniqueUserIds = Array.from(new Set(userIds));
 	if (uniqueUserIds.length === 0) return [];
 
-	const executor = options?.executor ?? db();
-	const query = executor
+	const rows = await executor
 		.select({ userId: organizationMembers.userId })
 		.from(organizationMembers)
 		.where(
@@ -34,7 +28,6 @@ export async function filterUsersInOrganization(
 				),
 			),
 		);
-	const rows = await (options?.forShare ? query.for("share") : query);
 	const allowedUserIds = new Set([
 		organizationOwnerId,
 		...rows.map((row) => row.userId),
