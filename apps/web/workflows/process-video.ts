@@ -52,8 +52,6 @@ interface VideoProcessingResult {
 	};
 }
 
-// A job can stop waiting for a prefetch that is still finishing, so its files
-// are deleted only once it has written its last one.
 const PREFETCH_SETTLE_CHECKS = 20;
 
 function getValidDuration(duration: number) {
@@ -114,13 +112,8 @@ export async function processVideoWorkflow(
 
 		await queueProcessedVideoTranscription(videoId);
 
-		if (prefetchToken) {
-			for (let check = 0; check < PREFETCH_SETTLE_CHECKS; check++) {
-				if (await prefetchSettled(videoId, rawFileKey, prefetchToken)) break;
-				await sleep("30s");
-			}
-			await deletePrefetchFiles(videoId, rawFileKey, prefetchToken);
-		}
+		if (prefetchToken)
+			await cleanupPrefetchFiles(videoId, rawFileKey, prefetchToken, true);
 
 		return {
 			success: true,
@@ -129,7 +122,17 @@ export async function processVideoWorkflow(
 		};
 	} catch (error) {
 		const errorMessage = error instanceof Error ? error.message : String(error);
-		await setProcessingError(videoId, errorMessage);
+		try {
+			await setProcessingError(videoId, errorMessage);
+		} catch (writeError) {
+			console.error(
+				"[process-video] Failed to save processing error",
+				writeError,
+			);
+		} finally {
+			if (prefetchToken)
+				await cleanupPrefetchFiles(videoId, rawFileKey, prefetchToken, false);
+		}
 		throw new FatalError(errorMessage);
 	}
 }
@@ -502,6 +505,7 @@ async function prefetchStorage(
 	rawFileKey: string,
 	prefetchToken: string,
 ) {
+	if (!/^[a-f0-9]{24}$/.test(prefetchToken)) return null;
 	const [video] = await db()
 		.select()
 		.from(videos)
@@ -517,7 +521,7 @@ async function prefetchStorage(
 		return null;
 	return {
 		bucket,
-		keys: progressivePrefetchKeys(video.ownerId, videoId, prefetchToken),
+		keys: progressivePrefetchKeys(video.ownerId, video.id, prefetchToken),
 	};
 }
 
@@ -537,7 +541,28 @@ async function prefetchSettled(
 		return isPrefetchSettled(Option.getOrNull(manifest));
 	} catch (error) {
 		console.error("[process-video] Failed to read prefetch manifest", error);
-		return true;
+		return false;
+	}
+}
+
+async function cleanupPrefetchFiles(
+	videoId: string,
+	rawFileKey: string,
+	prefetchToken: string,
+	waitForPrefetch: boolean,
+): Promise<void> {
+	try {
+		if (waitForPrefetch) {
+			for (let check = 0; check < PREFETCH_SETTLE_CHECKS; check++) {
+				if (await prefetchSettled(videoId, rawFileKey, prefetchToken)) break;
+				await sleep("30s");
+			}
+		} else if (!(await prefetchSettled(videoId, rawFileKey, prefetchToken))) {
+			return;
+		}
+		await deletePrefetchFiles(videoId, rawFileKey, prefetchToken);
+	} catch (error) {
+		console.error("[process-video] Prefetch cleanup failed", error);
 	}
 }
 
@@ -551,11 +576,9 @@ async function deletePrefetchFiles(
 	try {
 		const storage = await prefetchStorage(videoId, rawFileKey, prefetchToken);
 		if (!storage) return;
-		await Promise.all(
-			[storage.keys.manifest, storage.keys.output].map((key) =>
-				storage.bucket.deleteObject(key).pipe(runWorkflowPromise),
-			),
-		);
+		for (const key of [storage.keys.output, storage.keys.manifest]) {
+			await storage.bucket.deleteObject(key).pipe(runWorkflowPromise);
+		}
 	} catch (error) {
 		console.error("[process-video] Failed to delete prefetch files", error);
 	}

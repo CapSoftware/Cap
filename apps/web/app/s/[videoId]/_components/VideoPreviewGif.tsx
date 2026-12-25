@@ -3,10 +3,11 @@
 import type { Video } from "@cap/web-domain";
 import clsx from "clsx";
 import Image from "next/image";
-import { useState } from "react";
+import { type RefObject, useEffect, useState } from "react";
 
 interface VideoPreviewGifProps {
 	videoId: Video.VideoId;
+	videoRef: RefObject<HTMLVideoElement | null>;
 	visible: boolean;
 	preload?: boolean;
 	className?: string;
@@ -18,6 +19,7 @@ function getPreviewGifSrc(videoId: Video.VideoId) {
 
 export function VideoPreviewGif({
 	videoId,
+	videoRef,
 	visible,
 	preload = visible,
 	className,
@@ -28,6 +30,7 @@ export function VideoPreviewGif({
 		<PreviewGifImage
 			key={videoId}
 			videoId={videoId}
+			videoRef={videoRef}
 			visible={visible}
 			className={className}
 		/>
@@ -36,6 +39,7 @@ export function VideoPreviewGif({
 
 function PreviewGifImage({
 	videoId,
+	videoRef,
 	visible,
 	className,
 }: VideoPreviewGifProps) {
@@ -43,7 +47,29 @@ function PreviewGifImage({
 		"loading",
 	);
 
-	if (status === "error") return null;
+	// Often a few hundred kilobytes and only shown over a loaded video, so it
+	// waits for the first frame. "suspend" is a browser that stops before one,
+	// to save data: the connection is free then, too.
+	const [videoFirst, setVideoFirst] = useState(true);
+	useEffect(() => {
+		const video = videoRef.current;
+		if (!videoFirst || !visible || !video) return;
+		const done = () => setVideoFirst(false);
+		if (
+			video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA ||
+			video.networkState === HTMLMediaElement.NETWORK_IDLE
+		) {
+			done();
+			return;
+		}
+		const events = ["loadeddata", "canplay", "suspend"];
+		for (const event of events) video.addEventListener(event, done);
+		return () => {
+			for (const event of events) video.removeEventListener(event, done);
+		};
+	}, [videoFirst, videoRef, visible]);
+
+	if (videoFirst || status === "error") return null;
 
 	return (
 		<Image
@@ -54,7 +80,7 @@ function PreviewGifImage({
 			fill
 			sizes="(max-width: 768px) 100vw, 75vw"
 			loading="eager"
-			fetchPriority="high"
+			fetchPriority="low"
 			draggable={false}
 			className={clsx(
 				"object-contain absolute inset-0 z-[5] w-full h-full pointer-events-none transition-opacity duration-200",
