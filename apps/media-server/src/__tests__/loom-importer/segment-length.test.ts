@@ -95,7 +95,7 @@ describe("segment lengths", () => {
 			{ path, seconds: 6, missing: false },
 			{ path, seconds: 4.5, missing: false },
 		];
-		expect(assertListedLengths(long, signal)).rejects.toThrow(
+		await expect(assertListedLengths(long, signal)).rejects.toThrow(
 			LoomLengthMismatchError,
 		);
 	});
