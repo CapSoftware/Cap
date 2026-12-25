@@ -1,6 +1,8 @@
 import { afterAll, describe, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { existsSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
 	buildStreamCopySegmentArgs,
@@ -39,6 +41,30 @@ function readH264Encoding(filePath: string) {
 		throw new Error("Edited video has no H.264 stream");
 	}
 	return { level: stream.level, timeBase: stream.time_base };
+}
+
+function decode(filePath: string, args: string[]) {
+	return execFileSync("ffmpeg", ["-v", "error", "-i", filePath, ...args, "-"], {
+		maxBuffer: 64 * 1024 * 1024,
+	});
+}
+
+function readPictureAndSound(filePath: string) {
+	const frames = decode(filePath, [
+		"-an",
+		"-vf",
+		"fps=30,scale=1:1",
+		"-pix_fmt",
+		"gray",
+		"-f",
+		"rawvideo",
+	]);
+	const sound = decode(filePath, ["-vn", "-ac", "1", "-f", "u8"]);
+	return {
+		brightnessAt: (seconds: number) => frames[Math.round(seconds * 30)],
+		flash: frames.findIndex((brightness) => brightness > 200) / 30,
+		beep: sound.findIndex((sample) => Math.abs(sample - 128) > 8) / 48000,
+	};
 }
 
 afterAll(() => {
@@ -152,8 +178,10 @@ describe("media edit helpers", () => {
 		expect(args.filter((value) => value === "-i")).toHaveLength(3);
 		expect(args.filter((value) => value === "-ss")).toHaveLength(3);
 		expect(filter).toContain("concat=n=3:v=1:a=1[v][a]");
-		expect(filter).toContain("[1:v:0]fps=60,setpts=PTS-STARTPTS[v1]");
-		expect(filter).toContain("[2:a:0]asetpts=PTS-STARTPTS[a2]");
+		expect(filter).toContain("[1:v:0]fps=60:start_time=0,trim=end=0.800[v1]");
+		expect(filter).toContain(
+			"[2:a:0]atrim=start=0:end=0.700,aresample=async=1:first_pts=0[a2]",
+		);
 		expect(args[args.indexOf("-enc_time_base:v") + 1]).toBe("1/60");
 	});
 
@@ -240,4 +268,33 @@ describe("renderEditedVideo integration tests", () => {
 
 		await editedFile.cleanup();
 	}, 60000);
+
+	test("keeps picture and sound together when a cut starts on a still screen", async () => {
+		const source = join(tmpdir(), `cap-still-screen-${randomUUID()}.mp4`);
+		tempFiles.push(source);
+		const picture = [
+			"color=black:s=64x64:r=30:d=5",
+			"drawbox=color=0x505050:t=fill:enable='gte(t,3)'",
+			"drawbox=color=white:t=fill:enable='gte(t,4)'",
+			"select='not(between(t,1.01,2.99))'",
+		].join(",");
+		const sound = "sine=1000:d=5:r=48000,volume='gte(t,4)':eval=frame";
+		execFileSync("ffmpeg", [
+			...["-v", "error", "-f", "lavfi", "-i", picture],
+			...["-f", "lavfi", "-i", sound, "-fps_mode", "vfr"],
+			...["-c:v", "libx264", "-bf", "0", "-c:a", "aac", source],
+		]);
+
+		const editedFile = await renderEditedVideo({
+			inputPath: source,
+			keepRanges: [{ start: 2, end: 5 }],
+			metadata: await probeVideo(`file://${source}`),
+		});
+		tempFiles.push(editedFile.path);
+
+		const edited = readPictureAndSound(editedFile.path);
+		expect(edited.brightnessAt(0.5)).toBeLessThan(30);
+		expect(edited.beep).toBeCloseTo(2, 1);
+		expect(Math.abs(edited.flash - edited.beep)).toBeLessThan(0.1);
+	});
 });

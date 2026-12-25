@@ -176,10 +176,17 @@ export function buildTranscodeEditArgs(
 		);
 	}
 
-	const filters = ranges.flatMap((_, index) => {
-		const videoFilter = `[${index}:v:0]fps=${getOutputFps(fps)},setpts=PTS-STARTPTS[v${index}]`;
+	// Exact seeking drops the picture already on screen at the cut, so a range
+	// that starts on a still screen would jump ahead of its sound to the next one.
+	// Decoding from the keyframe before the cut lets fps hold that picture.
+	const filters = ranges.flatMap((range, index) => {
+		const duration = formatTime(getRangeDuration(range));
+		const videoFilter = `[${index}:v:0]fps=${getOutputFps(fps)}:start_time=0,trim=end=${duration}[v${index}]`;
 		if (!hasAudio) return [videoFilter];
-		return [videoFilter, `[${index}:a:0]asetpts=PTS-STARTPTS[a${index}]`];
+		return [
+			videoFilter,
+			`[${index}:a:0]atrim=start=0:end=${duration},aresample=async=1:first_pts=0[a${index}]`,
+		];
 	});
 	const inputs = ranges
 		.map((_, index) => `[v${index}]${hasAudio ? `[a${index}]` : ""}`)
@@ -191,10 +198,9 @@ export function buildTranscodeEditArgs(
 		"-hide_banner",
 		"-y",
 		...ranges.flatMap((range) => [
+			"-noaccurate_seek",
 			"-ss",
 			formatTime(range.start),
-			"-t",
-			formatTime(getRangeDuration(range)),
 			"-i",
 			inputPath,
 		]),
