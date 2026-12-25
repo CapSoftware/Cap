@@ -1158,6 +1158,12 @@ const bindStoredAuth = async () => {
 	const auth = await loadStoredAuth();
 	if (!auth) return null;
 	const source = auth.apiBaseUrl ?? (await loadSavedServer());
+	if (auth.apiBaseUrl === undefined && source !== effectiveApiBaseUrl(source)) {
+		await clearAuth();
+		await resetBootstrapCache();
+		await clearAuthError();
+		return null;
+	}
 	let apiBaseUrl: string;
 	try {
 		apiBaseUrl = serverOrigin(source);
@@ -2066,7 +2072,18 @@ const handleRequest = async (
 			]);
 			if (!auth)
 				return { ok: false, error: "Sign in to Cap to retry this upload." };
-			const failed = entries.find((entry) => entry.videoId === message.videoId);
+			const matches = entries.filter(
+				(entry) =>
+					entry.videoId === message.videoId &&
+					(message.sessionId === undefined ||
+						entry.sessionId === message.sessionId),
+			);
+			if (matches.length > 1)
+				return {
+					ok: false,
+					error: "Choose the recording in Recovered recordings in Settings.",
+				};
+			const failed = matches[0];
 			if (!failed?.videoId)
 				return {
 					ok: false,
@@ -2173,8 +2190,9 @@ const handleRequest = async (
 	if (message.type === "save-preferences") {
 		return { ok: true, settings: await savePreferences(message.settings) };
 	}
-	if (message.type === "settings-updated") {
+	if (message.type === "settings-updated" || message.type === "save-options") {
 		const fromOptions =
+			message.type === "save-options" &&
 			isRecorderHostSender(sender) &&
 			sender.url &&
 			new URL(sender.url).pathname === "/options.html";

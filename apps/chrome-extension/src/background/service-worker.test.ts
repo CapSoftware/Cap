@@ -352,7 +352,7 @@ describe("signed-in requests", () => {
 				onMessage(
 					{
 						target: "service-worker",
-						type: "settings-updated",
+						type: "save-options",
 						settings: { ...defaultSettings, apiBaseUrl },
 					},
 					{
@@ -433,6 +433,64 @@ describe("signed-in requests", () => {
 			});
 			expect(stored[AUTH_KEY]).toMatchObject(oldAuth);
 			expect(requests).not.toHaveBeenCalled();
+		});
+		it("retries only the selected session when two servers share a video id", async () => {
+			offscreenPresent = true;
+			const original = {
+				sessionId: "older",
+				videoId: "same",
+				userId: oldAuth.userId,
+				apiOrigin: defaultOrigin,
+				mimeType: "video/webm",
+				createdAt: 1,
+				totalBytes: 10,
+			};
+			stored[FAILED_RECORDINGS_KEY] = [
+				{
+					...original,
+					sessionId: "newer",
+					apiOrigin: otherServer,
+					createdAt: 2,
+				},
+				original,
+			];
+			const retry = (sessionId?: string) =>
+				new Promise<ServiceWorkerResponse>((resolve) =>
+					onMessage(
+						{
+							target: "service-worker",
+							type: "retry-upload",
+							videoId: "same",
+							sessionId,
+						},
+						{},
+						resolve,
+					),
+				);
+			expect(await retry()).toMatchObject({
+				ok: false,
+				error: expect.stringContaining("Settings"),
+			});
+			expect(await retry("gone")).toMatchObject({
+				ok: false,
+				error: expect.stringContaining("no longer available"),
+			});
+			expect(await retry("newer")).toMatchObject({
+				ok: false,
+				error: expect.stringContaining("original Cap account"),
+			});
+			expect(sendRuntimeMessage).not.toHaveBeenCalled();
+			sendRuntimeMessage.mockImplementation((_message, reply) =>
+				reply({ ok: true, status: { phase: "idle" } }),
+			);
+			expect(await retry("older")).toMatchObject({ ok: true });
+			expect(sendRuntimeMessage).toHaveBeenCalledWith(
+				expect.objectContaining({
+					type: "retry-upload",
+					failed: expect.objectContaining({ sessionId: "older" }),
+				}),
+				expect.any(Function),
+			);
 		});
 		it("keeps the server while a retry is preparing its upload", async () => {
 			offscreenPresent = true;
@@ -544,24 +602,31 @@ describe("signed-in requests", () => {
 				expect(state.ok && state.authError).toContain("cap.example.invalid");
 			},
 		);
-		it("keeps the current server when a stale panel saves preferences", async () => {
-			await updateSettings(otherServer);
-			const response = await new Promise<ServiceWorkerResponse>((resolve) =>
-				onMessage(
-					{
-						target: "service-worker",
-						type: "settings-updated",
-						settings: defaultSettings,
-					},
-					{},
-					resolve,
-				),
-			);
-			expect(response).toMatchObject({
-				ok: true,
-				settings: { apiBaseUrl: otherServer },
-			});
-		});
+		it.each(["popup.html", "options.html"])(
+			"keeps the current server when a stale overlay saves preferences from %s",
+			async (path) => {
+				await updateSettings(otherServer);
+				const response = await new Promise<ServiceWorkerResponse>((resolve) =>
+					onMessage(
+						{
+							target: "service-worker",
+							type: "settings-updated",
+							settings: defaultSettings,
+						},
+						{
+							tab: { id: 2 } as chrome.tabs.Tab,
+							frameId: 0,
+							url: chrome.runtime.getURL(path),
+						},
+						resolve,
+					),
+				);
+				expect(response).toMatchObject({
+					ok: true,
+					settings: { apiBaseUrl: otherServer },
+				});
+			},
+		);
 		it("keeps the sign-in when the Cap URL still points at the same server", async () => {
 			stored[AUTH_KEY] = { ...oldAuth, apiBaseUrl: defaultOrigin };
 			await updateSettings(`${defaultOrigin}/`);

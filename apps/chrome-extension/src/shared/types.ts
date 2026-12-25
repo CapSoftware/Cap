@@ -431,7 +431,7 @@ export type ServiceWorkerRequest =
 	  }
 	| {
 			target: "service-worker";
-			type: "settings-updated" | "save-preferences";
+			type: "settings-updated" | "save-preferences" | "save-options";
 			settings: ExtensionSettings;
 	  }
 	| {
@@ -498,6 +498,7 @@ export type ServiceWorkerRequest =
 			target: "service-worker";
 			type: "retry-upload";
 			videoId: string;
+			sessionId?: string;
 	  }
 	| {
 			// Offscreen recorder → service worker → recorded tab's content overlay.

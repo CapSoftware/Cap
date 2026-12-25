@@ -215,6 +215,7 @@ function RecoveredRecordingsSection() {
 				target: "service-worker",
 				type: "retry-upload",
 				videoId,
+				sessionId: entry.sessionId,
 			});
 			refresh();
 			if (!response.ok) throw new Error(response.error);
@@ -354,6 +355,7 @@ const DoodleCheckbox = ({
 function App() {
 	const [settings, setSettings] = useState<ExtensionSettings>(defaultSettings);
 	const [auth, setAuth] = useState<ExtensionAuth | null>(null);
+	const [savedUrl, setSavedUrl] = useState(defaultSettings.apiBaseUrl);
 	const [saving, setSaving] = useState(false);
 	const [saved, setSaved] = useState<string | null>(null);
 	const [error, setError] = useState<string | null>(null);
@@ -364,6 +366,7 @@ function App() {
 			.then(([nextSettings, nextAuth]) => {
 				if (disposed) return;
 				setSettings(nextSettings);
+				setSavedUrl(nextSettings.apiBaseUrl);
 				setAuth(nextAuth);
 			})
 			.catch((err: unknown) => {
@@ -384,7 +387,10 @@ function App() {
 		try {
 			const result = await sendServiceWorkerMessage({
 				target: "service-worker",
-				type: "settings-updated",
+				type:
+					settings.apiBaseUrl === savedUrl
+						? "settings-updated"
+						: "save-options",
 				settings,
 			});
 			if (!result.ok) throw new Error(result.error);
@@ -392,6 +398,7 @@ function App() {
 			setAuth(current);
 			if (result.settings) {
 				const { apiBaseUrl } = result.settings;
+				setSavedUrl(apiBaseUrl);
 				setSettings((current) =>
 					current.apiBaseUrl === settings.apiBaseUrl
 						? { ...current, apiBaseUrl }

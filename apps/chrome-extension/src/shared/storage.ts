@@ -169,7 +169,8 @@ const removeSession = (keys: string[] | string) =>
 	});
 
 export const effectiveApiBaseUrl = (url: string) =>
-	import.meta.env.MODE === "development" && url === PRODUCTION_API_BASE_URL
+	DEFAULT_API_BASE_URL !== PRODUCTION_API_BASE_URL &&
+	url === PRODUCTION_API_BASE_URL
 		? DEFAULT_API_BASE_URL
 		: url;
 
