@@ -48,7 +48,7 @@ export function formatToWebVTT(result: AssemblyAIResult): string {
 		breakPending ||=
 			/[,.!?;:]$/.test(word.text) ||
 			group.length >= 8 ||
-			(nextWord !== undefined && nextWord.start - speechEnd > 500);
+			(nextWord !== undefined && nextWord.start - word.end > 500);
 		// A cue ends when the next one starts, so words that start together share
 		// one. Otherwise the first would never be shown.
 		const shouldBreak =
