@@ -9,7 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { InviteAccept } from "@/app/(org)/invite/[inviteId]/InviteAccept";
 
 vi.mock("next/navigation", () => ({ useRouter: () => ({ push: vi.fn() }) }));
-vi.mock("next-auth/react", () => ({ signOut: vi.fn() }));
+vi.mock("next-auth/react", () => ({ signOut: vi.fn(async () => {}) }));
 vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
 vi.mock("@cap/ui", () => ({
 	Button: (props: ComponentProps<"button">) =>
@@ -58,6 +58,35 @@ describe("accepting an organization invite", () => {
 		expect(signOut).toHaveBeenCalledWith({
 			callbackUrl: "/login?next=/invite/invite-1",
 		});
+	});
+
+	it("says so when signing out fails", async () => {
+		vi.mocked(signOut).mockRejectedValueOnce(new TypeError("Failed to fetch"));
+		await render({} as typeof userSelectProps);
+		await click("Sign Out");
+
+		expect(toast.error).toHaveBeenCalledWith(
+			"Couldn't sign you out. Please try again.",
+		);
+	});
+
+	it.each([
+		[
+			"the API's reason",
+			Response.json({ error: "Invite not found" }, { status: 404 }),
+			"Failed to accept invite: Invite not found",
+		],
+		[
+			"a server error page",
+			new Response("<html></html>", { status: 500 }),
+			"Failed to accept invite. Please try again.",
+		],
+	])("turns %s into a readable message", async (_, response, message) => {
+		vi.stubGlobal("fetch", async () => response);
+		await render({} as typeof userSelectProps);
+		await click("Accept");
+
+		expect(toast.error).toHaveBeenCalledWith(message);
 	});
 
 	it("offers no sign out to a signed-out visitor", async () => {
