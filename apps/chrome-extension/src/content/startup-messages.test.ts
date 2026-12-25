@@ -1,5 +1,6 @@
 import { afterEach, expect, it, vi } from "vitest";
 import {
+	createCountdownClock,
 	getStartupCountdown,
 	remainingCountdown,
 	scheduleCountdown,
@@ -14,6 +15,7 @@ const countdown = {
 } as const;
 
 afterEach(() => {
+	vi.restoreAllMocks();
 	vi.useRealTimers();
 	setStartupMessages([]);
 });
@@ -23,12 +25,13 @@ it("keeps the capture deadline when mounting partway through the countdown", () 
 	vi.setSystemTime(1200);
 	setStartupMessages([countdown, { type: "overlay-settings" }]);
 	expect(getStartupCountdown()).toEqual(countdown);
-	expect(remainingCountdown(countdown)).toEqual({
+	const clock = createCountdownClock(countdown);
+	expect(remainingCountdown(clock)).toEqual({
 		seconds: 2,
 		durationMs: 1800,
 	});
-	vi.setSystemTime(countdown.endsAt);
-	expect(remainingCountdown(countdown)).toBeNull();
+	vi.advanceTimersByTime(1800);
+	expect(remainingCountdown(clock)).toBeNull();
 });
 
 it("does not replay a countdown canceled before the overlay mounted", () => {
@@ -40,7 +43,7 @@ it("keeps the original second boundaries when loading late", () => {
 	vi.useFakeTimers();
 	vi.setSystemTime(1200);
 	const values: Array<number | null> = [];
-	const cancel = scheduleCountdown(countdown, (seconds) =>
+	const cancel = scheduleCountdown(createCountdownClock(countdown), (seconds) =>
 		values.push(seconds),
 	);
 	expect(values).toEqual([2]);
@@ -59,10 +62,11 @@ it("skips elapsed numbers after a delayed timer instead of extending the countdo
 	vi.useFakeTimers();
 	vi.setSystemTime(0);
 	const values: Array<number | null> = [];
-	const cancel = scheduleCountdown(countdown, (seconds) =>
+	const cancel = scheduleCountdown(createCountdownClock(countdown), (seconds) =>
 		values.push(seconds),
 	);
-	vi.setSystemTime(1500);
+	const originalNow = performance.now.bind(performance);
+	vi.spyOn(performance, "now").mockImplementation(() => originalNow() + 1500);
 	vi.advanceTimersByTime(1000);
 	expect(values).toEqual([3, 1]);
 	vi.advanceTimersByTime(500);
@@ -74,14 +78,15 @@ it("clears canceled timers and ignores expired countdowns", () => {
 	vi.useFakeTimers();
 	vi.setSystemTime(0);
 	const values: Array<number | null> = [];
-	const cancel = scheduleCountdown(countdown, (seconds) =>
+	const cancel = scheduleCountdown(createCountdownClock(countdown), (seconds) =>
 		values.push(seconds),
 	);
 	cancel();
 	vi.advanceTimersByTime(3000);
 	expect(values).toEqual([3]);
-	const cancelExpired = scheduleCountdown(countdown, (seconds) =>
-		values.push(seconds),
+	const cancelExpired = scheduleCountdown(
+		createCountdownClock(countdown),
+		(seconds) => values.push(seconds),
 	);
 	expect(values).toEqual([3, null]);
 	expect(vi.getTimerCount()).toBe(0);

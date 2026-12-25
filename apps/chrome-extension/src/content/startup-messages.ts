@@ -13,29 +13,43 @@ export const setStartupMessages = (messages: readonly unknown[]) => {
 
 type Countdown = Extract<OverlayMessage, { type: "overlay-countdown" }>;
 
-export const remainingCountdown = (message: Countdown) => {
+export type CountdownClock = {
+	stepMs: number;
+	deadline: number;
+};
+
+export const createCountdownClock = (message: Countdown): CountdownClock => {
 	const durationMs = Math.min(message.durationMs, message.endsAt - Date.now());
+	// The recorder waits on a relative timer; only relay latency needs the wall clock.
+	return {
+		stepMs: message.durationMs / message.seconds,
+		deadline: performance.now() + durationMs,
+	};
+};
+
+export const remainingCountdown = (clock: CountdownClock) => {
+	const durationMs = clock.deadline - performance.now();
 	if (!(durationMs > 0)) return null;
 	return {
 		durationMs,
-		seconds: Math.ceil((durationMs * message.seconds) / message.durationMs),
+		seconds: Math.ceil(durationMs / clock.stepMs),
 	};
 };
 
 export const scheduleCountdown = (
-	message: Countdown,
+	clock: CountdownClock,
 	onTick: (seconds: number | null) => void,
 ) => {
 	let timer: ReturnType<typeof setTimeout> | undefined;
-	const stepMs = message.durationMs / message.seconds;
 	const tick = () => {
-		const remaining = remainingCountdown(message);
+		const remaining = remainingCountdown(clock);
 		if (!remaining) {
 			onTick(null);
 			return;
 		}
 		onTick(remaining.seconds);
-		const nextTickMs = remaining.durationMs - (remaining.seconds - 1) * stepMs;
+		const nextTickMs =
+			remaining.durationMs - (remaining.seconds - 1) * clock.stepMs;
 		timer = setTimeout(tick, Math.max(1, Math.ceil(nextTickMs)));
 	};
 	tick();

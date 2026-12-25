@@ -1,14 +1,16 @@
 import { type CSSProperties, useCallback, useEffect, useState } from "react";
-import { isOverlayMessage } from "../shared/messages";
-import { sendServiceWorkerMessage } from "../shared/runtime";
-import type { OverlayMessage } from "../shared/types";
 import {
+	isOverlayMessage,
+	isRecordingStatusBroadcast,
+} from "../shared/messages";
+import { sendServiceWorkerMessage } from "../shared/runtime";
+import {
+	type CountdownClock,
+	createCountdownClock,
 	getStartupCountdown,
 	remainingCountdown,
 	scheduleCountdown,
 } from "./startup-messages";
-
-type ActiveCountdown = Extract<OverlayMessage, { type: "overlay-countdown" }>;
 
 // The offscreen recorder waits the full countdown duration before capturing,
 // but the relay to this tab adds latency, so the overlay must clear with margin
@@ -26,7 +28,7 @@ const classNames = (...values: Array<string | false | null | undefined>) =>
 // duration, so this component is purely visual; pressing Escape cancels the
 // pending start.
 export function CountdownOverlay() {
-	const [countdown, setCountdown] = useState<ActiveCountdown | null>(null);
+	const [countdown, setCountdown] = useState<CountdownClock | null>(null);
 	const [value, setValue] = useState(0);
 	const [leaving, setLeaving] = useState(false);
 
@@ -51,14 +53,23 @@ export function CountdownOverlay() {
 			_sender: chrome.runtime.MessageSender,
 			sendResponse: (response?: unknown) => void,
 		) => {
+			if (isRecordingStatusBroadcast(message)) {
+				if (
+					message.status.phase === "recording" ||
+					message.status.phase === "paused"
+				)
+					dismiss();
+				return false;
+			}
 			if (!isOverlayMessage(message)) return false;
 			if (message.type === "overlay-countdown") {
 				sendResponse({ ok: true });
-				const remaining = remainingCountdown(message);
+				const clock = createCountdownClock(message);
+				const remaining = remainingCountdown(clock);
 				if (!remaining || remaining.durationMs <= REMOVE_LEAD_MS) return false;
 				setLeaving(false);
 				setValue(remaining.seconds);
-				setCountdown(message);
+				setCountdown(clock);
 				return false;
 			}
 			// A stop or teardown elsewhere (panel stop button, capture ended)
@@ -118,7 +129,7 @@ export function CountdownOverlay() {
 
 	if (!countdown) return null;
 
-	const perNumberMs = countdown.durationMs / countdown.seconds;
+	const perNumberMs = countdown.stepMs;
 
 	return (
 		<div

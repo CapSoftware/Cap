@@ -62,6 +62,7 @@ afterEach(() => {
 	act(() => root.unmount());
 	host.remove();
 	setStartupMessages([]);
+	vi.restoreAllMocks();
 	vi.useRealTimers();
 	vi.unstubAllGlobals();
 });
@@ -121,9 +122,124 @@ it("clears the recording badge's stale countdown after a throttled tab resumes",
 	const number = () =>
 		host.querySelector(".cap-extension-badge-countdown-number")?.textContent;
 	expect(number()).toBe("3");
-	vi.setSystemTime(3000);
+	const originalNow = performance.now.bind(performance);
+	vi.spyOn(performance, "now").mockImplementation(() => originalNow() + 3000);
 	act(() => {
 		vi.advanceTimersByTime(1000);
 	});
 	expect(number()).toBeUndefined();
 });
+
+it.each([5000, -5000])(
+	"keeps the overlay on the recorder timeline after a %i ms wall-clock jump",
+	(jumpMs) => {
+		vi.setSystemTime(0);
+		setStartupMessages([countdown]);
+		act(() => root.render(<CountdownOverlay />));
+		const number = () =>
+			host.querySelector(".cap-extension-countdown-number")?.textContent;
+		act(() => {
+			vi.advanceTimersByTime(1500);
+		});
+		expect(number()).toBe("2");
+		vi.setSystemTime(1500 + jumpMs);
+		act(() => {
+			vi.advanceTimersByTime(500);
+		});
+		expect(number()).toBe("1");
+		act(() => {
+			vi.advanceTimersByTime(640);
+		});
+		expect(host.querySelector(".is-leaving")).not.toBeNull();
+		act(() => {
+			vi.advanceTimersByTime(220);
+		});
+		expect(number()).toBeUndefined();
+	},
+);
+
+it("clears a stale badge countdown immediately when recording starts", async () => {
+	const { RecordingBarOverlay } = await import("./recording-bar");
+	vi.setSystemTime(0);
+	await act(async () => {
+		root.render(<RecordingBarOverlay recorderPanelOpen={false} />);
+	});
+	act(() => {
+		onMessage(countdown, {}, vi.fn());
+	});
+	const number = () =>
+		host.querySelector(".cap-extension-badge-countdown-number")?.textContent;
+	expect(number()).toBe("3");
+	await act(async () => {
+		onMessage(
+			{
+				target: "recording-status",
+				type: "recording-status-changed",
+				status: {
+					phase: "recording",
+					startedAt: 3000,
+					updatedAt: 3000,
+					durationMs: 0,
+				},
+			},
+			{},
+			vi.fn(),
+		);
+	});
+	expect(number()).toBeUndefined();
+	act(() => {
+		vi.advanceTimersByTime(1000);
+	});
+	expect(number()).toBeUndefined();
+});
+
+it("dismisses a full-screen countdown if capture starts before its timers run", () => {
+	vi.setSystemTime(0);
+	setStartupMessages([countdown]);
+	act(() => root.render(<CountdownOverlay />));
+	expect(host.querySelector(".cap-extension-countdown")).not.toBeNull();
+	act(() => {
+		onMessage(
+			{
+				target: "recording-status",
+				type: "recording-status-changed",
+				status: {
+					phase: "recording",
+					startedAt: 3000,
+					updatedAt: 3000,
+					durationMs: 0,
+				},
+			},
+			{},
+			vi.fn(),
+		);
+	});
+	expect(host.querySelector(".cap-extension-countdown")).toBeNull();
+});
+
+it.each([5000, -5000])(
+	"keeps the badge on the recorder timeline after a %i ms wall-clock jump",
+	async (jumpMs) => {
+		const { RecordingBarOverlay } = await import("./recording-bar");
+		vi.setSystemTime(0);
+		await act(async () => {
+			root.render(<RecordingBarOverlay recorderPanelOpen={false} />);
+		});
+		act(() => {
+			onMessage(countdown, {}, vi.fn());
+			vi.advanceTimersByTime(1500);
+		});
+		const number = () =>
+			host.querySelector(".cap-extension-badge-countdown-number")?.textContent;
+		expect(number()).toBe("2");
+		vi.setSystemTime(1500 + jumpMs);
+		act(() => {
+			vi.advanceTimersByTime(500);
+		});
+		expect(number()).toBe("1");
+		act(() => {
+			vi.advanceTimersByTime(1000);
+		});
+		expect(number()).toBeUndefined();
+	},
+);

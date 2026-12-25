@@ -50,6 +50,7 @@ import type {
 import { BlurOverlay } from "./blur-overlay";
 import { DrawingOverlay } from "./drawing-overlay";
 import {
+	createCountdownClock,
 	getStartupCountdown,
 	remainingCountdown,
 	scheduleCountdown,
@@ -161,10 +162,20 @@ export function RecordingBarOverlay({
 		positionRef.current = position;
 	}, [position]);
 
+	const clearCountdownTimer = useCallback(() => {
+		cancelCountdownRef.current?.();
+		cancelCountdownRef.current = null;
+	}, []);
+
 	const applyResponse = useCallback(
 		(nextStatus: RecordingStatus | undefined, nextPlan?: RecordingPlan) => {
 			if (nextPlan) setPlan(nextPlan);
-			setStatus(toBarStatus(nextStatus));
+			const nextBarStatus = toBarStatus(nextStatus);
+			setStatus(nextBarStatus);
+			if (nextBarStatus) {
+				clearCountdownTimer();
+				setCountdownValue(null);
+			}
 			if (nextStatus) {
 				setStarting(nextStatus.phase === "creating");
 				if (nextStatus.phase === "error") setStartError(nextStatus.message);
@@ -172,7 +183,7 @@ export function RecordingBarOverlay({
 			}
 			setNow(Date.now());
 		},
-		[],
+		[clearCountdownTimer],
 	);
 
 	const applySharedState = useCallback(
@@ -288,11 +299,6 @@ export function RecordingBarOverlay({
 	}, [applySharedState]);
 
 	useEffect(() => {
-		const clearCountdownTimer = () => {
-			cancelCountdownRef.current?.();
-			cancelCountdownRef.current = null;
-		};
-
 		const handleMessage = (message: unknown) => {
 			if (isRecordingStatusBroadcast(message)) {
 				applyResponse(message.status);
@@ -301,10 +307,11 @@ export function RecordingBarOverlay({
 			}
 			if (isOverlayMessage(message)) {
 				if (message.type === "overlay-countdown") {
-					if (!remainingCountdown(message)) return false;
+					const clock = createCountdownClock(message);
+					if (!remainingCountdown(clock)) return false;
 					clearCountdownTimer();
 					cancelCountdownRef.current = scheduleCountdown(
-						message,
+						clock,
 						setCountdownValue,
 					);
 					return false;
@@ -327,7 +334,7 @@ export function RecordingBarOverlay({
 			clearCountdownTimer();
 			chrome.runtime.onMessage.removeListener(handleMessage);
 		};
-	}, [applyResponse, refresh]);
+	}, [applyResponse, clearCountdownTimer, refresh]);
 
 	const active = status !== null || countdownValue !== null;
 	const ready = signedIn && !active && recorderPanelOpen && !readyDismissed;
