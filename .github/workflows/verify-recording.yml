@@ -384,6 +384,57 @@ jobs:
             ${{ github.workspace }}/verify-scratch
           if-no-files-found: ignore
 
+  # The shards below need a hosted runner, which cannot read Blacksmith's
+  # build cache and spent about five minutes compiling in every shard. Built
+  # here once from the warm cache, the hosted runners only record.
+  build-windows:
+    name: Build the Windows recording tests
+    needs: scope
+    if: needs.scope.outputs.run == 'true'
+    runs-on: blacksmith-8vcpu-windows-2025
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Setup
+        uses: ./.github/actions/engine-verify-setup
+        with:
+          target: x86_64-pc-windows-msvc
+          tier: fast
+
+      - name: Build
+        shell: bash
+        run: |
+          set -euo pipefail
+          start=$(date +%s)
+          cargo build --locked --profile ci-verify -p cap-verify-stimulus
+          cargo test --locked --profile ci-verify -p cap-verify --test recording --no-run --message-format=json > "$RUNNER_TEMP/build.json"
+          test_binary="$(python -c 'import json, sys
+          for line in open(sys.argv[1], encoding="utf-8"):
+              if not line.startswith("{"):
+                  continue
+              m = json.loads(line)
+              if m.get("reason") == "compiler-artifact" and m.get("executable") and m["target"]["name"] == "recording":
+                  print(m["executable"])' "$RUNNER_TEMP/build.json" | tr -d '\r' | tail -1)"
+          stage="$RUNNER_TEMP/stage"
+          mkdir -p "$stage"
+          cp "$test_binary" "$stage/recording.exe"
+          cp target/ci-verify/cap-verify-stimulus.exe "$stage/"
+          printf '%s' "$GITHUB_WORKSPACE" > "$stage/build-workspace.txt"
+          echo "build seconds: $(( $(date +%s) - start ))"
+
+      # Not named verify-recording-*: the gate reads every artifact with that
+      # name as a report.
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: windows-recording-tests
+          path: ${{ runner.temp }}/stage
+          if-no-files-found: error
+          retention-days: 3
+          compression-level: 1
+
   # GitHub-hosted Windows runs jobs in the runner's interactive console
   # session, where Windows Graphics Capture records the desktop; Blacksmith
   # Windows VMs run jobs in session 0, which has no desktop (probe runs
@@ -391,7 +442,7 @@ jobs:
   # stimulus stays silent and system audio is not recorded.
   real-capture-windows:
     name: real-capture (windows-2022, ${{ matrix.shard }}/${{ strategy.job-total }})
-    needs: scope
+    needs: [scope, build-windows]
     if: needs.scope.outputs.run == 'true'
     strategy:
       fail-fast: false
@@ -431,42 +482,38 @@ jobs:
           fi
 
       - name: Setup
-        id: setup
         uses: ./.github/actions/engine-verify-setup
         with:
           target: x86_64-pc-windows-msvc
           tier: fast
+          rust-cache: "false"
 
-      - name: Build
-        shell: bash
-        run: |
-          start=$(date +%s)
-          cargo build --locked --profile ci-verify -p cap-verify-stimulus
-          cargo test --locked --profile ci-verify -p cap-verify --test recording --no-run
-          echo "build seconds: $(( $(date +%s) - start ))"
-
-      # Without the manifest the next restore cannot tell which sources the
-      # cached build came from (scripts/verify/mtime.py).
-      - name: Record sources of the cached build
-        if: github.event_name != 'pull_request' && github.event_name != 'merge_group' && matrix.shard == 1 && steps.setup.outputs.build-cache-hit != 'true'
-        shell: bash
-        run: |
-          "$(command -v python3 || command -v python)" scripts/verify/mtime.py record target/ci-verify/verify-src-manifest.txt
-
-      - name: Save build cache
-        if: github.event_name != 'pull_request' && github.event_name != 'merge_group' && matrix.shard == 1 && steps.setup.outputs.build-cache-hit != 'true'
-        uses: actions/cache/save@v4
+      - uses: actions/download-artifact@v4
         with:
-          path: |
-            ~/.cargo/registry/index/
-            ~/.cargo/registry/cache/
-            ~/.cargo/git/db/
-            target/ci-verify/
-          key: ${{ steps.setup.outputs.build-cache-key }}
+          name: windows-recording-tests
+          path: ${{ runner.temp }}/tests
+
+      # The layout cargo gives them: the test finds the stimulus one directory
+      # up. It also reads files of the checkout it was compiled in, by absolute
+      # path, so that path leads here (as picker-smoke.yml does).
+      - name: Put the tests where cargo builds them
+        shell: pwsh
+        run: |
+          $tests = "$env:RUNNER_TEMP\tests"
+          New-Item -ItemType Directory -Force "$env:GITHUB_WORKSPACE\target\ci-verify\deps" | Out-Null
+          Copy-Item "$tests\recording.exe" "$env:GITHUB_WORKSPACE\target\ci-verify\deps\"
+          Copy-Item "$tests\cap-verify-stimulus.exe" "$env:GITHUB_WORKSPACE\target\ci-verify\"
+          $workspace = (Get-Content "$tests\build-workspace.txt" -Raw).Trim()
+          if ($workspace -ne $env:GITHUB_WORKSPACE) {
+            New-Item -ItemType Directory -Force (Split-Path $workspace) | Out-Null
+            cmd /c mklink /J "$workspace" "$env:GITHUB_WORKSPACE"
+            if ($LASTEXITCODE -ne 0) { throw "mklink failed" }
+          }
 
       - name: Real-capture recording oracle
         shell: bash
-        run: cargo test --locked --profile ci-verify -p cap-verify --test recording -- --nocapture
+        working-directory: crates/verify
+        run: ../../target/ci-verify/deps/recording.exe --nocapture
 
       - name: Summary
         if: always()
