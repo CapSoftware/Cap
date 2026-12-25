@@ -442,7 +442,7 @@ impl VoiceTone {
                 .collect();
 
             let mut computed: Vec<Option<Vec<f32>>> = vec![None; batch.len()];
-            if uncached.len() <= 1 {
+            if uncached.len() <= 1 || workers <= 1 {
                 for (i, bs, be) in uncached {
                     computed[i] = Some(self.compute_block_sequential(source, bs, be));
                 }
@@ -2444,7 +2444,6 @@ mod tests {
                     buf[frame * usize::from(channels) + ch] += amp;
                 }
             };
-            // Short clicks straddling block boundaries 24_000 and 48_000.
             for offset in 0..8 {
                 spike(
                     &mut data,
@@ -2457,7 +2456,6 @@ mod tests {
                     if offset % 2 == 0 { -0.8 } else { 0.8 },
                 );
             }
-            // Long run of outliers crossing block_start - DETECTION_MARGIN into block_start.
             for frame in (BLOCK_FRAMES - DETECTION_MARGIN - 80..=BLOCK_FRAMES + 40).step_by(12) {
                 spike(&mut data, frame, 0.9);
             }
