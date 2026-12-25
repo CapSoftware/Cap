@@ -238,4 +238,59 @@ describe("joinClips", () => {
 		);
 		await untouched(lists);
 	});
+
+	test("does not take a still picture for a join", async () => {
+		const still = join(root, "still-v.ts");
+		run([
+			"ffmpeg",
+			"-v",
+			"error",
+			"-f",
+			"lavfi",
+			"-i",
+			"testsrc2=size=160x120:rate=30",
+			"-t",
+			"6",
+			"-vf",
+			"select='lt(t,0.34)+gt(t,5.95)'",
+			"-fps_mode",
+			"passthrough",
+			"-c:v",
+			"libx264",
+			"-muxdelay",
+			"0",
+			"-muxpreload",
+			"0",
+			"-f",
+			"mpegts",
+			still,
+		]);
+		make("six", 6);
+		const goesOn = async (next: string): Promise<ClipSegment[]> => {
+			const path = join(root, `still-next-${next}.ts`);
+			await cp(join(root, `${next}-v.ts`), path);
+			return [
+				{ path: still, seconds: 6, clip: 0, missing: false },
+				{ path, seconds: 2, clip: 1, missing: false },
+			];
+		};
+		await untouched([await goesOn("six")]);
+		const restarts = [await goesOn("zero")];
+		expect(await joinClips(restarts)).toBe(true);
+		expect(Math.abs((starts(restarts[0])[1] ?? 0) - 6)).toBeLessThan(0.2);
+	});
+
+	test("writes nothing when a clip lacks its sound or its picture", async () => {
+		for (const list of [0, 1]) {
+			const lists = await playlists(["zero", "zero", "zero"], [0, 1, 2]);
+			const segments = lists[list] ?? [];
+			segments[1] = { ...(segments[1] as ClipSegment), missing: true };
+			await untouched(lists);
+		}
+	});
+
+	test("writes nothing when sound runs far past its picture", async () => {
+		make("much-sound", 0, { v: 2, a: 5 });
+		await untouched(await playlists(["much-sound", "zero"], [0, 1]));
+	});
 });
