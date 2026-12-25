@@ -25,4 +25,22 @@ describe("getActiveCaptionText", () => {
 
 		expect(getActiveCaptionText(activeCues)).toBe("Second caption");
 	});
+
+	it.each([
+		"if a < b and c > d then stop",
+		"use Array<string> here",
+		"open <Settings> first",
+	])("keeps spoken text in angle brackets: %s", (text) => {
+		expect(getActiveCaptionText(createCueList([{ startTime: 0, text }]))).toBe(
+			text,
+		);
+	});
+
+	it("removes WebVTT tags and inline timestamps", () => {
+		const text =
+			"<v.loud Bob>Hi</v> <c.big.red>there</c> <i>you</i> <00:00:05.000>and <lang en-GB>me</lang>";
+		expect(getActiveCaptionText(createCueList([{ startTime: 0, text }]))).toBe(
+			"Hi there you and me",
+		);
+	});
 });
