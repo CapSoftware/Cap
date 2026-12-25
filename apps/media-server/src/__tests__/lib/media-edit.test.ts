@@ -178,7 +178,9 @@ describe("media edit helpers", () => {
 		expect(args.filter((value) => value === "-i")).toHaveLength(3);
 		expect(args.filter((value) => value === "-ss")).toHaveLength(3);
 		expect(filter).toContain("concat=n=3:v=1:a=1[v][a]");
-		expect(filter).toContain("[1:v:0]fps=60:start_time=0,trim=end=0.800[v1]");
+		expect(filter).toContain(
+			"[1:v:0]fps=60:start_time=0,trim=end_frame=48[v1]",
+		);
 		expect(filter).toContain(
 			"[2:a:0]atrim=start=0:end=0.700,aresample=async=1:first_pts=0[a2]",
 		);
@@ -279,10 +281,13 @@ describe("renderEditedVideo integration tests", () => {
 			"select='not(between(t,1.01,2.99))'",
 		].join(",");
 		const sound = "sine=1000:d=5:r=48000,volume='gte(t,4)':eval=frame";
+		// Reordered frames let the keyframe at 3 s be decoded, and so be found by
+		// a seek, long before it is shown.
 		execFileSync("ffmpeg", [
 			...["-v", "error", "-f", "lavfi", "-i", picture],
 			...["-f", "lavfi", "-i", sound, "-fps_mode", "vfr"],
-			...["-c:v", "libx264", "-bf", "0", "-c:a", "aac", source],
+			...["-c:v", "libx264", "-bf", "3", "-force_key_frames", "3"],
+			...["-c:a", "aac", source],
 		]);
 
 		const editedFile = await renderEditedVideo({
@@ -290,11 +295,33 @@ describe("renderEditedVideo integration tests", () => {
 			keepRanges: [{ start: 2, end: 5 }],
 			metadata: await probeVideo(`file://${source}`),
 		});
-		tempFiles.push(editedFile.path);
 
 		const edited = readPictureAndSound(editedFile.path);
 		expect(edited.brightnessAt(0.5)).toBeLessThan(30);
+		expect(edited.brightnessAt(1.5)).toBeGreaterThan(60);
 		expect(edited.beep).toBeCloseTo(2, 1);
 		expect(Math.abs(edited.flash - edited.beep)).toBeLessThan(0.1);
+
+		await editedFile.cleanup();
+	});
+
+	test("keeps a picture for a cut shorter than one frame of the source", async () => {
+		const source = join(tmpdir(), `cap-slow-screen-${randomUUID()}.mp4`);
+		tempFiles.push(source);
+		execFileSync("ffmpeg", [
+			...["-v", "error", "-f", "lavfi", "-i", "testsrc=s=64x64:r=1:d=6"],
+			...["-c:v", "libx264", source],
+		]);
+
+		const editedFile = await renderEditedVideo({
+			inputPath: source,
+			keepRanges: [{ start: 3.2, end: 3.3 }],
+			metadata: await probeVideo(`file://${source}`),
+		});
+
+		const edited = await probeVideo(`file://${editedFile.path}`);
+		expect(edited.width).toBe(64);
+
+		await editedFile.cleanup();
 	});
 });
