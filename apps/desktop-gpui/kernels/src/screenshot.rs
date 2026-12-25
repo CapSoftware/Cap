@@ -2198,3 +2198,54 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod ink_rows {
+    use super::*;
+    use std::hint::black_box;
+    use std::time::Instant;
+
+    #[test]
+    fn flat_rows_do_not_hide_coloured_text_or_padding() {
+        let mut data = vec![0; 80 * 12 * 4];
+        for y in 0..12 {
+            for x in 0..80 {
+                let i = (y * 80 + x) * 4;
+                let stripe = (4..9).contains(&y) && x % 4 < 2;
+                let colour = if stripe || x < 3 {
+                    [255, 0, 0, 255]
+                } else {
+                    [0, 255, 0, 255]
+                };
+                data[i..i + 4].copy_from_slice(&colour);
+            }
+        }
+        assert_eq!(ink_height(&data, 320, (3, 0, 77, 12)), 5);
+        assert_eq!(ink_height(&data, 320, (3, 0, 77, 4)), 0);
+    }
+
+    #[test]
+    #[ignore = "release benchmark"]
+    fn benchmark_ink_rows() {
+        let mut data = vec![255; 1024 * 512 * 4];
+        for y in 0..512 {
+            if y % 32 < 12 {
+                for x in 80..800 {
+                    if x % 6 < 3 {
+                        data[(y * 1024 + x) * 4..][..3].fill(0);
+                    }
+                }
+            }
+        }
+        let mut timings = [std::time::Duration::ZERO; 15];
+        for elapsed in &mut timings {
+            let start = Instant::now();
+            for _ in 0..4 {
+                black_box(ink_height(black_box(&data), 4096, (0, 0, 1024, 512)));
+            }
+            *elapsed = start.elapsed();
+        }
+        timings.sort_unstable();
+        eprintln!("{:?}", timings[7] / 4);
+    }
+}
