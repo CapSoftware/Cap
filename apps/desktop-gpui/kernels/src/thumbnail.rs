@@ -296,7 +296,10 @@ fn horizontal_pass<const ROWS: usize>(output: &mut [u8], input: &[f32], columns:
         for (row, sum) in sums.iter().enumerate() {
             let pixel = &mut output[row * output_row + column * 4..][..4];
             for (channel, value) in pixel.iter_mut().zip(sum) {
-                *channel = value.clamp(0.0, 255.0).round() as u8;
+                // Truncate to half steps first. Adding 0.5 in f32 can round
+                // the value just below a tie up to the next integer.
+                let half_steps = (*value * 2.0) as u16;
+                *channel = half_steps.div_ceil(2).min(255) as u8;
             }
         }
     }
@@ -549,6 +552,21 @@ mod tests {
                 .wrapping_add(1_442_695_040_888_963_407);
             image::Rgba((state >> 32).to_le_bytes()[..4].try_into().unwrap())
         })
+    }
+
+    #[test]
+    fn horizontal_pass_rounds_at_half_steps_and_clamps_overshoot() {
+        let column = [Taps {
+            start: 0,
+            weights: vec![1.0],
+        }];
+        for n in -1..=255 {
+            let half = n as f32 + 0.5;
+            let input = [half.next_down(), half, half.next_up(), half * 2.0];
+            let mut out = [0; 4];
+            horizontal_pass::<1>(&mut out, &input, &column);
+            assert_eq!(out, input.map(|v| v.clamp(0.0, 255.0).round() as u8));
+        }
     }
 
     #[test]
