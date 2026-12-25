@@ -151,6 +151,59 @@ export function trimFilm(
 	);
 }
 
+// Ends a film with a picture that has no length, as some recorders do. Its
+// edit list ends where that picture starts.
+export function endWithoutLength(source: string, output: string): void {
+	const top = boxesIn(readFileSync(source));
+	const moov = top.at(-1);
+	if (moov?.type !== "moov") throw new Error("the index is not at the end");
+	const timescale = child(moov.body, "mvhd").readUInt32BE(12);
+	const rewriteTrack = (track: Buffer): Buffer => {
+		const mediaHeader = child(child(track, "mdia"), "mdhd");
+		const table = child(
+			child(child(child(track, "mdia"), "minf"), "stbl"),
+			"stts",
+		);
+		const count = table.readUInt32BE(8);
+		const step = table.readUInt32BE(12);
+		const length = (count - 1) * step;
+		const rewrite = (data: Buffer): Buffer =>
+			Buffer.concat(
+				boxesIn(data).map(({ type, body }) => {
+					if (["mdia", "minf", "stbl", "edts"].includes(type))
+						return writeBox({ type, body: rewrite(body) });
+					if (type === "mdhd")
+						return writeBox({ type, body: withLength(body, 16, length) });
+					if (type === "elst") {
+						const shown = Math.floor(
+							(length * timescale) / mediaHeader.readUInt32BE(12),
+						);
+						return writeBox({ type, body: withLength(body, 8, shown) });
+					}
+					if (type !== "stts") return writeBox({ type, body });
+					const steps = Buffer.alloc(24);
+					[2, count - 1, step, 1, 0].forEach((value, index) => {
+						steps.writeUInt32BE(value, 4 + index * 4);
+					});
+					return writeBox({ type, body: steps });
+				}),
+			);
+		return rewrite(track);
+	};
+	const tracks = boxesIn(moov.body).map(({ type, body }) =>
+		type === "trak" && child(child(body, "mdia"), "hdlr").includes("vide")
+			? writeBox({ type, body: rewriteTrack(body) })
+			: writeBox({ type, body }),
+	);
+	writeFileSync(
+		output,
+		Buffer.concat([
+			...top.slice(0, -1).map(writeBox),
+			writeBox({ type: "moov", body: Buffer.concat(tracks) }),
+		]),
+	);
+}
+
 function toneLevel(samples: Float32Array, frequency: number): number {
 	const step = 2 * Math.cos((2 * Math.PI * frequency) / 48_000);
 	let a = 0;

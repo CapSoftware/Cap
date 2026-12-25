@@ -12,6 +12,7 @@ import {
 } from "../../lib/media-video";
 import type { TempFileHandle } from "../../lib/temp-files";
 import {
+	endWithoutLength,
 	ffmpeg,
 	readFilm,
 	TRIMMED,
@@ -232,6 +233,18 @@ describe("a source that is not trimmed", () => {
 		const { args = [], inputArgs = [] } = kinds[name] ?? {};
 		ffmpeg([...inputArgs, "-i", plain, ...args, "-y", at(name)]);
 		expect(await holdsHiddenMedia(at(name))).toBe(false);
+	});
+
+	test("is not mistaken for one when its last picture has no length", async () => {
+		const whole = at("whole-no-b-frames.mp4");
+		ffmpeg([
+			...["-i", plain, "-c:a", "copy", "-c:v", "libx264", "-bf", "0"],
+			...["-y", whole],
+		]);
+		endWithoutLength(whole, at("no-length.mp4"));
+		expect(await holdsHiddenMedia(at("no-length.mp4"))).toBe(false);
+		trimFilm(whole, at("one-picture-less.mp4"), [[0, 3.95]]);
+		expect(await holdsHiddenMedia(at("one-picture-less.mp4"))).toBe(true);
 	});
 
 	test("keeps its length when it starts late", async () => {

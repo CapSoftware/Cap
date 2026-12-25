@@ -4,7 +4,7 @@ import { registerSubprocess, terminateProcess } from "./subprocess";
 
 // An encoder's own start is hidden too, about 0.02 to 0.05 seconds of sound.
 export const HIDDEN_MEDIA_SECONDS = 0.1;
-// The last picture of an untrimmed file can have no length and count as hidden.
+// The last picture of an untrimmed file can have no length and be hidden.
 const HIDDEN_PICTURE_SECONDS = 0.001;
 const CHECK_TIMEOUT_MS = 60_000;
 const CHECK_BYTES_PER_MS = 20_000;
@@ -18,10 +18,13 @@ async function isMatroska(source: BunFile): Promise<boolean> {
 	return MATROSKA_MAGIC.every((byte, index) => head[index] === byte);
 }
 
+// The answer is a list of streams when it depends on their last picture. FFmpeg
+// guesses the length of a last one that has none.
 async function marksHiddenMedia(
 	stdout: ReadableStream<Uint8Array>,
-): Promise<boolean> {
+): Promise<true | string[]> {
 	const hiddenSeconds = new Map<string, number>();
+	const lastHidden = new Map<string, number>();
 	const decoder = new TextDecoder();
 	let rest = "";
 	for await (const chunk of stdout) {
@@ -29,16 +32,69 @@ async function marksHiddenMedia(
 		rest = lines.pop() ?? "";
 		for (const line of lines) {
 			const [type, stream = "", length, flags] = line.split(",");
-			if (type !== "video" && type !== "audio") continue;
-			if (!flags?.includes("D")) continue;
+			if (type === "video") {
+				if ((lastHidden.get(stream) ?? 0) > HIDDEN_PICTURE_SECONDS) return true;
+				lastHidden.set(stream, flags?.includes("D") ? Number(length) || 0 : 0);
+			}
+			if (type !== "audio" || !flags?.includes("D")) continue;
 			const total = (hiddenSeconds.get(stream) ?? 0) + (Number(length) || 0);
-			const allowed =
-				type === "video" ? HIDDEN_PICTURE_SECONDS : HIDDEN_MEDIA_SECONDS;
-			if (total > allowed) return true;
+			if (total > HIDDEN_MEDIA_SECONDS) return true;
 			hiddenSeconds.set(stream, total);
 		}
 	}
-	return false;
+	return [...lastHidden]
+		.filter(([, seconds]) => seconds > HIDDEN_PICTURE_SECONDS)
+		.map(([stream]) => stream);
+}
+
+async function readLastPictureSeconds(
+	inputPath: string,
+	stream: string,
+	abortSignal: AbortSignal,
+): Promise<number> {
+	const proc = registerSubprocess(
+		spawn({
+			cmd: [
+				"ffprobe",
+				"-v",
+				"error",
+				"-ignore_editlist",
+				"1",
+				"-select_streams",
+				stream,
+				"-show_entries",
+				"packet=dts_time:stream=duration",
+				"-of",
+				"csv",
+				inputPath,
+			],
+			stdout: "pipe",
+			stderr: "ignore",
+		}),
+	);
+	const stop = () => void terminateProcess(proc);
+	abortSignal.addEventListener("abort", stop, { once: true });
+	try {
+		let lastStart = Number.NaN;
+		let end = Number.NaN;
+		let rest = "";
+		const decoder = new TextDecoder();
+		for await (const chunk of proc.stdout as ReadableStream<Uint8Array>) {
+			const lines = (rest + decoder.decode(chunk, { stream: true })).split(
+				"\n",
+			);
+			rest = lines.pop() ?? "";
+			for (const line of lines) {
+				const [section, seconds] = line.split(",");
+				if (section === "packet") lastStart = Number(seconds);
+				if (section === "stream") end = Number(seconds);
+			}
+		}
+		return end - lastStart;
+	} finally {
+		abortSignal.removeEventListener("abort", stop);
+		await terminateProcess(proc);
+	}
 }
 
 // Whether a file holds picture or sound that its edit list hides. FFmpeg marks
@@ -76,11 +132,24 @@ export async function holdsHiddenMedia(
 	}, timeoutMs);
 	abortSignal?.addEventListener("abort", stop, { once: true });
 	try {
-		if (await marksHiddenMedia(proc.stdout as ReadableStream<Uint8Array>))
-			return true;
+		const marks = await marksHiddenMedia(
+			proc.stdout as ReadableStream<Uint8Array>,
+		);
+		if (marks === true) return true;
 		const exitCode = await proc.exited;
 		abortSignal?.throwIfAborted();
-		if (exitCode === 0) return false;
+		if (exitCode === 0) {
+			const signal = AbortSignal.any([
+				...(abortSignal ? [abortSignal] : []),
+				AbortSignal.timeout(timeoutMs),
+			]);
+			for (const stream of marks) {
+				const seconds = await readLastPictureSeconds(inputPath, stream, signal);
+				abortSignal?.throwIfAborted();
+				if (seconds > HIDDEN_PICTURE_SECONDS) return true;
+			}
+			return false;
+		}
 		console.warn(
 			`[hidden-media] Could not read every packet of the source (${timedOut ? "timed out" : `exit ${exitCode}`})`,
 		);
