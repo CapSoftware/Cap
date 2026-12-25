@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 
 import { ImageUpload } from "@cap/web-domain";
-import { act, createElement, type ReactNode } from "react";
+import { act, type ComponentProps, createElement, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -92,7 +92,9 @@ afterEach(async () => {
 	vi.unstubAllGlobals();
 });
 
-async function render(value = space) {
+async function render(
+	value: ComponentProps<typeof NewSpaceForm>["space"] = space,
+) {
 	await act(async () => {
 		root.render(
 			createElement(NewSpaceForm, {
@@ -244,7 +246,7 @@ describe("space settings icon edits", () => {
 			hasPassword: true,
 			public: true,
 			settings: { disableComments: true },
-		} as typeof space);
+		});
 		const formData = await submit();
 		expect(formData.get("name")).toBe("New design");
 		expect(formData.getAll("members[]")).toEqual(["user-2"]);
