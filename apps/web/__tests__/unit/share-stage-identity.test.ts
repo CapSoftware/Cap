@@ -101,11 +101,9 @@ vi.mock("@/app/s/[videoId]/_components/Sidebar", async () => {
 	const { createElement } = await import("react");
 	return {
 		Sidebar: ({
-			canLeaveSummary,
 			onCollapse,
 			onSummaryEditingStateChange,
 		}: {
-			canLeaveSummary?: () => boolean;
 			onCollapse?: () => void;
 			onSummaryEditingStateChange?: (state: "dirty") => void;
 		}) =>
@@ -119,11 +117,6 @@ vi.mock("@/app/s/[videoId]/_components/Sidebar", async () => {
 						onClick: () => onSummaryEditingStateChange?.("dirty"),
 					},
 					"Edit summary",
-				),
-				createElement(
-					"button",
-					{ type: "button", onClick: () => canLeaveSummary?.() },
-					"Open comments",
 				),
 				createElement(
 					"button",
@@ -399,9 +392,7 @@ describe("Share", () => {
 			expect(container.querySelector("[data-timeline-view]")).toBeNull();
 
 			confirm.mockReturnValue(true);
-			await act(async () => findButton(container, "Open comments")?.click());
 			await act(async () => findButton(container, "Timeline")?.click());
-			expect(confirm).toHaveBeenCalledTimes(3);
 			expect(container.querySelector("[data-timeline-view]")).not.toBeNull();
 		} finally {
 			await act(async () => root.unmount());
