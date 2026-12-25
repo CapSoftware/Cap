@@ -15,6 +15,18 @@ let root: Root;
 let container: HTMLDivElement;
 let currentTime: number;
 
+const render = (disabled = false) =>
+	act(async () =>
+		root.render(
+			createElement(
+				MediaPlayer,
+				{ disabled },
+				createElement(MediaPlayerVideo),
+				createElement(MediaPlayerSeek),
+			),
+		),
+	);
+
 beforeEach(async () => {
 	vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
 	vi.stubGlobal(
@@ -57,16 +69,7 @@ beforeEach(async () => {
 	container = document.createElement("div");
 	document.body.append(container);
 	root = createRoot(container);
-	await act(async () =>
-		root.render(
-			createElement(
-				MediaPlayer,
-				null,
-				createElement(MediaPlayerVideo),
-				createElement(MediaPlayerSeek),
-			),
-		),
-	);
+	await render();
 	await act(async () => {
 		const video = container.querySelector("video");
 		for (const type of ["loadedmetadata", "durationchange", "timeupdate"]) {
@@ -104,6 +107,28 @@ describe("arrow keys while the seek bar has focus", () => {
 		await pressOnSeekBar("Home");
 		await pressOnSeekBar("ArrowLeft");
 		expect(currentTime).toBe(0);
+	});
+
+	it("does nothing once the player is disabled", async () => {
+		await pressOnSeekBar("ArrowRight");
+		await render(true);
+		await pressOnSeekBar("ArrowRight");
+		expect(currentTime).toBe(65);
+	});
+
+	it("goes back to the start when a jump is still waiting", async () => {
+		await pressOnSeekBar("Home");
+		const requested: number[] = [];
+		vi.spyOn(
+			HTMLMediaElement.prototype,
+			"currentTime",
+			"set",
+		).mockImplementation((time) => {
+			requested.push(time);
+		});
+		await pressOnSeekBar("End");
+		await pressOnSeekBar("ArrowLeft");
+		expect(requested.at(-1)).toBe(0);
 	});
 
 	it("keeps the thumb on the video when a source reload undoes a skip", async () => {

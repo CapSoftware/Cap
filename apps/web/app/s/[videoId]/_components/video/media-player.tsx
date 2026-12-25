@@ -2234,6 +2234,7 @@ function MediaPlayerSeek(props: MediaPlayerSeekProps) {
 	);
 
 	const onSeekKeyDown = (event: React.KeyboardEvent<HTMLSpanElement>) => {
+		if (isDisabled) return;
 		if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
 		if (hasBrowserShortcutModifier(event)) return;
 
@@ -2248,7 +2249,7 @@ function MediaPlayerSeek(props: MediaPlayerSeekProps) {
 			event.key === "ArrowLeft"
 				? Math.max(seekableStart, currentTime - SEEK_STEP_SHORT)
 				: Math.min(effectiveDuration, currentTime + SEEK_STEP_SHORT);
-		if (time === currentTime) return;
+		if (time === currentTime && seekState.pendingSeekTime === null) return;
 		dispatch({ type: MediaActionTypes.MEDIA_SEEK_REQUEST, detail: time });
 	};
 
