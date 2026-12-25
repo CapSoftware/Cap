@@ -135,14 +135,11 @@ fn bundled_background(project: &Path, saved: &Path) -> Option<String> {
         .ok()
 }
 
-fn is_desktop_snapshot(path: &Path) -> bool {
-    let Some(stem) = path.file_stem().and_then(|stem| stem.to_str()) else {
-        return false;
-    };
-    stem == "current-desktop-background"
-        || stem
-            .strip_prefix("current-desktop-background-")
-            .is_some_and(|timestamp| timestamp.parse::<u128>().is_ok())
+fn is_timestamped_desktop_snapshot(path: &Path) -> bool {
+    path.file_stem()
+        .and_then(|stem| stem.to_str())
+        .and_then(|stem| stem.strip_prefix("current-desktop-background-"))
+        .is_some_and(|timestamp| timestamp.parse::<u128>().is_ok())
 }
 
 fn prefer_bundled_background(saved: &Path) -> bool {
@@ -155,8 +152,9 @@ fn prefer_bundled_background(saved: &Path) -> bool {
     if let Some(Component::Prefix(prefix)) = saved.components().next()
         && matches!(prefix.kind(), Prefix::UNC(..) | Prefix::VerbatimUNC(..))
     {
-        // Probing an offline share can block project loading.
-        return is_desktop_snapshot(saved);
+        // Probing an offline share can block loading, and unrelated recordings
+        // share the same legacy wallpaper filename.
+        return is_timestamped_desktop_snapshot(saved);
     }
     match saved.metadata() {
         Ok(metadata) => !metadata.is_file(),

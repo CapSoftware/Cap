@@ -16,7 +16,7 @@ fn moving_a_project_keeps_its_desktop_backgrounds() {
     let assets = original.join("assets");
     std::fs::create_dir_all(&assets).unwrap();
     let base = "current-desktop-background-1.jpg";
-    let style = "current-desktop-background-2.jpg";
+    let style = "current-desktop-background.png";
     std::fs::write(assets.join(base), b"base").unwrap();
     std::fs::write(assets.join(style), b"style").unwrap();
     let config: ProjectConfiguration = serde_json::from_value(serde_json::json!({
@@ -221,19 +221,18 @@ fn an_unrepresentable_local_path_never_replaces_the_saved_path() {
 }
 
 #[test]
-fn only_completed_desktop_snapshots_can_replace_a_share_selection() {
-    for name in [
-        "current-desktop-background.png",
-        "current-desktop-background-1234.jpg",
-    ] {
-        assert!(is_desktop_snapshot(Path::new(name)));
-    }
+fn only_timestamped_desktop_snapshots_can_replace_a_share_selection() {
+    assert!(is_timestamped_desktop_snapshot(Path::new(
+        "current-desktop-background-1234.jpg"
+    )));
     for name in [
         "background.jpg",
+        "current-desktop-background.png",
+        "current-desktop-background.jpg",
         "current-desktop-background-personal.jpg",
         "current-desktop-background-1234.pending.jpg",
     ] {
-        assert!(!is_desktop_snapshot(Path::new(name)));
+        assert!(!is_timestamped_desktop_snapshot(Path::new(name)));
     }
 }
 
@@ -245,7 +244,10 @@ fn moving_from_a_share_recovers_imported_wallpapers_from_the_local_bundle() {
     std::fs::create_dir_all(&assets).unwrap();
     for (share, name) in [
         (r"\\server\share", "current-desktop-background-1234.jpg"),
-        (r"\\?\UNC\server\share", "current-desktop-background.png"),
+        (
+            r"\\?\UNC\server\share",
+            "current-desktop-background-5678.jpg",
+        ),
     ] {
         let saved = format!(r"{share}\original.cap\assets\{name}");
         let mut config = ProjectConfiguration::default();
@@ -272,11 +274,18 @@ fn an_external_share_image_keeps_its_path_despite_a_local_namesake() {
     let root = tempfile::tempdir().unwrap();
     let project = root.path().join("moved.cap");
     std::fs::create_dir_all(project.join("assets")).unwrap();
-    std::fs::write(project.join("assets/background.jpg"), b"local").unwrap();
-    for saved in [
-        r"\\server\share\original.cap\assets\background.jpg",
-        r"\\?\UNC\server\share\original.cap\assets\background.jpg",
-    ] {
-        assert_eq!(load_background(&project, saved), saved);
+    for name in ["background.jpg", "current-desktop-background.png"] {
+        std::fs::write(project.join("assets").join(name), b"local").unwrap();
+        for share in [r"\\server\share", r"\\?\UNC\server\share"] {
+            let saved = format!(r"{share}\other.cap\assets\{name}");
+            assert_eq!(load_background(&project, &saved), saved);
+            let mut config = ProjectConfiguration::default();
+            config.background.source = BackgroundSource::Wallpaper {
+                path: Some(saved.clone()),
+            };
+            config.write(&project).unwrap();
+            let loaded = ProjectConfiguration::load(&project).unwrap();
+            assert_eq!(background_path(&loaded.background.source), saved);
+        }
     }
 }
