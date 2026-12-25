@@ -23,9 +23,8 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock("@cap/ui", () => ({ Button: () => null }));
-vi.mock("@tanstack/react-query", () => ({
-	useQueryClient: () => ({ invalidateQueries: vi.fn() }),
-	useMutation: () => ({ isPending: false, isError: false }),
+vi.mock("hooks/use-retry-transcription", () => ({
+	useRetryTranscription: () => ({ isPending: false, isError: false }),
 }));
 vi.mock("hooks/use-transcript", () => ({
 	useTranscript: () => ({ data: mocks.content, isLoading: false }),
