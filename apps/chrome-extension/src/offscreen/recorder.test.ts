@@ -308,6 +308,60 @@ describe("streaming upload completion", () => {
 		});
 		expect(spool.dispose).not.toHaveBeenCalled();
 	});
+	it.each(["current", "dismissed", "replaced"])(
+		"handles a late save when the error is %s",
+		async (state) => {
+			const core = await import("@cap/recorder-core");
+			vi.spyOn(
+				core.InstantRecordingUploader.prototype,
+				"finalize",
+			).mockRejectedValue(new Error("Upload failed"));
+			const settings = { microphone: { enabled: false, deviceId: null } };
+			await start(settings);
+			const pending = new Promise<() => void>((resolve) => {
+				holdRecovery = (resume) => resolve(resume);
+			});
+			await send({ type: "stop-recording" });
+			const resume = await pending;
+			holdRecovery = undefined;
+			await vi.advanceTimersByTimeAsync(5000);
+			const current = () => send({ type: "get-recording-status" });
+			expect(await current()).toMatchObject({
+				status: { phase: "error", recoverable: false },
+			});
+			if (state === "dismissed") await send({ type: "acknowledge-error" });
+			if (state === "replaced") await start(settings);
+			const before = await current();
+			resume();
+			await vi.advanceTimersByTimeAsync(0);
+			const opened = expect.objectContaining({
+				openRecovery: "late",
+				status: expect.objectContaining({
+					phase: "error",
+					recoverable: true,
+					message: "Upload failed",
+				}),
+			});
+			if (state === "current") {
+				expect(await current()).toMatchObject({
+					status: { phase: "error", recoverable: true },
+				});
+				expect(chrome.runtime.sendMessage).toHaveBeenCalledWith(
+					opened,
+					expect.any(Function),
+				);
+			} else {
+				expect(before).toMatchObject({
+					status: { phase: state === "dismissed" ? "idle" : "recording" },
+				});
+				expect(await current()).toEqual(before);
+				expect(chrome.runtime.sendMessage).not.toHaveBeenCalledWith(
+					opened,
+					expect.any(Function),
+				);
+			}
+		},
+	);
 	it("points to Settings when local storage is full", async () => {
 		const core = await import("@cap/recorder-core");
 		vi.mocked(core.RecordingSpool.create).mockRejectedValueOnce(

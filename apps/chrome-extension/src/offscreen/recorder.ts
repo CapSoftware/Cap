@@ -177,7 +177,7 @@ const playRecordingSound = (
 	void audio.play().catch(releaseAudio);
 };
 
-const broadcastStatus = (openRecovery = false) => {
+const broadcastStatus = (openRecovery: boolean | "late" = false) => {
 	chrome.runtime.sendMessage(
 		{
 			target: "recording-status",
@@ -730,7 +730,11 @@ const cleanupActiveRecording = async (recording: ActiveRecording) => {
 	await recording.session.playbackAudioContext?.close().catch(() => undefined);
 };
 
-const requestRecovery = async (action: RecoveryAction) => {
+const requestRecovery = async (
+	action: RecoveryAction,
+	onLateSave?: () => void,
+) => {
+	let timedOut = false;
 	let timer: ReturnType<typeof setTimeout> | undefined;
 	try {
 		const response = await Promise.race([
@@ -738,10 +742,16 @@ const requestRecovery = async (action: RecoveryAction) => {
 				target: "service-worker",
 				type: "recording-recovery",
 				action,
+			}).then((response) => {
+				if (timedOut && response.ok) onLateSave?.();
+				return response;
 			}),
 			new Promise<never>((_, reject) => {
 				timer = setTimeout(
-					() => reject(new Error("Recording recovery timed out.")),
+					() => {
+						timedOut = true;
+						reject(new Error("Recording recovery timed out."));
+					},
 					action.kind === "failure" ? 5000 : 500,
 				);
 			}),
@@ -1378,7 +1388,7 @@ const recoverFailedSpool = async (recording: ActiveRecording) => {
 
 const rememberFailedRecording = async (
 	recording: ActiveRecording,
-	error: unknown,
+	failure: Extract<RecordingStatus, { phase: "error" }>,
 ): Promise<boolean | "partial"> => {
 	await recording.chunkChain;
 	if (recording.recordedBytes === 0) {
@@ -1439,25 +1449,32 @@ const rememberFailedRecording = async (
 		sessionId = replacement.sessionId;
 	}
 
-	return requestRecovery({
-		kind: "failure",
-		entry: {
-			sessionId,
-			videoId: recording.session.videoId,
-			shareUrl: recording.session.shareUrl,
-			mimeType: recording.session.mimeType,
-			subpath: recording.session.subpath,
-			durationMs: recording.durationMs,
-			width: recording.session.width,
-			height: recording.session.height,
-			fps: recording.session.fps,
-			totalBytes: recording.recordedBytes,
-			createdAt: Date.now(),
-			message: error instanceof Error ? error.message : String(error),
-			userId: recording.session.auth.userId,
-			apiOrigin: new URL(recording.session.settings.apiBaseUrl).origin,
+	return requestRecovery(
+		{
+			kind: "failure",
+			entry: {
+				sessionId,
+				videoId: recording.session.videoId,
+				shareUrl: recording.session.shareUrl,
+				mimeType: recording.session.mimeType,
+				subpath: recording.session.subpath,
+				durationMs: recording.durationMs,
+				width: recording.session.width,
+				height: recording.session.height,
+				fps: recording.session.fps,
+				totalBytes: recording.recordedBytes,
+				createdAt: Date.now(),
+				message: failure.message,
+				userId: recording.session.auth.userId,
+				apiOrigin: new URL(recording.session.settings.apiBaseUrl).origin,
+			},
 		},
-	}).then(
+		() => {
+			if (status !== failure) return;
+			status = { ...failure, recoverable: true };
+			broadcastStatus("late");
+		},
+	).then(
 		() => true,
 		() => false,
 	);
@@ -1490,20 +1507,23 @@ const finalizeRecording = async (recording: ActiveRecording) => {
 		return status;
 	} catch (error) {
 		const uncertain = error instanceof MultipartCompletionUncertainError;
-		const failure = uncertain ? new Error(UNCERTAIN_COMPLETION_MESSAGE) : error;
-		const saved = await rememberFailedRecording(recording, failure);
-		const message =
-			failure instanceof Error ? failure.message : String(failure);
-		status = {
+		const failure: RecordingStatus = {
 			phase: "error",
-			message:
-				saved === "partial"
-					? `${message} Only part of this recording was saved. Download it from Recovered recordings in Settings.`
-					: message,
+			message: uncertain
+				? UNCERTAIN_COMPLETION_MESSAGE
+				: error instanceof Error
+					? error.message
+					: String(error),
 			videoId: recording.session.videoId,
 			...(uncertain ? { shareUrl: recording.session.shareUrl } : {}),
-			recoverable: saved === true,
 		};
+		const saved = await rememberFailedRecording(recording, failure);
+		if (saved === "partial") {
+			failure.message +=
+				" Only part of this recording was saved. Download it from Recovered recordings in Settings.";
+		}
+		failure.recoverable = saved === true;
+		status = failure;
 		broadcastStatus(Boolean(saved));
 		return status;
 	} finally {

@@ -537,21 +537,28 @@ export const isOverlayTokenRegistered = async (token: string) => {
 	return Object.hasOwn(tokens, token);
 };
 
-// The uploading-tab id is service-worker state, but MV3 workers restart at
-// any time; mirroring the id into session storage lets a restarted worker
-// reuse the existing tab instead of opening a duplicate.
 const UPLOAD_PROGRESS_TAB_KEY = "cap-extension-upload-progress-tab";
 
-export const loadUploadProgressTabId = async (): Promise<number | null> => {
-	const result = await getSession([UPLOAD_PROGRESS_TAB_KEY]);
-	const saved = result[UPLOAD_PROGRESS_TAB_KEY];
-	return typeof saved === "number" && Number.isFinite(saved) ? saved : null;
-};
+export type UploadProgressTab = { tabId: number; videoId: string };
 
-export const saveUploadProgressTabId = (tabId: number | null) =>
-	tabId === null
+export const loadUploadProgressTab =
+	async (): Promise<UploadProgressTab | null> => {
+		const result = await getSession([UPLOAD_PROGRESS_TAB_KEY]);
+		const saved = result[UPLOAD_PROGRESS_TAB_KEY];
+		return saved &&
+			typeof saved === "object" &&
+			"tabId" in saved &&
+			typeof saved.tabId === "number" &&
+			"videoId" in saved &&
+			typeof saved.videoId === "string"
+			? { tabId: saved.tabId, videoId: saved.videoId }
+			: null;
+	};
+
+export const saveUploadProgressTab = (tab: UploadProgressTab | null) =>
+	tab === null
 		? removeSession(UPLOAD_PROGRESS_TAB_KEY)
-		: setSession({ [UPLOAD_PROGRESS_TAB_KEY]: tabId });
+		: setSession({ [UPLOAD_PROGRESS_TAB_KEY]: tab });
 
 export const loadSharedRecordingState =
 	async (): Promise<SharedRecordingState | null> => {
