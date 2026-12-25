@@ -51,7 +51,11 @@ class Stream {
 class Recorder {
 	static isTypeSupported = () => true;
 	static startError: Error | null = null;
+	static createError: Error | null = null;
 	static pendingStops: Array<() => void> | null = null;
+	constructor() {
+		if (Recorder.createError) throw Recorder.createError;
+	}
 	state: RecordingState = "inactive";
 	mimeType = "audio/webm";
 	ondataavailable: ((event: BlobEvent) => void) | null = null;
@@ -93,6 +97,7 @@ function mixer(stream = new Stream()) {
 }
 beforeEach(async () => {
 	Recorder.startError = null;
+	Recorder.createError = null;
 	Recorder.pendingStops = null;
 	vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
 	vi.stubGlobal("MediaRecorder", Recorder);
@@ -236,6 +241,27 @@ it.each(["start", "restart"])(
 		expect(stream.track.stop).toHaveBeenCalled();
 		expect(activeMixer.close).toHaveBeenCalled();
 		expect(onFinish).not.toHaveBeenCalled();
+	},
+);
+
+it.each(["startError", "createError"] as const)(
+	"releases a microphone granted after a failed restart (%s)",
+	async (failure) => {
+		const late = new Stream();
+		const pendingMic = deferred<Stream>();
+		await act(async () => recorder.start());
+		mocks.mic.mockReturnValueOnce(pendingMic.promise);
+		let switching!: Promise<void>;
+		await act(async () => {
+			switching = recorder.switchMic("other-microphone");
+		});
+		Recorder[failure] = new Error("Encoder unavailable");
+		await act(async () => recorder.restart());
+		await act(async () => {
+			pendingMic.resolve(late);
+			await switching;
+		});
+		expect(late.track.stop).toHaveBeenCalled();
 	},
 );
 
