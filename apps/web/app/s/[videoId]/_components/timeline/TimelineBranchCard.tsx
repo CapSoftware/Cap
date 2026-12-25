@@ -94,6 +94,7 @@ export function TimelineBranchCard({
 						replies={replyCounts.get(node.comment.id) ?? 0}
 						reduceMotion={reduceMotion}
 						onSeek={onSeek}
+						onKeepCard={() => onPin(node.id)}
 					/>
 				) : (
 					<ClusterCard
@@ -115,12 +116,15 @@ function SingleCard({
 	replies,
 	reduceMotion,
 	onSeek,
+	onKeepCard,
 }: {
 	comment: CommentType;
 	t: number;
 	replies: number;
 	reduceMotion: boolean;
 	onSeek: (time: number) => void;
+	/** The mini player lives in this card, so opening it has to keep the card. */
+	onKeepCard: () => void;
 }) {
 	const name = comment.authorName || "Someone";
 
@@ -157,7 +161,7 @@ function SingleCard({
 			</div>
 
 			{isMediaComment(comment) ? (
-				<MediaCommentBody comment={comment} />
+				<MediaCommentBody comment={comment} onExpand={onKeepCard} />
 			) : (
 				<p className="whitespace-pre-wrap break-words text-sm text-gray-11">
 					{comment.content}
