@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { type ButtonHTMLAttributes, createElement } from "react";
+import { act, type ButtonHTMLAttributes, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { trackEvent } from "@/app/utils/analytics";
@@ -54,7 +54,7 @@ const button = (label: string) =>
 		(el) => el.textContent === label,
 	);
 beforeEach(async () => {
-	vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", false);
+	vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
 	for (const type of [
 		"VideoEncoder",
 		"VideoDecoder",
@@ -86,18 +86,16 @@ beforeEach(async () => {
 	container = document.createElement("div");
 	document.body.append(container);
 	root = createRoot(container);
-	root.render(createElement(VideoCompressor));
-	await vi.waitFor(() =>
-		expect(container.querySelector("input[type=file]")).not.toBeNull(),
-	);
+	await act(async () => root.render(createElement(VideoCompressor)));
 	const picker = container.querySelector(
 		"input[type=file]",
 	) as HTMLInputElement;
 	Object.defineProperty(picker, "files", {
 		value: [new File(["sample"], "sample.mp4", { type: "video/mp4" })],
 	});
-	picker.dispatchEvent(new Event("change", { bubbles: true }));
-	await vi.waitFor(() => expect(button("Compress video")).toBeDefined());
+	await act(async () => {
+		picker.dispatchEvent(new Event("change", { bubbles: true }));
+	});
 	vi.useFakeTimers({
 		toFake: [
 			"Date",
@@ -107,38 +105,37 @@ beforeEach(async () => {
 			"clearInterval",
 		],
 	});
-	button("Compress video")?.click();
-	await started.promise;
+	await act(async () => {
+		button("Compress video")?.click();
+		await started.promise;
+	});
 	expect(encoder.execute).toHaveBeenCalledOnce();
 });
 afterEach(() => {
-	root.unmount();
+	act(() => root.unmount());
 	container.remove();
 	vi.useRealTimers();
 	vi.restoreAllMocks();
 	vi.unstubAllGlobals();
 });
 it("releases a stalled conversion even if cancellation never resolves, then allows reset", async () => {
-	encoder.onProgress?.(0.08);
+	act(() => encoder.onProgress?.(0.08));
 	await vi.advanceTimersByTimeAsync(20_000);
-	encoder.onProgress?.(0.08);
+	act(() => encoder.onProgress?.(0.08));
 	await vi.advanceTimersByTimeAsync(9000);
 	expect(encoder.cancel).not.toHaveBeenCalled();
-	await vi.advanceTimersByTimeAsync(1000);
-	vi.useRealTimers();
-	await vi.waitFor(() =>
-		expect(container.querySelector('[role="alert"]')?.textContent).toBe(
-			"Your browser can't compress video on this device. Try the latest Chrome or Edge on a desktop computer.",
-		),
+	await act(async () => {
+		await vi.advanceTimersByTimeAsync(1000);
+	});
+	expect(container.querySelector('[role="alert"]')?.textContent).toBe(
+		"Your browser can't compress video on this device. Try the latest Chrome or Edge on a desktop computer.",
 	);
 	expect(encoder.cancel).toHaveBeenCalledOnce();
 	expect(encoder.dispose).toHaveBeenCalledOnce();
 	expect(encoder.onProgress).toBeUndefined();
 	expect(button("Reset")?.disabled).toBe(false);
-	button("Reset")?.click();
-	await vi.waitFor(() =>
-		expect(container.textContent).not.toContain("sample.mp4"),
-	);
+	act(() => button("Reset")?.click());
+	expect(container.textContent).not.toContain("sample.mp4");
 	expect(container.querySelector('[role="alert"]')).toBeNull();
 	expect(encoder.cancel).toHaveBeenCalledOnce();
 	expect(trackEvent).not.toHaveBeenCalledWith(
@@ -149,49 +146,47 @@ it("releases a stalled conversion even if cancellation never resolves, then allo
 it("lets a slow conversion finish while it moves ahead every 20 seconds", async () => {
 	for (const value of [0.01, 0.011, 0.012]) {
 		await vi.advanceTimersByTimeAsync(20_000);
-		encoder.onProgress?.(value);
+		act(() => encoder.onProgress?.(value));
 	}
-	finish.resolve();
-	vi.useRealTimers();
-	await vi.waitFor(() => expect(button("Download MP4")).toBeDefined());
+	await act(async () => finish.resolve());
+	expect(button("Download MP4")).toBeDefined();
 	expect(encoder.cancel).not.toHaveBeenCalled();
 	expect(encoder.dispose).toHaveBeenCalledOnce();
 	expect(container.querySelector('[role="alert"]')).toBeNull();
 });
 it("counts a five-minute sleep as one tick and finishes after progress resumes", async () => {
-	encoder.onProgress?.(0.25);
+	act(() => encoder.onProgress?.(0.25));
 	vi.setSystemTime(Date.now() + 300_000);
 	await vi.advanceTimersToNextTimerAsync();
 	expect(encoder.cancel).not.toHaveBeenCalled();
-	encoder.onProgress?.(0.26);
+	act(() => encoder.onProgress?.(0.26));
 	await vi.advanceTimersByTimeAsync(20_000);
-	finish.resolve();
-	vi.useRealTimers();
-	await vi.waitFor(() => expect(button("Download MP4")).toBeDefined());
+	await act(async () => finish.resolve());
+	expect(button("Download MP4")).toBeDefined();
 	expect(encoder.cancel).not.toHaveBeenCalled();
 	expect(encoder.dispose).toHaveBeenCalledOnce();
 	expect(container.querySelector('[role="alert"]')).toBeNull();
 });
-it("keeps a file that finishes after 90 seconds of finalizing", async () => {
+it("keeps a file that needs 100 seconds to finalize after 25 seconds without progress", async () => {
+	await vi.advanceTimersByTimeAsync(25_000);
 	encoder.outputState = "finalizing";
-	await vi.advanceTimersByTimeAsync(90_000);
-	finish.resolve();
-	vi.useRealTimers();
-	await vi.waitFor(() => expect(button("Download MP4")).toBeDefined());
+	await vi.advanceTimersByTimeAsync(100_000);
+	await act(async () => finish.resolve());
+	expect(button("Download MP4")).toBeDefined();
 	expect(encoder.cancel).not.toHaveBeenCalled();
 	expect(encoder.dispose).toHaveBeenCalledOnce();
 	expect(container.querySelector('[role="alert"]')).toBeNull();
 });
 it("allows reset after 120 seconds without progress when finalizing", async () => {
+	await vi.advanceTimersByTimeAsync(25_000);
 	encoder.outputState = "finalizing";
 	await vi.advanceTimersByTimeAsync(119_000);
 	expect(encoder.cancel).not.toHaveBeenCalled();
-	await vi.advanceTimersByTimeAsync(1000);
-	vi.useRealTimers();
-	await vi.waitFor(() =>
-		expect(container.querySelector('[role="alert"]')?.textContent).toBe(
-			"Your browser can't compress video on this device. Try the latest Chrome or Edge on a desktop computer.",
-		),
+	await act(async () => {
+		await vi.advanceTimersByTimeAsync(1000);
+	});
+	expect(container.querySelector('[role="alert"]')?.textContent).toBe(
+		"Your browser can't compress video on this device. Try the latest Chrome or Edge on a desktop computer.",
 	);
 	expect(encoder.cancel).toHaveBeenCalledOnce();
 	expect(encoder.dispose).toHaveBeenCalledOnce();
