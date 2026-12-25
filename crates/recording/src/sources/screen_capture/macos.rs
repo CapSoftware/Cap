@@ -117,16 +117,13 @@ impl WatchedWindow {
     fn sighting(&mut self, away: bool) -> Option<WindowSighting> {
         use scap_targets::platform::WindowListing;
 
-        let cheap = if away {
-            None
-        } else {
-            self.window.shown_alpha()
-        };
+        let window = self.window;
+        let cheap = if away { None } else { window.shown_alpha() };
         let listing = match cheap {
             Some(alpha) => WindowListing::Shown { alpha, area: 0.0 },
-            None => self.window.listing()?,
+            None => window.listing()?,
         };
-        Some(self.sighted(listing, away, || self.window.space()))
+        Some(self.sighted(listing, away, || window.space()))
     }
 
     fn sighted(
