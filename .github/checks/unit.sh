@@ -1,6 +1,6 @@
 set -eu
 cd apps/web
-for name in rate-limit meetings-budgets developer-api-contract organization-storage-s3-form hls-recording-readiness; do
+for name in rate-limit meetings-budgets developer-api-contract organization-storage-s3-form hls-recording-readiness linkified-text share-comments-rendering share-password-gate-errors share-video-quota-loading s3-bucket-access s3-bucket-connections; do
  file=__tests__/unit/$name.test.ts
  if [ -f "$file" ]; then
   echo "RESULT $name"

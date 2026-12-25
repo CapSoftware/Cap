@@ -75,3 +75,19 @@ progress 1 processing 80
 progress 1 complete 100
 progress 2 complete 100
 docker run --network "$(docker inspect cap-minio --format '{{range $key,$value := .NetworkSettings.Networks}}{{$key}}{{end}}')" --rm -v "$PWD/../new/.github/checks/storage.ts:/app/apps/web/storage.ts:ro" local-builder bun run apps/web/storage.ts
+database <<'SQL'
+INSERT INTO comments(id,type,content,authorId,videoId) VALUES ('comment00000001','text','Look at https://127.0.0.1:3000/sample and https://example.test/sample','person000000001','public000000001');
+SQL
+python3 ../new/.github/checks/view.py
+docker exec -i cap-mysql sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -uroot' <<'SQL'
+CREATE DATABASE cap_infra_sample;
+CREATE TABLE cap_infra_sample.users LIKE cap.users;
+CREATE TABLE cap_infra_sample.agent_api_authorization_codes LIKE cap.agent_api_authorization_codes;
+GRANT SELECT, INSERT, UPDATE ON cap_infra_sample.* TO 'cap'@'%';
+SQL
+docker run --network container:cap-mysql --rm -v "$PWD/../new/.github/checks/consent.test.ts:/app/apps/web/__tests__/integration/consent.test.ts:ro" local-builder sh -ec '
+cd apps/web
+export DATABASE_URL=mysql://cap:cap-local-pwd-123@127.0.0.1:3306/cap_infra_sample
+export CAP_INFRA_TEST_DATABASE_URL="$DATABASE_URL" NO_COLOR=1 CI=1
+node ../../node_modules/vitest/vitest.mjs run --maxWorkers=1 __tests__/integration/consent.test.ts > /tmp/check 2>&1 || true
+grep -E "PROOF| Tests |Test Files " /tmp/check'
