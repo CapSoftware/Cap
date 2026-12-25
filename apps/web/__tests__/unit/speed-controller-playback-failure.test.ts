@@ -5,14 +5,12 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { SpeedController } from "@/components/tools/SpeedController";
 
-vi.mock("@/lib/tool-audio", () => ({ needsAudioTrack: async () => false }));
 vi.mock("@cap/ui", () => ({
 	Button: (props: ButtonHTMLAttributes<HTMLButtonElement>) =>
 		createElement("button", { ...props, type: "button" }),
 }));
 vi.mock("@/app/utils/analytics", () => ({ trackEvent: vi.fn() }));
 
-let started: ReturnType<typeof Promise.withResolvers<void>>;
 class Recorder {
 	static instances: Recorder[] = [];
 	static isTypeSupported(type: string) {
@@ -26,7 +24,6 @@ class Recorder {
 	}
 	start() {
 		this.state = "recording";
-		started.resolve();
 	}
 	stop() {
 		this.state = "inactive";
@@ -129,10 +126,8 @@ const startProcessing = async () => {
 	});
 	input.dispatchEvent(new Event("change", { bubbles: true }));
 	await vi.waitFor(() => expect(container.textContent).toContain("clip.mp4"));
-	started = Promise.withResolvers<void>();
 	processVideo();
 	processingVideo.dispatchEvent(new Event("canplay"));
-	await started.promise;
 };
 
 const endPlayback = () => {
