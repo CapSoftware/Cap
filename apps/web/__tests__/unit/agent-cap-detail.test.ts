@@ -26,12 +26,14 @@ vi.mock("@cap/database/auth/auth-options", () => ({ authOptions: () => ({}) }));
 vi.mock("@cap/database/emails/config", () => ({}));
 vi.mock("@/actions/loom", () => ({}));
 vi.mock("@/app/(org)/dashboard/analytics/data", () => ({}));
+vi.mock("@/lib/developer-video-upload", () => ({}));
 vi.mock("@/lib/generate-ai", () => ({}));
 vi.mock("@/lib/loom-csv-import", () => ({}));
 vi.mock("@/lib/Notification", () => ({}));
 vi.mock("@/lib/organization-provisioning", () => ({}));
 vi.mock("@/lib/sync-video-storage-names", () => ({}));
 vi.mock("@/lib/transcribe", () => ({}));
+vi.mock("@/lib/video-download-access", () => ({}));
 vi.mock("@/lib/video-processing", () => ({}));
 vi.mock("@/workflows/agent-cap-operation", () => ({}));
 vi.mock("@/workflows/import-loom-video", () => ({}));
@@ -299,6 +301,31 @@ describe("agent Cap detail reads", () => {
 			expect(response.status).toBe(200);
 			expect(await response.json()).toEqual(expectedCap());
 			expect(authorizationCalls).toBe(1);
+		},
+	);
+
+	it.each([
+		{ viewer: "the owner", owner: "viewer", spaces: 3, aiTitle: "Demo" },
+		{ viewer: "a member", owner: "owner", spaces: 0, aiTitle: "Demo" },
+		{ viewer: "a member", owner: "owner", spaces: 3, aiTitle: null },
+	])(
+		"lists a Cap in $spaces spaces for $viewer like the share page",
+		async ({ owner, spaces, aiTitle }) => {
+			ownerId = owner;
+			spaceCount = spaces;
+			authorized = true;
+			const response = await GET(new Request("http://localhost/api/v1/caps"));
+			expect(response.status).toBe(200);
+			expect((await response.json()).caps).toEqual([
+				expect.objectContaining({
+					id: "video",
+					title: "Demo recording",
+					aiTitle,
+					capabilities: expect.objectContaining({
+						view: expect.objectContaining({ allowed: aiTitle !== null }),
+					}),
+				}),
+			]);
 		},
 	);
 

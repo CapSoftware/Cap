@@ -1,5 +1,8 @@
 use std::path::{Path, PathBuf};
 
+#[cfg(target_os = "linux")]
+pub(crate) mod stop_review;
+
 #[cfg(windows)]
 static INSTANCE_MUTEX: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
 
@@ -42,40 +45,32 @@ pub fn acquire() {
             activate_macos_instance,
         ) {
             Ok(Some(lock)) => lock,
-            Ok(None) => std::process::exit(0),
+            Ok(None) => crate::startup::exit(0),
             Err(error) => {
-                tracing::error!(%error, "Could not acquire the Cap GPUI instance lock");
-                std::process::exit(1);
+                crate::startup::fail(format!("Could not acquire the Cap instance lock: {error}"))
             }
         };
         if INSTANCE_LOCK.set(lock).is_err() {
-            tracing::error!("The Cap GPUI instance lock was initialized twice");
-            std::process::exit(1);
+            crate::startup::fail("The Cap instance lock was initialized twice.");
         }
         if let Err(error) = publish_macos_pidfile(&path) {
-            tracing::error!(%error, "Could not publish the Cap GPUI instance pidfile");
-            std::process::exit(1);
+            crate::startup::fail(format!(
+                "Could not publish the Cap instance pidfile: {error}"
+            ));
         }
     }
     #[cfg(windows)]
-    acquire_windows_instance(&path);
+    let _launch_lock = acquire_windows_instance(&path);
     #[cfg(target_os = "linux")]
-    if let Ok(raw) = std::fs::read_to_string(&path)
-        && let Ok(pid) = raw.trim().parse::<i32>()
-        && pid > 0
-        && pid != std::process::id() as i32
-        && is_cap_gpui(pid)
-    {
-        match forward_linux_reopen(&path, pid as u32) {
-            Ok(()) => tracing::info!(pid, "Requested the existing Cap GPUI controls"),
-            Err(error) => tracing::warn!(
-                pid,
-                %error,
-                "Could not reopen Cap GPUI; the existing instance remains unchanged"
-            ),
-        }
-        std::process::exit(0);
-    }
+    let _launch_lock = match acquire_linux_instance(
+        &path,
+        |pid| forward_linux_reopen(&path, pid),
+        crate::startup::confirm_quit_unresponsive,
+    ) {
+        Ok(LinuxLaunch::HandedOff | LinuxLaunch::Cancelled) => crate::startup::exit(0),
+        Ok(LinuxLaunch::Start(lock)) => lock,
+        Err(error) => crate::startup::fail(error),
+    };
     #[cfg(not(target_os = "macos"))]
     {
         if let Some(parent) = path.parent() {
@@ -88,15 +83,196 @@ pub fn acquire() {
 
     #[cfg(target_os = "linux")]
     if let Err(error) = start_linux_reopen(&path) {
-        tracing::error!(%error, "could not start Cap GPUI activation");
-        std::process::exit(1);
+        crate::startup::fail(format!("Could not start Cap activation: {error}"));
     }
 
     #[cfg(target_os = "macos")]
     if let Err(error) = start_deep_link_forwarding(&path) {
-        tracing::error!(%error, "could not start Cap GPUI deep-link forwarding");
-        std::process::exit(1);
+        crate::startup::fail(format!("Could not start Cap deep-link forwarding: {error}"));
     }
+}
+
+#[cfg(target_os = "linux")]
+#[derive(Debug)]
+enum LinuxLaunch {
+    HandedOff,
+    Cancelled,
+    /// Held until this launch has published its pidfile and activation
+    /// socket, so the next launch finds them instead of a stale pid.
+    Start(std::fs::File),
+}
+
+/// Launches of one profile take turns through an exclusive lock, so two of
+/// them can never both end the same hung copy and both carry on. Every pass
+/// repeats the hand-off, so a copy that recovered or exited while the prompt
+/// was open is never ended, and only the exact process the user confirmed is.
+/// The pidfd is taken before the prompt, so however long the prompt stays up
+/// a reused pid can never receive the signal. A launch that waits on the lock
+/// while another launch shows the prompt then hands off to whichever copy
+/// that prompt leaves running.
+#[cfg(target_os = "linux")]
+fn acquire_linux_instance(
+    path: &Path,
+    mut forward: impl FnMut(u32) -> std::io::Result<()>,
+    mut confirm: impl FnMut() -> bool,
+) -> Result<LinuxLaunch, String> {
+    let lock = lock_linux_launch(path)
+        .map_err(|error| format!("Could not acquire the Cap instance lock: {error}"))?;
+    let mut confirmed: Option<(u32, LinuxProcess)> = None;
+    let mut ended = None;
+    loop {
+        let Some(pid) = running_linux_instance(path) else {
+            return Ok(LinuxLaunch::Start(lock));
+        };
+        match forward(pid) {
+            Ok(()) => {
+                tracing::info!(pid, "Requested the existing Cap GPUI controls");
+                return Ok(LinuxLaunch::HandedOff);
+            }
+            Err(error) => {
+                tracing::warn!(pid, %error, "The running Cap GPUI did not answer the reopen request")
+            }
+        }
+        let confirmed_pid = confirmed.as_ref().map(|(pid, _)| *pid);
+        match takeover_step(pid, confirmed_pid, ended) {
+            TakeoverStep::Ask => {
+                let process = match LinuxProcess::open(pid as i32) {
+                    Ok(process) => process,
+                    Err(error) if error.raw_os_error() == Some(libc::ESRCH) => continue,
+                    Err(error) => {
+                        return Err(format!(
+                            "Another copy of Cap (process {pid}) is running but isn't responding, and it could not be checked: {error}"
+                        ));
+                    }
+                };
+                if !is_cap_gpui(pid as i32) {
+                    continue;
+                }
+                if !confirm() {
+                    return Ok(LinuxLaunch::Cancelled);
+                }
+                confirmed = Some((pid, process));
+            }
+            TakeoverStep::End => {
+                let Some((_, process)) = confirmed.take() else {
+                    continue;
+                };
+                if !end_linux_instance(&process) {
+                    return Err(format!(
+                        "The copy of Cap that isn't responding (process {pid}) could not be quit."
+                    ));
+                }
+                tracing::info!(pid, "ended the unresponsive Cap GPUI");
+                ended = Some(pid);
+            }
+            TakeoverStep::GiveUp => {
+                return Err(format!(
+                    "The copy of Cap that isn't responding (process {pid}) could not be quit."
+                ));
+            }
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn running_linux_instance(path: &Path) -> Option<u32> {
+    let pid = std::fs::read_to_string(path)
+        .ok()?
+        .trim()
+        .parse::<i32>()
+        .ok()?;
+    (pid > 0 && pid != std::process::id() as i32 && is_cap_gpui(pid)).then_some(pid as u32)
+}
+
+#[cfg(target_os = "linux")]
+fn lock_linux_launch(path: &Path) -> std::io::Result<std::fs::File> {
+    use std::os::{fd::AsRawFd, unix::fs::OpenOptionsExt};
+
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(path.with_extension("lock"))?;
+    loop {
+        if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) } == 0 {
+            return Ok(file);
+        }
+        let error = std::io::Error::last_os_error();
+        if error.kind() != std::io::ErrorKind::Interrupted {
+            return Err(error);
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+struct LinuxProcess(std::os::fd::OwnedFd);
+
+#[cfg(target_os = "linux")]
+impl LinuxProcess {
+    fn open(pid: i32) -> std::io::Result<Self> {
+        use std::os::fd::FromRawFd;
+
+        let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid, 0) };
+        if fd < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(Self(unsafe {
+            std::os::fd::OwnedFd::from_raw_fd(fd as i32)
+        }))
+    }
+
+    fn signal(&self, signal: libc::c_int) -> std::io::Result<()> {
+        use std::os::fd::AsRawFd;
+
+        let sent = unsafe {
+            libc::syscall(
+                libc::SYS_pidfd_send_signal,
+                self.0.as_raw_fd(),
+                signal,
+                std::ptr::null::<libc::siginfo_t>(),
+                0,
+            )
+        };
+        if sent == 0 {
+            Ok(())
+        } else {
+            Err(std::io::Error::last_os_error())
+        }
+    }
+
+    fn exited_within(&self, timeout: std::time::Duration) -> bool {
+        use std::os::fd::AsRawFd;
+
+        let mut poll = libc::pollfd {
+            fd: self.0.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        let ready = unsafe { libc::poll(&mut poll, 1, timeout.as_millis() as libc::c_int) };
+        ready > 0
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn end_linux_instance(process: &LinuxProcess) -> bool {
+    let limit = std::time::Duration::from_secs(3);
+    for signal in [libc::SIGTERM, libc::SIGKILL] {
+        match process.signal(signal) {
+            Ok(()) => {}
+            Err(error) if error.raw_os_error() == Some(libc::ESRCH) => return true,
+            Err(_) => return false,
+        }
+        if process.exited_within(limit) {
+            return true;
+        }
+    }
+    false
 }
 
 /// Linux zombies retain their comm name but lose their exe link.
@@ -492,7 +668,17 @@ const LINUX_REOPEN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs
 const MAX_LINUX_REOPEN_ACTIONS: usize = 32;
 
 #[cfg(target_os = "linux")]
-type LinuxReopenActions = Vec<crate::deeplink::DeepLinkAction>;
+type LinuxReopenActions = Vec<crate::deeplink::UrlAction>;
+
+#[cfg(target_os = "linux")]
+#[derive(Debug, Default, PartialEq)]
+struct LinuxReopenRequest {
+    actions: LinuxReopenActions,
+    /// Sign-in links, for the sign-in in progress ([`crate::auth`]).
+    sign_in: Vec<String>,
+    /// The launcher's activation token (`CAPACTV1` frames).
+    token: Option<String>,
+}
 
 #[cfg(target_os = "linux")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -590,20 +776,41 @@ fn write_linux_reopen_actions(
 }
 
 #[cfg(target_os = "linux")]
-fn parse_linux_reopen_action(raw: &str) -> std::io::Result<crate::deeplink::DeepLinkAction> {
+fn parse_linux_reopen_action(raw: &str) -> std::io::Result<crate::deeplink::UrlAction> {
     let invalid = || {
         std::io::Error::new(
             std::io::ErrorKind::InvalidData,
             "Invalid forwarded Cap action URL",
         )
     };
-    if raw.len() > MAX_FORWARDED_DEEP_LINK_BYTES
-        || !(raw.starts_with("cap-desktop://") || raw.starts_with("cap://"))
-    {
+    if raw.len() > MAX_FORWARDED_DEEP_LINK_BYTES {
+        return Err(invalid());
+    }
+    if let Some(path) = crate::deeplink::image_file_url(raw) {
+        return Ok(crate::deeplink::UrlAction::OpenImage(path));
+    }
+    if !(raw.starts_with("cap-desktop://") || raw.starts_with("cap://")) {
         return Err(invalid());
     }
     let url = reqwest::Url::parse(raw).map_err(|_| invalid())?;
-    crate::deeplink::DeepLinkAction::try_from(&url).map_err(|_| invalid())
+    crate::deeplink::parse_url(&url).map_err(|_| invalid())
+}
+
+/// A sign-in link the browser opens, which a relaunch hands to the running
+/// instance's sign-in as the URL event does on macOS. The sign-in checks the
+/// rest and drops anything it did not ask for.
+#[cfg(target_os = "linux")]
+fn linux_reopen_sign_in_link(raw: &str) -> bool {
+    raw.len() <= MAX_FORWARDED_DEEP_LINK_BYTES
+        && (raw.starts_with("cap-desktop://") || raw.starts_with("cap://"))
+        && reqwest::Url::parse(raw).is_ok_and(|url| {
+            matches!(
+                crate::deeplink::parse_url(&url),
+                Err(crate::deeplink::ActionParseFromUrlError::NotAction)
+            ) && url
+                .query_pairs()
+                .any(|(key, _)| key == "api_key" || key == "token")
+        })
 }
 
 #[cfg(target_os = "linux")]
@@ -613,7 +820,9 @@ fn linux_reopen_action_payload(
     let mut payload = Vec::new();
     for (count, argument) in arguments
         .into_iter()
-        .filter(|argument| parse_linux_reopen_action(argument).is_ok())
+        .filter(|argument| {
+            parse_linux_reopen_action(argument).is_ok() || linux_reopen_sign_in_link(argument)
+        })
         .enumerate()
     {
         if count == MAX_LINUX_REOPEN_ACTIONS
@@ -635,7 +844,7 @@ fn read_linux_reopen_actions(
     reader: &mut impl std::io::Read,
     owner: LinuxInstanceIdentity,
 ) -> std::io::Result<LinuxReopenActions> {
-    read_linux_reopen_request(reader, owner).map(|(actions, _)| actions)
+    read_linux_reopen_request(reader, owner).map(|request| request.actions)
 }
 
 /// The longest activation token a relaunch forwards. Compositors issue short
@@ -660,13 +869,14 @@ fn launch_activation_token() -> Option<String> {
         .filter(|token| valid_activation_token(token))
 }
 
-/// A forwarded relaunch: its actions, and the activation token it came with
-/// (`CAPACTV1` frames, which carry the token ahead of the actions).
+/// A forwarded relaunch: its actions, its sign-in links and the activation
+/// token it came with (`CAPACTV1` frames, which carry the token ahead of the
+/// actions).
 #[cfg(target_os = "linux")]
 fn read_linux_reopen_request(
     reader: &mut impl std::io::Read,
     owner: LinuxInstanceIdentity,
-) -> std::io::Result<(LinuxReopenActions, Option<String>)> {
+) -> std::io::Result<LinuxReopenRequest> {
     let invalid = || {
         std::io::Error::new(
             std::io::ErrorKind::InvalidData,
@@ -677,7 +887,7 @@ fn read_linux_reopen_request(
     reader.read_exact(&mut request)?;
     let mut header = linux_reopen_payload(owner);
     if request == header {
-        return Ok((Vec::new(), None));
+        return Ok(LinuxReopenRequest::default());
     }
     let mut activation = header;
     activation[..8].copy_from_slice(b"CAPACTV1");
@@ -715,9 +925,12 @@ fn read_linux_reopen_request(
     let mut payload = vec![0; size];
     reader.read_exact(&mut payload)?;
     let mut remaining = payload.as_slice();
-    let mut actions = Vec::new();
+    let mut forwarded = LinuxReopenRequest {
+        token,
+        ..LinuxReopenRequest::default()
+    };
     while !remaining.is_empty() {
-        if actions.len() == MAX_LINUX_REOPEN_ACTIONS {
+        if forwarded.actions.len() + forwarded.sign_in.len() == MAX_LINUX_REOPEN_ACTIONS {
             return Err(invalid());
         }
         let (size, rest) = remaining.split_first_chunk::<4>().ok_or_else(invalid)?;
@@ -725,10 +938,14 @@ fn read_linux_reopen_request(
             .split_at_checked(u32::from_be_bytes(*size) as usize)
             .ok_or_else(invalid)?;
         let raw = std::str::from_utf8(raw).map_err(|_| invalid())?;
-        actions.push(parse_linux_reopen_action(raw)?);
+        match parse_linux_reopen_action(raw) {
+            Ok(action) => forwarded.actions.push(action),
+            Err(_) if linux_reopen_sign_in_link(raw) => forwarded.sign_in.push(raw.to_owned()),
+            Err(error) => return Err(error),
+        }
         remaining = rest;
     }
-    Ok((actions, token))
+    Ok(forwarded)
 }
 
 /// Writes a relaunch for the running instance, with the activation token
@@ -812,12 +1029,28 @@ fn receive_linux_reopen(
     stream: &mut std::os::unix::net::UnixStream,
     owner: LinuxInstanceIdentity,
     requests: &flume::Sender<LinuxReopenActions>,
+    sign_in: impl Fn(&str),
 ) -> std::io::Result<()> {
     use std::io::Write;
     stream.set_read_timeout(Some(std::time::Duration::from_millis(250)))?;
     stream.set_write_timeout(Some(std::time::Duration::from_millis(250)))?;
     linux_peer(stream)?;
-    let (actions, token) = read_linux_reopen_request(stream, owner)?;
+    let LinuxReopenRequest {
+        actions,
+        sign_in: links,
+        token,
+    } = read_linux_reopen_request(stream, owner)?;
+    // Before the actions are queued: a relaunch that is not acknowledged is
+    // resent without its sign-in links, so they are never handed over twice.
+    if !links.is_empty() {
+        tracing::info!(
+            count = links.len(),
+            "passing forwarded sign-in links to the sign-in in progress"
+        );
+        for link in &links {
+            sign_in(link);
+        }
+    }
     if let Some(token) = token {
         *pending_activation_token()
             .lock()
@@ -848,8 +1081,14 @@ fn start_linux_reopen(path: &Path) -> std::io::Result<()> {
         .name("cap-gpui-activation".into())
         .spawn(move || {
             for connection in listener.incoming() {
-                let result = connection
-                    .and_then(|mut stream| receive_linux_reopen(&mut stream, owner, &requests));
+                let result = connection.and_then(|mut stream| {
+                    receive_linux_reopen(
+                        &mut stream,
+                        owner,
+                        &requests,
+                        crate::auth::submit_deep_link,
+                    )
+                });
                 if let Err(error) = result {
                     tracing::warn!(%error, "Rejected a Cap GPUI activation request");
                 }
@@ -926,28 +1165,66 @@ fn closed_without_queueing(error: &std::io::Error) -> bool {
     )
 }
 
+/// Sends a relaunch to the running instance. An instance from before
+/// activation tokens hangs up on a frame that carries one, and one from before
+/// sign-in forwarding on a sign-in link; neither has queued anything then, so
+/// each is sent again without it.
+#[cfg(target_os = "linux")]
+fn send_linux_relaunch(
+    address: std::os::unix::net::SocketAddr,
+    owner: LinuxInstanceIdentity,
+    forwarded: &[u8],
+    actions: &[u8],
+    token: Option<&str>,
+) -> std::io::Result<()> {
+    let deliver = |payload: &[u8]| match send_linux_reopen_with_token(
+        address.clone(),
+        owner,
+        payload,
+        token,
+    ) {
+        Err(error) if token.is_some() && closed_without_queueing(&error) => {
+            tracing::info!(%error, "the running Cap refused the activation token; reopening without it");
+            send_linux_reopen(address.clone(), owner, payload)
+        }
+        result => result,
+    };
+    match deliver(forwarded) {
+        Err(error) if forwarded != actions && closed_without_queueing(&error) => {
+            tracing::info!(%error, "the running Cap refused the sign-in link; reopening without it");
+            deliver(actions)
+        }
+        result => result,
+    }
+}
+
 #[cfg(target_os = "linux")]
 fn forward_linux_reopen(path: &Path, pid: u32) -> std::io::Result<()> {
-    let actions = linux_reopen_action_payload(std::env::args().skip(1))?;
+    let arguments = std::env::args()
+        .skip(1)
+        .map(crate::deeplink::launch_argument)
+        .collect::<Vec<_>>();
+    let forwarded = linux_reopen_action_payload(arguments.iter().cloned())?;
+    let actions = linux_reopen_action_payload(
+        arguments
+            .into_iter()
+            .filter(|argument| !linux_reopen_sign_in_link(argument)),
+    )?;
+    if forwarded != actions {
+        tracing::info!("forwarding a sign-in link to the running Cap");
+    }
     let owner = linux_instance_identity(pid)?;
     let address = linux_reopen_address(path, owner)?;
     let (send, receive) = std::sync::mpsc::sync_channel(1);
     std::thread::Builder::new()
         .name("cap-gpui-reopen-request".into())
         .spawn(move || {
-            // An instance from before activation tokens rejects the frame
-            // that carries one; it still reopens without it.
             let token = launch_activation_token();
             if token.is_some() {
                 tracing::info!("forwarding the launcher's activation token");
             }
-            let result = match send_linux_reopen_with_token(address.clone(), owner, &actions, token.as_deref()) {
-                Err(error) if token.is_some() && closed_without_queueing(&error) => {
-                    tracing::info!(%error, "the running Cap refused the activation token; reopening without it");
-                    send_linux_reopen(address, owner, &actions)
-                }
-                result => result,
-            };
+            let result =
+                send_linux_relaunch(address, owner, &forwarded, &actions, token.as_deref());
             let _ = send.send(result);
         })?;
     receive.recv_timeout(LINUX_REOPEN_TIMEOUT).map_err(|_| {
@@ -1007,7 +1284,7 @@ pub fn init_linux_reopen(cx: &mut gpui::App) {
             cx.update(|cx| {
                 if !actions.is_empty() {
                     for action in actions {
-                        crate::deeplink::submit_action(action);
+                        crate::deeplink::submit_url_action(action);
                     }
                     return;
                 }
@@ -1032,8 +1309,10 @@ pub fn init_linux_reopen(cx: &mut gpui::App) {
     .detach();
 }
 
+/// Held until this launch has published its pidfile and endpoint, so the next
+/// launch finds them instead of a stale pid.
 #[cfg(windows)]
-fn acquire_windows_instance(path: &Path) {
+fn acquire_windows_instance(path: &Path) -> WindowsLaunchLock {
     use std::hash::{Hash, Hasher};
     use windows_sys::Win32::{
         Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError},
@@ -1042,50 +1321,239 @@ fn acquire_windows_instance(path: &Path) {
 
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     path.hash(&mut hasher);
-    let name = format!("Local\\CapGpui-{:016x}", hasher.finish())
+    let profile = format!("{:016x}", hasher.finish());
+    let launch_lock = match lock_windows_launch(&format!("Local\\CapGpuiLaunch-{profile}")) {
+        Ok(lock) => lock,
+        Err(error) => {
+            crate::startup::fail(format!("Could not acquire the Cap instance lock: {error}"))
+        }
+    };
+    let name = format!("Local\\CapGpui-{profile}")
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect::<Vec<_>>();
+
+    let mut confirmed = None;
+    let mut ended = None;
+    let mutex = loop {
+        let mutex = unsafe { CreateMutexW(std::ptr::null(), 0, name.as_ptr()) };
+        let last_error = unsafe { GetLastError() };
+        if mutex.is_null() {
+            crate::startup::fail(format!(
+                "Could not create the Cap instance mutex (Windows error {last_error})."
+            ));
+        }
+        if last_error != ERROR_ALREADY_EXISTS {
+            break mutex;
+        }
+
+        let handed_off = hand_off_to_windows_instance(path);
+        let _ = unsafe { CloseHandle(mutex) };
+        let pid = match handed_off {
+            Ok(()) => crate::startup::exit(0),
+            Err(Some(pid)) => pid,
+            Err(None) => crate::startup::fail(
+                "Another copy of Cap is running but could not be reached. End Cap in Task Manager, then open it again.",
+            ),
+        };
+        match takeover_step(pid, confirmed, ended) {
+            TakeoverStep::Ask => {
+                tracing::warn!(pid, "the running Cap GPUI is not responding");
+                if !crate::startup::confirm_quit_unresponsive() {
+                    crate::startup::exit(0);
+                }
+                confirmed = Some(pid);
+            }
+            TakeoverStep::End => {
+                match end_windows_process(pid) {
+                    Ok(()) => tracing::info!(pid, "ended the unresponsive Cap GPUI"),
+                    Err(error) => {
+                        tracing::warn!(pid, %error, "could not end the unresponsive Cap GPUI")
+                    }
+                }
+                ended = Some(pid);
+            }
+            TakeoverStep::GiveUp => crate::startup::fail(format!(
+                "The copy of Cap that isn't responding (process {pid}) could not be quit. Restart your computer, then open Cap again."
+            )),
+        }
+    };
+
+    if INSTANCE_MUTEX.set(mutex as usize).is_err() {
+        let _ = unsafe { CloseHandle(mutex) };
+        crate::startup::fail("The Cap instance mutex was initialized twice.");
+    }
+
+    if let Err(error) = start_deep_link_forwarding(path) {
+        crate::startup::fail(format!("Could not start Cap deep-link forwarding: {error}"));
+    }
+    launch_lock
+}
+
+/// Launches of one profile take turns through this lock, and only the holder
+/// opens the instance mutex. A launch still checking on a frozen copy would
+/// otherwise keep that mutex alive after another launch ended the copy, so
+/// both would find it taken with nobody behind it and stop. A launch that
+/// dies while holding the lock leaves it abandoned, which counts as free.
+#[cfg(windows)]
+struct WindowsLaunchLock(windows_sys::Win32::Foundation::HANDLE);
+
+#[cfg(windows)]
+impl Drop for WindowsLaunchLock {
+    fn drop(&mut self) {
+        use windows_sys::Win32::{Foundation::CloseHandle, System::Threading::ReleaseMutex};
+
+        unsafe {
+            ReleaseMutex(self.0);
+            CloseHandle(self.0);
+        }
+    }
+}
+
+#[cfg(windows)]
+fn lock_windows_launch(name: &str) -> std::io::Result<WindowsLaunchLock> {
+    use windows_sys::Win32::{
+        Foundation::{CloseHandle, WAIT_ABANDONED, WAIT_OBJECT_0},
+        System::Threading::{CreateMutexW, INFINITE, WaitForSingleObject},
+    };
+
+    let name = name
         .encode_utf16()
         .chain(std::iter::once(0))
         .collect::<Vec<_>>();
     let mutex = unsafe { CreateMutexW(std::ptr::null(), 0, name.as_ptr()) };
-    let last_error = unsafe { GetLastError() };
-
     if mutex.is_null() {
-        tracing::error!(
-            error = last_error,
-            "could not acquire the Cap GPUI instance mutex"
-        );
-        std::process::exit(1);
+        return Err(std::io::Error::last_os_error());
     }
-
-    if last_error == ERROR_ALREADY_EXISTS {
-        for _ in 0..40 {
-            if let Some(pid) = windows_instance_pid(path) {
-                tracing::info!(pid, "Cap GPUI is already running; bringing it forward");
-                if forward_windows_deep_links(path, pid) {
-                    activate_windows_instance(pid);
-                } else if let Err(error) = reopen_windows_instance(path, pid) {
-                    tracing::warn!(%error, "could not reopen the running Cap GPUI");
-                    activate_windows_instance(pid);
-                }
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(50));
+    match unsafe { WaitForSingleObject(mutex, INFINITE) } {
+        WAIT_OBJECT_0 | WAIT_ABANDONED => Ok(WindowsLaunchLock(mutex)),
+        _ => {
+            let error = std::io::Error::last_os_error();
+            let _ = unsafe { CloseHandle(mutex) };
+            Err(error)
         }
-
-        let _ = unsafe { CloseHandle(mutex) };
-        std::process::exit(0);
     }
+}
 
-    if INSTANCE_MUTEX.set(mutex as usize).is_err() {
-        let _ = unsafe { CloseHandle(mutex) };
-        tracing::error!("the Cap GPUI instance mutex was initialized twice");
-        std::process::exit(1);
-    }
+#[cfg(any(windows, target_os = "linux", test))]
+#[derive(Debug, PartialEq, Eq)]
+enum TakeoverStep {
+    Ask,
+    End,
+    GiveUp,
+}
 
-    if let Err(error) = start_deep_link_forwarding(path) {
-        tracing::error!(%error, "could not start Cap GPUI deep-link forwarding");
-        std::process::exit(1);
+/// Every pass re-takes the lock and repeats the hand-off, so a copy that
+/// recovered or exited while the prompt was open is never ended, and only the
+/// exact process the user confirmed is.
+#[cfg(any(windows, target_os = "linux", test))]
+fn takeover_step(pid: u32, confirmed: Option<u32>, ended: Option<u32>) -> TakeoverStep {
+    if ended == Some(pid) {
+        TakeoverStep::GiveUp
+    } else if confirmed == Some(pid) {
+        TakeoverStep::End
+    } else {
+        TakeoverStep::Ask
     }
+}
+
+/// How long a window may go without handling messages before it counts as
+/// frozen: the same five seconds after which Windows itself marks a window
+/// "Not Responding".
+#[cfg(windows)]
+const WINDOW_RESPONSE_TIMEOUT_MS: u32 = 5000;
+
+/// `Err` carries the running instance's pid when one was identified. A
+/// failed reopen means the instance's listener thread is stuck; activating
+/// its window then showed nothing and the new launch exited without a trace.
+/// The listener acknowledges from its own thread, so an acknowledged reopen
+/// still needs a window that answers messages: a frozen main thread would
+/// otherwise swallow the request just as silently. A Cap whose window answers
+/// (including a build without the reopen endpoint) is activated as before.
+#[cfg(windows)]
+fn hand_off_to_windows_instance(path: &Path) -> Result<(), Option<u32>> {
+    let mut identified = None;
+    for _ in 0..40 {
+        identified = windows_instance_pid(path);
+        if identified.is_some() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let Some(pid) = identified else {
+        return Err(None);
+    };
+    tracing::info!(pid, "Cap GPUI is already running; bringing it forward");
+    if forward_windows_deep_links(path, pid) {
+        activate_windows_instance(pid);
+        return Ok(());
+    }
+    let reopened = reopen_windows_instance(path, pid)
+        .inspect_err(|error| tracing::warn!(%error, "could not reopen the running Cap GPUI"))
+        .is_ok();
+    match windows_instance_window(pid) {
+        Some(window) if windows_window_responds(window) => {
+            if !reopened {
+                activate_windows_window(window);
+            }
+            Ok(())
+        }
+        Some(_) => Err(Some(pid)),
+        None if reopened => Ok(()),
+        None => Err(Some(pid)),
+    }
+}
+
+#[cfg(windows)]
+fn windows_window_responds(window: windows_sys::Win32::Foundation::HWND) -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        SMTO_ABORTIFHUNG, SendMessageTimeoutW, WM_NULL,
+    };
+
+    let mut result = 0;
+    unsafe {
+        SendMessageTimeoutW(
+            window,
+            WM_NULL,
+            0,
+            0,
+            SMTO_ABORTIFHUNG,
+            WINDOW_RESPONSE_TIMEOUT_MS,
+            &mut result,
+        ) != 0
+    }
+}
+
+#[cfg(windows)]
+fn end_windows_process(pid: u32) -> std::io::Result<()> {
+    use windows_sys::Win32::{
+        Foundation::{CloseHandle, WAIT_OBJECT_0},
+        System::Threading::{
+            OpenProcess, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE, TerminateProcess,
+            WaitForSingleObject,
+        },
+    };
+
+    let process = unsafe { OpenProcess(PROCESS_TERMINATE | PROCESS_SYNCHRONIZE, 0, pid) };
+    if process.is_null() {
+        return Err(std::io::Error::last_os_error());
+    }
+    if !windows_process_is_cap(pid) {
+        let _ = unsafe { CloseHandle(process) };
+        return Ok(());
+    }
+    let result = if unsafe { TerminateProcess(process, 1) } == 0 {
+        Err(std::io::Error::last_os_error())
+    } else if unsafe { WaitForSingleObject(process, 5000) } != WAIT_OBJECT_0 {
+        Err(std::io::Error::new(
+            std::io::ErrorKind::TimedOut,
+            "the process did not exit after being ended",
+        ))
+    } else {
+        Ok(())
+    };
+    let _ = unsafe { CloseHandle(process) };
+    result
 }
 
 #[cfg(any(windows, target_os = "macos"))]
@@ -1185,6 +1653,7 @@ fn forward_windows_deep_links(path: &Path, pid: u32) -> bool {
 
     let urls = std::env::args()
         .skip(1)
+        .map(crate::deeplink::launch_argument)
         .filter(|argument| is_forwardable_deep_link(argument))
         .collect::<Vec<_>>();
     if urls.is_empty() {
@@ -1281,8 +1750,9 @@ fn parse_forwarding_endpoint(contents: &str) -> Option<ForwardingEndpoint> {
 fn is_forwardable_deep_link(url: &str) -> bool {
     !url.is_empty()
         && url.len() <= MAX_FORWARDED_DEEP_LINK_BYTES
-        && reqwest::Url::parse(url)
+        && (reqwest::Url::parse(url)
             .is_ok_and(|parsed| matches!(parsed.scheme(), "cap-desktop" | "cap"))
+            || crate::deeplink::image_file_url(url).is_some())
 }
 
 #[cfg(any(windows, target_os = "macos", test))]
@@ -1328,8 +1798,27 @@ fn read_forwarded_request(
     Ok(ForwardedRequest::DeepLink(url))
 }
 
+/// The pidfile, else the pid in the deep-link endpoint beside it: both live in
+/// this profile's app-data folder, the one the instance mutex is named after,
+/// so neither can name a Cap running for another profile.
 #[cfg(windows)]
 fn windows_instance_pid(path: &Path) -> Option<u32> {
+    let from_pidfile = std::fs::read_to_string(path)
+        .ok()
+        .and_then(|contents| contents.trim().parse().ok());
+    let from_endpoint = || {
+        std::fs::read_to_string(path.with_extension("ipc"))
+            .ok()
+            .and_then(|contents| parse_forwarding_endpoint(&contents))
+            .map(|endpoint| endpoint.pid)
+    };
+    from_pidfile
+        .filter(|pid| windows_process_is_cap(*pid))
+        .or_else(|| from_endpoint().filter(|pid| windows_process_is_cap(*pid)))
+}
+
+#[cfg(windows)]
+fn windows_process_is_cap(pid: u32) -> bool {
     use std::os::windows::ffi::OsStringExt;
     use windows_sys::Win32::{
         Foundation::CloseHandle,
@@ -1338,10 +1827,9 @@ fn windows_instance_pid(path: &Path) -> Option<u32> {
         },
     };
 
-    let pid = std::fs::read_to_string(path).ok()?.trim().parse().ok()?;
     let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
     if process.is_null() {
-        return None;
+        return false;
     }
 
     let mut image = [0_u16; 1024];
@@ -1349,22 +1837,36 @@ fn windows_instance_pid(path: &Path) -> Option<u32> {
     let found =
         unsafe { QueryFullProcessImageNameW(process, 0, image.as_mut_ptr(), &mut len) } != 0;
     let _ = unsafe { CloseHandle(process) };
-    if !found {
-        return None;
-    }
-
-    let image = PathBuf::from(std::ffi::OsString::from_wide(&image[..len as usize]));
-    is_cap_gpui_image(&image).then_some(pid)
+    found
+        && is_cap_gpui_image(&PathBuf::from(std::ffi::OsString::from_wide(
+            &image[..len as usize],
+        )))
 }
 
 #[cfg(windows)]
 fn activate_windows_instance(pid: u32) {
+    if let Some(window) = windows_instance_window(pid) {
+        activate_windows_window(window);
+    }
+}
+
+#[cfg(windows)]
+fn activate_windows_window(window: windows_sys::Win32::Foundation::HWND) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        SW_RESTORE, SetForegroundWindow, ShowWindow,
+    };
+
+    unsafe {
+        ShowWindow(window, SW_RESTORE);
+        SetForegroundWindow(window);
+    }
+}
+
+#[cfg(windows)]
+fn windows_instance_window(pid: u32) -> Option<windows_sys::Win32::Foundation::HWND> {
     use windows_sys::Win32::{
         Foundation::{BOOL, HWND, LPARAM, TRUE},
-        UI::WindowsAndMessaging::{
-            EnumWindows, GetWindowThreadProcessId, IsWindowVisible, SW_RESTORE,
-            SetForegroundWindow, ShowWindow,
-        },
+        UI::WindowsAndMessaging::{EnumWindows, GetWindowThreadProcessId, IsWindowVisible},
     };
 
     struct Activation {
@@ -1400,12 +1902,7 @@ fn activate_windows_instance(pid: u32) {
         );
     }
 
-    if let Some(window) = activation.visible.or(activation.fallback) {
-        unsafe {
-            ShowWindow(window, SW_RESTORE);
-            SetForegroundWindow(window);
-        }
-    }
+    activation.visible.or(activation.fallback)
 }
 
 #[cfg(test)]
@@ -1600,7 +2097,18 @@ mod tests {
             .map(|entry| entry.unwrap().file_name().into_string().unwrap())
             .collect::<Vec<_>>();
         entries.sort();
-        assert_eq!(entries, ["acquire-returned", "cap-gpui.pid"]);
+        // The launch lock stays on disk: removing it would let two launches
+        // lock different files and both carry on.
+        assert_eq!(
+            entries,
+            ["acquire-returned", "cap-gpui.lock", "cap-gpui.pid"]
+        );
+        let lock = std::fs::metadata(fixture.directory.join("cap-gpui.lock")).unwrap();
+        assert_eq!(lock.len(), 0);
+        assert_eq!(
+            std::os::unix::fs::PermissionsExt::mode(&lock.permissions()) & 0o777,
+            0o600
+        );
     }
 
     #[cfg(target_os = "linux")]
@@ -1676,6 +2184,14 @@ mod tests {
         assert!(is_forwardable_deep_link("cap://action?value=test"));
         assert!(!is_forwardable_deep_link("https://cap.so"));
         assert!(!is_forwardable_deep_link("cap-desktop-evil://auth"));
+        let image = if cfg!(windows) {
+            "file:///C:/Shots/shot.png"
+        } else {
+            "file:///Shots/shot.png"
+        };
+        assert!(is_forwardable_deep_link(image));
+        assert!(!is_forwardable_deep_link("file:///Shots/notes.txt"));
+        assert!(!is_forwardable_deep_link("file://server/Shots/shot.png"));
         assert!(!is_forwardable_deep_link(&format!(
             "cap://action?value={}",
             "x".repeat(MAX_FORWARDED_DEEP_LINK_BYTES)
@@ -2013,14 +2529,14 @@ int main(int argc, char **argv) {
         let pid = fixture.incumbent();
         let path = fixture.pidfile();
         std::fs::write(&path, pid.to_string()).unwrap();
-        let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
+        // Nothing listens on port 1, and unlike a freed port, a parallel
+        // test's server can never be handed it.
         let endpoint = ForwardingEndpoint {
             pid,
-            port: listener.local_addr().unwrap().port(),
+            port: 1,
             secret: 123,
         };
         write_forwarding_endpoint(&path.with_extension("ipc"), endpoint).unwrap();
-        drop(listener);
         let before = identity(&path);
         let ipc_before = identity(&path.with_extension("ipc"));
         let mut activated = None;
@@ -2508,7 +3024,7 @@ int main(int argc, char **argv) {
 #[cfg(all(test, target_os = "linux"))]
 mod linux_reopen_tests {
     use super::*;
-    use crate::deeplink::DeepLinkAction;
+    use crate::deeplink::{DeepLinkAction, ScreenshotUrlAction, UrlAction};
     use std::io::{Read, Write};
     use std::os::{
         linux::net::SocketAddrExt,
@@ -2588,7 +3104,10 @@ mod linux_reopen_tests {
         assert_eq!(&bare[..8], b"CAPACTV1");
         assert_eq!(
             read_linux_reopen_request(&mut bare.as_slice(), owner).unwrap(),
-            (Vec::new(), Some("gnome-shell/Cap/1234-5-host_TIME7".to_string()))
+            LinuxReopenRequest {
+                token: Some("gnome-shell/Cap/1234-5-host_TIME7".to_string()),
+                ..LinuxReopenRequest::default()
+            }
         );
 
         let payload =
@@ -2597,7 +3116,11 @@ mod linux_reopen_tests {
         write_linux_reopen_request(&mut with_actions, owner, &payload, Some("token")).unwrap();
         assert_eq!(
             read_linux_reopen_request(&mut with_actions.as_slice(), owner).unwrap(),
-            (vec![DeepLinkAction::StopRecording], Some("token".to_string()))
+            LinuxReopenRequest {
+                actions: vec![DeepLinkAction::StopRecording.into()],
+                sign_in: Vec::new(),
+                token: Some("token".to_string()),
+            }
         );
 
         // A token with spaces or control characters is not a compositor's.
@@ -2628,7 +3151,7 @@ mod linux_reopen_tests {
         for _ in 0..3 {
             let (mut server, mut client) = UnixStream::pair().unwrap();
             client.write_all(&packet(owner, &[])).unwrap();
-            receive_linux_reopen(&mut server, owner, &requests).unwrap();
+            receive_linux_reopen(&mut server, owner, &requests, |_| {}).unwrap();
             let mut reply = [0];
             client.read_exact(&mut reply).unwrap();
             assert_eq!(reply, [1]);
@@ -2672,7 +3195,7 @@ mod linux_reopen_tests {
         let (requests, received) = flume::bounded(1);
         let worker = std::thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();
-            receive_linux_reopen(&mut stream, owner, &requests)
+            receive_linux_reopen(&mut stream, owner, &requests, |_| {})
         });
         send_linux_reopen(address, owner, &[]).unwrap();
         worker.join().unwrap().unwrap();
@@ -2694,12 +3217,42 @@ mod linux_reopen_tests {
         let (requests, received) = flume::bounded(1);
         let (mut server, mut client) = UnixStream::pair().unwrap();
         client.write_all(&packet(owner, &payload)).unwrap();
-        receive_linux_reopen(&mut server, owner, &requests).unwrap();
+        receive_linux_reopen(&mut server, owner, &requests, |_| {}).unwrap();
         let mut reply = [0];
         client.read_exact(&mut reply).unwrap();
         assert_eq!(reply, [1]);
         assert_eq!(received.len(), 1);
-        assert_eq!(received.recv().unwrap(), expected);
+        assert_eq!(
+            received.recv().unwrap(),
+            expected
+                .into_iter()
+                .map(UrlAction::from)
+                .collect::<Vec<_>>()
+        );
+    }
+
+    /// A screenshot URL that launches a second Cap reaches the running one,
+    /// in order with action URLs, and never a URL outside the list.
+    #[test]
+    fn screenshot_urls_are_forwarded_to_the_running_instance() {
+        let owner = linux_instance_identity(std::process::id()).unwrap();
+        let payload = linux_reopen_action_payload([
+            "cap-desktop://screenshot/area".to_string(),
+            "cap://screenshot/pin-last".to_string(),
+            "cap-desktop://screenshot/record".to_string(),
+            action_url(&DeepLinkAction::StopRecording),
+        ])
+        .unwrap();
+        assert_eq!(
+            read_linux_reopen_actions(&mut packet(owner, &payload).as_slice(), owner).unwrap(),
+            vec![
+                UrlAction::Screenshot(ScreenshotUrlAction::Shot(
+                    crate::screenshot_entry::ShotAction::Area
+                )),
+                UrlAction::Screenshot(ScreenshotUrlAction::PinLast),
+                DeepLinkAction::StopRecording.into(),
+            ]
+        );
     }
 
     #[test]
@@ -2711,7 +3264,7 @@ mod linux_reopen_tests {
         requests.send(Vec::new()).unwrap();
         let (mut server, mut client) = UnixStream::pair().unwrap();
         client.write_all(&packet(owner, &payload)).unwrap();
-        assert!(receive_linux_reopen(&mut server, owner, &requests).is_err());
+        assert!(receive_linux_reopen(&mut server, owner, &requests, |_| {}).is_err());
         drop(server);
         let mut reply = [0];
         assert!(client.read_exact(&mut reply).is_err());
@@ -2776,7 +3329,7 @@ mod linux_reopen_tests {
             b"".as_slice(),
             b"not a URL",
             b"https://action?value=%22stop_recording%22",
-            b"cap://auth?token=private-secret",
+            b"cap://auth?private-secret",
             b"cap://action?value=private-secret",
             b"cap://action?value=%22private-secret%22",
             b"cap://action?value=%FF\xff",
@@ -2785,11 +3338,123 @@ mod linux_reopen_tests {
             client
                 .write_all(&packet(owner, &raw_action_payload(raw)))
                 .unwrap();
-            let error = receive_linux_reopen(&mut server, owner, &requests).unwrap_err();
+            let error = receive_linux_reopen(&mut server, owner, &requests, |_| {}).unwrap_err();
             assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
             assert!(!error.to_string().contains("private-secret"));
             assert!(received.is_empty());
         }
+    }
+
+    #[test]
+    fn an_image_in_the_arguments_is_forwarded_as_a_file_open() {
+        let path = "/Shots/My Shot.png";
+        let argument = crate::deeplink::launch_argument(path.into());
+        assert_eq!(
+            parse_linux_reopen_action(&argument).unwrap(),
+            UrlAction::OpenImage(path.into())
+        );
+        assert!(!linux_reopen_action_payload([argument]).unwrap().is_empty());
+        assert!(
+            linux_reopen_action_payload(
+                ["/Shots/notes.txt".into(), "Shots/shot.png".into()]
+                    .map(crate::deeplink::launch_argument)
+            )
+            .unwrap()
+            .is_empty()
+        );
+    }
+
+    /// The browser opens a sign-in link with a second Cap, which hands it to
+    /// the sign-in in the running one, as the URL event does on macOS. The
+    /// relaunch still reopens Cap as before.
+    #[test]
+    fn a_relaunch_hands_its_sign_in_link_to_the_running_instance() {
+        let owner = linux_instance_identity(std::process::id()).unwrap();
+        for link in [
+            "cap-desktop://signin?type=api_key&api_key=key-1&user_id=user-1&state=abc",
+            "cap://signin?type=token&token=token-1&user_id=user-1&expires=1&state=abc",
+            "cap://auth?token=private-secret",
+        ] {
+            assert!(linux_reopen_sign_in_link(link), "{link}");
+            let payload =
+                linux_reopen_action_payload([link.to_string(), "--foreground".into()]).unwrap();
+            assert!(!payload.is_empty(), "{link} was not forwarded");
+            let (requests, received) = flume::bounded(1);
+            let (mut server, mut client) = UnixStream::pair().unwrap();
+            client.write_all(&packet(owner, &payload)).unwrap();
+            let links = std::sync::Mutex::new(Vec::new());
+            receive_linux_reopen(&mut server, owner, &requests, |link| {
+                links.lock().unwrap().push(link.to_string())
+            })
+            .unwrap();
+            let mut reply = [0];
+            client.read_exact(&mut reply).unwrap();
+            assert_eq!(reply, [1]);
+            assert_eq!(links.into_inner().unwrap(), vec![link.to_string()]);
+            assert!(received.recv().unwrap().is_empty());
+        }
+    }
+
+    /// Only a link that carries credentials and is not an action goes to the
+    /// sign-in; actions still run as actions.
+    #[test]
+    fn only_links_with_credentials_go_to_the_sign_in() {
+        for raw in [
+            "cap-desktop://signin",
+            "cap-desktop://signin?user_id=user-1&state=abc",
+            "cap-desktop://signin?apikey=key-1&user_id=user-1",
+            "https://cap.so/signin?api_key=key-1&user_id=user-1",
+            "file:///signin?api_key=key-1",
+            "cap://action?api_key=key-1&user_id=user-1",
+            "cap://action?value=%22stop_recording%22&token=token-1",
+            "cap://settings?token=token-1",
+        ] {
+            assert!(!linux_reopen_sign_in_link(raw), "{raw}");
+        }
+        let oversized = format!(
+            "cap-desktop://signin?api_key={}",
+            "x".repeat(MAX_FORWARDED_DEEP_LINK_BYTES)
+        );
+        assert!(!linux_reopen_sign_in_link(&oversized));
+        let owner = linux_instance_identity(std::process::id()).unwrap();
+        let action = "cap://action?value=%22stop_recording%22&token=token-1".to_string();
+        let payload = linux_reopen_action_payload([action]).unwrap();
+        assert_eq!(
+            read_linux_reopen_request(&mut packet(owner, &payload).as_slice(), owner).unwrap(),
+            LinuxReopenRequest {
+                actions: vec![DeepLinkAction::StopRecording.into()],
+                ..LinuxReopenRequest::default()
+            }
+        );
+    }
+
+    /// A Cap from before sign-in forwarding hangs up on a sign-in link. The
+    /// relaunch then reopens it without the link, as it did before.
+    #[test]
+    fn an_older_instance_is_reopened_without_the_sign_in_link() {
+        let owner = linux_instance_identity(std::process::id()).unwrap();
+        let address = std::os::unix::net::SocketAddr::from_abstract_name(format!(
+            "cap-gpui-sign-in-fallback-{}",
+            crate::store::new_uuid_v4()
+        ))
+        .unwrap();
+        let listener = UnixListener::bind_addr(&address).unwrap();
+        let (requests, received) = flume::bounded(1);
+        let worker = std::thread::spawn(move || {
+            let (mut older, _) = listener.accept().unwrap();
+            let request = read_linux_reopen_request(&mut older, owner).unwrap();
+            assert_eq!(request.sign_in.len(), 1);
+            drop(older);
+            let (mut stream, _) = listener.accept().unwrap();
+            receive_linux_reopen(&mut stream, owner, &requests, |_| {
+                panic!("the resent relaunch must not carry the sign-in link")
+            })
+        });
+        let link = "cap-desktop://signin?type=api_key&api_key=key-1&user_id=user-1&state=abc";
+        let forwarded = linux_reopen_action_payload([link.to_string()]).unwrap();
+        send_linux_relaunch(address, owner, &forwarded, &[], None).unwrap();
+        worker.join().unwrap().unwrap();
+        assert!(received.recv().unwrap().is_empty());
     }
 
     #[test]
@@ -2803,12 +3468,12 @@ mod linux_reopen_tests {
             let raw = format!("{scheme}://action?value=%22stop_recording%22");
             assert_eq!(
                 parse_linux_reopen_action(&raw).unwrap(),
-                DeepLinkAction::StopRecording
+                DeepLinkAction::StopRecording.into()
             );
             assert!(!linux_reopen_action_payload([raw]).unwrap().is_empty());
         }
         for raw in [
-            "cap://auth?token=private-secret",
+            "cap://auth?private-secret",
             "cap://action?value=private-secret",
         ] {
             assert!(
@@ -2837,7 +3502,7 @@ mod linux_reopen_tests {
             let (mut server, mut client) = UnixStream::pair().unwrap();
             client.write_all(&complete[..size]).unwrap();
             client.shutdown(std::net::Shutdown::Write).unwrap();
-            assert!(receive_linux_reopen(&mut server, owner, &requests).is_err());
+            assert!(receive_linux_reopen(&mut server, owner, &requests, |_| {}).is_err());
             assert!(received.is_empty());
         }
         for malformed in [vec![0; 3], 10_u32.to_be_bytes().to_vec()] {
@@ -2863,7 +3528,7 @@ mod linux_reopen_tests {
         for stale in [stale_pid, stale_start, stale_boot] {
             let (mut server, mut client) = UnixStream::pair().unwrap();
             client.write_all(&packet(stale, &payload)).unwrap();
-            let error = receive_linux_reopen(&mut server, owner, &requests).unwrap_err();
+            let error = receive_linux_reopen(&mut server, owner, &requests, |_| {}).unwrap_err();
             assert_eq!(error.kind(), std::io::ErrorKind::PermissionDenied);
             assert!(received.is_empty());
         }
@@ -2878,7 +3543,7 @@ mod linux_reopen_tests {
             .write_all(&linux_reopen_payload(owner)[..55])
             .unwrap();
         client.shutdown(std::net::Shutdown::Write).unwrap();
-        assert!(receive_linux_reopen(&mut server, owner, &requests).is_err());
+        assert!(receive_linux_reopen(&mut server, owner, &requests, |_| {}).is_err());
         assert!(received.is_empty());
     }
 
@@ -2988,5 +3653,478 @@ mod linux_reopen_tests {
                 assert_eq!(linux_reopen_allowed(phase, mode, true), expected);
             }
         }
+    }
+}
+
+#[cfg(all(test, windows))]
+mod windows_takeover_tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    /// A stand-in for a running Cap: `ping.exe` copied to `Cap.exe`, so its
+    /// image name is Cap's while it runs headless for as long as a test needs.
+    struct FakeCap {
+        directory: tempfile::TempDir,
+        child: std::process::Child,
+    }
+
+    impl FakeCap {
+        fn start() -> Self {
+            let directory = tempfile::tempdir().unwrap();
+            let system = std::env::var_os("SystemRoot").unwrap();
+            let image = directory.path().join("Cap.exe");
+            std::fs::copy(
+                PathBuf::from(system).join("System32").join("PING.EXE"),
+                &image,
+            )
+            .unwrap();
+            let child = std::process::Command::new(&image)
+                .args(["-n", "60", "127.0.0.1"])
+                .stdout(std::process::Stdio::null())
+                .spawn()
+                .unwrap();
+            Self { directory, child }
+        }
+
+        fn pid(&self) -> u32 {
+            self.child.id()
+        }
+
+        fn pidfile(&self) -> PathBuf {
+            let path = self.directory.path().join("cap-gpui.pid");
+            std::fs::write(&path, self.pid().to_string()).unwrap();
+            path
+        }
+    }
+
+    impl Drop for FakeCap {
+        fn drop(&mut self) {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
+    }
+
+    fn exited(child: &mut std::process::Child) -> bool {
+        child.try_wait().unwrap().is_some()
+    }
+
+    #[test]
+    fn a_pidfile_naming_a_process_that_is_not_cap_identifies_no_instance() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("cap-gpui.pid");
+        std::fs::write(&path, std::process::id().to_string()).unwrap();
+        assert_eq!(windows_instance_pid(&path), None);
+
+        let mut gone = std::process::Command::new("cmd")
+            .args(["/C", "exit"])
+            .spawn()
+            .unwrap();
+        let gone_pid = gone.id();
+        gone.wait().unwrap();
+        std::fs::write(&path, gone_pid.to_string()).unwrap();
+        assert_eq!(windows_instance_pid(&path), None);
+
+        std::fs::write(&path, "not a pid").unwrap();
+        assert_eq!(windows_instance_pid(&path), None);
+    }
+
+    #[test]
+    fn a_held_lock_with_no_identifiable_instance_is_reported() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("cap-gpui.pid");
+        std::fs::write(&path, std::process::id().to_string()).unwrap();
+        let started = Instant::now();
+        assert_eq!(hand_off_to_windows_instance(&path), Err(None));
+        assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    #[test]
+    fn an_instance_that_never_answers_reopen_is_reported_instead_of_silently_activated() {
+        let fake = FakeCap::start();
+        let path = fake.pidfile();
+        let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
+        write_forwarding_endpoint(
+            &path.with_extension("ipc"),
+            ForwardingEndpoint {
+                pid: fake.pid(),
+                port: listener.local_addr().unwrap().port(),
+                secret: 7,
+            },
+        )
+        .unwrap();
+        let started = Instant::now();
+        assert_eq!(hand_off_to_windows_instance(&path), Err(Some(fake.pid())));
+        assert!(started.elapsed() < Duration::from_secs(8));
+        drop(listener);
+    }
+
+    #[test]
+    fn an_instance_without_a_reopen_endpoint_or_window_is_reported() {
+        let fake = FakeCap::start();
+        let path = fake.pidfile();
+        assert_eq!(hand_off_to_windows_instance(&path), Err(Some(fake.pid())));
+    }
+
+    #[test]
+    fn an_instance_that_acknowledges_reopen_is_handed_off() {
+        use std::io::{Read, Write};
+
+        let fake = FakeCap::start();
+        let path = fake.pidfile();
+        let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let secret = 0x5eed;
+        write_forwarding_endpoint(
+            &path.with_extension("ipc"),
+            ForwardingEndpoint {
+                pid: fake.pid(),
+                port: listener.local_addr().unwrap().port(),
+                secret,
+            },
+        )
+        .unwrap();
+        let responder = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut header = [0_u8; 12];
+            stream.read_exact(&mut header).unwrap();
+            assert_eq!(&header[..8], &u64::to_be_bytes(secret));
+            assert_eq!(&header[8..], &0_u32.to_be_bytes());
+            stream.write_all(&[REOPEN_ACK]).unwrap();
+        });
+        assert_eq!(hand_off_to_windows_instance(&path), Ok(()));
+        responder.join().unwrap();
+    }
+
+    #[test]
+    fn the_endpoint_identifies_an_instance_whose_pidfile_is_missing() {
+        let fake = FakeCap::start();
+        let path = fake.directory.path().join("cap-gpui.pid");
+        assert_eq!(windows_instance_pid(&path), None);
+        write_forwarding_endpoint(
+            &path.with_extension("ipc"),
+            ForwardingEndpoint {
+                pid: fake.pid(),
+                port: 1,
+                secret: 1,
+            },
+        )
+        .unwrap();
+        assert_eq!(windows_instance_pid(&path), Some(fake.pid()));
+        std::fs::write(&path, std::process::id().to_string()).unwrap();
+        assert_eq!(windows_instance_pid(&path), Some(fake.pid()));
+    }
+
+    #[test]
+    fn ending_an_unresponsive_instance_waits_for_it_to_exit() {
+        let mut fake = FakeCap::start();
+        assert!(windows_process_is_cap(fake.pid()));
+        end_windows_process(fake.pid()).unwrap();
+        assert!(exited(&mut fake.child));
+        assert!(!windows_process_is_cap(fake.pid()));
+    }
+
+    fn launch_lock_name() -> String {
+        static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        format!(
+            "Local\\CapGpuiLaunchTest-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        )
+    }
+
+    #[test]
+    fn a_second_launch_waits_until_the_first_releases_the_lock() {
+        let name = launch_lock_name();
+        let first = lock_windows_launch(&name).unwrap();
+        let (acquired, waiting) = std::sync::mpsc::channel();
+        let second = std::thread::spawn({
+            let name = name.clone();
+            move || {
+                let lock = lock_windows_launch(&name).unwrap();
+                acquired.send(()).unwrap();
+                drop(lock);
+            }
+        });
+        assert!(waiting.recv_timeout(Duration::from_millis(300)).is_err());
+        drop(first);
+        waiting.recv_timeout(Duration::from_secs(5)).unwrap();
+        second.join().unwrap();
+    }
+
+    #[test]
+    fn a_launch_that_died_holding_the_lock_does_not_block_the_next() {
+        let name = launch_lock_name();
+        std::thread::spawn({
+            let name = name.clone();
+            move || std::mem::forget(lock_windows_launch(&name).unwrap())
+        })
+        .join()
+        .unwrap();
+        let (acquired, waiting) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let lock = lock_windows_launch(&name).unwrap();
+            acquired.send(()).unwrap();
+            drop(lock);
+        });
+        waiting.recv_timeout(Duration::from_secs(5)).unwrap();
+    }
+
+    #[test]
+    fn a_launch_of_another_profile_never_waits() {
+        let held = lock_windows_launch(&launch_lock_name()).unwrap();
+        let other = launch_lock_name();
+        let (acquired, waiting) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let lock = lock_windows_launch(&other).unwrap();
+            acquired.send(()).unwrap();
+            drop(lock);
+        });
+        waiting.recv_timeout(Duration::from_secs(5)).unwrap();
+        drop(held);
+    }
+
+    #[test]
+    fn ending_never_touches_a_process_that_is_not_cap() {
+        let mut other = std::process::Command::new("ping")
+            .args(["-n", "60", "127.0.0.1"])
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        end_windows_process(other.id()).unwrap();
+        assert!(!exited(&mut other));
+        other.kill().unwrap();
+        other.wait().unwrap();
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod linux_takeover_tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn a_hung_instance_is_ended_with_sigterm() {
+        let mut child = std::process::Command::new("sleep")
+            .arg("60")
+            .spawn()
+            .unwrap();
+        let process = LinuxProcess::open(child.id() as i32).unwrap();
+        let started = Instant::now();
+        assert!(end_linux_instance(&process));
+        assert!(started.elapsed() < Duration::from_secs(3));
+        child.wait().unwrap();
+    }
+
+    #[test]
+    fn an_instance_that_ignores_sigterm_is_killed() {
+        let mut child = std::process::Command::new("sh")
+            .args(["-c", "trap '' TERM; while :; do sleep 1; done"])
+            .spawn()
+            .unwrap();
+        std::thread::sleep(Duration::from_millis(200));
+        let process = LinuxProcess::open(child.id() as i32).unwrap();
+        let started = Instant::now();
+        assert!(end_linux_instance(&process));
+        assert!(started.elapsed() >= Duration::from_secs(3));
+        assert!(started.elapsed() < Duration::from_secs(6));
+        child.wait().unwrap();
+    }
+
+    /// The pidfd keeps naming the original process: once it has exited, no
+    /// signal can reach whatever later receives its pid.
+    #[test]
+    fn a_process_that_exits_during_the_prompt_is_never_signalled_again() {
+        let mut child = std::process::Command::new("true").spawn().unwrap();
+        let process = LinuxProcess::open(child.id() as i32).unwrap();
+        child.wait().unwrap();
+        let error = process.signal(libc::SIGTERM).unwrap_err();
+        assert_eq!(error.raw_os_error(), Some(libc::ESRCH));
+        assert!(end_linux_instance(&process));
+    }
+
+    /// A copy of `sleep` named like Cap, so `is_cap_gpui` accepts it.
+    struct FakeCap(std::process::Child);
+
+    impl FakeCap {
+        fn start(directory: &Path, name: &str) -> Self {
+            let image = directory.join(name).join("cap-gpui");
+            std::fs::create_dir_all(image.parent().unwrap()).unwrap();
+            std::fs::copy("/bin/sleep", &image).unwrap();
+            // A test forking on another thread while the copy was open for
+            // writing holds that descriptor until its exec, and exec fails
+            // with ETXTBSY until then.
+            let started = Instant::now();
+            let child = loop {
+                match std::process::Command::new(&image).arg("60").spawn() {
+                    Ok(child) => break child,
+                    Err(error)
+                        if error.kind() == std::io::ErrorKind::ExecutableFileBusy
+                            && started.elapsed() < Duration::from_secs(5) =>
+                    {
+                        std::thread::sleep(Duration::from_millis(10));
+                    }
+                    Err(error) => panic!("could not start the fake Cap: {error}"),
+                }
+            };
+            let fake = Self(child);
+            while !is_cap_gpui(fake.pid() as i32) {
+                assert!(started.elapsed() < Duration::from_secs(5));
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            fake
+        }
+
+        fn pid(&self) -> u32 {
+            self.0.id()
+        }
+
+        fn running(&mut self) -> bool {
+            self.0.try_wait().unwrap().is_none()
+        }
+    }
+
+    impl Drop for FakeCap {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    fn unanswered(_: u32) -> std::io::Result<()> {
+        Err(std::io::Error::new(
+            std::io::ErrorKind::TimedOut,
+            "no answer",
+        ))
+    }
+
+    #[test]
+    fn an_instance_that_already_exited_starts_a_new_one_without_asking() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("cap-gpui.pid");
+        let mut child = std::process::Command::new("true").spawn().unwrap();
+        std::fs::write(&path, child.id().to_string()).unwrap();
+        child.wait().unwrap();
+        let launch = acquire_linux_instance(&path, unanswered, || panic!("asked")).unwrap();
+        assert!(matches!(launch, LinuxLaunch::Start(_)));
+    }
+
+    #[test]
+    fn a_responsive_instance_is_handed_off_without_asking() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("cap-gpui.pid");
+        let mut running = FakeCap::start(directory.path(), "running");
+        std::fs::write(&path, running.pid().to_string()).unwrap();
+        let launch = acquire_linux_instance(&path, |_| Ok(()), || panic!("asked")).unwrap();
+        assert!(matches!(launch, LinuxLaunch::HandedOff));
+        assert!(running.running());
+    }
+
+    #[test]
+    fn a_cancelled_prompt_leaves_the_hung_instance_running() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("cap-gpui.pid");
+        let mut hung = FakeCap::start(directory.path(), "hung");
+        std::fs::write(&path, hung.pid().to_string()).unwrap();
+        let launch = acquire_linux_instance(&path, unanswered, || false).unwrap();
+        assert!(matches!(launch, LinuxLaunch::Cancelled));
+        assert!(hung.running());
+    }
+
+    #[test]
+    fn a_confirmed_hung_instance_is_ended_and_this_launch_starts() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("cap-gpui.pid");
+        let mut hung = FakeCap::start(directory.path(), "hung");
+        std::fs::write(&path, hung.pid().to_string()).unwrap();
+        let mut asked = 0;
+        let launch = acquire_linux_instance(&path, unanswered, || {
+            asked += 1;
+            true
+        })
+        .unwrap();
+        assert!(matches!(launch, LinuxLaunch::Start(_)));
+        assert_eq!(asked, 1);
+        assert!(!hung.running());
+    }
+
+    /// The user confirms after the copy has started answering again: it is
+    /// handed the launch instead of being ended.
+    #[test]
+    fn an_instance_that_recovers_during_the_prompt_is_kept() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("cap-gpui.pid");
+        let mut recovered = FakeCap::start(directory.path(), "recovered");
+        std::fs::write(&path, recovered.pid().to_string()).unwrap();
+        let answers = std::cell::Cell::new(false);
+        let launch = acquire_linux_instance(
+            &path,
+            |pid| {
+                if answers.get() {
+                    Ok(())
+                } else {
+                    unanswered(pid)
+                }
+            },
+            || {
+                answers.set(true);
+                true
+            },
+        );
+        assert!(matches!(launch.unwrap(), LinuxLaunch::HandedOff));
+        assert!(recovered.running());
+    }
+
+    /// Two launches meet the same hung copy. The second waits while the first
+    /// holds the prompt, then hands off to the copy the first one started
+    /// instead of starting a second one.
+    #[test]
+    fn a_second_launch_hands_off_to_the_copy_the_first_one_started() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("cap-gpui.pid");
+        let mut hung = FakeCap::start(directory.path(), "hung");
+        let replacement = FakeCap::start(directory.path(), "replacement");
+        std::fs::write(&path, hung.pid().to_string()).unwrap();
+
+        let LinuxLaunch::Start(lock) = acquire_linux_instance(&path, unanswered, || true).unwrap()
+        else {
+            panic!("the first launch did not start");
+        };
+        assert!(!hung.running());
+
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let second = {
+            let path = path.clone();
+            std::thread::spawn(move || {
+                let launch = acquire_linux_instance(
+                    &path,
+                    |pid| {
+                        sender.send(pid).unwrap();
+                        Ok(())
+                    },
+                    || panic!("the second launch asked"),
+                );
+                matches!(launch, Ok(LinuxLaunch::HandedOff))
+            })
+        };
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(!second.is_finished());
+        std::fs::write(&path, replacement.pid().to_string()).unwrap();
+        drop(lock);
+
+        assert!(second.join().unwrap());
+        assert_eq!(receiver.recv().unwrap(), replacement.pid());
+    }
+}
+
+#[cfg(test)]
+mod takeover_step_tests {
+    use super::*;
+
+    #[test]
+    fn only_the_confirmed_process_is_ended_and_only_once() {
+        assert_eq!(takeover_step(7, None, None), TakeoverStep::Ask);
+        assert_eq!(takeover_step(7, Some(7), None), TakeoverStep::End);
+        assert_eq!(takeover_step(8, Some(7), None), TakeoverStep::Ask);
+        assert_eq!(takeover_step(7, Some(7), Some(7)), TakeoverStep::GiveUp);
+        assert_eq!(takeover_step(8, Some(8), Some(7)), TakeoverStep::End);
     }
 }

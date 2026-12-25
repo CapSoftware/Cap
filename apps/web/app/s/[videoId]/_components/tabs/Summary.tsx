@@ -2,15 +2,17 @@
 
 import { Button } from "@cap/ui";
 import type { Video } from "@cap/web-domain";
-import {
-	faRectangleList,
-	faRotateRight,
-} from "@fortawesome/free-solid-svg-icons";
-import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
+import { faRectangleList } from "@fortawesome/free-solid-svg-icons/faRectangleList";
+import { faRotateRight } from "@fortawesome/free-solid-svg-icons/faRotateRight";
 import { Edit3 } from "lucide-react";
 import { useRef, useState } from "react";
-import ReactMarkdown from "react-markdown";
+import { FontAwesomeIcon } from "@/components/FontAwesomeIcon";
 import { formatPlayerTime } from "@/lib/player-time";
+import {
+	loadMarkdown,
+	type RenderedSummary,
+	SummaryText,
+} from "../SummaryText";
 import { type SummaryEditingState, SummaryEditor } from "./SummaryEditor";
 
 type AiGenerationStatus =
@@ -42,6 +44,7 @@ interface SummaryProps {
 	transcriptionStatus?: string | null;
 	duration?: number | null;
 	onEditingStateChange?: (state: SummaryEditingState) => void;
+	renderedSummary?: RenderedSummary | null;
 }
 
 const SkeletonLoader = () => (
@@ -84,6 +87,7 @@ export const Summary: React.FC<SummaryProps> = ({
 	transcriptionStatus,
 	duration,
 	onEditingStateChange,
+	renderedSummary,
 }) => {
 	const [isEditing, setIsEditing] = useState(false);
 	const [saved, setSaved] = useState(false);
@@ -118,6 +122,8 @@ export const Summary: React.FC<SummaryProps> = ({
 			aria-label="Edit summary and chapters"
 			onClick={() => {
 				setSaved(false);
+				// Shows the saved text, which the server has not rendered.
+				void loadMarkdown();
 				setIsEditing(true);
 			}}
 		>
@@ -297,7 +303,7 @@ export const Summary: React.FC<SummaryProps> = ({
 						<div>
 							<h3 className="text-lg font-medium">Summary</h3>
 							<div className="text-sm text-gray-12 prose prose-sm prose-gray max-w-none prose-p:my-2 prose-ul:my-2 prose-li:my-0 prose-strong:text-gray-12">
-								<ReactMarkdown>{aiData.summary}</ReactMarkdown>
+								<SummaryText text={aiData.summary} rendered={renderedSummary} />
 							</div>
 						</div>
 					)}

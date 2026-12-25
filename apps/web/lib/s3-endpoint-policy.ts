@@ -1,49 +1,15 @@
-import { lookup as dnsLookup, type LookupAddress } from "node:dns";
 import { lookup } from "node:dns/promises";
 import { Agent as HttpAgent } from "node:http";
 import { Agent as HttpsAgent } from "node:https";
-import { BlockList, isIP, type LookupFunction } from "node:net";
+import { isIP } from "node:net";
 import { buildEnv, NODE_ENV } from "@cap/env";
+import {
+	dialableAddresses,
+	isPrivateAddress,
+	publicOnlyLookup,
+} from "@cap/web-backend/src/S3Buckets/PublicAddress";
 
-const privateRanges = new BlockList();
-
-for (const [network, prefix] of [
-	["0.0.0.0", 8],
-	["10.0.0.0", 8],
-	["100.64.0.0", 10],
-	["127.0.0.0", 8],
-	["169.254.0.0", 16],
-	["172.16.0.0", 12],
-	["192.0.0.0", 24],
-	["192.168.0.0", 16],
-	["198.18.0.0", 15],
-	["224.0.0.0", 4],
-	["240.0.0.0", 4],
-] as const) {
-	privateRanges.addSubnet(network, prefix, "ipv4");
-}
-
-// BlockList already applies the IPv4 rules to IPv4-mapped addresses
-// (::ffff:a.b.c.d and ::ffff:7f00:1). Adding ::ffff:0:0/96 here would also
-// match every plain IPv4 address, so only the IPv4-compatible (::/96) and NAT64
-// (64:ff9b::/96) forms are blocked outright.
-for (const [network, prefix] of [
-	["::", 96],
-	["64:ff9b::", 96],
-	["fc00::", 7],
-	["fe80::", 10],
-	["fec0::", 10],
-	["ff00::", 8],
-] as const) {
-	privateRanges.addSubnet(network, prefix, "ipv6");
-}
-
-export function isPrivateAddress(address: string) {
-	const family = isIP(address);
-	if (family === 4) return privateRanges.check(address, "ipv4");
-	if (family === 6) return privateRanges.check(address, "ipv6");
-	return true;
-}
+export { isPrivateAddress, publicOnlyLookup };
 
 export function shouldBlockPrivateS3Endpoints() {
 	return buildEnv.NEXT_PUBLIC_IS_CAP === "true" && NODE_ENV === "production";
@@ -83,39 +49,11 @@ export async function isBlockedS3Endpoint(
 
 	try {
 		const addresses = await resolve(hostname);
-		return addresses.length === 0 || addresses.some(isPrivateAddress);
+		return dialableAddresses(addresses, (address) => address) === null;
 	} catch {
 		return true;
 	}
 }
-
-export const publicOnlyLookup: LookupFunction = (
-	hostname,
-	options,
-	callback,
-) => {
-	dnsLookup(hostname, options, (error, address, family) => {
-		if (error) {
-			callback(error, address, family);
-			return;
-		}
-
-		const addresses: LookupAddress[] = Array.isArray(address)
-			? address
-			: [{ address, family }];
-		const blocked = addresses.find((entry) => isPrivateAddress(entry.address));
-		if (blocked) {
-			const blockedError: NodeJS.ErrnoException = new Error(
-				`Refused to connect to private address ${blocked.address}`,
-			);
-			blockedError.code = "ECONNREFUSED";
-			callback(blockedError, address, family);
-			return;
-		}
-
-		callback(null, address, family);
-	});
-};
 
 const restrictedCustomStorageHostSuffixes = [
 	"trycloudflare.com",

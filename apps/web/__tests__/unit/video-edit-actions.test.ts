@@ -132,7 +132,9 @@ beforeEach(() => {
 	mocks.edit = undefined;
 	mocks.writes = [];
 	mocks.auth.mockResolvedValue({ id: "owner", isPro: true });
-	mocks.head.mockReturnValue(Effect.succeed({}));
+	mocks.head.mockReturnValue(
+		Effect.succeed({ ContentLength: 1000, ETag: '"film"' }),
+	);
 	mocks.copy.mockReturnValue(Effect.void);
 	mocks.access.mockReturnValue(
 		Effect.succeed([
@@ -219,6 +221,16 @@ describe("video edit claims and recovery", () => {
 			}),
 		]);
 		expect(mocks.copy).not.toHaveBeenCalled();
+	});
+	it("restores an interrupted first edit from the film that edit started from", async () => {
+		legacyUpload();
+		const shownFilmKey = "owner/video/source/film-0a1b.mp4";
+		Object.assign(mocks.upload ?? {}, { rawFileKey: shownFilmKey });
+		await restoreVideoToOriginal(videoId);
+		expect(mocks.head).toHaveBeenCalledWith(shownFilmKey);
+		expect(mocks.start).toHaveBeenCalledWith(expect.any(Function), [
+			expect.objectContaining({ sourceKey: shownFilmKey }),
+		]);
 	});
 	it("refuses to replace a legacy row that changed during original verification", async () => {
 		legacyUpload();

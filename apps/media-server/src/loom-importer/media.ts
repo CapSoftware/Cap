@@ -10,7 +10,17 @@ import {
 
 const STDERR_LIMIT_BYTES = 64 * 1024;
 
+// Loom video can start well after the audio, past ffmpeg's default 5 s probe
+// window. Probing stops once every stream is found, so most imports read less.
+const PLAYLIST_PROBE_ARGS = [
+	"-analyzeduration",
+	"60000000",
+	"-probesize",
+	"64000000",
+];
+
 export const PLAYLIST_INPUT_ARGS = (capabilities: FfmpegHlsCapabilities) => [
+	...PLAYLIST_PROBE_ARGS,
 	"-protocol_whitelist",
 	"file,crypto,data",
 	"-allowed_extensions",
@@ -64,8 +74,11 @@ interface ProbeStream {
 	r_frame_rate?: string;
 	nb_read_packets?: string;
 	duration?: string;
+	start_time?: string;
+	tags?: { DURATION?: string };
 	channels?: number;
 	sample_rate?: string;
+	level?: number;
 }
 
 interface ProbeOutput {
@@ -77,6 +90,68 @@ export interface SourceCodecs {
 	video: string | null;
 	audio: string | null;
 	duration: number | null;
+	// The H.264 level to write into the copied stream when the source claims a
+	// level phones refuse to play. The frames are unchanged.
+	h264Level: string | null;
+}
+
+// Phone-playable H.264 levels with their frame size and macroblock rate limits
+// (ITU-T H.264 Table A-1).
+const MOBILE_H264_LEVELS = [
+	{
+		value: 42,
+		ffmpegValue: "4.2",
+		maxFrameMbs: 8_704,
+		maxMbsPerSecond: 522_240,
+	},
+	{
+		value: 51,
+		ffmpegValue: "5.1",
+		maxFrameMbs: 36_864,
+		maxMbsPerSecond: 983_040,
+	},
+	{
+		value: 52,
+		ffmpegValue: "5.2",
+		maxFrameMbs: 36_864,
+		maxMbsPerSecond: 2_073_600,
+	},
+];
+
+export function mobileSafeH264LevelFor(
+	stream: Pick<
+		ProbeStream,
+		| "codec_name"
+		| "level"
+		| "width"
+		| "height"
+		| "avg_frame_rate"
+		| "r_frame_rate"
+	>,
+): string | null {
+	if (stream.codec_name !== "h264" || !stream.level || stream.level <= 0)
+		return null;
+	if (!stream.width || !stream.height) return null;
+	// Probes of variable-rate sources can report a timebase as a rate, so the
+	// highest believable rate is used.
+	const fps = Math.max(
+		0,
+		...[stream.avg_frame_rate, stream.r_frame_rate]
+			.map(parseRate)
+			.filter((rate) => rate > 0 && rate <= 240),
+	);
+	if (fps === 0) return null;
+	const widthMbs = Math.ceil(stream.width / 16);
+	const heightMbs = Math.ceil(stream.height / 16);
+	const frameMbs = widthMbs * heightMbs;
+	const target = MOBILE_H264_LEVELS.find(
+		(level) =>
+			frameMbs <= level.maxFrameMbs &&
+			widthMbs ** 2 <= 8 * level.maxFrameMbs &&
+			heightMbs ** 2 <= 8 * level.maxFrameMbs &&
+			frameMbs * fps <= level.maxMbsPerSecond,
+	);
+	return target && stream.level > target.value ? target.ffmpegValue : null;
 }
 
 export async function probeCodecs(
@@ -92,7 +167,7 @@ export async function probeCodecs(
 				"error",
 				...inputArgs,
 				"-show_entries",
-				"stream=codec_type,codec_name:format=duration",
+				"stream=codec_type,codec_name,level,width,height,avg_frame_rate,r_frame_rate:format=duration",
 				"-of",
 				"json",
 				input,
@@ -103,14 +178,14 @@ export async function probeCodecs(
 	) as ProbeOutput;
 	const streams = output.streams ?? [];
 	const duration = Number(output.format?.duration);
+	const video = streams.find((stream) => stream.codec_type === "video");
 	return {
-		video:
-			streams.find((stream) => stream.codec_type === "video")?.codec_name ??
-			null,
+		video: video?.codec_name ?? null,
 		audio:
 			streams.find((stream) => stream.codec_type === "audio")?.codec_name ??
 			null,
 		duration: Number.isFinite(duration) && duration > 0 ? duration : null,
+		h264Level: video ? mobileSafeH264LevelFor(video) : null,
 	};
 }
 
@@ -185,6 +260,54 @@ export async function probeOutput(
 	};
 }
 
+const parseClock = (value: string | undefined) => {
+	const [hours, minutes, seconds] = (value ?? "").split(":").map(Number);
+	return (hours ?? Number.NaN) * 3600 + (minutes ?? 0) * 60 + (seconds ?? 0);
+};
+
+export async function probeEnds(
+	path: string,
+	signal: AbortSignal,
+): Promise<{ picture: number | null; sound: number | null; last: number }> {
+	const output = JSON.parse(
+		await runCommand(
+			[
+				"ffprobe",
+				"-v",
+				"error",
+				"-show_entries",
+				"format=duration:stream=codec_type,start_time,duration:stream_tags=DURATION",
+				"-of",
+				"json",
+				path,
+			],
+			120_000,
+			signal,
+		),
+	) as ProbeOutput;
+	const endOf = (type: string) => {
+		const stream = output.streams?.find((entry) => entry.codec_type === type);
+		if (!stream) return null;
+		// WebM only says where a track ends, in a tag.
+		const end =
+			stream.duration === undefined
+				? parseClock(stream.tags?.DURATION)
+				: (Number(stream.start_time) || 0) + Number(stream.duration);
+		return Number.isFinite(end) ? end : null;
+	};
+	const picture = endOf("video");
+	const sound = endOf("audio");
+	return {
+		picture,
+		sound,
+		last: Math.max(
+			Number(output.format?.duration) || 0,
+			picture ?? 0,
+			sound ?? 0,
+		),
+	};
+}
+
 export type ImportContainer = "mp4" | "webm";
 
 export function chooseContainer(
@@ -207,12 +330,27 @@ export function chooseContainer(
 	return null;
 }
 
+export type AudioHandling = "copy" | "encode";
+
+const AAC_ENCODE_ARGS = ["-c:a", "aac", "-b:a", "128k"];
+
+export function isAudioCopyFailure(error: unknown): boolean {
+	return (
+		error instanceof Error &&
+		/Error parsing ADTS frame header|Error applying bitstream filters to an output packet for stream #1\b/.test(
+			error.message,
+		)
+	);
+}
+
 export function buildRemuxArgs(
 	inputArgs: string[],
 	input: string,
 	output: string,
 	container: ImportContainer,
 	hasAudio: boolean,
+	audio: AudioHandling = "copy",
+	h264Level: string | null = null,
 ): string[] {
 	return [
 		"ffmpeg",
@@ -228,8 +366,12 @@ export function buildRemuxArgs(
 		...(hasAudio ? ["-map", "0:a:0"] : []),
 		"-dn",
 		"-sn",
-		"-c",
-		"copy",
+		...(hasAudio && audio === "encode"
+			? ["-c:v", "copy", ...AAC_ENCODE_ARGS]
+			: ["-c", "copy"]),
+		...(container === "mp4" && h264Level
+			? ["-bsf:v", `h264_metadata=level=${h264Level}`]
+			: []),
 		...(container === "mp4"
 			? ["-movflags", "+faststart", "-f", "mp4"]
 			: ["-f", "webm"]),
@@ -244,6 +386,7 @@ export function buildAudioOnlyArgs(
 	output: string,
 	audioCodec: string,
 	duration: number | null,
+	audio: AudioHandling = "copy",
 ): string[] {
 	return [
 		"ffmpeg",
@@ -275,9 +418,9 @@ export function buildAudioOnlyArgs(
 		"yuv420p",
 		"-threads",
 		"2",
-		...(audioCodec === "aac"
+		...(audioCodec === "aac" && audio === "copy"
 			? ["-c:a", "copy"]
-			: ["-c:a", "aac", "-b:a", "128k"]),
+			: AAC_ENCODE_ARGS),
 		"-movflags",
 		"+faststart",
 		"-f",

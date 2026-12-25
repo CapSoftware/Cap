@@ -10,8 +10,7 @@ import {
 	LoadingSpinner,
 } from "@cap/ui";
 import type { Video } from "@cap/web-domain";
-import { faVideo } from "@fortawesome/free-solid-svg-icons";
-import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
+import { faVideo } from "@fortawesome/free-solid-svg-icons/faVideo";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import clsx from "clsx";
@@ -20,6 +19,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useForm } from "react-hook-form";
 import { toast } from "sonner";
 import * as z from "zod";
+import { FontAwesomeIcon } from "@/components/FontAwesomeIcon";
 import VirtualizedVideoGrid from "./VirtualizedVideoGrid";
 
 export interface VideoData {
@@ -156,7 +156,6 @@ function AddVideosDialogBase<T>({
 			const { addResult, removeResult } = result;
 			const completed = addResult.success && removeResult.success;
 
-			// Invalidate both queries to ensure UI updates
 			await Promise.all([
 				queryClient.invalidateQueries({ queryKey: ["user-videos"] }),
 				queryClient.invalidateQueries({
@@ -191,10 +190,8 @@ function AddVideosDialogBase<T>({
 		},
 	});
 
-	// Tab state: 'all', 'added', or 'notAdded'
 	const [videoTab, setVideoTab] = useState<(typeof filterTabs)[number]>("all");
 
-	// Memoize filtered videos for stable reference
 	const filteredVideos: VideoData[] = useMemo(() => {
 		let vids =
 			videosData?.filter((video: VideoData) =>
@@ -212,7 +209,6 @@ function AddVideosDialogBase<T>({
 		return vids;
 	}, [videosData, searchTerm, videoTab, entityVideoIds]);
 
-	// Memoize handleVideoToggle for stable reference
 	const handleVideoToggle = useCallback((videoId: Video.VideoId) => {
 		setSelectedVideos((prev) =>
 			prev.includes(videoId)
@@ -223,9 +219,7 @@ function AddVideosDialogBase<T>({
 
 	const handleUpdateVideos = () => {
 		if (!entityVideoIds) return;
-		// To add: selected and not already in entity
 		const toAdd = selectedVideos.filter((id) => !entityVideoIds.includes(id));
-		// To remove: selected and already in entity
 		const toRemove = selectedVideos.filter((id) => entityVideoIds.includes(id));
 		updateVideosMutation.mutate({
 			toAdd,
@@ -234,7 +228,6 @@ function AddVideosDialogBase<T>({
 		});
 	};
 
-	// Reset state when dialog closes
 	useEffect(() => {
 		if (!open) {
 			setSelectedVideos([]);
@@ -259,7 +252,6 @@ function AddVideosDialogBase<T>({
 				>
 					<DialogTitle className="text-lg text-gray-12">Add Videos</DialogTitle>
 				</DialogHeader>
-				{/* Tabs for filtering */}
 				<div className="flex w-full h-12 border-b bg-gray-1 border-gray-4">
 					{filterTabs.map((tab) => (
 						<button

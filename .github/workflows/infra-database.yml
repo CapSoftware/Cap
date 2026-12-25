@@ -1,0 +1,142 @@
+name: Infra Database
+
+on:
+  merge_group:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - "apps/web/**"
+      - "packages/database/**"
+      - "packages/web-*/**"
+      - "packages/env/**"
+      - "packages/utils/**"
+      - "bun.lock"
+      - ".github/actions/setup-js/**"
+      - ".github/workflows/infra-database.yml"
+  push:
+    branches: [main]
+    paths:
+      - "apps/web/**"
+      - "packages/database/**"
+      - "packages/web-*/**"
+      - "packages/env/**"
+      - "packages/utils/**"
+      - "bun.lock"
+      - ".github/actions/setup-js/**"
+      - ".github/workflows/infra-database.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: infra-database-${{ github.head_ref || github.ref_name }}
+  cancel-in-progress: true
+
+jobs:
+  # GitHub ignores paths filters in the merge queue, so the queue run applies
+  # this workflow's pull_request paths to the queued change itself.
+  scope:
+    name: Scope
+    if: github.event_name == 'merge_group'
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 5
+    outputs:
+      run: ${{ steps.queue.outputs.run }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+          filter: blob:none
+          sparse-checkout: |
+            .github/workflows
+            scripts/ci
+      - name: Merge queue scope
+        id: queue
+        env:
+          BASE: ${{ github.event.merge_group.base_sha }}
+          HEAD: ${{ github.event.merge_group.head_sha }}
+        run: python3 scripts/ci/merge_queue.py scope --workflow .github/workflows/infra-database.yml --base "$BASE" --head "$HEAD" >> "$GITHUB_OUTPUT"
+
+  infra-database:
+    needs: scope
+    if: ${{ !cancelled() && needs.scope.outputs.run != 'false' }}
+    name: Web suites against MySQL and MinIO
+    runs-on: blacksmith-4vcpu-ubuntu-2404
+    timeout-minutes: 15
+    services:
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_ALLOW_EMPTY_PASSWORD: "yes"
+          MYSQL_ROOT_HOST: "%"
+          MYSQL_DATABASE: cap_infra_tests
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="mysqladmin ping --host=127.0.0.1 --user=root"
+          --health-interval=2s
+          --health-timeout=3s
+          --health-retries=60
+    env:
+      DATABASE_URL: mysql://root@127.0.0.1:3306/cap_infra_tests
+    steps:
+      - uses: actions/checkout@v4
+      - name: Start MinIO
+        run: |
+          docker run -d --name minio -p 9000:9000 \
+            -e MINIO_ROOT_USER=cap-ci -e MINIO_ROOT_PASSWORD=cap-ci-secret \
+            "pgsty/minio:RELEASE.2026-08-04T00-00-00Z@sha256:b6bfe7239bfc83fb90d31612d9704d86039dd714f7904b3f1ad68f211e602372" server /data
+      - uses: ./.github/actions/setup-js
+      - name: Apply migrations
+        working-directory: packages/database
+        run: bun run drizzle-kit migrate --config=drizzle.config.ts
+      # The suites insert billing rows without their parent apps and owners,
+      # so they run on the migrated schema without foreign keys, the same as
+      # the local scratch database they were written against. This job does
+      # not test foreign key behaviour. Suites that guard their database name
+      # get a copy of the same schema.
+      - name: Drop foreign keys and copy the schema
+        run: |
+          mysql --protocol=TCP -h 127.0.0.1 -u root -N -e \
+            "SELECT CONCAT('ALTER TABLE \`', TABLE_NAME, '\` DROP FOREIGN KEY \`', CONSTRAINT_NAME, '\`;') FROM information_schema.REFERENTIAL_CONSTRAINTS WHERE CONSTRAINT_SCHEMA = 'cap_infra_tests'" \
+            | mysql --protocol=TCP -h 127.0.0.1 -u root cap_infra_tests
+          for db in cap_speech_tests cap_sso_tests cap_infra_loom_tests; do
+            mysql --protocol=TCP -h 127.0.0.1 -u root -e "CREATE DATABASE $db"
+            mysqldump --protocol=TCP -h 127.0.0.1 -u root --no-data --skip-add-drop-table cap_infra_tests \
+              | mysql --protocol=TCP -h 127.0.0.1 -u root "$db"
+          done
+          for _ in $(seq 1 30); do
+            curl -sf http://127.0.0.1:9000/minio/health/live && break
+            sleep 1
+          done
+          docker run --rm --network host --entrypoint /bin/sh \
+            "pgsty/mc:RELEASE.2026-09-16T00-00-00Z@sha256:cfc83108c3abb371f8fb84d99c1fdc88f8c237e022409b0081fb7c0a3be634dd" \
+            -c "mc alias set ci http://127.0.0.1:9000 cap-ci cap-ci-secret && mc mb ci/cap-loom-tests"
+      # Every database suite skips itself when its database variable is
+      # missing, so the run fails if any file ran no tests.
+      - name: Run database suites
+        working-directory: apps/web
+        env:
+          CAP_INFRA_TEST_DATABASE_URL: mysql://root@127.0.0.1:3306/cap_infra_tests
+          CAP_INFRA_ROUND_TRIPS_DATABASE_URL: mysql://root@127.0.0.1:3306/cap_infra_tests
+          CAP_PASSKEYS_TEST_DATABASE_URL: mysql://root@127.0.0.1:3306/cap_infra_tests
+          CAP_INFRA_SPEECH_TEST_DATABASE_URL: mysql://root@127.0.0.1:3306/cap_speech_tests
+          CAP_SSO_TEST_DATABASE_URL: mysql://root@127.0.0.1:3306/cap_sso_tests
+          CAP_LOOM_CONCIERGE_TEST_DATABASE_URL: mysql://root@127.0.0.1:3306/cap_infra_loom_tests
+          CAP_COMMENT_MEDIA_TEST_S3_ENDPOINT: http://127.0.0.1:9000
+          CAP_COMMENT_MEDIA_TEST_S3_KEY: cap-ci
+          CAP_COMMENT_MEDIA_TEST_S3_SECRET: cap-ci-secret
+          CAP_LOOM_CONCIERGE_TEST_S3_ENDPOINT: http://127.0.0.1:9000
+          CAP_LOOM_CONCIERGE_TEST_S3_BUCKET: cap-loom-tests
+          CAP_LOOM_CONCIERGE_TEST_S3_KEY: cap-ci
+          CAP_LOOM_CONCIERGE_TEST_S3_SECRET: cap-ci-secret
+        run: |
+          set -euo pipefail
+          bun run vitest run __tests__/integration/*-database.test.ts \
+            --reporter=default --reporter=json --outputFile="$RUNNER_TEMP/db-tests.json"
+          empty=$(jq -r '.testResults[] | select([.assertionResults[] | select(.status == "passed")] | length == 0) | .name' "$RUNNER_TEMP/db-tests.json")
+          if [ -n "$empty" ]; then
+            echo "::error title=Database suites skipped::These files ran no tests: $empty"
+            exit 1
+          fi

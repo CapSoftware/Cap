@@ -16,8 +16,8 @@ import {
 	Switch,
 } from "@cap/ui";
 import type { ImageUpload } from "@cap/web-domain";
-import { faLayerGroup, faLock } from "@fortawesome/free-solid-svg-icons";
-import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
+import { faLayerGroup } from "@fortawesome/free-solid-svg-icons/faLayerGroup";
+import { faLock } from "@fortawesome/free-solid-svg-icons/faLock";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useRouter } from "next/navigation";
 import type React from "react";
@@ -25,13 +25,14 @@ import { useEffect, useId, useRef, useState } from "react";
 import { useForm } from "react-hook-form";
 import { toast } from "sonner";
 import * as z from "zod";
+import { createSpace } from "@/actions/organization/create-space";
 import { updateSpace } from "@/actions/organization/update-space";
 import { FileInput } from "@/components/FileInput";
+import { FontAwesomeIcon } from "@/components/FontAwesomeIcon";
 import { useDashboardContext } from "../../Contexts";
 import type { OrganizationSettings } from "../../dashboard-data";
 import { MemberSelect } from "../../spaces/[spaceId]/components/MemberSelect";
 import { PublicCollectionField } from "../PublicCollectionField";
-import { createSpace } from "./server";
 
 interface SpaceDialogProps {
 	open: boolean;
@@ -59,10 +60,6 @@ const SpaceDialog = ({
 	const [isSubmitting, setIsSubmitting] = useState(false);
 	const formRef = useRef<HTMLFormElement | null>(null);
 	const [spaceName, setSpaceName] = useState(space?.name || "");
-
-	useEffect(() => {
-		setSpaceName(space?.name || "");
-	}, [space]);
 
 	return (
 		<Dialog open={open} onOpenChange={(open) => !open && onClose()}>
@@ -139,6 +136,8 @@ const formSchema = z.object({
 	members: z.array(z.string()).optional(),
 });
 
+const MAX_ICON_BYTES = 1024 * 1024;
+
 const defaultSettings: OrganizationSettings = {
 	disableComments: false,
 	disableSummary: false,
@@ -189,7 +188,11 @@ const settingOptions: {
 	},
 ];
 
-export const NewSpaceForm: React.FC<NewSpaceFormProps> = (props) => {
+export const NewSpaceForm: React.FC<NewSpaceFormProps> = (props) => (
+	<SpaceForm key={props.space?.id} {...props} />
+);
+
+const SpaceForm: React.FC<NewSpaceFormProps> = (props) => {
 	const { edit = false, space } = props;
 	const router = useRouter();
 
@@ -202,54 +205,46 @@ export const NewSpaceForm: React.FC<NewSpaceFormProps> = (props) => {
 		mode: "onChange",
 	});
 
+	// Reading dirtyFields makes the form track them for keepDirtyValues.
+	void form.formState.dirtyFields;
+	const { onNameChange } = props;
 	useEffect(() => {
-		if (space) {
-			form.reset({
-				name: space.name,
-				members: space.members,
-			});
-		} else {
-			form.reset({ name: "", members: [] });
-		}
-	}, [space, form]);
+		form.reset(
+			{ name: space?.name || "", members: space?.members || [] },
+			{ keepDirtyValues: true },
+		);
+		onNameChange?.(form.getValues("name"));
+	}, [space, form, onNameChange]);
 
-	const [selectedFile, setSelectedFile] = useState<File | null>(null);
+	const [selectedFile, setSelectedFile] = useState<File | null>();
 	const [isUploading, setIsUploading] = useState(false);
 	const { activeOrganization, user, setUpgradeModalOpen } =
 		useDashboardContext();
-	const [settings, setSettings] = useState<OrganizationSettings>({
+	// Only what was changed here is kept. Everything else follows the space, so
+	// saving does not undo what somebody else changed in the meantime.
+	const [editedSettings, setEditedSettings] =
+		useState<Partial<OrganizationSettings>>();
+	const [editedPassword, setEditedPassword] = useState<boolean>();
+	const [editedPublic, setEditedPublic] = useState<boolean>();
+	const settings: OrganizationSettings = {
 		...defaultSettings,
 		...space?.settings,
-	});
-	const [passwordEnabled, setPasswordEnabled] = useState(
-		Boolean(space?.hasPassword),
-	);
-	const [publicEnabled, setPublicEnabled] = useState(Boolean(space?.public));
+		...editedSettings,
+	};
+	const passwordEnabled = editedPassword ?? Boolean(space?.hasPassword);
+	const publicEnabled = editedPublic ?? Boolean(space?.public);
 	const [passwordValue, setPasswordValue] = useState("");
 	const iconInputId = useId();
 
-	useEffect(() => {
-		setSettings({ ...defaultSettings, ...space?.settings });
-		setPasswordEnabled(Boolean(space?.hasPassword));
-		setPublicEnabled(Boolean(space?.public));
-		setPasswordValue("");
-	}, [space]);
-
 	const handleToggleSetting = (key: keyof OrganizationSettings) => {
-		setSettings((prev) => {
-			const nextValue = !prev[key];
-
-			if (key === "disableTranscript" && nextValue) {
-				return {
-					...prev,
-					[key]: nextValue,
-					disableSummary: true,
-					disableChapters: true,
-				};
-			}
-
-			return { ...prev, [key]: nextValue };
-		});
+		const nextValue = !settings[key];
+		setEditedSettings((prev) => ({
+			...prev,
+			[key]: nextValue,
+			...(key === "disableTranscript" && nextValue
+				? { disableSummary: true, disableChapters: true }
+				: {}),
+		}));
 	};
 
 	const handlePasswordToggle = (checked: boolean) => {
@@ -257,25 +252,13 @@ export const NewSpaceForm: React.FC<NewSpaceFormProps> = (props) => {
 			setUpgradeModalOpen(true);
 			return;
 		}
-		setPasswordEnabled(checked);
+		setEditedPassword(checked);
 		if (!checked) {
 			setPasswordValue("");
 		}
 	};
 
 	const handleFileChange = (file: File | null) => {
-		if (file) {
-			// Validate file size (1MB = 1024 * 1024 bytes)
-			if (file.size > 1024 * 1024) {
-				toast.error("File size must be less than 1MB");
-				return;
-			}
-			// Validate file type
-			if (!file.type.startsWith("image/")) {
-				toast.error("File must be an image");
-				return;
-			}
-		}
 		setSelectedFile(file);
 	};
 
@@ -355,7 +338,7 @@ export const NewSpaceForm: React.FC<NewSpaceFormProps> = (props) => {
 						}
 
 						form.reset();
-						setSelectedFile(null);
+						setSelectedFile(undefined);
 						props.onSpaceCreated();
 					} catch (error) {
 						console.error(
@@ -417,6 +400,7 @@ export const NewSpaceForm: React.FC<NewSpaceFormProps> = (props) => {
 										name="icon"
 										initialPreviewUrl={space?.iconUrl || null}
 										notDraggingClassName="hover:bg-gray-3"
+										maxFileSizeBytes={MAX_ICON_BYTES}
 										onChange={handleFileChange}
 										disabled={isUploading}
 										isLoading={isUploading}
@@ -471,7 +455,7 @@ export const NewSpaceForm: React.FC<NewSpaceFormProps> = (props) => {
 							<PublicCollectionField
 								kind="space"
 								enabled={publicEnabled}
-								onChange={setPublicEnabled}
+								onChange={setEditedPublic}
 								isPro={Boolean(activeOrganization?.ownerIsPro)}
 								onUpgrade={() => setUpgradeModalOpen(true)}
 								collectionId={edit && space?.id ? space.id : undefined}

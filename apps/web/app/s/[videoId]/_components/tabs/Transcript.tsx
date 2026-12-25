@@ -1,8 +1,8 @@
 "use client";
 
 import { Button } from "@cap/ui";
-import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useLiveTranscript } from "hooks/use-live-transcript";
+import { useRetryTranscription } from "hooks/use-retry-transcription";
 import { useInvalidateTranscript, useTranscript } from "hooks/use-transcript";
 import {
 	Check,
@@ -44,7 +44,6 @@ const lastLiveTranscript = new Map<
 
 export const Transcript: React.FC<TranscriptProps> = ({ data, onSeek }) => {
 	const user = useCurrentUser();
-	const queryClient = useQueryClient();
 	const captionContext = useCaptionContext();
 	const [transcriptData, setTranscriptData] = useState<TranscriptEntry[]>([]);
 	const [selectedEntry, setSelectedEntry] = useState<number | null>(null);
@@ -54,6 +53,16 @@ export const Transcript: React.FC<TranscriptProps> = ({ data, onSeek }) => {
 	const [isCopying, setIsCopying] = useState(false);
 	const [copyPressed, setCopyPressed] = useState(false);
 	const [downloadPressed, setDownloadPressed] = useState(false);
+	const downloadPressedTimer = useRef<ReturnType<typeof setTimeout> | null>(
+		null,
+	);
+	useEffect(
+		() => () => {
+			if (downloadPressedTimer.current)
+				clearTimeout(downloadPressedTimer.current);
+		},
+		[],
+	);
 	const [showLanguageMenu, setShowLanguageMenu] = useState(false);
 	const [showDownloadMenu, setShowDownloadMenu] = useState(false);
 	const [showCopyMenu, setShowCopyMenu] = useState(false);
@@ -177,31 +186,11 @@ export const Transcript: React.FC<TranscriptProps> = ({ data, onSeek }) => {
 
 	const invalidateTranscript = useInvalidateTranscript();
 
-	const retryTranscriptionMutation = useMutation({
-		mutationFn: async () => {
-			const response = await fetch(
-				`/api/videos/${data.id}/retry-transcription`,
-				{
-					method: "POST",
-					headers: { "Content-Type": "application/json" },
-				},
-			);
-
-			if (!response.ok) {
-				const errorText = await response.text();
-				throw new Error(`Failed to retry transcription: ${errorText}`);
-			}
-
-			return response.json();
-		},
-		onSuccess: () => {
-			setRetryTriggered(true);
-			invalidateTranscript(data.id);
-			queryClient.invalidateQueries({
-				queryKey: ["videoStatus", data.id],
-			});
-		},
-	});
+	const retryTranscriptionMutation = useRetryTranscription(
+		data.id,
+		data.transcriptionStatus,
+		() => setRetryTriggered(true),
+	);
 
 	useEffect(() => {
 		const vttContent = captionContext.currentVttContent;
@@ -379,7 +368,10 @@ export const Transcript: React.FC<TranscriptProps> = ({ data, onSeek }) => {
 		URL.revokeObjectURL(url);
 
 		setDownloadPressed(true);
-		setTimeout(() => {
+		if (downloadPressedTimer.current)
+			clearTimeout(downloadPressedTimer.current);
+		downloadPressedTimer.current = setTimeout(() => {
+			downloadPressedTimer.current = null;
 			setDownloadPressed(false);
 		}, 2000);
 	};

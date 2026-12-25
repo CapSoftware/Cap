@@ -1,6 +1,7 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 import { db } from "@cap/database";
 import { videos, videoUploads } from "@cap/database/schema";
+import type { VideoMetadata } from "@cap/database/types";
 import { serverEnv } from "@cap/env";
 import type { Video } from "@cap/web-domain";
 import { and, eq, isNull, ne, or, sql } from "drizzle-orm";
@@ -14,8 +15,19 @@ import {
 	recordingVerificationSchema,
 } from "@/lib/desktop-recording-verification";
 import { queueDesktopSegmentsFinalization } from "@/lib/desktop-segments-finalization";
+import { applyDeveloperVideoProgress } from "@/lib/developer-video-processing";
+import {
+	exceedsFreePlanMeasuredDuration,
+	FREE_PLAN_DURATION_WEBHOOK_PARAM,
+	MEDIA_LENGTH_LIMIT_ERROR_PREFIX,
+	measuredMediaSeconds,
+} from "@/lib/free-plan-duration";
+import { rejectFreePlanOverLimitVideo } from "@/lib/free-plan-duration-rejection";
+import { recordFreePlanMeasure } from "@/lib/free-plan-measure";
 import { invalidateGoogleDriveStorageQuotaCache } from "@/lib/google-drive-storage-quota";
 import { signalLoomImportFinished } from "@/lib/loom-import-signal";
+import { getLoomImportSignalToken } from "@/lib/loom-import-signal-token";
+import { MEDIA_SERVER_SHUTDOWN_MESSAGE } from "@/lib/media-client";
 import { recordMediaInputPolicyStrike } from "@/lib/media-input-policy-strikes";
 import {
 	MEDIA_INPUT_POLICY_ERROR_CODE,
@@ -62,11 +74,10 @@ interface ProgressWebhookPayload {
 		sampleRate: number | null;
 		bitrate: number;
 		fileSize: number;
+		timestampSpan?: number | null;
 	};
 	deferredSourceKey?: string;
 }
-
-const MEDIA_SERVER_SHUTDOWN_MESSAGE = "Server shutting down";
 
 function getValidDuration(duration: number) {
 	return Number.isFinite(duration) && duration > 0 ? duration : undefined;
@@ -92,6 +103,26 @@ function mapPhaseToDbPhase(
 		default:
 			return "processing";
 	}
+}
+
+function isCurrentLoomProgress(
+	metadata: VideoMetadata | null | undefined,
+	signalToken: string,
+	payload: ProgressWebhookPayload,
+) {
+	const run = metadata?.loomImportRun;
+	const dispatch = run?.mediaDispatch;
+	return Boolean(
+		run &&
+			run.dispatch !== "rejected" &&
+			dispatch &&
+			dispatch.state !== "rejected" &&
+			dispatch.videoId === payload.videoId &&
+			dispatch.attemptId.startsWith(`${run.runId}:`) &&
+			signalToken ===
+				getLoomImportSignalToken(payload.videoId, dispatch.attemptId) &&
+			(!dispatch.jobId || dispatch.jobId === payload.jobId),
+	);
 }
 
 export async function POST(request: NextRequest) {
@@ -120,22 +151,69 @@ export async function POST(request: NextRequest) {
 			body.kind === "audio-levels"
 		)
 			return NextResponse.json(await handleAudioLevelPublication(body));
+		const developerVideoPart =
+			request.nextUrl.searchParams.get("developerVideo");
+		if (developerVideoPart && body && typeof body === "object")
+			return NextResponse.json(
+				await applyDeveloperVideoProgress(
+					body,
+					developerVideoPart,
+					request.nextUrl.searchParams.get("token"),
+				),
+			);
 		const payload = body as ProgressWebhookPayload;
+		const signalToken = request.nextUrl.searchParams.get("signal");
+		if (signalToken !== null) {
+			const [video] = await db()
+				.select({ metadata: videos.metadata })
+				.from(videos)
+				.where(eq(videos.id, payload.videoId as Video.VideoId));
+			if (!isCurrentLoomProgress(video?.metadata, signalToken, payload)) {
+				return NextResponse.json({ success: true });
+			}
+		}
+		const commitProgress = async (
+			write: (
+				database: Pick<ReturnType<typeof db>, "update" | "delete">,
+			) => Promise<void>,
+		) => {
+			if (signalToken === null) {
+				await write(db());
+				return true;
+			}
+			return db().transaction(async (tx) => {
+				const [video] = await tx
+					.select({ metadata: videos.metadata })
+					.from(videos)
+					.where(eq(videos.id, payload.videoId as Video.VideoId))
+					.for("update");
+				if (!isCurrentLoomProgress(video?.metadata, signalToken, payload))
+					return false;
+				await write(tx);
+				return true;
+			});
+		};
 		const isInputPolicyViolation =
 			payload.phase === "error" &&
 			payload.errorCode === MEDIA_INPUT_POLICY_ERROR_CODE;
-		if (isInputPolicyViolation && typeof payload.videoId === "string") {
-			try {
-				await recordMediaInputPolicyStrike({
-					videoId: payload.videoId as Video.VideoId,
-				});
-			} catch (error) {
-				console.error("[media-server-webhook] Failed to record input policy", {
-					videoId: payload.videoId,
-					error,
-				});
+		const recordPolicyStrike = async () => {
+			if (isInputPolicyViolation && typeof payload.videoId === "string") {
+				try {
+					await recordMediaInputPolicyStrike({
+						videoId: payload.videoId as Video.VideoId,
+					});
+				} catch (error) {
+					console.error(
+						"[media-server-webhook] Failed to record input policy",
+						{
+							videoId: payload.videoId,
+							error,
+						},
+					);
+				}
 			}
-		}
+		};
+		if (signalToken === null) await recordPolicyStrike();
 		if (
 			await applyEditProgress(
 				payload,
@@ -183,6 +261,41 @@ export async function POST(request: NextRequest) {
 		);
 
 		const dbPhase = mapPhaseToDbPhase(payload.phase);
+		// The limit applies only to the upload this job was started for: a
+		// late callback from an earlier upload is handled like any other.
+		const limitedUpload = request.nextUrl.searchParams.get(
+			FREE_PLAN_DURATION_WEBHOOK_PARAM,
+		);
+		const freePlanLimited = limitedUpload !== null;
+		const isLimitedUpload = (upload: { startedAt: Date | null } | undefined) =>
+			freePlanLimited &&
+			upload?.startedAt?.getTime().toString() === limitedUpload;
+
+		if (
+			freePlanLimited &&
+			payload.phase === "error" &&
+			payload.error?.startsWith(`${MEDIA_LENGTH_LIMIT_ERROR_PREFIX}:`)
+		) {
+			const [currentVideo] = await db()
+				.select()
+				.from(videos)
+				.where(eq(videos.id, payload.videoId as Video.VideoId));
+			const [currentUpload] = await db()
+				.select({
+					rawFileKey: videoUploads.rawFileKey,
+					startedAt: videoUploads.startedAt,
+				})
+				.from(videoUploads)
+				.where(eq(videoUploads.videoId, payload.videoId as Video.VideoId));
+			const status =
+				!currentVideo || !currentUpload
+					? "no-upload"
+					: isLimitedUpload(currentUpload)
+						? await rejectFreePlanOverLimitVideo(currentVideo, currentUpload)
+						: "not-limited";
+			if (status !== "not-limited")
+				return NextResponse.json({ success: true, status });
+		}
 
 		if (dbPhase === "complete") {
 			const [currentVideo] = await db()
@@ -190,7 +303,10 @@ export async function POST(request: NextRequest) {
 				.from(videos)
 				.where(eq(videos.id, payload.videoId as Video.VideoId));
 			const [currentUpload] = await db()
-				.select({ rawFileKey: videoUploads.rawFileKey })
+				.select({
+					rawFileKey: videoUploads.rawFileKey,
+					startedAt: videoUploads.startedAt,
+				})
 				.from(videoUploads)
 				.where(eq(videoUploads.videoId, payload.videoId as Video.VideoId));
 			const isEditUpload =
@@ -223,6 +339,40 @@ export async function POST(request: NextRequest) {
 					status: "queued-for-verification",
 				});
 			}
+			if (
+				currentVideo &&
+				!isEditUpload &&
+				isLimitedUpload(currentUpload) &&
+				exceedsFreePlanMeasuredDuration(
+					measuredMediaSeconds(payload.metadata),
+				) &&
+				(await rejectFreePlanOverLimitVideo(
+					currentVideo,
+					currentUpload,
+					measuredMediaSeconds(payload.metadata),
+				)) === "rejected"
+			) {
+				return NextResponse.json({ success: true, status: "rejected" });
+			}
+			const processedSeconds = measuredMediaSeconds(payload.metadata);
+			if (
+				currentVideo &&
+				currentUpload &&
+				!isEditUpload &&
+				freePlanLimited &&
+				processedSeconds !== null
+			)
+				await recordFreePlanMeasure(
+					currentVideo.id,
+					`${currentVideo.ownerId}/${currentVideo.id}/result.mp4`,
+					processedSeconds,
+				).catch((error) =>
+					console.error(
+						"[media-server-webhook] Could not record the length of %s:",
+						currentVideo.id,
+						error,
+					),
+				);
 			const receipt = proof
 				? currentVideo && payload.metadata
 					? await createVerifiedRecordingReceipt(
@@ -241,18 +391,6 @@ export async function POST(request: NextRequest) {
 					},
 					{ status: 503 },
 				);
-			}
-			if (payload.metadata) {
-				const duration = getValidDuration(payload.metadata.duration);
-				await db()
-					.update(videos)
-					.set({
-						width: payload.metadata.width,
-						height: payload.metadata.height,
-						fps: payload.metadata.fps,
-						...(duration === undefined ? {} : { duration }),
-					})
-					.where(eq(videos.id, payload.videoId as Video.VideoId));
 			}
 
 			const transcribeOnView =
@@ -288,55 +426,70 @@ export async function POST(request: NextRequest) {
 						]
 					: []),
 			];
-			if (currentVideo && metadataUpdates.length > 0) {
-				await db()
-					.update(videos)
-					.set({
-						metadata: sql`JSON_SET(COALESCE(${videos.metadata}, JSON_OBJECT()), ${sql.join(metadataUpdates, sql`, `)})`,
-					})
-					.where(eq(videos.id, currentVideo.id));
-			}
+			const saved = await commitProgress(async (database) => {
+				if (payload.metadata) {
+					const duration = getValidDuration(payload.metadata.duration);
+					await database
+						.update(videos)
+						.set({
+							width: payload.metadata.width,
+							height: payload.metadata.height,
+							fps: payload.metadata.fps,
+							...(duration === undefined ? {} : { duration }),
+						})
+						.where(eq(videos.id, payload.videoId as Video.VideoId));
+				}
+				if (currentVideo && metadataUpdates.length > 0) {
+					await database
+						.update(videos)
+						.set({
+							metadata: sql`JSON_SET(COALESCE(${videos.metadata}, JSON_OBJECT()), ${sql.join(metadataUpdates, sql`, `)})`,
+						})
+						.where(eq(videos.id, currentVideo.id));
+				}
 
-			if (receipt) {
-				await db()
-					.update(videos)
-					.set({
-						source: { type: "desktopMP4" as const },
-						...(receipt
-							? {
-									metadata: sql`JSON_SET(COALESCE(${videos.metadata}, JSON_OBJECT()), '$.desktopRecordingUpload', JSON_OBJECT('version', ${receipt.version}, 'artifact', JSON_EXTRACT(${JSON.stringify(receipt.artifact)}, '$'), 'fileSize', ${receipt.fileSize}, 'duration', ${receipt.duration}, 'hasAudio', JSON_EXTRACT(${JSON.stringify(receipt.hasAudio)}, '$'), 'fullDecode', JSON_EXTRACT('true', '$'), 'requiredAudioVerified', JSON_EXTRACT(${JSON.stringify(receipt.requiredAudioVerified)}, '$'), 'objectIdentity', ${receipt.objectIdentity}))`,
-								}
-							: {}),
-					})
-					.where(eq(videos.id, payload.videoId as Video.VideoId));
-			}
+				if (receipt) {
+					await database
+						.update(videos)
+						.set({
+							source: { type: "desktopMP4" as const },
+							...(receipt
+								? {
+										metadata: sql`JSON_SET(COALESCE(${videos.metadata}, JSON_OBJECT()), '$.desktopRecordingUpload', JSON_OBJECT('version', ${receipt.version}, 'artifact', JSON_EXTRACT(${JSON.stringify(receipt.artifact)}, '$'), 'fileSize', ${receipt.fileSize}, 'duration', ${receipt.duration}, 'hasAudio', JSON_EXTRACT(${JSON.stringify(receipt.hasAudio)}, '$'), 'fullDecode', JSON_EXTRACT('true', '$'), 'requiredAudioVerified', JSON_EXTRACT(${JSON.stringify(receipt.requiredAudioVerified)}, '$'), 'objectIdentity', ${receipt.objectIdentity}))`,
+									}
+								: {}),
+						})
+						.where(eq(videos.id, payload.videoId as Video.VideoId));
+				}
 
-			if (isEditUpload) {
-				await db()
-					.update(videoUploads)
-					.set({
-						phase: "complete",
-						processingProgress: 100,
-						processingMessage: payload.message,
-						processingError: null,
-						updatedAt: new Date(),
-					})
-					.where(eq(videoUploads.videoId, payload.videoId as Video.VideoId));
-			} else {
-				await db()
-					.delete(videoUploads)
-					.where(
-						and(
-							eq(videoUploads.videoId, payload.videoId as Video.VideoId),
-							deferredSourceKey
-								? or(
-										isNull(videoUploads.rawFileKey),
-										ne(videoUploads.rawFileKey, deferredSourceKey),
-									)
-								: undefined,
-						),
-					);
-			}
+				if (isEditUpload) {
+					await database
+						.update(videoUploads)
+						.set({
+							phase: "complete",
+							processingProgress: 100,
+							processingMessage: payload.message,
+							processingError: null,
+							updatedAt: new Date(),
+						})
+						.where(eq(videoUploads.videoId, payload.videoId as Video.VideoId));
+				} else {
+					await database
+						.delete(videoUploads)
+						.where(
+							and(
+								eq(videoUploads.videoId, payload.videoId as Video.VideoId),
+								deferredSourceKey
+									? or(
+											isNull(videoUploads.rawFileKey),
+											ne(videoUploads.rawFileKey, deferredSourceKey),
+										)
+									: undefined,
+							),
+						);
+				}
+			});
+			if (!saved) return NextResponse.json({ success: true });
 			await invalidateGoogleDriveStorageQuotaCache(
 				currentVideo?.storageIntegrationId,
 			);
@@ -370,44 +523,51 @@ export async function POST(request: NextRequest) {
 			const processingError = isInputPolicyViolation
 				? `${MEDIA_INPUT_REJECTED_ERROR_PREFIX}: ${detail}`
 				: detail;
-			if (isRetryableWorkflowError && !isInputPolicyViolation) {
-				await db()
-					.update(videoUploads)
-					.set({
-						phase: "processing",
-						processingProgress: Math.round(payload.progress),
-						processingError,
-						processingMessage: "Retrying video processing...",
-						updatedAt: new Date(),
-					})
-					.where(eq(videoUploads.videoId, payload.videoId as Video.VideoId));
-			} else {
-				await db()
-					.update(videoUploads)
-					.set({
-						phase: "error",
-						processingError,
-						processingMessage: payload.message,
-						updatedAt: new Date(),
-					})
-					.where(eq(videoUploads.videoId, payload.videoId as Video.VideoId));
-			}
+			const saved = await commitProgress(async (database) => {
+				if (isRetryableWorkflowError && !isInputPolicyViolation) {
+					await database
+						.update(videoUploads)
+						.set({
+							phase: "processing",
+							processingProgress: Math.round(payload.progress),
+							processingError,
+							processingMessage: "Retrying video processing...",
+							updatedAt: new Date(),
+						})
+						.where(eq(videoUploads.videoId, payload.videoId as Video.VideoId));
+				} else {
+					await database
+						.update(videoUploads)
+						.set({
+							phase: "error",
+							processingError,
+							processingMessage: payload.message,
+							updatedAt: new Date(),
+						})
+						.where(eq(videoUploads.videoId, payload.videoId as Video.VideoId));
+				}
+			});
+			if (!saved) return NextResponse.json({ success: true });
 		} else {
-			await db()
-				.update(videoUploads)
-				.set({
-					phase: dbPhase,
-					processingProgress: Math.round(payload.progress),
-					processingMessage: payload.message,
-					processingError: null,
-					updatedAt: new Date(),
-				})
-				.where(eq(videoUploads.videoId, payload.videoId as Video.VideoId));
+			const saved = await commitProgress(async (database) => {
+				await database
+					.update(videoUploads)
+					.set({
+						phase: dbPhase,
+						processingProgress: Math.round(payload.progress),
+						processingMessage: payload.message,
+						processingError: null,
+						updatedAt: new Date(),
+					})
+					.where(eq(videoUploads.videoId, payload.videoId as Video.VideoId));
+			});
+			if (!saved) return NextResponse.json({ success: true });
 		}
 
+		if (signalToken !== null) await recordPolicyStrike();
 		if (dbPhase === "complete" || dbPhase === "error")
 			await signalLoomImportFinished(
-				request.nextUrl.searchParams.get("signal"),
+				signalToken,
 				payload.videoId,
 				payload.phase,
 			);

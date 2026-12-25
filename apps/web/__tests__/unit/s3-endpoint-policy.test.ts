@@ -61,6 +61,102 @@ describe("isPrivateAddress", () => {
 	])("allows %s", (address) => {
 		expect(isPrivateAddress(address)).toBe(false);
 	});
+
+	// The webhook ranges (documentation, 6to4, Teredo, discard, local NAT64)
+	// must not catch the public addresses storage providers answer with.
+	it.each([
+		"3.5.140.2",
+		"52.92.16.1",
+		"104.16.0.1",
+		"162.159.140.1",
+		"172.67.1.1",
+		"34.120.0.1",
+		"2001:200::1",
+		"2001:db9::1",
+		"2003::1",
+		"2600:9000::1",
+		"2606:4700::1111",
+		"2a06:98c1::1",
+		"2a00:1450::1",
+	])("still allows the public storage address %s", (address) => {
+		expect(isPrivateAddress(address)).toBe(false);
+	});
+
+	it.each([
+		"192.0.2.1",
+		"192.88.99.1",
+		"198.51.100.1",
+		"203.0.113.1",
+		"64:ff9b:1::a00:1",
+		"100::1",
+		"2001::1",
+		"2001:0:ffff::1",
+		"2001:db8::1",
+		"2002:a9fe:a9fe::1",
+	])("blocks the reserved address %s", (address) => {
+		expect(isPrivateAddress(address)).toBe(true);
+	});
+});
+
+describe("address ranges", () => {
+	it.each([
+		["0.0.0.0/8", "0.0.0.0", "0.255.255.255"],
+		["10.0.0.0/8", "10.0.0.0", "10.255.255.255"],
+		["100.64.0.0/10", "100.64.0.0", "100.127.255.255"],
+		["127.0.0.0/8", "127.0.0.0", "127.255.255.255"],
+		["169.254.0.0/16", "169.254.0.0", "169.254.255.255"],
+		["172.16.0.0/12", "172.16.0.0", "172.31.255.255"],
+		["192.0.0.0/24", "192.0.0.0", "192.0.0.255"],
+		["192.0.2.0/24", "192.0.2.0", "192.0.2.255"],
+		["192.88.99.0/24", "192.88.99.0", "192.88.99.255"],
+		["192.168.0.0/16", "192.168.0.0", "192.168.255.255"],
+		["198.18.0.0/15", "198.18.0.0", "198.19.255.255"],
+		["198.51.100.0/24", "198.51.100.0", "198.51.100.255"],
+		["203.0.113.0/24", "203.0.113.0", "203.0.113.255"],
+		["224.0.0.0/4", "224.0.0.0", "239.255.255.255"],
+		["240.0.0.0/4", "240.0.0.0", "255.255.255.255"],
+		["::/96", "::", "::ffff:ffff"],
+		["::ffff:0:0:0/96", "::ffff:0:0:0", "::ffff:0:ffff:ffff"],
+		["64:ff9b::/96", "64:ff9b::", "64:ff9b::ffff:ffff"],
+		["64:ff9b:1::/48", "64:ff9b:1::", "64:ff9b:1:ffff:ffff:ffff:ffff:ffff"],
+		["100::/64", "100::", "100:0:0:0:ffff:ffff:ffff:ffff"],
+		["100:0:0:1::/64", "100:0:0:1::", "100:0:0:1:ffff:ffff:ffff:ffff"],
+		["2001::/23", "2001::", "2001:1ff:ffff:ffff:ffff:ffff:ffff:ffff"],
+		["2001:db8::/32", "2001:db8::", "2001:db8:ffff:ffff:ffff:ffff:ffff:ffff"],
+		["2002::/16", "2002::", "2002:ffff:ffff:ffff:ffff:ffff:ffff:ffff"],
+		["3fff::/20", "3fff::", "3fff:fff:ffff:ffff:ffff:ffff:ffff:ffff"],
+		["5f00::/16", "5f00::", "5f00:ffff:ffff:ffff:ffff:ffff:ffff:ffff"],
+		["fc00::/7", "fc00::", "fdff:ffff:ffff:ffff:ffff:ffff:ffff:ffff"],
+		["fe80::/10", "fe80::", "febf:ffff:ffff:ffff:ffff:ffff:ffff:ffff"],
+		["fec0::/10", "fec0::", "feff:ffff:ffff:ffff:ffff:ffff:ffff:ffff"],
+		["ff00::/8", "ff00::", "ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff"],
+	])("covers %s from first to last address", (_range, first, last) => {
+		expect(isPrivateAddress(first)).toBe(true);
+		expect(isPrivateAddress(last)).toBe(true);
+	});
+
+	it.each([
+		"1.0.0.0",
+		"9.255.255.255",
+		"11.0.0.0",
+		"100.63.255.255",
+		"100.128.0.0",
+		"172.15.255.255",
+		"172.32.0.0",
+		"192.0.1.0",
+		"192.167.255.255",
+		"192.169.0.0",
+		"198.17.255.255",
+		"198.20.0.0",
+		"223.255.255.255",
+		"2001:200::",
+		"2001:db7:ffff::1",
+		"2003::",
+		"3ffe:ffff::1",
+		"3fff:1000::",
+	])("leaves the neighbour %s alone", (address) => {
+		expect(isPrivateAddress(address)).toBe(false);
+	});
 });
 
 describe("isBlockedS3Endpoint", () => {
@@ -88,6 +184,43 @@ describe("isBlockedS3Endpoint", () => {
 			isBlockedS3Endpoint(
 				"https://s3.example.com",
 				resolveTo(["52.216.1.1", "10.0.0.5"]),
+			),
+		).resolves.toBe(true);
+	});
+
+	// Main refused a name when any address in its answer was private. That
+	// stays true for those ranges. The ranges added for webhooks only drop
+	// their own addresses, so the public one is still used.
+	it.each([
+		["a 6to4 AAAA", ["52.216.1.1", "2002:a00:1::1"]],
+		["a Teredo AAAA", ["52.216.1.1", "2001:0:4136:e378::1"]],
+		["a local-use NAT64 AAAA", ["52.216.1.1", "64:ff9b:1::a00:1"]],
+		["a documentation address", ["203.0.113.9", "52.216.1.1"]],
+		["a discard prefix AAAA", ["2600:1f18::1", "100::1"]],
+	])("allows a public address next to %s", async (_label, addresses) => {
+		await expect(
+			isBlockedS3Endpoint("https://s3.example.com", resolveTo(addresses)),
+		).resolves.toBe(false);
+	});
+
+	it.each([
+		["loopback", ["52.216.1.1", "127.0.0.1"]],
+		["a private v4", ["52.216.1.1", "192.168.0.7"]],
+		["unique local v6", ["2600:1f18::1", "fd00::1"]],
+		["NAT64 of a private v4", ["52.216.1.1", "64:ff9b::a00:1"]],
+		["a mapped private v4", ["52.216.1.1", "::ffff:10.0.0.1"]],
+		["a reserved and a private address", ["2002:a00:1::1", "10.0.0.1"]],
+	])("still blocks a public address next to %s", async (_label, addresses) => {
+		await expect(
+			isBlockedS3Endpoint("https://s3.example.com", resolveTo(addresses)),
+		).resolves.toBe(true);
+	});
+
+	it("blocks a name whose only addresses are reserved", async () => {
+		await expect(
+			isBlockedS3Endpoint(
+				"https://s3.example.com",
+				resolveTo(["2002:a00:1::1", "192.0.2.1"]),
 			),
 		).resolves.toBe(true);
 	});

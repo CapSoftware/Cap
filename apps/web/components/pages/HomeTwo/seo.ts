@@ -3,9 +3,9 @@ import { PRICING } from "@/data/pricing";
 
 export const homepageSeo = {
 	url: "https://cap.so/",
-	title: "Cap — Free Screen Recorder & Open Source Loom Alternative",
+	title: "Free, open source screen recorder and Loom alternative | Cap",
 	description:
-		"Cap is the free, open source screen recorder for Mac, Windows, and Linux. Record, edit, take screenshots, and share videos with a link.",
+		"Record your screen on Mac, Windows or Linux with Cap, the free, open source screen recorder. Share a link the moment you stop, or edit and export in 4K.",
 } as const;
 
 export const homepageSchema = {
@@ -78,6 +78,8 @@ export const homepageSchema = {
 				"MP4 and GIF export",
 				"Screenshot capture with annotation tools",
 				"AI titles, summaries, chapters, and transcripts",
+				"Cap Notes: AI meeting notes with no bot in the call",
+				"Live meeting transcripts with speaker labels",
 				"Timestamped comments, reactions, and viewer analytics",
 				"Password protected links and custom domains",
 				"Google Drive and S3 storage integrations",

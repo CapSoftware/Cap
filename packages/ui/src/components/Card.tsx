@@ -9,7 +9,7 @@ const Card = forwardRef<
 		ref={ref}
 		className={classNames(
 			!noStyle &&
-				"border p-5 bg-gray-1 rounded-2xl border-gray-3 text-card-foreground",
+				"border p-5 bg-gray-1 rounded-xl border-gray-3 shadow-[0_1px_2px_rgba(0,0,0,0.04)] text-card-foreground",
 			className,
 		)}
 		{...props}
@@ -56,16 +56,4 @@ const CardDescription = forwardRef<
 ));
 CardDescription.displayName = "CardDescription";
 
-const CardFooter = forwardRef<
-	HTMLDivElement,
-	React.HTMLAttributes<HTMLDivElement>
->(({ className, ...props }, ref) => (
-	<div
-		ref={ref}
-		className={classNames("flex items-center p-6 pt-0", className)}
-		{...props}
-	/>
-));
-CardFooter.displayName = "CardFooter";
-
-export { Card, CardDescription, CardFooter, CardHeader, CardTitle };
+export { Card, CardDescription, CardHeader, CardTitle };

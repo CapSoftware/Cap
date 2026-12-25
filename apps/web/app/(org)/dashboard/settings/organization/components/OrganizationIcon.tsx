@@ -1,14 +1,15 @@
 "use client";
 
-import { CardDescription, Label } from "@cap/ui";
 import type { Organisation } from "@cap/web-domain";
 import { Effect, Option } from "effect";
 import { useRouter } from "next/navigation";
 import { useId } from "react";
 import { toast } from "sonner";
 import { FileInput } from "@/components/FileInput";
+import { getClientErrorMessage } from "@/lib/client-error-message";
 import { useEffectMutation, useRpcClient } from "@/lib/EffectRuntime";
 import { useDashboardContext } from "../../../Contexts";
+import { SettingsRow } from "../_components/settings-ui";
 
 export const OrganizationIcon = () => {
 	const router = useRouter();
@@ -43,9 +44,7 @@ export const OrganizationIcon = () => {
 			router.refresh();
 		},
 		onError: (error) => {
-			toast.error(
-				error instanceof Error ? error.message : "Failed to upload icon",
-			);
+			toast.error(getClientErrorMessage(error, "Failed to upload icon"));
 		},
 	});
 
@@ -61,38 +60,35 @@ export const OrganizationIcon = () => {
 		},
 		onError: (error) => {
 			console.error("Error removing organization icon:", error);
-			toast.error(
-				error instanceof Error ? error.message : "Failed to remove icon",
-			);
+			toast.error(getClientErrorMessage(error, "Failed to remove icon"));
 		},
 	});
 
 	return (
-		<div className="flex-1 space-y-4">
-			<div className="space-y-1">
-				<Label htmlFor="icon">Organization Icon</Label>
-				<CardDescription className="w-full">
-					Upload a custom logo or icon for your organization.
-				</CardDescription>
-			</div>
-			<FileInput
-				height={44}
-				previewIconSize={20}
-				id={iconInputId}
-				name="icon"
-				onChange={(file) => {
-					if (!file || !organizationId) return;
-					uploadIcon.mutate({ organizationId, file });
-				}}
-				disabled={uploadIcon.isPending}
-				isLoading={uploadIcon.isPending}
-				initialPreviewUrl={existingIconUrl}
-				onRemove={() => {
-					if (!organizationId) return;
-					removeIcon.mutate(organizationId);
-				}}
-				maxFileSizeBytes={1 * 1024 * 1024} // 1MB
-			/>
-		</div>
+		<SettingsRow
+			title={<label htmlFor={iconInputId}>Organization icon</label>}
+			description="Upload a custom logo or icon for your organization."
+			control={
+				<FileInput
+					className="w-full sm:w-60"
+					height={36}
+					previewIconSize={20}
+					id={iconInputId}
+					name="icon"
+					onChange={(file) => {
+						if (!file || !organizationId) return;
+						uploadIcon.mutate({ organizationId, file });
+					}}
+					disabled={uploadIcon.isPending}
+					isLoading={uploadIcon.isPending}
+					initialPreviewUrl={existingIconUrl}
+					onRemove={() => {
+						if (!organizationId) return;
+						removeIcon.mutate(organizationId);
+					}}
+					maxFileSizeBytes={1 * 1024 * 1024}
+				/>
+			}
+		/>
 	);
 };

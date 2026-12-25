@@ -194,7 +194,6 @@ type EmbedVideoProps = ComponentProps<typeof EmbedVideo>;
 const createProps = (
 	source: EmbedVideoProps["data"]["source"],
 ): EmbedVideoProps => ({
-	comments: [],
 	branding: { type: "cap" },
 	data: {
 		id: "video-id" as EmbedVideoProps["data"]["id"],

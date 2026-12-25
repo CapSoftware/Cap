@@ -44,6 +44,14 @@ Additionally, `unused_must_use = "deny"` applies to all Rust code: every `Result
 - a11y rules are enforced everywhere (`apps/web`, `packages/ui`, etc.).
 - CSS overrides: `noUnknownAtRules`, `noUnknownTypeSelector`, `noDescendingSpecificity` are off for `**/*.css`.
 
+### Tests: wait on signals, not time
+`scripts/test-lint` runs Oxlint with the `@interfere/landmines` testing rules over every test file in `apps/`, `packages/` and `scripts/` (`bun run lint:tests`, a CI gate). Write the honest form the first time:
+- **No fixed sleeps** (`await new Promise((r) => setTimeout(r, n))`, `Bun.sleep`). Await the operation, a promise its handler resolves, or move time with fake timers.
+- **No polling spies or request recorders** with `expect.poll` / `vi.waitFor`. Resolve a `Promise.withResolvers()` deferred from the callback and await it.
+- **No retries or raised per-test timeouts.** A test that passes on rerun is a flake to fix.
+- **No test doubles** in `apps/media-server`, `apps/render-farm`, `apps/discord-bot`, `apps/status`, `packages/*` and `scripts/*`: no `spyOn(...).mockReturnValue`, `vi.mock`, or replaced `fetch`. Use the real implementation and a real local server. `apps/web` and `apps/chrome-extension` are exempt until they have a real database and browser harness.
+- Existing violations are frozen per file in `scripts/test-lint/oxlintrc.json` (sleeps, polls, timeouts) and `scripts/test-lint/test-doubles-allow.json` (doubles). Counts only go down: when you fix one, lower the entry (delete it at 0). Never raise a count or add an entry.
+
 ### TypeScript — strictness
 - Avoid `any`. Use `unknown` + narrowing, or existing shared types from `@cap/utils`, `@cap/web-domain`, generated bindings, etc.
 - Do not introduce `@ts-expect-error` / `@ts-ignore` without a concrete reason. Prefer fixing the type.
@@ -81,6 +89,13 @@ Additionally, `unused_must_use = "deny"` applies to all Rust code: every `Result
 - Conventional style: `feat:`, `fix:`, `chore:`, `improve:`, `refactor:`, `docs:` (e.g., `fix: hide watermark for pro users`).
 - Never add `Co-authored-by` or other attribution trailers (Cursor, Cursor Agent, or anyone else). Commit as the user only.
 - PRs: clear description, linked issues, screenshots/GIFs for UI, env/migration notes. Keep scope tight and update docs when behavior changes.
+
+### Following a PR through review
+
+- When asked to open a PR, open it **ready for review** once the code and focused local checks are ready. Drafts defer full engine, recording and performance checks. Reserve them for unfinished work, a known unsafe change or an explicit request. State what will unblock a draft and who owns it. Respect existing holds and other authors' drafts.
+- Start CI, independent review and the relevant platform checks together. For desktop changes, use `scripts/proof/impact.py` to plan the tests. Check what actually ran. A skipped test gives no evidence. Run hardware tests early when the change depends on a device.
+- Own follow-up. Fix actionable failures, push related fixes together and verify the new commit. Use the host's PR watch for waits. Resume on failures, feedback or completion. If progress stops for 15 minutes with nothing running, take the next action or report the specific blocker, owner and next step.
+- Opening a PR grants no merge permission. Before an authorized merge, check the current commit, applicable CI, outstanding feedback, approvals, evidence and release holds. A review score, a comment or admin privileges cannot replace a required GitHub approval. Merge only the verified commit and confirm the result on the base branch.
 
 ## Agent‑Specific Practices
 - Do not start extra servers; use `bun run dev:web` or `bun run dev:desktop` as needed.

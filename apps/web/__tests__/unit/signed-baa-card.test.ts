@@ -38,8 +38,15 @@ vi.mock("next/navigation", () => ({
 
 vi.mock("@/app/(org)/dashboard/Contexts", () => ({
 	useDashboardContext: () => ({
-		activeOrganization: { organization: { id: mocks.organizationId } },
-		user: { name: "Jane", lastName: "Smith", email: "jane@example.com" },
+		activeOrganization: {
+			organization: { id: mocks.organizationId, ownerId: "owner" },
+		},
+		user: {
+			id: "owner",
+			name: "Jane",
+			lastName: "Smith",
+			email: "jane@example.com",
+		},
 	}),
 }));
 
@@ -54,7 +61,7 @@ vi.mock("sonner", () => ({
 	toast: { success: mocks.success, error: mocks.error },
 }));
 
-vi.mock("@fortawesome/react-fontawesome", () => ({
+vi.mock("@/components/FontAwesomeIcon", () => ({
 	FontAwesomeIcon: () => null,
 }));
 
@@ -251,7 +258,7 @@ describe("Signed BAA payment and signing", () => {
 		vi.mocked(getSignedBaaStatus).mockResolvedValue(paidStatus);
 		await act(async () => confirmation.resolve(paidStatus));
 		await waitFor(() => {
-			expect(container.textContent).toContain("Paid — awaiting signature");
+			expect(container.textContent).toContain("Paid, awaiting signature");
 			expect(container.querySelector('[role="dialog"]')).not.toBeNull();
 		});
 
@@ -327,6 +334,23 @@ describe("Signed BAA payment and signing", () => {
 		expect(purchaseSignedBaa).not.toHaveBeenCalled();
 	});
 
+	it("keeps a redacted confirmation failure out of the payment alert", async () => {
+		redirect();
+		vi.mocked(confirmSignedBaaPayment).mockRejectedValueOnce(
+			Object.assign(new Error("Internal details"), { digest: "123456" }),
+		);
+		await render();
+		await waitFor(() => {
+			expect(container.querySelector('[role="alert"]')?.textContent).toBe(
+				"Your BAA payment could not be confirmed.",
+			);
+		});
+		expect(container.textContent).toContain("Do not pay again");
+		expect(button("Retry payment confirmation")?.disabled).toBe(false);
+		expect(button("Get Signed BAA")).toBeUndefined();
+		expect(purchaseSignedBaa).not.toHaveBeenCalled();
+	});
+
 	it("does not overwrite verified payment with an earlier in-flight status lookup", async () => {
 		redirect();
 		const oldStatus = deferred<SignedBaaStatus>();
@@ -349,7 +373,7 @@ describe("Signed BAA payment and signing", () => {
 		await render();
 
 		expect(container.textContent).toContain("confirmation link is incomplete");
-		expect(container.textContent).not.toContain("Paid — awaiting signature");
+		expect(container.textContent).not.toContain("Paid, awaiting signature");
 		expect(container.querySelector('[role="dialog"]')).toBeNull();
 		expect(button("Get Signed BAA")).toBeUndefined();
 		expect(confirmSignedBaaPayment).not.toHaveBeenCalled();
@@ -434,7 +458,7 @@ describe("Signed BAA payment and signing", () => {
 		await click("Sign & pay $99/mo");
 		await waitFor(() => expect(button("Sign BAA")).toBeDefined());
 
-		expect(container.textContent).toContain("Paid — awaiting signature");
+		expect(container.textContent).toContain("Paid, awaiting signature");
 		expect(button("Sign & pay $99/mo")).toBeUndefined();
 		expect(button("Sign BAA")?.disabled).toBe(true);
 		expect(mocks.error).toHaveBeenCalledWith(
@@ -522,7 +546,7 @@ describe("Signed BAA payment and signing", () => {
 		expect(queryClient.getQueryData(["signed-baa", "org-2"])).toEqual(
 			createStatus(),
 		);
-		expect(container.textContent).not.toContain("Paid — awaiting signature");
+		expect(container.textContent).not.toContain("Paid, awaiting signature");
 		expect(container.querySelector('[role="dialog"]')).toBeNull();
 		expect(confirmSignedBaaPayment).toHaveBeenNthCalledWith(
 			2,

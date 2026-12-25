@@ -264,6 +264,19 @@ export const developerCapabilities = (
 		confirmation: "user",
 		sideEffect: "destructive",
 	}),
+	uploadVideos: scopedAction(scopes, "developer:write", {
+		confirmation: "user",
+		sideEffect: "paid",
+	}),
+	transcribe: scopedAction(scopes, "developer:write", {
+		confirmation: "user",
+		sideEffect: "paid",
+		asynchronous: true,
+	}),
+	deleteTranscripts: scopedAction(scopes, "developer:write", {
+		confirmation: "user",
+		sideEffect: "destructive",
+	}),
 });
 
 export const normalizeOrganization = (
@@ -304,7 +317,7 @@ export const normalizeOrganization = (
 			status: row.ownerSubscriptionStatus,
 			plan:
 				row.ownerThirdPartySubscriptionId !== null ||
-				["active", "trialing", "complete", "paid"].includes(
+				["active", "trialing", "complete", "paid", "past_due"].includes(
 					row.ownerSubscriptionStatus ?? "",
 				)
 					? "pro"
