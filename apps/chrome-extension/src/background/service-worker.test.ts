@@ -104,6 +104,7 @@ beforeEach(async () => {
 		set: sessionSet,
 	};
 	tabsApi = {
+		get: vi.fn(),
 		update: vi.fn((tabId, properties, callback) => {
 			callback({ id: tabId, windowId: 1, ...properties });
 			tabOpened.resolve();
@@ -890,6 +891,100 @@ const pollStatus = () =>
 			resolve,
 		);
 	});
+
+describe("upload destination ownership", () => {
+	const uploadUrl = "chrome-extension://test/uploading.html?videoId=video";
+	const uploading: RecordingStatus = {
+		...liveStatus,
+		phase: "uploading",
+		videoId: "video" as VideoId,
+	};
+	const completed: RecordingStatus = {
+		phase: "completed",
+		videoId: "video" as VideoId,
+		shareUrl: "https://cap.so/s/video",
+	};
+	let tab: { id: number; url: string; pendingUrl?: string } | null;
+
+	const stop = () =>
+		new Promise<ServiceWorkerResponse>((resolve) => {
+			onMessage(
+				{ target: "service-worker", type: "stop-recording" },
+				{},
+				resolve,
+			);
+		});
+	const complete = () =>
+		new Promise((resolve) => {
+			onMessage(
+				{
+					target: "recording-status",
+					type: "recording-status-changed",
+					status: completed,
+				},
+				{},
+				resolve,
+			);
+		});
+
+	beforeEach(() => {
+		tab = { id: 42, url: uploadUrl };
+		tabsApi.get.mockImplementation((_id, callback) => callback(tab));
+		offscreenPresent = true;
+		sendRuntimeMessage.mockImplementation((_message, callback) =>
+			callback({ ok: true, status: uploading }),
+		);
+		stored["cap-extension-upload-progress-tab"] = {
+			tabId: 42,
+			videoId: "video",
+		};
+	});
+
+	it.each(["persisted", "in memory"])(
+		"does not redirect a navigated tab with its id %s",
+		async (state) => {
+			if (state === "in memory") {
+				delete stored["cap-extension-upload-progress-tab"];
+				await Promise.all([tabOpened.promise, stop()]);
+				delete stored["cap-extension-upload-progress-tab"];
+			}
+			if (!tab) throw new Error("Missing upload tab");
+			tab.url = "https://example.com/work";
+
+			await complete();
+
+			expect(tabsApi.get).toHaveBeenCalled();
+			expect(tabsApi.update).not.toHaveBeenCalled();
+		},
+	);
+
+	it("does not replace a pending navigation on completion", async () => {
+		if (!tab) throw new Error("Missing upload tab");
+		tab.pendingUrl = "https://example.com/work";
+		await complete();
+		expect(tabsApi.update).not.toHaveBeenCalled();
+	});
+
+	it("does not redirect another recording's upload page", async () => {
+		if (!tab) throw new Error("Missing upload tab");
+		tab.url = "chrome-extension://test/uploading.html?videoId=other-video";
+		await complete();
+		expect(tabsApi.update).not.toHaveBeenCalled();
+	});
+
+	it("opens a separate upload page for the next recording", async () => {
+		stored["cap-extension-upload-progress-tab"] = {
+			tabId: 42,
+			videoId: "previous-video",
+		};
+		await Promise.all([tabOpened.promise, stop()]);
+		expect(tabsApi.create).toHaveBeenCalledWith(
+			{ url: uploadUrl, active: true },
+			expect.any(Function),
+		);
+		expect(tabsApi.update).not.toHaveBeenCalled();
+	});
+});
 
 describe("recording status synchronization", () => {
 	it("opens recovery for a late save without hiding the overlay again", async () => {
