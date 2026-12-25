@@ -235,7 +235,7 @@ export async function setSpaceMembers(
 				access.organizationId,
 				access.organizationOwnerId,
 				[...submittedUserIds, access.createdById],
-				{ executor: tx, forUpdate: true },
+				{ executor: tx, forShare: true },
 			),
 		);
 		if (submittedUserIds.some((userId) => !allowedMemberIds.has(userId))) {

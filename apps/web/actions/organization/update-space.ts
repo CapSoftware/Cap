@@ -128,7 +128,7 @@ export async function updateSpace(formData: FormData) {
 			access.organizationId,
 			access.organizationOwnerId,
 			[...members, space.createdById],
-			{ executor: tx, forUpdate: true },
+			{ executor: tx, forShare: true },
 		);
 		const existingMembers = await tx
 			.select({ userId: spaceMembers.userId, role: spaceMembers.role })

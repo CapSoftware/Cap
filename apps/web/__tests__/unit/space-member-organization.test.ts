@@ -357,7 +357,7 @@ describe("updating a space's members", () => {
 
 		expect(result).toEqual({ success: true });
 		expect(organizationLockCalls).toEqual([
-			{ executor: "tx", table: "organization_members", lock: "update" },
+			{ executor: "tx", table: "organization_members", lock: "share" },
 		]);
 		expect(spaceMemberWrites).toEqual([
 			{ executor: "tx", operation: "delete" },
@@ -393,7 +393,7 @@ describe("setting space members from the space page", () => {
 
 		expect(result).toEqual({ success: true, count: 1 });
 		expect(organizationLockCalls).toEqual([
-			{ executor: "tx", table: "organization_members", lock: "update" },
+			{ executor: "tx", table: "organization_members", lock: "share" },
 		]);
 		expect(spaceMemberWrites).toEqual([
 			{ executor: "tx", operation: "delete" },

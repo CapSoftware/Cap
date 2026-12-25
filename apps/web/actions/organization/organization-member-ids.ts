@@ -9,7 +9,7 @@ type OrganizationMemberExecutor =
 
 type OrganizationMemberFilterOptions = {
 	executor?: OrganizationMemberExecutor;
-	forUpdate?: boolean;
+	forShare?: boolean;
 };
 
 export async function filterUsersInOrganization(
@@ -34,7 +34,7 @@ export async function filterUsersInOrganization(
 				),
 			),
 		);
-	const rows = await (options?.forUpdate ? query.for("update") : query);
+	const rows = await (options?.forShare ? query.for("share") : query);
 	const allowedUserIds = new Set([
 		organizationOwnerId,
 		...rows.map((row) => row.userId),
