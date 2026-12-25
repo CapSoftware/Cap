@@ -216,23 +216,12 @@ pub const PRO_ROW_LINES: usize = 2;
 pub fn render_pro_row(palette: &Palette, row: ProRow, place: RowPlace) -> AnyElement {
     let palette = *palette;
     let (line, label, sign_in) = pro_row_copy(row);
-    let button = div()
-        .id("notes-pro-button")
-        .role(gpui::Role::Button)
+    let button = style::ink_pill(&palette, "notes-pro-button")
         .aria_label(label)
         .flex_shrink_0()
-        .h(px(26.))
-        .px(px(10.))
-        .flex()
-        .items_center()
-        .rounded_full()
-        .border_1()
-        .border_color(palette.track)
+        .h(px(28.))
+        .px(px(12.))
         .text_size(px(12.5))
-        .font_weight(FontWeight::MEDIUM)
-        .text_color(palette.text)
-        .cursor_pointer()
-        .hover(move |s| s.bg(palette.hover))
         .child(label)
         .on_click(move |_, _, cx| {
             if sign_in {
@@ -251,7 +240,7 @@ pub fn render_pro_row(palette: &Palette, row: ProRow, place: RowPlace) -> AnyEle
         .min_w_0()
         .text_size(px(12.5))
         .line_height(px(PRO_ROW_LINE))
-        .text_color(palette.muted)
+        .text_color(palette.text)
         .child(gpui::Text::new("notes-pro-line".into(), line));
     match place {
         RowPlace::Sidebar => div()
@@ -320,7 +309,7 @@ pub fn card_title(kind: CardKind, people: Option<String>) -> String {
     match kind {
         CardKind::Spent => tr::cap_ai::card::spent_title().into(),
         CardKind::Unavailable => tr::cap_ai::card::unavailable_title().into(),
-        _ => match people {
+        _ => match people.filter(|_| !crate::streaming_mode::enabled()) {
             Some(names) => tr::cap_ai::card::title_people(names),
             None => tr::cap_ai::card::title().into(),
         },
@@ -376,16 +365,22 @@ pub fn render_card(
         )
         .when(kind != CardKind::Unavailable, |el| {
             el.child(
-                style::icon_button(&palette, "cap-ai-card-not-now", "icons/x.svg", 28.)
-                    .flex_shrink_0()
-                    .tooltip(|_, cx| {
-                        crate::ui::Tooltip::new(
-                            &crate::theme::Theme::new(crate::theme::Appearance::Dark),
-                            tr::cap_ai::card::not_now(),
-                        )
-                        .view(cx)
-                    })
-                    .on_click(not_now),
+                style::icon_button(
+                    &palette,
+                    "cap-ai-card-not-now",
+                    "icons/x.svg",
+                    28.,
+                    tr::cap_ai::card::not_now(),
+                )
+                .flex_shrink_0()
+                .tooltip(|_, cx| {
+                    crate::ui::Tooltip::new(
+                        &crate::theme::Theme::new(crate::theme::Appearance::Dark),
+                        tr::cap_ai::card::not_now(),
+                    )
+                    .view(cx)
+                })
+                .on_click(not_now),
             )
         });
     let actions = offer.action.map(|action| {
@@ -462,6 +457,7 @@ pub fn dock_line(
                     el.child(
                         div()
                             .id("cap-ai-dock-action")
+                            .debug_selector(|| "cap-ai-dock-action".into())
                             .h(px(22.))
                             .px(px(9.))
                             .flex()

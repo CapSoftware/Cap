@@ -76,6 +76,22 @@ fn tap_functions() -> Option<(CreateTap, DestroyTap)> {
     })
 }
 
+/// Whether a process other than this one (or a screen reader, which the tap
+/// leaves out) is playing audio right now, as Core Audio tracks each
+/// process's output. `None` when it can't say.
+pub fn others_playing() -> Option<bool> {
+    let me = unsafe { libc::getpid() };
+    let processes = System::processes().ok()?;
+    // A screen reader the tap leaves out is not something it should hear.
+    Some(processes.iter().any(|process| {
+        process.pid().is_ok_and(|pid| pid != me)
+            && process.is_running_output().unwrap_or(false)
+            && !process
+                .bundle_id()
+                .is_ok_and(|id| READER_BUNDLES.contains(&id.to_string().as_str()))
+    }))
+}
+
 pub fn system_tap_supported() -> bool {
     tap_functions().is_some()
         && ns::ProcessInfo::current().is_os_at_least_version(ns::OsVersion {
@@ -83,6 +99,56 @@ pub fn system_tap_supported() -> bool {
             minor: 2,
             patch: 0,
         })
+}
+
+/// Screen readers whose speech never belongs in a meeting's computer audio.
+/// VoiceOver plays its speech from its own process.
+const READER_BUNDLES: &[&str] = &["com.apple.VoiceOver"];
+
+/// The audio process objects of the screen readers running now, sorted.
+fn reader_processes() -> Vec<u32> {
+    let Ok(processes) = Process::list() else {
+        return Vec::new();
+    };
+    let mut readers: Vec<u32> = processes
+        .iter()
+        .filter(|process| {
+            process
+                .bundle_id()
+                .is_ok_and(|id| READER_BUNDLES.contains(&id.to_string().as_str()))
+        })
+        .map(|process| process.0.0)
+        .collect();
+    readers.sort_unstable();
+    readers
+}
+
+/// Looks at the audio process list once, so the look a meeting's tap makes
+/// before it starts is quick (the first look in a process takes ~25 ms, the
+/// next ~1 ms). Call it off the main thread.
+pub fn warm_screen_reader_lookup() {
+    let _ = reader_processes();
+}
+
+/// The processes a tap leaves out: Cap itself (when asked) and any running
+/// screen reader.
+fn exclusion(own: Option<u32>, readers: &[u32]) -> arc::R<ns::Array<ns::Number>> {
+    let numbers: Vec<arc::R<ns::Number>> = own
+        .into_iter()
+        .chain(readers.iter().copied())
+        .map(ns::Number::with_u32)
+        .collect();
+    if numbers.is_empty() {
+        return ns::Array::new();
+    }
+    let numbers: Vec<&ns::Number> = numbers.iter().map(|number| number.as_ref()).collect();
+    ns::Array::from_slice(&numbers)
+}
+
+/// Test builds only: `CAP_GPUI_TEST_READER_EXCLUDE_FAIL` makes every attempt
+/// to leave a screen reader out fail, to prove the fallback.
+fn reader_exclusion_refused_for_test() -> bool {
+    cfg!(debug_assertions) && std::env::var_os("CAP_GPUI_TEST_READER_EXCLUDE_FAIL").is_some()
 }
 
 struct Ring {
@@ -282,25 +348,49 @@ struct Session {
     tap: Obj,
     destroy_tap: DestroyTap,
     sample_rate: u32,
+    skip: usize,
+}
+
+fn rescale_frame_offset(sample_rate: &mut u32, frame_offset: &mut u64, next_rate: u32) {
+    if next_rate != *sample_rate {
+        *frame_offset = *frame_offset * u64::from(next_rate) / u64::from((*sample_rate).max(1));
+        *sample_rate = next_rate;
+    }
 }
 
 impl Session {
-    fn start(context: &mut IoContext, exclude_own_audio: bool) -> Result<Self, TapError> {
+    fn start(
+        context: &mut IoContext,
+        exclude_own_audio: bool,
+        readers: &[u32],
+    ) -> Result<Self, TapError> {
+        let mut session = Self::build(context, exclude_own_audio, readers)?;
+        session.run(context)?;
+        Ok(session)
+    }
+
+    /// Everything but starting the device: the tap, its aggregate and the
+    /// IO proc. Nothing is delivered until [`Session::run`].
+    fn build(
+        context: &mut IoContext,
+        exclude_own_audio: bool,
+        readers: &[u32],
+    ) -> Result<Self, TapError> {
         let _pool = cidre::objc::AutoreleasePoolPage::push();
         let (create_tap, destroy_tap) = tap_functions().ok_or(TapError::Unsupported)?;
+        if !readers.is_empty() && reader_exclusion_refused_for_test() {
+            return Err(TapError::Os(1));
+        }
 
-        let excluded = if exclude_own_audio {
+        let own = if exclude_own_audio {
             Process::with_pid(unsafe { libc::getpid() })
                 .ok()
                 .filter(|process| process.0 != Obj::UNKNOWN)
-                .map(|process| ns::Number::with_u32(process.0.0))
+                .map(|process| process.0.0)
         } else {
             None
         };
-        let excluded = match &excluded {
-            Some(number) => ns::Array::from_slice(&[number.as_ref()]),
-            None => ns::Array::new(),
-        };
+        let excluded = exclusion(own, readers);
 
         // The `initMonoGlobalTapButExcludeProcesses:` convenience initializer
         // returns an over-retained object on macOS 27 (measured: retain count
@@ -311,7 +401,8 @@ impl Session {
         description.set_mixdown(true);
         description.set_mono(true);
         description.set_private(true);
-        description.set_name(Some(ns::str!(c"Cap meeting audio")));
+        let name = ns::String::with_str(crate::CAPTURE_DEVICE_NAME);
+        description.set_name(Some(&*name));
 
         let mut tap = Obj::UNKNOWN;
         unsafe { create_tap(&description, &mut tap) }.result()?;
@@ -366,7 +457,7 @@ impl Session {
                 cf::Boolean::value_true().as_type_ref(),
                 cf::Boolean::value_false(),
                 cf::Boolean::value_true(),
-                cf::str!(c"Cap meeting audio"),
+                &cf::String::from_str(crate::CAPTURE_DEVICE_NAME),
                 &output_uid,
                 &cf::Uuid::new().to_cf_string(),
                 &cf::ArrayOf::from_slice(&[sub_device.as_ref()]),
@@ -396,27 +487,65 @@ impl Session {
                 0
             }
         };
-        context.skip.store(skip, Ordering::Relaxed);
         let proc_id = aggregate.create_io_proc_id(io_proc, Some(context))?;
-        let started = match ca::device_start(Device(Obj(aggregate_id)), Some(proc_id)) {
-            Ok(started) => started,
-            Err(error) => {
-                unsafe { AudioDeviceDestroyIOProcID(aggregate_id, proc_id as *const c_void) };
-                return Err(error.into());
-            }
-        };
 
         std::mem::forget(tap_guard);
         Ok(Self {
-            started: Some(started),
+            started: None,
             aggregate: Some(aggregate),
             aggregate_id,
             proc_id,
             tap,
             destroy_tap,
             sample_rate: format.sample_rate.round() as u32,
+            skip,
         })
     }
+
+    /// Starts delivering. A session dropped before it runs cleans up all the
+    /// same.
+    fn run(&mut self, context: &IoContext) -> Result<(), TapError> {
+        // Apply the new skip count only after any prior active session has
+        // stopped so a failed hot-swap cannot corrupt a running IO proc.
+        context.skip.store(self.skip, Ordering::Release);
+        let started = ca::device_start(Device(Obj(self.aggregate_id)), Some(self.proc_id))?;
+        self.started = Some(started);
+        Ok(())
+    }
+}
+
+/// Starts the tap leaving running screen readers out. If that is refused,
+/// starts it at once as before, with the readers' speech in it.
+fn start_session(
+    context: &mut IoContext,
+    exclude_own_audio: bool,
+    readers: &[u32],
+) -> Result<Session, TapError> {
+    if readers.is_empty() {
+        return Session::start(context, exclude_own_audio, &[]);
+    }
+    match Session::start(context, exclude_own_audio, readers) {
+        Ok(session) => {
+            tracing::info!("a screen reader is running; its speech is left out of computer audio");
+            Ok(session)
+        }
+        Err(error) => {
+            tracing::warn!(%error, "could not leave the screen reader's speech out of computer audio; recording as before");
+            Session::start(context, exclude_own_audio, &[])
+        }
+    }
+}
+
+extern "C-unwind" fn on_processes_changed(
+    _obj: Obj,
+    _count: u32,
+    _addresses: *const PropAddr,
+    signal: *mut flume::Sender<()>,
+) -> os::Status {
+    if let Some(tx) = unsafe { signal.as_ref() } {
+        let _ = tx.try_send(());
+    }
+    os::Status::NO_ERR
 }
 
 impl Drop for Session {
@@ -425,9 +554,13 @@ impl Drop for Session {
         // the stop worked, and when coreaudiod has just restarted it can't,
         // which would take the whole capture thread down with it.
         if let Some(started) = self.started.take() {
-            let status = unsafe { AudioDeviceStop(self.aggregate_id, self.proc_id as *const c_void) };
+            let status =
+                unsafe { AudioDeviceStop(self.aggregate_id, self.proc_id as *const c_void) };
             if status != 0 {
-                tracing::warn!(status, "system audio device did not stop cleanly (audio service restarted?)");
+                tracing::warn!(
+                    status,
+                    "system audio device did not stop cleanly (audio service restarted?)"
+                );
             }
             std::mem::forget(started);
         }
@@ -533,7 +666,8 @@ impl SystemAudioTap {
                         counters: counters.clone(),
                         skip: AtomicUsize::new(0),
                     });
-                    let started = Session::start(&mut context, exclude_own_audio);
+                    let mut readers = reader_processes();
+                    let started = start_session(&mut context, exclude_own_audio, &readers);
                     built.store(true, Ordering::Release);
                     let mut session = match started {
                         Ok(session) => {
@@ -563,6 +697,14 @@ impl SystemAudioTap {
                     let restarted = PropSelector(u32::from_be_bytes(*b"srst")).global_addr();
                     let restart_listening = System::OBJ
                         .add_prop_listener(&restarted, on_output_changed, signal)
+                        .is_ok();
+                    // A screen reader starting or quitting changes the audio
+                    // process list; the tap's exclusions follow it.
+                    let (processes_tx, processes_rx) = flume::bounded::<()>(1);
+                    let processes_signal = Box::into_raw(Box::new(processes_tx));
+                    let processes = PropSelector::HW_PROCESS_OBJ_LIST.global_addr();
+                    let processes_listening = System::OBJ
+                        .add_prop_listener(&processes, on_processes_changed, processes_signal)
                         .is_ok();
 
                     let mut samples = Vec::with_capacity(RING_FRAMES);
@@ -597,27 +739,134 @@ impl SystemAudioTap {
                             }
                         };
 
+                    let mut drain_ring =
+                        |sample_rate: u32,
+                         frame_offset: &mut u64,
+                         last_data: &mut Instant,
+                         sink: &mut dyn FnMut(TapChunk<'_>),
+                         emit_silence: &mut dyn FnMut(
+                            u64,
+                            u32,
+                            &mut u64,
+                            &mut dyn FnMut(TapChunk<'_>),
+                        )|
+                         -> bool {
+                            samples.clear();
+                            ring.drain_into(&mut samples);
+                            let dropped = ring.dropped.swap(0, Ordering::Relaxed);
+                            counters.dropped.fetch_add(dropped, Ordering::Relaxed);
+                            if samples.is_empty() {
+                                return false;
+                            }
+                            if dropped > 0 {
+                                emit_silence(dropped, sample_rate, frame_offset, sink);
+                            }
+                            sink(TapChunk {
+                                samples: &samples,
+                                sample_rate,
+                                frame_offset: *frame_offset,
+                                synthetic: false,
+                            });
+                            *frame_offset += samples.len() as u64;
+                            counters
+                                .frames
+                                .fetch_add(samples.len() as u64, Ordering::Relaxed);
+                            *last_data = Instant::now();
+                            true
+                        };
+
                     while !stop.load(Ordering::Acquire) {
                         if changed_rx.try_recv().is_ok()
                             || counters.rebuild.swap(false, Ordering::AcqRel)
                         {
                             session = None;
+                            drain_ring(
+                                sample_rate,
+                                &mut frame_offset,
+                                &mut last_data,
+                                &mut sink,
+                                &mut emit_silence,
+                            );
                             rebuilds_left = REBUILD_ATTEMPTS;
                             next_rebuild = Instant::now() + REBUILD_SETTLE;
                             counters.gave_up.store(false, Ordering::Relaxed);
                         }
+                        if processes_rx.try_recv().is_ok() {
+                            let now = reader_processes();
+                            if now != readers {
+                                // A running tap refuses a new description, so
+                                // the next tap is built first, then the old one
+                                // stops and the new one starts. If building is
+                                // refused, the old tap goes on.
+                                if let Some(active) = session.take() {
+                                    match Session::build(&mut context, exclude_own_audio, &now) {
+                                        Ok(mut next) => {
+                                            drop(active);
+                                            drain_ring(
+                                                sample_rate,
+                                                &mut frame_offset,
+                                                &mut last_data,
+                                                &mut sink,
+                                                &mut emit_silence,
+                                            );
+                                            match next.run(&context) {
+                                                Ok(()) => {
+                                                    counters.restarts.fetch_add(1, Ordering::Relaxed);
+                                                    rescale_frame_offset(
+                                                        &mut sample_rate,
+                                                        &mut frame_offset,
+                                                        next.sample_rate,
+                                                    );
+                                                    tracing::info!(
+                                                        readers = now.len(),
+                                                        "the screen readers computer audio leaves out changed"
+                                                    );
+                                                    session = Some(next);
+                                                }
+                                                Err(error) => {
+                                                    tracing::warn!(%error, "could not change which screen readers computer audio leaves out; recording as before");
+                                                    drop(next);
+                                                    session = Session::start(&mut context, exclude_own_audio, &[]).ok();
+                                                    if let Some(fallback) = &session {
+                                                        rescale_frame_offset(
+                                                            &mut sample_rate,
+                                                            &mut frame_offset,
+                                                            fallback.sample_rate,
+                                                        );
+                                                    } else {
+                                                        rebuilds_left = REBUILD_ATTEMPTS;
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        Err(error) => {
+                                            tracing::warn!(%error, "could not change which screen readers computer audio leaves out; recording as before");
+                                            session = Some(active);
+                                        }
+                                    }
+                                }
+                                readers = now;
+                            }
+                        }
                         if session.is_none() && rebuilds_left > 0 && Instant::now() >= next_rebuild
                         {
                             rebuilds_left -= 1;
-                            match Session::start(&mut context, exclude_own_audio) {
+                            readers = reader_processes();
+                            drain_ring(
+                                sample_rate,
+                                &mut frame_offset,
+                                &mut last_data,
+                                &mut sink,
+                                &mut emit_silence,
+                            );
+                            match start_session(&mut context, exclude_own_audio, &readers) {
                                 Ok(rebuilt) => {
                                     counters.restarts.fetch_add(1, Ordering::Relaxed);
-                                    if rebuilt.sample_rate != sample_rate {
-                                        frame_offset = frame_offset
-                                            * u64::from(rebuilt.sample_rate)
-                                            / u64::from(sample_rate.max(1));
-                                        sample_rate = rebuilt.sample_rate;
-                                    }
+                                    rescale_frame_offset(
+                                        &mut sample_rate,
+                                        &mut frame_offset,
+                                        rebuilt.sample_rate,
+                                    );
                                     session = Some(rebuilt);
                                 }
                                 Err(error) => {
@@ -631,37 +880,32 @@ impl SystemAudioTap {
                             }
                         }
 
-                        samples.clear();
-                        ring.drain_into(&mut samples);
-                        let dropped = ring.dropped.swap(0, Ordering::Relaxed);
-                        counters.dropped.fetch_add(dropped, Ordering::Relaxed);
-                        let now = Instant::now();
                         let mut interval = DRAIN_INTERVAL;
-                        if !samples.is_empty() {
-                            if dropped > 0 {
-                                emit_silence(dropped, sample_rate, &mut frame_offset, &mut sink);
+                        if !drain_ring(
+                            sample_rate,
+                            &mut frame_offset,
+                            &mut last_data,
+                            &mut sink,
+                            &mut emit_silence,
+                        ) {
+                            let now = Instant::now();
+                            if now.duration_since(last_data) > STALL_THRESHOLD {
+                                let rate = f64::from(sample_rate);
+                                let target =
+                                    (now.duration_since(origin).as_secs_f64() * rate) as u64;
+                                let margin = (DRAIN_INTERVAL.as_secs_f64() * rate) as u64;
+                                let missing =
+                                    target.saturating_sub(margin).saturating_sub(frame_offset);
+                                if missing > 0 {
+                                    emit_silence(
+                                        missing,
+                                        sample_rate,
+                                        &mut frame_offset,
+                                        &mut sink,
+                                    );
+                                }
+                                interval = IDLE_INTERVAL;
                             }
-                            sink(TapChunk {
-                                samples: &samples,
-                                sample_rate,
-                                frame_offset,
-                                synthetic: false,
-                            });
-                            frame_offset += samples.len() as u64;
-                            counters
-                                .frames
-                                .fetch_add(samples.len() as u64, Ordering::Relaxed);
-                            last_data = now;
-                        } else if now.duration_since(last_data) > STALL_THRESHOLD {
-                            let rate = f64::from(sample_rate);
-                            let target = (now.duration_since(origin).as_secs_f64() * rate) as u64;
-                            let margin = (DRAIN_INTERVAL.as_secs_f64() * rate) as u64;
-                            let missing =
-                                target.saturating_sub(margin).saturating_sub(frame_offset);
-                            if missing > 0 {
-                                emit_silence(missing, sample_rate, &mut frame_offset, &mut sink);
-                            }
-                            interval = IDLE_INTERVAL;
                         }
                         std::thread::sleep(interval);
                     }
@@ -674,6 +918,14 @@ impl SystemAudioTap {
                     if restart_listening {
                         let _ = System::OBJ.remove_prop_listener(&restarted, on_output_changed, signal);
                     }
+                    if processes_listening {
+                        let _ = System::OBJ.remove_prop_listener(
+                            &processes,
+                            on_processes_changed,
+                            processes_signal,
+                        );
+                    }
+                    drop(unsafe { Box::from_raw(processes_signal) });
                     drop(unsafe { Box::from_raw(signal) });
                     drop(context);
                 }
@@ -831,5 +1083,28 @@ mod tests {
         // A skip past the end leaves nothing rather than reading the wrong
         // buffer.
         assert!(pushed(&[buf(&mut tap, 1)], 3).is_empty());
+    }
+
+    #[test]
+    fn a_running_screen_reader_is_left_out_next_to_cap() {
+        let numbers = |array: &ns::Array<ns::Number>| -> Vec<u32> {
+            (0..array.len()).map(|i| array[i].as_u32()).collect()
+        };
+        // No reader: exactly what the tap left out before.
+        assert_eq!(numbers(&exclusion(Some(7), &[])), vec![7]);
+        assert!(numbers(&exclusion(None, &[])).is_empty());
+        assert_eq!(numbers(&exclusion(Some(7), &[41, 52])), vec![7, 41, 52]);
+        assert_eq!(numbers(&exclusion(None, &[41])), vec![41]);
+    }
+
+    #[test]
+    fn rescale_frame_offset_updates_sample_rate_and_position() {
+        let mut rate = 48_000u32;
+        let mut offset = 480_000u64;
+        rescale_frame_offset(&mut rate, &mut offset, 44_100);
+        assert_eq!(rate, 44_100);
+        assert_eq!(offset, 441_000);
+        rescale_frame_offset(&mut rate, &mut offset, 44_100);
+        assert_eq!(offset, 441_000);
     }
 }

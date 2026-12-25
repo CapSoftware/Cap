@@ -6,6 +6,7 @@ import { useRouter } from "next/navigation";
 import { useId, useState } from "react";
 import { toast } from "sonner";
 import { verifyCollectionPassword } from "@/actions/collections/password";
+import { getClientErrorMessage } from "@/lib/client-error-message";
 import type { SharePageBranding } from "@/lib/share-branding";
 
 export function CollectionPasswordOverlay({
@@ -36,7 +37,12 @@ export function CollectionPasswordOverlay({
 			router.refresh();
 		},
 		onError: (error) => {
-			toast.error(error.message);
+			toast.error(
+				getClientErrorMessage(
+					error,
+					"Could not verify the collection password.",
+				),
+			);
 		},
 	});
 

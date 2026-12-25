@@ -112,6 +112,7 @@ export type StorageUploadTarget =
 			type: "put";
 			url: string;
 			ifNoneMatch?: "*";
+			recordingAttempt?: RecordingUploadAttempt;
 	  }
 	| {
 			type: "multipart";
@@ -1062,16 +1063,31 @@ async function readStreamWithLimit(
 		.join("");
 }
 
+async function readStorageResponseBody(response: Response): Promise<string> {
+	return response.body
+		? await readStreamWithLimit(response.body, STORAGE_ERROR_BODY_LIMIT_BYTES)
+		: "";
+}
+
+function storageResponseErrorFromBody(
+	prefix: string,
+	response: Response,
+	body: string,
+): Error {
+	const details = body.trim();
+	return new Error(
+		`${prefix}: ${response.status} ${response.statusText}${details ? ` ${details}` : ""}`,
+	);
+}
+
 async function storageResponseError(
 	prefix: string,
 	response: Response,
 ): Promise<Error> {
-	const body = response.body
-		? await readStreamWithLimit(response.body, STORAGE_ERROR_BODY_LIMIT_BYTES)
-		: "";
-	const details = body.trim();
-	return new Error(
-		`${prefix}: ${response.status} ${response.statusText}${details ? ` ${details}` : ""}`,
+	return storageResponseErrorFromBody(
+		prefix,
+		response,
+		await readStorageResponseBody(response),
 	);
 }
 
@@ -1879,15 +1895,25 @@ async function videoSourceTraitsForEncode(
 	}
 }
 
-export async function processVideo(
+interface ProcessVideoDecisions {
+	opts: Required<VideoProcessingOptions>;
+	argsInput: Omit<ProcessVideoArgsInput, "outputPath">;
+	capcodec: CapcodecOptions | null;
+	nvenc: { options: NvencOptions; gpuDecode: boolean } | null;
+	videoTranscode: boolean;
+	audioTranscode: boolean;
+	processTimeoutMs: number;
+	maxOutputSeconds: number | null;
+	totalDurationUs: number;
+}
+
+async function decideProcessVideo(
 	inputPath: string,
 	metadata: VideoMetadata,
-	options: VideoProcessingOptions & { maxOutputSeconds?: number } = {},
-	onProgress?: ProgressCallback,
+	options: VideoProcessingOptions & { maxOutputSeconds?: number },
 	abortSignal?: AbortSignal,
 	resilientFlags?: ResilientInputFlags,
-): Promise<TempFileHandle> {
-	abortSignal?.throwIfAborted();
+): Promise<ProcessVideoDecisions> {
 	const definedOptions = Object.fromEntries(
 		Object.entries(options).filter(([, value]) => value !== undefined),
 	) as VideoProcessingOptions;
@@ -1916,9 +1942,6 @@ export async function processVideo(
 				);
 	abortSignal?.throwIfAborted();
 	const hdr = traits?.hdr ?? null;
-	// Created only once nothing above can throw, so a job cancelled while its
-	// source is probed leaves no output path behind.
-	const outputTempFile = await createTempFile(".mp4");
 	const targetH264Level = pickMobileSafeH264Level(metadata, opts);
 	const normalizeH264Level =
 		opts.normalizeH264Level &&
@@ -1959,33 +1982,8 @@ export async function processVideo(
 		videoTranscode && !normalizeH264Level && hdr === null
 			? capcodecOptionsForJob(opts)
 			: null;
-	if (capcodec) {
-		try {
-			await processVideoWithCapcodec(
-				inputPath,
-				metadata,
-				opts,
-				capcodec,
-				outputTempFile.path,
-				audioTranscode,
-				extraInputArgs,
-				extraOutputArgs,
-				processTimeoutMs,
-				maxOutputSeconds,
-				onProgress,
-				abortSignal,
-			);
-			abortSignal?.throwIfAborted();
-			return outputTempFile;
-		} catch (err) {
-			await outputTempFile.cleanup();
-			abortSignal?.throwIfAborted();
-			throw err;
-		}
-	}
-	const argsInput: ProcessVideoArgsInput = {
+	const argsInput: Omit<ProcessVideoArgsInput, "outputPath"> = {
 		inputPath,
-		outputPath: outputTempFile.path,
 		videoCodec: metadata.videoCodec,
 		hasAudio: sourceHasAudio(metadata),
 		opts,
@@ -2006,27 +2004,100 @@ export async function processVideo(
 			selectedVideoEncoder() === "nvenc" ? 0 : 2,
 		),
 	};
-	const totalDurationUs = metadata.duration * 1_000_000;
-	const nvenc =
-		videoTranscode && !normalizeH264Level ? nvencOptionsFromEnv() : null;
+	const nvencOptions =
+		videoTranscode && !normalizeH264Level && !capcodec
+			? nvencOptionsFromEnv()
+			: null;
+	const nvenc = nvencOptions
+		? {
+				options: nvencOptions,
+				gpuDecode:
+					hdr === null &&
+					canDecodeOnGpu(
+						metadata.videoCodec,
+						traits
+							? traits.rotation
+							: await probeVideoRotation(inputPath, abortSignal),
+						nvencOptions.gpuDecodeCodecs,
+					),
+			}
+		: null;
+	return {
+		opts,
+		argsInput,
+		capcodec,
+		nvenc,
+		videoTranscode,
+		audioTranscode,
+		processTimeoutMs,
+		maxOutputSeconds,
+		totalDurationUs: metadata.duration * 1_000_000,
+	};
+}
+
+export async function processVideo(
+	inputPath: string,
+	metadata: VideoMetadata,
+	options: VideoProcessingOptions & { maxOutputSeconds?: number } = {},
+	onProgress?: ProgressCallback,
+	abortSignal?: AbortSignal,
+	resilientFlags?: ResilientInputFlags,
+): Promise<TempFileHandle> {
+	abortSignal?.throwIfAborted();
+	const decisions = await decideProcessVideo(
+		inputPath,
+		metadata,
+		options,
+		abortSignal,
+		resilientFlags,
+	);
+	abortSignal?.throwIfAborted();
+	// Created only once nothing above can throw, so a job cancelled while its
+	// source is probed leaves no output path behind.
+	const outputTempFile = await createTempFile(".mp4");
+	const {
+		opts,
+		capcodec,
+		nvenc,
+		audioTranscode,
+		processTimeoutMs,
+		maxOutputSeconds,
+		totalDurationUs,
+	} = decisions;
+	if (capcodec) {
+		try {
+			await processVideoWithCapcodec(
+				inputPath,
+				metadata,
+				opts,
+				capcodec,
+				outputTempFile.path,
+				audioTranscode,
+				decisions.argsInput.extraInputArgs,
+				decisions.argsInput.extraOutputArgs,
+				processTimeoutMs,
+				maxOutputSeconds,
+				onProgress,
+				abortSignal,
+			);
+			abortSignal?.throwIfAborted();
+			return outputTempFile;
+		} catch (err) {
+			await outputTempFile.cleanup();
+			abortSignal?.throwIfAborted();
+			throw err;
+		}
+	}
+	const argsInput: ProcessVideoArgsInput = {
+		...decisions.argsInput,
+		outputPath: outputTempFile.path,
+	};
 
 	try {
 		if (nvenc) {
-			const gpuDecode =
-				hdr === null &&
-				canDecodeOnGpu(
-					metadata.videoCodec,
-					traits
-						? traits.rotation
-						: await probeVideoRotation(inputPath, abortSignal),
-					nvenc.gpuDecodeCodecs,
-				);
 			try {
 				await runTranscodeCommand(
-					buildProcessVideoArgs({
-						...argsInput,
-						nvenc: { options: nvenc, gpuDecode },
-					}),
+					buildProcessVideoArgs({ ...argsInput, nvenc }),
 					outputTempFile.path,
 					totalDurationUs,
 					processTimeoutMs,
@@ -2046,7 +2117,7 @@ export async function processVideo(
 				logNvencFallback({
 					job: "process",
 					sourceCodec: metadata.videoCodec,
-					gpuDecode,
+					gpuDecode: nvenc.gpuDecode,
 					reason,
 				});
 			}
@@ -2067,6 +2138,52 @@ export async function processVideo(
 		abortSignal?.throwIfAborted();
 		throw err;
 	}
+}
+
+export interface SpeculativeProcessPlan {
+	// Names the first encode processVideo would run for this source, apart
+	// from where it reads and writes and any length cap taken from the probe.
+	key: string;
+	args: string[];
+	maxOutputSeconds: number | null;
+}
+
+// Plans the encode processVideo would run first, reading the source from
+// stdin. Null when that encode is not a plain ffmpeg transcode.
+export async function planSpeculativeProcess(
+	inputPath: string,
+	metadata: VideoMetadata,
+	options: VideoProcessingOptions & { maxOutputSeconds?: number },
+	outputPath: string,
+	abortSignal?: AbortSignal,
+): Promise<SpeculativeProcessPlan | null> {
+	const decisions = await decideProcessVideo(
+		inputPath,
+		metadata,
+		options,
+		abortSignal,
+	);
+	if (!decisions.videoTranscode || decisions.capcodec) return null;
+	const keyArgs = buildProcessVideoArgs({
+		...decisions.argsInput,
+		inputPath: "<input>",
+		outputPath: "<output>",
+		maxOutputSeconds: null,
+		nvenc: decisions.nvenc,
+	});
+	return {
+		key: createHash("sha256").update(JSON.stringify(keyArgs)).digest("hex"),
+		// A part of the recording measures short, so the encode is held only to
+		// the length the caller asked for and the job checks the rest.
+		args: buildProcessVideoArgs({
+			...decisions.argsInput,
+			inputPath: "pipe:0",
+			outputPath,
+			maxOutputSeconds: capOutputSeconds(null, options.maxOutputSeconds),
+			nvenc: decisions.nvenc,
+		}),
+		maxOutputSeconds: decisions.maxOutputSeconds,
+	};
 }
 
 export interface ProcessVideoArgsInput {
@@ -2143,6 +2260,25 @@ export function buildProcessVideoArgs(input: ProcessVideoArgsInput): string[] {
 		input.inputPath,
 	];
 
+	// h264_nvenc stalls then segfaults when a frame's size or aspect differs from the first, so browser captures
+	// are pinned to the first output size inside the graph. For a capture that never resizes this is a no-op.
+	const nvencFixedSize =
+		!gpuDecode &&
+		hdr === null &&
+		source.width > 0 &&
+		source.height > 0 &&
+		(input.videoCodec === "vp8" || input.videoCodec === "vp9")
+			? fitWithinEven(
+					source.width,
+					source.height,
+					opts.maxWidth,
+					opts.maxHeight,
+				)
+			: null;
+	const nvencScaleFilter = nvencFixedSize
+		? `${cpuScaleFilter},scale=${nvencFixedSize.width}:${nvencFixedSize.height},setsar=1`
+		: cpuScaleFilter;
+
 	if (input.normalizeH264Level) {
 		ffmpegArgs.push(
 			"-c:v",
@@ -2156,7 +2292,7 @@ export function buildProcessVideoArgs(input: ProcessVideoArgsInput): string[] {
 				...buildNvencEncodeArgs(nvenc.options, opts.crf),
 				...(gpuDecode
 					? ["-vf", GPU_DECODE_FORMAT_FILTER]
-					: ["-vf", cpuScaleFilter, "-pix_fmt", "yuv420p"]),
+					: ["-vf", nvencScaleFilter, "-pix_fmt", "yuv420p"]),
 			);
 		} else {
 			ffmpegArgs.push(
@@ -2218,6 +2354,7 @@ export async function runTranscodeCommand(
 	onProgress?: ProgressCallback,
 	abortSignal?: AbortSignal,
 	stallWindows?: EncodeStallWindows,
+	stdin?: ReadableStream<Uint8Array>,
 ): Promise<void> {
 	if (abortSignal?.aborted) throw new Error("Video processing was cancelled");
 	const proc = registerSubprocess(
@@ -2225,6 +2362,7 @@ export async function runTranscodeCommand(
 			cmd: ffmpegArgs,
 			stdout: "pipe",
 			stderr: "pipe",
+			...(stdin ? { stdin } : {}),
 		}),
 	);
 	let abortCleanup: (() => void) | undefined;
@@ -2772,6 +2910,42 @@ export async function generatePreviewGif(
 		: new Error("Preview GIF generation failed");
 }
 
+type RecordingUploadAttempt = {
+	userId: string;
+	videoId: string;
+	generation: string;
+	attemptId: string;
+	outputKey: string;
+};
+
+function isAttemptOutput(
+	url: string,
+	attempt: RecordingUploadAttempt,
+): boolean {
+	const { userId, videoId, generation, attemptId, outputKey } = attempt;
+	if (
+		![userId, videoId, generation, attemptId].every((id) =>
+			/^[a-zA-Z0-9_-]{1,64}$/.test(id),
+		)
+	)
+		return false;
+	const expected = `${userId}/${videoId}/.recording/outputs/${generation}/${attemptId}.mp4`;
+	return (
+		outputKey === expected && new URL(url).pathname.endsWith(`/${expected}`)
+	);
+}
+
+function isUnsupportedIfNoneMatchResponse(
+	status: number,
+	body: string,
+): boolean {
+	return (
+		status === 501 &&
+		/<Code>\s*NotImplemented\s*<\/Code>/i.test(body) &&
+		/<Header>\s*If-None-Match\s*<\/Header>/i.test(body)
+	);
+}
+
 function isRetryableUploadStatus(status: number): boolean {
 	return (
 		status === 408 ||
@@ -2859,6 +3033,7 @@ async function uploadWithRetry(
 	bodyFactory: () => Blob | BunFile,
 	ifNoneMatch?: "*",
 	abortSignal?: AbortSignal,
+	recordingAttempt?: RecordingUploadAttempt,
 ): Promise<StorageUploadReceipt> {
 	if (isGoogleDriveResumableUrl(presignedUrl) && contentLength > 0) {
 		const response = await uploadDriveResumable(
@@ -2876,9 +3051,9 @@ async function uploadWithRetry(
 		abortSignal?.throwIfAborted();
 		return receipt;
 	}
-	let lastError: Error | undefined;
+	let unconditionalRetry = false;
 
-	for (let attempt = 0; attempt <= UPLOAD_MAX_RETRIES; attempt++) {
+	for (let attempt = 0; ; attempt++) {
 		abortSignal?.throwIfAborted();
 		let response: Response;
 
@@ -2899,11 +3074,10 @@ async function uploadWithRetry(
 			abortSignal?.throwIfAborted();
 			const uploadError = err instanceof Error ? err : new Error(String(err));
 
-			if (attempt === UPLOAD_MAX_RETRIES) {
+			if (unconditionalRetry || attempt === UPLOAD_MAX_RETRIES) {
 				throw uploadError;
 			}
 
-			lastError = uploadError;
 			await sleep(UPLOAD_RETRY_BASE_MS * 2 ** attempt, undefined, {
 				signal: abortSignal,
 			});
@@ -2920,25 +3094,39 @@ async function uploadWithRetry(
 			return receipt;
 		}
 
-		const responseError = await storageResponseError(
+		const body = await readStorageResponseBody(response);
+		if (
+			ifNoneMatch &&
+			recordingAttempt &&
+			isUnsupportedIfNoneMatchResponse(response.status, body) &&
+			isAttemptOutput(presignedUrl, recordingAttempt)
+		) {
+			console.warn(
+				"[media-video] Storage does not support If-None-Match; retrying PUT without it",
+			);
+			ifNoneMatch = undefined;
+			unconditionalRetry = true;
+			continue;
+		}
+
+		const responseError = storageResponseErrorFromBody(
 			"Storage upload failed",
 			response,
+			body,
 		);
 
 		if (
+			unconditionalRetry ||
 			!isRetryableUploadStatus(response.status) ||
 			attempt === UPLOAD_MAX_RETRIES
 		) {
 			throw responseError;
 		}
 
-		lastError = responseError;
 		await sleep(UPLOAD_RETRY_BASE_MS * 2 ** attempt, undefined, {
 			signal: abortSignal,
 		});
 	}
-
-	throw lastError ?? new Error("Storage upload failed after retries");
 }
 
 export async function uploadToS3(
@@ -3330,6 +3518,7 @@ export async function uploadFileToStorage(
 			() => file(filePath),
 			target.ifNoneMatch,
 			abortSignal,
+			target.recordingAttempt,
 		);
 	}
 

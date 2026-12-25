@@ -16,6 +16,13 @@ import type {
 	S3BucketAccess,
 } from "../S3Buckets/S3BucketAccess.ts";
 import {
+	driveTextVersion,
+	isCacheableDriveTextKey,
+	type ObjectReadOptions,
+	readDriveText,
+	writeDriveText,
+} from "./drive-text-cache.ts";
+import {
 	copyGoogleDriveFile,
 	createGoogleDriveResumableUpload,
 	deleteGoogleDriveFile,
@@ -43,6 +50,7 @@ import type { GoogleDriveIntegrationConfig } from "./StorageRepo.ts";
 import { StorageRepo } from "./StorageRepo.ts";
 
 type UploadTargetInput = {
+	cacheControl?: string;
 	contentType: string;
 	contentLength?: number;
 	fields?: Record<string, string>;
@@ -75,7 +83,22 @@ type MultipartAccess = {
 		key: string,
 		args?: Omit<S3.CreateMultipartUploadCommandInput, "Bucket" | "Key">,
 	) => Effect.Effect<{ UploadId?: string }, StorageDomain.StorageError>;
+	getPresignedReadPartUrl?: (
+		key: string,
+		uploadId: string,
+		partNumber: number,
+		signingArgs: { expiresIn: number },
+	) => Effect.Effect<string, StorageDomain.StorageError>;
 	getPresignedUploadPartUrl: (
+		key: string,
+		uploadId: string,
+		partNumber: number,
+		args?: Omit<
+			S3.UploadPartCommandInput,
+			"Key" | "Bucket" | "PartNumber" | "UploadId"
+		>,
+	) => Effect.Effect<string, StorageDomain.StorageError>;
+	getInternalPresignedUploadPartUrl: (
 		key: string,
 		uploadId: string,
 		partNumber: number,
@@ -118,11 +141,13 @@ const toS3UploadTarget = (data: {
 const toPutUploadTarget = (
 	url: string,
 	contentType: string,
+	cacheControl?: string,
 ): StorageDomain.UploadTarget => ({
 	type: "put",
 	url,
 	headers: {
 		"Content-Type": contentType,
+		...(cacheControl ? { "Cache-Control": cacheControl } : {}),
 	},
 });
 
@@ -214,6 +239,15 @@ const makeS3MultipartAccess = (s3: S3BucketAccess): MultipartAccess => ({
 		key: string,
 		args?: Omit<S3.CreateMultipartUploadCommandInput, "Bucket" | "Key">,
 	) => mapStorageError(s3.multipart.create(key, args)),
+	getPresignedReadPartUrl: (key, uploadId, partNumber, signingArgs) =>
+		mapStorageError(
+			s3.multipart.getPresignedReadPartUrl(
+				key,
+				uploadId,
+				partNumber,
+				signingArgs,
+			),
+		),
 	getPresignedUploadPartUrl: (
 		key: string,
 		uploadId: string,
@@ -225,6 +259,15 @@ const makeS3MultipartAccess = (s3: S3BucketAccess): MultipartAccess => ({
 	) =>
 		mapStorageError(
 			s3.multipart.getPresignedUploadPartUrl(key, uploadId, partNumber, args),
+		),
+	getInternalPresignedUploadPartUrl: (key, uploadId, partNumber, args) =>
+		mapStorageError(
+			s3.multipart.getInternalPresignedUploadPartUrl(
+				key,
+				uploadId,
+				partNumber,
+				args,
+			),
 		),
 	complete: (
 		key: string,
@@ -446,7 +489,8 @@ const makeS3Access = (s3: S3BucketAccess) => ({
 		key: string,
 		signingArgs?: Parameters<S3BucketAccess["getInternalSignedObjectUrl"]>[1],
 	) => mapStorageError(s3.getInternalSignedObjectUrl(key, signingArgs)),
-	getObject: (key: string) => mapStorageError(s3.getObject(key)),
+	getObject: (key: string, _options?: ObjectReadOptions) =>
+		mapStorageError(s3.getObject(key)),
 	getObjectWithETag: (key: string) =>
 		mapStorageError(s3.getObjectWithETag(key)),
 	listObjects: (input: {
@@ -530,7 +574,12 @@ const makeS3Access = (s3: S3BucketAccess) => ({
 				const url = yield* s3
 					.getPresignedPutUrl(
 						key,
-						{ ContentType: input.contentType },
+						{
+							ContentType: input.contentType,
+							...(input.cacheControl
+								? { CacheControl: input.cacheControl }
+								: {}),
+						},
 						{
 							expiresIn: 1800,
 							...(input.unsignedContentType
@@ -539,7 +588,7 @@ const makeS3Access = (s3: S3BucketAccess) => ({
 						},
 					)
 					.pipe(mapStorageError);
-				return toPutUploadTarget(url, input.contentType);
+				return toPutUploadTarget(url, input.contentType, input.cacheControl);
 			}
 
 			const data = yield* s3
@@ -814,6 +863,8 @@ const makeGoogleDriveAccess = ({
 				"Key" | "Bucket" | "PartNumber" | "UploadId"
 			>,
 		) => Effect.succeed(uploadId),
+		getInternalPresignedUploadPartUrl: (_key, uploadId) =>
+			Effect.succeed(uploadId),
 		complete: (
 			key: string,
 			_uploadId: string,
@@ -930,15 +981,28 @@ const makeGoogleDriveAccess = ({
 			key: string,
 			signingArgs?: Parameters<S3BucketAccess["getInternalSignedObjectUrl"]>[1],
 		) => createDriveObjectUrl(key, signingArgs?.expiresIn ?? 7200, true),
-		getObject: (key: string) =>
+		getObject: (key: string, options?: ObjectReadOptions) =>
 			Effect.gen(function* () {
 				const object = yield* mapStorageError(
 					repo.getObjectByKey(integrationId, key),
 				);
 				if (Option.isNone(object)) return Option.none<string>();
+				const version = isCacheableDriveTextKey(key)
+					? driveTextVersion(object.value)
+					: null;
+				if (version !== null && options?.allowCachedText) {
+					const cached = readDriveText(integrationId, key, version);
+					if (cached !== null) return Option.some(cached);
+				}
 				return yield* withRecoveredDriveFile(key, object.value, (fileId) =>
 					getGoogleDriveObjectText(config, fileId, tokenStore),
 				).pipe(
+					Effect.tap((text) =>
+						Effect.sync(() => {
+							if (version !== null)
+								writeDriveText(integrationId, key, version, text);
+						}),
+					),
 					Effect.map(Option.some),
 					Effect.catchTag("StorageError", (error) =>
 						isMissingDriveObject(error)
@@ -1152,7 +1216,8 @@ function withPublishedRecordingOutput<
 	};
 	const shared = {
 		...access,
-		getObject: (key: string) => access.getObject(resolve(key)),
+		getObject: (key: string, options?: ObjectReadOptions) =>
+			access.getObject(resolve(key), options),
 		headObject: (key: string) => access.headObject(resolve(key)),
 		getSignedObjectUrl: (
 			key: string,

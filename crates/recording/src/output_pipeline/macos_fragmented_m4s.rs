@@ -1,6 +1,7 @@
 use super::core::{
-    BlockingThreadFinish, DiskSpaceMonitor, HealthSender, PipelineHealthEvent, SharedHealthSender,
-    combine_finish_errors, frame_timing_log_threshold_ms, wait_for_blocking_thread_finish,
+    BlockingThreadFinish, DiskSpaceMonitor, HealthSender, InstantVideoFinish, PipelineHealthEvent,
+    SharedHealthSender, combine_finish_errors, frame_timing_log_threshold_ms,
+    wait_for_blocking_thread_finish,
 };
 use super::macos_frame_convert::{FramePool, fill_frame_from_sample_buf};
 use crate::{
@@ -8,14 +9,18 @@ use crate::{
     output_pipeline::NativeCameraFrame,
     screen_capture::{
         self,
-        frame_accounting::{LossWindow, ScreenFrameAccounting, ScreenFrameTotals},
+        frame_accounting::{
+            EncoderBacklog, EncoderFallbackTrigger, LossWindow, ScreenFrameAccounting,
+            ScreenFrameTotals,
+        },
     },
 };
 use anyhow::{Context, anyhow};
 use cap_enc_ffmpeg::StorageStalled;
-use cap_enc_ffmpeg::h264::{H264EncoderBuilder, H264Preset};
+use cap_enc_ffmpeg::h264::{H264EncoderBuilder, H264Preset, VideoEncoderChoice};
 use cap_enc_ffmpeg::segmented_stream::{
     DiskSpaceCallback, SegmentCompletedEvent, SegmentedVideoEncoder, SegmentedVideoEncoderConfig,
+    SoftwareSwitch,
 };
 use cap_media_info::{AudioInfo, VideoInfo};
 use std::{
@@ -153,11 +158,16 @@ fn handle_encode_result(
 }
 
 fn record_encode(
+    origin: &mut Option<Arc<super::core::InstantScreenOrigin>>,
+    timestamp: Duration,
     accounting: Option<&ScreenFrameAccounting>,
     repeat: bool,
     encoded: bool,
     encoder: &SegmentedVideoEncoder,
 ) {
+    if encoded && let Some(origin) = origin.take() {
+        origin.converted(timestamp);
+    }
     if let Some(accounting) = accounting {
         accounting.record_encoded(repeat, encoded, Some(encoder.packets_written()));
         accounting.record_writer_lost(encoder.packets_lost());
@@ -193,6 +203,96 @@ fn warn_frame_loss(lost: ScreenFrameTotals, health_tx: &SharedHealthSender) {
     });
 }
 
+/// Only for a hardware recording past the estimated ceiling: the muxer side
+/// decides once that the encoder is losing frames, the encoder thread then
+/// switches to the software encoder where the next segment starts.
+struct EncoderFallbackWatch {
+    trigger: EncoderFallbackTrigger,
+    link: Arc<EncoderFallbackLink>,
+}
+
+#[derive(Default)]
+struct EncoderFallbackLink {
+    backlog: EncoderBacklog,
+    request: Mutex<Option<ScreenFrameTotals>>,
+}
+
+fn arm_encoder_fallback(
+    link: &EncoderFallbackLink,
+    encoder: &mut SegmentedVideoEncoder,
+    armed_by: &mut Option<ScreenFrameTotals>,
+) {
+    if armed_by.is_some() {
+        return;
+    }
+    let requested = link
+        .request
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .take();
+    if let Some(window) = requested
+        && encoder.request_software_switch()
+    {
+        *armed_by = Some(window);
+    }
+}
+
+fn report_encoder_fallback(
+    link: &EncoderFallbackLink,
+    encoder: &mut SegmentedVideoEncoder,
+    armed_by: Option<&ScreenFrameTotals>,
+    accounting: Option<&ScreenFrameAccounting>,
+    health_tx: &SharedHealthSender,
+) {
+    link.backlog.set_in_codec(encoder.frames_in_codec());
+    match encoder.take_software_switch() {
+        Some(SoftwareSwitch::Switched {
+            from,
+            to,
+            hardware_tail_loss,
+        }) => {
+            if let Some(accounting) = accounting {
+                accounting.record_switched_to_software();
+            }
+            if let Some(loss) = hardware_tail_loss {
+                if let Some(accounting) = accounting {
+                    accounting.record_lost_at_handover(loss.frames);
+                }
+                warn!(
+                    encoder = %from,
+                    error = %loss.error,
+                    frames = loss.frames,
+                    "Frames the hardware encoder held at the switch to the software encoder were lost"
+                );
+                health_tx.emit(PipelineHealthEvent::EncoderTailLost {
+                    encoder: from.clone(),
+                });
+            }
+            let window = armed_by.copied().unwrap_or_default();
+            warn!(
+                from = %from,
+                to = %to,
+                displayed = window.displayed,
+                lost_to_encoder = window.lost(),
+                lost_pct = format!("{:.1}%", window.lost_pct()),
+                "Hardware video encoder is losing frames; switched to the software encoder for the rest of the recording"
+            );
+            health_tx.emit(PipelineHealthEvent::EncoderRebuilt {
+                backend: to,
+                attempt: 1,
+            });
+        }
+        Some(SoftwareSwitch::Failed { encoder, error }) => {
+            warn!(
+                encoder = %encoder,
+                %error,
+                "Hardware video encoder is losing frames; the software encoder could not be opened, staying on hardware"
+            );
+        }
+        None => {}
+    }
+}
+
 fn log_frame_totals(accounting: &ScreenFrameAccounting, path: &std::path::Path) {
     let totals = accounting.totals();
     info!(
@@ -223,6 +323,7 @@ fn finish_segmented_encoder(
     thread_label: &str,
     finish_label: &str,
     health_tx: &SharedHealthSender,
+    instant_finish: Option<&InstantVideoFinish>,
 ) -> anyhow::Result<()> {
     if let Err(error) = state.video_tx.send(None) {
         trace!("{thread_label} channel already closed during finish: {error}");
@@ -234,15 +335,30 @@ fn finish_segmented_encoder(
         .map(|handle| finish_encoder_thread(handle, thread_label))
         .unwrap_or(BlockingThreadFinish::Clean);
 
-    let thread_error = match thread_result {
-        BlockingThreadFinish::Clean => None,
-        BlockingThreadFinish::Failed(error) => Some(error),
-        BlockingThreadFinish::TimedOut(error) => return Err(error),
-    };
+    let thread_error = encoder_join_result(thread_result, state.instant_content.as_deref())?;
 
     let finalize_error = match state.encoder.lock() {
         Ok(mut encoder) => {
-            let result = encoder.finish_with_timestamp(timestamp).map_err(|error| {
+            let result = if let Some(finish) = instant_finish
+                && thread_error.is_none()
+            {
+                let claimed = finish.clone();
+                let (result, pending) = encoder.finish_with_pending(timestamp, move || {
+                    let _ = claimed.writer_claimed(false);
+                });
+                if let Some(pending) = pending
+                    && !pending.media_lost()
+                    && let Some(deadline) = finish.writer_claimed(pending.scheduling_delayed())
+                {
+                    warn!("Instant video finalization is still running after a scheduling delay");
+                    pending.wait_while(deadline, || finish.is_waiting())
+                } else {
+                    result
+                }
+            } else {
+                encoder.finish_with_timestamp(timestamp)
+            };
+            let result = result.map_err(|error| {
                 let message = format!("{finish_label}: {error:#}");
                 // A stalled writer may still write the segments, so Stop must see it.
                 match std::error::Error::source(&error) {
@@ -264,9 +380,14 @@ fn finish_segmented_encoder(
             }
             result.err()
         }
-        Err(_) => Some(anyhow!(
-            "{finish_label}: encoder mutex poisoned - recording may be corrupt or incomplete"
-        )),
+        Err(_) => {
+            if let Some(content) = &state.instant_content {
+                crate::instant_video::report_incomplete(content);
+            }
+            Some(anyhow!(
+                "{finish_label}: encoder mutex poisoned - recording may be corrupt or incomplete"
+            ))
+        }
     };
 
     match (thread_error, finalize_error) {
@@ -279,13 +400,35 @@ fn finish_segmented_encoder(
     }
 }
 
+fn encoder_join_result(
+    result: BlockingThreadFinish,
+    content: Option<&std::path::Path>,
+) -> anyhow::Result<Option<anyhow::Error>> {
+    if !matches!(result, BlockingThreadFinish::Clean)
+        && let Some(content) = content
+    {
+        crate::instant_video::report_incomplete(content);
+    }
+    match result {
+        BlockingThreadFinish::Clean => Ok(None),
+        BlockingThreadFinish::Failed(error) => Ok(Some(error)),
+        BlockingThreadFinish::TimedOut(error) => Err(error),
+    }
+}
+
 struct EncoderState {
+    instant_content: Option<PathBuf>,
     video_tx: SyncSender<Option<(cidre::arc::R<cidre::cm::SampleBuf>, Duration)>>,
     encoder: Arc<Mutex<SegmentedVideoEncoder>>,
     encoder_handle: Option<JoinHandle<anyhow::Result<()>>>,
 }
 
 pub struct MacOSFragmentedM4SMuxer {
+    instant_origin: Option<Arc<super::core::InstantScreenOrigin>>,
+    instant_writer: Option<Arc<crate::instant_video::Writer>>,
+    instant_finish: Option<InstantVideoFinish>,
+    last_admitted_timestamp: Option<Duration>,
+    retry_timestamp: Option<Duration>,
     timed_fragments: bool,
     base_path: PathBuf,
     video_config: VideoInfo,
@@ -293,6 +436,7 @@ pub struct MacOSFragmentedM4SMuxer {
     preset: H264Preset,
     bpp: f32,
     output_size: Option<(u32, u32)>,
+    video_encoder: VideoEncoderChoice,
     state: Option<EncoderState>,
     pause: SharedPauseState,
     frame_drops: FrameDropTracker,
@@ -304,6 +448,7 @@ pub struct MacOSFragmentedM4SMuxer {
     encoder_packets: Option<Arc<AtomicU64>>,
     loss_window: LossWindow,
     accounted_first_frame: bool,
+    encoder_fallback: Option<EncoderFallbackWatch>,
 }
 
 pub struct MacOSFragmentedM4SMuxerConfig {
@@ -313,6 +458,7 @@ pub struct MacOSFragmentedM4SMuxerConfig {
     pub bpp: f32,
     pub video_bitrate: Option<u32>,
     pub output_size: Option<(u32, u32)>,
+    pub video_encoder: VideoEncoderChoice,
     pub shared_pause_state: Option<SharedPauseState>,
     pub disk_space_callback: Option<DiskSpaceCallback>,
     pub segment_tx: Option<std::sync::mpsc::Sender<SegmentCompletedEvent>>,
@@ -328,6 +474,7 @@ impl Default for MacOSFragmentedM4SMuxerConfig {
             bpp: H264EncoderBuilder::QUALITY_BPP,
             video_bitrate: None,
             output_size: None,
+            video_encoder: VideoEncoderChoice::Automatic,
             shared_pause_state: None,
             disk_space_callback: None,
             segment_tx: None,
@@ -364,6 +511,15 @@ impl Muxer for MacOSFragmentedM4SMuxer {
         }
 
         Ok(Self {
+            instant_origin: super::core::InstantScreenOrigin::current(),
+            instant_writer: output_path
+                .parent()
+                .filter(|_| !config.timed_fragments)
+                .map(crate::instant_video::Writer::register)
+                .map(Arc::new),
+            instant_finish: None,
+            last_admitted_timestamp: None,
+            retry_timestamp: None,
             timed_fragments: config.timed_fragments,
             base_path: output_path,
             video_config,
@@ -376,6 +532,7 @@ impl Muxer for MacOSFragmentedM4SMuxer {
                 config.output_size,
             ),
             output_size: config.output_size,
+            video_encoder: config.video_encoder,
             state: None,
             pause,
             frame_drops: FrameDropTracker::new(SharedHealthSender::new(), "muxer:macos-fragmented"),
@@ -387,6 +544,7 @@ impl Muxer for MacOSFragmentedM4SMuxer {
             encoder_packets: None,
             loss_window: LossWindow::default(),
             accounted_first_frame: false,
+            encoder_fallback: None,
         })
     }
 
@@ -410,7 +568,14 @@ impl Muxer for MacOSFragmentedM4SMuxer {
         }
     }
 
+    fn set_instant_video_finish(&mut self, finish: InstantVideoFinish) {
+        if !self.timed_fragments {
+            self.instant_finish = Some(finish);
+        }
+    }
+
     fn finish(&mut self, timestamp: Duration) -> anyhow::Result<anyhow::Result<()>> {
+        self.instant_writer = None;
         let result = match self.state.take() {
             Some(state) => finish_segmented_encoder(
                 state,
@@ -418,6 +583,7 @@ impl Muxer for MacOSFragmentedM4SMuxer {
                 "M4S encoder",
                 "Failed to finish segmented encoder",
                 &self.health_tx,
+                self.instant_finish.as_ref(),
             ),
             None => Ok(()),
         };
@@ -460,6 +626,7 @@ impl MacOSFragmentedM4SMuxer {
             bpp: self.bpp,
             output_size: self.output_size,
             prefer_videotoolbox_hw_input: true,
+            video_encoder: self.video_encoder,
         };
 
         let mut encoder = SegmentedVideoEncoder::init_write_behind(
@@ -468,6 +635,15 @@ impl MacOSFragmentedM4SMuxer {
             encoder_config,
             self.timed_fragments,
         )?;
+        let instant_writer = self.instant_writer.clone();
+        let instant_content = instant_writer
+            .as_ref()
+            .map(|writer| writer.content().to_owned());
+        if let Some(writer) = instant_writer {
+            encoder.on_incomplete_video(move || {
+                crate::instant_video::report_incomplete(writer.content())
+            });
+        }
         if let Some(callback) = &self.disk_space_callback {
             encoder.set_disk_space_callback(callback.clone());
         }
@@ -475,13 +651,30 @@ impl MacOSFragmentedM4SMuxer {
             encoder.set_segment_callback(tx.clone());
         }
         let hw_input = encoder.is_videotoolbox_hw_input();
+        let codec_name = encoder
+            .current_encoder()
+            .map(|encoder| encoder.codec_name())
+            .unwrap_or_default();
         self.encoder_packets = Some(encoder.packets_written_counter());
+        if encoder.can_switch_to_software()
+            && let Some(accounting) = &self.frame_accounting
+        {
+            self.encoder_fallback = Some(EncoderFallbackWatch {
+                trigger: EncoderFallbackTrigger::new(accounting.capture_buffers()),
+                link: Arc::new(EncoderFallbackLink::default()),
+            });
+        }
+        let fallback_link = self
+            .encoder_fallback
+            .as_ref()
+            .map(|watch| watch.link.clone());
         let encoder = Arc::new(Mutex::new(encoder));
         let encoder_clone = encoder.clone();
         let video_config = self.video_config;
         let health_tx = self.health_tx.clone();
         let base_path = self.base_path.clone();
         let frame_accounting = self.frame_accounting.clone();
+        let mut instant_origin = self.instant_origin.take();
 
         let encoder_handle = std::thread::Builder::new()
             .name("m4s-segment-encoder".to_string())
@@ -510,8 +703,12 @@ impl MacOSFragmentedM4SMuxer {
                 let mut disk_monitor = DiskSpaceMonitor::new();
                 let mut disk_exhausted = false;
                 let slow_threshold_ms = frame_timing_log_threshold_ms(&video_config);
+                let mut fallback_armed_by = None;
 
                 while let Ok(Some((sample_buf, timestamp))) = video_rx.recv() {
+                    if let Some(link) = &fallback_link {
+                        link.backlog.record_taken();
+                    }
                     let repeat = frame_accounting
                         .as_deref()
                         .is_some_and(ScreenFrameAccounting::next_is_repeat);
@@ -558,6 +755,8 @@ impl MacOSFragmentedM4SMuxer {
                                             .queue_frame(owned_frame, timestamp)
                                             .map_err(anyhow::Error::from);
                                         record_encode(
+                                            &mut instant_origin,
+                                            timestamp,
                                             frame_accounting.as_deref(),
                                             repeat,
                                             result.is_ok(),
@@ -605,6 +804,13 @@ impl MacOSFragmentedM4SMuxer {
 
                         match encoder_clone.lock() {
                             Ok(mut encoder) => {
+                                if let Some(link) = &fallback_link {
+                                    arm_encoder_fallback(
+                                        link,
+                                        &mut encoder,
+                                        &mut fallback_armed_by,
+                                    );
+                                }
                                 let result = match sample_buf.image_buf() {
                                     Some(image_buf) => {
                                         let ptr = (std::ptr::from_ref(image_buf)
@@ -616,6 +822,8 @@ impl MacOSFragmentedM4SMuxer {
                                     None => Err(anyhow!("sample buffer has no image buffer")),
                                 };
                                 record_encode(
+                                    &mut instant_origin,
+                                    timestamp,
                                     frame_accounting.as_deref(),
                                     repeat,
                                     result.is_ok(),
@@ -628,6 +836,15 @@ impl MacOSFragmentedM4SMuxer {
                                     &health_tx,
                                     "screen",
                                 )?;
+                                if let Some(link) = &fallback_link {
+                                    report_encoder_fallback(
+                                        link,
+                                        &mut encoder,
+                                        fallback_armed_by.as_ref(),
+                                        frame_accounting.as_deref(),
+                                        &health_tx,
+                                    );
+                                }
                             }
                             Err(_) => {
                                 error!("Encoder mutex poisoned - encoder thread likely panicked, stopping");
@@ -678,6 +895,7 @@ impl MacOSFragmentedM4SMuxer {
             .map_err(|_| anyhow!("M4S encoder thread ended unexpectedly"))??;
 
         self.state = Some(EncoderState {
+            instant_content,
             video_tx,
             encoder,
             encoder_handle: Some(encoder_handle),
@@ -687,6 +905,9 @@ impl MacOSFragmentedM4SMuxer {
 
         info!(
             path = %self.base_path.display(),
+            encoder = %codec_name,
+            video_encoder = ?self.video_encoder,
+            hw_input,
             "Started M4S fragmented video encoder"
         );
 
@@ -697,11 +918,16 @@ impl MacOSFragmentedM4SMuxer {
 impl VideoMuxer for MacOSFragmentedM4SMuxer {
     type VideoFrame = screen_capture::VideoFrame;
 
+    fn can_retry_video_frame(&self, timestamp: Duration) -> bool {
+        self.retry_timestamp == Some(timestamp)
+    }
+
     fn send_video_frame(
         &mut self,
         frame: Self::VideoFrame,
         timestamp: Duration,
     ) -> anyhow::Result<()> {
+        self.retry_timestamp = None;
         let Some(adjusted_timestamp) = self.pause.adjust(timestamp)? else {
             return Ok(());
         };
@@ -712,8 +938,17 @@ impl VideoMuxer for MacOSFragmentedM4SMuxer {
 
         let accounting = self.frame_accounting.as_deref();
         let repeat = frame.capture.is_none();
-        if let (Some(accounting), Some(carry)) = (accounting, frame.capture) {
+        if let (Some(accounting), Some(carry)) =
+            (accounting, frame.capture.map(|receipt| receipt.loss))
+        {
             accounting.record_accepted(carry, !self.accounted_first_frame);
+            if let Some(watch) = &mut self.encoder_fallback
+                && self.accounted_first_frame
+            {
+                watch
+                    .trigger
+                    .capture_gap(carry.capture_skipped, watch.link.backlog.held());
+            }
             self.accounted_first_frame = true;
         }
 
@@ -726,13 +961,24 @@ impl VideoMuxer for MacOSFragmentedM4SMuxer {
                 .try_send(Some((frame.sample_buf, adjusted_timestamp)))
             {
                 Ok(()) => {
+                    self.last_admitted_timestamp =
+                        self.last_admitted_timestamp.max(Some(adjusted_timestamp));
                     self.frame_drops.record_frame();
                     if let Some(accounting) = accounting {
                         accounting.record_handed_to_encoder(repeat);
                     }
+                    if let Some(watch) = &self.encoder_fallback {
+                        watch.link.backlog.record_handed();
+                    }
                 }
                 Err(e) => match e {
                     std::sync::mpsc::TrySendError::Full(_) => {
+                        if self
+                            .last_admitted_timestamp
+                            .is_none_or(|last| adjusted_timestamp > last)
+                        {
+                            self.retry_timestamp = Some(timestamp);
+                        }
                         self.frame_drops.record_drop();
                         if let Some(accounting) = accounting {
                             accounting.record_muxer_dropped(repeat);
@@ -747,6 +993,17 @@ impl VideoMuxer for MacOSFragmentedM4SMuxer {
 
         if let Some(accounting) = accounting {
             report_frame_loss(accounting, &mut self.loss_window, &self.health_tx);
+            if let Some(watch) = &mut self.encoder_fallback
+                && let Some(window) = watch
+                    .trigger
+                    .observe(std::time::Instant::now(), accounting.totals())
+            {
+                *watch
+                    .link
+                    .request
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(window);
+            }
         }
 
         Ok(())
@@ -874,6 +1131,7 @@ impl Muxer for MacOSFragmentedM4SCameraMuxer {
                 "M4S camera encoder",
                 "Failed to finish camera segmented encoder",
                 &self.health_tx,
+                None,
             )
         {
             return Ok(Err(error));
@@ -906,6 +1164,7 @@ impl MacOSFragmentedM4SCameraMuxer {
             bpp: self.bpp,
             output_size: self.output_size,
             prefer_videotoolbox_hw_input: false,
+            ..Default::default()
         };
 
         let mut encoder = SegmentedVideoEncoder::init_write_behind(
@@ -1053,6 +1312,7 @@ impl MacOSFragmentedM4SCameraMuxer {
             .map_err(|_| anyhow!("M4S camera encoder thread ended unexpectedly"))??;
 
         self.state = Some(EncoderState {
+            instant_content: None,
             video_tx,
             encoder,
             encoder_handle: Some(encoder_handle),
@@ -1111,5 +1371,76 @@ impl VideoMuxer for MacOSFragmentedM4SCameraMuxer {
 impl AudioMuxer for MacOSFragmentedM4SCameraMuxer {
     fn send_audio_frame(&mut self, _frame: AudioFrame, _timestamp: Duration) -> anyhow::Result<()> {
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod instant_writer_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn instant_writer_pin_precedes_the_first_frame() {
+        for timed in [false, true] {
+            let project = tempfile::tempdir().unwrap();
+            let content = project.path().join("content");
+            let mut tasks = TaskPool::default();
+            let mut muxer = MacOSFragmentedM4SMuxer::setup(
+                MacOSFragmentedM4SMuxerConfig {
+                    timed_fragments: timed,
+                    ..Default::default()
+                },
+                content.join("display"),
+                Some(VideoInfo::from_raw(
+                    cap_media_info::RawVideoFormat::Bgra,
+                    16,
+                    16,
+                    30,
+                )),
+                None,
+                Arc::new(AtomicBool::new(false)),
+                &mut tasks,
+            )
+            .await
+            .unwrap();
+            assert_eq!(
+                crate::instant_video::ensure_finished(&content).is_ok(),
+                timed
+            );
+            assert!(!muxer.started);
+            muxer.finish(Duration::ZERO).unwrap().unwrap();
+            assert!(crate::instant_video::ensure_finished(&content).is_ok());
+            assert!(!crate::instant_video::is_incomplete(project.path()).unwrap());
+        }
+    }
+
+    #[test]
+    fn encoder_exit_error_blocks_upload_before_the_worker_is_dropped() {
+        for (result, failed, timed_out) in [
+            (
+                BlockingThreadFinish::TimedOut(anyhow!("encoder did not join")),
+                true,
+                true,
+            ),
+            (
+                BlockingThreadFinish::Failed(anyhow!("encoder failed")),
+                true,
+                false,
+            ),
+            (BlockingThreadFinish::Clean, false, false),
+        ] {
+            let project = tempfile::tempdir().unwrap();
+            let content = project.path().join("content");
+            std::fs::create_dir(&content).unwrap();
+            let joined = encoder_join_result(result, Some(&content));
+            assert_eq!(joined.is_err(), timed_out);
+            assert_eq!(joined.ok().flatten().is_some(), failed && !timed_out);
+            assert_eq!(
+                crate::instant_video::is_incomplete(project.path()).unwrap(),
+                failed
+            );
+        }
+        assert!(
+            encoder_join_result(BlockingThreadFinish::TimedOut(anyhow!("studio")), None).is_err()
+        );
     }
 }

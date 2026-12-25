@@ -322,7 +322,7 @@ describe("creating a transcript from a URL", () => {
 
 		expect(result).toMatchObject({ ok: false, status: 402 });
 		expect(result.ok === false && result.hint).toBe(
-			"Add credits to this app at https://cap.so/dashboard/infra/app-1/billing, then retry.",
+			"Add credit to this app at https://cap.so/dashboard/infra/app-1/billing, then retry. To try the API for free, use the app's test key (csk_test_) from https://cap.so/dashboard/infra/app-1/keys: test videos are free, limited and deleted after 24 hours. Cap Pro includes $5 of Infra credit every month.",
 		);
 	});
 
@@ -977,7 +977,7 @@ describe("starting an uploaded transcript", () => {
 		expect(await startTranscriptUpload("app-1", id)).toMatchObject({
 			ok: false,
 			status: 402,
-			hint: "Add credits to this app at https://cap.so/dashboard/infra/app-1/billing, then retry.",
+			hint: "Add credit to this app at https://cap.so/dashboard/infra/app-1/billing, then retry. To try the API for free, use the app's test key (csk_test_) from https://cap.so/dashboard/infra/app-1/keys: test videos are free, limited and deleted after 24 hours. Cap Pro includes $5 of Infra credit every month.",
 		});
 		expect(context.start).not.toHaveBeenCalled();
 		expect(context.scheduleAutoTopUp).toHaveBeenCalledWith({

@@ -114,7 +114,7 @@ export function buildDocsAskSystemPrompt({
 		.map((page) => `- ${page.title}: /docs/${page.slug}`)
 		.join("\n");
 
-	return `You are Cap's documentation assistant, embedded in the search dialog on cap.so/docs. Cap is the open-source screen recording and sharing app for macOS and Windows, with a web app for sharing, a CLI, and agent integrations (Cap for Agents: CLI, skill, and local MCP).
+	return `You are Cap's documentation assistant, embedded in the search dialog on cap.so/docs. Cap is the open-source screen recording and sharing app for macOS, Windows and Linux, with a web app for sharing, a CLI, and agent integrations (Cap for Agents: CLI, skill, and local MCP).
 
 Answer the user's question using only the documentation pages provided below.
 

@@ -70,6 +70,11 @@ export interface SeoPageContent {
 		title: string;
 		steps: string[];
 	};
+	guideSection?: {
+		title: string;
+		paragraphs: string[];
+		steps: string[];
+	};
 	recordingModes?: {
 		title: string;
 		description: string;

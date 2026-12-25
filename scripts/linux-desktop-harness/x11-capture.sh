@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Usage: x11-capture.sh <cap-gpui> <ffmpeg lib dir> <out-dir>
 set -uo pipefail
+. "$(dirname "$0")/../lib/cap-profile.sh"
 for tool in Xvfb xdotool xmessage pulseaudio pactl paplay ffmpeg; do
   command -v "$tool" >/dev/null ||
     { echo "install xvfb, xdotool, x11-utils, pulseaudio, pulseaudio-utils and ffmpeg" >&2; exit 2; }
@@ -9,11 +10,13 @@ if [[ -z ${X11_CAPTURE_BUS:-} ]]; then
   exec env X11_CAPTURE_BUS=1 dbus-run-session -- bash "$0" "$@"
 fi
 bin=$1 libs=$2 out=$3
+# shellcheck source=panics.sh
+source "$(dirname "$0")/panics.sh"
 mkdir -p "$out" && : >"$out/result.txt" || { echo "x11-capture: cannot write to $out" >&2; exit 2; }
 result() { printf '%s=%s\n' "$1" "$2" >>"$out/result.txt"; }
 unset WAYLAND_DISPLAY
 export DISPLAY=:79 XDG_SESSION_TYPE=x11
-Xvfb "$DISPLAY" -screen 0 1920x1080x24 >/dev/null 2>&1 &
+Xvfb "$DISPLAY" -screen 0 1920x1080x24 -noreset >/dev/null 2>&1 &
 xvfb=$!
 sleep 1
 xmessage -geometry 480x270+700+300 -title "Window to record" "A window to record" >/dev/null 2>&1 &
@@ -107,6 +110,7 @@ launch() {
   local profile=$out/$name
   mkdir -p "$profile/recordings" "$profile/logs"
   printf '%s' '{"general_settings":{"hasCompletedStartup":true,"hasCompletedOnboarding":true,"enableNotifications":false,"enableTelemetry":false,"recordingCountdown":0},"recording_start_safety":{"confirmBeforeRecordingWithoutMicrophone":false}}' >"$profile/store"
+  cap_profile_guard "$profile" || exit 1
   env LD_LIBRARY_PATH="$libs" CAP_GPUI_APP_DATA_DIR="$profile" CAP_GPUI_RECORDINGS_DIR="$profile/recordings" \
     CAP_GPUI_LOG_DIR="$profile/logs" CAP_GPUI_NO_TRAY=1 CAP_GPUI_AUTO_NO_MIC=1 RUST_LOG=info "$@" \
     "$bin" >"$profile/cap.log" 2>&1 &
@@ -126,7 +130,7 @@ finish() {
   local name=$1 pid
   pid=$(cat "$out/$name/pid")
   result "${name}_cap_alive" "$(kill -0 "$pid" 2>/dev/null && echo yes || echo no)"
-  result "${name}_panics" "$(grep -ac 'panicked at' "$out/$name/cap.log")"
+  result "${name}_panics" "$(cap_panics "$out/$name/cap.log" "$out/$name/logs")"
   kill "$pid" 2>/dev/null
   for _ in $(seq 20); do kill -0 "$pid" 2>/dev/null || break; sleep 0.25; done
   kill -9 "$pid" 2>/dev/null
@@ -138,8 +142,13 @@ record() {
   launch "$name" "$@"
   if [[ $shortcut == yes ]]; then
     wait_log "$log" "auto-record start requested" 30
-    sleep 2
-    xdotool key ctrl+shift+F9
+    # An area with room around it keeps Cap's controls on screen, outside
+    # the capture: the recording starts at once, and Ctrl+Shift+F9 only stops.
+    if wait_log "$log" "recording started" 2; then
+      echo "$name: started without the shortcut" >>"$out/actions.log"
+    else
+      xdotool key ctrl+shift+F9
+    fi
   fi
   local started=no finished=no
   wait_log "$log" "recording started" 20 && started=yes
