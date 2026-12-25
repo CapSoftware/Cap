@@ -723,3 +723,58 @@ mod tests {
         assert_eq!(with_text(bad.clone(), "Cap render", "2"), bad);
     }
 }
+
+#[cfg(test)]
+mod jpeg_profile {
+    use super::*;
+    use std::hint::black_box;
+    use std::time::Instant;
+
+    fn fixture() -> Vec<u8> {
+        let mut jpeg = vec![0; 4 * 1024 * 1024];
+        jpeg[..11].copy_from_slice(b"\xff\xd8\xff\xe0\x00\x10JFIF\0");
+        jpeg
+    }
+
+    #[test]
+    fn split_profile_preserves_scan_and_density() {
+        let jpeg = fixture();
+        let profile = vec![42u8; ICC_PER_SEGMENT + 1];
+        let result = tag_jpeg(
+            jpeg.clone(),
+            &ImageMeta {
+                dpi: Some(144.),
+                colour: Colour::Profile(profile.clone().into()),
+            },
+        );
+        assert_eq!(&result[13..18], &[1, 0, 144, 0, 144]);
+        let mut offset = 20;
+        for (index, part) in profile.chunks(ICC_PER_SEGMENT).enumerate() {
+            assert_eq!(&result[offset..offset + 2], &[255, 226]);
+            assert_eq!(&result[offset + 4..offset + 16], ICC_MARKER);
+            assert_eq!(&result[offset + 16..offset + 18], &[index as u8 + 1, 2]);
+            offset += 18;
+            assert_eq!(&result[offset..offset + part.len()], part);
+            offset += part.len();
+        }
+        assert_eq!(&result[offset..], &jpeg[20..]);
+    }
+
+    #[test]
+    #[ignore = "release benchmark"]
+    fn benchmark_jpeg_profile() {
+        let jpeg = fixture();
+        let meta = ImageMeta {
+            dpi: None,
+            colour: Colour::Profile(vec![42; 4096].into()),
+        };
+        let start = Instant::now();
+        let tagged = tag_jpeg(black_box(jpeg), &meta);
+        eprintln!(
+            "{} bytes, capacity {} in {:?}",
+            tagged.len(),
+            tagged.capacity(),
+            start.elapsed()
+        );
+    }
+}
