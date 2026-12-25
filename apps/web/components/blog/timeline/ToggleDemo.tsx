@@ -1,6 +1,6 @@
 "use client";
 
-import { motion, useReducedMotion } from "motion/react";
+import { domMax, LazyMotion, motion, useReducedMotion } from "motion/react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
 	type ShareView,
@@ -109,7 +109,9 @@ export function ToggleDemo() {
 									Q3 walkthrough
 								</span>
 							</div>
-							<ShareViewToggle view={view} onChange={setView} />
+							<LazyMotion features={domMax}>
+								<ShareViewToggle view={view} onChange={setView} />
+							</LazyMotion>
 						</div>
 					)}
 
@@ -183,7 +185,9 @@ export function ToggleDemo() {
 
 				{view === "classic" && (
 					<div className="mt-3 flex items-center gap-3">
-						<ShareViewToggle view={view} onChange={setView} />
+						<LazyMotion features={domMax}>
+							<ShareViewToggle view={view} onChange={setView} />
+						</LazyMotion>
 						<span className="text-[13px] text-gray-10">
 							Or press <Key>T</Key>
 						</span>

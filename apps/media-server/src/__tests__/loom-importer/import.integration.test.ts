@@ -22,7 +22,7 @@ import {
 import { selectHlsTracks } from "../../loom-importer/streaming";
 
 const SIGNATURE = "Policy=signed&Signature=s&Key-Pair-Id=k";
-const LOOM_ID = "006c0b2f77f9465fb8b020d1031652d1";
+const LOOM_ID = "0123456789abcdef0123456789abcdef";
 const LOOM_RESOURCE = `id/${LOOM_ID}/rev/${LOOM_ID}/resource/hls`;
 
 function ffmpeg(args: string[], cwd: string) {
@@ -295,6 +295,53 @@ describe("runLoomImport", () => {
 		);
 		await cp(hls, join(root, "hls-gap"), { recursive: true });
 		await rm(join(root, "hls-gap", "stream2-002.ts"));
+		await cp(hls, join(root, "hls-new-track-id"), { recursive: true });
+		await mkdir(join(root, "hls-other-track-id"));
+		for (const segment of [0, 1, 2, 3, 4].map((n) => `stream2-00${n}.ts`))
+			ffmpeg(
+				[
+					"-copyts",
+					"-i",
+					join(hls, segment),
+					"-c",
+					"copy",
+					"-muxdelay",
+					"0",
+					"-muxpreload",
+					"0",
+					"-mpegts_start_pid",
+					"0x101",
+					segment,
+				],
+				join(root, "hls-other-track-id"),
+			);
+		for (const segment of ["stream2-003.ts", "stream2-004.ts"])
+			await cp(
+				join(root, "hls-other-track-id", segment),
+				join(root, "hls-new-track-id", segment),
+			);
+		const joined = join(root, "hls-joined");
+		await cp(hls, joined, { recursive: true });
+		for (const variant of [0, 1, 2]) {
+			const playlist = join(joined, `stream${variant}.m3u8`);
+			const source = await readFile(playlist, "utf8");
+			for (const [segment] of source.matchAll(/^stream.*\.ts$/gm))
+				await cp(
+					join(root, variant === 2 ? "hls-other-track-id" : "hls", segment),
+					join(joined, `second-${segment}`),
+				);
+			const entries = source.slice(
+				source.indexOf("#EXTINF"),
+				source.indexOf("#EXT-X-ENDLIST"),
+			);
+			await writeFile(
+				playlist,
+				source.replace(
+					"#EXT-X-ENDLIST",
+					`#EXT-X-DISCONTINUITY\n${entries.replace(/^stream/gm, "second-stream")}#EXT-X-ENDLIST`,
+				),
+			);
+		}
 		await cp(hls, join(root, "hls-holes"), { recursive: true });
 		await rm(join(root, "hls-holes", "stream2-001.ts"));
 		await rm(join(root, "hls-holes", "stream2-003.ts"));
@@ -872,6 +919,89 @@ describe("runLoomImport", () => {
 		]);
 		expect(Number(output.format.duration)).toBeCloseTo(9, 0);
 	}, 60_000);
+
+	test("keeps the sound when Loom changes its track id partway", async () => {
+		const packets: string[][] = [];
+		for (const fixture of ["hls", "hls-new-track-id"]) {
+			const videoId = `track-${fixture}`;
+			const job = await run(
+				request(videoId, `${base}/media/${fixture}/master.m3u8?${SIGNATURE}`),
+			);
+			expect(job?.phase).toBe("complete");
+			const imported = join(root, `${videoId}.mp4`);
+			await writeFile(
+				imported,
+				uploads.get(`${videoId}/result.mp4`) ?? new Uint8Array(),
+			);
+			const result = spawnSync({
+				cmd: [
+					"ffprobe",
+					"-v",
+					"error",
+					"-select_streams",
+					"a:0",
+					"-show_entries",
+					"packet=pts_time",
+					"-of",
+					"csv=p=0",
+					imported,
+				],
+			});
+			packets.push(result.stdout.toString().trim().split("\n"));
+		}
+		const [expected = [], actual = []] = packets;
+		expect(expected.length).toBeGreaterThan(400);
+		expect(actual).toEqual(expected);
+	});
+
+	test("joins two clips without a freeze, in step", async () => {
+		const packets = async (fixture: string, stream: string) => {
+			const imported = join(root, `packets-${fixture}.mp4`);
+			await writeFile(
+				imported,
+				uploads.get(`join-${fixture}/result.mp4`) ?? new Uint8Array(),
+			);
+			const result = spawnSync({
+				cmd: [
+					"ffprobe",
+					"-v",
+					"error",
+					"-select_streams",
+					stream,
+					"-show_entries",
+					"packet=pts_time",
+					"-of",
+					"csv=p=0",
+					imported,
+				],
+			});
+			return result.stdout
+				.toString()
+				.trim()
+				.split("\n")
+				.map(Number)
+				.sort((a, b) => a - b);
+		};
+		for (const fixture of ["hls", "hls-joined"]) {
+			const job = await run(
+				request(
+					`join-${fixture}`,
+					`${base}/media/${fixture}/master.m3u8?${SIGNATURE}`,
+				),
+			);
+			expect(job?.phase).toBe("complete");
+		}
+		for (const stream of ["v:0", "a:0"]) {
+			const one = await packets("hls", stream);
+			const both = await packets("hls-joined", stream);
+			expect(both).toHaveLength(one.length * 2);
+			for (const [index, time] of one.entries()) {
+				expect(Math.abs((both[index] ?? 0) - time)).toBeLessThan(0.001);
+				const second = both[index + one.length] ?? 0;
+				expect(Math.abs(second - time - 9)).toBeLessThan(0.06);
+			}
+		}
+	});
 
 	test("fails when Loom is missing more segments than can be skipped", async () => {
 		for (const fixture of ["hls-holes", "hls-504-holes"]) {

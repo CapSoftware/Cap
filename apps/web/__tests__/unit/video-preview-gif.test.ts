@@ -17,7 +17,7 @@ vi.mock("next/image", () => ({
 
 type PreviewProps = ComponentProps<typeof VideoPreviewGif>;
 
-const videoId = "w941rez2vj5aq98" as PreviewProps["videoId"];
+const videoId = "0123456789abcde" as PreviewProps["videoId"];
 
 describe("share video preview startup", () => {
 	let container: HTMLDivElement;
@@ -88,7 +88,7 @@ describe("share video preview startup", () => {
 			await act(async () => video.dispatchEvent(new Event(event)));
 			const image = container.querySelector("img");
 			expect(image?.src).toContain(
-				"/api/video/preview?videoId=w941rez2vj5aq98",
+				"/api/video/preview?videoId=0123456789abcde",
 			);
 			expect(image?.getAttribute("fetchpriority")).toBe("low");
 			expect(image?.className).toContain("opacity-0");
