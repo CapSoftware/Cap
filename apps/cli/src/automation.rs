@@ -419,16 +419,41 @@ const MAX_NAME_ATTEMPTS: u32 = 10_000;
 const MAX_FILE_NAME_UNITS: usize = 255;
 
 fn reserve_unused_path(wanted: &Path) -> Result<PathBuf, String> {
-    for attempt in 0..MAX_NAME_ATTEMPTS {
-        let candidate = numbered_path(wanted, attempt);
-        match std::fs::OpenOptions::new()
+    reserve_unused_path_with(wanted, |path| {
+        std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
-            .open(&candidate)
-        {
-            Ok(_) => return Ok(candidate),
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(_) if candidate.symlink_metadata().is_ok() => continue,
+            .open(path)
+            .map(drop)
+    })
+}
+
+fn reserve_unused_path_with(
+    wanted: &Path,
+    create: impl Fn(&Path) -> std::io::Result<()>,
+) -> Result<PathBuf, String> {
+    // NTFS and APFS limit names by UTF-16 units, ext4 by bytes, and a network
+    // share follows its server, so count bytes only once a name is refused.
+    let mut count_bytes = false;
+    let mut attempt = 0;
+    while attempt < MAX_NAME_ATTEMPTS {
+        let units = if count_bytes {
+            char::len_utf8
+        } else {
+            char::len_utf16
+        };
+        let candidate = numbered_path(wanted, attempt, units);
+        match create(&candidate) {
+            Ok(()) => return Ok(candidate),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => attempt += 1,
+            Err(error)
+                if error.kind() == std::io::ErrorKind::InvalidFilename
+                    && attempt > 0
+                    && !count_bytes =>
+            {
+                count_bytes = true;
+            }
+            Err(_) if candidate.symlink_metadata().is_ok() => attempt += 1,
             Err(error) => {
                 return Err(format!("Failed to create {}: {error}", candidate.display()));
             }
@@ -440,7 +465,7 @@ fn reserve_unused_path(wanted: &Path) -> Result<PathBuf, String> {
     ))
 }
 
-fn numbered_path(wanted: &Path, attempt: u32) -> PathBuf {
+fn numbered_path(wanted: &Path, attempt: u32, units: fn(char) -> usize) -> PathBuf {
     if attempt == 0 {
         return wanted.to_path_buf();
     }
@@ -452,28 +477,18 @@ fn numbered_path(wanted: &Path, attempt: u32) -> PathBuf {
         Some(extension) => format!(" ({attempt}).{}", extension.to_string_lossy()),
         None => format!(" ({attempt})"),
     };
-    let suffix_units = suffix.chars().map(file_name_units).sum();
-    let mut room = MAX_FILE_NAME_UNITS.saturating_sub(suffix_units);
+    let mut room = MAX_FILE_NAME_UNITS.saturating_sub(suffix.chars().map(units).sum());
     let mut name = String::new();
     for character in stem.chars() {
-        let units = file_name_units(character);
-        if units > room {
+        let needed = units(character);
+        if needed > room {
             break;
         }
-        room -= units;
+        room -= needed;
         name.push(character);
     }
     name.push_str(&suffix);
     wanted.with_file_name(name)
-}
-
-// NTFS and APFS limit names by UTF-16 units, Linux filesystems by bytes.
-fn file_name_units(character: char) -> usize {
-    if cfg!(any(windows, target_os = "macos")) {
-        character.len_utf16()
-    } else {
-        character.len_utf8()
-    }
 }
 
 fn map_compression(
@@ -869,18 +884,49 @@ mod tests {
     #[test]
     fn numbered_names_trim_whole_characters_to_fit_the_limit() {
         let wanted = Path::new("/saved").join(format!("{}.png", "😀".repeat(125)));
-        let kept = if cfg!(any(windows, target_os = "macos")) {
-            123
-        } else {
-            61
+
+        for (units, kept) in [
+            (char::len_utf16 as fn(char) -> usize, 123),
+            (char::len_utf8, 61),
+        ] {
+            assert_eq!(
+                numbered_path(&wanted, 1, units),
+                Path::new("/saved").join(format!("{} (1).png", "😀".repeat(kept)))
+            );
+        }
+    }
+
+    #[test]
+    fn reserving_a_name_falls_back_to_bytes_when_the_destination_refuses_it() {
+        let temp = tempfile::tempdir().unwrap();
+        let wanted = temp.path().join(format!("{}.png", "漢".repeat(83)));
+        let create_with_byte_limit = |path: &Path| {
+            if path.file_name().unwrap().len() > 255 {
+                return Err(std::io::ErrorKind::InvalidFilename.into());
+            }
+            std::fs::File::create_new(path).map(drop)
         };
 
-        let name = numbered_path(&wanted, 1).file_name().unwrap().to_owned();
+        let reserved: Vec<_> = (0..3)
+            .map(|_| reserve_unused_path_with(&wanted, create_with_byte_limit).unwrap())
+            .collect();
 
-        assert_eq!(
-            name.to_str().unwrap(),
-            format!("{} (1).png", "😀".repeat(kept))
-        );
+        let numbered = |number| {
+            temp.path()
+                .join(format!("{} ({number}).png", "漢".repeat(82)))
+        };
+        assert_eq!(reserved, [wanted, numbered(1), numbered(2)]);
+    }
+
+    #[test]
+    fn reserving_a_name_that_is_itself_too_long_reports_the_error() {
+        let temp = tempfile::tempdir().unwrap();
+        let wanted = temp.path().join(format!("{}.png", "a".repeat(252)));
+
+        let error = reserve_unused_path(&wanted).unwrap_err();
+
+        assert!(error.starts_with("Failed to create"), "{error}");
+        assert_eq!(std::fs::read_dir(temp.path()).unwrap().count(), 0);
     }
 
     #[cfg(any(windows, target_os = "macos"))]
