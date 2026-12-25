@@ -759,25 +759,6 @@ pub enum WindowSpace {
     Between,
 }
 
-pub fn app_is_hidden(pid: i32) -> bool {
-    use objc::rc::autoreleasepool;
-
-    autoreleasepool(|| unsafe {
-        use cocoa::base::id;
-        use objc::{class, msg_send, sel, sel_impl};
-
-        let app: id = msg_send![
-            class!(NSRunningApplication),
-            runningApplicationWithProcessIdentifier: pid
-        ];
-        if app.is_null() {
-            return false;
-        }
-        let hidden: objc::runtime::BOOL = msg_send![app, isHidden];
-        hidden != objc::runtime::NO
-    })
-}
-
 /// Which Space a window is on is not public API, so the calls are looked up
 /// when first used and every answer is checked for its shape before it is
 /// read: anything unexpected is no answer.

@@ -5,7 +5,7 @@
 use std::{
     sync::{
         Arc,
-        atomic::{AtomicBool, AtomicU8, Ordering},
+        atomic::{AtomicBool, Ordering},
     },
     time::{Duration, Instant},
 };
@@ -18,10 +18,6 @@ pub const WINDOW_CLOSED_STOP_AFTER: Duration = Duration::from_secs(60);
 /// How often the window is checked. Each check is a round trip to the window
 /// server, so it runs on a timer and never with a captured frame.
 pub const WATCH_INTERVAL: Duration = Duration::from_millis(50);
-
-/// A window that fades is either closing or only dimming, and one check cannot
-/// tell. The picture is held until the next one can.
-const FADE_SETTLE: Duration = Duration::from_millis(40);
 
 /// A window going into or out of full screen is not shown on its Space for a
 /// moment (30 ms measured). A window that is not shown where it could be
@@ -44,27 +40,21 @@ pub fn take_window_closed_end() -> bool {
 pub enum WindowSighting {
     /// Shown, or kept on a Space that is not showing.
     Present,
-    /// Minimized, hidden with its app, or faded out. It can come back.
+    /// Away already and still not shown, or faded out. It can come back, so
+    /// it never ends the recording.
     PutAway,
-    /// Still shown, its alpha falling or rising. Away once that has lasted
-    /// [`FADE_SETTLE`].
-    Fading,
-    /// Not shown where it could be, with nothing to say it was minimized or
-    /// hidden: closed with its app keeping it, for one. Away once that has
-    /// lasted [`UNSHOWN_SETTLE`]. It can come back, so it never ends the
-    /// recording.
+    /// Not shown where it could be: minimized, hidden, or closed with its app
+    /// keeping it. Away once that has lasted [`UNSHOWN_SETTLE`].
     Unshown,
+    /// Away, and shown again but not at rest yet.
+    Returning,
     /// Gone: closed for good, or its app quit.
     Closed,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[repr(u8)]
 pub enum Picture {
     Screen,
-    /// Neither the screen nor black until the window is known to be there or
-    /// away: the last picture stays, and a captured frame waits.
-    Held,
     Black,
 }
 
@@ -79,39 +69,33 @@ pub struct Watched {
 
 #[derive(Default)]
 pub struct WindowGate {
-    picture: AtomicU8,
+    away: AtomicBool,
 }
 
 impl WindowGate {
     /// A recording can start on a window that is already away, after a pause.
-    pub fn starting(sighting: Option<WindowSighting>) -> Self {
-        let away = sighting.is_some_and(|sighting| sighting != WindowSighting::Present);
-        let picture = if away {
-            Picture::Black
-        } else {
-            Picture::Screen
-        };
+    pub fn starting(away: bool) -> Self {
         Self {
-            picture: AtomicU8::new(picture as u8),
+            away: AtomicBool::new(away),
         }
     }
 
     pub fn frame(&self) -> Picture {
-        match self.picture.load(Ordering::Acquire) {
-            picture if picture == Picture::Screen as u8 => Picture::Screen,
-            picture if picture == Picture::Held as u8 => Picture::Held,
-            _ => Picture::Black,
+        if self.away() {
+            Picture::Black
+        } else {
+            Picture::Screen
         }
     }
 
     pub fn away(&self) -> bool {
-        self.frame() == Picture::Black
+        self.away.load(Ordering::Acquire)
     }
 }
 
 #[derive(Debug, Default)]
 struct WindowPresence {
-    unsure_since: Option<(WindowSighting, Duration)>,
+    unshown_since: Option<Duration>,
     closed_since: Option<Duration>,
 }
 
@@ -134,30 +118,18 @@ impl WindowPresence {
             };
         };
 
-        let settle = match sighting {
-            WindowSighting::Fading => Some(FADE_SETTLE),
-            WindowSighting::Unshown => Some(UNSHOWN_SETTLE),
-            _ => None,
+        let away = match sighting {
+            WindowSighting::Present => false,
+            WindowSighting::PutAway | WindowSighting::Returning | WindowSighting::Closed => true,
+            WindowSighting::Unshown => {
+                let since = *self.unshown_since.get_or_insert(now);
+                gate.away() || now.saturating_sub(since) >= UNSHOWN_SETTLE
+            }
         };
-        // A window that faded and is then not shown has gone, so it waits from
-        // the fade.
-        self.unsure_since = settle.map(|_| match self.unsure_since {
-            Some((WindowSighting::Fading, since)) => (WindowSighting::Fading, since),
-            Some((unsure, since)) if unsure == sighting => (unsure, since),
-            _ => (sighting, now),
-        });
-        let settled = settle
-            .zip(self.unsure_since)
-            .is_none_or(|(settle, (_, since))| now.saturating_sub(since) >= settle);
-        let was_away = gate.away();
-        let picture = match sighting {
-            WindowSighting::Present => Picture::Screen,
-            _ if was_away || settled => Picture::Black,
-            _ => Picture::Held,
-        };
-        gate.picture.store(picture as u8, Ordering::Release);
-        let away = picture == Picture::Black;
-        let turned = (was_away != away).then(|| {
+        if sighting != WindowSighting::Unshown {
+            self.unshown_since = None;
+        }
+        let turned = (gate.away.swap(away, Ordering::AcqRel) != away).then(|| {
             if away {
                 info!(
                     ?sighting,
@@ -213,7 +185,7 @@ impl WindowWatch {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use WindowSighting::{Closed, Fading, Present, PutAway, Unshown};
+    use WindowSighting::{Closed, Present, PutAway, Unshown};
 
     fn seconds(seconds: u64) -> Duration {
         Duration::from_secs(seconds)
@@ -314,9 +286,8 @@ mod tests {
         let mut rig = Rig::default();
         assert_eq!(rig.sighted(Unshown, millis(0)), KEEP);
         assert_eq!(rig.sighted(Unshown, millis(50)), KEEP);
-        assert_eq!(rig.gate.frame(), Picture::Held);
-        assert_eq!(rig.sighted(Present, millis(90)), KEEP);
         assert_eq!(rig.gate.frame(), Picture::Screen);
+        assert_eq!(rig.sighted(Present, millis(90)), KEEP);
 
         assert_eq!(rig.sighted(Unshown, seconds(10)), KEEP);
         assert_eq!(rig.sighted(Unshown, millis(10_100)), BLACK);
@@ -325,34 +296,6 @@ mod tests {
             assert_eq!(rig.gate.frame(), Picture::Black);
         }
         assert_eq!(rig.sighted(Present, seconds(600)), SCREEN);
-    }
-
-    #[test]
-    fn a_window_that_dims_holds_the_picture_and_never_turns_it_black() {
-        let mut rig = Rig::default();
-        assert_eq!(rig.sighted(Present, millis(0)), KEEP);
-        assert_eq!(rig.sighted(Fading, millis(50)), KEEP);
-        assert_eq!(rig.gate.frame(), Picture::Held);
-        assert_eq!(rig.sighted(Present, millis(100)), KEEP);
-        assert_eq!(rig.gate.frame(), Picture::Screen);
-    }
-
-    #[test]
-    fn a_window_that_keeps_fading_is_black_at_the_second_check() {
-        let mut rig = Rig::default();
-        assert_eq!(rig.sighted(Fading, millis(50)), KEEP);
-        assert_eq!(rig.sighted(Fading, millis(100)), BLACK);
-        assert_eq!(rig.sighted(Fading, millis(150)), KEEP);
-        assert_eq!(rig.gate.frame(), Picture::Black);
-        assert_eq!(rig.sighted(Present, millis(200)), SCREEN);
-
-        assert_eq!(rig.sighted(Fading, millis(250)), KEEP);
-        assert_eq!(rig.sighted(PutAway, millis(300)), BLACK);
-        assert_eq!(rig.sighted(Present, millis(350)), SCREEN);
-
-        assert_eq!(rig.sighted(Fading, millis(400)), KEEP);
-        assert_eq!(rig.sighted(Unshown, millis(450)), KEEP);
-        assert_eq!(rig.sighted(Unshown, millis(500)), BLACK);
     }
 
     #[test]
@@ -394,7 +337,7 @@ mod tests {
 
     #[test]
     fn a_recording_resumed_on_a_window_that_is_gone_starts_black() {
-        let gate = WindowGate::starting(Some(Closed));
+        let gate = WindowGate::starting(true);
         assert_eq!(gate.frame(), Picture::Black);
         let mut presence = WindowPresence::default();
         assert_eq!(
@@ -406,9 +349,7 @@ mod tests {
             STOP
         );
 
-        assert_eq!(WindowGate::starting(Some(Unshown)).frame(), Picture::Black);
-        assert_eq!(WindowGate::starting(Some(Present)).frame(), Picture::Screen);
-        assert_eq!(WindowGate::starting(None).frame(), Picture::Screen);
+        assert_eq!(WindowGate::starting(false).frame(), Picture::Screen);
     }
 
     #[test]
