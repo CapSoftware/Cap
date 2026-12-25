@@ -206,7 +206,18 @@ unsafe fn premultiplied_bitmap(image: &image::RgbaImage) -> Option<HBITMAP> {
 }
 
 fn write_drag_pixels(image: &image::RgbaImage, out: &mut [u8]) {
-    for (to, from) in out.chunks_exact_mut(4).zip(image.pixels()) {
+    if cap_gpui_kernels::screenshot::is_opaque(image.as_raw()) {
+        for (dst, &[r, g, b, a]) in out
+            .as_chunks_mut::<4>()
+            .0
+            .iter_mut()
+            .zip(image.as_raw().as_chunks::<4>().0)
+        {
+            *dst = [b, g, r, a];
+        }
+        return;
+    }
+    for (to, from) in out.as_chunks_mut::<4>().0.iter_mut().zip(image.pixels()) {
         let [r, g, b, a] = from.0;
         let premultiply = |channel: u8| ((u16::from(channel) * u16::from(a) + 127) / 255) as u8;
         to.copy_from_slice(&[premultiply(b), premultiply(g), premultiply(r), a]);
