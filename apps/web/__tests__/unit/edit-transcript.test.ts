@@ -206,6 +206,28 @@ describe("edit transcript", () => {
 		});
 	});
 
+	it("pads cuts around the full span of overlapping words", () => {
+		const { words } = createEditTranscript(
+			{
+				words: [
+					{ text: "Tomorrow", start: 1000, end: 1900 },
+					{ text: "Yes", start: 1100, end: 1300 },
+					{ text: "Next", start: 1920, end: 2200 },
+				],
+			},
+			3000,
+		);
+
+		expect(planTranscriptCut(words, 0, 1, 3000)).toMatchObject({
+			endMs: 1910,
+			safe: true,
+		});
+		expect(planTranscriptCut(words, 2, 2, 3000)).toMatchObject({
+			startMs: 1910,
+			safe: true,
+		});
+	});
+
 	it("plans batch filler cuts in chronological order", () => {
 		const transcript = createEditTranscript(assemblyAIEditResponse, 4_000);
 		const plan = planFillerCuts(transcript.words, 4_000);
