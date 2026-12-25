@@ -16,7 +16,6 @@ export interface MediaCommentBodyProps {
 	className?: string;
 	/** Fewer waveform bars / tighter sizing for narrow containers. */
 	compact?: boolean;
-	/** The viewer opened or closed a video comment's mini player. */
 	onPlayerOpenChange?: (open: boolean) => void;
 }
 
