@@ -1478,7 +1478,9 @@ export function sourceHasAudio(
 	return Boolean(metadata.audioCodec) || metadata.audioChannels !== null;
 }
 
-function discardUndecodableAudioArgs(metadata: VideoMetadata): string[] {
+export function discardUndecodableAudioArgs(
+	metadata: Pick<VideoMetadata, "undecodableAudioTracks">,
+): string[] {
 	return (metadata.undecodableAudioTracks ?? []).flatMap((track) => [
 		`-discard:a:${track}`,
 		"all",

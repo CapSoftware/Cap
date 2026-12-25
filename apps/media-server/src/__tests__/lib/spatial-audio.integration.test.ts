@@ -4,6 +4,11 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { encodeHlsLadder } from "../../lib/hls-ladder-encode";
+import {
+	extractAudio,
+	extractAudioStream,
+	inspectAudioTracks,
+} from "../../lib/media-audio";
 import { probeVideoFile } from "../../lib/media-probe";
 import { processVideo } from "../../lib/media-video";
 
@@ -111,6 +116,25 @@ describe("iPhone videos with a spatial audio track", () => {
 			} finally {
 				await output.cleanup();
 			}
+		},
+	);
+
+	test.each(layouts)(
+		"extracts the stereo track for captions: %s",
+		async (name, tracks, undecodable) => {
+			const path = writeMov(`captions-${name.replaceAll(/\W+/g, "-")}`, tracks);
+			const found = await inspectAudioTracks(path);
+			expect(found).toEqual({
+				hasAudio: true,
+				undecodableAudioTracks: undecodable,
+			});
+
+			const mp3 = join(directory, "captions.mp3");
+			writeFileSync(mp3, await extractAudio(path, found));
+			expect(audioTracks(mp3)).toEqual(["mp3,2"]);
+			const { stream } = extractAudioStream(path, found);
+			writeFileSync(mp3, await new Response(stream).bytes());
+			expect(audioTracks(mp3)).toEqual(["mp3,2"]);
 		},
 	);
 

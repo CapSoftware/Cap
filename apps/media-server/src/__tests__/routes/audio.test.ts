@@ -136,7 +136,10 @@ describe("POST /audio/extract", () => {
 	test("returns 422 when video has no audio track", async () => {
 		mock.module("../../lib/media-audio", () => ({
 			...mediaAudio,
-			checkHasAudioTrack: async () => false,
+			inspectAudioTracks: async () => ({
+				hasAudio: false,
+				undecodableAudioTracks: [],
+			}),
 			extractAudio: mediaAudio.extractAudio,
 		}));
 
@@ -158,6 +161,9 @@ describe("POST /audio/extract", () => {
 			mock.module("../../lib/media-audio", () => ({
 				...mediaAudio,
 				checkHasAudioTrack: async () => {
+					throw new Error("No media stream found");
+				},
+				inspectAudioTracks: async () => {
 					throw new Error("No media stream found");
 				},
 			}));
@@ -186,6 +192,9 @@ describe("POST /audio/extract", () => {
 				checkHasAudioTrack: async () => {
 					throw new Error("FFprobe exited with code 1: broken");
 				},
+				inspectAudioTracks: async () => {
+					throw new Error("FFprobe exited with code 1: broken");
+				},
 			}));
 			const { default: appWithMock } = await import("../../app");
 
@@ -202,7 +211,10 @@ describe("POST /audio/extract", () => {
 
 		mock.module("../../lib/media-audio", () => ({
 			...mediaAudio,
-			checkHasAudioTrack: async () => true,
+			inspectAudioTracks: async () => ({
+				hasAudio: true,
+				undecodableAudioTracks: [],
+			}),
 			extractAudio: async () => mockAudioData,
 		}));
 
@@ -230,7 +242,10 @@ describe("POST /audio/extract", () => {
 
 		mock.module("../../lib/media-audio", () => ({
 			...mediaAudio,
-			checkHasAudioTrack: async () => true,
+			inspectAudioTracks: async () => ({
+				hasAudio: true,
+				undecodableAudioTracks: [],
+			}),
 			extractAudioStream: (
 				_videoUrl: string,
 				options?: { timeoutMs?: number },
@@ -264,7 +279,10 @@ describe("POST /audio/extract", () => {
 	test("returns 500 when mediaAudio extraction fails", async () => {
 		mock.module("../../lib/media-audio", () => ({
 			...mediaAudio,
-			checkHasAudioTrack: async () => true,
+			inspectAudioTracks: async () => ({
+				hasAudio: true,
+				undecodableAudioTracks: [],
+			}),
 			extractAudio: async () => {
 				throw new Error("Media engine failed");
 			},
