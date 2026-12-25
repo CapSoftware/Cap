@@ -211,6 +211,9 @@ impl ChangelogContent {
     /// on different text.
     fn scroll_anchor(&self) -> Option<ChangelogAnchor> {
         let top = self.scroll.logical_scroll_top();
+        if top.item_ix == 0 && top.offset_in_item == Pixels::ZERO {
+            return None;
+        }
         let item_ix = top.item_ix.min(self.rows.len().checked_sub(1)?);
         let header_ix = self.rows[..=item_ix]
             .iter()
@@ -270,7 +273,7 @@ impl ChangelogRow {
                 .w_full()
                 .min_w_0()
                 .when(*is_new, |this| {
-                    this.child(
+                    this.pt(px(18.)).child(
                         div().flex().flex_row().mb(px(8.)).child(
                             div()
                                 .px(px(8.))
@@ -310,7 +313,7 @@ impl ChangelogRow {
                 .line_height(px(20.))
                 .text_color(theme.settings_muted())
                 .when(paragraph.heading, |this| {
-                    this.mt(px(6.))
+                    this.pt(px(6.))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(theme.settings_text())
                 })
@@ -4660,7 +4663,6 @@ impl SettingsWindow {
                     })
                     .size_full()
                     .min_h_0()
-                    .pt(px(18.))
                     .pb(px(28.))
                     .into_any_element(),
                 ]
