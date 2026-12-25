@@ -9,7 +9,7 @@ export async function encodeGif(
 	pixels: CanvasRenderingContext2D,
 	count: number,
 	options: GifOptions,
-	capture: (index: number) => Promise<void>,
+	capture: (index: number, signal: AbortSignal) => Promise<void>,
 	progress: (value: number) => void,
 	signal: AbortSignal,
 ) {
@@ -20,19 +20,19 @@ export async function encodeGif(
 	const parts: Blob[] = [];
 	let sent = 0;
 	let finished = 0;
-	let stopped = false;
+	const controller = new AbortController();
 	let resume: (() => void) | undefined;
 	const update = () =>
 		progress(Math.round(5 + (45 * (sent + finished)) / count));
 	const feed = async () => {
 		for (let index = 0; index < count; index++) {
-			await capture(index);
-			if (!idle.length && !stopped) {
+			await capture(index, controller.signal);
+			if (!idle.length && !controller.signal.aborted) {
 				await new Promise<void>((ready) => {
 					resume = ready;
 				});
 			}
-			if (stopped) return;
+			if (controller.signal.aborted) return;
 			const worker = idle.pop();
 			if (!worker) throw new Error("No GIF worker");
 			const { data } = pixels.getImageData(0, 0, width, height);
@@ -60,7 +60,7 @@ export async function encodeGif(
 				worker.onerror = fail;
 				worker.onmessageerror = fail;
 				worker.onmessage = (event: MessageEvent<GifPart>) => {
-					if (stopped) return;
+					if (controller.signal.aborted) return;
 					try {
 						const { index, data, cursor } = event.data;
 						// gif.js keeps the padding on the very last page of the file.
@@ -84,7 +84,7 @@ export async function encodeGif(
 			feed().catch(reject);
 		});
 	} finally {
-		stopped = true;
+		controller.abort();
 		resume?.();
 		if (cancel) signal.removeEventListener("abort", cancel);
 		for (const worker of workers) worker.terminate();

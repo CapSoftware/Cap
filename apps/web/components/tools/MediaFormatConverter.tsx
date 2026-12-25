@@ -549,36 +549,6 @@ export const MediaFormatConverter = ({
 			videoElement.load();
 		};
 		run.onAbort(releaseVideo);
-		const waitVideo = async (
-			event: "loadedmetadata" | "loadeddata" | "seeked",
-			trigger: () => void,
-		) => {
-			if (run.isStale()) throw abortError();
-			await new Promise<void>((resolveWait, rejectWait) => {
-				let done = false;
-				const onAbort = () => {
-					if (done) return;
-					done = true;
-					rejectWait(abortError());
-				};
-				run.signal.addEventListener("abort", onAbort, { once: true });
-				waitForVideoEvent(videoElement, event, trigger)
-					.then(() => {
-						run.signal.removeEventListener("abort", onAbort);
-						if (!done) {
-							done = true;
-							resolveWait();
-						}
-					})
-					.catch((err) => {
-						run.signal.removeEventListener("abort", onAbort);
-						if (!done) {
-							done = true;
-							rejectWait(err);
-						}
-					});
-			});
-		};
 
 		try {
 			const parser = await import("@remotion/media-parser");
@@ -630,9 +600,14 @@ export const MediaFormatConverter = ({
 			videoElement.preload = "auto";
 			videoUrl = URL.createObjectURL(inputFile);
 			const sourceUrl = videoUrl;
-			await waitVideo("loadedmetadata", () => {
-				videoElement.src = sourceUrl;
-			});
+			await waitForVideoEvent(
+				videoElement,
+				"loadedmetadata",
+				() => {
+					videoElement.src = sourceUrl;
+				},
+				run.signal,
+			);
 			if (run.isStale()) throw abortError();
 
 			const videoDuration = videoElement.duration;
@@ -664,11 +639,13 @@ export const MediaFormatConverter = ({
 			const pixels = copy.getContext("2d");
 			if (!pixels) throw new Error("Failed to get canvas context");
 
-			const captureFrame = async (
-				time: number,
-				isFirstFrame: boolean,
-			): Promise<void> => {
-				if (isFirstFrame) {
+			const captureFrame = async (index: number, signal: AbortSignal) => {
+				const time = index * (videoDuration / frameCount);
+				const waitVideo = (
+					event: "loadeddata" | "seeked",
+					trigger: () => void,
+				) => waitForVideoEvent(videoElement, event, trigger, signal);
+				if (index === 0) {
 					if (videoElement.readyState < 2) {
 						await waitVideo("loadeddata", () => {});
 					}
@@ -711,8 +688,7 @@ export const MediaFormatConverter = ({
 				pixels,
 				frameCount,
 				{ delay: frameDelay, quality: gifQuality, dither: gifDithering },
-				(index) =>
-					captureFrame(index * (videoDuration / frameCount), index === 0),
+				captureFrame,
 				setProgress,
 				run.signal,
 			);
