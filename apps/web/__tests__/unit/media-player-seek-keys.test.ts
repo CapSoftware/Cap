@@ -3,6 +3,7 @@
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { holdDisplayedTime } from "@/app/s/[videoId]/_components/media-source-refresh";
 import {
 	MediaPlayer,
 	MediaPlayerSeek,
@@ -115,5 +116,17 @@ describe("arrow keys while the seek bar has focus", () => {
 
 		const thumb = container.querySelector('[role="slider"]');
 		expect(thumb?.getAttribute("aria-valuenow")).toBe("60");
+	});
+
+	it("skips from the viewer's place while a source reload is at zero", async () => {
+		const video = container.querySelector("video");
+		if (!video) throw new Error("Expected the player's video");
+		const release = holdDisplayedTime(video, 60);
+		currentTime = 0;
+
+		await pressOnSeekBar("ArrowRight");
+		release();
+
+		expect(currentTime).toBe(65);
 	});
 });
