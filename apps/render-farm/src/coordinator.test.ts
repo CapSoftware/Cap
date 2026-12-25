@@ -777,6 +777,9 @@ describe("coordinator recovery", () => {
 		h.requeue(hedge, "worker went away");
 		expect(h.straggler()).toBeUndefined();
 		running.progress.advancedAt = Number.NEGATIVE_INFINITY;
+		running.progress.frames = 0;
+		expect(h.straggler()).toBeUndefined();
+		running.progress.frames = 15;
 		expect(h.straggler()?.task.taskId).toBe("job:v0:dup");
 		expect(h.straggler()).toBeUndefined();
 	});

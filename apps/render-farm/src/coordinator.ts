@@ -1853,22 +1853,22 @@ function straggler(): TaskState | undefined {
 			const elapsed =
 				state.progress?.elapsedMs ?? now() - (state.startedAt ?? now());
 			const frames = state.progress?.frames ?? 0;
-			const halted =
-				frames < total &&
-				now() - (state.progress?.advancedAt ?? now()) > FROZEN_MS;
-			if (typicalRate <= 0) {
-				// A restart drops the timings. A chunk that had a hedge, lost it and
-				// makes no progress needs no timings to be worth another.
-				if (halted && job.tasks.has(`${state.task.taskId}:dup`))
-					best = { state, gain: Number.POSITIVE_INFINITY };
-				continue;
-			}
-			const expected = total / typicalRate + 2500;
 			// Engines report frames several times a second. A copy part-way
 			// through whose count stopped is hung: projecting from its average
 			// rate hedged one frozen near its end only when the engine watchdog
 			// fired, 30 s later.
-			const frozen = frames > 0 && halted;
+			const frozen =
+				frames > 0 &&
+				frames < total &&
+				now() - (state.progress?.advancedAt ?? now()) > FROZEN_MS;
+			if (typicalRate <= 0) {
+				// A restart drops the timings. A frozen chunk that had a hedge and
+				// lost it needs no timings to be worth another.
+				if (frozen && job.tasks.has(`${state.task.taskId}:dup`))
+					best = { state, gain: Number.POSITIVE_INFINITY };
+				continue;
+			}
+			const expected = total / typicalRate + 2500;
 			// A copy with no frames long past its expected time is stuck (not
 			// merely slow): its remaining time is unknown, so always hedge it.
 			const remaining = frozen
