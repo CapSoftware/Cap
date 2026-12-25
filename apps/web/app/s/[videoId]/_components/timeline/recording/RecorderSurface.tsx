@@ -4,9 +4,9 @@ import { Comment, type Video } from "@cap/web-domain";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import { startTransition, useCallback, useState } from "react";
 import { createPortal } from "react-dom";
-import { toast } from "sonner";
 import { captureThumbnail } from "@/app/(org)/dashboard/caps/components/web-recorder-dialog/recording-conversion";
 import { useCurrentUser } from "@/app/Layout/AuthContext";
+import { toast } from "@/components/lazy-toast";
 import type { CommentType } from "../../../Share";
 import {
 	dropLocalMediaUrl,
