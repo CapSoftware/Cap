@@ -53,9 +53,10 @@ const AUDIO_NICE = Number(process.env.RF_AUDIO_NICE ?? 10);
 // A video engine that reports no frames for this long is hung (driver or
 // decoder stall): kill it so the chunk fails over instead of waiting forever.
 const STALL_MS = Number(process.env.RF_STALL_MS ?? 30_000);
-const requestedHeartbeat = Number(process.env.RF_HEARTBEAT_MS);
+const { NODE_ENV, RF_HEARTBEAT_MS } = process.env;
+const requestedHeartbeat = Number(RF_HEARTBEAT_MS);
 const HEARTBEAT_MS =
-	process.env.NODE_ENV === "test" &&
+	NODE_ENV === "test" &&
 	Number.isSafeInteger(requestedHeartbeat) &&
 	requestedHeartbeat > 0
 		? Math.min(requestedHeartbeat, 3_000)
