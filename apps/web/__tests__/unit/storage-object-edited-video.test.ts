@@ -230,6 +230,11 @@ describe("storage object route for edited videos", () => {
 			{ type: "desktopMP4" },
 			{ jobs: [{ errorCode: "output-replaced" }] },
 		],
+		[
+			"a recording that is being deleted",
+			{ type: "desktopMP4" },
+			{ jobs: [{ errorCode: "video-deleting" }] },
+		],
 	])("%s", (_name, source, state) => {
 		beforeEach(() => {
 			mocks.video.source = source;
