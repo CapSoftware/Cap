@@ -57,6 +57,12 @@ vi.mock("@/lib/server", async () => {
 	const { Effect } = await import("effect");
 	return { runPromise: Effect.runPromise };
 });
+vi.mock("@/lib/edited-video-files", async () => {
+	const { Effect } = await import("effect");
+	return {
+		canViewerReadVideoFile: () => Effect.succeed(true),
+	};
+});
 vi.mock("@/lib/shareable-link-quota", () => ({
 	isVideoLockedByShareableLinkLimit: async () => false,
 }));

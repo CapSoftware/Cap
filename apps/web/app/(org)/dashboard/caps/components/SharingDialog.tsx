@@ -17,7 +17,6 @@ import clsx from "clsx";
 import { Check, Globe2, Lock, Search } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { toast } from "sonner";
 import { shareCap } from "@/actions/caps/share";
 import {
 	removeVideoPassword,
@@ -41,6 +40,7 @@ import {
 	embedTogglesToOptions,
 } from "@/components/embed/EmbedOptionsFields";
 import { FontAwesomeIcon } from "@/components/FontAwesomeIcon";
+import { toast } from "@/components/lazy-toast";
 import { SignedImageUrl } from "@/components/SignedImageUrl";
 import { getClientErrorMessage } from "@/lib/client-error-message";
 import { buildEmbedCode } from "@/lib/embed-code";

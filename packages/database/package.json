@@ -84,6 +84,7 @@
 		"./server-secrets": "./server-secrets.ts",
 		"./helpers": "./helpers.ts",
 		"./emails/config": "./emails/config.ts",
+		"./emails/unsubscribe": "./emails/unsubscribe.ts",
 		"./emails/*": "./emails/*.tsx",
 		"./types": "./types/index.ts",
 		"./developer-video-takedown": "./developer-video-takedown.ts",
