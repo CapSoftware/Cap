@@ -12,11 +12,18 @@ import { AnimatePresence } from "motion/react";
 import * as motion from "motion/react-m";
 import dynamic from "next/dynamic";
 import { useRouter } from "next/navigation";
-import { useCallback, useEffect, useRef, useState } from "react";
+import {
+	useCallback,
+	useEffect,
+	useLayoutEffect,
+	useRef,
+	useState,
+} from "react";
 import { createPortal } from "react-dom";
 import { retryVideoProcessing } from "@/actions/video/retry-processing";
 import { FontAwesomeIcon } from "@/components/FontAwesomeIcon";
 import { toast } from "@/components/lazy-toast";
+import { normalizePlaybackSpeed, startAtSpeed } from "@/lib/playback-speed";
 import type { ShareCallToAction } from "@/lib/share-call-to-action";
 import { untilLoaded } from "@/lib/until-loaded";
 import { bindCaptionTrackCueText } from "./caption-tracks";
@@ -708,6 +715,14 @@ export function HLSVideoPlayer({
 		hlsInstance.current?.stopLoad();
 	}, [sourceIsIncomplete, videoRef]);
 
+	const startSpeed = isBackgroundPreview
+		? null
+		: normalizePlaybackSpeed(defaultPlaybackSpeed);
+	useLayoutEffect(() => {
+		const video = videoRef.current;
+		if (video && startSpeed) startAtSpeed(video, videoId, startSpeed);
+	}, [startSpeed, videoId, videoRef]);
+
 	const retryProcessing = async () => {
 		if (!canRetryUploadProcessing || isRetryingProcessing) {
 			return;
@@ -1003,7 +1018,6 @@ export function HLSVideoPlayer({
 				!hlsInitFailed &&
 				!isBackgroundPreview && (
 					<MediaPlayerPlaybackSpeedDial
-						defaultSpeed={defaultPlaybackSpeed}
 						fallbackDuration={playerDuration}
 						show={showPlayButton && !hasPlayedOnce}
 					/>

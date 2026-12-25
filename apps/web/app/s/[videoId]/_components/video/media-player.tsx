@@ -57,11 +57,7 @@ import { forwardRef, useEffect } from "react";
 import * as ReactDOM from "react-dom";
 import { useComposedRefs } from "@/app/lib/compose-refs";
 import { cn } from "@/app/lib/utils";
-import {
-	formatPlaybackDuration,
-	normalizePlaybackSpeed,
-	PLAYBACK_SPEEDS,
-} from "@/lib/playback-speed";
+import { formatPlaybackDuration, PLAYBACK_SPEEDS } from "@/lib/playback-speed";
 import { seekLength } from "../early-length";
 import { EnteringDiv, entering } from "../MotionFeatures";
 import { displayedMediaTime } from "../media-source-refresh";
@@ -2842,7 +2838,6 @@ function MediaPlayerPlaybackSpeed(props: MediaPlayerPlaybackSpeedProps) {
 }
 
 interface MediaPlayerPlaybackSpeedDialProps {
-	defaultSpeed?: number;
 	fallbackDuration?: number | null;
 	speeds?: number[];
 	show?: boolean;
@@ -2852,13 +2847,7 @@ interface MediaPlayerPlaybackSpeedDialProps {
 function MediaPlayerPlaybackSpeedDial(
 	props: MediaPlayerPlaybackSpeedDialProps,
 ) {
-	const {
-		defaultSpeed,
-		fallbackDuration,
-		speeds = SPEEDS,
-		show = false,
-		className,
-	} = props;
+	const { fallbackDuration, speeds = SPEEDS, show = false, className } = props;
 
 	const dispatch = useMediaDispatch();
 	const mediaPlaybackRate = useMediaSelector(selectPlaybackRate);
@@ -2901,19 +2890,6 @@ function MediaPlayerPlaybackSpeedDial(
 			return fallbackDuration;
 		return 0;
 	}, [mediaDuration, seekableEnd, fallbackDuration]);
-
-	const appliedDefaultRef = React.useRef(false);
-	React.useEffect(() => {
-		if (appliedDefaultRef.current) return;
-		appliedDefaultRef.current = true;
-		const normalized = normalizePlaybackSpeed(defaultSpeed);
-		if (normalized !== 1) {
-			dispatch({
-				type: MediaActionTypes.MEDIA_PLAYBACK_RATE_REQUEST,
-				detail: normalized,
-			});
-		}
-	}, [defaultSpeed, dispatch]);
 
 	const onSelectSpeed = React.useCallback(
 		(rate: number) => {
