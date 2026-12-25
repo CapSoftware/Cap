@@ -200,6 +200,7 @@ import {
 import { COMPLETION_IN_PROGRESS } from "@/lib/infra-upload";
 import { resolveLoomDownload } from "@/lib/loom-csv-import";
 import { probeVideoViaMediaServer } from "@/lib/media-client";
+import { deleteOrganizationMembership } from "@/lib/organization-member-removal";
 import {
 	InviteeRequiresAcceptanceError,
 	provisionOrganizationInvitee,
@@ -6058,47 +6059,10 @@ const AgentManagementHandlersLive = HttpApiBuilder.group(
 								) {
 									return { state: "forbidden" };
 								}
-								const result = await tx
-									.delete(Db.organizationMembers)
-									.where(
-										and(
-											eq(Db.organizationMembers.id, path.memberId),
-											eq(
-												Db.organizationMembers.organizationId,
-												path.organizationId,
-											),
-										),
-									);
-								if (affectedRows(result) === 0) return { state: "not_found" };
-								if (member.hasProSeat) {
-									await releaseProSeatSubscription(tx, member.userId);
-								}
-								const organizationSpaces = await tx
-									.select({ id: Db.spaces.id })
-									.from(Db.spaces)
-									.where(eq(Db.spaces.organizationId, path.organizationId));
-								const spaceIds = organizationSpaces.map((space) => space.id);
-								if (spaceIds.length > 0) {
-									await tx
-										.delete(Db.spaceMembers)
-										.where(
-											and(
-												eq(Db.spaceMembers.userId, member.userId),
-												inArray(Db.spaceMembers.spaceId, spaceIds),
-											),
-										);
-								}
-								await tx
-									.delete(Db.organizationInvites)
-									.where(
-										and(
-											eq(
-												Db.organizationInvites.organizationId,
-												path.organizationId,
-											),
-											sql`LOWER(TRIM(${Db.organizationInvites.invitedEmail})) = ${member.email.toLowerCase()}`,
-										),
-									);
+								await deleteOrganizationMembership(tx, path.organizationId, {
+									...member,
+									id: path.memberId,
+								});
 								const now = new Date();
 								return {
 									state: "success",
