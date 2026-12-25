@@ -92,7 +92,7 @@ describe("formatToWebVTT", () => {
 		);
 	});
 
-	it("keeps a word on screen while it outlasts the words after it", () => {
+	it("keeps a caption on screen until everyone has stopped speaking", () => {
 		const vtt = formatToWebVTT({
 			words: [
 				{ text: "Tomorrow", start: 400, end: 2300 },
@@ -104,8 +104,9 @@ describe("formatToWebVTT", () => {
 
 		expect(vtt).toBe(
 			"WEBVTT\n\n" +
-				"1\n00:00:00.400 --> 00:00:02.300\nTomorrow Yes. Short.\n\n" +
-				"2\n00:00:02.300 --> 00:00:02.500\nThen\n\n",
+				"1\n00:00:00.400 --> 00:00:01.000\nTomorrow Yes.\n\n" +
+				"2\n00:00:01.000 --> 00:00:02.300\nShort.\n\n" +
+				"3\n00:00:02.300 --> 00:00:02.500\nThen\n\n",
 		);
 	});
 

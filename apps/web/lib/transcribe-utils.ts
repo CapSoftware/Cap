@@ -34,7 +34,7 @@ export function formatToWebVTT(result: AssemblyAIResult): string {
 
 	let group: string[] = [];
 	let groupStart = words[0]?.start ?? 0;
-	let groupEnd = 0;
+	let speechEnd = 0;
 	let breakPending = false;
 
 	for (let i = 0; i < words.length; i++) {
@@ -42,29 +42,27 @@ export function formatToWebVTT(result: AssemblyAIResult): string {
 		if (!word) continue;
 
 		group.push(word.text);
-		groupEnd = Math.max(groupEnd, word.end);
+		speechEnd = Math.max(speechEnd, word.end);
 
 		const nextWord = words[i + 1];
 		breakPending ||=
 			/[,.!?;:]$/.test(word.text) ||
 			group.length >= 8 ||
-			(nextWord !== undefined && nextWord.start - groupEnd > 500);
-		// A cue ends when the next one starts, so a break waits while that would
-		// hide a word nobody has seen yet or one that outlasts the next word.
+			(nextWord !== undefined && nextWord.start - speechEnd > 500);
+		// A cue ends when the next one starts, so words that start together share
+		// one. Otherwise the first would never be shown.
 		const shouldBreak =
-			!nextWord ||
-			(breakPending && nextWord.start > word.start && nextWord.end >= groupEnd);
+			!nextWord || (breakPending && nextWord.start > word.start);
 
 		if (shouldBreak) {
 			const start = formatTimestamp(groupStart);
 			const end = formatTimestamp(
-				Math.min(groupEnd, nextWord?.start ?? groupEnd),
+				Math.min(speechEnd, nextWord?.start ?? speechEnd),
 			);
 			output += `${captionIndex}\n${start} --> ${end}\n${group.join(" ")}\n\n`;
 			captionIndex++;
 			group = [];
 			groupStart = nextWord?.start ?? groupStart;
-			groupEnd = 0;
 			breakPending = false;
 		}
 	}
