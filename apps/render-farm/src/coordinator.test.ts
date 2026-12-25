@@ -754,6 +754,33 @@ describe("coordinator recovery", () => {
 		expect(resumed.tasks.get(hedge.task.taskId)?.state).toBe("running");
 	});
 
+	test("a stuck last chunk that lost its hedge after a restart gets another without timings", async () => {
+		const h = harness();
+		const j = job();
+		h.jobs.set(j.id, j);
+		const original = videoState(j);
+		await h.journalJob(j);
+		await h.dispatchedTask(j, original);
+		await h.dispatchedTask(j, videoState(j, true));
+		h.jobs.clear();
+		await h.resumeJobs();
+
+		const resumed = h.jobs.get(j.id) as Job;
+		const running = resumed.tasks.get("job:v0") as TaskState;
+		const hedge = resumed.tasks.get("job:v0:dup") as TaskState;
+		await h.fetch(heartbeat("worker-a", "job:v0", 1));
+		await h.fetch(heartbeat("worker-b", "job:v0:dup", 1));
+		expect([running.state, hedge.state]).toEqual(["running", "running"]);
+		expect(resumed.taskStats).toHaveLength(0);
+		if (!running.progress) throw new Error("expected progress");
+
+		h.requeue(hedge, "worker went away");
+		expect(h.straggler()).toBeUndefined();
+		running.progress.advancedAt = Number.NEGATIVE_INFINITY;
+		expect(h.straggler()?.task.taskId).toBe("job:v0:dup");
+		expect(h.straggler()).toBeUndefined();
+	});
+
 	test("a first dispatch writes nothing, stays retired after resume and any worker can re-attach it", async () => {
 		const h = harness();
 		const j = job();
