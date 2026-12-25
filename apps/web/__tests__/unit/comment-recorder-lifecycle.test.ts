@@ -271,7 +271,44 @@ describe("comment recorder lifecycle", () => {
 		expect(recorder.error).toBeNull();
 		await act(async () => recorder.startCameraRecording());
 		expect(recorder.phase).toBe("recording");
+		Recorder.stopEmpty = true;
+		await act(async () => recorder.stop());
 	});
+	it.each(["ready", "failed"])(
+		"drops a start when the camera is opened again before the mixer is %s",
+		async (outcome) => {
+			const reopened = new Track("video");
+			const close = vi.fn(async () => {});
+			let settle = () => {};
+			mocks.camera
+				.mockResolvedValueOnce(
+					new Stream([new Track("video"), new Track("audio")]),
+				)
+				.mockResolvedValueOnce(new Stream([reopened, new Track("audio")]));
+			mocks.mixer.mockReturnValueOnce(
+				new Promise((resolve, reject) => {
+					settle = () =>
+						outcome === "ready"
+							? resolve({ context: {}, stream: new Stream([]), close })
+							: reject(new Error("No mixer"));
+				}),
+			);
+			await act(async () => recorder.openCamera());
+			let starting!: Promise<void>;
+			await act(async () => {
+				starting = recorder.startCameraRecording();
+			});
+			await act(async () => recorder.openCamera());
+			await act(async () => {
+				settle();
+				await starting;
+			});
+			expect(recorder.phase).toBe("ready");
+			expect(recorder.error).toBeNull();
+			expect(reopened.stop).not.toHaveBeenCalled();
+			expect(close).toHaveBeenCalledTimes(outcome === "ready" ? 1 : 0);
+		},
+	);
 	it("reports a video encoder error received while stopping", async () => {
 		const video = new Track("video");
 		mocks.display.mockResolvedValue(new Stream([video]));
