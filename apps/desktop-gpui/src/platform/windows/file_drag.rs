@@ -201,12 +201,16 @@ unsafe fn premultiplied_bitmap(image: &image::RgbaImage) -> Option<HBITMAP> {
     let len = (width * height * 4) as usize;
     // SAFETY: CreateDIBSection allocated width * height 32-bit pixels at `bits`.
     let out = unsafe { std::slice::from_raw_parts_mut(bits.cast::<u8>(), len) };
+    write_drag_pixels(image, out);
+    Some(bitmap)
+}
+
+fn write_drag_pixels(image: &image::RgbaImage, out: &mut [u8]) {
     for (to, from) in out.chunks_exact_mut(4).zip(image.pixels()) {
         let [r, g, b, a] = from.0;
         let premultiply = |channel: u8| ((u16::from(channel) * u16::from(a) + 127) / 255) as u8;
         to.copy_from_slice(&[premultiply(b), premultiply(g), premultiply(r), a]);
     }
-    Some(bitmap)
 }
 
 fn window_scale(hwnd: isize) -> f64 {
@@ -252,4 +256,45 @@ fn primary_button_down() -> bool {
 fn key_down(key: u16) -> bool {
     // SAFETY: plain query.
     (unsafe { GetAsyncKeyState(i32::from(key)) } as u16) & 0x8000 != 0
+}
+
+#[cfg(test)]
+mod drag_pixels {
+    use super::*;
+    use std::hint::black_box;
+    use std::time::Instant;
+
+    #[test]
+    fn dib_channels_and_alpha_match_for_odd_sizes() {
+        for alpha in [255, 127, 0] {
+            let mut image = image::RgbaImage::from_pixel(33, 7, image::Rgba([10, 25, 60, 255]));
+            image.get_pixel_mut(32, 6)[3] = alpha;
+            let mut out = vec![0; image.as_raw().len()];
+            write_drag_pixels(&image, &mut out);
+            for (dst, p) in out.as_chunks::<4>().0.iter().zip(image.pixels()) {
+                let a = u32::from(p[3]);
+                let scaled = |c: u8| ((u32::from(c) * a + 127) / 255) as u8;
+                assert_eq!(*dst, [scaled(60), scaled(25), scaled(10), p[3]]);
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "release benchmark"]
+    fn benchmark_drag_pixels() {
+        for alpha in [255, 140] {
+            let image = image::RgbaImage::from_pixel(480, 270, image::Rgba([90, 68, 27, alpha]));
+            let mut out = vec![0; image.as_raw().len()];
+            let mut timings = [std::time::Duration::ZERO; 15];
+            for elapsed in &mut timings {
+                let start = Instant::now();
+                for _ in 0..100 {
+                    write_drag_pixels(black_box(&image), black_box(&mut out));
+                }
+                *elapsed = start.elapsed();
+            }
+            timings.sort_unstable();
+            eprintln!("{:?}", timings[7] / 100);
+        }
+    }
 }
