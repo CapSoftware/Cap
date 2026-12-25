@@ -68,8 +68,11 @@ impl ConnectState {
 }
 
 fn setting(runtime: &str, built_in: Option<&'static str>) -> Option<String> {
-    std::env::var(runtime)
-        .ok()
+    chosen(std::env::var(runtime).ok(), built_in)
+}
+
+fn chosen(runtime: Option<String>, built_in: Option<&'static str>) -> Option<String> {
+    runtime
         .or_else(|| built_in.map(str::to_string))
         .map(|value| value.trim().to_string())
         .filter(|value| !value.is_empty())
@@ -1583,6 +1586,18 @@ mod tests {
             refresh_token(dir.path(), "account-2").as_deref(),
             Some("refresh-b")
         );
+    }
+
+    #[test]
+    fn a_blank_client_id_is_no_client_id() {
+        assert_eq!(chosen(None, None), None);
+        assert_eq!(chosen(None, Some("  ")), None);
+        assert_eq!(chosen(None, Some(" built ")).as_deref(), Some("built"));
+        assert_eq!(
+            chosen(Some("run".into()), Some("built")).as_deref(),
+            Some("run")
+        );
+        assert_eq!(chosen(Some(String::new()), Some("built")), None);
     }
 
     #[test]
