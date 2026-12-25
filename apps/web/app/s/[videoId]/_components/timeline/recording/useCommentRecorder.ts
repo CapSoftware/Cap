@@ -324,6 +324,7 @@ export function useCommentRecorder(options: {
 
 	/** Camera: acquire devices and enter live preview; `startCameraRecording` begins. */
 	const openCamera = useCallback(async () => {
+		cleanupStreams();
 		setError(null);
 		updatePhase("requesting");
 		discardRef.current = false;
@@ -380,7 +381,7 @@ export function useCommentRecorder(options: {
 
 		setPreviewStream(cameraStreamRef.current);
 		updatePhase("ready");
-	}, [abandoned, applyMicMuted, updatePhase]);
+	}, [abandoned, applyMicMuted, cleanupStreams, updatePhase]);
 
 	/** Swap the camera during preview. Recording locks the video track. */
 	const switchCamera = useCallback(

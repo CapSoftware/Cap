@@ -278,12 +278,11 @@ describe("comment recorder lifecycle", () => {
 		"drops a start when the camera is opened again before the mixer is %s",
 		async (outcome) => {
 			const reopened = new Track("video");
+			const replaced = [new Track("video"), new Track("audio")];
 			const close = vi.fn(async () => {});
 			let settle = () => {};
 			mocks.camera
-				.mockResolvedValueOnce(
-					new Stream([new Track("video"), new Track("audio")]),
-				)
+				.mockResolvedValueOnce(new Stream(replaced))
 				.mockResolvedValueOnce(new Stream([reopened, new Track("audio")]));
 			mocks.mixer.mockReturnValueOnce(
 				new Promise((resolve, reject) => {
@@ -306,6 +305,7 @@ describe("comment recorder lifecycle", () => {
 			expect(recorder.phase).toBe("ready");
 			expect(recorder.error).toBeNull();
 			expect(reopened.stop).not.toHaveBeenCalled();
+			for (const track of replaced) expect(track.readyState).toBe("ended");
 			expect(close).toHaveBeenCalledTimes(outcome === "ready" ? 1 : 0);
 		},
 	);
