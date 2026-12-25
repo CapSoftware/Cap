@@ -262,66 +262,166 @@ describe("signed-in requests", () => {
 		);
 	});
 
-	it("asks before recording when the selected microphone cannot be opened", async () => {
+	const attemptStart = (mode = "fullscreen") =>
+		new Promise<ServiceWorkerResponse>((resolve) =>
+			onMessage(
+				{ target: "service-worker", type: "start-recording", mode },
+				{ tab: { id: 7, url: "https://example.test/" } as chrome.tabs.Tab },
+				resolve,
+			),
+		);
+	it("opens recovery after a start fails before camera selection", async () => {
 		requests.mockImplementation(async () => Response.json(oldBootstrap));
 		await showFailedRecording();
-		offscreenPresent = true;
-		const probe = nextOffscreenRequest();
-		const confirmation = deferred<string>();
-		const sendMessage = vi.fn(
-			(_id: number, message: { requestId: string }, callback: () => void) => {
+		const started = attemptStart("camera");
+		lateSave();
+		expect(await started).toMatchObject({
+			ok: false,
+			error: "Select a camera before recording.",
+		});
+		await send("bootstrap");
+		expect(tabsApi.create).toHaveBeenCalledOnce();
+	});
+
+	it("waits for two consecutive declined starts before opening recovery", async () => {
+		requests.mockImplementation(async () => Response.json(oldBootstrap));
+		await showFailedRecording();
+		stored[SETTINGS_KEY] = {
+			...defaultSettings,
+			microphone: { enabled: false },
+			microphoneWarning: { enabled: true },
+		};
+		const prompts = [deferred<string>(), deferred<string>()];
+		let count = 0;
+		Object.assign(chrome.tabs, {
+			sendMessage: (
+				_id: number,
+				message: { requestId: string },
+				callback: () => void,
+			) => {
 				callback();
-				confirmation.resolve(message.requestId);
+				prompts[count++]?.resolve(message.requestId);
 			},
-		);
-		Object.assign(chrome.tabs, { sendMessage });
-		const started = new Promise<ServiceWorkerResponse>((resolve) => {
+		});
+		const decline = (requestId: string) =>
 			onMessage(
 				{
 					target: "service-worker",
-					type: "start-recording",
-					mode: "fullscreen",
+					type: "confirm-result",
+					requestId,
+					confirmed: false,
 				},
-				{ tab: { id: 7, url: "https://example.test/" } as chrome.tabs.Tab },
-				resolve,
+				{},
+				vi.fn(),
 			);
-		});
-		const reply = await probe;
-		expect(sendRuntimeMessage).toHaveBeenCalledTimes(1);
-		offscreenPresent = false;
-		reply({
-			ok: true,
-			micProbe: { available: false, hasSound: false },
-		});
-		const requestId = await confirmation.promise;
-		const before = stored[RECORDING_STATE_KEY];
+		const first = attemptStart();
+		const firstId = await prompts[0].promise;
 		lateSave();
-		expect(stored[RECORDING_STATE_KEY]).toBe(before);
-		expect(sendMessage).toHaveBeenCalledTimes(1);
-		expect(sendMessage).toHaveBeenCalledWith(
-			7,
-			expect.objectContaining({
-				type: "overlay-confirm",
-				variant: "unavailable",
-			}),
-			expect.any(Function),
-		);
-		onMessage(
-			{
-				target: "service-worker",
-				type: "confirm-result",
-				requestId,
-				confirmed: false,
+		let second: Promise<ServiceWorkerResponse> | undefined;
+		vi.mocked(chrome.action.setTitle).mockImplementationOnce(
+			(_details, callback) => {
+				callback?.();
+				second = attemptStart();
 			},
-			{},
-			vi.fn(),
 		);
-		expect(await started).toMatchObject({ ok: false, canceled: true });
-		expect(chrome.runtime.sendMessage).not.toHaveBeenCalledWith(
+		decline(firstId);
+		expect(await first).toMatchObject({ canceled: true });
+		const secondId = await prompts[1].promise;
+		expect(tabsApi.create).not.toHaveBeenCalled();
+		decline(secondId);
+		expect(await second).toMatchObject({ canceled: true });
+		await send("bootstrap");
+		expect(tabsApi.create).toHaveBeenCalledOnce();
+	});
+
+	it("keeps a successful new recording active when the previous save finishes", async () => {
+		requests.mockImplementation(async () => Response.json(oldBootstrap));
+		await showFailedRecording();
+		stored[SETTINGS_KEY] = {
+			...defaultSettings,
+			microphoneWarning: { enabled: false },
+		};
+		offscreenPresent = true;
+		sendRuntimeMessage.mockImplementation((message, reply) => {
+			if (
+				message &&
+				typeof message === "object" &&
+				"type" in message &&
+				message.type === "start-recording"
+			)
+				reply({ ok: true, status: liveStatus });
+			else reply({ ok: true });
+		});
+		const started = attemptStart();
+		lateSave();
+		expect(await started).toMatchObject({ ok: true, status: liveStatus });
+		expect(sendRuntimeMessage).toHaveBeenCalledWith(
 			expect.objectContaining({ type: "start-recording" }),
 			expect.any(Function),
 		);
+		expect(stored[RECORDING_STATE_KEY]).toMatchObject({ status: liveStatus });
+		expect(tabsApi.create).not.toHaveBeenCalled();
 	});
+
+	it.each(["during", "after"])(
+		"shows a save that finished %s a declined microphone prompt",
+		async (timing) => {
+			requests.mockImplementation(async () => Response.json(oldBootstrap));
+			await showFailedRecording();
+			offscreenPresent = true;
+			const probe = nextOffscreenRequest();
+			const confirmation = deferred<string>();
+			const sendMessage = vi.fn(
+				(_id: number, message: { requestId: string }, callback: () => void) => {
+					callback();
+					confirmation.resolve(message.requestId);
+				},
+			);
+			Object.assign(chrome.tabs, { sendMessage });
+			const started = attemptStart();
+			const reply = await probe;
+			expect(sendRuntimeMessage).toHaveBeenCalledTimes(1);
+			offscreenPresent = false;
+			reply({
+				ok: true,
+				micProbe: { available: false, hasSound: false },
+			});
+			const requestId = await confirmation.promise;
+			const before = stored[RECORDING_STATE_KEY];
+			if (timing === "during") lateSave();
+			expect(stored[RECORDING_STATE_KEY]).toBe(before);
+			expect(sendMessage).toHaveBeenCalledTimes(1);
+			expect(sendMessage).toHaveBeenCalledWith(
+				7,
+				expect.objectContaining({
+					type: "overlay-confirm",
+					variant: "unavailable",
+				}),
+				expect.any(Function),
+			);
+			onMessage(
+				{
+					target: "service-worker",
+					type: "confirm-result",
+					requestId,
+					confirmed: false,
+				},
+				{},
+				vi.fn(),
+			);
+			expect(await started).toMatchObject({ ok: false, canceled: true });
+			if (timing === "after") lateSave();
+			await tabOpened.promise;
+			expect(tabsApi.create).toHaveBeenCalledOnce();
+			expect(stored[RECORDING_STATE_KEY]).toMatchObject({
+				status: { ...failedStatus, recoverable: true },
+			});
+			expect(chrome.runtime.sendMessage).not.toHaveBeenCalledWith(
+				expect.objectContaining({ type: "start-recording" }),
+				expect.any(Function),
+			);
+		},
+	);
 
 	it("does not restore a signed-out account when a background refresh finishes", async () => {
 		const stale = deferred<Response>();

@@ -1534,6 +1534,7 @@ const performRecordingStart = async (
 			: undefined;
 	await showOverlayInTab(tab ?? null, recordingSettings, true);
 
+	recoveryVideoId = undefined;
 	const creatingStatus = { phase: "creating" } satisfies RecordingStatus;
 	setRecordingStatusAndBroadcast(creatingStatus);
 	// The manifest injects the bootstrap content script into every page at
@@ -1566,7 +1567,6 @@ const performRecordingStart = async (
 
 const startRecording = (mode: RecordingMode, sourceTab?: chrome.tabs.Tab) => {
 	if (recordingStartInFlight) return recordingStartInFlight;
-	recoveryVideoId = undefined;
 	const pending = performRecordingStart(mode, sourceTab);
 	const tracked = pending.finally(() => {
 		if (recordingStartInFlight === tracked) {
@@ -2198,19 +2198,23 @@ const handleRequest = async (
 	return { ok: false, error: "Unknown request" };
 };
 
+const showLateRecovery = async (status: RecordingStatus) => {
+	while (recordingStartInFlight)
+		await recordingStartInFlight.catch(() => undefined);
+	if (
+		status.phase !== "error" ||
+		!status.videoId ||
+		status.videoId !== recoveryVideoId
+	)
+		return;
+	setRecordingStatus(status);
+	await openRecordingDestination(status);
+};
+
 chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
 	if (isRecordingStatusBroadcast(message)) {
 		if (message.openRecovery === "late") {
-			const { status } = message;
-			if (
-				status.phase !== "error" ||
-				!status.videoId ||
-				status.videoId !== recoveryVideoId ||
-				recordingStartInFlight
-			)
-				return false;
-			setRecordingStatus(status);
-			void openRecordingDestination(status).catch(() => undefined);
+			void showLateRecovery(message.status).catch(() => undefined);
 			return false;
 		}
 		recoveryVideoId =
