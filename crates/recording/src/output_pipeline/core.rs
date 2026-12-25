@@ -85,8 +85,7 @@ pub struct VideoStartGate {
 
 struct VideoStartGateInner {
     notify: tokio::sync::Notify,
-    start_ns: AtomicU64,
-    armed: AtomicBool,
+    start_ns: std::sync::OnceLock<u64>,
 }
 
 impl VideoStartGate {
@@ -94,34 +93,23 @@ impl VideoStartGate {
         Self {
             inner: Arc::new(VideoStartGateInner {
                 notify: tokio::sync::Notify::new(),
-                start_ns: AtomicU64::new(0),
-                armed: AtomicBool::new(false),
+                start_ns: std::sync::OnceLock::new(),
             }),
         }
     }
 
     pub fn publish(&self, start_ns: u64) {
-        if self
-            .inner
-            .armed
-            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-            .is_ok()
-        {
-            self.inner.start_ns.store(start_ns, Ordering::Release);
+        if self.inner.start_ns.set(start_ns).is_ok() {
             self.inner.notify.notify_waiters();
         }
     }
 
     pub fn is_armed(&self) -> bool {
-        self.inner.armed.load(Ordering::Acquire)
+        self.inner.start_ns.get().is_some()
     }
 
     pub fn start_ns_if_armed(&self) -> Option<u64> {
-        if self.is_armed() {
-            Some(self.inner.start_ns.load(Ordering::Acquire))
-        } else {
-            None
-        }
+        self.inner.start_ns.get().copied()
     }
 
     pub async fn wait_with_timeout(&self, timeout: Duration) -> Option<u64> {
@@ -130,9 +118,14 @@ impl VideoStartGate {
         }
         let notified = self.inner.notify.notified();
         tokio::pin!(notified);
+        // Register the waiter before re-checking `start_ns` so a concurrent
+        // `publish()` cannot race between the check and `notified.await`.
+        notified.as_mut().enable();
+        if let Some(v) = self.start_ns_if_armed() {
+            return Some(v);
+        }
         match tokio::time::timeout(timeout, notified).await {
-            Ok(()) => Some(self.inner.start_ns.load(Ordering::Acquire)),
-            Err(_) => None,
+            Ok(()) | Err(_) => self.start_ns_if_armed(),
         }
     }
 }
@@ -975,40 +968,47 @@ pub(crate) struct InstantScreenOrigin {
 }
 
 #[cfg(any(windows, target_os = "macos", test))]
-struct InstantScreenMic {
+struct ScreenTiming {
     audio_origin: Option<Arc<InstantScreenOrigin>>,
 }
 
 #[cfg(any(windows, target_os = "macos", test))]
 tokio::task_local! {
-    static INSTANT_SCREEN_MIC: InstantScreenMic;
+    static SCREEN_TIMING: ScreenTiming;
+}
+
+#[cfg(any(windows, all(test, not(target_os = "linux"))))]
+pub(crate) fn with_studio_screen_clock<F: Future>(pipeline: F) -> impl Future<Output = F::Output> {
+    // An async wrapper would retain the large WGC setup future inline in every
+    // enclosing startup future and overflow the Windows caller's stack.
+    SCREEN_TIMING.scope(ScreenTiming { audio_origin: None }, Box::pin(pipeline))
+}
+
+#[cfg(any(windows, all(test, not(target_os = "linux"))))]
+fn video_clock() -> VideoRemap {
+    // WGC timestamps identify real display updates. Snapping a sparse
+    // update to a nominal slot can anchor the rest of the video early.
+    if SCREEN_TIMING.try_with(|_| ()).is_ok() {
+        SourceClockState::remap_screen
+    } else {
+        remap_video_timestamp
+    }
 }
 
 #[cfg(any(windows, target_os = "macos", test))]
 impl InstantScreenOrigin {
     pub(crate) async fn scope<F: Future>(has_start_gate: bool, future: F) -> F::Output {
-        let timing = InstantScreenMic {
+        let timing = ScreenTiming {
             audio_origin: (!has_start_gate).then(Arc::default),
         };
-        INSTANT_SCREEN_MIC.scope(timing, future).await
+        SCREEN_TIMING.scope(timing, future).await
     }
 
     pub(crate) fn current() -> Option<Arc<Self>> {
-        INSTANT_SCREEN_MIC
+        SCREEN_TIMING
             .try_with(|timing| timing.audio_origin.clone())
             .ok()
             .flatten()
-    }
-
-    #[cfg(any(windows, all(test, not(target_os = "linux"))))]
-    fn video_clock() -> VideoRemap {
-        // WGC timestamps identify real display updates. Snapping a sparse
-        // update to a nominal slot can anchor the rest of the video early.
-        if INSTANT_SCREEN_MIC.try_with(|_| ()).is_ok() {
-            SourceClockState::remap_screen
-        } else {
-            remap_video_timestamp
-        }
     }
 
     pub(crate) fn converted(&self, timestamp: Duration) {
@@ -4123,7 +4123,7 @@ fn spawn_video_encoder<TMutex: VideoMuxer<VideoFrame = TVideo::Frame>, TVideo: V
     #[cfg(any(windows, target_os = "macos", test))]
     let instant_origin = InstantScreenOrigin::current();
     #[cfg(windows)]
-    let remap_video_timestamp = InstantScreenOrigin::video_clock();
+    let remap_video_timestamp = video_clock();
     setup_ctx.tasks().spawn("mux-video", async move {
         use futures::StreamExt;
 
@@ -5138,6 +5138,7 @@ impl PreparedAudioSources {
                 }
 
                 if let Some(target_elapsed) = cancellation_target_elapsed
+                    && start_gate.allows_audio_padding()
                     && !audio_degraded
                     && audio_error.is_none()
                     && (!instant_audio_stop || source_error.is_none())
@@ -5347,6 +5348,10 @@ struct StartGateState {
 }
 
 impl StartGateState {
+    fn allows_audio_padding(&self) -> bool {
+        self.admitted || self.gate.as_ref().is_none_or(RecordingStartGate::is_armed)
+    }
+
     fn new(gate: Option<RecordingStartGate>) -> Self {
         Self {
             gate,
@@ -6579,6 +6584,49 @@ mod tests {
         }
 
         #[tokio::test]
+        async fn studio_screen_clock_keeps_large_pipeline_setup_off_the_callers_stack() {
+            let small = with_studio_screen_clock(async { 7_u8 });
+            let state = [7_u8; 32 * 1024];
+            let large = with_studio_screen_clock(async move {
+                tokio::task::yield_now().await;
+                assert!(InstantScreenOrigin::current().is_none());
+                std::hint::black_box(&state)[0]
+            });
+            assert_eq!(size_of_val(&large), size_of_val(&small));
+            assert_eq!(large.await, small.await);
+        }
+
+        #[tokio::test]
+        async fn studio_screen_keeps_capture_timestamps_across_startup_and_later_drops() {
+            let frames = source_frames(420, &[(15, 2), (188, 3), (244, 7)]);
+            let run = |clock| {
+                mux_chain_with_clock(
+                    &frames,
+                    SourceClockState::new("video"),
+                    FRAME_NS,
+                    true,
+                    clock,
+                )
+            };
+            let camera = run(video_clock());
+            assert!((settled_offset_ms(&frames, &camera) + 33.333).abs() < 0.01);
+            let clock = with_studio_screen_clock(async {
+                assert!(InstantScreenOrigin::current().is_none());
+                video_clock()
+            })
+            .await;
+            let output = run(clock);
+            assert_eq!(output.len(), frames.len());
+            for (&capture, &saved) in frames.iter().zip(&output) {
+                assert!(
+                    saved.abs_diff(capture) <= Duration::from_micros(1),
+                    "{capture:?} became {saved:?}"
+                );
+            }
+            assert_eq!(run(video_clock()), camera);
+        }
+
+        #[tokio::test]
         async fn instant_screen_mic_keeps_slow_updates_on_capture_time() {
             for (refresh, first_tick) in [(60, 3), (64, 2), (64, 3), (120, 6)] {
                 let frames = std::iter::once(Duration::ZERO)
@@ -6600,7 +6648,7 @@ mod tests {
                 for gated in [false, true] {
                     let clock = InstantScreenOrigin::scope(gated, async {
                         assert_eq!(InstantScreenOrigin::current().is_none(), gated);
-                        InstantScreenOrigin::video_clock()
+                        video_clock()
                     })
                     .await;
                     let output = run(clock);
@@ -6613,7 +6661,7 @@ mod tests {
                             "{refresh} Hz starting on tick {first_tick}: {capture:?} became {saved:?}"
                         );
                     }
-                    assert_eq!(run(InstantScreenOrigin::video_clock()), legacy);
+                    assert_eq!(run(video_clock()), legacy);
                 }
             }
         }
@@ -6623,9 +6671,7 @@ mod tests {
             let frames = [0_u64, 115, 117, 119, 119, 123, 127, 131, 135, 139]
                 .map(|tick| Duration::from_nanos(tick * 1_000_000_000 / 60));
             for gated in [false, true] {
-                let clock =
-                    InstantScreenOrigin::scope(gated, async { InstantScreenOrigin::video_clock() })
-                        .await;
+                let clock = InstantScreenOrigin::scope(gated, async { video_clock() }).await;
                 let output = mux_chain_with_clock(
                     &frames,
                     SourceClockState::new("video"),
@@ -6712,10 +6758,7 @@ mod tests {
                 };
                 let legacy = run(remap_video_timestamp);
                 for gated in [false, true] {
-                    let clock = InstantScreenOrigin::scope(gated, async {
-                        InstantScreenOrigin::video_clock()
-                    })
-                    .await;
+                    let clock = InstantScreenOrigin::scope(gated, async { video_clock() }).await;
                     let output = run(clock);
                     assert_eq!(output.len(), legacy.len());
                     let ticks = |t: Duration| (t.as_nanos() * 90_000 + 500_000_000) / 1_000_000_000;
@@ -12165,6 +12208,43 @@ mod tests {
         }
 
         #[tokio::test(flavor = "current_thread")]
+        async fn video_start_gate_wakes_registered_waiter_without_timeout() {
+            use std::future::Future as _;
+            let gate = VideoStartGate::new();
+            let mut wait = Box::pin(gate.wait_with_timeout(Duration::from_secs(60)));
+            let waker = futures::task::noop_waker();
+            let mut cx = std::task::Context::from_waker(&waker);
+            assert!(wait.as_mut().poll(&mut cx).is_pending());
+
+            gate.publish(42_000);
+            assert_eq!(
+                wait.as_mut().poll(&mut cx),
+                std::task::Poll::Ready(Some(42_000))
+            );
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn video_start_gate_never_returns_zero_or_misses_wakeup() {
+            for iter in 0..500u64 {
+                let expected = 123_456_789 + iter;
+                let gate = VideoStartGate::new();
+                let pub_gate = gate.clone();
+                let publisher = std::thread::spawn(move || {
+                    pub_gate.publish(expected);
+                });
+                let started = std::time::Instant::now();
+                let got = gate.wait_with_timeout(Duration::from_secs(5)).await;
+                let elapsed = started.elapsed();
+                publisher.join().unwrap();
+                assert_eq!(got, Some(expected), "iter={iter}");
+                assert!(
+                    elapsed < Duration::from_secs(2),
+                    "iter={iter} waited {elapsed:?} (missed wakeup)"
+                );
+            }
+        }
+
+        #[tokio::test(flavor = "current_thread")]
         async fn gate_wait_returns_immediately_when_already_armed() {
             let gate = VideoStartGate::new();
             gate.publish(7_777);
@@ -15561,6 +15641,20 @@ mod build_scope_tests {
 #[cfg(test)]
 mod lifetime_scope_tests {
     use super::*;
+
+    #[test]
+    fn cancelled_countdown_cannot_create_an_audio_track_from_silence() {
+        let gate = RecordingStartGate::new();
+        gate.hold_failsafe();
+        let mut state = StartGateState::new(Some(gate.clone()));
+        assert!(!state.allows_audio_padding());
+        assert!(StartGateState::new(None).allows_audio_padding());
+        state.admitted = true;
+        assert!(state.allows_audio_padding());
+        state.admitted = false;
+        assert!(gate.arm());
+        assert!(state.allows_audio_padding());
+    }
 
     #[test]
     fn healthy_stop_remains_eligible_for_audio_tail_padding() {

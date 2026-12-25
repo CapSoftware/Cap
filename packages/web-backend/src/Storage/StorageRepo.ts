@@ -65,6 +65,11 @@ export type StorageObjectUpdate = Omit<
 	"integrationId" | "ownerId" | "videoId" | "objectKey"
 >;
 
+const decryptedGoogleDriveConfigs = new Map<
+	string,
+	GoogleDriveIntegrationConfig
+>();
+
 // Integration pickers order by updatedAt, so token bookkeeping must not bump it.
 const keepIntegrationUpdatedAt = Dz.sql`${Db.storageIntegrations.updatedAt}`;
 
@@ -169,10 +174,22 @@ export class StorageRepo extends Effect.Service<StorageRepo>()("StorageRepo", {
 		const getGoogleDriveConfig = Effect.fn("StorageRepo.getGoogleDriveConfig")(
 			(integration: typeof Db.storageIntegrations.$inferSelect) =>
 				Effect.tryPromise({
-					try: async () =>
-						JSON.parse(
+					try: async () => {
+						const cached = decryptedGoogleDriveConfigs.get(
+							integration.encryptedConfig,
+						);
+						if (cached) return { ...cached };
+						const config = JSON.parse(
 							await decrypt(integration.encryptedConfig),
-						) as GoogleDriveIntegrationConfig,
+						) as GoogleDriveIntegrationConfig;
+						if (decryptedGoogleDriveConfigs.size >= 256)
+							decryptedGoogleDriveConfigs.clear();
+						decryptedGoogleDriveConfigs.set(
+							integration.encryptedConfig,
+							config,
+						);
+						return { ...config };
+					},
 					catch: (cause) => new Storage.StorageError({ cause }),
 				}),
 		);

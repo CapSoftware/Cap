@@ -1,7 +1,6 @@
 import { db } from "@cap/database";
 import { getCurrentUser } from "@cap/database/auth/session";
 import {
-	comments,
 	organizations,
 	sharedVideos,
 	spaces,
@@ -401,66 +400,45 @@ async function EmbedContent({
 	}
 
 	const customThumbnailKey = getCustomThumbnailKey(video);
-	const [commentsQuery, ownerImageUrl, branding, posterUrl] = await Promise.all(
-		[
-			db()
-				.select({
-					id: comments.id,
-					content: comments.content,
-					timestamp: comments.timestamp,
-					type: comments.type,
-					authorId: comments.authorId,
-					videoId: comments.videoId,
-					createdAt: comments.createdAt,
-					updatedAt: comments.updatedAt,
-					parentCommentId: comments.parentCommentId,
-					mediaKey: comments.mediaKey,
-					mediaDuration: comments.mediaDuration,
-					mediaMeta: comments.mediaMeta,
-					authorName: users.name,
-				})
-				.from(comments)
-				.leftJoin(users, eq(comments.authorId, users.id))
-				.where(eq(comments.videoId, video.id)),
-			Effect.gen(function* () {
-				const imageUploads = yield* ImageUploads;
-				return yield* Option.fromNullable(videoOwner?.image).pipe(
-					Option.map(imageUploads.resolveImageUrl),
-					Effect.transposeOption,
-					Effect.map(Option.getOrNull),
-				);
-			}).pipe(EffectRuntime.runPromise),
-			Effect.gen(function* () {
-				const brandingInput = {
-					owner: { isPro: ownerIsProUser },
-					orgSettings: video.orgSettings,
-					organizationName: video.organizationName,
-				};
-				const icon = video.orgSettings?.shareableLinkUseOrganizationIcon
-					? video.organizationIconUrl
-					: video.shareableLinkIconUrl;
+	const [ownerImageUrl, branding, posterUrl] = await Promise.all([
+		Effect.gen(function* () {
+			const imageUploads = yield* ImageUploads;
+			return yield* Option.fromNullable(videoOwner?.image).pipe(
+				Option.map(imageUploads.resolveImageUrl),
+				Effect.transposeOption,
+				Effect.map(Option.getOrNull),
+			);
+		}).pipe(EffectRuntime.runPromise),
+		Effect.gen(function* () {
+			const brandingInput = {
+				owner: { isPro: ownerIsProUser },
+				orgSettings: video.orgSettings,
+				organizationName: video.organizationName,
+			};
+			const icon = video.orgSettings?.shareableLinkUseOrganizationIcon
+				? video.organizationIconUrl
+				: video.shareableLinkIconUrl;
 
-				if (!ownerIsProUser || !icon || minimal || !options.showBranding) {
-					return getSharePageBranding(brandingInput);
-				}
+			if (!ownerIsProUser || !icon || minimal || !options.showBranding) {
+				return getSharePageBranding(brandingInput);
+			}
 
-				const imageUploads = yield* ImageUploads;
-				const imageUrl = yield* imageUploads.resolveImageUrl(icon);
+			const imageUploads = yield* ImageUploads;
+			const imageUrl = yield* imageUploads.resolveImageUrl(icon);
 
-				return getSharePageBranding({
-					...brandingInput,
-					organizationIconUrl: imageUrl,
-					shareableLinkIconUrl: imageUrl,
-				});
-			}).pipe(EffectRuntime.runPromise),
-			customThumbnailKey
-				? getCustomThumbnailUrl(
-						{ ...video, owner: { id: video.ownerId } },
-						customThumbnailKey,
-					)
-				: Promise.resolve(null),
-		],
-	);
+			return getSharePageBranding({
+				...brandingInput,
+				organizationIconUrl: imageUrl,
+				shareableLinkIconUrl: imageUrl,
+			});
+		}).pipe(EffectRuntime.runPromise),
+		customThumbnailKey
+			? getCustomThumbnailUrl(
+					{ ...video, owner: { id: video.ownerId } },
+					customThumbnailKey,
+				)
+			: Promise.resolve(null),
+	]);
 
 	const playerBrand = getPlayerBrand({
 		ownerIsPro: ownerIsProUser,
@@ -476,7 +454,6 @@ async function EmbedContent({
 			posterUrl={posterUrl}
 			playerBrand={playerBrand}
 			user={user}
-			comments={commentsQuery}
 			chapters={
 				rules.settings.disableChapters ? [] : initialAiData?.chapters || []
 			}

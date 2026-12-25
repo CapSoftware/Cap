@@ -208,10 +208,27 @@ pub fn open(
     content: impl FnOnce(&mut Window, &mut App) -> AnyView + 'static,
     align_end: bool,
     bounds: Bounds<Pixels>,
+    work_area: Bounds<Pixels>,
     display_id: Option<gpui::DisplayId>,
     show_at: Instant,
     cx: &mut App,
 ) -> Option<WindowHandle<TipView>> {
+    #[cfg(target_os = "linux")]
+    let kind = if crate::app_windows::uses_wayland() {
+        let WindowKind::LayerShell(mut options) = super::wayland_layer_kind(bounds, work_area)
+        else {
+            return None;
+        };
+        options.keyboard_interactivity = gpui::layer_shell::KeyboardInteractivity::None;
+        WindowKind::LayerShell(options)
+    } else {
+        WindowKind::PopUp
+    };
+    #[cfg(not(target_os = "linux"))]
+    let kind = {
+        let _ = work_area;
+        WindowKind::PopUp
+    };
     let handle = cx
         .open_window(
             WindowOptions {
@@ -220,7 +237,7 @@ pub fn open(
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 display_id,
                 titlebar: None,
-                kind: WindowKind::PopUp,
+                kind,
                 focus: false,
                 show: true,
                 is_resizable: false,
@@ -244,6 +261,10 @@ pub fn open(
         .ok()?;
     let native = handle
         .update(cx, |_, window, _| {
+            #[cfg(target_os = "linux")]
+            if window.wayland_surface().is_some() {
+                crate::linux_input::set_click_through(window, true);
+            }
             platform::apply_panel_behavior(
                 window,
                 platform::PanelBehavior {

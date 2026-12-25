@@ -209,12 +209,16 @@ seconds_3 = "3秒"
 seconds_5 = "5秒"
 
 [settings.general.recording.confirm_without_mic]
-description = "マイクが選択されていないとき、または選択したマイクが使用できないときに確認します。"
+description = "マイクの設定をまだ選んでいないとき、または選択したマイクが使用できないときに確認します。"
 label = "マイクなしで録画する前に確認"
 
 [settings.general.recording.studio_sound]
 description = "マイク音声を自動でクリーンアップします。エディタで録画ごとにオフにすることもできます。"
 label = "新しい録画でStudio Soundを使用"
+
+[settings.general.recording.stereo_mic]
+description = "Loopbackやミキサーなどのステレオ音源の両チャンネルを保持します。通常のマイクではオフのままにしてください。"
+label = "マイクをステレオで録音"
 
 [settings.general.recording.main_window_start]
 description = "録画が始まったときのメインウィンドウの動作。"
@@ -1008,6 +1012,37 @@ noun = "削除"
 phrase = "録画の削除"
 runs = "録画を削除するたびに実行されます。"
 
+[settings.automations.trigger.meeting_started]
+label = "会議の開始"
+runs = "Cap Notes が新しい会議の録音を開始すると実行します。"
+
+[settings.automations.trigger.meeting_ended]
+label = "会議の終了"
+runs = "Cap が会議の文字起こしを保存すると実行します。"
+
+[settings.automations.trigger.meeting_summary_ready]
+label = "会議の要約が完成"
+runs = "Cap が新しい会議の最初の要約を保存すると実行します。"
+
+[settings.automations.meeting]
+send_test = "サンプルデータを送信"
+test_ok = "送信先がサンプル会議を受け付けました。"
+test_failed = "テストに失敗しました。URL、トークン、送信先を確認してください。"
+url = "Webhook URL（POST）"
+description = "Cap はイベントと会議 ID を JSON で送信します。追加で送信する項目を選択してください。要約には自分のメモの内容が含まれる場合があります。"
+title = "会議のタイトル"
+date = "日時"
+attendees = "参加者（名前またはメールアドレス）"
+duration = "所要時間"
+transcript = "文字起こし"
+summary = "要約"
+action_items = "アクションアイテム"
+invalid = "Webhook URL、アクション、条件を確認してください。リクエストは送信されていません。"
+invalid_url = "認証情報やフラグメントを含まない HTTPS またはローカルの HTTP アドレスを使用してください。"
+paste_token = "Bearer トークンを貼り付け"
+remove_token = "Bearer トークンを削除"
+invalid_token = "有効なトークンをコピーしてください。"
+
 [settings.automations.action.copy_to_clipboard]
 label = "クリップボードにコピー"
 noun = "クリップボード"
@@ -1124,6 +1159,24 @@ delete_recording_confirm = "この録画を削除してもよろしいですか�
 delete_screenshot_confirm = "このスクリーンショットを削除してもよろしいですか？"
 
 [main.clean_capture]
+strip_title = "操作バーのスペースを確保"
+strip_body = "操作バーが映り込まないように、画面の下部を切り取ります。"
+visible_title = "バーを映して録画しますか？"
+visible_body = "録画停止用のショートカットやトレイアイコンが使えません。操作バーが動画に映ります。"
+visible_action = "バーを映して録画"
+controls = "録画コントロールバー"
+checking = "録画コントロールを確認中…"
+kde = "Cap の KWin スクリプトで画面上から録画を一時停止・停止できます。KDE が録画からバーを除外します。"
+gnome = "Cap の GNOME Shell 拡張機能をインストールして有効にすると、バーを映さずに録画を一時停止・停止できます。一度ログアウトが必要な場合があります。"
+xfce = "バーを映さずに画面上から録画を一時停止・停止できます。Cap は Xfce 内蔵のコンポジターを使います。"
+enable = "バーを有効にする"
+fallback = "別の方法を使う"
+login_title = "設定を完了する"
+login = "バーを使うには GNOME からログアウトして再度ログインしてください。バーなしで今すぐ録画することもできます。"
+failed_title = "バーを利用できません"
+failed = "録画からバーを除外できませんでした。通常の操作方法を使えます。"
+lost = "バーとの接続が切れたため、Cap が録画を停止しました。"
+setting = "対応デスクトップでバーを表示します。拡張機能を有効にする前に Cap が確認します。"
 title = "余計なものを映さずに録画"
 
 [main.clip]
@@ -1275,6 +1328,7 @@ personal = "個人"
 cancel = "録画をキャンセル"
 paused_notice = "録画を一時停止しました。再開前にCapは非表示になります。"
 resume = "再開"
+saving = "保存しています... {percent}%"
 starting = "開始しています..."
 starts_in = "{remaining}秒後に録画を開始します"
 stop = "録画を停止"
@@ -1386,10 +1440,10 @@ paused_for_sleep = "Mac がスリープしたため、録画を一時停止し�
 
 [controls.confirm]
 delete = "削除"
-delete_message = "録画を削除してもよろしいですか？"
+delete_message = "この録画を削除しますか？"
 delete_title = "削除の確認"
 restart = "やり直す"
-restart_message = "録画をやり直してもよろしいですか？現在の録画は破棄されます。"
+restart_message = "現在の録画は破棄されます。"
 restart_title = "やり直しの確認"
 
 [controls.pause]
@@ -1400,11 +1454,13 @@ resuming = "録画を再開しています…"
 unconfirmed = "キャプチャの状態を確認できません。停止を使ってください。"
 
 [controls.stop]
+cancelling = "中止中…"
 error = "エラー"
 paused = "一時停止"
 pausing = "休止中…"
 resuming = "再開中…"
 saving = "保存中…"
+saving_percent = "{percent}%"
 starting = "開始中"
 
 [controls.disconnected]
@@ -3327,6 +3383,7 @@ draw = "描画"
 add_shot = "ショットを追加"
 add_shot_with_look = "ショットを追加 · {look} · {seconds}秒"
 paused = "一時停止中"
+saving = "保存中… {percent}%"
 title = "タイムライン"
 
 [editor.timeline.empty]
@@ -3820,7 +3877,9 @@ restart_now = "今すぐ再起動"
 title = "Capをアップデート"
 
 [message.recording]
+microphone_unavailable = "選択したマイクを使用できませんでした。サウンド設定を確認するか、別のマイクを選んでください。"
 task_failed = "録画タスクが失敗しました。"
+folder_unavailable = "ここには録画を安全に保存できません。「設定」→「一般」→「保存先」でローカルフォルダを選択してください。"
 startup_failed = "録画を開始できませんでした"
 ended_unexpectedly = "録画が予期せず終了しました。"
 stop_task_failed_plain = "停止タスクが失敗しました。"
@@ -4130,6 +4189,10 @@ auto_description = "録音が終わると、要約、決定事項、アクショ
 template = "標準のテンプレート"
 language = "ノートの言語"
 same_as_meeting = "ミーティングと同じ"
+auto_share = "ミーティングのたびにリンクを作成"
+auto_share_description = "要約ができたら、Capがリンクを作成します。自分のメモは非公開のままです。"
+auto_share_transcript = "自動作成するリンクに文字起こしを含める"
+auto_share_transcript_description = "リンクを開ける人は、文字起こしの全文を読めます。"
 
 [settings.meetings.calendars]
 title = "カレンダー"
@@ -4363,6 +4426,7 @@ replace = "置き換える"
 [documents.toast]
 moved_line = "{name} に移動しました"
 renamed = "{name} に名前を変更しました"
+merged = "{name} と統合しました"
 copied = "コピーしました"
 nothing_to_copy = "コピーするものはまだありません"
 exported = "書き出しました"
@@ -4559,6 +4623,44 @@ folder = "フォルダ"
 notes = "要約"
 my_notes = "自分のメモ"
 transcript = "文字起こし"
+
+[documents.share]
+include_my_notes = "自分のメモを含める"
+choose_content = "何を共有しますか？"
+review_summary = "要約に個人的な内容が含まれていないか確認してください。Capが要約に自分のメモを使った可能性があります。"
+no_summary = "まだ要約がありません。このリンクで「自分のメモ」に書いた内容を共有します。"
+share_summary = "要約を共有"
+share_both = "要約と自分のメモを共有"
+share_my_notes = "自分のメモを共有"
+share = "共有"
+shared = "共有中"
+creating = "リンクを作成中…"
+updating = "更新中…"
+copy_link = "リンクをコピー"
+open = "ブラウザで開く"
+update = "共有したコピーを更新"
+changed = "未共有の変更があります"
+include_transcript = "文字起こしを含める"
+stop = "共有を停止"
+link_copied = "リンクをコピーしました"
+open_link = "リンクを開く"
+updated = "共有したコピーを更新しました"
+new_link = "新しいリンクをコピーしました"
+link_created = "リンクを作成しました"
+stopped = "共有を停止しました"
+confirm_stop = "このメモの共有を停止しますか？"
+confirm_stop_detail = "リンクを知っている人全員が開けなくなります。"
+nothing = "共有するものはまだありません"
+error_sign_in = "このメモを共有するにはCapにサインインしてください。"
+error_too_long = "このメモは長すぎて共有できません。"
+error_too_long_transcript = "文字起こしを含めると長すぎて共有できません。含めなければ共有できます。"
+error_too_long_even = "このメモは文字起こしを除いても長すぎて共有できません。"
+error_no_organization = "アカウントに共有先の組織がありません。"
+error_conflict = "このリンクは現在、別のアカウントのものです。"
+error_unavailable = "このサーバーではメモの共有はまだ利用できません。"
+error_failed = "メモを共有できませんでした。もう一度お試しください。"
+error_stop_failed = "共有を停止できませんでした。もう一度お試しください。"
+error_transcript = "文字起こしを読み込めなかったため、何も共有されませんでした。"
 
 [settings.meetings.accounts]
 google = "Googleカレンダー"

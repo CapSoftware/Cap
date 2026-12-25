@@ -45,8 +45,13 @@ use crate::{
     ui::{TextInput, TextInputEvent, TextInputState},
 };
 
+mod share;
+use crate::meetings::share::ShareOp;
+
 const SAVE_DEBOUNCE: Duration = Duration::from_millis(800);
 const SAVE_MAX_WAIT: Duration = Duration::from_secs(3);
+/// Recent "Same person as" summary changes kept for their undo.
+const MERGES_KEPT: usize = 8;
 const TITLE_DEBOUNCE: Duration = Duration::from_millis(600);
 const CONSENT_FOR: Duration = Duration::from_secs(8);
 const SIDEBAR_SPAN: f32 = style::SIDEBAR_WIDTH + 1.;
@@ -135,6 +140,12 @@ enum PaneAction {
     RegenerateWith(String),
     Microphone(Option<String>),
     Language(String),
+    ShareCopy,
+    ShareOpen,
+    ShareUpdate,
+    ShareMyNotes(bool),
+    ShareTranscript(bool),
+    ShareStop,
 }
 
 enum Popover {
@@ -300,6 +311,9 @@ pub struct Pane {
     title_landed: u64,
     /// Summary changes that were speaker renames, not the person's edits.
     rename_echo: u32,
+    /// The summary before and after each recent "Same person as" renamed
+    /// someone in it, so that merge's undo puts back only its own change.
+    summary_merges: Vec<(u64, Document, Document)>,
     /// Notes are about to be written for the meeting that just stopped:
     /// the page shows the writing state before the request even starts.
     /// The task clears it if nothing starts.
@@ -355,6 +369,16 @@ pub struct Pane {
     /// The page's header as its own view, so a key typed in the summary
     /// below does not rebuild it (made when the page first shows).
     header_view: Option<Entity<HeaderView>>,
+    share: crate::meetings::share::ShareState,
+    share_asking: Option<(String, Task<()>)>,
+    share_changed: (bool, bool),
+    share_check: Option<Task<()>>,
+    share_check_transcript: bool,
+    share_retry_at: Option<Instant>,
+    share_after_sign_in: Option<(String, ShareOp)>,
+    /// The note whose share was sent right after a sign-in.
+    share_signed_in: Option<String>,
+    share_anchor: Rc<Cell<Option<Point<Pixels>>>>,
     #[cfg(debug_assertions)]
     debug_stream_text: String,
     _subscriptions: Vec<Subscription>,
@@ -619,6 +643,15 @@ impl Pane {
         if let Some(cap_ai) = CapAi::global(cx) {
             subscriptions.push(cx.subscribe(&cap_ai, Self::on_cap_ai_event));
         }
+        if let Some(sign_in) = crate::sign_in::SignIn::try_global(cx) {
+            subscriptions.push(cx.subscribe(&sign_in, |this, _, event, cx| {
+                this.on_sign_in(event, cx)
+            }));
+        }
+        let sharing = crate::meetings::share::Sharing::global(cx);
+        subscriptions.push(cx.subscribe(&sharing, |this, _, event, cx| {
+            this.on_sharing(event, cx)
+        }));
         let mut this = Self {
             store,
             root,
@@ -650,6 +683,7 @@ impl Pane {
             writing_shown: false,
             title_landed: 0,
             rename_echo: 0,
+            summary_merges: Vec::new(),
             awaiting: None,
             stopped: None,
             generation: None,
@@ -691,6 +725,15 @@ impl Pane {
             page_width: 800.,
             banner_height: Rc::new(Cell::new(0.)),
             header_view: None,
+            share: Default::default(),
+            share_asking: None,
+            share_changed: (false, false),
+            share_check: None,
+            share_check_transcript: false,
+            share_retry_at: None,
+            share_after_sign_in: None,
+            share_signed_in: None,
+            share_anchor: Rc::new(Cell::new(None)),
             #[cfg(debug_assertions)]
             debug_stream_text: String::new(),
             _subscriptions: subscriptions,
@@ -845,6 +888,8 @@ impl Pane {
         if has_enhanced_now && !had_enhanced && !self.streaming {
             self.settle_enhanced(cx);
         }
+        self.sync_share();
+        self.check_share(false, share::CHECK_AFTER, cx);
         self.sync_bar(cx);
         cx.notify();
     }
@@ -906,6 +951,14 @@ impl Pane {
         self.panel_open = false;
         let meta = id.and_then(|id| self.store.read(cx).get(&id).cloned());
         self.doc = meta.clone();
+        self.share = meta
+            .as_ref()
+            .map(crate::meetings::share::ShareState::of)
+            .unwrap_or_default();
+        self.share_changed = (false, false);
+        self.share_check = None;
+        self.share_check_transcript = false;
+        self.share_after_sign_in = None;
         let Some(meta) = meta else {
             self.transcript.update(cx, |t, cx| t.set_doc(None, cx));
             self.bar.update(cx, |b, cx| b.set_doc(None, false, cx));
@@ -1075,6 +1128,7 @@ impl Pane {
         if std::mem::take(&mut self.focus_body_on_load) {
             self.focus_body(window, cx);
         }
+        self.check_share(true, Duration::ZERO, cx);
         self.sync_bar(cx);
         cx.notify();
     }
@@ -1155,6 +1209,39 @@ impl Pane {
                     .update(cx, |e, cx| e.apply(|ed| ed.rename_token(&token, to), cx));
             }
         }
+    }
+
+    pub(super) fn merge_in_summary(
+        &mut self,
+        merge: u64,
+        from: &str,
+        to: &str,
+        cx: &mut Context<Self>,
+    ) {
+        let before = self.enhanced.read(cx).document().clone();
+        self.rename_in_summary(from, to, cx);
+        let after = self.enhanced.read(cx).document().clone();
+        if before != after {
+            self.summary_merges.push((merge, before, after));
+            let excess = self.summary_merges.len().saturating_sub(MERGES_KEPT);
+            self.summary_merges.drain(..excess);
+        }
+    }
+
+    /// A merge was undone: the summary goes back to how it was before that
+    /// merge, unless it changed since, when it is left as it is. Undoing by
+    /// a reverse rename would also rename the speaker's own earlier mentions.
+    pub(super) fn undo_merge_in_summary(&mut self, merge: u64, cx: &mut Context<Self>) {
+        let Some(index) = self.summary_merges.iter().position(|(m, _, _)| *m == merge) else {
+            return;
+        };
+        let (_, before, after) = self.summary_merges.remove(index);
+        if self.streaming || self.is_trashed() || *self.enhanced.read(cx).document() != after {
+            return;
+        }
+        self.rename_echo += 1;
+        self.enhanced
+            .update(cx, |e, cx| e.apply(|ed| ed.restore_blocks(&before), cx));
     }
 
     /// After the last word: read the saved notes and only swap them in if
@@ -1754,6 +1841,7 @@ impl Pane {
             .items_center()
             .justify_end()
             .on_mouse_down(MouseButton::Left, |_, window, _| window.start_window_move())
+            .children(self.render_share(cx))
             .when(self.doc.is_some(), |el| {
                 el.child(
                     style::icon_button(
@@ -2479,6 +2567,7 @@ impl Pane {
                 tracing::warn!(%error, "could not save the notes");
             }
         });
+        self.check_share(false, share::CHECK_AFTER, cx);
     }
 
     pub fn flush_saves(&mut self, cx: &mut Context<Self>) {
@@ -2542,6 +2631,25 @@ impl Pane {
         let Some(id) = self.doc_id() else {
             return;
         };
+        match event {
+            MeetingEvent::CapabilitiesChanged => cx.notify(),
+            MeetingEvent::TranscriptChanged { doc_id }
+                if *doc_id == id && !self.bar.read(cx).recording(cx) =>
+            {
+                self.check_share(true, share::CHECK_AFTER, cx)
+            }
+            MeetingEvent::SpeakerRenamed { doc_id, .. }
+            | MeetingEvent::RecordingStopped { doc_id, .. }
+                if *doc_id == id =>
+            {
+                self.check_share(true, share::CHECK_AFTER, cx)
+            }
+            MeetingEvent::NotesProgress {
+                doc_id,
+                stage: NotesStage::Done,
+            } if *doc_id == id => self.check_share(false, share::CHECK_AFTER, cx),
+            _ => {}
+        }
         match event {
             MeetingEvent::NotesProgress { doc_id, stage } if *doc_id == id => {
                 if self.stopped.as_deref() == Some(id.as_str()) {
@@ -2625,8 +2733,17 @@ impl Pane {
                 self.sync_bar(cx);
                 cx.notify();
             }
-            MeetingEvent::SpeakerRenamed { doc_id, from, to } if *doc_id == id => {
-                self.rename_in_summary(from, to, cx);
+            MeetingEvent::SpeakerRenamed {
+                doc_id,
+                from,
+                to,
+                merge,
+            } if *doc_id == id => match merge {
+                Some(merge) => self.merge_in_summary(*merge, from, to, cx),
+                None => self.rename_in_summary(from, to, cx),
+            },
+            MeetingEvent::MergeUndone { doc_id, merge } if *doc_id == id => {
+                self.undo_merge_in_summary(*merge, cx);
             }
             MeetingEvent::RecordingStarted { doc_id } if *doc_id == id => {
                 self.view = View::Mine;
@@ -2869,7 +2986,9 @@ impl Pane {
         let options = options.unwrap_or_default();
         let access = crate::meetings::RepairAccess::manual();
         let task = self.after_saves(cx, move |cx| {
-            meetings.update(cx, |m, cx| m.generate_notes_for(access, &id, options, cx))
+            meetings.update(cx, |m, cx| {
+                m.generate_notes_for(access, &id, options, None, cx)
+            })
         });
         self.generation = Some(task);
         self.sync_bar(cx);
@@ -3264,6 +3383,12 @@ impl Pane {
                     cx,
                 );
             }
+            action @ (PaneAction::ShareCopy
+            | PaneAction::ShareOpen
+            | PaneAction::ShareUpdate
+            | PaneAction::ShareMyNotes(_)
+            | PaneAction::ShareTranscript(_)
+            | PaneAction::ShareStop) => self.run_share(&action, window, cx),
         }
         cx.notify();
     }
@@ -4998,6 +5123,8 @@ impl Render for Pane {
             );
             if matches!(open.id, "documents-mic-menu" | "documents-language-menu") {
                 menu::float_above(open.position, panel)
+            } else if open.id == share::SHARE_MENU {
+                menu::float_from_right(open.position, panel)
             } else {
                 menu::float(open.position, panel)
             }

@@ -469,6 +469,12 @@ fn existing_model(cx: &App) -> Option<Entity<Stack>> {
     cx.try_global::<StackGlobal>().map(|global| global.0.clone())
 }
 
+pub(crate) fn captures(cx: &App) -> Vec<PathBuf> {
+    existing_model(cx)
+        .map(|model| model.read(cx).cards.iter().map(|card| card.png.clone()).collect())
+        .unwrap_or_default()
+}
+
 /// A screenshot was written. Shows its card and runs the after-capture save
 /// and upload the settings ask for. Copy and the editor are handled by the
 /// caller, which already owns those.
@@ -618,8 +624,14 @@ fn run_auto_actions(model: Entity<Stack>, cx: &mut App) {
                     (step, Some(_)) if step.starts_with("key:") => {
                         match key(&step["key:".len()..]) {
                             Some(key) => {
-                                let held = hotkey_event(key.hotkey().id(), true, cx);
-                                hotkey_event(key.hotkey().id(), false, cx);
+                                let id = model
+                                    .read(cx)
+                                    .keys
+                                    .combo(key)
+                                    .unwrap_or_else(|| key.hotkey())
+                                    .id();
+                                let held = hotkey_event(id, true, cx);
+                                hotkey_event(id, false, cx);
                                 tracing::info!(?key, held, "screenshot card key step");
                             }
                             None => tracing::warn!(step, "unknown card key"),
@@ -2262,17 +2274,17 @@ pub fn hotkey_event(id: u32, pressed: bool, cx: &mut App) -> bool {
         }
         return true;
     }
-    let (owned, hovered, window) = {
+    let (key, hovered, window) = {
         let stack = model.read(cx);
-        (stack.keys.owns(id), stack.hovered, stack.window)
+        (stack.keys.key(id), stack.hovered, stack.window)
     };
-    if !owned {
+    let Some(key) = key else {
         return false;
-    }
+    };
     if !pressed {
         return true;
     }
-    let (Some(key), Some(card)) = (Key::from_id(id), hovered) else {
+    let Some(card) = hovered else {
         return true;
     };
     if !model.update(cx, |stack, cx| stack.card_key_down(key, cx)) {
@@ -3059,6 +3071,10 @@ impl Stack {
         hovered: bool,
         cx: &mut Context<Self>,
     ) {
+        #[cfg(target_os = "linux")]
+        if crate::app_windows::uses_wayland() {
+            return;
+        }
         if hovered {
             self.hide_tip(cx);
             self.tip_owner = Some(key.clone());
@@ -3098,6 +3114,7 @@ impl Stack {
             move |_, cx| cx.new(|_| tip).into(),
             false,
             bounds,
+            placed.work_area,
             placed.display_id,
             due,
             cx,
@@ -3153,6 +3170,7 @@ impl Stack {
             },
             align_end,
             bounds,
+            placed.work_area,
             placed.display_id,
             due,
             cx,
@@ -4786,7 +4804,7 @@ impl Stack {
     /// Space goes back to the app being typed in once another key has gone
     /// down during this hover (see [`typing`]).
     fn watch_typing(&mut self, cx: &mut Context<Self>) {
-        if self.typing.is_some() || !self.keys.owns(Key::QuickLook.hotkey().id()) {
+        if self.typing.is_some() || !self.keys.holds(Key::QuickLook) {
             return;
         }
         let typing = std::sync::Arc::new(typing::Typing::default());

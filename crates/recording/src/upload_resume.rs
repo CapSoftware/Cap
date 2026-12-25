@@ -204,6 +204,18 @@ fn require_uploadable(content: &Path) -> Result<(), String> {
     crate::instant_video::require_uploadable(content)
 }
 
+fn track_entries(
+    directory: &Path,
+) -> Result<impl Iterator<Item = io::Result<fs::DirEntry>>, String> {
+    let entries = fs::read_dir(directory).map_err(|error| error.to_string())?;
+    Ok(entries.filter(|result| {
+        !result.as_ref().is_ok_and(|entry| {
+            crate::recovery::is_apple_double(&entry.file_name())
+                && entry.file_type().is_ok_and(|kind| kind.is_file())
+        })
+    }))
+}
+
 pub fn collect_segment_events(
     recording_dir: &Path,
     required_audio: bool,
@@ -217,11 +229,7 @@ pub fn collect_segment_events(
     match fs::symlink_metadata(&audio) {
         Ok(_) => {
             metadata(&audio, true)?;
-            let empty = fs::read_dir(&audio)
-                .map_err(|error| error.to_string())?
-                .next()
-                .is_none();
-            if required_audio || !empty {
+            if required_audio || track_entries(&audio)?.next().is_some() {
                 events.extend(collect_track(&audio, SegmentMediaType::Audio)?);
             }
         }
@@ -318,7 +326,7 @@ fn collect_track(
             media_type,
         });
     }
-    for entry in fs::read_dir(directory).map_err(|error| error.to_string())? {
+    for entry in track_entries(directory)? {
         let entry = entry.map_err(|error| error.to_string())?;
         let name = entry.file_name();
         let name = name.to_string_lossy();
@@ -450,7 +458,7 @@ pub fn seal_interrupted_track(
 
     let listed: HashSet<&str> = kept.iter().map(|(path, _)| path.as_str()).collect();
     let mut set_aside = Vec::new();
-    for entry in fs::read_dir(directory).map_err(|error| error.to_string())? {
+    for entry in track_entries(directory)? {
         let entry = entry.map_err(|error| error.to_string())?;
         let name = entry.file_name().to_string_lossy().into_owned();
         let media = name.ends_with(".m4s") || name.ends_with(".m4s.tmp");
@@ -919,6 +927,42 @@ mod tests {
     }
 
     #[test]
+    fn apple_double_files_are_neither_media_nor_unfinished_segments() {
+        let project = fixture();
+        let content = project.path().join("content");
+        let before = collect_segment_events(project.path(), true).unwrap();
+        for track in ["display", "audio"] {
+            let directory = content.join(track);
+            for name in ["._segment_001.m4s", "._segment_002.m4s.tmp"] {
+                fs::write(directory.join(name), b"\x00\x05\x16\x07").unwrap();
+            }
+        }
+        let after = collect_segment_events(project.path(), true).unwrap();
+        assert!(
+            before
+                .iter()
+                .map(|event| &event.path)
+                .eq(after.iter().map(|event| &event.path))
+        );
+
+        let audio = content.join("audio");
+        fs::rename(&audio, content.join("saved-audio")).unwrap();
+        fs::create_dir(&audio).unwrap();
+        fs::write(audio.join("._init.mp4"), b"\x00\x05\x16\x07").unwrap();
+        assert!(collect_segment_events(project.path(), false).is_ok());
+        assert!(collect_segment_events(project.path(), true).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn apple_double_names_do_not_exempt_links_from_validation() {
+        let project = fixture();
+        let display = project.path().join("content/display");
+        std::os::unix::fs::symlink("segment_001.m4s", display.join("._segment_001.m4s")).unwrap();
+        assert!(collect_segment_events(project.path(), true).is_err());
+    }
+
+    #[test]
     fn duplicate_indices_and_corrupt_init_are_withheld() {
         let project = fixture();
         edit_manifest(project.path(), |manifest| {
@@ -1062,7 +1106,10 @@ mod tests {
         assert!(collect_segment_events(project.path(), true).is_err());
         for (track, media_type, (count, partial)) in &tracks {
             let directory = project.path().join("content").join(track);
+            let sibling = directory.join("._segment_001.m4s");
+            fs::write(&sibling, b"\x00\x05\x16\x07").unwrap();
             assert_eq!(seal_interrupted_track(&directory, *media_type), Ok(*count));
+            assert_eq!(fs::read(&sibling).unwrap(), b"\x00\x05\x16\x07");
             let next = count + 1;
             assert_eq!(
                 &fs::read(directory.join(format!("segment_{next:03}.m4s.tmp.unsealed"))).unwrap(),

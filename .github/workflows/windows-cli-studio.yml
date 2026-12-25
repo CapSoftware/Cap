@@ -13,6 +13,7 @@ on:
       - "crates/project/**"
       - "crates/editor/**"
       - "crates/rendering/**"
+      - "vendor/wgpu-hal/**"
       - "crates/video-decode/**"
       - "crates/export/**"
       - "scripts/setup.js"
@@ -21,6 +22,16 @@ on:
       - "Cargo.lock"
       - "rust-toolchain.toml"
       - ".github/workflows/windows-cli-studio.yml"
+  push:
+    branches: [main]
+    paths:
+      - "Cargo.lock"
+      - "Cargo.toml"
+      - "apps/cli/Cargo.toml"
+      - "crates/**/Cargo.toml"
+      - "rust-toolchain.toml"
+      - ".github/actions/setup-rust-cache/**"
+      - ".github/workflows/windows-cli-studio.yml"
   workflow_dispatch:
 
 permissions:
@@ -28,7 +39,7 @@ permissions:
 
 concurrency:
   group: windows-cli-studio-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
   studio:
@@ -49,7 +60,7 @@ jobs:
         with:
           target: x86_64-pc-windows-msvc
           prefix-key: v1-windows-cli-studio
-          save-cache: "true"
+          save-cache: ${{ github.ref == 'refs/heads/main' }}
           cache-on-failure: "true"
       - name: Prepare native libraries
         shell: pwsh
@@ -65,6 +76,14 @@ jobs:
       - name: Record an occluded window, edit, preview and export
         timeout-minutes: 6
         run: python -u scripts/verify/windows-cli-studio.py target/ci-verify/cap.exe
+      - name: Verify end-of-stream and fatal decoder errors
+        run: cargo test --locked --profile ci-verify -p cap-video-decode --lib -- media_foundation::tests::reader_ --test-threads=1
+      - name: Compile and run shaders concurrently on one DX12 device
+        run: cargo test --locked --profile ci-verify -p cap-rendering --lib -- dx12_compiler_fallback_tests::bundled_dxc_compiles_concurrent_pipelines_on_one_device --exact --ignored --test-threads=1
+      - name: Reject damaged frames during preview and export
+        run: cargo test --locked --profile ci-verify -p cap-rendering --lib -- decoder::managed_worker_tests::exact_preview_rechecks_native_holds_and_rejects_a_damaged_final_gop --exact --test-threads=1
+      - name: Check export replacement and NTFS metadata
+        run: cargo test --locked --profile ci-verify -p cap-export --lib -- mp4::tests::staged_export_ --test-threads=1
       - name: Test CLI and MCP
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: cargo test --locked --profile ci-verify -p cap -p cap-cli-install --no-fail-fast

@@ -5,11 +5,10 @@ use std::time::{Duration, Instant};
 use cap_notes::{BlockKind, Pos};
 use gpui::{
     AnyElement, App, AvailableSpace, Bounds, ContentMask, Corners, CursorStyle, DispatchPhase,
-    Element, ElementId, ElementInputHandler, Entity, Font, GlobalElementId, Hitbox,
-    HitboxBehavior, Hsla,
-    IntoElement, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad,
-    Path, PathBuilder, Pixels, Point, ScrollWheelEvent, SharedString, Size, Style, TextAlign,
-    TextRun, Window, fill, point, px, quad, relative, size, transparent_black,
+    Element, ElementId, ElementInputHandler, Entity, Font, GlobalElementId, Hitbox, HitboxBehavior,
+    Hsla, IntoElement, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    PaintQuad, Path, PathBuilder, Pixels, Point, ScrollWheelEvent, SharedString, Size, Style,
+    TextAlign, TextRun, Window, fill, point, px, quad, relative, size, transparent_black,
 };
 
 use crate::editor::NotesEditor;
@@ -746,17 +745,27 @@ impl Element for NotesElement {
                 );
             }
 
+            let mut row_cursor = 0usize;
             for (line_index, _) in layout.lines.iter().enumerate() {
-                let Some(first) = layout.rows.iter().find(|row| row.line == line_index) else {
+                while row_cursor < layout.rows.len() && layout.rows[row_cursor].line < line_index {
+                    row_cursor += 1;
+                }
+                let Some(first) = layout
+                    .rows
+                    .get(row_cursor)
+                    .filter(|row| row.line == line_index)
+                    .copied()
+                else {
                     continue;
                 };
-                let last = layout
-                    .rows
-                    .iter()
-                    .rev()
-                    .find(|row| row.line == line_index)
-                    .copied()
-                    .unwrap_or(*first);
+                let mut last = first;
+                while row_cursor + 1 < layout.rows.len()
+                    && layout.rows[row_cursor + 1].line == line_index
+                {
+                    row_cursor += 1;
+                    last = layout.rows[row_cursor];
+                }
+                row_cursor += 1;
                 let y0 = text_top + first.top;
                 let y1 = text_top + last.top + lh;
                 if y1 < top - lh || y0 > top + viewport_height + lh {

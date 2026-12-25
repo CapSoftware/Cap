@@ -21,6 +21,7 @@ count() { sed 's/\x1b\[[0-9;]*m//g' "$log" 2>/dev/null | grep -c -- "$1" || true
 mkdir -p "$out/profile"
 cat >"$out/profile/store" <<'JSON'
 {
+  "linuxRecordingControls": { "gnome": false, "kwin": false, "xfwm": false },
   "general_settings": {
     "hasCompletedOnboarding": true,
     "didAskAboutUrlSchemeApi": true,
@@ -95,6 +96,14 @@ check() {
   result "$name" "$ok"
 }
 
+if [[ ${DESKTOP:-gnome} == gnome ]]; then
+  for app in "" Cap so.cap.Cap; do
+    gdbus call --session --dest org.freedesktop.impl.portal.PermissionStore \
+      --object-path /org/freedesktop/impl/portal/PermissionStore \
+      --method org.freedesktop.impl.portal.PermissionStore.SetPermission \
+      screenshot true screenshot "$app" "['yes']" >/dev/null 2>&1
+  done
+fi
 pid=$(bash "$here/launch-cap.sh" cap)
 found=$(host "wait 30")
 result item "$([[ $found == "wait found"* ]] && echo yes || echo no)"

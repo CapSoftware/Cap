@@ -200,9 +200,16 @@ pub fn open(target: &ScreenCaptureTarget, session: &Entity<RecordingSession>, cx
     let Some(handle) = opened else {
         return;
     };
-    let subscription = cx.observe(session, |session, cx| {
+    let mut hidden = crate::app_windows::floating::leave_share_dialog_clear(cx);
+    let subscription = cx.observe(session, move |session, cx| {
         if session.read(cx).phase == Phase::Idle {
             cx.defer(close);
+        } else if wayland {
+            let clear = crate::app_windows::floating::leave_share_dialog_clear(cx);
+            if hidden != clear {
+                hidden = clear;
+                let _ = handle.update(cx, |_, window, _| window.refresh());
+            }
         }
     });
     cx.default_global::<Outlines>().0 = Some(Outline {
@@ -352,7 +359,10 @@ struct OutlineView {
 }
 
 impl Render for OutlineView {
-    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if crate::app_windows::floating::leave_share_dialog_clear(cx) {
+            return div().size_full();
+        }
         let light = self.area.grow(GAP + LIGHT);
         let dark = self.area.grow(REACH);
         let band = |rect: Rect| {

@@ -228,6 +228,8 @@ pub struct ActiveRecording {
     #[cfg(windows)]
     hidden_icons: Option<crate::desktop_icons::RecordingIcons>,
     pub project_dir: PathBuf,
+    #[cfg(target_os = "linux")]
+    countdown_project: Option<Arc<std::fs::File>>,
     start_gate: Option<cap_recording::RecordingStartGate>,
     instant_upload: Option<SharedInstantUpload>,
     instant_share_link: Option<String>,
@@ -1765,8 +1767,30 @@ impl ActiveRecording {
     /// that wrote media by the time capture stopped keeps it, as after a crash.
     pub(crate) async fn discard_cancelled_start(self) -> anyhow::Result<()> {
         #[cfg(target_os = "linux")]
-        if !matches!(self.handle, Handle::Instant(_)) {
-            return self.cancel_preserving().await;
+        if let Handle::Studio(handle) = &self.handle {
+            let (Some(gate), Some(original)) = (&self.start_gate, &self.countdown_project) else {
+                return self.cancel_preserving().await;
+            };
+            gate.hold_failsafe();
+            let report = handle
+                .stop_with_intent(studio_recording::StudioStopIntent::Discard)
+                .await;
+            anyhow::ensure!(
+                report.accepted_intent
+                    && report.quiescence == studio_recording::StudioQuiescence::Joined,
+                "Studio countdown cancellation is unconfirmed"
+            );
+            if gate.is_armed() {
+                return report.result.map(|_| ()).map_err(anyhow::Error::msg);
+            }
+            let project = self.project_dir.clone();
+            let original = original.clone();
+            drop(self);
+            return tokio::task::spawn_blocking(move || {
+                crate::library::delete_cancelled_countdown(&project, &original)
+                    .map_err(anyhow::Error::msg)
+            })
+            .await?;
         }
         let query = crate::upload::instant_cleanup::delete_query(
             crate::upload::instant_cleanup::CleanupReason::StartCancelled,
@@ -3455,6 +3479,25 @@ fn records_desktop(
     }
 }
 
+pub(crate) const RECORDING_FOLDER_UNAVAILABLE: &str =
+    "Cap can't safely save recordings here. Choose a local folder in Settings → General → Storage.";
+pub(crate) const MICROPHONE_UNAVAILABLE: &str = "Cap couldn't open the selected microphone. Check your sound settings or choose another microphone.";
+
+pub(crate) fn is_missing_microphone(error: &str) -> bool {
+    error == "DeviceNotFound"
+        || error
+            .strip_prefix("BuildStream: ")
+            .is_some_and(microphone::build_stream_lost_device)
+}
+
+fn microphone_start_error(error: anyhow::Error) -> anyhow::Error {
+    if !is_missing_microphone(&error.root_cause().to_string()) {
+        return error;
+    }
+    tracing::warn!("Selected microphone unavailable: {error:#}");
+    anyhow!(MICROPHONE_UNAVAILABLE)
+}
+
 async fn start_attempt_with_upload(
     mut config: StartConfig,
     project_dir: PathBuf,
@@ -3489,7 +3532,10 @@ async fn start_attempt_with_upload(
     if config.microphone.is_some()
         && let Some(ready) = &config.input_readiness.microphone
     {
-        ready.clone().await.map_err(anyhow::Error::msg)?;
+        ready
+            .clone()
+            .await
+            .map_err(|error| microphone_start_error(anyhow::Error::msg(error)))?;
     }
 
     let (mic_feed, mic_lock, mic_errors) = match (&config.mic_feed, &config.microphone) {
@@ -3510,7 +3556,8 @@ async fn start_attempt_with_upload(
                     config.mic_meter.clone(),
                 )
                 .await
-                .with_context(|| format!("Selected microphone '{label}' is unavailable"))?;
+                .with_context(|| format!("Selected microphone '{label}' is unavailable"))
+                .map_err(microphone_start_error)?;
                 (Some(feed), Some(lock), Some(error_rx))
             }
         },
@@ -3521,7 +3568,8 @@ async fn start_attempt_with_upload(
                 config.mic_meter.clone(),
             )
             .await
-            .with_context(|| format!("Selected microphone '{label}' is unavailable"))?;
+            .with_context(|| format!("Selected microphone '{label}' is unavailable"))
+            .map_err(microphone_start_error)?;
             (Some(feed), Some(lock), Some(error_rx))
         }
         _ => (None, None, None),
@@ -3677,7 +3725,9 @@ async fn start_attempt_with_upload(
                 builder = builder.with_camera_feed(lock);
             }
             if let Some(lock) = mic_lock.clone() {
-                builder = builder.with_mic_feed(lock);
+                builder = builder
+                    .with_mic_feed(lock)
+                    .with_stereo_mic(cfg!(target_os = "macos") && settings.stereo_microphone);
             }
             Handle::Studio(
                 builder
@@ -3828,6 +3878,12 @@ async fn start_attempt_with_upload(
     let instant_upload =
         instant_upload.map(|upload| Arc::new(tokio::sync::Mutex::new(Some(upload))));
     Ok(ActiveRecording {
+        #[cfg(target_os = "linux")]
+        countdown_project: if matches!(&handle, Handle::Studio(_)) && config.start_gate.is_some() {
+            std::fs::File::open(&project_dir).ok().map(Arc::new)
+        } else {
+            None
+        },
         handle,
         #[cfg(windows)]
         hidden_icons,
@@ -3944,7 +4000,7 @@ async fn setup_microphone(
         })
         .await
         .map_err(|e| anyhow!("setup: {e}"))?;
-    ready.await.map_err(|e| anyhow!("init: {e}"))?;
+    ready.await.context("init")?;
     let lock = feed
         .ask(microphone::Lock)
         .await
@@ -4030,6 +4086,12 @@ fn create_project_dir(
         Ok(_) => {}
         Err(error) => return Err(anyhow!("Could not check recording storage: {error}")),
     }
+
+    #[cfg(windows)]
+    cap_recording::recovery::check_recording_folder(&base).map_err(|error| {
+        tracing::warn!(%error, "Recording folder failed the recovery check");
+        anyhow!(RECORDING_FOLDER_UNAVAILABLE)
+    })?;
 
     let target_name = target.title().unwrap_or_else(|| "Unknown".into());
     let now = chrono::Local::now();
@@ -6901,6 +6963,54 @@ mod windows_studio_stop_tests {
             .await;
         assert!(acknowledged);
         assert_eq!(result.unwrap(), PathBuf::from("preserved.cap"));
+    }
+}
+
+#[cfg(test)]
+mod microphone_start_error_tests {
+    use super::*;
+
+    #[test]
+    fn unavailable_microphone_has_the_same_message_for_preview_and_fresh_feeds() {
+        use microphone::SetInputError::{BuildStream, DeviceNotFound};
+
+        for cause in [
+            DeviceNotFound,
+            BuildStream(cpal::BuildStreamError::DeviceNotAvailable.to_string()),
+            BuildStream("ALSA: No such device (19)".into()),
+            BuildStream("ALSA: No such file or directory (2)".into()),
+        ] {
+            let ready = anyhow::Error::msg(cause.to_string());
+            let fresh = anyhow::Error::new(cause)
+                .context("init")
+                .context("Selected microphone 'default' is unavailable");
+            for error in [ready, fresh] {
+                assert_eq!(
+                    format!("{:#}", microphone_start_error(error)),
+                    MICROPHONE_UNAVAILABLE
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn other_microphone_errors_keep_their_details() {
+        for reason in [
+            "Microphone permission denied",
+            "Device selection changed before it was ready",
+            "BuildStream: DeviceNotFound",
+            "BuildStream: Device or resource busy",
+            "BuildStream: Permission denied",
+            "BuildStream: The requested stream configuration is not supported by the device.",
+            "PlayStream: No such device",
+            "No such file or directory",
+        ] {
+            let error = anyhow::Error::msg(reason).context("init");
+            assert_eq!(
+                format!("{:#}", microphone_start_error(error)),
+                format!("init: {reason}")
+            );
+        }
     }
 }
 

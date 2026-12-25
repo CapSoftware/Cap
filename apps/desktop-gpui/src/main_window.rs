@@ -188,6 +188,23 @@ fn remembered_microphone(name: &str, microphones: &[MicrophoneOption]) -> Microp
         })
 }
 
+fn should_confirm_microphone(
+    selected: Option<&str>,
+    microphones: &[MicrophoneOption],
+    turned_off: bool,
+) -> bool {
+    match selected {
+        Some(name) => !microphones.iter().any(|device| device.name == name),
+        None => !turned_off,
+    }
+}
+
+pub(crate) fn remember_microphone_off(off: bool) {
+    if !crate::store::set_recording_microphone_off(off) {
+        tracing::warn!("Could not save whether the microphone is off");
+    }
+}
+
 const LINK_START_DEVICE_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -950,6 +967,35 @@ fn camera_format_choices(
     }
 }
 
+fn direct_screenshot_action(
+    target: TargetType,
+    wayland: bool,
+) -> Option<crate::screenshot_entry::ShotAction> {
+    use crate::screenshot_entry::ShotAction;
+    match target {
+        TargetType::Display => Some(ShotAction::Fullscreen),
+        TargetType::Window if wayland => Some(ShotAction::Window),
+        _ => None,
+    }
+}
+
+#[test]
+fn wayland_window_tiles_use_the_window_portal_instead_of_the_display_fallback() {
+    use crate::screenshot_entry::ShotAction;
+    assert_eq!(
+        direct_screenshot_action(TargetType::Window, true),
+        Some(ShotAction::Window)
+    );
+    assert_eq!(direct_screenshot_action(TargetType::Window, false), None);
+    for wayland in [false, true] {
+        assert_eq!(direct_screenshot_action(TargetType::Area, wayland), None);
+        assert_eq!(
+            direct_screenshot_action(TargetType::Display, wayland),
+            Some(ShotAction::Fullscreen)
+        );
+    }
+}
+
 /// The window a picker request is pinned to. The window screenshot picker
 /// follows the pointer on every display, so the window auto-selected for
 /// recording never narrows it: pinning it would put the picker on that
@@ -1155,6 +1201,12 @@ fn complete_format_request(
     let pending = pending.take()?;
     if !still_owned {
         return None;
+    }
+    if let Err(error) = &result
+        && matches!(pending.format, DeviceFormat::Microphone(_))
+        && crate::recording::is_missing_microphone(error)
+    {
+        return Some(Err(tr::message::recording::microphone_unavailable().into()));
     }
     Some(result.and_then(|()| {
         if save(&pending.target, pending.format) {
@@ -1589,6 +1641,10 @@ pub struct MainWindow {
     device_formats: Option<Result<Vec<DeviceFormat>, String>>,
     device_format_value: Option<DeviceFormat>,
     device_format_generation: u64,
+    /// Cameras whose formats were asked for in the background. Windows lists
+    /// cameras without opening them, so their formats load when the camera
+    /// menu opens.
+    camera_format_loads: std::collections::HashSet<String>,
     device_format_pending: Option<PendingDeviceFormat>,
     device_format_notice: Option<String>,
     system_audio: bool,
@@ -2026,6 +2082,7 @@ impl MainWindow {
             device_formats: None,
             device_format_value: None,
             device_format_generation: 0,
+            camera_format_loads: Default::default(),
             device_format_pending: None,
             device_format_notice: None,
             system_audio: crate::store::recording_system_audio(),
@@ -2541,6 +2598,9 @@ impl MainWindow {
                             && this.target_prewarm_allowed(window, cx)
                             && snapshot.install(&mut this.devices)
                         {
+                            if menu == DeviceMenu::Camera {
+                                this.load_listed_camera_formats(cx);
+                            }
                             cx.notify();
                         }
                         true
@@ -2741,13 +2801,21 @@ impl MainWindow {
                 };
                 task.await
                     .unwrap_or_else(|error| Err(error.to_string()))
-                    .map(|()| path)
+                    .map(|()| (path, None))
             };
 
             this.update_in(cx, |this, window, cx| {
                 this.recovery_pending = false;
                 match result {
-                    Ok(project_path) => {
+                    Ok((project_path, loss)) => {
+                        if let Some(loss) = loss {
+                            this.session.update(cx, |session, cx| {
+                                if session.phase == Phase::Idle && session.error.is_none() {
+                                    session.error = Some(loss.local_warning());
+                                    cx.notify();
+                                }
+                            });
+                        }
                         this.incomplete_recording = None;
                         this.recovery_error = None;
                         this.refresh_open_library(window, cx);
@@ -3203,6 +3271,19 @@ impl MainWindow {
                         .ok()
                         .and_then(|value| value.parse::<u64>().ok())
                         .unwrap_or(1500);
+                    let open_deadline = std::time::Instant::now()
+                        + std::time::Duration::from_millis(wait.max(15_000));
+                    while std::time::Instant::now() < open_deadline {
+                        if cx
+                            .update(|_, cx| app_windows::has_overlay(auto_display(), cx))
+                            .unwrap_or(false)
+                        {
+                            break;
+                        }
+                        cx.background_executor()
+                            .timer(std::time::Duration::from_millis(50))
+                            .await;
+                    }
                     cx.background_executor()
                         .timer(std::time::Duration::from_millis(wait))
                         .await;
@@ -3564,13 +3645,11 @@ impl MainWindow {
         permit: RecordingStartPermit,
         cx: &mut Context<Self>,
     ) {
-        let microphone_available = config.microphone.as_ref().is_some_and(|name| {
-            self.devices
-                .microphones
-                .iter()
-                .any(|device| &device.name == name)
-        });
-        if !microphone_available && crate::store::GeneralSettings::load().confirm_without_microphone
+        if should_confirm_microphone(
+            config.microphone.as_deref(),
+            &self.devices.microphones,
+            crate::store::recording_microphone_off(),
+        ) && crate::store::GeneralSettings::load().confirm_without_microphone
         {
             self.microphone_warning = Some(MicrophoneWarning {
                 config,
@@ -3738,6 +3817,9 @@ impl MainWindow {
             self.microphone_warning = Some(warning);
             cx.notify();
             return;
+        }
+        if warning.config.microphone.is_none() {
+            remember_microphone_off(true);
         }
         warning.config.microphone = None;
         warning.config.mic_feed = None;
@@ -4184,6 +4266,7 @@ impl MainWindow {
         ) {
             tracing::warn!("Could not save the selected microphone");
         }
+        remember_microphone_off(microphone.is_none());
         self.apply_microphone_selection(microphone, cx);
     }
 
@@ -4513,7 +4596,12 @@ impl Render for MainWindow {
                 // the fallback for when the bar window failed to open.
                 {
                     let session = self.session.read(cx);
-                    session.phase != Phase::Idle && !session.controls_open
+                    let show = session.phase != Phase::Idle && !session.controls_open;
+                    #[cfg(target_os = "linux")]
+                    let show = show
+                        || (session.phase == Phase::Starting
+                            && app_windows::floating::blank_window(cx));
+                    show
                 },
                 |this| this.child(self.render_recording_overlay(cx)),
             )
@@ -4595,6 +4683,7 @@ impl MainWindow {
             .id("microphone-warning")
             .absolute()
             .inset_0()
+            .when(cfg!(target_os = "linux"), |overlay| overlay.occlude())
             .when(cfg!(target_os = "windows"), |overlay| {
                 overlay.top(px(HEADER_HEIGHT))
             })
@@ -5018,12 +5107,197 @@ impl MainWindow {
         )
     }
 
-    fn render_clean_capture_preflight(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    #[cfg(target_os = "linux")]
+    fn floating_controls_prompt(
+        &self,
+        panel: app_windows::floating::Panel,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        use app_windows::floating::{self, Panel};
+
+        let theme = self.theme;
+        let (title, body) = match panel {
+            Panel::Busy => {
+                return div()
+                    .absolute()
+                    .inset_0()
+                    .occlude()
+                    .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .flex()
+                    .flex_col()
+                    .justify_end()
+                    .child(
+                        div()
+                            .bg(theme.gray_1)
+                            .p(px(16.))
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(8.))
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .text_size(px(13.))
+                                    .child(tr::main::clean_capture::checking()),
+                            )
+                            .child(
+                                ui::Button::body(
+                                    &theme,
+                                    "cancel-clean-capture",
+                                    ui::ButtonVariant::Gray,
+                                    ui::ButtonSize::Md,
+                                )
+                                .label(tr::common::cancel())
+                                .on_click(cx.listener(
+                                    |_, _, _, cx| cx.defer(app_windows::cancel_clean_capture),
+                                )),
+                            ),
+                    )
+                    .into_any_element();
+            }
+            Panel::Offer(backend) => (
+                tr::main::clean_capture::controls(),
+                Some(backend.description()),
+            ),
+            Panel::Login => (
+                tr::main::clean_capture::login_title(),
+                Some(tr::main::clean_capture::login()),
+            ),
+            Panel::Failed => (
+                tr::main::clean_capture::failed_title(),
+                Some(tr::main::clean_capture::failed()),
+            ),
+            Panel::Unprotected => (
+                tr::main::clean_capture::visible_title(),
+                Some(tr::main::clean_capture::visible_body()),
+            ),
+        };
+        div()
+            .absolute()
+            .inset_0()
+            .occlude()
+            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .bg(theme.gray_1)
+            .text_color(theme.gray_12)
+            .when(self.window_corner_radius > 0., |overlay| {
+                overlay.rounded(px(self.window_corner_radius))
+            })
+            .flex()
+            .flex_col()
+            .justify_center()
+            .p(px(22.))
+            .gap(px(12.))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .child(
+                        div()
+                            .size(px(34.))
+                            .flex()
+                            .flex_shrink_0()
+                            .justify_center()
+                            .items_center()
+                            .rounded(px(10.))
+                            .bg(theme.blue_3)
+                            .child(
+                                svg()
+                                    .path("icons/monitor.svg")
+                                    .size(px(20.))
+                                    .text_color(theme.blue_11),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(17.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(title),
+                    ),
+            )
+            .when_some(body, |view, body| {
+                view.child(
+                    div()
+                        .text_size(px(13.))
+                        .line_height(px(19.))
+                        .text_color(theme.gray_11)
+                        .child(body),
+                )
+            })
+            .when(panel == Panel::Unprotected, |view| {
+                view.child(
+                    ui::Button::body(
+                        &theme,
+                        "record-with-visible-controls",
+                        ui::ButtonVariant::Blue,
+                        ui::ButtonSize::Lg,
+                    )
+                    .label(tr::main::clean_capture::visible_action())
+                    .full_width()
+                    .on_click(cx.listener(|_, _, _, cx| {
+                        cx.defer(app_windows::confirm_unprotected_controls)
+                    })),
+                )
+            })
+            .when(matches!(panel, Panel::Offer(_)), |view| {
+                view.child(
+                    ui::Button::body(
+                        &theme,
+                        "enable-floating-controls",
+                        ui::ButtonVariant::Blue,
+                        ui::ButtonSize::Lg,
+                    )
+                    .label(tr::main::clean_capture::enable())
+                    .full_width()
+                    .on_click(cx.listener(|_, _, _, cx| cx.defer(floating::enable))),
+                )
+            })
+            .child(
+                div()
+                    .flex()
+                    .gap(px(8.))
+                    .items_center()
+                    .justify_center()
+                    .child(
+                        ui::Button::body(
+                            &theme,
+                            "cancel-clean-capture",
+                            ui::ButtonVariant::Gray,
+                            ui::ButtonSize::Md,
+                        )
+                        .label(tr::common::cancel())
+                        .on_click(
+                            cx.listener(|_, _, _, cx| cx.defer(app_windows::cancel_clean_capture)),
+                        ),
+                    )
+                    .when(!matches!(panel, Panel::Unprotected), |view| {
+                        view.child(
+                            ui::Button::body(
+                                &theme,
+                                "use-other-controls",
+                                ui::ButtonVariant::Gray,
+                                ui::ButtonSize::Md,
+                            )
+                            .label(tr::main::clean_capture::fallback())
+                            .on_click(cx.listener(|_, _, _, cx| cx.defer(floating::use_fallback))),
+                        )
+                    }),
+            )
+            .into_any_element()
+    }
+
+    fn render_clean_capture_preflight(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        #[cfg(target_os = "linux")]
+        if let Some(panel) = app_windows::floating::panel(cx) {
+            return self.floating_controls_prompt(panel, cx);
+        }
         let theme = self.theme;
         let countdown = app_windows::clean_capture_countdown(cx);
         div()
             .absolute()
             .inset_0()
+            .occlude()
+            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .when(self.window_corner_radius > 0., |overlay| {
                 overlay.rounded(px(self.window_corner_radius))
             })
@@ -5062,6 +5336,7 @@ impl MainWindow {
                         cx.listener(|_, _, _, cx| cx.defer(app_windows::cancel_clean_capture)),
                     ),
             )
+            .into_any_element()
     }
 
     fn render_recovery_toast(
@@ -6045,6 +6320,11 @@ impl MainWindow {
     fn render_idle_error(&self, error: String, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = self.theme;
         let copied = self.copied_error.as_deref() == Some(error.as_str());
+        let title = if error == crate::recording::MICROPHONE_UNAVAILABLE {
+            tr::message::recording::startup_failed()
+        } else {
+            tr::main::error::title()
+        };
         let shown = crate::i18n::messages::localize(&error);
         let copy_text = shown.clone();
 
@@ -6117,7 +6397,7 @@ impl MainWindow {
         self.render_modal(
             "recording-error-panel",
             ("icons/triangle-alert.svg", theme.red_3, theme.red_9),
-            tr::main::error::title(),
+            title,
             Self::dismiss_idle_error,
             body,
             cx,
@@ -6208,7 +6488,10 @@ impl MainWindow {
         let phase = self.session.read(cx).phase;
         let stopping = phase == Phase::Stopping;
         let starting = phase == Phase::Starting;
+        let saving_percent = self.session.read(cx).saving_percent.filter(|_| stopping);
         let countdown = self.session.read(cx).countdown_remaining();
+        #[cfg(target_os = "linux")]
+        let countdown = countdown.filter(|_| !self.session.read(cx).waiting_for_native_share());
         let can_stop = !stopping && (!starting || countdown.is_some());
         #[cfg(target_os = "linux")]
         let can_resume = clean_capture_resume_available(
@@ -6304,6 +6587,8 @@ impl MainWindow {
             .child(
                 div()
                     .id("stop-recording")
+                    .relative()
+                    .overflow_hidden()
                     .h(px(44.))
                     .w_full()
                     .flex()
@@ -6324,17 +6609,32 @@ impl MainWindow {
                                 this.session.update(cx, |session, cx| session.stop(cx));
                             }))
                     })
+                    .when_some(saving_percent, |this, percent| {
+                        this.child(
+                            div()
+                                .absolute()
+                                .left_0()
+                                .top_0()
+                                .bottom_0()
+                                .w(gpui::relative(f32::from(percent) / 100.))
+                                .rounded_l(px(12.))
+                                .bg(gpui::white().opacity(0.16)),
+                        )
+                    })
                     .child(
                         svg()
                             .path("icons/stop-circle.svg")
                             .size(px(16.))
                             .text_color(gpui::white()),
                     )
-                    .child(match phase {
-                        Phase::Starting if countdown.is_some() => tr::main::recording::cancel(),
-                        Phase::Starting => tr::main::recording::starting(),
-                        Phase::Stopping => tr::main::recording::stopping(),
-                        _ => tr::main::recording::stop(),
+                    .child(match (phase, saving_percent) {
+                        (Phase::Starting, _) if countdown.is_some() => {
+                            tr::main::recording::cancel().to_string()
+                        }
+                        (Phase::Starting, _) => tr::main::recording::starting().to_string(),
+                        (Phase::Stopping, Some(percent)) => tr::main::recording::saving(percent),
+                        (Phase::Stopping, None) => tr::main::recording::stopping().to_string(),
+                        _ => tr::main::recording::stop().to_string(),
                     }),
             )
     }
@@ -6559,6 +6859,9 @@ impl MainWindow {
         }
         if let Panel::Device(menu) = panel {
             self.start_input_poll(menu, window, cx);
+        }
+        if panel == Panel::Device(DeviceMenu::Camera) {
+            self.load_listed_camera_formats(cx);
         }
         if panel == Panel::ModeInfo {
             self.mode_info_opened_at = std::time::Instant::now();
@@ -7905,6 +8208,56 @@ impl MainWindow {
             .detach();
         }
         cx.notify();
+    }
+
+    /// Fills in the formats of listed cameras off the main thread, so each row
+    /// can show what it offers. Discovery on Windows leaves them empty because
+    /// opening an unused camera can block (#5369). The selected camera is left
+    /// alone while its preview may hold the device. A camera that answered, or
+    /// never answers, is not asked again while it stays connected.
+    fn load_listed_camera_formats(&mut self, cx: &mut Context<Self>) {
+        if !cfg!(windows) {
+            return;
+        }
+        let cameras = &self.devices.cameras;
+        // Runs on menu open and on each camera list change while it is open, so
+        // a camera unplugged since its read is asked again when it returns.
+        self.camera_format_loads
+            .retain(|id| cameras.iter().any(|camera| &camera.device_id == id));
+        let selected = self.camera.as_ref().map(|camera| camera.device_id.clone());
+        let pending: Vec<CameraOption> = self
+            .devices
+            .cameras
+            .iter()
+            .filter(|camera| {
+                camera.formats.is_empty()
+                    && selected.as_ref() != Some(&camera.device_id)
+                    && !self.camera_format_loads.contains(&camera.device_id)
+            })
+            .cloned()
+            .collect();
+        for camera in pending {
+            self.camera_format_loads.insert(camera.device_id.clone());
+            cx.spawn(async move |this, cx| {
+                let device_id = camera.device_id.clone();
+                let formats = cx
+                    .background_executor()
+                    .spawn(async move { devices::camera_formats(&device_id) })
+                    .await;
+                this.update(cx, |this, cx| {
+                    let filled = formats
+                        .is_ok_and(|formats| this.devices.update_camera_formats(&camera, formats));
+                    if filled {
+                        cx.notify();
+                    } else {
+                        // Gone or unreadable for now: the next menu open asks again.
+                        this.camera_format_loads.remove(&camera.device_id);
+                    }
+                })
+                .ok();
+            })
+            .detach();
+        }
     }
 
     fn device_format_target_selected(&self, target: &DeviceFormatTarget) -> bool {
@@ -9935,7 +10288,7 @@ impl MainWindow {
             },
         )
         .on_click(cx.listener(move |this, _, _window, cx| {
-            if !this.shoot_display(target, cx) {
+            if !this.shoot_directly(target, cx) {
                 this.toggle_target(target, cx);
             }
         }))
@@ -9945,17 +10298,22 @@ impl MainWindow {
     /// pointer at once, as the shortcut and the menu do. A display armed from
     /// the chevron's list keeps its own Take Screenshot, so a click on the
     /// armed tile still cancels it.
-    fn shoot_display(&mut self, target: TargetType, cx: &mut Context<Self>) -> bool {
-        let shoots = target == TargetType::Display
-            && self.target != Some(TargetType::Display)
-            && screenshot_mode_hooks(cx).is_some()
-            && self.effective_mode(cx) == Mode::Screenshot;
-        if shoots {
-            cx.defer(|cx| {
-                crate::screenshot_entry::run(crate::screenshot_entry::ShotAction::Fullscreen, cx)
-            });
+    fn shoot_directly(&mut self, target: TargetType, cx: &mut Context<Self>) -> bool {
+        if self.target == Some(target)
+            || screenshot_mode_hooks(cx).is_none()
+            || self.effective_mode(cx) != Mode::Screenshot
+        {
+            return false;
         }
-        shoots
+        #[cfg(target_os = "linux")]
+        let wayland = app_windows::uses_wayland();
+        #[cfg(not(target_os = "linux"))]
+        let wayland = false;
+        let Some(action) = direct_screenshot_action(target, wayland) else {
+            return false;
+        };
+        cx.defer(move |cx| crate::screenshot_entry::run(action, cx));
+        true
     }
 
     /// A tile click. `toggleTargetMode`: clicking the armed tile again is a
@@ -10018,7 +10376,7 @@ impl MainWindow {
         }
         match tile.target() {
             Some(target) => {
-                if !self.shoot_display(target, cx) {
+                if !self.shoot_directly(target, cx) {
                     self.toggle_target(target, cx);
                 }
             }
@@ -10648,6 +11006,29 @@ mod remembered_device_tests {
     }
 
     #[test]
+    fn confirms_an_unchosen_or_missing_microphone_but_not_one_turned_off() {
+        let microphones = [MicrophoneOption {
+            name: "Connected microphone".into(),
+            sample_rate: Some(48000),
+            channels: Some(1),
+        }];
+        assert!(should_confirm_microphone(None, &microphones, false));
+        assert!(!should_confirm_microphone(None, &microphones, true));
+        for turned_off in [false, true] {
+            assert!(!should_confirm_microphone(
+                Some("Connected microphone"),
+                &microphones,
+                turned_off
+            ));
+            assert!(should_confirm_microphone(
+                Some("Unplugged microphone"),
+                &microphones,
+                turned_off
+            ));
+        }
+    }
+
+    #[test]
     fn closing_before_enumeration_defers_saved_inputs_until_reopen_once() {
         let saved = crate::store::RecordingInputSettings {
             camera_id: Some(recording::DeviceOrModelID::DeviceID(
@@ -10747,6 +11128,38 @@ mod device_format_tests {
             } else {
                 assert!(completion.is_none());
             }
+        }
+    }
+
+    #[test]
+    fn missing_microphone_during_format_change_explains_how_to_recover() {
+        use cap_recording::feeds::microphone::SetInputError::{BuildStream, DeviceNotFound};
+
+        for (cause, expected) in [
+            (
+                DeviceNotFound,
+                tr::message::recording::microphone_unavailable(),
+            ),
+            (
+                BuildStream("ALSA: No such device (19)".into()),
+                tr::message::recording::microphone_unavailable(),
+            ),
+            (
+                BuildStream("Invalid argument".into()),
+                "BuildStream: Invalid argument",
+            ),
+        ] {
+            let mut request = pending();
+            let error = complete_format_request(
+                &mut request,
+                Some(Err(cause.to_string())),
+                true,
+                |_, _| panic!("a failed microphone cannot save its format"),
+            )
+            .unwrap()
+            .unwrap_err();
+            assert_eq!(error, expected);
+            assert!(request.is_none());
         }
     }
 

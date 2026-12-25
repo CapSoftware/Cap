@@ -361,6 +361,7 @@ impl Meetings {
                     Some(permission),
                     &doc_id,
                     GenerateOptions::default(),
+                    super::share::AutoShare::new(self),
                     cx,
                 );
                 if self.notes.get(&doc_id).is_some_and(|s| s.running) {
@@ -932,6 +933,15 @@ mod tests {
         assert_eq!(state.decide("a", trial, true), AutoDecision::Start);
         assert_eq!(state.decide("a", trial, true), AutoDecision::Skip);
         assert!(state.take_waiting().is_empty());
+    }
+
+    #[test]
+    fn note_sharing_requires_explicit_server_support_and_is_independent_of_ai() {
+        let old: Capabilities = serde_json::from_str(r#"{"notes":true}"#).unwrap();
+        assert!(!old.note_sharing);
+        let supported: Capabilities =
+            serde_json::from_str(r#"{"notes":false,"noteSharing":true}"#).unwrap();
+        assert!(supported.note_sharing);
     }
 
     #[test]

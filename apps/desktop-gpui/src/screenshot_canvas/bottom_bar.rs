@@ -15,15 +15,44 @@ use crate::ui;
 pub(crate) const BOTTOM_BAR_HEIGHT: f32 = 52.;
 
 pub const ZOOM_PRESETS: [f32; 4] = [0.5, 1., 2., 4.];
+fn shortcut(mac: &'static str, other: &'static str) -> &'static str {
+    if cfg!(target_os = "macos") {
+        mac
+    } else {
+        other
+    }
+}
+
 pub fn zoom_menu_items() -> Vec<ui::MenuItem> {
     let mut items = vec![
-        ui::MenuItem::new(format!("{}    ⌘+", tr::screenshot_editor::zoom_in()), false),
-        ui::MenuItem::new(format!("{}    ⌘−", tr::screenshot_editor::zoom_out()), false),
-        ui::MenuItem::new(format!("{}    ⌘1", tr::screenshot_canvas::zoom::fit()), false),
+        ui::MenuItem::new(
+            format!(
+                "{}    {}",
+                tr::screenshot_editor::zoom_in(),
+                shortcut("⌘+", "Ctrl++")
+            ),
+            false,
+        ),
+        ui::MenuItem::new(
+            format!(
+                "{}    {}",
+                tr::screenshot_editor::zoom_out(),
+                shortcut("⌘−", "Ctrl+−")
+            ),
+            false,
+        ),
+        ui::MenuItem::new(
+            format!(
+                "{}    {}",
+                tr::screenshot_canvas::zoom::fit(),
+                shortcut("⌘1", "Ctrl+1")
+            ),
+            false,
+        ),
     ];
     for preset in ZOOM_PRESETS {
         let label = if preset == 1. {
-            "100%    ⌘0".to_string()
+            format!("100%    {}", shortcut("⌘0", "Ctrl+0"))
         } else {
             format!("{}%", (preset * 100.).round() as i32)
         };
@@ -248,6 +277,7 @@ impl ScreenshotEditorWindow {
                     .flex()
                     .items_center()
                     .gap(px(20.))
+                    .occlude()
                     .child(zoom_button)
                     .children(left_extra),
             )
@@ -261,9 +291,16 @@ impl ScreenshotEditorWindow {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .children(middle.map(|middle| div().child(middle))),
+                    .children(middle.map(|middle| div().occlude().child(middle))),
             )
-            .child(div().flex().items_center().gap(px(7.)).children(right))
+            .child(
+                div()
+                    .occlude()
+                    .flex()
+                    .items_center()
+                    .gap(px(7.))
+                    .children(right),
+            )
             .into_any_element()
     }
 
@@ -328,7 +365,12 @@ impl ScreenshotEditorWindow {
             ExportStatus::Rendering => tr::screenshot_editor::share::rendering().into(),
             ExportStatus::Encoding => tr::screenshot_editor::share::preparing().into(),
             ExportStatus::Uploading => tr::screenshot_editor::share::uploading().into(),
-            ExportStatus::Idle => format!("{} (⌘U)", tr::screenshot_canvas::bottom::upload()).into(),
+            ExportStatus::Idle => format!(
+                "{} ({})",
+                tr::screenshot_canvas::bottom::upload(),
+                shortcut("⌘U", "Ctrl+U")
+            )
+            .into(),
         };
         let hide_tips = self.canvas_tooltips_hidden();
         let button = |id: &'static str, icon: &'static str, tooltip: gpui::SharedString| {
@@ -363,7 +405,7 @@ impl ScreenshotEditorWindow {
         }
         buttons.push(self.with_bar_tip(
             BarTip::Copy,
-            format!("{} (⇧⌘C)", tr::screenshot_canvas::bottom::copy()).into(),
+            format!("{} ({})", tr::screenshot_canvas::bottom::copy(), shortcut("⇧⌘C", "Ctrl+Shift+C")).into(),
             super::pill(
                 &theme,
                 ui::EditorButton::plain(&theme, "screenshot-canvas-copy")
@@ -684,7 +726,14 @@ mod tests {
         let items = zoom_menu_items();
         assert_eq!(items.len(), 3 + ZOOM_PRESETS.len());
         assert!(items[3].label.starts_with("50%"));
-        assert!(items[4].label.starts_with("100%"));
+        assert_eq!(
+            items[4].label.as_ref(),
+            if cfg!(target_os = "macos") {
+                "100%    ⌘0"
+            } else {
+                "100%    Ctrl+0"
+            }
+        );
         assert!(items[6].label.starts_with("400%"));
     }
 }

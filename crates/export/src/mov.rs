@@ -5,9 +5,9 @@ use cap_rendering::{ProjectUniforms, RenderSegment, RenderedFrame};
 use futures::FutureExt;
 use serde::{Deserialize, Serialize};
 use specta::Type;
-use std::{path::PathBuf, sync::Arc, time::Duration};
+use std::{path::PathBuf, time::Duration};
 
-use crate::{ExportError, ExporterBase, mp4::temporary_export_output};
+use crate::{ExportError, ExporterBase, mp4::TemporaryExportOutput};
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, Type)]
 pub struct MovExportSettings {
@@ -81,7 +81,7 @@ impl MovExportSettings {
             if let Some(parent) = mov_output_path.parent() {
                 std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
             }
-            Some(Arc::new(temporary_export_output(&mov_output_path)?))
+            Some(TemporaryExportOutput::stage(&mov_output_path)?)
         };
         let encoder_output_path = temporary_output
             .as_ref()
@@ -179,14 +179,7 @@ impl MovExportSettings {
         let (encoder_result, render_result) = tokio::join!(encoder_thread, render_video_task);
         encoder_result?;
         render_result?;
-        if let Some(temporary_output) = temporary_output {
-            Arc::try_unwrap(temporary_output)
-                .map_err(|_| "Export output is still in use".to_string())?
-                .persist_replace(&mov_output_path)
-                .map_err(|error| error.to_string())?;
-        }
-
-        Ok(mov_output_path)
+        base.finish_video_output(mov_output_path, temporary_output)
     }
 }
 

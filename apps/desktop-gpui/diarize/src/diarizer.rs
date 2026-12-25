@@ -339,7 +339,10 @@ impl LateNemotron {
     /// Blocks until Nemotron is done (it works on its own low-priority
     /// thread): the final pass with its corrections, or why there are none.
     pub fn wait(self) -> Result<(FinalPass, crate::hybrid::HybridStats), String> {
-        let voices = self.voices.recv().unwrap_or_else(|_| Err("the model thread stopped".into()))?;
+        let voices = self
+            .voices
+            .recv()
+            .unwrap_or_else(|_| Err("the model thread stopped".into()))?;
         let mut pass = self.pass;
         let stats = crate::hybrid::apply(&mut pass, &voices);
         Ok((pass, stats))
@@ -388,7 +391,11 @@ impl MeetingDiarizer {
         schedule: crate::nemotron::Schedule,
         lower_priority: fn(),
     ) {
-        self.nemotron = Some(crate::nemotron::NemoRunner::start_with(model, schedule, lower_priority));
+        self.nemotron = Some(crate::nemotron::NemoRunner::start_with(
+            model,
+            schedule,
+            lower_priority,
+        ));
     }
 
     /// Stops an `AfterStop` Nemotron before the final pass, when another
@@ -425,7 +432,11 @@ impl MeetingDiarizer {
     }
 
     pub fn cancel_after_stop_nemotron(&mut self) {
-        if self.nemotron.as_ref().is_some_and(|n| n.schedule() == crate::nemotron::Schedule::AfterStop) {
+        if self
+            .nemotron
+            .as_ref()
+            .is_some_and(|n| n.schedule() == crate::nemotron::Schedule::AfterStop)
+        {
             self.nemotron = None;
         }
     }
@@ -705,10 +716,8 @@ impl MeetingDiarizer {
                         // without being shown as someone new on that alone.
                         // Someone else who only sounds a little alike, later,
                         // never moves it.
-                        c.centroid.add(
-                            embedding,
-                            (b - a) as f32 / (SAMPLES_PER_MS as f32 * 1000.0),
-                        );
+                        c.centroid
+                            .add(embedding, (b - a) as f32 / (SAMPLES_PER_MS as f32 * 1000.0));
                     }
                 }
                 Decision::Echo(id) => {
@@ -1659,11 +1668,17 @@ impl MeetingDiarizer {
             user: user.map(|f| ids[f]),
             enrolment,
         };
-        if let Some(runner) = self.nemotron.take_if(|n| n.schedule() == crate::nemotron::Schedule::AfterStop) {
+        if let Some(runner) = self
+            .nemotron
+            .take_if(|n| n.schedule() == crate::nemotron::Schedule::AfterStop)
+        {
             let mut later = pass.clone();
             // the voice profile is learnt once, from this pass
             later.enrolment = None;
-            self.late = Some(LateNemotron { voices: runner.finish_later(), pass: later });
+            self.late = Some(LateNemotron {
+                voices: runner.finish_later(),
+                pass: later,
+            });
         }
         if let Some(result) = self.nemotron.take().map(|n| n.finish()) {
             let voices = match result {
@@ -1711,15 +1726,22 @@ impl MeetingDiarizer {
         let weight = |i: usize| self.pieces[i].ms() as f32 / 1000.0;
         let mut owner = vec![0usize; members.len()];
         let assign_all = |centroids: &[Centroid], owner: &mut [usize]| {
+            if centroids.is_empty() {
+                owner.fill(0);
+                return;
+            }
             for (slot, &i) in owner.iter_mut().zip(&members) {
                 let e = embedding(i);
-                *slot = (0..centroids.len())
-                    .max_by(|&a, &b| {
-                        centroids[a]
-                            .similarity(e)
-                            .total_cmp(&centroids[b].similarity(e))
-                    })
-                    .unwrap_or(0);
+                let mut best_idx = 0;
+                let mut best_sim = centroids[0].similarity(e);
+                for (c, centroid) in centroids.iter().enumerate().skip(1) {
+                    let sim = centroid.similarity(e);
+                    if sim.total_cmp(&best_sim) != std::cmp::Ordering::Less {
+                        best_sim = sim;
+                        best_idx = c;
+                    }
+                }
+                *slot = best_idx;
             }
         };
         let rebuild = |owner: &[usize], count: usize| -> Vec<Centroid> {
@@ -1727,7 +1749,10 @@ impl MeetingDiarizer {
                 .map(|_| Centroid::new(self.embedder.dim()))
                 .collect();
             for (&o, &i) in owner.iter().zip(&members) {
-                out[o].add(embedding(i), weight(i));
+                out[o].add_raw(embedding(i), weight(i));
+            }
+            for centroid in &mut out {
+                centroid.finalize();
             }
             out
         };
@@ -2261,8 +2286,9 @@ impl MeetingDiarizer {
             .map(|&f| (f, speech[f], power[f] / speech[f].max(1) as f64))
             .collect();
         if loudest(&voices, &self.config).is_some() {
+            let call = self.merged_call_spans();
             voices.retain(|v| {
-                !self.heard_with_the_call(|i, _| {
+                !self.heard_with_the_call_spans(&call, |i, _| {
                     assignment[i]
                         .map(FinalLabel::from)
                         .is_some_and(|a| matches!(a, FinalLabel::Speaker(f) if f == v.0))
@@ -2276,9 +2302,7 @@ impl MeetingDiarizer {
             .or_else(|| mic.into_iter().max_by_key(|&f| speech[f]))
     }
 
-    /// Whether a microphone voice is heard mostly while the call is talking:
-    /// the call leaking from the speakers, never the person at the computer.
-    fn heard_with_the_call(&self, owns: impl Fn(usize, &Piece) -> bool) -> bool {
+    fn merged_call_spans(&self) -> Vec<(u64, u64)> {
         let slack = self.config.echo_slack_ms;
         let mut call: Vec<(u64, u64)> = self
             .pieces
@@ -2287,6 +2311,31 @@ impl MeetingDiarizer {
             .map(|p| (p.start_ms.saturating_sub(slack), p.end_ms + slack))
             .collect();
         call.sort_unstable();
+        let mut merged: Vec<(u64, u64)> = Vec::with_capacity(call.len());
+        for (a, b) in call {
+            if let Some(last) = merged.last_mut()
+                && a <= last.1
+            {
+                last.1 = last.1.max(b);
+            } else {
+                merged.push((a, b));
+            }
+        }
+        merged
+    }
+
+    /// Whether a microphone voice is heard mostly while the call is talking:
+    /// the call leaking from the speakers, never the person at the computer.
+    fn heard_with_the_call(&self, owns: impl Fn(usize, &Piece) -> bool) -> bool {
+        let call = self.merged_call_spans();
+        self.heard_with_the_call_spans(&call, owns)
+    }
+
+    fn heard_with_the_call_spans(
+        &self,
+        call: &[(u64, u64)],
+        owns: impl Fn(usize, &Piece) -> bool,
+    ) -> bool {
         let (mut hit, mut total) = (0u64, 0u64);
         for (i, p) in self.pieces.iter().enumerate() {
             if p.track != Track::Mic || p.echo || !owns(i, p) {
@@ -2376,7 +2425,8 @@ impl MeetingDiarizer {
             }
             return;
         }
-        voices.retain(|v| !self.heard_with_the_call(|_, p| p.cluster == Some(v.0)));
+        let call = self.merged_call_spans();
+        voices.retain(|v| !self.heard_with_the_call_spans(&call, |_, p| p.cluster == Some(v.0)));
         let Some(id) = loudest(&voices, &self.config) else {
             return;
         };
@@ -2500,22 +2550,31 @@ fn two_way(items: &[(&[f32], f32)], threshold: f32, min_side: f32) -> Option<Vec
     let dim = items.first()?.0.len();
     let mut all = Centroid::new(dim);
     for (e, w) in items {
-        all.add(e, *w);
+        all.add_raw(e, *w);
     }
-    let mut seeds: Vec<&[f32]> = items
+    all.finalize();
+    let mut seeds: Vec<(f32, &[f32])> = items
         .iter()
         .filter(|(_, w)| *w >= 1.0)
-        .map(|(e, _)| *e)
+        .map(|(e, _)| (all.similarity(e), *e))
         .collect();
-    seeds.sort_by(|a, b| all.similarity(a).total_cmp(&all.similarity(b)));
+    seeds.sort_by(|a, b| a.0.total_cmp(&b.0));
     seeds.truncate(SPLIT_SEEDS);
     let mut best: Option<(f32, Vec<bool>)> = None;
-    for seed in &seeds {
-        let opposite = items
-            .iter()
-            .filter(|(_, w)| *w >= 1.0)
-            .min_by(|a, b| dot(seed, a.0).total_cmp(&dot(seed, b.0)))
-            .map(|(e, _)| *e)?;
+    for &(_, seed) in &seeds {
+        let mut opposite: Option<(f32, &[f32])> = None;
+        for &(e, w) in items {
+            if w < 1.0 {
+                continue;
+            }
+            let sim = dot(seed, e);
+            if opposite
+                .is_none_or(|(best_sim, _)| sim.total_cmp(&best_sim) == std::cmp::Ordering::Less)
+            {
+                opposite = Some((sim, e));
+            }
+        }
+        let opposite = opposite?.1;
         for other in [all.unit.as_slice(), opposite] {
             let Some((sim, side)) = two_means(items, seed, other, min_side) else {
                 continue;
@@ -2537,25 +2596,28 @@ fn two_means(
     let dim = first.len();
     let mut one = Centroid::from(first, 1.0);
     let mut two = Centroid::from(second, 1.0);
+    let mut next_one = Centroid::new(dim);
+    let mut next_two = Centroid::new(dim);
     let mut side = vec![false; items.len()];
     for _ in 0..8 {
-        for (s, (e, _)) in side.iter_mut().zip(items) {
-            *s = two.similarity(e) > one.similarity(e);
-        }
-        let mut a = Centroid::new(dim);
-        let mut b = Centroid::new(dim);
-        for (s, (e, w)) in side.iter().zip(items) {
-            if *s {
-                b.add(e, *w);
+        next_one.reset();
+        next_two.reset();
+        for (s, (e, w)) in side.iter_mut().zip(items) {
+            let pick_two = two.similarity(e) > one.similarity(e);
+            *s = pick_two;
+            if pick_two {
+                next_two.add_raw(e, *w);
             } else {
-                a.add(e, *w);
+                next_one.add_raw(e, *w);
             }
         }
-        if a.weight == 0.0 || b.weight == 0.0 {
+        if next_one.weight == 0.0 || next_two.weight == 0.0 {
             return None;
         }
-        one = a;
-        two = b;
+        next_one.finalize();
+        next_two.finalize();
+        std::mem::swap(&mut one, &mut next_one);
+        std::mem::swap(&mut two, &mut next_two);
     }
     (one.weight >= min_side && two.weight >= min_side).then(|| (dot(&one.unit, &two.unit), side))
 }

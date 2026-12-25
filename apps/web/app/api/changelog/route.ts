@@ -20,13 +20,6 @@ export async function GET(request: Request) {
 	const { origin } = new URL(request.url);
 	const requestOrigin = request.headers.get("origin");
 
-	console.log("[Changelog] Request details:", {
-		url: request.url,
-		origin,
-		requestOrigin,
-		headers: Object.fromEntries(request.headers.entries()),
-	});
-
 	const response = NextResponse.json(changelogs);
 
 	// Set CORS headers using the utility function
@@ -49,13 +42,6 @@ export async function OPTIONS(request: Request) {
 
 	const { origin } = new URL(request.url);
 	const requestOrigin = request.headers.get("origin");
-
-	console.log("[Changelog OPTIONS] Request details:", {
-		url: request.url,
-		origin,
-		requestOrigin,
-		headers: Object.fromEntries(request.headers.entries()),
-	});
 
 	const response = new NextResponse(null, { status: 204 });
 

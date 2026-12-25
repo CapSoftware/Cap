@@ -1159,13 +1159,21 @@ impl Message<Pause> for Actor {
 }
 
 #[cfg(target_os = "linux")]
-type ResumeCompletion =
-    futures::future::Shared<futures::future::BoxFuture<'static, Result<(), String>>>;
+type ResumeCompletion<T = ()> =
+    futures::future::Shared<futures::future::BoxFuture<'static, Result<T, String>>>;
+
+#[cfg(target_os = "linux")]
+#[derive(Clone, Copy)]
+enum ResumeOutcome {
+    Recording,
+    ShareCancelled,
+}
 
 #[cfg(target_os = "linux")]
 struct ResumeBuildError {
     message: String,
     quiescent: bool,
+    share_cancelled: bool,
 }
 
 #[cfg(target_os = "linux")]
@@ -1178,8 +1186,8 @@ struct ResumeAttempt {
     /// made comes back here for the actor's factory to adopt on commit.
     camera_input: Arc<std::sync::Mutex<Option<StudioCameraInput>>>,
     finished: ResumeCompletion,
-    ready: ResumeCompletion,
-    reply: Option<tokio::sync::oneshot::Sender<Result<(), String>>>,
+    ready: ResumeCompletion<ResumeOutcome>,
+    reply: Option<tokio::sync::oneshot::Sender<Result<ResumeOutcome, String>>>,
 }
 
 #[cfg(target_os = "linux")]
@@ -1199,12 +1207,17 @@ impl ResumeAttempt {
         let cancellation = ResumeWaiterGuard(self.scope.clone());
         async move {
             let _cancellation = cancellation;
-            ready.await.map_err(anyhow::Error::msg)
+            match ready.await.map_err(anyhow::Error::msg)? {
+                ResumeOutcome::Recording => Ok(()),
+                ResumeOutcome::ShareCancelled => {
+                    Err(ashpd::Error::Response(ashpd::desktop::ResponseError::Cancelled).into())
+                }
+            }
         }
         .boxed()
     }
 
-    fn reply(&mut self, result: Result<(), String>) {
+    fn reply(&mut self, result: Result<ResumeOutcome, String>) {
         if let Some(reply) = self.reply.take() {
             let _ = reply.send(result);
         }
@@ -1250,13 +1263,17 @@ async fn prepare_resume_pipeline(
     directory: &Path,
 ) -> Result<Pipeline, ResumeBuildError> {
     let cancellation = scope.cancellation();
+    let mut share_cancelled = false;
     let prepared = scope.run(async {
         tokio::select! {
             biased;
             _ = cancellation.cancelled() => Err("Recording resume was cancelled".to_string()),
-            result = std::panic::AssertUnwindSafe(factory.prepare_next(cursors, next_cursor_id)).catch_unwind() => {
+            result = std::panic::AssertUnwindSafe(factory.prepare_next(cursors, next_cursor_id, None)).catch_unwind() => {
                 match result {
-                    Ok(result) => result.map_err(|error| format!("{error:#}")),
+                    Ok(result) => result.map_err(|error| {
+                        share_cancelled = screen_capture::wayland_share_cancelled(&error);
+                        format!("{error:#}")
+                    }),
                     Err(_) => Err("Recording resume setup panicked".to_string()),
                 }
             }
@@ -1273,6 +1290,7 @@ async fn prepare_resume_pipeline(
             format!("{message}; cleanup unconfirmed: {cleanup}")
         }),
         quiescent: cleanup.is_ok(),
+        share_cancelled,
     })
 }
 
@@ -1323,7 +1341,7 @@ impl Message<ResumeFinished> for Actor {
                     if let Some(diagnostic) = &mut self.diagnostic {
                         diagnostic.stage("recording");
                     }
-                    attempt.reply(Ok(()));
+                    attempt.reply(Ok(ResumeOutcome::Recording));
                 } else {
                     let cleanup =
                         discard_resume_pipeline(Some(pipeline), &attempt.scope, &attempt.directory)
@@ -1331,6 +1349,9 @@ impl Message<ResumeFinished> for Actor {
                     self.resume_cleanup_error = cleanup.err();
                     attempt.reply(Err("Recording changed during resume".into()));
                 }
+            }
+            Some(Err(error)) if error.quiescent && error.share_cancelled => {
+                attempt.reply(Ok(ResumeOutcome::ShareCancelled));
             }
             Some(Err(error)) => {
                 if !error.quiescent {
@@ -1443,6 +1464,7 @@ impl Message<Resume> for Actor {
                     message: "Resume setup or cleanup panicked; capture quiescence is unconfirmed"
                         .into(),
                     quiescent: false,
+                    share_cancelled: false,
                 })
             });
             *camera_input.lock().unwrap() = factory.live_camera.take();
@@ -1792,6 +1814,23 @@ struct FinishedPipeline {
     pub track_failures: Vec<TrackFailureRecord>,
 }
 
+impl FinishedPipeline {
+    fn start_times(&self) -> SegmentStartTimes {
+        let windows_aac = [self.microphone.as_ref(), self.system_audio.as_ref()]
+            .map(|track| track.is_some_and(|p| windows_studio_aac(&p.path)));
+        SegmentStartTimes::compute(
+            self.start_time,
+            self.screen.first_timestamp,
+            self.microphone.as_ref().map(|mic| mic.first_timestamp),
+            self.camera.as_ref().map(|camera| camera.first_timestamp),
+            self.system_audio
+                .as_ref()
+                .map(|audio| audio.first_timestamp),
+        )
+        .with_recording_priming(windows_aac)
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum SegmentKept {
     Yes,
@@ -2001,6 +2040,8 @@ impl Pipeline {
         };
         let start_time = self.start_time;
         let start_gate = self.start_gate.clone();
+        let windows_aac = [self.microphone.as_ref(), self.system_audio.as_ref()]
+            .map(|track| track.is_some_and(|p| windows_studio_aac(p.path())));
         let mut display = Some(self.screen.first_timestamp_watch());
         let mut tracks = [
             self.microphone.as_ref().map(|p| p.first_timestamp_watch()),
@@ -2030,7 +2071,8 @@ impl Pipeline {
                         firsts[1],
                         firsts[2],
                         firsts[3],
-                    );
+                    )
+                    .with_recording_priming(windows_aac);
                     if written != Some(times) {
                         // A blocking write and two fsyncs: keep them off the
                         // runtime workers the capture pipelines run on.
@@ -2840,6 +2882,7 @@ pub struct ActorBuilder {
     cursor_mode: CursorCaptureMode,
     system_audio: bool,
     mic_feed: Option<Arc<MicrophoneFeedLock>>,
+    stereo_mic: bool,
     camera_feed: Option<Arc<CameraFeedLock>>,
     custom_cursor: bool,
     keyboard_capture: bool,
@@ -2871,6 +2914,7 @@ impl ActorBuilder {
             cursor_mode: Default::default(),
             system_audio: false,
             mic_feed: None,
+            stereo_mic: false,
             camera_feed: None,
             custom_cursor: false,
             keyboard_capture: true,
@@ -2915,6 +2959,11 @@ impl ActorBuilder {
 
     pub fn with_mic_feed(mut self, mic_feed: Arc<MicrophoneFeedLock>) -> Self {
         self.mic_feed = Some(mic_feed);
+        self
+    }
+
+    pub fn with_stereo_mic(mut self, stereo_mic: bool) -> Self {
+        self.stereo_mic = stereo_mic;
         self
     }
 
@@ -3011,7 +3060,11 @@ impl ActorBuilder {
         let recording_lock = lifecycle.0.recording_lock.clone();
         #[cfg(not(target_os = "linux"))]
         let recording_lock = crate::recovery::RecordingLockHolder::default();
+        #[cfg(target_os = "linux")]
+        let mut metadata_written = false;
         let startup = spawn_studio_recording_actor(
+            #[cfg(target_os = "linux")]
+            &mut metadata_written,
             #[cfg(target_os = "linux")]
             self.lifetime,
             self.output_path,
@@ -3021,6 +3074,7 @@ impl ActorBuilder {
                 cursor_mode: self.cursor_mode,
                 capture_system_audio: self.system_audio,
                 mic_feed: self.mic_feed,
+                stereo_mic: self.stereo_mic,
                 camera_feed: if audio_only { None } else { self.camera_feed },
                 start_gate: self.start_gate,
                 #[cfg(target_os = "macos")]
@@ -3053,7 +3107,7 @@ impl ActorBuilder {
             if let Err(error) = &result {
                 lifecycle.fail(format!("{error:#}"));
                 lifecycle.join().await;
-                if recording_dir.join("recording-meta.json").exists()
+                if metadata_written
                     && let Err(persist_error) =
                         persist_failed_recording(&recording_dir, &format!("{error:#}"))
                 {
@@ -3090,6 +3144,7 @@ fn preserve_failed_startup<T>(
 #[tracing::instrument("studio_recording", skip_all)]
 #[allow(clippy::too_many_arguments)]
 async fn spawn_studio_recording_actor(
+    #[cfg(target_os = "linux")] metadata_written: &mut bool,
     #[cfg(target_os = "linux")] lifetime: StudioLifetimeOwner,
     recording_dir: PathBuf,
     base_inputs: RecordingBaseInputs,
@@ -3148,6 +3203,22 @@ async fn spawn_studio_recording_actor(
         ));
     }
     diagnostic.stage("initializing_capture");
+    #[cfg(target_os = "linux")]
+    let initial_portal = {
+        let new_project = !recording_dir.try_exists()?;
+        let portal = screen_capture::request_initial_wayland_share(
+            &base_inputs.capture_target,
+            // As on Resume, the portal embeds the cursor when it cannot supply a cursor track.
+            base_inputs.cursor_mode != CursorCaptureMode::Hidden,
+            custom_cursor_capture,
+            base_inputs.start_gate.as_ref(),
+        )
+        .await?;
+        if new_project && portal.is_some() {
+            std::fs::create_dir(&recording_dir)?;
+        }
+        portal
+    };
     ensure_dir(&recording_dir)?;
     recording_lock.hold(&recording_dir);
 
@@ -3193,11 +3264,20 @@ async fn spawn_studio_recording_actor(
             pretty_name.as_deref(),
             base_inputs.capture_target.is_audio_only(),
         )?;
+        #[cfg(target_os = "linux")]
+        {
+            *metadata_written = true;
+        }
     }
 
     let index = 0;
     let pipeline = segment_pipeline_factory
-        .create_next(Default::default(), 0)
+        .create_next(
+            Default::default(),
+            0,
+            #[cfg(target_os = "linux")]
+            initial_portal,
+        )
         .await?;
 
     let done_fut = completion_rx_to_done_fut(completion_rx);
@@ -3504,6 +3584,36 @@ impl SegmentStartTimes {
             system_audio,
         }
     }
+
+    fn with_recording_priming(mut self, [mic, system_audio]: [bool; 2]) -> Self {
+        // Fragmented AAC keeps the encoder's leading samples even after remux.
+        // Adjust only the media origins, after snapping the raw capture clocks.
+        let lead = f64::from(cap_enc_ffmpeg::aac::AACEncoder::FFMPEG_AAC_PRIMING)
+            / f64::from(sources::audio_mixer::AudioMixer::INFO.sample_rate);
+        let video = self.display.max(self.camera.unwrap_or(self.display));
+        let adjusted = |start: f64| {
+            let earlier = start - lead;
+            // Crossing the late-audio boundary would cut a second off the picture.
+            if start - video > cap_project::LATE_AUDIO_START_SECS
+                && earlier - video <= cap_project::LATE_AUDIO_START_SECS
+            {
+                start
+            } else {
+                earlier
+            }
+        };
+        if mic {
+            self.mic = self.mic.map(adjusted);
+        }
+        if system_audio {
+            self.system_audio = self.system_audio.map(adjusted);
+        }
+        self
+    }
+}
+
+fn windows_studio_aac(path: &Path) -> bool {
+    cfg!(windows) && path.extension().is_some_and(|extension| extension == "m4a")
 }
 
 fn snap_nearby_start_time(
@@ -3582,22 +3692,7 @@ async fn stop_recording(
         .into_iter()
         .enumerate()
         .map(|(segment_index, s)| {
-            let start_times = SegmentStartTimes::compute(
-                s.pipeline.start_time,
-                s.pipeline.screen.first_timestamp,
-                s.pipeline
-                    .microphone
-                    .as_ref()
-                    .map(|mic| mic.first_timestamp),
-                s.pipeline
-                    .camera
-                    .as_ref()
-                    .map(|camera| camera.first_timestamp),
-                s.pipeline
-                    .system_audio
-                    .as_ref()
-                    .map(|audio| audio.first_timestamp),
-            );
+            let start_times = s.pipeline.start_times();
             let mic_start_time = start_times.mic;
             let camera_start_time = start_times.camera;
             let display_start_time = start_times.display;
@@ -3967,8 +4062,11 @@ impl SegmentPipelineFactory {
         &mut self,
         cursors: Cursors,
         next_cursors_id: u32,
+        initial_portal: Option<screen_capture::WaylandPortalCapture>,
     ) -> anyhow::Result<Pipeline> {
-        let mut pipeline = self.prepare_next(cursors, next_cursors_id).await?;
+        let mut pipeline = self
+            .prepare_next(cursors, next_cursors_id, initial_portal)
+            .await?;
         self.commit_next(&mut pipeline);
         Ok(pipeline)
     }
@@ -3978,6 +4076,7 @@ impl SegmentPipelineFactory {
         &mut self,
         cursors: Cursors,
         next_cursors_id: u32,
+        initial_portal: Option<screen_capture::WaylandPortalCapture>,
     ) -> anyhow::Result<Pipeline> {
         let camera_input = self.next_camera_input();
         #[cfg(test)]
@@ -4002,6 +4101,7 @@ impl SegmentPipelineFactory {
             self.video_encoder,
             self.video_bitrate,
             segment_start_time,
+            initial_portal,
             #[cfg(windows)]
             self.encoder_preferences.clone(),
             #[cfg(target_os = "macos")]
@@ -4225,6 +4325,7 @@ async fn create_segment_pipeline(
     video_encoder: VideoEncoderChoice,
     video_bitrate: Option<u32>,
     start_time: Timestamps,
+    #[cfg(target_os = "linux")] initial_portal: Option<screen_capture::WaylandPortalCapture>,
     #[cfg(windows)] encoder_preferences: crate::capture_pipeline::EncoderPreferences,
     #[cfg(target_os = "macos")]
     screen_frames: &sources::screen_capture::frame_accounting::ScreenFrameLedger,
@@ -4429,7 +4530,7 @@ async fn create_segment_pipeline(
         let (capture_source, system_audio) = {
             let (samples_tx, samples_rx) = crate::cursor::wayland::channel();
             let (capture_source, system_audio, cursor_track) = screen_config
-                .to_sources_with_wayland_cursor(wayland_cursor_wanted.then_some(samples_tx))
+                .to_sources_with_portal(wayland_cursor_wanted.then_some(samples_tx), initial_portal)
                 .await?;
             wayland_cursor = cursor_track.then_some(samples_rx);
             (capture_source, system_audio)
@@ -4463,10 +4564,13 @@ async fn create_segment_pipeline(
             video_bitrate,
             #[cfg(windows)]
             encoder_preferences.clone(),
-        )
-        .instrument(error_span!("screen-out"))
-        .await
-        .context("screen pipeline setup")?;
+        );
+        #[cfg(windows)]
+        let screen = crate::output_pipeline::with_studio_screen_clock(screen);
+        let screen = screen
+            .instrument(error_span!("screen-out"))
+            .await
+            .context("screen pipeline setup")?;
 
         (
             screen,
@@ -4581,7 +4685,10 @@ async fn create_segment_pipeline(
         let pipeline = if segment_fragmented {
             let output_path = dir.join("audio-input.m4a");
             OutputPipeline::builder(output_path)
-                .with_audio_source::<sources::Microphone>(mic_feed)
+                .with_audio_source::<sources::StudioMicrophone>(sources::StudioMicrophoneConfig {
+                    lock: mic_feed,
+                    stereo: base_inputs.stereo_mic,
+                })
                 .with_timestamps(start_time)
                 .with_start_gate(start_gate.clone())
                 .build::<StudioAudioMuxer<FragmentedAudioMuxer>>(studio_audio_muxer_config(
@@ -4596,7 +4703,10 @@ async fn create_segment_pipeline(
                 .await
         } else {
             OutputPipeline::builder(dir.join("audio-input.ogg"))
-                .with_audio_source::<sources::Microphone>(mic_feed)
+                .with_audio_source::<sources::StudioMicrophone>(sources::StudioMicrophoneConfig {
+                    lock: mic_feed,
+                    stereo: base_inputs.stereo_mic,
+                })
                 .with_timestamps(start_time)
                 .with_start_gate(start_gate.clone())
                 .build::<OggMuxer>(OggMuxerConfig {
@@ -5161,6 +5271,7 @@ mod tests {
                         cursor_mode: Default::default(),
                         capture_system_audio: false,
                         mic_feed: None,
+                        stereo_mic: false,
                         camera_feed: None,
                         start_gate: None,
                         #[cfg(target_os = "macos")]
@@ -5282,6 +5393,7 @@ mod tests {
                 cursor_mode: Default::default(),
                 capture_system_audio: false,
                 mic_feed: None,
+                stereo_mic: false,
                 camera_feed: None,
                 start_gate: None,
                 #[cfg(target_os = "macos")]
@@ -5367,6 +5479,7 @@ mod tests {
                 cursor_mode: Default::default(),
                 capture_system_audio: false,
                 mic_feed: None,
+                stereo_mic: false,
                 camera_feed: None,
                 start_gate: None,
                 #[cfg(target_os = "macos")]
@@ -5557,6 +5670,7 @@ mod tests {
                 cursor_mode: Default::default(),
                 capture_system_audio: false,
                 mic_feed: None,
+                stereo_mic: false,
                 camera_feed: None,
                 start_gate: None,
                 #[cfg(target_os = "macos")]
@@ -5749,6 +5863,7 @@ mod tests {
                 cursor_mode: Default::default(),
                 capture_system_audio: false,
                 mic_feed: None,
+                stereo_mic: false,
                 camera_feed: None,
                 start_gate: None,
             },
@@ -6110,6 +6225,7 @@ mod tests {
                 cursor_mode: Default::default(),
                 capture_system_audio: false,
                 mic_feed: None,
+                stereo_mic: false,
                 camera_feed: None,
                 start_gate: None,
             },
@@ -6123,7 +6239,12 @@ mod tests {
             completion_tx,
         );
         let pipeline = factory
-            .create_next(Default::default(), 0)
+            .create_next(
+                Default::default(),
+                0,
+                #[cfg(target_os = "linux")]
+                None,
+            )
             .await
             .expect("a real display segment");
         let epoch = pipeline.epoch().instant();
@@ -6233,6 +6354,7 @@ mod tests {
                 cursor_mode: Default::default(),
                 capture_system_audio: false,
                 mic_feed: None,
+                stereo_mic: false,
                 camera_feed: None,
                 start_gate: None,
                 shareable_content: None,
@@ -6350,6 +6472,7 @@ mod tests {
                 cursor_mode: Default::default(),
                 capture_system_audio: false,
                 mic_feed: None,
+                stereo_mic: false,
                 camera_feed: Some(Arc::new(camera.lock().await.unwrap())),
                 start_gate: None,
                 #[cfg(target_os = "macos")]
@@ -6418,6 +6541,7 @@ mod tests {
                     cursor_mode: Default::default(),
                     capture_system_audio: false,
                     mic_feed: None,
+                    stereo_mic: false,
                     camera_feed: None,
                     start_gate: None,
                     #[cfg(target_os = "macos")]
@@ -6780,6 +6904,7 @@ mod tests {
                     cursor_mode: Default::default(),
                     capture_system_audio: false,
                     mic_feed: None,
+                    stereo_mic: false,
                     camera_feed,
                     start_gate: None,
                     #[cfg(target_os = "macos")]
@@ -7979,6 +8104,20 @@ mod tests {
 
     #[tokio::test]
     async fn in_progress_segments_persist_the_start_times_a_normal_stop_records() {
+        check_persisted_mic_start("audio-input.ogg", 0.0).await;
+    }
+
+    #[tokio::test]
+    async fn studio_aac_priming_matches_at_recovery_and_normal_stop() {
+        let lead = if cfg!(windows) {
+            1_024.0 / 48_000.0
+        } else {
+            0.0
+        };
+        check_persisted_mic_start("audio-input.m4a", lead).await;
+    }
+
+    async fn check_persisted_mic_start(name: &str, lead: f64) {
         let temp = tempfile::tempdir().unwrap();
         let segment_dir = temp.path().join("content/segments/segment-0");
         std::fs::create_dir_all(&segment_dir).unwrap();
@@ -7994,7 +8133,7 @@ mod tests {
             .await
             .unwrap();
         let (mut mic_tx, mic_rx) = futures::channel::mpsc::channel(16);
-        let microphone = OutputPipeline::builder(segment_dir.join("audio-input"))
+        let microphone = OutputPipeline::builder(segment_dir.join(name))
             .with_audio_source::<ChannelAudioSource>(ChannelAudioSourceConfig::new(
                 test_audio_info(),
                 mic_rx,
@@ -8055,13 +8194,14 @@ mod tests {
         drop(screen_tx);
         drop(mic_tx);
         let finished = pipeline.stop().await.unwrap().pipeline;
-        let at_stop = SegmentStartTimes::compute(
-            finished.start_time,
-            finished.screen.first_timestamp,
-            finished.microphone.as_ref().map(|mic| mic.first_timestamp),
-            None,
-            None,
-        );
+        let at_stop = finished.start_times();
+        let raw = finished
+            .microphone
+            .as_ref()
+            .unwrap()
+            .first_timestamp
+            .signed_duration_since_secs(finished.start_time);
+        assert!((during.mic.unwrap() - (raw - lead)).abs() < 1e-9);
         assert_eq!(during, at_stop);
         assert!(during.mic.unwrap() > during.display);
     }
@@ -8137,6 +8277,253 @@ mod tests {
         let _ = screen.stop().await;
     }
 
+    /// The real actor on a real stream whose stop is never sent, so it is
+    /// never acknowledged and keeps delivering. Needs Screen Recording
+    /// permission; run with `--ignored --test-threads=1`.
+    #[cfg(target_os = "macos")]
+    mod unacknowledged_stream_stop {
+        use super::*;
+        use crate::feeds::microphone::{self, MicrophoneFeed};
+        use crate::sources::screen_capture::stop_stall;
+
+        const RECORD_FOR: Duration = Duration::from_secs(3);
+        /// A stop or pause that returns at all returns within this of the
+        /// acknowledgement limit: generous, so a runner that stalls for seconds
+        /// cannot fail a test that the missing acknowledgement did not.
+        const STALLED_RUNNER: Duration = Duration::from_secs(30);
+        const TRACK_TOLERANCE: Duration = Duration::from_secs(1);
+
+        struct Mic {
+            lock: Arc<MicrophoneFeedLock>,
+            _feed: ActorRef<MicrophoneFeed>,
+            _errors: flume::Receiver<cpal::StreamError>,
+        }
+
+        async fn default_microphone() -> Option<Mic> {
+            let (label, _, _) = MicrophoneFeed::default_device()?;
+            let (error_tx, errors) = flume::unbounded();
+            let feed = MicrophoneFeed::spawn(MicrophoneFeed::new(error_tx));
+            let ready = feed
+                .ask(microphone::SetInput {
+                    settings: None,
+                    label,
+                })
+                .await
+                .expect("the default microphone is selected");
+            ready.await.expect("the default microphone is ready");
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            let lock = feed
+                .ask(microphone::Lock)
+                .await
+                .expect("the default microphone is locked");
+            Some(Mic {
+                lock: Arc::new(lock),
+                _feed: feed,
+                _errors: errors,
+            })
+        }
+
+        async fn start(dir: &Path, system_audio: bool, mic: Option<&Mic>) -> ActorHandle {
+            let content: SendableShareableContent = cidre::sc::ShareableContent::current()
+                .await
+                .expect("Screen Recording permission is required")
+                .into();
+            let mut builder = Actor::builder(
+                dir.to_path_buf(),
+                screen_capture::ScreenCaptureTarget::Display {
+                    id: scap_targets::Display::primary().id(),
+                },
+            )
+            .with_system_audio(system_audio)
+            .with_max_fps(30)
+            .with_keyboard_capture(false);
+            if let Some(mic) = mic {
+                builder = builder.with_mic_feed(mic.lock.clone());
+            }
+            builder.build(Some(content)).await.unwrap()
+        }
+
+        fn segments(completed: &CompletedRecording) -> &[MultipleSegment] {
+            let StudioRecordingMeta::MultipleSegments { inner } = &completed.meta else {
+                panic!("expected a segmented recording");
+            };
+            &inner.segments
+        }
+
+        fn assert_saved(completed: &CompletedRecording) {
+            let status = completed.meta.status();
+            assert!(
+                matches!(
+                    status,
+                    StudioRecordingStatus::Complete | StudioRecordingStatus::NeedsRemux
+                ),
+                "status {status:?}"
+            );
+        }
+
+        async fn stalled_stop(system_audio: bool, with_microphone: bool) {
+            let _serial = stop_stall::SERIAL.lock().await;
+            ::ffmpeg::init().unwrap();
+            let (log, _guard) = stop_stall::CapturedLog::start();
+            let mic = if with_microphone {
+                let Some(mic) = default_microphone().await else {
+                    eprintln!("NOT RUN: this machine has no microphone");
+                    return;
+                };
+                Some(mic)
+            } else {
+                None
+            };
+            let temp = tempfile::TempDir::new().unwrap();
+            let dir = temp.path().join("stalled-stop.cap");
+            let before_start = Instant::now();
+            let handle = start(&dir, system_audio, mic.as_ref()).await;
+            tokio::time::sleep(RECORD_FOR).await;
+
+            let releases = stop_stall::releases();
+            let armed = stop_stall::arm();
+            let recorded = before_start.elapsed();
+            let asked = Instant::now();
+            let stopped =
+                tokio::time::timeout(stop_stall::ACK_LIMIT + STALLED_RUNNER, handle.stop()).await;
+            let took = asked.elapsed();
+            let released = stop_stall::releases().saturating_sub(releases);
+            drop(armed);
+            eprintln!(
+                "stop took {took:?}, streams released {released}, warn lines {}",
+                log.count(stop_stall::UNACKNOWLEDGED)
+            );
+            for line in log.lines(stop_stall::UNACKNOWLEDGED) {
+                eprintln!("{line}");
+            }
+
+            let completed = stopped
+                .expect("Stop must return")
+                .expect("a stream stop that is not acknowledged still saves the recording");
+            assert_saved(&completed);
+            assert_eq!(released, 1);
+            assert_eq!(log.count(stop_stall::UNACKNOWLEDGED), 1);
+
+            let frames = completed.screen_frames.expect("screen frame totals");
+            eprintln!("screen frames {frames:?}");
+            assert!(frames.written > 0);
+            assert_eq!(frames.written, frames.delivered, "{frames:?}");
+
+            let segments = segments(&completed);
+            assert_eq!(segments.len(), 1);
+            let display = stop_stall::track_duration(&segments[0].display.path.to_path(&dir));
+            eprintln!("recorded {recorded:?}, display track {display:?}");
+            assert!(display + Duration::from_secs(2) > RECORD_FOR);
+            assert!(
+                display <= recorded + stop_stall::ACK_LIMIT + TRACK_TOLERANCE,
+                "display track {display:?} for {recorded:?} recorded"
+            );
+
+            if system_audio {
+                let audio = segments[0]
+                    .system_audio
+                    .as_ref()
+                    .expect("system audio track is listed")
+                    .path
+                    .to_path(&dir);
+                let length = stop_stall::track_duration(&audio);
+                eprintln!("system audio track {length:?}");
+                assert!(stop_stall::packets_to_the_end(&audio) > 0);
+                assert!(length + Duration::from_secs(2) > RECORD_FOR);
+                assert!(
+                    length <= recorded + TRACK_TOLERANCE,
+                    "system audio track {length:?} for {recorded:?} recorded"
+                );
+            }
+            if with_microphone {
+                let mic = segments[0]
+                    .mic
+                    .as_ref()
+                    .expect("microphone track is listed")
+                    .path
+                    .to_path(&dir);
+                assert!(stop_stall::packets_to_the_end(&mic) > 0);
+            }
+        }
+
+        #[tokio::test]
+        #[ignore = "records the real screen"]
+        async fn stop_with_system_audio_saves_the_recording() {
+            stalled_stop(true, false).await;
+        }
+
+        #[tokio::test]
+        #[ignore = "records the real screen"]
+        async fn stop_without_system_audio_saves_the_recording() {
+            stalled_stop(false, false).await;
+        }
+
+        #[tokio::test]
+        #[ignore = "records the real screen"]
+        async fn stop_with_a_microphone_saves_the_recording() {
+            stalled_stop(true, true).await;
+        }
+
+        #[tokio::test]
+        #[ignore = "records the real screen"]
+        async fn pause_resumes_and_saves_the_recording() {
+            let _serial = stop_stall::SERIAL.lock().await;
+            ::ffmpeg::init().unwrap();
+            let (log, _guard) = stop_stall::CapturedLog::start();
+            let temp = tempfile::TempDir::new().unwrap();
+            let dir = temp.path().join("stalled-pause.cap");
+            let handle = start(&dir, true, None).await;
+            tokio::time::sleep(RECORD_FOR).await;
+
+            let releases = stop_stall::releases();
+            let armed = stop_stall::arm();
+            let asked = Instant::now();
+            let paused =
+                tokio::time::timeout(stop_stall::ACK_LIMIT + STALLED_RUNNER, handle.pause()).await;
+            let took = asked.elapsed();
+            let released = stop_stall::releases().saturating_sub(releases);
+            drop(armed);
+            eprintln!("pause took {took:?}, streams released {released}");
+            for line in log.lines(stop_stall::UNACKNOWLEDGED) {
+                eprintln!("{line}");
+            }
+
+            paused.expect("Pause must return").unwrap();
+            assert_eq!(released, 1);
+            assert_eq!(log.count(stop_stall::UNACKNOWLEDGED), 1);
+
+            handle.resume().await.unwrap();
+            tokio::time::sleep(RECORD_FOR).await;
+            let asked = Instant::now();
+            let completed =
+                tokio::time::timeout(stop_stall::ACK_LIMIT + STALLED_RUNNER, handle.stop())
+                    .await
+                    .expect("Stop must return")
+                    .unwrap();
+            eprintln!("stop took {:?}", asked.elapsed());
+            for line in log.lines(stop_stall::UNACKNOWLEDGED).iter().skip(1) {
+                eprintln!("{line}");
+            }
+
+            // The final stop is sent to a live system, which can also fail to
+            // acknowledge it in time; the recording is saved either way.
+            assert_saved(&completed);
+            let segments = segments(&completed);
+            assert_eq!(segments.len(), 2);
+            for segment in segments {
+                let display = stop_stall::track_duration(&segment.display.path.to_path(&dir));
+                assert!(display + Duration::from_secs(2) > RECORD_FOR);
+                let audio = segment
+                    .system_audio
+                    .as_ref()
+                    .expect("system audio track is listed")
+                    .path
+                    .to_path(&dir);
+                assert!(stop_stall::packets_to_the_end(&audio) > 0);
+            }
+        }
+    }
+
     fn test_video_info() -> VideoInfo {
         VideoInfo::from_raw(cap_media_info::RawVideoFormat::Bgra, 16, 16, 30)
     }
@@ -8147,6 +8534,53 @@ mod tests {
             48_000,
             2,
         )
+    }
+
+    #[test]
+    fn studio_aac_priming_preserves_camera_and_first_content_sample() {
+        let epoch = Timestamps::now();
+        let start = Timestamp::Instant(epoch.instant());
+        let raw = SegmentStartTimes::compute(
+            epoch,
+            start + Duration::from_millis(10),
+            Some(start),
+            Some(start),
+            Some(start),
+        );
+        let lead = 1_024.0 / 48_000.0;
+        for (mic, system) in [(true, false), (false, true), (true, true), (false, false)] {
+            let times = raw.with_recording_priming([mic, system]);
+            assert_eq!(times.display, 0.0);
+            assert_eq!(times.camera, Some(0.0));
+            assert_eq!(times.mic, Some(if mic { -lead } else { 0.0 }));
+            assert_eq!(times.system_audio, Some(if system { -lead } else { 0.0 }));
+        }
+        assert_eq!(
+            windows_studio_aac(Path::new("system_audio.m4a")),
+            cfg!(windows)
+        );
+        assert!(!windows_studio_aac(Path::new("system_audio.ogg")));
+    }
+
+    #[test]
+    fn studio_aac_priming_preserves_missing_and_late_audio() {
+        let times = SegmentStartTimes {
+            display: -0.05,
+            camera: Some(0.0),
+            mic: Some(cap_project::LATE_AUDIO_START_SECS + 0.01),
+            system_audio: None,
+        };
+        assert_eq!(times.with_recording_priming([true, true]), times);
+        let early = SegmentStartTimes {
+            mic: None,
+            display: 0.638,
+            system_audio: Some(-0.1),
+            ..times
+        };
+        let adjusted = early.with_recording_priming([true, true]);
+        assert_eq!(adjusted.mic, None);
+        assert_eq!(adjusted.display, early.display);
+        assert_eq!(adjusted.system_audio, Some(-0.1 - 1_024.0 / 48_000.0));
     }
 
     #[test]
@@ -8822,6 +9256,7 @@ mod tests {
                 cursor_mode: Default::default(),
                 capture_system_audio: false,
                 mic_feed: None,
+                stereo_mic: false,
                 camera_feed: None,
                 start_gate: None,
             },
@@ -9197,6 +9632,7 @@ mod windows_cancel_tests {
                 cursor_mode: Default::default(),
                 capture_system_audio: false,
                 mic_feed: None,
+                stereo_mic: false,
                 camera_feed: None,
                 start_gate: None,
             },

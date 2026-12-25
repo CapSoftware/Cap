@@ -18,6 +18,7 @@ pub mod health;
 mod input_kind;
 mod mic_watch;
 pub(crate) mod persist;
+pub mod share;
 pub mod speakers;
 #[cfg(test)]
 pub(crate) mod tests;
@@ -360,6 +361,14 @@ pub enum NotesStage {
     Failed(NotesError),
 }
 
+struct PreparedNotes {
+    body: serde_json::Value,
+    title_requested: bool,
+    template_id: String,
+    left_out: String,
+    auto_share: Option<share::AutoShare>,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct NotesState {
     pub running: bool,
@@ -429,6 +438,57 @@ pub enum SpeakerRef {
     Named(String),
     /// A voice the meeting told apart; the name holds for all its lines.
     Id(u32),
+}
+
+impl SpeakerRef {
+    pub fn of(source: Source, speaker: Option<&str>, speaker_id: Option<u32>) -> Self {
+        match (speaker, speaker_id) {
+            (Some(named), _) => Self::Named(named.to_string()),
+            (None, Some(id)) => Self::Id(id),
+            (None, None) => Self::Source(source),
+        }
+    }
+}
+
+/// The speaker "Same person as" moves lines to, as one of its lines says
+/// who it is.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MergeTarget {
+    pub source: Source,
+    pub speaker: Option<String>,
+    pub speaker_id: Option<u32>,
+    /// The speaker's label, given to the voice a merge leaves behind.
+    pub label: String,
+}
+
+/// What undoes a merge: the lines as they were, the choices on voices it
+/// made, and which merge's summary rename to take back.
+#[derive(Clone, Debug)]
+pub struct MergeUndo {
+    lines: Vec<LogLine>,
+    choices: Vec<ChoiceUndo>,
+    merge: u64,
+}
+
+static NEXT_MERGE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+impl MergeTarget {
+    /// Whether a line from `source` can become this speaker's: a speaker
+    /// known only by its track cannot take lines from the other track.
+    pub fn joins(&self, source: Source) -> bool {
+        self.speaker.is_some() || self.speaker_id.is_some() || source == self.source
+    }
+
+    pub(crate) fn take(&self, utterance: &Utterance) -> Utterance {
+        let mut moved = utterance.clone();
+        moved.speaker = self.speaker.clone();
+        moved.speaker_id = self.speaker_id;
+        moved
+    }
+
+    pub fn speaker_ref(&self) -> SpeakerRef {
+        SpeakerRef::of(self.source, self.speaker.as_deref(), self.speaker_id)
+    }
 }
 
 /// A choice the person makes on a voice in the speaker popover.
@@ -543,6 +603,7 @@ impl ChoiceUndo {
 #[derive(Clone, Debug, PartialEq)]
 pub enum MeetingEvent {
     SettingsChanged,
+    CapabilitiesChanged,
     MicNotSwitched {
         doc_id: String,
         name: String,
@@ -571,10 +632,19 @@ pub enum MeetingEvent {
     },
     /// A speaker took a new name in this meeting's transcript. `from` is the
     /// label the summary was written with ("Person 2"), `to` the new name.
+    /// `merge` is set when "Same person as" made the change, so its undo
+    /// can take back exactly what it changed.
     SpeakerRenamed {
         doc_id: String,
         from: String,
         to: String,
+        merge: Option<u64>,
+    },
+    /// A merge's undo: a summary still as that merge left it goes back to
+    /// how it was before.
+    MergeUndone {
+        doc_id: String,
+        merge: u64,
     },
     WantsAttention {
         reason: AttentionReason,
@@ -597,6 +667,11 @@ struct Origin {
     automatic: bool,
     /// Cap opened the event's meeting link as these notes started.
     joining: bool,
+}
+
+struct RecordingStart {
+    first_recording: bool,
+    fresh_for_summary: bool,
 }
 
 impl Origin {
@@ -796,6 +871,7 @@ pub struct Meetings {
     auto_notes_enabled: Arc<AtomicBool>,
     persist_settings: bool,
     library: Option<Library>,
+    webhooks: crate::automation::meeting::MeetingWebhooks,
     origin: Instant,
     detector: Detector,
     planner: PromptPlanner,
@@ -876,8 +952,26 @@ pub struct Meetings {
     /// A start waiting for the computer audio's first open (Windows, no
     /// microphone): its note.
     starting_doc: Option<String>,
+    pending_first_open: Option<PendingFirstOpen>,
     #[cfg(debug_assertions)]
     pub(crate) dev_mic: Option<flume::Receiver<capture::RawBatch>>,
+}
+
+struct PendingFirstOpen {
+    doc_id: String,
+    created: bool,
+    start_title: String,
+    restore_mic: Option<(Option<String>, Option<String>)>,
+    task: Task<()>,
+}
+
+struct NoMicWait {
+    doc_id: String,
+    created: bool,
+    start_title: String,
+    restore_mic: Option<(Option<String>, Option<String>)>,
+    first_open: flume::Receiver<Result<(), HealthIssue>>,
+    refused_reason: String,
 }
 
 const CAPABILITIES_RETRY_FIRST: Duration = Duration::from_secs(30);
@@ -1286,6 +1380,7 @@ impl Meetings {
             settings,
             persist_settings: true,
             library: None,
+            webhooks: Default::default(),
             origin: Instant::now(),
             prompts: Vec::new(),
             watch: None,
@@ -1344,6 +1439,7 @@ impl Meetings {
             mic_pick_seq: 0,
             mic_follow_seq: 0,
             starting_doc: None,
+            pending_first_open: None,
             #[cfg(debug_assertions)]
             dev_mic: None,
         };
@@ -2342,6 +2438,7 @@ impl Meetings {
         if self.session.state() != SessionState::Idle {
             return Err(MeetingError::NoAudioSource(STILL_STARTING.into()));
         }
+        self.session_doc = None;
         if let Some(active) = &self.active
             && active.state == ActiveState::ResumeOffered
         {
@@ -2400,10 +2497,15 @@ impl Meetings {
     }
 
     pub fn stop_recording(&mut self, reason: StopReason, cx: &mut Context<Self>) {
-        // A start still waiting for the computer's audio does not go ahead.
-        self.starting_doc = None;
         let actions = self.session.stop(self.now(), reason);
+        let stopped_capture = actions
+            .iter()
+            .any(|action| matches!(action, SessionAction::StopCapture { .. }));
         self.apply_session_actions(actions, cx);
+        if !stopped_capture {
+            self.starting_doc = None;
+            self.cancel_pending_first_open(cx);
+        }
         self.rearm(cx);
     }
 
@@ -2490,6 +2592,12 @@ impl Meetings {
                 SessionAction::JoinedCall { app_id } => self.set_meeting_app(Some(app_id), cx),
                 SessionAction::LeftCall => self.set_meeting_app(None, cx),
             }
+        }
+        if self.session.state() == SessionState::Idle
+            && !self.session.resume_may_follow()
+            && let Some(library) = &self.library
+        {
+            self.webhooks.settle(library);
         }
     }
 
@@ -2580,6 +2688,17 @@ impl Meetings {
             .map(|(_, caps)| caps)
     }
 
+    #[cfg(test)]
+    pub(crate) fn set_capabilities_for_tests(
+        &mut self,
+        caps: Capabilities,
+        cx: &mut Context<Self>,
+    ) {
+        self.capabilities = Some((auth_key(), caps));
+        cx.emit(MeetingEvent::CapabilitiesChanged);
+        cx.notify();
+    }
+
     pub fn capabilities_pending(&self) -> bool {
         self.capabilities_task.is_some()
     }
@@ -2632,6 +2751,7 @@ impl Meetings {
                     this.capabilities_error = None;
                     this.capabilities = Some((key, caps.clone()));
                 }
+                cx.emit(MeetingEvent::CapabilitiesChanged);
                 this.resolve_pending_engine(caps.as_ref(), cx);
                 match retry_after {
                     // Meetings waiting on a free account's trial are asked again
@@ -4096,7 +4216,7 @@ impl Meetings {
     fn open_doc(
         &mut self,
         origin: &Origin,
-    ) -> Result<(DocMeta, Transcript, u64, String, bool), MeetingError> {
+    ) -> Result<(DocMeta, Transcript, u64, String, RecordingStart), MeetingError> {
         let event = origin
             .event_id
             .as_ref()
@@ -4123,7 +4243,8 @@ impl Meetings {
             if meta.is_trashed() {
                 return Err(MeetingError::NotFound);
             }
-            let fresh = origin.fresh_for_summary(&library, &meta, &persist::scratch_dir(doc_id));
+            let fresh_for_summary =
+                origin.fresh_for_summary(&library, &meta, &persist::scratch_dir(doc_id));
             if meta.kind != DocKind::Meeting {
                 // A plain note being recorded into becomes a meeting note;
                 // what was typed stays as the person's own notes.
@@ -4163,7 +4284,7 @@ impl Meetings {
             let path = library
                 .transcript_path(doc_id)
                 .map_err(|e| MeetingError::Library(e.to_string()))?;
-            let (transcript, _) =
+            let (transcript, report) =
                 Transcript::load_jsonl(&path).map_err(|e| MeetingError::Library(e.to_string()))?;
             opened.insert(doc_id.clone());
             drop(opened);
@@ -4178,9 +4299,19 @@ impl Meetings {
                 .map_err(|e| MeetingError::Library(e.to_string()))?;
             let suffix = persist::resume_suffix(meeting, &[&kept, &persist::scratch_dir(doc_id)])
                 .map_err(|e| MeetingError::Library(e.to_string()))?;
-            if meeting.started_at.is_none() {
-                meeting.started_at = Some(Utc::now());
-            }
+            let start = RecordingStart {
+                first_recording: meeting.started_at.is_none()
+                    && meeting.ended_at.is_none()
+                    && meeting.stop_reason.is_none()
+                    && previous_ms == 0
+                    && report.lines == 0
+                    && meeting.transcript_chars == 0
+                    && meeting.audio.is_empty()
+                    && !meeting.has_enhanced
+                    && !meeting.extra.contains_key(persist::AUDIO_PARTS_KEY)
+                    && !meeting.extra.contains_key(persist::SCRATCH_PARTS_KEY),
+                fresh_for_summary,
+            };
             meta.updated_at = Utc::now();
             let mut recording = meta.clone();
             if let Some(meeting) = recording.meeting.as_mut() {
@@ -4191,7 +4322,7 @@ impl Meetings {
                 .map_err(|e| MeetingError::Library(e.to_string()))?;
             drop(lock);
             let offset = previous_ms + RESUME_GAP_MS;
-            return Ok((meta, transcript, offset, suffix, fresh));
+            return Ok((meta, transcript, offset, suffix, start));
         }
         let now = Utc::now();
         let mut meta = library
@@ -4237,7 +4368,11 @@ impl Meetings {
         library
             .save(&meta)
             .map_err(|e| MeetingError::Library(e.to_string()))?;
-        Ok((meta, Transcript::new(), 0, String::new(), true))
+        let start = RecordingStart {
+            first_recording: true,
+            fresh_for_summary: true,
+        };
+        Ok((meta, Transcript::new(), 0, String::new(), start))
     }
 
     fn begin_capture(&mut self, resume: bool, cx: &mut Context<Self>) {
@@ -4257,7 +4392,7 @@ impl Meetings {
                 .map_err(|e| MeetingError::Library(e.to_string()))?;
             Ok((opened, library, path))
         });
-        let ((mut meta, transcript, offset_ms, suffix, fresh), library, transcript_path) =
+        let ((mut meta, transcript, offset_ms, suffix, start), library, transcript_path) =
             match opened {
                 Ok(opened) => opened,
                 Err(error) => {
@@ -4279,7 +4414,12 @@ impl Meetings {
             })
             .filter(|_| matches!(mode, EngineMode::Cloud { .. } | EngineMode::Pending));
         let auto_notes_access = meta.meeting.as_ref().and_then(|meeting| {
-            cloud::RepairAccess::for_summary(meeting, &auth, &self.auto_notes_enabled, fresh)
+            cloud::RepairAccess::for_summary(
+                meeting,
+                &auth,
+                &self.auto_notes_enabled,
+                start.fresh_for_summary,
+            )
         });
         let live = self.settings.transcription.live;
         // Cap Cloud on a computer too slow for live local captions: off
@@ -4443,7 +4583,7 @@ impl Meetings {
             }
             if let Some(meeting) = meta.meeting.as_mut() {
                 cloud::clear_summary_access(meeting);
-                if offset_ms == 0 {
+                if offset_ms == 0 || meeting.started_at.is_none() {
                     meeting.started_at = Some(capture.origin_wall());
                 }
                 if audio_dir.is_some() {
@@ -4636,6 +4776,11 @@ impl Meetings {
             this.apply_prompt_actions(actions, cx);
             this.apply_lifecycle(cx);
             this.watch_speaking(doc_id.clone(), cx);
+            if start.first_recording {
+                this.webhooks.started(&library, &doc_id);
+            } else {
+                this.webhooks.resumed(&doc_id);
+            }
             cx.emit(MeetingEvent::RecordingStarted {
                 doc_id: doc_id.clone(),
             });
@@ -4652,8 +4797,39 @@ impl Meetings {
             return;
         };
         tracing::info!("no microphone: the meeting starts once the computer's audio opens");
-        self.starting_doc = Some(waited.clone());
-        cx.spawn(async move |this, cx| {
+        self.wait_for_first_open(
+            NoMicWait {
+                doc_id: waited,
+                created,
+                start_title,
+                restore_mic,
+                first_open,
+                refused_reason,
+            },
+            rest,
+            cx,
+        );
+    }
+
+    fn wait_for_first_open(
+        &mut self,
+        wait: NoMicWait,
+        rest: impl FnOnce(&mut Self, Option<(Option<String>, Option<String>)>, &mut Context<Self>)
+        + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        let NoMicWait {
+            doc_id,
+            created,
+            start_title,
+            restore_mic,
+            first_open,
+            refused_reason,
+        } = wait;
+        self.starting_doc = Some(doc_id.clone());
+        let task_doc = doc_id.clone();
+        let task_title = start_title.clone();
+        let task = cx.spawn(async move |this, cx| {
             let answer = first_open.recv_async();
             let timer = cx.background_executor().timer(NO_MIC_WAIT);
             futures_util::pin_mut!(answer, timer);
@@ -4662,7 +4838,18 @@ impl Meetings {
                 _ => None,
             };
             this.update(cx, |this, cx| {
-                let wanted = this.starting_doc.as_deref() == Some(waited.as_str());
+                let restore_mic = if this
+                    .pending_first_open
+                    .as_ref()
+                    .is_some_and(|pending| pending.doc_id == task_doc)
+                {
+                    this.pending_first_open
+                        .take()
+                        .and_then(|pending| pending.restore_mic)
+                } else {
+                    None
+                };
+                let wanted = this.starting_doc.as_deref() == Some(task_doc.as_str());
                 if wanted {
                     this.starting_doc = None;
                 }
@@ -4671,7 +4858,7 @@ impl Meetings {
                     Err(error) => {
                         drop(rest);
                         if created {
-                            this.discard_created(&waited, &start_title, cx);
+                            this.discard_created(&task_doc, &task_title, cx);
                         }
                         this.give_back_microphone(restore_mic, cx);
                         this.refuse_late_start(error, cx);
@@ -4679,8 +4866,34 @@ impl Meetings {
                 }
             })
             .ok();
-        })
-        .detach();
+        });
+        self.pending_first_open = Some(PendingFirstOpen {
+            doc_id,
+            created,
+            start_title,
+            restore_mic,
+            task,
+        });
+    }
+
+    fn cancel_pending_first_open(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(PendingFirstOpen {
+            doc_id,
+            created,
+            start_title,
+            restore_mic,
+            task,
+        }) = self.pending_first_open.take()
+        else {
+            return false;
+        };
+        drop(task);
+        if created {
+            self.discard_created(&doc_id, &start_title, cx);
+        }
+        self.give_back_microphone(restore_mic, cx);
+        self.refuse_late_start(None, cx);
+        true
     }
 
     /// A start that waited for the computer's audio and does not go ahead.
@@ -4696,7 +4909,9 @@ impl Meetings {
                 });
                 self.fail_start(error, cx);
             }
-            None if self.session.state() == SessionState::Stopping => {
+            None if self.session.state() == SessionState::Stopping
+                && self.session_doc.is_none() =>
+            {
                 let actions = self.session.on_capture_stopped(self.now(), 0);
                 self.apply_session_actions(actions, cx);
             }
@@ -4704,7 +4919,10 @@ impl Meetings {
         }
         // A meeting started since (recording, or waiting for its own first
         // open) owns the planner now; only a start nothing replaced goes idle.
-        if self.recording.is_some() || self.starting_doc.is_some() {
+        if self.recording.is_some()
+            || self.starting_doc.is_some()
+            || self.session_doc.is_some()
+        {
             return;
         }
         let actions = self
@@ -4778,7 +4996,9 @@ impl Meetings {
         ours: Option<String>,
         cx: &mut Context<Self>,
     ) {
-        let feeds = crate::feeds::Feeds::global(cx);
+        let Some(feeds) = crate::feeds::Feeds::try_global(cx) else {
+            return;
+        };
         if feeds.read(cx).microphone == ours {
             feeds.update(cx, |feeds, cx| feeds.set_microphone(previous, cx));
         }
@@ -4798,16 +5018,22 @@ impl Meetings {
         if self.recording.is_some() || self.starting_doc.is_some() {
             return;
         }
-        let screen_idle = crate::session::RecordingSession::global(cx).read(cx).phase
-            == crate::session::Phase::Idle;
-        crate::feeds::Feeds::global(cx).update(cx, |feeds, cx| {
-            feeds.finish_deferred_mic_release(screen_idle, cx)
-        });
+        let screen_idle = crate::session::RecordingSession::try_global(cx)
+            .is_none_or(|session| session.read(cx).phase == crate::session::Phase::Idle);
+        if let Some(feeds) = crate::feeds::Feeds::try_global(cx) {
+            feeds.update(cx, |feeds, cx| {
+                feeds.finish_deferred_mic_release(screen_idle, cx)
+            });
+        }
     }
 
     fn end_capture(&mut self, reason: StopReason, cx: &mut Context<Self>) {
         let Some(mut recording) = self.recording.take() else {
-            self.starting_doc = None;
+            let was_starting = self.starting_doc.take().is_some();
+            let had_pending = self.cancel_pending_first_open(cx);
+            if was_starting && !had_pending {
+                self.refuse_late_start(None, cx);
+            }
             return;
         };
         let summary = recording
@@ -5434,6 +5660,24 @@ impl Meetings {
             let resumable = self.session.last_stop_reason() == Some(StopReason::Sleep)
                 && self.session.resume_may_follow();
             let empty = saved.is_ok() && !again && written && false_start(&library, &meta, chars);
+            if !finishing.repair {
+                if saved.is_err()
+                    || !written
+                    || (empty && !resumable)
+                    || meta.is_trashed()
+                    || meta
+                        .meeting
+                        .as_ref()
+                        .is_some_and(|m| m.stop_reason == Some(StopReason::Deleted))
+                {
+                    self.webhooks.discard(&doc_id);
+                } else if !again {
+                    let can_resume = self.resume_doc.as_ref() == Some(&doc_id)
+                        && self.session.resume_may_follow();
+                    self.webhooks
+                        .stopped(&library, &meta, &finishing.transcript, can_resume);
+                }
+            }
             if resumable && empty {
                 self.sleep_kept = Some(doc_id.clone());
             } else if empty {
@@ -5858,35 +6102,7 @@ impl Meetings {
         let from = self.speaker_label(doc_id, &speaker);
         let to = to.trim().to_string();
         if let SpeakerRef::Id(id) = speaker {
-            // Renamed on the latest names, like a voice choice, so it never
-            // undoes another edit or the after-Stop labels still queued.
-            let attendee = self
-                .library()
-                .and_then(|l| l.load(doc_id).ok())
-                .and_then(|meta| speakers::other_attendee(&meta));
-            let undo = ChoiceUndo::default();
-            let taken = undo.clone();
-            let name = to.clone();
-            self.rewrite_transcript(
-                doc_id,
-                move |transcript| {
-                    let before = transcript
-                        .names()
-                        .cloned()
-                        .unwrap_or_else(|| cap_diarize::SpeakerNames::new(attendee));
-                    let mut after = before.clone();
-                    after.rename(cap_diarize::SpeakerId(id), &name);
-                    if after == before {
-                        return None;
-                    }
-                    *taken.lock() = Some(ChoiceMade::Names {
-                        before,
-                        after: after.clone(),
-                    });
-                    Some(LogLine::SpeakerNames { names: after })
-                },
-                cx,
-            );
+            let undo = self.name_voice(doc_id, id, to.clone(), cx);
             return self.renamed(doc_id, from, to, RenameBack::Names(undo), cx);
         }
         let (line, undo_line) = match speaker {
@@ -5921,6 +6137,45 @@ impl Meetings {
         self.renamed(doc_id, from, to, RenameBack::Line(undo_line), cx)
     }
 
+    /// Names a told-apart voice on the latest names, like a voice choice,
+    /// so it never undoes another edit or the after-Stop labels still
+    /// queued. Returns its undo.
+    fn name_voice(
+        &mut self,
+        doc_id: &str,
+        id: u32,
+        name: String,
+        cx: &mut Context<Self>,
+    ) -> ChoiceUndo {
+        let attendee = self
+            .library()
+            .and_then(|l| l.load(doc_id).ok())
+            .and_then(|meta| speakers::other_attendee(&meta));
+        let undo = ChoiceUndo::default();
+        let taken = undo.clone();
+        self.rewrite_transcript(
+            doc_id,
+            move |transcript| {
+                let before = transcript
+                    .names()
+                    .cloned()
+                    .unwrap_or_else(|| cap_diarize::SpeakerNames::new(attendee));
+                let mut after = before.clone();
+                after.rename(cap_diarize::SpeakerId(id), &name);
+                if after == before {
+                    return None;
+                }
+                *taken.lock() = Some(ChoiceMade::Names {
+                    before,
+                    after: after.clone(),
+                });
+                Some(LogLine::SpeakerNames { names: after })
+            },
+            cx,
+        );
+        undo
+    }
+
     fn renamed(
         &mut self,
         doc_id: &str,
@@ -5934,6 +6189,7 @@ impl Meetings {
             doc_id: doc_id.to_string(),
             from: from.clone(),
             to: to.clone(),
+            merge: None,
         });
         Some(RenameUndo { back, from, to })
     }
@@ -5979,6 +6235,116 @@ impl Meetings {
         for line in lines {
             self.edit_transcript(doc_id, line, cx);
         }
+    }
+
+    /// Whether the meeting's voices can still change under an edit: it is
+    /// recording, or its end-of-meeting pass has not landed yet.
+    pub fn voices_settling(&self, doc_id: &str) -> bool {
+        self.live_transcript(doc_id).is_some()
+    }
+
+    /// "Same person as" on a finished meeting: the lines in `ids` become
+    /// `into`'s, voice and all, so a later rename, colour or choice on that
+    /// voice covers them too. Lines left out of the notes stay out: whoever
+    /// they now read as is left out with them. A voice they leave behind
+    /// takes `into`'s name and, when `into` is left out, that choice too, so
+    /// lines the after-Stop correction may still move onto it read as the
+    /// same person. Returns its undo.
+    pub fn merge_lines(
+        &mut self,
+        doc_id: &str,
+        from: &SpeakerRef,
+        ids: &[String],
+        into: &MergeTarget,
+        cx: &mut Context<Self>,
+    ) -> Option<MergeUndo> {
+        let renamed = self
+            .speaker_label(doc_id, from)
+            .zip(self.speaker_label(doc_id, &into.speaker_ref()))
+            .filter(|(from, to)| !from.is_empty() && from != to);
+        let (before, moved, keep_out, into_out) = {
+            let transcript = self.transcript(doc_id)?;
+            let into_out =
+                transcript.is_left_out(into.source, into.speaker.as_deref(), into.speaker_id);
+            let left_out = |u: &Utterance| {
+                transcript.is_left_out(u.source, u.speaker.as_deref(), u.speaker_id)
+            };
+            let (before, moved): (Vec<Utterance>, Vec<Utterance>) = ids
+                .iter()
+                .filter_map(|id| transcript.get(id))
+                .filter(|u| u.is_final && into.joins(u.source))
+                .map(|u| (u.clone(), into.take(u)))
+                .filter(|(was, now)| was != now)
+                .unzip();
+            let mut keep_out: Vec<SpeakerRef> = Vec::new();
+            if before.iter().any(left_out) {
+                for line in moved.iter().filter(|u| !left_out(u)) {
+                    let who = SpeakerRef::of(line.source, line.speaker.as_deref(), line.speaker_id);
+                    if !keep_out.contains(&who) {
+                        keep_out.push(who);
+                    }
+                }
+            }
+            (before, moved, keep_out, into_out)
+        };
+        if moved.is_empty() {
+            return None;
+        }
+        let mut left: Vec<u32> = Vec::new();
+        for line in &before {
+            if line.speaker.is_none()
+                && let Some(id) = line.speaker_id
+                && Some(id) != into.speaker_id
+                && !left.contains(&id)
+            {
+                left.push(id);
+            }
+        }
+        for utterance in moved {
+            self.edit_transcript(doc_id, LogLine::Upsert { utterance }, cx);
+        }
+        let mut choices: Vec<ChoiceUndo> = Vec::new();
+        for id in left {
+            choices.push(self.name_voice(doc_id, id, into.label.clone(), cx));
+            if into_out {
+                choices.extend(self.leave_out_speaker(doc_id, SpeakerRef::Id(id), true, cx));
+            }
+        }
+        for who in keep_out {
+            choices.extend(self.leave_out_speaker(doc_id, who, true, cx));
+        }
+        self.notes_follow_left_out(doc_id, cx);
+        let merge = NEXT_MERGE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        if let Some((from, to)) = renamed {
+            cx.emit(MeetingEvent::SpeakerRenamed {
+                doc_id: doc_id.to_string(),
+                from,
+                to,
+                merge: Some(merge),
+            });
+        }
+        Some(MergeUndo {
+            lines: before
+                .into_iter()
+                .map(|utterance| LogLine::Upsert { utterance })
+                .collect(),
+            choices,
+            merge,
+        })
+    }
+
+    pub fn undo_merge(&mut self, doc_id: &str, undo: MergeUndo, cx: &mut Context<Self>) {
+        for line in undo.lines {
+            self.edit_transcript(doc_id, line, cx);
+        }
+        for choice in undo.choices.into_iter().rev() {
+            self.undo_speaker_choice(doc_id, choice, cx);
+        }
+        self.notes_follow_left_out(doc_id, cx);
+        cx.emit(MeetingEvent::MergeUndone {
+            doc_id: doc_id.to_string(),
+            merge: undo.merge,
+        });
     }
 
     /// Applies a change to the meeting's latest transcript and keeps the line
@@ -6177,6 +6543,7 @@ impl Meetings {
             doc_id: doc_id.to_string(),
             from: undo.to,
             to: undo.from,
+            merge: None,
         });
     }
 
@@ -6471,6 +6838,7 @@ impl Meetings {
                 doc_id: doc_id.to_string(),
                 from,
                 to,
+                merge: None,
             });
         }
     }
@@ -7269,7 +7637,7 @@ impl Meetings {
         options: GenerateOptions,
         cx: &mut Context<Self>,
     ) -> Task<Result<(), NotesError>> {
-        self.generate_notes_for(RepairAccess::manual(), doc_id, options, cx)
+        self.generate_notes_for(RepairAccess::manual(), doc_id, options, None, cx)
     }
 
     fn self_name(meta: &DocMeta) -> Option<String> {
@@ -7281,13 +7649,20 @@ impl Meetings {
         access: Option<cloud::RepairAccess>,
         doc_id: &str,
         options: GenerateOptions,
+        auto_share: Option<share::AutoShare>,
         cx: &mut Context<Self>,
     ) -> Task<Result<(), NotesError>> {
         if self.notes.get(doc_id).is_some_and(|s| s.running) {
             return Task::ready(Err(NotesError::Busy));
         }
-        let prepared = self.prepare_notes(doc_id, &options);
-        let (body, title_requested, template_id, left_out) = match prepared {
+        let prepared = self.prepare_notes(doc_id, &options, auto_share);
+        let PreparedNotes {
+            body,
+            title_requested,
+            template_id,
+            left_out,
+            auto_share,
+        } = match prepared {
             Ok(prepared) => prepared,
             Err(error) => {
                 self.notes.insert(
@@ -7374,7 +7749,11 @@ impl Meetings {
                 }
             };
             this.update(cx, |this, cx| {
-                this.finish_notes(&doc, result, title_requested, template_id, left_out, cx)
+                this.finish_notes(&doc, result, title_requested, template_id, left_out, cx)?;
+                if let Some(share) = auto_share {
+                    share.publish(this, doc, cx);
+                }
+                Ok(())
             })
             .unwrap_or(Err(NotesError::Failed("the app is closing".into())))
         })
@@ -7407,7 +7786,8 @@ impl Meetings {
         &mut self,
         doc_id: &str,
         options: &GenerateOptions,
-    ) -> Result<(serde_json::Value, bool, String, String), NotesError> {
+        auto_share: Option<share::AutoShare>,
+    ) -> Result<PreparedNotes, NotesError> {
         let auth = crate::store::auth_snapshot();
         if !auth.signed_in() {
             return Err(NotesError::NotSignedIn);
@@ -7425,13 +7805,24 @@ impl Meetings {
             .transcript(doc_id)
             .map(Cow::into_owned)
             .unwrap_or_default();
-        let user_notes = library
-            .read_notes(doc_id)
-            .ok()
-            .flatten()
-            .and_then(|json| cap_notes::Document::from_json(&json).ok())
-            .map(|d| d.to_markdown())
-            .unwrap_or_default();
+        let auto_share = auto_share.filter(|_| {
+            share::ShareState::of(&meta).may_share_by_itself()
+                && transcript
+                    .turns()
+                    .iter()
+                    .any(|turn| !transcript.turn_left_out(turn) && !turn.text.trim().is_empty())
+        });
+        let user_notes = if auto_share.is_some() {
+            String::new()
+        } else {
+            library
+                .read_notes(doc_id)
+                .ok()
+                .flatten()
+                .and_then(|json| cap_notes::Document::from_json(&json).ok())
+                .map(|d| d.to_markdown())
+                .unwrap_or_default()
+        };
         let templates = self.templates();
         let template_id = options
             .template_id
@@ -7471,7 +7862,13 @@ impl Meetings {
             time_zone: iana_time_zone::get_timezone().ok(),
             self_name: self_name.as_deref(),
         })?;
-        Ok((body.body, body.title_requested, template.id, left_out))
+        Ok(PreparedNotes {
+            body: body.body,
+            title_requested: body.title_requested,
+            template_id: template.id,
+            left_out,
+            auto_share,
+        })
     }
 
     fn notes_waiting(
@@ -7539,7 +7936,7 @@ impl Meetings {
             library
                 .write_enhanced(doc_id, &document.to_json())
                 .map_err(|e| NotesError::Failed(e.to_string()))?;
-            let _lock = lock_meta();
+            let lock = lock_meta();
             let mut meta = library.load(doc_id).map_err(|_| NotesError::NotFound)?;
             if let Some(meeting) = meta.meeting.as_mut() {
                 meeting.has_enhanced = true;
@@ -7559,6 +7956,14 @@ impl Meetings {
             library
                 .save(&meta)
                 .map_err(|e| NotesError::Failed(e.to_string()))?;
+            drop(lock);
+            let recording = self.recording.as_ref().is_some_and(|r| r.doc_id == doc_id)
+                || self
+                    .finishing
+                    .iter()
+                    .any(|f| !f.repair && f.doc_id == doc_id);
+            self.webhooks
+                .summary_ready(&library, doc_id, document, left_out, recording);
             Ok(())
         });
         if outcome.is_ok() {

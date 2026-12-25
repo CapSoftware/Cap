@@ -146,6 +146,7 @@ pub(super) async fn open(
     source: &LinuxCaptureSource,
     cursor_mode: CursorMode,
     display: Option<&DisplayId>,
+    gate: Option<&crate::RecordingStartGate>,
 ) -> anyhow::Result<WaylandPortalCapture> {
     let grants = match source {
         LinuxCaptureSource::Window { .. } => None,
@@ -164,6 +165,7 @@ pub(super) async fn open(
         selected.as_deref(),
         &outputs,
         grants.as_deref(),
+        gate,
     )
     .await
 }
@@ -220,6 +222,7 @@ pub(super) async fn restore_only_with(
         cursor_mode,
         Some(&token),
         PersistMode::ExplicitlyRevoked,
+        None,
     )
     .boxed();
     match tokio::time::timeout(wait, request).await {
@@ -331,6 +334,7 @@ pub(super) async fn open_wayland_portal_with(
     selected: Option<&str>,
     outputs: &[(Option<String>, LogicalBounds)],
     grants: Option<&Path>,
+    gate: Option<&crate::RecordingStartGate>,
 ) -> anyhow::Result<WaylandPortalCapture> {
     let persist_mode = if grants.is_some() {
         PersistMode::ExplicitlyRevoked
@@ -341,7 +345,7 @@ pub(super) async fn open_wayland_portal_with(
         && let key = display_key(selected, cursor_mode)
         && let Some(token) = load(grants, &key)
     {
-        match request_wayland_portal(proxy, source, cursor_mode, Some(&token), persist_mode)
+        match request_wayland_portal(proxy, source, cursor_mode, Some(&token), persist_mode, gate)
             .boxed()
             .await
         {
@@ -376,9 +380,10 @@ pub(super) async fn open_wayland_portal_with(
             }
         }
     }
-    let (capture, next) = request_wayland_portal(proxy, source, cursor_mode, None, persist_mode)
-        .boxed()
-        .await?;
+    let (capture, next) =
+        request_wayland_portal(proxy, source, cursor_mode, None, persist_mode, gate)
+            .boxed()
+            .await?;
     if let Some(grants) = grants
         && let Some(output) = wayland_stream_output(
             capture.stream.mapping_id(),

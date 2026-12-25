@@ -1859,6 +1859,16 @@ struct PendingImportDirectory {
     retain: bool,
 }
 
+/// A file a clip import stages, or the AppleDouble `._` sibling macOS keeps
+/// next to it on exFAT/FAT volumes.
+fn is_import_staging_file(name: &std::ffi::OsStr) -> bool {
+    let name = name.to_str().unwrap_or_default();
+    matches!(
+        name.strip_prefix("._").unwrap_or(name),
+        "display.mp4" | "display-source.mp4" | "audio.ogg"
+    )
+}
+
 impl Drop for PendingImportDirectory {
     fn drop(&mut self) {
         if self.retain {
@@ -1876,17 +1886,20 @@ impl Drop for PendingImportDirectory {
             return;
         };
         if entries.iter().any(|entry| {
-            !matches!(
-                entry.file_name().to_str(),
-                Some("display.mp4" | "display-source.mp4" | "audio.ogg")
-            ) || !entry.file_type().is_ok_and(|kind| kind.is_file())
+            !is_import_staging_file(&entry.file_name())
+                || !entry.file_type().is_ok_and(|kind| kind.is_file())
         }) {
             tracing::warn!(path = %self.path.display(), "retaining unexpected import staging contents");
             return;
         }
         for entry in entries {
-            if let Err(error) = std::fs::remove_file(entry.path()) {
-                tracing::warn!(%error, path = %entry.path().display(), "could not remove partial import");
+            match std::fs::remove_file(entry.path()) {
+                // Removing a file on exFAT/FAT also removes its AppleDouble sibling.
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => {
+                    tracing::warn!(%error, path = %entry.path().display(), "could not remove partial import");
+                }
+                Ok(()) => {}
             }
         }
         if let Err(error) = std::fs::remove_dir(&self.path) {
@@ -2266,6 +2279,9 @@ fn decode_thumbnail_frame_with_budget(
     let src_height = decoder.height();
     if src_width == 0 || src_height == 0 {
         return Err("Invalid video dimensions".to_string());
+    }
+    if decoder.format() == ffmpeg::format::Pixel::None {
+        return Err("Video has no known pixel format".to_string());
     }
 
     let scale = (THUMB_MAX_WIDTH as f32 / src_width as f32).min(1.0);
@@ -3773,6 +3789,31 @@ mod tests {
     use super::*;
     use gpui::{point, size};
 
+    #[test]
+    fn import_staging_with_apple_double_siblings_is_removed() {
+        let dir = tempfile::tempdir().unwrap();
+        let staging = dir.path().join("segment-1");
+        std::fs::create_dir(&staging).unwrap();
+        for name in ["display.mp4", "._display.mp4", "audio.ogg", "._audio.ogg"] {
+            std::fs::write(staging.join(name), b"partial").unwrap();
+        }
+        drop(PendingImportDirectory {
+            path: staging.clone(),
+            retain: false,
+        });
+        assert!(!staging.exists());
+
+        std::fs::create_dir(&staging).unwrap();
+        for name in ["display.mp4", "._notes.txt"] {
+            std::fs::write(staging.join(name), b"partial").unwrap();
+        }
+        drop(PendingImportDirectory {
+            path: staging.clone(),
+            retain: false,
+        });
+        assert!(staging.join("._notes.txt").exists());
+    }
+
     #[cfg(target_os = "linux")]
     mod rename_and_delete {
         use super::*;
@@ -3899,6 +3940,48 @@ mod tests {
         }
     }
 
+    /// Runs in a process of its own.
+    #[test]
+    fn a_clip_without_a_readable_picture_has_no_thumbnail() {
+        const CHILD: &str = "CAP_GPUI_TEST_CLIP_WITHOUT_PICTURES";
+        if std::env::var_os(CHILD).is_none() {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "editor_clips::tests::a_clip_without_a_readable_picture_has_no_thumbnail",
+                    "--nocapture",
+                ])
+                .env(CHILD, "1")
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}\n{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        }
+
+        let mut clip = include_bytes!("../tests/data/clip-thumbnail-gop.mp4").to_vec();
+        let (mut at, mut blanked) = (0, false);
+        while at + 8 <= clip.len() {
+            let size = u32::from_be_bytes(clip[at..at + 4].try_into().unwrap()) as usize;
+            assert!(size >= 8, "box size {size}");
+            if &clip[at + 4..at + 8] == b"mdat" {
+                clip[at + 8..at + size].fill(0);
+                blanked = true;
+            }
+            at += size;
+        }
+        assert!(blanked);
+        let fixture = ImportFixture::new(&clip);
+        assert_eq!(
+            decode_thumbnail_frame(&fixture.source, 0.0).err(),
+            Some("Video has no known pixel format".to_string())
+        );
+    }
+
     #[test]
     fn exhausted_decode_budget_does_not_return_partial_thumbnail() {
         let fixture =
@@ -3932,7 +4015,9 @@ mod tests {
 
     impl ImportFixture {
         fn new(source_bytes: &[u8]) -> Self {
-            let imports = crate::import::IMPORT_TEST_LOCK.lock().unwrap();
+            let imports = crate::import::IMPORT_TEST_LOCK
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             ffmpeg::init().unwrap();
             let root = std::env::temp_dir().join(format!(
                 "cap-editor-import-{}-{}",
@@ -4040,7 +4125,10 @@ mod tests {
 
     impl Drop for ImportFixture {
         fn drop(&mut self) {
-            std::fs::remove_dir_all(&self.root).unwrap();
+            // A cancelled decoder closes its file on its own thread a moment later, so on
+            // Windows the folder can still be in use here. Panicking would poison
+            // IMPORT_TEST_LOCK and fail every import test that runs after this one.
+            let _ = std::fs::remove_dir_all(&self.root);
         }
     }
 

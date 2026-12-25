@@ -12,7 +12,7 @@ use std::{
     collections::{HashSet, VecDeque},
     num::NonZeroUsize,
     sync::{
-        Arc, RwLock,
+        Arc, RwLock, Weak,
         atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
         mpsc as std_mpsc,
     },
@@ -69,15 +69,36 @@ fn clip_audio_changed(previous: &ProjectConfiguration, next: &ProjectConfigurati
             offsets.system_audio,
         )
     };
+    fn music_settings(
+        clip: &cap_project::AudioTrackSegment,
+    ) -> (&str, bool, f64, f64, f64, f32, f64, f64) {
+        (
+            &clip.path,
+            clip.enabled,
+            clip.start,
+            clip.end,
+            clip.trim_start,
+            clip.volume_db,
+            clip.fade_in,
+            clip.fade_out,
+        )
+    }
     match (&previous.timeline, &next.timeline) {
-        (Some(previous_timeline), Some(next_timeline)) => !previous_timeline
-            .segments
-            .iter()
-            .map(|segment| settings(previous, segment))
-            .eq(next_timeline
-                .segments
+        (Some(previous_timeline), Some(next_timeline)) => {
+            !previous_timeline
+                .audio_segments
                 .iter()
-                .map(|segment| settings(next, segment))),
+                .map(music_settings)
+                .eq(next_timeline.audio_segments.iter().map(music_settings))
+                || !previous_timeline
+                    .segments
+                    .iter()
+                    .map(|segment| settings(previous, segment))
+                    .eq(next_timeline
+                        .segments
+                        .iter()
+                        .map(|segment| settings(next, segment)))
+        }
         (None, None) => false,
         _ => true,
     }
@@ -104,6 +125,19 @@ impl BuiltAudio {
     fn rebuilt_from(&mut self, project: &ProjectConfiguration) {
         self.project = Arc::new(project.clone());
         self.sounds_stale = false;
+    }
+
+    fn poll_music(
+        &mut self,
+        rebuild: &mut BackgroundRebuild<u64, crate::audio::MusicTracks>,
+        start: impl FnOnce(&u64, std_mpsc::Sender<crate::audio::MusicTracks>),
+    ) -> Option<crate::audio::MusicTracks> {
+        let tracks = rebuild.poll(start)?;
+        if rebuild.is_pending() {
+            return None;
+        }
+        self.sounds_stale = true;
+        Some(tracks)
     }
 
     fn changed_by(&mut self, next: &Arc<ProjectConfiguration>) -> bool {
@@ -303,6 +337,10 @@ impl<K: PartialEq, T> BackgroundRebuild<K, T> {
         }
     }
 
+    fn is_pending(&self) -> bool {
+        self.wanted.is_some() || self.in_flight.is_some()
+    }
+
     /// Asks for `key`, replacing any key still waiting for its turn.
     fn request(&mut self, key: K) {
         if self
@@ -453,6 +491,36 @@ fn receive_prefetched_frame(
         // A completed decode can already be queued when the producer observes a seek.
         if frame.seek_generation == seek_generation {
             return Ok(frame);
+        }
+    }
+}
+
+fn make_room_for_slowdown(
+    receiver: &PrefetchReceiver,
+    buffer: &mut VecDeque<PrefetchedFrame>,
+    seek_generation: u64,
+    current: u32,
+    limit: usize,
+    largest_frame_bytes: &mut usize,
+) {
+    // The producer rewinds on slowdown. Keep one copy of each nearby frame and
+    // free the channel before sleeping so it can send the missing frames.
+    let mut queued = [false; MAX_PREFETCH_BUFFER_SIZE + 1];
+    let mut keep = |frame: &PrefetchedFrame| {
+        let Some(offset) = frame.frame_number.checked_sub(current) else {
+            return false;
+        };
+        let offset = offset as usize;
+        offset <= limit && !std::mem::replace(&mut queued[offset], true)
+    };
+    buffer.retain(&mut keep);
+    for _ in 0..PREFETCH_CHANNEL_SIZE {
+        let Ok(frame) = receive_prefetched_frame(receiver, seek_generation, Duration::ZERO) else {
+            break;
+        };
+        if keep(&frame) {
+            observe_prefetched_frame(&frame, largest_frame_bytes);
+            buffer.push_back(frame);
         }
     }
 }
@@ -802,8 +870,15 @@ impl Playback {
         resolution_base: XY<u32>,
         adoption: crate::PreparingPlaybackAdoption,
     ) -> Result<PlaybackHandle, PlaybackStartError> {
-        self.start_inner(fps, resolution_base, None, Some(adoption), true)
-            .await
+        self.start_inner(
+            fps,
+            resolution_base,
+            None,
+            Some(adoption),
+            true,
+            Weak::new(),
+        )
+        .await
     }
 
     pub async fn start_with_diagnostics(
@@ -812,7 +887,7 @@ impl Playback {
         resolution_base: XY<u32>,
         resource: Option<u64>,
     ) -> Result<PlaybackHandle, PlaybackStartError> {
-        self.start_inner(fps, resolution_base, resource, None, true)
+        self.start_inner(fps, resolution_base, resource, None, true, Weak::new())
             .await
     }
 
@@ -823,6 +898,7 @@ impl Playback {
         resource: Option<u64>,
         adopted: Option<crate::PreparingPlaybackAdoption>,
         audio_enabled: bool,
+        editor: Weak<crate::EditorInstance>,
     ) -> Result<PlaybackHandle, PlaybackStartError> {
         let start_call = Instant::now();
         let mut diagnostic = Operation::start(
@@ -1450,6 +1526,15 @@ impl Playback {
             // Once playback runs, a cursor change is rebuilt off this thread
             // and swapped in when it is ready, so frames keep coming.
             let mut cursor_rebuild = BackgroundRebuild::new();
+            let mut music_rebuild = BackgroundRebuild::new();
+            let mut music_revision = 0u64;
+            let refresh_music = audio_enabled && editor.strong_count() > 0;
+            if refresh_music
+                && crate::music_track_ranges(&sounds_project)
+                    != crate::music_track_ranges(&cached_project)
+            {
+                music_rebuild.request(music_revision);
+            }
             let cursor_timeline_sources = || -> CursorTimelineSources {
                 self.segment_medias
                     .iter()
@@ -1618,8 +1703,8 @@ impl Playback {
             raise_playback_thread_priority();
 
             // Attach this playback's audio to the session's persistent output
-            // stream. Blocks until the live callback is consuming the source,
-            // so the clock below never runs ahead of audible audio.
+            // stream. The first callback queues the start of the clip. The
+            // video clock starts when that sample reaches the device.
             diagnostic.field(Field::number(
                 "warmup_ms",
                 warmup_start.elapsed().as_millis() as u64,
@@ -1627,31 +1712,34 @@ impl Playback {
             diagnostic.stage("initializing_audio_output");
             let audio_spawn_start = Instant::now();
             let _ = audio_playhead_tx.send(playback_start_frame as f64 / fps_f64);
-            let mut audio_generation = if adopted.is_some() {
+            let audio_start = if adopted.is_some() {
                 None
             } else if !has_playback_audio(&audio_segments, has_extra_audio) {
                 info!("No audio segments found, skipping audio playback.");
                 None
             } else {
-                self.audio_output.play(PlaySpec {
+                self.audio_output.play_timed(PlaySpec {
                     segments: audio_segments.clone(),
                     music: self.music.clone(),
                     input_sounds: input_sounds.clone(),
                     project: self.project.borrow().clone(),
                     duration_secs: duration,
                     start_playhead_secs: playback_start_frame as f64 / fps_f64,
-                    playhead_rx: audio_playhead_rx.clone(),
+                    playhead_rx: audio_playhead_tx.subscribe(),
                     preview_speed: self.preview_speed.clone(),
                 })
             };
+            let mut audio_generation = audio_start.map(|(generation, _)| generation);
             let mut has_audio = audio_generation.is_some();
+            let mut start = audio_start.map_or_else(Instant::now, |(_, at)| at);
+            let clock_delay = start.saturating_duration_since(start_call);
             if let Some(telemetry) = &self.telemetry {
                 telemetry.emit(PlaybackTelemetryEvent::AudioPipelineReady {
                     elapsed: audio_spawn_start.elapsed(),
                     has_audio,
                 });
                 telemetry.emit(PlaybackTelemetryEvent::ClockStarted {
-                    elapsed: start_call.elapsed(),
+                    elapsed: clock_delay,
                 });
             }
             diagnostic.field(Field::number(
@@ -1660,11 +1748,10 @@ impl Playback {
             ));
             diagnostic.field(Field::number(
                 "clock_start_ms",
-                start_call.elapsed().as_millis() as u64,
+                clock_delay.as_millis() as u64,
             ));
             diagnostic.field(Field::flag("audio_output_started", has_audio));
             diagnostic.stage("playing");
-            let mut start = Instant::now();
             let mut clock_anchor_frame = playback_start_frame;
 
             let mut transitioned_audio = None;
@@ -1712,7 +1799,7 @@ impl Playback {
                         project,
                         duration_secs: duration,
                         start_playhead_secs: frame_number as f64 / fps_f64,
-                        playhead_rx: audio_playhead_rx.clone(),
+                        playhead_rx: audio_playhead_tx.subscribe(),
                         preview_speed: self.preview_speed.clone(),
                     });
                     let started = runtime.block_on(async {
@@ -1726,10 +1813,10 @@ impl Playback {
                         break;
                     }
                     audio_generation = Some(ticket.generation());
+                    start = ticket.audible_at();
                     transitioned_audio = Some(ticket);
                     has_audio = true;
                     clock_anchor_frame = frame_number;
-                    start = Instant::now();
                 }
                 if let Some(adoption) = adopted {
                     let Some(snapshot) = adoption.snapshot() else {
@@ -1767,15 +1854,49 @@ impl Playback {
                     let _ = frame_request_tx.send((seek_generation, target));
                     let _ = playback_position_tx.send(target);
                     event_tx.send(PlaybackEvent::Frame(target)).ok();
-                    if has_audio && audio_playhead_tx.send(target as f64 / fps_f64).is_err() {
-                        break 'playback;
+                    if let Some(generation) = audio_generation {
+                        let target_secs = target as f64 / fps_f64;
+                        let Some(audible_at) = runtime.block_on(wait_for_audio(
+                            &mut stop_rx,
+                            &seek_rx,
+                            self.audio_output.seek(generation, target_secs),
+                        )) else {
+                            continue 'playback;
+                        };
+                        if let Some(at) = audible_at {
+                            start = at;
+                        } else {
+                            start = Instant::now();
+                            if audio_playhead_tx.send(target_secs).is_err() {
+                                break 'playback;
+                            }
+                        }
                     }
                     continue;
+                }
+
+                if let Some(music) = built_audio.poll_music(&mut music_rebuild, |_, done| {
+                    if let Some(editor) = editor.upgrade() {
+                        let project = Arc::clone(&cached_project);
+                        runtime.spawn(async move {
+                            let tracks = editor.load_music_tracks_for((*project).clone()).await;
+                            let _ = done.send(tracks);
+                        });
+                    }
+                }) {
+                    self.music = music;
                 }
 
                 if self.project.has_changed().unwrap_or(false) || built_audio.sounds_stale {
                     let next_project = Arc::new(self.project.borrow_and_update().clone());
                     let audio_changed = built_audio.changed_by(&next_project);
+                    if refresh_music
+                        && crate::music_track_ranges(&cached_project)
+                            != crate::music_track_ranges(&next_project)
+                    {
+                        music_revision += 1;
+                        music_rebuild.request(music_revision);
+                    }
                     let cursor_changed = cursor_timeline_settings(&cached_project.cursor)
                         != cursor_timeline_settings(&next_project.cursor);
                     let zoom_changed = !ZoomTransformTimeline::project_inputs_match(
@@ -1810,7 +1931,7 @@ impl Playback {
                             // as turning key or click sounds on. The source is
                             // installed without waiting on the device, so the
                             // video never stalls; it joins at the playhead.
-                            let ticket = self.audio_output.prepare_playback(spec);
+                            let ticket = self.audio_output.join_playback(spec);
                             audio_generation = Some(ticket.generation());
                             transitioned_audio = Some(ticket);
                             has_audio = true;
@@ -1850,6 +1971,16 @@ impl Playback {
                     self.preview_speed.get()
                 };
                 if requested_speed != speed {
+                    if speed > PreviewSpeed::NORMAL && requested_speed == PreviewSpeed::NORMAL {
+                        make_room_for_slowdown(
+                            &prefetch_rx,
+                            &mut prefetch_buffer,
+                            seek_generation,
+                            frame_number,
+                            limit_now,
+                            &mut largest_prefetched_frame_bytes,
+                        );
+                    }
                     start += speed.wall_time(
                         frame_duration,
                         frame_number.saturating_sub(clock_anchor_frame),
@@ -1867,6 +1998,15 @@ impl Playback {
                 let next_deadline = start + frame_duration.mul_f64(frame_offset / speed.as_f64());
 
                 if adopted.is_none() {
+                    if start.saturating_duration_since(Instant::now()) > frame_duration
+                        && runtime
+                            .block_on(wait_for_audio(&mut stop_rx, &seek_rx, async {
+                                tokio::time::sleep_until(start.into()).await;
+                            }))
+                            .is_none()
+                    {
+                        continue 'playback;
+                    }
                     precision_sleep_sync(next_deadline);
                 }
 
@@ -2422,6 +2562,20 @@ impl Playback {
     }
 }
 
+async fn wait_for_audio<T>(
+    stop: &mut watch::Receiver<bool>,
+    seek: &watch::Receiver<(u64, u32)>,
+    ready: impl Future<Output = T>,
+) -> Option<T> {
+    let mut newer_seek = seek.clone();
+    tokio::select! {
+        biased;
+        _ = stop.changed() => None,
+        Ok(()) = newer_seek.changed() => None,
+        value = ready => Some(value),
+    }
+}
+
 struct AdoptedPlaybackGuard(Option<crate::PreparingPlaybackAdoption>);
 
 impl Drop for AdoptedPlaybackGuard {
@@ -2464,6 +2618,19 @@ impl PlaybackHandle {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn audio_wait_yields_to_stop_or_a_newer_seek_without_consuming_the_seek() {
+        let (stop_tx, mut stop) = watch::channel(false);
+        let (seek_tx, mut seek) = watch::channel((0, 0));
+        assert_eq!(wait_for_audio(&mut stop, &seek, async { 7 }).await, Some(7));
+        seek_tx.send((1, 700)).unwrap();
+        assert_eq!(wait_for_audio(&mut stop, &seek, async { 8 }).await, None);
+        assert!(seek.has_changed().unwrap());
+        assert_eq!(*seek.borrow_and_update(), (1, 700));
+        stop_tx.send(true).unwrap();
+        assert_eq!(wait_for_audio(&mut stop, &seek, async { 9 }).await, None);
+    }
 
     fn trailing_cursor() -> (cap_project::CursorEvents, ProjectConfiguration) {
         let cursor = cap_project::CursorEvents {
@@ -2563,35 +2730,37 @@ mod tests {
         };
 
         // Nothing asked for, nothing built.
-        assert_eq!(rebuild.poll(&start), None);
+        assert_eq!(rebuild.poll(start), None);
 
         // The first change starts building; asking never waits for it.
         rebuild.request(1);
-        assert_eq!(rebuild.poll(&start), None);
+        assert_eq!(rebuild.poll(start), None);
         // The drag moves on twice while that build runs: neither starts.
         rebuild.request(2);
         rebuild.request(3);
-        assert_eq!(rebuild.poll(&start), None);
+        assert_eq!(rebuild.poll(start), None);
         assert_eq!(*started.borrow(), [1]);
 
         // The first build lands and is handed over; only the newest value is
         // built next. The one in between never is.
         builds.borrow()[0].send("one").unwrap();
-        assert_eq!(rebuild.poll(&start), Some("one"));
+        assert_eq!(rebuild.poll(start), Some("one"));
+        assert!(rebuild.is_pending());
         assert_eq!(*started.borrow(), [1, 3]);
         // Asking again for the value being built queues nothing.
         rebuild.request(4);
         rebuild.request(3);
         builds.borrow()[1].send("three").unwrap();
-        assert_eq!(rebuild.poll(&start), Some("three"));
-        assert_eq!(rebuild.poll(&start), None);
+        assert_eq!(rebuild.poll(start), Some("three"));
+        assert!(!rebuild.is_pending());
+        assert_eq!(rebuild.poll(start), None);
 
         // A build that died is forgotten, and the next request starts.
         rebuild.request(5);
-        assert_eq!(rebuild.poll(&start), None);
+        assert_eq!(rebuild.poll(start), None);
         builds.borrow_mut().pop();
         rebuild.request(6);
-        assert_eq!(rebuild.poll(&start), None);
+        assert_eq!(rebuild.poll(start), None);
 
         assert_eq!(*started.borrow(), [1, 3, 5, 6]);
     }
@@ -2841,6 +3010,56 @@ mod tests {
     }
 
     #[test]
+    fn audio_edits_apply_while_music_loads_and_refresh_once_more_when_ready() {
+        let mut project = silent_input_project();
+        let mut built = BuiltAudio {
+            project: Arc::new(project.clone()),
+            sounds_stale: false,
+        };
+        let mut rebuild = BackgroundRebuild::new();
+        rebuild.request(1);
+        let mut pending = None;
+        assert!(
+            built
+                .poll_music(&mut rebuild, |_, done| pending = Some(done))
+                .is_none()
+        );
+        project.audio.mute = true;
+        assert!(built.changed_by(&Arc::new(project.clone())));
+        project.timeline.as_mut().unwrap().segments[0].volume = Some(0.5);
+        assert!(built.changed_by(&Arc::new(project.clone())));
+        project.timeline.as_mut().unwrap().segments[0].end = 1.5;
+        let live = Arc::new(project);
+        assert!(built.changed_by(&live));
+        assert!(!built.changed_by(&live));
+
+        pending.unwrap().send(Default::default()).unwrap();
+        assert!(
+            built
+                .poll_music(&mut rebuild, |_, _| unreachable!())
+                .is_some()
+        );
+        assert!(built.changed_by(&live));
+        assert!(!built.changed_by(&live));
+    }
+
+    #[test]
+    fn music_mix_edits_refresh_audio_without_changing_decode_ranges() {
+        let mut before = silent_input_project();
+        before.timeline.as_mut().unwrap().audio_segments.push(
+            serde_json::from_value(serde_json::json!({"path":"music", "start":0, "end":1}))
+                .unwrap(),
+        );
+        let mut after = before.clone();
+        after.timeline.as_mut().unwrap().audio_segments[0].volume_db = -6.;
+        assert_eq!(
+            crate::music_track_ranges(&before),
+            crate::music_track_ranges(&after)
+        );
+        assert!(clip_audio_changed(&before, &after));
+    }
+
+    #[test]
     fn an_edit_that_leaves_the_preparing_audio_builds_the_editor_audio_once() {
         let opened = Arc::new(silent_input_project());
         let mut keys = (*opened).clone();
@@ -2979,6 +3198,66 @@ mod tests {
             segment_index: 0,
             transition: None,
         }
+    }
+
+    #[test]
+    fn slowdown_releases_a_full_channel_and_keeps_nearby_frames_from_this_seek() {
+        let (sender, receiver) = prefetch_channel(PREFETCH_CHANNEL_SIZE);
+        let mut queued = (0..INITIAL_PREFETCH_BUFFER_SIZE)
+            .map(|i| prefetched_frame(2, 99 + 3 * i as u32))
+            .collect();
+        for (generation, frame) in [(1, 103), (2, 132), (2, 104), (2, 135)] {
+            assert!(sender.try_send(prefetched_frame(generation, frame)).is_ok());
+        }
+        let mut largest = 0;
+        make_room_for_slowdown(
+            &receiver,
+            &mut queued,
+            2,
+            102,
+            INITIAL_PREFETCH_BUFFER_SIZE,
+            &mut largest,
+        );
+        assert_eq!(
+            queued
+                .iter()
+                .map(|frame| frame.frame_number)
+                .collect::<Vec<_>>(),
+            [102, 105, 108, 111, 104]
+        );
+        assert_eq!(largest, prefetched_frame(2, 104).byte_len());
+        for frame in [103, 106, 107, 109] {
+            assert!(sender.try_send(prefetched_frame(2, frame)).is_ok());
+        }
+    }
+
+    #[test]
+    fn repeated_slowdowns_keep_one_copy_per_frame_in_the_new_window() {
+        let (sender, receiver) = prefetch_channel(PREFETCH_CHANNEL_SIZE);
+        let first = u32::MAX - MAX_PREFETCH_BUFFER_SIZE as u32;
+        let mut queued: VecDeque<_> = (first..=u32::MAX)
+            .chain([first, u32::MAX])
+            .map(|number| prefetched_frame(1, number))
+            .collect();
+        for number in [first, first + 1, first + 2, u32::MAX] {
+            assert!(sender.try_send(prefetched_frame(1, number)).is_ok());
+        }
+        let mut largest = 0;
+        make_room_for_slowdown(
+            &receiver,
+            &mut queued,
+            1,
+            first,
+            MAX_PREFETCH_BUFFER_SIZE,
+            &mut largest,
+        );
+        assert!(
+            queued
+                .iter()
+                .map(|frame| frame.frame_number)
+                .eq(first..=u32::MAX)
+        );
+        assert!(receiver.frames.try_recv().is_err());
     }
 
     #[test]

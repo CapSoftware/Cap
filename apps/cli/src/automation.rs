@@ -650,7 +650,19 @@ pub async fn run_upload_completed(project_path: &Path, link: &str, id: &str) {
 
 /// `cap automations list` — print the automation rules shared with Cap Desktop.
 pub fn list(format: crate::OutputFormat) -> Result<(), String> {
-    let store = load_store().unwrap_or_default();
+    let mut store = load_store().unwrap_or_default();
+    for rule in store
+        .rules
+        .iter_mut()
+        .filter(|rule| rule.trigger.is_meeting())
+    {
+        for action in &mut rule.actions {
+            if let cap_automation::Action::Webhook { url, headers, .. } = action {
+                url.clear();
+                headers.clear();
+            }
+        }
+    }
 
     match format {
         crate::OutputFormat::Json => crate::write_json(&store),

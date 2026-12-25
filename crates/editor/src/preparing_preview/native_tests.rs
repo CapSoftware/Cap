@@ -2000,6 +2000,19 @@ async fn hover_analysis_never_starts_until_hover_anchors_are_turned_on() {
     std::fs::create_dir(&root).unwrap();
     let display = root.join("display.mp4");
     finalize_track(&fixture.metadata.project_path, &fixture.display, &display);
+    let imported = root.join("imported");
+    std::fs::create_dir(&imported).unwrap();
+    std::fs::copy(&display, imported.join("display.mp4")).unwrap();
+    std::fs::write(
+        root.join("cursor.json"),
+        serde_json::to_vec(fixture.cursor.as_ref()).unwrap(),
+    )
+    .unwrap();
+    std::fs::copy(
+        fixture.reference_metadata.project_path.join("cursor.png"),
+        root.join("cursor.png"),
+    )
+    .unwrap();
     let mut metadata = fixture.metadata.clone();
     metadata.project_path = root.clone();
     let cap_project::RecordingMetaInner::Studio(studio) = &mut metadata.inner else {
@@ -2011,16 +2024,30 @@ async fn hover_analysis_never_starts_until_hover_anchors_are_turned_on() {
     inner.segments[0].display.path = "display.mp4".into();
     inner.segments[0].camera = None;
     inner.segments[0].mic = None;
+    let mut import = inner.segments[0].clone();
+    import.display.path = "imported/display.mp4".into();
+    import.cursor = None;
+    inner.segments[0].cursor = Some("cursor.json".into());
+    inner.segments.insert(0, import);
     inner.status = Some(cap_project::StudioRecordingStatus::Complete);
     metadata.save_for_project().unwrap();
     let cache = root.join("cursor-hover.json");
-    let opened = || {
+    let opened = |path: &PathBuf| {
         crate::hover_analysis::OPENED_FOR_TEST
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .contains(&display)
+            .contains(path)
     };
     let mut project = fixture.project.clone();
+    let segments = &mut project.timeline.as_mut().unwrap().segments;
+    segments.push(cap_project::TimelineSegment {
+        recording_clip: 1,
+        ..segments[0].clone()
+    });
+    project.clips.push(ClipConfiguration {
+        index: 1,
+        ..project.clips[0].clone()
+    });
     project.cursor.interaction_anchors = true;
     project.cursor.hover_anchors = false;
     project.camera.hide = true;
@@ -2045,7 +2072,7 @@ async fn hover_analysis_never_starts_until_hover_anchors_are_turned_on() {
     // Well past the idle second after which an opted-in project would start.
     tokio::time::sleep(Duration::from_millis(1500)).await;
     assert!(!editor.hover_analysis_started());
-    assert!(!opened());
+    assert!(!opened(&display));
     assert!(!cache.exists());
 
     editor
@@ -2064,7 +2091,9 @@ async fn hover_analysis_never_starts_until_hover_anchors_are_turned_on() {
     .await
     .expect("hover analysis never saved its result");
     assert!(editor.hover_analysis_started());
-    assert!(opened());
+    assert!(opened(&display));
+    assert!(!opened(&imported.join("display.mp4")));
+    assert!(!imported.join("cursor-hover.json").exists());
     editor.dispose().await;
 }
 

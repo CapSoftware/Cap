@@ -177,7 +177,8 @@ impl InstantWarning {
             return Ok(true);
         }
         if let Some(project) = Self::project(content)
-            && self.marker_in(project)?
+            && (self.marker_in(project)?
+                || crate::recovery::recovered_output_omits(project, self.medium)?)
         {
             return Ok(true);
         }
@@ -185,7 +186,8 @@ impl InstantWarning {
             && let Ok(path) = content.canonicalize()
             && let Some(project) = Self::project(&path)
         {
-            return self.marker_in(project);
+            return Ok(self.marker_in(project)?
+                || crate::recovery::recovered_output_omits(project, self.medium)?);
         }
         Ok(false)
     }

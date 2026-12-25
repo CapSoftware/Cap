@@ -1,4 +1,5 @@
 import { mcpIssuer } from "@/lib/mcp-auth";
+import { MCP_SCOPES } from "@/lib/mcp-scopes";
 
 export const runtime = "nodejs";
 
@@ -16,7 +17,8 @@ export function GET() {
 			code_challenge_methods_supported: ["S256"],
 			token_endpoint_auth_methods_supported: ["none"],
 			revocation_endpoint_auth_methods_supported: ["none"],
-			scopes_supported: ["caps:read"],
+			scopes_supported: MCP_SCOPES,
+			client_id_metadata_document_supported: true,
 			authorization_response_iss_parameter_supported: true,
 		},
 		{ headers: { "Cache-Control": "public, max-age=300" } },

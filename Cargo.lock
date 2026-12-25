@@ -1080,7 +1080,7 @@ dependencies = [
 
 [[package]]
 name = "cap"
-version = "0.7.0"
+version = "0.7.1"
 dependencies = [
  "base64 0.22.1",
  "cap-automation",
@@ -1465,6 +1465,7 @@ dependencies = [
  "libc",
  "mp4",
  "rgb",
+ "same-file",
  "serde",
  "serde_json",
  "specta",
@@ -1473,7 +1474,9 @@ dependencies = [
  "tokio",
  "tracing",
  "tracing-subscriber",
+ "windows-sys 0.59.0",
  "workspace-hack",
+ "xattr",
 ]
 
 [[package]]

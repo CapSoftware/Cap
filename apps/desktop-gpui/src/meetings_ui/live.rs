@@ -181,11 +181,13 @@ impl Live {
                 let name = name.clone();
                 cx.defer(move |cx| crate::meetings_ui::documents::mic_not_switched(&name, cx));
             }
-            MeetingEvent::NotesProgress { .. }
+            MeetingEvent::CapabilitiesChanged
+            | MeetingEvent::NotesProgress { .. }
             | MeetingEvent::LibraryChanged
             | MeetingEvent::TranscriptChanged { .. }
             | MeetingEvent::AskProgress { .. }
-            | MeetingEvent::SpeakerRenamed { .. } => {}
+            | MeetingEvent::SpeakerRenamed { .. }
+            | MeetingEvent::MergeUndone { .. } => {}
         }
     }
 

@@ -30,9 +30,6 @@ pub struct EditorButton {
     label: Option<SharedString>,
     left_icon: Option<SharedString>,
     right_icon: Option<SharedString>,
-    /// `rightIconEnd` -- pushes the right icon to `ml-auto` and the row to
-    /// `justify-between`, which is how the select-style triggers park their
-    /// chevron.
     right_icon_end: bool,
     icon_size: Pixels,
     right_icon_size: Pixels,
@@ -238,6 +235,7 @@ impl RenderOnce for EditorButton {
 
         div()
             .id(id)
+            .debug_selector(|| group.to_string())
             .group(group.clone())
             .tab_index(0)
             .flex()
@@ -291,8 +289,8 @@ impl RenderOnce for EditorButton {
                 svg()
                     .path(icon)
                     .size(right_icon_size)
+                    .debug_selector(|| format!("{group}-right-icon"))
                     .flex_shrink_0()
-                    .when(right_icon_end, |this| this.ml_auto())
                     .text_color(if disabled { disabled_text } else { chevron })
             }))
             .when_some(tooltip, |this, (theme, label)| {
@@ -303,5 +301,56 @@ impl RenderOnce for EditorButton {
                 this.on_click(move |event, window, cx| handler(event, window, cx))
             })
             .when_some(on_open.filter(|_| !disabled), crate::ui::Menu::trigger)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::{Context, Render, VisualTestContext, size};
+    use std::{cell::Cell, rc::Rc};
+
+    struct ZoomButton {
+        label: &'static str,
+        theme: Theme,
+        clicked: Rc<Cell<bool>>,
+    }
+
+    impl Render for ZoomButton {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let clicked = self.clicked.clone();
+            div().flex().p(px(12.)).child(
+                EditorButton::plain(&self.theme, "zoom")
+                    .label(self.label)
+                    .right_icon("icons/chevron-down.svg")
+                    .right_icon_end(true)
+                    .width(px(72.))
+                    .on_click(move |_, _, _| clicked.set(true)),
+            )
+        }
+    }
+
+    #[gpui::test]
+    fn zoom_chevron_stays_clickable(cx: &mut gpui::TestAppContext) {
+        for theme in [Theme::light(), Theme::dark()] {
+            for label in ["5%", "24%", "100%", "400%"] {
+                let clicked = Rc::new(Cell::new(false));
+                let window = cx.open_window(size(px(240.), px(70.)), |_, _| ZoomButton {
+                    label,
+                    theme,
+                    clicked: clicked.clone(),
+                });
+                cx.run_until_parked();
+                let mut visual = VisualTestContext::from_window(window.into(), cx);
+                let button = visual.debug_bounds("eb-zoom").unwrap();
+                let icon = visual.debug_bounds("eb-zoom-right-icon").unwrap();
+                assert!(
+                    icon.left() >= button.left() && icon.right() <= button.right(),
+                    "{label}"
+                );
+                visual.simulate_click(icon.center(), Default::default());
+                assert!(clicked.get(), "{label}");
+            }
+        }
     }
 }

@@ -1,6 +1,7 @@
 use super::{
     LinuxCaptureSource, WaylandPortalCapture, portal_cursor_mode,
     portal_grants::{self, open_wayland_portal_with, wayland_stream_output},
+    wait_for_share_transition,
 };
 use crate::output_pipeline::PipelineBuildScope;
 use ashpd::desktop::screencast::CursorMode;
@@ -24,9 +25,35 @@ use std::{
 const CHILD_CASE: &str = "CAP_TEST_PRIVATE_SCREENCAST_PORTAL";
 const CURSOR_CASE: &str = "CAP_TEST_PRIVATE_SCREENCAST_CURSOR_RESTORE";
 
+#[test]
+fn wait_for_share_transition_only_on_affected_desktop_captures() {
+    let window = LinuxCaptureSource::Window {
+        id: "0".parse().unwrap(),
+    };
+    for desktop in ["Hyprland", "session:Hyprland", "hyprland:other"] {
+        for source in [LinuxCaptureSource::Area, LinuxCaptureSource::Display] {
+            assert!(wait_for_share_transition(&source, Some(desktop)));
+        }
+        assert!(!wait_for_share_transition(&window, Some(desktop)));
+    }
+    for desktop in [
+        None,
+        Some("KDE"),
+        Some("GNOME"),
+        Some("niri"),
+        Some("not-Hyprland"),
+    ] {
+        assert!(!wait_for_share_transition(
+            &LinuxCaptureSource::Display,
+            desktop
+        ));
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Behavior {
     Capture,
+    CancelSelection,
     PendingStart,
     RemoteUnavailable,
     CloseRejected,
@@ -39,6 +66,23 @@ enum Behavior {
     CancelToken,
     /// Offers the cursor as metadata (cursor modes hidden, embedded, metadata).
     CursorMetadata,
+}
+
+struct PendingRequest {
+    session_closes: Arc<AtomicUsize>,
+}
+
+static REQUEST_CLOSED_FIRST: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+#[zbus::interface(name = "org.freedesktop.portal.Request", crate = "ashpd::zbus")]
+impl PendingRequest {
+    fn close(&self) {
+        REQUEST_CLOSED_FIRST.store(
+            self.session_closes.load(Ordering::SeqCst) == 0,
+            Ordering::SeqCst,
+        );
+    }
 }
 
 struct PortalSession {
@@ -186,10 +230,11 @@ impl Portal {
             self.cursor_mode
                 .store(mode.downcast_ref::<u32>().unwrap(), Ordering::SeqCst);
         }
-        respond(
+        respond_with(
             connection,
             &header,
             options["handle_token"].downcast_ref::<&str>().unwrap(),
+            u32::from(self.behavior == Behavior::CancelSelection),
             HashMap::new(),
         )
         .await
@@ -202,11 +247,21 @@ impl Portal {
         #[zbus(connection)] connection: &Connection,
         #[zbus(header)] header: Header<'_>,
     ) -> zbus::fdo::Result<OwnedObjectPath> {
-        if self.behavior == Behavior::PendingStart {
-            self.started.notify_one();
-            self.closed.notified().await;
-        }
         let handle_token = options["handle_token"].downcast_ref::<&str>().unwrap();
+        if self.behavior == Behavior::PendingStart {
+            let path = request_path(&header, handle_token, "request");
+            connection
+                .object_server()
+                .at(
+                    path.clone(),
+                    PendingRequest {
+                        session_closes: self.closes.clone(),
+                    },
+                )
+                .await?;
+            self.started.notify_one();
+            return Ok(path);
+        }
         let (sent_token, persist_mode) = self.selects.lock().unwrap().last().cloned().unwrap();
         if sent_token.is_some() {
             let code = match self.behavior {
@@ -278,6 +333,7 @@ impl Portal {
 
 async fn probe(case: &str) -> anyhow::Result<()> {
     let behavior = match case {
+        "cancel-selection" => Behavior::CancelSelection,
         "cancel-start" => Behavior::PendingStart,
         "fd-error" => Behavior::RemoteUnavailable,
         "close-error" => Behavior::CloseRejected,
@@ -319,6 +375,8 @@ async fn probe(case: &str) -> anyhow::Result<()> {
         // a measured desktop, and keeps the cursor drawn in elsewhere.
         let metadata = case == "cursor-metadata";
         let scope = PipelineBuildScope::new_lifetime();
+        let gate = crate::RecordingStartGate::new();
+        assert!(!gate.share_granted());
         let mode = portal_cursor_mode(proxy, true, true).await;
         let capture = scope
             .run(open_wayland_portal_with(
@@ -328,8 +386,11 @@ async fn probe(case: &str) -> anyhow::Result<()> {
                 None,
                 &[],
                 None,
+                Some(&gate),
             ))
             .await?;
+        assert!(gate.share_granted());
+        assert!(!gate.is_armed());
         assert_eq!(capture.cursor_metadata, metadata);
         assert_eq!(
             cursor_mode.load(Ordering::SeqCst),
@@ -346,6 +407,7 @@ async fn probe(case: &str) -> anyhow::Result<()> {
                 None,
                 &[],
                 None,
+                None,
             ))
             .await?;
         assert!(!capture.cursor_metadata);
@@ -358,7 +420,7 @@ async fn probe(case: &str) -> anyhow::Result<()> {
         let scope = PipelineBuildScope::new_lifetime();
         scope.run(async {
             tokio::select! {
-                result = open_wayland_portal_with(proxy, &LinuxCaptureSource::Display, CursorMode::Hidden, None, &[], None) => panic!("unexpected finished start: {:?}", result.err()),
+                result = open_wayland_portal_with(proxy, &LinuxCaptureSource::Display, CursorMode::Hidden, None, &[], None, None) => panic!("unexpected finished start: {:?}", result.err()),
                 _ = started.notified() => {}
             }
         }).await;
@@ -369,9 +431,10 @@ async fn probe(case: &str) -> anyhow::Result<()> {
             "cancelled startup must close its acquired session"
         );
         assert_eq!(closes.load(Ordering::SeqCst), 1);
+        assert!(REQUEST_CLOSED_FIRST.load(Ordering::SeqCst));
         return Ok(());
     }
-    if case == "fd-error" {
+    if matches!(case, "fd-error" | "cancel-selection") {
         let scope = PipelineBuildScope::new_lifetime();
         let result = scope
             .run(open_wayland_portal_with(
@@ -381,9 +444,13 @@ async fn probe(case: &str) -> anyhow::Result<()> {
                 None,
                 &[],
                 None,
+                None,
             ))
             .await;
-        assert!(result.is_err());
+        let error = result
+            .err()
+            .expect("the portal should have refused the request");
+        assert_eq!(portal_grants::cancelled(&error), case == "cancel-selection");
         scope.cancel_and_join().await.map_err(anyhow::Error::msg)?;
         assert_eq!(
             live.load(Ordering::SeqCst),
@@ -408,6 +475,7 @@ async fn probe(case: &str) -> anyhow::Result<()> {
                 CursorMode::Hidden,
                 None,
                 &[],
+                None,
                 None,
             )),
         )
@@ -498,6 +566,7 @@ fn portal_sessions_end_with_capture() {
     for case in [
         "repeat-stop",
         "committed-stop",
+        "cancel-selection",
         "cancel-start",
         "fd-error",
         "close-error",
@@ -604,6 +673,7 @@ async fn grant_probe(case: &str) -> anyhow::Result<()> {
                         selected,
                         &outputs,
                         Some(&grants),
+                        None,
                     ))
                     .await;
                 let failed = result.as_ref().err().map(|error| format!("{error:#}"));
@@ -842,6 +912,7 @@ async fn grant_probe(case: &str) -> anyhow::Result<()> {
                     None,
                     &[],
                     None,
+                    None,
                 ))
                 .await;
             assert!(result.is_ok());
@@ -997,6 +1068,7 @@ async fn cursor_restore_probe(case: &str) -> anyhow::Result<()> {
             None,
             &outputs,
             Some(&grants),
+            None,
         )
         .await?;
         let kept = portal_grants::kept_with(&capture, CursorMode::Embedded, &outputs, &grants);

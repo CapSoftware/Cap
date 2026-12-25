@@ -306,7 +306,7 @@ impl EditorWindow {
         self.seek_to_time(reveal, cx);
         self.note_edit("canvas-overlay", Some(kind));
         if kind == TrackKind::Text {
-            self.switch_panel_tab(crate::editor_side_panel::PanelTab::Style, window, cx);
+            self.reveal_style_panel(window, cx);
             let key = FieldKey::TextContent(index);
             self.ensure_field(key, window, cx);
             self.sync_visible_fields(&[key], window, cx);
