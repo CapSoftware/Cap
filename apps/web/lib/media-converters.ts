@@ -1,5 +1,10 @@
-import type { ConversionVideoOptions, InputVideoTrack } from "mediabunny";
+import type {
+	ConversionOptions,
+	ConversionVideoOptions,
+	InputVideoTrack,
+} from "mediabunny";
 import { createAvcOptions } from "./avc-encoder";
+import { initVideoConversion } from "./last-picture";
 import { checkMp4, createMp4Output } from "./mp4-output";
 import { getMp4Trim } from "./mp4-presentation";
 import { applyPlaybackColor } from "./playback-color";
@@ -197,7 +202,8 @@ async function convertMp4(
 
 	try {
 		signal.throwIfAborted();
-		const trim = await getMp4Trim(file, input, signal);
+		const visibleEnds = new Map<number, number>();
+		const trim = await getMp4Trim(file, input, signal, visibleEnds);
 		signal.throwIfAborted();
 		if (trim && target !== "webm") {
 			const track = await input.getPrimaryVideoTrack();
@@ -206,7 +212,8 @@ async function convertMp4(
 		const start = trim ? 0 : Math.min(await input.getFirstTimestamp(), 0);
 		signal.throwIfAborted();
 		const range = trim ?? { start };
-		conversion = await mediabunny.Conversion.init({
+		const videoEnds = new Map<number, number>();
+		const options: ConversionOptions = {
 			input,
 			output,
 			trim: range,
@@ -254,7 +261,10 @@ async function convertMp4(
 							audio: { forceTranscode: true },
 						}),
 			showWarnings: false,
-		});
+		};
+		conversion = await (target === "webm"
+			? mediabunny.Conversion.init(options)
+			: initVideoConversion(options, videoEnds, visibleEnds));
 		if (signal.aborted) {
 			cancel();
 			signal.throwIfAborted();
@@ -297,7 +307,7 @@ async function convertMp4(
 
 		if (stream) {
 			const mp4 = stream.finish();
-			await checkMp4(input, mp4, range, signal);
+			await checkMp4(input, mp4, { ...range, videoEnds }, signal);
 			signal.throwIfAborted();
 			return mp4;
 		}

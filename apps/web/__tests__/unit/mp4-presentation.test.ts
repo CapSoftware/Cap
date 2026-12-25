@@ -199,6 +199,24 @@ describe("MP4 presentation", () => {
 		},
 	);
 
+	it.each([1.99999, 2, 2.00001])(
+		"passes the visible end for a packet at %s",
+		async (time) => {
+			const ends = new Map<number, number>();
+			const video = track(7, 0, time, "video", 0);
+			await getMp4Trim(
+				new Blob([new Uint8Array(movie([2000, 0]))]),
+				{
+					getFormat: async () => ({ mimeType: "video/mp4" }),
+					getTracks: async () => [video],
+				},
+				undefined,
+				ends,
+			);
+			expect(ends.get(7)).toBe(2);
+		},
+	);
+
 	it.each([2, 2.0016])(
 		"ignores an empty last picture at %s within movie clock rounding",
 		async (timestamp) => {
