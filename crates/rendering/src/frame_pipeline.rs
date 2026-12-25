@@ -2083,7 +2083,8 @@ impl RecycledReadbackFrames {
 
 pub struct PipelinedGpuReadback {
     gl: GlContextLock,
-    buffers: [Arc<wgpu::Buffer>; 3],
+    // The current submission overlaps only the previous readback.
+    buffers: [Arc<wgpu::Buffer>; 2],
     recycled_frames: RecycledReadbackFrames,
     buffer_size: u64,
     current_index: usize,
@@ -2110,7 +2111,7 @@ impl PipelinedGpuReadback {
 
         Self {
             gl,
-            buffers: [make_buffer(), make_buffer(), make_buffer()],
+            buffers: [make_buffer(), make_buffer()],
             recycled_frames: RecycledReadbackFrames::default(),
             buffer_size: initial_size,
             current_index: 0,
@@ -2148,7 +2149,7 @@ impl PipelinedGpuReadback {
                 }))
             };
 
-            self.buffers = [make_buffer(), make_buffer(), make_buffer()];
+            self.buffers = [make_buffer(), make_buffer()];
             self.buffer_size = required_size;
             self.current_index = 0;
             self.needs_resize = false;
@@ -2170,7 +2171,7 @@ impl PipelinedGpuReadback {
                     }))
                 };
 
-                self.buffers = [make_buffer(), make_buffer(), make_buffer()];
+                self.buffers = [make_buffer(), make_buffer()];
                 self.buffer_size = required_size;
                 self.current_index = 0;
             }
@@ -2885,6 +2886,86 @@ mod readback_output_tests {
             active_readback_byte_len(2_048, 270, 3_594_240),
             Some(552_960)
         );
+    }
+
+    #[tokio::test]
+    async fn two_readback_slots_wrap_and_resize_without_losing_frames() {
+        let instance = crate::create_wgpu_instance_sync();
+        let Ok(adapter) = instance
+            .request_adapter(&wgpu::RequestAdapterOptions::default())
+            .await
+        else {
+            eprintln!("No graphics adapter available for readback slot test");
+            return;
+        };
+        let (device, queue) = adapter
+            .request_device(&wgpu::DeviceDescriptor::default())
+            .await
+            .expect("graphics device");
+        let mut readback = PipelinedGpuReadback::new(&device, 256);
+
+        for frame_number in 0..8 {
+            let previous = readback.take_pending();
+            let bytes = if frame_number < 3 { 256 } else { 512 };
+            readback.ensure_size(&device, bytes);
+            assert_eq!(
+                readback
+                    .buffers
+                    .iter()
+                    .map(|buffer| buffer.size())
+                    .sum::<u64>(),
+                bytes * 2
+            );
+            let buffer = readback.next_buffer();
+            assert!(
+                previous
+                    .as_ref()
+                    .is_none_or(|prev| !Arc::ptr_eq(&prev.buffer, &buffer))
+            );
+            queue.write_buffer(&buffer, 0, &vec![frame_number as u8; bytes as usize]);
+            let submission = queue.submit([]);
+            let (tx, rx) = oneshot::channel();
+            buffer
+                .slice(..)
+                .map_async(wgpu::MapMode::Read, move |result| {
+                    tx.send(result).expect("map receiver");
+                });
+            readback.pending = Some(PendingReadback {
+                gl: readback.gl,
+                readiness_phase: None,
+                rx,
+                submission,
+                mapped: true,
+                buffer,
+                padded_bytes_per_row: 256,
+                width: 64,
+                height: (bytes / 256) as u32,
+                frame_number,
+                frame_rate: 60,
+                export_deadlines: false,
+                recycle_readback_frames: false,
+            });
+            if let Some(previous) = previous {
+                let frame = previous
+                    .wait(&device, &mut Default::default())
+                    .await
+                    .unwrap();
+                assert_eq!(frame.frame_number, frame_number - 1);
+                let length = if frame.frame_number < 3 { 256 } else { 512 };
+                assert_eq!(
+                    frame.data.as_slice(),
+                    &vec![frame.frame_number as u8; length]
+                );
+            }
+        }
+        let frame = readback
+            .take_pending()
+            .unwrap()
+            .wait(&device, &mut Default::default())
+            .await
+            .unwrap();
+        assert_eq!(frame.frame_number, 7);
+        assert_eq!(frame.data.as_slice(), &[7; 512]);
     }
 
     #[test]
