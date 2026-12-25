@@ -82,6 +82,9 @@ beforeEach(async () => {
 			callback({ id: 99, ...properties });
 			tabOpened.resolve();
 		}),
+		get: vi.fn((tabId: number, callback: (tab: object) => void) =>
+			callback({ id: tabId, windowId: 1 }),
+		),
 		query: vi.fn((_query: object, callback: (tabs: object[]) => void) =>
 			callback([...openTabs]),
 		),
@@ -1088,6 +1091,69 @@ describe("upload progress broadcasts", () => {
 			{ type: "overlay-hide" },
 			expect.any(Function),
 		);
+	});
+
+	it("opens the share page when hiding overlays fails on the last broadcast", async () => {
+		await sendRecordingBroadcast(liveStatus);
+		stored["cap-extension-upload-progress-tab"] = 7;
+		sessionSet.mockImplementation((items: object, callback: () => void) => {
+			const runtime = chrome.runtime as { lastError?: { message: string } };
+			if (WEBCAM_PREVIEW_DISMISSED_KEY in items) {
+				runtime.lastError = { message: "Storage error" };
+			}
+			callback();
+			delete runtime.lastError;
+		});
+
+		await sendRecordingBroadcast({
+			phase: "completed",
+			videoId: "video" as VideoId,
+			shareUrl: "https://cap.so/s/done",
+		});
+
+		expect(tabsApi.update).toHaveBeenCalledExactlyOnceWith(
+			7,
+			expect.objectContaining({ url: "https://cap.so/s/done" }),
+			expect.any(Function),
+		);
+	});
+
+	it("hides a webcam preview that is still opening when the upload completes", async () => {
+		openTabs = [{ id: 1, url: "https://example.com/tab-1" }];
+		await sendRecordingBroadcast(liveStatus);
+		await sendRecordingBroadcast(uploadingStatus(1));
+		stored[AUTH_KEY] = { authApiKey: "fixture-key", userId: "user" };
+		stored[SETTINGS_KEY] = {
+			...defaultSettings,
+			webcam: { ...defaultSettings.webcam, enabled: true },
+		};
+		const typeOf = (message: unknown) => (message as { type?: string }).type;
+		offscreenPresent = true;
+		sendRuntimeMessage.mockImplementation((_message, reply) =>
+			reply({ ok: true, status: uploadingStatus(1) }),
+		);
+		const previewOpening = deferred<void>();
+		tabsApi.sendMessage.mockClear();
+		tabsApi.sendMessage.mockImplementation(
+			(_tabId: number, message: unknown, callback?: (r?: unknown) => void) => {
+				if (typeOf(message) === "overlay-settings") previewOpening.resolve();
+				else callback?.({ ok: true });
+			},
+		);
+
+		onActionClicked(openTabs[0] as chrome.tabs.Tab);
+		await previewOpening.promise;
+		expect(stored[WEBCAM_PREVIEW_DISMISSED_KEY]).toBe(false);
+		await sendRecordingBroadcast({
+			phase: "completed",
+			videoId: "video" as VideoId,
+			shareUrl: "https://cap.so/s/done",
+		});
+
+		expect(stored[WEBCAM_PREVIEW_DISMISSED_KEY]).toBe(true);
+		expect(
+			tabsApi.sendMessage.mock.calls.map(([, message]) => typeOf(message)),
+		).toContain("overlay-hide");
 	});
 
 	it("retries a failed camera disconnect on the next upload tick without re-broadcasting tabs", async () => {
