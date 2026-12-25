@@ -314,15 +314,12 @@ pub enum RestoreBlocker {
 
 const TOUCH_EPSILON: f64 = 1e-6;
 
-/// Clips with different settings stay two clips once the hole between them is
-/// filled. The second one takes over at `resume` if that lies in the hole.
 pub fn restore_hole(
     timeline: &mut TimelineConfiguration,
     recording_durations: &[f64],
     removed_takes: &[cap_project::TimelineSegment],
     hole: Range<f64>,
     must_cover: f64,
-    resume: f64,
 ) -> Result<(), RestoreBlocker> {
     let offsets = recording_offsets(recording_durations);
     let clip_bounds = |clip: u32| {
@@ -454,34 +451,26 @@ pub fn restore_hole(
     }
 
     if let (Some(left), Some(_)) = (left, right) {
-        let (a, b) = (
-            &next.segments[left.segment],
-            &next.segments[left.segment + 1],
-        );
-        let continuous = a.recording_clip == b.recording_clip
-            && (a.end - b.start).abs() < TOUCH_EPSILON
-            && a.timescale == b.timescale;
-        let same_settings = a.volume == b.volume
-            && a.voice_eq == b.voice_eq
-            && a.speed_audio_mode == b.speed_audio_mode
-            && a.hide_cursor == b.hide_cursor
-            && (b.name.is_none() || a.name == b.name);
-        if continuous && same_settings {
+        let mergeable = {
+            let (a, b) = (
+                &next.segments[left.segment],
+                &next.segments[left.segment + 1],
+            );
+            a.recording_clip == b.recording_clip
+                && (a.end - b.start).abs() < TOUCH_EPSILON
+                && a.timescale == b.timescale
+                && a.volume == b.volume
+                && a.voice_eq == b.voice_eq
+                && a.speed_audio_mode == b.speed_audio_mode
+                && a.hide_cursor == b.hide_cursor
+                && (b.name.is_none() || a.name == b.name)
+        };
+        if mergeable {
             editor_edits::merge_clip_segments(
                 &mut next,
                 left.segment,
                 editor_edits::ClipMergeDirection::Next,
             );
-        } else if continuous
-            && hole.contains(&resume)
-            // A longer clip can lengthen the transition after it, which would
-            // move every later clip away from its audio and overlays.
-            && next.effective_transition(left.segment + 2).is_none()
-        {
-            let (clip_start, _) = clip_bounds(left.recording_clip);
-            let boundary = resume - clip_start;
-            next.segments[left.segment].end = boundary;
-            next.segments[left.segment + 1].start = boundary;
         }
     }
     *timeline = next;
@@ -519,19 +508,7 @@ pub fn restore_words(
             word.start
         };
         let hole = edl.hole_around(point).ok_or(RestoreBlocker::NotAdjacent)?;
-        let resume = doc
-            .voiced
-            .iter()
-            .find(|word| word.start < hole.end && hole.end < word.end)
-            .map_or(hole.end, |word| word.start);
-        restore_hole(
-            &mut next,
-            recording_durations,
-            removed_takes,
-            hole,
-            point,
-            resume,
-        )?;
+        restore_hole(&mut next, recording_durations, removed_takes, hole, point)?;
         restored += 1;
     }
     *timeline = next;
@@ -699,15 +676,7 @@ fn follow_planned_cuts(
             continue;
         };
         let mut next = timeline.clone();
-        let restored = restore_hole(
-            &mut next,
-            recording_durations,
-            removed_takes,
-            hole,
-            inside,
-            refined.end,
-        );
-        if restored.is_err() {
+        if restore_hole(&mut next, recording_durations, removed_takes, hole, inside).is_err() {
             continue;
         }
         if !rejoin_split_audio(&timeline.audio_segments, &mut next.audio_segments) {
