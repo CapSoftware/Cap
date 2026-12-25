@@ -11,7 +11,7 @@ const ogImage = ogImageUrl({
 });
 
 export const metadata: Metadata = {
-	title: "Convert WebM to MP4 free online | Cap",
+	title: "WebM to MP4 Converter - Convert Free Online | Cap",
 	description:
 		"Convert WebM to MP4 for free in your browser. Drop in a .webm file up to 500 MB and download an MP4 with H.264 video. The file is not uploaded to a server.",
 	keywords: [
@@ -29,7 +29,7 @@ export const metadata: Metadata = {
 		"webm file to mp4",
 	],
 	openGraph: {
-		title: "Convert WebM to MP4 free online | Cap",
+		title: "WebM to MP4 Converter - Convert Free Online | Cap",
 		description:
 			"Convert WebM to MP4 for free in your browser. Drop in a .webm file up to 500 MB and download an MP4 with H.264 video. The file is not uploaded to a server.",
 		url: "https://cap.so/tools/convert/webm-to-mp4",
@@ -47,7 +47,7 @@ export const metadata: Metadata = {
 	},
 	twitter: {
 		card: "summary_large_image",
-		title: "Convert WebM to MP4 free online | Cap",
+		title: "WebM to MP4 Converter - Convert Free Online | Cap",
 		description:
 			"Convert WebM to MP4 for free in your browser. Drop in a .webm file up to 500 MB and download an MP4 with H.264 video. The file is not uploaded to a server.",
 		images: [ogImage],
