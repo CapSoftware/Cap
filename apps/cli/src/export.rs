@@ -527,7 +527,18 @@ fn plan_batch_outputs(
     Ok(planned)
 }
 
+fn names_directory(output: &Path) -> bool {
+    output.is_dir()
+        || output
+            .as_os_str()
+            .to_string_lossy()
+            .ends_with(std::path::is_separator)
+}
+
 fn format_from_output(output: &Path) -> Option<ExportFormat> {
+    if names_directory(output) {
+        return None;
+    }
     let extension = output.extension()?.to_str()?;
     ExportFormat::value_variants()
         .iter()
@@ -2919,6 +2930,26 @@ mod tests {
             export.resolve_settings(None).unwrap(),
             CliExportSettings::Mp4(_)
         ));
+    }
+
+    #[test]
+    fn a_folder_named_like_a_container_does_not_pick_the_format() {
+        let export = parsed_export(&[]);
+        let settings = |output: &Path| export.resolve_settings(Some(output)).unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let folder = temp.path().join("exports.gif");
+
+        assert!(matches!(settings(&folder), CliExportSettings::Gif(_)));
+        std::fs::create_dir(&folder).unwrap();
+        assert!(matches!(settings(&folder), CliExportSettings::Mp4(_)));
+    }
+
+    #[test]
+    fn a_trailing_separator_does_not_pick_the_format() {
+        let export = parsed_export(&[]);
+        let output = format!("not-created.gif{}", std::path::MAIN_SEPARATOR);
+        let settings = export.resolve_settings(Some(Path::new(&output)));
+        assert!(matches!(settings.unwrap(), CliExportSettings::Mp4(_)));
     }
 
     #[test]
