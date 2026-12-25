@@ -260,6 +260,19 @@ jobs:
         shell: bash
         run: cargo test --locked -p cap-utils -p cap-cli-install --lib
 
+      # The ONNX Runtime setup.js prepares must load through ort's C API and
+      # run a real inference on every platform Cap ships. On macOS setup.js
+      # also strips the dylib's local symbols, so check the API still resolves.
+      # It runs here and in the Linux tests because their caches hold its crates.
+      - name: Test the prepared ONNX Runtime
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "$RUNNER_OS" == "macOS" ]]; then
+            nm -gU target/native-deps/onnxruntime/lib/libonnxruntime.dylib | grep -q OrtGetApiBase
+          fi
+          cargo test --locked -p cap-camera-effects --lib segmentation::tests::inference_runs_from_a_caller_with_a_tiny_stack -- --ignored --exact
+
       - name: Run Clippy
         run: cargo clippy --workspace --all-features --locked -- -D warnings
 
@@ -293,6 +306,9 @@ jobs:
 
       - name: Run setup
         run: node scripts/setup.js
+
+      - name: Test the prepared ONNX Runtime
+        run: cargo test --locked -p cap-camera-effects --lib segmentation::tests::inference_runs_from_a_caller_with_a_tiny_stack -- --ignored --exact
 
       - name: Test desktop regressions
         run: |
@@ -375,18 +391,6 @@ jobs:
         env:
           RUST_TARGET_TRIPLE: ${{ matrix.settings.target }}
 
-      # The ONNX Runtime setup.js prepares must load through ort's C API and
-      # run a real inference on every platform Cap ships. On macOS setup.js
-      # also strips the dylib's local symbols, so check the API still resolves.
-      - name: Test the prepared ONNX Runtime
-        shell: bash
-        run: |
-          set -euo pipefail
-          if [[ "$RUNNER_OS" == "macOS" ]]; then
-            nm -gU target/native-deps/onnxruntime/lib/libonnxruntime.dylib | grep -q OrtGetApiBase
-          fi
-          cargo test --locked -p cap-camera-effects --lib segmentation::tests::inference_runs_from_a_caller_with_a_tiny_stack -- --ignored --exact
-
       # The test build compiles every line the binary build does (the app has
       # no cfg(not(test)) code), so a separate binary build only repeated the
       # app crate's compile and link. Release builds still produce the binary.
@@ -396,9 +400,12 @@ jobs:
           node scripts/sync-desktop-versions.mjs
           ./scripts/prepare-gpui-dependency.sh
 
+      # One selection for the whole app workspace: a separate command for each
+      # crate resolves its own feature set and compiles GPUI again.
       - name: Test GPUI desktop
         shell: bash
         run: |
+          set -euo pipefail
           if [[ "$RUNNER_OS" == "Windows" ]]; then
             debug_path="$(cygpath "$GITHUB_WORKSPACE/target/debug")"
             export PATH="$debug_path:$PATH"
@@ -414,16 +421,26 @@ jobs:
           elif [[ "$RUNNER_OS" == "Linux" ]]; then
             export LD_LIBRARY_PATH="$GITHUB_WORKSPACE/target/native-deps/lib:$GITHUB_WORKSPACE/target/debug:$GITHUB_WORKSPACE/target/${{ matrix.settings.target }}/debug${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
           fi
+          suite=(cargo +1.95.0 test --manifest-path apps/desktop-gpui/Cargo.toml --locked --target ${{ matrix.settings.target }} --tests -p cap-desktop-gpui)
+          for crate in kernels:cap-gpui-kernels glass:cap-glass i18n-build:cap-i18n-build notes:cap-notes calendar:cap-calendar             meetings:cap-meetings meeting-platform:cap-meeting-platform notes-ui:cap-notes-ui diarize:cap-diarize; do
+            suite+=(-p "${crate#*:}")
+            for example in "apps/desktop-gpui/${crate%%:*}"/examples/*.rs; do
+              [[ ! -f "$example" ]] || suite+=(--example "$(basename "$example" .rs)")
+            done
+          done
+          "${suite[@]}" --no-run
           if [[ "$RUNNER_OS" == "Linux" ]]; then
-            xvfb-run -a --server-args="-screen 0 1920x1080x24 -noreset" \
-              cargo +1.95.0 test --manifest-path apps/desktop-gpui/Cargo.toml --locked --target ${{ matrix.settings.target }} --bin cap-gpui --tests
-          else
-            cargo +1.95.0 test --manifest-path apps/desktop-gpui/Cargo.toml --locked --target ${{ matrix.settings.target }} --bin cap-gpui --tests
+            suite=(xvfb-run -a --server-args="-screen 0 1920x1080x24 -noreset" "${suite[@]}")
           fi
-          cargo +1.95.0 test --manifest-path apps/desktop-gpui/Cargo.toml --locked --target ${{ matrix.settings.target }} -p cap-gpui-kernels
-          cargo +1.95.0 test --manifest-path apps/desktop-gpui/Cargo.toml --locked --target ${{ matrix.settings.target }} -p cap-glass
-          cargo +1.95.0 test --manifest-path apps/desktop-gpui/Cargo.toml --locked --target ${{ matrix.settings.target }} -p cap-i18n-build
-          cargo +1.95.0 test --manifest-path apps/desktop-gpui/Cargo.toml --locked --target ${{ matrix.settings.target }} -p cap-notes -p cap-calendar -p cap-meetings -p cap-meeting-platform -p cap-notes-ui -p cap-diarize
+          # These tests share one lock and wait on real sockets, up to two
+          # minutes one after another, so they run beside all the others.
+          slow=upload::queue::verify_resume_tests
+          "${suite[@]}" -- "$slow" > "$RUNNER_TEMP/slow-tests.log" 2>&1 & pid=$!
+          status=0
+          "${suite[@]}" -- --skip "$slow" || status=$?
+          wait "$pid" || status=$?
+          cat "$RUNNER_TEMP/slow-tests.log"
+          exit "$status"
 
   # Cap only builds gpui's crates as dependencies, so their own tests never run
   # in the app jobs above. Run the ones covering Cap's patches against real
