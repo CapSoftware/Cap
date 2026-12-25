@@ -6,12 +6,14 @@ import {
 	createIdentityEditSpec,
 	createTimelineHistory,
 	createTimelineState,
+	createTimelineTimeMapper,
 	deleteSelectedTimelineSegment,
 	deleteTimelineRanges,
 	dragTimelineDisplaySplitPoint,
 	findNextPlayableTime,
 	findNextPlayableTimeInRanges,
 	findPlayableRangeIndex,
+	getTimelineDisplay,
 	getTimelineDisplayDuration,
 	getTimelineDisplaySegments,
 	getTimelineDisplaySplitPoints,
@@ -22,6 +24,7 @@ import {
 	mapTimelineDisplayTimeToSourceTime,
 	mapTimelineSourceTimeToDisplayTime,
 	normalizeKeepRanges,
+	normalizeTimelineState,
 	pushTimelineHistory,
 	redoTimelineHistory,
 	remapCurrentOutputTimeThroughEdit,
@@ -29,6 +32,7 @@ import {
 	removeTimelineDisplaySplitPoint,
 	selectTimelineSegment,
 	splitTimelineAt,
+	subtractRanges,
 	trimTimelineClipEdge,
 	undoTimelineHistory,
 } from "@/lib/video-edits";
@@ -53,6 +57,31 @@ describe("video edit specs", () => {
 				{ start: 8, end: 10 },
 			],
 		});
+	});
+
+	it("subtracts cuts across gaps and keeps only fragments of at least 50 ms", () => {
+		expect(
+			subtractRanges(
+				[
+					{ start: 8, end: 6 },
+					{ start: 0, end: 2 },
+					{ start: 3, end: 5 },
+				],
+				[
+					{ start: 4.999, end: 6.001 },
+					{ start: 3, end: 4 },
+					{ start: 1, end: 3.25 },
+					{ start: 0.05, end: 0.5 },
+					{ start: 0.549, end: 0.9 },
+				],
+				8,
+			),
+		).toEqual([
+			{ start: 0, end: 0.05 },
+			{ start: 0.9, end: 1 },
+			{ start: 4, end: 5 },
+			{ start: 6, end: 8 },
+		]);
 	});
 
 	it("maps source and output timestamps", () => {
@@ -129,6 +158,49 @@ describe("video edit specs", () => {
 });
 
 describe("timeline editing", () => {
+	it("checks raw segment midpoints against ordered and unordered deletions", () => {
+		const ranges = [
+			{ start: 0, end: 0.999 },
+			{ start: 3.001, end: 3.002 },
+			{ start: 6, end: 7.001 },
+		];
+		for (const deletedRanges of [
+			ranges,
+			[...ranges.toReversed(), { start: Number.NaN, end: 10 }],
+		]) {
+			const segments = getTimelineSegments({
+				...createTimelineState(10),
+				splitPoints: [8, 6, 4, 2],
+				deletedRanges,
+			});
+			expect(segments.filter((s) => s.deleted).map((s) => s.id)).toEqual([
+				"0:2",
+				"2:4",
+				"6:8",
+			]);
+		}
+	});
+
+	it("preserves splits within 1 ms of cut edges and drops stale selections", () => {
+		const state = normalizeTimelineState({
+			...createTimelineState(10),
+			splitPoints: [8, 7, 6, 4, 3.999, 3.998, 2.002, 2.001, 2],
+			deletedRanges: [
+				{ start: 6, end: 8 },
+				{ start: 2, end: 4 },
+			],
+			selectedSegmentId: "6:7",
+		});
+		expect(state.selectedSegmentId).toBeNull();
+		expect(state.splitPoints).toEqual([2, 2.001, 3.999, 4, 6, 8]);
+		expect(
+			getTimelineDisplaySplitPoints(state).map((s) => s.splitIndices),
+		).toEqual([
+			[0, 1, 2, 3],
+			[4, 5],
+		]);
+	});
+
 	it("deletes transcript ranges as one normalized timeline change", () => {
 		const nextState = deleteTimelineRanges(createTimelineState(10), [
 			{ start: 1.02, end: 1.35 },
@@ -224,6 +296,29 @@ describe("timeline editing", () => {
 		expect(mapTimelineDisplayTimeToSourceTime(deleted, 3)).toBe(3);
 	});
 
+	it("maps repeated thumbnail and playhead times across cuts including trimmed footage", () => {
+		const { displayDuration, toSourceTime, toDisplayTime } =
+			createTimelineTimeMapper({
+				...createTimelineState(10),
+				trimStart: 2,
+				trimEnd: 8,
+				deletedRanges: [
+					{ start: 9, end: 11 },
+					{ start: 5, end: 3 },
+					{ start: 1, end: 0 },
+					{ start: 4, end: 6 },
+				],
+			});
+
+		expect(displayDuration).toBe(5);
+		expect(
+			[0, 2, 2.001, 2.002, 6, 0.002, Number.NaN].map(toSourceTime),
+		).toEqual([0, 3, 3, 6.002, 9, 1.002, 0]);
+		expect([10, 7.5, 4, 1, Number.NaN].map(toDisplayTime)).toEqual([
+			5, 3.5, 2, 0, 0,
+		]);
+	});
+
 	it("preserves display offsets and split indices across trimmed deletions", () => {
 		const state = {
 			...createTimelineState(20),
@@ -239,16 +334,15 @@ describe("timeline editing", () => {
 			selectedSegmentId: "8:9",
 		};
 
+		const { segments, splitPoints } = getTimelineDisplay(state);
 		expect(
-			getTimelineDisplaySegments(state).map(
-				({ start, end, displayStart, displayEnd, selected }) => ({
-					start,
-					end,
-					displayStart,
-					displayEnd,
-					selected,
-				}),
-			),
+			segments.map(({ start, end, displayStart, displayEnd, selected }) => ({
+				start,
+				end,
+				displayStart,
+				displayEnd,
+				selected,
+			})),
 		).toEqual([
 			{ start: 3, end: 4, displayStart: 1, displayEnd: 2, selected: false },
 			{ start: 4, end: 6, displayStart: 2, displayEnd: 4, selected: false },
@@ -258,13 +352,11 @@ describe("timeline editing", () => {
 			{ start: 14, end: 17, displayStart: 8, displayEnd: 11, selected: false },
 		]);
 		expect(
-			getTimelineDisplaySplitPoints(state).map(
-				({ time, sourceTimes, splitIndices }) => ({
-					time,
-					sourceTimes,
-					splitIndices,
-				}),
-			),
+			splitPoints.map(({ time, sourceTimes, splitIndices }) => ({
+				time,
+				sourceTimes,
+				splitIndices,
+			})),
 		).toEqual([
 			{ time: 2, sourceTimes: [4], splitIndices: [1] },
 			{ time: 4, sourceTimes: [6, 8], splitIndices: [2, 3] },
