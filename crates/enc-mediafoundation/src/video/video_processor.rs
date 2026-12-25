@@ -104,6 +104,7 @@ fn input_texture_matches(
         && desc.Height == expected_height
         && desc.Format == expected_format
         && desc.SampleDesc.Count == 1
+        && desc.BindFlags != D3D11_BIND_SHADER_RESOURCE.0 as u32
 }
 
 #[derive(Clone)]
@@ -871,6 +872,38 @@ mod tests {
             assert_eq!(cache.get_or_try_insert(99, || None), None);
         }
         assert!(cache.entries.is_empty());
+    }
+
+    #[test]
+    fn scaled_frames_skip_input_views_and_age_out_the_capture_pool() {
+        let mut cache = InputViewCache::with_capacity(INPUT_VIEW_CACHE_CAPACITY);
+        let mut desc = D3D11_TEXTURE2D_DESC {
+            Width: 64,
+            Height: 64,
+            Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+            SampleDesc: DXGI_SAMPLE_DESC {
+                Count: 1,
+                Quality: 0,
+            },
+            BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32,
+            ..Default::default()
+        };
+        assert_eq!(cache.get_or_try_insert(1, || Some(1)), Some(1));
+        for _ in 0..INPUT_VIEW_CACHE_MAX_IDLE_FRAMES {
+            let view = cache.get_or_try_insert(2, || {
+                input_texture_matches(&desc, 64, 64, DXGI_FORMAT_B8G8R8A8_UNORM).then_some(2)
+            });
+            assert_eq!(view, None);
+        }
+        assert!(cache.entries.is_empty());
+
+        desc.BindFlags |= D3D11_BIND_RENDER_TARGET.0 as u32;
+        assert!(input_texture_matches(
+            &desc,
+            64,
+            64,
+            DXGI_FORMAT_B8G8R8A8_UNORM
+        ));
     }
 
     #[test]
