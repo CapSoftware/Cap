@@ -53,7 +53,13 @@ const AUDIO_NICE = Number(process.env.RF_AUDIO_NICE ?? 10);
 // A video engine that reports no frames for this long is hung (driver or
 // decoder stall): kill it so the chunk fails over instead of waiting forever.
 const STALL_MS = Number(process.env.RF_STALL_MS ?? 30_000);
-const HEARTBEAT_MS = Number(process.env.RF_HEARTBEAT_MS ?? 3_000);
+const requestedHeartbeat = Number(process.env.RF_HEARTBEAT_MS);
+const HEARTBEAT_MS =
+	process.env.NODE_ENV === "test" &&
+	Number.isSafeInteger(requestedHeartbeat) &&
+	requestedHeartbeat > 0
+		? Math.min(requestedHeartbeat, 3_000)
+		: 3_000;
 // Recycle an engine whose device has less free VRAM than this after a task,
 // so a slow leak can never grow into CUDA_ERROR_OUT_OF_MEMORY mid-export.
 const MIN_FREE_VRAM_MB = Number(process.env.RF_MIN_FREE_VRAM_MB ?? 3000);

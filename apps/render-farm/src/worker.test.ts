@@ -24,12 +24,15 @@ function harness(
 		presignGate?: Promise<void>;
 		probeStalls?: boolean;
 		stashFails?: boolean;
+		heartbeat?: string;
+		environment?: string;
 	} = {},
 ) {
 	const spawned: string[] = [];
 	const killed: string[] = [];
 	const removed: string[] = [];
 	const intervals: (() => void)[] = [];
+	const delays: number[] = [];
 	let uploads = 0;
 	const source = readFileSync(
 		new URL("./worker.ts", import.meta.url),
@@ -75,10 +78,18 @@ function harness(
 			}
 		},
 		process: {
-			env: { RF_SLOTS: "0", RF_AUDIO_SLOTS: "0" },
+			env: {
+				RF_SLOTS: "0",
+				RF_AUDIO_SLOTS: "0",
+				RF_HEARTBEAT_MS: options.heartbeat,
+				NODE_ENV: options.environment,
+			},
 			on: () => {},
 		},
-		setInterval: (callback: () => void) => intervals.push(callback),
+		setInterval: (callback: () => void, delay: number) => {
+			delays.push(delay);
+			return intervals.push(callback);
+		},
 		console: { log() {}, warn() {}, error() {} },
 		Bun: {
 			spawn: ([command]: string[]) => {
@@ -151,9 +162,26 @@ function harness(
 		killed,
 		removed,
 		intervals,
+		delays,
 		uploads: () => uploads,
 	};
 }
+
+test("only tests can shorten the three-second worker heartbeat", () => {
+	for (const heartbeat of [undefined, "12000", "0", "-1", "0.5", "invalid"]) {
+		expect(harness({ heartbeat, environment: "test" }).delays.at(-1)).toBe(
+			3_000,
+		);
+	}
+	expect(harness({ heartbeat: "40", environment: "test" }).delays.at(-1)).toBe(
+		40,
+	);
+	for (const heartbeat of ["1", "40", "12000"]) {
+		expect(
+			harness({ heartbeat, environment: "production" }).delays.at(-1),
+		).toBe(3_000);
+	}
+});
 
 const task: TranscodeTask = {
 	kind: "transcode",
@@ -407,6 +435,7 @@ describe("prefetched task cancellation", () => {
 				RF_SLOTS: "1",
 				RF_AUDIO_SLOTS: "0",
 				RF_HEARTBEAT_MS: "40",
+				NODE_ENV: "test",
 				RF_PREFETCH_LEAD_MS: "2500",
 				RF_S3_ENDPOINT: origin,
 				RF_S3_BUCKET: "test",
