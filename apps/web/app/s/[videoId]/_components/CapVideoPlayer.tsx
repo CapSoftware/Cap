@@ -10,11 +10,18 @@ import { AlertTriangleIcon, InfoIcon } from "lucide-react";
 import { AnimatePresence } from "motion/react";
 import * as motion from "motion/react-m";
 import dynamic from "next/dynamic";
-import { useCallback, useEffect, useRef, useState } from "react";
+import {
+	useCallback,
+	useEffect,
+	useLayoutEffect,
+	useRef,
+	useState,
+} from "react";
 import { createPortal } from "react-dom";
 import { retryVideoProcessing } from "@/actions/video/retry-processing";
 import { FontAwesomeIcon } from "@/components/FontAwesomeIcon";
 import { toast } from "@/components/lazy-toast";
+import { normalizePlaybackSpeed, startAtSpeed } from "@/lib/playback-speed";
 import type { ShareCallToAction } from "@/lib/share-call-to-action";
 import { untilLoaded } from "@/lib/until-loaded";
 import CommentStamp from "./CommentStamp";
@@ -848,6 +855,16 @@ export function CapVideoPlayer({
 		return replayMissedMediaEvents(video);
 	}, [isServerRenderedSource, videoRef]);
 
+	const hasVideo = Boolean(resolvedSrc.data);
+	const startSpeed = disablePlaybackSpeedDial
+		? null
+		: normalizePlaybackSpeed(defaultPlaybackSpeed);
+	useLayoutEffect(() => {
+		const video = videoRef.current;
+		if (video && startSpeed && hasVideo)
+			startAtSpeed(video, videoId, startSpeed);
+	}, [hasVideo, startSpeed, videoId, videoRef]);
+
 	// The seek tooltip asks for a thumbnail on every render while the pointer is
 	// over the bar (per animation frame). The capture snapshots the *displayed*
 	// frame, so re-encoding is pure waste until the video has actually moved;
@@ -1221,7 +1238,6 @@ export function CapVideoPlayer({
 				!showPlaybackResolutionError &&
 				!disablePlaybackSpeedDial && (
 					<MediaPlayerPlaybackSpeedDial
-						defaultSpeed={defaultPlaybackSpeed}
 						fallbackDuration={playerDuration}
 						show={showPlayButton && !hasPlayedOnce}
 					/>

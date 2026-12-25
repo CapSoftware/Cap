@@ -348,7 +348,6 @@ export const MediaFormatConverter = ({
 		trackEvent("media_format_conversion_started", {
 			conversion_path: conversionPath,
 			fileSize: file.size,
-			fileName: file.name,
 		});
 
 		try {
@@ -395,7 +394,6 @@ export const MediaFormatConverter = ({
 				trackEvent("media_format_conversion_failed", {
 					conversion_path: conversionPath,
 					fileSize: file.size,
-					fileName: file.name,
 					error: err.message || "Unknown error",
 				});
 			}
@@ -427,7 +425,6 @@ export const MediaFormatConverter = ({
 		trackEvent("media_format_conversion_completed", {
 			conversion_path: conversionPath,
 			fileSize: inputFile.size,
-			fileName: inputFile.name,
 			outputSize: blob.size,
 		});
 	};
@@ -462,7 +459,6 @@ export const MediaFormatConverter = ({
 			trackEvent("media_format_conversion_completed", {
 				conversion_path: conversionPath,
 				fileSize: file?.size,
-				fileName: file?.name,
 				outputSize: blob.size,
 			});
 		} catch (error) {
@@ -603,7 +599,6 @@ export const MediaFormatConverter = ({
 			trackEvent("media_format_conversion_completed", {
 				conversion_path: conversionPath,
 				fileSize: file?.size,
-				fileName: file?.name,
 				outputSize: gifBlob.size,
 			});
 		} catch (error) {
@@ -710,7 +705,6 @@ export const MediaFormatConverter = ({
 			trackEvent("media_format_conversion_completed", {
 				conversion_path: conversionPath,
 				fileSize: file?.size,
-				fileName: file?.name,
 				outputSize: blob.size,
 			});
 		} catch (error) {
@@ -767,7 +761,6 @@ export const MediaFormatConverter = ({
 
 		trackEvent("media_format_download_clicked", {
 			conversion_path: conversionPath,
-			fileName: downloadFileName,
 		});
 
 		const link = document.createElement("a");
