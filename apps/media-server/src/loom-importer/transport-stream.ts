@@ -72,7 +72,7 @@ function readPmt(bytes: Uint8Array, packet: number) {
 		: null;
 }
 
-function* packets(bytes: Uint8Array): Generator<number> {
+export function* packets(bytes: Uint8Array): Generator<number> {
 	for (
 		let packet = 0;
 		packet + PACKET_BYTES <= bytes.length;
@@ -109,6 +109,18 @@ function crc32(bytes: Uint8Array): number {
 
 const sameTracks = (a: Map<number, number>, b: Map<number, number>) =>
 	a.size === b.size && [...a].every(([type, pid]) => b.get(type) === pid);
+
+// Whether a table in the middle of a segment still says what its first ones did.
+export function isSameProgram(
+	bytes: Uint8Array,
+	packet: number,
+	segment: Segment,
+): boolean {
+	if (pidAt(bytes, packet + 1) === 0)
+		return readPmtPid(bytes, packet) === segment.pmtPid;
+	const pmt = readPmt(bytes, packet);
+	return pmt !== null && sameTracks(pmt.tracks, segment.tracks);
+}
 
 // Returns false, with the bytes partly changed, when anything in the segment
 // is not what its first packets said. The caller then keeps the file as it is.

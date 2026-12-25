@@ -648,7 +648,7 @@ export function HLSVideoPlayer({
 		isPlaybackSourceReady,
 		reloadPlayback,
 		router,
-		videoRef,
+		videoRef.current,
 	]);
 
 	useEffect(() => {
