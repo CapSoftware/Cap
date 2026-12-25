@@ -270,7 +270,7 @@ describe("agent API contract", () => {
 		);
 		expect(memberSource).toContain("canChangeOrganizationMemberRole");
 		expect(memberSource).toContain("canRemoveOrganizationMember");
-		expect(memberSource).toContain("Db.spaceMembers");
+		expect(memberSource).toContain("deleteOrganizationMembership");
 	});
 
 	it("ignores tombstones during organization creation", () => {
