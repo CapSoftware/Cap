@@ -1,6 +1,7 @@
 "use server";
 
 import { db } from "@cap/database";
+import { isCreatorEmail } from "@cap/database/auth/creator-access";
 import { getCurrentUser } from "@cap/database/auth/session";
 import { comments } from "@cap/database/schema";
 import {
@@ -15,6 +16,7 @@ import { type Comment, Policy } from "@cap/web-domain";
 import { Effect, Exit, Option } from "effect";
 import { revalidatePath } from "next/cache";
 import { sanitizeWaveform } from "@/lib/comment-media";
+import { MAX_VIEWER_MEDIA_COMMENT_BYTES } from "@/lib/comment-media-quota";
 import { isReplyParentOnVideo } from "@/lib/comment-reply-parent";
 import { canUseMediaComments } from "@/lib/media-comments";
 import { createNotification } from "@/lib/Notification";
@@ -36,7 +38,7 @@ export async function newMediaComment(data: {
 	hasThumbnail?: boolean;
 	authorImage: ImageUpload.ImageUrl | null;
 }) {
-	const user = await getCurrentUser();
+	const user = await getCurrentUser("viewer");
 	if (!user) throw new Error("User not authenticated");
 
 	// The token minted by /api/upload/comment-media/initiate is the capability
@@ -89,6 +91,18 @@ export async function newMediaComment(data: {
 		const [bucket] = yield* Storage.getAccessForVideo(video);
 		const head = yield* bucket.headObject(claims.key);
 
+		// The upload address already binds the size on S3. Other providers do
+		// not, so a viewer's object is measured once more before it is shown.
+		if (
+			(head.ContentLength ?? 0) > MAX_VIEWER_MEDIA_COMMENT_BYTES &&
+			!isCreatorEmail(user.email)
+		) {
+			yield* bucket
+				.deleteObject(claims.key)
+				.pipe(Effect.catchAll(Effect.logError));
+			return { tooLarge: true as const };
+		}
+
 		let thumbnailKey =
 			data.hasThumbnail && claims.thumbnailKey ? claims.thumbnailKey : null;
 		if (thumbnailKey) {
@@ -102,10 +116,15 @@ export async function newMediaComment(data: {
 			if (!thumbnailExists) thumbnailKey = null;
 		}
 
-		return { size: head.ContentLength, thumbnailKey };
+		return {
+			tooLarge: false as const,
+			size: head.ContentLength,
+			thumbnailKey,
+		};
 	}).pipe(provideOptionalAuth, EffectRuntime.runPromiseExit);
 
 	if (Exit.isFailure(verifyExit)) throw new Error("Upload not found");
+	if (verifyExit.value.tooLarge) throw new Error("Recording is too large");
 	const { size, thumbnailKey } = verifyExit.value;
 
 	const content = (data.content ?? "").trim();

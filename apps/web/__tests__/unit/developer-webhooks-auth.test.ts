@@ -44,6 +44,7 @@ vi.mock("@cap/database/auth/request-site", () => ({
 vi.mock("@cap/env", () => ({
 	NODE_ENV: "production",
 	buildEnv: { NEXT_PUBLIC_WEB_URL: "https://cap.so" },
+	serverEnv: () => ({}),
 }));
 vi.mock("@/lib/developer-key-hash", () => ({
 	hashKey: async (key: string) => `hash:${key}`,

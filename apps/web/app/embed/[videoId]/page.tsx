@@ -233,7 +233,7 @@ async function EmbedContent({
 	minimal: boolean;
 }) {
 	const [user, sharedSpaces, [videoOwner]] = await Promise.all([
-		getCurrentUser(),
+		getCurrentUser("viewer"),
 		db()
 			.select({
 				id: spaces.id,

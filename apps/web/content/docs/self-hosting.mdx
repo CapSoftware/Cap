@@ -127,6 +127,21 @@ CAP_VIDEOS_DEFAULT_PUBLIC=false
 - Neither setting adds users to an organization. Unless WorkOS SSO adds them to its organization, new users who weren't invited start in their own organization.
 - `CAP_VIDEOS_DEFAULT_PUBLIC` defaults to `true`. An organization whose default video visibility is set to private keeps new videos private either way.
 
+### Limit who can create
+
+By default every account can record, upload and use the dashboard. To let some accounts create and everyone else only watch and comment, list the creators:
+
+```bash
+# Emails or whole domains, separated by commas
+CAP_CREATOR_EMAILS=yourcompany.com,partner@example.com
+```
+
+- An account outside the list can watch the videos it has access to, and add and delete its own text, voice, camera and screen comments.
+- Its recorded comments are limited to 200 MB each and 1 GB in 24 hours.
+- For the dashboard, the API, the apps and the CLI, such an account counts as signed out. Its API keys and tokens stop working, and it cannot make new ones.
+- A domain matches only itself: `yourcompany.com` does not include `team.yourcompany.com`.
+- The list is trusted by email address, so use it with sign-in methods that verify the address.
+
 ## Email Configuration
 
 Email is optional. Without it, login codes are printed to the cap-web logs, the verify screen shows "Email (Resend) is not configured", and invite or notification emails are skipped (invite links still work). Cap only sends email when **both** variables below are set; if Resend rejects a message, the error is logged and the sign-in fails instead of claiming a code was sent. To send emails:

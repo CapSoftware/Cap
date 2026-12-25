@@ -62,6 +62,8 @@ const uploadErrorMessage = (error: unknown) => {
 			return "Media comments aren't available on this video.";
 		if (error.reason === "rate_limited")
 			return "You're sending media comments too fast. Try again in a bit.";
+		if (error.reason === "too_large")
+			return "This recording is too large. Record a shorter one.";
 	}
 	return "Couldn't send your recording. Please try again.";
 };

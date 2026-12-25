@@ -19,7 +19,7 @@ export async function deleteComment({
 	parentId: Comment.CommentId | null;
 	videoId: Video.VideoId;
 }) {
-	const user = await getCurrentUser();
+	const user = await getCurrentUser("viewer");
 
 	if (!user) {
 		throw new Error("User not authenticated");

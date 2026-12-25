@@ -60,6 +60,7 @@
 		"./auth/disposable-email": "./auth/disposable-email.ts",
 		"./auth/disposable-signup": "./auth/disposable-signup.ts",
 		"./auth/proven-email": "./auth/proven-email.ts",
+		"./auth/creator-access": "./auth/creator-access.ts",
 		"./auth/domain-utils": "./auth/domain-utils.ts",
 		"./auth/auth-challenges": "./auth/auth-challenges.ts",
 		"./auth/passkeys": "./auth/passkeys.ts",
@@ -93,6 +94,7 @@
 		"exports": {
 			".": "./dist/index.js",
 			"./auth/auth-options": "./dist/auth/auth-options.js",
+			"./auth/creator-access": "./dist/auth/creator-access.js",
 			"./auth/domain-utils": "./dist/auth/domain-utils.js",
 			"./auth/request-site": "./dist/auth/request-site.js",
 			"./auth/session": "./dist/auth/session.js",

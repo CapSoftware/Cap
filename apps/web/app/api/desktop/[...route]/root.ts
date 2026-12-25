@@ -1,6 +1,6 @@
 import { db } from "@cap/database";
 import { authApiKeyRowFor } from "@cap/database/auth/api-keys";
-import { isBlockedAccountEmail } from "@cap/database/auth/domain-utils";
+import { isAccountAccessRefused } from "@cap/database/auth/creator-access";
 import { getCurrentUser } from "@cap/database/auth/session";
 import { sendEmail } from "@cap/database/emails/config";
 import { Feedback } from "@cap/database/emails/feedback";
@@ -121,7 +121,7 @@ async function getDesktopProfileUser(c: Context) {
 			.where(authApiKeyRowFor(authHeader))
 			.limit(1);
 
-		if (!user || isBlockedAccountEmail(user.email)) return null;
+		if (!user || isAccountAccessRefused(user.email)) return null;
 		return user;
 	}
 

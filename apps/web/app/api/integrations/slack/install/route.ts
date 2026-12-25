@@ -30,7 +30,7 @@ const ApiLive = HttpApiBuilder.api(Api).pipe(
 		HttpApiBuilder.group(Api, "root", (handlers) =>
 			handlers.handle("installSlack", () =>
 				Effect.gen(function* () {
-					const user = yield* Effect.tryPromise(getCurrentUser);
+					const user = yield* Effect.tryPromise(() => getCurrentUser());
 					if (!user) {
 						const signInUrl = new URL("/login", serverEnv().WEB_URL);
 						signInUrl.searchParams.set("next", settingsPath);

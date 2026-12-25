@@ -27,7 +27,7 @@ export type VideoDownloadInfo =
 	  };
 
 export async function downloadVideo(videoId: Video.VideoId) {
-	const user = await getCurrentUser();
+	const user = await getCurrentUser("viewer");
 
 	if (!user || !videoId) {
 		throw new Error("Missing required data for downloading video");
@@ -77,7 +77,7 @@ export async function getVideoDownloadInfo(
 	videoId: Video.VideoId,
 	variant: VideoDownloadVariant = "current",
 ): Promise<VideoDownloadInfo> {
-	const user = await getCurrentUser();
+	const user = await getCurrentUser("viewer");
 	if (!videoId) {
 		throw new Error("Missing required data for downloading video");
 	}

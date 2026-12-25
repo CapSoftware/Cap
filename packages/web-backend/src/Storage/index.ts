@@ -53,6 +53,8 @@ type UploadTargetInput = {
 	cacheControl?: string;
 	contentType: string;
 	contentLength?: number;
+	/** S3 PUT only: the storage refuses a body that is not contentLength bytes. */
+	exactContentLength?: boolean;
 	fields?: Record<string, string>;
 	method?: "post" | "put";
 	unsignedContentType?: boolean;
@@ -472,7 +474,7 @@ const copyS3ObjectForRecording = (
 		}
 	}).pipe(mapStorageError);
 
-const makeS3Access = (s3: S3BucketAccess) => ({
+export const makeS3Access = (s3: S3BucketAccess) => ({
 	provider: "s3" as const,
 	bucketName: s3.bucketName,
 	isPathStyle: s3.isPathStyle,
@@ -571,11 +573,17 @@ const makeS3Access = (s3: S3BucketAccess) => ({
 	createUploadTarget: (key: string, input: UploadTargetInput) =>
 		Effect.gen(function* () {
 			if (input.method === "put") {
+				const exactLength = input.exactContentLength
+					? input.contentLength
+					: undefined;
 				const url = yield* s3
 					.getPresignedPutUrl(
 						key,
 						{
 							ContentType: input.contentType,
+							...(exactLength === undefined
+								? {}
+								: { ContentLength: exactLength }),
 							...(input.cacheControl
 								? { CacheControl: input.cacheControl }
 								: {}),
@@ -584,7 +592,13 @@ const makeS3Access = (s3: S3BucketAccess) => ({
 							expiresIn: 1800,
 							...(input.unsignedContentType
 								? {}
-								: { signableHeaders: new Set(["content-type"]) }),
+								: {
+										signableHeaders: new Set(
+											exactLength === undefined
+												? ["content-type"]
+												: ["content-type", "content-length"],
+										),
+									}),
 						},
 					)
 					.pipe(mapStorageError);

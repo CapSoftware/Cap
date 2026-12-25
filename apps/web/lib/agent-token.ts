@@ -1,6 +1,6 @@
 import "server-only";
 
-import { isBlockedAccountEmail } from "@cap/database/auth/domain-utils";
+import { isAccountAccessRefused } from "@cap/database/auth/creator-access";
 import { nanoId } from "@cap/database/helpers";
 import * as Db from "@cap/database/schema";
 import { Database } from "@cap/web-backend";
@@ -102,7 +102,7 @@ export const exchangeAgentAuthorizationCode = Effect.fn(
 				.where(eq(Db.users.id, grant.userId))
 				.limit(1)
 				.for("update");
-			if (!account || isBlockedAccountEmail(account.email)) {
+			if (!account || isAccountAccessRefused(account.email)) {
 				return { state: "invalid" as const };
 			}
 			const [minted] = await tx

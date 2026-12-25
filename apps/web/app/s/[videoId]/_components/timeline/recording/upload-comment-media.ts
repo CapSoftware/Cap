@@ -6,10 +6,16 @@ import { uploadWithTarget } from "@/utils/upload-target";
 
 const COMMENT_MEDIA_BASE = "/api/upload/comment-media";
 
-export class CommentMediaUploadError extends Error {
-	readonly reason: "upgrade_required" | "rate_limited" | "failed";
+type CommentMediaUploadFailure =
+	| "upgrade_required"
+	| "rate_limited"
+	| "too_large"
+	| "failed";
 
-	constructor(reason: "upgrade_required" | "rate_limited" | "failed") {
+export class CommentMediaUploadError extends Error {
+	readonly reason: CommentMediaUploadFailure;
+
+	constructor(reason: CommentMediaUploadFailure) {
 		super(`Comment media upload failed: ${reason}`);
 		this.name = "CommentMediaUploadError";
 		this.reason = reason;
@@ -32,6 +38,8 @@ async function initiate(input: {
 	contentType: string;
 	mode: "single" | "multipart";
 	withThumbnail?: boolean;
+	contentLength: number;
+	thumbnailContentLength?: number;
 }): Promise<InitiateResponse> {
 	const response = await fetch(`${COMMENT_MEDIA_BASE}/initiate`, {
 		method: "POST",
@@ -42,6 +50,7 @@ async function initiate(input: {
 		throw new CommentMediaUploadError("upgrade_required");
 	if (response.status === 429)
 		throw new CommentMediaUploadError("rate_limited");
+	if (response.status === 413) throw new CommentMediaUploadError("too_large");
 	if (!response.ok) throw new CommentMediaUploadError("failed");
 	return (await response.json()) as InitiateResponse;
 }
@@ -78,9 +87,13 @@ export async function uploadCommentMedia(input: CommentMediaUploadInput) {
 		contentType: input.mime,
 		mode: isVideo ? "multipart" : "single",
 		withThumbnail: isVideo && Boolean(input.thumbnailBlob),
+		contentLength: input.blob.size,
+		thumbnailContentLength: input.thumbnailBlob?.size || undefined,
 	});
 
-	if (isVideo) {
+	// The server may answer a multipart request with one address for the whole
+	// recording, as it does for an account that may only comment.
+	if (isVideo && !init.upload) {
 		if (!init.uploadId) throw new CommentMediaUploadError("failed");
 		// Monotonic merge of two progress sources: sendProgressUpdate ticks only
 		// when a whole part lands (a typical comment is ONE part — that alone
