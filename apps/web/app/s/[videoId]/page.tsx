@@ -112,6 +112,7 @@ import {
 	PrivateVideoState,
 	SignInRequiredState,
 } from "./_components/AccessStates";
+import { bringThreadToTop } from "./_components/comment-threads";
 import { PasswordGate } from "./_components/PasswordGate";
 import { PendingRecordingShare } from "./_components/PendingRecordingShare";
 import { ShareHeader } from "./_components/ShareHeader";
@@ -828,22 +829,8 @@ async function AuthorizedContent({
 		const db = yield* Database;
 		const imageUploads = yield* ImageUploads;
 
-		let toplLevelCommentId = Option.none<Comment.CommentId>();
-
-		if (Option.isSome(replyId)) {
-			const [parentComment] = yield* db.use((db) =>
-				db
-					.select({ parentCommentId: comments.parentCommentId })
-					.from(comments)
-					.where(eq(comments.id, replyId.value))
-					.limit(1),
-			);
-			toplLevelCommentId = Option.fromNullable(parentComment?.parentCommentId);
-		}
-
-		const commentToBringToTheTop = Option.orElse(
-			toplLevelCommentId,
-			() => commentId,
+		const linkedCommentId = Option.getOrNull(
+			Option.orElse(replyId, () => commentId),
 		);
 
 		return yield* db
@@ -868,17 +855,11 @@ async function AuthorizedContent({
 					.from(comments)
 					.leftJoin(users, eq(comments.authorId, users.id))
 					.where(eq(comments.videoId, videoId))
-					.orderBy(
-						Option.match(commentToBringToTheTop, {
-							onSome: (commentId) =>
-								sql`CASE WHEN ${comments.id} = ${commentId} THEN 0 ELSE 1 END, ${comments.createdAt}`,
-							onNone: () => comments.createdAt,
-						}),
-					),
+					.orderBy(comments.createdAt),
 			)
 			.pipe(
 				Effect.map((comments) =>
-					comments.map(
+					bringThreadToTop(comments, linkedCommentId).map(
 						Effect.fn(function* (c) {
 							return Object.assign(c, {
 								authorImage: yield* Option.fromNullable(c.authorImage).pipe(

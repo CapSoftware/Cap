@@ -12,6 +12,7 @@ import {
 } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { bringThreadToTop } from "@/app/s/[videoId]/_components/comment-threads";
 import { PlaybackProvider } from "@/app/s/[videoId]/_components/playback/PlaybackContext";
 import { Comments } from "@/app/s/[videoId]/_components/tabs/Activity/Comments";
 import type { CommentType } from "@/app/s/[videoId]/Share";
@@ -311,6 +312,35 @@ describe("share comments rendering", () => {
 		expect(row("root-1").querySelector("p.mt-2")?.className).toContain(
 			"whitespace-pre-wrap",
 		);
+	});
+
+	it("puts the whole thread first when a link points at a deep reply", () => {
+		const linked = [...discussion(2), comment("deep", "nested-1")];
+		const ordered = bringThreadToTop(linked, "deep" as CommentType["id"]);
+		expect(ordered.map(({ id }) => id)).toEqual([
+			"root-1",
+			"root-0",
+			"reply-0",
+			"nested-0",
+			"reply-1",
+			"nested-1",
+			"deep",
+		]);
+		expect(bringThreadToTop(linked, null)).toEqual(linked);
+	});
+
+	it("still renders when stored replies point at each other", async () => {
+		comments = [
+			...discussion(1),
+			comment("loop-a", "loop-b"),
+			comment("loop-b", "loop-a"),
+		];
+		await render();
+		expect(contents().map(({ id }) => id)).toEqual([
+			"comment-root-0",
+			"comment-reply-0",
+			"comment-nested-0",
+		]);
 	});
 
 	it("uses the current reply target and callbacks when submitting or cancelling", async () => {
