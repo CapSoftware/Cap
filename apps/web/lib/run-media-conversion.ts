@@ -8,9 +8,12 @@ export async function runMediaConversion(
 	timeoutMessage: string,
 ) {
 	let timer: ReturnType<typeof setInterval> | undefined;
-	const stopped = Promise.withResolvers<never>();
+	let rejectStop: (reason: unknown) => void;
+	const stopped = new Promise<never>((_, reject) => {
+		rejectStop = reject;
+	});
 	const cancel = () => {
-		stopped.reject(signal.reason ?? new Error(timeoutMessage));
+		rejectStop(signal.reason ?? new Error(timeoutMessage));
 		void conversion.cancel().catch(() => {});
 	};
 	try {
@@ -33,7 +36,7 @@ export async function runMediaConversion(
 			idleSeconds = 0;
 			onProgress(value);
 		};
-		await Promise.race([conversion.execute(), stopped.promise]);
+		await Promise.race([conversion.execute(), stopped]);
 		signal.throwIfAborted();
 	} finally {
 		clearInterval(timer);

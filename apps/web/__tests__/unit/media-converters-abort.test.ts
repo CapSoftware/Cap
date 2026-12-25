@@ -109,6 +109,23 @@ describe("media-converters abort handling", () => {
 		return { started, done, conversion, run };
 	}
 
+	it("runs an edited export without Promise.withResolvers", async () => {
+		const oldPromise = class<T> extends Promise<T> {};
+		Object.defineProperty(oldPromise, "withResolvers", { value: undefined });
+		vi.stubGlobal("Promise", oldPromise);
+		state.getTrim.mockResolvedValueOnce({ start: 0, end: 2 });
+		state.conversionInit.mockResolvedValueOnce({
+			isValid: true,
+			discardedTracks: [],
+			execute: vi.fn().mockResolvedValue(undefined),
+		});
+		const result = await convertMp4ToMov(new Blob(["mp4"]), {
+			signal: new AbortController().signal,
+			onProgress: vi.fn(),
+		});
+		expect(result.size).toBe(8);
+	});
+
 	it("releases a stalled trimmed conversion without waiting for cancel", async () => {
 		const { started, conversion, run } = startTrimmedConversion();
 		await started.promise;
