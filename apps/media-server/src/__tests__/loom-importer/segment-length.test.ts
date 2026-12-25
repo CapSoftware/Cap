@@ -4,9 +4,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawnSync } from "bun";
 import {
-	assertListedLengths,
 	LoomLengthMismatchError,
-	readHeldSeconds,
+	readClockSeconds,
+	readSegmentSpan,
 } from "../../loom-importer/segment-length";
 
 const signal = new AbortController().signal;
@@ -69,34 +69,71 @@ describe("segment lengths", () => {
 				3,
 			],
 		] as const) {
-			const held = await readHeldSeconds(make(name, [...args]), signal);
+			const held = (await readSegmentSpan(make(name, [...args]), signal))
+				?.seconds;
 			expect(Math.abs((held ?? 0) - seconds)).toBeLessThan(0.1);
 		}
 	});
 
 	test("counts the longest track of a segment", async () => {
 		const path = make("uneven", ["-t", "2", ...PICTURE, "-t", "9", ...SOUND]);
-		expect(await readHeldSeconds(path, signal)).toBeGreaterThan(8.9);
+		expect((await readSegmentSpan(path, signal))?.seconds).toBeGreaterThan(8.9);
 	});
 
 	test("does not judge a file that is not a transport stream", async () => {
 		const path = join(root, "other.ts");
 		await writeFile(path, "something else");
-		expect(await readHeldSeconds(path, signal)).toBeNull();
-		await assertListedLengths([{ path, seconds: 1, missing: false }], signal);
+		expect(await readSegmentSpan(path, signal)).toBeNull();
+		expect(
+			await readClockSeconds(
+				[{ path, seconds: 1, clip: 0, missing: false }],
+				signal,
+			),
+		).toBeNull();
 	});
 
 	test("accepts segments of about the listed length and refuses longer ones", async () => {
 		const path = make("six", [...SOUND, "-t", "6"]);
-		for (const seconds of [20, 6, 5.2, 0])
-			await assertListedLengths([{ path, seconds, missing: false }], signal);
-		await assertListedLengths([{ path, seconds: 1, missing: true }], signal);
-		const long = [
-			{ path, seconds: 6, missing: false },
-			{ path, seconds: 4.5, missing: false },
-		];
-		await expect(assertListedLengths(long, signal)).rejects.toThrow(
-			LoomLengthMismatchError,
-		);
+		const clock = (seconds: number, missing = false) =>
+			readClockSeconds([{ path, seconds, clip: 0, missing }], signal);
+		for (const seconds of [20, 6, 5.2])
+			expect(Math.abs(((await clock(seconds)) ?? 0) - 6)).toBeLessThan(0.1);
+		expect(await clock(0)).toBeNull();
+		expect(await clock(1, true)).toBe(0);
+		await expect(clock(4.5)).rejects.toThrow(LoomLengthMismatchError);
+	});
+
+	test("goes by the clock when segments overlap", async () => {
+		const segments = Array.from({ length: 20 }, (_, index) => ({
+			path: make(`overlap-${index}`, [
+				...SOUND,
+				"-t",
+				"2.4",
+				"-output_ts_offset",
+				String(index * 2),
+			]),
+			seconds: 2,
+			clip: 0,
+			missing: false,
+		}));
+		const seconds = (await readClockSeconds(segments, signal)) ?? 0;
+		expect(Math.abs(seconds - 40.4)).toBeLessThan(0.1);
+	});
+
+	test("counts every clip on its own clock", async () => {
+		const segments = [0, 1].map((clip) => ({
+			path: make(`clip-${clip}`, [
+				...SOUND,
+				"-t",
+				"3",
+				"-output_ts_offset",
+				String(clip * 500),
+			]),
+			seconds: 3,
+			clip,
+			missing: false,
+		}));
+		const seconds = (await readClockSeconds(segments, signal)) ?? 0;
+		expect(Math.abs(seconds - 6)).toBeLessThan(0.1);
 	});
 });

@@ -423,6 +423,26 @@ describe("runLoomImport", () => {
 				),
 			);
 		}
+		await cp(hls, join(root, "hls-clock-jump"), { recursive: true });
+		for (const variant of [0, 2])
+			for (const segment of [3, 4].map(
+				(index) => `stream${variant}-00${index}.ts`,
+			))
+				ffmpeg(
+					[
+						"-copyts",
+						"-i",
+						join(hls, segment),
+						"-c",
+						"copy",
+						"-output_ts_offset",
+						"300",
+						"-f",
+						"mpegts",
+						segment,
+					],
+					join(root, "hls-clock-jump"),
+				);
 		await cp(hls, join(root, "hls-holes"), { recursive: true });
 		await rm(join(root, "hls-holes", "stream2-001.ts"));
 		await rm(join(root, "hls-holes", "stream2-003.ts"));
@@ -1102,6 +1122,20 @@ describe("runLoomImport", () => {
 				expect(job?.error).toContain("do not match its length");
 				expect(uploads.has(`${videoId}/result.mp4`)).toBe(false);
 			}
+	});
+
+	test("imports a recording whose clock jumps ahead as before", async () => {
+		const job = await run(
+			request(
+				"clock-jump",
+				`${base}/media/hls-clock-jump/master.m3u8?${SIGNATURE}`,
+				{ expectedDurationSeconds: 9 },
+			),
+		);
+		expect(job?.error).toBeUndefined();
+		expect(job?.phase).toBe("complete");
+		expect(job?.metadata?.duration).toBeGreaterThan(8.9);
+		expect(job?.metadata?.duration).toBeLessThan(9.2);
 	});
 
 	test("does not refuse a recording because of one length alone", async () => {

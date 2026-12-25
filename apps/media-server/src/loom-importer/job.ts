@@ -188,7 +188,10 @@ interface PreparedSource {
 	inputArgs: string[];
 	skippedSeconds: number;
 	// Null for a source without playlists.
-	playlists: { listedSeconds: number | null } | null;
+	playlists: {
+		listedSeconds: number | null;
+		clockSeconds: number | null;
+	} | null;
 }
 
 async function prepareSource(
@@ -283,7 +286,10 @@ async function prepareSource(
 		input: prefetched.masterPath,
 		inputArgs: PLAYLIST_INPUT_ARGS(await getFfmpegHlsCapabilities()),
 		skippedSeconds: prefetched.skippedSeconds,
-		playlists: { listedSeconds: prefetched.listedSeconds },
+		playlists: {
+			listedSeconds: prefetched.listedSeconds,
+			clockSeconds: prefetched.clockSeconds,
+		},
 	};
 }
 
@@ -307,12 +313,13 @@ async function assertRecordingLength(
 		return;
 	}
 	// Either length alone can be too short for a recording that is complete.
-	const { listedSeconds } = playlists;
+	const { listedSeconds, clockSeconds } = playlists;
 	if (reported === undefined || listedSeconds === null) {
 		console.warn(`[loom-importer] loom-length-unknown video ${videoId}`);
 		return;
 	}
-	if (isOver(last, reported) && isOver(last, listedSeconds))
+	const end = clockSeconds === null ? last : Math.min(clockSeconds, last);
+	if (isOver(end, reported) && isOver(end, listedSeconds))
 		throw new LoomLengthMismatchError();
 }
 

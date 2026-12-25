@@ -55,12 +55,18 @@ function aacTicks(parts: Uint8Array[]): number {
 	return rate && frames ? ((frames - 1) * AAC_FRAME_SAMPLES * TICKS) / rate : 0;
 }
 
-// How much the longest track of a transport stream holds, or null when the file
-// is something else.
-export async function readHeldSeconds(
+export interface SegmentSpan {
+	first: number;
+	last: number;
+	// How much the longest track holds.
+	seconds: number;
+}
+
+// Null when the file is not a plain transport stream.
+export async function readSegmentSpan(
 	path: string,
 	signal: AbortSignal,
-): Promise<number | null> {
+): Promise<SegmentSpan | null> {
 	const handle = await open(path, "r");
 	try {
 		const chunk = Buffer.alloc(CHUNK_BYTES);
@@ -118,30 +124,63 @@ export async function readHeldSeconds(
 			}
 			if (bytesRead < CHUNK_BYTES) break;
 		}
-		let held = 0;
+		let span = null as SegmentSpan | null;
 		for (const [pid, track] of tracks) {
 			if (!track) continue;
-			const inLastPacket = pid === aac ? aacTicks(track.lastPacket.parts) : 0;
-			held = Math.max(
-				held,
-				after(track.last, track.first),
-				after(track.lastPacket.start, track.first) + inLastPacket,
-			);
+			const inLastPacket =
+				track.lastPacket.start +
+				(pid === aac ? aacTicks(track.lastPacket.parts) : 0);
+			const last =
+				after(inLastPacket, track.last) > 0 ? inLastPacket : track.last;
+			const seconds = after(last, track.first) / TICKS;
+			span = {
+				first:
+					span && after(track.first, span.first) > 0 ? span.first : track.first,
+				last: span && after(last, span.last) < 0 ? span.last : last,
+				seconds: Math.max(seconds, span?.seconds ?? 0),
+			};
 		}
-		return held / TICKS;
+		return span;
 	} finally {
 		await handle.close();
 	}
 }
 
-export async function assertListedLengths(
-	segments: { path: string; seconds: number; missing: boolean }[],
+export interface ListedSegment {
+	path: string;
+	seconds: number;
+	clip: number;
+	missing: boolean;
+}
+
+// Compares the segments of one playlist with what it lists. Returns how long
+// they run on their own clock, or null when one could not be compared. Segments
+// can overlap a little, so adding up what they hold would give too much.
+export async function readClockSeconds(
+	segments: ListedSegment[],
 	signal: AbortSignal,
-): Promise<void> {
-	for (const { path, seconds, missing } of segments) {
-		if (missing || !(seconds > 0)) continue;
-		const held = await readHeldSeconds(path, signal);
-		if (held !== null && held > seconds + SEGMENT_TOLERANCE_SECONDS)
+): Promise<number | null> {
+	const clips = new Map<number, { first: number; last: number }>();
+	let compared = true;
+	for (const { path, seconds, clip, missing } of segments) {
+		if (missing) continue;
+		const span = seconds > 0 ? await readSegmentSpan(path, signal) : null;
+		if (!span) {
+			compared = false;
+			continue;
+		}
+		if (span.seconds > seconds + SEGMENT_TOLERANCE_SECONDS)
 			throw new LoomLengthMismatchError();
+		const { first, last } = clips.get(clip) ?? span;
+		clips.set(clip, {
+			first: after(span.first, first) < 0 ? span.first : first,
+			last: after(span.last, last) > 0 ? span.last : last,
+		});
 	}
+	return compared
+		? [...clips.values()].reduce(
+				(sum, { first, last }) => sum + after(last, first) / TICKS,
+				0,
+			)
+		: null;
 }
