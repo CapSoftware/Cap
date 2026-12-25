@@ -44,6 +44,10 @@ pub(crate) struct Recurrence {
 }
 
 impl Recurrence {
+    pub(crate) fn until(&self) -> Option<NaiveDateTime> {
+        self.until
+    }
+
     fn period_index(&self, wall: NaiveDateTime) -> i64 {
         match self.freq {
             Frequency::Yearly => i64::from(wall.year()),
