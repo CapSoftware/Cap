@@ -184,30 +184,6 @@ fn emit(record: &Record) {
     }
 }
 
-pub fn relay_worker_record(line: &str) -> bool {
-    let prefix = crate::diagnostic_writer::RECORD_PREFIX;
-    if !line.as_bytes().starts_with(prefix)
-        || line.len() >= crate::diagnostic_writer::MAX_RECORD_BYTES
-    {
-        return false;
-    }
-    let Some(sink) = SINK.get() else { return false };
-    let mut buffer = RecordBuffer {
-        bytes: [0; crate::diagnostic_writer::MAX_RECORD_BYTES],
-        length: 0,
-    };
-    if buffer
-        .write_all(line.as_bytes())
-        .and_then(|_| buffer.write_all(b"\n"))
-        .is_ok()
-    {
-        emit_bytes(sink, &buffer.bytes[..buffer.length]);
-        true
-    } else {
-        false
-    }
-}
-
 pub fn checkpoint_active() {
     let captured = HISTORY.snapshot_records();
     if let Some(records) = captured {
@@ -507,11 +483,6 @@ impl Operation {
 
     pub fn id(&self) -> OperationId {
         self.record.operation_id
-    }
-
-    pub fn set_parent(&mut self, parent: OperationId) {
-        self.record.parent_operation_id = Some(parent);
-        self.publish();
     }
 
     pub fn stage(&mut self, stage: &'static str) {

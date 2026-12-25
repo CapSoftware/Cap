@@ -10,20 +10,8 @@ import { MICRO_CREDITS_PER_DOLLAR } from "@/lib/developer-pricing";
 // a client.
 export const TRANSCRIPT_CAPTIONS_WRITTEN_KEY = "__capCaptionsWritten";
 
-type CaptionsWritten = { at: string; metadataWasNull: boolean };
-
 const isRecord = (value: unknown): value is Record<string, unknown> =>
 	typeof value === "object" && value !== null && !Array.isArray(value);
-
-export function transcriptCaptionsWritten(
-	metadata: unknown,
-): CaptionsWritten | null {
-	if (!isRecord(metadata)) return null;
-	const marker = metadata[TRANSCRIPT_CAPTIONS_WRITTEN_KEY];
-	return isRecord(marker) && typeof marker.at === "string"
-		? { at: marker.at, metadataWasNull: marker.metadataWasNull === true }
-		: null;
-}
 
 export function withCaptionsWritten(
 	metadata: unknown,
@@ -237,8 +225,6 @@ export function serializeTranscript(
 		completedAt: iso(row.completedAt),
 	};
 }
-
-export type SerializedTranscript = ReturnType<typeof serializeTranscript>;
 
 export function toAgentDeveloperTranscript(row: TranscriptSummaryRow) {
 	return {

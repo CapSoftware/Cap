@@ -775,15 +775,6 @@ export const LucideBell = ({ className, style }: IconProps) => (
 	</Lucide>
 );
 
-export const LucideEyeOff = ({ className, style }: IconProps) => (
-	<Lucide className={className} style={style}>
-		<path d="M9.88 9.88a3 3 0 1 0 4.24 4.24" />
-		<path d="M10.73 5.08A10.43 10.43 0 0 1 12 5c7 0 10 7 10 7a13.16 13.16 0 0 1-1.67 2.68" />
-		<path d="M6.61 6.61A13.526 13.526 0 0 0 2 12s3 7 10 7a9.74 9.74 0 0 0 5.39-1.61" />
-		<path d="m2 2 20 20" />
-	</Lucide>
-);
-
 export const LucideFolder = ({ className, style }: IconProps) => (
 	<Lucide className={className} style={style}>
 		<path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z" />
@@ -857,12 +848,6 @@ export const LucidePlus = ({ className, style }: IconProps) => (
 	<Lucide className={className} style={style}>
 		<path d="M5 12h14" />
 		<path d="M12 5v14" />
-	</Lucide>
-);
-
-export const LucideLoader = ({ className, style }: IconProps) => (
-	<Lucide className={className} style={style}>
-		<path d="M21 12a9 9 0 1 1-6.219-8.56" />
 	</Lucide>
 );
 

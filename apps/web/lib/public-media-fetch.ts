@@ -81,12 +81,6 @@ export function publicMediaUrlProblem(
 	return null;
 }
 
-export function publicMediaProblemMessage(
-	problem: keyof typeof PROBLEM_MESSAGES,
-) {
-	return PROBLEM_MESSAGES[problem];
-}
-
 export type PublicMediaGuards = {
 	isBlocked?: (url: string) => Promise<boolean>;
 	request?: (url: string, init: RequestInit) => Promise<Response>;

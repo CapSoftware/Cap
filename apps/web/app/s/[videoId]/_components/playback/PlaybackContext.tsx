@@ -8,7 +8,6 @@ import {
 	useEffect,
 	useRef,
 	useState,
-	useSyncExternalStore,
 } from "react";
 import { createPlaybackStore, type PlaybackStore } from "./playback-store";
 import { useVideoElement } from "./useVideoElement";
@@ -67,18 +66,6 @@ export function usePlayback(): PlaybackStore {
  */
 export function useOptionalPlayback(): PlaybackStore | null {
 	return useContext(PlaybackContext);
-}
-
-const getServerPlaying = () => false;
-
-/** Re-renders only when playback starts or stops. */
-export function usePlaying(): boolean {
-	const store = usePlayback();
-	return useSyncExternalStore(
-		store.subscribePlaying,
-		store.getPlaying,
-		getServerPlaying,
-	);
 }
 
 const now = () =>

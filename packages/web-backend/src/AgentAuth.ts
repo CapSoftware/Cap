@@ -232,5 +232,3 @@ export const AgentHttpAuthMiddlewareLive = Layer.effect(
 		);
 	}),
 );
-
-export const parseAgentBearerToken = parseBearerToken;
