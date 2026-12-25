@@ -689,3 +689,139 @@ describe("canceling a start after a worker restart", () => {
 		);
 	});
 });
+
+describe("recording recovery", () => {
+	const sweep = () =>
+		new Promise<ServiceWorkerResponse>((resolve) =>
+			onMessage(
+				{
+					target: "service-worker",
+					type: "recording-recovery",
+					action: { kind: "sweep" },
+				},
+				{ url: chrome.runtime.getURL("offscreen.html") },
+				resolve,
+			),
+		);
+	const day = 86400000;
+	const session = (sessionId: string, updatedAt = Date.now() - 30 * day) => ({
+		sessionId,
+		updatedAt,
+		createdAt: updatedAt,
+		mimeType: "video/webm",
+		chunkCount: 2,
+		totalBytes: 9,
+	});
+	afterEach(() => {
+		vi.restoreAllMocks();
+	});
+	it("gives every older recording fourteen days from the update", async () => {
+		vi.useFakeTimers();
+		const core = await import("@cap/recorder-core");
+		const storage = await import("../shared/storage");
+		vi.spyOn(core, "holdRecordingSpoolLock").mockResolvedValue(() => undefined);
+		const sessions = Array.from({ length: 7 }, (_, i) => session(String(i)));
+		await storage.saveFailedRecordings([
+			{
+				...sessions[0],
+				videoId: null,
+				shareUrl: null,
+				subpath: null,
+				durationMs: 0,
+				width: null,
+				height: null,
+				fps: null,
+				message: null,
+			},
+		]);
+		vi.spyOn(core, "listRecordingSpoolSessions")
+			.mockRejectedValueOnce(new Error("Busy"))
+			.mockResolvedValue(sessions);
+		const remove = vi
+			.spyOn(core, "deleteRecoveredRecordingSpool")
+			.mockResolvedValue();
+		expect(await sweep()).toMatchObject({ ok: false });
+		expect(remove).not.toHaveBeenCalled();
+		vi.advanceTimersByTime(3 * day);
+		expect(await sweep()).toEqual({ ok: true });
+		expect(await storage.loadFailedRecordings()).toHaveLength(7);
+		vi.advanceTimersByTime(11 * day);
+		await sweep();
+		expect(remove).not.toHaveBeenCalled();
+		vi.advanceTimersByTime(1);
+		await sweep();
+		expect(remove).toHaveBeenCalledTimes(7);
+		expect(await storage.loadFailedRecordings()).toHaveLength(0);
+	});
+	it("does not offer a live recording and only offers the saved part after a failed write", async () => {
+		const core = await import("@cap/recorder-core");
+		const storage = await import("../shared/storage");
+		const interrupted = { ...session("partial"), lockGuarded: true };
+		vi.spyOn(core, "listRecordingSpoolSessions").mockResolvedValue([
+			interrupted,
+		]);
+		const locks = vi
+			.spyOn(core, "listHeldRecordingSpoolLocks")
+			.mockResolvedValue(new Set(["partial"]));
+		await storage.saveLiveRecordingManifest({
+			sessionId: "partial",
+			videoId: "video",
+			userId: "user",
+			apiOrigin: "https://cap.test",
+			mimeType: "video/webm",
+			shareUrl: "https://cap.test/s/video",
+			width: 1280,
+			height: 720,
+			fps: 30,
+			startedAt: interrupted.createdAt,
+			subpath: "raw-upload.webm",
+			partial: true,
+		});
+		await sweep();
+		expect(await storage.loadFailedRecordings()).toEqual([]);
+		locks.mockResolvedValue(null);
+		await sweep();
+		expect(await storage.loadFailedRecordings()).toEqual([]);
+		locks.mockResolvedValue(new Set());
+		await sweep();
+		expect(await storage.loadFailedRecordings()).toMatchObject([
+			{ sessionId: "partial", videoId: null, partial: true },
+		]);
+	});
+	it("does no cleanup if recovery metadata is unavailable", async () => {
+		const core = await import("@cap/recorder-core");
+		const storage = await import("../shared/storage");
+		vi.spyOn(core, "listRecordingSpoolSessions").mockResolvedValue([
+			session("interrupted"),
+		]);
+		const remove = vi
+			.spyOn(core, "deleteRecoveredRecordingSpool")
+			.mockResolvedValue();
+		vi.spyOn(storage, "loadFailedRecordings").mockRejectedValue(
+			new Error("Unavailable"),
+		);
+		expect(await sweep()).toMatchObject({ ok: false });
+		expect(remove).not.toHaveBeenCalled();
+	});
+	it("keeps completed recordings out of recovery until cleanup succeeds", async () => {
+		const core = await import("@cap/recorder-core");
+		const storage = await import("../shared/storage");
+		const sessions = [session("uploaded"), session("interrupted")];
+		await storage.setSpoolCleanupPending("uploaded", true);
+		vi.spyOn(core, "listRecordingSpoolSessions").mockResolvedValue(sessions);
+		const remove = vi
+			.spyOn(core, "deleteRecoveredRecordingSpool")
+			.mockRejectedValueOnce(new Error("Busy"))
+			.mockResolvedValue();
+		await sweep();
+		expect(await storage.loadCompletedSpoolIds()).toEqual(
+			new Set(["uploaded"]),
+		);
+		await sweep();
+		expect(remove.mock.calls).toEqual([["uploaded"], ["uploaded"]]);
+		expect(await storage.loadCompletedSpoolIds()).toEqual(new Set());
+		expect(await storage.loadFailedRecordings()).toMatchObject([
+			{ sessionId: "interrupted" },
+		]);
+	});
+});

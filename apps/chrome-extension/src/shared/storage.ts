@@ -55,6 +55,9 @@ export type FailedRecording = {
 	fps: number | null;
 	totalBytes: number;
 	createdAt: number;
+	partial?: boolean;
+	userId?: string;
+	apiOrigin?: string;
 	message: string | null;
 };
 
@@ -291,8 +294,6 @@ export const loadWebcamPreviewDismissed = async () => {
 export const saveWebcamPreviewDismissed = (dismissed: boolean) =>
 	setSession({ [WEBCAM_PREVIEW_DISMISSED_KEY]: dismissed });
 
-const MAX_FAILED_RECORDINGS = 5;
-
 const isFailedRecording = (value: unknown): value is FailedRecording => {
 	if (!value || typeof value !== "object") return false;
 	const candidate = value as Partial<FailedRecording>;
@@ -302,6 +303,16 @@ const isFailedRecording = (value: unknown): value is FailedRecording => {
 		typeof candidate.totalBytes === "number" &&
 		typeof candidate.createdAt === "number"
 	);
+};
+
+const RECOVERY_STARTED_KEY = "cap-extension-recovery-started";
+export const recoveryStartedAt = async () => {
+	const saved = (await getLocal([RECOVERY_STARTED_KEY]))[RECOVERY_STARTED_KEY];
+	if (typeof saved === "number" && Number.isFinite(saved) && saved > 0)
+		return saved;
+	const started = Date.now();
+	await setLocal({ [RECOVERY_STARTED_KEY]: started });
+	return started;
 };
 
 const completedSpoolIds = (value: unknown) =>
@@ -332,21 +343,12 @@ export const loadFailedRecordings = async (): Promise<FailedRecording[]> => {
 		.filter((entry) => !completed.has(entry.sessionId));
 };
 
-// The metadata list is capped; entries pushed out by newer failures are
-// returned so the caller can also reclaim their spooled bytes in IndexedDB.
-// Silently dropping them would leave multi-GB spools stranded (and later
-// re-surfaced by the orphan sweep with videoId null, i.e. unretryable).
-export const saveFailedRecordings = async (
-	recordings: FailedRecording[],
-): Promise<{ kept: FailedRecording[]; dropped: FailedRecording[] }> => {
-	const sorted = [...recordings].sort(
-		(left, right) => right.createdAt - left.createdAt,
-	);
-	const kept = sorted.slice(0, MAX_FAILED_RECORDINGS);
-	const dropped = sorted.slice(MAX_FAILED_RECORDINGS);
-	await setLocal({ [FAILED_RECORDINGS_KEY]: kept });
-	return { kept, dropped };
-};
+export const saveFailedRecordings = (recordings: FailedRecording[]) =>
+	setLocal({
+		[FAILED_RECORDINGS_KEY]: [...recordings].sort(
+			(a, b) => b.createdAt - a.createdAt,
+		),
+	});
 
 export const upsertFailedRecording = (recording: FailedRecording) =>
 	withKeyLock(FAILED_RECORDINGS_KEY, async () => {
@@ -371,6 +373,9 @@ export const removeFailedRecording = (sessionId: string) =>
 // orphan sweep to surface a retryable failed-recording entry (videoId,
 // subpath, dimensions) instead of a download-only one.
 export type LiveRecordingManifest = {
+	userId: string;
+	apiOrigin: string;
+	partial?: boolean;
 	sessionId: string;
 	videoId: string;
 	shareUrl: string;

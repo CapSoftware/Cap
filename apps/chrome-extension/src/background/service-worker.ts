@@ -23,6 +23,7 @@ import {
 	loadAuth,
 	loadAuthError,
 	loadCachedBootstrap,
+	loadFailedRecordings,
 	loadPendingAuth,
 	loadSettings,
 	loadSharedRecordingState,
@@ -61,6 +62,7 @@ import type {
 	ServiceWorkerResponse,
 	StartRecordingRequest,
 } from "../shared/types";
+import { runRecovery } from "./recovery";
 
 // popup.html is web-accessible with use_dynamic_url so sites cannot fingerprint
 // the extension via the overlay iframe's static URL; that same flag makes its
@@ -1098,11 +1100,17 @@ const openRecordingDestinationInner = async (status: RecordingStatus) => {
 		return;
 	}
 
-	if (status.phase !== "uploading" || !status.videoId) return;
+	if (
+		(status.phase !== "uploading" &&
+			!(status.phase === "error" && status.recoverable)) ||
+		!status.videoId
+	)
+		return;
 
 	const url = getUploadProgressUrl(status.videoId);
 	const existingTabId = await getUploadProgressTabId();
 	if (existingTabId !== null) {
+		if ((await getTab(existingTabId).catch(() => null))?.url === url) return;
 		const updated = await updateTab(existingTabId, url).then(
 			() => true,
 			() => false,
@@ -1589,6 +1597,7 @@ const syncRecordingStatus = async () => {
 			isActiveRecordingStatus(recordingStatus) ||
 			(recordingStatus.phase === "creating" && !recordingStartInFlight)
 		) {
+			void runRecovery({ kind: "sweep" }).catch(() => undefined);
 			setRecordingStatusAndBroadcast({ phase: "idle" });
 		} else {
 			// A restarted service worker boots as "idle" while session storage may
@@ -1803,6 +1812,26 @@ const handleRequest = async (
 	message: ServiceWorkerRequest,
 	sender: chrome.runtime.MessageSender,
 ): Promise<ServiceWorkerResponse> => {
+	if (message.type === "recording-recovery") {
+		if (sender.url !== chrome.runtime.getURL(OFFSCREEN_URL))
+			return { ok: false, error: "Expected the recorder." };
+		await runRecovery(message.action);
+		return { ok: true };
+	}
+	if (message.type === "refresh-recovery") {
+		await runRecovery({ kind: "sweep" });
+		return { ok: true };
+	}
+	if (message.type === "remove-recovery") {
+		if (
+			!isRecorderHostSender(sender) ||
+			!sender.url ||
+			new URL(sender.url).pathname !== "/options.html"
+		)
+			return { ok: false, error: "Expected Settings." };
+		await runRecovery({ kind: "remove", sessionId: message.sessionId });
+		return { ok: true };
+	}
 	if (message.type === "auth-start") {
 		const settings = await loadSettings();
 		await beginAuthFlow(settings);
@@ -1939,10 +1968,34 @@ const handleRequest = async (
 	}
 
 	if (message.type === "retry-upload") {
+		const [settings, auth, entries] = await Promise.all([
+			loadSettings(),
+			loadAuth(),
+			loadFailedRecordings(),
+		]);
+		if (!auth)
+			return { ok: false, error: "Sign in to Cap to retry this upload." };
+		const failed = entries.find((entry) => entry.videoId === message.videoId);
+		if (!failed?.videoId)
+			return {
+				ok: false,
+				error: "This recording is no longer available to retry.",
+			};
+		if (
+			failed.partial ||
+			failed.userId !== auth.userId ||
+			failed.apiOrigin !== new URL(settings.apiBaseUrl).origin
+		)
+			return {
+				ok: false,
+				error: "Sign in to the original Cap account to retry this upload.",
+			};
 		const response = await sendOffscreen({
 			target: "offscreen",
 			type: "retry-upload",
-			videoId: message.videoId,
+			failed,
+			settings,
+			auth,
 		});
 		if (response.ok && response.status) {
 			setRecordingStatusAndBroadcast(response.status);
@@ -2160,6 +2213,14 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
 		void (async () => {
 			await saveWebcamPreviewDismissed(true);
 			await broadcastOverlayHide();
+			if (
+				message.openRecovery &&
+				message.status.phase === "error" &&
+				message.status.recoverable
+			) {
+				await openRecordingDestination(message.status);
+				return;
+			}
 			if (message.status.phase !== "completed") return;
 			const tabId = await getUploadProgressTabId();
 			if (tabId === null) return;
@@ -2186,6 +2247,8 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
 });
 
 chrome.runtime.onInstalled.addListener((details) => {
+	if (details.reason === "update")
+		void runRecovery({ kind: "sweep" }).catch(() => undefined);
 	void updateActionForStatus(recordingStatus);
 	void injectOverlayIntoOpenTabs();
 	if (details.reason === "install") {

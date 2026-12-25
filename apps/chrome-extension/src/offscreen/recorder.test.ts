@@ -4,6 +4,8 @@ import type {
 	ExtensionSettings,
 	OffscreenResponse,
 	RecordingMode,
+	RecoveryAction,
+	ServiceWorkerRequest,
 } from "../shared/types";
 
 type MessageListener = Parameters<
@@ -55,9 +57,11 @@ let speakerStreams: Stream[];
 let mixContextOptions: unknown[];
 let spool: Pick<
 	RecordingSpool,
-	"sessionId" | "appendChunk" | "recoverBlob" | "dispose"
+	"sessionId" | "appendChunk" | "recoverBlob" | "dispose" | "releaseLock"
 >;
 let chunks: Blob[];
+let recovery: RecoveryAction[];
+let manifestSaved: (() => void) | undefined;
 
 beforeEach(async () => {
 	vi.resetModules();
@@ -65,26 +69,27 @@ beforeEach(async () => {
 	mixContextOptions = [];
 	chunks = [];
 	vi.useFakeTimers();
-	const stored: Record<string, unknown> = {};
-	const storage = {
-		get: (_keys: string[], callback: (items: object) => void) =>
-			callback({ ...stored }),
-		set: (items: object, callback: () => void) => {
-			Object.assign(stored, items);
-			callback();
-		},
-	};
+	recovery = [];
+	manifestSaved = undefined;
 	vi.stubGlobal("window", globalThis);
 	vi.stubGlobal("chrome", {
-		storage: { local: storage, session: storage },
 		runtime: {
 			onMessage: {
 				addListener: (listener: MessageListener) => {
 					onMessage = listener;
 				},
 			},
-			sendMessage: vi.fn((_message: unknown, callback: () => void) =>
-				callback(),
+			sendMessage: vi.fn(
+				(
+					message: ServiceWorkerRequest,
+					callback: (response: unknown) => void,
+				) => {
+					if (message.type === "recording-recovery") {
+						recovery.push(message.action);
+						if (message.action.kind === "manifest") manifestSaved?.();
+					}
+					callback({ ok: true });
+				},
 			),
 		},
 	});
@@ -173,6 +178,7 @@ beforeEach(async () => {
 	const { RecordingSpool } = await import("@cap/recorder-core");
 	spool = {
 		sessionId: "spool-test",
+		releaseLock: vi.fn(),
 		appendChunk: vi.fn(async () => undefined),
 		recoverBlob: vi.fn(async () => new Blob(chunks)),
 		dispose: vi.fn(async () => undefined),
@@ -261,70 +267,28 @@ describe("streaming upload completion", () => {
 		expect(spool.dispose).toHaveBeenCalledOnce();
 	});
 
-	it("keeps a confirmed upload out of recovery across restarts until deletion succeeds", async () => {
+	it("asks the worker to finish cleanup when the local delete fails", async () => {
 		const core = await import("@cap/recorder-core");
-		const storage = await import("../shared/storage");
+
 		vi.spyOn(
 			core.InstantRecordingUploader.prototype,
 			"finalize",
 		).mockResolvedValue();
 		vi.mocked(spool.dispose).mockRejectedValue(new Error("Delete failed"));
-		const retry = vi
-			.spyOn(core, "deleteRecoveredRecordingSpool")
-			.mockRejectedValue(new Error("Storage unavailable"));
-
 		expect(await recordAndStop()).toMatchObject({
 			status: { phase: "completed" },
 		});
-		expect(retry).toHaveBeenCalledWith(spool.sessionId);
-		expect(await storage.loadFailedRecordings()).toEqual([]);
-		expect(await storage.loadLiveRecordingManifests()).toEqual([]);
-		expect(await storage.loadCompletedSpoolIds()).toEqual(
-			new Set([spool.sessionId]),
-		);
-
-		const updatedAt = Date.now() - core.RECORDING_SPOOL_LIVE_MIN_IDLE_MS - 1;
-		const sessions = [spool.sessionId, "interrupted"].map((sessionId) => ({
-			sessionId,
-			mimeType: "video/webm",
-			totalBytes: 9,
-			chunkCount: 2,
-			createdAt: updatedAt,
-			updatedAt,
-		}));
-
-		const restartRecorder = async (deletionSucceeds: boolean) => {
-			vi.clearAllTimers();
-			vi.resetModules();
-			const restartedCore = await import("@cap/recorder-core");
-			const restartedStorage = await import("../shared/storage");
-			vi.spyOn(restartedCore, "listRecordingSpoolSessions").mockResolvedValue(
-				sessions,
-			);
-			const cleanup = vi.spyOn(restartedCore, "deleteRecoveredRecordingSpool");
-			if (deletionSucceeds) cleanup.mockResolvedValue(undefined);
-			else cleanup.mockRejectedValue(new Error("Storage unavailable"));
-
-			await import("./recorder");
-			await vi.advanceTimersByTimeAsync(0);
-			expect(cleanup.mock.calls).toEqual([[spool.sessionId]]);
-			expect(await restartedStorage.loadFailedRecordings()).toMatchObject([
-				{ sessionId: "interrupted", totalBytes: 9 },
-			]);
-			return restartedStorage.loadCompletedSpoolIds();
-		};
-
-		expect(await restartRecorder(false)).toEqual(new Set([spool.sessionId]));
-		expect(await restartRecorder(true)).toEqual(new Set());
+		expect(recovery).toContainEqual({
+			kind: "cleanup",
+			sessionId: spool.sessionId,
+			pending: true,
+		});
 	});
 
 	it.each(["failed", "uncertain"])(
 		"preserves the local copy when completion is %s",
 		async (failure) => {
 			const core = await import("@cap/recorder-core");
-			const { loadFailedRecordings, loadCompletedSpoolIds } = await import(
-				"../shared/storage"
-			);
 			vi.spyOn(
 				core.InstantRecordingUploader.prototype,
 				"finalize",
@@ -339,10 +303,15 @@ describe("streaming upload completion", () => {
 			});
 			expect(spool.dispose).not.toHaveBeenCalled();
 			expect(spool.appendChunk).toHaveBeenCalledTimes(2);
-			expect(await loadCompletedSpoolIds()).toEqual(new Set());
-			expect(await loadFailedRecordings()).toMatchObject([
-				{ sessionId: spool.sessionId, videoId: "video-test", totalBytes: 9 },
-			]);
+			expect(recovery).toContainEqual({
+				kind: "failure",
+				entry: expect.objectContaining({
+					sessionId: spool.sessionId,
+					videoId: "video-test",
+					totalBytes: 9,
+				}),
+			});
+			expect(recovery.some((action) => action.kind === "cleanup")).toBe(false);
 		},
 	);
 
@@ -407,7 +376,7 @@ describe("restarting a recording", () => {
 		"reuses the %s capture, mute state and link without mixing chunks",
 		async (mode) => {
 			const { first, devices, mic, finalize } = await setup(mode);
-			const storage = await import("../shared/storage");
+
 			const originalStream = capturedStream;
 			const lateChunk = latestRecorder.ondataavailable;
 			chunks = [new Blob(["discarded"])];
@@ -445,9 +414,18 @@ describe("restarting a recording", () => {
 			expect(spool.dispose).toHaveBeenCalledOnce();
 			expect(spool.recoverBlob).not.toHaveBeenCalled();
 			expect(next.appendChunk).not.toHaveBeenCalled();
-			expect(await storage.loadLiveRecordingManifests()).toMatchObject([
-				{ sessionId: "second", videoId: first.videoId },
-			]);
+			expect(recovery).toContainEqual({
+				kind: "manifest",
+				manifest: expect.objectContaining({
+					sessionId: "second",
+					videoId: first.videoId,
+				}),
+			});
+			expect(recovery).toContainEqual({
+				kind: "cleanup",
+				sessionId: spool.sessionId,
+				pending: false,
+			});
 			expect(fetch).toHaveBeenCalledTimes(2);
 			chunks = [new Blob(["new"])];
 			await vi.advanceTimersByTimeAsync(1200);
@@ -464,8 +442,12 @@ describe("restarting a recording", () => {
 					shareUrl: "https://cap.test/s/video-test",
 				},
 			});
-			expect(await storage.loadLiveRecordingManifests()).toEqual([]);
-			expect(await storage.loadFailedRecordings()).toEqual([]);
+			expect(recovery).toContainEqual({
+				kind: "cleanup",
+				sessionId: "second",
+				pending: false,
+			});
+			expect(recovery.some((action) => action.kind === "failure")).toBe(false);
 		},
 	);
 
@@ -512,7 +494,7 @@ describe("restarting a recording", () => {
 	it("keeps only the new take for retry if the replacement upload fails", async () => {
 		const { first, finalize } = await setup();
 		const { InstantRecordingUploader } = await import("@cap/recorder-core");
-		const storage = await import("../shared/storage");
+
 		vi.spyOn(
 			InstantRecordingUploader.prototype,
 			"restartSession",
@@ -524,8 +506,10 @@ describe("restarting a recording", () => {
 		await vi.advanceTimersByTimeAsync(0);
 		expect(finalize).not.toHaveBeenCalled();
 		expect(next.appendChunk).toHaveBeenCalledWith(chunks[0]);
-		expect(await storage.loadFailedRecordings()).toMatchObject([
-			{ sessionId: "second", videoId: first.videoId },
+		expect(
+			recovery.filter((action) => action.kind === "failure"),
+		).toMatchObject([
+			{ entry: { sessionId: "second", videoId: first.videoId } },
 		]);
 	});
 
@@ -662,7 +646,7 @@ describe("recording source ending", () => {
 				video.dispatchEvent(new Event("ended"));
 			};
 			const api = await import("../shared/api");
-			const storage = await import("../shared/storage");
+
 			if (stage === "recording creation") {
 				const create = api.createInstantRecording;
 				vi.spyOn(api, "createInstantRecording").mockImplementationOnce(
@@ -674,14 +658,7 @@ describe("recording source ending", () => {
 				);
 			}
 			if (stage === "manifest persistence") {
-				const save = storage.saveLiveRecordingManifest;
-				vi.spyOn(storage, "saveLiveRecordingManifest").mockImplementationOnce(
-					(manifest) => {
-						const pending = save(manifest);
-						endSource();
-						return pending;
-					},
-				);
+				manifestSaved = endSource;
 			}
 			const recorderStart = vi.spyOn(MediaRecorder.prototype, "start");
 			const closeAudio = vi.spyOn(AudioContext.prototype, "close");
@@ -713,7 +690,12 @@ describe("recording source ending", () => {
 			expect(closeAudio).toHaveBeenCalledOnce();
 			expect(spool.appendChunk).not.toHaveBeenCalled();
 			expect(spool.dispose).toHaveBeenCalledOnce();
-			expect(await storage.loadLiveRecordingManifests()).toEqual([]);
+			if (stage === "manifest persistence")
+				expect(recovery).toContainEqual({
+					kind: "cleanup",
+					sessionId: spool.sessionId,
+					pending: false,
+				});
 			expect(fetch).toHaveBeenCalledWith(
 				"https://cap.test/api/extension/instant-recordings/video-test",
 				expect.objectContaining({ method: "DELETE" }),
