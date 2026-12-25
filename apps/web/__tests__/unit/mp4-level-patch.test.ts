@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
 import {
+	AVC_LEVEL_MOBILE_SAFE_TARGET,
 	createLevelPatchedMp4ObjectUrl,
+	findMp4AvcLevelPatchOffsets,
 	isIosSafari,
 	patchMp4AvcLevel,
 	probeAvcFromUrl,
@@ -313,5 +315,209 @@ describe("createLevelPatchedMp4ObjectUrl", () => {
 		} finally {
 			URL.createObjectURL = originalCreateObjectURL;
 		}
+	});
+});
+
+describe("findMp4AvcLevelPatchOffsets", () => {
+	it("finds the avcC and SPS level bytes without changing the buffer", () => {
+		const { bytes, avcCLevelOffset, spsLevelOffset } = buildAvcCFixture(0x3e);
+		const before = bytes.slice();
+		expect(findMp4AvcLevelPatchOffsets(bytes)).toEqual({
+			offsets: [avcCLevelOffset, spsLevelOffset],
+			originalLevel: 0x3e,
+		});
+		expect(bytes).toEqual(before);
+	});
+});
+
+function chunkedResponse(
+	bytes: Uint8Array,
+	chunkSize: number,
+	headers: Record<string, string> = {},
+	status = 200,
+) {
+	let offset = 0;
+	return new Response(
+		new ReadableStream<Uint8Array>({
+			pull(controller) {
+				if (offset >= bytes.byteLength) {
+					controller.close();
+					return;
+				}
+				controller.enqueue(bytes.slice(offset, offset + chunkSize));
+				offset += chunkSize;
+			},
+		}),
+		{ status, headers },
+	);
+}
+
+function patchableMp4(totalBytes: number) {
+	const entry = buildSampleEntryFixture(0x3e, 1920, 1080);
+	const file = new Uint8Array(totalBytes);
+	file.set(entry, 0);
+	return { file, entry };
+}
+
+describe("probeAvcFromUrl for the iOS patch", () => {
+	it("reports the file size and where to patch a mislabelled stream", async () => {
+		const { file, entry } = patchableMp4(4096);
+		const fetchImpl = vi.fn(async () =>
+			chunkedResponse(file.slice(0, entry.length), 7, {
+				"content-range": `bytes 0-${entry.length - 1}/${file.length}`,
+			}),
+		) as unknown as typeof fetch;
+
+		const probe = await probeAvcFromUrl("https://example/video.mp4", {
+			fetchImpl,
+			rangeBytes: entry.length,
+		});
+
+		expect(probe).toMatchObject({
+			level: 0x3e,
+			width: 1920,
+			height: 1080,
+			totalBytes: 4096,
+		});
+		expect(probe?.patchOffsets).toEqual(
+			findMp4AvcLevelPatchOffsets(entry).offsets,
+		);
+	});
+
+	it("stops reading at the probe size when the server ignores the range", async () => {
+		const { file, entry } = patchableMp4(64 * 1024);
+		let pulled = 0;
+		const body = new ReadableStream<Uint8Array>({
+			pull(controller) {
+				controller.enqueue(file.slice(pulled, pulled + 1024));
+				pulled += 1024;
+				if (pulled >= file.length) controller.close();
+			},
+		});
+		const fetchImpl = vi.fn(
+			async () => new Response(body, { status: 200 }),
+		) as unknown as typeof fetch;
+
+		const probe = await probeAvcFromUrl("https://example/video.mp4", {
+			fetchImpl,
+			rangeBytes: entry.length,
+		});
+
+		expect(probe?.level).toBe(0x3e);
+		expect(pulled).toBeLessThan(file.length / 2);
+	});
+});
+
+describe("createLevelPatchedMp4ObjectUrl streaming", () => {
+	const originalCreateObjectURL = URL.createObjectURL;
+	let created: Blob | null = null;
+
+	function stubObjectUrl() {
+		created = null;
+		URL.createObjectURL = vi.fn((blob: Blob) => {
+			created = blob;
+			return "blob:mock";
+		}) as typeof URL.createObjectURL;
+	}
+
+	it("patches the level bytes even when they straddle stream chunks", async () => {
+		stubObjectUrl();
+		const { file, entry } = patchableMp4(2048);
+		const probe = {
+			level: 0x3e,
+			width: 1920,
+			height: 1080,
+			totalBytes: file.length,
+			patchOffsets: findMp4AvcLevelPatchOffsets(entry).offsets,
+		};
+		const fetchImpl = vi.fn(async () =>
+			chunkedResponse(file, 5, {
+				"content-type": "video/mp4",
+				"content-length": String(file.length),
+			}),
+		) as unknown as typeof fetch;
+
+		try {
+			const result = await createLevelPatchedMp4ObjectUrl(
+				"https://example/video.mp4",
+				{ fetchImpl, probe },
+			);
+			expect(result).toMatchObject({
+				objectUrl: "blob:mock",
+				patched: true,
+				originalLevel: 0x3e,
+				size: file.length,
+			});
+			expect(fetchImpl).toHaveBeenCalledTimes(1);
+			const patched = new Uint8Array(
+				await (created as unknown as Blob).arrayBuffer(),
+			);
+			for (const offset of probe.patchOffsets) {
+				expect(patched[offset]).toBe(AVC_LEVEL_MOBILE_SAFE_TARGET);
+			}
+			expect(findMp4AvcLevelPatchOffsets(patched).offsets).toEqual([]);
+		} finally {
+			URL.createObjectURL = originalCreateObjectURL;
+		}
+	});
+
+	it("never downloads a file larger than the cap", async () => {
+		stubObjectUrl();
+		const { entry } = patchableMp4(1024);
+		const fetchImpl = vi.fn(async () =>
+			chunkedResponse(entry, 64, {
+				"content-range": `bytes 0-${entry.length - 1}/${200 * 1024 * 1024}`,
+			}),
+		) as unknown as typeof fetch;
+
+		try {
+			expect(
+				await createLevelPatchedMp4ObjectUrl("https://example/video.mp4", {
+					fetchImpl,
+				}),
+			).toBeNull();
+			expect(fetchImpl).toHaveBeenCalledTimes(1);
+			expect(created).toBeNull();
+		} finally {
+			URL.createObjectURL = originalCreateObjectURL;
+		}
+	});
+
+	it("gives up once a body without a length passes the cap", async () => {
+		stubObjectUrl();
+		const { file, entry } = patchableMp4(4096);
+		const probe = {
+			level: 0x3e,
+			width: 1920,
+			height: 1080,
+			patchOffsets: findMp4AvcLevelPatchOffsets(entry).offsets,
+		};
+		const fetchImpl = vi.fn(async () =>
+			chunkedResponse(file, 512),
+		) as unknown as typeof fetch;
+
+		try {
+			expect(
+				await createLevelPatchedMp4ObjectUrl("https://example/video.mp4", {
+					fetchImpl,
+					probe,
+					maxBytes: 1024,
+				}),
+			).toBeNull();
+			expect(created).toBeNull();
+		} finally {
+			URL.createObjectURL = originalCreateObjectURL;
+		}
+	});
+
+	it("does not download anything for a stream it would not patch", async () => {
+		const fetchImpl = vi.fn() as unknown as typeof fetch;
+		expect(
+			await createLevelPatchedMp4ObjectUrl("https://example/video.mp4", {
+				fetchImpl,
+				probe: { level: 0x34, width: 1920, height: 1080 },
+			}),
+		).toBeNull();
+		expect(fetchImpl).not.toHaveBeenCalled();
 	});
 });
