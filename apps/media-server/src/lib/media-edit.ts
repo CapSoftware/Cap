@@ -97,7 +97,8 @@ function formatTime(value: number) {
 }
 
 function getFrameCount(range: EditRange, fps: number) {
-	return Math.max(1, Math.round(roundTime(getRangeDuration(range) * fps)));
+	const milliseconds = Math.round(getRangeDuration(range) * 1000);
+	return Math.max(1, Math.round((milliseconds * fps) / 1000));
 }
 
 function getOutputFps(fps: number | undefined) {

@@ -323,6 +323,9 @@ describe("renderEditedVideo integration tests", () => {
 		expect(filterFor(1.58, 25)).toEqual(
 			expect.arrayContaining([expect.stringContaining("trim=end_frame=15[")]),
 		);
+		expect(filterFor(2.814, 23.98)).toEqual(
+			expect.arrayContaining([expect.stringContaining("trim=end_frame=43[")]),
+		);
 	});
 
 	test("keeps a picture for a cut shorter than one frame of the source", async () => {
