@@ -52,6 +52,8 @@ interface VideoProcessingResult {
 	};
 }
 
+const PREFETCH_SETTLE_CHECKS = 20;
+
 function getValidDuration(duration: number) {
 	return Number.isFinite(duration) && duration > 0 ? duration : undefined;
 }
@@ -111,7 +113,12 @@ export async function processVideoWorkflow(
 		await queueProcessedVideoTranscription(videoId);
 
 		if (prefetchToken)
-			await deletePrefetchFilesIfStopped(videoId, rawFileKey, prefetchToken);
+			await deletePrefetchFilesIfStopped(
+				videoId,
+				rawFileKey,
+				prefetchToken,
+				true,
+			);
 
 		return {
 			success: true,
@@ -120,9 +127,22 @@ export async function processVideoWorkflow(
 		};
 	} catch (error) {
 		const errorMessage = error instanceof Error ? error.message : String(error);
-		await setProcessingError(videoId, errorMessage);
-		if (prefetchToken)
-			await deletePrefetchFilesIfStopped(videoId, rawFileKey, prefetchToken);
+		try {
+			await setProcessingError(videoId, errorMessage);
+		} catch (writeError) {
+			console.error(
+				"[process-video] Failed to save processing error",
+				writeError,
+			);
+		} finally {
+			if (prefetchToken)
+				await deletePrefetchFilesIfStopped(
+					videoId,
+					rawFileKey,
+					prefetchToken,
+					false,
+				);
+		}
 		throw new FatalError(errorMessage);
 	}
 }
@@ -495,6 +515,7 @@ async function prefetchStorage(
 	rawFileKey: string,
 	prefetchToken: string,
 ) {
+	if (!/^[a-f0-9]{24}$/.test(prefetchToken)) return null;
 	const [video] = await db()
 		.select()
 		.from(videos)
@@ -510,8 +531,17 @@ async function prefetchStorage(
 		return null;
 	return {
 		bucket,
-		keys: progressivePrefetchKeys(video.ownerId, videoId, prefetchToken),
+		keys: progressivePrefetchKeys(video.ownerId, video.id, prefetchToken),
 	};
+}
+
+async function hasFinalManifest(
+	storage: NonNullable<Awaited<ReturnType<typeof prefetchStorage>>>,
+) {
+	const manifest = await storage.bucket
+		.getObject(storage.keys.manifest)
+		.pipe(runWorkflowPromise);
+	return isPrefetchSettled(Option.getOrNull(manifest));
 }
 
 async function prefetchSettled(
@@ -523,27 +553,30 @@ async function prefetchSettled(
 
 	try {
 		const storage = await prefetchStorage(videoId, rawFileKey, prefetchToken);
-		if (!storage) return true;
-		const manifest = await storage.bucket
-			.getObject(storage.keys.manifest)
-			.pipe(runWorkflowPromise);
-		return isPrefetchSettled(Option.getOrNull(manifest));
+		return !storage || (await hasFinalManifest(storage));
 	} catch (error) {
 		console.error("[process-video] Failed to read prefetch manifest", error);
-		return true;
+		return false;
 	}
 }
 
-// Deletes a prefetch's files only once the prefetch has stopped. A prefetch
-// that is still running keeps its files: waiting for it could keep the
-// workflow open for hours.
 async function deletePrefetchFilesIfStopped(
 	videoId: string,
 	rawFileKey: string,
 	prefetchToken: string,
+	waitForPrefetch: boolean,
 ): Promise<void> {
-	if (await prefetchSettled(videoId, rawFileKey, prefetchToken))
+	try {
+		if (waitForPrefetch) {
+			for (let check = 0; check < PREFETCH_SETTLE_CHECKS; check++) {
+				if (await prefetchSettled(videoId, rawFileKey, prefetchToken)) break;
+				await sleep("30s");
+			}
+		}
 		await deletePrefetchFiles(videoId, rawFileKey, prefetchToken);
+	} catch (error) {
+		console.error("[process-video] Prefetch cleanup failed", error);
+	}
 }
 
 async function deletePrefetchFiles(
@@ -555,12 +588,11 @@ async function deletePrefetchFiles(
 
 	try {
 		const storage = await prefetchStorage(videoId, rawFileKey, prefetchToken);
-		if (!storage) return;
-		await Promise.all(
-			[storage.keys.manifest, storage.keys.output].map((key) =>
-				storage.bucket.deleteObject(key).pipe(runWorkflowPromise),
-			),
-		);
+		// A replay can carry a successful check from when a stale heartbeat counted as final.
+		if (!storage || !(await hasFinalManifest(storage))) return;
+		for (const key of [storage.keys.output, storage.keys.manifest]) {
+			await storage.bucket.deleteObject(key).pipe(runWorkflowPromise);
+		}
 	} catch (error) {
 		console.error("[process-video] Failed to delete prefetch files", error);
 	}
