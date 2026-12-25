@@ -130,21 +130,25 @@ export function BillingSummaryCard({
 	const pastDue = subscription.status === "past_due";
 	const canceling = subscription.cancelAtPeriodEnd && !pastDue;
 	const pause = pastDue || canceling ? null : subscription.pause;
+	const gift = subscription.gift && canceling;
 	const statusLabel = pastDue
 		? "Payment failed"
-		: canceling
-			? "Canceling"
-			: pause?.started
-				? "Paused"
-				: subscription.status === "trialing"
-					? "Trialing"
-					: "Active";
+		: gift
+			? "Gift"
+			: canceling
+				? "Canceling"
+				: pause?.started
+					? "Paused"
+					: subscription.status === "trialing"
+						? "Trialing"
+						: "Active";
 	const canCancelInApp =
 		cancelFlow &&
-		!pastDue &&
-		!subscription.cancelAtPeriodEnd &&
-		!subscription.collectionPaused &&
-		(subscription.status === "active" || subscription.status === "trialing");
+		(pastDue ||
+			(!subscription.cancelAtPeriodEnd &&
+				!subscription.collectionPaused &&
+				(subscription.status === "active" ||
+					subscription.status === "trialing")));
 	const intervalLabel =
 		subscription.billingInterval === "year" ? "annually" : "monthly";
 	const totalAmount = subscription.pricePerSeat * subscription.currentQuantity;
@@ -167,7 +171,7 @@ export function BillingSummaryCard({
 					tone={
 						pastDue
 							? "danger"
-							: canceling || pause?.started
+							: (canceling && !gift) || pause?.started
 								? "warning"
 								: "positive"
 					}
@@ -177,15 +181,29 @@ export function BillingSummaryCard({
 			}
 			description={
 				<>
-					{seatAmountLabel}/seat/mo · {subscription.currentQuantity}{" "}
-					{subscription.currentQuantity === 1 ? "seat" : "seats"} ·{" "}
-					{totalAmountLabel}/mo, billed {intervalLabel}
+					{gift ? null : <>{seatAmountLabel}/seat/mo · </>}
+					{subscription.currentQuantity}{" "}
+					{subscription.currentQuantity === 1 ? "seat" : "seats"}
+					{gift ? (
+						", paid for as a gift"
+					) : (
+						<>
+							{" "}
+							· {totalAmountLabel}/mo, billed {intervalLabel}
+						</>
+					)}
 					<br />
 					{pastDue ? (
 						<span className="text-red-700">
 							Your last payment failed. Update your payment method to keep Pro
-							active; we'll keep retrying in the meantime.
+							active; we'll keep retrying in the meantime. You can also cancel
+							without adding a card.
 						</span>
+					) : gift ? (
+						<>
+							Cap Pro is yours until {nextBillingDate}. It ends then unless you
+							choose to renew in Manage billing.
+						</>
 					) : canceling ? (
 						<span className="text-amber-700">
 							Your subscription ends on {nextBillingDate}. You keep Pro until

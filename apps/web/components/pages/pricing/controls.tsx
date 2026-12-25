@@ -73,6 +73,7 @@ export const Stepper = ({
 	onDecrement,
 	decrementLabel,
 	incrementLabel,
+	max = Number.POSITIVE_INFINITY,
 }: {
 	label: string;
 	value: number;
@@ -80,6 +81,7 @@ export const Stepper = ({
 	onDecrement: () => void;
 	decrementLabel: string;
 	incrementLabel: string;
+	max?: number;
 }) => (
 	<div className="flex items-center justify-between">
 		<span className="text-[14px] text-[rgba(17,17,17,0.72)]">{label}</span>
@@ -99,6 +101,7 @@ export const Stepper = ({
 			<button
 				type="button"
 				onClick={onIncrement}
+				disabled={value >= max}
 				className={STEP_BTN}
 				aria-label={incrementLabel}
 			>

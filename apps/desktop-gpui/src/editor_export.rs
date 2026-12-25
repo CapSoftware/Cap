@@ -2463,7 +2463,7 @@ impl EditorWindow {
             .when(cfg!(target_os = "windows"), |header| {
                 header.window_control_area(gpui::WindowControlArea::Drag)
             })
-            .when(!cfg!(target_os = "windows"), |header| {
+            .when(cfg!(target_os = "macos"), |header| {
                 header.on_mouse_down(gpui::MouseButton::Left, |event, window, _| {
                     if event.click_count == 2 {
                         window.titlebar_double_click();
@@ -2471,6 +2471,9 @@ impl EditorWindow {
                         window.start_window_move();
                     }
                 })
+            })
+            .when(cfg!(target_os = "linux"), |header| {
+                ui::attach_client_titlebar_drag(header, true)
             })
             .child(
                 div().flex_1().flex().flex_row().items_center().child(
@@ -2515,16 +2518,17 @@ impl EditorWindow {
                     .child(tr::editor::export::title()),
             )
             .child(div().flex_1());
-        #[cfg(target_os = "windows")]
-        let header = header.child(div().absolute().right_0().top_0().h_full().child(
-            ui::windows_caption_controls(
-                theme,
-                window.is_window_active(),
-                window.is_maximized(),
-                true,
-                true,
-            ),
-        ));
+        let header = header.when(ui::needs_client_caption_controls(window), |header| {
+            header.child(div().absolute().right_0().top_0().h_full().child(
+                ui::windows_caption_controls(
+                    theme,
+                    window.is_window_active(),
+                    window.is_maximized(),
+                    true,
+                    true,
+                ),
+            ))
+        });
 
         let viewport = window.viewport_size();
         let preview_box = preview_fit(
