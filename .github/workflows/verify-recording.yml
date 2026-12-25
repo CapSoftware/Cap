@@ -409,8 +409,14 @@ jobs:
         run: |
           set -euo pipefail
           start=$(date +%s)
+          # Without optimisation most of a shard is Cap's own export and decode
+          # loops, which every case runs once over its recording.
+          optimised=()
+          for crate in cap-rendering cap-export cap-editor; do
+            optimised+=(--config "profile.ci-verify.package.$crate.opt-level=2")
+          done
           cargo build --locked --profile ci-verify -p cap-verify-stimulus
-          cargo test --locked --profile ci-verify -p cap-verify --test recording --no-run --message-format=json > "$RUNNER_TEMP/build.json"
+          cargo test --locked --profile ci-verify "${optimised[@]}" -p cap-verify --test recording --no-run --message-format=json > "$RUNNER_TEMP/build.json"
           test_binary="$(python -c 'import json, sys
           for line in open(sys.argv[1], encoding="utf-8"):
               if not line.startswith("{"):
