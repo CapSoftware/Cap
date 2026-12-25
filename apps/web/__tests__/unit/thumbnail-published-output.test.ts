@@ -1,4 +1,4 @@
-import { Policy, Video } from "@cap/web-domain";
+import { DatabaseError, Policy, Video } from "@cap/web-domain";
 import { Effect, Option } from "effect";
 import { NextRequest } from "next/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -15,7 +15,7 @@ vi.mock("@cap/web-backend", async () => {
 	};
 });
 vi.mock("@/lib/server", async () => {
-	const { Effect } = await import("effect");
+	const { Cause, Effect, Exit } = await import("effect");
 	const { Videos } = (await import("@cap/web-backend")) as unknown as {
 		Videos: import("effect").Context.Tag<
 			unknown,
@@ -35,7 +35,11 @@ vi.mock("@/lib/server", async () => {
 				Effect.provideService(effect, Videos, {
 					getThumbnailURL: (id: Video.VideoId) => mocks.getThumbnailURL(id),
 				}),
-			),
+			).then((exit) => {
+				if (Exit.isFailure(exit) && Cause.isDieType(exit.cause))
+					throw exit.cause.defect;
+				return exit;
+			}),
 	};
 });
 vi.mock("@/utils/helpers", () => ({ getHeaders: () => ({}) }));
@@ -111,16 +115,27 @@ describe("GET /api/thumbnail", () => {
 		});
 	});
 
-	it("returns 500 on unexpected errors", async () => {
-		mocks.getThumbnailURL.mockReturnValue(Effect.fail(new Error("S3 down")));
+	it.each([
+		["storage", new Error("sample-cause"), Effect.fail],
+		[
+			"database",
+			new DatabaseError({ cause: new Error("sample-cause") }),
+			Effect.fail,
+		],
+		["bucket settings", new Error("sample-cause"), Effect.die],
+	])("returns 500 and logs an unexpected %s error", async (_, error, stop) => {
+		const log = vi.spyOn(console, "error").mockImplementation(() => {});
+		mocks.getThumbnailURL.mockReturnValue(stop(error));
 
 		const response = await GET(request());
+		const body = await response.text();
 
 		expect(response.status).toBe(500);
-		expect(await response.json()).toEqual({
+		expect(body).not.toContain("sample-cause");
+		expect(JSON.parse(body)).toEqual({
 			error: true,
 			message: "Error generating thumbnail URL",
-			details: "S3 down",
 		});
+		expect(log).toHaveBeenCalledWith(expect.any(String), error);
 	});
 });

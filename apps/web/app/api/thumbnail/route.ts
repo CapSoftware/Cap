@@ -27,7 +27,9 @@ export async function GET(request: NextRequest) {
 	const exit = await Effect.gen(function* () {
 		const videosService = yield* Videos;
 		return yield* videosService.getThumbnailURL(id);
-	}).pipe(provideOptionalAuth, EffectRuntime.runPromiseExit);
+	})
+		.pipe(provideOptionalAuth, EffectRuntime.runPromiseExit)
+		.catch(Exit.die);
 
 	if (Exit.isFailure(exit)) {
 		const error = Option.getOrUndefined(Cause.failureOption(exit.cause));
@@ -47,11 +49,11 @@ export async function GET(request: NextRequest) {
 			);
 		}
 
+		console.error("[thumbnail] Unexpected error:", Cause.squash(exit.cause));
 		return new Response(
 			JSON.stringify({
 				error: true,
 				message: "Error generating thumbnail URL",
-				details: error instanceof Error ? error.message : "Unknown error",
 			}),
 			{
 				status: 500,
