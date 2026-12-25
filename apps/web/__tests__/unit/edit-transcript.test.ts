@@ -317,6 +317,29 @@ describe("edit transcript", () => {
 		expect([...deleted]).toEqual(["word-0-120-380", "word-6-2300-2570"]);
 	});
 
+	it("removes a remaining filler beside a previously deleted filler", () => {
+		const { words } = createEditTranscript(
+			{
+				words: [
+					{ text: "um", start: 1000, end: 1500 },
+					{ text: "uh", start: 1550, end: 1750 },
+					{ text: "Next", start: 2000, end: 2200 },
+				],
+			},
+			3000,
+		);
+		const deleted = getDeletedTranscriptWordIds(words, [
+			{ start: 0, end: 0.92 },
+			{ start: 1.525, end: 3 },
+		]);
+
+		expect(planFillerCuts(words, 3000, deleted)).toEqual({
+			ranges: [{ startMs: 1525, endMs: 1830, safe: true, reason: null }],
+			fillerCount: 1,
+			skippedCount: 0,
+		});
+	});
+
 	it("handles a 50,000 word transcript without quadratic grouping", () => {
 		const transcript = createEditTranscript(
 			{
