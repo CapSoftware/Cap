@@ -135,12 +135,23 @@ pub fn open_image(path: &Path) -> image::ImageResult<image::DynamicImage> {
 }
 
 pub fn decode_image_file(path: &Path) -> Result<image::DynamicImage, String> {
-    image::ImageReader::open(path)
+    use image::ImageDecoder as _;
+    let mut decoder = image::ImageReader::open(path)
         .map_err(|e| format!("Failed to open image: {e}"))?
         .with_guessed_format()
         .map_err(|e| format!("Failed to detect image format: {e}"))?
-        .decode()
-        .map_err(|e| format!("Failed to decode image: {e}"))
+        .into_decoder()
+        .map_err(|e| format!("Failed to decode image: {e}"))?;
+    image::Limits::default()
+        .reserve(decoder.total_bytes())
+        .map_err(|e| format!("Failed to decode image: {e}"))?;
+    let orientation = decoder
+        .orientation()
+        .unwrap_or(image::metadata::Orientation::NoTransforms);
+    let mut decoded = image::DynamicImage::from_decoder(decoder)
+        .map_err(|e| format!("Failed to decode image: {e}"))?;
+    decoded.apply_orientation(orientation);
+    Ok(decoded)
 }
 
 pub fn inspect_overlay_image(encoded: &[u8]) -> Result<(&'static str, u32, u32), String> {
