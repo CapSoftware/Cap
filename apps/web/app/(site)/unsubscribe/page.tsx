@@ -1,7 +1,7 @@
-import { isUnsubscribeToken } from "@cap/database/emails/unsubscribe";
 import { Button } from "@cap/ui";
 import type { Metadata } from "next";
 import { cookies } from "next/headers";
+import { redirect } from "next/navigation";
 import { unsubscribeFromMarketing } from "@/lib/marketing-consent";
 import {
 	readUnsubscribeCookie,
@@ -17,19 +17,23 @@ export const metadata: Metadata = {
 	robots: { index: false, follow: false },
 };
 
-async function unsubscribe(email: string, token: string) {
+async function unsubscribe(email: string) {
 	"use server";
 
-	const done =
-		isUnsubscribeToken(email, token) &&
-		(await unsubscribeFromMarketing(email).catch((error) => {
-			console.error("Failed to unsubscribe an email address:", error);
-			return false;
-		}));
+	const link = await readUnsubscribeCookie();
+	if (link?.email !== email) redirect("/unsubscribe?invalid=1");
+	const done = await unsubscribeFromMarketing(email).catch((error) => {
+		console.error("Failed to unsubscribe an email address:", error);
+		return false;
+	});
 	// Setting the cookie renders this page again with the result.
 	(await cookies()).set(
 		UNSUBSCRIBE_COOKIE,
-		unsubscribeCookieValue({ email, token, status: done ? "done" : "failed" }),
+		unsubscribeCookieValue({
+			email,
+			token: link.token,
+			status: done ? "done" : "failed",
+		}),
 		unsubscribeCookieOptions,
 	);
 }
@@ -68,10 +72,7 @@ export default async function UnsubscribePage(props: {
 				)}
 			</p>
 			{link && link.status !== "done" && (
-				<form
-					action={unsubscribe.bind(null, link.email, link.token)}
-					className="mt-6"
-				>
+				<form action={unsubscribe.bind(null, link.email)} className="mt-6">
 					<Button type="submit" variant="dark">
 						Unsubscribe
 					</Button>
