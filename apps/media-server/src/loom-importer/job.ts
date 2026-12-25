@@ -349,7 +349,8 @@ export async function runLoomImport(
 		request.originalUpload?.upload,
 	].filter((target): target is StorageUploadTarget => target !== undefined);
 	let workDir: string | undefined;
-	let terminalUpdate: Parameters<typeof updateJob>[1];
+	let terminalUpdate: Parameters<typeof updateJob>[1] | undefined;
+	let finished: Job | undefined;
 	try {
 		await mkdir(settings.workRoot, { recursive: true });
 		await waitForDiskSpace(settings.workRoot, settings.minFreeBytes, signal);
@@ -510,11 +511,13 @@ export async function runLoomImport(
 		};
 	} finally {
 		progressWebhooks.forget(job.jobId);
+		if (terminalUpdate) finished = updateJob(job.jobId, terminalUpdate);
+		if (finished) finished.terminalWebhookDeferred = true;
 		if (workDir)
 			await rm(workDir, { recursive: true, force: true }).catch(() => {});
+		if (finished) finished.terminalWebhookDeferred = false;
 	}
 
-	const finished = updateJob(job.jobId, terminalUpdate);
 	if (finished)
 		await deliverTerminalWebhook(finished, settings.terminalWebhookAttempts);
 }
