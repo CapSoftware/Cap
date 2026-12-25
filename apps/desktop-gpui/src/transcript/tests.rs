@@ -2007,7 +2007,7 @@ fn a_moved_filler_cut_resumes_on_the_refined_timing_between_clips_of_different_v
     let words = |uh: Range<f64>| [("we", 0.1, 0.3), ("uh", uh.start, uh.end), ("go", 2.2, 2.6)];
     for (first_pass, refined) in [
         (words(1.5..1.7), words(1.5..1.69)),
-        (words(0.9..1.3), words(0.495..0.79)),
+        (words(1.0..1.3), words(0.36..0.43)),
     ] {
         assert_moves_like_a_direct_cut(&first_pass, &refined);
     }
