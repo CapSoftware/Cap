@@ -588,13 +588,15 @@ fn resize_triangle_crop(
                 g += acc[1] * w;
                 b += acc[2] * w;
             }
-            dst_px[0] = (r.clamp(0.0, 255.0) + 0.5) as u8;
-            dst_px[1] = (g.clamp(0.0, 255.0) + 0.5) as u8;
-            dst_px[2] = (b.clamp(0.0, 255.0) + 0.5) as u8;
+            dst_px[0] = (f64::from(r.clamp(0.0, 255.0)) + 0.5) as u8;
+            dst_px[1] = (f64::from(g.clamp(0.0, 255.0)) + 0.5) as u8;
+            dst_px[2] = (f64::from(b.clamp(0.0, 255.0)) + 0.5) as u8;
         }
     }
 
-    RgbImage::from_raw(width, height, out).unwrap()
+    let mut result = RgbImage::from_raw(width, height, out).unwrap();
+    let _ = result.set_color_space(image.color_space());
+    result
 }
 
 pub fn blend_pixel(dst: &mut [u8; 4], src: [u8; 4]) {
@@ -1472,5 +1474,18 @@ mod tests {
             };
             assert_eq!(cover(&src, dw, dh), expected, "{sw}x{sh} -> {dw}x{dh}");
         }
+    }
+
+    #[test]
+    fn cover_preserves_color_space_and_rounds_below_half_down() {
+        let mut src = RgbImage::new(10, 2);
+        src.put_pixel(4, 0, image::Rgb([1, 0, 0]));
+        assert_eq!(cover(&src, 6, 1).get_pixel(2, 0).0, [0, 0, 0]);
+
+        let mut p3 = RgbImage::from_pixel(8, 6, image::Rgb([40, 80, 120]));
+        p3.set_color_space(image::metadata::Cicp::DISPLAY_P3)
+            .unwrap();
+        let out = cover(&p3, 4, 3);
+        assert_eq!(out.color_space(), image::metadata::Cicp::DISPLAY_P3);
     }
 }
