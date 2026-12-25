@@ -105,6 +105,7 @@ impl ClipSamples {
         request: ClipRequest,
     ) -> Result<DecodedFrame, String> {
         self.active = true;
+        let mut seek_time = request.seek_time();
         if self.needs_seek
             || self.cut.is_some_and(|end| request.end > end)
             || (!self.at_start
@@ -119,29 +120,34 @@ impl ClipSamples {
                     .back()
                     .map(|sample| sample.secs)
                     .is_some_and(|secs| {
-                        (f64::from(request.seek_time()) - secs) * f64::from(request.fps)
+                        (f64::from(seek_time) - secs) * f64::from(request.fps)
                             > FRAME_CACHE_SIZE as f64
                     }))
         {
-            self.begin_seek();
-            decoder
-                .reset(request.seek_time())
-                .map_err(|error| error.to_string())?;
-            self.needs_seek = false;
+            self.seek(decoder, seek_time)?;
         }
 
-        if let Err(error) = self.advance(decoder, request) {
+        let mut result = self.advance(decoder, request);
+        // MP4 seeks can land on a keyframe whose decode time precedes the
+        // request but whose presentation time follows it. Retry once with
+        // a second of preroll so we can decode the preceding picture.
+        if result.is_ok()
+            && seek_time > 0.0
+            && self
+                .frames
+                .front()
+                .is_some_and(|sample| !sample.verified_start && !request.includes(sample.secs))
+        {
+            seek_time = (seek_time - 1.0).max(0.0);
+            self.seek(decoder, seek_time)?;
+            result = self.advance(decoder, request);
+        }
+
+        if let Err(error) = result {
             tracing::warn!(name, %error, "Retrying clip sample after decode failure");
             self.begin_seek();
             let mut hardware = decoder.is_hardware_accelerated();
-            restart_for_exact_frame(
-                name,
-                input,
-                None,
-                decoder,
-                &mut hardware,
-                request.seek_time(),
-            )?;
+            restart_for_exact_frame(name, input, None, decoder, &mut hardware, seek_time)?;
             self.cut = Some(request.end);
             if let Err(error) = self.advance(decoder, request) {
                 // The usual seek margin can land inside a damaged GOP immediately before a clean keyframe.
@@ -190,6 +196,13 @@ impl ClipSamples {
         sample.verified_start = selected.verified_start;
         sample.verified_clip = true;
         Ok(answer)
+    }
+
+    fn seek(&mut self, decoder: &mut FFmpegDecoder, time: f32) -> Result<(), String> {
+        self.begin_seek();
+        decoder.reset(time).map_err(|error| error.to_string())?;
+        self.needs_seek = false;
+        Ok(())
     }
 
     fn begin_seek(&mut self) {
@@ -297,6 +310,33 @@ mod tests {
             .take(frame.height() as usize)
             .flat_map(|row| row[..width].iter().copied())
             .collect()
+    }
+
+    #[test]
+    fn seek_before_a_keyframe_with_a_composition_offset_reads_the_previous_picture() {
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../video-decode/tests/fixtures/h264-varying-composition-offset.mp4");
+        let mut decoder = FFmpegDecoder::new(fixture.clone(), None).unwrap();
+        let request = ClipRequest {
+            time: 59.0 / 30.0,
+            end: 2.0,
+            fps: 30,
+            time_base: decoder.decoder().time_base(),
+        };
+        let input = DecoderInput::Ordinary(fixture);
+        let mut converter = FrameConverter::new();
+        let mut clips = ClipSamples::default();
+        let expected = clips
+            .read("screen", &input, &mut decoder, &mut converter, request)
+            .unwrap();
+
+        // The next keyframe decodes at 1.5s but is only presented at the cut (2s).
+        clips.leave();
+        let actual = clips
+            .read("screen", &input, &mut decoder, &mut converter, request)
+            .unwrap();
+        assert_eq!(actual.presentation_secs(), expected.presentation_secs());
+        assert_eq!(y_rows(&actual), y_rows(&expected));
     }
 
     // Decoder output of the fixture, in 1/90000 ticks: 0, 9002, 9001, 19500,
