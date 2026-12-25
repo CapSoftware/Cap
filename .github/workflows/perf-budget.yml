@@ -26,6 +26,7 @@ jobs:
     runs-on: blacksmith-2vcpu-ubuntu-2404
     outputs:
       run: ${{ steps.scope.outputs.run }}
+      groups: ${{ steps.scope.outputs.groups }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -46,7 +47,9 @@ jobs:
         run: |
           set -euo pipefail
           if [[ "$EVENT" == workflow_dispatch ]]; then
-            echo "run=true" >> "$GITHUB_OUTPUT"; exit 0
+            echo "run=true" >> "$GITHUB_OUTPUT"
+            python3 scripts/verify/plan.py perf --all | grep '^groups=' >> "$GITHUB_OUTPUT"
+            exit 0
           fi
           if [[ "$DRAFT" == true ]]; then
             echo "Draft: the perf budget runs once the pull request is ready." | tee -a "$GITHUB_STEP_SUMMARY"
@@ -65,7 +68,13 @@ jobs:
           if [[ "$SAME_REPO" == true ]] && grep -qE '^(\.github/workflows/perf-budget\.yml|scripts/verify/perf-(ab|build)\.py)$' "$RUNNER_TEMP/changed.txt"; then
             own_files=true
           fi
-          if grep -qx 'escalate=true' "$RUNNER_TEMP/risk.txt" || grep -qx 'engine=true' "$RUNNER_TEMP/risk.txt" || [[ "$own_files" == true ]]; then
+          # Only the workloads whose code the change can reach.
+          python3 scripts/verify/plan.py perf --files "$RUNNER_TEMP/changed.txt" | tee "$RUNNER_TEMP/groups.txt"
+          grep '^groups=' "$RUNNER_TEMP/groups.txt" >> "$GITHUB_OUTPUT"
+          if grep -qx 'groups=\[\]' "$RUNNER_TEMP/groups.txt"; then
+            echo "No timed workload runs the changed code: nothing to time." | tee -a "$GITHUB_STEP_SUMMARY"
+            echo "run=false" >> "$GITHUB_OUTPUT"
+          elif grep -qx 'escalate=true' "$RUNNER_TEMP/risk.txt" || grep -qx 'engine=true' "$RUNNER_TEMP/risk.txt" || [[ "$own_files" == true ]]; then
             echo "run=true" >> "$GITHUB_OUTPUT"
           else
             echo "No engine or high-risk code changed: nothing to time." | tee -a "$GITHUB_STEP_SUMMARY"
@@ -82,10 +91,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        group:
-          - export
-          - export-camera-and-seek
-          - playback
+        group: ${{ fromJSON(needs.scope.outputs.groups) }}
     runs-on: blacksmith-6vcpu-macos-26
     timeout-minutes: 120
     steps:

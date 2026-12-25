@@ -432,6 +432,60 @@ def cmd_recording(args):
     print(f"reason={reason}")
 
 
+# Perf budget (scripts/verify/perf-ab.py GROUPS): the crates whose code each
+# group times. The test binaries also link the recorder, but no timed workload
+# runs it, so a change outside these closures times the same code twice.
+PERF = {
+    "roots": {
+        "export": ["cap-export"],
+        "export-camera-and-seek": ["cap-export", "cap-rendering"],
+        "playback": ["cap-editor"],
+    },
+    "always": [
+        ".cargo/**",
+        ".github/actions/engine-verify-setup/**",
+        ".github/workflows/perf-budget.yml",
+        "Cargo.lock",
+        "Cargo.toml",
+        "crates/verify/**",
+        "crates/verify-expect/**",
+        "rust-toolchain.toml",
+        "scripts/setup.js",
+        "scripts/verify/perf-*.py",
+        "vendor/**",
+    ],
+}
+
+
+def perf_groups(files, metadata):
+    """(groups to time, reason) for changed files; None means every file."""
+    names = list(PERF["roots"])
+    if files is None:
+        return names, "full run"
+    for path in files:
+        if any(match(path, pattern) for pattern in PERF["always"]):
+            return names, f"{path} affects every workload"
+    dirs, deps = workspace_graph(metadata)
+    changed = {owning_package(path, dirs) for path in files} - {None}
+    groups = [
+        name for name, roots in PERF["roots"].items()
+        if changed & set().union(*(closure(r, deps) for r in roots))
+    ]
+    return groups, f"changed crates: {', '.join(sorted(changed)) or 'none'}"
+
+
+def cmd_perf(args):
+    files = None
+    if not args.all:
+        with open(args.files) as f:
+            files = [line.strip() for line in f if line.strip()]
+        if len(files) >= args.max_files:
+            files = None
+    groups, reason = perf_groups(files, None if files is None else load_metadata(args.metadata))
+    print(f"groups={json.dumps(groups)}")
+    print(f"reason={reason}")
+
+
 def cmd_risk(args):
     with open(args.files) as f:
         files = [line.strip() for line in f if line.strip()]
@@ -520,6 +574,23 @@ def cmd_test(_args):
         ok = got == expected
         failed += not ok
         print(f"{'ok ' if ok else 'BAD'} recording {files} -> {got}")
+    every = list(PERF["roots"])
+    for files, expected in [
+        (["crates/rendering/src/lib.rs"], every),
+        (["crates/video-decode/src/ffmpeg.rs"], every),
+        (["crates/project/src/configuration.rs"], every),
+        (["crates/verify/src/oracle.rs"], every),
+        (["Cargo.lock", "apps/web/app/page.tsx"], every),
+        (["vendor/wgpu-hal/src/lib.rs"], every),
+        (["crates/export/src/mp4.rs"], ["export", "export-camera-and-seek"]),
+        (["crates/recording/src/studio_recording.rs"], []),
+        (["apps/desktop-gpui/src/upload.rs", "README.md"], []),
+        (None, every),
+    ]:
+        got = perf_groups(files, metadata)[0]
+        ok = got == expected
+        failed += not ok
+        print(f"{'ok ' if ok else 'BAD'} perf {files} -> {got}")
     names = [s["name"] for s in config["suites"]]
     for files, expected in [
         (["crates/enc-ffmpeg/src/video/h264.rs"], True),
@@ -568,6 +639,12 @@ def main():
     p.add_argument("--metadata")
     p.add_argument("--max-files", type=int, default=3000)
     p.set_defaults(func=cmd_recording)
+    p = sub.add_parser("perf")
+    p.add_argument("--files")
+    p.add_argument("--all", action="store_true")
+    p.add_argument("--metadata")
+    p.add_argument("--max-files", type=int, default=3000)
+    p.set_defaults(func=cmd_perf)
     p = sub.add_parser("risk")
     p.add_argument("--files", required=True)
     p.add_argument("--summary", help="append the markdown report to this file")
