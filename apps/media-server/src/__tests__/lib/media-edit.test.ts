@@ -66,6 +66,21 @@ describe("media edit helpers", () => {
 		]);
 	});
 
+	test("keeps a minimum-length range wherever it sits", () => {
+		expect(
+			normalizeEditRanges(
+				[
+					{ start: 0, end: 2 },
+					{ start: 7, end: 7.05 },
+				],
+				12,
+			),
+		).toEqual([
+			{ start: 0, end: 2 },
+			{ start: 7, end: 7.05 },
+		]);
+	});
+
 	test("merges ranges within one millisecond and drops short clips", () => {
 		expect(
 			normalizeEditRanges(

@@ -200,6 +200,7 @@ import {
 import { COMPLETION_IN_PROGRESS } from "@/lib/infra-upload";
 import { resolveLoomDownload } from "@/lib/loom-csv-import";
 import { probeVideoViaMediaServer } from "@/lib/media-client";
+import { deleteOrganizationMembership } from "@/lib/organization-member-removal";
 import {
 	InviteeRequiresAcceptanceError,
 	provisionOrganizationInvitee,
@@ -230,6 +231,11 @@ import { transcribeVideo } from "@/lib/transcribe";
 import { currentVideoDownloadAccess } from "@/lib/video-download-access";
 import { startVideoProcessingWorkflow } from "@/lib/video-processing";
 import { isVideoStorageKey } from "@/lib/video-storage-key";
+import {
+	ORGANIZATION_LIMIT_MESSAGE,
+	organizationCreationLimited,
+	reserveOrganizationSlot,
+} from "@/lib/workspace-creation-limits";
 import { isAiGenerationEnabled } from "@/utils/flags";
 import {
 	calculateProSeats,
@@ -759,7 +765,7 @@ const toCapSummary = (
 		id: row.id,
 		shareUrl: `${serverEnv().WEB_URL}/s/${row.id}`,
 		title: row.name,
-		aiTitle: getMetadataString(metadata, "aiTitle"),
+		aiTitle: locked ? null : getMetadataString(metadata, "aiTitle"),
 		createdAt: row.createdAt.toISOString(),
 		updatedAt: row.updatedAt.toISOString(),
 		durationMs: row.duration === null ? null : Math.round(row.duration * 1000),
@@ -6058,47 +6064,10 @@ const AgentManagementHandlersLive = HttpApiBuilder.group(
 								) {
 									return { state: "forbidden" };
 								}
-								const result = await tx
-									.delete(Db.organizationMembers)
-									.where(
-										and(
-											eq(Db.organizationMembers.id, path.memberId),
-											eq(
-												Db.organizationMembers.organizationId,
-												path.organizationId,
-											),
-										),
-									);
-								if (affectedRows(result) === 0) return { state: "not_found" };
-								if (member.hasProSeat) {
-									await releaseProSeatSubscription(tx, member.userId);
-								}
-								const organizationSpaces = await tx
-									.select({ id: Db.spaces.id })
-									.from(Db.spaces)
-									.where(eq(Db.spaces.organizationId, path.organizationId));
-								const spaceIds = organizationSpaces.map((space) => space.id);
-								if (spaceIds.length > 0) {
-									await tx
-										.delete(Db.spaceMembers)
-										.where(
-											and(
-												eq(Db.spaceMembers.userId, member.userId),
-												inArray(Db.spaceMembers.spaceId, spaceIds),
-											),
-										);
-								}
-								await tx
-									.delete(Db.organizationInvites)
-									.where(
-										and(
-											eq(
-												Db.organizationInvites.organizationId,
-												path.organizationId,
-											),
-											sql`LOWER(TRIM(${Db.organizationInvites.invitedEmail})) = ${member.email.toLowerCase()}`,
-										),
-									);
+								await deleteOrganizationMembership(tx, path.organizationId, {
+									...member,
+									id: path.memberId,
+								});
 								const now = new Date();
 								return {
 									state: "success",
@@ -6380,7 +6349,17 @@ const AgentManagementHandlersLive = HttpApiBuilder.group(
 								idempotencyKey,
 							),
 						);
+						const headers = yield* requestHeaders;
 						return yield* runAgentMutation({
+							admit: Effect.gen(function* () {
+								if (
+									yield* Effect.promise(() =>
+										organizationCreationLimited(principal.id, headers),
+									)
+								) {
+									return yield* rateLimited(requestId, 60 * 60 * 1000);
+								}
+							}),
 							principal,
 							operation: "create_organization",
 							idempotencyKey,
@@ -6388,6 +6367,8 @@ const AgentManagementHandlersLive = HttpApiBuilder.group(
 							requestId,
 							decodeReplay: decodeMutationResponse,
 							execute: async (tx) => {
+								// Takes the owner's lock, so it comes before the first plain read.
+								const hasSlot = await reserveOrganizationSlot(tx, principal.id);
 								const [existingName] = await tx
 									.select({ id: Db.organizations.id })
 									.from(Db.organizations)
@@ -6400,6 +6381,20 @@ const AgentManagementHandlersLive = HttpApiBuilder.group(
 									.limit(1);
 								if (existingName && existingName.id !== organizationId) {
 									return { state: "conflict" };
+								}
+								if (!hasSlot) {
+									// A late retry of an earlier create still finds its organization.
+									const [created] = await tx
+										.select({ id: Db.organizations.id })
+										.from(Db.organizations)
+										.where(eq(Db.organizations.id, organizationId))
+										.limit(1);
+									if (!created) {
+										return {
+											state: "conflict",
+											message: ORGANIZATION_LIMIT_MESSAGE,
+										};
+									}
 								}
 								await tx
 									.insert(Db.organizations)

@@ -149,6 +149,8 @@ export function useCommentRecorder(options: {
 	);
 
 	const cleanupStreams = useCallback(() => {
+		// A microphone switch still waiting for its stream must not outlive these.
+		micRunRef.current += 1;
 		const stopAll = (stream: MediaStream | null) => {
 			if (stream) for (const track of stream.getTracks()) track.stop();
 		};
@@ -322,6 +324,7 @@ export function useCommentRecorder(options: {
 
 	/** Camera: acquire devices and enter live preview; `startCameraRecording` begins. */
 	const openCamera = useCallback(async () => {
+		cleanupStreams();
 		setError(null);
 		updatePhase("requesting");
 		discardRef.current = false;
@@ -378,7 +381,7 @@ export function useCommentRecorder(options: {
 
 		setPreviewStream(cameraStreamRef.current);
 		updatePhase("ready");
-	}, [abandoned, applyMicMuted, updatePhase]);
+	}, [abandoned, applyMicMuted, cleanupStreams, updatePhase]);
 
 	/** Swap the camera during preview. Recording locks the video track. */
 	const switchCamera = useCallback(
@@ -468,17 +471,23 @@ export function useCommentRecorder(options: {
 		const cameraStream = cameraStreamRef.current;
 		if (!cameraStream || cameraStream.getVideoTracks().length === 0) return;
 
+		const runId = runIdRef.current;
 		const micStream = micStreamRef.current;
 		let audioTracks: MediaStreamTrack[] = [];
 		if (micStream) {
 			try {
 				const mixer = await createAudioMixer({ micStream });
+				if (abandoned(runId)) {
+					void mixer.close();
+					return;
+				}
 				mixerRef.current = mixer;
 				audioTracks = mixer.stream.getAudioTracks();
 			} catch (cause) {
 				// No mixer means no live mic switching, but the recording must not
 				// block on it — fall back to the raw track like the dashboard's
 				// mic-only path.
+				if (abandoned(runId)) return;
 				console.warn("Audio mixer unavailable, recording the mic track", cause);
 				audioTracks = micStream.getAudioTracks();
 			}
@@ -490,7 +499,7 @@ export function useCommentRecorder(options: {
 		]);
 		mixedStreamRef.current = mixed;
 		beginRecording(mixed);
-	}, [beginRecording, switchingCamera]);
+	}, [abandoned, beginRecording, switchingCamera]);
 
 	/** Screen: picker immediately, then mic mix, then recording starts. */
 	const startScreen = useCallback(async () => {

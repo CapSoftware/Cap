@@ -6,11 +6,7 @@ import { mountPageNav } from "../shared/page-nav";
 import { rememberCameraSelection } from "../shared/preferences";
 import { enablePrimaryAction } from "../shared/primary-action";
 import { sendServiceWorkerMessage } from "../shared/runtime";
-import {
-	loadSettings,
-	saveSettings,
-	updateMediaAccessState,
-} from "../shared/storage";
+import { loadSettings, updateMediaAccessState } from "../shared/storage";
 import type { CameraDevice, ExtensionSettings } from "../shared/types";
 import { DEFAULT_CAMERA_DEVICE_ID } from "../shared/types";
 import "./styles.css";
@@ -126,7 +122,7 @@ function App() {
 		);
 		setSettings(settingsToSave);
 		setSelectedDeviceId(deviceId);
-		await saveSettings(settingsToSave);
+
 		await sendServiceWorkerMessage({
 			target: "service-worker",
 			type: "camera-devices-updated",
