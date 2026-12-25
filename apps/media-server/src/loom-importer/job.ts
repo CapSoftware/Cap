@@ -495,6 +495,16 @@ export async function runLoomImport(
 				);
 				await packageOutput("encode");
 			}
+			console.log(
+				JSON.stringify({
+					event: "loom_import_packaged",
+					container,
+					video: trimmed || container === "audio-only" ? "encode" : "copy",
+					trimmed,
+					sourceSeconds:
+						codecs.duration === null ? null : Math.round(codecs.duration),
+				}),
+			);
 			await assertRecordingLength(request, source, outputPath, signal);
 			if (container === "webm") deferredSourceKey = request.originalUpload?.key;
 		}
