@@ -4,6 +4,7 @@ import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MediaFormatConverter } from "@/components/tools/MediaFormatConverter";
+import { convertMp4ToWebm } from "@/lib/media-converters";
 
 vi.mock("@cap/ui", () => ({
 	Button: ({ children, ...props }: React.ComponentProps<"button">) =>
@@ -18,14 +19,9 @@ vi.mock("next/navigation", () => ({
 	useRouter: () => ({ push: vi.fn() }),
 }));
 vi.mock("@/app/utils/analytics", () => ({ trackEvent: vi.fn() }));
-vi.mock("@remotion/media-parser", async (importOriginal) => ({
-	...(await importOriginal<typeof import("@remotion/media-parser")>()),
-	mediaParserController: () => ({ abort: vi.fn() }),
-	parseMedia: () => Promise.resolve({ durationInSeconds: 1 }),
-}));
-vi.mock("@remotion/webcodecs", async (importOriginal) => ({
-	...(await importOriginal<typeof import("@remotion/webcodecs")>()),
-	convertMedia: vi.fn(),
+vi.mock("@/lib/media-converters", async (importOriginal) => ({
+	...(await importOriginal<typeof import("@/lib/media-converters")>()),
+	convertMp4ToWebm: vi.fn(),
 }));
 
 describe("media converter file selection", () => {
@@ -50,7 +46,6 @@ describe("media converter file selection", () => {
 	afterEach(async () => {
 		await act(async () => root.unmount());
 		container.remove();
-		delete (ArrayBuffer.prototype as { resize?: () => void }).resize;
 		vi.unstubAllGlobals();
 	});
 
@@ -89,20 +84,8 @@ describe("media converter file selection", () => {
 	);
 
 	it("keeps the active file when an invalid replacement is dropped during conversion", async () => {
-		const { convertMedia } = await import("@remotion/webcodecs");
-		let finishConversion: (blob: Blob) => void = () => {};
-		vi.mocked(convertMedia).mockResolvedValueOnce({
-			save: () =>
-				new Promise<Blob>((resolve) => {
-					finishConversion = resolve;
-				}),
-		} as Awaited<ReturnType<typeof convertMedia>>);
-		vi.stubGlobal("VideoDecoder", class {});
-		vi.stubGlobal("AudioDecoder", class {});
-		Object.defineProperty(ArrayBuffer.prototype, "resize", {
-			configurable: true,
-			value: vi.fn(),
-		});
+		const finishConversion = Promise.withResolvers<Blob>();
+		vi.mocked(convertMp4ToWebm).mockReturnValueOnce(finishConversion.promise);
 		vi.stubGlobal(
 			"URL",
 			class extends URL {
@@ -133,7 +116,7 @@ describe("media converter file selection", () => {
 		});
 		await act(async () => dropZone.dispatchEvent(drop));
 		await act(async () =>
-			finishConversion(new Blob(["converted"], { type: "video/webm" })),
+			finishConversion.resolve(new Blob(["converted"], { type: "video/webm" })),
 		);
 
 		expect(container.textContent).toContain("first.mp4");

@@ -131,8 +131,15 @@ export const convertGifToMp4 = async (
 	}
 };
 
-export const convertMp4ToMov = async (
+export const convertMp4ToMov = (file: Blob, options: MediaConversionOptions) =>
+	convertMp4(file, "mov", options);
+
+export const convertMp4ToWebm = (file: Blob, options: MediaConversionOptions) =>
+	convertMp4(file, "webm", options);
+
+const convertMp4 = async (
 	file: Blob,
+	target: "mov" | "webm",
 	{ signal, onProgress }: MediaConversionOptions,
 ): Promise<Blob> => {
 	signal.throwIfAborted();
@@ -143,7 +150,10 @@ export const convertMp4ToMov = async (
 		formats: mediabunny.ALL_FORMATS,
 	});
 	const output = new mediabunny.Output({
-		format: new mediabunny.MovOutputFormat({ fastStart: "in-memory" }),
+		format:
+			target === "webm"
+				? new mediabunny.WebMOutputFormat()
+				: new mediabunny.MovOutputFormat({ fastStart: "in-memory" }),
 		target: new mediabunny.BufferTarget(),
 	});
 
@@ -156,14 +166,17 @@ export const convertMp4ToMov = async (
 
 	try {
 		signal.throwIfAborted();
-		// Starting at the earliest packet (AAC priming sits before zero) keeps
-		// every track on the copy path. Trimming at zero re-encodes the audio.
+		// Use one origin for both tracks. AAC priming can precede the first picture.
 		const firstTimestamp = await input.getFirstTimestamp();
 		signal.throwIfAborted();
 		conversion = await mediabunny.Conversion.init({
 			input,
 			output,
 			trim: { start: Math.min(firstTimestamp, 0) },
+			...(target === "webm" && {
+				video: { codec: "vp8" },
+				audio: { codec: "opus" },
+			}),
 			showWarnings: false,
 		});
 		signal.addEventListener("abort", cancel, { once: true });
@@ -176,7 +189,9 @@ export const convertMp4ToMov = async (
 		);
 		if (!conversion.isValid || droppedMedia) {
 			throw new Error(
-				"This MP4 file has video or audio that can't be copied into a MOV file.",
+				target === "webm"
+					? "Your browser can't convert this MP4 to WebM with all its video and audio tracks."
+					: "This MP4 file has video or audio that can't be copied into a MOV file.",
 			);
 		}
 
@@ -190,9 +205,11 @@ export const convertMp4ToMov = async (
 		signal.throwIfAborted();
 
 		if (!output.target.buffer) {
-			throw new Error("The MOV file could not be created.");
+			throw new Error(`The ${target.toUpperCase()} file could not be created.`);
 		}
-		return new Blob([output.target.buffer], { type: "video/quicktime" });
+		return new Blob([output.target.buffer], {
+			type: target === "webm" ? "video/webm" : "video/quicktime",
+		});
 	} finally {
 		signal.removeEventListener("abort", cancel);
 		input.dispose();

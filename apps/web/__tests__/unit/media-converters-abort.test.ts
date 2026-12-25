@@ -1,5 +1,11 @@
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { convertGifToMp4, convertMp4ToMov } from "@/lib/media-converters";
+import {
+	convertGifToMp4,
+	convertMp4ToMov,
+	convertMp4ToWebm,
+} from "@/lib/media-converters";
 
 const state = vi.hoisted(() => ({
 	abortInAdd: null as AbortController | null,
@@ -24,6 +30,7 @@ vi.mock("mediabunny", () => ({
 		dispose() {}
 	},
 	MovOutputFormat: class {},
+	WebMOutputFormat: class {},
 	Mp4OutputFormat: class {},
 	Output: class {
 		target = { buffer: new ArrayBuffer(8) };
@@ -60,6 +67,63 @@ afterEach(() => {
 });
 
 describe("media-converters abort handling", () => {
+	it("keeps the AAC priming packet and picture on the same WebM timeline", async () => {
+		const { Input, ALL_FORMATS, BufferSource } =
+			await vi.importActual<typeof import("mediabunny")>("mediabunny");
+		const source = await readFile(
+			join(__dirname, "../fixtures/mp4-with-audio.mp4"),
+		);
+		const mp4 = new Input({
+			source: new BufferSource(source),
+			formats: ALL_FORMATS,
+		});
+		const firstAudioTimestamp = await mp4.getFirstTimestamp();
+		expect(firstAudioTimestamp).toBeCloseTo(-1024 / 48000, 6);
+		expect(await (await mp4.getPrimaryVideoTrack())?.getFirstTimestamp()).toBe(
+			0,
+		);
+		mp4.dispose();
+		state.getFirstTimestamp.mockResolvedValueOnce(firstAudioTimestamp);
+		state.conversionInit.mockResolvedValueOnce({
+			isValid: true,
+			discardedTracks: [],
+			execute: async () => {},
+		});
+		const out = await convertMp4ToWebm(
+			new Blob([new Uint8Array(source)], { type: "video/mp4" }),
+			{
+				signal: new AbortController().signal,
+				onProgress: vi.fn(),
+			},
+		);
+		expect(state.conversionInit).toHaveBeenCalledWith(
+			expect.objectContaining({
+				trim: { start: firstAudioTimestamp },
+				audio: { codec: "opus" },
+				video: { codec: "vp8" },
+			}),
+		);
+		expect(out.type).toBe("video/webm");
+	});
+
+	it("rejects WebM output that would lose an audio track", async () => {
+		const execute = vi.fn();
+		state.conversionInit.mockResolvedValueOnce({
+			isValid: true,
+			discardedTracks: [
+				{ track: { isVideoTrack: () => false, isAudioTrack: () => true } },
+			],
+			execute,
+		});
+		await expect(
+			convertMp4ToWebm(new Blob(["mp4"]), {
+				signal: new AbortController().signal,
+				onProgress: vi.fn(),
+			}),
+		).rejects.toThrow("audio");
+		expect(execute).not.toHaveBeenCalled();
+	});
+
 	it("rejects immediately when convertMp4ToMov receives an aborted signal", async () => {
 		const controller = new AbortController();
 		controller.abort();
@@ -75,40 +139,43 @@ describe("media-converters abort handling", () => {
 		expect(state.conversionInit).not.toHaveBeenCalled();
 	});
 
-	it("suppresses convertMp4ToMov progress callbacks after signal is aborted", async () => {
-		const controller = new AbortController();
-		const onProgress = vi.fn();
-		const executeStarted = Promise.withResolvers<void>();
-		const executeDeferred = Promise.withResolvers<void>();
+	it.each([convertMp4ToMov, convertMp4ToWebm])(
+		"cancels %s and stops reporting progress on abort",
+		async (convert) => {
+			const controller = new AbortController();
+			const onProgress = vi.fn();
+			const executeStarted = Promise.withResolvers<void>();
+			const executeDeferred = Promise.withResolvers<void>();
 
-		state.conversionInit.mockResolvedValue({
-			isValid: true,
-			discardedTracks: [],
-			set onProgress(fn: (progress: number) => void) {
-				state.conversionProgressCallback = fn;
-			},
-			execute: () => {
-				executeStarted.resolve();
-				return executeDeferred.promise;
-			},
-			cancel: state.cancelConversion.mockImplementation(async () => {
-				executeDeferred.resolve();
-			}),
-		});
+			state.conversionInit.mockResolvedValue({
+				isValid: true,
+				discardedTracks: [],
+				set onProgress(fn: (progress: number) => void) {
+					state.conversionProgressCallback = fn;
+				},
+				execute: () => {
+					executeStarted.resolve();
+					return executeDeferred.promise;
+				},
+				cancel: state.cancelConversion.mockImplementation(async () => {
+					executeDeferred.resolve();
+				}),
+			});
 
-		const run = convertMp4ToMov(new Blob(["mp4"], { type: "video/mp4" }), {
-			signal: controller.signal,
-			onProgress,
-		});
-		await executeStarted.promise;
+			const run = convert(new Blob(["mp4"], { type: "video/mp4" }), {
+				signal: controller.signal,
+				onProgress,
+			});
+			await executeStarted.promise;
 
-		controller.abort();
-		state.conversionProgressCallback?.(0.75);
+			controller.abort();
+			state.conversionProgressCallback?.(0.75);
 
-		await expect(run).rejects.toThrow();
-		expect(state.cancelConversion).toHaveBeenCalledOnce();
-		expect(onProgress).not.toHaveBeenCalled();
-	});
+			await expect(run).rejects.toThrow();
+			expect(state.cancelConversion).toHaveBeenCalledOnce();
+			expect(onProgress).not.toHaveBeenCalled();
+		},
+	);
 
 	it("suppresses convertGifToMp4 progress and cancels output when aborted mid-frame", async () => {
 		class MockImageDecoder {

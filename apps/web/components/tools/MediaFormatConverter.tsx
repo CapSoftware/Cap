@@ -9,6 +9,7 @@ import { trackEvent } from "@/app/utils/analytics";
 import {
 	convertGifToMp4,
 	convertMp4ToMov,
+	convertMp4ToWebm,
 	isConversionCancelled,
 	type MediaConversionOptions,
 } from "@/lib/media-converters";
@@ -424,6 +425,11 @@ export const MediaFormatConverter = ({
 				currentTargetFormat === "mov"
 			) {
 				await runInBrowserConversion(file, convertMp4ToMov, run);
+			} else if (
+				currentSourceFormat === "mp4" &&
+				currentTargetFormat === "webm"
+			) {
+				await runInBrowserConversion(file, convertMp4ToWebm, run);
 			} else {
 				await convertVideoFormat(file, run);
 			}
