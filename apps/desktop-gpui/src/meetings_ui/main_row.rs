@@ -1,9 +1,9 @@
 //! The main window's one meeting row. It uses the device row's look and is
-//! only there while a meeting is being recorded, or while one is about to
-//! start or a call is detected. Every other time the main window is exactly
-//! as it is without Notes.
+//! only there while a meeting is being recorded. Every other time the main
+//! window is exactly as it is without Notes: a detected call or a meeting
+//! about to start is offered by the prompt card, the tray and the Notes
+//! window, never above the recording controls.
 
-use chrono::Utc;
 use gpui::{
     Context, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement, Styled,
     Subscription, Task, div, px,
@@ -11,7 +11,7 @@ use gpui::{
 
 use crate::i18n::tr;
 use crate::main_window::{MainWindow, PillState};
-use crate::meetings::{StartSource, StopReason};
+use crate::meetings::StopReason;
 use crate::meetings_ui::live::{self, Live, LiveEvent, model};
 
 pub struct MeetingRow {
@@ -45,33 +45,15 @@ impl MeetingRow {
     }
 }
 
-fn current(cx: &gpui::App) -> (Option<model::MainRow>, Option<std::time::Duration>) {
-    let now = Utc::now();
-    let detection_on = live::ready(cx);
-    let events = if detection_on {
-        live::events(cx)
-    } else {
-        Vec::new()
-    };
-    let active = live::active(cx);
-    let row = model::main_row(
-        active.as_ref(),
-        &live::calls(cx),
-        &events,
-        detection_on,
-        now,
-    );
-    let wake = model::main_row_wake(row.as_ref(), &events, detection_on, now);
-    (row, wake)
+fn current(cx: &gpui::App) -> Option<model::MainRow> {
+    model::main_row(live::active(cx).as_ref())
 }
 
 impl MainWindow {
-    /// Re-render when the row's text changes by itself: once a second while
-    /// recording, at minute boundaries while a meeting is close, and when the
-    /// next meeting comes within reach. Nothing runs when there is no row and
-    /// no meeting ahead.
+    /// Re-render once a second while recording, so the clock moves. Nothing
+    /// runs when there is no row.
     pub(crate) fn rearm_meeting_row(&mut self, cx: &mut Context<Self>) {
-        let (_, wake) = current(cx);
+        let wake = model::main_row_wake(current(cx).as_ref());
         self.meeting_row.tick = wake.map(|wake| {
             cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(wake).await;
@@ -85,59 +67,31 @@ impl MainWindow {
     }
 
     pub(crate) fn render_meeting_row(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
-        let row = current(cx).0?;
-        let (label, pill, recording) = match &row {
-            model::MainRow::Recording { title, secs } => {
-                let title = if title.is_empty() {
-                    tr::meeting::row::untitled().to_string()
-                } else {
-                    model::short_title(title, 32)
-                };
-                (
-                    tr::meeting::row::recording(title, model::elapsed(*secs)),
-                    PillState::Label(tr::meeting::row::stop()),
-                    true,
-                )
-            }
-            model::MainRow::Offer {
-                title,
-                starts_in_minutes,
-                ..
-            } => {
-                let title = if title.is_empty() {
-                    tr::meeting::prompt::upcoming().to_string()
-                } else {
-                    model::short_title(title, 32)
-                };
-                (
-                    match starts_in_minutes {
-                        Some(minutes) => tr::meeting::row::starts_in(title, *minutes),
-                        None => tr::meeting::row::now(title),
-                    },
-                    PillState::Accent(tr::meeting::row::record()),
-                    false,
-                )
-            }
+        let model::MainRow::Recording { title, secs } = current(cx)?;
+        let title = if title.is_empty() {
+            tr::meeting::row::untitled().to_string()
+        } else {
+            model::short_title(
+                &crate::streaming_mode::title(crate::streaming_mode::TitleKind::Meeting, &title),
+                32,
+            )
         };
-        let source = match &row {
-            model::MainRow::Offer {
-                event_id: Some(id), ..
-            } => StartSource::Event(id.clone()),
-            _ => StartSource::Manual,
-        };
-        let pill_source = source.clone();
+        let label = tr::meeting::row::recording(title, model::elapsed(secs));
         Some(
-            div().flex().flex_col().child(
-                self.render_device_row("meeting-row", "icons/notebook.svg", label, pill, None, cx)
-                    .on_click(cx.listener(move |_, _, _, cx| {
-                        if recording {
-                            cx.defer(|cx| live::open_document(None, cx));
-                        } else {
-                            let source = source.clone();
-                            cx.defer(move |cx| {
-                                crate::meetings_ui::documents::start_listening(source, cx)
-                            });
-                        }
+            div()
+                .flex()
+                .flex_col()
+                .child(
+                    self.render_device_row(
+                        "meeting-row",
+                        "icons/notebook.svg",
+                        label,
+                        PillState::Label(tr::meeting::row::stop()),
+                        None,
+                        cx,
+                    )
+                    .on_click(cx.listener(|_, _, _, cx| {
+                        cx.defer(|cx| live::open_document(None, cx));
                     }))
                     .child(
                         div()
@@ -147,20 +101,13 @@ impl MainWindow {
                             .top_0()
                             .bottom_0()
                             .w(px(64.))
-                            .on_click(cx.listener(move |_, _, _, cx| {
+                            .on_click(cx.listener(|_, _, _, cx| {
                                 cx.stop_propagation();
-                                if recording {
-                                    cx.defer(|cx| live::stop(StopReason::User, cx));
-                                } else {
-                                    let source = pill_source.clone();
-                                    cx.defer(move |cx| {
-                                        crate::meetings_ui::documents::start_listening(source, cx)
-                                    });
-                                }
+                                cx.defer(|cx| live::stop(StopReason::User, cx));
                             })),
                     ),
-            )
-            .into_any_element(),
+                )
+                .into_any_element(),
         )
     }
 }

@@ -200,6 +200,7 @@ pub(crate) mod tests {
                             cursor: None,
                             keyboard: None,
                             display_notch: None,
+                            audio_only: false,
                             cursor_shape_version: None,
                         })
                         .collect(),
@@ -207,6 +208,7 @@ pub(crate) mod tests {
                     status: Some(StudioRecordingStatus::Complete),
                     cursor_shape_version: 0,
                     audio_only: false,
+                    blank: false,
                 },
             })),
         }

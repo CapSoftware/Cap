@@ -254,6 +254,7 @@ export async function authorizeGoogleOneTap(
 		email: user.email,
 		name: user.name,
 		image: user.image,
+		provenEmail: claims.email,
 	};
 }
 
