@@ -3,7 +3,12 @@
 import { Button } from "@cap/ui";
 import { useEffect, useRef, useState } from "react";
 import { trackEvent } from "@/app/utils/analytics";
+import { resolveMediaDuration } from "@/lib/media-duration";
 import { formatClock } from "@/lib/player-time";
+import {
+	detectVideoInputMimeType,
+	selectToolRecorderConfig,
+} from "@/lib/tool-recorder-mime";
 
 const SUPPORTED_VIDEO_FORMATS = ["mp4", "webm", "mov", "avi", "mkv"];
 
@@ -59,8 +64,11 @@ export const TrimmingTool = () => {
 	const previewAudioRef = useRef<{
 		video: HTMLVideoElement;
 		destination: MediaStreamAudioDestinationNode;
+		context?: AudioContext;
 	} | null>(null);
 	const recordedChunksRef = useRef<Blob[]>([]);
+	const durationReadRef = useRef<AbortController | null>(null);
+	const cancelProcessingRef = useRef<(() => void) | null>(null);
 
 	const isVideoFile = (file: File): boolean => {
 		return (
@@ -78,7 +86,24 @@ export const TrimmingTool = () => {
 		}
 	};
 
+	const disposePreviewAudio = () => {
+		const previewAudio = previewAudioRef.current;
+		if (!previewAudio) return;
+		const audioCtx = previewAudio.context;
+		if (audioCtx && typeof audioCtx.close === "function") {
+			void audioCtx.close().catch(() => {});
+		}
+		for (const track of previewAudio.destination.stream.getAudioTracks?.() ??
+			[]) {
+			track.stop?.();
+		}
+		previewAudioRef.current = null;
+	};
+
 	const cleanupResources = () => {
+		durationReadRef.current?.abort();
+		cancelProcessingRef.current?.();
+
 		if (fileState.videoSrc) {
 			URL.revokeObjectURL(fileState.videoSrc);
 		}
@@ -203,19 +228,33 @@ export const TrimmingTool = () => {
 		}
 	};
 
-	const handleVideoLoaded = () => {
+	const handleVideoLoaded = async () => {
 		if (videoPreviewRef.current) {
 			const video = videoPreviewRef.current;
+			const controller = new AbortController();
+			const { signal } = controller;
+			durationReadRef.current = controller;
 
-			if (
-				Number.isNaN(video.duration) ||
-				video.duration === Infinity ||
-				video.duration === 0
-			) {
+			const duration = await resolveMediaDuration(video, { signal }).catch(
+				() => null,
+			);
+			if (signal.aborted) return;
+			if (duration === null) {
+				URL.revokeObjectURL(video.src);
+				video.removeAttribute("src");
+				video.load();
+				setFileState((prev) => ({
+					...prev,
+					file: null,
+					videoSrc: null,
+					isLoading: false,
+					error:
+						prev.error ??
+						"Could not read the video's length. Please try a different file.",
+				}));
 				return;
 			}
 
-			const duration = video.duration;
 			const dimensions = `${video.videoWidth}x${video.videoHeight}`;
 
 			setVideoState((prev) => ({
@@ -291,11 +330,14 @@ export const TrimmingTool = () => {
 
 		try {
 			await processTrim();
-		} catch (err: any) {
+		} catch (err: unknown) {
+			if (err instanceof DOMException && err.name === "AbortError") {
+				return;
+			}
 			console.error("Detailed processing error:", err);
 
 			let errorMessage = "Trimming failed: ";
-			if (err.message) {
+			if (err instanceof Error && err.message) {
 				errorMessage += err.message;
 			} else if (typeof err === "string") {
 				errorMessage += err;
@@ -311,7 +353,7 @@ export const TrimmingTool = () => {
 			trackEvent("trimming_tool_trim_failed", {
 				fileSize: fileState.file.size,
 				fileName: fileState.file.name,
-				error: err.message || "Unknown error",
+				error: err instanceof Error ? err.message : "Unknown error",
 				startTime: trimState.startTime,
 				endTime: trimState.endTime,
 			});
@@ -329,9 +371,78 @@ export const TrimmingTool = () => {
 				reject(new Error("Video not loaded"));
 				return;
 			}
+			if (trimState.endTime <= trimState.startTime) {
+				reject(new Error("End time must be after start time"));
+				return;
+			}
+
+			let settled = false;
+			let safetyTimeout: ReturnType<typeof setTimeout> | undefined;
+			let rafId: number | undefined;
+			let seekCleanup: (() => void) | null = null;
+			let recorder: MediaRecorder | null = null;
+			let stream: MediaStream | null = null;
+			let ownedTracks: MediaStreamTrack[] = [];
+			const video = videoPreviewRef.current;
+
+			const stopOwnedTracks = () => {
+				for (const track of ownedTracks) {
+					track.stop?.();
+				}
+				ownedTracks = [];
+			};
+
+			const clearActiveHandles = () => {
+				if (safetyTimeout !== undefined) {
+					clearTimeout(safetyTimeout);
+					safetyTimeout = undefined;
+				}
+				if (rafId !== undefined) {
+					cancelAnimationFrame(rafId);
+					rafId = undefined;
+				}
+				seekCleanup?.();
+				seekCleanup = null;
+				video.onended = null;
+			};
+
+			const rejectOnce = (error: unknown) => {
+				if (settled) return;
+				settled = true;
+				cancelProcessingRef.current = null;
+				clearActiveHandles();
+				reject(error);
+			};
+
+			const resolveOnce = () => {
+				if (settled) return;
+				settled = true;
+				cancelProcessingRef.current = null;
+				clearActiveHandles();
+				resolve();
+			};
+
+			const cancelTrim = () => {
+				clearActiveHandles();
+				if (recorder) {
+					recorder.ondataavailable = null;
+					recorder.onstop = null;
+					if (recorder.state === "recording") {
+						recorder.stop();
+					}
+					if (mediaRecorderRef.current === recorder) {
+						mediaRecorderRef.current = null;
+					}
+				}
+				stopOwnedTracks();
+				video.pause();
+				recordedChunksRef.current = [];
+				rejectOnce(new DOMException("Trimming cancelled", "AbortError"));
+			};
+
+			cancelProcessingRef.current = cancelTrim;
 
 			try {
-				const video = videoPreviewRef.current;
 				const canvas = document.createElement("canvas");
 				canvas.width = video.videoWidth;
 				canvas.height = video.videoHeight;
@@ -341,44 +452,9 @@ export const TrimmingTool = () => {
 					throw new Error("Failed to create canvas context");
 				}
 
-				let inputFormat = "video/webm";
-				if (fileState.file.type) {
-					inputFormat = fileState.file.type;
-				} else if (fileState.file.name) {
-					const extension = fileState.file.name.split(".").pop()?.toLowerCase();
-					if (extension === "mp4") inputFormat = "video/mp4";
-					else if (extension === "webm") inputFormat = "video/webm";
-					else if (extension === "mov") inputFormat = "video/quicktime";
-				}
-
-				let mimeTypes: string[] = [];
-				if (inputFormat.includes("mp4")) {
-					mimeTypes = [
-						"video/mp4",
-						"video/webm;codecs=vp9,opus",
-						"video/webm;codecs=vp8,opus",
-						"video/webm;codecs=vp9",
-						"video/webm;codecs=vp8",
-						"video/webm",
-					];
-				} else {
-					mimeTypes = [
-						"video/webm;codecs=vp9,opus",
-						"video/webm;codecs=vp8,opus",
-						"video/webm;codecs=vp9",
-						"video/webm;codecs=vp8",
-						"video/webm",
-						"video/mp4",
-					];
-				}
-
-				let selectedMimeType = "";
-				for (const type of mimeTypes) {
-					if (MediaRecorder.isTypeSupported(type)) {
-						selectedMimeType = type;
-						break;
-					}
-				}
+				const inputFormat = detectVideoInputMimeType(fileState.file);
+				const { selectedMimeType, includeAudio } =
+					selectToolRecorderConfig(inputFormat);
 
 				if (!selectedMimeType) {
 					throw new Error(
@@ -391,20 +467,14 @@ export const TrimmingTool = () => {
 					selectedMimeType,
 				}));
 
-				let includeAudio = true;
-				const supportsAudio = MediaRecorder.isTypeSupported(
-					selectedMimeType +
-						(selectedMimeType.includes("codecs=") ? ",opus" : ";codecs=opus"),
-				);
-
-				if (!supportsAudio) {
+				if (!includeAudio) {
 					console.warn(
 						`Selected MIME type does not support audio: ${selectedMimeType}`,
 					);
-					includeAudio = false;
 				}
 
-				const stream = canvas.captureStream(60);
+				stream = canvas.captureStream(60);
+				ownedTracks.push(...(stream.getTracks?.() ?? []));
 
 				video.muted = false;
 				if (includeAudio) {
@@ -418,6 +488,7 @@ export const TrimmingTool = () => {
 							// so later trims of the preview reuse the first one.
 							let previewAudio = previewAudioRef.current;
 							if (previewAudio?.video !== video) {
+								disposePreviewAudio();
 								const audioContext = new (
 									window.AudioContext || (window as any).webkitAudioContext
 								)();
@@ -426,7 +497,7 @@ export const TrimmingTool = () => {
 
 								source.connect(destination);
 								source.connect(audioContext.destination);
-								previewAudio = { video, destination };
+								previewAudio = { video, destination, context: audioContext };
 								previewAudioRef.current = previewAudio;
 							}
 
@@ -434,8 +505,14 @@ export const TrimmingTool = () => {
 								previewAudio.destination.stream.getAudioTracks();
 
 							if (audioTracks.length > 0) {
+								// Clone so per-trim cleanup never stops the shared preview audio track.
 								audioTracks.forEach((track) => {
-									stream.addTrack(track);
+									const trackToAdd =
+										typeof track.clone === "function" ? track.clone() : track;
+									if (trackToAdd !== track) {
+										ownedTracks.push(trackToAdd);
+									}
+									stream?.addTrack(trackToAdd);
 								});
 							} else {
 								console.warn("No audio tracks found in destination stream");
@@ -448,21 +525,29 @@ export const TrimmingTool = () => {
 					}
 				}
 
-				const recorder = new MediaRecorder(stream, {
+				const activeRecorder = new MediaRecorder(stream, {
 					mimeType: selectedMimeType,
 					videoBitsPerSecond: 5000000,
 				});
-				mediaRecorderRef.current = recorder;
+				recorder = activeRecorder;
+				mediaRecorderRef.current = activeRecorder;
 				recordedChunksRef.current = [];
 
-				recorder.ondataavailable = (e) => {
+				activeRecorder.ondataavailable = (e) => {
 					if (e.data.size > 0) {
 						recordedChunksRef.current.push(e.data);
 					}
 				};
 
-				recorder.onstop = () => {
+				activeRecorder.onstop = () => {
 					try {
+						clearActiveHandles();
+						stopOwnedTracks();
+						if (mediaRecorderRef.current === activeRecorder) {
+							mediaRecorderRef.current = null;
+						}
+						if (settled) return;
+
 						const chunks = recordedChunksRef.current;
 						const blob = new Blob(chunks, {
 							type: selectedMimeType.split(";")[0],
@@ -483,25 +568,31 @@ export const TrimmingTool = () => {
 							duration: trimState.endTime - trimState.startTime,
 						});
 
-						resolve();
+						resolveOnce();
 					} catch (error) {
-						reject(error);
+						rejectOnce(error);
 					}
 				};
 
-				recorder.start(100);
-
-				video.currentTime = trimState.startTime;
+				const stopTrimCapture = () => {
+					clearActiveHandles();
+					if (activeRecorder.state === "recording") {
+						activeRecorder.stop();
+						video.pause();
+					}
+				};
 
 				const duration = trimState.endTime - trimState.startTime;
 				let recordingStartTime: number | null = null;
 
 				const captureFrame = () => {
+					if (settled) return;
+					if (video.seeking) {
+						rafId = requestAnimationFrame(captureFrame);
+						return;
+					}
 					if (video.currentTime >= trimState.endTime) {
-						if (recorder.state === "recording") {
-							recorder.stop();
-							video.pause();
-						}
+						stopTrimCapture();
 						return;
 					}
 
@@ -519,36 +610,66 @@ export const TrimmingTool = () => {
 						progress: Math.round(progress),
 					}));
 
-					requestAnimationFrame(captureFrame);
+					rafId = requestAnimationFrame(captureFrame);
 				};
 
-				video
-					.play()
-					.then(() => {
-						requestAnimationFrame(captureFrame);
-					})
-					.catch((err) => {
-						console.error("Error playing video:", err);
-						reject(err);
-					});
+				const startPlaybackAndCapture = async () => {
+					video.currentTime = trimState.startTime;
+					if (video.seeking) {
+						await new Promise<void>((resolveSeek, rejectSeek) => {
+							const cleanupSeek = () => {
+								video.removeEventListener("seeked", onSeeked);
+								video.removeEventListener("error", onSeekError);
+								seekCleanup = null;
+							};
+							const onSeeked = () => {
+								cleanupSeek();
+								resolveSeek();
+							};
+							const onSeekError = () => {
+								cleanupSeek();
+								rejectSeek(new Error("Failed to seek to trim start time"));
+							};
+							seekCleanup = cleanupSeek;
+							video.addEventListener("seeked", onSeeked, { once: true });
+							video.addEventListener("error", onSeekError, { once: true });
+						});
+					}
+					if (settled) return;
 
-				const safetyTimeout = setTimeout(
-					() => {
-						if (recorder.state === "recording") {
-							recorder.stop();
-						}
-					},
-					duration * 1000 + 10000,
-				);
+					activeRecorder.start(100);
+					safetyTimeout = setTimeout(
+						() => {
+							stopTrimCapture();
+						},
+						duration * 1000 + 10000,
+					);
 
-				video.onended = () => {
-					clearTimeout(safetyTimeout);
-					if (recorder.state === "recording") {
-						recorder.stop();
+					video.onended = () => {
+						stopTrimCapture();
+					};
+
+					await video.play();
+					if (!settled) {
+						rafId = requestAnimationFrame(captureFrame);
 					}
 				};
+
+				void startPlaybackAndCapture().catch((err) => {
+					if (settled) return;
+					console.error("Error playing video:", err);
+					clearActiveHandles();
+					activeRecorder.ondataavailable = null;
+					activeRecorder.onstop = null;
+					if (activeRecorder.state === "recording") {
+						activeRecorder.stop();
+					}
+					stopOwnedTracks();
+					rejectOnce(err);
+				});
 			} catch (err) {
-				reject(err);
+				stopOwnedTracks();
+				rejectOnce(err);
 			}
 		});
 	};
@@ -616,7 +737,10 @@ export const TrimmingTool = () => {
 			mediaRecorderRef.current &&
 			mediaRecorderRef.current.state !== "inactive"
 		) {
+			mediaRecorderRef.current.ondataavailable = null;
+			mediaRecorderRef.current.onstop = null;
 			mediaRecorderRef.current.stop();
+			mediaRecorderRef.current = null;
 		}
 
 		setProcessingState({
@@ -732,6 +856,9 @@ export const TrimmingTool = () => {
 
 	useEffect(() => {
 		return () => {
+			durationReadRef.current?.abort();
+			cancelProcessingRef.current?.();
+			disposePreviewAudio();
 			if (latestVideoSrcRef.current) {
 				URL.revokeObjectURL(latestVideoSrcRef.current);
 			}
@@ -978,6 +1105,7 @@ export const TrimmingTool = () => {
 										file: null,
 									}));
 								}}
+								disabled={processingState.isProcessing}
 								className="w-full"
 							>
 								Choose Different Video
