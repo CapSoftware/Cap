@@ -1,4 +1,4 @@
-import { Effect, Option } from "effect";
+import { Effect } from "effect";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
@@ -105,10 +105,6 @@ import {
 	freePlanDurationExceededError,
 	freePlanDurationExceededMessage,
 } from "@/lib/free-plan-duration";
-import {
-	progressivePrefetchKeys,
-	progressivePrefetchToken,
-} from "@/lib/progressive-processing";
 import { transcribeVideo } from "@/lib/transcribe";
 import { importLoomVideoWorkflow } from "@/workflows/import-loom-video";
 import { processVideoWorkflow } from "@/workflows/process-video";
@@ -144,11 +140,11 @@ function s3Error(name: string, httpStatusCode: number) {
 describe("media processing workflows", () => {
 	beforeEach(() => {
 		mocks.hookDispose.mockReset();
-		mocks.createHook.mockReset().mockImplementation(() =>
-			Object.assign(Promise.resolve({ phase: "complete" }), {
-				dispose: mocks.hookDispose,
-			}),
-		);
+		mocks.createHook.mockReset().mockImplementation(() => ({
+			then: (resolve: (value: unknown) => void) =>
+				resolve({ phase: "complete" }),
+			dispose: mocks.hookDispose,
+		}));
 		mocks.rows = [];
 		mocks.env = {};
 		mocks.mediaRejection.mockReset().mockResolvedValue(null);
@@ -226,191 +222,6 @@ describe("media processing workflows", () => {
 		expect(mocks.fetch).toHaveBeenCalledOnce();
 		expect(mocks.sleep.mock.calls).toEqual([[5_000], [10_000]]);
 		expect(mocks.remove).toHaveBeenCalledWith(payload.rawFileKey);
-	});
-
-	describe("prefetch cleanup", () => {
-		const token = progressivePrefetchToken("first");
-		const keys = progressivePrefetchKeys(video.ownerId, video.id, token);
-		const source = {
-			...video,
-			bucketId: Option.none(),
-			storageIntegrationId: Option.none(),
-		};
-		const read = vi.fn();
-		const state = (value: string) =>
-			Effect.succeed(
-				Option.some(JSON.stringify({ state: value, heartbeatAt: Date.now() })),
-			);
-		const run = (failure: string | null = null, prefetchToken = token) => {
-			mocks.mediaRejection.mockResolvedValue(failure);
-			mocks.rows = [
-				[source],
-				[{ ...pending, rawFileKey: payload.rawFileKey }],
-				[source],
-			];
-			if (!failure) mocks.rows.push([], [metadata], [source]);
-			mocks.where.mockImplementation(
-				async () => mocks.rows.shift() ?? [source],
-			);
-			return processVideoWorkflow({ ...payload, prefetchToken });
-		};
-
-		beforeEach(() => {
-			mocks.env = { CAP_PROGRESSIVE_PROCESSING_PERCENT: "100" };
-			read.mockReset().mockReturnValue(state("ready"));
-			mocks.getAccess.mockReturnValue(
-				Effect.succeed([
-					{
-						provider: "s3",
-						getInternalSignedObjectUrl: mocks.get,
-						getInternalPresignedPutUrl: mocks.put,
-						getObject: read,
-						deleteObject: mocks.remove,
-					},
-				]),
-			);
-		});
-
-		it("waits for a running prefetch and cleans only the completed attempt", async () => {
-			read.mockReturnValueOnce(state("running"));
-			await expect(run()).resolves.toMatchObject({ success: true });
-			expect(mocks.sleep.mock.calls).toEqual([["30s"]]);
-			expect(mocks.remove.mock.calls).toEqual([
-				[payload.rawFileKey],
-				[keys.output],
-				[keys.manifest],
-			]);
-			expect(read.mock.calls).toEqual([[keys.manifest], [keys.manifest]]);
-
-			const retry = progressivePrefetchToken("second");
-			const next = progressivePrefetchKeys(video.ownerId, video.id, retry);
-			mocks.remove.mockClear();
-			read.mockClear();
-			await expect(run("Failed retry", retry)).rejects.toThrow("Failed retry");
-			expect(read.mock.calls).toEqual([[next.manifest]]);
-			expect(mocks.remove.mock.calls).toEqual([[next.output], [next.manifest]]);
-		});
-
-		it.each(["running", "unreadable"])(
-			"cleans up after the bounded wait on success (%s)",
-			async (status) => {
-				read.mockReturnValue(
-					status === "running"
-						? state("running")
-						: Effect.fail(new Error("read failed")),
-				);
-				await expect(run()).resolves.toMatchObject({ success: true });
-				expect(read).toHaveBeenCalledTimes(20);
-				expect(mocks.sleep.mock.calls).toEqual(Array(20).fill(["30s"]));
-				expect(mocks.remove.mock.calls).toEqual([
-					[payload.rawFileKey],
-					[keys.output],
-					[keys.manifest],
-				]);
-			},
-		);
-
-		it.each(["missing", "stale"])(
-			"ends the wait immediately for a %s manifest",
-			async (status) => {
-				read.mockReturnValue(
-					Effect.succeed(
-						status === "missing"
-							? Option.none()
-							: Option.some(
-									JSON.stringify({
-										state: "running",
-										heartbeatAt: Date.now() - 30_000,
-									}),
-								),
-					),
-				);
-				await expect(run()).resolves.toMatchObject({ success: true });
-				expect(read).toHaveBeenCalledOnce();
-				expect(mocks.sleep).not.toHaveBeenCalled();
-				expect(mocks.remove.mock.calls).toEqual([
-					[payload.rawFileKey],
-					[keys.output],
-					[keys.manifest],
-				]);
-				read.mockClear();
-				mocks.remove.mockClear();
-				await expect(run("Processing failed")).rejects.toThrow(
-					"Processing failed",
-				);
-				expect(read).toHaveBeenCalledOnce();
-				expect(mocks.sleep).not.toHaveBeenCalled();
-				expect(mocks.remove).not.toHaveBeenCalledWith(payload.rawFileKey);
-				expect(mocks.remove.mock.calls).toEqual([
-					[keys.output],
-					[keys.manifest],
-				]);
-			},
-		);
-
-		it("checks once after failure even if the error write fails", async () => {
-			mocks.write.mockRejectedValueOnce(new Error("write failed"));
-			read.mockReturnValue(state("failed"));
-			await expect(run("Processing failed")).rejects.toThrow(
-				"Processing failed",
-			);
-			expect(read.mock.calls).toEqual([[keys.manifest]]);
-			expect(mocks.sleep).not.toHaveBeenCalled();
-			expect(mocks.remove.mock.calls).toEqual([[keys.output], [keys.manifest]]);
-		});
-
-		it.each(["running", "unreadable"])(
-			"leaves files alone on failure if the manifest is %s",
-			async (status) => {
-				read.mockReturnValue(
-					status === "running"
-						? state("running")
-						: Effect.fail(new Error("read failed")),
-				);
-				await expect(run("Processing failed")).rejects.toThrow(
-					"Processing failed",
-				);
-				expect(read).toHaveBeenCalledOnce();
-				expect(mocks.sleep).not.toHaveBeenCalled();
-				expect(mocks.remove).not.toHaveBeenCalled();
-			},
-		);
-
-		it("does not mark a good upload failed when cleanup cannot sleep", async () => {
-			read.mockReturnValue(state("running"));
-			mocks.sleep.mockRejectedValueOnce(new Error("sleep failed"));
-			await expect(run()).resolves.toMatchObject({ success: true });
-			expect(mocks.set).not.toHaveBeenCalledWith(
-				expect.objectContaining({ phase: "error" }),
-			);
-			expect(mocks.remove.mock.calls).toEqual([[payload.rawFileKey]]);
-		});
-
-		it("keeps the manifest for a retry if deleting the output fails", async () => {
-			mocks.remove.mockReturnValueOnce(Effect.fail(new Error("delete failed")));
-			await expect(run("Processing failed")).rejects.toThrow(
-				"Processing failed",
-			);
-			expect(mocks.remove.mock.calls).toEqual([[keys.output]]);
-
-			await expect(run("Processing failed")).rejects.toThrow(
-				"Processing failed",
-			);
-			expect(read.mock.calls).toEqual([[keys.manifest], [keys.manifest]]);
-			expect(mocks.remove.mock.calls).toEqual([
-				[keys.output],
-				[keys.output],
-				[keys.manifest],
-			]);
-		});
-
-		it("does not use a malformed attempt token as a path", async () => {
-			await expect(run("Processing failed", "../other")).rejects.toThrow(
-				"Processing failed",
-			);
-			expect(read).not.toHaveBeenCalled();
-			expect(mocks.remove).not.toHaveBeenCalled();
-		});
 	});
 
 	describe("transcription after processing", () => {

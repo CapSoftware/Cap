@@ -297,7 +297,7 @@ app.post(
 						bucket.provider === "s3" &&
 						Option.isNone(video.bucketId) &&
 						Option.isNone(video.storageIntegrationId) &&
-						progressiveArm(video.id, 0) === "prefetch"
+						progressiveArm(video.id) === "prefetch"
 					) {
 						const keys = progressivePrefetchKeys(
 							user.id,

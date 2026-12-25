@@ -16,7 +16,7 @@ function progressivePercent(): number {
 // upload and its processing job agree without storing anything.
 export function progressiveArm(
 	videoId: string,
-	percent = process.env.VERCEL_ENV === "preview" ? 100 : progressivePercent(),
+	percent = progressivePercent(),
 ): ProgressiveArm | null {
 	if (percent <= 0) return null;
 	const slot =
@@ -88,7 +88,6 @@ export async function requestProgressivePrefetch(body: {
 			body: JSON.stringify(body),
 			signal: AbortSignal.timeout(PREFETCH_START_TIMEOUT_MS),
 		});
-		console.info("sample-media", body.videoId, "prefetch", response.status);
 		return response.status === 202;
 	} catch {
 		return false;
