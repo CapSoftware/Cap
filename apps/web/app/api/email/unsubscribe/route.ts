@@ -43,14 +43,12 @@ const ApiLive = HttpApiBuilder.api(Api).pipe(
 					if (!isUnsubscribeToken(email, token)) {
 						return redirectTo("/unsubscribe?invalid=1");
 					}
+					const options = unsubscribeCookieOptions();
 					return redirectTo("/unsubscribe").pipe(
 						HttpServerResponse.unsafeSetCookie(
 							UNSUBSCRIBE_COOKIE,
 							unsubscribeCookieValue({ email, token }),
-							{
-								...unsubscribeCookieOptions,
-								maxAge: Duration.seconds(unsubscribeCookieOptions.maxAge),
-							},
+							{ ...options, maxAge: Duration.seconds(options.maxAge) },
 						),
 					);
 				}),

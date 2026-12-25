@@ -1,15 +1,17 @@
 import { isUnsubscribeToken } from "@cap/database/emails/unsubscribe";
+import { serverEnv } from "@cap/env";
 import { cookies } from "next/headers";
 
 export const UNSUBSCRIBE_COOKIE = "cap_unsubscribe";
 
-export const unsubscribeCookieOptions = {
-	httpOnly: true,
-	sameSite: "lax",
-	secure: process.env.NODE_ENV === "production",
-	path: "/unsubscribe",
-	maxAge: 24 * 60 * 60,
-} as const;
+export const unsubscribeCookieOptions = () =>
+	({
+		httpOnly: true,
+		sameSite: "lax",
+		secure: serverEnv().WEB_URL.startsWith("https://"),
+		path: "/unsubscribe",
+		maxAge: 24 * 60 * 60,
+	}) as const;
 
 export const unsubscribeCookieValue = (link: {
 	email: string;

@@ -34,7 +34,7 @@ async function unsubscribe(email: string) {
 			token: link.token,
 			status: done ? "done" : "failed",
 		}),
-		unsubscribeCookieOptions,
+		unsubscribeCookieOptions(),
 	);
 }
 
