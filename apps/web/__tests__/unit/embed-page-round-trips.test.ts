@@ -237,6 +237,27 @@ beforeEach(() => {
 });
 
 describe("embed page server load", () => {
+	it.each([
+		[
+			{ autoplay: "true", muted: "true" },
+			"https://cdn.example.com/owner/video-1/.recording/outputs/edit-1/attempt.mp4?signature=abc",
+		],
+		[
+			{ t: "83" },
+			"https://cdn.example.com/owner/video-1/.recording/outputs/edit-1/attempt.mp4?signature=abc",
+		],
+		[{ autoplay: "true", muted: "true", t: "83" }, null],
+	])("puts the film of %o into the HTML: %s", async (options, url) => {
+		const { props } = await loadContent(options);
+		expect(props.serverPlaybackUrl).toBe(url);
+		expect(mocks.preconnect.mock.calls).toEqual(
+			url ? [["https://cdn.example.com", { crossOrigin: "anonymous" }]] : [],
+		);
+		await expect(props.initialPlaybackUrl).resolves.toBe(
+			"https://cdn.example.com/owner/video-1/.recording/outputs/edit-1/attempt.mp4?signature=abc",
+		);
+	});
+
 	it("keeps player props, settings and owner branding", async () => {
 		const { props } = await loadContent({ autoplay: "true", t: "83" });
 		expect(props).toMatchObject({
@@ -257,21 +278,14 @@ describe("embed page server load", () => {
 			showPlaybackStatusBadge: false,
 		});
 		expect(props).not.toHaveProperty("comments");
-		expect(props.serverPlaybackUrl).toBe(
-			"https://cdn.example.com/owner/video-1/.recording/outputs/edit-1/attempt.mp4?signature=abc",
-		);
 		await expect(props.initialPlaybackUrl).resolves.toBe(
 			"https://cdn.example.com/owner/video-1/.recording/outputs/edit-1/attempt.mp4?signature=abc",
 		);
-		expect(mocks.preconnect).toHaveBeenCalledWith("https://cdn.example.com", {
-			crossOrigin: "anonymous",
-		});
 		expect(props.posterUrl).toBeNull();
 		expect(mocks.preload).not.toHaveBeenCalled();
 		expect(mocks.getCustomThumbnailUrl).not.toHaveBeenCalled();
 		expect(props.data).not.toHaveProperty("password");
 		expect(props.data).not.toHaveProperty("archivedAt");
-		expect(props.serverPlaybackUrl).toContain(recording.source.outputKey);
 		expect(
 			mocks.query.mock.calls.some(([query]) =>
 				String(query).includes("from `comments`"),
