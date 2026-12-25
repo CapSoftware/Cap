@@ -501,6 +501,68 @@ mod mac {
             }
         }
     }
+
+    #[cfg(test)]
+    mod colour_alpha {
+        use super::*;
+        use std::hint::black_box;
+        use std::time::Instant;
+
+        #[test]
+        fn shadow_pixels_keep_exact_rounding_across_blocks() {
+            let mut bytes = vec![255; 1024 * 3 + 4];
+            for (n, pixel) in bytes[1024..2048]
+                .as_chunks_mut::<4>()
+                .0
+                .iter_mut()
+                .enumerate()
+            {
+                pixel.copy_from_slice(&[n as u8, 21, 0, n as u8]);
+            }
+            bytes[3072..].copy_from_slice(&[20, 30, 40, 63]);
+            let before = bytes.clone();
+            unpremultiply(&mut bytes);
+            for (src, dst) in before
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .zip(bytes.as_chunks::<4>().0.iter())
+            {
+                let a = u32::from(src[3]);
+                assert_eq!(src[3], dst[3]);
+                for i in 0..3 {
+                    let expected = (u32::from(src[i]) * 255 + a / 2)
+                        .checked_div(a)
+                        .map_or(src[i], |v| v.min(255) as u8);
+                    assert_eq!(dst[i], expected);
+                }
+            }
+        }
+
+        #[test]
+        #[ignore = "release benchmark"]
+        fn benchmark_colour_alpha() {
+            for border in [24, 1024] {
+                let mut image = image::RgbaImage::from_fn(1920, 1080, |x, y| {
+                    if x < border || y < border || x >= 1920 - border || y >= 1080 - border {
+                        image::Rgba([0, 0, 0, 95])
+                    } else {
+                        image::Rgba([66, 70, 44, 255])
+                    }
+                });
+                let mut timings = [std::time::Duration::ZERO; 15];
+                for elapsed in &mut timings {
+                    let start = Instant::now();
+                    for _ in 0..3 {
+                        unpremultiply(black_box(image.as_mut()));
+                    }
+                    *elapsed = start.elapsed();
+                }
+                timings.sort_unstable();
+                eprintln!("{:?}", timings[7] / 3);
+            }
+        }
+    }
 }
 
 #[cfg(test)]
