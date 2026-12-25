@@ -114,6 +114,9 @@ export interface VideoMetadata {
 	// encode is held to the longer of this and duration, and is not held at
 	// all when it is unknown.
 	timestampSpan?: number | null;
+	// Positions, among the audio tracks, of the ones FFmpeg cannot decode. Only
+	// set when the file has another audio track, which the fields above describe.
+	undecodableAudioTracks?: number[];
 }
 
 export interface Job {

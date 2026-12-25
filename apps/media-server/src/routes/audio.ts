@@ -16,6 +16,7 @@ import {
 	extractAudio,
 	extractAudioStream,
 	getActiveAudioOperationCount as getActiveProcessCount,
+	inspectAudioTracks,
 } from "../lib/media-audio";
 
 const audio = new Hono();
@@ -175,7 +176,8 @@ audio.post("/extract", async (c) => {
 
 	try {
 		await assertRemoteMediaAllowed(videoUrl);
-		const hasAudio = await checkHasAudioTrack(videoUrl);
+		const { hasAudio, undecodableAudioTracks } =
+			await inspectAudioTracks(videoUrl);
 		if (!hasAudio) {
 			return c.json(
 				{ error: "Video has no audio track", code: "NO_AUDIO_TRACK" },
@@ -185,6 +187,7 @@ audio.post("/extract", async (c) => {
 
 		if (useStreaming) {
 			const { stream, cleanup } = extractAudioStream(videoUrl, {
+				undecodableAudioTracks,
 				timeoutMs: STREAMED_AUDIO_TIMEOUT_MS,
 			});
 
@@ -204,7 +207,7 @@ audio.post("/extract", async (c) => {
 			);
 		}
 
-		const audioData = await extractAudio(videoUrl);
+		const audioData = await extractAudio(videoUrl, { undecodableAudioTracks });
 
 		return new Response(Buffer.from(audioData), {
 			headers: {
