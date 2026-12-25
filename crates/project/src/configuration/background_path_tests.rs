@@ -220,14 +220,63 @@ fn an_unrepresentable_local_path_never_replaces_the_saved_path() {
     assert_eq!(bundled_background(project, saved), None);
 }
 
+#[test]
+fn only_completed_desktop_snapshots_can_replace_a_share_selection() {
+    for name in [
+        "current-desktop-background.png",
+        "current-desktop-background-1234.jpg",
+    ] {
+        assert!(is_desktop_snapshot(Path::new(name)));
+    }
+    for name in [
+        "background.jpg",
+        "current-desktop-background-personal.jpg",
+        "current-desktop-background-1234.pending.jpg",
+    ] {
+        assert!(!is_desktop_snapshot(Path::new(name)));
+    }
+}
+
+#[test]
+fn moving_from_a_share_recovers_imported_wallpapers_from_the_local_bundle() {
+    let root = tempfile::tempdir().unwrap();
+    let project = root.path().join("moved.cap");
+    let assets = project.join("assets");
+    std::fs::create_dir_all(&assets).unwrap();
+    for (share, name) in [
+        (r"\\server\share", "current-desktop-background-1234.jpg"),
+        (r"\\?\UNC\server\share", "current-desktop-background.png"),
+    ] {
+        let saved = format!(r"{share}\original.cap\assets\{name}");
+        let mut config = ProjectConfiguration::default();
+        config.background.source = BackgroundSource::Wallpaper {
+            path: Some(saved.clone()),
+        };
+        config.write(&project).unwrap();
+        let preview = ProjectConfiguration::load_read_only(&project).unwrap();
+        assert_eq!(background_path(&preview.background.source), saved);
+
+        let local = assets.join(name);
+        std::fs::write(&local, b"wallpaper").unwrap();
+        let preview = ProjectConfiguration::load_read_only(&project).unwrap();
+        let loaded = ProjectConfiguration::load(&project).unwrap();
+        for config in [preview, loaded] {
+            assert_eq!(Path::new(background_path(&config.background.source)), local);
+        }
+    }
+}
+
 #[cfg(windows)]
 #[test]
-fn network_backgrounds_are_not_probed_for_local_replacements() {
-    let project = Path::new(r"C:\moved.cap");
+fn an_external_share_image_keeps_its_path_despite_a_local_namesake() {
+    let root = tempfile::tempdir().unwrap();
+    let project = root.path().join("moved.cap");
+    std::fs::create_dir_all(project.join("assets")).unwrap();
+    std::fs::write(project.join("assets/background.jpg"), b"local").unwrap();
     for saved in [
         r"\\server\share\original.cap\assets\background.jpg",
         r"\\?\UNC\server\share\original.cap\assets\background.jpg",
     ] {
-        assert_eq!(bundled_background(project, Path::new(saved)), None);
+        assert_eq!(load_background(&project, saved), saved);
     }
 }

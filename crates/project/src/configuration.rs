@@ -118,13 +118,6 @@ impl Default for BackgroundSource {
 }
 
 fn bundled_background(project: &Path, saved: &Path) -> Option<String> {
-    use std::path::{Component, Prefix};
-
-    if let Some(Component::Prefix(prefix)) = saved.components().next()
-        && matches!(prefix.kind(), Prefix::UNC(..) | Prefix::VerbatimUNC(..))
-    {
-        return None;
-    }
     let assets = saved.parent()?;
     let bundle = assets.parent()?;
     let in_bundle = bundle.as_os_str().is_empty()
@@ -142,6 +135,35 @@ fn bundled_background(project: &Path, saved: &Path) -> Option<String> {
         .ok()
 }
 
+fn is_desktop_snapshot(path: &Path) -> bool {
+    let Some(stem) = path.file_stem().and_then(|stem| stem.to_str()) else {
+        return false;
+    };
+    stem == "current-desktop-background"
+        || stem
+            .strip_prefix("current-desktop-background-")
+            .is_some_and(|timestamp| timestamp.parse::<u128>().is_ok())
+}
+
+fn prefer_bundled_background(saved: &Path) -> bool {
+    use std::io::ErrorKind;
+    use std::path::{Component, Prefix};
+
+    if !saved.is_absolute() {
+        return true;
+    }
+    if let Some(Component::Prefix(prefix)) = saved.components().next()
+        && matches!(prefix.kind(), Prefix::UNC(..) | Prefix::VerbatimUNC(..))
+    {
+        // Probing an offline share can block project loading.
+        return is_desktop_snapshot(saved);
+    }
+    match saved.metadata() {
+        Ok(metadata) => !metadata.is_file(),
+        Err(error) => matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory),
+    }
+}
+
 impl BackgroundSource {
     fn resolve_project_asset(&mut self, project_path: &Path) {
         let (Self::Wallpaper { path: Some(path) } | Self::Image { path: Some(path) }) = self else {
@@ -157,19 +179,10 @@ impl BackgroundSource {
         let Some(local) = candidate else {
             return;
         };
-        if saved == Path::new(&local) || !Path::new(&local).is_file() {
-            return;
+        let candidate = Path::new(&local);
+        if saved != candidate && candidate.is_file() && prefer_bundled_background(saved) {
+            *path = local;
         }
-        if saved.is_absolute() {
-            use std::io::ErrorKind;
-            match saved.metadata() {
-                Ok(metadata) if !metadata.is_file() => {}
-                Err(error)
-                    if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {}
-                _ => return,
-            }
-        }
-        *path = local;
     }
 }
 
