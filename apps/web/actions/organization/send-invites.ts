@@ -96,6 +96,7 @@ export async function sendOrganizationInvites(
 			skippedEmails: [] as string[],
 			pendingEmails: [] as string[],
 			addedEmails: [] as string[],
+			sentEmails: [] as string[],
 		};
 	}
 
@@ -147,6 +148,7 @@ export async function sendOrganizationInvites(
 		}
 	}
 
+	let alreadyInvitedEmails = new Set<string>();
 	let alreadyMemberEmails = new Set<string>();
 	const findNewInvites = async (
 		database: Pick<ReturnType<typeof db>, "select">,
@@ -159,6 +161,7 @@ export async function sendOrganizationInvites(
 					and(
 						eq(organizationInvites.organizationId, organizationId),
 						inArray(organizationInvites.invitedEmail, recordEmails),
+						eq(organizationInvites.status, "pending"),
 					),
 				),
 			database
@@ -180,6 +183,7 @@ export async function sendOrganizationInvites(
 		const existingMemberEmails = new Set(
 			existingMembers.map((m) => m.email.toLowerCase()),
 		);
+		alreadyInvitedEmails = existingInviteEmails;
 		alreadyMemberEmails = existingMemberEmails;
 
 		return recordInvites.filter(
@@ -243,6 +247,7 @@ export async function sendOrganizationInvites(
 					return result?.status === "fulfilled" && result.value.memberCreated;
 				})
 				.map((invite) => invite.email),
+			sentEmails: [] as string[],
 		};
 	}
 
@@ -306,7 +311,16 @@ export async function sendOrganizationInvites(
 		success: true,
 		failedEmails,
 		skippedEmails,
-		pendingEmails: [] as string[],
+		pendingEmails: recordEmails.filter(
+			(email) =>
+				alreadyInvitedEmails.has(email) && !alreadyMemberEmails.has(email),
+		),
 		addedEmails: [] as string[],
+		sentEmails: inviteRecords
+			.map((record) => record.email)
+			.filter(
+				(email) =>
+					!failedEmails.includes(email) && !skippedEmails.includes(email),
+			),
 	};
 }
