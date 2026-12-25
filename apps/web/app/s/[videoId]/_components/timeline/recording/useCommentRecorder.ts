@@ -149,6 +149,8 @@ export function useCommentRecorder(options: {
 	);
 
 	const cleanupStreams = useCallback(() => {
+		// A microphone switch still waiting for its stream must not outlive these.
+		micRunRef.current += 1;
 		const stopAll = (stream: MediaStream | null) => {
 			if (stream) for (const track of stream.getTracks()) track.stop();
 		};

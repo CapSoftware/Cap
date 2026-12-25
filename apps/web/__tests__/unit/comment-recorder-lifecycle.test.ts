@@ -5,6 +5,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
+	camera: vi.fn(),
 	display: vi.fn(),
 	mic: vi.fn(),
 	mixer: vi.fn(),
@@ -12,7 +13,7 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock("@cap/recorder-core/capture-streams", () => ({
 	acquireCameraStream: vi.fn(),
-	acquireCameraWithMicStream: vi.fn(),
+	acquireCameraWithMicStream: mocks.camera,
 	acquireDisplayStream: mocks.display,
 	acquireMicStream: mocks.mic,
 	createAudioMixer: mocks.mixer,
@@ -63,6 +64,7 @@ class Recorder {
 	static isTypeSupported = () => true;
 	static last: Recorder;
 	static stopError = false;
+	static stopEmpty = false;
 	static startError: Error | null = null;
 
 	state: RecordingState = "inactive";
@@ -85,14 +87,16 @@ class Recorder {
 
 	stop() {
 		this.state = "inactive";
-		if (Recorder.stopError)
+		if (Recorder.stopError || Recorder.stopEmpty)
 			queueMicrotask(() => {
-				const error = new Event("error");
-				Object.defineProperty(error, "target", { value: this });
-				Object.defineProperty(error, "error", {
-					value: new Error("Encoder failed"),
-				});
-				this.onerror?.(error);
+				if (Recorder.stopError) {
+					const error = new Event("error");
+					Object.defineProperty(error, "target", { value: this });
+					Object.defineProperty(error, "error", {
+						value: new Error("Encoder failed"),
+					});
+					this.onerror?.(error);
+				}
 				const stopped = new Event("stop");
 				Object.defineProperty(stopped, "target", { value: this });
 				this.onstop?.(stopped);
@@ -117,6 +121,7 @@ describe("comment recorder lifecycle", () => {
 		vi.clearAllMocks();
 		Recorder.startError = null;
 		Recorder.stopError = false;
+		Recorder.stopEmpty = false;
 		vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
 		vi.stubGlobal("MediaStream", Stream);
 		vi.stubGlobal("MediaRecorder", Recorder);
@@ -228,6 +233,45 @@ describe("comment recorder lifecycle", () => {
 			expect(recorder.error).toContain("stopped unexpectedly");
 		},
 	);
+	it("says so when a take ends without any data", async () => {
+		mocks.display.mockResolvedValue(new Stream([new Track("video")]));
+		mocks.mic.mockRejectedValue(new Error("No microphone"));
+		await act(async () => recorder.startScreen());
+		Recorder.stopEmpty = true;
+		await act(async () => recorder.stop());
+		expect(recorder.phase).toBe("idle");
+		expect(recorder.error).toContain("Please try again");
+	});
+	it("releases a late microphone after a failed start, and opens the camera again", async () => {
+		const camera = () => new Stream([new Track("video"), new Track("audio")]);
+		const lateTrack = new Track("audio");
+		const pendingMic = deferred<Stream>();
+		mocks.camera.mockImplementation(async () => camera());
+		mocks.mic.mockReturnValue(pendingMic.promise);
+		mocks.mixer.mockRejectedValue(new Error("No mixer"));
+		await act(async () => recorder.openCamera());
+		expect(recorder.phase).toBe("ready");
+		let switching!: Promise<void>;
+		await act(async () => {
+			switching = recorder.switchMic("other-mic");
+		});
+		Recorder.startError = new Error("Encoder unavailable");
+		await act(async () => recorder.startCameraRecording());
+		expect(recorder.phase).toBe("idle");
+		expect(recorder.error).not.toBeNull();
+		await act(async () => {
+			pendingMic.resolve(new Stream([lateTrack]));
+			await switching;
+		});
+		expect(lateTrack.stop).toHaveBeenCalled();
+
+		Recorder.startError = null;
+		await act(async () => recorder.openCamera());
+		expect(recorder.phase).toBe("ready");
+		expect(recorder.error).toBeNull();
+		await act(async () => recorder.startCameraRecording());
+		expect(recorder.phase).toBe("recording");
+	});
 	it("reports a video encoder error received while stopping", async () => {
 		const video = new Track("video");
 		mocks.display.mockResolvedValue(new Stream([video]));
