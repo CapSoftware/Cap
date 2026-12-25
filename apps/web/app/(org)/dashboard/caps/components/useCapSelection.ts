@@ -173,7 +173,6 @@ export function useCapSelection({
 		setSelected,
 		toggle,
 		togglePage,
-		clear,
 		pageState,
 		canSelectAllMatching,
 		isAllMatching,

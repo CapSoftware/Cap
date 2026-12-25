@@ -14,7 +14,7 @@ const mocks = vi.hoisted(() => ({
 vi.mock("@/actions/organization/update-space", () => ({
 	updateSpace: mocks.update,
 }));
-vi.mock("@/app/(org)/dashboard/_components/Navbar/server", () => ({
+vi.mock("@/actions/organization/create-space", () => ({
 	createSpace: vi.fn(),
 }));
 vi.mock("next/navigation", () => ({

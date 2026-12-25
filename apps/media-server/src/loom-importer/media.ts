@@ -74,6 +74,8 @@ interface ProbeStream {
 	r_frame_rate?: string;
 	nb_read_packets?: string;
 	duration?: string;
+	start_time?: string;
+	tags?: { DURATION?: string };
 	channels?: number;
 	sample_rate?: string;
 	level?: number;
@@ -255,6 +257,54 @@ export async function probeOutput(
 		bitrate:
 			Number(output.format?.bit_rate) || Math.round((fileSize * 8) / duration),
 		fileSize,
+	};
+}
+
+const parseClock = (value: string | undefined) => {
+	const [hours, minutes, seconds] = (value ?? "").split(":").map(Number);
+	return (hours ?? Number.NaN) * 3600 + (minutes ?? 0) * 60 + (seconds ?? 0);
+};
+
+export async function probeEnds(
+	path: string,
+	signal: AbortSignal,
+): Promise<{ picture: number | null; sound: number | null; last: number }> {
+	const output = JSON.parse(
+		await runCommand(
+			[
+				"ffprobe",
+				"-v",
+				"error",
+				"-show_entries",
+				"format=duration:stream=codec_type,start_time,duration:stream_tags=DURATION",
+				"-of",
+				"json",
+				path,
+			],
+			120_000,
+			signal,
+		),
+	) as ProbeOutput;
+	const endOf = (type: string) => {
+		const stream = output.streams?.find((entry) => entry.codec_type === type);
+		if (!stream) return null;
+		// WebM only says where a track ends, in a tag.
+		const end =
+			stream.duration === undefined
+				? parseClock(stream.tags?.DURATION)
+				: (Number(stream.start_time) || 0) + Number(stream.duration);
+		return Number.isFinite(end) ? end : null;
+	};
+	const picture = endOf("video");
+	const sound = endOf("audio");
+	return {
+		picture,
+		sound,
+		last: Math.max(
+			Number(output.format?.duration) || 0,
+			picture ?? 0,
+			sound ?? 0,
+		),
 	};
 }
 
