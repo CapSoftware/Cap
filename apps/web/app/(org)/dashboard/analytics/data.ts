@@ -6,7 +6,7 @@ import {
 	videos,
 } from "@cap/database/schema";
 import { Tinybird } from "@cap/web-backend";
-import { and, between, eq, inArray } from "drizzle-orm";
+import { and, between, eq, inArray, ne } from "drizzle-orm";
 import { type SQL, sql } from "drizzle-orm/sql";
 import { Effect } from "effect";
 
@@ -237,8 +237,15 @@ export const getOrgAnalyticsData = async (
 		await Promise.all([
 			Promise.all([
 				queryVideoSeries(typedOrgId, from, to, bucket, videoIds),
-				queryCommentsSeries(typedOrgId, from, to, "text", bucket, videoIds),
-				queryCommentsSeries(typedOrgId, from, to, "emoji", bucket, videoIds),
+				queryCommentsSeries(typedOrgId, from, to, "comments", bucket, videoIds),
+				queryCommentsSeries(
+					typedOrgId,
+					from,
+					to,
+					"reactions",
+					bucket,
+					videoIds,
+				),
 			]),
 			runPromise(
 				Effect.gen(function* () {
@@ -546,7 +553,7 @@ const queryCommentsSeries = async (
 	orgId: OrgId,
 	from: Date,
 	to: Date,
-	type: "text" | "emoji",
+	kind: "comments" | "reactions",
 	bucket: "hour" | "day",
 	spaceVideoIds?: VideoId[],
 ): Promise<CountSeriesRow[]> => {
@@ -558,7 +565,9 @@ const queryCommentsSeries = async (
 
 	const conditions = [
 		eq(videos.orgId, orgId),
-		eq(comments.type, type),
+		kind === "reactions"
+			? eq(comments.type, "emoji")
+			: ne(comments.type, "emoji"),
 		between(comments.createdAt, from, to),
 	];
 

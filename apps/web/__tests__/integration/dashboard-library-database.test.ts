@@ -285,7 +285,7 @@ describe.runIf(Boolean(databaseUrl))(
 			]);
 		});
 
-		it("counts video and audio comments as comments on My Caps", async () => {
+		it("counts video and audio comments as comments on My Caps and in analytics", async () => {
 			const { CapsPageView } = await import(
 				"@/app/(org)/dashboard/caps/caps-page-data"
 			);
@@ -312,6 +312,12 @@ describe.runIf(Boolean(databaseUrl))(
 				totalComments: Number(cap?.totalComments),
 				totalReactions: Number(cap?.totalReactions),
 			}).toEqual({ totalComments: 3, totalReactions: 1 });
+
+			const { getOrgAnalyticsData } = await import(
+				"@/app/(org)/dashboard/analytics/data"
+			);
+			const analytics = await getOrgAnalyticsData(orgId, "7d");
+			expect(analytics.counts).toMatchObject({ comments: 3, reactions: 1 });
 		});
 
 		it("persists a custom space order for everyone and only lets managers change it", async () => {
