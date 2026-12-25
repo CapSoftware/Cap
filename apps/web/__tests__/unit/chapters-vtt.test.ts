@@ -21,6 +21,7 @@ describe("formatChaptersAsVTT", () => {
 		expect(chapterIndexAt(chapters, 330)).toBe(1);
 		expect(chapterIndexAt(chapters, 400)).toBe(1);
 		expect(chapterIndexAt(chapters, 3 * 60 * 60)).toBe(1);
+		expect(chapterIndexAt(chapters, 25 * 60 * 60)).toBe(1);
 	});
 
 	it("covers the whole video when there is one chapter", () => {
