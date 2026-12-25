@@ -2,7 +2,15 @@
 
 import { act, type ComponentProps, createElement, createRef } from "react";
 import { createRoot } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+	afterEach,
+	beforeEach,
+	describe,
+	expect,
+	it,
+	type Mock,
+	vi,
+} from "vitest";
 import { seekLength } from "@/app/s/[videoId]/_components/early-length";
 import {
 	canResolveHold,
@@ -146,7 +154,7 @@ describe("Early playback seek guard", () => {
 	let status: Record<string, string>;
 	let state: EarlyPlaybackState;
 	let playback: PlaybackStore | null;
-	let pause: ReturnType<typeof vi.fn>;
+	let pause: Mock<() => void>;
 	const videoRef = createRef<HTMLVideoElement>() as {
 		current: HTMLVideoElement | null;
 	};
