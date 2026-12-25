@@ -41,7 +41,6 @@ import dynamic from "next/dynamic";
 import Image from "next/image";
 import { useRouter } from "next/navigation";
 import { Suspense, use, useEffect, useRef, useState } from "react";
-import { toast } from "sonner";
 import {
 	hideShareableLinkCapLogo,
 	selectShareableLinkBrandingOrganization,
@@ -52,6 +51,7 @@ import { useDashboardContext } from "@/app/(org)/dashboard/DashboardContext";
 import type { Spaces } from "@/app/(org)/dashboard/dashboard-data";
 import { useCurrentUser } from "@/app/Layout/AuthContext";
 import { FontAwesomeIcon } from "@/components/FontAwesomeIcon";
+import { toast } from "@/components/lazy-toast";
 import { SignedImageUrl } from "@/components/SignedImageUrl";
 import { Tooltip } from "@/components/Tooltip";
 import { getClientErrorMessage } from "@/lib/client-error-message";

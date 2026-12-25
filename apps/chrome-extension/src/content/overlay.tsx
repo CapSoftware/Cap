@@ -29,7 +29,6 @@ import {
 	SETTINGS_KEY,
 	SHARED_UI_STATE_KEY,
 	saveLastWebcamPreviewFrame,
-	saveSettings,
 	updateOverlayUiState,
 	updateSharedUiState,
 	WEBCAM_PREVIEW_DISMISSED_KEY,
@@ -538,15 +537,11 @@ function OverlayApp({ onReady }: { onReady: () => void }) {
 					...current,
 					webcam: getNext(current.webcam),
 				};
-				void saveSettings(next)
-					.then(() =>
-						sendServiceWorkerMessage({
-							target: "service-worker",
-							type: "settings-updated",
-							settings: next,
-						}),
-					)
-					.catch(() => undefined);
+				void sendServiceWorkerMessage({
+					target: "service-worker",
+					type: "settings-updated",
+					settings: next,
+				}).catch(() => undefined);
 				return next;
 			});
 		},
@@ -1877,11 +1872,15 @@ function OverlayApp({ onReady }: { onReady: () => void }) {
 							microphone: { ...current.microphone, enabled: nextEnabled },
 						};
 					});
-					void saveSettings({
-						...extensionSettings,
-						microphone: {
-							...extensionSettings.microphone,
-							enabled: nextEnabled,
+					void sendServiceWorkerMessage({
+						target: "service-worker",
+						type: "save-preferences",
+						settings: {
+							...extensionSettings,
+							microphone: {
+								...extensionSettings.microphone,
+								enabled: nextEnabled,
+							},
 						},
 					}).catch(() => undefined);
 				}}

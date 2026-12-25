@@ -32,6 +32,7 @@ type RenderEditedVideoInput = {
 };
 
 const MIN_RANGE_DURATION = 0.05;
+const RANGE_MERGE_EPSILON = 0.001;
 const DEFAULT_TIMEOUT_MS = 10 * 60 * 1000;
 const MAX_TIMEOUT_MS = 60 * 60 * 1000;
 const DEFAULT_OUTPUT_FPS = 30;
@@ -79,7 +80,7 @@ export function normalizeEditRanges(
 	const mergedRanges: EditRange[] = [];
 	for (const range of sortedRanges) {
 		const previous = mergedRanges.at(-1);
-		if (previous && range.start <= previous.end + MIN_RANGE_DURATION) {
+		if (previous && range.start <= previous.end + RANGE_MERGE_EPSILON) {
 			previous.end = Math.max(previous.end, range.end);
 			continue;
 		}

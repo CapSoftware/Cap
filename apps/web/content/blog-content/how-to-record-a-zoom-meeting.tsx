@@ -66,6 +66,26 @@ export const howToRecordAZoomMeetingContent = {
 				},
 			],
 		},
+		{
+			title: "Screen record a Zoom meeting for your team",
+			description:
+				"For a work call, two more choices matter: how much of the screen to capture, and where the recording goes when you stop.",
+			steps: [
+				{
+					title: "Capture only the part you need",
+					content: `
+            <p>Under <strong>Choose a capture source</strong>, pick <strong>Area</strong> and select the part of the screen you want, such as a shared spreadsheet or a slide deck. If you record in Studio Mode and capture more than you need, crop the recording in the editor afterwards, with snapping to common aspect ratios.</p>
+          `,
+				},
+				{
+					title: "Share it with your team",
+					content: `
+            <p>Team workspaces are available on every Cap plan, including Free. Inside an organization, you can organize recordings into spaces and folders and keep each Zoom recording with the project it belongs to.</p>
+            <p>For a team that shares meeting recordings as links, <a href="/pricing#pro">Cap Pro</a> is priced per user, and in a Cap organization its seats are assigned to individual members. It also adds viewer analytics, which show the views, comments and reactions each recording gets.</p>
+          `,
+				},
+			],
+		},
 	],
 
 	faqs: [
