@@ -86,6 +86,11 @@ pub fn resolve_tzid(raw: &str) -> Option<Zone> {
     if name.is_empty() {
         return None;
     }
+    if let Some((_, label)) = name.strip_prefix('(').and_then(|rest| rest.split_once(')'))
+        && let Some(zone) = resolve_plain(label.trim())
+    {
+        return Some(zone);
+    }
     if let Some(zone) = resolve_plain(name) {
         return Some(zone);
     }
@@ -96,12 +101,6 @@ pub fn resolve_tzid(raw: &str) -> Option<Zone> {
             if let Some(zone) = resolve_plain(&candidate) {
                 return Some(zone);
             }
-        }
-    }
-    if let Some(rest) = name.strip_prefix('(') {
-        let label = rest.split_once(')').map(|(_, l)| l.trim()).unwrap_or("");
-        if let Some(zone) = resolve_plain(label) {
-            return Some(zone);
         }
     }
     None
