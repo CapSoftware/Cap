@@ -32,7 +32,7 @@ import {
 	proofPoints,
 } from "./migrate-from-loom-content";
 
-const CHIP = `${MONO} rounded-full px-2 py-1 text-[10.5px] uppercase leading-none tracking-[0.05em]`;
+const CHIP = "rounded-full px-2 py-1 text-[12px] leading-none";
 
 const ImportPreview = () => (
 	<div aria-hidden="true" className="relative mx-auto w-full max-w-[520px]">
@@ -60,9 +60,7 @@ const ImportPreview = () => (
 
 				<div className="my-3 flex items-center gap-2 px-1">
 					<span className="h-px flex-1 bg-[#E1E7EE]" />
-					<span
-						className={`${MONO} text-[10.5px] uppercase tracking-[0.05em] text-[rgba(17,17,17,0.45)]`}
-					>
+					<span className="text-[12px] text-[rgba(17,17,17,0.45)]">
 						Fetched from Loom · Re-hosted on Cap
 					</span>
 					<span className="h-px flex-1 bg-[#E1E7EE]" />
@@ -135,9 +133,10 @@ const Hero = ({ signedIn }: { signedIn: boolean }) => (
 				<p
 					className={`${BODY_TEXT} mt-6 max-w-[560px] text-balance text-[16.5px] leading-[1.5] text-[rgba(17,17,17,0.78)] sm:text-[18.5px]`}
 				>
-					Paste a share link or upload a CSV of your whole library. Cap fetches
-					each recording, keeps the title, adds a transcript and chapters, and
-					stores it somewhere you own.
+					Paste a share link or upload a CSV of your whole library, or let us
+					move all of it for you, free on Cap Pro. Cap fetches each recording,
+					keeps the title, adds a transcript and chapters, and stores it
+					somewhere you own.
 				</p>
 
 				<LoomImportLauncher signedIn={signedIn} />
@@ -195,9 +194,7 @@ const HowItWorks = () => (
 						className="flex flex-col rounded-[20px] p-7"
 						style={grainBg(BAND)}
 					>
-						<span
-							className={`${MONO} text-[12px] uppercase tracking-[0.05em] text-[rgba(17,17,17,0.5)]`}
-						>
+						<span className="text-[13.5px] text-[rgba(17,17,17,0.5)]">
 							Step {index + 1}
 						</span>
 						<h3 className="mt-5 text-[21px] font-normal leading-[1.15] tracking-[-0.02em] text-[#111111]">
@@ -228,9 +225,7 @@ const WhatComesAcross = () => (
 			</div>
 			<div className="mt-12 grid gap-4 lg:grid-cols-2">
 				<div className="rounded-[20px] bg-white p-7 shadow-[0_0_0_1px_rgba(17,17,17,0.05)]">
-					<p
-						className={`${MONO} text-[12px] uppercase tracking-[0.05em] text-[#1B6E45]`}
-					>
+					<p className="text-[13.5px] text-[#1B6E45]">
 						Imported with every video
 					</p>
 					<ul className="mt-5 divide-y divide-[#E1E7EE]">
@@ -254,9 +249,7 @@ const WhatComesAcross = () => (
 					</ul>
 				</div>
 				<div className="rounded-[20px] p-7" style={grainBg(BAND)}>
-					<p
-						className={`${MONO} text-[12px] uppercase tracking-[0.05em] text-[rgba(17,17,17,0.55)]`}
-					>
+					<p className="text-[13.5px] text-[rgba(17,17,17,0.55)]">
 						Stays on Loom
 					</p>
 					<ul className="mt-5 divide-y divide-[rgba(17,17,17,0.08)]">
@@ -309,8 +302,18 @@ const Teams = () => (
 					Upload a CSV of up to 500 Loom links mapped to teammate emails and
 					spaces, and Cap imports each video for the right owner. Bigger
 					libraries run in controlled batches through the Cap CLI or MCP server,
-					or we run the migration with you. We have moved organizations with
-					hundreds of users and tens of thousands of recordings.
+					or we run the whole migration for you at no extra cost on Cap Pro. We
+					have moved organizations with hundreds of users and tens of thousands
+					of recordings. Team workspaces come with every Cap plan, including
+					Free, and{" "}
+					<Link
+						href="/pricing#pro"
+						className="underline decoration-[rgba(17,17,17,0.3)] underline-offset-[5px] transition-colors duration-200 hover:decoration-[#111111]"
+					>
+						Cap Pro
+					</Link>{" "}
+					is priced per user, with seats assigned to members of your Cap
+					organization.
 				</p>
 				<div className="mt-8 flex flex-col items-stretch gap-3 sm:flex-row sm:items-center">
 					<Link href="/docs/migrating-to-cap" className={BTN_PRIMARY}>
@@ -320,23 +323,17 @@ const Teams = () => (
 						href="mailto:hello@cap.so?subject=Loom%20team%20migration"
 						className={classNames(BTN_SECONDARY, "gap-2")}
 					>
-						Talk to us about a managed migration
+						Ask us to move your library for free
 						<ArrowUpRight className="size-4 text-[rgba(17,17,17,0.45)]" />
 					</a>
 				</div>
 			</div>
 			<div className="rounded-[16px] bg-[#111111] p-5 shadow-[0_30px_60px_-40px_rgba(17,17,17,0.6)]">
 				<div className="flex items-center justify-between">
-					<span
-						className={`${MONO} text-[11px] uppercase tracking-[0.05em] text-[rgba(255,255,255,0.5)]`}
-					>
+					<span className={`${MONO} text-[11px] text-[rgba(255,255,255,0.5)]`}>
 						loom-library.csv
 					</span>
-					<span
-						className={`${MONO} text-[11px] uppercase tracking-[0.05em] text-[#8FDCBB]`}
-					>
-						Up to 500 rows
-					</span>
+					<span className="text-[12.5px] text-[#8FDCBB]">Up to 500 rows</span>
 				</div>
 				<pre
 					className={`${MONO} mt-4 overflow-x-auto whitespace-pre text-[12px] leading-[1.8] text-[#F8FAFC]`}
@@ -388,7 +385,7 @@ const Comparison = () => (
 						<tr className="border-b border-[#E1E7EE]">
 							<th
 								scope="col"
-								className={`${MONO} px-6 py-4 text-[12px] font-normal uppercase tracking-[0.05em] text-[rgba(17,17,17,0.5)]`}
+								className="px-6 py-4 text-[13.5px] font-normal text-[rgba(17,17,17,0.5)]"
 							>
 								Feature
 							</th>
@@ -515,8 +512,8 @@ const FinalCta = ({ signedIn }: { signedIn: boolean }) => (
 			<p
 				className={`${BODY_TEXT} mt-6 max-w-[520px] text-balance text-[16.5px] leading-[1.5] text-[rgba(17,17,17,0.78)]`}
 			>
-				Create a free account, paste your first Loom link, and your library
-				starts moving in minutes.
+				Upgrade to Cap Pro, paste your first Loom link, and your library starts
+				moving in minutes.
 			</p>
 			<div className="mt-9 flex flex-col items-stretch gap-3 sm:flex-row sm:items-center">
 				<LoomImportLink

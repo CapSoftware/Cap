@@ -1,4 +1,5 @@
 import { db } from "@cap/database";
+import { authApiKeyRowFor } from "@cap/database/auth/api-keys";
 import { isBlockedAccountEmail } from "@cap/database/auth/domain-utils";
 import { getCurrentUser } from "@cap/database/auth/session";
 import { sendEmail } from "@cap/database/emails/config";
@@ -20,19 +21,29 @@ import {
 import { OrganizationBrandingPatchBody } from "@cap/web-api-contract";
 import { ImageUploads } from "@cap/web-backend";
 import { type ImageUpload, Organisation } from "@cap/web-domain";
-import { zValidator } from "@hono/zod-validator";
 import { and, eq, isNull } from "drizzle-orm";
 import { Effect, Option } from "effect";
 import { type Context, Hono } from "hono";
-import type Stripe from "stripe";
 import { z } from "zod";
+import { ensureStripeCustomerId } from "@/lib/checkout/customer";
+import { hasLiveProSubscription } from "@/lib/checkout/live-subscription";
+import { planPriceId } from "@/lib/checkout/plans";
+import {
+	createWithReferralDiscount,
+	referralDiscountForCheckout,
+	referralDiscountMetadata,
+	referralDiscountParams,
+} from "@/lib/checkout/referral";
 import {
 	confirmedDesktopLogWebhookUrl,
 	createDesktopLogUpload,
 } from "@/lib/desktop-log-upload";
+import { recordingLimitStillApplies } from "@/lib/free-plan-duration";
 import { getCheckoutRedirectUrls } from "@/lib/mobile-checkout";
+import { isRateLimited, RATE_LIMIT_IDS } from "@/lib/rate-limit";
 import { runPromise } from "@/lib/server";
 import { trackServerEvent } from "@/lib/server-analytics";
+import { zValidator } from "@/utils/zod-validator";
 import { withAuth, withOptionalAuth } from "../../utils";
 import {
 	canEditOrganizationBranding,
@@ -107,7 +118,7 @@ async function getDesktopProfileUser(c: Context) {
 			})
 			.from(users)
 			.innerJoin(authApiKeys, eq(users.id, authApiKeys.userId))
-			.where(eq(authApiKeys.id, authHeader))
+			.where(authApiKeyRowFor(authHeader))
 			.limit(1);
 
 		if (!user || isBlockedAccountEmail(user.email)) return null;
@@ -210,6 +221,15 @@ app.post(
 		} = c.req.valid("form");
 		const user = c.get("user");
 
+		if (
+			await isRateLimited(RATE_LIMIT_IDS.DESKTOP_LOGS, {
+				headers: c.req.raw.headers,
+				...(user ? { key: `desktop-logs:${user.id}` } : {}),
+			})
+		) {
+			return c.json({ error: "Too many log uploads" }, { status: 429 });
+		}
+
 		try {
 			const discordWebhookUrl = serverEnv().DISCORD_LOGS_WEBHOOK_URL;
 			if (!discordWebhookUrl)
@@ -261,10 +281,23 @@ app.post(
 	),
 	async (c) => {
 		const { feedback, os, version } = c.req.valid("form");
-		const userEmail = c.get("user").email;
+		const user = c.get("user");
+		const userEmail = user.email;
+
+		if (
+			await isRateLimited(RATE_LIMIT_IDS.DESKTOP_FEEDBACK, {
+				headers: c.req.raw.headers,
+				key: `desktop-feedback:${user.id}`,
+			})
+		) {
+			return c.json(
+				{ error: "Too many feedback submissions" },
+				{ status: 429 },
+			);
+		}
 
 		try {
-			await sendEmail({
+			const delivery = await sendEmail({
 				email: "hello@cap.so",
 				subject: `New Feedback from ${userEmail}`,
 				react: Feedback({
@@ -277,6 +310,9 @@ app.post(
 				replyTo: userEmail,
 				fromOverride: "Richie from Cap <richie@send.cap.so>",
 			});
+			if (delivery?.error || !delivery?.data?.id?.trim()) {
+				throw new Error("Email provider did not accept the feedback");
+			}
 
 			return c.json({
 				success: true,
@@ -348,9 +384,20 @@ app.get("/plan", withAuth, async (c) => {
 		}
 	}
 
+	const videoId = c.req.query("videoId");
+	const recordingLimitApplies = videoId
+		? await recordingLimitStillApplies(user.id, videoId).catch((error) => {
+				console.error("[GET] Error reading the recording limit:", error);
+				return true;
+			})
+		: undefined;
+
 	return c.json({
 		upgraded: isSubscribed,
 		stripeSubscriptionStatus: user.stripeSubscriptionStatus,
+		...(recordingLimitApplies === undefined
+			? {}
+			: { recording_limit_applies: recordingLimitApplies }),
 	});
 });
 
@@ -560,12 +607,20 @@ app.post(
 					{
 						message: "Invalid priceId",
 					},
-				),
+				)
+				.optional(),
 			platform: z.literal("mobile").optional(),
 		}),
 	),
 	async (c) => {
-		const { priceId, platform } = c.req.valid("json");
+		const body = c.req.valid("json");
+		const { platform } = body;
+		const priceId =
+			body.priceId ??
+			planPriceId(
+				"monthly",
+				serverEnv().VERCEL_ENV === "production" ? "production" : "development",
+			);
 		const user = c.get("user");
 		const checkoutPlatform = platform ?? "desktop";
 
@@ -588,62 +643,48 @@ app.post(
 			);
 		}
 
-		let customerId = user.stripeCustomerId;
+		if (
+			await isRateLimited(RATE_LIMIT_IDS.CHECKOUT, {
+				key: `checkout:${user.id}`,
+				headers: c.req.raw.headers,
+			})
+		) {
+			return c.json({ error: true, code: "rate_limited" }, { status: 429 });
+		}
 
-		if (user.stripeCustomerId === null) {
-			console.log(
-				"[POST] Checking for existing Stripe customer for email:",
-				user.email,
-			);
+		// Starts now so the Dub lookup overlaps the Stripe customer calls below.
+		const referralDiscountLookup = referralDiscountForCheckout(user);
 
-			const existingCustomers = await stripe().customers.list({
-				email: user.email,
-				limit: 1,
-			});
+		const customerId = await ensureStripeCustomerId(user);
 
-			let customer: Stripe.Customer;
-			if (existingCustomers.data.length > 0 && existingCustomers.data[0]) {
-				customer = existingCustomers.data[0];
-				console.log("[POST] Found existing Stripe customer:", customer.id);
-
-				customer = await stripe().customers.update(customer.id, {
-					metadata: {
-						...customer.metadata,
-						userId: user.id,
-					},
-				});
-				console.log("[POST] Updated existing customer metadata with userId");
-			} else {
-				console.log("[POST] Creating new Stripe customer");
-				customer = await stripe().customers.create({
-					email: user.email,
-					metadata: { userId: user.id },
-				});
-				console.log("[POST] Created Stripe customer:", customer.id);
-			}
-
-			await db()
-				.update(users)
-				.set({ stripeCustomerId: customer.id })
-				.where(eq(users.id, user.id));
-
-			customerId = customer.id;
+		if (customerId && (await hasLiveProSubscription(customerId))) {
+			console.log("[POST] Error: Stripe customer already has Pro");
+			return c.json({ error: true, subscription: true }, { status: 400 });
 		}
 
 		console.log("[POST] Creating checkout session");
+		const referralDiscount = await referralDiscountLookup;
 		const redirects = getCheckoutRedirectUrls(
 			checkoutPlatform,
 			serverEnv().WEB_URL,
 		);
-		const checkoutSession = await stripe().checkout.sessions.create({
-			customer: customerId as string,
-			line_items: [{ price: priceId, quantity: 1 }],
-			mode: "subscription",
-			success_url: redirects.successUrl,
-			cancel_url: redirects.cancelUrl,
-			allow_promotion_codes: true,
-			metadata: { platform: checkoutPlatform, dubCustomerId: user.id },
-		});
+		const checkoutSession = await createWithReferralDiscount(
+			referralDiscount,
+			(discount) =>
+				stripe().checkout.sessions.create({
+					customer: customerId as string,
+					line_items: [{ price: priceId, quantity: 1 }],
+					mode: "subscription",
+					success_url: redirects.successUrl,
+					cancel_url: redirects.cancelUrl,
+					...referralDiscountParams(discount),
+					metadata: {
+						platform: checkoutPlatform,
+						dubCustomerId: user.id,
+						...referralDiscountMetadata(discount),
+					},
+				}),
+		);
 
 		if (checkoutSession.url) {
 			console.log("[POST] Checkout session created successfully");

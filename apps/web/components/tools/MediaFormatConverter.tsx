@@ -6,6 +6,13 @@ import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 import { trackEvent } from "@/app/utils/analytics";
+import {
+	convertGifToMp4,
+	convertMp4ToMov,
+	isConversionCancelled,
+	type MediaConversionOptions,
+} from "@/lib/media-converters";
+import { waitForVideoEvent } from "@/lib/wait-for-video-event";
 
 export const SUPPORTED_FORMATS = {
 	video: ["mp4", "webm", "mov", "avi", "mkv"],
@@ -84,6 +91,22 @@ export const CONVERSION_CONFIGS: Record<
 		description: (source, target) =>
 			`Convert ${source.toUpperCase()} videos to animated ${target.toUpperCase()} images`,
 	},
+	"mp4-to-mov": {
+		acceptType: "video/mp4",
+		outputType: "video/quicktime",
+		title: (source, target) =>
+			`${source.toUpperCase()} to ${target.toUpperCase()} Converter`,
+		description: (source, target) =>
+			`Convert ${source.toUpperCase()} videos to ${target.toUpperCase()} format directly in your browser`,
+	},
+	"gif-to-mp4": {
+		acceptType: "image/gif",
+		outputType: "video/mp4",
+		title: (source, target) =>
+			`${source.toUpperCase()} to ${target.toUpperCase()} Converter`,
+		description: (source, target) =>
+			`Convert animated ${source.toUpperCase()} images to ${target.toUpperCase()} videos directly in your browser`,
+	},
 };
 
 export const parseFormats = (
@@ -97,27 +120,6 @@ export const parseFormats = (
 };
 
 export const getMimeType = (format: string): string => {
-	switch (format) {
-		case "mp4":
-			return "video/mp4";
-		case "webm":
-			return "video/webm";
-		case "mov":
-			return "video/quicktime";
-		case "avi":
-			return "video/x-msvideo";
-		case "mkv":
-			return "video/x-matroska";
-		case "mp3":
-			return "audio/mp3";
-		case "gif":
-			return "image/gif";
-		default:
-			return "";
-	}
-};
-
-export const getAcceptAttribute = (format: string): string => {
 	switch (format) {
 		case "mp4":
 			return "video/mp4";
@@ -360,13 +362,23 @@ export const MediaFormatConverter = ({
 				currentSourceFormat === "mp4"
 			) {
 				await convertVideoToGif(file);
+			} else if (
+				currentSourceFormat === "gif" &&
+				currentTargetFormat === "mp4"
+			) {
+				await runInBrowserConversion(file, convertGifToMp4);
+			} else if (
+				currentSourceFormat === "mp4" &&
+				currentTargetFormat === "mov"
+			) {
+				await runInBrowserConversion(file, convertMp4ToMov);
 			} else {
 				await convertVideoFormat(file);
 			}
 		} catch (err: any) {
 			console.error("Detailed conversion error:", err);
 
-			if (MediaParser.hasBeenAborted?.(err)) {
+			if (MediaParser.hasBeenAborted?.(err) || isConversionCancelled(err)) {
 				setError("Conversion was cancelled");
 			} else {
 				let errorMessage = "Conversion failed: ";
@@ -391,6 +403,33 @@ export const MediaFormatConverter = ({
 			setIsConverting(false);
 			parserControllerRef.current = null;
 		}
+	};
+
+	const runInBrowserConversion = async (
+		inputFile: File,
+		convert: (input: File, options: MediaConversionOptions) => Promise<Blob>,
+	): Promise<void> => {
+		const abortController = new AbortController();
+		parserControllerRef.current = {
+			abort: () => abortController.abort(),
+		};
+
+		const blob = await convert(inputFile, {
+			signal: abortController.signal,
+			onProgress: (value) => setProgress(Math.min(Math.round(value * 100), 99)),
+		});
+		const url = URL.createObjectURL(blob);
+
+		setOutputUrl(url);
+		setProgress(100);
+		recordedChunksRef.current = [blob];
+
+		trackEvent("media_format_conversion_completed", {
+			conversion_path: conversionPath,
+			fileSize: inputFile.size,
+			fileName: inputFile.name,
+			outputSize: blob.size,
+		});
 	};
 
 	const extractAudioFromVideo = async (inputFile: File): Promise<void> => {
@@ -433,6 +472,8 @@ export const MediaFormatConverter = ({
 	};
 
 	const convertVideoToGif = async (inputFile: File): Promise<void> => {
+		const videoElement = document.createElement("video");
+		let videoUrl: string | undefined;
 		try {
 			const parser = await import("@remotion/media-parser");
 			const _webcodecs = await import("@remotion/webcodecs");
@@ -487,13 +528,12 @@ export const MediaFormatConverter = ({
 			const GifModule = await import("gif.js");
 			const GIF = GifModule.default;
 
-			const videoElement = document.createElement("video");
 			videoElement.muted = true;
 			videoElement.playsInline = true;
-			videoElement.src = URL.createObjectURL(inputFile);
-
-			await new Promise((resolve) => {
-				videoElement.onloadedmetadata = () => resolve(null);
+			videoUrl = URL.createObjectURL(inputFile);
+			const sourceUrl = videoUrl;
+			await waitForVideoEvent(videoElement, "loadedmetadata", () => {
+				videoElement.src = sourceUrl;
 			});
 
 			const videoDuration = videoElement.duration;
@@ -520,14 +560,11 @@ export const MediaFormatConverter = ({
 			});
 
 			const captureFrame = async (time: number): Promise<void> => {
-				return new Promise((resolve) => {
+				await waitForVideoEvent(videoElement, "seeked", () => {
 					videoElement.currentTime = time;
-					videoElement.onseeked = () => {
-						ctx.drawImage(videoElement, 0, 0, targetWidth, targetHeight);
-						gifEncoder.addFrame(canvas, { delay: frameDelay, copy: true });
-						resolve();
-					};
 				});
+				ctx.drawImage(videoElement, 0, 0, targetWidth, targetHeight);
+				gifEncoder.addFrame(canvas, { delay: frameDelay, copy: true });
 			};
 
 			gifEncoder.on("progress", (progress: number) => {
@@ -556,8 +593,6 @@ export const MediaFormatConverter = ({
 				});
 				gifEncoder.render();
 			});
-
-			URL.revokeObjectURL(videoElement.src);
 
 			const gifUrl = URL.createObjectURL(gifBlob);
 			setOutputUrl(gifUrl);
@@ -591,6 +626,13 @@ export const MediaFormatConverter = ({
 			}
 
 			throw error;
+		} finally {
+			if (videoUrl) {
+				URL.revokeObjectURL(videoUrl);
+				videoElement.pause();
+				videoElement.removeAttribute("src");
+				videoElement.load();
+			}
 		}
 	};
 
@@ -980,7 +1022,7 @@ export const MediaFormatConverter = ({
 			>
 				<input
 					type="file"
-					accept={getAcceptAttribute(currentSourceFormat)}
+					accept={getMimeType(currentSourceFormat)}
 					disabled={isConverting}
 					className="hidden"
 					onChange={handleFileChange}

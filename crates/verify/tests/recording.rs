@@ -52,7 +52,7 @@ use cap_verify::{
         SENTINEL_FILE, SentinelLog, StimulusEvent, StimulusProcess, StimulusSpec, host_add_secs,
         host_now, host_secs,
     },
-    video_code::{self, FrameMarker, Readout, StreamKind},
+    video_code::{self, FrameMarker, PixelSource as _, Readout, StreamKind},
 };
 
 use platform::{Shareable, host_timestamp};
@@ -136,6 +136,18 @@ mod platform {
         use cpal::traits::HostTrait;
         cpal::default_host().default_output_device().is_some()
     }
+
+    /// What Cap's manifest declares: window bounds are read in physical
+    /// pixels only by a per-monitor DPI aware process, and a window target
+    /// has none otherwise.
+    pub fn declare_dpi_awareness() {
+        const PROCESS_PER_MONITOR_DPI_AWARE: i32 = 2;
+        #[link(name = "shcore")]
+        unsafe extern "system" {
+            fn SetProcessDpiAwareness(value: i32) -> i32;
+        }
+        unsafe { SetProcessDpiAwareness(PROCESS_PER_MONITOR_DPI_AWARE) };
+    }
 }
 
 static ATTEMPT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
@@ -198,10 +210,30 @@ struct Spec {
     mic_delay: f64,
     mic: bool,
     system_audio: bool,
+    /// Focus: record the stimulus window by itself (window-only capture)
+    /// with a magenta window in front of it, which must stay out.
+    focus: bool,
 }
 
 fn specs() -> Vec<Spec> {
     let mut specs = vec![
+        Spec {
+            id: "recording/studio-window/focus",
+            tier: Tier::Fast,
+            mode: Mode::Studio {
+                fragmented: true,
+                camera: false,
+            },
+            seconds: 6.0,
+            stimulus_fps: 20.0,
+            holds: vec![],
+            camera_drops_at: vec![],
+            gated: false,
+            mic_delay: 0.0,
+            mic: true,
+            system_audio: false,
+            focus: true,
+        },
         Spec {
             id: "recording/studio-screen/fragmented",
             tier: Tier::Fast,
@@ -217,6 +249,7 @@ fn specs() -> Vec<Spec> {
             mic_delay: 0.0,
             mic: true,
             system_audio: true,
+            focus: false,
         },
         Spec {
             id: "recording/studio-camera/startup-drops",
@@ -233,6 +266,7 @@ fn specs() -> Vec<Spec> {
             mic_delay: 0.0,
             mic: true,
             system_audio: true,
+            focus: false,
         },
         Spec {
             id: "recording/instant/screen-mic-system",
@@ -246,6 +280,7 @@ fn specs() -> Vec<Spec> {
             mic_delay: 0.0,
             mic: true,
             system_audio: true,
+            focus: false,
         },
         Spec {
             id: "recording/studio-screen/gated",
@@ -262,6 +297,7 @@ fn specs() -> Vec<Spec> {
             mic_delay: 0.0,
             mic: true,
             system_audio: true,
+            focus: false,
         },
         Spec {
             id: "recording/instant/gated",
@@ -275,6 +311,7 @@ fn specs() -> Vec<Spec> {
             mic_delay: 0.0,
             mic: true,
             system_audio: true,
+            focus: false,
         },
         Spec {
             id: "recording/instant/late-mic",
@@ -288,6 +325,7 @@ fn specs() -> Vec<Spec> {
             mic_delay: 1.0,
             mic: true,
             system_audio: false,
+            focus: false,
         },
         Spec {
             id: "recording/instant/system-only",
@@ -301,6 +339,7 @@ fn specs() -> Vec<Spec> {
             mic_delay: 0.0,
             mic: false,
             system_audio: true,
+            focus: false,
         },
         Spec {
             id: "recording/studio-screen/late-mic",
@@ -317,6 +356,7 @@ fn specs() -> Vec<Spec> {
             mic_delay: 0.3,
             mic: true,
             system_audio: true,
+            focus: false,
         },
         Spec {
             id: "recording/studio-recovery/crash",
@@ -330,6 +370,7 @@ fn specs() -> Vec<Spec> {
             mic_delay: 0.0,
             mic: true,
             system_audio: true,
+            focus: false,
         },
         Spec {
             id: "recording/studio-screen/mp4-holds",
@@ -346,6 +387,7 @@ fn specs() -> Vec<Spec> {
             mic_delay: 0.0,
             mic: true,
             system_audio: true,
+            focus: false,
         },
         Spec {
             id: "recording/studio-camera/long",
@@ -362,6 +404,7 @@ fn specs() -> Vec<Spec> {
             mic_delay: 0.0,
             mic: true,
             system_audio: true,
+            focus: false,
         },
         Spec {
             id: "recording/instant/long-holds",
@@ -375,6 +418,7 @@ fn specs() -> Vec<Spec> {
             mic_delay: 0.0,
             mic: true,
             system_audio: true,
+            focus: false,
         },
     ];
     specs.extend(soak_specs());
@@ -420,6 +464,7 @@ fn soak_specs() -> Vec<Spec> {
             mic_delay: 0.0,
             mic: true,
             system_audio: true,
+            focus: false,
         },
         Spec {
             id: "recording/soak/instant",
@@ -433,6 +478,7 @@ fn soak_specs() -> Vec<Spec> {
             mic_delay: 0.0,
             mic: true,
             system_audio: true,
+            focus: false,
         },
     ]
 }
@@ -503,13 +549,249 @@ fn runtime() -> tokio::runtime::Runtime {
 }
 
 fn init() {
+    #[cfg(windows)]
+    platform::declare_dpi_awareness();
     media::init();
+    use tracing_subscriber::{Layer as _, layer::SubscriberExt as _, util::SubscriberInitExt as _};
+    let cap_log = tracing_subscriber::fmt::layer()
+        .with_ansi(false)
+        .with_writer(|| CapLogWriter)
+        .with_filter(
+            tracing_subscriber::filter::Targets::new()
+                .with_target(
+                    "cap_recording",
+                    tracing_subscriber::filter::LevelFilter::INFO,
+                )
+                .with_target(
+                    "cap_enc_ffmpeg",
+                    tracing_subscriber::filter::LevelFilter::INFO,
+                )
+                .with_target(
+                    "cap_recording::sources::screen_capture",
+                    tracing_subscriber::filter::LevelFilter::DEBUG,
+                )
+                .with_target(
+                    "cap_recording::output_pipeline::macos_fragmented_m4s",
+                    tracing_subscriber::filter::LevelFilter::DEBUG,
+                ),
+        );
+    let registry = tracing_subscriber::registry().with(cap_log);
     if std::env::var_os("RUST_LOG").is_some() {
-        let _ = tracing_subscriber::fmt()
-            .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
-            .with_writer(std::io::stderr)
+        let _ = registry
+            .with(
+                tracing_subscriber::fmt::layer()
+                    .with_writer(std::io::stderr)
+                    .with_filter(tracing_subscriber::EnvFilter::from_default_env()),
+            )
             .try_init();
+    } else {
+        let _ = registry.try_init();
     }
+}
+
+/// Lines go to a writer thread so a recorder thread that logs never waits on
+/// the disk while a repetition is being measured.
+static CAP_LOG: std::sync::Mutex<Option<std::sync::mpsc::Sender<Vec<u8>>>> =
+    std::sync::Mutex::new(None);
+
+fn cap_log_lines() -> std::sync::MutexGuard<'static, Option<std::sync::mpsc::Sender<Vec<u8>>>> {
+    CAP_LOG
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+struct CapLogWriter;
+
+impl std::io::Write for CapLogWriter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        if let Some(lines) = cap_log_lines().as_ref() {
+            let _ = lines.send(buf.to_vec());
+        }
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// The capture source and the fragmented muxer are logged at debug because
+/// their per-gap and slow encoder call lines exist only there. The file is
+/// removed again unless the repetition fails.
+struct CapLog {
+    path: PathBuf,
+    writer: std::thread::JoinHandle<()>,
+}
+
+impl CapLog {
+    fn open(id: &str, repetition: usize) -> Option<Self> {
+        let dir = PathBuf::from(std::env::var_os("CAP_VERIFY_DUMP")?).join("cap-log");
+        let path = dir.join(format!("{}-r{repetition}.log", id.replace('/', "-")));
+        std::fs::create_dir_all(&dir).ok()?;
+        let mut file = std::fs::File::create(&path).ok()?;
+        let (lines, received) = std::sync::mpsc::channel::<Vec<u8>>();
+        let writer = std::thread::spawn(move || {
+            for line in received {
+                let _ = std::io::Write::write_all(&mut file, &line);
+            }
+        });
+        *cap_log_lines() = Some(lines);
+        Some(Self { path, writer })
+    }
+
+    fn close(self, case: &mut Case) {
+        *cap_log_lines() = None;
+        let _ = self.writer.join();
+        if case.failed() || env_flag("CAP_VERIFY_KEEP") {
+            case.note(format!("recorder log kept at {}", self.path.display()));
+        } else {
+            let _ = std::fs::remove_file(&self.path);
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct FrameTotals {
+    displayed: u64,
+    delivered: u64,
+    handed_to_encoder: u64,
+    written: u64,
+    lost_in_capture: u64,
+    lost_before_encoder: u64,
+    lost_in_encoder: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CapFrames {
+    Totals(FrameTotals),
+    /// Totals whose loss counters do not match the stream: printed, never
+    /// used to explain missing pictures.
+    Unreliable(FrameTotals, &'static str),
+    Unavailable(&'static str),
+}
+
+impl CapFrames {
+    fn describe(&self) -> String {
+        let line = |t: &FrameTotals| {
+            format!(
+                "cap frames: displayed {}, delivered {}, handed to encoder {}, written {}, lost in capture {}, lost before encoder {}, lost in encoder {}",
+                t.displayed,
+                t.delivered,
+                t.handed_to_encoder,
+                t.written,
+                t.lost_in_capture,
+                t.lost_before_encoder,
+                t.lost_in_encoder
+            )
+        };
+        match self {
+            CapFrames::Totals(t) => line(t),
+            CapFrames::Unreliable(t, why) => format!("{} ({why})", line(t)),
+            CapFrames::Unavailable(why) => format!("cap frames: no totals ({why})"),
+        }
+    }
+
+    /// The totals cover the whole recording, so this compares counts and
+    /// does not place a loss in time. The counters count frames, not what a
+    /// frame shows: pictures they do not cover were either never counted or
+    /// were absent from frames the recorder did write.
+    fn covering(&self, missing: usize) -> String {
+        let totals = match self {
+            CapFrames::Totals(totals) => totals,
+            CapFrames::Unreliable(_, why) => {
+                return format!("Cap's frame counters are not compared ({why})");
+            }
+            CapFrames::Unavailable(why) => {
+                return format!("Cap's frame totals are not available ({why})");
+            }
+        };
+        let counters = [
+            ("lost in capture", totals.lost_in_capture),
+            ("lost before the encoder", totals.lost_before_encoder),
+            ("lost in the encoder", totals.lost_in_encoder),
+        ];
+        let lost: u64 = counters.iter().map(|(_, frames)| *frames).sum();
+        let named = counters
+            .iter()
+            .filter(|(_, frames)| *frames > 0)
+            .map(|(name, frames)| format!("{name} {frames}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        if lost == 0 {
+            "none of Cap's counters explain them: Cap counted no lost frame".to_string()
+        } else if lost >= missing as u64 {
+            format!(
+                "Cap counted enough lost frames to cover them: {named} (whole-recording totals)"
+            )
+        } else {
+            format!(
+                "Cap counted {lost} lost frames, fewer than the missing pictures: {named} (whole-recording totals); the counters do not explain the rest"
+            )
+        }
+    }
+}
+
+/// Cap's loss counters overcount on a window-only stream, so a Focus case
+/// prints them but does not use them to explain missing pictures.
+const WINDOW_ONLY_COUNTERS: &str = "counter not reliable on window-only capture";
+
+/// `CAP_VERIFY_FOCUS_OFF=1` records a Focus case as a region instead, which
+/// the Focus checks must catch: the control that shows they can fail.
+fn window_only(spec: &Spec) -> bool {
+    spec.focus && !env_flag("CAP_VERIFY_FOCUS_OFF")
+}
+
+#[test]
+fn missing_pictures_name_the_recorder_counters_that_cover_them() {
+    let totals = |lost_in_capture, lost_before_encoder, lost_in_encoder| {
+        CapFrames::Totals(FrameTotals {
+            displayed: 200,
+            lost_in_capture,
+            lost_before_encoder,
+            lost_in_encoder,
+            ..Default::default()
+        })
+    };
+    assert_eq!(
+        totals(0, 0, 0).covering(12),
+        "none of Cap's counters explain them: Cap counted no lost frame"
+    );
+    assert_eq!(
+        totals(36, 0, 0).covering(12),
+        "Cap counted enough lost frames to cover them: lost in capture 36 (whole-recording totals)"
+    );
+    assert_eq!(
+        totals(0, 2, 1).covering(3),
+        "Cap counted enough lost frames to cover them: lost before the encoder 2, lost in the encoder 1 (whole-recording totals)"
+    );
+    assert_eq!(
+        totals(0, 2, 0).covering(12),
+        "Cap counted 2 lost frames, fewer than the missing pictures: lost before the encoder 2 (whole-recording totals); the counters do not explain the rest"
+    );
+    assert_eq!(
+        CapFrames::Unavailable("the Instant recorder returns none").covering(3),
+        "Cap's frame totals are not available (the Instant recorder returns none)"
+    );
+    let window_only = CapFrames::Unreliable(
+        FrameTotals {
+            displayed: 120,
+            lost_in_capture: 145,
+            ..Default::default()
+        },
+        WINDOW_ONLY_COUNTERS,
+    );
+    assert_eq!(
+        window_only.covering(7),
+        "Cap's frame counters are not compared (counter not reliable on window-only capture)"
+    );
+    assert_eq!(
+        window_only.describe(),
+        "cap frames: displayed 120, delivered 0, handed to encoder 0, written 0, lost in capture 145, lost before encoder 0, lost in encoder 0 (counter not reliable on window-only capture)"
+    );
+    assert_eq!(
+        totals(1, 2, 3).describe(),
+        "cap frames: displayed 200, delivered 0, handed to encoder 0, written 0, lost in capture 1, lost before encoder 2, lost in encoder 3"
+    );
 }
 
 #[test]
@@ -558,6 +840,7 @@ fn real_capture() {
             mic_delay: 0.0,
             mic: true,
             system_audio: true,
+            focus: false,
         };
         let mut case = Case::new(warmup.id);
         let started = std::time::Instant::now();
@@ -606,8 +889,12 @@ fn real_capture() {
             if repeat > 1 {
                 case.note(format!("repeat {}/{repeat}", attempt + 1));
             }
+            let cap_log = CapLog::open(spec.id, attempt + 1);
             if let Err(e) = rt.block_on(run_case(&spec, capture, &shareable, &mut case)) {
                 case.problem("error", format!("{e:#}"));
+            }
+            if let Some(log) = cap_log {
+                log.close(&mut case);
             }
             for note in &case.notes {
                 eprintln!("  note: {note}");
@@ -1300,6 +1587,9 @@ struct Recorded {
     /// Recovery after a crash may lose at most this many seconds before the
     /// crash (the in-flight fragment).
     loss_budget: Option<f64>,
+    /// A Focus case: the screen track must be the stimulus window alone.
+    focus: bool,
+    cap_frames: CapFrames,
 }
 
 async fn run_case(
@@ -1349,6 +1639,15 @@ async fn run_case(
                 ))
                 .collect::<Vec<_>>()
                 .join("; ")
+        ));
+        case.note(format!(
+            "attempt {tries} {}{}",
+            recorded.cap_frames.describe(),
+            if recorded.loss_budget.is_some() {
+                " (the live recording up to its stop; the checks read the crash snapshot)"
+            } else {
+                ""
+            }
         ));
         for (trace, verdict) in recorded.sources.iter().zip(&verdicts) {
             if verdict.rejected_outside > 0 {
@@ -1791,6 +2090,7 @@ fn observer_silence_excuses_only_a_covered_window() {
         required: Vec::new(),
         window: (0.0, 1.0),
         observed,
+        cap_frames: None,
     };
     // Picture 4 is on screen from 0.20 to 0.25 s.
     let around: Vec<f64> = (0..20)
@@ -1805,6 +2105,61 @@ fn observer_silence_excuses_only_a_covered_window() {
         "the observer must cover the window"
     );
     assert!(!check(Vec::new()).dropped_for_every_client(4));
+}
+
+#[test]
+fn startup_allowance_starts_with_the_recording() {
+    // Index 0 is on screen from the warm-up, 2.8 s before the recording
+    // starts at 3.0 s; index 1 follows at the start, then one every 50 ms.
+    let truth: Truth = std::iter::once((0u32, 0.2))
+        .chain((1..=20u32).map(|i| (i, 3.0 + f64::from(i - 1) * 0.05)))
+        .collect();
+    let check = VideoCheck {
+        name: "screen",
+        kind: StreamKind::Screen,
+        truth: &truth,
+        not_sent: &[],
+        may_skip: Box::new(|_| false),
+        allow_duplicates: true,
+        required: Vec::new(),
+        window: (3.0, 4.0),
+        observed: Vec::new(),
+        cap_frames: None,
+    };
+    // The recording caught the warm-up picture: the allowance still covers
+    // the first second of the recording, not the first second of index 0.
+    assert!((check.startup_end(0) - 4.0).abs() < 1e-9);
+    // A first picture shown after the start keeps its own time.
+    assert!((check.startup_end(3) - 4.1).abs() < 1e-9);
+}
+
+/// A recording left with one picture (the "start one second late"
+/// self-check on a starved run) has nothing between its first and last
+/// recorded index, and must not panic on the empty range.
+#[test]
+fn a_single_recorded_picture_leaves_nothing_between() {
+    let truth: Truth = (1..=40u32)
+        .map(|i| (i, 3.0 + f64::from(i - 1) * 0.05))
+        .collect();
+    let check = VideoCheck {
+        name: "screen",
+        kind: StreamKind::Screen,
+        truth: &truth,
+        not_sent: &[],
+        may_skip: Box::new(|_| false),
+        allow_duplicates: true,
+        required: Vec::new(),
+        window: (3.0, 4.0),
+        observed: Vec::new(),
+        cap_frames: None,
+    };
+    assert_eq!(check.unrecorded(|i| i == 40, 40, 40), Unrecorded::default());
+    // Pictures 6..=9, lost right after a track that starts at picture 5
+    // (3.2 s), fall in its start-up allowance; 36..=38 are counted.
+    let lost = check.unrecorded(|i| !(6..=9).contains(&i), 5, 10);
+    assert_eq!(lost.startup, vec![6, 7, 8, 9]);
+    let lost = check.unrecorded(|i| !(36..=38).contains(&i), 1, 40);
+    assert_eq!(lost.skipped, vec![36, 37, 38]);
 }
 
 #[test]
@@ -1829,6 +2184,7 @@ fn post_hold_pictures_are_excused_only_when_the_reference_missed_them() {
         required: required.clone(),
         window: (0.0, 2.5),
         observed,
+        cap_frames: None,
     };
     let recorded_except = |lost: &'static [u32]| move |i: u32| !lost.contains(&i);
     // The reference stream receives each picture 20 ms after it is presented
@@ -2180,6 +2536,12 @@ async fn record(
     reference: u64,
     case: &mut Case,
 ) -> anyhow::Result<Recorded> {
+    // Focus records one window, whatever the host's default capture is.
+    let capture = if spec.focus {
+        CaptureMode::Window
+    } else {
+        capture
+    };
     let system_output = platform::system_audio_output();
     if spec.system_audio && require_system_audio() && !system_output {
         case.problem(
@@ -2203,6 +2565,9 @@ async fn record(
             CaptureMode::Display => None,
             CaptureMode::Window => Some((80, 120, 640, 400)),
         },
+        // Over the stimulus window's lower right, where a region capture
+        // would record it.
+        occluder: spec.focus.then_some((480, 320, 360, 260)),
     };
     let mut stimulus = tokio::task::block_in_place(|| {
         StimulusProcess::spawn(
@@ -2212,7 +2577,16 @@ async fn record(
         )
     })?;
     tokio::task::block_in_place(|| stimulus.wait_for("ready", Duration::from_secs(30)))?;
-    let (target, excluded, shareable) = capture_setup(capture).await?;
+    let (target, mut excluded, shareable) = capture_setup(capture).await?;
+    if spec.focus {
+        // Left in the picture on purpose: the window-only capture itself must
+        // keep it out, not the exclusion list a region capture relies on.
+        if let Some(occluder) = find_window(cap_verify::stimulus::OCCLUDER_TITLE) {
+            excluded.retain(|id| *id != occluder);
+        } else {
+            case.problem("missing", "focus: the occluder window never appeared");
+        }
+    }
 
     let camera = matches!(spec.mode, Mode::Studio { camera: true, .. });
     let feeds = start_feeds(
@@ -2250,7 +2624,7 @@ async fn record(
                 camera,
                 system_audio,
             );
-            let mut builder = builder;
+            let mut builder = builder.with_window_only(window_only(spec));
             if spec.mic {
                 builder = builder.with_mic_feed(mic_lock.clone());
             }
@@ -2327,23 +2701,62 @@ async fn record(
         None
     };
     let stop_started = std::time::Instant::now();
+    let cap_frames;
     let project_path = match handle {
         Handle::Studio(handle) => {
             let completed = handle.stop().await?;
+            cap_frames = match completed.screen_frames {
+                Some(totals) => {
+                    let totals = FrameTotals {
+                        displayed: totals.displayed,
+                        delivered: totals.delivered,
+                        handed_to_encoder: totals.handed_to_encoder,
+                        written: totals.written,
+                        lost_in_capture: totals.lost_in_capture,
+                        lost_before_encoder: totals.lost_before_encoder,
+                        lost_in_encoder: totals.lost_in_encoder,
+                    };
+                    if window_only(spec) {
+                        CapFrames::Unreliable(totals, WINDOW_ONLY_COUNTERS)
+                    } else {
+                        CapFrames::Totals(totals)
+                    }
+                }
+                None => CapFrames::Unavailable("this Studio pipeline returns none"),
+            };
             let path = completed.project_path.clone();
+            let stopped = std::time::Instant::now();
+            let fragmented = !matches!(
+                spec.mode,
+                Mode::Studio {
+                    fragmented: false,
+                    ..
+                }
+            );
+            let kept = tokio::task::block_in_place(|| keep_display_fragments(&path, scratch));
+            match kept {
+                Ok(0) if fragmented => case.note(
+                    "display fragments: none on disk when the recording stopped, nothing to keep",
+                ),
+                Ok(_) => {}
+                Err(e) => case.note(format!("display fragments not kept: {e:#}")),
+            }
             let finalize = std::time::Instant::now();
             let remux_path = path.clone();
             tokio::task::spawn_blocking(move || RecoveryManager::remux_if_needed(&remux_path))
                 .await??;
             case.note(format!(
                 "stop {:.2}s, remux {:.2}s",
-                (finalize - stop_started).as_secs_f64(),
+                stopped
+                    .saturating_duration_since(stop_started)
+                    .as_secs_f64(),
                 finalize.elapsed().as_secs_f64()
             ));
             path
         }
         Handle::Instant(handle) => {
             let mut completed = handle.stop().await?;
+            cap_frames = CapFrames::Unavailable("the Instant recorder returns none");
             let finalize = std::time::Instant::now();
             finalize_instant(&mut completed).await?;
             case.note(format!(
@@ -2414,7 +2827,44 @@ async fn record(
         sources,
         sentinel,
         loss_budget,
+        focus: spec.focus,
+        cap_frames,
     })
+}
+
+/// A soak recording's display track is too large to copy.
+const KEPT_FRAGMENTS_MAX_BYTES: u64 = 512 * 1024 * 1024;
+
+/// The remux replaces the fragments with one file, so they are copied first.
+/// The copy lives in the attempt's scratch directory, which is removed unless
+/// the case fails.
+fn keep_display_fragments(project: &Path, scratch: &Path) -> anyhow::Result<usize> {
+    let Ok(segments) = std::fs::read_dir(project.join("content/segments")) else {
+        return Ok(0);
+    };
+    let mut kept = 0;
+    for segment in segments {
+        let segment = segment?;
+        let display = segment.path().join("display");
+        if !display.is_dir() {
+            continue;
+        }
+        let mut bytes = 0;
+        for file in std::fs::read_dir(&display)? {
+            bytes += file?.metadata()?.len();
+        }
+        anyhow::ensure!(
+            bytes <= KEPT_FRAGMENTS_MAX_BYTES,
+            "{} holds {} MB",
+            display.display(),
+            bytes / (1024 * 1024)
+        );
+        let to = scratch.join("display-fragments");
+        std::fs::create_dir_all(&to)?;
+        copy_project(&display, &to.join(segment.file_name()))?;
+        kept += 1;
+    }
+    Ok(kept)
 }
 
 /// Seconds of capture a crash may cost: the fragment being written (Studio
@@ -3023,13 +3473,57 @@ struct VideoCheck<'a> {
     /// Frame times (truth seconds, sorted) of the stimulus's own,
     /// independent ScreenCaptureKit stream (screen only; empty otherwise).
     observed: Vec<f64>,
+    cap_frames: Option<CapFrames>,
 }
 
 /// Margin around a picture's time on screen within which the independent
 /// observer must have frames for its silence in between to count.
 const OBSERVER_COVER_SECS: f64 = 0.5;
 
+/// Produced pictures strictly between the first and last recorded ones that
+/// are not in the recording.
+#[derive(Debug, Default, PartialEq)]
+struct Unrecorded {
+    /// Counted against the budget.
+    skipped: Vec<u32>,
+    /// Inside the start-up allowance.
+    startup: Vec<u32>,
+    /// Shown too briefly for the capture rate to guarantee a sample.
+    explained: usize,
+}
+
 impl VideoCheck<'_> {
+    /// `lo` and `hi` are the first and last recorded indices; a recording
+    /// that holds a single picture has `lo == hi` and nothing between them.
+    fn unrecorded(&self, recorded: impl Fn(u32) -> bool, lo: u32, hi: u32) -> Unrecorded {
+        let mut out = Unrecorded::default();
+        let startup_end = self.startup_end(lo);
+        for (&index, &truth) in self.truth.range((lo + 1).min(hi)..hi) {
+            if recorded(index) || self.not_sent.contains(&index) {
+                continue;
+            }
+            if (self.may_skip)(index) {
+                out.explained += 1;
+            } else if truth < startup_end {
+                out.startup.push(index);
+            } else {
+                out.skipped.push(index);
+            }
+        }
+        out
+    }
+
+    /// End of the start-up allowance (`STARTUP_SECS` from when the track
+    /// starts): from its first recorded picture, or from the recording
+    /// start when that picture was already on screen before it (the
+    /// stimulus shows index 0 from its warm-up on).
+    fn startup_end(&self, first_recorded: u32) -> f64 {
+        self.truth
+            .get(&first_recorded)
+            .map_or(f64::MIN, |&shown| shown.max(self.window.0))
+            + STARTUP_SECS
+    }
+
     /// Whether the stimulus's own capture stream received a frame while
     /// `index` was on screen.
     fn observed_while_shown(&self, index: u32) -> bool {
@@ -3125,6 +3619,97 @@ impl VideoCheck<'_> {
 /// 75 ms, see `sync_checks`). Measured on hosted macOS 15 and 26: the first
 /// recorded picture is the first one presented, 9 to 69 ms after the start.
 const START_COVERAGE_SECS: f64 = 0.3;
+
+/// A Focus recording's screen track is the stimulus window and nothing else:
+/// no magenta from the occluder in front of it (the screen key is blue, the
+/// noise grey, so strong positive Cr is the occluder alone), no black column
+/// or row along an edge (the window drawn smaller than its frame), and the
+/// whole window, every edge, at its own size.
+fn check_focus(case: &mut Case, track: &Track, stimulus: &[StimulusEvent]) -> anyhow::Result<()> {
+    let Some((width, height, scale)) = stimulus.iter().find_map(|event| match event {
+        StimulusEvent::Ready {
+            width,
+            height,
+            scale,
+            ..
+        } => Some((*width, *height, *scale)),
+        _ => None,
+    }) else {
+        case.problem("missing", "focus: the stimulus never reported its size");
+        return Ok(());
+    };
+    let expected = (width, height);
+
+    let mut frames = 0usize;
+    let mut sizes = BTreeMap::new();
+    let mut leaks = Vec::new();
+    let mut edges = Vec::new();
+    media::decode_video(&track.path, |picture| {
+        let view = picture.view();
+        let (w, h) = (view.width(), view.height());
+        *sizes.entry((w, h)).or_insert(0usize) += 1;
+        frames += 1;
+        let mut magenta = 0usize;
+        for y in (0..h).step_by(2) {
+            for x in (0..w).step_by(2) {
+                let (cb, cr) = view.chroma(x, y);
+                if cr > 60.0 && cb > 30.0 {
+                    magenta += 1;
+                }
+            }
+        }
+        if magenta > 0 && leaks.len() < 3 {
+            leaks.push(format!("{:.3}s: {magenta} pixels", picture.pts_secs));
+        }
+        let black_column = |x: usize| (0..h).all(|y| view.luma(x, y) < 20.0);
+        let black_row = |y: usize| (0..w).all(|x| view.luma(x, y) < 20.0);
+        let empty = [
+            ("left", black_column(0)),
+            ("right", black_column(w - 1)),
+            ("top", black_row(0)),
+            ("bottom", black_row(h - 1)),
+        ];
+        if let Some((side, _)) = empty.iter().find(|(_, black)| *black)
+            && edges.len() < 3
+        {
+            edges.push(format!("{:.3}s: {side} edge", picture.pts_secs));
+        }
+    })?;
+
+    if frames == 0 {
+        case.problem("missing", "focus: no screen frames");
+        return Ok(());
+    }
+    if !leaks.is_empty() {
+        case.problem(
+            "focus-leak",
+            format!("the window in front was recorded: {}", leaks.join("; ")),
+        );
+    }
+    if !edges.is_empty() {
+        case.problem(
+            "focus-edge",
+            format!("an empty strip along the frame: {}", edges.join("; ")),
+        );
+    }
+    // Frame sizes are rounded to even dimensions for the encoder.
+    let near = |(w, h): (usize, usize)| {
+        (w as i64 - expected.0 as i64).abs() <= 2 && (h as i64 - expected.1 as i64).abs() <= 2
+    };
+    if !sizes.keys().all(|size| near(*size)) {
+        case.problem(
+            "focus-size",
+            format!(
+                "expected {}x{} (the whole window), recorded {sizes:?}",
+                expected.0, expected.1
+            ),
+        );
+    }
+    case.note(format!(
+        "focus: {frames} frames at {sizes:?}, window {width}x{height} @{scale}x"
+    ));
+    Ok(())
+}
 
 fn check_video(case: &mut Case, track: &Track, mut check: VideoCheck) -> anyhow::Result<Offsets> {
     let mut frames: Vec<(f64, Readout)> = Vec::new();
@@ -3264,7 +3849,14 @@ fn check_video(case: &mut Case, track: &Track, mut check: VideoCheck) -> anyhow:
                 START_COVERAGE_SECS * 1000.0
             ),
         );
-        implicate(case, Some(due_at));
+        implicate(
+            case,
+            check
+                .truth
+                .range(first_due..lo)
+                .filter(|(i, _)| countable(i))
+                .map(|(_, t)| *t),
+        );
     }
     if let Some((&last_due, &due_at)) = check
         .truth
@@ -3273,11 +3865,13 @@ fn check_video(case: &mut Case, track: &Track, mut check: VideoCheck) -> anyhow:
         .find(|(i, t)| **t <= end && **t >= start && countable(i))
         && hi < last_due
     {
-        let lost = check
+        let lost_at: Vec<f64> = check
             .truth
             .range(hi + 1..=last_due)
             .filter(|(i, _)| countable(i))
-            .count();
+            .map(|(_, t)| *t)
+            .collect();
+        let lost = lost_at.len();
         case.measure("coverage", &format!("{name}-end-lost"), lost as f64);
         case.problem(
             "coverage",
@@ -3286,24 +3880,13 @@ fn check_video(case: &mut Case, track: &Track, mut check: VideoCheck) -> anyhow:
                 (end - due_at) * 1000.0
             ),
         );
-        implicate(case, Some(due_at));
+        implicate(case, lost_at);
     }
-    let mut skipped = Vec::new();
-    let mut startup = Vec::new();
-    let mut explained = 0;
-    let startup_end = check.truth.get(&lo).copied().unwrap_or(f64::MIN) + STARTUP_SECS;
-    for (&index, &truth) in check.truth.range(lo + 1..hi) {
-        if first_seen.contains_key(&index) || check.not_sent.contains(&index) {
-            continue;
-        }
-        if (check.may_skip)(index) {
-            explained += 1;
-        } else if truth < startup_end {
-            startup.push(index);
-        } else {
-            skipped.push(index);
-        }
-    }
+    let Unrecorded {
+        mut skipped,
+        startup,
+        explained,
+    } = check.unrecorded(|index| first_seen.contains_key(&index), lo, hi);
     // Pictures the capture service dropped for every client (approved
     // policy): counted and reported, never a threshold change.
     // The first picture after a hold that reached no client counts here too
@@ -3364,10 +3947,14 @@ fn check_video(case: &mut Case, track: &Track, mut check: VideoCheck) -> anyhow:
     }
     if skipped.len() > budget || longest_run >= 3 {
         case.count("missing", &format!("{name}-frames"), skipped.len() as f64);
+        let counted = check
+            .cap_frames
+            .map(|frames| format!("; {}", frames.covering(skipped.len())))
+            .unwrap_or_default();
         case.problem(
             "missing",
             format!(
-                "{name}: {} produced frames missing from the recording (budget {budget}, longest run {longest_run}): {:?}",
+                "{name}: {} produced frames missing from the recording (budget {budget}, longest run {longest_run}): {:?}{counted}",
                 skipped.len(),
                 &skipped[..skipped.len().min(12)]
             ),
@@ -3731,8 +4318,12 @@ fn analyze(rec: &Recorded, reference: u64, case: &mut Case) -> anyhow::Result<()
             required: after_holds(rec, &screen_truth),
             window: (rec.started, coverage_end),
             observed,
+            cap_frames: Some(rec.cap_frames),
         },
     )?;
+    if rec.focus {
+        check_focus(case, &layout.display, &rec.stimulus)?;
+    }
     let camera = match (&layout.camera, &rec.camera) {
         (Some(track), Some((truth, dropped))) if track.path.is_file() => {
             case.note(format!("camera: dropped at source {dropped:?}"));
@@ -3749,6 +4340,7 @@ fn analyze(rec: &Recorded, reference: u64, case: &mut Case) -> anyhow::Result<()
                     required: Vec::new(),
                     window: (rec.started, coverage_end),
                     observed: Vec::new(),
+                    cap_frames: None,
                 },
             )?)
         }
@@ -3945,44 +4537,146 @@ fn screen_samples(path: &Path) -> anyhow::Result<(Vec<(u32, f64)>, usize)> {
 }
 
 /// The first export frame at `export_fps` that shows the source picture
-/// labelled `label`, under the decoder contract described in `check_export`.
-fn contract_first_frame(label: f64, source_fps: f64, export_fps: f64, screen_offset: f64) -> f64 {
-    let request = |frame: f64| {
+/// labelled `label` and presented at `pts` on the display track, after the
+/// picture labelled `previous`, under the decoder contract described in
+/// `check_export`.
+fn contract_first_frame(
+    label: f64,
+    pts: f64,
+    previous: f64,
+    source_fps: f64,
+    export_fps: f64,
+    screen_offset: f64,
+) -> f64 {
+    let shows = |frame: f64| {
         let time = (frame / export_fps + screen_offset) as f32;
         let step = f32::from_bits(time.abs().to_bits() + 1) - time.abs();
         let slack = (f64::from(step) * 4.0 * source_fps).min(0.25);
-        (f64::from(time) * source_fps + slack).floor()
+        let grid = (f64::from(time) * source_fps + slack).floor();
+        grid >= label
+            || (grid + 1.0 == label
+                && previous + 1.0 >= grid
+                && f64::from(time) * source_fps - grid > 0.5 + slack
+                && pts <= f64::from(time) + slack / source_fps)
     };
     let mut frame = ((label / source_fps - screen_offset) * export_fps).floor() - 2.0;
-    while request(frame) < label {
+    while !shows(frame) {
         frame += 1.0;
     }
     frame
 }
 
+/// The first export frames a picture first presented at `pts` may show on,
+/// one per legal label (`picture_start_labels`). Only the picture's own
+/// labels, the grid slots its first sample rounds to, take the next-index
+/// check: a label it gets from a predecessor's shared slot is released by
+/// the next request, and the sample filed under that label is a later one.
+fn contract_frames(
+    labels: &[f64],
+    pts: f64,
+    previous: f64,
+    source_fps: f64,
+    first_frame: impl Fn(f64, f64, f64) -> f64,
+) -> Vec<f64> {
+    let slot = pts * source_fps;
+    let own = |label: f64| {
+        if (slot - slot.floor() - 0.5).abs() < 1e-6 {
+            label == slot.floor() || label == slot.ceil()
+        } else {
+            label == slot.round()
+        }
+    };
+    labels
+        .iter()
+        .map(|&label| first_frame(label, pts, if own(label) { previous } else { f64::MIN }))
+        .collect()
+}
+
+#[test]
+fn contract_promotes_only_a_pictures_own_label() {
+    // Display samples of a 64 Hz capture on a 60 fps grid, read 313.1 ms in.
+    // Picture 12's last sample (38.50 slots) and picture 13's first (39.44)
+    // both round to slot 39; the sample filed under 40 is picture 13's
+    // second (40.38), presented after export frame 21 (39.79 slots).
+    let samples = [
+        (12, 0.610422),
+        (12, 0.626044),
+        (12, 0.641667),
+        (13, 0.657289),
+        (13, 0.672922),
+        (13, 0.688544),
+        (14, 0.704167),
+    ];
+    let (fps, offset) = (60.0, 0.3864273 - 0.0732799);
+    let labels = picture_start_labels(&samples, fps);
+    let frames = |index: u32, previous: f64| {
+        let pts = samples.iter().find(|(i, _)| *i == index).unwrap().1;
+        contract_frames(
+            &labels[&index],
+            pts,
+            previous,
+            fps,
+            |label, pts, previous| contract_first_frame(label, pts, previous, fps, fps, offset),
+        )
+    };
+    // The grid answer for frame 21 is the cached picture 12 sample in slot
+    // 39, so picture 13 shows from frame 21 or, once the next request
+    // releases slot 39, frame 22.
+    assert_eq!(labels[&13], vec![39.0, 40.0]);
+    assert_eq!(frames(13, 39.0), vec![21.0, 22.0]);
+    // Picture 12's own slot takes the check: its first sample (36.63) is on
+    // screen at frame 18 (36.79 slots), one frame before the grid shows it.
+    assert_eq!(frames(12, 36.0), vec![18.0]);
+}
+
 #[test]
 fn contract_first_frame_follows_the_decoder_request_rule_for_long_recordings() {
     // Up to three hours in, with screen offsets on and between export
-    // frames: the export frame the check expects is the first one whose
-    // request the decoder answers with the picture.
-    for (fps, offset_frames) in [(30u32, 0.0), (30, 0.99), (60, 18.95), (60, 0.5)] {
+    // frames and pictures on and between grid lines: the export frame the
+    // check expects is the first one whose request the decoder answers with
+    // the picture.
+    use cap_rendering::decoder::{presented_by, request_frame, request_next_frame};
+    for (fps, offset_frames) in [
+        (30u32, 0.0),
+        (30, 0.99),
+        (60, 18.95),
+        (60, 0.5),
+        (60, 58.98),
+    ] {
         let fps_f = f64::from(fps);
         let offset = offset_frames / fps_f;
-        for label in (0..3 * 3600 * fps).step_by(997).map(f64::from) {
-            let expected = contract_first_frame(label, fps_f, fps_f, offset);
-            let asks = |frame: f64| {
-                let time = (frame / fps_f + offset) as f32;
-                f64::from(cap_rendering::decoder::request_frame(time, fps))
-            };
-            assert!(
-                asks(expected) >= label,
-                "{label} at {fps} fps, offset {offset_frames}"
-            );
-            // Export frames start at 0; the decoder clamps earlier times.
-            assert!(
-                expected < 1.0 || asks(expected - 1.0) < label,
-                "{label} at {fps} fps, offset {offset_frames}"
-            );
+        for label in (1..3 * 3600 * fps).step_by(997).map(f64::from) {
+            for (phase, gap) in [
+                (-0.4, 1.0),
+                (0.0, 1.0),
+                (0.3, 1.0),
+                (0.6, 1.0),
+                (0.9, 1.0),
+                (0.9, 3.0),
+            ] {
+                let rounds_to = if phase > 0.5 { label - 1.0 } else { label };
+                let pts = (rounds_to + phase) / fps_f;
+                let previous = label - gap;
+                let expected = contract_first_frame(label, pts, previous, fps_f, fps_f, offset);
+                // The decoder handle skips the next-index check while the
+                // grid answer is a hold of two cells or more.
+                let shows = |frame: f64| {
+                    let time = (frame / fps_f + offset) as f32;
+                    let grid = request_frame(time, fps);
+                    f64::from(grid) >= label
+                        || request_next_frame(time, fps).is_some_and(|next| {
+                            f64::from(next) == label
+                                && previous + 2.0 >= f64::from(next)
+                                && presented_by(pts, time, fps)
+                        })
+                };
+                let case = format!(
+                    "{label} at {fps} fps, phase {phase}, gap {gap}, offset {offset_frames}"
+                );
+                assert!(shows(expected), "{case}");
+                // Export frames start at 0; the decoder clamps earlier times.
+                assert!(expected < 1.0 || !shows(expected - 1.0), "{case}");
+            }
         }
     }
 }
@@ -4131,7 +4825,11 @@ async fn check_export(rec: &Recorded, case: &mut Case) -> anyhow::Result<()> {
     let fps = rec.max_fps;
     let interval = 1.0 / f64::from(fps);
     let out = rec.project.join("verify-export.mp4");
-    let config = ProjectConfiguration::load(&rec.project).unwrap_or_default();
+    let mut config = ProjectConfiguration::load(&rec.project).unwrap_or_default();
+    // The check reads each frame's screen marker, and the real pointer rests
+    // on it; the cursor's look is covered elsewhere, so it stays out of the
+    // way here.
+    config.cursor.hide = true;
     let base = cap_export::ExporterBase::builder(rec.project.clone())
         .with_config(config)
         .with_output_path(out.clone())
@@ -4211,12 +4909,32 @@ async fn check_export(rec: &Recorded, case: &mut Case) -> anyhow::Result<()> {
     // frame before (crates/rendering/src/decoder/mod.rs, request_frame).
     // Written out here rather than called, so a decoder that breaks the
     // contract disagrees with it. A picture first shows on the first export
-    // frame whose request reaches its label.
+    // frame whose request reaches its label, or whose request lies past the
+    // middle of the cell before its label at or after the picture's pts
+    // (request_next_frame).
     let source_fps = f64::from(display_fps(&rec.project)?);
     let screen_offset = timeline_start - layout.display.start;
-    let first_frame =
-        |label: f64| contract_first_frame(label, source_fps, f64::from(fps), screen_offset);
+    let first_frame = |label: f64, pts: f64, previous: f64| {
+        contract_first_frame(
+            label,
+            pts,
+            previous,
+            source_fps,
+            f64::from(fps),
+            screen_offset,
+        )
+    };
     let (samples, _) = screen_samples(&layout.display.path)?;
+    let previous_labels: BTreeMap<u32, f64> = {
+        let mut by_pts = samples.clone();
+        by_pts.sort_by(|a, b| a.1.total_cmp(&b.1));
+        by_pts
+            .windows(2)
+            .filter(|pair| pair[0].0 != pair[1].0)
+            .map(|pair| (pair[1].0, (pair[0].1 * source_fps).round()))
+            .rev()
+            .collect()
+    };
     let legal_labels = picture_start_labels(&samples, source_fps);
     let off_contract: Vec<String> = required
         .iter()
@@ -4224,8 +4942,14 @@ async fn check_export(rec: &Recorded, case: &mut Case) -> anyhow::Result<()> {
             let shown_at = shown.get(i)?;
             let labels = legal_labels.get(i)?;
             let frame = ((shown_at - timeline_start) * f64::from(fps)).round();
-            let expected = first_frame(labels[0]);
-            (!labels.iter().any(|label| first_frame(*label) == frame)).then(|| {
+            let pts = t - layout.display.start;
+            let previous = previous_labels.get(i).copied().unwrap_or(f64::MIN);
+            let frames =
+                contract_frames(labels, pts, previous, source_fps, |label, pts, previous| {
+                    first_frame(label, pts, previous)
+                });
+            let expected = frames[0];
+            (!frames.contains(&frame)).then(|| {
                 format!(
                     "{i} at frame {frame} instead of {expected} (display pts {:.3} s)",
                     t - layout.display.start

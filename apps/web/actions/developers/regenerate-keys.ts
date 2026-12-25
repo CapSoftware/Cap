@@ -2,16 +2,25 @@
 
 import { db } from "@cap/database";
 import { getCurrentUser } from "@cap/database/auth/session";
-import { encrypt } from "@cap/database/crypto";
-import { nanoId, nanoIdLong } from "@cap/database/helpers";
 import { developerApiKeys, developerApps } from "@cap/database/schema";
+import type { DeveloperKeyMode } from "@cap/database/types";
 import { and, eq, isNull } from "drizzle-orm";
 import { revalidatePath } from "next/cache";
-import { hashKey } from "@/lib/developer-key-hash";
+import {
+	DEVELOPER_KEY_ROTATION_RATE_MESSAGE,
+	developerKeyRotationLimited,
+} from "@/lib/developer-app-limits";
+import { mintDeveloperKeyPair } from "@/lib/developer-keys";
+import { canUseInfra } from "@/lib/infra-access";
+import { actionFailure } from "@/lib/infra-action-result";
 
-export async function regenerateDeveloperKeys(appId: string) {
+export async function regenerateDeveloperKeys(
+	appId: string,
+	mode: DeveloperKeyMode = "live",
+) {
+	if (mode !== "live" && mode !== "test") throw new Error("Unknown key mode");
 	const user = await getCurrentUser();
-	if (!user) throw new Error("Unauthorized");
+	if (!user || !canUseInfra(user.email)) throw new Error("Unauthorized");
 
 	const [app] = await db()
 		.select()
@@ -27,12 +36,11 @@ export async function regenerateDeveloperKeys(appId: string) {
 
 	if (!app) throw new Error("App not found");
 
-	const publicKeyRaw = `cpk_${nanoIdLong()}`;
-	const secretKeyRaw = `csk_${nanoIdLong()}`;
-	const publicKeyHash = await hashKey(publicKeyRaw);
-	const secretKeyHash = await hashKey(secretKeyRaw);
-	const encryptedPublicKey = await encrypt(publicKeyRaw);
-	const encryptedSecretKey = await encrypt(secretKeyRaw);
+	if (await developerKeyRotationLimited(user.id)) {
+		return actionFailure(DEVELOPER_KEY_ROTATION_RATE_MESSAGE);
+	}
+
+	const keys = await mintDeveloperKeyPair(appId, mode);
 
 	await db().transaction(async (tx) => {
 		await tx
@@ -41,33 +49,18 @@ export async function regenerateDeveloperKeys(appId: string) {
 			.where(
 				and(
 					eq(developerApiKeys.appId, appId),
+					eq(developerApiKeys.mode, mode),
 					isNull(developerApiKeys.revokedAt),
 				),
 			);
 
-		await tx.insert(developerApiKeys).values([
-			{
-				id: nanoId(),
-				appId,
-				keyType: "public",
-				keyPrefix: publicKeyRaw.slice(0, 12),
-				keyHash: publicKeyHash,
-				encryptedKey: encryptedPublicKey,
-			},
-			{
-				id: nanoId(),
-				appId,
-				keyType: "secret",
-				keyPrefix: secretKeyRaw.slice(0, 12),
-				keyHash: secretKeyHash,
-				encryptedKey: encryptedSecretKey,
-			},
-		]);
+		await tx.insert(developerApiKeys).values(keys.rows);
 	});
 
-	revalidatePath("/dashboard/developers");
+	revalidatePath("/dashboard/infra", "layout");
 	return {
-		publicKey: publicKeyRaw,
-		secretKey: secretKeyRaw,
+		mode,
+		publicKey: keys.publicKey,
+		secretKey: keys.secretKey,
 	};
 }

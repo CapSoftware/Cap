@@ -25,6 +25,7 @@ export const WEBCAM_PREVIEW_DISMISSED_KEY =
 	"cap-extension-webcam-preview-dismissed";
 export const MEDIA_ACCESS_KEY = "cap-extension-media-access";
 export const FAILED_RECORDINGS_KEY = "cap-extension-failed-recordings";
+export const COMPLETED_SPOOLS_KEY = "cap-extension-completed-spools";
 const OVERLAY_TOKENS_KEY = "cap-extension-overlay-tokens";
 const LAST_WEBCAM_PREVIEW_FRAME_KEY = "cap-extension-last-webcam-preview-frame";
 const PRODUCTION_API_BASE_URL = "https://cap.so";
@@ -118,34 +119,49 @@ const withKeyLock = <T>(key: string, task: () => Promise<T>): Promise<T> => {
 	return run;
 };
 
+const storageCallback =
+	<T>(resolve: (value: T) => void, reject: (error: Error) => void) =>
+	(value: T) => {
+		const error = chrome.runtime.lastError;
+		if (error)
+			reject(new Error(error.message ?? "Chrome storage operation failed"));
+		else resolve(value);
+	};
+
 const getLocal = (keys: string[]) =>
-	new Promise<Record<string, unknown>>((resolve) => {
-		chrome.storage.local.get(keys, (items) => resolve(items));
+	new Promise<Record<string, unknown>>((resolve, reject) => {
+		chrome.storage.local.get(
+			keys,
+			storageCallback<Record<string, unknown>>(resolve, reject),
+		);
 	});
 
 const setLocal = (items: Record<string, unknown>) =>
-	new Promise<void>((resolve) => {
-		chrome.storage.local.set(items, resolve);
+	new Promise<void>((resolve, reject) => {
+		chrome.storage.local.set(items, storageCallback(resolve, reject));
 	});
 
 const removeLocal = (keys: string[] | string) =>
-	new Promise<void>((resolve) => {
-		chrome.storage.local.remove(keys, resolve);
+	new Promise<void>((resolve, reject) => {
+		chrome.storage.local.remove(keys, storageCallback(resolve, reject));
 	});
 
 const getSession = (keys: string[]) =>
-	new Promise<Record<string, unknown>>((resolve) => {
-		chrome.storage.session.get(keys, (items) => resolve(items));
+	new Promise<Record<string, unknown>>((resolve, reject) => {
+		chrome.storage.session.get(
+			keys,
+			storageCallback<Record<string, unknown>>(resolve, reject),
+		);
 	});
 
 const setSession = (items: Record<string, unknown>) =>
-	new Promise<void>((resolve) => {
-		chrome.storage.session.set(items, resolve);
+	new Promise<void>((resolve, reject) => {
+		chrome.storage.session.set(items, storageCallback(resolve, reject));
 	});
 
 const removeSession = (keys: string[] | string) =>
-	new Promise<void>((resolve) => {
-		chrome.storage.session.remove(keys, resolve);
+	new Promise<void>((resolve, reject) => {
+		chrome.storage.session.remove(keys, storageCallback(resolve, reject));
 	});
 
 export const loadSettings = async () => {
@@ -204,14 +220,17 @@ export const loadCachedBootstrap = async () => {
 };
 
 export const saveCachedBootstrap = (bootstrap: BootstrapData) =>
-	setLocal({
-		[BOOTSTRAP_CACHE_KEY]: {
-			bootstrap,
-			cachedAt: Date.now(),
-		},
-	});
+	withKeyLock(BOOTSTRAP_CACHE_KEY, () =>
+		setLocal({
+			[BOOTSTRAP_CACHE_KEY]: {
+				bootstrap,
+				cachedAt: Date.now(),
+			},
+		}),
+	);
 
-export const clearCachedBootstrap = () => removeLocal(BOOTSTRAP_CACHE_KEY);
+export const clearCachedBootstrap = () =>
+	withKeyLock(BOOTSTRAP_CACHE_KEY, () => removeLocal(BOOTSTRAP_CACHE_KEY));
 
 export const savePendingAuth = (pendingAuth: PendingAuth) =>
 	setLocal({ [PENDING_AUTH_KEY]: pendingAuth });
@@ -285,11 +304,32 @@ const isFailedRecording = (value: unknown): value is FailedRecording => {
 	);
 };
 
+const completedSpoolIds = (value: unknown) =>
+	new Set<string>(
+		Array.isArray(value) ? value.filter((id) => typeof id === "string") : [],
+	);
+
+export const loadCompletedSpoolIds = async () =>
+	completedSpoolIds(
+		(await getLocal([COMPLETED_SPOOLS_KEY]))[COMPLETED_SPOOLS_KEY],
+	);
+
+export const setSpoolCleanupPending = (sessionId: string, pending: boolean) =>
+	withKeyLock(COMPLETED_SPOOLS_KEY, async () => {
+		const ids = await loadCompletedSpoolIds();
+		if (pending) ids.add(sessionId);
+		else ids.delete(sessionId);
+		await setLocal({ [COMPLETED_SPOOLS_KEY]: [...ids] });
+	});
+
 export const loadFailedRecordings = async (): Promise<FailedRecording[]> => {
-	const result = await getLocal([FAILED_RECORDINGS_KEY]);
+	const result = await getLocal([FAILED_RECORDINGS_KEY, COMPLETED_SPOOLS_KEY]);
 	const saved = result[FAILED_RECORDINGS_KEY];
 	if (!Array.isArray(saved)) return [];
-	return saved.filter(isFailedRecording);
+	const completed = completedSpoolIds(result[COMPLETED_SPOOLS_KEY]);
+	return saved
+		.filter(isFailedRecording)
+		.filter((entry) => !completed.has(entry.sessionId));
 };
 
 // The metadata list is capped; entries pushed out by newer failures are
@@ -427,7 +467,7 @@ export const clearAuthError = () => removeSession(AUTH_ERROR_KEY);
 // Tokens registered by content scripts for the extension iframes they embed.
 // chrome.storage.session survives service worker restarts but clears with the
 // browser session, matching the lifetime of the iframes themselves.
-const MAX_OVERLAY_TOKENS = 64;
+const MAX_OVERLAY_TOKENS = 256;
 
 export const loadOverlayTokens = async (): Promise<Record<string, number>> => {
 	const result = await getSession([OVERLAY_TOKENS_KEY]);

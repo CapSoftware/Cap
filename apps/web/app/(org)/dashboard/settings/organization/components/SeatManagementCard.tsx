@@ -1,6 +1,6 @@
 "use client";
 
-import { Button, Card, CardDescription, CardHeader, CardTitle } from "@cap/ui";
+import { Button } from "@cap/ui";
 import NumberFlow from "@number-flow/react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Minus, Plus } from "lucide-react";
@@ -17,8 +17,11 @@ import {
 } from "@/actions/organization/update-seat-quantity";
 import { ConfirmationDialog } from "@/app/(org)/dashboard/_components/ConfirmationDialog";
 import { useDashboardContext } from "@/app/(org)/dashboard/Contexts";
+import { SeatChangeNotice } from "@/components/SeatChangeNotice";
 import { formatAmount } from "@/utils/currency";
 import { calculateSeats } from "@/utils/organization";
+import { SeatMeter, SeatsDoodle } from "../_components/doodles";
+import { SettingsRow } from "../_components/settings-ui";
 
 const DEBOUNCE_MS = 500;
 
@@ -70,6 +73,7 @@ export function SeatManagementCard() {
 	}, []);
 
 	const updateDesiredQuantity = (newQuantity: number) => {
+		updateMutation.reset();
 		setDesiredQuantity(newQuantity);
 		if (debounceTimer.current) {
 			clearTimeout(debounceTimer.current);
@@ -98,36 +102,48 @@ export function SeatManagementCard() {
 	});
 
 	const updateMutation = useMutation({
-		mutationFn: () => {
+		mutationFn: (quantity: number) => {
 			if (!organizationId) throw new Error("No organization");
-			return updateSeatQuantity(organizationId, desiredQuantity);
+			return updateSeatQuantity(organizationId, quantity);
 		},
-		onSuccess: (result) => {
-			setCancelDialogOpen(false);
-			if (result.cancelAtPeriodEnd) {
+		onSuccess: (result, quantity) => {
+			if (!result.success) return;
+			if (quantity === 0) {
 				toast.success("Cap Pro will cancel at the end of the billing period");
 				setDesiredQuantity(proSeatsTotal);
 				setDebouncedQuantity(proSeatsTotal);
 			} else {
 				toast.success(`Seat quantity updated to ${result.newQuantity}`);
 			}
+		},
+		onError: () => {
+			toast.error(
+				"We couldn't confirm the seat change. Refresh and check your seats before trying again.",
+			);
+		},
+		onSettled: () => {
+			setCancelDialogOpen(false);
 			queryClient.invalidateQueries({
 				queryKey: ["subscription-details", organizationId],
 			});
-			router.refresh();
-		},
-		onError: (error) => {
-			setCancelDialogOpen(false);
-			toast.error(
-				error instanceof Error ? error.message : "Failed to update seats",
-			);
 			queryClient.invalidateQueries({
-				queryKey: ["subscription-details", organizationId],
+				queryKey: ["seat-requests", organizationId],
+			});
+			queryClient.invalidateQueries({
+				queryKey: ["seat-preview", organizationId],
+				refetchType: "none",
 			});
 			router.refresh();
 		},
 	});
 
+	const failure =
+		updateMutation.data?.success === false &&
+		updateMutation.variables === desiredQuantity
+			? updateMutation.data
+			: !debounceInFlight && preview && !preview.success
+				? preview
+				: null;
 	const MAX_SEATS = 500;
 	// With no member seats assigned (only the owner's), stepping to 0 is
 	// allowed and means canceling the subscription entirely.
@@ -137,101 +153,103 @@ export function SeatManagementCard() {
 	const isCancelRequest = desiredQuantity === 0;
 	const baaActive = baa?.status === "active" || baa?.status === "paid";
 
+	const stepperButton =
+		"flex justify-center items-center rounded-full transition-colors size-7 text-gray-12 hover:bg-gray-4 disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-transparent";
+
 	return (
-		<Card>
-			<CardHeader>
-				<CardTitle>Pro Seats</CardTitle>
-				<CardDescription>
-					Manage how many Pro seats are available for your team.
-				</CardDescription>
-			</CardHeader>
-			<div className="flex flex-col gap-5 mt-4">
-				<div className="flex flex-col gap-1 text-sm text-gray-11">
-					<span>
-						<span className="font-medium text-gray-12">{proSeatsUsed}</span> of{" "}
-						<span className="font-medium text-gray-12">{proSeatsTotal}</span>{" "}
-						Pro seats in use
-					</span>
-					{activeOrganization?.ownerIsPro && (
-						<span className="text-xs text-gray-10">
-							The organization owner is always on Cap Pro and uses one of your
-							seats.
+		<>
+			<SettingsRow
+				anchor="seats"
+				icon={<SeatsDoodle />}
+				title="Pro seats"
+				description={
+					<>
+						<span className="font-medium tabular-nums text-gray-12">
+							{proSeatsUsed} of {proSeatsTotal}
+						</span>{" "}
+						in use
+						{activeOrganization?.ownerIsPro &&
+							". The organization owner is always on Cap Pro and uses one of your seats."}
+					</>
+				}
+				control={
+					<>
+						<span className="hidden mr-2 sm:block">
+							<SeatMeter
+								used={proSeatsUsed}
+								total={Math.max(desiredQuantity, proSeatsUsed)}
+							/>
 						</span>
-					)}
-				</div>
-
-				<div className="flex flex-wrap items-center gap-4">
-					<div className="flex items-center gap-1">
-						<span className="mr-2 text-sm text-gray-12">Seats:</span>
-						<button
-							type="button"
-							onClick={() =>
-								canDecrease && updateDesiredQuantity(desiredQuantity - 1)
-							}
-							className="flex justify-center items-center w-8 h-8 rounded-l-md bg-gray-4 hover:bg-gray-5 disabled:opacity-50 disabled:cursor-not-allowed"
-							disabled={!canDecrease}
-						>
-							<Minus className="w-4 h-4 text-gray-12" />
-						</button>
-						<NumberFlow
-							value={desiredQuantity}
-							className="mx-auto w-8 text-sm tabular-nums text-center text-gray-12"
-						/>
-						<button
-							type="button"
-							onClick={() =>
-								canIncrease && updateDesiredQuantity(desiredQuantity + 1)
-							}
-							className="flex justify-center items-center w-8 h-8 rounded-r-md bg-gray-4 hover:bg-gray-5 disabled:opacity-50 disabled:cursor-not-allowed"
-							disabled={!canIncrease}
-						>
-							<Plus className="w-4 h-4 text-gray-12" />
-						</button>
-					</div>
-
-					{hasChanges && (
-						<div className="flex items-center gap-3">
-							{debounceInFlight ? (
-								<span className="text-sm text-gray-10">Calculating...</span>
-							) : isCancelRequest ? (
-								<span className="text-sm text-amber-700">
-									Cancels Cap Pro at the end of the billing period
-								</span>
-							) : previewLoading ? (
-								<span className="text-sm text-gray-10">Calculating...</span>
-							) : previewError ? (
-								<span className="text-sm text-red-500">
-									Unable to calculate preview
-								</span>
-							) : preview ? (
-								<span className="text-sm text-gray-11">
-									{preview.proratedAmount === 0
-										? "No prorated adjustment"
-										: `${preview.proratedAmount > 0 ? "Due now" : "Prorated credit"}: ${formatAmount(Math.abs(preview.proratedAmount / 100), preview.currency)}`}
-								</span>
-							) : null}
-							<Button
+						<div className="flex gap-0.5 items-center p-0.5 rounded-full border shadow-xs border-gray-4 bg-gray-1">
+							<button
 								type="button"
-								size="sm"
-								variant={isCancelRequest ? "destructive" : "primary"}
-								onClick={() => {
-									if (isCancelRequest) setCancelDialogOpen(true);
-									else updateMutation.mutate();
-								}}
-								disabled={
-									updateMutation.isPending ||
-									debounceInFlight ||
-									(!isCancelRequest && (previewLoading || previewError))
+								aria-label="Remove a seat"
+								onClick={() =>
+									canDecrease && updateDesiredQuantity(desiredQuantity - 1)
 								}
-								spinner={updateMutation.isPending}
+								className={stepperButton}
+								disabled={!canDecrease || updateMutation.isPending}
 							>
-								{updateMutation.isPending ? "Updating..." : "Confirm"}
-							</Button>
+								<Minus className="size-3.5" />
+							</button>
+							<NumberFlow
+								value={desiredQuantity}
+								aria-label="Seats"
+								className="w-9 text-sm font-medium tabular-nums text-center text-gray-12"
+							/>
+							<button
+								type="button"
+								aria-label="Add a seat"
+								onClick={() =>
+									canIncrease && updateDesiredQuantity(desiredQuantity + 1)
+								}
+								className={stepperButton}
+								disabled={!canIncrease || updateMutation.isPending}
+							>
+								<Plus className="size-3.5" />
+							</button>
+						</div>
+					</>
+				}
+			>
+				{hasChanges && (
+					<div className="flex flex-wrap gap-3 justify-between items-center px-4 py-3 mt-4 rounded-xl bg-gray-2">
+						{failure ? (
+							<span className="flex-1 text-[13px] text-gray-12">
+								<SeatChangeNotice {...failure} />
+							</span>
+						) : debounceInFlight ? (
+							<span className="text-[13px] text-gray-10">Calculating...</span>
+						) : isCancelRequest ? (
+							<span className="text-[13px] text-amber-700">
+								Cancels Cap Pro at the end of the billing period
+							</span>
+						) : previewLoading ? (
+							<span className="text-[13px] text-gray-10">Calculating...</span>
+						) : previewError ? (
+							<span className="text-[13px] text-red-500">
+								Unable to calculate preview
+							</span>
+						) : preview?.success ? (
+							<span className="text-[13px] text-gray-11">
+								{preview.proratedAmount === 0
+									? "No prorated adjustment"
+									: `${preview.proratedAmount > 0 ? "Due now" : "Prorated credit"}: ${formatAmount(Math.abs(preview.proratedAmount / 100), preview.currency)}`}
+								{preview.restartsRenewal
+									? ". Your plan is set to end. Adding seats keeps it renewing."
+									: null}
+							</span>
+						) : (
+							<span />
+						)}
+						<div className="flex gap-2 items-center">
 							<Button
 								type="button"
-								size="sm"
-								variant="gray"
+								size="xs"
+								variant="outline"
+								className="px-4"
 								onClick={() => {
+									updateMutation.reset();
 									setDesiredQuantity(proSeatsTotal);
 									setDebouncedQuantity(proSeatsTotal);
 									if (debounceTimer.current) {
@@ -240,12 +258,33 @@ export function SeatManagementCard() {
 								}}
 								disabled={updateMutation.isPending}
 							>
-								Cancel
+								{failure ? "Dismiss" : "Cancel"}
 							</Button>
+							{!failure && (
+								<Button
+									type="button"
+									size="xs"
+									variant={isCancelRequest ? "destructive" : "dark"}
+									className="px-4"
+									onClick={() => {
+										if (isCancelRequest) setCancelDialogOpen(true);
+										else updateMutation.mutate(desiredQuantity);
+									}}
+									disabled={
+										updateMutation.isPending ||
+										debounceInFlight ||
+										(!isCancelRequest &&
+											(previewLoading || previewError || !preview?.success))
+									}
+									spinner={updateMutation.isPending}
+								>
+									{updateMutation.isPending ? "Updating..." : "Confirm"}
+								</Button>
+							)}
 						</div>
-					)}
-				</div>
-			</div>
+					</div>
+				)}
+			</SettingsRow>
 			<ConfirmationDialog
 				open={cancelDialogOpen}
 				title="Cancel Cap Pro?"
@@ -258,11 +297,11 @@ export function SeatManagementCard() {
 				cancelLabel="Keep Cap Pro"
 				confirmVariant="destructive"
 				loading={updateMutation.isPending}
-				onConfirm={() => updateMutation.mutate()}
+				onConfirm={() => updateMutation.mutate(desiredQuantity)}
 				onCancel={() => {
 					if (!updateMutation.isPending) setCancelDialogOpen(false);
 				}}
 			/>
-		</Card>
+		</>
 	);
 }

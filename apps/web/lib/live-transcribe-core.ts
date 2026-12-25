@@ -39,7 +39,154 @@ export const LIVE_TRANSCRIBE = {
 	/** Attempts per chunk before it is skipped so one poison chunk can never
 	 * wedge the loop or burn retries forever. */
 	MAX_CHUNK_ATTEMPTS: 2,
+	/** A chunk sent with context takes over from the previous chunk about
+	 * this far before its cut, so it hears the cut words whole. */
+	CONTEXT_HANDOVER_MS: 2_000,
+	/** The exact join may move this far either side of the handover point to
+	 * land on a word both chunks heard. */
+	HANDOVER_SEARCH_MS: 1_000,
+	/** Two chunks' copies of a word may disagree on its start by this much. */
+	HANDOVER_MATCH_MS: 300,
+	/** One step keeps taking chunks until this long after it started, so
+	 * text still lands after every chunk but the workflow pays one step per
+	 * window instead of one per chunk. Equal to MAX_POLL_MS_PER_STEP so a
+	 * step never runs longer than a single waiting step could. */
+	MAX_BATCH_MS_PER_STEP: 120_000,
+	/** AssemblyAI rejects audio this short ("Audio duration is too short";
+	 * measured: 100 ms rejected, 150 ms accepted), and a recording's last
+	 * segment can be a few milliseconds. Such a chunk is sent with already
+	 * transcribed audio in front of it so its words still land instead of
+	 * leaving a gap. Longer chunks are sent exactly as before. */
+	MIN_SENT_SECONDS: 0.5,
 } as const;
+
+export type LiveChunkResult =
+	| {
+			outcome: "chunk";
+			lastAudioSegmentIndex: number;
+			transcribedDurationMs: number;
+			languageCode: string | null;
+			/** This chunk was the recording's final one: the manifest is complete
+			 * and coverage is now full, so promotion can start immediately
+			 * without another poll round-trip. */
+			recordingComplete?: boolean;
+	  }
+	| { outcome: "chunk-failed"; failedAtIndex: number; reason: string }
+	| { outcome: "waiting" }
+	| { outcome: "done" }
+	| { outcome: "no-audio" }
+	| { outcome: "canonical-done" }
+	| { outcome: "gone" };
+
+export interface LiveChunkCursor {
+	lastAudioSegmentIndex: number;
+	transcribedDurationMs: number;
+	languageCode: string | null;
+	chunkCount: number;
+}
+
+export type LiveChunkBatchResult = {
+	cursor: LiveChunkCursor;
+	chunks: number;
+	/** `progress`: the batch stopped on its own time or chunk budget with
+	 * nothing left to report; the caller should simply start the next one. */
+	last:
+		| Exclude<LiveChunkResult, { outcome: "chunk" }>
+		| { outcome: "progress" };
+};
+
+export function liveChunkTargetSeconds(chunkCount: number) {
+	return chunkCount < LIVE_TRANSCRIBE.GROW_AFTER_CHUNKS
+		? LIVE_TRANSCRIBE.INITIAL_CHUNK_SECONDS
+		: LIVE_TRANSCRIBE.MAX_CHUNK_SECONDS;
+}
+
+/**
+ * Transcribe chunks back to back for up to MAX_BATCH_MS_PER_STEP. Every
+ * chunk is still written as soon as it is transcribed; batching only saves
+ * the workflow round trip between chunks. Only the first chunk can be a
+ * retry or a skip. After a chunk has landed, a later failure or throw ends
+ * the batch with that progress kept, so the caller's per-chunk retry
+ * accounting sees exactly the sequence one-chunk steps would produce.
+ */
+export async function runLiveChunkBatch(options: {
+	cursor: LiveChunkCursor;
+	skipPastFailedChunk: boolean;
+	withContext: boolean;
+	now: () => number;
+	processChunk: (args: {
+		lastProcessedIndex: number;
+		targetSeconds: number;
+		languageCode: string | null;
+		skipPastFailedChunk: boolean;
+		withContext: boolean;
+		pollUntil: number;
+	}) => Promise<LiveChunkResult>;
+	onError?: (error: unknown) => void;
+}): Promise<LiveChunkBatchResult> {
+	const startedAt = options.now();
+	const deadline = startedAt + LIVE_TRANSCRIBE.MAX_BATCH_MS_PER_STEP;
+	let cursor = { ...options.cursor };
+	let chunks = 0;
+
+	while (true) {
+		const first = chunks === 0;
+		const pollStart = first ? startedAt : options.now();
+		if (
+			!first &&
+			(pollStart >= deadline ||
+				cursor.chunkCount >= LIVE_TRANSCRIBE.MAX_CHUNKS ||
+				cursor.transcribedDurationMs >=
+					LIVE_TRANSCRIBE.MAX_TRANSCRIBED_SECONDS * 1000)
+		) {
+			return { cursor, chunks, last: { outcome: "progress" } };
+		}
+
+		const fullPollUntil = pollStart + LIVE_TRANSCRIBE.MAX_POLL_MS_PER_STEP;
+		const pollUntil = first ? fullPollUntil : Math.min(fullPollUntil, deadline);
+
+		let result: LiveChunkResult;
+		try {
+			result = await options.processChunk({
+				lastProcessedIndex: cursor.lastAudioSegmentIndex,
+				targetSeconds: liveChunkTargetSeconds(cursor.chunkCount),
+				languageCode: cursor.languageCode,
+				skipPastFailedChunk: first ? options.skipPastFailedChunk : false,
+				withContext: first ? options.withContext : true,
+				pollUntil,
+			});
+		} catch (error) {
+			if (first) throw error;
+			options.onError?.(error);
+			return { cursor, chunks, last: { outcome: "progress" } };
+		}
+
+		if (result.outcome === "chunk") {
+			cursor = {
+				lastAudioSegmentIndex: result.lastAudioSegmentIndex,
+				transcribedDurationMs: result.transcribedDurationMs,
+				languageCode: cursor.languageCode ?? result.languageCode,
+				chunkCount: cursor.chunkCount + 1,
+			};
+			chunks++;
+			if (result.recordingComplete) {
+				return { cursor, chunks, last: { outcome: "done" } };
+			}
+			continue;
+		}
+
+		if (!first && result.outcome === "waiting" && pollUntil < fullPollUntil) {
+			return { cursor, chunks, last: { outcome: "progress" } };
+		}
+
+		return { cursor, chunks, last: result };
+	}
+}
+
+export function chunkHandoverMs(chunkStartMs: number, contextMs: number) {
+	if (contextMs <= 0) return 0;
+	return Math.min(LIVE_TRANSCRIBE.CONTEXT_HANDOVER_MS, contextMs, chunkStartMs);
+}
 
 export type LiveChunkDecision =
 	| { action: "wait" }
@@ -50,6 +197,10 @@ export type LiveChunkDecision =
 			entries: NormalizedSegmentEntry[];
 			startMs: number;
 			durationMs: number;
+			/** Already transcribed segments sent ahead of `entries` so the
+			 * chunk doesn't start mid-sentence with no left context. */
+			context: NormalizedSegmentEntry[];
+			contextMs: number;
 	  };
 
 /**
@@ -63,6 +214,8 @@ export function planNextLiveChunk(options: {
 	lastProcessedIndex: number;
 	targetSeconds: number;
 	maxTakeSeconds?: number;
+	contextSeconds?: number;
+	minSentSeconds?: number;
 }): LiveChunkDecision {
 	const { manifest, lastProcessedIndex, targetSeconds } = options;
 	const maxTakeSeconds =
@@ -79,6 +232,7 @@ export function planNextLiveChunk(options: {
 	}
 
 	let startMs = 0;
+	const processed: NormalizedSegmentEntry[] = [];
 	const pending: NormalizedSegmentEntry[] = [];
 	let expectedIndex = plan.entries[0]?.index === 0 ? 0 : 1;
 
@@ -88,6 +242,7 @@ export function planNextLiveChunk(options: {
 
 		if (entry.index <= lastProcessedIndex) {
 			startMs += entry.duration * 1000;
+			processed.push(entry);
 		} else {
 			pending.push(entry);
 		}
@@ -113,11 +268,91 @@ export function planNextLiveChunk(options: {
 		return { action: "wait" };
 	}
 
+	const contextSeconds = Math.max(
+		options.contextSeconds ?? 0,
+		(options.minSentSeconds ?? 0) - takenSeconds,
+	);
+	const context: NormalizedSegmentEntry[] = [];
+	let contextTaken = 0;
+	for (let i = processed.length - 1; i >= 0; i--) {
+		if (contextTaken >= contextSeconds) break;
+		const entry = processed[i] as NormalizedSegmentEntry;
+		context.unshift(entry);
+		contextTaken += entry.duration;
+	}
+
 	return {
 		action: "chunk",
 		entries: taken,
 		startMs: Math.round(startMs),
 		durationMs: Math.round(takenSeconds * 1000),
+		context,
+		contextMs: Math.round(contextTaken * 1000),
+	};
+}
+
+/**
+ * Rebuild a chunk another runner transcribed from the segments it says it
+ * sent: `contextFromIndex..lastProcessedIndex` as context, then everything up
+ * to `lastIndex`. Offsets come from the same contiguous walk as
+ * planNextLiveChunk, so the runner never decides where words land. Null when
+ * the range doesn't describe contiguous audio right after the cursor.
+ */
+export function describeLiveChunk(options: {
+	manifest: Video.SegmentManifestType;
+	lastProcessedIndex: number;
+	lastIndex: number;
+	contextFromIndex: number | null;
+}): Extract<LiveChunkDecision, { action: "chunk" }> | null {
+	const { manifest, lastProcessedIndex, lastIndex, contextFromIndex } = options;
+	const plan = planSegmentsAudioExtraction(manifest, {
+		requireComplete: false,
+	});
+	if (plan.status !== "ok") return null;
+
+	let startMs = 0;
+	let contextSeconds = 0;
+	let durationSeconds = 0;
+	const context: NormalizedSegmentEntry[] = [];
+	const entries: NormalizedSegmentEntry[] = [];
+	let expectedIndex = plan.entries[0]?.index === 0 ? 0 : 1;
+
+	for (const entry of plan.entries) {
+		if (entry.index !== expectedIndex || entry.index > lastIndex) break;
+		expectedIndex++;
+
+		if (entry.index <= lastProcessedIndex) {
+			startMs += entry.duration * 1000;
+			if (contextFromIndex !== null && entry.index >= contextFromIndex) {
+				context.push(entry);
+				contextSeconds += entry.duration;
+			}
+		} else {
+			entries.push(entry);
+			durationSeconds += entry.duration;
+		}
+	}
+
+	const first = entries[0]?.index;
+	if (
+		first === undefined ||
+		(lastProcessedIndex !== LIVE_TRANSCRIPT_NO_SEGMENTS &&
+			first !== lastProcessedIndex + 1) ||
+		entries[entries.length - 1]?.index !== lastIndex ||
+		(contextFromIndex !== null && context[0]?.index !== contextFromIndex) ||
+		(context.length > 0 &&
+			context[context.length - 1]?.index !== lastProcessedIndex)
+	) {
+		return null;
+	}
+
+	return {
+		action: "chunk",
+		entries,
+		startMs: Math.round(startMs),
+		durationMs: Math.round(durationSeconds * 1000),
+		context,
+		contextMs: Math.round(contextSeconds * 1000),
 	};
 }
 
@@ -129,12 +364,16 @@ export interface LiveChunkWordInput {
 	speaker?: unknown;
 }
 
-/** Place a chunk's AssemblyAI words (chunk-relative ms) on the recording
- * timeline. Words outside the chunk bounds are clamped, invalid ones dropped. */
+/** Place a chunk's AssemblyAI words (ms from the start of the sent audio,
+ * which begins with `contextMs` of context) on the recording timeline. Context
+ * words land before `chunkStartMs`; applyChunkToLiveTranscript decides which
+ * of them replace the previous chunk's. Words outside the audio bounds are
+ * clamped, invalid ones dropped. */
 export function offsetChunkWords(
 	words: readonly LiveChunkWordInput[] | null | undefined,
 	chunkStartMs: number,
 	chunkDurationMs: number,
+	contextMs = 0,
 ): EditTranscriptWord[] {
 	const result: EditTranscriptWord[] = [];
 
@@ -147,7 +386,10 @@ export function offsetChunkWords(
 		}
 
 		const clamp = (value: number) =>
-			Math.min(Math.max(Math.round(value), 0), chunkDurationMs);
+			Math.min(
+				Math.max(Math.round(value - contextMs), -contextMs),
+				chunkDurationMs,
+			);
 		const startMs = chunkStartMs + clamp(start);
 		const endMs = chunkStartMs + Math.max(clamp(end), clamp(start));
 
@@ -311,34 +553,166 @@ export function liveTranscriptToEditTranscript(
 	artifact: LiveTranscriptArtifact,
 	speechModelUsed: string,
 ): EditTranscript {
+	const durationMs = Math.max(0, Math.round(artifact.transcribedDurationMs));
 	return {
 		version: EDIT_TRANSCRIPT_VERSION,
 		speechModelUsed,
-		durationMs: Math.max(0, Math.round(artifact.transcribedDurationMs)),
+		durationMs,
 		languageCode: artifact.languageCode,
-		words: artifact.words,
+		words: orderLiveTranscriptWords(artifact.words, durationMs),
 	};
 }
 
 /**
+ * parseEditTranscript rejects a transcript whose starts go backwards or whose
+ * words have no length, and both can come out of chunked transcription: two
+ * chunks time the same moment up to HANDOVER_MATCH_MS apart at a join, and a
+ * word clamped to a chunk's end is zero-length. Nudge such words into order
+ * instead of letting one make the whole promoted transcript unreadable.
+ */
+export function orderLiveTranscriptWords(
+	words: readonly EditTranscriptWord[],
+	durationMs: number,
+): EditTranscriptWord[] {
+	if (durationMs < 1) return [];
+	const result: EditTranscriptWord[] = [];
+	let previous: EditTranscriptWord | undefined;
+	for (const word of words) {
+		const startMs = Math.min(
+			Math.max(word.startMs, previous?.startMs ?? 0),
+			durationMs - 1,
+		);
+		let endMs = Math.min(Math.max(word.endMs, startMs + 1), durationMs);
+		if (previous && startMs === previous.startMs) {
+			endMs = Math.max(endMs, previous.endMs);
+		}
+		previous = { ...word, startMs, endMs };
+		result.push(previous);
+	}
+	return result;
+}
+
+const normalizeWordText = (text: string) =>
+	text.toLowerCase().replace(/[^\p{L}\p{N}']/gu, "");
+
+function alignedRun(
+	previous: EditTranscriptWord[],
+	a: number,
+	next: EditTranscriptWord[],
+	b: number,
+) {
+	const same = (offset: number) => {
+		const left = previous[a + offset];
+		const right = next[b + offset];
+		return (
+			left !== undefined &&
+			right !== undefined &&
+			normalizeWordText(left.text) === normalizeWordText(right.text)
+		);
+	};
+	let run = 0;
+	for (let offset = -1; offset >= -8 && same(offset); offset--) run++;
+	for (let offset = 1; offset <= 8 && same(offset); offset++) run++;
+	return run;
+}
+
+/**
+ * Join the previous words to a chunk sent with context. Both heard the audio
+ * around `targetMs` but may time the same word slightly differently, so a
+ * fixed cut could keep both copies or neither. Join on the word both heard
+ * (same text, close start) nearest the target; if they share none, cut there.
+ */
+function joinAtHandover(
+	previous: EditTranscriptWord[],
+	next: EditTranscriptWord[],
+	targetMs: number,
+	minMs: number,
+	maxMs: number,
+): EditTranscriptWord[] {
+	const anchors = next
+		.map((word, index) => ({ word, index }))
+		.filter(({ word }) => word.startMs >= minMs && word.startMs <= maxMs)
+		.sort(
+			(a, b) =>
+				Math.abs(a.word.startMs - targetMs) -
+				Math.abs(b.word.startMs - targetMs),
+		);
+	for (const { word, index } of anchors) {
+		const text = normalizeWordText(word.text);
+		if (!text) continue;
+		// A repeated word ("no, no, no") has several nearby copies: take the one
+		// where the most surrounding words line up, then the closest start.
+		let match: number | undefined;
+		let best = { run: 0, distance: Number.POSITIVE_INFINITY };
+		for (const [candidate, other] of previous.entries()) {
+			const distance = Math.abs(other.startMs - word.startMs);
+			if (
+				distance > LIVE_TRANSCRIBE.HANDOVER_MATCH_MS ||
+				normalizeWordText(other.text) !== text
+			) {
+				continue;
+			}
+			const run = alignedRun(previous, candidate, next, index);
+			if (run > best.run || (run === best.run && distance < best.distance)) {
+				best = { run, distance };
+				match = candidate;
+			}
+		}
+		if (match !== undefined) {
+			return [...previous.slice(0, match), ...next.slice(index)];
+		}
+	}
+
+	return [
+		...previous.filter((word) => word.startMs < targetMs),
+		...next.filter((word) => word.startMs >= targetMs),
+	];
+}
+
+/**
  * Merge one transcribed chunk into the artifact. Idempotent per chunk range:
- * a retried chunk first evicts any words at or after its start.
+ * a retried chunk first evicts any words at or after its start, or past its
+ * join with the previous words when it was sent with context.
  */
 export function applyChunkToLiveTranscript(
 	artifact: LiveTranscriptArtifact,
 	chunk: {
 		startMs: number;
 		durationMs: number;
+		contextMs?: number;
 		lastAudioSegmentIndex: number;
 		words: EditTranscriptWord[];
 		languageCode: string | null;
 		nowIso: string;
 	},
 ): LiveTranscriptArtifact {
-	const words = [
-		...artifact.words.filter((word) => word.startMs < chunk.startMs),
-		...chunk.words,
-	];
+	const contextMs = chunk.contextMs ?? 0;
+	const handoverMs = chunkHandoverMs(chunk.startMs, contextMs);
+	const targetMs = chunk.startMs - handoverMs;
+	const joined =
+		handoverMs > 0
+			? joinAtHandover(
+					artifact.words,
+					chunk.words,
+					targetMs,
+					Math.max(
+						targetMs - LIVE_TRANSCRIBE.HANDOVER_SEARCH_MS,
+						chunk.startMs - contextMs,
+					),
+					Math.min(
+						targetMs + LIVE_TRANSCRIBE.HANDOVER_SEARCH_MS,
+						chunk.startMs,
+					),
+				)
+			: [
+					...artifact.words.filter((word) => word.startMs < chunk.startMs),
+					...chunk.words,
+				];
+	const transcribedDurationMs = Math.max(
+		artifact.transcribedDurationMs,
+		chunk.startMs + chunk.durationMs,
+	);
+	const words = orderLiveTranscriptWords(joined, transcribedDurationMs);
 
 	return {
 		...artifact,
@@ -347,10 +721,7 @@ export function applyChunkToLiveTranscript(
 			artifact.lastAudioSegmentIndex,
 			chunk.lastAudioSegmentIndex,
 		),
-		transcribedDurationMs: Math.max(
-			artifact.transcribedDurationMs,
-			chunk.startMs + chunk.durationMs,
-		),
+		transcribedDurationMs,
 		words,
 		vtt: editTranscriptWordsToCaptionVtt(words),
 		updatedAt: chunk.nowIso,

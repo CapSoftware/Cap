@@ -69,10 +69,36 @@ pub fn load(name: &str, path: PathBuf) -> Project {
 pub fn recorded(spec: &cap_verify::pipeline::RecordedSpec) -> Project {
     init();
     let path = fixture::ensure_fixture_keyed(spec.cache_key(), |dir| {
-        runtime().block_on(cap_verify::pipeline::record_studio(spec, dir))
+        let record = || runtime().block_on(cap_verify::pipeline::record_studio(spec, dir));
+        match record() {
+            Err(error) if videotoolbox_frame_failed(&error) => {
+                eprintln!(
+                    "[cap-verify] recorded fixture {}: {error:#}; recording it once more",
+                    spec.name
+                );
+                record()
+            }
+            result => result,
+        }
     })
     .unwrap_or_else(|e| panic!("recorded fixture {}: {e:?}", spec.name));
     load(&format!("rec-{}", spec.name), path)
+}
+
+/// VideoToolbox reports a frame it failed to encode as `AVERROR_EXTERNAL`
+/// (CI's virtual Macs do this now and then). Recorded fixtures go through
+/// `Mp4Muxer`, which has no mid-recording software fallback and which the
+/// macOS app does not record with, so on macOS this failure says nothing
+/// about a product recording path and the fixture is recorded once more.
+fn videotoolbox_frame_failed(error: &anyhow::Error) -> bool {
+    cfg!(target_os = "macos")
+        && format!("{error:#}").contains("Encode: Generic error in an external library")
+}
+
+/// Whether libx264 wrote the video in `path`. libx264 stamps its version
+/// into an SEI message of the first frame; hardware encoders do not.
+pub fn written_by_x264(path: &Path) -> bool {
+    std::fs::read(path).is_ok_and(|bytes| bytes.windows(11).any(|w| w == b"x264 - core"))
 }
 
 impl Project {
@@ -98,6 +124,7 @@ pub fn set_cuts(config: &mut ProjectConfiguration, cuts: &[(f64, f64, f64)]) {
             name: None,
             speed_audio_mode: None,
             hide_cursor: None,
+            voice_eq: None,
             volume: None,
         })
         .collect();
@@ -116,6 +143,7 @@ pub fn set_clip_cuts(config: &mut ProjectConfiguration, cuts: &[(u32, f64, f64, 
             name: None,
             speed_audio_mode: None,
             hide_cursor: None,
+            voice_eq: None,
             volume: None,
         })
         .collect();
@@ -133,6 +161,12 @@ pub fn add_transition(config: &mut ProjectConfiguration, segment_index: u32, dur
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Format {
     Mp4,
+    /// MP4 through the turbo export split into `chunks`. With a failing
+    /// chunk, the export has to fall back to the standard pipeline.
+    Mp4Turbo {
+        chunks: usize,
+        failing_chunk: Option<usize>,
+    },
     Gif,
     Mov,
 }
@@ -279,6 +313,42 @@ pub async fn export(
     out: &Path,
 ) -> Result<PathBuf, String> {
     let force = run.decoder == Decoder::Ffmpeg;
+    let resolution_base = XY::new(run.resolution.0, run.resolution.1);
+    if let Format::Mp4Turbo {
+        chunks,
+        failing_chunk,
+    } = run.format
+    {
+        let mut base = cap_export::ExporterBase::builder(project.path.clone())
+            .with_config(config)
+            .with_force_ffmpeg_decoder(force)
+            .with_output_path(out.to_path_buf())
+            .build_for_mp4(std::sync::Arc::new(std::sync::atomic::AtomicBool::new(
+                false,
+            )))
+            .await
+            .map_err(|e| format!("exporter build: {e}"))?;
+        if let Some(chunk) = failing_chunk {
+            base.fail_turbo_chunk(chunk);
+        }
+        return cap_export::mp4::Mp4ExportSettings {
+            fps: run.fps,
+            resolution_base,
+            compression: cap_export::mp4::ExportCompression::Social,
+            custom_bpp: run.custom_bpp,
+            force_ffmpeg_decoder: force,
+            optimize_filesize: false,
+        }
+        .export_prepared_turbo(
+            base,
+            cap_export::mp4::turbo::TurboOptions {
+                chunks: Some(chunks),
+                strict: failing_chunk.is_none(),
+            },
+            |_| true,
+        )
+        .await;
+    }
     let base = cap_export::ExporterBase::builder(project.path.clone())
         .with_config(config)
         .with_force_ffmpeg_decoder(force)
@@ -286,9 +356,8 @@ pub async fn export(
         .build()
         .await
         .map_err(|e| format!("exporter build: {e}"))?;
-    let resolution_base = XY::new(run.resolution.0, run.resolution.1);
     match run.format {
-        Format::Mp4 => {
+        Format::Mp4 | Format::Mp4Turbo { .. } => {
             cap_export::mp4::Mp4ExportSettings {
                 fps: run.fps,
                 resolution_base,
@@ -629,6 +698,57 @@ pub const COLOUR_MATRIX_TOLERANCE: f64 = 2.0;
 /// when the project mirrors the camera; the screen never is), and camera
 /// placement (the camera's key region lies in the corner/edge the project
 /// asks for).
+/// MP4 exports are faststart: the moov box comes before the media, so a
+/// player streaming a shared link does not have to read the end of the file
+/// before the first frame.
+pub fn check_faststart(case: &mut Case, path: &Path) {
+    match top_level_boxes(path) {
+        Err(e) => case.problem("error", format!("mp4 boxes: {e}")),
+        Ok(boxes) => {
+            let moov = boxes.iter().position(|kind| kind == "moov");
+            let mdat = boxes.iter().position(|kind| kind == "mdat");
+            if !matches!((moov, mdat), (Some(moov), Some(mdat)) if moov < mdat) {
+                case.problem(
+                    "faststart",
+                    format!("moov is not before mdat (top-level boxes {boxes:?})"),
+                );
+            }
+        }
+    }
+}
+
+fn top_level_boxes(path: &Path) -> std::io::Result<Vec<String>> {
+    use std::io::{Read, Seek, SeekFrom};
+
+    let mut file = std::fs::File::open(path)?;
+    let len = file.metadata()?.len();
+    let mut boxes = Vec::new();
+    let mut offset = 0;
+    while offset + 8 <= len {
+        file.seek(SeekFrom::Start(offset))?;
+        let mut header = [0u8; 8];
+        file.read_exact(&mut header)?;
+        let size = match u32::from_be_bytes([header[0], header[1], header[2], header[3]]) {
+            0 => len - offset,
+            1 => {
+                let mut large = [0u8; 8];
+                file.read_exact(&mut large)?;
+                u64::from_be_bytes(large)
+            }
+            size => u64::from(size),
+        };
+        boxes.push(String::from_utf8_lossy(&header[4..]).into_owned());
+        if size < 8 {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!("box {boxes:?} at {offset} has size {size}"),
+            ));
+        }
+        offset += size;
+    }
+    Ok(boxes)
+}
+
 pub fn check_presentation(
     case: &mut Case,
     config: &ProjectConfiguration,
@@ -916,12 +1036,14 @@ impl Player {
         let rendered = if let Some((clip, time, kind, progress)) = outgoing {
             let outgoing_frames = self.fetch(clip, time, seek).await?;
             let screen_size = self.constants.options.screen_size;
+            let camera_size = self.constants.options.camera_size;
             let outgoing_zoom = self.outgoing_zooms.entry(clip).or_insert_with(|| {
                 cap_rendering::ZoomTransformTimeline::from_project_for_outgoing_clip(
                     &self.config,
                     &self.segments[clip as usize].cursor,
                     self.duration,
                     screen_size,
+                    camera_size,
                     clip,
                 )
             });
@@ -1167,6 +1289,7 @@ pub async fn realtime_playback(
         music: cap_editor::MusicTracks::new(),
         audio_output: Arc::new(audio_output),
         telemetry: Some(telemetry),
+        preview_speed: Default::default(),
     };
     let started = std::time::Instant::now();
     let handle = playback

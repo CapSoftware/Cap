@@ -2,7 +2,6 @@
 resolver = "2"
 members = [
     "apps/cli",
-    "apps/desktop/src-tauri",
     "crates/*",
     "crates/workspace-hack",
 ]
@@ -12,8 +11,10 @@ anyhow = { version = "1.0.86" }
 # This includes a currently-unreleased fix that ensures the audio stream is actually
 # stopped and released on drop on macOS, plus zeroing of WASAPI capture
 # packets flagged AUDCLNT_BUFFERFLAGS_SILENT (loopback of an idle endpoint
-# otherwise surfaces unspecified buffer contents as audio).
-cpal = { git = "https://github.com/CapSoftware/cpal", rev = "6013cb5f8bd3" }
+# otherwise surfaces unspecified buffer contents as audio), and ALSA taking the
+# nearest buffer size a sound card accepts instead of failing on an exact one,
+# and reading the timestamp clock when a device reports a zero timestamp.
+cpal = { git = "https://github.com/CapSoftware/cpal", rev = "a8c4b41d719b" }
 ffmpeg = { package = "ffmpeg-next", git = "https://github.com/CapSoftware/rust-ffmpeg", rev = "49db1fede112" }
 tokio = { version = "1.39.3", features = [
     "macros",
@@ -24,7 +25,6 @@ tokio = { version = "1.39.3", features = [
     "rt-multi-thread",
     "time",
 ] }
-tauri = { version = "2.5.0", features = ["specta"] }
 specta = { version = "=2.0.0-rc.20", features = [
     "derive",
     "serde_json",
@@ -121,6 +121,13 @@ opt-level = 1
 [profile.dev.package.cap-verify]
 opt-level = 3
 
+# The real-capture stimulus paints a full-screen picture every frame. At
+# opt-level 0 a slow runner VM took 56 ms (median) of its 50 ms frame period,
+# so it fell behind and the oracle failed whole cases as `environment` (run
+# 47459038594); opt-level 3 halves its CPU time.
+[profile.dev.package.cap-verify-stimulus]
+opt-level = 3
+
 # Engine verification suite in CI (.github/workflows/engine-verify.yml).
 # Dependencies come from the Rust cache, so optimising them costs nothing on
 # a warm run and speeds up the cases; workspace crates rebuild on every run
@@ -139,6 +146,9 @@ opt-level = 1
 opt-level = 1
 
 [profile.ci-verify.package.cap-verify]
+opt-level = 3
+
+[profile.ci-verify.package.cap-verify-stimulus]
 opt-level = 3
 
 # Optimize for smaller binary size
@@ -163,15 +173,6 @@ cidre = { git = "https://github.com/CapSoftware/cidre", rev = "bf84b67079a8" }
 # https://github.com/gfx-rs/wgpu/pull/7550
 # wgpu = { git = "https://github.com/gfx-rs/wgpu", rev = "cd41a6e32a6239b65d1cecbeccde6a43a100914a" }
 wgpu-hal = { path = "vendor/wgpu-hal" }
-tao = { path = "vendor/tao" }
 
 # https://github.com/CapSoftware/reqwest/commit/9b5ecbd5210a9510fde766015cabb724c1e70d2e
 reqwest = { git = "https://github.com/CapSoftware/reqwest", rev = "9b5ecbd5210a9510fde766015cabb724c1e70d2e" }
-
-# tauri-nspanel v2 @ 18ffb9a with ownership fixes: `to_panel()` no longer steals
-# tao's NSWindow retain (every repeat call was an over-release), converting the
-# same window twice is a no-op, the store forgets destroyed windows, and the
-# broken `dealloc` override (NSObject dealloc + jump through a garbage pointer)
-# is gone. See vendor/tauri-nspanel/CAP-CHANGES.md.
-[patch."https://github.com/ahkohd/tauri-nspanel"]
-tauri-nspanel = { path = "vendor/tauri-nspanel" }

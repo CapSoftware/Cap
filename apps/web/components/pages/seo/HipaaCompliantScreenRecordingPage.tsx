@@ -87,91 +87,11 @@ export const hipaaCompliantScreenRecordingContent: SeoPageContent = {
 		],
 	},
 
-	comparisonTable: {
-		title: "Cap vs Other Tools for HIPAA Screen Recording",
-		headers: ["Feature", "Cap", "Loom", "Zoom", "Camtasia"],
-		rows: [
-			[
-				"HIPAA compliant",
-				{ text: "Yes, signed BAA", status: "positive" },
-				{ text: "Enterprise only", status: "warning" },
-				{ text: "BAA available", status: "warning" },
-				{ text: "N/A", status: "neutral" },
-			],
-			[
-				"Self-hosted storage",
-				{ text: "Yes — any S3", status: "positive" },
-				{ text: "No", status: "negative" },
-				{ text: "No", status: "negative" },
-				{ text: "No", status: "negative" },
-			],
-			[
-				"Open-source code",
-				{ text: "Yes — AGPLv3 and MIT crates", status: "positive" },
-				{ text: "No", status: "negative" },
-				{ text: "No", status: "negative" },
-				{ text: "No", status: "negative" },
-			],
-			[
-				"AWS S3 HIPAA support",
-				{ text: "Yes — via your BAA", status: "positive" },
-				{ text: "N/A", status: "neutral" },
-				{ text: "BAA available", status: "warning" },
-				{ text: "N/A", status: "neutral" },
-			],
-			[
-				"PHI off third-party servers",
-				{ text: "Yes — with self-hosting", status: "positive" },
-				{ text: "No", status: "negative" },
-				{ text: "No", status: "negative" },
-				{ text: "Local only", status: "warning" },
-			],
-			[
-				"AI captions optional",
-				{ text: "Yes — can disable", status: "positive" },
-				{ text: "Always on (paid)", status: "warning" },
-				{ text: "Always on", status: "warning" },
-				{ text: "Optional", status: "positive" },
-			],
-			[
-				"Password-protected links",
-				{ text: "Yes", status: "positive" },
-				{ text: "Paid only", status: "warning" },
-				{ text: "Yes", status: "positive" },
-				{ text: "No", status: "negative" },
-			],
-			[
-				"Fully self-hostable platform",
-				{ text: "Yes", status: "positive" },
-				{ text: "No", status: "negative" },
-				{ text: "No", status: "negative" },
-				{ text: "No", status: "negative" },
-			],
-			[
-				"Free for personal use",
-				{ text: "Yes — Studio Mode", status: "positive" },
-				{ text: "Limited", status: "warning" },
-				{ text: "Limited", status: "warning" },
-				{ text: "$299.99 one-time", status: "negative" },
-			],
-		],
-	},
-
 	comparisonTitle: "HIPAA-Compliant Recording Out of the Box",
 	comparisonDescription:
 		"Cap is HIPAA compliant with signed BAAs, and self-hosted storage gives healthcare teams even more control over where PHI lives",
 
 	comparison: [
-		{
-			title: "Cap vs Loom for Healthcare",
-			description:
-				"Loom stores all recordings on Loom's servers with no option to self-host. For healthcare organizations handling PHI, this creates significant HIPAA risk. Cap with self-hosted storage keeps all recording data on infrastructure you control. <a href='/loom-alternative'>See the full Cap vs Loom comparison</a>.",
-		},
-		{
-			title: "Cap vs Zoom for Recording",
-			description:
-				"Zoom offers HIPAA BAAs for video conferencing but stores cloud recordings on Zoom's infrastructure. Cap records asynchronously to your own S3 bucket — no third-party cloud storage required. Better suited for recorded training content, EHR walkthroughs, and async clinical communications.",
-		},
 		{
 			title: "Cap for Medical Education Content",
 			description:
@@ -221,6 +141,21 @@ export const hipaaCompliantScreenRecordingContent: SeoPageContent = {
 		},
 	],
 
+	guideSection: {
+		title:
+			"How to record HIPAA-compliant training videos that show patient data",
+		paragraphs: [
+			"When a training video shows screens with patient data, these steps keep only the software you are teaching in frame, blur or black out patient details before you share, and let you choose who can watch. Add the signed BAA and set up your storage first, as covered in the setup steps further down this page.",
+			"Password protected links come with <a href='/pricing#pro'>Cap Pro</a>, which is priced per user, with seats assigned to members of your Cap organization.",
+		],
+		steps: [
+			"Record in Studio Mode. It saves the recording to your computer and opens the editor when you stop, so you can edit it before you share it.",
+			"Pick a single window or a selected area to record instead of the whole display, so only the software you are teaching is in frame.",
+			"In the editor, add a Mask track to blur or black out patient names, medical record numbers and any other private areas of the screen.",
+			"Choose Create shareable link, then set the recording to private for signed-in viewers with access, or protect it with a password. Once the recording is private, you can invite specific viewers by email. Inviting viewers does not make a public recording private, so change the setting first.",
+		],
+	},
+
 	migrationGuide: {
 		title: "How to Set Up HIPAA-Compliant Screen Recording with Cap",
 		steps: [
@@ -249,6 +184,11 @@ export const hipaaCompliantScreenRecordingContent: SeoPageContent = {
 				"Directly from the Cap dashboard. Go to your organization's settings, open the Signed BAA card, enter your legal entity details, and sign. Your countersigned PDF is emailed to you instantly. The BAA is available to every organization on the Cap Pro plan, with no enterprise tier or sales process required.",
 		},
 		{
+			question: "How do I record training videos that show patient data?",
+			answer:
+				"Record a single window or a selected area in Studio Mode, which saves the recording to your computer and opens the editor when you stop. In the editor, add a Mask track to blur or black out patient details. Then create a shareable link that is private to signed-in viewers with access or password protected. To share with specific people, make the recording private first, then invite them by email.",
+		},
+		{
 			question: "Does Cap store recordings on its own servers?",
 			answer:
 				"By default, Cap uploads recordings to Cap's cloud storage, which is HIPAA compliant and covered by BAAs with every infrastructure vendor. Cap also fully supports custom S3-compatible storage — connect your own AWS S3, Cloudflare R2, or private MinIO instance and all recordings go directly to your bucket. With self-hosted storage enabled, no recording data touches Cap's infrastructure.",
@@ -257,7 +197,7 @@ export const hipaaCompliantScreenRecordingContent: SeoPageContent = {
 			question:
 				"Is Cap open source and auditable for HIPAA vendor assessments?",
 			answer:
-				"Yes. Cap is open source on GitHub, with most code under AGPLv3 and specified Rust crates under MIT. Your security and compliance teams can audit the complete source code to verify data handling behavior, network calls, and storage logic. This transparency simplifies HIPAA vendor security reviews compared to closed-source recording tools.",
+				"Yes. Cap is open source on GitHub, with most code under AGPLv3 and specified Rust crates under MIT. Your security and compliance teams can audit the complete source code to verify data handling behavior, network calls, and storage logic.",
 		},
 		{
 			question: "Can I disable AI transcription in Cap for HIPAA compliance?",
@@ -283,22 +223,17 @@ export const hipaaCompliantScreenRecordingContent: SeoPageContent = {
 		{
 			question: "What screen recording tools are HIPAA-compliant?",
 			answer:
-				"Cap is HIPAA compliant, with signed BAAs available and a fully auditable open-source codebase. Tools that only offer cloud storage on the vendor's servers, like standard Loom, restrict HIPAA support to enterprise plans and require additional vendor review. Local-only recorders like Camtasia avoid cloud storage entirely but lack Cap's async sharing capabilities. Cap also supports self-hosted S3 storage for teams that want recordings to stay entirely within their own infrastructure.",
+				"Cap is HIPAA compliant, with signed BAAs available and a fully auditable open-source codebase. Cap also supports self-hosted S3 storage for teams that want recordings to stay entirely within their own infrastructure.",
 		},
 	],
 
-	video: {
-		iframe: {
-			src: "https://www.rend.so/embed/10512af0-b922-4efa-8974-f8f14fc1886a?accent=3e63dd",
-			title:
-				"Cap HIPAA-compliant screen recording demo showing self-hosted storage configuration and secure sharing",
-		},
-	},
+	video: {},
 
 	cta: {
 		title: "Start HIPAA-Compliant Screen Recording with Cap",
 		buttonText: "Download Cap Free",
 		secondaryButtonText: "View Self-Hosting Docs",
+		secondaryButtonHref: "/docs/self-hosting",
 	},
 };
 

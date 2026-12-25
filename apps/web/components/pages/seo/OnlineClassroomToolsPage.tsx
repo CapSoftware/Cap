@@ -107,7 +107,7 @@ export const onlineClassroomToolsContent: SeoPageContent = {
 		{
 			question: "How many recordings can I store?",
 			answer:
-				"Cap's free plan includes generous storage for individual educators. For departmental or institution-wide implementation, our paid plans offer expanded storage options, and you can connect your own S3 storage for unlimited self-managed content retention and complete data ownership.",
+				"Cap's free plan includes generous storage for individual educators. For departmental or institution-wide implementation, our paid plans offer expanded storage options, and you can connect your own S3 storage for unlimited self-managed content retention and complete data ownership. Team workspaces come with every Cap plan, including Free, and <a href='/pricing#pro'>Cap Pro</a> is priced per user, with seats assigned to members of your Cap organization.",
 		},
 		{
 			question: "Is Cap suitable for K-12 vs. university-level teaching?",
@@ -190,12 +190,7 @@ export const onlineClassroomToolsContent: SeoPageContent = {
 		],
 	},
 
-	video: {
-		iframe: {
-			src: "https://www.rend.so/embed/10512af0-b922-4efa-8974-f8f14fc1886a?accent=3e63dd",
-			title: "Cap screen recording demo",
-		},
-	},
+	video: {},
 
 	cta: {
 		title: "Ready to Transform Your Online Teaching Experience?",

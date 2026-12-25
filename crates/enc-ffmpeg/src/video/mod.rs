@@ -3,12 +3,21 @@ use ffmpeg::frame;
 pub mod colour;
 pub mod h264;
 pub mod h264_packet;
+pub mod hardware_crash;
 pub mod hevc;
+pub mod isolated_self_test;
 mod packed_yuv;
 pub mod prores;
+#[cfg(windows)]
+pub mod retired_encoder;
 mod rgb_to_yuv;
+pub mod standin;
 #[cfg(target_os = "linux")]
-pub(crate) mod vaapi;
+pub mod vaapi;
+#[cfg(target_os = "linux")]
+pub use vaapi::decode_render_nodes as vaapi_decode_render_nodes;
+#[cfg(target_os = "linux")]
+pub use vaapi::render_nodes as vaapi_render_nodes;
 #[cfg(target_os = "macos")]
 pub mod videotoolbox_hw;
 

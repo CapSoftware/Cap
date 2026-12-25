@@ -1,3 +1,4 @@
+import { developerVideoTakenDownSql } from "@cap/database/developer-video-takedown";
 import * as Db from "@cap/database/schema";
 import {
 	type Folder,
@@ -7,16 +8,42 @@ import {
 	type User,
 	type Video,
 } from "@cap/web-domain";
-import { and, desc, eq, isNull, lt, or, sql } from "drizzle-orm";
+import { and, desc, eq, gt, isNull, lt, or, sql } from "drizzle-orm";
 import { Effect } from "effect";
 import { Database } from "./Database.ts";
 
 type OrganizationRole = "owner" | "admin" | "member";
 
+const developerVideoColumns = {
+	id: Db.developerVideos.id,
+	appId: Db.developerVideos.appId,
+	externalUserId: Db.developerVideos.externalUserId,
+	name: Db.developerVideos.name,
+	status: Db.developerVideos.status,
+	errorReason: Db.developerVideos.errorReason,
+	playbackId: Db.developerVideos.playbackId,
+	duration: Db.developerVideos.duration,
+	width: Db.developerVideos.width,
+	height: Db.developerVideos.height,
+	fps: Db.developerVideos.fps,
+	maxResolutionTier: Db.developerVideos.maxResolutionTier,
+	renditions: Db.developerVideos.renditions,
+	transcriptionStatus: Db.developerVideos.transcriptionStatus,
+	processing: Db.developerVideos.processing,
+	takenDown: developerVideoTakenDownSql(),
+	test: Db.developerVideos.test,
+	createdAt: Db.developerVideos.createdAt,
+	updatedAt: Db.developerVideos.updatedAt,
+};
+
 const normalizedRole = (role: string): OrganizationRole => {
 	const value = role.toLowerCase();
 	return value === "owner" || value === "admin" ? value : "member";
 };
+
+// Older space memberships store the role capitalised.
+const normalizedSpaceRole = (role: string): "admin" | "member" =>
+	role.toLowerCase() === "admin" ? "admin" : "member";
 
 export class AgentManagement extends Effect.Service<AgentManagement>()(
 	"AgentManagement",
@@ -108,6 +135,10 @@ export class AgentManagement extends Effect.Service<AgentManagement>()(
 					);
 					if (!row) return yield* new Policy.PolicyDeniedError();
 					const organizationRole = normalizedRole(row.organizationRole);
+					const memberRole =
+						row.memberRole === null
+							? null
+							: normalizedSpaceRole(row.memberRole);
 					const canView =
 						row.privacy === "Public" ||
 						row.createdById === userId ||
@@ -116,10 +147,11 @@ export class AgentManagement extends Effect.Service<AgentManagement>()(
 					if (!canView) return yield* new Policy.PolicyDeniedError();
 					return {
 						...row,
+						memberRole,
 						organizationRole,
 						canManage:
 							row.createdById === userId ||
-							row.memberRole === "admin" ||
+							memberRole === "admin" ||
 							organizationRole !== "member",
 					};
 				},
@@ -321,7 +353,7 @@ export class AgentManagement extends Effect.Service<AgentManagement>()(
 					organizationId: Organisation.OrganisationId,
 				) {
 					const membership = yield* getMembership(userId, organizationId);
-					return yield* database.use((db) =>
+					const rows = yield* database.use((db) =>
 						db
 							.select({
 								id: Db.spaces.id,
@@ -376,6 +408,10 @@ export class AgentManagement extends Effect.Service<AgentManagement>()(
 							)
 							.orderBy(Db.spaces.name, Db.spaces.id),
 					);
+					return rows.map((row) => ({
+						...row,
+						role: row.role === null ? null : normalizedSpaceRole(row.role),
+					}));
 				}),
 
 				listSpaceMembers: Effect.fn("AgentManagement.listSpaceMembers")(
@@ -384,7 +420,7 @@ export class AgentManagement extends Effect.Service<AgentManagement>()(
 						spaceId: Space.SpaceIdOrOrganisationId,
 					) {
 						yield* getSpaceAccess(userId, spaceId);
-						return yield* database.use((db) =>
+						const rows = yield* database.use((db) =>
 							db
 								.select({
 									id: Db.spaceMembers.id,
@@ -400,6 +436,10 @@ export class AgentManagement extends Effect.Service<AgentManagement>()(
 								.where(eq(Db.spaceMembers.spaceId, spaceId))
 								.orderBy(Db.users.email, Db.spaceMembers.id),
 						);
+						return rows.map((row) => ({
+							...row,
+							role: normalizedSpaceRole(row.role),
+						}));
 					},
 				),
 
@@ -586,6 +626,7 @@ export class AgentManagement extends Effect.Service<AgentManagement>()(
 									.select({
 										id: Db.developerApiKeys.id,
 										keyType: Db.developerApiKeys.keyType,
+										mode: Db.developerApiKeys.mode,
 										keyPrefix: Db.developerApiKeys.keyPrefix,
 										lastUsedAt: Db.developerApiKeys.lastUsedAt,
 										revokedAt: Db.developerApiKeys.revokedAt,
@@ -615,6 +656,10 @@ export class AgentManagement extends Effect.Service<AgentManagement>()(
 											Db.developerCreditAccounts.autoTopUpThresholdMicroCredits,
 										autoTopUpAmountCents:
 											Db.developerCreditAccounts.autoTopUpAmountCents,
+										cardSaved:
+											sql<number>`${Db.developerCreditAccounts.stripePaymentMethodId} IS NOT NULL`.mapWith(
+												Boolean,
+											),
 									})
 									.from(Db.developerCreditAccounts)
 									.where(eq(Db.developerCreditAccounts.appId, appId))
@@ -625,7 +670,15 @@ export class AgentManagement extends Effect.Service<AgentManagement>()(
 											Db.developerDailyStorageSnapshots.totalDurationMinutes,
 									})
 									.from(Db.developerDailyStorageSnapshots)
-									.where(eq(Db.developerDailyStorageSnapshots.appId, appId))
+									.where(
+										and(
+											eq(Db.developerDailyStorageSnapshots.appId, appId),
+											gt(
+												Db.developerDailyStorageSnapshots.totalDurationMinutes,
+												0,
+											),
+										),
+									)
 									.orderBy(desc(Db.developerDailyStorageSnapshots.snapshotDate))
 									.limit(1),
 							]),
@@ -640,6 +693,31 @@ export class AgentManagement extends Effect.Service<AgentManagement>()(
 					};
 				}),
 
+				getDeveloperVideo: Effect.fn("AgentManagement.getDeveloperVideo")(
+					function* (userId: User.UserId, appId: string, videoId: string) {
+						const [video] = yield* database.use((db) =>
+							db
+								.select(developerVideoColumns)
+								.from(Db.developerVideos)
+								.innerJoin(
+									Db.developerApps,
+									eq(Db.developerVideos.appId, Db.developerApps.id),
+								)
+								.where(
+									and(
+										eq(Db.developerVideos.id, videoId),
+										eq(Db.developerVideos.appId, appId),
+										eq(Db.developerApps.ownerId, userId),
+										isNull(Db.developerApps.deletedAt),
+										isNull(Db.developerVideos.deletedAt),
+									),
+								)
+								.limit(1),
+						);
+						return video ?? null;
+					},
+				),
+
 				listDeveloperVideos: Effect.fn("AgentManagement.listDeveloperVideos")(
 					function* (
 						userId: User.UserId,
@@ -650,19 +728,7 @@ export class AgentManagement extends Effect.Service<AgentManagement>()(
 					) {
 						return yield* database.use((db) =>
 							db
-								.select({
-									id: Db.developerVideos.id,
-									appId: Db.developerVideos.appId,
-									externalUserId: Db.developerVideos.externalUserId,
-									name: Db.developerVideos.name,
-									duration: Db.developerVideos.duration,
-									width: Db.developerVideos.width,
-									height: Db.developerVideos.height,
-									fps: Db.developerVideos.fps,
-									transcriptionStatus: Db.developerVideos.transcriptionStatus,
-									createdAt: Db.developerVideos.createdAt,
-									updatedAt: Db.developerVideos.updatedAt,
-								})
+								.select(developerVideoColumns)
 								.from(Db.developerVideos)
 								.innerJoin(
 									Db.developerApps,
@@ -675,7 +741,10 @@ export class AgentManagement extends Effect.Service<AgentManagement>()(
 										isNull(Db.developerApps.deletedAt),
 										isNull(Db.developerVideos.deletedAt),
 										externalUserId
-											? eq(Db.developerVideos.externalUserId, externalUserId)
+											? and(
+													eq(Db.developerVideos.externalUserId, externalUserId),
+													sql`CAST(${Db.developerVideos.externalUserId} AS BINARY) = CAST(${externalUserId} AS BINARY)`,
+												)
 											: undefined,
 										cursor
 											? or(

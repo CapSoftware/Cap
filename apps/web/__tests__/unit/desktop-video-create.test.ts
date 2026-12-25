@@ -15,6 +15,9 @@ const deletion = vi.hoisted(() => ({
 const defaultSharing = vi.hoisted(() => ({
 	getNewVideoPublic: vi.fn(),
 }));
+const freePlan = vi.hoisted(() => ({
+	getFreePlanRecordingLimit: vi.fn(),
+}));
 
 const schema = {
 	organizations: { table: "organizations" },
@@ -46,6 +49,22 @@ vi.mock("@cap/database", () => ({
 	db: () => mockDb,
 }));
 vi.mock("@cap/database/video-sharing-default", () => defaultSharing);
+vi.mock("@/lib/free-plan-duration", () => freePlan);
+// The row lock and re-checks are covered against MySQL in
+// organization-pointer-database.test.ts; here only the inserts are observed.
+vi.mock("@cap/database/organization-pointer", async (importOriginal) => {
+	const original =
+		await importOriginal<typeof import("@cap/database/organization-pointer")>();
+	return {
+		...original,
+		ensurePersonalOrganization: vi.fn(
+			async (database: typeof mockDb, userId: string) =>
+				database.transaction((tx: never) =>
+					original.insertPersonalOrganization(tx, userId as never),
+				),
+		),
+	};
+});
 
 vi.mock("@cap/database/auth/session", () => ({
 	getCurrentUser: vi.fn(),
@@ -92,6 +111,7 @@ vi.mock("@cap/web-backend", async () => {
 		Storage: {
 			getOrganizationWritableAccess: vi.fn(),
 			getS3WritableAccessForUser: vi.fn(),
+			getWritableAccessForUser: vi.fn(),
 		},
 	};
 });
@@ -134,9 +154,14 @@ vi.mock("@/lib/live-transcribe", () => ({
 	maybeStartLiveTranscription: vi.fn(async () => "skipped"),
 }));
 
+vi.mock("@/lib/desktop-share-url", () => ({
+	getDesktopShareUrl: vi.fn(async () => undefined),
+}));
+
 vi.mock("drizzle-orm", () => ({
 	and: vi.fn((...args: unknown[]) => args),
 	eq: vi.fn((field: unknown, value: unknown) => ({ field, value })),
+	inArray: vi.fn((field: unknown, values: unknown) => ({ field, values })),
 	count: vi.fn(() => "count()"),
 	lte: vi.fn(() => "lte()"),
 }));
@@ -148,6 +173,7 @@ const { invalidateGoogleDriveStorageQuotaCache } = await import(
 );
 const { maybeStartLiveTranscription } = await import("@/lib/live-transcribe");
 const { trackServerEvent } = await import("@/lib/server-analytics");
+const { getDesktopShareUrl } = await import("@/lib/desktop-share-url");
 
 function resetMockDb() {
 	for (const key of Object.keys(mockDb)) {
@@ -229,13 +255,15 @@ function stubStorage() {
 		Storage.getOrganizationWritableAccess as ReturnType<typeof vi.fn>;
 	const getS3WritableAccessForUser =
 		Storage.getS3WritableAccessForUser as ReturnType<typeof vi.fn>;
+	const getWritableAccessForUser =
+		Storage.getWritableAccessForUser as ReturnType<typeof vi.fn>;
 	getOrganizationWritableAccess.mockReturnValue(Effect.succeed(Option.none()));
-	getS3WritableAccessForUser.mockReturnValue(
-		Effect.succeed({
-			bucketId: Option.some("bucket-1"),
-			storageIntegrationId: Option.none(),
-		}),
-	);
+	const writable = Effect.succeed({
+		bucketId: Option.some("bucket-1"),
+		storageIntegrationId: Option.none(),
+	});
+	getS3WritableAccessForUser.mockReturnValue(writable);
+	getWritableAccessForUser.mockReturnValue(writable);
 }
 
 describe("GET /new-id", () => {
@@ -523,6 +551,7 @@ describe("GET /create", () => {
 		resetMockDb();
 		stubStorage();
 		defaultSharing.getNewVideoPublic.mockResolvedValue(true);
+		freePlan.getFreePlanRecordingLimit.mockResolvedValue(null);
 		const mod = await import("@/app/api/desktop/[...route]/video");
 		app = mod.app;
 	});
@@ -573,6 +602,75 @@ describe("GET /create", () => {
 
 		const body = await response.json();
 		expect(body.id).toBeTruthy();
+	});
+
+	const memberOfOrg = () => {
+		mockGetCurrentUser.mockResolvedValue({
+			id: "user-1",
+			email: "someone@cap.test",
+			defaultOrgId: "org-1",
+			activeOrganizationId: "org-1",
+		});
+		mockDb.where
+			.mockResolvedValueOnce([
+				{ id: "org-1", name: "Acme", createdAt: new Date() },
+			])
+			.mockResolvedValueOnce([])
+			.mockResolvedValueOnce([{ count: 5 }]);
+	};
+
+	it("returns the recording limit for a free plan recording", async () => {
+		freePlan.getFreePlanRecordingLimit.mockResolvedValue(300);
+		memberOfOrg();
+
+		const response = await app.request(
+			"https://cap.test/create?recordingMode=desktopMP4",
+		);
+
+		expect(response.status).toBe(200);
+		expect((await response.json()).recording_limit_secs).toBe(300);
+		expect(freePlan.getFreePlanRecordingLimit).toHaveBeenCalledWith(
+			"user-1",
+			"org-1",
+		);
+	});
+
+	it.each([
+		["no recording mode", ""],
+		["the HLS recording mode", "?recordingMode=hls"],
+	])("refuses a free plan legacy recording with %s", async (_, query) => {
+		freePlan.getFreePlanRecordingLimit.mockResolvedValue(300);
+		memberOfOrg();
+
+		const response = await app.request(`https://cap.test/create${query}`);
+
+		expect(response.status).toBe(403);
+		expect(await response.json()).toEqual({ error: "upgrade_required" });
+		expect(insertedValues(schema.videos)).toBeUndefined();
+	});
+
+	it("never gives a screenshot a legacy recording source", async () => {
+		freePlan.getFreePlanRecordingLimit.mockResolvedValue(300);
+		memberOfOrg();
+
+		const response = await app.request(
+			"https://cap.test/create?isScreenshot=true&recordingMode=hls",
+		);
+
+		expect(response.status).toBe(200);
+		expect(insertedValues(schema.videos)).toMatchObject({
+			isScreenshot: true,
+			source: { type: "desktopMP4" },
+		});
+	});
+
+	it("keeps legacy recordings for accounts the limit does not apply to", async () => {
+		memberOfOrg();
+
+		const response = await app.request("https://cap.test/create");
+
+		expect(response.status).toBe(200);
+		expect((await response.json()).recording_limit_secs).toBeUndefined();
 	});
 
 	it("does not provision when the user already belongs to an org", async () => {
@@ -714,6 +812,24 @@ describe("GET /create", () => {
 		});
 	});
 
+	it("does not create a cap again when the desktop asks for the one it made earlier", async () => {
+		mockGetCurrentUser.mockResolvedValue({
+			id: "user-1",
+			email: "someone@cap.test",
+			defaultOrgId: "org-1",
+			activeOrganizationId: "org-1",
+		});
+		mockDb.where.mockResolvedValueOnce([]);
+
+		const response = await app.request(
+			"https://cap.test/create?recordingMode=desktopMP4&videoId=abcdefghjkmnpqr&createWithId=true&requireExisting=true",
+		);
+
+		expect(response.status).toBe(404);
+		expect(await response.json()).toEqual({ error: "Video not found" });
+		expect(insertedValues(schema.videos)).toBeUndefined();
+	});
+
 	it("honours an explicit orgId the user belongs to", async () => {
 		mockGetCurrentUser.mockResolvedValue({
 			id: "user-1",
@@ -739,6 +855,68 @@ describe("GET /create", () => {
 			orgId: "org-2",
 			ownerId: "user-1",
 		});
+	});
+
+	it("returns the share link for the new video's organization", async () => {
+		mockGetCurrentUser.mockResolvedValue({
+			id: "user-1",
+			email: "someone@cap.test",
+			defaultOrgId: "org-1",
+			activeOrganizationId: "org-1",
+		});
+		mockDb.where
+			.mockResolvedValueOnce([
+				{ id: "org-1", name: "Acme", createdAt: new Date() },
+			])
+			.mockResolvedValueOnce([
+				{ id: "org-2", name: "Team", createdAt: new Date() },
+			])
+			.mockResolvedValueOnce([{ count: 5 }]);
+		vi.mocked(getDesktopShareUrl).mockResolvedValueOnce(
+			"https://videos.team.test/s/new-video",
+		);
+
+		const response = await app.request("https://cap.test/create?orgId=org-2");
+
+		expect(response.status).toBe(200);
+		const body = await response.json();
+		expect(getDesktopShareUrl).toHaveBeenCalledWith("org-2", body.id);
+		expect(body).toMatchObject({
+			share_url: "https://videos.team.test/s/new-video",
+		});
+	});
+
+	it("returns the share link for an existing video's organization", async () => {
+		mockGetCurrentUser.mockResolvedValue({
+			id: "user-1",
+			email: "someone@cap.test",
+			defaultOrgId: "org-1",
+			activeOrganizationId: "org-1",
+		});
+		mockDb.where.mockResolvedValueOnce([
+			{
+				id: "0123456789abcde",
+				ownerId: "user-1",
+				orgId: "org-3",
+				isScreenshot: false,
+				source: { type: "desktopMP4" },
+			},
+		]);
+		vi.mocked(getDesktopShareUrl).mockResolvedValueOnce(
+			"https://videos.team.test/s/0123456789abcde",
+		);
+
+		const response = await app.request(
+			"https://cap.test/create?videoId=0123456789abcde&orgId=org-1",
+		);
+
+		expect(response.status).toBe(200);
+		expect(getDesktopShareUrl).toHaveBeenCalledWith("org-3", "0123456789abcde");
+		expect(await response.json()).toMatchObject({
+			id: "0123456789abcde",
+			share_url: "https://videos.team.test/s/0123456789abcde",
+		});
+		expect(mockDb.transaction).not.toHaveBeenCalled();
 	});
 
 	it("creates a missing video with an explicitly reserved ID", async () => {
@@ -810,6 +988,199 @@ describe("GET /create", () => {
 		});
 	});
 
+	it.each<{
+		label: string;
+		headers: Record<string, string>;
+		expected: Record<string, unknown>;
+	}>([
+		{
+			label: "a GPUI release",
+			headers: {
+				"X-Cap-Desktop-Version": "0.6.3",
+				"X-Cap-Desktop-Features": "gpui",
+			},
+			expected: {
+				sourceName: "Display 1",
+				desktopClient: { version: "0.6.3", gpui: true },
+			},
+		},
+		{
+			label: "an older prerelease",
+			headers: { "X-Cap-Desktop-Version": "0.5.0-beta.2" },
+			expected: {
+				sourceName: "Display 1",
+				desktopClient: { version: "0.5.0-beta.2", gpui: false },
+			},
+		},
+		{
+			label: "a malformed header",
+			headers: { "X-Cap-Desktop-Version": "<script>" },
+			expected: { sourceName: "Display 1" },
+		},
+	])(
+		"records the desktop app version for $label",
+		async ({ headers, expected }) => {
+			mockGetCurrentUser.mockResolvedValue({
+				id: "fixture-user",
+				email: "fixture@example.com",
+				defaultOrgId: "fixture-org",
+				activeOrganizationId: "fixture-org",
+			});
+			mockDb.where
+				.mockResolvedValueOnce([
+					{
+						id: "fixture-org",
+						name: "Fixture organization",
+						createdAt: new Date("2026-01-01T00:00:00.000Z"),
+					},
+				])
+				.mockResolvedValueOnce([]);
+			const fixture = recordingTransactionFixture(false);
+
+			const response = await app.request(
+				"https://cap.test/create?recordingMode=desktopMP4&name=Display%201",
+				{ headers },
+			);
+
+			expect(response.status).toBe(200);
+			const body = await response.json();
+			expect(fixture.committed.videos.get(body.id)?.metadata).toEqual(expected);
+		},
+	);
+
+	const APP_FEATURES = "googleDriveUpload,gpui";
+
+	it.each<{
+		label: string;
+		headers: Record<string, string>;
+		limit: "free" | "pro" | "error";
+		stamped: boolean;
+	}>([
+		{
+			label: "the 0.6.4 app on a free plan",
+			headers: {
+				"X-Cap-Desktop-Version": "0.6.4",
+				"X-Cap-Desktop-Features": APP_FEATURES,
+			},
+			limit: "free",
+			stamped: true,
+		},
+		{
+			label: "the 0.6.4 app on Pro",
+			headers: {
+				"X-Cap-Desktop-Version": "0.6.4",
+				"X-Cap-Desktop-Features": APP_FEATURES,
+			},
+			limit: "pro",
+			stamped: true,
+		},
+		{
+			label: "the 0.6.4 app when its limit could not be read",
+			headers: {
+				"X-Cap-Desktop-Version": "0.6.4",
+				"X-Cap-Desktop-Features": APP_FEATURES,
+			},
+			limit: "error",
+			stamped: false,
+		},
+		{
+			label: "the 0.6.3 app",
+			headers: {
+				"X-Cap-Desktop-Version": "0.6.3",
+				"X-Cap-Desktop-Features": APP_FEATURES,
+			},
+			limit: "free",
+			stamped: false,
+		},
+		{
+			label: "a 0.6.4 nightly",
+			headers: {
+				"X-Cap-Desktop-Version": "0.6.4-nightly.202612060300",
+				"X-Cap-Desktop-Features": APP_FEATURES,
+			},
+			limit: "free",
+			stamped: false,
+		},
+		{
+			label: "a 0.6.4 client without the app feature",
+			headers: { "X-Cap-Desktop-Version": "0.6.4" },
+			limit: "free",
+			stamped: false,
+		},
+	])(
+		"stamps whether $label stops at the free limit",
+		async ({ headers, limit, stamped }) => {
+			if (limit === "free")
+				freePlan.getFreePlanRecordingLimit.mockResolvedValue(300);
+			if (limit === "error")
+				freePlan.getFreePlanRecordingLimit.mockRejectedValue(
+					new Error("Injected limit lookup failure"),
+				);
+			mockGetCurrentUser.mockResolvedValue({
+				id: "fixture-user",
+				email: "fixture@example.com",
+				defaultOrgId: "fixture-org",
+				activeOrganizationId: "fixture-org",
+			});
+			mockDb.where
+				.mockResolvedValueOnce([
+					{
+						id: "fixture-org",
+						name: "Fixture organization",
+						createdAt: new Date("2026-01-01T00:00:00.000Z"),
+					},
+				])
+				.mockResolvedValueOnce([]);
+			const fixture = recordingTransactionFixture(false);
+
+			const response = await app.request(
+				"https://cap.test/create?recordingMode=desktopMP4",
+				{ headers },
+			);
+
+			expect(response.status).toBe(200);
+			const body = await response.json();
+			const metadata = fixture.committed.videos.get(body.id)?.metadata as
+				| { desktopClient?: unknown }
+				| undefined;
+			const desktopClient = metadata?.desktopClient;
+			expect(desktopClient).toEqual({
+				version: headers["X-Cap-Desktop-Version"],
+				gpui: headers["X-Cap-Desktop-Features"] === APP_FEATURES,
+				...(stamped ? { stopsAtFreeLimit: true } : {}),
+			});
+		},
+	);
+
+	it("stores no metadata for a request without a name or desktop version", async () => {
+		mockGetCurrentUser.mockResolvedValue({
+			id: "fixture-user",
+			email: "fixture@example.com",
+			defaultOrgId: "fixture-org",
+			activeOrganizationId: "fixture-org",
+		});
+		mockDb.where
+			.mockResolvedValueOnce([
+				{
+					id: "fixture-org",
+					name: "Fixture organization",
+					createdAt: new Date("2026-01-01T00:00:00.000Z"),
+				},
+			])
+			.mockResolvedValueOnce([]);
+		const fixture = recordingTransactionFixture(false);
+
+		const response = await app.request(
+			"https://cap.test/create?recordingMode=desktopMP4",
+		);
+
+		expect(response.status).toBe(200);
+		const body = await response.json();
+		expect(fixture.committed.videos.get(body.id)).not.toHaveProperty(
+			"metadata",
+		);
+	});
+
 	it("rolls back a recording and skips transcription when its upload insert fails", async () => {
 		mockGetCurrentUser.mockResolvedValue({
 			id: "fixture-user",
@@ -830,7 +1201,7 @@ describe("GET /create", () => {
 		vi.spyOn(console, "error").mockImplementation(() => undefined);
 
 		const response = await app.request(
-			"https://cap.test/create?recordingMode=desktopSegments",
+			"https://cap.test/create?recordingMode=desktopMP4",
 			{ headers: { "X-Cap-Desktop-Version": "0.3.68" } },
 		);
 
@@ -844,6 +1215,50 @@ describe("GET /create", () => {
 		expect(fixture.committed.videos.size).toBe(0);
 		expect(fixture.committed.uploads.size).toBe(0);
 		expect(maybeStartLiveTranscription).not.toHaveBeenCalled();
+	});
+
+	it("refuses a cross-site browser request before creating anything", async () => {
+		mockGetCurrentUser.mockResolvedValue({
+			id: "user-1",
+			email: "someone@cap.test",
+			defaultOrgId: "org-1",
+			activeOrganizationId: "org-1",
+		});
+
+		const response = await app.request(
+			"https://cap.test/create?videoId=0123456789abcde&createWithId=true",
+			{ headers: { "sec-fetch-site": "cross-site" } },
+		);
+
+		expect(response.status).toBe(403);
+		expect(mockDb.select).not.toHaveBeenCalled();
+		expect(mockDb.insert).not.toHaveBeenCalled();
+	});
+
+	it("still creates for a same-origin browser request", async () => {
+		mockGetCurrentUser.mockResolvedValue({
+			id: "user-1",
+			email: "someone@cap.test",
+			defaultOrgId: "org-1",
+			activeOrganizationId: "org-1",
+		});
+		mockDb.where
+			.mockResolvedValueOnce([])
+			.mockResolvedValueOnce([
+				{ id: "org-1", name: "Acme", createdAt: new Date() },
+			])
+			.mockResolvedValueOnce([])
+			.mockResolvedValueOnce([{ count: 5 }]);
+
+		const response = await app.request(
+			"https://cap.test/create?videoId=0123456789abcde&createWithId=true",
+			{ headers: { "sec-fetch-site": "same-origin" } },
+		);
+
+		expect(response.status).toBe(200);
+		expect(insertedValues(schema.videos)).toMatchObject({
+			id: "0123456789abcde",
+		});
 	});
 
 	it("rejects an invalid client-selected video ID", async () => {

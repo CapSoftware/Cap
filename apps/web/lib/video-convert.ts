@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { promises as fs } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { getFfmpegPath } from "@/lib/audio-extract";
+import { ffmpegChildEnv, getFfmpegPath } from "@/lib/audio-extract";
 
 export interface VideoConversionResult {
 	filePath: string;
@@ -17,6 +17,7 @@ function runFfmpeg(args: string[]): Promise<void> {
 	return new Promise((resolve, reject) => {
 		const proc = spawn(/*turbopackIgnore: true*/ ffmpeg, args, {
 			stdio: ["ignore", "ignore", "pipe"],
+			env: ffmpegChildEnv(),
 		});
 
 		let stderr = "";
@@ -55,6 +56,9 @@ function resolveResourceUrl(
 ): string {
 	const base = new URL(baseUrl);
 	const url = new URL(resource, base);
+	if (url.protocol !== "http:" && url.protocol !== "https:") {
+		throw new Error(`Unsupported media resource protocol: ${url.protocol}`);
+	}
 	// CloudFront Policy / Signature values belong to the playlist's host.
 	// An absolute or protocol-relative segment on another origin must not
 	// inherit those credentials, even when it has no query of its own.
@@ -200,6 +204,15 @@ async function materializeStreamingInput(
 	return videoUrl;
 }
 
+function inputProtocolArgs(input: string): string[] {
+	return [
+		"-protocol_whitelist",
+		/^https?:\/\//i.test(input)
+			? "http,https,tcp,tls"
+			: "file,http,https,tcp,tls,crypto",
+	];
+}
+
 async function convertRemoteVideoToMp4FileInternal(
 	videoUrl: string,
 	outputPath: string,
@@ -207,6 +220,7 @@ async function convertRemoteVideoToMp4FileInternal(
 	try {
 		await runFfmpeg([
 			"-y",
+			...inputProtocolArgs(videoUrl),
 			"-i",
 			videoUrl,
 			"-c",
@@ -218,6 +232,7 @@ async function convertRemoteVideoToMp4FileInternal(
 	} catch {
 		await runFfmpeg([
 			"-y",
+			...inputProtocolArgs(videoUrl),
 			"-i",
 			videoUrl,
 			"-c:v",

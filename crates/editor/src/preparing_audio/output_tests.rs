@@ -26,6 +26,7 @@ fn sources(duration: f64, loader: Option<ProgressiveAudio>) -> PreparingAudioSou
                 audio_segments: vec![],
                 style_segments: vec![],
                 image_segments: vec![],
+                shape_segments: Vec::new(),
                 camera3d_segments: vec![],
             }),
             clips: vec![ClipConfiguration::default()],
@@ -130,9 +131,9 @@ fn ordinary_reference<T: FromSampleBytes + cpal::FromSample<f32>>(
     let mut resampler = AudioResampler::new(policy.render_info).unwrap();
     let mut bytes = Vec::new();
     while let Some(frame) = renderer.render_frame(MIX_FRAMES, &sources.project) {
-        bytes.extend_from_slice(resampler.queue_and_process_frame(&frame));
+        bytes.extend_from_slice(resampler.queue_and_process_frame(&frame).unwrap());
     }
-    while let Some(tail) = resampler.flush_frame() {
+    while let Some(tail) = resampler.flush_frame().unwrap() {
         if tail.is_empty() {
             break;
         }

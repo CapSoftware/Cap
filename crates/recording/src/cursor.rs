@@ -16,6 +16,13 @@ use std::{
 use tokio::sync::oneshot;
 use tokio_util::sync::{CancellationToken, DropGuard};
 
+#[cfg(target_os = "linux")]
+mod keyboard_privacy;
+#[cfg(target_os = "linux")]
+pub use keyboard_privacy::{HiddenKeyboardInput, hide_keyboard_input};
+#[cfg(target_os = "linux")]
+pub mod wayland;
+
 #[derive(Clone)]
 pub struct Cursor {
     pub file_name: String,
@@ -50,9 +57,127 @@ pub struct IncrementalCaptureOutputs {
 
 pub struct CursorCaptureTarget {
     pub crop_bounds: CursorCropBounds,
+    pub limit_to_target: bool,
     pub display: scap_targets::Display,
-    #[cfg(target_os = "linux")]
     pub window: Option<scap_targets::WindowId>,
+    /// The size of the frames the screen capture writes. A window-only
+    /// capture keeps it when the window is resized, so the cursor is placed
+    /// against it rather than against the window alone.
+    pub frame_size: Option<(u32, u32)>,
+}
+
+#[derive(Default)]
+struct CursorBoundary {
+    outside: bool,
+    pressed: Vec<u8>,
+}
+
+impl CursorBoundary {
+    fn includes(
+        &mut self,
+        position: Option<(f64, f64)>,
+        time_ms: f64,
+        response: &mut CursorActorResponse,
+    ) -> bool {
+        if position.is_some_and(|(x, y)| (0.0..1.0).contains(&x) && (0.0..1.0).contains(&y)) {
+            self.outside = false;
+            return true;
+        }
+        if !std::mem::replace(&mut self.outside, true) {
+            // End any drag and hide the last cursor without recording where it went.
+            let cursor_id = response
+                .moves
+                .last()
+                .map(|event| event.cursor_id.clone())
+                .unwrap_or_default();
+            for cursor_num in self.pressed.drain(..) {
+                response.clicks.push(CursorClickEvent {
+                    down: false,
+                    active_modifiers: vec![],
+                    cursor_num,
+                    cursor_id: cursor_id.clone(),
+                    time_ms,
+                });
+            }
+            let (x, y) = CursorMoveEvent::HIDDEN_POSITION;
+            response.moves.push(CursorMoveEvent {
+                active_modifiers: vec![],
+                cursor_id,
+                time_ms,
+                x,
+                y,
+            });
+        }
+        false
+    }
+
+    fn accept_button_change(&mut self, button: u8, down: bool) -> bool {
+        if down {
+            self.pressed.push(button);
+            true
+        } else if let Some(index) = self.pressed.iter().position(|&b| b == button) {
+            self.pressed.swap_remove(index);
+            true
+        } else {
+            false
+        }
+    }
+}
+
+/// `frame_aspect` is the shape of the recording's frame, width over height.
+#[cfg(target_os = "macos")]
+fn macos_window_crop(
+    window: &scap_targets::WindowId,
+    display: &scap_targets::Display,
+    frame_aspect: Option<f64>,
+) -> Option<CursorCropBounds> {
+    use crate::sources::screen_capture::window_frame_bounds;
+    use scap_targets::bounds::{LogicalBounds, LogicalPosition};
+
+    let window_bounds = scap_targets::Window::from_id_direct(window)?
+        .raw_handle()
+        .logical_bounds()?;
+    let display_position = display.raw_handle().logical_position();
+    let bounds = LogicalBounds::new(
+        LogicalPosition::new(
+            window_bounds.position().x() - display_position.x(),
+            window_bounds.position().y() - display_position.y(),
+        ),
+        window_bounds.size(),
+    );
+    let frame = match frame_aspect {
+        Some(aspect) => window_frame_bounds(bounds, aspect),
+        None => bounds,
+    };
+    Some(CursorCropBounds::new_macos(frame))
+}
+
+#[cfg(windows)]
+fn windows_window_crop(
+    window: &scap_targets::WindowId,
+    display: &scap_targets::Display,
+) -> Option<CursorCropBounds> {
+    let window_bounds = scap_targets::Window::from_id_direct(window)?
+        .raw_handle()
+        .physical_bounds()?;
+    let display_bounds = display.raw_handle().physical_bounds()?;
+    Some(window_crop_on_display(window_bounds, display_bounds))
+}
+
+#[cfg(windows)]
+fn window_crop_on_display(
+    window_bounds: scap_targets::bounds::PhysicalBounds,
+    display_bounds: scap_targets::bounds::PhysicalBounds,
+) -> CursorCropBounds {
+    use scap_targets::bounds::{PhysicalBounds, PhysicalPosition};
+
+    CursorCropBounds::new_windows(PhysicalBounds::new(
+        PhysicalPosition::new(
+            window_bounds.position().x() - display_bounds.position().x(),
+            window_bounds.position().y() - display_bounds.position().y(),
+        ),
+        window_bounds.size(),
+    ))
 }
 
 #[cfg(target_os = "linux")]
@@ -108,6 +233,32 @@ fn normalized_window_cursor(x: i16, y: i16, width: u16, height: u16) -> Option<(
     })
 }
 
+#[cfg(all(test, windows))]
+mod windows_window_cursor_tests {
+    use super::window_crop_on_display;
+    use scap_targets::bounds::{PhysicalBounds, PhysicalPosition, PhysicalSize};
+
+    fn bounds(x: f64, y: f64, width: f64, height: f64) -> PhysicalBounds {
+        PhysicalBounds::new(
+            PhysicalPosition::new(x, y),
+            PhysicalSize::new(width, height),
+        )
+    }
+
+    #[test]
+    fn the_cursor_crop_follows_the_window_when_it_moves() {
+        let display = bounds(-1920.0, 0.0, 1920.0, 1080.0);
+        let started = window_crop_on_display(bounds(-1720.0, 200.0, 800.0, 600.0), display);
+        let moved = window_crop_on_display(bounds(-1320.0, 350.0, 800.0, 600.0), display);
+
+        assert_ne!(started, moved);
+        assert_eq!(
+            moved,
+            cap_cursor_capture::CursorCropBounds::new_windows(bounds(600.0, 350.0, 800.0, 600.0))
+        );
+    }
+}
+
 #[cfg(all(test, target_os = "linux"))]
 mod window_cursor_tests {
     use super::normalized_window_cursor;
@@ -148,6 +299,33 @@ impl CursorActor {
 }
 
 const CURSOR_FLUSH_INTERVAL_SECS: u64 = 5;
+/// Input is polled every 16 ms, so the recorder sees a stop request within
+/// one poll of it.
+#[cfg(windows)]
+const STOP_CUT_INPUT_TOLERANCE: std::time::Duration = std::time::Duration::from_millis(16);
+
+/// The stop time the closing still-shape move is stamped with: never past
+/// the stop request plus one poll, however late the recorder stopped.
+#[cfg(windows)]
+fn input_stop_instant(
+    stop_cut: Option<&crate::output_pipeline::StopCut>,
+    stopped_at: Instant,
+) -> Instant {
+    stop_cut.map_or(stopped_at, |cut| {
+        cut.limit(stopped_at, STOP_CUT_INPUT_TOLERANCE)
+    })
+}
+/// How often the cursor image is checked while the pointer is still. Apps
+/// change the cursor under a resting pointer (a link under it, a loading
+/// state, a text field gaining focus); without a check the recording keeps
+/// the old shape until the pointer next moves.
+const STATIONARY_SHAPE_CHECK_INTERVAL: std::time::Duration = std::time::Duration::from_millis(33);
+/// Each check asks the window server for the current cursor (~0.2 ms), so a
+/// pointer left resting for long keeps checking at a slower pace. Shape
+/// changes under a still pointer mostly land right after it stops or right
+/// after another shape change, and both restart the fast interval.
+const STATIONARY_SHAPE_SETTLE: std::time::Duration = std::time::Duration::from_secs(2);
+const SETTLED_SHAPE_CHECK_INTERVAL: std::time::Duration = std::time::Duration::from_millis(250);
 
 #[cfg(target_os = "linux")]
 fn prefers_wayland_portal_cursor() -> bool {
@@ -566,6 +744,18 @@ fn push_key_changes(
     }
 }
 
+fn release_recorded_key(code: &str, time_ms: f64, presses: &mut Vec<KeyPressEvent>) {
+    if let Some(event) = presses.iter().rev().find(|event| event.key_code == code)
+        && event.down
+    {
+        presses.push(KeyPressEvent {
+            down: false,
+            time_ms,
+            ..event.clone()
+        });
+    }
+}
+
 /// Time zero for cursor, click and key events: the start gate's arm point
 /// when the pipeline was primed ahead of the recording, else the pipeline
 /// epoch. `None` while a primed recording is still waiting for its cue.
@@ -622,6 +812,8 @@ pub fn spawn_cursor_recorder(
     }
     let completion = scope.map(|scope| scope.task_completion());
     let stop_token_child = stop_token.child_token();
+    #[cfg(windows)]
+    let stop_cut = crate::output_pipeline::StopCut::current();
     let thread = std::thread::spawn(move || {
         let _completion = completion;
         let crop_bounds = target.crop_bounds;
@@ -634,6 +826,20 @@ pub fn spawn_cursor_recorder(
         });
         #[cfg(target_os = "linux")]
         let mut last_window_position = None;
+        #[cfg(any(windows, target_os = "macos"))]
+        let mut last_window_crop: Option<CursorCropBounds> = None;
+        #[cfg(target_os = "macos")]
+        let window_frame_aspect = target
+            .frame_size
+            .filter(|(width, height)| *width > 0 && *height > 0)
+            .map(|(width, height)| f64::from(width) / f64::from(height));
+        // device_query's `DeviceState::new` asserts Accessibility trust on
+        // macOS (and prompts for it). From macOS 27.3 Cap no longer needs that
+        // grant: cursor position and mouse buttons read fine without it, and
+        // held keys of other apps just read as released (issue #4410).
+        #[cfg(target_os = "macos")]
+        let device_state = DeviceState;
+        #[cfg(not(target_os = "macos"))]
         let device_state = DeviceState::new();
         // Reading the held keys asks the OS about every key it knows (two
         // CoreGraphics queries per key on macOS, 256 GetAsyncKeyState calls
@@ -645,8 +851,24 @@ pub fn spawn_cursor_recorder(
                 Vec::new()
             }
         };
-        let mut last_mouse_state = device_state.get_mouse();
-        let mut last_keys: Vec<device_query::Keycode> = held_keys();
+        #[cfg(target_os = "linux")]
+        let mut privacy = keyboard_privacy::KeyboardPoll::default();
+        #[cfg(target_os = "linux")]
+        let mut held_keys = || {
+            if keyboard_capture {
+                privacy.sample(held_keys)
+            } else {
+                Some(Vec::new())
+            }
+        };
+        #[cfg(not(target_os = "linux"))]
+        let held_keys = || Some(held_keys());
+        #[cfg(target_os = "linux")]
+        let mut read_mouse = crate::screen_capture::xfwm::mouse_reader(&device_state);
+        #[cfg(not(target_os = "linux"))]
+        let read_mouse = || device_state.get_mouse();
+        let mut last_mouse_state = read_mouse();
+        let mut last_keys = held_keys().unwrap_or_default();
 
         let mut last_position =
             cap_cursor_capture::RawCursorPosition::from_coords(last_mouse_state.coords);
@@ -673,7 +895,10 @@ pub fn spawn_cursor_recorder(
         let mut last_cursor_id: Option<String> = None;
         let mut last_cursor_image = None;
         let mut last_cursor_fingerprint: Option<CursorFingerprint> = None;
-        let mut awaiting_start = start_gate.is_some();
+        let mut last_shape_check = Instant::now();
+        let mut last_cursor_activity = Instant::now();
+        let mut boundary = target.limit_to_target.then(CursorBoundary::default);
+        let mut awaiting_start = start_gate.is_some() || target.limit_to_target;
 
         loop {
             if stop_token_child.is_cancelled() {
@@ -687,15 +912,31 @@ pub fn spawn_cursor_recorder(
                 break;
             }
 
+            // Input after the stop request is not recorded, however late the
+            // stop reaches the recorder. This poll's events are stamped with
+            // the instant checked here, so none lands past the cut.
+            #[cfg(windows)]
+            let tick = Instant::now();
+            #[cfg(windows)]
+            if stop_cut
+                .as_ref()
+                .is_some_and(|cut| cut.excludes(tick, STOP_CUT_INPUT_TOLERANCE))
+            {
+                break;
+            }
+
             let Some(epoch) = input_epoch(start_gate.as_ref(), start_time) else {
-                last_mouse_state = device_state.get_mouse();
+                last_mouse_state = read_mouse();
                 last_position =
                     cap_cursor_capture::RawCursorPosition::from_coords(last_mouse_state.coords);
-                last_keys = held_keys();
+                last_keys = held_keys().unwrap_or_default();
                 continue;
             };
+            #[cfg(windows)]
+            let elapsed = tick.saturating_duration_since(epoch).as_secs_f64() * 1000.0;
+            #[cfg(not(windows))]
             let elapsed = epoch.elapsed().as_secs_f64() * 1000.0;
-            let mouse_state = device_state.get_mouse();
+            let mouse_state = read_mouse();
 
             let position = cap_cursor_capture::RawCursorPosition::from_coords(mouse_state.coords);
             // The first sample after the gate opens is always recorded so the
@@ -714,105 +955,172 @@ pub fn spawn_cursor_recorder(
             {
                 last_window_position = window_position;
             }
-
-            // The cursor image only labels this tick's move and click events,
-            // and reading it builds a full TIFF of every representation
-            // (~0.5 ms, ~580 KB on a Retina Mac), so skip it on ticks that
-            // record neither.
-            let buttons_changed = buttons_changed(
-                &last_mouse_state.button_pressed,
-                &mouse_state.button_pressed,
-            );
-            let cursor_id = if !position_changed && !buttons_changed && last_cursor_id.is_some() {
-                last_cursor_id.clone()
-            } else {
-                // While the pointer moves the shape rarely changes, so compare
-                // the raw bitmap first and build the TIFF only for a new shape.
-                let known = last_cursor_id
-                    .is_some()
-                    .then_some(last_cursor_fingerprint.as_ref())
-                    .flatten();
-                match sample_cursor(known) {
-                    CursorSample::Unchanged => last_cursor_id.clone(),
-                    CursorSample::Read {
-                        fingerprint,
-                        data: Some(data),
-                    } => {
-                        let cursor_id = cursor_id_for_image(
-                            data,
-                            &mut response,
-                            &cursors_dir,
-                            writer.as_ref(),
-                            &mut last_cursor_image,
-                        );
-                        last_cursor_id = Some(cursor_id.clone());
-                        // Only a registered image may short-circuit later ticks;
-                        // a failed decode or save keeps retrying.
-                        last_cursor_fingerprint = last_cursor_image.as_ref().and(fingerprint);
-                        Some(cursor_id)
-                    }
-                    CursorSample::Read { data: None, .. } => last_cursor_id.clone(),
+            // A window recording follows the window, so the cursor has to be
+            // placed against where the window is now, not where it started.
+            #[cfg(windows)]
+            let window_crop = target
+                .window
+                .as_ref()
+                .and_then(|window| windows_window_crop(window, &display));
+            #[cfg(target_os = "macos")]
+            let window_crop = target
+                .window
+                .as_ref()
+                .and_then(|window| macos_window_crop(window, &display, window_frame_aspect));
+            #[cfg(any(windows, target_os = "macos"))]
+            let position_changed =
+                position_changed || (window_crop.is_some() && window_crop != last_window_crop);
+            #[cfg(any(windows, target_os = "macos"))]
+            {
+                if window_crop.is_some() {
+                    last_window_crop = window_crop;
                 }
-            };
+            }
+            #[cfg(any(windows, target_os = "macos"))]
+            let crop_bounds = last_window_crop.unwrap_or(crop_bounds);
 
-            let Some(cursor_id) = cursor_id else {
-                continue;
-            };
-
-            if position_changed {
-                let cropped_norm_pos = position
+            let position_changed = position_changed || boundary.as_ref().is_some_and(|b| b.outside);
+            let normalized_position = std::cell::LazyCell::new(|| {
+                #[cfg(target_os = "linux")]
+                if target.window.is_some() {
+                    return window_position;
+                }
+                position
                     .relative_to_display(display)
                     .and_then(|p| p.normalize())
                     .map(|p| p.with_crop(crop_bounds))
-                    .map(|p| (p.x(), p.y()));
-                #[cfg(target_os = "linux")]
-                let cropped_norm_pos = if target.window.is_some() {
-                    window_position
+                    .map(|p| (p.x(), p.y()))
+            });
+            if boundary.as_mut().is_none_or(|boundary| {
+                boundary.includes(*normalized_position, elapsed, &mut response)
+            }) {
+                // Reading the cursor image builds a full TIFF of every
+                // representation (~0.5 ms, ~580 KB on a Retina Mac), so a still
+                // pointer only compares the cheap fingerprint, and only every
+                // STATIONARY_SHAPE_CHECK_INTERVAL. The TIFF is built only for a
+                // shape that has not been registered yet.
+                let buttons_changed = buttons_changed(
+                    &last_mouse_state.button_pressed,
+                    &mouse_state.button_pressed,
+                );
+                let previous_cursor_id = last_cursor_id.clone();
+                let sample_image = should_sample_cursor_image(
+                    position_changed,
+                    buttons_changed,
+                    previous_cursor_id.is_some(),
+                    last_shape_check.elapsed()
+                        >= stationary_shape_check_interval(last_cursor_activity.elapsed()),
+                );
+                if position_changed || buttons_changed {
+                    last_cursor_activity = Instant::now();
+                }
+                if sample_image {
+                    last_shape_check = Instant::now();
+                }
+                let cursor_id = if !sample_image {
+                    last_cursor_id.clone()
                 } else {
-                    cropped_norm_pos
+                    // While the pointer moves the shape rarely changes, so compare
+                    // the raw bitmap first and build the TIFF only for a new shape.
+                    let known = last_cursor_id
+                        .is_some()
+                        .then_some(last_cursor_fingerprint.as_ref())
+                        .flatten();
+                    match sample_cursor(known) {
+                        CursorSample::Unchanged => last_cursor_id.clone(),
+                        CursorSample::Read {
+                            fingerprint,
+                            data: Some(data),
+                        } => {
+                            let cursor_id = cursor_id_for_image(
+                                data,
+                                &mut response,
+                                &cursors_dir,
+                                writer.as_ref(),
+                                &mut last_cursor_image,
+                            );
+                            last_cursor_id = Some(cursor_id.clone());
+                            // Only a registered image may short-circuit later ticks;
+                            // a failed decode or save keeps retrying.
+                            last_cursor_fingerprint = last_cursor_image.as_ref().and(fingerprint);
+                            Some(cursor_id)
+                        }
+                        CursorSample::Read { data: None, .. } => last_cursor_id.clone(),
+                    }
                 };
 
-                if let Some((x, y)) = cropped_norm_pos {
-                    let mouse_event = CursorMoveEvent {
-                        active_modifiers: vec![],
-                        cursor_id: cursor_id.clone(),
-                        time_ms: elapsed,
-                        x,
-                        y,
-                    };
-                    response.moves.push(mouse_event);
+                if let Some(cursor_id) = cursor_id {
+                    if previous_cursor_id
+                        .as_deref()
+                        .is_some_and(|previous| previous != cursor_id)
+                    {
+                        last_cursor_activity = Instant::now();
+                    }
+
+                    // Playback takes the drawn shape from move events only, so a shape
+                    // change under a still pointer is written as a move to the same
+                    // position.
+                    if records_cursor_move(
+                        position_changed,
+                        previous_cursor_id.as_deref(),
+                        &cursor_id,
+                    ) && let Some((x, y)) = *normalized_position
+                    {
+                        let mouse_event = CursorMoveEvent {
+                            active_modifiers: vec![],
+                            cursor_id: cursor_id.clone(),
+                            time_ms: elapsed,
+                            x,
+                            y,
+                        };
+                        response.moves.push(mouse_event);
+                    }
+
+                    for (num, &pressed) in mouse_state.button_pressed.iter().enumerate() {
+                        let Some(prev) = last_mouse_state.button_pressed.get(num) else {
+                            continue;
+                        };
+
+                        if pressed == *prev
+                            || boundary.as_mut().is_some_and(|boundary| {
+                                !boundary.accept_button_change(num as u8, pressed)
+                            })
+                        {
+                            continue;
+                        }
+
+                        let mouse_event = CursorClickEvent {
+                            down: pressed,
+                            active_modifiers: vec![],
+                            cursor_num: num as u8,
+                            cursor_id: cursor_id.clone(),
+                            time_ms: elapsed,
+                        };
+                        response.clicks.push(mouse_event);
+                    }
+
+                    // Mouse state only advances once a shape is known, so a button
+                    // change made before the first shape is still written with it.
+                    last_mouse_state = mouse_state;
                 }
+            } else {
+                last_mouse_state = mouse_state;
             }
 
-            for (num, &pressed) in mouse_state.button_pressed.iter().enumerate() {
-                let Some(prev) = last_mouse_state.button_pressed.get(num) else {
-                    continue;
-                };
-
-                if pressed == *prev {
-                    continue;
+            if let Some(current_keys) = held_keys() {
+                push_key_changes(
+                    &last_keys,
+                    &current_keys,
+                    elapsed,
+                    &mut response.keyboard_presses,
+                );
+                last_keys = current_keys;
+            } else {
+                for key in last_keys.drain(..) {
+                    let (_, code) = keycode_to_string(&key);
+                    release_recorded_key(&code, elapsed, &mut response.keyboard_presses);
                 }
-
-                let mouse_event = CursorClickEvent {
-                    down: pressed,
-                    active_modifiers: vec![],
-                    cursor_num: num as u8,
-                    cursor_id: cursor_id.clone(),
-                    time_ms: elapsed,
-                };
-                response.clicks.push(mouse_event);
             }
-
-            last_mouse_state = mouse_state;
-
-            let current_keys = held_keys();
-            push_key_changes(
-                &last_keys,
-                &current_keys,
-                elapsed,
-                &mut response.keyboard_presses,
-            );
-            last_keys = current_keys;
 
             if has_incremental_outputs && last_flush.elapsed() >= flush_interval {
                 let delta = flushed.take(&incremental_outputs, &response);
@@ -825,6 +1133,18 @@ pub fn spawn_cursor_recorder(
         }
 
         info!("cursor recorder done");
+
+        let stopped_at = Instant::now();
+        #[cfg(windows)]
+        let stopped_at = input_stop_instant(stop_cut.as_ref(), stopped_at);
+        if let Some(epoch) = input_epoch(start_gate.as_ref(), start_time)
+            && let Some(confirmation) = still_shape_confirmation(
+                &response.moves,
+                stopped_at.saturating_duration_since(epoch).as_secs_f64() * 1000.0,
+            )
+        {
+            response.moves.push(confirmation);
+        }
 
         let delta = has_incremental_outputs.then(|| flushed.take(&incremental_outputs, &response));
         match writer {
@@ -852,6 +1172,52 @@ pub fn spawn_cursor_recorder(
     }
 }
 
+fn stationary_shape_check_interval(since_activity: std::time::Duration) -> std::time::Duration {
+    if since_activity < STATIONARY_SHAPE_SETTLE {
+        STATIONARY_SHAPE_CHECK_INTERVAL
+    } else {
+        SETTLED_SHAPE_CHECK_INTERVAL
+    }
+}
+
+/// Whether this tick reads the cursor image: always when it records a move or
+/// a click, or before any shape is known, and otherwise at the stationary
+/// check interval.
+fn should_sample_cursor_image(
+    position_changed: bool,
+    buttons_changed: bool,
+    has_cursor_id: bool,
+    stationary_check_due: bool,
+) -> bool {
+    position_changed || buttons_changed || !has_cursor_id || stationary_check_due
+}
+
+/// Whether this tick writes a move event: when the pointer moved, or when it
+/// stayed put and its shape changed from the last known one.
+fn records_cursor_move(
+    position_changed: bool,
+    previous_cursor_id: Option<&str>,
+    cursor_id: &str,
+) -> bool {
+    position_changed || previous_cursor_id.is_some_and(|previous| previous != cursor_id)
+}
+
+/// A closing move at the stop time when the recording ends on a shape change
+/// under a still pointer. The stationary check kept seeing that shape until
+/// the stop, but on its own the event is zero milliseconds long, and loading
+/// replaces short-lived final shapes with the pointer.
+fn still_shape_confirmation(moves: &[CursorMoveEvent], stop_ms: f64) -> Option<CursorMoveEvent> {
+    let [.., previous, last] = moves else {
+        return None;
+    };
+    let shape_only =
+        previous.x == last.x && previous.y == last.y && previous.cursor_id != last.cursor_id;
+    (shape_only && stop_ms > last.time_ms).then(|| CursorMoveEvent {
+        time_ms: stop_ms,
+        ..last.clone()
+    })
+}
+
 /// Whether any button present in both samples changed state: the same pairs
 /// the click events below are generated from.
 fn buttons_changed(previous: &[bool], current: &[bool]) -> bool {
@@ -866,21 +1232,28 @@ fn cursor_id_for_image(
     response: &mut CursorActorResponse,
     cursors_dir: &Path,
     writer: Option<&CursorFileWriter>,
-    last_cursor_image: &mut Option<(Vec<u8>, String)>,
+    last_cursor_image: &mut Option<(Vec<u8>, [u64; 2], String)>,
 ) -> String {
     use sha2::{Digest, Sha256};
 
     // Hashing a large macOS cursor TIFF costs milliseconds, and the image
     // rarely changes between ticks.
-    if let Some((image, cursor_id)) = last_cursor_image
+    let hotspot = [data.hotspot.x.to_bits(), data.hotspot.y.to_bits()];
+    if let Some((image, cached_hotspot, cursor_id)) = last_cursor_image
         && *image == data.image
+        && *cached_hotspot == hotspot
     {
         return cursor_id.clone();
     }
 
     let hash_bytes = Sha256::digest(&data.image);
+    let cursor_hash = Sha256::new()
+        .chain_update(hash_bytes)
+        .chain_update(hotspot[0].to_le_bytes())
+        .chain_update(hotspot[1].to_le_bytes())
+        .finalize();
     let id = u64::from_le_bytes(
-        hash_bytes[..8]
+        cursor_hash[..8]
             .try_into()
             .expect("sha256 produces at least 8 bytes"),
     );
@@ -924,7 +1297,7 @@ fn cursor_id_for_image(
     *last_cursor_image = response
         .cursors
         .contains_key(&id)
-        .then(|| (data.image, cursor_id.clone()));
+        .then(|| (data.image, hotspot, cursor_id.clone()));
     cursor_id
 }
 
@@ -1667,6 +2040,112 @@ fn get_cursor_data() -> Option<CursorData> {
 }
 
 #[cfg(test)]
+mod stationary_shape_tests {
+    use super::{records_cursor_move, should_sample_cursor_image, still_shape_confirmation};
+    use cap_project::{
+        CursorEvents, CursorMoveEvent, MIN_VISIBLE_CURSOR_SHAPE_MS, SHORT_CURSOR_SHAPE_DEBOUNCE_MS,
+    };
+
+    fn cursor_move(time_ms: f64, x: f64, cursor_id: &str) -> CursorMoveEvent {
+        CursorMoveEvent {
+            active_modifiers: vec![],
+            cursor_id: cursor_id.into(),
+            time_ms,
+            x,
+            y: 0.5,
+        }
+    }
+
+    #[test]
+    fn a_final_still_shape_change_lasts_until_the_stop() {
+        let mut moves = vec![
+            cursor_move(0.0, 0.2, "arrow"),
+            cursor_move(500.0, 0.4, "arrow"),
+            cursor_move(3000.0, 0.4, "ibeam"),
+        ];
+        let confirmation = still_shape_confirmation(&moves, 10_000.0).unwrap();
+        assert_eq!(confirmation.time_ms, 10_000.0);
+        assert_eq!(confirmation.cursor_id, "ibeam");
+        assert_eq!((confirmation.x, confirmation.y), (0.4, 0.5));
+        moves.push(confirmation);
+
+        let events = CursorEvents {
+            moves,
+            clicks: vec![],
+        };
+        let mut debounced = events.clone();
+        debounced.stabilize_short_lived_cursor_shapes(None, SHORT_CURSOR_SHAPE_DEBOUNCE_MS);
+        assert_eq!(debounced.moves[2].cursor_id, "ibeam");
+        assert_eq!(debounced.moves[3].cursor_id, "ibeam");
+        let mut held = events;
+        held.hold_brief_cursor_shapes(None, MIN_VISIBLE_CURSOR_SHAPE_MS);
+        assert_eq!(held.moves[2].cursor_id, "ibeam");
+        assert_eq!(held.moves[3].cursor_id, "ibeam");
+    }
+
+    #[test]
+    fn recordings_that_end_moving_get_no_closing_move() {
+        let moving = [
+            cursor_move(0.0, 0.2, "arrow"),
+            cursor_move(500.0, 0.4, "ibeam"),
+        ];
+        assert!(still_shape_confirmation(&moving, 10_000.0).is_none());
+        let unchanged = [
+            cursor_move(0.0, 0.4, "arrow"),
+            cursor_move(500.0, 0.4, "arrow"),
+        ];
+        assert!(still_shape_confirmation(&unchanged, 10_000.0).is_none());
+        let shape_only = [
+            cursor_move(0.0, 0.4, "arrow"),
+            cursor_move(500.0, 0.4, "ibeam"),
+        ];
+        assert!(still_shape_confirmation(&shape_only, 500.0).is_none());
+        assert!(still_shape_confirmation(&shape_only[..1], 10_000.0).is_none());
+    }
+
+    #[test]
+    fn a_resting_pointer_slows_its_shape_checks_after_settling() {
+        use super::{
+            SETTLED_SHAPE_CHECK_INTERVAL, STATIONARY_SHAPE_CHECK_INTERVAL, STATIONARY_SHAPE_SETTLE,
+            stationary_shape_check_interval,
+        };
+        use std::time::Duration;
+        assert_eq!(
+            stationary_shape_check_interval(Duration::ZERO),
+            STATIONARY_SHAPE_CHECK_INTERVAL
+        );
+        assert_eq!(
+            stationary_shape_check_interval(
+                STATIONARY_SHAPE_SETTLE.saturating_sub(Duration::from_millis(1))
+            ),
+            STATIONARY_SHAPE_CHECK_INTERVAL
+        );
+        assert_eq!(
+            stationary_shape_check_interval(STATIONARY_SHAPE_SETTLE),
+            SETTLED_SHAPE_CHECK_INTERVAL
+        );
+    }
+
+    #[test]
+    fn a_still_pointer_checks_its_shape_only_when_the_check_is_due() {
+        assert!(!should_sample_cursor_image(false, false, true, false));
+        assert!(should_sample_cursor_image(false, false, true, true));
+        assert!(should_sample_cursor_image(true, false, true, false));
+        assert!(should_sample_cursor_image(false, true, true, false));
+        assert!(should_sample_cursor_image(false, false, false, false));
+    }
+
+    #[test]
+    fn a_shape_change_under_a_still_pointer_is_recorded_as_a_move() {
+        assert!(records_cursor_move(false, Some("1"), "2"));
+        assert!(!records_cursor_move(false, Some("1"), "1"));
+        assert!(!records_cursor_move(false, None, "1"));
+        assert!(records_cursor_move(true, Some("1"), "1"));
+        assert!(records_cursor_move(true, None, "1"));
+    }
+}
+
+#[cfg(test)]
 mod key_change_tests {
     use super::*;
     use device_query::Keycode;
@@ -1695,6 +2174,26 @@ mod key_change_tests {
                 press("Space", "Space", true),
                 press("b", "B", true),
                 press("a", "A", false),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_private_interval_closes_only_recorded_key_downs_once() {
+        let control = press("LControl", "LControl", true);
+        let mut presses = vec![control.clone()];
+        for code in ["LShift", "LControl", "LControl"] {
+            release_recorded_key(code, 48.0, &mut presses);
+        }
+        assert_eq!(
+            presses,
+            vec![
+                control.clone(),
+                KeyPressEvent {
+                    down: false,
+                    time_ms: 48.0,
+                    ..control
+                },
             ]
         );
     }
@@ -1746,7 +2245,6 @@ mod input_epoch_tests {
 mod incremental_writer_tests {
     use super::*;
     use cap_project::CursorEvents;
-    use std::sync::atomic::AtomicBool;
     use std::time::Duration;
 
     fn delta(events: std::ops::Range<usize>) -> IncrementalDelta {
@@ -1945,6 +2443,7 @@ mod incremental_writer_tests {
         use std::io::Read;
         use std::os::unix::ffi::OsStrExt;
         use std::os::unix::fs::OpenOptionsExt;
+        use std::sync::atomic::AtomicBool;
 
         let dir = tempfile::tempdir().unwrap();
         let outputs = IncrementalCaptureOutputs {
@@ -1992,7 +2491,7 @@ mod incremental_writer_tests {
         // for that rename before the last flush, so the last write always
         // replaces it with a regular file.
         let deadline = Instant::now() + Duration::from_secs(30);
-        while !(outputs.cursor.as_ref().unwrap().exists() && !fifo.exists()) {
+        while !outputs.cursor.as_ref().unwrap().exists() || fifo.exists() {
             assert!(
                 Instant::now() < deadline,
                 "the stalled write never completed"
@@ -2151,6 +2650,70 @@ mod cursor_image_tests {
     }
 
     #[test]
+    fn target_cursor_rejects_other_displays_and_unavailable_positions() {
+        let mut boundary = CursorBoundary::default();
+        let mut response = empty_response();
+        for position in [
+            Some((-0.01, 0.5)),
+            Some((0.5, -0.01)),
+            Some((1.0, 0.5)),
+            Some((0.5, 1.0)),
+            Some((f64::NAN, 0.5)),
+            None,
+        ] {
+            assert!(!boundary.includes(position, 10.0, &mut response));
+        }
+        assert_eq!(response.moves.len(), 1);
+        let hidden = &response.moves[0];
+        assert!(hidden.is_visibility_break());
+        assert!(response.clicks.is_empty());
+        assert!(response.cursors.is_empty());
+        assert!(boundary.includes(Some((0.0, 0.0)), 30.0, &mut response));
+        assert!(boundary.includes(Some((0.999, 0.999)), 40.0, &mut response));
+        assert!(!boundary.accept_button_change(0, false));
+        assert!(boundary.accept_button_change(0, true));
+        assert!(boundary.accept_button_change(0, false));
+        assert!(!boundary.includes(None, 50.0, &mut response));
+        assert!(response.clicks.is_empty());
+    }
+
+    #[test]
+    fn target_cursor_ends_a_drag_once_when_leaving_the_frame() {
+        let mut boundary = CursorBoundary::default();
+        let mut response = empty_response();
+        assert!(boundary.includes(Some((0.5, 0.2)), 0.0, &mut response));
+        response.moves.push(CursorMoveEvent {
+            active_modifiers: vec![],
+            cursor_id: "arrow".into(),
+            time_ms: 0.0,
+            x: 0.5,
+            y: 0.2,
+        });
+        assert!(boundary.accept_button_change(1, true));
+        assert!(!boundary.includes(Some((2.1, 0.6)), 10.0, &mut response));
+        assert!(!boundary.includes(Some((2.2, 0.7)), 20.0, &mut response));
+        assert_eq!(response.moves.len(), 2);
+        assert!(response.moves[1].is_visibility_break());
+        assert_eq!(response.clicks.len(), 1);
+        let release = &response.clicks[0];
+        assert!(!release.down);
+        assert_eq!(release.cursor_id, "arrow");
+        assert_eq!(release.cursor_num, 1);
+        assert_eq!(release.time_ms, 10.0);
+        assert!(boundary.includes(Some((0.2, 0.8)), 30.0, &mut response));
+        assert!(!boundary.accept_button_change(1, false));
+        assert!(boundary.accept_button_change(1, true));
+    }
+
+    #[test]
+    fn unrestricted_cursor_capture_remains_the_default() {
+        assert_eq!(
+            crate::CursorCaptureMode::default(),
+            crate::CursorCaptureMode::Unrestricted
+        );
+    }
+
+    #[test]
     fn button_changes_match_the_pairs_clicks_are_built_from() {
         assert!(!buttons_changed(
             &[false, false, false],
@@ -2217,6 +2780,48 @@ mod cursor_image_tests {
     }
 
     #[test]
+    fn identical_images_with_different_hotspots_keep_distinct_cursor_ids() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut response = empty_response();
+        let mut last = None;
+        let image = png([255, 0, 0, 255]);
+        let origin = XY::new(0.0, 0.0);
+        let horizontal = XY::new(0.5, 0.0);
+        let vertical = XY::new(0.0, 0.5);
+
+        for reset_cache in [false, true] {
+            for (hotspot, expected) in [
+                (origin, "0"),
+                (horizontal, "1"),
+                (vertical, "2"),
+                (origin, "0"),
+            ] {
+                if reset_cache {
+                    last = None;
+                }
+                let mut data = cursor_data(image.clone());
+                data.hotspot = hotspot;
+                let id = cursor_id_for_image(data, &mut response, dir.path(), None, &mut last);
+                assert_eq!(id, expected);
+                let recorded = response
+                    .cursors
+                    .values()
+                    .find(|cursor| cursor.id.to_string() == id)
+                    .unwrap();
+                assert_eq!(recorded.hotspot, hotspot);
+            }
+        }
+        assert_eq!(response.cursors.len(), 3);
+        assert_eq!(response.next_cursor_id, 3);
+        for cursor in response.cursors.values() {
+            assert_eq!(
+                std::fs::read(dir.path().join(&cursor.file_name)).unwrap(),
+                image
+            );
+        }
+    }
+
+    #[test]
     fn a_cursor_image_that_fails_to_decode_is_not_cached() {
         let dir = tempfile::tempdir().unwrap();
         let mut response = empty_response();
@@ -2261,5 +2866,480 @@ mod cursor_image_tests {
         );
         assert_eq!(response.cursors.len(), 1);
         assert!(cursor_path.is_file());
+    }
+}
+
+/// Real input for the input recorder's stop cut tests. It goes into the
+/// session that runs the tests, so it is only sent when
+/// `CAP_REQUIRE_INPUT_INJECTION` is set (CI sets it); without it the tests
+/// send nothing and check only what needs no injected input.
+#[cfg(all(test, windows))]
+pub(crate) mod test_input {
+    use super::CursorActorResponse;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+    };
+    use std::time::Duration;
+    use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, WPARAM};
+    use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows::Win32::UI::Input::KeyboardAndMouse::{
+        INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBD_EVENT_FLAGS, KEYBDINPUT,
+        KEYEVENTF_KEYUP, MOUSE_EVENT_FLAGS, MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP,
+        MOUSEEVENTF_MOVE, MOUSEINPUT, SendInput, VK_F20,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CURSORINFO, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
+        GetCursorInfo, GetCursorPos, MSG, PM_REMOVE, PeekMessageW, RegisterClassW,
+        SW_SHOWNOACTIVATE, ShowWindow, TranslateMessage, WNDCLASSW, WS_EX_NOACTIVATE,
+        WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    };
+    use windows::core::{PCWSTR, w};
+
+    pub(crate) const REQUIRE_VAR: &str = "CAP_REQUIRE_INPUT_INJECTION";
+
+    pub(crate) fn injection_required() -> bool {
+        std::env::var_os(REQUIRE_VAR).is_some()
+    }
+
+    fn mouse(dx: i32, flags: MOUSE_EVENT_FLAGS) -> INPUT {
+        INPUT {
+            r#type: INPUT_MOUSE,
+            Anonymous: INPUT_0 {
+                mi: MOUSEINPUT {
+                    dx,
+                    dy: 0,
+                    mouseData: 0,
+                    dwFlags: flags,
+                    time: 0,
+                    dwExtraInfo: 0,
+                },
+            },
+        }
+    }
+
+    fn key(flags: KEYBD_EVENT_FLAGS) -> INPUT {
+        INPUT {
+            r#type: INPUT_KEYBOARD,
+            Anonymous: INPUT_0 {
+                ki: KEYBDINPUT {
+                    wVk: VK_F20,
+                    wScan: 0,
+                    dwFlags: flags,
+                    time: 0,
+                    dwExtraInfo: 0,
+                },
+            },
+        }
+    }
+
+    fn send(inputs: &[INPUT]) -> usize {
+        unsafe { SendInput(inputs, std::mem::size_of::<INPUT>() as i32) as usize }
+    }
+
+    unsafe extern "system" fn target_proc(
+        hwnd: HWND,
+        msg: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+    ) -> LRESULT {
+        unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+    }
+
+    /// A small topmost window of the test's own under the pointer, shown
+    /// without activation, so the injected clicks land on it and nothing
+    /// else.
+    fn click_target() -> Option<HWND> {
+        unsafe {
+            let instance: HINSTANCE = GetModuleHandleW(PCWSTR::null()).ok()?.into();
+            let class = WNDCLASSW {
+                lpfnWndProc: Some(target_proc),
+                hInstance: instance,
+                lpszClassName: w!("CapInputRecorderTestTarget"),
+                ..Default::default()
+            };
+            // Registered once per process; a second registration fails and
+            // the class is reused.
+            RegisterClassW(&class);
+            let mut at = POINT::default();
+            GetCursorPos(&mut at).ok()?;
+            let hwnd = CreateWindowExW(
+                WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+                w!("CapInputRecorderTestTarget"),
+                w!(""),
+                WS_POPUP,
+                at.x - 100,
+                at.y - 100,
+                200,
+                200,
+                None,
+                None,
+                Some(instance),
+                None,
+            )
+            .ok()?;
+            let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+            Some(hwnd)
+        }
+    }
+
+    fn pump() {
+        let mut msg = MSG::default();
+        unsafe {
+            while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                let _ = TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+        }
+    }
+
+    // Two 10 ms sleeps can line up with a single 16 ms recorder poll on a
+    // coarse Windows clock. Keep each input state visible across polls.
+    const INPUT_HOLD: Duration = Duration::from_millis(40);
+
+    pub(crate) struct Injector {
+        stop: Arc<AtomicBool>,
+        sent: Arc<AtomicUsize>,
+        thread: Option<std::thread::JoinHandle<()>>,
+    }
+
+    impl Injector {
+        pub(crate) fn start_if_required() -> Option<Self> {
+            if !injection_required() {
+                eprintln!(
+                    "{REQUIRE_VAR} not set: no input is injected; checking only what needs none"
+                );
+                return None;
+            }
+            let stop = Arc::new(AtomicBool::new(false));
+            let sent = Arc::new(AtomicUsize::new(0));
+            let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+            let thread = std::thread::spawn({
+                let stop = stop.clone();
+                let sent = sent.clone();
+                move || {
+                    let target = click_target();
+                    ready_tx.send(target.is_some()).ok();
+                    let Some(target) = target else {
+                        return;
+                    };
+                    let down = [
+                        mouse(6, MOUSEEVENTF_MOVE),
+                        mouse(0, MOUSEEVENTF_MIDDLEDOWN),
+                        key(KEYBD_EVENT_FLAGS(0)),
+                    ];
+                    let up = [
+                        mouse(0, MOUSEEVENTF_MIDDLEUP),
+                        key(KEYEVENTF_KEYUP),
+                        mouse(-6, MOUSEEVENTF_MOVE),
+                    ];
+                    while !stop.load(Ordering::Relaxed) {
+                        for inputs in [&down, &up] {
+                            sent.fetch_add(send(inputs), Ordering::Relaxed);
+                            pump();
+                            std::thread::sleep(INPUT_HOLD);
+                        }
+                    }
+                    unsafe { DestroyWindow(target).ok() };
+                }
+            });
+            assert!(
+                ready_rx.recv().unwrap_or(false),
+                "{REQUIRE_VAR} is set but the test's click target window could not be created"
+            );
+            Some(Self {
+                stop,
+                sent,
+                thread: Some(thread),
+            })
+        }
+
+        /// Stops sending and returns how many inputs the system accepted.
+        pub(crate) fn stop(mut self) -> usize {
+            self.halt();
+            self.sent.load(Ordering::Relaxed)
+        }
+
+        fn halt(&mut self) {
+            self.stop.store(true, Ordering::Relaxed);
+            if let Some(thread) = self.thread.take() {
+                thread.join().ok();
+            }
+        }
+    }
+
+    impl Drop for Injector {
+        fn drop(&mut self) {
+            self.halt();
+        }
+    }
+
+    /// The recorder only records input while the session shows a cursor; a
+    /// session with no mouse attached hides it until mouse input arrives.
+    pub(crate) fn cursor_shown() -> bool {
+        let mut info = CURSORINFO {
+            cbSize: std::mem::size_of::<CURSORINFO>() as u32,
+            ..Default::default()
+        };
+        unsafe { GetCursorInfo(&mut info) }.is_ok() && !info.hCursor.is_invalid()
+    }
+
+    /// With injection required, the cursor must be shown and every kind of
+    /// injected input must have been recorded before the request.
+    pub(crate) fn assert_injected_input_recorded(
+        response: &CursorActorResponse,
+        shown: bool,
+        sent: usize,
+    ) {
+        assert!(
+            shown,
+            "{REQUIRE_VAR} is set but the session shows no cursor, so the recorder records nothing"
+        );
+        assert!(
+            !response.moves.is_empty()
+                && !response.clicks.is_empty()
+                && !response.keyboard_presses.is_empty(),
+            "input injected before the request must be recorded ({sent} inputs sent): {}",
+            summary(response)
+        );
+    }
+
+    fn late(times: impl Iterator<Item = f64>, limit_ms: f64) -> Vec<f64> {
+        times.filter(|time| *time > limit_ms).collect()
+    }
+
+    /// Every move, click and key press is stamped at or before `limit_ms`.
+    pub(crate) fn assert_recorded_by(
+        moves: &[cap_project::CursorMoveEvent],
+        clicks: &[cap_project::CursorClickEvent],
+        presses: &[cap_project::KeyPressEvent],
+        limit_ms: f64,
+    ) {
+        let late_moves = late(moves.iter().map(|event| event.time_ms), limit_ms);
+        let late_clicks = late(clicks.iter().map(|event| event.time_ms), limit_ms);
+        let late_presses = late(presses.iter().map(|event| event.time_ms), limit_ms);
+        assert!(
+            late_moves.is_empty() && late_clicks.is_empty() && late_presses.is_empty(),
+            "input past the request plus one poll ({limit_ms:.1} ms): moves {late_moves:?}, \
+             clicks {late_clicks:?}, keys {late_presses:?}"
+        );
+    }
+
+    pub(crate) fn assert_response_recorded_by(response: &CursorActorResponse, limit_ms: f64) {
+        assert_recorded_by(
+            &response.moves,
+            &response.clicks,
+            &response.keyboard_presses,
+            limit_ms,
+        );
+    }
+
+    pub(crate) fn last_event_ms(response: &CursorActorResponse) -> Option<f64> {
+        response
+            .moves
+            .iter()
+            .map(|event| event.time_ms)
+            .chain(response.clicks.iter().map(|event| event.time_ms))
+            .chain(response.keyboard_presses.iter().map(|event| event.time_ms))
+            .reduce(f64::max)
+    }
+
+    pub(crate) fn summary(response: &CursorActorResponse) -> String {
+        format!(
+            "{} moves, {} clicks, {} keys, last event {:?} ms",
+            response.moves.len(),
+            response.clicks.len(),
+            response.keyboard_presses.len(),
+            last_event_ms(response)
+        )
+    }
+}
+
+#[cfg(all(test, windows))]
+mod stop_cut_input_tests {
+    use super::test_input::{
+        Injector, assert_injected_input_recorded, assert_recorded_by, assert_response_recorded_by,
+        cursor_shown, last_event_ms, summary,
+    };
+    use super::*;
+    use crate::output_pipeline::StopCut;
+    use crate::sources::screen_capture::ScreenCaptureTarget;
+    use cap_project::CursorEvents;
+    use std::time::Duration;
+
+    fn spawn(dir: &Path, start_time: Timestamps) -> CursorActor {
+        let display = scap_targets::Display::primary();
+        let crop_bounds = ScreenCaptureTarget::Display { id: display.id() }
+            .cursor_crop()
+            .expect("the primary display has bounds");
+        spawn_cursor_recorder(
+            CursorCaptureTarget {
+                crop_bounds,
+                limit_to_target: false,
+                display,
+                window: None,
+                frame_size: None,
+            },
+            dir.join("cursors"),
+            Cursors::default(),
+            0,
+            start_time,
+            None,
+            IncrementalCaptureOutputs {
+                cursor: Some(dir.join("cursor.json")),
+                keyboard: Some(dir.join(cap_project::KEYBOARD_EVENTS_FILE_NAME)),
+            },
+            true,
+        )
+    }
+
+    fn ms_since(epoch: Instant, at: Instant) -> f64 {
+        at.saturating_duration_since(epoch).as_secs_f64() * 1000.0
+    }
+
+    /// The user asks to stop while the Stop itself is held up: the input
+    /// recorder ends on its own, without its stop token, and keeps no move,
+    /// click or key press past the request plus one poll, in its response
+    /// or in the files it wrote.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn late_stop_cut_ends_input_recording_at_the_stop_request() {
+        let dir = tempfile::tempdir().unwrap();
+        let input = Injector::start_if_required();
+        let start_time = Timestamps::now();
+        let cut = StopCut::default();
+        let actor = cut
+            .clone()
+            .scope(async { spawn(dir.path(), start_time) })
+            .await;
+
+        tokio::time::sleep(Duration::from_millis(800)).await;
+        let shown = cursor_shown();
+        assert!(cut.mark());
+        let request = cut.instant().unwrap();
+        // Neither the stop token nor `CursorActor::stop` is used: the
+        // recorder has to see the request itself, while input keeps coming.
+        let response = tokio::time::timeout(Duration::from_secs(5), actor.rx.clone())
+            .await
+            .expect("the input recorder kept running after the stop request")
+            .unwrap();
+        let ended = request.elapsed();
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let sent = input.map(Injector::stop);
+
+        let limit = request.checked_add(STOP_CUT_INPUT_TOLERANCE).unwrap();
+        let limit_ms = ms_since(start_time.instant(), limit);
+        assert_response_recorded_by(&response, limit_ms);
+
+        let cursor_file = dir.path().join("cursor.json");
+        let keyboard_file = dir.path().join(cap_project::KEYBOARD_EVENTS_FILE_NAME);
+        let on_disk = if cursor_file.is_file() {
+            CursorEvents::load_from_file(&cursor_file).unwrap()
+        } else {
+            CursorEvents::default()
+        };
+        let presses = if keyboard_file.is_file() {
+            KeyboardEvents::load_from_file(&keyboard_file)
+                .unwrap()
+                .presses
+        } else {
+            Vec::new()
+        };
+        assert_recorded_by(&on_disk.moves, &on_disk.clicks, &presses, limit_ms);
+        assert_eq!(on_disk.moves.len(), response.moves.len());
+        assert_eq!(presses.len(), response.keyboard_presses.len());
+
+        eprintln!(
+            "input recorder: ended {ended:?} after the request at {:.1} ms; {}; injected {sent:?}; \
+             cursor shown {shown}",
+            ms_since(start_time.instant(), request),
+            summary(&response),
+        );
+        assert!(
+            ended < Duration::from_secs(1),
+            "the recorder ended {ended:?} after the request"
+        );
+        if let Some(sent) = sent {
+            assert_injected_input_recorded(&response, shown, sent);
+        }
+    }
+
+    /// The mirror: with the cut never marked the recorder keeps recording
+    /// until it is stopped.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn late_stop_cut_unmarked_keeps_input_recording_until_stopped() {
+        let dir = tempfile::tempdir().unwrap();
+        let input = Injector::start_if_required();
+        let start_time = Timestamps::now();
+        let cut = StopCut::default();
+        let mut actor = cut
+            .clone()
+            .scope(async { spawn(dir.path(), start_time) })
+            .await;
+
+        assert!(
+            tokio::time::timeout(Duration::from_millis(800), actor.rx.clone())
+                .await
+                .is_err(),
+            "the recorder ended with no stop request"
+        );
+        let shown = cursor_shown();
+        let stopped_ms = ms_since(start_time.instant(), Instant::now());
+        tokio::task::block_in_place(|| actor.stop());
+        let response = actor.rx.clone().await.unwrap();
+        let sent = input.map(Injector::stop);
+
+        assert!(cut.instant().is_none());
+        eprintln!(
+            "input recorder, no request: stopped at {stopped_ms:.1} ms; {}; injected {sent:?}; \
+             cursor shown {shown}",
+            summary(&response),
+        );
+        if let Some(sent) = sent {
+            assert_injected_input_recorded(&response, shown, sent);
+            let last = last_event_ms(&response).expect("input was recorded");
+            assert!(
+                last >= stopped_ms - 100.0,
+                "input is recorded until the recorder is stopped: last event {last:.1} ms, \
+                 stopped at {stopped_ms:.1} ms"
+            );
+        }
+    }
+
+    /// The closing still-shape move of a recording that ends on a shape
+    /// change under a still pointer is stamped no later than the request
+    /// plus one poll, however late the recorder stopped.
+    #[test]
+    fn late_stop_cut_stamps_the_closing_still_shape_at_the_stop_request() {
+        let epoch = Instant::now();
+        let cut = StopCut::default();
+        let unmarked = epoch.checked_add(Duration::from_secs(5)).unwrap();
+        assert_eq!(input_stop_instant(Some(&cut), unmarked), unmarked);
+        assert_eq!(input_stop_instant(None, unmarked), unmarked);
+
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(cut.mark());
+        let request = cut.instant().unwrap();
+        let stopped_at = request.checked_add(Duration::from_secs(90)).unwrap();
+        let closing = input_stop_instant(Some(&cut), stopped_at);
+        let limit = request.checked_add(STOP_CUT_INPUT_TOLERANCE).unwrap();
+        assert_eq!(closing, limit);
+
+        let at = |time_ms: f64, cursor_id: &str| CursorMoveEvent {
+            active_modifiers: vec![],
+            cursor_id: cursor_id.to_string(),
+            time_ms,
+            x: 0.5,
+            y: 0.5,
+        };
+        let request_ms = ms_since(epoch, request);
+        let moves = [at(request_ms - 200.0, "0"), at(request_ms - 100.0, "1")];
+        let confirmation = still_shape_confirmation(&moves, ms_since(epoch, closing))
+            .expect("a shape change under a still pointer is confirmed at the stop");
+        assert!(confirmation.time_ms <= ms_since(epoch, limit));
+        assert!(
+            still_shape_confirmation(&moves, ms_since(epoch, stopped_at))
+                .is_some_and(|late| late.time_ms > ms_since(epoch, limit)),
+            "without the cut the closing move would land at the late stop"
+        );
     }
 }

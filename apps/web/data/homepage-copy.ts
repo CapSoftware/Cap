@@ -73,6 +73,12 @@ export interface PricingCopy {
 	title: string;
 	subtitle: string;
 	lovedBy: string;
+	free: {
+		title: string;
+		description: string;
+		features: string[];
+		cta: string;
+	};
 	commercial: {
 		title: string;
 		description: string;
@@ -271,7 +277,7 @@ export const homepageCopy: HomePageCopy = {
 				key: "native",
 				title: "Native, Not An Electron Tab",
 				description:
-					"Built on Tauri and Rust for genuinely native performance on macOS and Windows. No bloated browser, no battery hit — just a fast, lightweight recorder.",
+					"Built in Rust with a native interface for genuinely native performance on macOS, Windows, and Linux. No bloated browser, no battery hit — just a fast, lightweight recorder.",
 			},
 			{
 				key: "oss",
@@ -301,7 +307,20 @@ export const homepageCopy: HomePageCopy = {
 		title: "Simple, Honest Pricing",
 		subtitle:
 			"Start free, upgrade when you need more. Early adopter pricing locked in forever.",
-		lovedBy: "Trusted by 80,000+ users",
+		lovedBy: "Trusted by 100,000+ users",
+		free: {
+			title: "Free",
+			description:
+				"The full recorder and editor for personal use, with shareable links included.",
+			features: [
+				"Studio Mode with the full editor",
+				"4K export at 60fps",
+				"25 shareable links a month, up to 5 minutes each",
+				"Cap Notes for meetings, with no bot in the call",
+				"Apps for Mac, Windows and Linux",
+			],
+			cta: "Download free",
+		},
 		commercial: {
 			title: "Desktop License",
 			description:
@@ -310,7 +329,8 @@ export const homepageCopy: HomePageCopy = {
 				"Commercial usage rights",
 				"Unlimited local recordings & editing",
 				"Studio Mode with full editor",
-				"20 cloud shareable links / month (up to 5 min each)",
+				"Cap Notes for meetings, with no bot in the call",
+				"25 cloud shareable links / month (up to 5 min each)",
 				"Export to any format",
 				"Community support",
 			],
@@ -332,8 +352,10 @@ export const homepageCopy: HomePageCopy = {
 				"Everything in Desktop plus unlimited cloud features for seamless sharing and collaboration.",
 			features: [
 				"Everything in Desktop License",
+				"Unlimited shareable links of any length",
 				"Unlimited cloud storage & bandwidth",
 				"Auto-generated titles, summaries, clickable chapters, and transcriptions for every recording",
+				"AI meeting notes and Ask in Cap Notes, with Cap Cloud transcription",
 				"SOC 2 Type II & ISO 27001 compliant",
 				"Custom domain (cap.yourdomain.com)",
 				"Password protected shares",
@@ -377,6 +399,11 @@ export const homepageCopy: HomePageCopy = {
 				question: "How does Cap AI work?",
 				answer:
 					"Cap AI is a powerful tool that can be used to generate titles, summaries, clickable chapters, and transcriptions for your recordings. It's available for all Cap Pro users and has no usage limits.",
+			},
+			{
+				question: "Does Cap have an AI note taker?",
+				answer:
+					"Yes. Cap Notes is built into the Cap desktop app, and no bot joins your call. Cap notices calls in about 30 apps, including Zoom, Teams, Google Meet, Slack and FaceTime. It records your mic and your computer's audio, and shows a live transcript with each speaker labelled. When the call ends, it writes up the decisions and action items, and you can ask questions about the meeting. Transcription on your computer is free and works offline. AI notes and Ask come with Cap Pro, and free accounts get them for their first three meetings.",
 			},
 			{
 				question: "How is Cap different from Loom?",

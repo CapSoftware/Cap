@@ -102,9 +102,7 @@ export type MicrophoneWarningSettings = {
 	enabled: boolean;
 };
 
-// "no-mic" — recording with the microphone disabled; "no-sound" — a mic is
-// selected but the offscreen probe heard nothing from it.
-export type MicrophoneWarningVariant = "no-mic" | "no-sound";
+export type MicrophoneWarningVariant = "no-mic" | "no-sound" | "unavailable";
 
 export type ExtensionSettings = {
 	apiBaseUrl: string;
@@ -159,6 +157,9 @@ export type RecordingStatus =
 	  }
 	| {
 			phase: "creating";
+			// Set while the recorder waits on the browser's screen-share picker,
+			// which script cannot dismiss.
+			capturePending?: boolean;
 	  }
 	| {
 			phase: "recording" | "paused" | "uploading";
@@ -166,6 +167,9 @@ export type RecordingStatus =
 			startedAt: number;
 			durationMs: number;
 			updatedAt: number;
+			// Set only when this recording captures a microphone, so the dock
+			// mutes the live track instead of the saved settings.
+			microphone?: "live" | "muted";
 			uploadStatus?: UploadStatus;
 			upload?: UploadSummary;
 	  }
@@ -196,6 +200,11 @@ export type StartRecordingRequest = {
 	bootstrap: BootstrapData;
 	tabId?: number;
 	tabStreamId?: string;
+};
+
+type RestartRecordingRequest = {
+	type: "restart-recording";
+	startedAt: number;
 };
 
 export type StopRecordingRequest = {
@@ -286,6 +295,7 @@ export type MediaPermissionSnapshot = {
 
 export type OffscreenRequest =
 	| StartRecordingRequest
+	| (RestartRecordingRequest & { target: "offscreen" })
 	| StopRecordingRequest
 	| PauseRecordingRequest
 	| ResumeRecordingRequest
@@ -321,6 +331,7 @@ export type OffscreenResponse =
 	  };
 
 export type ServiceWorkerRequest =
+	| (RestartRecordingRequest & { target: "service-worker" })
 	| {
 			target: "service-worker";
 			type: "auth-start";
@@ -364,6 +375,10 @@ export type ServiceWorkerRequest =
 	  }
 	| {
 			target: "service-worker";
+			type: "cancel-recording-start";
+	  }
+	| {
+			target: "service-worker";
 			type: "pause-recording";
 	  }
 	| {
@@ -377,6 +392,10 @@ export type ServiceWorkerRequest =
 	| {
 			target: "service-worker";
 			type: "open-recorder-panel";
+	  }
+	| {
+			target: "service-worker";
+			type: "show-recorder-panel";
 	  }
 	| {
 			target: "service-worker";
@@ -469,6 +488,7 @@ export type ServiceWorkerRequest =
 			tabId?: number;
 			seconds: number;
 			durationMs: number;
+			endsAt: number;
 	  }
 	| {
 			target: "service-worker";
@@ -520,6 +540,7 @@ export type OverlayMessage =
 			type: "overlay-countdown";
 			seconds: number;
 			durationMs: number;
+			endsAt: number;
 	  }
 	| {
 			// Floating confirm prompt shown in the middle of the recorded/active

@@ -4,12 +4,18 @@
 //!     CAP_GPUI_NO_MENUS=1 CAP_GPUI_NO_TRAY=1 CAP_GPUI_MUTE_AUDIO=1 \
 //!     cargo run --release
 
-use std::time::{Duration, Instant};
+use std::{
+    cell::Cell,
+    time::{Duration, Instant},
+};
 
-use gpui::{AsyncApp, Context, Window, WindowHandle};
+use gpui::{AsyncApp, Context, MouseButton, MouseDownEvent, Window, WindowHandle, point, px};
 
 use crate::{
-    draw_bench, editor_panels::FieldKey, editor_sidebar::SidebarTab, editor_timeline,
+    draw_bench,
+    editor_panels::FieldKey,
+    editor_sidebar::SidebarTab,
+    editor_timeline::{self, TrackKind},
     editor_window::EditorWindow,
 };
 
@@ -23,6 +29,11 @@ const FOLLOW_START_FRACTION: f64 = 0.82;
 /// A generated transcript for a few minutes of speech, every segment of which
 /// has been selected once, so each has its three sidebar fields.
 const SEEDED_CAPTION_SEGMENTS: usize = 300;
+const SEEDED_KEYSTROKES: usize = 3000;
+
+thread_local! {
+    static DRAG_HANDLE_X: Cell<f32> = const { Cell::new(0.) };
+}
 
 #[derive(Clone, Copy)]
 enum Scenario {
@@ -33,6 +44,8 @@ enum Scenario {
     Clean,
     CaptionDownload,
     TickFields,
+    LaneHover,
+    SegmentDrag,
 }
 
 impl Scenario {
@@ -45,6 +58,8 @@ impl Scenario {
             Self::Clean => "clean",
             Self::CaptionDownload => "caption-download",
             Self::TickFields => "tick-fields",
+            Self::LaneHover => "lane-hover",
+            Self::SegmentDrag => "segment-drag",
         }
     }
 
@@ -76,7 +91,7 @@ impl Scenario {
                 view.seek_fraction(FOLLOW_START_FRACTION, window, cx);
                 view.toggle_play(window, cx);
             }
-            Self::Clean => {
+            Self::Clean | Self::LaneHover => {
                 if view.playing {
                     view.stop_for_measurement(cx);
                 }
@@ -98,7 +113,38 @@ impl Scenario {
                 cx.notify();
                 view.toggle_play(window, cx);
             }
+            Self::SegmentDrag => {
+                if view.playing {
+                    view.stop_for_measurement(cx);
+                }
+                let index = view
+                    .bench_seed_segment_drag(SEEDED_KEYSTROKES, SEEDED_CAPTION_SEGMENTS, cx)
+                    .expect("timeline-bench: the fixture has no timeline to seed a drag");
+                let (start, end) = view
+                    .bench_zoom_segment(index)
+                    .expect("timeline-bench: the seeded zoom is missing");
+                view.seek_to_time(end, cx);
+                view.bench_zoom_to(((end - start) * 4.0).max(8.0), cx);
+                let (lane, x) = view
+                    .bench_zoom_end_handle(index, window.viewport_size().width.into())
+                    .expect("timeline-bench: the seeded zoom's end is off screen");
+                let event = MouseDownEvent {
+                    button: MouseButton::Left,
+                    position: point(px(x), px(0.)),
+                    click_count: 1,
+                    ..Default::default()
+                };
+                view.track_mouse_down(TrackKind::Zoom, lane, &event, window, cx);
+                view.drag_mouse_move(x - 6., true, window, cx);
+                DRAG_HANDLE_X.set(x);
+            }
         }
+    }
+
+    /// Scenarios whose step is an input handler doing real work, so the
+    /// step is timed together with the draw it causes.
+    fn times_step(self) -> bool {
+        matches!(self, Self::SegmentDrag)
     }
 
     fn step(
@@ -120,8 +166,20 @@ impl Scenario {
                 view.timeline_hover(x, window, cx);
             }
             Self::Clean => {}
+            Self::LaneHover => {
+                let lane = if iteration.is_multiple_of(2) {
+                    TrackKind::Clip
+                } else {
+                    TrackKind::Zoom
+                };
+                view.bench_hover_lane(lane, window, cx);
+            }
             Self::CaptionDownload if self.control(iteration) => cx.notify(),
             Self::CaptionDownload => view.repaint_caption_download(cx),
+            Self::SegmentDrag => {
+                let offset = (iteration as f32 * 0.2).sin().abs() * 60.;
+                view.drag_mouse_move(DRAG_HANDLE_X.get() - 6. - offset, true, window, cx);
+            }
         }
     }
 
@@ -184,7 +242,7 @@ pub(crate) async fn run(handle: WindowHandle<EditorWindow>, cx: &mut AsyncApp) {
         let ready = handle
             .update(cx, |view, _, _| {
                 let (mic, system) = view.has_waveforms();
-                view.latest_frame.is_some() && (mic || system)
+                view.latest_frame.is_some() && (mic || system) && view.imported_waveforms_settled()
             })
             .unwrap_or(false);
         if ready {
@@ -206,8 +264,9 @@ pub(crate) async fn run(handle: WindowHandle<EditorWindow>, cx: &mut AsyncApp) {
         let (mic, system) = view.has_waveforms();
         format!(
             "timeline-bench: viewport {viewport_width:.0}px, content {content_width:.0}px, \
-             clip {:.1}s, mic {mic}, system {system}, target {} samples/path",
+             clip {:.1}s, mic {mic}, system {system}, imported {}, target {} samples/path",
             view.total_duration(),
+            view.has_imported_waveforms(),
             editor_timeline::waveform_sample_count(f64::from(content_width)),
         )
     }) else {
@@ -224,6 +283,8 @@ pub(crate) async fn run(handle: WindowHandle<EditorWindow>, cx: &mut AsyncApp) {
         Scenario::Clean,
         Scenario::CaptionDownload,
         Scenario::TickFields,
+        Scenario::LaneHover,
+        Scenario::SegmentDrag,
     ] {
         if handle
             .update(cx, |view, window, cx| scenario.prepare(view, window, cx))
@@ -234,6 +295,7 @@ pub(crate) async fn run(handle: WindowHandle<EditorWindow>, cx: &mut AsyncApp) {
         }
 
         let mut draw_us = Vec::with_capacity(MEASURED_FRAMES);
+        let mut step_us = Vec::with_capacity(MEASURED_FRAMES);
         let mut control_us = Vec::new();
         let mut built = 0;
         let mut reused = 0;
@@ -242,12 +304,14 @@ pub(crate) async fn run(handle: WindowHandle<EditorWindow>, cx: &mut AsyncApp) {
             // The step gets its own update so the notifies it queues for
             // observers (each editor section observes the editor) are flushed
             // into the timed draw instead of the next, untimed, frame.
+            let step_started = Instant::now();
             let before = handle
                 .update(cx, |view, window, cx| {
                     scenario.step(iteration, view, window, cx);
                     view.waveform_cache_stats()
                 })
                 .ok();
+            let step_elapsed = step_started.elapsed();
             let elapsed = cx.update(|cx| {
                 let before = before?;
                 let elapsed = draw_bench::timed_draw(handle.into(), cx)?;
@@ -267,7 +331,12 @@ pub(crate) async fn run(handle: WindowHandle<EditorWindow>, cx: &mut AsyncApp) {
                     control_us.push(elapsed.as_secs_f64() * 1e6);
                     continue;
                 }
-                draw_us.push(elapsed.as_secs_f64() * 1e6);
+                if scenario.times_step() {
+                    step_us.push(step_elapsed.as_secs_f64() * 1e6);
+                    draw_us.push((step_elapsed + elapsed).as_secs_f64() * 1e6);
+                } else {
+                    draw_us.push(elapsed.as_secs_f64() * 1e6);
+                }
                 built += draw_built;
                 reused += draw_reused;
             }
@@ -282,6 +351,20 @@ pub(crate) async fn run(handle: WindowHandle<EditorWindow>, cx: &mut AsyncApp) {
             std::process::exit(1);
         }
         draw_bench::report("timeline-bench", scenario.label(), &mut draw_us);
+        if !step_us.is_empty() {
+            let label = format!("{}-input", scenario.label());
+            draw_bench::report("timeline-bench", &label, &mut step_us);
+            if handle
+                .update(cx, |view, window, cx| {
+                    view.drag_mouse_up(window, cx);
+                    view.pending_save().borrow_mut().discard();
+                })
+                .is_err()
+            {
+                eprintln!("timeline-bench: the editor window closed");
+                std::process::exit(1);
+            }
+        }
         if !control_us.is_empty() {
             let label = format!("{}-full-notify", scenario.label());
             draw_bench::report("timeline-bench", &label, &mut control_us);

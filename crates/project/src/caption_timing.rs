@@ -2,7 +2,11 @@ use crate::caption_words::{MAX_CAPTION_WORD_DURATION, caption_text_from_words};
 use crate::{
     CaptionSegment, CaptionTrackSegment, CaptionWord, ProjectConfiguration, TimelineConfiguration,
 };
+use either::Either;
 use std::collections::HashMap;
+
+#[cfg(test)]
+mod unordered_projection_tests;
 
 pub(crate) fn clip_timeline_offsets(timeline: &TimelineConfiguration) -> Vec<f64> {
     let mut offset = 0.0;
@@ -60,6 +64,7 @@ fn clamp_caption_segment_words(segment: &CaptionSegment) -> CaptionSegment {
         end: segment.end.min(last_word_end),
         text: segment.text.clone(),
         words: clamped_words,
+        recording_clip: segment.recording_clip,
     }
 }
 
@@ -68,6 +73,20 @@ struct SourceToEditedMapping {
     source_end: f64,
     edited_start: f64,
     timescale: f64,
+}
+
+impl SourceToEditedMapping {
+    fn edited_end(&self) -> f64 {
+        self.edited_start + (self.source_end - self.source_start) / self.timescale
+    }
+}
+
+fn source_time_at(mappings: &[SourceToEditedMapping], effective: f64) -> Option<f32> {
+    let end = mappings.partition_point(|mapping| mapping.edited_start <= effective);
+    let mapping = mappings
+        .get(end.checked_sub(1)?)
+        .filter(|mapping| effective <= mapping.edited_end())?;
+    Some((mapping.source_start + (effective - mapping.edited_start) * mapping.timescale) as f32)
 }
 
 fn build_source_to_edited_mappings(
@@ -102,6 +121,87 @@ fn build_source_to_edited_mappings(
         .collect()
 }
 
+/// A clip trimmed past its media end (a migrated late-audio clip, see
+/// `migrate_late_audio_alignment`) holds its last frame there; the source
+/// clock beyond its end belongs to the next recording clip, whose captions
+/// must not show twice. The last clip has no next one, so its captions past
+/// the media end (audio running longer than the screen) still show.
+fn end_mappings_at_media(
+    mappings: &mut [SourceToEditedMapping],
+    timeline: &TimelineConfiguration,
+    recording_durations: &[f64],
+) {
+    for (mapping, segment) in mappings.iter_mut().zip(&timeline.segments) {
+        let clip = segment.recording_clip as usize;
+        if clip + 1 < recording_durations.len()
+            && let Some(&duration) = recording_durations.get(clip)
+            && segment.end > duration
+        {
+            let media_end = mapping.source_start - segment.start + duration;
+            mapping.source_end = media_end.max(mapping.source_start);
+        }
+    }
+}
+
+/// The clip a caption placed on recording clip `recording_clip` must be tied
+/// to (`CaptionSegment::recording_clip`): that clip when the caption ends past
+/// its media end, into a held tail where the shared source clock already
+/// belongs to the next clip, otherwise none.
+pub fn held_tail_clip(
+    recording_clip: u32,
+    source_end: f64,
+    recording_durations: &[f64],
+) -> Option<u32> {
+    let clip = recording_clip as usize;
+    let media_end = recording_durations.get(..=clip)?.iter().sum::<f64>();
+    (source_end > media_end).then_some(recording_clip)
+}
+
+pub fn transcription_source_ranges(
+    timeline: Option<&TimelineConfiguration>,
+    recording_durations: &[f64],
+) -> Vec<std::ops::Range<f64>> {
+    let Some(timeline) = timeline else {
+        let duration = recording_durations.iter().sum();
+        return if duration > 0.0 {
+            vec![0.0..duration]
+        } else {
+            Vec::new()
+        };
+    };
+    let mut ranges: Vec<_> = build_source_to_edited_mappings(timeline, recording_durations)
+        .into_iter()
+        .zip(&timeline.segments)
+        .filter_map(|(mapping, segment)| {
+            let duration = *recording_durations.get(segment.recording_clip as usize)?;
+            let offset = mapping.source_start - segment.start;
+            let start = segment.start.max(0.0);
+            let end = segment.end.min(duration);
+            (start < end).then_some(offset + start..offset + end)
+        })
+        .collect();
+    ranges.sort_by(|a, b| a.start.total_cmp(&b.start));
+    let mut merged: Vec<std::ops::Range<f64>> = Vec::with_capacity(ranges.len());
+    for range in ranges {
+        match merged.last_mut() {
+            Some(last) if range.start <= last.end => last.end = last.end.max(range.end),
+            _ => merged.push(range),
+        }
+    }
+    merged
+}
+
+pub fn transcription_ranges_cover(
+    transcribed: &[std::ops::Range<f64>],
+    required: &[std::ops::Range<f64>],
+) -> bool {
+    required.iter().all(|range| {
+        transcribed
+            .iter()
+            .any(|source| source.start <= range.start && source.end >= range.end)
+    })
+}
+
 fn map_time_range_within_mapping(
     start: f64,
     end: f64,
@@ -116,6 +216,40 @@ fn map_time_range_within_mapping(
         mapping.edited_start + (overlap_start - mapping.source_start) / mapping.timescale,
         mapping.edited_start + (overlap_end - mapping.source_start) / mapping.timescale,
     ))
+}
+
+struct IndexedSourceMapping {
+    mapping_index: usize,
+    maximum_end: f64,
+}
+
+fn index_source_mappings(mappings: &[SourceToEditedMapping]) -> Option<Vec<IndexedSourceMapping>> {
+    if !mappings.iter().all(|mapping| {
+        mapping.source_start.is_finite()
+            && mapping.source_end.is_finite()
+            && mapping.source_end >= mapping.source_start
+    }) {
+        return None;
+    }
+    let mut index: Vec<_> = mappings
+        .iter()
+        .enumerate()
+        .map(|(mapping_index, mapping)| IndexedSourceMapping {
+            mapping_index,
+            maximum_end: mapping.source_end,
+        })
+        .collect();
+    index.sort_unstable_by(|left, right| {
+        mappings[left.mapping_index]
+            .source_start
+            .total_cmp(&mappings[right.mapping_index].source_start)
+    });
+    let mut maximum_end = f64::NEG_INFINITY;
+    for entry in &mut index {
+        maximum_end = maximum_end.max(entry.maximum_end);
+        entry.maximum_end = maximum_end;
+    }
+    Some(index)
 }
 
 fn effective_to_output(holds: &[(f64, f64)], effective: f64) -> f64 {
@@ -169,13 +303,34 @@ fn map_captions_to_edited_timeline(
             .collect();
     }
 
-    let mappings = build_source_to_edited_mappings(timeline, recording_durations);
+    let mut mappings = build_source_to_edited_mappings(timeline, recording_durations);
+    // A caption tied to its clip (one in a held tail) reads that clip's
+    // timeline segments only, past the media end too.
+    let clip_mappings: Vec<(u32, SourceToEditedMapping)> = if raw_segments
+        .iter()
+        .any(|caption| caption.recording_clip.is_some())
+    {
+        build_source_to_edited_mappings(timeline, recording_durations)
+            .into_iter()
+            .zip(&timeline.segments)
+            .map(|(mapping, segment)| (segment.recording_clip, mapping))
+            .collect()
+    } else {
+        Vec::new()
+    };
+    end_mappings_at_media(&mut mappings, timeline, recording_durations);
     let mappings_ordered = mappings
         .iter()
         .all(|mapping| mapping.source_start.is_finite() && mapping.source_end.is_finite())
         && mappings.windows(2).all(|pair| {
             pair[0].source_start <= pair[1].source_start && pair[0].source_end <= pair[1].source_end
         });
+    let source_index = if !mappings_ordered && mappings.len() >= 32 && raw_segments.len() >= 16 {
+        index_source_mappings(&mappings)
+    } else {
+        None
+    };
+    let mut candidates = Vec::new();
     let holds = timeline.hold_windows();
     let hold_adjusted = |start: f64, end: f64| {
         if holds.is_empty() {
@@ -191,7 +346,7 @@ fn map_captions_to_edited_timeline(
     let mut result = Vec::new();
 
     for caption in raw_segments {
-        let mut mapped_caption_segments: Vec<MappedCaption> = Vec::new();
+        let first_mapped = result.len();
         let word_bounds = if caption.words.is_empty() {
             None
         } else {
@@ -214,13 +369,42 @@ fn map_captions_to_edited_timeline(
         } else {
             word_bounds
         };
-        let caption_mappings = match bounds {
-            Some((start, end)) if mappings_ordered && start.is_finite() && end.is_finite() => {
-                let first = mappings.partition_point(|mapping| mapping.source_end <= start);
-                let count = mappings[first..].partition_point(|mapping| mapping.source_start < end);
-                &mappings[first..first + count]
-            }
-            _ => &mappings,
+        let caption_mappings = match (caption.recording_clip, bounds, source_index.as_deref()) {
+            (Some(clip), _, _) => Either::Right(
+                clip_mappings
+                    .iter()
+                    .filter(move |(recording_clip, _)| *recording_clip == clip)
+                    .map(|(_, mapping)| mapping),
+            ),
+            (None, bounds, source_index) => Either::Left(match (bounds, source_index) {
+                (Some((start, end)), _)
+                    if mappings_ordered && start.is_finite() && end.is_finite() =>
+                {
+                    let first = mappings.partition_point(|mapping| mapping.source_end <= start);
+                    let count =
+                        mappings[first..].partition_point(|mapping| mapping.source_start < end);
+                    Either::Left(mappings[first..first + count].iter())
+                }
+                (Some((start, end)), Some(index))
+                    if start.is_finite() && end.is_finite() && start < end =>
+                {
+                    let first = index.partition_point(|entry| entry.maximum_end <= start);
+                    let count = index[first..]
+                        .partition_point(|entry| mappings[entry.mapping_index].source_start < end);
+                    if count >= mappings.len() / 2 {
+                        Either::Left(mappings.iter())
+                    } else {
+                        candidates.clear();
+                        candidates.extend(index[first..first + count].iter().filter_map(|entry| {
+                            (mappings[entry.mapping_index].source_end > start)
+                                .then_some(entry.mapping_index)
+                        }));
+                        candidates.sort_unstable();
+                        Either::Right(candidates.iter().map(|index| &mappings[*index]))
+                    }
+                }
+                _ => Either::Left(mappings.iter()),
+            }),
         };
 
         for mapping in caption_mappings {
@@ -258,8 +442,8 @@ fn map_captions_to_edited_timeline(
                 let end = mapped_words
                     .last()
                     .map_or(f64::from(caption.end), |word| f64::from(word.end));
-                mapped_caption_segments.push(MappedCaption {
-                    id: caption.id.clone(),
+                result.push(MappedCaption {
+                    id: String::new(),
                     start,
                     end,
                     text: caption_text_from_words(&mapped_words),
@@ -274,8 +458,8 @@ fn map_captions_to_edited_timeline(
                     continue;
                 };
                 let (start, end) = hold_adjusted(start, end);
-                mapped_caption_segments.push(MappedCaption {
-                    id: caption.id.clone(),
+                result.push(MappedCaption {
+                    id: String::new(),
                     start,
                     end,
                     text: caption.text.clone(),
@@ -284,10 +468,9 @@ fn map_captions_to_edited_timeline(
             }
         }
 
-        let total = mapped_caption_segments.len();
-        for (index, mut segment) in mapped_caption_segments.into_iter().enumerate() {
+        let total = result.len() - first_mapped;
+        for (index, segment) in result[first_mapped..].iter_mut().enumerate() {
             segment.id = mapped_caption_segment_id(&caption.id, index, total);
-            result.push(segment);
         }
     }
 
@@ -299,12 +482,26 @@ pub fn derive_caption_track_segments(
     timeline: &TimelineConfiguration,
     recording_durations: &[f64],
 ) -> Vec<CaptionTrackSegment> {
-    let mut overrides_by_source_id = HashMap::new();
-    for segment in &timeline.caption_segments {
-        overrides_by_source_id
-            .entry(source_caption_id(&segment.id))
-            .or_insert(segment);
-    }
+    let overrides_by_source_id = timeline
+        .caption_segments
+        .iter()
+        .any(|segment| {
+            segment.fade_duration_override.is_some()
+                || segment.linger_duration_override.is_some()
+                || segment.position_override.is_some()
+                || segment.color_override.is_some()
+                || segment.background_color_override.is_some()
+                || segment.font_size_override.is_some()
+        })
+        .then(|| {
+            let mut overrides = HashMap::new();
+            for segment in &timeline.caption_segments {
+                overrides
+                    .entry(source_caption_id(&segment.id))
+                    .or_insert(segment);
+            }
+            overrides
+        });
 
     let mut mapped =
         map_captions_to_edited_timeline(source_segments, timeline, recording_durations);
@@ -313,7 +510,9 @@ pub fn derive_caption_track_segments(
     mapped
         .into_iter()
         .map(|segment| {
-            let overrides = overrides_by_source_id.get(source_caption_id(&segment.id));
+            let overrides = overrides_by_source_id
+                .as_ref()
+                .and_then(|by_id| by_id.get(source_caption_id(&segment.id)));
             CaptionTrackSegment {
                 id: segment.id,
                 start: segment.start,
@@ -342,6 +541,16 @@ pub fn synchronize_captions(project: &mut ProjectConfiguration, recording_durati
     if !captions.source_timed {
         let holds = timeline.hold_windows();
         let mappings = build_source_to_edited_mappings(timeline, recording_durations);
+        let mappings_ordered = mappings.len() >= 128
+            && mappings.iter().all(|mapping| {
+                mapping.edited_start.is_finite()
+                    && mapping.edited_end().is_finite()
+                    && mapping.edited_end() >= mapping.edited_start
+            })
+            && mappings.windows(2).all(|pair| {
+                pair[0].edited_start <= pair[1].edited_start
+                    && pair[0].edited_end() <= pair[1].edited_end()
+            });
         let output_end = timeline.duration() as f32;
         let to_source = |output: f32| -> Option<f32> {
             if output == output_end {
@@ -353,6 +562,9 @@ pub fn synchronize_captions(project: &mut ProjectConfiguration, recording_durati
                     .iter()
                     .map(|(start, end)| (output.min(*end) - start).max(0.0))
                     .sum::<f64>();
+            if mappings_ordered {
+                return source_time_at(&mappings, effective);
+            }
             mappings.iter().rev().find_map(|mapping| {
                 let end = mapping.edited_start
                     + (mapping.source_end - mapping.source_start) / mapping.timescale;
@@ -385,6 +597,7 @@ pub fn synchronize_captions(project: &mut ProjectConfiguration, recording_durati
                     end,
                     text: caption.text.clone(),
                     words,
+                    recording_clip: None,
                 })
             })
             .collect();
@@ -401,9 +614,100 @@ pub fn synchronize_captions(project: &mut ProjectConfiguration, recording_durati
 mod projection_tests;
 
 #[cfg(test)]
+mod migration_lookup_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::CaptionsData;
+
+    #[test]
+    fn transcription_ranges_follow_source_cuts_independent_of_speed_and_clip_order() {
+        let timeline = serde_json::from_value(serde_json::json!({
+            "segments": [
+                {"recordingSegment":1,"start":1.0,"end":3.0,"timescale":0.5},
+                {"recordingSegment":0,"start":5.0,"end":6.0,"timescale":2.0},
+                {"recordingSegment":0,"start":1.0,"end":3.0,"timescale":1.0},
+                {"recordingSegment":0,"start":2.0,"end":4.0,"timescale":1.0},
+                {"recordingSegment":0,"start":4.0,"end":4.5,"timescale":1.0},
+                {"recordingSegment":0,"start":1.0,"end":3.0,"timescale":2.0}
+            ], "zoomSegments": []
+        }))
+        .unwrap();
+        assert_eq!(
+            transcription_source_ranges(Some(&timeline), &[10.0, 4.0]),
+            vec![1.0..4.5, 5.0..6.0, 11.0..13.0]
+        );
+    }
+
+    #[test]
+    fn transcription_ranges_preserve_empty_timelines_and_clip_to_sources() {
+        let mut timeline: TimelineConfiguration =
+            serde_json::from_value(serde_json::json!({"segments": [], "zoomSegments": []}))
+                .unwrap();
+        assert!(transcription_source_ranges(Some(&timeline), &[30.0]).is_empty());
+        assert_eq!(
+            transcription_source_ranges(None, &[30.0, 10.0]),
+            vec![0.0..40.0]
+        );
+        timeline.segments = serde_json::from_value(serde_json::json!([
+            {"recordingSegment":0,"start":-1.0,"end":4.0,"timescale":1.0},
+            {"recordingSegment":0,"start":8.0,"end":40.0,"timescale":1.0},
+            {"recordingSegment":2,"start":0.0,"end":3.0,"timescale":1.0},
+            {"recordingSegment":0,"start":5.0,"end":5.0,"timescale":1.0}
+        ]))
+        .unwrap();
+        assert_eq!(
+            transcription_source_ranges(Some(&timeline), &[10.0]),
+            vec![0.0..4.0, 8.0..10.0]
+        );
+    }
+
+    #[test]
+    fn transcription_coverage_accepts_identical_ranges() {
+        let ranges = [1.0..4.0, 6.0..10.0];
+        assert!(transcription_ranges_cover(&ranges, &ranges));
+    }
+
+    #[test]
+    fn transcription_coverage_accepts_further_trims_and_reordered_clips() {
+        let timeline = serde_json::from_value(serde_json::json!({
+            "segments": [
+                {"start":7.0,"end":9.0,"timescale":2.0},
+                {"start":2.0,"end":3.0,"timescale":0.5}
+            ], "zoomSegments": []
+        }))
+        .unwrap();
+        let current = transcription_source_ranges(Some(&timeline), &[10.0]);
+        assert!(transcription_ranges_cover(&[1.0..4.0, 6.0..10.0], &current));
+    }
+
+    #[test]
+    fn transcription_coverage_rejects_audio_restored_by_undo() {
+        let timeline = serde_json::from_value(serde_json::json!({
+            "segments": [{"start":0.0,"end":10.0,"timescale":1.0}],
+            "zoomSegments": []
+        }))
+        .unwrap();
+        let current = transcription_source_ranges(Some(&timeline), &[10.0]);
+        assert!(!transcription_ranges_cover(
+            &[0.0..4.0, 6.0..10.0],
+            &current
+        ));
+        assert!(!transcription_ranges_cover(&[1.0..10.0], &current));
+        assert!(!transcription_ranges_cover(&[0.0..9.0], &current));
+        assert!(!transcription_ranges_cover(&[], &current));
+        assert!(!transcription_ranges_cover(
+            &[0.0..4.0],
+            &[0.0..4.0, 6.0..10.0]
+        ));
+    }
+
+    #[test]
+    fn transcription_coverage_accepts_an_empty_timeline() {
+        assert!(transcription_ranges_cover(&[0.0..10.0], &[]));
+        assert!(transcription_ranges_cover(&[], &[]));
+    }
 
     fn project(source_timed: bool, start: f32, end: f32) -> ProjectConfiguration {
         ProjectConfiguration {
@@ -411,7 +715,7 @@ mod tests {
                 "segments":[{"start":0.0,"end":5.0,"timescale":1.0},{"start":6.0,"end":10.0,"timescale":1.0}],
                 "zoomSegments":[]
             })).unwrap()),
-            captions: Some(CaptionsData { source_timed, segments:vec![CaptionSegment { id:"spoken".into(),start,end,text:"hello".into(),words:vec![CaptionWord { text:"hello".into(),start,end }] }], ..Default::default() }),
+            captions: Some(CaptionsData { source_timed, segments:vec![CaptionSegment { id:"spoken".into(),start,end,text:"hello".into(),words:vec![CaptionWord { text:"hello".into(),start,end }], recording_clip: None }], ..Default::default() }),
             ..Default::default()
         }
     }
@@ -570,6 +874,7 @@ mod tests {
                     end: 1.5,
                 },
             ],
+            recording_clip: None,
         }];
 
         let track = derive_caption_track_segments(&captions, &timeline, &[10.0]);
@@ -620,6 +925,7 @@ mod tests {
                     end: 7.5,
                 },
             ],
+            recording_clip: None,
         }];
 
         let track = derive_caption_track_segments(&captions, &timeline, &[10.0]);

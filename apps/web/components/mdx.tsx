@@ -5,6 +5,8 @@ import React, { type ReactNode } from "react";
 import type { Options as RehypePrettyCodeOptions } from "rehype-pretty-code";
 import rehypePrettyCode from "rehype-pretty-code";
 import remarkGfm from "remark-gfm";
+import { CapEmbedPoster } from "./CapEmbedPoster";
+import { docsVideoPosters } from "./docs-video-posters";
 
 interface TableData {
 	headers: string[];
@@ -38,7 +40,7 @@ interface CustomLinkProps {
 	[key: string]: any;
 }
 
-function CustomLink({ href, ...rest }: CustomLinkProps) {
+export function CustomLink({ href, ...rest }: CustomLinkProps) {
 	if (href.startsWith("/")) {
 		return (
 			<Link href={href} {...rest}>
@@ -48,10 +50,10 @@ function CustomLink({ href, ...rest }: CustomLinkProps) {
 	}
 
 	if (href.startsWith("#")) {
-		return <a {...rest} />;
+		return <a href={href} {...rest} />;
 	}
 
-	return <a target="_blank" rel="noopener noreferrer" {...rest} />;
+	return <a href={href} target="_blank" rel="noopener noreferrer" {...rest} />;
 }
 
 interface RoundedImageProps {
@@ -110,9 +112,18 @@ function Warning(props: WarningProps) {
 
 interface CapEmbedProps {
 	src: string;
+	poster?: string;
+	title?: string;
 }
 
-function CapEmbed({ src }: CapEmbedProps) {
+function CapEmbed({ src, poster, title }: CapEmbedProps) {
+	const posterSrc = poster ? docsVideoPosters[poster] : undefined;
+	if (posterSrc) {
+		return (
+			<CapEmbedPoster src={src} poster={posterSrc} title={title ?? "Video"} />
+		);
+	}
+
 	return (
 		<iframe
 			src={src}

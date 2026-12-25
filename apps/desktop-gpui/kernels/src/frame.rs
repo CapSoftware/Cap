@@ -1,12 +1,20 @@
 use std::mem::MaybeUninit;
 
 pub fn unpad_rows(data: &[u8], row_bytes: usize, stride: usize, rows: usize) -> Option<Vec<u8>> {
-    if stride == 0 {
+    if stride == 0 || stride < row_bytes {
         return None;
     }
-    let mut tight = Vec::with_capacity(row_bytes * rows);
+    let output_len = row_bytes.checked_mul(rows)?;
+    if rows == 0 {
+        return Some(Vec::new());
+    }
+    let required = stride.checked_mul(rows - 1)?.checked_add(row_bytes)?;
+    if data.len() < required {
+        return None;
+    }
+    let mut tight = Vec::with_capacity(output_len);
     for row in data.chunks(stride).take(rows) {
-        tight.extend_from_slice(row.get(..row_bytes)?);
+        tight.extend_from_slice(&row[..row_bytes]);
     }
     Some(tight)
 }
@@ -26,25 +34,145 @@ pub fn unpad_rgba_to_bgra(
         return Some(Vec::new());
     }
 
+    #[cfg(target_arch = "x86_64")]
+    {
+        // AVX2 implies SSSE3 on hardware; check the wider kernel first.
+        if is_x86_feature_detected!("avx2") {
+            // SAFETY: feature detected. Each source row has `stride` bytes
+            // (`stride * rows <= data.len()`), and `stride >= width * 4`.
+            return Some(unsafe { unpad_rgba_to_bgra_avx2(data, width, stride, rows, row_bytes) });
+        }
+        if is_x86_feature_detected!("ssse3") {
+            // SAFETY: same row bounds as the AVX2 path.
+            return Some(unsafe { unpad_rgba_to_bgra_ssse3(data, width, stride, rows, row_bytes) });
+        }
+    }
+
+    Some(unpad_rgba_to_bgra_scalar(
+        data, width, stride, rows, row_bytes,
+    ))
+}
+
+fn unpad_rgba_to_bgra_scalar(
+    data: &[u8],
+    width: usize,
+    stride: usize,
+    rows: usize,
+    row_bytes: usize,
+) -> Vec<u8> {
+    let output_len = row_bytes * rows;
     let mut tight = Vec::with_capacity(output_len);
     let dest: *mut u8 = tight.as_mut_ptr();
     // SAFETY: dest is unused spare capacity; every output byte is written before set_len.
     unsafe {
         for row in 0..rows {
-            let src = data.as_ptr().add(row * stride);
-            let dst = dest.add(row * row_bytes);
-            for col in 0..width {
-                let s = src.add(col * 4);
-                let d = dst.add(col * 4);
-                *d = *s.add(2);
-                *d.add(1) = *s.add(1);
-                *d.add(2) = *s;
-                *d.add(3) = *s.add(3);
-            }
+            swap_rgba_row_scalar(
+                data.as_ptr().add(row * stride),
+                dest.add(row * row_bytes),
+                0,
+                width,
+            );
         }
         tight.set_len(output_len);
     }
-    Some(tight)
+    tight
+}
+
+#[inline(always)]
+fn swap_rgba_row_scalar(src: *const u8, dst: *mut u8, start: usize, width: usize) {
+    for col in start..width {
+        // SAFETY: caller passes a pixel range inside both the source row and the dest row.
+        unsafe {
+            let s = src.add(col * 4);
+            let d = dst.add(col * 4);
+            *d = *s.add(2);
+            *d.add(1) = *s.add(1);
+            *d.add(2) = *s;
+            *d.add(3) = *s.add(3);
+        }
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn unpad_rgba_to_bgra_avx2(
+    data: &[u8],
+    width: usize,
+    stride: usize,
+    rows: usize,
+    row_bytes: usize,
+) -> Vec<u8> {
+    use std::arch::x86_64::*;
+
+    let output_len = row_bytes * rows;
+    let mut tight = Vec::with_capacity(output_len);
+    let dest: *mut u8 = tight.as_mut_ptr();
+    // vpshufb indexes each 16-byte lane separately, so the mask repeats.
+    let shuffle = _mm256_setr_epi8(
+        2, 1, 0, 3, 6, 5, 4, 7, 10, 9, 8, 11, 14, 13, 12, 15, 2, 1, 0, 3, 6, 5, 4, 7, 10, 9, 8, 11,
+        14, 13, 12, 15,
+    );
+    let simd_pixels = width & !7;
+    let simd_bytes = simd_pixels * 4;
+    for row in 0..rows {
+        // SAFETY: row * stride + simd_bytes <= row * stride + row_bytes <= stride * rows,
+        // which the caller checked against data.len(). Stores cover exactly row_bytes
+        // once the scalar tail finishes the leftover pixels. set_len is below.
+        unsafe {
+            let src = data.as_ptr().add(row * stride);
+            let dst = dest.add(row * row_bytes);
+            let mut offset = 0;
+            while offset < simd_bytes {
+                debug_assert!(offset + 32 <= row_bytes);
+                let loaded = _mm256_loadu_si256(src.add(offset).cast());
+                let shuffled = _mm256_shuffle_epi8(loaded, shuffle);
+                _mm256_storeu_si256(dst.add(offset).cast(), shuffled);
+                offset += 32;
+            }
+            swap_rgba_row_scalar(src, dst, simd_pixels, width);
+        }
+    }
+    // SAFETY: every output byte was written by the vector stores or the scalar tail.
+    unsafe { tight.set_len(output_len) };
+    tight
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "ssse3")]
+unsafe fn unpad_rgba_to_bgra_ssse3(
+    data: &[u8],
+    width: usize,
+    stride: usize,
+    rows: usize,
+    row_bytes: usize,
+) -> Vec<u8> {
+    use std::arch::x86_64::*;
+
+    let output_len = row_bytes * rows;
+    let mut tight = Vec::with_capacity(output_len);
+    let dest: *mut u8 = tight.as_mut_ptr();
+    let shuffle = _mm_setr_epi8(2, 1, 0, 3, 6, 5, 4, 7, 10, 9, 8, 11, 14, 13, 12, 15);
+    let simd_pixels = width & !3;
+    let simd_bytes = simd_pixels * 4;
+    for row in 0..rows {
+        // SAFETY: same bound as the AVX2 kernel, with 16-byte groups instead of 32.
+        unsafe {
+            let src = data.as_ptr().add(row * stride);
+            let dst = dest.add(row * row_bytes);
+            let mut offset = 0;
+            while offset < simd_bytes {
+                debug_assert!(offset + 16 <= row_bytes);
+                let loaded = _mm_loadu_si128(src.add(offset).cast());
+                let shuffled = _mm_shuffle_epi8(loaded, shuffle);
+                _mm_storeu_si128(dst.add(offset).cast(), shuffled);
+                offset += 16;
+            }
+            swap_rgba_row_scalar(src, dst, simd_pixels, width);
+        }
+    }
+    // SAFETY: every output byte was written by the vector stores or the scalar tail.
+    unsafe { tight.set_len(output_len) };
+    tight
 }
 
 pub fn swap_red_blue(pixels: &mut [u8]) {
@@ -58,6 +186,40 @@ pub fn swap_red_blue_into(source: &[u8], target: &mut Vec<u8>) {
     let pixels_end = source.len() / 4 * 4;
     reorder_32bit_row::<2, 1, 0, 3>(&source[..pixels_end], &mut target[..pixels_end]);
     target[pixels_end..].copy_from_slice(&source[pixels_end..]);
+}
+
+pub fn crop_bgra_to_rgb(
+    data: &[u8],
+    (frame_width, frame_height): (u32, u32),
+    (x, y, width, height): (u32, u32, u32, u32),
+) -> Option<Vec<u8>> {
+    if x.checked_add(width)? > frame_width || y.checked_add(height)? > frame_height {
+        return None;
+    }
+    if width == 0 || height == 0 {
+        return Some(Vec::new());
+    }
+    let stride = (frame_width as usize).checked_mul(4)?;
+    let left = (x as usize).checked_mul(4)?;
+    let start = (y as usize).checked_mul(stride)?.checked_add(left)?;
+    let row_bytes = (width as usize).checked_mul(4)?;
+    let span = (height as usize - 1)
+        .checked_mul(stride)?
+        .checked_add(row_bytes)?;
+    let rows = data.get(start..start.checked_add(span)?)?;
+    let rgb_stride = (width as usize).checked_mul(3)?;
+    let mut rgb = vec![0; rgb_stride.checked_mul(height as usize)?];
+    for (row, out) in rows.chunks(stride).zip(rgb.chunks_exact_mut(rgb_stride)) {
+        for (src, dst) in row[..row_bytes]
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(out.as_chunks_mut::<3>().0)
+        {
+            *dst = [src[2], src[1], src[0]];
+        }
+    }
+    Some(rgb)
 }
 
 pub fn copy_rows(
@@ -203,52 +365,53 @@ pub fn convert_nv12_planes(
     height: usize,
     range: Nv12Range,
 ) -> Option<Vec<u8>> {
-    let mut rgba_data = vec![0u8; width * height * 4];
+    let rgba_len = width.checked_mul(height)?.checked_mul(4)?;
+    if width == 0 || height == 0 {
+        return Some(Vec::new());
+    }
+    let uv_row_bytes = width.div_ceil(2).checked_mul(2)?;
+    let y_required = (height - 1).checked_mul(y_stride)?.checked_add(width)?;
+    if y_required > y_plane.len() {
+        tracing::warn!(
+            y_required,
+            width,
+            y_plane_len = y_plane.len(),
+            "Y row exceeded plane length during conversion",
+        );
+        return None;
+    }
+    let uv_required = ((height - 1) / 2)
+        .checked_mul(uv_stride)?
+        .checked_add(uv_row_bytes)?;
+    if uv_required > uv_plane.len() {
+        tracing::warn!(
+            uv_required,
+            uv_row_bytes,
+            uv_plane_len = uv_plane.len(),
+            "UV row exceeded plane length during conversion",
+        );
+        return None;
+    }
+
+    let mut rgba_data = vec![0u8; rgba_len];
 
     for y_idx in 0..height {
         let y_row_start = y_idx * y_stride;
-        if y_row_start + width > y_plane.len() {
-            tracing::warn!(
-                y_row_start,
-                width,
-                y_plane_len = y_plane.len(),
-                "Y row exceeded plane length during conversion",
-            );
-            return None;
-        }
         let y_row = &y_plane[y_row_start..y_row_start + width];
 
         let uv_row_start = (y_idx / 2) * uv_stride;
-        if uv_row_start + width > uv_plane.len() {
-            tracing::warn!(
-                uv_row_start,
-                width,
-                uv_plane_len = uv_plane.len(),
-                "UV row exceeded plane length during conversion",
-            );
-            return None;
-        }
-        let uv_row = &uv_plane[uv_row_start..uv_row_start + width];
+        let uv_row = &uv_plane[uv_row_start..uv_row_start + uv_row_bytes];
 
-        for (x, y_val) in y_row.iter().enumerate().take(width) {
+        let dst_row = &mut rgba_data[y_idx * width * 4..(y_idx + 1) * width * 4];
+        for (x, (&y_val, dst)) in y_row.iter().zip(dst_row.chunks_exact_mut(4)).enumerate() {
             let uv_index = (x / 2) * 2;
-            if uv_index + 1 >= uv_row.len() {
-                tracing::warn!(
-                    uv_index,
-                    uv_row_len = uv_row.len(),
-                    "UV index out of bounds during conversion",
-                );
-                return None;
-            }
-
             let cb = uv_row[uv_index];
             let cr = uv_row[uv_index + 1];
-            let (r, g, b) = ycbcr_to_rgb(*y_val, cb, cr, range);
-            let out = (y_idx * width + x) * 4;
-            rgba_data[out] = r;
-            rgba_data[out + 1] = g;
-            rgba_data[out + 2] = b;
-            rgba_data[out + 3] = 255;
+            let (r, g, b) = ycbcr_to_rgb(y_val, cb, cr, range);
+            dst[0] = r;
+            dst[1] = g;
+            dst[2] = b;
+            dst[3] = 255;
         }
     }
 
@@ -335,6 +498,173 @@ mod tests {
     fn rejects_short_rows_and_zero_stride() {
         assert_eq!(unpad_rgba_to_bgra(&[0; 12], 4, 12, 1), None);
         assert_eq!(unpad_rgba_to_bgra(&[0; 16], 4, 0, 1), None);
+    }
+
+    fn swapped_copy(data: &[u8], width: usize, stride: usize, rows: usize) -> Vec<u8> {
+        let row_bytes = width * 4;
+        let mut out = vec![0u8; row_bytes * rows];
+        for row in 0..rows {
+            for col in 0..width {
+                let s = row * stride + col * 4;
+                let d = row * row_bytes + col * 4;
+                out[d] = data[s + 2];
+                out[d + 1] = data[s + 1];
+                out[d + 2] = data[s];
+                out[d + 3] = data[s + 3];
+            }
+        }
+        out
+    }
+
+    fn assert_unpad_helpers(
+        data: &[u8],
+        width: usize,
+        stride: usize,
+        rows: usize,
+        expected: &[u8],
+    ) {
+        let row_bytes = width * 4;
+        assert_eq!(
+            unpad_rgba_to_bgra(data, width, stride, rows).unwrap(),
+            expected,
+            "dispatch width {width} stride {stride} rows {rows}"
+        );
+        assert_eq!(
+            unpad_rgba_to_bgra_scalar(data, width, stride, rows, row_bytes),
+            expected,
+            "scalar width {width} stride {stride} rows {rows}"
+        );
+        #[cfg(target_arch = "x86_64")]
+        {
+            if is_x86_feature_detected!("ssse3") {
+                let ssse3 =
+                    unsafe { unpad_rgba_to_bgra_ssse3(data, width, stride, rows, row_bytes) };
+                assert_eq!(
+                    ssse3, expected,
+                    "ssse3 width {width} stride {stride} rows {rows}"
+                );
+            }
+            if is_x86_feature_detected!("avx2") {
+                let avx2 = unsafe { unpad_rgba_to_bgra_avx2(data, width, stride, rows, row_bytes) };
+                assert_eq!(
+                    avx2, expected,
+                    "avx2 width {width} stride {stride} rows {rows}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn unpad_matches_an_independent_swap_across_tails_and_padding() {
+        let widths = [1usize, 3, 4, 7, 8, 9, 15, 16, 17, 31, 32, 33, 1080, 1248];
+        let rows = [1usize, 2, 3];
+        for width in widths {
+            for rows in rows {
+                let row_bytes = width * 4;
+                for stride in [row_bytes, row_bytes + 4, row_bytes.next_multiple_of(256)] {
+                    let mut data = vec![0xA5u8; stride * rows];
+                    for row in 0..rows {
+                        for byte in 0..row_bytes {
+                            data[row * stride + byte] = (row * 17 + byte * 3 + 1) as u8;
+                        }
+                    }
+                    let expected = swapped_copy(&data, width, stride, rows);
+                    assert_unpad_helpers(&data, width, stride, rows, &expected);
+                }
+            }
+        }
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[test]
+    fn ssse3_and_avx2_unpad_match_scalar_on_the_preview_frame() {
+        let width = 1248usize;
+        let rows = 702usize;
+        let stride = (width * 4).next_multiple_of(256);
+        let mut data = vec![0xA5u8; stride * rows];
+        for row in 0..rows {
+            for byte in 0..width * 4 {
+                data[row * stride + byte] = (row.wrapping_mul(13) + byte) as u8;
+            }
+        }
+        let scalar = unpad_rgba_to_bgra_scalar(&data, width, stride, rows, width * 4);
+        if is_x86_feature_detected!("ssse3") {
+            let ssse3 = unsafe { unpad_rgba_to_bgra_ssse3(&data, width, stride, rows, width * 4) };
+            assert_eq!(ssse3, scalar);
+        }
+        if is_x86_feature_detected!("avx2") {
+            let avx2 = unsafe { unpad_rgba_to_bgra_avx2(&data, width, stride, rows, width * 4) };
+            assert_eq!(avx2, scalar);
+        }
+        assert_eq!(
+            unpad_rgba_to_bgra(&data, width, stride, rows).unwrap(),
+            scalar
+        );
+    }
+
+    #[test]
+    fn crop_bgra_to_rgb_preserves_offsets_and_ignores_alpha() {
+        let data: Vec<_> = (0..12u8)
+            .flat_map(|i| {
+                [
+                    i,
+                    60 + i,
+                    160 + i,
+                    if i.is_multiple_of(2) { 0 } else { 255 },
+                ]
+            })
+            .collect();
+        assert_eq!(
+            crop_bgra_to_rgb(&data, (4, 3), (1, 1, 2, 2)).unwrap(),
+            [165, 65, 5, 166, 66, 6, 169, 69, 9, 170, 70, 10]
+        );
+        assert_eq!(
+            crop_bgra_to_rgb(&data, (4, 3), (3, 2, 1, 1)).unwrap(),
+            [171, 71, 11]
+        );
+        assert_eq!(
+            crop_bgra_to_rgb(&data[..44], (4, 3), (1, 1, 2, 2)),
+            crop_bgra_to_rgb(&data, (4, 3), (1, 1, 2, 2))
+        );
+        assert!(crop_bgra_to_rgb(&data[..43], (4, 3), (1, 1, 2, 2)).is_none());
+    }
+
+    #[test]
+    fn crop_bgra_to_rgb_matches_each_source_pixel_at_odd_widths() {
+        for width in [1, 3, 15, 16, 17, 31, 32, 33, 257] {
+            let data: Vec<u8> = (0..width * 5 * 4).map(|i| (i * 7 + 3) as u8).collect();
+            for (x, y, w, h) in [(0, 0, width, 5), (width / 2, 1, width - width / 2, 3)] {
+                let actual = crop_bgra_to_rgb(&data, (width, 5), (x, y, w, h)).unwrap();
+                let mut expected = Vec::new();
+                for row in y..y + h {
+                    for col in x..x + w {
+                        let i = (row * width + col) as usize * 4;
+                        expected.extend_from_slice(&[data[i + 2], data[i + 1], data[i]]);
+                    }
+                }
+                assert_eq!(actual, expected);
+            }
+        }
+    }
+
+    #[test]
+    fn crop_bgra_to_rgb_checks_bounds_before_allocating() {
+        let data = [0; 48];
+        for rect in [
+            (3, 0, 2, 1),
+            (0, 2, 1, 2),
+            (u32::MAX, 0, 1, 1),
+            (0, u32::MAX, 1, 1),
+            (1, 1, u32::MAX, u32::MAX),
+        ] {
+            assert!(crop_bgra_to_rgb(&data, (4, 3), rect).is_none());
+        }
+        let huge = (u32::MAX, u32::MAX);
+        assert!(crop_bgra_to_rgb(&data, huge, (0, 0, huge.0, huge.1)).is_none());
+        assert!(crop_bgra_to_rgb(&data, huge, (0, huge.1 - 1, 1, 1)).is_none());
+        for rect in [(4, 0, 0, 3), (0, 3, 4, 0), (4, 3, 0, 0)] {
+            assert_eq!(crop_bgra_to_rgb(&data, (4, 3), rect), Some(Vec::new()));
+        }
     }
 
     #[test]
@@ -454,5 +784,32 @@ mod tests {
         let out = convert_nv12_planes(&y_plane, 4, &uv_plane, 4, 2, 2, Nv12Range::Video).unwrap();
         assert_eq!(&out[0..8], &[0, 0, 0, 255, 254, 254, 254, 255]);
         assert!(convert_nv12_planes(&[16], 4, &uv_plane, 4, 2, 1, Nv12Range::Video).is_none());
+    }
+
+    #[test]
+    fn convert_nv12_planes_handles_odd_width_and_rejects_overflow() {
+        let y_plane = vec![16, 128, 235, 0xaa, 235, 128, 16, 0xaa];
+        let uv_plane = vec![128, 128, 90, 240];
+        let out = convert_nv12_planes(&y_plane, 4, &uv_plane, 4, 3, 2, Nv12Range::Video).unwrap();
+        assert_eq!(out.len(), 3 * 2 * 4);
+        assert_eq!(&out[0..4], &[0, 0, 0, 255]);
+        let (r, g, b) = ycbcr_to_rgb(235, 90, 240, Nv12Range::Video);
+        assert_eq!(&out[8..12], &[r, g, b, 255]);
+        assert!(
+            convert_nv12_planes(&y_plane, 4, &uv_plane, 4, usize::MAX, 2, Nv12Range::Video)
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn unpad_rows_rejects_short_buffers_and_overflow() {
+        let data = vec![1, 2, 3, 4, 0, 0, 5, 6, 7, 8];
+        assert_eq!(
+            unpad_rows(&data, 4, 6, 2),
+            Some(vec![1, 2, 3, 4, 5, 6, 7, 8])
+        );
+        assert!(unpad_rows(&data, 4, 6, 3).is_none());
+        assert!(unpad_rows(&data, 8, 4, 1).is_none());
+        assert!(unpad_rows(&data, usize::MAX, usize::MAX, 2).is_none());
     }
 }

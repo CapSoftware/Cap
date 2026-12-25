@@ -1,23 +1,88 @@
 use crate::{
-    ProjectConfiguration, RenderingError,
-    layers::{CaptionsLayer, ImageLayer, KeyboardLayer, TextLayer},
+    DecodedSegmentFrames, ProjectConfiguration, ProjectUniforms, RenderVideoConstants,
+    RenderingError, XY,
+    layers::{CaptionsLayer, ImageLayer, KeyboardLayer, ShapeLayer, TextLayer},
     readiness,
 };
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum OverlayPlan {
+    None,
+    All,
+    DeferKeyboard,
+    DeferAll,
+}
+
+impl OverlayPlan {
+    pub(super) fn for_export(project: &ProjectConfiguration) -> Self {
+        if OverlayLayers::validate_omission(project, false).is_ok() {
+            return Self::DeferAll;
+        }
+        if project
+            .keyboard
+            .as_ref()
+            .is_some_and(|data| data.settings.enabled)
+            && project
+                .timeline
+                .as_ref()
+                .is_some_and(|timeline| !timeline.keyboard_segments.is_empty())
+        {
+            Self::All
+        } else {
+            Self::DeferKeyboard
+        }
+    }
+}
 
 pub(super) struct OverlayLayers {
     pub(super) text: TextLayer,
     pub(super) images: ImageLayer,
+    pub(super) shapes: ShapeLayer,
     pub(super) captions: CaptionsLayer,
-    pub(super) keyboard: KeyboardLayer,
+    pub(super) keyboard: Option<KeyboardLayer>,
 }
 
 impl OverlayLayers {
-    pub(super) fn new(device: &wgpu::Device, queue: &wgpu::Queue) -> Self {
-        Self {
+    pub(super) fn new(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        plan: OverlayPlan,
+    ) -> Option<Self> {
+        if matches!(plan, OverlayPlan::None | OverlayPlan::DeferAll) {
+            return None;
+        }
+        Some(Self {
             text: readiness::measure("layers.text", || TextLayer::new(device, queue)),
             images: readiness::measure("layers.images", || ImageLayer::new(device)),
+            shapes: readiness::measure("layers.shapes", || ShapeLayer::new(device)),
             captions: readiness::measure("layers.captions", || CaptionsLayer::new(device, queue)),
-            keyboard: readiness::measure("layers.keyboard", || KeyboardLayer::new(device, queue)),
+            keyboard: (plan == OverlayPlan::All).then(|| Self::new_keyboard(device, queue)),
+        })
+    }
+
+    fn new_keyboard(device: &wgpu::Device, queue: &wgpu::Queue) -> KeyboardLayer {
+        readiness::measure("layers.keyboard", || KeyboardLayer::new(device, queue))
+    }
+
+    pub(super) fn prepare_keyboard(
+        &mut self,
+        uniforms: &ProjectUniforms,
+        segment_frames: &DecodedSegmentFrames,
+        constants: &RenderVideoConstants,
+    ) {
+        // An export can reuse layers built before the user added or enabled keys.
+        if self.keyboard.is_none() && OverlayPlan::for_export(&uniforms.project) == OverlayPlan::All
+        {
+            self.keyboard = Some(Self::new_keyboard(&constants.device, &constants.queue));
+        }
+        if let Some(keyboard) = &mut self.keyboard {
+            keyboard.prepare(
+                uniforms,
+                segment_frames,
+                XY::new(uniforms.output_size.0, uniforms.output_size.1),
+                constants,
+                self.captions.active_layout(),
+            );
         }
     }
 
@@ -30,10 +95,11 @@ impl OverlayLayers {
             || project.keyboard.is_some()
             || !project.annotations.is_empty()
             || !project.hidden_text_segments.is_empty()
-            || !project.overlay_order.is_empty()
+            || project.has_overlay_order()
             || project.timeline.as_ref().is_some_and(|timeline| {
                 !timeline.text_segments.is_empty()
                     || !timeline.image_segments.is_empty()
+                    || !timeline.shape_segments.is_empty()
                     || !timeline.caption_segments.is_empty()
                     || !timeline.keyboard_segments.is_empty()
             })
@@ -81,7 +147,7 @@ mod tests {
 
     #[test]
     fn every_declared_overlay_source_requires_the_bundle() {
-        let mutations: [fn(&mut ProjectConfiguration); 9] =
+        let mutations: [fn(&mut ProjectConfiguration); 11] =
             [
                 |project| project.captions = Some(Default::default()),
                 |project| project.keyboard = Some(Default::default()),
@@ -91,6 +157,20 @@ mod tests {
                         kind: cap_project::OverlayTrackKind::Mask,
                         track: 0,
                     });
+                },
+                |project| {
+                    project.set_overlay_order(vec![cap_project::OverlayTrack {
+                        kind: cap_project::OverlayTrackKind::Shape,
+                        track: 0,
+                    }]);
+                },
+                |project| {
+                    project.timeline.as_mut().unwrap().shape_segments.push(
+                        cap_project::ShapeSegment {
+                            enabled: false,
+                            ..Default::default()
+                        },
+                    );
                 },
                 |project| {
                     project.annotations.push(

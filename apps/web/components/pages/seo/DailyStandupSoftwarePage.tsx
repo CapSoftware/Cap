@@ -88,7 +88,7 @@ export const dailyStandupSoftwareContent: SeoPageContent = {
 		{
 			title: "Cross-Functional Teams",
 			description:
-				"When multiple teams collaborate, members can focus on updates relevant to their work by watching only select recordings, rather than sitting through an entire synchronous standup with updates that don't affect them.",
+				"When multiple teams collaborate, members can focus on updates relevant to their work by watching only select recordings, rather than sitting through an entire synchronous standup with updates that don't affect them. Team workspaces come with every Cap plan, including Free, and <a href='/pricing#pro'>Cap Pro</a> is priced per user, with seats assigned to members of your Cap organization.",
 		},
 		{
 			title: "Detailed Blocker Resolution",
@@ -190,12 +190,7 @@ export const dailyStandupSoftwareContent: SeoPageContent = {
 		],
 	},
 
-	video: {
-		iframe: {
-			src: "https://www.rend.so/embed/10512af0-b922-4efa-8974-f8f14fc1886a?accent=3e63dd",
-			title: "Cap screen recording demo",
-		},
-	},
+	video: {},
 
 	cta: {
 		title: "Ready to Transform Your Daily Standups?",

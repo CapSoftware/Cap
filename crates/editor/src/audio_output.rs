@@ -21,9 +21,10 @@ use std::{
     time::{Duration, Instant},
 };
 
-use cap_audio::{AudioData, FromSampleBytes};
-#[cfg(not(target_os = "windows"))]
-use cap_audio::{LatencyCorrectionConfig, LatencyCorrector, default_output_latency_hint};
+use cap_audio::{
+    AudioData, FromSampleBytes, LatencyCorrectionConfig, LatencyCorrector, OutputLatencyHint,
+    default_output_latency_hint,
+};
 use cap_media_info::AudioInfo;
 use cap_project::ProjectConfiguration;
 use cpal::{
@@ -38,6 +39,7 @@ use crate::preparing_audio::{
     PreparingAudioBuffer, PreparingAudioOutputHandle, PreparingAudioOutputSnapshot,
     PreparingAudioSources,
 };
+use crate::{preview_speed::PreviewSpeedHandle, preview_stretch::PreviewStretcher};
 
 /// How long to wait for the live callback to acknowledge a newly installed
 /// source before reporting "no audio". A running stream acknowledges within
@@ -58,13 +60,142 @@ const IDLE_PAUSE_AFTER: Duration = Duration::from_secs(15);
 pub struct PlaySpec {
     pub segments: Vec<AudioSegment>,
     pub music: MusicTracks,
+    pub input_sounds: Option<Arc<crate::InputSounds>>,
     pub project: ProjectConfiguration,
     pub duration_secs: f64,
     pub start_playhead_secs: f64,
     pub playhead_rx: watch::Receiver<f64>,
+    pub preview_speed: PreviewSpeedHandle,
+}
+
+/// Seconds of audio/video disagreement, at 1x, before the audio re-seats on
+/// the video playhead. Faster previews scale it so it stays the same in wall
+/// time: the video playhead already leads by one display tick, which is more
+/// timeline time at higher speeds.
+const VIDEO_SYNC_TOLERANCE_SECS: f64 = 0.04;
+const STRETCH_SCRATCH_FRAMES: usize = 1024;
+/// Wall seconds over which a speed change's lead or lag is played out.
+const SPEED_CHANGE_CATCH_UP_SECS: f64 = 0.5;
+
+/// The preview-speed half of an ordinary source: the shared speed and the
+/// stretcher that plays the timeline mix faster or slower without changing
+/// its pitch. Allocated at install, off the audio thread.
+///
+/// Audio is rendered one device delay ahead of when it is heard, so the
+/// rendered position leads the video by `latency * speed`. When the speed
+/// changes, that lead must change too, and the audio already queued in the
+/// device can't. Seeking would skip or repeat speech, so the stage records
+/// the difference as `pending_shift` and plays it out by rendering slightly
+/// slower or faster than the new speed for a moment. The drift check ignores
+/// the part of the error still being played out.
+struct PreviewSpeedStage {
+    speed: PreviewSpeedHandle,
+    stretcher: Box<PreviewStretcher>,
+    scratch: Box<[f32]>,
+    channels: usize,
+    sample_rate: f64,
+    last_speed: f64,
+    pending_shift: f64,
+}
+
+impl PreviewSpeedStage {
+    fn new(speed: PreviewSpeedHandle, output_info: AudioInfo) -> Self {
+        let channels = output_info.channels.max(1);
+        Self {
+            last_speed: speed.get().as_f64(),
+            speed,
+            stretcher: Box::new(PreviewStretcher::new(output_info.sample_rate, channels)),
+            scratch: vec![0.0; STRETCH_SCRATCH_FRAMES * channels].into_boxed_slice(),
+            channels,
+            sample_rate: f64::from(output_info.sample_rate.max(1)),
+            pending_shift: 0.0,
+        }
+    }
+
+    fn note_speed(&mut self, speed: f64, latency_secs: f64) {
+        if self.last_speed != speed {
+            self.pending_shift += latency_secs.max(0.0) * (self.last_speed - speed);
+            self.last_speed = speed;
+        }
+    }
+
+    fn engaged(&self, speed: f64) -> bool {
+        speed != 1.0 || self.pending_shift != 0.0 || self.stretcher.is_active()
+    }
+
+    fn playhead_secs<T: FromSampleBytes + cpal::FromSample<f32>>(
+        &self,
+        audio: &PrerenderedAudioBuffer<T>,
+    ) -> Option<f64> {
+        self.stretcher
+            .position()
+            .map(|frames| frames / f64::from(audio.sample_rate().max(1)))
+    }
+
+    fn sync_video_playhead<T: FromSampleBytes + cpal::FromSample<f32>>(
+        &mut self,
+        audio: &mut PrerenderedAudioBuffer<T>,
+        playhead_rx: &mut watch::Receiver<f64>,
+        latency_secs: f64,
+        speed: f64,
+    ) {
+        if !playhead_rx.has_changed().unwrap_or(false) {
+            return;
+        }
+        let video_playhead = *playhead_rx.borrow_and_update();
+        let rendered = self
+            .playhead_secs(audio)
+            .unwrap_or_else(|| audio.current_playhead_secs());
+        let target = video_playhead + latency_secs.max(0.0) * speed;
+        let unexplained = rendered - target - self.pending_shift;
+        if unexplained.abs() > VIDEO_SYNC_TOLERANCE_SECS * speed.max(1.0) {
+            audio.set_playhead(target);
+            self.stretcher.seek(audio.read_frame());
+            self.pending_shift = 0.0;
+        }
+    }
+
+    fn render<T: FromSampleBytes + cpal::FromSample<f32>>(
+        &mut self,
+        audio: &mut PrerenderedAudioBuffer<T>,
+        buffer: &mut [T],
+        speed: f64,
+    ) {
+        let frames = (buffer.len() / self.channels) as f64;
+        let effective = if self.pending_shift == 0.0 {
+            speed
+        } else {
+            (speed - self.pending_shift / SPEED_CHANGE_CATCH_UP_SECS)
+                .clamp((speed * 0.5).max(0.25), (speed * 1.5).min(4.0))
+        };
+        let scratch_len = self.scratch.len();
+        for chunk in buffer.chunks_mut(scratch_len) {
+            let scratch = &mut self.scratch[..chunk.len()];
+            self.stretcher.render(scratch, effective, audio);
+            for (sample, value) in chunk.iter_mut().zip(scratch.iter()) {
+                *sample = <T as cpal::Sample>::from_sample(*value);
+            }
+        }
+        if self.pending_shift != 0.0 {
+            let remaining = self.pending_shift - (speed - effective) * frames / self.sample_rate;
+            self.pending_shift =
+                if remaining.signum() != self.pending_shift.signum() || remaining.abs() < 1e-4 {
+                    0.0
+                } else {
+                    remaining
+                };
+        }
+    }
+}
+
+struct AudioSeek {
+    generation: u64,
+    target_secs: f64,
+    ack: flume::Sender<Instant>,
 }
 
 enum ControlMsg {
+    Seek(AudioSeek),
     Refresh {
         spec: Box<PlaySpec>,
         generation: u64,
@@ -79,7 +210,7 @@ enum ControlMsg {
     Play {
         spec: Box<PlaySpec>,
         generation: u64,
-        result_tx: std_mpsc::Sender<bool>,
+        result_tx: std_mpsc::Sender<Option<Instant>>,
     },
     PreparePlayback {
         spec: Box<PlaySpec>,
@@ -112,6 +243,8 @@ struct PreparingAudioRequest {
     started: AtomicBool,
     deadline: Instant,
     ack_deadline: OnceLock<Instant>,
+    audible_at: OnceLock<Instant>,
+    join_playhead: Option<f64>,
     status: watch::Sender<PreparingAudioStatus>,
     output: Mutex<Option<PreparingAudioOutputHandle>>,
     installed: watch::Sender<bool>,
@@ -124,6 +257,8 @@ impl PreparingAudioRequest {
             started: AtomicBool::new(false),
             deadline: Instant::now() + timeout,
             ack_deadline: OnceLock::new(),
+            audible_at: OnceLock::new(),
+            join_playhead: None,
             status: watch::channel(PreparingAudioStatus::Pending).0,
             output: Mutex::new(None),
             installed: watch::channel(true).0,
@@ -208,6 +343,14 @@ pub(crate) struct PreparingAudioPlayTicket {
 impl PreparingAudioPlayTicket {
     pub(crate) fn generation(&self) -> u64 {
         self.generation
+    }
+
+    pub(crate) fn audible_at(&self) -> Instant {
+        self.request
+            .audible_at
+            .get()
+            .copied()
+            .unwrap_or_else(Instant::now)
     }
 
     pub(crate) fn output_handle(&self) -> Option<PreparingAudioOutputHandle> {
@@ -306,7 +449,7 @@ impl Drop for PreparingAudioPlayTicket {
 
 enum SourceAcknowledgement {
     Refresh(std_mpsc::Sender<ControlMsg>, u64),
-    Ordinary(std_mpsc::Sender<()>),
+    Ordinary(std_mpsc::Sender<Instant>),
     Preparing(Arc<PreparingAudioRequest>),
 }
 
@@ -318,13 +461,16 @@ impl SourceAcknowledgement {
         }
     }
 
-    fn consumed(self) {
+    fn consumed(self, audible_at: Instant) {
         match &self {
             Self::Refresh(..) => {}
             Self::Ordinary(sender) => {
-                let _ = sender.send(());
+                let _ = sender.send(audible_at);
             }
-            Self::Preparing(request) => request.complete(true),
+            Self::Preparing(request) => {
+                let _ = request.audible_at.set(audible_at);
+                request.complete(true);
+            }
         }
     }
 }
@@ -387,11 +533,26 @@ impl AudioOutput {
     /// so sync harnesses can observe what a device would have played without
     /// needing audio hardware.
     pub fn new_headless(tap: HeadlessAudioTap) -> Self {
+        Self::new_headless_with_channels(HEADLESS_CHANNELS, tap)
+    }
+
+    /// `channels` is clamped to what the playback source can produce, so the
+    /// pump always pulls whole frames at the real-time rate.
+    pub fn new_headless_with_channels(channels: u16, tap: HeadlessAudioTap) -> Self {
+        Self::headless(channels, tap, Duration::ZERO)
+    }
+
+    pub fn new_headless_with_latency(tap: HeadlessAudioTap, latency: Duration) -> Self {
+        Self::headless(HEADLESS_CHANNELS, tap, latency)
+    }
+
+    fn headless(channels: u16, tap: HeadlessAudioTap, latency: Duration) -> Self {
+        let channels = channels.clamp(1, AudioInfo::MAX_AUDIO_CHANNELS);
         let (control_tx, control_rx) = std_mpsc::channel();
 
         if let Err(e) = std::thread::Builder::new()
             .name("cap-audio-headless".into())
-            .spawn(move || control_thread_headless(control_rx, tap))
+            .spawn(move || control_thread_headless(control_rx, tap, channels, latency))
         {
             error!("Failed to spawn headless audio output thread: {e}");
         }
@@ -420,11 +581,14 @@ impl AudioOutput {
     }
 
     /// Starts playing `spec` on the shared stream. Blocks until the live
-    /// callback acknowledges that it is consuming the source, so the caller
-    /// can start the playback clock knowing audio is audible. Returns a
+    /// callback acknowledges that it is consuming the source. Returns a
     /// generation token for [`AudioOutput::stop_playback`], or `None` when
     /// audio output isn't available (playback then runs video-only).
     pub fn play(&self, spec: PlaySpec) -> Option<u64> {
+        self.play_timed(spec).map(|(generation, _)| generation)
+    }
+
+    pub(crate) fn play_timed(&self, spec: PlaySpec) -> Option<(u64, Instant)> {
         let generation = self.next_generation.fetch_add(1, Ordering::Relaxed);
         let (result_tx, result_rx) = std_mpsc::channel();
 
@@ -437,8 +601,7 @@ impl AudioOutput {
             .ok()?;
 
         match result_rx.recv_timeout(PLAY_REQUEST_TIMEOUT) {
-            Ok(true) => Some(generation),
-            Ok(false) => None,
+            Ok(start) => start.map(|at| (generation, at)),
             Err(_) => {
                 error!("Audio play request timed out");
                 None
@@ -446,9 +609,37 @@ impl AudioOutput {
         }
     }
 
+    pub(crate) async fn seek(&self, generation: u64, target_secs: f64) -> Option<Instant> {
+        let (ack, received) = flume::bounded(1);
+        self.control_tx
+            .send(ControlMsg::Seek(AudioSeek {
+                generation,
+                target_secs,
+                ack,
+            }))
+            .ok()?;
+        tokio::time::timeout(PRERENDER_READY_TIMEOUT, received.recv_async())
+            .await
+            .ok()?
+            .ok()
+    }
+
     pub(crate) fn prepare_playback(&self, spec: PlaySpec) -> PreparingAudioPlayTicket {
+        self.prepare(spec, None)
+    }
+
+    pub(crate) fn join_playback(&self, mut spec: PlaySpec) -> PreparingAudioPlayTicket {
+        let position = spec.start_playhead_secs;
+        spec.playhead_rx.mark_unchanged();
+        self.prepare(spec, Some(position))
+    }
+
+    fn prepare(&self, spec: PlaySpec, join_playhead: Option<f64>) -> PreparingAudioPlayTicket {
         let generation = self.next_generation.fetch_add(1, Ordering::Relaxed);
-        let request = Arc::new(PreparingAudioRequest::new(PLAY_REQUEST_TIMEOUT));
+        let request = Arc::new(PreparingAudioRequest {
+            join_playhead,
+            ..PreparingAudioRequest::new(PLAY_REQUEST_TIMEOUT)
+        });
         let ticket = PreparingAudioPlayTicket {
             generation,
             request: request.clone(),
@@ -543,10 +734,11 @@ struct ActiveSource<T: FromSampleBytes> {
     generation: u64,
     refresh_revision: u64,
     buffer: ActiveSourceBuffer<T>,
+    preview_speed: Option<Box<PreviewSpeedStage>>,
     playhead_rx: watch::Receiver<f64>,
     ack: Option<SourceAcknowledgement>,
+    seek_ack: Option<flume::Sender<Instant>>,
     preparing_request: Option<Arc<PreparingAudioRequest>>,
-    #[cfg(not(target_os = "windows"))]
     latency_corrector: LatencyCorrector,
 }
 
@@ -576,6 +768,7 @@ type InstallProgressiveAudio =
     dyn Fn(PreparingAudioSources, f64, u64, &PreparingAudioInstallation) -> Result<(), String>;
 
 enum SourceCommand<T: FromSampleBytes> {
+    Seek(AudioSeek),
     Refresh {
         source: Box<ActiveSource<T>>,
         retire_tx: std_mpsc::Sender<ControlMsg>,
@@ -595,6 +788,7 @@ struct TypedStreamHandle {
     #[allow(clippy::type_complexity)]
     install: Box<dyn Fn(Box<PlaySpec>, u64, SourceAcknowledgement) -> Result<(), String>>,
     install_progressive: Box<InstallProgressiveAudio>,
+    seek: Box<dyn Fn(AudioSeek)>,
     remove: Box<dyn Fn(Option<u64>)>,
 }
 
@@ -683,6 +877,11 @@ fn control_thread(control_rx: std_mpsc::Receiver<ControlMsg>) {
             }
         };
         match msg {
+            ControlMsg::Seek(seek) => {
+                if let Some(stream) = &state {
+                    (stream.handle.seek)(seek);
+                }
+            }
             ControlMsg::Refresh {
                 spec,
                 generation,
@@ -801,6 +1000,22 @@ fn drain_source_commands<T: FromSampleBytes + cpal::FromSample<f32>>(
 ) {
     while let Ok(command) = source_rx.try_recv() {
         match command {
+            SourceCommand::Seek(seek) => {
+                if let Some(source) = active.as_mut()
+                    && source.generation == seek.generation
+                    && !seek.ack.is_disconnected()
+                    && let ActiveSourceBuffer::Ordinary(audio) = &mut source.buffer
+                {
+                    source.playhead_rx.mark_unchanged();
+                    audio.set_playhead(seek.target_secs);
+                    if let Some(stage) = &mut source.preview_speed {
+                        stage.stretcher.seek(audio.read_frame());
+                        stage.last_speed = stage.speed.get().as_f64();
+                        stage.pending_shift = 0.0;
+                    }
+                    source.seek_ack = Some(seek.ack);
+                }
+            }
             SourceCommand::Refresh {
                 mut source,
                 retire_tx,
@@ -816,8 +1031,17 @@ fn drain_source_commands<T: FromSampleBytes + cpal::FromSample<f32>>(
                         ActiveSourceBuffer::Ordinary(replacement),
                     ) = (&current.buffer, &mut source.buffer)
                     {
-                        let playhead = previous.current_audible_playhead(0.0);
-                        if !replacement.try_align_prepared_playhead(playhead) {
+                        let playhead = current
+                            .preview_speed
+                            .as_ref()
+                            .and_then(|stage| stage.playhead_secs(previous))
+                            .unwrap_or_else(|| previous.current_audible_playhead(0.0));
+                        if replacement.try_align_prepared_playhead(playhead) {
+                            if let Some(mut stage) = current.preview_speed.take() {
+                                stage.stretcher.seek(replacement.read_frame());
+                                source.preview_speed = Some(stage);
+                            }
+                        } else {
                             let sender = retire_tx.clone();
                             let _ = sender.send(ControlMsg::Realign(Box::new(move || {
                                 if let ActiveSourceBuffer::Ordinary(buffer) = &mut source.buffer {
@@ -836,6 +1060,14 @@ fn drain_source_commands<T: FromSampleBytes + cpal::FromSample<f32>>(
                             continue;
                         }
                     }
+                    if current.playhead_rx.same_channel(&source.playhead_rx) {
+                        std::mem::swap(&mut source.playhead_rx, &mut current.playhead_rx);
+                    }
+                    source.seek_ack = current.seek_ack.take();
+                    if current.ack.is_some() {
+                        std::mem::swap(&mut source.ack, &mut current.ack);
+                    }
+                    source.preparing_request = current.preparing_request.take();
                     active.replace(*source).map(Box::new)
                 } else {
                     Some(source)
@@ -886,7 +1118,7 @@ fn sync_video_playhead<T: FromSampleBytes + cpal::FromSample<f32>>(
         let audible_playhead = audio.current_audible_playhead(latency_secs);
         let drift = (video_playhead - audible_playhead).abs();
 
-        if drift > 0.04 {
+        if drift > VIDEO_SYNC_TOLERANCE_SECS {
             audio.set_playhead(video_playhead + latency_secs);
         }
     }
@@ -901,6 +1133,16 @@ fn render_source_block<T: FromSampleBytes + cpal::FromSample<f32>>(
     buffer: &mut [T],
     latency_secs: f64,
 ) {
+    render_source_block_at(source, buffer, latency_secs, Instant::now);
+}
+
+fn render_source_block_at<T: FromSampleBytes + cpal::FromSample<f32>>(
+    source: &mut ActiveSource<T>,
+    buffer: &mut [T],
+    latency_secs: f64,
+    callback_time: impl FnOnce() -> Instant,
+) {
+    let callback_start = (source.ack.is_some() || source.seek_ack.is_some()).then(callback_time);
     if source
         .preparing_request
         .as_ref()
@@ -911,8 +1153,45 @@ fn render_source_block<T: FromSampleBytes + cpal::FromSample<f32>>(
     }
     match &mut source.buffer {
         ActiveSourceBuffer::Ordinary(audio) => {
-            sync_video_playhead(audio, &mut source.playhead_rx, latency_secs);
-            audio.fill(buffer);
+            if let Some(seek) = &source.seek_ack {
+                if seek.is_disconnected() {
+                    source.seek_ack = None;
+                } else if !audio.wait_until_rendered(buffer.len(), Duration::ZERO) {
+                    buffer.fill(T::EQUILIBRIUM);
+                    return;
+                }
+            } else if let Some(SourceAcknowledgement::Preparing(request)) = &source.ack
+                && let Some(initial) = request.join_playhead
+                && let Some(stage) = &mut source.preview_speed
+            {
+                let video = if source.playhead_rx.has_changed().unwrap_or(false) {
+                    *source.playhead_rx.borrow()
+                } else {
+                    initial
+                };
+                let speed = stage.speed.get().as_f64();
+                let samples = stage.stretcher.initial_input_samples(buffer.len(), speed);
+                if !audio.align_for_join(video + latency_secs * speed, samples) {
+                    buffer.fill(T::EQUILIBRIUM);
+                    return;
+                }
+                stage.last_speed = speed;
+            }
+            let stage = source.preview_speed.as_deref_mut().and_then(|stage| {
+                let speed = stage.speed.get().as_f64();
+                stage.note_speed(speed, latency_secs);
+                stage.engaged(speed).then_some((stage, speed))
+            });
+            match stage {
+                Some((stage, speed)) => {
+                    stage.sync_video_playhead(audio, &mut source.playhead_rx, latency_secs, speed);
+                    stage.render(audio, buffer, speed);
+                }
+                None => {
+                    sync_video_playhead(audio, &mut source.playhead_rx, latency_secs);
+                    audio.fill(buffer);
+                }
+            }
         }
         ActiveSourceBuffer::Preparing(audio) => {
             if audio.fill(buffer, latency_secs) == 0 {
@@ -935,20 +1214,25 @@ fn render_source_block<T: FromSampleBytes + cpal::FromSample<f32>>(
         return;
     }
 
-    if let Some(ack) = source.ack.take() {
-        ack.consumed();
+    if let Some(start) = callback_start {
+        let audible_at = start + Duration::from_secs_f64(latency_secs);
+        if let Some(ack) = source.ack.take() {
+            ack.consumed(audible_at);
+        }
+        if let Some(seek) = source.seek_ack.take() {
+            let _ = seek.try_send(audible_at);
+        }
     }
 }
 
 /// Builds the per-playback source from a play spec and hands it to the
-/// output via `install_tx`. `use_device_latency_hint` is false for the
-/// headless sink, which models a zero-latency device.
+/// output via `install_tx`.
 fn install_source<T: FromSampleBytes + cpal::FromSample<f32>>(
     spec: Box<PlaySpec>,
     generation: u64,
     ack: SourceAcknowledgement,
     output_info: AudioInfo,
-    use_device_latency_hint: bool,
+    latency_hint: Option<OutputLatencyHint>,
     install_tx: &std_mpsc::Sender<SourceCommand<T>>,
     cache: &PlaybackAudioCache,
 ) -> Result<(), String> {
@@ -962,10 +1246,12 @@ fn install_source<T: FromSampleBytes + cpal::FromSample<f32>>(
     let PlaySpec {
         segments,
         music,
+        input_sounds,
         project,
         duration_secs,
-        start_playhead_secs,
-        playhead_rx,
+        start_playhead_secs: start_playhead,
+        mut playhead_rx,
+        preview_speed,
     } = *spec;
 
     if !(duration_secs.is_finite() && duration_secs > 0.0) {
@@ -974,45 +1260,25 @@ fn install_source<T: FromSampleBytes + cpal::FromSample<f32>>(
         ));
     }
 
-    #[cfg(not(target_os = "windows"))]
-    let latency_corrector = {
-        let hint = if use_device_latency_hint {
-            default_output_latency_hint(output_info.sample_rate, output_info.buffer_size)
-        } else {
-            None
-        };
-        if let Some(hint) = hint
-            && hint.latency_secs > 0.0
-        {
-            if hint.transport.is_wireless() {
-                info!(
-                    "Applying wireless audio output latency hint: {:.1} ms",
-                    hint.latency_secs * 1_000.0
-                );
-            } else {
-                info!(
-                    "Applying audio output latency hint: {:.1} ms",
-                    hint.latency_secs * 1_000.0
-                );
-            }
-        }
-        LatencyCorrector::new(hint, LatencyCorrectionConfig::default())
-    };
-    #[cfg(not(target_os = "windows"))]
-    let initial_latency_secs = latency_corrector.initial_output_latency_secs();
-    #[cfg(target_os = "windows")]
-    let initial_latency_secs = {
-        let _ = use_device_latency_hint;
-        0.0
-    };
-
-    let start_playhead = start_playhead_secs + initial_latency_secs;
+    let latency_corrector = LatencyCorrector::new(latency_hint, LatencyCorrectionConfig::default());
+    if !matches!(ack, SourceAcknowledgement::Refresh(..)) && *playhead_rx.borrow() == start_playhead
+    {
+        playhead_rx.mark_unchanged();
+    }
     let mut buffer = if matches!(ack, SourceAcknowledgement::Refresh(..)) {
-        PrerenderedAudioBuffer::<T>::bounded(segments, music, &project, output_info, start_playhead)
+        PrerenderedAudioBuffer::<T>::bounded(
+            segments,
+            music,
+            input_sounds,
+            &project,
+            output_info,
+            start_playhead,
+        )
     } else {
         PrerenderedAudioBuffer::<T>::new_cached(
             segments,
             music,
+            input_sounds,
             &project,
             output_info,
             duration_secs,
@@ -1052,10 +1318,14 @@ fn install_source<T: FromSampleBytes + cpal::FromSample<f32>>(
         generation,
         refresh_revision,
         buffer: ActiveSourceBuffer::Ordinary(buffer),
+        preview_speed: Some(Box::new(PreviewSpeedStage::new(
+            preview_speed,
+            output_info.for_ffmpeg_output(),
+        ))),
         playhead_rx,
         ack: Some(ack),
+        seek_ack: None,
         preparing_request,
-        #[cfg(not(target_os = "windows"))]
         latency_corrector,
     });
     install_tx
@@ -1077,24 +1347,14 @@ fn install_progressive_source<T: FromSampleBytes + cpal::FromSample<f32>>(
     generation: u64,
     installation: &PreparingAudioInstallation,
     output_info: AudioInfo,
-    use_device_latency_hint: bool,
+    latency_hint: Option<OutputLatencyHint>,
     install_tx: &std_mpsc::Sender<SourceCommand<T>>,
 ) -> Result<(), String> {
     let request = &installation.request;
     if request.is_cancelled() {
         return Err("Preparing audio request cancelled".into());
     }
-    #[cfg(not(target_os = "windows"))]
-    let latency_corrector = LatencyCorrector::new(
-        if use_device_latency_hint {
-            default_output_latency_hint(output_info.sample_rate, output_info.buffer_size)
-        } else {
-            None
-        },
-        LatencyCorrectionConfig::default(),
-    );
-    #[cfg(target_os = "windows")]
-    let _ = use_device_latency_hint;
+    let latency_corrector = LatencyCorrector::new(latency_hint, LatencyCorrectionConfig::default());
     let (buffer, output) = PreparingAudioBuffer::<T>::spawn(
         sources,
         output_info,
@@ -1116,23 +1376,33 @@ fn install_progressive_source<T: FromSampleBytes + cpal::FromSample<f32>>(
             generation,
             refresh_revision: 0,
             buffer: ActiveSourceBuffer::Preparing(buffer),
+            preview_speed: None,
             playhead_rx,
             ack: Some(SourceAcknowledgement::Preparing(request.clone())),
+            seek_ack: None,
             preparing_request: Some(request.clone()),
-            #[cfg(not(target_os = "windows"))]
             latency_corrector,
         })))
         .map_err(|_| "Audio callback channel closed".to_string())
 }
 
+fn simulated_latency_hint(latency: Duration) -> Option<OutputLatencyHint> {
+    (!latency.is_zero()).then_some(OutputLatencyHint::new(
+        latency.as_secs_f64(),
+        cap_audio::OutputTransportKind::Wireless,
+    ))
+}
+
 /// Control loop for the headless sink: a pump thread pulls blocks on a
 /// real-time schedule (as a device would) and hands every block to `tap`.
-fn control_thread_headless(control_rx: std_mpsc::Receiver<ControlMsg>, mut tap: HeadlessAudioTap) {
-    let output_info = AudioInfo::new_raw(
-        AudioData::SAMPLE_FORMAT,
-        HEADLESS_SAMPLE_RATE,
-        HEADLESS_CHANNELS,
-    );
+fn control_thread_headless(
+    control_rx: std_mpsc::Receiver<ControlMsg>,
+    mut tap: HeadlessAudioTap,
+    channels: u16,
+    latency: Duration,
+) {
+    let latency_hint = simulated_latency_hint(latency);
+    let output_info = AudioInfo::new_raw(AudioData::SAMPLE_FORMAT, HEADLESS_SAMPLE_RATE, channels);
 
     let (source_tx, source_rx) = std_mpsc::channel::<SourceCommand<f32>>();
     let stop = Arc::new(AtomicBool::new(false));
@@ -1140,7 +1410,7 @@ fn control_thread_headless(control_rx: std_mpsc::Receiver<ControlMsg>, mut tap: 
 
     let pump = {
         let stop = stop.clone();
-        let channels = usize::from(HEADLESS_CHANNELS);
+        let channels = usize::from(channels);
         std::thread::Builder::new()
             .name("cap-audio-headless-pump".into())
             .spawn(move || {
@@ -1163,10 +1433,15 @@ fn control_thread_headless(control_rx: std_mpsc::Receiver<ControlMsg>, mut tap: 
 
                     drain_source_commands(&mut active, &source_rx);
                     match active.as_mut() {
-                        Some(source) => render_source_block(source, &mut buffer, 0.0),
+                        Some(source) => render_source_block_at(
+                            source,
+                            &mut buffer,
+                            latency.as_secs_f64(),
+                            || deadline,
+                        ),
                         None => buffer.fill(0.0),
                     }
-                    tap(&buffer, deadline);
+                    tap(&buffer, deadline + latency);
                     n = n.saturating_add(1);
                 }
             })
@@ -1181,6 +1456,9 @@ fn control_thread_headless(control_rx: std_mpsc::Receiver<ControlMsg>, mut tap: 
 
     while let Ok(msg) = control_rx.recv() {
         match msg {
+            ControlMsg::Seek(seek) => {
+                let _ = source_tx.send(SourceCommand::Seek(seek));
+            }
             ControlMsg::Refresh {
                 spec,
                 generation,
@@ -1192,7 +1470,7 @@ fn control_thread_headless(control_rx: std_mpsc::Receiver<ControlMsg>, mut tap: 
                     generation,
                     SourceAcknowledgement::Refresh(retire_tx, revision),
                     output_info,
-                    false,
+                    latency_hint,
                     &source_tx,
                     &cache,
                 ) {
@@ -1206,23 +1484,24 @@ fn control_thread_headless(control_rx: std_mpsc::Receiver<ControlMsg>, mut tap: 
                 result_tx,
             } => {
                 let (ack_tx, ack_rx) = std_mpsc::channel();
-                let ok = pump.is_some()
-                    && match install_source::<f32>(
+                let start = pump.as_ref().and_then(|_| {
+                    match install_source::<f32>(
                         spec,
                         generation,
                         SourceAcknowledgement::Ordinary(ack_tx),
                         output_info,
-                        false,
+                        latency_hint,
                         &source_tx,
                         &cache,
                     ) {
-                        Ok(()) => ack_rx.recv_timeout(SOURCE_ACK_TIMEOUT).is_ok(),
+                        Ok(()) => ack_rx.recv_timeout(SOURCE_ACK_TIMEOUT).ok(),
                         Err(e) => {
                             error!("Failed to install headless audio source: {e}");
-                            false
+                            None
                         }
-                    };
-                let _ = result_tx.send(ok);
+                    }
+                });
+                let _ = result_tx.send(start);
             }
             ControlMsg::PreparePlayback {
                 spec,
@@ -1238,7 +1517,7 @@ fn control_thread_headless(control_rx: std_mpsc::Receiver<ControlMsg>, mut tap: 
                     generation,
                     SourceAcknowledgement::Preparing(request.clone()),
                     output_info,
-                    false,
+                    latency_hint,
                     &source_tx,
                     &cache,
                 ) {
@@ -1263,7 +1542,7 @@ fn control_thread_headless(control_rx: std_mpsc::Receiver<ControlMsg>, mut tap: 
                     generation,
                     &installation,
                     output_info,
-                    false,
+                    latency_hint,
                     &source_tx,
                 ) {
                     error!("Failed to install progressive headless audio: {error}");
@@ -1361,6 +1640,9 @@ fn control_thread_offline(
     let cache = PlaybackAudioCache::default();
     while let Ok(msg) = control_rx.recv() {
         match msg {
+            ControlMsg::Seek(seek) => {
+                let _ = source_tx.send(SourceCommand::Seek(seek));
+            }
             ControlMsg::Refresh {
                 spec,
                 generation,
@@ -1372,7 +1654,7 @@ fn control_thread_offline(
                     generation,
                     SourceAcknowledgement::Refresh(retire_tx, revision),
                     output_info,
-                    false,
+                    None,
                     &source_tx,
                     &cache,
                 ) {
@@ -1390,12 +1672,13 @@ fn control_thread_offline(
                     generation,
                     SourceAcknowledgement::Ordinary(ack_tx),
                     output_info,
-                    false,
+                    None,
                     &source_tx,
                     &cache,
                 )
                 .inspect_err(|e| error!("Failed to install offline audio source: {e}"))
-                .is_ok();
+                .ok()
+                .map(|()| Instant::now());
                 let _ = result_tx.send(ok);
             }
             ControlMsg::PreparePlayback { request, .. } => request.complete(false),
@@ -1415,42 +1698,63 @@ fn control_thread_offline(
     }
 }
 
-fn handle_play(state: &mut Option<StreamState>, spec: Box<PlaySpec>, generation: u64) -> bool {
+fn handle_play(
+    state: &mut Option<StreamState>,
+    spec: Box<PlaySpec>,
+    generation: u64,
+) -> Option<Instant> {
     if !ensure_stream(state) {
-        return false;
+        return None;
     }
-    let Some(s) = state.as_ref() else {
-        return false;
-    };
+    let s = state.as_ref()?;
 
     let (ack_tx, ack_rx) = std_mpsc::channel();
     if let Err(e) = (s.handle.install)(spec, generation, SourceAcknowledgement::Ordinary(ack_tx)) {
         error!("Failed to install audio source: {e}");
-        return false;
+        return None;
     }
 
     match ack_rx.recv_timeout(SOURCE_ACK_TIMEOUT) {
-        Ok(()) => true,
+        Ok(start) => Some(start),
         Err(_) => {
             error!("Audio output did not consume the new source in time");
             (s.handle.remove)(Some(generation));
             // Force a rebuild on the next play; the device likely died.
             s.failed.store(true, Ordering::Release);
-            false
+            None
         }
     }
+}
+
+/// Linux: names the ALSA output to play through when ALSA "default" is the
+/// bare sound card, which playing would take from the sound server and every
+/// other app. The app supplies the check it shares with recording.
+#[cfg(target_os = "linux")]
+static LINUX_OUTPUT: OnceLock<fn() -> Option<&'static str>> = OnceLock::new();
+
+#[cfg(target_os = "linux")]
+pub fn set_linux_output(output: fn() -> Option<&'static str>) {
+    let _ = LINUX_OUTPUT.set(output);
+}
+
+fn output_device(host: &cpal::Host) -> Option<cpal::Device> {
+    #[cfg(target_os = "linux")]
+    if let Some(name) = LINUX_OUTPUT.get().and_then(|output| output()) {
+        return Some(cpal::platform::AlsaDevice::from_pcm_id(name).into());
+    }
+    host.default_output_device()
 }
 
 /// Returns true when a healthy stream for the current default device exists
 /// (building one if needed).
 fn ensure_stream(state: &mut Option<StreamState>) -> bool {
     let host = cpal::default_host();
-    let Some(device) = host.default_output_device() else {
+    let Some(mut device) = output_device(&host) else {
         error!("No default output device found");
         *state = None;
         return false;
     };
-    let device_name = device.name().ok();
+    let mut device_name = device.name().ok();
 
     if let Some(s) = state.as_mut() {
         if !s.failed.load(Ordering::Acquire) && s.device_name == device_name {
@@ -1471,6 +1775,21 @@ fn ensure_stream(state: &mut Option<StreamState>) -> bool {
 
     let supported_config = match device.default_output_config() {
         Ok(config) => config,
+        Err(e) if device_name.as_deref() != Some("default") => {
+            error!(device = ?device_name, "Failed to get output config, using the default: {e}");
+            let Some(default) = host.default_output_device() else {
+                return false;
+            };
+            device = default;
+            device_name = device.name().ok();
+            match device.default_output_config() {
+                Ok(config) => config,
+                Err(e) => {
+                    error!("Failed to get default output config: {e}");
+                    return false;
+                }
+            }
+        }
         Err(e) => {
             error!("Failed to get default output config: {e}");
             return false;
@@ -1510,9 +1829,15 @@ fn ensure_stream(state: &mut Option<StreamState>) -> bool {
     }
 }
 
+fn device_latency_hint(output: AudioInfo) -> Option<OutputLatencyHint> {
+    let hint = default_output_latency_hint(output.sample_rate, output.buffer_size)?;
+    info!(latency_ms = hint.latency_secs * 1000.0, transport = ?hint.transport, "Audio output latency hint");
+    Some(hint)
+}
+
 fn playback_output_info(config: &cpal::SupportedStreamConfig) -> AudioInfo {
     // ALSA's supported maximum is not the queue size used by BufferSize::Default.
-    let buffer_size = cfg!(target_os = "linux").then_some(1024);
+    let buffer_size = cfg!(not(target_os = "macos")).then_some(1024);
     let mut info = AudioInfo::from_stream_config_with_buffer(config, buffer_size);
     info.sample_format = info.sample_format.packed();
     info.for_ffmpeg_output()
@@ -1549,14 +1874,7 @@ where
                     return;
                 };
 
-                #[cfg(not(target_os = "windows"))]
                 let latency_secs = source.latency_corrector.update_from_callback(info);
-                #[cfg(target_os = "windows")]
-                let latency_secs = {
-                    let _ = info;
-                    0.0
-                };
-
                 render_source_block(source, buffer, latency_secs);
             },
             {
@@ -1583,7 +1901,7 @@ where
                 generation,
                 ack,
                 output_info,
-                true,
+                device_latency_hint(output_info),
                 &install_tx,
                 &cache,
             )
@@ -1599,12 +1917,16 @@ where
                 generation,
                 installation,
                 output_info,
-                true,
+                device_latency_hint(output_info),
                 &progressive_tx,
             )
         },
     );
 
+    let seek_tx = source_tx.clone();
+    let seek = Box::new(move |seek| {
+        let _ = seek_tx.send(SourceCommand::Seek(seek));
+    });
     let remove = Box::new(move |generation: Option<u64>| {
         let _ = source_tx.send(SourceCommand::Remove { generation });
     });
@@ -1614,6 +1936,7 @@ where
         source_active,
         install,
         install_progressive,
+        seek,
         remove,
     })
 }
@@ -1628,13 +1951,13 @@ mod tests {
     pub(super) fn source(sample_rate: u32) -> (ActiveSource<f32>, watch::Sender<f64>) {
         source_with_info(
             AudioInfo::new_raw(AudioData::SAMPLE_FORMAT, sample_rate, 2),
-            false,
+            None,
         )
     }
 
     fn source_with_info(
         output_info: AudioInfo,
-        use_device_latency_hint: bool,
+        latency_hint: Option<OutputLatencyHint>,
     ) -> (ActiveSource<f32>, watch::Sender<f64>) {
         ffmpeg::init().unwrap();
         let (playhead_tx, playhead_rx) = watch::channel(0.0);
@@ -1644,15 +1967,17 @@ mod tests {
             Box::new(PlaySpec {
                 segments: Vec::new(),
                 music: MusicTracks::new(),
+                input_sounds: None,
                 project: ProjectConfiguration::default(),
                 duration_secs: 2.0,
                 start_playhead_secs: 0.0,
                 playhead_rx,
+                preview_speed: PreviewSpeedHandle::default(),
             }),
             0,
             SourceAcknowledgement::Ordinary(ack_tx),
             output_info,
-            use_device_latency_hint,
+            latency_hint,
             &install_tx,
             &PlaybackAudioCache::default(),
         )
@@ -1661,6 +1986,247 @@ mod tests {
             panic!("expected installed audio source");
         };
         (*source, playhead_tx)
+    }
+
+    #[test]
+    fn delayed_output_preserves_the_first_word_at_start_and_resume() {
+        ffmpeg::init().unwrap();
+        for (rate, frames) in [(16_000, 160), (24_000, 480), (44_100, 441), (48_000, 512)] {
+            for delay_ms in [0, 35, 80, 145, 220, 320] {
+                let delay = Duration::from_millis(delay_ms);
+                for start_secs in [0.0, 0.75] {
+                    let mut samples = vec![0.0; 96_000];
+                    let first = (start_secs * 48_000.0) as usize;
+                    samples[first..first + 2400].fill(0.5);
+                    let audio = Arc::new(cap_audio::DecodedAudio::from(Arc::new(
+                        AudioData::from_samples(samples, 1),
+                    )));
+                    let (tx, rx) = watch::channel(0.0);
+                    tx.send(start_secs).unwrap();
+                    let (source_tx, source_rx) = std_mpsc::channel();
+                    let (ack, received) = std_mpsc::channel();
+                    let spec = PlaySpec {
+                        segments: vec![crate::audio_segment_from_decoded(
+                            Some(audio),
+                            None,
+                            crate::SegmentAudioTimingRepair::default(),
+                        )],
+                        input_sounds: None,
+                        start_playhead_secs: start_secs,
+                        playhead_rx: rx,
+                        duration_secs: 2.0,
+                        project: ProjectConfiguration::default(),
+                        preview_speed: PreviewSpeedHandle::default(),
+                        music: MusicTracks::new(),
+                    };
+                    install_source::<f32>(
+                        Box::new(spec),
+                        0,
+                        SourceAcknowledgement::Ordinary(ack),
+                        AudioInfo::new_raw(AudioData::SAMPLE_FORMAT, rate, 2),
+                        simulated_latency_hint(delay),
+                        &source_tx,
+                        &PlaybackAudioCache::default(),
+                    )
+                    .unwrap();
+                    let SourceCommand::Install(mut source) = source_rx.recv().unwrap() else {
+                        unreachable!()
+                    };
+                    let mut block = vec![0.0; frames * 2];
+                    let before = Instant::now();
+                    render_source_block(&mut source, &mut block, delay.as_secs_f64());
+                    let audible = received.try_recv().unwrap();
+                    assert!((before + delay..=Instant::now() + delay).contains(&audible));
+                    assert!(
+                        block.iter().any(|sample| *sample > 0.1),
+                        "lost start at {start_secs}s, {rate} Hz, {delay_ms} ms"
+                    );
+                    let expected = start_secs + frames as f64 / f64::from(rate);
+                    assert!(
+                        (source.buffer.current_playhead_secs() - expected).abs()
+                            <= 1.0 / f64::from(rate)
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn live_seeks_queue_the_target_sample_and_acknowledge_only_the_current_request() {
+        let (source, playhead) = source(48_000);
+        let mut active = Some(source);
+        let (tx, rx) = std_mpsc::channel();
+        let seek = |generation, target_secs| {
+            let (ack, result) = flume::bounded(1);
+            tx.send(SourceCommand::Seek(AudioSeek {
+                generation,
+                target_secs,
+                ack,
+            }))
+            .unwrap();
+            result
+        };
+        for target_secs in [0.75, 0.0, 1.25] {
+            playhead.send(0.33).unwrap();
+            let superseded = seek(0, 0.5);
+            let current = seek(0, target_secs);
+            let stale = seek(1, 1.5);
+            drop(seek(0, 1.75));
+            drain_source_commands(&mut active, &rx);
+            assert!(superseded.is_disconnected());
+            assert!(stale.is_disconnected());
+            assert!(current.is_empty());
+            let source = active.as_mut().unwrap();
+            let delay = Duration::from_millis(240);
+            let deadline = Instant::now() + PRERENDER_READY_TIMEOUT;
+            loop {
+                let before = Instant::now();
+                render_source_block(source, &mut [0.0; 960], delay.as_secs_f64());
+                if let Ok(at) = current.try_recv() {
+                    assert!((before + delay..=Instant::now() + delay).contains(&at));
+                    break;
+                }
+                assert!((source.buffer.current_playhead_secs() - target_secs).abs() < 1e-6);
+                assert!(before < deadline);
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            assert!((source.buffer.current_playhead_secs() - target_secs - 0.01).abs() < 1e-6);
+        }
+    }
+
+    struct SpeedSwitchRun {
+        backward_seeks: u32,
+        forward_skips: u32,
+        peak_offset: f64,
+        settled_offset: f64,
+    }
+
+    /// Plays a silent timeline through a source on a device that holds
+    /// `latency` seconds of audio, with the video clock switching from one
+    /// preview speed to another, and follows what the device plays. The
+    /// video starts when the first queued block is audible.
+    fn run_speed_switch(latency: f64, from: f64, to: f64) -> SpeedSwitchRun {
+        ffmpeg::init().unwrap();
+        const RATE: u32 = 48_000;
+        const BLOCK: usize = 480;
+        let tick = BLOCK as f64 / f64::from(RATE);
+        let speed = PreviewSpeedHandle::new(crate::PreviewSpeed::from_f64(from).unwrap());
+        let (playhead_tx, playhead_rx) = watch::channel(0.0);
+        let (install_tx, install_rx) = std_mpsc::channel();
+        let (ack_tx, _ack_rx) = std_mpsc::channel();
+        install_source(
+            Box::new(PlaySpec {
+                segments: Vec::new(),
+                music: MusicTracks::new(),
+                input_sounds: None,
+                project: ProjectConfiguration::default(),
+                duration_secs: 60.0,
+                start_playhead_secs: 0.0,
+                playhead_rx,
+                preview_speed: speed.clone(),
+            }),
+            0,
+            SourceAcknowledgement::Ordinary(ack_tx),
+            AudioInfo::new_raw(AudioData::SAMPLE_FORMAT, RATE, 2),
+            simulated_latency_hint(Duration::from_secs_f64(latency)),
+            &install_tx,
+            &PlaybackAudioCache::default(),
+        )
+        .unwrap();
+        let SourceCommand::Install(mut source) = install_rx.recv().unwrap() else {
+            panic!("expected installed audio source");
+        };
+        let render_position = |source: &ActiveSource<f32>| match &source.buffer {
+            ActiveSourceBuffer::Ordinary(audio) => source
+                .preview_speed
+                .as_ref()
+                .and_then(|stage| stage.playhead_secs(audio))
+                .unwrap_or_else(|| audio.current_playhead_secs()),
+            ActiveSourceBuffer::Preparing(_) => unreachable!(),
+        };
+
+        let queued_blocks = (latency / tick).round() as usize;
+        let switch_block = 300;
+        let blocks = 900;
+        let mut buffer = vec![0.0f32; BLOCK * 2];
+        let mut video = 0.0f64;
+        let mut device = std::collections::VecDeque::new();
+        let mut run = SpeedSwitchRun {
+            backward_seeks: 0,
+            forward_skips: 0,
+            peak_offset: 0.0,
+            settled_offset: 0.0,
+        };
+        let mut settled = Vec::new();
+        for block in 0..blocks {
+            if block == switch_block {
+                speed.set(crate::PreviewSpeed::from_f64(to).unwrap());
+            }
+            let current = speed.get().as_f64();
+            if block >= queued_blocks {
+                playhead_tx.send(video).unwrap();
+            }
+            let before = render_position(&source);
+            render_source_block(&mut source, &mut buffer, latency);
+            let after = render_position(&source);
+            if after < before - 1e-6 {
+                run.backward_seeks += 1;
+            }
+            if after - before > tick * 4.0 + 1e-6 {
+                run.forward_skips += 1;
+            }
+            device.push_back(before);
+            if device.len() > queued_blocks {
+                let audible = device.pop_front().unwrap();
+                let offset = audible - video;
+                if block >= switch_block {
+                    run.peak_offset = run.peak_offset.max(offset.abs());
+                }
+                if block >= blocks - 100 {
+                    settled.push(offset);
+                }
+                video += tick * current;
+            }
+        }
+        run.settled_offset = settled.iter().sum::<f64>() / settled.len() as f64;
+        run
+    }
+
+    #[test]
+    fn speed_changes_on_a_slow_output_neither_repeat_nor_skip_audio() {
+        for (from, to) in [
+            (2.0, 1.0),
+            (1.0, 2.0),
+            (1.0, 3.0),
+            (3.0, 1.0),
+            (2.0, 0.5),
+            (0.5, 1.5),
+        ] {
+            let latency = 0.2;
+            let run = run_speed_switch(latency, from, to);
+            assert_eq!(run.backward_seeks, 0, "{from}x to {to}x repeated audio");
+            assert_eq!(run.forward_skips, 0, "{from}x to {to}x skipped audio");
+            assert!(
+                run.settled_offset.abs() < 0.02 * f64::max(to, 1.0),
+                "{from}x to {to}x settled {:.1} ms off the video",
+                run.settled_offset * 1000.0
+            );
+            assert!(
+                run.peak_offset <= latency * (from - to).abs() + 0.05,
+                "{from}x to {to}x drifted {:.1} ms while switching",
+                run.peak_offset * 1000.0
+            );
+        }
+    }
+
+    #[test]
+    fn a_steady_speed_on_a_slow_output_stays_in_sync() {
+        for speed in [0.5, 1.0, 2.0, 3.0] {
+            let run = run_speed_switch(0.2, speed, speed);
+            assert_eq!(run.backward_seeks, 0, "{speed}x repeated audio");
+            assert_eq!(run.forward_skips, 0, "{speed}x skipped audio");
+            assert!(run.settled_offset.abs() < 0.02 * speed);
+        }
     }
 
     #[test]
@@ -1694,7 +2260,7 @@ mod tests {
         assert!(idle.should_pause(playing_until + IDLE_PAUSE_AFTER, false));
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(not(target_os = "macos"))]
     #[test]
     fn supported_buffer_maximum_does_not_skip_the_start_of_playback() {
         for sample_rate in [44_100, 48_000] {
@@ -1707,13 +2273,71 @@ mod tests {
                 },
                 SampleFormat::F32,
             );
-            let (source, _) = source_with_info(playback_output_info(&config), true);
+            let output = playback_output_info(&config);
+            let (source, _) = source_with_info(output, device_latency_hint(output));
             let playhead = source.buffer.current_playhead_secs();
             assert!(
-                (playhead - 0.03).abs() < 1.0 / f64::from(sample_rate),
+                playhead.abs() < 1.0 / f64::from(sample_rate),
                 "sample_rate={sample_rate}, playhead={playhead}"
             );
         }
+    }
+
+    #[test]
+    fn joining_audio_uses_the_latest_frame_without_realigning_the_next_block() {
+        let (mut source, playhead) = source(48_000);
+        let request = Arc::new(PreparingAudioRequest {
+            join_playhead: Some(0.0),
+            ..PreparingAudioRequest::new(PLAY_REQUEST_TIMEOUT)
+        });
+        source.ack = Some(SourceAcknowledgement::Preparing(request.clone()));
+        playhead.send(0.1).unwrap();
+        playhead.send(0.15).unwrap();
+        render_source_block(&mut source, &mut [0.0; 960], 0.035);
+        assert!(request.started.load(Ordering::Acquire));
+        assert!((source.buffer.current_playhead_secs() - 0.195).abs() < 1e-6);
+        playhead.send(0.16).unwrap();
+        render_source_block(&mut source, &mut [0.0; 960], 0.035);
+        assert!((source.buffer.current_playhead_secs() - 0.205).abs() < 1e-6);
+    }
+
+    #[test]
+    fn a_refresh_during_a_seek_preserves_the_new_position_and_both_acknowledgements() {
+        let (mut current, playhead) = source(48_000);
+        let request = Arc::new(PreparingAudioRequest {
+            join_playhead: Some(0.4),
+            ..PreparingAudioRequest::new(PLAY_REQUEST_TIMEOUT)
+        });
+        current.ack = Some(SourceAcknowledgement::Preparing(request.clone()));
+        current.preparing_request = Some(request.clone());
+        let (mut replacement, _) = source(48_000);
+        replacement.playhead_rx = current.playhead_rx.clone();
+        playhead.send(0.4).unwrap();
+        let (tx, rx) = std_mpsc::channel();
+        let (retire_tx, _retire_rx) = std_mpsc::channel();
+        let (ack, result) = flume::bounded(1);
+        tx.send(SourceCommand::Seek(AudioSeek {
+            generation: 0,
+            target_secs: 0.125,
+            ack,
+        }))
+        .unwrap();
+        tx.send(SourceCommand::Refresh {
+            source: Box::new(replacement),
+            retire_tx,
+            requeue_tx: tx.clone(),
+        })
+        .unwrap();
+        let mut active = Some(current);
+        drain_source_commands(&mut active, &rx);
+        let source = active.as_mut().unwrap();
+        render_source_block(source, &mut [0.0; 960], 0.22);
+        assert_eq!(
+            request.audible_at.get().copied(),
+            Some(result.try_recv().unwrap())
+        );
+        assert!(request.started.load(Ordering::Acquire));
+        assert!((source.buffer.current_playhead_secs() - 0.135).abs() < 1e-6);
     }
 
     #[test]
@@ -1787,6 +2411,7 @@ mod tests {
             replacement.buffer = ActiveSourceBuffer::Ordinary(PrerenderedAudioBuffer::bounded(
                 Vec::new(),
                 MusicTracks::new(),
+                None,
                 &ProjectConfiguration::default(),
                 AudioInfo::new_raw(AudioData::SAMPLE_FORMAT, 48_000, 2),
                 3.0,
