@@ -25,6 +25,7 @@ with no Prebuilt binaries run planning or building a missing key.
 import argparse
 import contextlib
 import hashlib
+import io
 import json
 import os
 import platform
@@ -98,25 +99,63 @@ def run_info(run_id):
     return _runs[run_id]
 
 
-def run_trusted(origin, run, workflows, allow_pr=True):
+def run_trusted(origin, run, workflows, allow_pr=True, branches=None):
     """origin is an artifact's workflow_run, run that run's details. Trusted
     only when this repository's own branch ran one of workflows: a fork's
-    run, or any other workflow, can upload the same name."""
+    run, or any other workflow, can upload the same name. With branches, only
+    runs on those branches count (main's baselines come from main)."""
     if not origin.get("id") or origin.get("head_repository_id") != origin.get("repository_id"):
         return False
     if run.get("path", "").split("@")[0] not in workflows:
         return False
+    if branches is not None and run.get("head_branch") not in branches:
+        return False
     return allow_pr or run.get("event") != "pull_request"
 
 
-def trusted(artifact, workflows, allow_pr=True):
+def trusted(artifact, workflows, allow_pr=True, branches=None):
     origin = artifact.get("workflow_run") or {}
     if not origin.get("id") or origin.get("head_repository_id") != origin.get("repository_id"):
         return False
-    return run_trusted(origin, run_info(origin["id"]), workflows, allow_pr)
+    return run_trusted(origin, run_info(origin["id"]), workflows, allow_pr, branches)
 
 
-def find_artifact(name, workflows=BUILD_WORKFLOWS, allow_pr=True, pages=5):
+# A commit on main is fetched only from a build run on main, which runs
+# main's own workflow and tools on a commit already on main. Anything else (a
+# pull request's head) may come from that branch's own runs.
+MAIN_RUNS = {"allow_pr": False, "branches": ("main",)}
+
+
+def is_main_commit(repo, sha):
+    # A shallow checkout cannot answer ancestry: fetch the history first.
+    shallow = subprocess.run(["git", "-C", str(repo), "rev-parse", "--is-shallow-repository"],
+                             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True).stdout.strip() == "true"
+    fetch = ["git", "-C", str(repo), "fetch", "--quiet", "--filter=blob:none"] + (["--unshallow"] if shallow else [])
+    subprocess.run(fetch + ["origin", "main"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    return subprocess.run(["git", "-C", str(repo), "merge-base", "--is-ancestor", sha, "origin/main"],
+                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
+
+
+def main_tools_key(repo, sha):
+    """The inputs key main's own build tools give sha: a commit on main is
+    built on main with main's tools, whatever tools the caller has."""
+    archive = subprocess.run(["git", "-C", str(repo), "archive", "--format=tar", "origin/main", "scripts/proof"],
+                             check=True, stdout=subprocess.PIPE).stdout
+    with tempfile.TemporaryDirectory() as tools:
+        with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
+            tar.extractall(tools)
+        return subprocess.run([sys.executable, str(Path(tools) / "scripts" / "proof" / "build_key.py"), "key",
+                               "--repo", str(repo), sha], check=True, stdout=subprocess.PIPE, text=True).stdout.strip()
+
+
+def key_for(repo, sha, on_main=None):
+    """(inputs key, on main) for sha: main's tools for a commit on main."""
+    if on_main is None:
+        on_main = is_main_commit(repo, sha)
+    return (main_tools_key(repo, sha) if on_main else build_key.inputs_key(repo, sha)[0]), on_main
+
+
+def find_artifact(name, workflows=BUILD_WORKFLOWS, allow_pr=True, pages=5, branches=None):
     # Newest first, through enough pages that uploads by others cannot bury
     # a trusted one.
     for page in range(1, pages + 1):
@@ -130,7 +169,7 @@ def find_artifact(name, workflows=BUILD_WORKFLOWS, allow_pr=True, pages=5):
         found = (data or {}).get("artifacts", [])
         live = sorted((a for a in found if not a.get("expired")), key=lambda a: a.get("created_at", ""), reverse=True)
         for artifact in live:
-            if trusted(artifact, workflows, allow_pr):
+            if trusted(artifact, workflows, allow_pr, branches):
                 return artifact
         if len(found) < 100:
             break
@@ -233,15 +272,23 @@ def download(artifact, dest_dir):
     raise SystemExit("could not download {}".format(artifact["name"]))
 
 
-def request_build(repo, sha, target):
-    """Build a commit no push or pull request built (a release tag, an old
-    merge base): push that commit's tree with these tools on top to
-    prebuilt/auto/<sha>-<time>, which the Prebuilt binaries workflow builds. The key
-    covers source paths and the tools in use, so the result keys the same as
-    the commit itself. Returns the pushed commit, or None."""
+def request_build(repo, sha, target, on_main=False):
+    """Build a commit no pull request built. A commit on main is built by the
+    Prebuilt binaries workflow dispatched on main (the only builds main's
+    commits are fetched from). Any other commit is pushed with these tools on
+    top to prebuilt/auto/<sha>-<time>, which keys the same as the commit.
+    Returns what was requested, or None."""
     if short_target(target) != "macos":
         log("on-demand builds are macOS only; add the prebuilt-all-targets label to a pull request for {}".format(short_target(target)))
         return None
+    if on_main:
+        try:
+            subprocess.run(["gh", "workflow", "run", WORKFLOW, "-R", GH_REPO, "--ref", "main", "-f", "sha=" + sha], check=True)
+        except (OSError, subprocess.CalledProcessError) as error:
+            log("could not dispatch the build of {} on main ({})".format(sha[:10], error))
+            return None
+        log("dispatched {} on main for {}".format(WORKFLOW, sha[:10]))
+        return sha
     root = HERE.parents[1]
     files = [p for p in HERE.rglob("*") if p.is_file() and "__pycache__" not in p.parts]
     files.append(root / ".github" / "workflows" / WORKFLOW)
@@ -307,18 +354,19 @@ def await_step(missing, in_flight, idle, out_of_time, idle_limit=3):
     return "wait", idle
 
 
-def await_keys(keys, target, wait_min):
+def await_keys(keys, target, wait_min, main_keys=()):
     deadline = time.time() + wait_min * 60
     idle = 0
     while True:
-        missing = [key for key in keys if find_artifact(artifact_name(key, target)) is None]
+        missing = [key for key in keys
+                   if find_artifact(artifact_name(key, target), **(MAIN_RUNS if key in main_keys else {})) is None]
         step, idle = await_step(missing, bool(missing) and build_in_flight(missing, target), idle,
                                 time.time() >= deadline)
         if step == "ready":
             log("builds ready for {}".format(", ".join(keys)))
             return 0
         if step == "idle":
-            log("no build exists or is running for {}: label the pull request proof-kit, or run "
+            log("no build exists or is running for {}: label the pull request proof-kit (its head), or run "
                 "fetch_binaries.py --build-if-missing <sha> for each commit".format(", ".join(missing)))
             return 3
         if step == "late":
@@ -326,17 +374,6 @@ def await_keys(keys, target, wait_min):
             return 3
         log("waiting for {}".format(", ".join(missing)))
         time.sleep(60)
-
-
-def wait_for(name, wait_min):
-    deadline = time.time() + wait_min * 60
-    while time.time() < deadline:
-        time.sleep(60)
-        artifact = find_artifact(name)
-        if artifact:
-            return artifact
-        log("waiting for {} ({} min left)".format(name, int((deadline - time.time()) / 60)))
-    return None
 
 
 def main(argv=None):
@@ -347,6 +384,9 @@ def main(argv=None):
     parser.add_argument("--from-workflows", default=",".join(BUILD_WORKFLOWS),
                         help="with --find: comma-separated workflow files that may have made it")
     parser.add_argument("--no-pr", action="store_true", help="with --find: not from a pull request run")
+    parser.add_argument("--main-only", action="store_true", help="with --find: only from a run on main")
+    parser.add_argument("--main-keys", nargs="*", default=[], metavar="KEY",
+                        help="with --await-keys: keys of commits on main, accepted only from runs on main")
     parser.add_argument("--target", default=None, help="triple or macos/windows/linux (default: this host)")
     parser.add_argument("--dest", default=os.environ.get("CAP_BIN_DIR", str(Path.home() / "cap-bin")))
     parser.add_argument("--repo", default=str(Path(__file__).resolve().parents[2]))
@@ -358,40 +398,44 @@ def main(argv=None):
 
     target = TARGET_ALIASES.get(args.target, args.target) if args.target else host_target()
     if args.find:
-        artifact = find_artifact(args.find, tuple(args.from_workflows.split(",")), allow_pr=not args.no_pr)
+        artifact = find_artifact(args.find, tuple(args.from_workflows.split(",")), allow_pr=not args.no_pr,
+                                 branches=("main",) if args.main_only else None)
         print(artifact["workflow_run"]["id"] if artifact else "")
         return 0
     if args.await_keys:
-        return await_keys(args.await_keys, target, args.wait_min)
+        return await_keys(args.await_keys, target, args.wait_min, main_keys=set(args.main_keys))
     if not args.rev:
         parser.error("give REV or --await-keys")
     repo = Path(args.repo)
     sha = ensure_commit(repo, args.rev)
-    key, _, _ = build_key.inputs_key(repo, sha)
+    key, on_main = key_for(repo, sha)
     name = artifact_name(key, target)
     out = Path(args.dest) / "{}-{}".format(key, target)
-    log("{} {} -> inputs key {}".format(args.rev, sha[:10], key))
+    trust = MAIN_RUNS if on_main else {}
+    log("{} {} -> inputs key {}{}".format(args.rev, sha[:10], key, " (on main: main's builds only)" if on_main else ""))
 
     Path(args.dest).mkdir(parents=True, exist_ok=True)
     with entry_lock(out):
-        if check_cached(out, key, target, args.no_smoke):
+        if check_cached(out, key, target, args.no_smoke, on_main):
             print(out)
             return 0
-        artifact = find_artifact(name)
+        artifact = find_artifact(name, **trust)
         if artifact is None and (args.build_if_missing or args.wait):
             # Only wait for a build that exists: one requested now or one already
             # running for this commit (after a key change nothing else would come).
-            requested = request_build(Path(args.repo), sha, target) if args.build_if_missing else None
+            requested = request_build(Path(args.repo), sha, target, on_main) if args.build_if_missing else None
             # By key, too: a labeled pull request builds its merge base, and a
             # prebuilt/auto request builds a commit, under another run's sha.
             if requested or build_running(sha) or build_in_flight([key], target):
-                artifact = wait_for(name, args.wait_min)
+                # Gives up once nothing is building this key, not at the deadline.
+                if await_keys([key], target, args.wait_min, main_keys={key} if on_main else ()) == 0:
+                    artifact = find_artifact(name, **trust)
             else:
                 log("no build of {} is running for {}".format(name, sha[:10]))
         if artifact is None:
             log("no prebuilt binaries named {}; rerun with --build-if-missing".format(name))
             return 3
-        code = install(artifact, out, key, target, args)
+        code = install(artifact, out, key, target, args, on_main)
         if code:
             return code
     print(out)
@@ -425,8 +469,18 @@ def entry_lock(out, timeout_s=3600):
         shutil.rmtree(lock, ignore_errors=True)
 
 
-def check_cached(out, key, target, no_smoke):
+def built_on_main(out):
+    marker = Path(out) / ".from-main"
+    return marker.is_file() and marker.read_text().strip() == "yes"
+
+
+def check_cached(out, key, target, no_smoke, on_main=False):
     if not (out / "manifest.json").is_file():
+        return False
+    # A copy fetched from any run never stands in for one only main may build.
+    if on_main and not built_on_main(out):
+        log("cached copy was not built on main; fetching again")
+        shutil.rmtree(out)
         return False
     manifest = json.loads((out / "manifest.json").read_text())
     if manifest.get("key") != key or manifest.get("target") != target:
@@ -554,7 +608,7 @@ def extract_safely(tar, members, tree):
     return None
 
 
-def install(artifact, out, key, target, args):
+def install(artifact, out, key, target, args, on_main=False):
     work = Path(tempfile.mkdtemp(prefix=".fetch-", dir=args.dest))
     try:
         started = time.time()
@@ -584,6 +638,7 @@ def install(artifact, out, key, target, args):
                 log("verify: " + problem)
             return 2
         shutil.copy2(work / "zip" / "manifest.json", tree / "manifest.json")
+        (tree / ".from-main").write_text("yes\n" if on_main else "no\n")
         if out.exists():
             shutil.rmtree(out)
         tree.rename(out)
