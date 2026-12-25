@@ -774,7 +774,7 @@ fn ink_height_on<F: Fn(&[u8]) -> i32>(
             break;
         }
         let row = &rgba[y as usize * stride..][start..end];
-        let crosses = row_crosses_text(row, &signal);
+        let crosses = row[4..] != row[..row.len() - 4] && row_crosses_text(row, &signal);
         run = if crosses { run + 1 } else { 0 };
         longest = longest.max(run);
     }
