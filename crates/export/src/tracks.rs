@@ -193,12 +193,16 @@ pub async fn export_tracks(
             "The frame rate must be greater than zero".into(),
         ));
     }
+    if cancel.load(Ordering::Relaxed) {
+        return Err(TrackExportError::Cancelled);
+    }
     let prepared = prepare(
         &project_path,
         config,
         &tracks,
         settings.fps,
         settings.force_ffmpeg_decoder,
+        &cancel,
     )
     .await?;
     if cancel.load(Ordering::Relaxed) {
@@ -471,6 +475,7 @@ async fn prepare(
     tracks: &[TrackKind],
     fps: u32,
     force_ffmpeg_decoder: bool,
+    cancel: &AtomicBool,
 ) -> Result<Prepared, TrackExportError> {
     let timeline = prepare_timeline(project_path, config)?;
     let available = available_tracks(&timeline.recordings, &timeline.project);
@@ -483,6 +488,9 @@ async fn prepare(
         recordings,
         duration,
     } = timeline.measured()?;
+    if cancel.load(Ordering::Relaxed) {
+        return Err(TrackExportError::Cancelled);
+    }
     let total_frames = total_frames(duration, fps);
     let needs_audio = tracks.iter().any(|kind| !kind.is_video());
     if needs_audio {

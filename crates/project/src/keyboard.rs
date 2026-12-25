@@ -970,10 +970,12 @@ pub fn synchronize_legacy_keyboard(
         if let [key] = segment.keys.as_slice()
             && matches!(key.key.as_str(), "Space" | "Backspace")
             && !(source.keys.is_empty() && is_manual_shortcut_text(&source.display_text))
-            && !source
-                .keys
-                .iter()
-                .any(|old| old.key == key.key || is_modifier_key(&old.key))
+            && !source.keys.iter().any(|old| {
+                is_modifier_key(&old.key)
+                    || (old.key == key.key
+                        && !segment.display_text.contains(['⌘', '⌃'])
+                        && (old.time_ms / 1000.0 - captured).abs() < 0.001)
+            })
         {
             continue;
         }
@@ -2723,6 +2725,16 @@ mod timing_tests {
     fn an_editing_shortcut_does_not_inherit_the_lingering_letters_color() {
         let segments =
             migrated_editing_shortcut(&[("a", 1.0), ("LControl", 1.1), ("Backspace", 1.2)]);
+        assert_eq!(segments.len(), 2);
+        assert_eq!(segments[0].color_override.as_deref(), Some("#123456"));
+        assert_eq!(segments[1].display_text, "⌃⌫");
+        assert_eq!(segments[1].color_override, None);
+    }
+
+    #[test]
+    fn control_backspace_does_not_inherit_an_earlier_standalone_backspaces_color() {
+        let segments =
+            migrated_editing_shortcut(&[("Backspace", 1.0), ("LControl", 1.1), ("Backspace", 1.2)]);
         assert_eq!(segments.len(), 2);
         assert_eq!(segments[0].color_override.as_deref(), Some("#123456"));
         assert_eq!(segments[1].display_text, "⌃⌫");

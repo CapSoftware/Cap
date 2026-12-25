@@ -123,11 +123,17 @@ pub(super) fn marker_press(
     placed: &[PlacedMarker],
     time: f64,
 ) -> Option<MarkerPress> {
+    let epsilon = 0.5 / EDITOR_PREVIEW_FPS as f64;
+    if let Some(existing) = placed
+        .iter()
+        .find(|placed| (placed.time - time).abs() < epsilon)
+    {
+        return Some(MarkerPress::Select(existing.index));
+    }
     let (recording_clip, source) = timeline.source_for_output_time(time)?;
     let drawn_at = timeline
         .output_time_for_source(recording_clip, source)
         .unwrap_or(time);
-    let epsilon = 0.5 / EDITOR_PREVIEW_FPS as f64;
     Some(
         match placed
             .iter()
@@ -1601,6 +1607,42 @@ mod tests {
             ));
             timeline.text_segments.clear();
         }
+    }
+
+    #[test]
+    fn marker_press_selects_the_marker_at_the_playhead_on_repeated_clips_and_tails() {
+        let repeated: TimelineConfiguration = serde_json::from_value(serde_json::json!({
+            "segments": [
+                { "recordingSegment": 0, "timescale": 1.0, "start": 0.0, "end": 4.0 },
+                { "recordingSegment": 1, "timescale": 1.0, "start": 0.0, "end": 3.0 },
+                { "recordingSegment": 0, "timescale": 1.0, "start": 0.0, "end": 4.0 },
+            ],
+            "zoomSegments": [],
+        }))
+        .unwrap();
+        let placed =
+            repeated.place_markers(&[TimelineMarker::new(0, 0.0), TimelineMarker::new(1, 3.0)]);
+        assert!(matches!(
+            marker_press(&repeated, &placed, 7.0),
+            Some(MarkerPress::Select(1))
+        ));
+
+        let single: TimelineConfiguration = serde_json::from_value(serde_json::json!({
+            "segments": [
+                { "recordingSegment": 0, "timescale": 1.0, "start": 0.0, "end": 5.0 },
+            ],
+            "zoomSegments": [],
+        }))
+        .unwrap();
+        let tail_placed = single.place_markers(&[TimelineMarker::new(0, 5.0)]);
+        assert!(matches!(
+            marker_press(
+                &single,
+                &tail_placed,
+                5.0 + 0.25 / EDITOR_PREVIEW_FPS as f64
+            ),
+            Some(MarkerPress::Select(0))
+        ));
     }
 
     #[test]

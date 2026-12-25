@@ -731,3 +731,13 @@ fn url_paste_replaces_selected_code_literally() {
         assert_eq!(texts(&editor), ["use https://cap.so here"]);
     }
 }
+
+#[test]
+fn url_paste_replaces_code_selection_ending_at_next_paragraph_start() {
+    for paste in [Editor::paste_plain, Editor::paste_markdown] {
+        let mut editor = editor("```\nuse old\n```\n\nnext");
+        select(&mut editor, (0, 4), (1, 0));
+        paste(&mut editor, "https://cap.so");
+        assert_eq!(texts(&editor), ["use https://cap.sonext"]);
+    }
+}

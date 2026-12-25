@@ -575,6 +575,49 @@ mod tests {
         );
     }
 
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn cancelled_oversized_separate_wav_reports_cancelled() {
+        use crate::tracks::{TrackExportError, TrackExportSettings, TrackKind, export_tracks};
+        use std::sync::{Arc, atomic::AtomicBool};
+
+        let dir = tempfile::tempdir().unwrap();
+        let mic = dir.path().join("tone.wav");
+        write_tone(&mic, 1.0);
+        let project = dir.path().join("test.cap");
+        create_audio_only_project(
+            &project,
+            "test",
+            &AudioProjectSources {
+                microphone: Some(mic),
+                system_audio: None,
+            },
+        )
+        .unwrap();
+        let clip =
+            serde_json::json!({"recordingSegment": 0, "start": 0.0, "end": 1.0, "timescale": 0.25});
+        let config = serde_json::from_value(serde_json::json!({
+            "timeline": {
+                "segments": vec![clip; 4000],
+                "zoomSegments": []
+            }
+        }))
+        .unwrap();
+        let result = export_tracks(
+            project,
+            Some(config),
+            TrackExportSettings {
+                tracks: vec![TrackKind::Microphone],
+                fps: 30,
+                force_ffmpeg_decoder: true,
+            },
+            dir.path().join("out"),
+            Arc::new(AtomicBool::new(true)),
+            |_| {},
+        )
+        .await;
+        assert!(matches!(result, Err(TrackExportError::Cancelled)));
+    }
+
     #[test]
     fn a_folder_someone_else_holds_is_never_touched() {
         let dir = tempfile::tempdir().unwrap();

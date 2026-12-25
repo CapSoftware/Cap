@@ -974,3 +974,31 @@ fn daylight_saving_applies_to_offset_prefixed_zone_names() {
     assert_eq!(cal.warnings, 0, "{:?}", cal.warning_messages);
     assert_eq!(one(&events, "Review").start, utc("2026-07-08T19:00:00Z"));
 }
+
+#[test]
+fn embedded_fixed_vtimezone_beats_offset_prefixed_zone_name() {
+    let ics = concat!(
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\n",
+        "BEGIN:VTIMEZONE\r\n",
+        "TZID:(UTC-08:00) Pacific Standard Time\r\n",
+        "BEGIN:STANDARD\r\n",
+        "DTSTART:19700101T000000\r\n",
+        "TZOFFSETFROM:-0800\r\n",
+        "TZOFFSETTO:-0800\r\n",
+        "END:STANDARD\r\n",
+        "END:VTIMEZONE\r\n",
+        "BEGIN:VEVENT\r\n",
+        "UID:fixed-pst\r\nSUMMARY:Review\r\n",
+        "DTSTART;TZID=\"(UTC-08:00) Pacific Standard Time\":20260708T120000\r\n",
+        "END:VEVENT\r\n",
+        "END:VCALENDAR\r\n",
+    );
+    let (cal, events) = run(
+        ics,
+        Tz::UTC,
+        window("2026-07-08T00:00:00Z", "2026-07-09T00:00:00Z"),
+        "",
+    );
+    assert_eq!(cal.warnings, 0, "{:?}", cal.warning_messages);
+    assert_eq!(one(&events, "Review").start, utc("2026-07-08T20:00:00Z"));
+}

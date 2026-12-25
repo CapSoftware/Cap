@@ -145,8 +145,11 @@ impl Editor {
     pub fn paste_plain(&mut self, text: &str) -> Change {
         let (start, end) = self.ordered();
         if start != end
-            && (start.block != end.block || self.block(start.block).kind.takes_marks())
             && let Some(url) = single_url(text)
+            && self
+                .selected_ranges()
+                .iter()
+                .any(|(block, range)| !range.is_empty() && self.block(*block).kind.takes_marks())
         {
             return self.set_link(Some(url.to_string()));
         }
