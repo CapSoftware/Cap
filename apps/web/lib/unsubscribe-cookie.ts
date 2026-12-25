@@ -8,7 +8,7 @@ export const unsubscribeCookieOptions = {
 	sameSite: "lax",
 	secure: process.env.NODE_ENV === "production",
 	path: "/unsubscribe",
-	maxAge: 60 * 60,
+	maxAge: 24 * 60 * 60,
 } as const;
 
 export const unsubscribeCookieValue = (link: {

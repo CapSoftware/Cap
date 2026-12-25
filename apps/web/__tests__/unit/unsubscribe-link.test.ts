@@ -40,5 +40,7 @@ describe("unsubscribe link", () => {
 			subscribed: false,
 		});
 		expect(await unsubscribeFromMarketing("ana@example.com", null)).toBe(false);
+		request.mockResolvedValueOnce({ success: false });
+		expect(await unsubscribeFromMarketing("ana@example.com", api)).toBe(false);
 	});
 });

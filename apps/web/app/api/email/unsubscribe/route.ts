@@ -19,7 +19,7 @@ export const dynamic = "force-dynamic";
 
 class Api extends HttpApi.make("CapUnsubscribeApi").add(
 	HttpApiGroup.make("root").add(
-		HttpApiEndpoint.get("openLink")`/api/email/unsubscribe`,
+		HttpApiEndpoint.post("openLink")`/api/email/unsubscribe`,
 	),
 ) {}
 
@@ -36,7 +36,7 @@ const ApiLive = HttpApiBuilder.api(Api).pipe(
 			handlers.handle("openLink", () =>
 				Effect.gen(function* () {
 					const request = yield* HttpServerRequest.HttpServerRequest;
-					const { searchParams } = new URL(request.url, "http://localhost");
+					const searchParams = new URLSearchParams(yield* request.text);
 					const email = searchParams.get("email") ?? "";
 					const token = searchParams.get("token") ?? "";
 					if (!isUnsubscribeToken(email, token)) {
@@ -60,4 +60,10 @@ const ApiLive = HttpApiBuilder.api(Api).pipe(
 
 const handler = apiToHandler(ApiLive);
 
-export const GET = (request: Request) => handler(request);
+// The address moves from the URL to a body here, so request traces don't hold it.
+export const GET = (request: Request) => {
+	const { origin, pathname, search } = new URL(request.url);
+	return handler(
+		new Request(`${origin}${pathname}`, { method: "POST", body: search }),
+	);
+};
