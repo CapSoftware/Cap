@@ -363,6 +363,32 @@ describe("Stripe webhook: Cap Pro checkout fulfilment", () => {
 		expect(state.inserts).toEqual([]);
 	});
 
+	it.each<Record<string, string>>([
+		{ productType: "commercialLicense" },
+		{ guestCheckout: "true" },
+	])(
+		"accepts a one-off purchase without touching the account (%j)",
+		async (metadata) => {
+			state.users = [
+				{ id: "user-1", email: "paid@example.com", stripeSubscriptionId: null },
+			];
+			mockStripe.customers.retrieve.mockResolvedValue({
+				id: "cus_1",
+				email: "paid@example.com",
+				metadata: {},
+			});
+			stripeSubscriptions([]);
+			mockStripe.webhooks.constructEvent.mockReturnValue(
+				completed(metadata, { subscription: "" }),
+			);
+
+			expect((await POST(request())).status).toBe(200);
+			expect(state.updates).toEqual([]);
+			expect(state.inserts).toEqual([]);
+			expect(mockStripe.customers.update).not.toHaveBeenCalled();
+		},
+	);
+
 	it("puts whoever claimed a gift on Pro from the creation event", async () => {
 		state.users = [
 			{ id: "user-1", email: "paid@example.com", stripeSubscriptionId: null },
