@@ -300,6 +300,24 @@ fn shapes_ripple_with_a_cut_and_come_back_when_it_is_restored() {
 }
 
 #[test]
+fn restoring_a_cut_keeps_the_voice_eq_of_the_clip_after_it() {
+    let words = spoken(&["so", "um", "the", "export", "works"]);
+    let durations = [5.0];
+    let mut project = project(&borrowed(&words), &durations);
+    cut_words(&mut project, &durations, &[(1, 2)]);
+    let warm = Some(cap_project::VoiceEq::default());
+    timeline_mut(&mut project).segments[1].voice_eq = warm;
+
+    let doc = TranscriptDoc::build(project.captions.as_ref().unwrap());
+    restore_words(timeline_mut(&mut project), &durations, &[], &doc, 1..2).unwrap();
+
+    assert_eq!(kept(&project, &durations), [true; 5]);
+    let segments = &timeline(&project).segments;
+    assert_eq!(segments[0].voice_eq, None);
+    assert_eq!(segments.last().unwrap().voice_eq, warm);
+}
+
+#[test]
 fn restore_reaches_a_cut_at_the_start_and_end() {
     let words = spoken(&["um", "hello", "there", "uh"]);
     let durations = [4.0];
