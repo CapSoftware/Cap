@@ -2,8 +2,11 @@ import { type BunFile, file } from "bun";
 import { spawn } from "./media-spawn";
 import { registerSubprocess, terminateProcess } from "./subprocess";
 
-// An encoder's own start is hidden too, about 0.02 to 0.05 seconds of sound.
+// An encoder's own start is hidden too. That is up to two packets of sound,
+// which last longer at a lower sample rate.
 export const HIDDEN_MEDIA_SECONDS = 0.1;
+const ENCODER_START_PACKETS = 2;
+const LONGEST_ENCODER_START_SECONDS = 0.26;
 // The last picture of an untrimmed file can have no length and be hidden.
 const HIDDEN_PICTURE_SECONDS = 0.001;
 const CHECK_TIMEOUT_MS = 60_000;
@@ -23,7 +26,8 @@ async function isMatroska(source: BunFile): Promise<boolean> {
 async function marksHiddenMedia(
 	stdout: ReadableStream<Uint8Array>,
 ): Promise<true | string[]> {
-	const hiddenSeconds = new Map<string, number>();
+	const hiddenSound = new Map<string, number[]>();
+	const hiddenPictures = new Map<string, number>();
 	const lastHidden = new Map<string, number>();
 	const decoder = new TextDecoder();
 	let rest = "";
@@ -33,13 +37,20 @@ async function marksHiddenMedia(
 		for (const line of lines) {
 			const [type, stream = "", length, flags] = line.split(",");
 			if (type === "video") {
-				if ((lastHidden.get(stream) ?? 0) > HIDDEN_PICTURE_SECONDS) return true;
+				const total =
+					(hiddenPictures.get(stream) ?? 0) + (lastHidden.get(stream) ?? 0);
+				if (total > HIDDEN_PICTURE_SECONDS) return true;
+				hiddenPictures.set(stream, total);
 				lastHidden.set(stream, flags?.includes("D") ? Number(length) || 0 : 0);
 			}
 			if (type !== "audio" || !flags?.includes("D")) continue;
-			const total = (hiddenSeconds.get(stream) ?? 0) + (Number(length) || 0);
-			if (total > HIDDEN_MEDIA_SECONDS) return true;
-			hiddenSeconds.set(stream, total);
+			const [packets = 0, seconds = 0] = hiddenSound.get(stream) ?? [];
+			const total = seconds + (Number(length) || 0);
+			const isEncoderStart =
+				packets < ENCODER_START_PACKETS &&
+				total <= LONGEST_ENCODER_START_SECONDS;
+			if (total > HIDDEN_MEDIA_SECONDS && !isEncoderStart) return true;
+			hiddenSound.set(stream, [packets + 1, total]);
 		}
 	}
 	return [...lastHidden]
@@ -144,6 +155,7 @@ export async function holdsHiddenMedia(
 				AbortSignal.timeout(timeoutMs),
 			]);
 			for (const stream of marks) {
+				if (signal.aborted) break;
 				const seconds = await readLastPictureSeconds(inputPath, stream, signal);
 				abortSignal?.throwIfAborted();
 				if (seconds > HIDDEN_PICTURE_SECONDS) return true;

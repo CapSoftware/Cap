@@ -247,6 +247,15 @@ describe("a source that is not trimmed", () => {
 		expect(await holdsHiddenMedia(at("one-picture-less.mp4"))).toBe(true);
 	});
 
+	test("may hide two packets of sound at a low sample rate", async () => {
+		const whole = at("whole-16khz.mp4");
+		ffmpeg(["-i", plain, "-vn", "-ar", "16000", "-c:a", "aac", "-y", whole]);
+		trimFilm(whole, at("two-packets.mp4"), [[0.07, 4]]);
+		expect(await holdsHiddenMedia(at("two-packets.mp4"))).toBe(false);
+		trimFilm(whole, at("three-packets.mp4"), [[0.14, 4]]);
+		expect(await holdsHiddenMedia(at("three-packets.mp4"))).toBe(true);
+	});
+
 	test("keeps its length when it starts late", async () => {
 		const late = at("late.mp4");
 		ffmpeg(["-itsoffset", "0.7", "-i", plain, "-c", "copy", "-y", late]);
