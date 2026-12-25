@@ -17,6 +17,7 @@ import {
 } from "@effect/platform";
 import { eq } from "drizzle-orm";
 import { Effect, Layer, Option, Schema } from "effect";
+import { hasCurrentCaptions } from "@/lib/current-captions";
 import { isEditedVideo } from "@/lib/edited-video-files";
 import { declaredPlaylistSeconds } from "@/lib/free-plan-declared-length";
 import { exceedsFreePlanMeasuredDuration } from "@/lib/free-plan-duration";
@@ -708,6 +709,15 @@ const getPlaylistResponse = (
 			Option.isSome(urlParams.fileType) &&
 			urlParams.fileType.value === "transcription"
 		) {
+			if (
+				!viewerIsOwner &&
+				!(yield* hasCurrentCaptions(
+					video,
+					`${video.ownerId}/${video.id}/transcription.vtt`,
+					bucket.headObject,
+				))
+			)
+				return yield* Effect.fail(new HttpApiError.NotFound());
 			return yield* bucket
 				.getObject(`${video.ownerId}/${video.id}/transcription.vtt`)
 				.pipe(
