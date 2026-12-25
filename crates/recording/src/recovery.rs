@@ -2641,30 +2641,43 @@ impl RecoveryManager {
     /// picture is what the screen showed until the end. Only a copy that was made and checked
     /// takes the place of the staged track. Without one the segment stays as it is.
     fn hold_picture_to_the_end(
-        project: &Path,
+        recording: &IncompleteRecording,
         segment: &RecoverableSegment,
         written: Option<Duration>,
     ) {
+        let project = &recording.project_path;
         let dir = project.join(format!("content/segments/segment-{}", segment.index));
         let display = dir.join("display.mp4");
         let Some(picture) = get_media_duration(&display) else {
             return;
         };
-        let sound = persisted_start_times(&dir).and_then(|times| {
+        // The start times that the recovered recording is played with.
+        let display_start = match recording.meta.studio_meta() {
+            Some(StudioRecordingMeta::MultipleSegments { inner }) => inner
+                .segments
+                .get(segment.index as usize)
+                .and_then(|original| original.display.start_time),
+            _ => None,
+        }
+        .or(persisted_start_times(&dir).map(|times| times.display));
+        let sound = display_start.and_then(|display| {
+            let [mic, system_audio] =
+                Self::recorded_sound_starts(&recording.meta, &dir, segment.index);
             sound_end(
-                times.display,
+                display,
                 [
-                    (segment.mic_fragments.as_deref(), "audio-input", times.mic),
+                    (segment.mic_fragments.as_deref(), "audio-input", mic),
                     (
                         segment.system_audio_fragments.as_deref(),
                         "system_audio",
-                        times.system_audio,
+                        system_audio,
                     ),
                 ]
                 .into_iter()
                 .filter_map(|(fragments, stem, start)| {
                     let path = dir.join(finalized_audio_name(&dir, stem, fragments?));
-                    Some((start?, sound_length(&path)?))
+                    let start = start_time_or_display_fallback(start, display_start)?;
+                    Some((start, sound_length(&path)?))
                 }),
             )
         });
@@ -2682,6 +2695,12 @@ impl RecoveryManager {
             .and_then(|()| {
                 probe_video_seek_points(&held, EXPORT_SEEK_PROBE_SAMPLE_COUNT)
                     .map_err(RecoveryError::Validation)
+            })
+            .and_then(|()| match get_media_duration(&held) {
+                Some(reached) if reached.abs_diff(end) <= EARLY_PICTURE_END => Ok(()),
+                reached => Err(RecoveryError::Validation(format!(
+                    "The held picture ends at {reached:?} instead of {end:?}"
+                ))),
             })
             .and_then(|()| rename_recovery_path(&held, &display).map_err(RecoveryError::Io));
         match result {
@@ -2786,7 +2805,7 @@ impl RecoveryManager {
                     if !matches!(purpose, RecoveryPurpose::Finalize)
                         && !stand_ins.contains(&segment.index)
                     {
-                        Self::hold_picture_to_the_end(&recording.project_path, segment, written);
+                        Self::hold_picture_to_the_end(recording, segment, written);
                     }
                     audio_validations.push(Some(validations));
                 }
@@ -8534,6 +8553,45 @@ mod clean_studio_snapshot_tests {
     }
 
     #[test]
+    fn the_picture_is_held_by_the_start_times_the_recording_is_played_with() {
+        let (directory, fragments) = torn_fixture();
+        let project = directory.path();
+        let sound = add_fragmented_audio(project, "audio-input", 560);
+        tear_fragment(fragments.last().unwrap());
+        let start_times = sound.with_file_name(SEGMENT_START_TIMES_FILE);
+        fs::write(
+            &start_times,
+            r#"{"display":0.0,"camera":null,"mic":0.0,"system_audio":null}"#,
+        )
+        .unwrap();
+        let mut recording = RecoveryManager::inspect_recording(project).unwrap();
+        let without_times = recording.meta.clone();
+        let recovered = RecoveryManager::recover(&recording).unwrap();
+        let picture = || {
+            get_media_duration(&project.join(OUTPUT))
+                .unwrap()
+                .as_secs_f64()
+        };
+        let real = 560.0 * 1024.0 / 48_000.0;
+        assert!((picture() - real).abs() < 0.1, "{}", picture());
+
+        // The file beside the segment now says that the sound starts 5 s late.
+        fs::write(
+            &start_times,
+            r#"{"display":0.0,"camera":null,"mic":5.0,"system_audio":null}"#,
+        )
+        .unwrap();
+        recording.meta.inner = RecordingMetaInner::Studio(Box::new(recovered.meta));
+        let segment = recording.recoverable_segments[0].clone();
+        RecoveryManager::hold_picture_to_the_end(&recording, &segment, None);
+        assert!((picture() - real).abs() < 0.1, "{}", picture());
+
+        recording.meta = without_times;
+        RecoveryManager::hold_picture_to_the_end(&recording, &segment, None);
+        assert!((picture() - real - 5.0).abs() < 0.1, "{}", picture());
+    }
+
+    #[test]
     fn a_picture_that_cannot_be_held_leaves_the_segment_as_it_is() {
         let (directory, _) = torn_fixture();
         let project = directory.path();
@@ -8545,7 +8603,7 @@ mod clean_studio_snapshot_tests {
         fs::create_dir(&blocked).unwrap();
 
         RecoveryManager::hold_picture_to_the_end(
-            project,
+            &recording,
             &recording.recoverable_segments[0],
             Some(Duration::from_secs(12)),
         );
@@ -8553,7 +8611,7 @@ mod clean_studio_snapshot_tests {
 
         fs::remove_dir(&blocked).unwrap();
         RecoveryManager::hold_picture_to_the_end(
-            project,
+            &recording,
             &recording.recoverable_segments[0],
             Some(Duration::from_secs(12)),
         );
