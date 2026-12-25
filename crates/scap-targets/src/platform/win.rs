@@ -426,7 +426,27 @@ impl WindowListCache {
     }
 
     pub fn app_icon(&mut self, window: &crate::Window) -> Option<Vec<u8>> {
+        self.app_icon_with_timeout(window).0
+    }
+
+    pub fn app_icon_with_timeout(&mut self, window: &crate::Window) -> (Option<Vec<u8>>, bool) {
         window.raw_handle().app_icon_with_cache(self)
+    }
+
+    pub fn retry_icon(&mut self, window: &crate::Window) -> Option<Vec<u8>> {
+        let handle = window.raw_handle();
+        let icon = match handle.request_icon(ICON_SMALL, 100) {
+            WindowIconReply::Icon(icon) => icon,
+            WindowIconReply::Empty => match handle.request_icon(ICON_BIG, 50) {
+                WindowIconReply::Icon(icon) => icon,
+                _ => return None,
+            },
+            WindowIconReply::TimedOut => return None,
+        };
+        let bytes = hicon_to_png_bytes(icon)?;
+        self.window_icons
+            .insert(handle.0.0 as isize, Some(bytes.clone()));
+        Some(bytes)
     }
 
     fn process_path(&mut self, pid: u32) -> Option<&Path> {
@@ -694,50 +714,56 @@ impl WindowImpl {
             .ok()
             .as_deref()
             .and_then(extract_executable_icons_high_res)
-            .or_else(|| self.window_icon())
+            .or_else(|| self.window_icon().0)
     }
 
-    fn app_icon_with_cache(&self, cache: &mut WindowListCache) -> Option<Vec<u8>> {
+    fn app_icon_with_cache(&self, cache: &mut WindowListCache) -> (Option<Vec<u8>>, bool) {
         let hwnd = self.0.0 as isize;
         if let Some(icon) = cache.window_icons.get(&hwnd) {
-            return icon.clone();
+            return (icon.clone(), false);
         }
 
         let path = cache.process_path(self.process_id()).map(Path::to_owned);
-        let icon = path
-            .and_then(|path| {
-                cache
-                    .executable_icons
-                    .entry(path)
-                    .or_insert_with_key(|path| extract_executable_icons_high_res(path))
-                    .clone()
-            })
-            .or_else(|| self.window_icon());
-        cache.window_icons.insert(hwnd, icon.clone());
-        icon
+        let icon = path.and_then(|path| {
+            cache
+                .executable_icons
+                .entry(path)
+                .or_insert_with_key(|path| extract_executable_icons_high_res(path))
+                .clone()
+        });
+        let (icon, timed_out) = icon.map_or_else(|| self.window_icon(), |icon| (Some(icon), false));
+        if !timed_out {
+            cache.window_icons.insert(hwnd, icon.clone());
+        }
+        (icon, timed_out)
     }
 
-    fn window_icon(&self) -> Option<Vec<u8>> {
+    fn window_icon(&self) -> (Option<Vec<u8>>, bool) {
+        let mut timed_out = false;
         for kind in [ICON_BIG, ICON_SMALL] {
-            match self.request_icon(kind) {
+            match self.request_icon(kind, 50) {
                 WindowIconReply::Icon(icon) => {
                     if let Some(png) = hicon_to_png_bytes(icon) {
-                        return Some(png);
+                        return (Some(png), false);
                     }
                 }
                 WindowIconReply::Empty => {}
-                WindowIconReply::TimedOut => break,
+                WindowIconReply::TimedOut => {
+                    timed_out = true;
+                    break;
+                }
             }
         }
-        [GCLP_HICON, GCLP_HICONSM]
+        let icon = [GCLP_HICON, GCLP_HICONSM]
             .into_iter()
             .map(|index| HICON(unsafe { GetClassLongPtrW(self.0, index) } as _))
             .filter(|icon| !icon.is_invalid())
-            .find_map(hicon_to_png_bytes)
+            .find_map(hicon_to_png_bytes);
+        let retry = icon.is_none() && timed_out;
+        (icon, retry)
     }
 
-    fn request_icon(&self, kind: u32) -> WindowIconReply {
-        const WM_GETICON_TIMEOUT_MS: u32 = 50;
+    fn request_icon(&self, kind: u32, timeout_ms: u32) -> WindowIconReply {
         let mut result = 0;
         let sent = unsafe {
             SendMessageTimeoutW(
@@ -746,7 +772,7 @@ impl WindowImpl {
                 WPARAM(kind as usize),
                 LPARAM(0),
                 SMTO_ABORTIFHUNG | SMTO_BLOCK,
-                WM_GETICON_TIMEOUT_MS,
+                timeout_ms,
                 Some(&mut result),
             )
         };
