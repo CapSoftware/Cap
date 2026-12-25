@@ -43,4 +43,11 @@ describe("getActiveCaptionText", () => {
 			"Hi there you and me",
 		);
 	});
+
+	it("removes a class tag whose name has a non-breaking space", () => {
+		const text = "<c.two\u00a0words>Hi</c>";
+		expect(getActiveCaptionText(createCueList([{ startTime: 0, text }]))).toBe(
+			"Hi",
+		);
+	});
 });

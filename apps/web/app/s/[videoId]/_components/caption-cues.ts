@@ -1,5 +1,5 @@
 const WEBVTT_TAG =
-	/<(?:\/?(?:c|i|b|u|ruby|rt)(?:\.[^\s>]*)?|\/?(?:v|lang)(?:[.\s][^>]*)?|(?:\d{2,}:)?\d{2}:\d{2}\.\d{3})>/g;
+	/<(?:\/?(?:c|i|b|u|ruby|rt)(?:\.[^\t\n\f\r >]*)?|\/?(?:v|lang)(?:[.\s][^>]*)?|(?:\d{2,}:)?\d{2}:\d{2}\.\d{3})>/g;
 
 export function getActiveCaptionText(
 	activeCues: TextTrackCueList | null | undefined,
