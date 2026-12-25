@@ -6,7 +6,7 @@ use crate::{
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum OverlayPlan {
+pub enum OverlayPlan {
     None,
     All,
     DeferKeyboard,
@@ -14,6 +14,14 @@ pub(super) enum OverlayPlan {
 }
 
 impl OverlayPlan {
+    pub fn for_editor(project: &ProjectConfiguration) -> Self {
+        if OverlayLayers::validate_omission(project, false).is_ok() {
+            Self::DeferAll
+        } else {
+            Self::All
+        }
+    }
+
     pub(super) fn for_export(project: &ProjectConfiguration) -> Self {
         if OverlayLayers::validate_omission(project, false).is_ok() {
             return Self::DeferAll;
