@@ -17,7 +17,6 @@ import clsx from "clsx";
 import { Check, Globe2, Lock, Search } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { toast } from "sonner";
 import { shareCap } from "@/actions/caps/share";
 import {
 	removeVideoPassword,
@@ -41,7 +40,9 @@ import {
 	embedTogglesToOptions,
 } from "@/components/embed/EmbedOptionsFields";
 import { FontAwesomeIcon } from "@/components/FontAwesomeIcon";
+import { toast } from "@/components/lazy-toast";
 import { SignedImageUrl } from "@/components/SignedImageUrl";
+import { getClientErrorMessage } from "@/lib/client-error-message";
 import { buildEmbedCode } from "@/lib/embed-code";
 import { videoShareUrl } from "@/lib/video-share-url";
 import { usePublicEnv } from "@/utils/public-env";
@@ -160,9 +161,7 @@ export const SharingDialog: React.FC<SharingDialogProps> = ({
 			}
 		},
 		onError: (error) => {
-			toast.error(
-				error instanceof Error ? error.message : "Failed to invite viewer",
-			);
+			toast.error(getClientErrorMessage(error, "Failed to invite viewer"));
 		},
 	});
 	const revokeViewer = useMutation({

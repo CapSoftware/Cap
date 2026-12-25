@@ -155,6 +155,8 @@ pub fn preset_config(project: &ProjectConfiguration) -> Value {
         map.remove("markers");
         map.remove("autoZoomVersion");
         map.remove("autoZoomPending");
+        map.remove("screenMotionVersion");
+        map.remove("cameraPicture");
         if let Some(captions) = map.get_mut("captions").and_then(Value::as_object_mut) {
             captions.insert("segments".into(), Value::Array(Vec::new()));
             captions.remove("sourceTimed");
@@ -500,6 +502,36 @@ mod tests {
     }
 
     #[test]
+    fn presets_never_carry_or_drop_a_camera_picture() {
+        let source = ProjectConfiguration {
+            camera_picture: Some("content/images/other.jpg".into()),
+            ..Default::default()
+        };
+        let preset = preset_config(&source);
+        assert!(preset.get("cameraPicture").is_none());
+        let current = ProjectConfiguration {
+            camera_picture: Some("content/images/mine.jpg".into()),
+            ..Default::default()
+        };
+        let legacy = serde_json::to_value(&source).unwrap();
+        for preset in [preset, legacy] {
+            assert_eq!(
+                apply_preset(&preset, &current)
+                    .unwrap()
+                    .camera_picture
+                    .as_deref(),
+                Some("content/images/mine.jpg")
+            );
+        }
+        assert_eq!(
+            apply_preset(&preset_config(&current), &ProjectConfiguration::default())
+                .unwrap()
+                .camera_picture,
+            None
+        );
+    }
+
+    #[test]
     fn malformed_entries_are_skipped_on_load() {
         let mut section = Map::new();
         section.insert(
@@ -510,5 +542,19 @@ mod tests {
         let store = PresetsStore::from_section(section);
         assert_eq!(store.presets.len(), 1);
         assert_eq!(store.presets[0].name, "ok");
+    }
+
+    #[test]
+    fn default_preset_and_saved_default_cursor_presets_keep_auto_cursor() {
+        let current = ProjectConfiguration::for_new_project();
+        let default_applied = default_project_config(&current);
+        assert_eq!(
+            default_applied.cursor.cursor_type(),
+            &cap_project::CursorType::Auto
+        );
+
+        let saved = preset_config(&current);
+        let applied = apply_preset(&saved, &current).expect("preset deserializes");
+        assert_eq!(applied.cursor.cursor_type(), &cap_project::CursorType::Auto);
     }
 }

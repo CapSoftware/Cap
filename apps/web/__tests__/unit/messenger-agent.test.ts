@@ -351,6 +351,109 @@ describe("generateMessengerAgentReply", () => {
 		);
 	});
 
+	it("grounds the reply in the latest release notes and matching docs", async () => {
+		const model = new MockLanguageModelV4({
+			doGenerate: [textResult("Yeah, we support Linux!")],
+		});
+		getAiProviderChainMock.mockReturnValue([makeSelection(model)]);
+
+		const { generateMessengerAgentReply } = await import(
+			"@/lib/messenger/agent"
+		);
+
+		await generateMessengerAgentReply({
+			...baseArgs,
+			query: "Does Cap work on Linux?",
+			history: [{ role: "user" as const, content: "Does Cap work on Linux?" }],
+		});
+
+		const prompt = JSON.stringify(model.doGenerateCalls[0]?.prompt);
+		expect(prompt).toContain("Latest release notes and docs");
+		expect(prompt).toContain("LATEST DESKTOP RELEASES");
+		expect(prompt).toContain("https://cap.so/docs/installation");
+		expect(prompt.indexOf("CAP REFERENCE GUIDE")).toBeLessThan(
+			prompt.indexOf("LATEST DESKTOP RELEASES"),
+		);
+	});
+
+	it("searches with the previous user message on short follow-ups", async () => {
+		const model = new MockLanguageModelV4({
+			doGenerate: [textResult("Yeah, the Debian package!")],
+		});
+		getAiProviderChainMock.mockReturnValue([makeSelection(model)]);
+
+		const { generateMessengerAgentReply } = await import(
+			"@/lib/messenger/agent"
+		);
+
+		await generateMessengerAgentReply({
+			...baseArgs,
+			query: "how do I get it?",
+			history: [
+				{ role: "user" as const, content: "Can I install Cap on Linux?" },
+				{ role: "agent" as const, content: "Yeah we support Linux." },
+				{ role: "user" as const, content: "how do I get it?" },
+			],
+		});
+
+		expect(JSON.stringify(model.doGenerateCalls[0]?.prompt)).toContain(
+			"https://cap.so/docs/installation",
+		);
+	});
+
+	it("searches a new topic without the previous user message", async () => {
+		const model = new MockLanguageModelV4({
+			doGenerate: [textResult("Yeah, viewers can comment!")],
+		});
+		getAiProviderChainMock.mockReturnValue([makeSelection(model)]);
+
+		const { generateMessengerAgentReply } = await import(
+			"@/lib/messenger/agent"
+		);
+
+		await generateMessengerAgentReply({
+			...baseArgs,
+			query: "Can viewers leave comments on my shared videos?",
+			history: [
+				{ role: "user" as const, content: "Can I install Cap on Linux?" },
+				{ role: "agent" as const, content: "Yeah we support Linux." },
+				{
+					role: "user" as const,
+					content: "Can viewers leave comments on my shared videos?",
+				},
+			],
+		});
+
+		const prompt = JSON.stringify(model.doGenerateCalls[0]?.prompt);
+		expect(prompt).toContain("https://cap.so/docs/sharing/comments");
+		expect(prompt).not.toContain("https://cap.so/docs/installation");
+	});
+
+	it("searches a one-word topic without the previous user message", async () => {
+		const model = new MockLanguageModelV4({
+			doGenerate: [textResult("Yeah, we support Linux!")],
+		});
+		getAiProviderChainMock.mockReturnValue([makeSelection(model)]);
+
+		const { generateMessengerAgentReply } = await import(
+			"@/lib/messenger/agent"
+		);
+
+		await generateMessengerAgentReply({
+			...baseArgs,
+			query: "Does Cap work on Linux?",
+			history: [
+				{ role: "user" as const, content: "How do I use the REST API?" },
+				{ role: "agent" as const, content: "Here's how the API works." },
+				{ role: "user" as const, content: "Does Cap work on Linux?" },
+			],
+		});
+
+		const prompt = JSON.stringify(model.doGenerateCalls[0]?.prompt);
+		expect(prompt).toContain("https://cap.so/docs/installation");
+		expect(prompt).not.toContain("https://cap.so/docs/api/rest-api");
+	});
+
 	it("omits temperature for anthropic like the previous implementation", async () => {
 		const model = new MockLanguageModelV4({
 			doGenerate: [textResult("Hello!")],

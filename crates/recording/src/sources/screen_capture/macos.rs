@@ -1,3 +1,4 @@
+use super::frame_accounting::{CaptureGapCounter, FrameLossCarry, ScreenFrameAccounting};
 use super::*;
 use crate::{
     ChannelAudioSourceConfig,
@@ -25,10 +26,29 @@ use tokio_util::{
 };
 use tracing::{debug, error, info, warn};
 
+mod hidden_sink;
+
 const MAX_CAPTURE_RESTARTS: u32 = 3;
 const RESTART_DELAY: Duration = Duration::from_secs(2);
+// Each check is a WindowServer round trip that measured several percent of an
+// Instant recording's CPU at 100 ms, so a still window is checked less often and
+// the fast interval only runs while the window is changing.
+const WINDOW_FOLLOW_INTERVAL: Duration = Duration::from_millis(100);
+const WINDOW_FOLLOW_IDLE_INTERVAL: Duration = Duration::from_millis(500);
+const WINDOW_FOLLOW_ACTIVE_FOR: Duration = Duration::from_secs(2);
 const WINDOW_WATCH_INTERVAL: Duration = Duration::from_secs(1);
 const WINDOW_GONE_CHECKS: u32 = 2;
+// How often a window excluded to leave out a hidden audio sink's app is
+// checked; once it is shown, the exclusion moves so the video stays complete.
+const HIDDEN_SINK_WATCH_INTERVAL: Duration = Duration::from_millis(250);
+/// How long a stream stop waits for ScreenCaptureKit to acknowledge it. An
+/// acknowledgement normally takes tens of milliseconds. Together with
+/// [`STREAM_RELEASE_LIMIT`] this has to fit in `MIXER_STOP_TIMEOUT`, which is
+/// all the audio sources of an Instant recording with a microphone get.
+const STREAM_STOP_ACK_LIMIT: Duration = Duration::from_millis(750);
+/// How long freeing a stream whose stop was not acknowledged may take.
+const STREAM_RELEASE_LIMIT: Duration = Duration::from_secs(1);
+const STREAM_RELEASE_THREAD: &str = "cap-capture-stream-release";
 
 /// The window server still lists a minimized, hidden or off-Space window; only
 /// a closed window (or one whose app quit) disappears.
@@ -101,6 +121,53 @@ fn configure_window_capture(settings: &mut sc::StreamCfg) {
     }
 }
 
+fn stream_settings(
+    config: &Config,
+    video_info: &VideoInfo,
+    system_audio: bool,
+    captures_window: bool,
+    crop_bounds: Option<super::CropBounds>,
+) -> arc::R<sc::StreamCfg> {
+    let max_queue_depth = get_max_queue_depth();
+    let queue_depth = ((config.fps as f32 / 30.0 * 5.0).ceil() as isize).clamp(3, max_queue_depth);
+    debug!(
+        queue_depth,
+        max_queue_depth,
+        ?crop_bounds,
+        "Screen capture queue depth"
+    );
+
+    let mut settings = scap_screencapturekit::StreamCfgBuilder::default()
+        .with_width(video_info.width as usize)
+        .with_height(video_info.height as usize)
+        .with_fps(config.fps as f32)
+        .with_shows_cursor(config.show_cursor)
+        .with_captures_audio(system_audio)
+        .with_queue_depth(queue_depth)
+        .build();
+
+    settings.set_pixel_format(cv::PixelFormat::_420V);
+    settings.set_color_space_name(cg::color_space::names::srgb());
+    if captures_window {
+        configure_window_capture(&mut settings);
+    }
+    if let Some(crop_bounds) = crop_bounds {
+        settings.set_src_rect(source_rect(captures_window, crop_bounds));
+    }
+    settings
+}
+
+/// What a window-only capture of `window` reads now: the whole window, sized
+/// as the recording's own crop is when it starts. The window can be resized
+/// while it is recorded, and a source rect left at its first size would cut
+/// off whatever grew past it.
+fn current_window_crop(window: &WindowId, scale: f64) -> Option<super::CropBounds> {
+    let bounds = scap_targets::Window::from_id_direct(window)?
+        .raw_handle()
+        .logical_bounds()?;
+    Some(super::even_pixel_crop(bounds, scale))
+}
+
 /// What the stream reads. A display capture crops to `crop_bounds` on the
 /// display; a window capture reads the same size from the window's own
 /// top-left corner, so Focus records every pixel a screen region would.
@@ -118,12 +185,20 @@ fn source_rect(captures_window: bool, crop_bounds: super::CropBounds) -> cg::Rec
     )
 }
 
+fn is_desktop_icon_window(window: &sc::Window) -> bool {
+    window.window_layer() == cg::WindowLevel::DESKTOP_ICON.0 as isize
+        && window
+            .owning_app()
+            .is_some_and(|app| app.bundle_id().as_ref() == "com.apple.finder")
+}
+
 fn excluded_shareable_windows(
     excluded_windows: &[WindowId],
+    hide_desktop_icons: bool,
     content: &sc::ShareableContent,
     capture_phase: &'static str,
 ) -> Vec<arc::R<sc::Window>> {
-    if excluded_windows.is_empty() {
+    if excluded_windows.is_empty() && !hide_desktop_icons {
         return Vec::new();
     }
 
@@ -145,6 +220,18 @@ fn excluded_shareable_windows(
                 capture_phase,
                 "Excluded window missing from ScreenCaptureKit shareable content"
             );
+        }
+    }
+
+    if hide_desktop_icons {
+        for window in windows.iter() {
+            if is_desktop_icon_window(window)
+                && !collected
+                    .iter()
+                    .any(|excluded| excluded.id() == window.id())
+            {
+                collected.push(window.retained());
+            }
         }
     }
 
@@ -296,9 +383,16 @@ pub enum SourceError {
     WindowGone(WindowId),
 }
 
+#[derive(Clone, Copy)]
+pub struct ScreenCaptureReceipt {
+    pub(crate) loss: FrameLossCarry,
+    callback_age: Option<Duration>,
+}
+
 pub struct VideoFrame {
     pub sample_buf: arc::R<cm::SampleBuf>,
     pub timestamp: Timestamp,
+    pub capture: Option<ScreenCaptureReceipt>,
 }
 
 impl output_pipeline::VideoFrame for VideoFrame {
@@ -306,11 +400,147 @@ impl output_pipeline::VideoFrame for VideoFrame {
         self.timestamp
     }
 
+    fn screen_callback_age(&self) -> Option<Duration> {
+        self.capture?.callback_age
+    }
+
     fn duplicate(&self) -> Option<Self> {
         Some(Self {
             sample_buf: self.sample_buf.clone(),
             timestamp: self.timestamp,
+            capture: None,
         })
+    }
+}
+
+struct CaptureLossTracker {
+    last_display_time: Option<u64>,
+    gaps: CaptureGapCounter,
+    display: Display,
+    accounting: Arc<ScreenFrameAccounting>,
+    tick_numer: u64,
+    tick_denom: u64,
+}
+
+impl CaptureLossTracker {
+    fn new(fps: u32, display: Display, accounting: Arc<ScreenFrameAccounting>) -> Self {
+        let timebase = cidre::mach::TimeBaseInfo::new();
+        Self {
+            last_display_time: None,
+            gaps: CaptureGapCounter::for_display(fps, display.raw_handle().refresh_rate()),
+            display,
+            accounting,
+            tick_numer: u64::from(timebase.numer.max(1)),
+            tick_denom: u64::from(timebase.denom.max(1)),
+        }
+    }
+
+    fn status(&mut self, frame: &scap_screencapturekit::VideoFrame) {
+        self.last_display_time = None;
+        self.skipped_before(frame.info(), false);
+    }
+
+    fn frame(
+        &mut self,
+        frame: &scap_screencapturekit::VideoFrame,
+        pts: u64,
+    ) -> ScreenCaptureReceipt {
+        let now = cidre::mach::abs_time();
+        let info = frame.info();
+        let callback_age = Self::callback_age(
+            &mut self.last_display_time,
+            info,
+            pts,
+            now,
+            self.tick_numer,
+            self.tick_denom,
+        );
+        ScreenCaptureReceipt {
+            loss: FrameLossCarry {
+                capture_skipped: self.skipped_before(info, true),
+            },
+            callback_age,
+        }
+    }
+
+    fn callback_age(
+        last_display_time: &mut Option<u64>,
+        info: scap_screencapturekit::ScreenFrameInfo,
+        pts: u64,
+        now: u64,
+        numer: u64,
+        denom: u64,
+    ) -> Option<Duration> {
+        const CLOCK_AGREEMENT_NS: u64 = 1_000;
+        let previous = last_display_time.take();
+        let display = info.display_time?;
+        if info.status != Some(sc::FrameStatus::Complete)
+            || pts == 0
+            || pts > now
+            || display == 0
+            || display > now
+            || pts.abs_diff(display).checked_mul(numer)? > CLOCK_AGREEMENT_NS * denom
+        {
+            return None;
+        }
+        if previous.is_some_and(|prior| display <= prior) {
+            return None;
+        }
+        *last_display_time = Some(display);
+        previous?;
+        let age = now.checked_sub(pts.min(display))?.checked_mul(numer)? / denom;
+        Some(Duration::from_nanos(age))
+    }
+
+    fn display_gap(
+        accounting: &ScreenFrameAccounting,
+        gaps: &mut CaptureGapCounter,
+        display_time_ns: u64,
+        refresh_hz: impl FnOnce() -> f64,
+    ) -> u64 {
+        // A refresh check can round-trip to WindowServer on the serial capture queue.
+        // Only the attached Studio muxer and the debug log consume these counts.
+        if !accounting.is_attached() && !tracing::event_enabled!(tracing::Level::DEBUG) {
+            gaps.interrupted();
+            return 0;
+        }
+        gaps.complete_on_display(display_time_ns, refresh_hz)
+    }
+
+    fn skipped_before(
+        &mut self,
+        info: scap_screencapturekit::ScreenFrameInfo,
+        has_image: bool,
+    ) -> u64 {
+        match (info.status, info.display_time) {
+            (Some(sc::FrameStatus::Complete), Some(ticks)) if has_image => {
+                let display_time_ns = ticks.saturating_mul(self.tick_numer) / self.tick_denom;
+                let display = self.display;
+                let skipped =
+                    Self::display_gap(&self.accounting, &mut self.gaps, display_time_ns, || {
+                        display.raw_handle().refresh_rate()
+                    });
+                if skipped > 0 {
+                    debug!(
+                        display_time_ns,
+                        skipped, "Screen capture skipped display frames"
+                    );
+                }
+                skipped
+            }
+            (Some(sc::FrameStatus::Idle), _) => {
+                self.gaps.idle();
+                0
+            }
+            _ => {
+                self.gaps.interrupted();
+                0
+            }
+        }
+    }
+
+    fn dropped(&self, carry: FrameLossCarry) {
+        self.accounting.record_callback_dropped(carry);
     }
 }
 
@@ -343,14 +573,32 @@ impl ScreenCaptureConfig<CMSampleBufferCapture> {
             .transpose()?;
         let captures_window = window_filter.is_some();
 
+        let mut hidden_sink = HiddenSinkExclusion::default();
         let content_filter = match window_filter {
             Some(filter) => filter,
             None => {
-                let excluded_sc_windows = excluded_shareable_windows(
+                let mut excluded_sc_windows = excluded_shareable_windows(
                     &self.excluded_windows,
+                    self.hide_desktop_icons,
                     &self.shareable_content,
                     "initial",
                 );
+                if self.system_audio && self.leave_out_hidden_sinks {
+                    let writers = hidden_sink::writers();
+                    let windows =
+                        hidden_sink::off_screen_windows(&self.shareable_content, &writers, true);
+                    hidden_sink = HiddenSinkExclusion::new(writers, &windows);
+                    if !windows.is_empty() {
+                        hidden_sink.fallback = display
+                            .raw_handle()
+                            .as_content_filter_excluding_windows(
+                                self.shareable_content.clone(),
+                                excluded_sc_windows.clone(),
+                            )
+                            .map(FallbackFilter);
+                    }
+                    excluded_sc_windows.extend(windows);
+                }
 
                 display
                     .raw_handle()
@@ -364,38 +612,13 @@ impl ScreenCaptureConfig<CMSampleBufferCapture> {
 
         debug!("SCK content filter: {:?}", content_filter);
 
-        let size = PhysicalSize::new(self.video_info.width as f64, self.video_info.height as f64);
-
-        debug!("size: {:?}", size);
-
-        let max_queue_depth = get_max_queue_depth();
-        let queue_depth =
-            ((self.config.fps as f32 / 30.0 * 5.0).ceil() as isize).clamp(3, max_queue_depth);
-        debug!(
-            queue_depth = queue_depth,
-            max_queue_depth = max_queue_depth,
-            "Screen capture queue depth"
+        let settings = stream_settings(
+            &self.config,
+            &self.video_info,
+            self.system_audio,
+            captures_window,
+            self.config.crop_bounds,
         );
-
-        let mut settings = scap_screencapturekit::StreamCfgBuilder::default()
-            .with_width(size.width() as usize)
-            .with_height(size.height() as usize)
-            .with_fps(self.config.fps as f32)
-            .with_shows_cursor(self.config.show_cursor)
-            .with_captures_audio(self.system_audio)
-            .with_queue_depth(queue_depth)
-            .build();
-
-        settings.set_pixel_format(cv::PixelFormat::_420V);
-        settings.set_color_space_name(cg::color_space::names::srgb());
-        if captures_window {
-            configure_window_capture(&mut settings);
-        }
-
-        if let Some(crop_bounds) = self.config.crop_bounds {
-            debug!("crop bounds: {:?}", crop_bounds);
-            settings.set_src_rect(source_rect(captures_window, crop_bounds));
-        }
         cap_fail::fail_err!(
             "macos::ScreenCaptureActor::new",
             ns::Error::with_domain(ns::ErrorDomain::os_status(), 69420, None)
@@ -411,12 +634,17 @@ impl ScreenCaptureConfig<CMSampleBufferCapture> {
 
         let (stall_health_tx, stall_health_rx) =
             tokio::sync::mpsc::channel::<output_pipeline::PipelineHealthEvent>(32);
+        let frame_accounting = Arc::new(ScreenFrameAccounting::with_capture_buffers(
+            settings.queue_depth().max(0) as u64,
+        ));
 
         let rebuild_params = Arc::new(CapturerRebuildParams {
             display_id: self.config.display.clone(),
             config: self.config.clone(),
             system_audio: self.system_audio,
+            leave_out_hidden_sinks: self.leave_out_hidden_sinks,
             excluded_windows: self.excluded_windows.clone(),
+            hide_desktop_icons: self.hide_desktop_icons,
             video_info: self.video_info,
             video_tx: video_tx.clone(),
             audio_tx: audio_tx.clone(),
@@ -429,16 +657,25 @@ impl ScreenCaptureConfig<CMSampleBufferCapture> {
             scaling_logged: scaling_logged.clone(),
             scaled_frame_count: scaled_frame_count.clone(),
             stall_health_tx: stall_health_tx.clone(),
+            frame_accounting: frame_accounting.clone(),
         });
 
+        let released = Arc::new(AtomicBool::new(false));
         let builder = scap_screencapturekit::Capturer::builder(content_filter, settings)
+            .with_screen_status_samples()
             .with_output_sample_buf_cb({
+                let released = released.clone();
                 let video_frame_count = video_frame_counter.clone();
                 let drop_counter = drop_counter.clone();
                 let sys_audio_drop_counter = system_audio_drop_counter.clone();
                 let sys_audio_frame_counter = system_audio_frame_counter.clone();
                 let stall_health_tx = stall_health_tx.clone();
+                let mut loss =
+                    CaptureLossTracker::new(self.config.fps, display, frame_accounting.clone());
                 move |frame| {
+                    if released.load(atomic::Ordering::Relaxed) {
+                        return;
+                    }
                     let sample_buffer = frame.sample_buf();
 
                     let mach_timestamp =
@@ -448,11 +685,18 @@ impl ScreenCaptureConfig<CMSampleBufferCapture> {
                     );
 
                     match &frame {
+                        scap_screencapturekit::Frame::ScreenStatus(frame) => {
+                            loss.status(frame);
+                        }
                         scap_screencapturekit::Frame::Screen(frame) => {
+                            let receipt = loss.frame(frame, mach_timestamp);
+                            let carry = receipt.loss;
                             let Some(image_buf) = frame.image_buf() else {
+                                loss.dropped(carry);
                                 return;
                             };
                             if image_buf.height() == 0 || image_buf.width() == 0 {
+                                loss.dropped(carry);
                                 return;
                             }
 
@@ -464,6 +708,7 @@ impl ScreenCaptureConfig<CMSampleBufferCapture> {
                                 {
                                     let Ok(mut scaler_guard) = frame_scaler.lock() else {
                                         drop_counter.fetch_add(1, atomic::Ordering::Relaxed);
+                                        loss.dropped(carry);
                                         return;
                                     };
 
@@ -489,11 +734,13 @@ impl ScreenCaptureConfig<CMSampleBufferCapture> {
 
                                     let Some(scaler) = scaler_guard.as_ref() else {
                                         drop_counter.fetch_add(1, atomic::Ordering::Relaxed);
+                                        loss.dropped(carry);
                                         return;
                                     };
 
                                     let Some(scaled) = scaler.scale_frame(sample_buffer) else {
                                         drop_counter.fetch_add(1, atomic::Ordering::Relaxed);
+                                        loss.dropped(carry);
                                         return;
                                     };
 
@@ -530,13 +777,17 @@ impl ScreenCaptureConfig<CMSampleBufferCapture> {
                                 VideoFrame {
                                     sample_buf: final_sample_buf,
                                     timestamp,
+                                    capture: Some(receipt),
                                 },
                                 "screen-video",
                                 &stall_health_tx,
                             ) {
                                 output_pipeline::StallSendOutcome::Sent => {}
-                                output_pipeline::StallSendOutcome::StalledAndDropped { .. }
-                                | output_pipeline::StallSendOutcome::Disconnected => {
+                                output_pipeline::StallSendOutcome::StalledAndDropped { .. } => {
+                                    drop_counter.fetch_add(1, atomic::Ordering::Relaxed);
+                                    loss.dropped(carry);
+                                }
+                                output_pipeline::StallSendOutcome::Disconnected => {
                                     drop_counter.fetch_add(1, atomic::Ordering::Relaxed);
                                 }
                             }
@@ -617,7 +868,7 @@ impl ScreenCaptureConfig<CMSampleBufferCapture> {
             });
 
         let cancel_token = CancellationToken::new();
-        let capturer = Capturer::new(Arc::new(builder.build()?));
+        let capturer = Capturer::new(builder.build()?, self.config.crop_bounds, released);
 
         Ok((
             VideoSourceConfig {
@@ -630,6 +881,8 @@ impl ScreenCaptureConfig<CMSampleBufferCapture> {
                 drop_guard: cancel_token.drop_guard(),
                 rebuild_params: rebuild_params.clone(),
                 stall_health_rx: Some(stall_health_rx),
+                frame_accounting,
+                hidden_sink,
             },
             audio_rx.map(|rx| {
                 SystemAudioSourceConfig(
@@ -658,27 +911,126 @@ pub struct NewFrame(pub scap_screencapturekit::Frame);
 
 pub struct CaptureError(pub arc::R<ns::Error>);
 
+type StreamReply = BoxFuture<'static, Result<(), arc::R<ns::Error>>>;
+
+/// The native calls a recording makes on its stream. Each returns a future
+/// that holds no reference to the stream.
+trait CaptureStream: Send + 'static {
+    fn request_start(&self) -> StreamReply;
+    fn request_stop(&self) -> StreamReply;
+    fn update_cfg(&self, config: &sc::StreamCfg) -> StreamReply;
+    fn update_content_filter(&self, filter: &sc::ContentFilter) -> StreamReply;
+}
+
+impl CaptureStream for scap_screencapturekit::Capturer {
+    fn request_start(&self) -> StreamReply {
+        scap_screencapturekit::Capturer::request_start(self).boxed()
+    }
+
+    fn request_stop(&self) -> StreamReply {
+        #[cfg(test)]
+        if stop_stall::armed() {
+            return futures::future::pending().boxed();
+        }
+        scap_screencapturekit::Capturer::request_stop(self).boxed()
+    }
+
+    fn update_cfg(&self, config: &sc::StreamCfg) -> StreamReply {
+        scap_screencapturekit::Capturer::update_cfg(self, config).boxed()
+    }
+
+    fn update_content_filter(&self, filter: &sc::ContentFilter) -> StreamReply {
+        scap_screencapturekit::Capturer::update_content_filter(self, filter).boxed()
+    }
+}
+
+/// The one place a recording's native stream lives. Every clone of
+/// [`Capturer`] reaches the stream through it and none keeps the stream
+/// itself, so taking the stream out releases it whatever else is still alive.
+struct StreamSlot {
+    stream: Mutex<Option<Box<dyn CaptureStream>>>,
+    /// Set when the stream is taken out; its sample callback then drops what
+    /// it is still handed.
+    released: Arc<AtomicBool>,
+}
+
+impl StreamSlot {
+    fn call<R>(&self, call: impl FnOnce(&dyn CaptureStream) -> R) -> Option<R> {
+        let stream = self
+            .stream
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        Some(call(stream.as_deref()?))
+    }
+
+    fn take(&self) -> Option<Box<dyn CaptureStream>> {
+        self.released.store(true, atomic::Ordering::Relaxed);
+        self.stream
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
+    }
+}
+
+/// Frees `stream` on a thread of its own and reports whether that finished
+/// within `limit`. Freeing a stream can wait on the system, so it runs
+/// neither on the caller nor on the runtime's blocking pool, where a free
+/// that never returns would hold up shutdown.
+async fn release_stream(stream: Box<dyn CaptureStream>, limit: Duration) -> bool {
+    let (released_tx, released_rx) = tokio::sync::oneshot::channel();
+    let spawned = std::thread::Builder::new()
+        .name(STREAM_RELEASE_THREAD.to_string())
+        .spawn(move || {
+            drop(stream);
+            #[cfg(test)]
+            stop_stall::count_release();
+            released_tx.send(()).ok();
+        });
+    // A thread that could not be started has dropped the stream right here.
+    if spawned.is_err() {
+        return true;
+    }
+    matches!(tokio::time::timeout(limit, released_rx).await, Ok(Ok(())))
+}
+
 struct Capturer {
     started: Arc<AtomicBool>,
-    capturer: Arc<scap_screencapturekit::Capturer>,
+    stream: Arc<StreamSlot>,
+    /// The size of the source rect this stream reads now. A restart builds
+    /// a new stream for the window's size at that moment, so this is kept
+    /// per stream rather than per recording.
+    source_size: Arc<Mutex<Option<LogicalSize>>>,
 }
 
 impl Clone for Capturer {
     fn clone(&self) -> Self {
         Self {
             started: self.started.clone(),
-            capturer: self.capturer.clone(),
+            stream: self.stream.clone(),
+            source_size: self.source_size.clone(),
             // error_rx: self.error_rx.resubscribe(),
         }
     }
 }
 
 impl Capturer {
-    fn new(capturer: Arc<scap_screencapturekit::Capturer>) -> Self {
+    fn new(
+        stream: impl CaptureStream,
+        crop_bounds: Option<super::CropBounds>,
+        released: Arc<AtomicBool>,
+    ) -> Self {
         Self {
             started: Arc::new(AtomicBool::new(false)),
-            capturer,
+            stream: Arc::new(StreamSlot {
+                stream: Mutex::new(Some(Box::new(stream))),
+                released,
+            }),
+            source_size: Arc::new(Mutex::new(crop_bounds.map(|bounds| bounds.size()))),
         }
+    }
+
+    fn source_size(&self) -> Option<LogicalSize> {
+        self.source_size.lock().ok().and_then(|size| *size)
     }
 
     fn mark_stopped(&self) {
@@ -696,8 +1048,9 @@ impl Capturer {
             )
             .is_ok()
         {
-            self.capturer
-                .start()
+            self.stream
+                .call(|stream| stream.request_start())
+                .ok_or_else(|| anyhow!("Screen capture stream was released"))?
                 .await
                 .map_err(|err| anyhow!(format!("{err}")))?;
         }
@@ -705,7 +1058,25 @@ impl Capturer {
         Ok(())
     }
 
+    fn update_cfg(&self, config: &sc::StreamCfg) -> Option<StreamReply> {
+        self.stream.call(|stream| stream.update_cfg(config))
+    }
+
+    fn update_content_filter(&self, filter: &sc::ContentFilter) -> Option<StreamReply> {
+        self.stream
+            .call(|stream| stream.update_content_filter(filter))
+    }
+
     async fn stop(&self) -> anyhow::Result<()> {
+        self.stop_within(STREAM_STOP_ACK_LIMIT, STREAM_RELEASE_LIMIT)
+            .await
+    }
+
+    async fn stop_within(
+        &self,
+        acknowledge_within: Duration,
+        release_within: Duration,
+    ) -> anyhow::Result<()> {
         if self
             .started
             .compare_exchange(
@@ -715,11 +1086,169 @@ impl Capturer {
                 atomic::Ordering::Relaxed,
             )
             .is_ok()
+            && let Some(acknowledged) = self.stream.call(|stream| stream.request_stop())
         {
-            self.capturer.stop().await.context("capturer_stop")?;
+            let asked = Instant::now();
+            let acknowledged = tokio::time::timeout(acknowledge_within, acknowledged).await;
+            match acknowledged {
+                Ok(result) => result.context("capturer_stop")?,
+                Err(_) => {
+                    self.release_unacknowledged(asked.elapsed(), release_within)
+                        .await?
+                }
+            }
         }
 
         Ok(())
+    }
+
+    /// ScreenCaptureKit did not acknowledge the stop. The stream is released
+    /// so that nothing of it is held when the stop is reported; an
+    /// acknowledgement that still arrives finds nobody waiting.
+    async fn release_unacknowledged(
+        &self,
+        waited: Duration,
+        release_within: Duration,
+    ) -> anyhow::Result<()> {
+        let released = match self.stream.take() {
+            Some(stream) => release_stream(stream, release_within).await,
+            None => true,
+        };
+        let waited_ms = waited.as_millis() as u64;
+        if released {
+            warn!(
+                waited_ms,
+                "ScreenCaptureKit did not acknowledge the stream stop; released the stream"
+            );
+            Ok(())
+        } else {
+            warn!(
+                waited_ms,
+                "ScreenCaptureKit did not acknowledge the stream stop and releasing the stream did not finish"
+            );
+            Err(anyhow!(
+                "Screen capture stream stop was not acknowledged and its release did not finish"
+            ))
+        }
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod stop_stall {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    static ARMED: AtomicBool = AtomicBool::new(false);
+    static RELEASES: AtomicUsize = AtomicUsize::new(0);
+
+    pub(crate) fn armed() -> bool {
+        ARMED.load(Ordering::Acquire)
+    }
+
+    pub(super) fn count_release() {
+        if armed() {
+            RELEASES.fetch_add(1, Ordering::AcqRel);
+        }
+    }
+
+    pub(crate) fn releases() -> usize {
+        RELEASES.load(Ordering::Acquire)
+    }
+
+    /// While held, a real stream's stop request is never sent, so it is never
+    /// acknowledged and the stream keeps delivering.
+    pub(crate) struct Armed(());
+
+    pub(crate) fn arm() -> Armed {
+        ARMED.store(true, Ordering::Release);
+        Armed(())
+    }
+
+    impl Drop for Armed {
+        fn drop(&mut self) {
+            ARMED.store(false, Ordering::Release);
+        }
+    }
+
+    /// Held by each test that arms the stall, so one test's stall never
+    /// reaches another test's stream.
+    pub(crate) static SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+    pub(crate) const ACK_LIMIT: std::time::Duration = super::STREAM_STOP_ACK_LIMIT;
+    pub(crate) const UNACKNOWLEDGED: &str = "did not acknowledge the stream stop";
+
+    /// What the tasks of a current-thread test log while the guard lives.
+    #[derive(Clone, Default)]
+    pub(crate) struct CapturedLog(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+
+    impl std::io::Write for CapturedLog {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl tracing_subscriber::fmt::MakeWriter<'_> for CapturedLog {
+        type Writer = Self;
+
+        fn make_writer(&self) -> Self::Writer {
+            self.clone()
+        }
+    }
+
+    impl CapturedLog {
+        pub(crate) fn start() -> (Self, tracing::subscriber::DefaultGuard) {
+            let log = Self::default();
+            let subscriber = tracing_subscriber::fmt().with_writer(log.clone()).finish();
+            (log, tracing::subscriber::set_default(subscriber))
+        }
+
+        pub(crate) fn count(&self, needle: &str) -> usize {
+            String::from_utf8_lossy(&self.0.lock().unwrap())
+                .matches(needle)
+                .count()
+        }
+
+        pub(crate) fn lines(&self, needle: &str) -> Vec<String> {
+            String::from_utf8_lossy(&self.0.lock().unwrap())
+                .lines()
+                .filter(|line| line.contains(needle))
+                .map(str::to_owned)
+                .collect()
+        }
+    }
+
+    /// The length of a track: a media file, or a directory of fragments
+    /// beside their `init.mp4`.
+    pub(crate) fn track_duration(path: &std::path::Path) -> std::time::Duration {
+        use cap_enc_ffmpeg::remux::{
+            concatenate_m4s_segments_with_init, get_media_duration, probe_media_valid,
+        };
+
+        if !path.is_dir() {
+            assert!(
+                probe_media_valid(path),
+                "{} is not readable",
+                path.display()
+            );
+            return get_media_duration(path).unwrap();
+        }
+        let mut fragments: Vec<_> = std::fs::read_dir(path)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| path.extension().is_some_and(|extension| extension == "m4s"))
+            .collect();
+        fragments.sort();
+        let joined = path.join("joined.mp4");
+        concatenate_m4s_segments_with_init(&path.join("init.mp4"), &fragments, &joined).unwrap();
+        get_media_duration(&joined).unwrap()
+    }
+
+    pub(crate) fn packets_to_the_end(path: &std::path::Path) -> usize {
+        ffmpeg::format::input(path).unwrap().packets().count()
     }
 }
 
@@ -733,7 +1262,16 @@ pub struct VideoSourceConfig {
     drop_counter: Arc<AtomicU64>,
     rebuild_params: Arc<CapturerRebuildParams>,
     stall_health_rx: Option<tokio::sync::mpsc::Receiver<output_pipeline::PipelineHealthEvent>>,
+    frame_accounting: Arc<ScreenFrameAccounting>,
+    hidden_sink: HiddenSinkExclusion,
 }
+
+impl VideoSourceConfig {
+    pub fn frame_accounting(&self) -> Arc<ScreenFrameAccounting> {
+        self.frame_accounting.clone()
+    }
+}
+
 pub struct VideoSource {
     inner: ChannelVideoSource<VideoFrame>,
     capturer: Capturer,
@@ -767,6 +1305,8 @@ impl output_pipeline::VideoSource for VideoSource {
             drop_counter,
             rebuild_params,
             stall_health_rx,
+            frame_accounting: _,
+            hidden_sink,
         } = config;
 
         let monitor_cancel = cancel_token.clone();
@@ -793,15 +1333,141 @@ impl output_pipeline::VideoSource for VideoSource {
         let active_capturer: Arc<Mutex<Option<Capturer>>> = Arc::new(Mutex::new(None));
         let active_capturer_for_stop = active_capturer.clone();
         let original_capturer = capturer.clone();
+
+        if let Some(window) = capturable_window(
+            &rebuild_params.config,
+            &rebuild_params.excluded_windows,
+            "follow",
+        )
+        .cloned()
+        {
+            let follow_cancel = cancel_token.clone();
+            let params = rebuild_params.clone();
+            let active_capturer = active_capturer.clone();
+            let original_capturer = capturer.clone();
+            ctx.tasks()
+                .spawn("screen-capture-window-follow", async move {
+                    let mut display_scale: Option<f64> = None;
+                    let mut last_change: Option<Instant> = None;
+                    loop {
+                        let interval = if last_change
+                            .is_some_and(|at| at.elapsed() < WINDOW_FOLLOW_ACTIVE_FOR)
+                        {
+                            WINDOW_FOLLOW_INTERVAL
+                        } else {
+                            WINDOW_FOLLOW_IDLE_INTERVAL
+                        };
+                        select! {
+                            _ = follow_cancel.cancelled() => break Ok(()),
+                            _ = tokio::time::sleep(interval) => {}
+                        }
+                        let capturer = active_capturer
+                            .lock()
+                            .ok()
+                            .and_then(|active| active.clone())
+                            .unwrap_or_else(|| original_capturer.clone());
+                        // A stopped stream, paused or waiting on a restart, takes
+                        // the window's size when it is rebuilt.
+                        if !capturer.started.load(atomic::Ordering::Relaxed) {
+                            continue;
+                        }
+                        if display_scale.is_none() {
+                            display_scale = Display::from_id(&params.display_id)
+                                .map(|display| display.raw_handle().scale().unwrap_or(1.0));
+                        }
+                        let Some(scale) = display_scale else {
+                            continue;
+                        };
+                        let Some(crop) = current_window_crop(&window, scale) else {
+                            continue;
+                        };
+                        if capturer.source_size() == Some(crop.size()) {
+                            continue;
+                        }
+                        last_change = Some(Instant::now());
+                        let Some(update) = capturer.update_cfg(&stream_settings(
+                            &params.config,
+                            &params.video_info,
+                            params.system_audio,
+                            true,
+                            Some(crop),
+                        )) else {
+                            continue;
+                        };
+                        match update.await {
+                            Ok(()) => {
+                                debug!(?crop, "Window capture follows the window's new size");
+                                if let Ok(mut size) = capturer.source_size.lock() {
+                                    *size = Some(crop.size());
+                                }
+                            }
+                            Err(error) => warn!(%error, "Could not resize the window capture"),
+                        }
+                    }
+                });
+        }
+
         ctx.tasks().spawn("screen-capture-monitor", async move {
             let mut restart_count = 0u32;
             let mut window_watch =
                 window_to_watch(&rebuild_params.config, &rebuild_params.excluded_windows)
                     .map(|window| (window, tokio::time::interval(WINDOW_WATCH_INTERVAL), 0u32));
+            let mut hidden_sink_watch = hidden_sink.watch();
 
             loop {
                 select! {
                     _ = monitor_cancel.cancelled() => break Ok(()),
+                    _ = async {
+                        match hidden_sink_watch.as_mut() {
+                            Some(watch) => watch.interval.tick().await,
+                            None => std::future::pending().await,
+                        }
+                    } => {
+                        let Some(watch) = hidden_sink_watch.as_mut() else {
+                            continue;
+                        };
+                        if !hidden_sink::any_shown_or_closed(&watch.exclusion.windows) {
+                            watch.retry.reset();
+                            continue;
+                        }
+                        let capturer = active_capturer
+                            .lock()
+                            .ok()
+                            .and_then(|guard| guard.clone())
+                            .unwrap_or_else(|| original_capturer.clone());
+                        let released = match move_hidden_sink_exclusion(
+                            &rebuild_params,
+                            &capturer,
+                            watch,
+                        )
+                        .await
+                        {
+                            HiddenSinkMove::Moved => {
+                                info!(
+                                    excluded = watch.exclusion.windows.len(),
+                                    "Moved the hidden audio sink exclusion off a window that is now shown"
+                                );
+                                watch.retry.reset();
+                                false
+                            }
+                            HiddenSinkMove::Released => {
+                                info!(
+                                    "Hidden audio sink exclusion released; no window is left out of the video"
+                                );
+                                true
+                            }
+                            HiddenSinkMove::Waiting | HiddenSinkMove::NeedsFallback => false,
+                            HiddenSinkMove::Failed(error) => {
+                                if watch.retry.failed() {
+                                    warn!(%error, "Could not move the hidden audio sink exclusion; retrying");
+                                }
+                                false
+                            }
+                        };
+                        if released {
+                            hidden_sink_watch = None;
+                        }
+                    }
                     _ = async {
                         match window_watch.as_mut() {
                             Some((_, interval, _)) => interval.tick().await,
@@ -943,11 +1609,16 @@ impl output_pipeline::VideoSource for VideoSource {
                                 ));
                             }
 
-                            match rebuild_capturer(&rebuild_params).await {
-                                Ok(new_capturer) => {
+                            let writers = hidden_sink_watch
+                                .take()
+                                .map(|watch| watch.exclusion.writers)
+                                .unwrap_or_default();
+                            match rebuild_capturer(&rebuild_params, writers).await {
+                                Ok((new_capturer, exclusion)) => {
                                     if let Ok(mut guard) = active_capturer.lock() {
                                         *guard = Some(new_capturer);
                                     }
+                                    hidden_sink_watch = exclusion.watch();
                                     info!(
                                         restart_count,
                                         "macOS screen capture restarted successfully"
@@ -1133,7 +1804,9 @@ struct CapturerRebuildParams {
     display_id: DisplayId,
     config: Config,
     system_audio: bool,
+    leave_out_hidden_sinks: bool,
     excluded_windows: Vec<WindowId>,
+    hide_desktop_icons: bool,
     video_info: VideoInfo,
     video_tx: flume::Sender<VideoFrame>,
     audio_tx: Option<mpsc::Sender<AudioFrame>>,
@@ -1146,12 +1819,150 @@ struct CapturerRebuildParams {
     scaling_logged: Arc<AtomicBool>,
     scaled_frame_count: Arc<AtomicU64>,
     stall_health_tx: output_pipeline::HealthSender,
+    frame_accounting: Arc<ScreenFrameAccounting>,
 }
 
 unsafe impl Send for CapturerRebuildParams {}
 unsafe impl Sync for CapturerRebuildParams {}
 
-async fn rebuild_capturer(params: &CapturerRebuildParams) -> anyhow::Result<Capturer> {
+/// The display filter without hidden-sink exclusions, as `main` builds it.
+/// Applying it needs no fresh shareable content, so it still works when a
+/// refresh cannot get one.
+struct FallbackFilter(arc::R<sc::ContentFilter>);
+
+// Only handed to ScreenCaptureKit from the monitor task, never mutated.
+unsafe impl Send for FallbackFilter {}
+unsafe impl Sync for FallbackFilter {}
+
+#[derive(Default)]
+struct HiddenSinkExclusion {
+    writers: Vec<sys::Pid>,
+    windows: Vec<u32>,
+    fallback: Option<FallbackFilter>,
+}
+
+impl HiddenSinkExclusion {
+    fn new(writers: Vec<sys::Pid>, windows: &[arc::R<sc::Window>]) -> Self {
+        Self {
+            writers,
+            windows: windows.iter().map(|window| window.id()).collect(),
+            fallback: None,
+        }
+    }
+
+    /// Watched while a window is excluded, so the exclusion can move off it
+    /// once it is shown.
+    fn watch(self) -> Option<HiddenSinkWatch> {
+        (!self.windows.is_empty()).then(|| {
+            let mut interval = tokio::time::interval(HIDDEN_SINK_WATCH_INTERVAL);
+            interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            HiddenSinkWatch {
+                exclusion: self,
+                interval,
+                retry: hidden_sink::Retry::default(),
+            }
+        })
+    }
+}
+
+struct HiddenSinkWatch {
+    exclusion: HiddenSinkExclusion,
+    interval: tokio::time::Interval,
+    retry: hidden_sink::Retry,
+}
+
+enum HiddenSinkMove {
+    Waiting,
+    Moved,
+    /// A filter without hidden-sink exclusions is in place; nothing to watch.
+    Released,
+    NeedsFallback,
+    Failed(anyhow::Error),
+}
+
+/// One watcher tick while an excluded window is shown or closed.
+async fn move_hidden_sink_exclusion(
+    params: &CapturerRebuildParams,
+    capturer: &Capturer,
+    watch: &mut HiddenSinkWatch,
+) -> HiddenSinkMove {
+    let attempt = match watch.retry.step() {
+        hidden_sink::Step::Wait => return HiddenSinkMove::Waiting,
+        hidden_sink::Step::Refresh => {
+            match refresh_hidden_sink_filter(params, capturer, watch.exclusion.writers.clone())
+                .await
+            {
+                Ok(next) if next.windows.is_empty() => HiddenSinkMove::Released,
+                Ok(next) => {
+                    // The filter excluding these windows is applied now, so they
+                    // are what the watcher checks even if the fallback fails.
+                    watch.exclusion.windows = next.windows;
+                    if hidden_sink::any_shown_or_closed(&watch.exclusion.windows) {
+                        // The window server and ScreenCaptureKit disagree on
+                        // what is shown; never leave a shown window excluded.
+                        HiddenSinkMove::NeedsFallback
+                    } else {
+                        HiddenSinkMove::Moved
+                    }
+                }
+                Err(error) => HiddenSinkMove::Failed(error),
+            }
+        }
+        hidden_sink::Step::Fallback => HiddenSinkMove::NeedsFallback,
+    };
+    let HiddenSinkMove::NeedsFallback = attempt else {
+        return attempt;
+    };
+    let Some(fallback) = watch.exclusion.fallback.as_ref() else {
+        return HiddenSinkMove::Failed(anyhow!("No filter without the hidden-sink exclusion"));
+    };
+    let Some(update) = capturer.update_content_filter(&fallback.0) else {
+        return HiddenSinkMove::Failed(anyhow!("Screen capture stream was released"));
+    };
+    match update.await {
+        Ok(()) => HiddenSinkMove::Released,
+        Err(e) => HiddenSinkMove::Failed(anyhow!("Failed to update content filter: {e}")),
+    }
+}
+
+async fn refresh_hidden_sink_filter(
+    params: &CapturerRebuildParams,
+    capturer: &Capturer,
+    writers: Vec<sys::Pid>,
+) -> anyhow::Result<HiddenSinkExclusion> {
+    let shareable_content = sc::ShareableContent::current()
+        .await
+        .map_err(|e| anyhow!("Failed to get shareable content: {e}"))?;
+    let (exclusion, update) = {
+        let display = Display::from_id(&params.display_id)
+            .ok_or_else(|| anyhow!("Display not found: {:?}", params.display_id))?;
+        let windows = hidden_sink::off_screen_windows(&shareable_content, &writers, false);
+        let exclusion = HiddenSinkExclusion::new(writers, &windows);
+        let mut excluded_sc_windows = excluded_shareable_windows(
+            &params.excluded_windows,
+            params.hide_desktop_icons,
+            &shareable_content,
+            "hidden-sink",
+        );
+        excluded_sc_windows.extend(windows);
+        let filter = display
+            .raw_handle()
+            .as_content_filter_excluding_windows(shareable_content, excluded_sc_windows)
+            .ok_or_else(|| anyhow!("Failed to create content filter"))?;
+        (exclusion, capturer.update_content_filter(&filter))
+    };
+    update
+        .ok_or_else(|| anyhow!("Screen capture stream was released"))?
+        .await
+        .map_err(|e| anyhow!("Failed to update content filter: {e}"))?;
+    Ok(exclusion)
+}
+
+/// `writers` are the apps already left out of System Audio; they stay left out.
+async fn rebuild_capturer(
+    params: &CapturerRebuildParams,
+    mut writers: Vec<sys::Pid>,
+) -> anyhow::Result<(Capturer, HiddenSinkExclusion)> {
     let shareable_content = sc::ShareableContent::current()
         .await
         .map_err(|e| anyhow!("Failed to get shareable content during restart: {e}"))?;
@@ -1159,7 +1970,8 @@ async fn rebuild_capturer(params: &CapturerRebuildParams) -> anyhow::Result<Capt
     let display = Display::from_id(&params.display_id)
         .ok_or_else(|| anyhow!("Display not found during restart: {:?}", params.display_id))?;
 
-    let window_filter = capturable_window(&params.config, &params.excluded_windows, "restart")
+    let window = capturable_window(&params.config, &params.excluded_windows, "restart");
+    let window_filter = window
         .map(|id| {
             window_content_filter(id, &shareable_content, "restart").ok_or_else(|| {
                 anyhow!("Capture window {id} is gone; not falling back to the display")
@@ -1167,12 +1979,39 @@ async fn rebuild_capturer(params: &CapturerRebuildParams) -> anyhow::Result<Capt
         })
         .transpose()?;
     let captures_window = window_filter.is_some();
+    let crop_bounds = window
+        .and_then(|id| current_window_crop(id, display.raw_handle().scale().unwrap_or(1.0)))
+        .or(params.config.crop_bounds);
 
+    let mut hidden_sink = HiddenSinkExclusion::default();
     let content_filter = match window_filter {
         Some(filter) => filter,
         None => {
-            let excluded_sc_windows =
-                excluded_shareable_windows(&params.excluded_windows, &shareable_content, "restart");
+            let mut excluded_sc_windows = excluded_shareable_windows(
+                &params.excluded_windows,
+                params.hide_desktop_icons,
+                &shareable_content,
+                "restart",
+            );
+            if params.system_audio && params.leave_out_hidden_sinks {
+                for pid in hidden_sink::writers() {
+                    if !writers.contains(&pid) {
+                        writers.push(pid);
+                    }
+                }
+                let windows = hidden_sink::off_screen_windows(&shareable_content, &writers, true);
+                hidden_sink = HiddenSinkExclusion::new(writers, &windows);
+                if !windows.is_empty() {
+                    hidden_sink.fallback = display
+                        .raw_handle()
+                        .as_content_filter_excluding_windows(
+                            shareable_content.clone(),
+                            excluded_sc_windows.clone(),
+                        )
+                        .map(FallbackFilter);
+                }
+                excluded_sc_windows.extend(windows);
+            }
 
             display
                 .raw_handle()
@@ -1181,33 +2020,13 @@ async fn rebuild_capturer(params: &CapturerRebuildParams) -> anyhow::Result<Capt
         }
     };
 
-    let size = PhysicalSize::new(
-        params.video_info.width as f64,
-        params.video_info.height as f64,
+    let settings = stream_settings(
+        &params.config,
+        &params.video_info,
+        params.system_audio,
+        captures_window,
+        crop_bounds,
     );
-
-    let max_queue_depth = get_max_queue_depth();
-    let queue_depth =
-        ((params.config.fps as f32 / 30.0 * 5.0).ceil() as isize).clamp(3, max_queue_depth);
-
-    let mut settings = scap_screencapturekit::StreamCfgBuilder::default()
-        .with_width(size.width() as usize)
-        .with_height(size.height() as usize)
-        .with_fps(params.config.fps as f32)
-        .with_shows_cursor(params.config.show_cursor)
-        .with_captures_audio(params.system_audio)
-        .with_queue_depth(queue_depth)
-        .build();
-
-    settings.set_pixel_format(cv::PixelFormat::_420V);
-    settings.set_color_space_name(cg::color_space::names::srgb());
-    if captures_window {
-        configure_window_capture(&mut settings);
-    }
-
-    if let Some(crop_bounds) = params.config.crop_bounds {
-        settings.set_src_rect(source_rect(captures_window, crop_bounds));
-    }
 
     let expected_width = params.video_info.width as usize;
     let expected_height = params.video_info.height as usize;
@@ -1216,8 +2035,11 @@ async fn rebuild_capturer(params: &CapturerRebuildParams) -> anyhow::Result<Capt
     let mut audio_tx = params.audio_tx.clone();
     let error_tx = params.error_tx.clone();
 
+    let released = Arc::new(AtomicBool::new(false));
     let builder = scap_screencapturekit::Capturer::builder(content_filter, settings)
+        .with_screen_status_samples()
         .with_output_sample_buf_cb({
+            let released = released.clone();
             let video_frame_count = params.video_frame_counter.clone();
             let drop_counter = params.drop_counter.clone();
             let frame_scaler = params.frame_scaler.clone();
@@ -1226,7 +2048,12 @@ async fn rebuild_capturer(params: &CapturerRebuildParams) -> anyhow::Result<Capt
             let sys_audio_drop_counter = params.system_audio_drop_counter.clone();
             let sys_audio_frame_counter = params.system_audio_frame_counter.clone();
             let stall_health_tx = params.stall_health_tx.clone();
+            let mut loss =
+                CaptureLossTracker::new(params.config.fps, display, params.frame_accounting.clone());
             move |frame| {
+                if released.load(atomic::Ordering::Relaxed) {
+                    return;
+                }
                 let sample_buffer = frame.sample_buf();
 
                 let mach_timestamp =
@@ -1236,11 +2063,18 @@ async fn rebuild_capturer(params: &CapturerRebuildParams) -> anyhow::Result<Capt
                 );
 
                 match &frame {
+                    scap_screencapturekit::Frame::ScreenStatus(frame) => {
+                        loss.status(frame);
+                    }
                     scap_screencapturekit::Frame::Screen(frame) => {
+                        let receipt = loss.frame(frame, mach_timestamp);
+                        let carry = receipt.loss;
                         let Some(image_buf) = frame.image_buf() else {
+                            loss.dropped(carry);
                             return;
                         };
                         if image_buf.height() == 0 || image_buf.width() == 0 {
+                            loss.dropped(carry);
                             return;
                         }
 
@@ -1251,6 +2085,7 @@ async fn rebuild_capturer(params: &CapturerRebuildParams) -> anyhow::Result<Capt
                             if frame_width != expected_width || frame_height != expected_height {
                                 let Ok(mut scaler_guard) = frame_scaler.lock() else {
                                     drop_counter.fetch_add(1, atomic::Ordering::Relaxed);
+                                    loss.dropped(carry);
                                     return;
                                 };
 
@@ -1276,11 +2111,13 @@ async fn rebuild_capturer(params: &CapturerRebuildParams) -> anyhow::Result<Capt
 
                                 let Some(scaler) = scaler_guard.as_ref() else {
                                     drop_counter.fetch_add(1, atomic::Ordering::Relaxed);
+                                    loss.dropped(carry);
                                     return;
                                 };
 
                                 let Some(scaled) = scaler.scale_frame(sample_buffer) else {
                                     drop_counter.fetch_add(1, atomic::Ordering::Relaxed);
+                                    loss.dropped(carry);
                                     return;
                                 };
 
@@ -1316,13 +2153,17 @@ async fn rebuild_capturer(params: &CapturerRebuildParams) -> anyhow::Result<Capt
                             VideoFrame {
                                 sample_buf: final_sample_buf,
                                 timestamp,
+                                capture: Some(receipt),
                             },
                             "screen-video",
                             &stall_health_tx,
                         ) {
                             output_pipeline::StallSendOutcome::Sent => {}
-                            output_pipeline::StallSendOutcome::StalledAndDropped { .. }
-                            | output_pipeline::StallSendOutcome::Disconnected => {
+                            output_pipeline::StallSendOutcome::StalledAndDropped { .. } => {
+                                drop_counter.fetch_add(1, atomic::Ordering::Relaxed);
+                                loss.dropped(carry);
+                            }
+                            output_pipeline::StallSendOutcome::Disconnected => {
                                 drop_counter.fetch_add(1, atomic::Ordering::Relaxed);
                             }
                         }
@@ -1391,9 +2232,9 @@ async fn rebuild_capturer(params: &CapturerRebuildParams) -> anyhow::Result<Capt
             }
         });
 
-    let capturer = Capturer::new(Arc::new(builder.build()?));
+    let capturer = Capturer::new(builder.build()?, crop_bounds, released);
     capturer.start().await?;
-    Ok(capturer)
+    Ok((capturer, hidden_sink))
 }
 
 pub struct SystemAudioSourceConfig(
@@ -1580,6 +2421,125 @@ impl output_pipeline::AudioSource for SystemAudioSource {
 mod tests {
     use super::*;
 
+    #[test]
+    fn display_mode_queries_require_a_gap_consumer() {
+        let replay = |accounting: &ScreenFrameAccounting| {
+            let mut gaps = CaptureGapCounter::for_display(30, 120.0);
+            let mut reads = 0;
+            let mut skipped = 0;
+            for tick in (1..=120u64).filter(|tick| !matches!(tick, 90 | 91)) {
+                skipped += CaptureLossTracker::display_gap(
+                    accounting,
+                    &mut gaps,
+                    tick * 1_000_000_000 / 30,
+                    || {
+                        reads += 1;
+                        120.0
+                    },
+                );
+            }
+            (reads, skipped)
+        };
+        let accounting = ScreenFrameAccounting::default();
+        let quiet = || tracing::subscriber::NoSubscriber::default();
+        let debug = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::DEBUG)
+            .with_writer(std::io::sink)
+            .finish();
+        let observed = tracing::subscriber::with_default(debug, || replay(&accounting));
+        assert!(observed.0 > 1);
+        assert_eq!(observed.1, 2);
+        tracing::subscriber::with_default(quiet(), || {
+            assert_eq!(replay(&accounting), (0, 0));
+            let mut gaps = CaptureGapCounter::for_display(30, 120.0);
+            for tick in 1..=60 {
+                gaps.complete(tick * 1_000_000_000 / 30);
+            }
+            assert_eq!(
+                CaptureLossTracker::display_gap(
+                    &accounting,
+                    &mut gaps,
+                    3_000_000_000,
+                    || unreachable!()
+                ),
+                0
+            );
+            accounting.attach();
+            assert_eq!(
+                CaptureLossTracker::display_gap(&accounting, &mut gaps, 4_000_000_000, || 120.0),
+                0
+            );
+            assert_eq!(replay(&accounting), observed);
+        });
+    }
+
+    #[test]
+    fn screen_callback_rejects_conflicting_source_clocks() {
+        let end = 1_000_000_000u64;
+        let info = cidre::mach::TimeBaseInfo::new();
+        let ago = |ms: u64| end - (ms * 1_000_000 * u64::from(info.denom)) / u64::from(info.numer);
+        for (pts, display) in [(ago(49), ago(1)), (ago(1), ago(49))] {
+            let mut previous = Some(ago(200));
+            let sample = scap_screencapturekit::ScreenFrameInfo {
+                status: Some(sc::FrameStatus::Complete),
+                display_time: Some(display),
+            };
+            assert_eq!(
+                CaptureLossTracker::callback_age(
+                    &mut previous,
+                    sample,
+                    pts,
+                    end,
+                    u64::from(info.numer),
+                    u64::from(info.denom)
+                ),
+                None
+            );
+        }
+    }
+
+    #[test]
+    fn screen_callback_needs_a_fresh_pair_of_complete_samples() {
+        use scap_screencapturekit::ScreenFrameInfo;
+        let mut previous = None;
+        let mut age = |display, pts, status| {
+            CaptureLossTracker::callback_age(
+                &mut previous,
+                ScreenFrameInfo {
+                    display_time: display,
+                    status,
+                },
+                pts,
+                10_000_000_000,
+                1,
+                1,
+            )
+        };
+        let complete = Some(sc::FrameStatus::Complete);
+        assert_eq!(age(Some(1), 1, complete), None);
+        assert!(age(Some(2), 2, complete).unwrap() > Duration::from_millis(50));
+        assert_eq!(age(Some(2), 3, complete), None);
+        for (display, pts, status) in [
+            (None, 3, complete),
+            (Some(3), 0, complete),
+            (Some(0), 3, complete),
+            (Some(4), 4, None),
+            (Some(5), 5, Some(sc::FrameStatus::Idle)),
+            (Some(6), 10_000_000_001, complete),
+            (Some(10_000_000_001), 6, complete),
+        ] {
+            assert_eq!(age(display, pts, status), None);
+            assert_eq!(age(Some(7), 7, complete), None);
+        }
+        assert_eq!(age(Some(8), 10_000_000_000, complete), None);
+        assert_eq!(age(Some(9_999_999_999), 9, complete), None);
+        assert_eq!(age(Some(9_999_999_998), 9_999_999_998, complete), None);
+        assert_eq!(
+            age(Some(10_000_000_000), 10_000_000_000, complete),
+            Some(Duration::ZERO)
+        );
+    }
+
     fn window_id(id: &str) -> WindowId {
         id.parse().unwrap()
     }
@@ -1647,6 +2607,42 @@ mod tests {
     fn focus_reads_a_partly_offscreen_window_from_its_top_left() {
         let crop = window_crop(-1440., -120., 1440., 900., 2.0);
         assert_eq!(rect(source_rect(true, crop)), (0., 0., 1440., 900.));
+    }
+
+    #[tokio::test]
+    #[ignore = "requires Screen Recording permission and visible Finder desktop icons"]
+    async fn desktop_icon_filter_keeps_other_windows_and_existing_exclusions() {
+        let content = sc::ShareableContent::current().await.unwrap();
+        assert!(excluded_shareable_windows(&[], false, &content, "initial").is_empty());
+
+        let icons = excluded_shareable_windows(&[], true, &content, "initial");
+        assert!(!icons.is_empty());
+        for icon in &icons {
+            assert_eq!(
+                icon.window_layer(),
+                cg::WindowLevel::DESKTOP_ICON.0 as isize
+            );
+            assert!(icon.owning_app().unwrap().bundle_id().as_ref() == "com.apple.finder");
+        }
+
+        let other = content
+            .windows()
+            .iter()
+            .find(|window| window.window_layer() == 0)
+            .expect("a regular window")
+            .id();
+        let configured = [
+            window_id(&other.to_string()),
+            window_id(&icons[0].id().to_string()),
+        ];
+        for phase in ["hidden-sink", "restart"] {
+            let excluded = excluded_shareable_windows(&configured, true, &content, phase);
+            assert_eq!(excluded.len(), icons.len() + 1);
+            assert!(excluded.iter().any(|window| window.id() == other));
+            for icon in &icons {
+                assert!(excluded.iter().any(|window| window.id() == icon.id()));
+            }
+        }
     }
 
     #[test]
@@ -1731,5 +2727,250 @@ mod tests {
 
         assert_eq!(capturable_window(&config, &[], "initial"), None);
         assert_eq!(capturable_window(&config, &[], "restart"), None);
+    }
+
+    #[derive(Clone, Default)]
+    struct StreamProbe {
+        stop_requests: Arc<atomic::AtomicUsize>,
+        freed: Arc<AtomicBool>,
+    }
+
+    impl StreamProbe {
+        fn stop_requests(&self) -> usize {
+            self.stop_requests.load(atomic::Ordering::Acquire)
+        }
+
+        fn freed(&self) -> bool {
+            self.freed.load(atomic::Ordering::Acquire)
+        }
+    }
+
+    struct TestStream {
+        acknowledgement: Mutex<Option<StreamReply>>,
+        probe: StreamProbe,
+        hold_free: Option<std::sync::mpsc::Receiver<()>>,
+    }
+
+    impl CaptureStream for TestStream {
+        fn request_start(&self) -> StreamReply {
+            futures::future::ready(Ok(())).boxed()
+        }
+
+        fn request_stop(&self) -> StreamReply {
+            self.probe
+                .stop_requests
+                .fetch_add(1, atomic::Ordering::AcqRel);
+            self.acknowledgement
+                .lock()
+                .unwrap()
+                .take()
+                .unwrap_or_else(never_acknowledged)
+        }
+
+        fn update_cfg(&self, _: &sc::StreamCfg) -> StreamReply {
+            futures::future::ready(Ok(())).boxed()
+        }
+
+        fn update_content_filter(&self, _: &sc::ContentFilter) -> StreamReply {
+            futures::future::ready(Ok(())).boxed()
+        }
+    }
+
+    impl Drop for TestStream {
+        fn drop(&mut self) {
+            if let Some(hold) = self.hold_free.take() {
+                hold.recv().ok();
+            }
+            self.probe.freed.store(true, atomic::Ordering::Release);
+        }
+    }
+
+    fn acknowledged_after(delay: Duration) -> StreamReply {
+        async move {
+            tokio::time::sleep(delay).await;
+            Ok(())
+        }
+        .boxed()
+    }
+
+    fn acknowledged_on(signal: tokio::sync::oneshot::Receiver<()>) -> StreamReply {
+        async move {
+            signal.await.ok();
+            Ok(())
+        }
+        .boxed()
+    }
+
+    fn never_acknowledged() -> StreamReply {
+        futures::future::pending().boxed()
+    }
+
+    fn test_capturer(
+        acknowledgement: StreamReply,
+        hold_free: Option<std::sync::mpsc::Receiver<()>>,
+    ) -> (Capturer, StreamProbe) {
+        let probe = StreamProbe::default();
+        let capturer = Capturer::new(
+            TestStream {
+                acknowledgement: Mutex::new(Some(acknowledgement)),
+                probe: probe.clone(),
+                hold_free,
+            },
+            None,
+            Arc::new(AtomicBool::new(false)),
+        );
+        (capturer, probe)
+    }
+
+    fn gate_closed(capturer: &Capturer) -> bool {
+        capturer.stream.released.load(atomic::Ordering::Relaxed)
+    }
+
+    fn holds_stream(capturer: &Capturer) -> bool {
+        capturer.stream.call(|_| ()).is_some()
+    }
+
+    /// The upper bounds below say "bounded", not "fast": a runner that stalls
+    /// for seconds must not break them. The lower bounds and the counts are
+    /// what the tests assert.
+    const STALLED_RUNNER: Duration = Duration::from_secs(30);
+
+    #[tokio::test(start_paused = true)]
+    async fn an_acknowledged_stop_keeps_the_stream_and_adds_no_wait() {
+        let (log, _guard) = stop_stall::CapturedLog::start();
+        let delay = Duration::from_millis(40);
+        let (capturer, probe) = test_capturer(acknowledged_after(delay), None);
+        capturer.start().await.unwrap();
+
+        let asked = tokio::time::Instant::now();
+        capturer.stop().await.unwrap();
+        let took = asked.elapsed();
+
+        assert!(
+            took >= delay && took < delay + Duration::from_millis(2),
+            "stop took {took:?}"
+        );
+        assert!(holds_stream(&capturer));
+        assert!(!gate_closed(&capturer));
+        assert!(!probe.freed());
+        assert_eq!(log.count(stop_stall::UNACKNOWLEDGED), 0);
+
+        capturer.clone().stop().await.unwrap();
+        assert_eq!(probe.stop_requests(), 1);
+    }
+
+    #[tokio::test]
+    async fn an_unacknowledged_stop_releases_the_stream_at_the_limit() {
+        let (log, _guard) = stop_stall::CapturedLog::start();
+        let (capturer, probe) = test_capturer(never_acknowledged(), None);
+        let other_holder = capturer.clone();
+        capturer.start().await.unwrap();
+
+        let asked = Instant::now();
+        capturer
+            .stop_within(STREAM_STOP_ACK_LIMIT, STALLED_RUNNER)
+            .await
+            .unwrap();
+        let took = asked.elapsed();
+
+        assert!(took >= STREAM_STOP_ACK_LIMIT, "stop took {took:?}");
+        assert!(
+            took < STREAM_STOP_ACK_LIMIT + STALLED_RUNNER,
+            "stop took {took:?}"
+        );
+        assert!(probe.freed());
+        assert!(gate_closed(&other_holder));
+        assert!(!holds_stream(&other_holder));
+        assert_eq!(log.count(stop_stall::UNACKNOWLEDGED), 1);
+        assert_eq!(log.count("released the stream"), 1);
+
+        other_holder.stop().await.unwrap();
+        assert_eq!(probe.stop_requests(), 1);
+        assert!(other_holder.start().await.is_err());
+    }
+
+    /// The acknowledgement is sent 50 ms after the stop gave up on it and the
+    /// stream was freed.
+    #[tokio::test]
+    async fn an_acknowledgement_just_after_the_limit_is_harmless() {
+        let (log, _guard) = stop_stall::CapturedLog::start();
+        let (acknowledge, acknowledged) = tokio::sync::oneshot::channel();
+        let (capturer, probe) = test_capturer(acknowledged_on(acknowledged), None);
+        capturer.start().await.unwrap();
+
+        let asked = Instant::now();
+        let late_acknowledgement = async {
+            while !probe.freed() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            acknowledge.send(()).is_err()
+        };
+        let (stopped, nobody_waited) = tokio::join!(
+            capturer.stop_within(STREAM_STOP_ACK_LIMIT, STALLED_RUNNER),
+            late_acknowledgement
+        );
+        let took = asked.elapsed();
+
+        stopped.unwrap();
+        assert!(nobody_waited);
+        assert!(took >= STREAM_STOP_ACK_LIMIT, "stop took {took:?}");
+        assert!(probe.freed());
+
+        capturer.stop().await.unwrap();
+        assert_eq!(probe.stop_requests(), 1);
+        assert_eq!(log.count(stop_stall::UNACKNOWLEDGED), 1);
+    }
+
+    #[tokio::test]
+    async fn a_release_that_does_not_finish_keeps_the_stop_unconfirmed() {
+        let (log, _guard) = stop_stall::CapturedLog::start();
+        let (hold, held) = std::sync::mpsc::channel();
+        let (capturer, probe) = test_capturer(never_acknowledged(), Some(held));
+        let release_within = Duration::from_millis(200);
+        capturer.start().await.unwrap();
+
+        let asked = Instant::now();
+        let error = capturer
+            .stop_within(STREAM_STOP_ACK_LIMIT, release_within)
+            .await
+            .unwrap_err();
+        let took = asked.elapsed();
+
+        assert!(error.to_string().contains("release did not finish"));
+        assert!(
+            took >= STREAM_STOP_ACK_LIMIT + release_within,
+            "stop took {took:?}"
+        );
+        assert!(!probe.freed());
+        assert!(gate_closed(&capturer));
+        assert_eq!(log.count(stop_stall::UNACKNOWLEDGED), 1);
+        assert_eq!(log.count("releasing the stream did not finish"), 1);
+        drop(hold);
+    }
+
+    /// The release thread is not the runtime's: a free that never returns
+    /// leaves one parked thread and does not hold up shutdown.
+    #[test]
+    fn a_stuck_release_does_not_hold_up_runtime_shutdown() {
+        let (hold, held) = std::sync::mpsc::channel();
+        let (capturer, probe) = test_capturer(never_acknowledged(), Some(held));
+        let limit = Duration::from_millis(50);
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_time()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            capturer.start().await.unwrap();
+            assert!(capturer.stop_within(limit, limit).await.is_err());
+        });
+
+        let shutdown = Instant::now();
+        drop(runtime);
+
+        assert!(shutdown.elapsed() < STALLED_RUNNER);
+        assert!(!probe.freed());
+        drop(hold);
     }
 }

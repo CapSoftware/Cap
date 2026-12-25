@@ -8,6 +8,7 @@ import { Caps, type VideoData } from "@/app/(org)/dashboard/caps/Caps";
 const mocks = vi.hoisted(() => ({
 	mutate: vi.fn(),
 	pending: false,
+	cards: new Map<string, { onDelete: () => void }>(),
 	mutations: [] as Array<Record<string, unknown>>,
 	toast: {
 		loading: vi.fn(() => "bulk-delete-toast"),
@@ -63,18 +64,24 @@ vi.mock("@/app/(org)/dashboard/caps/components", () => ({
 }));
 vi.mock("@/app/(org)/dashboard/caps/components/CapCard/CapCard", () => ({
 	CapCard: ({
+		cap,
 		onSelectToggle,
+		onDelete,
 		isSelected,
 	}: {
+		cap: { id: string };
 		onSelectToggle: () => void;
+		onDelete: () => void;
 		isSelected: boolean;
-	}) =>
-		createElement("button", {
+	}) => {
+		mocks.cards.set(cap.id, { onDelete });
+		return createElement("button", {
 			type: "button",
 			"aria-label": "Select Cap",
 			"aria-pressed": isSelected,
 			onClick: onSelectToggle,
-		}),
+		});
+	},
 }));
 vi.mock("@/app/(org)/dashboard/caps/components/CapPagination", () => ({
 	CapPagination: () => null,
@@ -109,11 +116,11 @@ const data: VideoData = [
 ];
 
 let root: Root;
-const render = () =>
+const render = (videos = data) =>
 	root.render(
 		createElement(Caps, {
-			data,
-			count: 1,
+			data: videos,
+			count: videos.length,
 			folders: [],
 			analyticsEnabled: false,
 		}),
@@ -250,6 +257,26 @@ describe("Cap selection keyboard shortcuts", () => {
 			expect(event.defaultPrevented).toBe(key === "Backspace");
 		},
 	);
+});
+
+describe("Delete Cap on one card", () => {
+	it("deletes only that Cap and keeps the rest selected", async () => {
+		const [first] = data;
+		if (!first) throw new Error("Cap missing");
+		const second = { ...first, id: "cap-2" as typeof first.id };
+		await act(async () => render([first, second]));
+
+		await act(async () => mocks.cards.get("cap-2")?.onDelete());
+		expect(mocks.mutate).toHaveBeenCalledExactlyOnceWith("cap-2");
+
+		const deleteOne = mocks.mutations.findLast(
+			(mutation) => mutation.onMutate === undefined,
+		) as { onSuccess: (result: unknown, id: string) => void } | undefined;
+		await act(async () => deleteOne?.onSuccess(undefined, "cap-2"));
+		expect(selection.getAttribute("aria-pressed")).toBe("true");
+		await act(async () => deleteOne?.onSuccess(undefined, "cap-1"));
+		expect(selection.getAttribute("aria-pressed")).toBe("false");
+	});
 });
 
 describe("bulk delete toast", () => {

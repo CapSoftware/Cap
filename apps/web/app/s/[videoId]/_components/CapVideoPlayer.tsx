@@ -7,23 +7,37 @@ import { faPlay } from "@fortawesome/free-solid-svg-icons/faPlay";
 import { skipToken, useQuery, useQueryClient } from "@tanstack/react-query";
 import clsx from "clsx";
 import { AlertTriangleIcon, InfoIcon } from "lucide-react";
-import { AnimatePresence, motion } from "motion/react";
+import { AnimatePresence } from "motion/react";
+import * as motion from "motion/react-m";
 import dynamic from "next/dynamic";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { toast } from "sonner";
 import { retryVideoProcessing } from "@/actions/video/retry-processing";
 import { FontAwesomeIcon } from "@/components/FontAwesomeIcon";
+import { toast } from "@/components/lazy-toast";
 import type { ShareCallToAction } from "@/lib/share-call-to-action";
+import { untilLoaded } from "@/lib/until-loaded";
 import CommentStamp from "./CommentStamp";
-import { CallToActionOverlay } from "./call-to-action/CallToActionOverlay";
 import { bindCaptionTrackCueText } from "./caption-tracks";
 import { resolveInitialPlaybackUrl } from "./initial-playback-url";
+import { EnteringDiv, entering, PLAY_BUTTON_ENTRANCE } from "./MotionFeatures";
 import {
-	AVC_LEVEL_IOS_HARDWARE_CEILING,
+	capturePlayback,
+	createSourceRefreshBudget,
+	holdDisplayedTime,
+	isMediaLoadError,
+	isSignedMediaUrl,
+	type PlaybackSnapshot,
+	signedUrlRefreshDueAt,
+	sourceMayHaveExpired,
+	trackPlaybackIntent,
+	whenSourceRefreshDue,
+} from "./media-source-refresh";
+import {
 	createLevelPatchedMp4ObjectUrl,
 	isIosSafari,
-	probeAvcLevelFromUrl,
+	probeAvcFromUrl,
+	shouldPatchAvcLevelForIos,
 } from "./mp4-level-patch";
 import {
 	type ResolvedPlaybackSource,
@@ -67,6 +81,12 @@ import { captureVideoFrameDataUrl } from "./video-frame-thumbnail";
 const UploadProgressTracker = dynamic(() => import("./UploadProgressTracker"), {
 	ssr: false,
 });
+// Only for videos that have a call to action; the player works without it.
+const loadCallToAction = () => import("./call-to-action/CallToActionOverlay");
+const CallToActionOverlay = dynamic(
+	() => untilLoaded(loadCallToAction).then((m) => m.CallToActionOverlay),
+	{ ssr: false },
+);
 
 const { circumference } = getProgressCircleConfig();
 
@@ -151,6 +171,26 @@ interface Props {
 	posterUrl?: string | null;
 }
 
+const FRAME_COVER_LEAD_MS = 100;
+
+type HeldTimeRef = { current: (() => void) | null };
+
+function replaceHeldTime(
+	ref: HeldTimeRef,
+	video: HTMLVideoElement,
+	time: number,
+) {
+	const previous = ref.current;
+	ref.current = holdDisplayedTime(video, time);
+	previous?.();
+}
+
+function releaseHeldTime(ref: HeldTimeRef) {
+	const release = ref.current;
+	ref.current = null;
+	release?.();
+}
+
 export function CapVideoPlayer({
 	videoSrc,
 	initialPlaybackUrl,
@@ -220,11 +260,12 @@ export function CapVideoPlayer({
 	);
 	const hasRetriedInitialPlaybackSource = useRef(false);
 	const initialPlaybackSourceRetryPending = useRef(false);
-	const playbackToRestore = useRef<{
-		sourceUrl: string;
-		time: number;
-		wasPlaying: boolean;
-	} | null>(null);
+	const playbackToRestore = useRef<
+		(PlaybackSnapshot & { sourceUrl: string; loadStarted?: true }) | null
+	>(null);
+	const signedSourceRefreshes = useRef(createSourceRefreshBudget());
+	const sourceObtainedAt = useRef(Date.now());
+	const heldTime = useRef<(() => void) | null>(null);
 
 	useEffect(() => {
 		const checkMobile = () => {
@@ -316,12 +357,15 @@ export function CapVideoPlayer({
 		hasRetriedInitialPlaybackSource.current = false;
 		initialPlaybackSourceRetryPending.current = false;
 		playbackToRestore.current = null;
+		releaseHeldTime(heldTime);
+		signedSourceRefreshes.current = createSourceRefreshBudget();
 		setIsRefreshingInitialPlaybackSource(false);
 	}, [videoSrc, rawFallbackSrc]);
 
 	useEffect(() => {
 		const resolvedUrl = resolvedSrc.data?.url;
 		const resolvedType = resolvedSrc.data?.type;
+		sourceObtainedAt.current = Date.now();
 
 		setIosLevelPatchedUrl((previous) => {
 			if (previous) URL.revokeObjectURL(previous);
@@ -344,13 +388,12 @@ export function CapVideoPlayer({
 		let createdUrl: string | null = null;
 
 		(async () => {
-			const observedLevel = await probeAvcLevelFromUrl(resolvedUrl, {
+			const probe = await probeAvcFromUrl(resolvedUrl, {
 				signal: controller.signal,
 			});
 
 			if (cancelled) return;
-			if (observedLevel === null) return;
-			if (observedLevel <= AVC_LEVEL_IOS_HARDWARE_CEILING) return;
+			if (!shouldPatchAvcLevelForIos(probe)) return;
 
 			const patched = await createLevelPatchedMp4ObjectUrl(resolvedUrl, {
 				signal: controller.signal,
@@ -377,8 +420,86 @@ export function CapVideoPlayer({
 		};
 	}, [resolvedSrc.data?.url, resolvedSrc.data?.type]);
 
+	const currentSourceUrl = resolvedSrc.data?.url;
+	const currentSourceType = resolvedSrc.data?.type;
+	useEffect(() => {
+		const video = videoRef.current;
+		if (
+			!video ||
+			!currentSourceUrl ||
+			!currentSourceType ||
+			iosLevelPatchedUrl ||
+			!isSignedMediaUrl(currentSourceUrl)
+		)
+			return;
+		const dueAt = signedUrlRefreshDueAt(currentSourceUrl);
+		if (dueAt === null) return;
+		const intent = trackPlaybackIntent(video);
+		const stopDueCheck = whenSourceRefreshDue(video, dueAt, async () => {
+			if (initialPlaybackSourceRetryPending.current) return false;
+			const fresh = await resolvePlaybackSource({
+				videoSrc,
+				rawFallbackSrc,
+				enableCrossOrigin,
+				preferredSource,
+			});
+			if (
+				!fresh ||
+				fresh.type !== currentSourceType ||
+				fresh.url === currentSourceUrl ||
+				videoRef.current !== video ||
+				initialPlaybackSourceRetryPending.current ||
+				playbackToRestore.current
+			)
+				return false;
+			// Safari can take a frame or two to show a newly drawn canvas, so the
+			// still goes up before the source is swapped out from under it.
+			replaceHeldTime(heldTime, video, video.currentTime);
+			const coverHold = heldTime.current;
+			await new Promise((resolve) => setTimeout(resolve, FRAME_COVER_LEAD_MS));
+			if (
+				videoRef.current !== video ||
+				initialPlaybackSourceRetryPending.current
+			) {
+				if (heldTime.current === coverHold) releaseHeldTime(heldTime);
+				return false;
+			}
+			replaceHeldTime(heldTime, video, video.currentTime);
+			const snapshot = capturePlayback(video, intent.isPlaying());
+			playbackToRestore.current = { ...snapshot, sourceUrl: currentSourceUrl };
+			if (!snapshot.wasPlaying) video.autoplay = false;
+			setIsRefreshingInitialPlaybackSource(true);
+			queryClient.setQueryData(
+				[
+					"resolvedSrc",
+					videoSrc,
+					rawFallbackSrc,
+					enableCrossOrigin,
+					preferredSource,
+				],
+				fresh,
+			);
+			return true;
+		});
+		return () => {
+			stopDueCheck();
+			intent.stop();
+		};
+	}, [
+		currentSourceType,
+		currentSourceUrl,
+		enableCrossOrigin,
+		iosLevelPatchedUrl,
+		preferredSource,
+		queryClient,
+		rawFallbackSrc,
+		videoRef,
+		videoSrc,
+	]);
+
 	useEffect(() => {
 		return () => {
+			releaseHeldTime(heldTime);
 			setIosLevelPatchedUrl((previous) => {
 				if (previous) URL.revokeObjectURL(previous);
 				return null;
@@ -464,6 +585,9 @@ export function CapVideoPlayer({
 		if (!video || resolvedSrc.isPending) return;
 
 		const handleLoadedData = () => {
+			if (resolvedSrc.data?.url !== playbackToRestore.current?.sourceUrl) {
+				signedSourceRefreshes.current.markLoaded();
+			}
 			if (isRefreshingInitialPlaybackSource) {
 				const restore = playbackToRestore.current;
 				if (
@@ -499,62 +623,90 @@ export function CapVideoPlayer({
 			setHasPlayedOnce(true);
 		};
 
+		const refreshPlaybackSource = (
+			sourceUrl: string,
+			sourceType: ResolvedPlaybackSource["type"],
+			keepPlayerVisible: boolean,
+		) => {
+			initialPlaybackSourceRetryPending.current = true;
+			const snapshot = capturePlayback(video, playbackIntent.isPlaying());
+			playbackToRestore.current = { ...snapshot, sourceUrl };
+			replaceHeldTime(heldTime, video, snapshot.time);
+			// A viewer who paused stays paused; the autoplay attribute would start
+			// the new source on its own.
+			if (keepPlayerVisible && !snapshot.wasPlaying) video.autoplay = false;
+			setIsRefreshingInitialPlaybackSource(true);
+			setHasError(false);
+			if (!keepPlayerVisible) {
+				setVideoLoaded(false);
+				setShowPlayButton(false);
+			}
+			// The playlist route can sign the same URL again within a second, so a
+			// retry that changes nothing moves on to the raw upload.
+			const stopRetrying = () => {
+				playbackToRestore.current = null;
+				releaseHeldTime(heldTime);
+				setIsRefreshingInitialPlaybackSource(false);
+				if (
+					shouldFallbackToRawPlaybackSource(
+						sourceType,
+						rawFallbackSrc,
+						hasTriedRawFallback,
+					)
+				) {
+					setHasTriedRawFallback(true);
+					setPreferredSource("raw");
+					setVideoLoaded(false);
+					setHasError(false);
+					setShowPlayButton(false);
+					return;
+				}
+				setHasError(true);
+			};
+			void resolvedSrc
+				.refetch()
+				.then((result) => {
+					if (
+						!result.data ||
+						result.data.url === playbackToRestore.current?.sourceUrl
+					) {
+						stopRetrying();
+					}
+				})
+				.catch(stopRetrying)
+				.finally(() => {
+					initialPlaybackSourceRetryPending.current = false;
+				});
+		};
+
 		const handleError = () => {
 			if (initialPlaybackSourceRetryPending.current) return;
+			const sourceUrl = resolvedSrc.data?.url;
+			const sourceType = resolvedSrc.data?.type;
+			// A signed URL refused after the page sat open has expired; signing it
+			// again resumes where the viewer was.
+			if (
+				sourceUrl &&
+				sourceType &&
+				!video.currentSrc.startsWith("blob:") &&
+				isSignedMediaUrl(sourceUrl) &&
+				isMediaLoadError(video.error) &&
+				sourceMayHaveExpired(sourceObtainedAt.current) &&
+				signedSourceRefreshes.current.tryStart()
+			) {
+				refreshPlaybackSource(sourceUrl, sourceType, hasPlayedOnce);
+				return;
+			}
 			// A server-rendered source never ran the client probe, so its failure
 			// takes the path a failed probe would: playlist route, then raw.
 			if (
 				(!rawFallbackSrc || resolvedSrc.data?.fromServer) &&
 				resolvedSrc.data?.fromInitialUrl &&
+				sourceUrl &&
 				!hasRetriedInitialPlaybackSource.current
 			) {
 				hasRetriedInitialPlaybackSource.current = true;
-				initialPlaybackSourceRetryPending.current = true;
-				playbackToRestore.current = {
-					sourceUrl: resolvedSrc.data.url,
-					time: Number.isFinite(video.currentTime) ? video.currentTime : 0,
-					wasPlaying: !video.paused && !video.ended,
-				};
-				setIsRefreshingInitialPlaybackSource(true);
-				setVideoLoaded(false);
-				setHasError(false);
-				setShowPlayButton(false);
-				// Only a server-rendered source reaches here with a raw fallback. The
-				// playlist route can sign the same URL again within a second, so a
-				// retry that changes nothing moves on to the raw upload.
-				const stopRetrying = () => {
-					playbackToRestore.current = null;
-					setIsRefreshingInitialPlaybackSource(false);
-					if (
-						shouldFallbackToRawPlaybackSource(
-							"mp4",
-							rawFallbackSrc,
-							hasTriedRawFallback,
-						)
-					) {
-						setHasTriedRawFallback(true);
-						setPreferredSource("raw");
-						setVideoLoaded(false);
-						setHasError(false);
-						setShowPlayButton(false);
-						return;
-					}
-					setHasError(true);
-				};
-				void resolvedSrc
-					.refetch()
-					.then((result) => {
-						if (
-							!result.data ||
-							result.data.url === playbackToRestore.current?.sourceUrl
-						) {
-							stopRetrying();
-						}
-					})
-					.catch(stopRetrying)
-					.finally(() => {
-						initialPlaybackSourceRetryPending.current = false;
-					});
+				refreshPlaybackSource(sourceUrl, "mp4", false);
 				return;
 			}
 			if (
@@ -573,11 +725,13 @@ export function CapVideoPlayer({
 			}
 
 			playbackToRestore.current = null;
+			releaseHeldTime(heldTime);
 			setIsRefreshingInitialPlaybackSource(false);
 			setHasError(true);
 		};
 
 		const cleanupCaptionTracks = bindCaptionTrackCueText(video, setCurrentCue);
+		const playbackIntent = trackPlaybackIntent(video);
 		const finishPlaybackSourceRestore = () => {
 			const restore = playbackToRestore.current;
 			if (!restore) return;
@@ -585,7 +739,9 @@ export function CapVideoPlayer({
 			setIsRefreshingInitialPlaybackSource(false);
 			setVideoLoaded(true);
 			setHasError(false);
+			video.playbackRate = restore.playbackRate;
 			if (restore.wasPlaying) void video.play().catch(() => undefined);
+			releaseHeldTime(heldTime);
 		};
 
 		const handleLoadedMetadataWithTracks = () => {
@@ -630,12 +786,27 @@ export function CapVideoPlayer({
 			}
 		};
 
+		// A pause once the new source starts loading is the viewer or another
+		// player stopping this one, so the restore must not resume it; the
+		// browser's own pause for a failed load arrives before that.
+		const handleRestoreLoadStart = () => {
+			const restore = playbackToRestore.current;
+			if (restore && video.currentSrc !== restore.sourceUrl)
+				restore.loadStarted = true;
+		};
+		const handleRestorePause = () => {
+			const restore = playbackToRestore.current;
+			if (restore?.loadStarted) restore.wasPlaying = false;
+		};
+
 		video.addEventListener("loadeddata", handleLoadedData);
 		video.addEventListener("canplay", handleCanPlay);
 		video.addEventListener("loadedmetadata", handleLoadedMetadataWithTracks);
 		video.addEventListener("seeked", handleSeeked);
 		video.addEventListener("play", handlePlay);
 		video.addEventListener("error", handleError as EventListener);
+		video.addEventListener("loadstart", handleRestoreLoadStart);
+		video.addEventListener("pause", handleRestorePause);
 
 		if (video.readyState === 4) {
 			handleLoadedData();
@@ -647,11 +818,14 @@ export function CapVideoPlayer({
 			video.removeEventListener("play", handlePlay);
 			video.removeEventListener("error", handleError as EventListener);
 			video.removeEventListener("seeked", handleSeeked);
+			video.removeEventListener("loadstart", handleRestoreLoadStart);
+			video.removeEventListener("pause", handleRestorePause);
 			video.removeEventListener(
 				"loadedmetadata",
 				handleLoadedMetadataWithTracks,
 			);
 			cleanupCaptionTracks();
+			playbackIntent.stop();
 		};
 	}, [
 		hasPlayedOnce,
@@ -897,6 +1071,7 @@ export function CapVideoPlayer({
 			) : (
 				<VideoPreviewGif
 					videoId={videoId}
+					videoRef={videoRef}
 					preload={
 						!disablePreviewGif &&
 						!hasActiveUpload &&
@@ -960,14 +1135,14 @@ export function CapVideoPlayer({
 					!showUploadFailureOverlay && (
 						<>
 							<motion.div
-								initial={{ opacity: 0 }}
+								initial={entering({ opacity: 0 })}
 								animate={{ opacity: 1 }}
 								exit={{ opacity: 0 }}
 								transition={{ duration: 0.2 }}
 								className="absolute inset-0 z-10 transition-all duration-300 bg-black/60 rounded-xl"
 							/>
 							<motion.div
-								initial={{ opacity: 0, y: 10 }}
+								initial={entering({ opacity: 0, y: 10 })}
 								animate={{ opacity: 1, y: 0 }}
 								exit={{ opacity: 0, y: 10 }}
 								transition={{ duration: 0.2 }}
@@ -1022,10 +1197,10 @@ export function CapVideoPlayer({
 					!hasPlayedOnce &&
 					!showUploadFailureOverlay &&
 					!showPlaybackResolutionError && (
-						<motion.div
+						<EnteringDiv
 							whileHover={{ scale: 1.1 }}
 							whileTap={{ scale: 0.9 }}
-							initial={{ opacity: 0, y: 10 }}
+							{...PLAY_BUTTON_ENTRANCE}
 							animate={{ opacity: 1, y: 0 }}
 							exit={{ opacity: 0, y: 10 }}
 							transition={{ duration: 0.2 }}
@@ -1036,7 +1211,7 @@ export function CapVideoPlayer({
 								icon={faPlay}
 								className="text-white size-4 xs:size-8 md:size-12"
 							/>
-						</motion.div>
+						</EnteringDiv>
 					)}
 			</AnimatePresence>
 			{resolvedSrc.data &&

@@ -35,7 +35,9 @@ vi.mock("next/navigation", () => ({
 	useSearchParams: () => mocks.params,
 }));
 vi.mock("next/dynamic", () => ({ default: () => () => null }));
-vi.mock("sonner", () => ({ toast: { error: mocks.showError } }));
+vi.mock("@/components/lazy-toast", () => ({
+	toast: { error: mocks.showError },
+}));
 vi.mock("@cap/env", () => ({
 	buildEnv: { NEXT_PUBLIC_WEB_URL: "http://localhost:3000" },
 }));

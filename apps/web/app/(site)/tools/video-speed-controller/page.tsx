@@ -6,14 +6,15 @@ import { ogImageUrl } from "@/lib/og/url";
 import { createBreadcrumbSchema } from "@/utils/web-schema";
 
 const ogImage = ogImageUrl({
-	title: "Speed up or slow down a video",
+	title: "Speed up or slow down videos free in your browser",
 	tag: "Tools",
 });
 
 export const metadata: Metadata = {
-	title: "Video speed controller: speed up or slow down a video | Cap",
+	title:
+		"Video Speed Controller Online – Speed Up or Slow Down Videos Free | Cap",
 	description:
-		"Change the playback speed of a video file. The Cap editor can also split, mute and change the speed of clips, then export MP4 at up to 4K and 60 fps.",
+		"Free online video speed controller. Adjust playback from 0.25× to 3×, processed locally in your browser for complete privacy. No uploads required.",
 	keywords: [
 		"video speed controller",
 		"speed up video online",
@@ -24,9 +25,10 @@ export const metadata: Metadata = {
 		"online video speed controller",
 	],
 	openGraph: {
-		title: "Video speed controller: speed up or slow down a video | Cap",
+		title:
+			"Video Speed Controller Online – Speed Up or Slow Down Videos Free | Cap",
 		description:
-			"Change the playback speed of a video file. The Cap editor can also split, mute and change the speed of clips, then export MP4 at up to 4K and 60 fps.",
+			"Adjust video playback speed from 0.25× to 3× directly in your browser. Free, private, no uploads. Works with MP4, WebM, MOV, AVI and MKV.",
 		url: "https://cap.so/tools/video-speed-controller",
 		siteName: "Cap",
 		images: [
@@ -34,7 +36,7 @@ export const metadata: Metadata = {
 				url: ogImage,
 				width: 1200,
 				height: 630,
-				alt: "Speed up or slow down a video",
+				alt: "Speed up or slow down videos free in your browser",
 			},
 		],
 		locale: "en_US",
@@ -42,9 +44,10 @@ export const metadata: Metadata = {
 	},
 	twitter: {
 		card: "summary_large_image",
-		title: "Video speed controller: speed up or slow down a video | Cap",
+		title:
+			"Video Speed Controller Online – Speed Up or Slow Down Videos Free | Cap",
 		description:
-			"Change the playback speed of a video file. The Cap editor can also split, mute and change the speed of clips, then export MP4 at up to 4K and 60 fps.",
+			"Adjust video playback speed from 0.25× to 3× directly in your browser. Free, private, no uploads required.",
 		images: [ogImage],
 	},
 	alternates: {
@@ -71,7 +74,7 @@ const faqs = [
 	{
 		question: "Will my video quality change when I adjust the speed?",
 		answer:
-			"No. The tool preserves your original resolution and bitrate — only the playback speed changes. There is no re-encoding that degrades visual quality. Audio pitch is also automatically corrected to stay natural at the new speed.",
+			"The tool keeps your original resolution and re-encodes the video in your browser at about 5 Mbps, so most recordings look the same and only the playback speed changes. Very high-bitrate footage can lose some fine detail. Audio pitch is also automatically corrected to stay natural at the new speed.",
 	},
 	{
 		question: "Is there a file size limit?",
@@ -157,7 +160,7 @@ export default function SpeedControllerPage() {
 			"Speed up or slow down any video directly in your browser — free, private, and no installation required",
 		featuresTitle: "Why Use This Online Video Speed Controller",
 		featuresDescription:
-			"A fast, free, and private way to adjust video speed — entirely in your browser with no uploads and no quality loss.",
+			"A fast, free, and private way to adjust video speed — entirely in your browser with no uploads, at your original resolution.",
 		features: [
 			{
 				title: "100% Browser-Based",
@@ -170,9 +173,9 @@ export default function SpeedControllerPage() {
 					"Dial in super-slow 0.25× for step-by-step tutorials, or crank up to 3× for quick demos. Audio pitch is automatically corrected to stay natural at any speed.",
 			},
 			{
-				title: "No Quality Loss",
+				title: "Original Resolution, High Quality",
 				description:
-					"The tool preserves your original resolution and bitrate. Only the playback speed changes — there is no re-encoding that degrades visual quality.",
+					"The tool keeps your original resolution and exports at about 5 Mbps. Only the playback speed changes, and most videos look the same at the new speed.",
 			},
 			{
 				title: "Complete Privacy",

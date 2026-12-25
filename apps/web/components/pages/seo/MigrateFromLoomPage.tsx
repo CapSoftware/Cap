@@ -133,9 +133,10 @@ const Hero = ({ signedIn }: { signedIn: boolean }) => (
 				<p
 					className={`${BODY_TEXT} mt-6 max-w-[560px] text-balance text-[16.5px] leading-[1.5] text-[rgba(17,17,17,0.78)] sm:text-[18.5px]`}
 				>
-					Paste a share link or upload a CSV of your whole library. Cap fetches
-					each recording, keeps the title, adds a transcript and chapters, and
-					stores it somewhere you own.
+					Paste a share link or upload a CSV of your whole library, or let us
+					move all of it for you, free on Cap Pro. Cap fetches each recording,
+					keeps the title, adds a transcript and chapters, and stores it
+					somewhere you own.
 				</p>
 
 				<LoomImportLauncher signedIn={signedIn} />
@@ -301,8 +302,18 @@ const Teams = () => (
 					Upload a CSV of up to 500 Loom links mapped to teammate emails and
 					spaces, and Cap imports each video for the right owner. Bigger
 					libraries run in controlled batches through the Cap CLI or MCP server,
-					or we run the migration with you. We have moved organizations with
-					hundreds of users and tens of thousands of recordings.
+					or we run the whole migration for you at no extra cost on Cap Pro. We
+					have moved organizations with hundreds of users and tens of thousands
+					of recordings. Team workspaces come with every Cap plan, including
+					Free, and{" "}
+					<Link
+						href="/pricing#pro"
+						className="underline decoration-[rgba(17,17,17,0.3)] underline-offset-[5px] transition-colors duration-200 hover:decoration-[#111111]"
+					>
+						Cap Pro
+					</Link>{" "}
+					is priced per user, with seats assigned to members of your Cap
+					organization.
 				</p>
 				<div className="mt-8 flex flex-col items-stretch gap-3 sm:flex-row sm:items-center">
 					<Link href="/docs/migrating-to-cap" className={BTN_PRIMARY}>
@@ -312,7 +323,7 @@ const Teams = () => (
 						href="mailto:hello@cap.so?subject=Loom%20team%20migration"
 						className={classNames(BTN_SECONDARY, "gap-2")}
 					>
-						Talk to us about a managed migration
+						Ask us to move your library for free
 						<ArrowUpRight className="size-4 text-[rgba(17,17,17,0.45)]" />
 					</a>
 				</div>
@@ -501,8 +512,8 @@ const FinalCta = ({ signedIn }: { signedIn: boolean }) => (
 			<p
 				className={`${BODY_TEXT} mt-6 max-w-[520px] text-balance text-[16.5px] leading-[1.5] text-[rgba(17,17,17,0.78)]`}
 			>
-				Create a free account, paste your first Loom link, and your library
-				starts moving in minutes.
+				Upgrade to Cap Pro, paste your first Loom link, and your library starts
+				moving in minutes.
 			</p>
 			<div className="mt-9 flex flex-col items-stretch gap-3 sm:flex-row sm:items-center">
 				<LoomImportLink
