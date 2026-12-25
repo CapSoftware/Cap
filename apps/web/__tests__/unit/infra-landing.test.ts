@@ -82,6 +82,24 @@ describe("the Cap Infra landing page", () => {
 		env.NEXT_PUBLIC_IS_CAP = "true";
 	});
 
+	it("shares the Infra artwork on Open Graph and X", async () => {
+		const { metadata } = await import("@/app/(infra-site)/infra/page");
+		const url = "/infra/og.png";
+		const png = fs.readFileSync(path.join(process.cwd(), "public", url));
+		const image = {
+			url,
+			width: png.readUInt32BE(16),
+			height: png.readUInt32BE(20),
+			alt: metadata.title,
+		};
+
+		expect(metadata.openGraph).toMatchObject({ images: [image] });
+		expect(metadata.twitter).toMatchObject({
+			card: "summary_large_image",
+			images: [image],
+		});
+	});
+
 	it("shows only requests and responses that are in the REST API docs", async () => {
 		const content = await load("true");
 

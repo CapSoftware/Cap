@@ -202,6 +202,11 @@ export type StartRecordingRequest = {
 	tabStreamId?: string;
 };
 
+type RestartRecordingRequest = {
+	type: "restart-recording";
+	startedAt: number;
+};
+
 export type StopRecordingRequest = {
 	target: "offscreen";
 	type: "stop-recording";
@@ -290,6 +295,7 @@ export type MediaPermissionSnapshot = {
 
 export type OffscreenRequest =
 	| StartRecordingRequest
+	| (RestartRecordingRequest & { target: "offscreen" })
 	| StopRecordingRequest
 	| PauseRecordingRequest
 	| ResumeRecordingRequest
@@ -325,6 +331,7 @@ export type OffscreenResponse =
 	  };
 
 export type ServiceWorkerRequest =
+	| (RestartRecordingRequest & { target: "service-worker" })
 	| {
 			target: "service-worker";
 			type: "auth-start";

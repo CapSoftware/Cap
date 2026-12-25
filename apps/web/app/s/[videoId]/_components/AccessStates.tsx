@@ -2,7 +2,6 @@
 
 import { buildEnv } from "@cap/env";
 import type { Video } from "@cap/web-domain";
-import { signOut } from "next-auth/react";
 import { useCurrentUser } from "@/app/Layout/AuthContext";
 import {
 	EnvelopeDoodle,
@@ -28,7 +27,15 @@ function SwitchAccountButton({ loginUrl }: { loginUrl: string }) {
 		<button
 			type="button"
 			className={styles.cta}
-			onClick={() => signOut({ callbackUrl: loginUrl })}
+			onClick={() =>
+				import("next-auth/react").then(
+					({ signOut }) => signOut({ callbackUrl: loginUrl }),
+					() =>
+						window.location.assign(
+							`/api/auth/signout?callbackUrl=${encodeURIComponent(loginUrl)}`,
+						),
+				)
+			}
 		>
 			Switch account
 		</button>

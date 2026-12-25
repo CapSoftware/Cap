@@ -847,6 +847,8 @@ pub enum VideoDecoderMessage {
 pub struct FrameRequest {
     pub max_fallback_distance: u32,
     pub exact: Option<ExactFrame>,
+    /// The frame shown while paused or after a seek, which the cache keeps.
+    pub on_screen: bool,
 }
 
 impl FrameRequest {
@@ -854,6 +856,7 @@ impl FrameRequest {
         Self {
             max_fallback_distance,
             exact: None,
+            on_screen: false,
         }
     }
 }
@@ -954,6 +957,14 @@ fn matches_presentation_time(secs: f64, time: f32, fps: u32) -> bool {
 
 fn in_requested_cell(secs: f64, time: f32, fps: u32) -> bool {
     fps != 0 && (secs * f64::from(fps)).round() as u32 == request_frame(time, fps)
+}
+
+// Keep the first picture assigned to a grid cell unless a picture from that
+// cell is already on screen. Never round across a cut.
+fn prefer_next_clip_sample(current: Option<f64>, next: f64, time: f32, fps: u32, end: f64) -> bool {
+    next < end
+        && in_requested_cell(next, time, fps)
+        && current.is_some_and(|secs| !in_requested_cell(secs, time, fps))
 }
 
 impl SamplePresentation {
@@ -1537,6 +1548,7 @@ impl AsyncVideoDecoderHandle {
                 FrameRequest {
                     max_fallback_distance,
                     exact: exact.clone(),
+                    on_screen: deadline == FrameDeadline::Initial,
                 },
                 tx,
             ))
@@ -4277,6 +4289,177 @@ mod managed_worker_tests {
         );
         drop(decoder);
         join.join().unwrap();
+    }
+
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn native_late_opening_and_long_holds_reuse_decoded_samples() {
+        use cap_video_decode::scripted::{Script, ScriptFrame, register};
+        let registration = register(Script {
+            time_base: (1, 1000),
+            frames: [2001, 6001, 10001, 14001]
+                .into_iter()
+                .map(|pts| ScriptFrame {
+                    pts,
+                    keyframe: pts == 2001,
+                })
+                .collect(),
+            last_duration: 3000,
+        });
+        registration.omit_native_durations();
+        let decoder = spawn_decoder("screen", registration.path().to_owned(), 30, 0.0, false)
+            .await
+            .unwrap();
+        for (index, times) in [
+            [0.0, 0.0, 1.5, 2.1, 5.95],
+            [6.0, 6.0, 6.1, 8.0, 9.95],
+            [10.0, 10.0, 10.1, 12.0, 13.95],
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let first = decoder
+                .get_frame_for_exact_preview(times[0], false, 17.0)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(scripted_sample(&first), Some(index as u32));
+            let reads = registration.take_vended();
+            if index == 0 {
+                assert_eq!(reads, [0, 1]);
+            } else {
+                assert_eq!(reads, [index as u32 + 1]);
+            }
+            for time in &times[1..] {
+                let held = decoder
+                    .get_frame_for_clip(*time, false, 17.0)
+                    .await
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(scripted_sample(&held), Some(index as u32));
+                assert!(first.storage_identity().matches(&held.storage_identity()));
+                assert!(registration.take_vended().is_empty());
+            }
+        }
+        assert_eq!(registration.reader_starts(), 1);
+        assert!(
+            decoder
+                .preview_verifier
+                .as_ref()
+                .unwrap()
+                .decoder
+                .get()
+                .is_none()
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn native_vfr_clip_selects_indexed_samples_without_software_verification() {
+        use cap_video_decode::scripted::{Script, ScriptFrame, register};
+        let registration = register(Script {
+            time_base: (1, 1000),
+            frames: [0, 29, 38, 67, 102, 135]
+                .into_iter()
+                .map(|pts| ScriptFrame {
+                    pts,
+                    keyframe: pts == 0,
+                })
+                .collect(),
+            last_duration: 33,
+        });
+        registration.omit_native_durations();
+        let decoder = spawn_decoder("screen", registration.path().to_owned(), 30, 0.005, false)
+            .await
+            .unwrap();
+        for (time, end, expected) in [
+            (0.0, 0.2, 0.0),
+            (0.030, 0.2, 0.029),
+            (0.035, 0.2, 0.038),
+            (0.070, 0.2, 0.067),
+            (0.095, 0.096, 0.067),
+            (0.100, 0.2, 0.102),
+            (0.125, 0.2, 0.102),
+            (0.180, 0.2, 0.135),
+        ] {
+            let frame = decoder
+                .get_frame_for_clip(time, false, end)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(frame.presentation_secs(), Some(expected));
+            assert_eq!(frame.presentation.unwrap().duration_secs, 0.0);
+        }
+        assert!(
+            decoder
+                .preview_verifier
+                .as_ref()
+                .unwrap()
+                .decoder
+                .get()
+                .is_none()
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn native_clip_rechecks_the_hold_before_a_damaged_final_gop() {
+        let registration = cap_video_decode::scripted::register(keyframe_every_61());
+        registration.omit_native_durations();
+        registration.fail_ffmpeg_decode_from(158);
+        // Fail both the original reader and fresh readers after a retry.
+        for _ in 0..8 {
+            registration.fail_avf_read_at(158);
+        }
+        let decoder = spawn_decoder("screen", registration.path().to_owned(), 30, 0.0, false)
+            .await
+            .unwrap();
+        let verifier = &decoder.preview_verifier.as_ref().unwrap().decoder;
+        let healthy = decoder
+            .get_frame_for_clip(156.25 / 30.0, true, 6.0)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(scripted_sample(&healthy), Some(156));
+        assert!(verifier.get().is_none());
+        assert!(registration.take_vended().contains(&157));
+        for time in [157.25 / 30.0, 165.25 / 30.0] {
+            assert!(
+                matches!(
+                    decoder.get_frame_for_clip(time, false, 6.0).await,
+                    Err(ExportDecodeError::Failed)
+                ),
+                "{time}"
+            );
+            assert!(verifier.get().is_some());
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn native_single_frame_without_duration_requires_terminal_verification() {
+        let mut script = keyframe_every_61();
+        script.frames.truncate(1);
+        let registration = cap_video_decode::scripted::register(script);
+        registration.omit_native_durations();
+        let decoder = spawn_decoder("screen", registration.path().to_owned(), 30, 0.0, false)
+            .await
+            .unwrap();
+        let frame = decoder
+            .get_frame_for_clip(0.01, true, 0.1)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(scripted_sample(&frame), Some(0));
+        assert!(
+            decoder
+                .preview_verifier
+                .as_ref()
+                .unwrap()
+                .decoder
+                .get()
+                .is_some()
+        );
     }
 
     #[tokio::test]

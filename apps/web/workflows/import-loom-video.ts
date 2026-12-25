@@ -440,6 +440,7 @@ async function startMediaServerProcessJob(
 		inputExtension?: string;
 		priority: "bulk";
 		importPriority?: "customer" | "bulk";
+		expectedDurationSeconds?: number;
 	},
 	recordDispatch: (
 		state: "accepted" | "rejected" | "uncertain",
@@ -553,6 +554,7 @@ async function processVideoOnMediaServer(
 		sourceUpload,
 		outputUpload,
 		existingOutput,
+		expectedDurationSeconds,
 		abortUploads,
 	} = await Effect.gen(function* () {
 		const [video] = yield* Effect.promise(() =>
@@ -673,6 +675,12 @@ async function processVideoOnMediaServer(
 			thumbnailPresignedUrl,
 			previewGifPresignedUrl,
 			...multipart,
+			// The length Loom reported at import, so the importer can tell
+			// segments Loom never wrote past the end from lost media.
+			expectedDurationSeconds:
+				worker === "importer" && video.duration
+					? getValidDuration(video.duration)
+					: undefined,
 			abortUploads: async () => {
 				await Promise.all(
 					[multipart.sourceUpload, multipart.outputUpload]
@@ -743,6 +751,7 @@ async function processVideoOnMediaServer(
 					worker === "importer"
 						? (payload.importPriority ?? "customer")
 						: undefined,
+				expectedDurationSeconds,
 			},
 			(state, jobId) =>
 				recordLoomMediaDispatch({
