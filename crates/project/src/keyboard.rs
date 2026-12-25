@@ -974,7 +974,7 @@ pub fn synchronize_legacy_keyboard(
                 is_modifier_key(&old.key)
                     || (old.key == key.key
                         && !segment.display_text.contains(['⌘', '⌃'])
-                        && (old.time_ms / 1000.0 - captured).abs() < 0.001)
+                        && (source.start + old.time_offset / 1000.0 - captured).abs() < 0.001)
             })
         {
             continue;
