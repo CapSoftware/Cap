@@ -42,7 +42,11 @@ export function createMp4Output(
 	};
 }
 
-type Range = { start: number; end?: number };
+type Range = {
+	start: number;
+	end?: number;
+	videoEnds?: ReadonlyMap<number, number>;
+};
 
 async function checkTracks(
 	originals: InputTrack[],
@@ -54,7 +58,10 @@ async function checkTracks(
 	for (const source of originals) {
 		signal.throwIfAborted();
 		const start = Math.max(range.start, await source.getFirstTimestamp());
-		const end = Math.min(range.end ?? Infinity, await source.computeDuration());
+		const end = Math.min(
+			range.end ?? Infinity,
+			range.videoEnds?.get(source.id) ?? (await source.computeDuration()),
+		);
 		if (start >= end) continue;
 		const track = tracks[index++];
 		if (!track) throw new Error(INCOMPLETE);

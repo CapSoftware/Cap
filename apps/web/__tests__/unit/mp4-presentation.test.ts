@@ -199,6 +199,24 @@ describe("MP4 presentation", () => {
 		},
 	);
 
+	it.each([1.99999, 2, 2.00001])(
+		"only repairs a picture strictly inside the edit at %s",
+		async (time) => {
+			const hidden = new Set<number>();
+			const video = track(7, 0, time, "video", 0);
+			await getMp4Trim(
+				new Blob([new Uint8Array(movie([2000, 0]))]),
+				{
+					getFormat: async () => ({ mimeType: "video/mp4" }),
+					getTracks: async () => [video],
+				},
+				undefined,
+				hidden,
+			);
+			expect(hidden.has(7)).toBe(time >= 2);
+		},
+	);
+
 	it.each([2, 2.0016])(
 		"ignores an empty last picture at %s within movie clock rounding",
 		async (timestamp) => {
