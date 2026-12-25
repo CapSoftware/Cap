@@ -23,9 +23,8 @@ import {
 	getCustomThumbnailKey,
 	getCustomThumbnailVersion,
 } from "@cap/web-backend/src/Storage/custom-thumbnail";
-import { getPublishedRecordingThumbnailKey } from "@cap/web-backend/src/Storage/recording-output";
 import { type Organisation, Video } from "@cap/web-domain";
-import { and, eq, getTableColumns, isNull, sql } from "drizzle-orm";
+import { and, eq, isNull, sql } from "drizzle-orm";
 import { Effect, Exit, Option } from "effect";
 import type { Metadata } from "next";
 import { headers } from "next/headers";
@@ -62,12 +61,39 @@ import { isAiGenerationEnabled } from "@/utils/flags";
 import { EmbedVideo } from "./_components/EmbedVideo";
 import { PasswordOverlay } from "./_components/PasswordOverlay";
 
-const videoColumns = getTableColumns(videos);
-
 const selectEmbedVideoRow = (videoId: Video.VideoId) =>
 	db()
 		.select({
-			...videoColumns,
+			id: videos.id,
+			name: videos.name,
+			ownerId: videos.ownerId,
+			orgId: videos.orgId,
+			settings: videos.settings,
+			createdAt: videos.createdAt,
+			effectiveCreatedAt: videos.effectiveCreatedAt,
+			updatedAt: videos.updatedAt,
+			bucket: videos.bucket,
+			storageIntegrationId: videos.storageIntegrationId,
+			metadata: videos.metadata,
+			public: videos.public,
+			videoStartTime: videos.videoStartTime,
+			audioStartTime: videos.audioStartTime,
+			awsRegion: videos.awsRegion,
+			awsBucket: videos.awsBucket,
+			xStreamInfo: videos.xStreamInfo,
+			jobId: videos.jobId,
+			jobStatus: videos.jobStatus,
+			isScreenshot: videos.isScreenshot,
+			skipProcessing: videos.skipProcessing,
+			transcriptionStatus: videos.transcriptionStatus,
+			source: videos.source,
+			folderId: videos.folderId,
+			width: videos.width,
+			height: videos.height,
+			duration: videos.duration,
+			fps: videos.fps,
+			firstViewEmailSentAt: videos.firstViewEmailSentAt,
+			password: videos.password,
 			sharedOrganization: {
 				organizationId: sharedVideos.organizationId,
 			},
@@ -93,7 +119,7 @@ const getEmbedVideoAccessExit = cache((videoId: Video.VideoId) =>
 		const [row] = yield* Effect.promise(() => selectEmbedVideoRow(videoId));
 		if (!row) return Option.none();
 
-		const { password, archivedAt: _archivedAt, ...video } = row;
+		const { password, ...video } = row;
 		yield* videosPolicy.canViewLoaded(
 			{
 				id: row.id,
@@ -250,28 +276,6 @@ function playbackUrlOrigin(url: string | null) {
 	}
 }
 
-function embedPosterKey(video: {
-	id: string;
-	ownerId: string;
-	metadata: unknown;
-	source: {
-		type: string;
-		outputKey?: string;
-		audioLevelSourceKey?: string;
-		audioLevelOutputKey?: string;
-		thumbnailKey?: string;
-		previewKey?: string;
-	};
-}) {
-	return (
-		getCustomThumbnailKey(video) ??
-		getPublishedRecordingThumbnailKey(video) ??
-		(video.source.type === "webMP4"
-			? `${video.ownerId}/${video.id}/screenshot/screen-capture.jpg`
-			: undefined)
-	);
-}
-
 async function EmbedContent({
 	video: { organizationMetadata, ...video },
 	options,
@@ -338,26 +342,21 @@ async function EmbedContent({
 		video.transcriptionStatus !== "SKIPPED" &&
 		video.transcriptionStatus !== "NO_AUDIO" &&
 		video.transcriptionStatus !== "ERROR";
-	const aiGenerationEnabledPromise =
-		shouldTranscribe && videoOwner
-			? isAiGenerationEnabled(videoOwner)
-			: Promise.resolve(false);
-
 	if (shouldTranscribe) {
-		after(() =>
-			aiGenerationEnabledPromise
-				.then((aiGenerationEnabled) =>
-					transcribeVideo(video.id, video.ownerId, aiGenerationEnabled),
-				)
-				.catch((error) => {
-					console.error(
-						`[EmbedVideoPage] Error transcribing video ${video.id}:`,
-						error,
-					);
-				}),
-		);
+		after(async () => {
+			try {
+				const enabled = videoOwner
+					? await isAiGenerationEnabled(videoOwner)
+					: false;
+				await transcribeVideo(video.id, video.ownerId, enabled);
+			} catch (error) {
+				console.error(
+					`[EmbedVideoPage] Error transcribing video ${video.id}:`,
+					error,
+				);
+			}
+		});
 	}
-
 	const currentMetadata = (video.metadata as VideoMetadata) || {};
 	let initialAiData = null;
 	if (
@@ -421,21 +420,36 @@ async function EmbedContent({
 				);
 				return false;
 			});
-	const firstViewPromise =
-		ownerIsProUser || user?.id === video.ownerId
-			? Promise.resolve("play" as const)
-			: embedFirstViewDecision(video);
 	const canStartInHtmlPromise = headersPromise.then((value) =>
 		canStartPlaybackInHtml(value.get("user-agent")),
 	);
 
-	const [overShareLimit, overDurationLimit, firstView, canStartInHtml] =
-		await Promise.all([
+	const [overShareLimit, overDurationLimit, canStartInHtml] = await Promise.all(
+		[
 			overShareLimitPromise,
 			overDurationLimitPromise,
-			firstViewPromise,
+
 			canStartInHtmlPromise,
-		]);
+		],
+	);
+
+	const firstView =
+		overShareLimit ||
+		overDurationLimit ||
+		ownerIsProUser ||
+		user?.id === video.ownerId
+			? "play"
+			: await embedFirstViewDecision(video);
+
+	if (firstView === "pending") {
+		return (
+			<div className="flex flex-col gap-3 justify-center items-center px-6 min-h-screen text-center bg-black">
+				<meta httpEquiv="refresh" content="3" />
+				<Logo className="w-auto h-7" white />
+				<p className="text-sm text-white/60">Preparing video…</p>
+			</div>
+		);
+	}
 
 	if (overShareLimit || overDurationLimit || firstView === "held") {
 		return (
@@ -461,18 +475,6 @@ async function EmbedContent({
 		);
 	}
 
-	// Checked after the known limits: the first-view probe runs concurrently,
-	// so a video already over a limit must show why, not a refreshing wait.
-	if (firstView === "pending") {
-		return (
-			<div className="flex flex-col gap-3 justify-center items-center px-6 min-h-screen text-center bg-black">
-				<meta httpEquiv="refresh" content="3" />
-				<Logo className="w-auto h-7" white />
-				<p className="text-sm text-white/60">Preparing video…</p>
-			</div>
-		);
-	}
-
 	const playbackVideo = { ...video, owner: { id: video.ownerId } };
 	const initialPlaybackSourcePromise =
 		!video.hasActiveUpload &&
@@ -493,7 +495,7 @@ async function EmbedContent({
 	const initialPlaybackUrlPromise = initialPlaybackSourcePromise?.then(
 		(source) => source?.url ?? null,
 	);
-	const posterKey = embedPosterKey(video);
+	const posterKey = getCustomThumbnailKey(video);
 	const posterUrlPromise = posterKey
 		? getCustomThumbnailUrl(playbackVideo, posterKey)
 		: Promise.resolve(null);
@@ -533,13 +535,19 @@ async function EmbedContent({
 		brandingPromise,
 		posterUrlPromise,
 	]);
-	const earlyPlaybackSourcePromise = initialPlaybackSourcePromise
-		? resolveWithinAfter(
-				initialPlaybackSourcePromise,
-				criticalAssetsPromise,
-				SERVER_PLAYBACK_WAIT_MS,
-			)
-		: Promise.resolve(null);
+	const canUseServerPlayback =
+		buildEnv.NEXT_PUBLIC_IS_CAP === "true" &&
+		!video.bucket &&
+		!video.storageIntegrationId &&
+		canStartInHtml;
+	const earlyPlaybackSourcePromise =
+		canUseServerPlayback && initialPlaybackSourcePromise
+			? resolveWithinAfter(
+					initialPlaybackSourcePromise,
+					criticalAssetsPromise,
+					SERVER_PLAYBACK_WAIT_MS,
+				)
+			: Promise.resolve(null);
 
 	const [[ownerImageUrl, branding, posterUrl], playbackSource] =
 		await Promise.all([criticalAssetsPromise, earlyPlaybackSourcePromise]);
@@ -547,21 +555,16 @@ async function EmbedContent({
 	if (posterUrl) {
 		preload(posterUrl, { as: "image", fetchPriority: "high" });
 	}
-	const mediaOrigin = playbackUrlOrigin(playbackSource?.url ?? null);
-	if (mediaOrigin) preconnect(mediaOrigin);
 
 	const playerBrand = getPlayerBrand({
 		ownerIsPro: ownerIsProUser,
 		organizationMetadata,
 	});
-	const serverPlaybackUrl =
-		buildEnv.NEXT_PUBLIC_IS_CAP === "true" &&
-		!video.bucket &&
-		!video.storageIntegrationId &&
-		canStartInHtml &&
-		playbackSource?.defaultStorage
-			? playbackSource.url
-			: null;
+	const serverPlaybackUrl = playbackSource?.defaultStorage
+		? playbackSource.url
+		: null;
+	const mediaOrigin = playbackUrlOrigin(serverPlaybackUrl);
+	if (mediaOrigin) preconnect(mediaOrigin, { crossOrigin: "anonymous" });
 
 	const {
 		orgSettings: _orgSettings,
@@ -629,11 +632,13 @@ async function embedFirstViewDecision(video: {
 			return "play";
 		return await firstViewDecision(
 			{ id: video.id, createdAt: video.createdAt, metadata: video.metadata },
-			Video.getRetainedRecordingOutputKey(
-				video.ownerId,
-				video.id,
-				video.source.outputKey,
-			) ?? `${video.ownerId}/${video.id}/result.mp4`,
+			Video.getAudioLevelOutputKey(video) ??
+				Video.getRetainedRecordingOutputKey(
+					video.ownerId,
+					video.id,
+					video.source.outputKey,
+				) ??
+				`${video.ownerId}/${video.id}/result.mp4`,
 		);
 	} catch (error) {
 		console.error("[EmbedVideoPage] Free plan first view check failed:", error);

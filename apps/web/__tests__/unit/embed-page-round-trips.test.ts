@@ -128,8 +128,9 @@ const recording = {
 	effectiveCreatedAt: createdAt,
 	source: {
 		type: "desktopMP4",
-		outputKey: "owner/video-1/.recording/outputs/gen/attempt.mp4",
-		thumbnailKey: "owner/video-1/.recording/outputs/gen/attempt/screenshot.jpg",
+		outputKey: "owner/video-1/.recording/outputs/edit-1/attempt.mp4",
+		thumbnailKey:
+			"owner/video-1/.recording/outputs/edit-1/attempt/screenshot.jpg",
 	},
 	metadata: { chapters: [{ title: "Introduction", start: 0 }] },
 	settings: { defaultPlaybackSpeed: 1.5 },
@@ -145,10 +146,10 @@ const owner = {
 	name: "Owner",
 	image: "avatars/owner.png",
 };
+let hasActiveUpload: boolean;
 let videoData: Record<string, unknown>;
 let ownerData: Record<string, unknown> | null;
 let earlierVideos: number;
-let noComments: boolean;
 let disableChapters: boolean;
 
 function project(
@@ -159,6 +160,7 @@ function project(
 		.slice(7, query.indexOf(" from "))
 		.split(", ")
 		.map((column) => {
+			if (column.includes("video_uploads")) return Number(hasActiveUpload);
 			if (column.includes(" IS NOT NULL")) return 0;
 			const match = /^`(?:(\w+)`\.)?`?(\w+)`$/.exec(column);
 			if (!match) throw new Error(`Unexpected projection: ${column}`);
@@ -169,6 +171,7 @@ function project(
 
 function rowsFor(query: string) {
 	if (query.startsWith("select count(")) return [[earlierVideos]];
+	if (query.includes("`subscription_retention`")) return [];
 	if (query.includes("from `videos`")) {
 		return [
 			project(query, {
@@ -186,24 +189,6 @@ function rowsFor(query: string) {
 		return ownerData ? [project(query, { users: ownerData })] : [];
 	if (query.includes("from `space_videos`"))
 		return [["space-1", "Project", { disableChapters }, 0]];
-	if (query.includes("from `comments`"))
-		return noComments
-			? []
-			: Array.from({ length: 30 }, (_, index) =>
-					project(query, {
-						comments: {
-							id: `comment-${index}`,
-							videoId: recording.id,
-							authorId: `author-${index % 5}`,
-							content: `Review note ${index}`,
-							type: "text",
-							timestamp: index * 20,
-							createdAt,
-							updatedAt: createdAt,
-						},
-						users: { name: `Reviewer ${index % 5}` },
-					}),
-				);
 	throw new Error(`Unexpected query: ${query}`);
 }
 
@@ -222,10 +207,10 @@ async function loadContent(searchParams: Record<string, string> = {}) {
 }
 
 beforeEach(() => {
+	hasActiveUpload = false;
 	videoData = { ...recording };
 	ownerData = { ...owner };
 	earlierVideos = 0;
-	noComments = false;
 	disableChapters = false;
 	mocks.query.mockReset().mockImplementation(async (query: string) => ({
 		rows: rowsFor(query),
@@ -237,8 +222,8 @@ beforeEach(() => {
 	mocks.preload.mockReset();
 	mocks.canStartPlaybackInHtml.mockReset().mockReturnValue(true);
 	mocks.getSharePlaybackSource.mockReset().mockResolvedValue({
-		url: "https://cdn.example.com/owner/video-1/result.mp4?signature=abc",
-		key: "owner/video-1/result.mp4",
+		url: "https://cdn.example.com/owner/video-1/.recording/outputs/edit-1/attempt.mp4?signature=abc",
+		key: "owner/video-1/.recording/outputs/edit-1/attempt.mp4",
 		defaultStorage: true,
 	});
 	mocks.getCustomThumbnailUrl
@@ -273,20 +258,20 @@ describe("embed page server load", () => {
 		});
 		expect(props).not.toHaveProperty("comments");
 		expect(props.serverPlaybackUrl).toBe(
-			"https://cdn.example.com/owner/video-1/result.mp4?signature=abc",
+			"https://cdn.example.com/owner/video-1/.recording/outputs/edit-1/attempt.mp4?signature=abc",
 		);
 		await expect(props.initialPlaybackUrl).resolves.toBe(
-			"https://cdn.example.com/owner/video-1/result.mp4?signature=abc",
+			"https://cdn.example.com/owner/video-1/.recording/outputs/edit-1/attempt.mp4?signature=abc",
 		);
-		expect(mocks.preconnect).toHaveBeenCalledWith("https://cdn.example.com");
-		expect(mocks.preload).toHaveBeenCalledWith(
-			"https://cdn.example.com/owner/video-1/.recording/outputs/gen/attempt/screenshot.jpg",
-			{ as: "image", fetchPriority: "high" },
-		);
-		expect(mocks.getCustomThumbnailUrl).toHaveBeenCalledWith(
-			expect.anything(),
-			"owner/video-1/.recording/outputs/gen/attempt/screenshot.jpg",
-		);
+		expect(mocks.preconnect).toHaveBeenCalledWith("https://cdn.example.com", {
+			crossOrigin: "anonymous",
+		});
+		expect(props.posterUrl).toBeNull();
+		expect(mocks.preload).not.toHaveBeenCalled();
+		expect(mocks.getCustomThumbnailUrl).not.toHaveBeenCalled();
+		expect(props.data).not.toHaveProperty("password");
+		expect(props.data).not.toHaveProperty("archivedAt");
+		expect(props.serverPlaybackUrl).toContain(recording.source.outputKey);
 		expect(
 			mocks.query.mock.calls.some(([query]) =>
 				String(query).includes("from `comments`"),
@@ -300,20 +285,53 @@ describe("embed page server load", () => {
 		const { props } = await loadContent();
 		expect(props.serverPlaybackUrl).toBeNull();
 		await expect(props.initialPlaybackUrl).resolves.toBe(
-			"https://cdn.example.com/owner/video-1/result.mp4?signature=abc",
+			"https://cdn.example.com/owner/video-1/.recording/outputs/edit-1/attempt.mp4?signature=abc",
 		);
 	});
 
-	it("uses the generated web upload poster when no custom thumbnail exists", async () => {
+	it.each([{ bucket: "custom" }, { storageIntegrationId: "drive" }])(
+		"does not wait for remote storage %o before sending the player",
+		async (storage) => {
+			videoData = { ...recording, ...storage };
+			mocks.getSharePlaybackSource.mockReturnValue(new Promise(() => {}));
+			const { props } = await loadContent();
+			expect(props.serverPlaybackUrl).toBeNull();
+			expect(mocks.preconnect).not.toHaveBeenCalled();
+		},
+	);
+	it("checks the published audio-level output before signing it", async () => {
+		ownerData = { ...owner, stripeSubscriptionStatus: null };
+		const key = "owner/video-1/.recording/outputs/audio-quality-v3/output.mp4";
 		videoData = {
 			...recording,
-			source: { type: "webMP4" },
+			source: {
+				...recording.source,
+				audioLevelSourceKey: recording.source.outputKey,
+				audioLevelOutputKey: key,
+			},
 		};
-		await loadContent();
-		expect(mocks.getCustomThumbnailUrl).toHaveBeenCalledWith(
-			expect.anything(),
-			"owner/video-1/screenshot/screen-capture.jpg",
+		mocks.firstViewDecision.mockResolvedValue("held");
+		const markup = renderToStaticMarkup(await loadContent());
+		expect(markup).toContain("over its free limit");
+		expect(mocks.firstViewDecision).toHaveBeenCalledWith(
+			expect.objectContaining({ id: recording.id }),
+			key,
 		);
+		expect(mocks.getSharePlaybackSource).not.toHaveBeenCalled();
+	});
+	it("keeps the moving preview for web uploads without a custom poster", async () => {
+		videoData = { ...recording, source: { type: "webMP4" } };
+		const { props } = await loadContent();
+		expect(props.posterUrl).toBeNull();
+		expect(mocks.getCustomThumbnailUrl).not.toHaveBeenCalled();
+	});
+
+	it("leaves playback resolution to the player during an upload", async () => {
+		hasActiveUpload = true;
+		const { props } = await loadContent();
+		expect(props.serverPlaybackUrl).toBeNull();
+		expect(props.initialPlaybackUrl).toBeUndefined();
+		expect(mocks.getSharePlaybackSource).not.toHaveBeenCalled();
 	});
 
 	it("starts transcription after the response instead of before playback resolution", async () => {
@@ -373,7 +391,6 @@ describe("embed page server load", () => {
 
 	it("keeps missing owners viewable", async () => {
 		ownerData = null;
-		noComments = true;
 		const { props } = await loadContent();
 		expect(props).toMatchObject({
 			ownerName: null,
@@ -428,6 +445,7 @@ describe("embed page server load", () => {
 		earlierVideos = 25;
 		mocks.firstViewDecision.mockResolvedValue("pending");
 		const markup = renderToStaticMarkup(await loadContent());
+		expect(mocks.firstViewDecision).not.toHaveBeenCalled();
 		expect(markup).toContain("over its free limit");
 		expect(markup).not.toContain("Preparing video");
 		expect(markup).not.toContain('http-equiv="refresh"');
@@ -459,6 +477,8 @@ describe("embed page server load", () => {
 		expect(queries).toHaveLength(1);
 		expect(queries[0]).toContain("from `videos`");
 		expect(mocks.getCurrentUser).not.toHaveBeenCalled();
+		expect(mocks.getSharePlaybackSource).not.toHaveBeenCalled();
+		expect(mocks.getCustomThumbnailUrl).not.toHaveBeenCalled();
 	});
 
 	it.each([

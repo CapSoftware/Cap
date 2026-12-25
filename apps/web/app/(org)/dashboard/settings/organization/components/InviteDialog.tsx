@@ -18,6 +18,7 @@ import { useEffect, useId, useState } from "react";
 import { toast } from "sonner";
 import { sendOrganizationInvites } from "@/actions/organization/send-invites";
 import { FontAwesomeIcon } from "@/components/FontAwesomeIcon";
+import { getClientErrorMessage } from "@/lib/client-error-message";
 import { useDashboardContext } from "../../../Contexts";
 
 interface InviteDialogProps {
@@ -106,14 +107,15 @@ export const InviteDialog = ({ isOpen, setIsOpen }: InviteDialogProps) => {
 			if (!activeOrganization?.organization.id) {
 				throw new Error("No active organization");
 			}
-			return await sendOrganizationInvites(
+			const result = await sendOrganizationInvites(
 				emails,
 				activeOrganization.organization.id,
 				"member",
 				{ sendEmailNotifications },
 			);
+			return { ...result, sendEmailNotifications };
 		},
-		onSuccess: (result) => {
+		onSuccess: ({ sendEmailNotifications, ...result }) => {
 			if (result.skippedEmails.length > 0) {
 				toast.warning(
 					`Invites created but not emailed because email is not configured. Share the invite links with: ${result.skippedEmails.join(", ")}`,
@@ -126,8 +128,11 @@ export const InviteDialog = ({ isOpen, setIsOpen }: InviteDialogProps) => {
 						: `Could not add: ${result.failedEmails.join(", ")}`,
 				);
 			}
-			if (result.pendingEmails.length > 0) {
-				const pendingList = result.pendingEmails.join(", ");
+			const pendingList = result.pendingEmails.join(", ");
+			if (sendEmailNotifications && result.pendingEmails.length > 0) {
+				toast.info(`Already invited, so no new email was sent: ${pendingList}`);
+			}
+			if (!sendEmailNotifications && result.pendingEmails.length > 0) {
 				toast.success(
 					result.addedEmails.length > 0
 						? `${result.addedEmails.length} added. ${pendingList} join after they sign in and accept the invite.`
@@ -137,13 +142,13 @@ export const InviteDialog = ({ isOpen, setIsOpen }: InviteDialogProps) => {
 				result.failedEmails.length === 0 &&
 				result.skippedEmails.length === 0
 			) {
-				toast.success(
-					sendEmailNotifications
-						? "Invites sent successfully"
-						: result.addedEmails.length > 0
-							? "Users added successfully"
-							: "Everyone is already a member",
-				);
+				if (result.sentEmails.length > 0) {
+					toast.success("Invites sent successfully");
+				} else if (result.addedEmails.length > 0) {
+					toast.success("Users added successfully");
+				} else if (result.pendingEmails.length === 0) {
+					toast.success("Everyone is already a member");
+				}
 			}
 			setIsOpen(false);
 			router.refresh();
@@ -151,9 +156,10 @@ export const InviteDialog = ({ isOpen, setIsOpen }: InviteDialogProps) => {
 		onError: (error) => {
 			console.error("Error sending invites:", error);
 			toast.error(
-				error instanceof Error
-					? error.message
-					: "An error occurred while sending invites",
+				getClientErrorMessage(
+					error,
+					"We couldn't send the invites. Check your members list before trying again.",
+				),
 			);
 		},
 	});
@@ -257,6 +263,7 @@ export const InviteDialog = ({ isOpen, setIsOpen }: InviteDialogProps) => {
 						<Switch
 							checked={sendEmailNotifications}
 							onCheckedChange={setSendEmailNotifications}
+							disabled={sendInvites.isPending}
 						/>
 					</div>
 				</div>

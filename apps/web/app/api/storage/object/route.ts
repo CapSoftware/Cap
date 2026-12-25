@@ -14,6 +14,7 @@ import { CurrentUser, Storage as StorageDomain, Video } from "@cap/web-domain";
 import { Effect, Option } from "effect";
 import type { NextRequest } from "next/server";
 import { isPrivateEditTranscriptObjectKey } from "@/lib/edit-transcript";
+import { canViewerReadVideoFile } from "@/lib/edited-video-files";
 import { readDeclaredLength } from "@/lib/free-plan-declared-length";
 import {
 	isVideoOverFreePlanDuration,
@@ -291,6 +292,15 @@ export async function GET(request: NextRequest) {
 		}
 
 		const [storage] = yield* Storage.getAccessForVideo(video);
+		if (!hasKeyToken && !internalDownload) {
+			const viewer = yield* Effect.serviceOption(CurrentUser);
+			if (
+				!Option.exists(viewer, (user) => user.id === video.ownerId) &&
+				!(yield* canViewerReadVideoFile(video, key, storage.headObject))
+			)
+				return yield* Effect.fail("not-found" as const);
+		}
+
 		const internalRead =
 			internalDownload || (hasKeyToken && tokenPayload?.internal === true);
 		if (!internalRead && isPlayableMediaKey(key)) {

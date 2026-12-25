@@ -181,21 +181,18 @@ def find_app_pid(explicit_pid):
 			raise RuntimeError(f"Cap process {explicit_pid} is not running")
 		return explicit_pid
 	result = run(["pgrep", "-x", "cap-desktop"], check=False)
-	pids = [int(value) for value in result.stdout.split() if value.isdigit()]
+	return select_app_pid(result.stdout)
+
+
+def select_app_pid(output):
+	pids = [int(value) for value in output.split() if value.isdigit()]
 	if not pids:
 		raise RuntimeError(
 			"cap-desktop is not running. Start the existing desktop build, then rerun the harness."
 		)
 	if len(pids) == 1:
 		return pids[0]
-	by_elapsed = []
-	for pid in pids:
-		elapsed = run(["ps", "-p", pid, "-o", "etimes="], check=False).stdout.strip()
-		if elapsed.isdigit():
-			by_elapsed.append((int(elapsed), pid))
-	if not by_elapsed:
-		raise RuntimeError(f"Could not choose between cap-desktop processes: {pids}")
-	return min(by_elapsed)[1]
+	raise RuntimeError("Multiple cap-desktop processes. Specify --app-pid.")
 
 
 def compile_sampler(artifacts_dir):
@@ -227,6 +224,7 @@ def compile_action_sender(artifacts_dir):
 			"xcrun",
 			"swiftc",
 			"-O",
+			str(REPO_ROOT / "scripts" / "recording-link.swift"),
 			str(source),
 			"-o",
 			str(binary),
@@ -322,56 +320,50 @@ def deep_link(action, app_pid, action_sender):
 	)
 
 
-def link_start_titles():
-	titles = []
-	for path in sorted((REPO_ROOT / "apps" / "desktop-gpui" / "locales").glob("*.toml")):
-		parts = path.read_text().split("[main.link_start]\n", 1)
-		if len(parts) == 2:
-			match = re.search(r'^start = "(.*)"$', parts[1].split("\n[", 1)[0], re.M)
-			if match:
-				titles.append(match.group(1))
-	return titles
+def recording_action(app_pid, sender, recordings_dir, action, payload):
+	request = {
+		"action": action,
+		"payload": payload,
+		"roots": [str(recordings_dir)],
+		"locales": str(REPO_ROOT / "apps" / "desktop-gpui" / "locales"),
+		"wait": 15,
+		"executable": str(REPO_ROOT / "target" / "debug" / "cap-desktop"),
+	}
+	return run([sender, app_pid, "--recording", json.dumps(request)], timeout=55).stdout
 
 
-def confirm_link_start(app_pid, confirmation):
-	try:
-		confirmation["result"] = run_link_confirmation(app_pid)
-	except Exception as error:
-		confirmation["error"] = error
+def send_recording_action(app_pid, sender, recordings_dir, action, payload, confirmation):
+	def confirm():
+		try:
+			confirmation["result"] = recording_action(
+				app_pid, sender, recordings_dir, action, payload
+			)
+		except Exception as error:
+			confirmation["error"] = error
 
-
-def run_link_confirmation(app_pid):
-	result = run(
-		[
-			"osascript",
-			REPO_ROOT / "scripts" / "confirm-desktop-link-start.applescript",
-			f"pid:{app_pid}",
-			"15",
-			*link_start_titles(),
-		],
-		timeout=30,
-	)
-	return result.stdout.strip()
-
-
-def start_recording(targets, args, app_pid, action_sender, confirmation):
-	deep_link(start_action(targets, args), app_pid, action_sender)
-	confirmation["thread"] = threading.Thread(
-		target=confirm_link_start, args=(app_pid, confirmation), daemon=True
-	)
+	confirmation["thread"] = threading.Thread(target=confirm, daemon=True)
 	confirmation["thread"].start()
 
 
-def finish_link_start(confirmation):
-	confirmation["thread"].join(timeout=30)
+def finish_link_confirmation(action, confirmation):
+	confirmation["thread"].join(timeout=60)
 	if confirmation["thread"].is_alive():
-		raise RuntimeError("The start confirmation helper did not finish")
+		raise RuntimeError(f"The {action} confirmation helper did not finish")
 	if "error" in confirmation:
-		raise RuntimeError(f"The start confirmation helper failed: {confirmation['error']}")
-	result = confirmation["result"]
-	print(f"start confirmation: {result}", flush=True)
-	if result.startswith("permission:"):
-		raise RuntimeError(result)
+		raise RuntimeError(f"The {action} confirmation helper failed: {confirmation['error']}")
+	output = confirmation["result"]
+	if action == "start":
+		start = json.loads(output)
+		if (
+			isinstance(start, dict)
+			and start.get("confirmation") == "confirmed"
+			and isinstance(start.get("receipt"), str) and start["receipt"]
+			and isinstance(start.get("project"), str) and start["project"].endswith(".cap")
+		):
+			return Path(start["project"]), start["receipt"]
+	elif action == "stop" and output == "confirmed\n":
+		return
+	raise RuntimeError(f"No verified {action} confirmation")
 
 
 def app_windows(app_pid, action_sender):
@@ -456,32 +448,6 @@ def load_camera_preview_state(recordings_dir):
 		}
 	store = json.loads(state_path.read_text())
 	return store.get("state", {})
-
-
-def project_snapshot(recordings_dir):
-	if not recordings_dir.exists():
-		return {}
-	return {
-		str(project): project.stat().st_mtime_ns
-		for project in recordings_dir.glob("*.cap")
-		if project.is_dir()
-	}
-
-
-def wait_for_project(recordings_dir, before, started_ns, timeout=30):
-	deadline = time.monotonic() + timeout
-	while time.monotonic() < deadline:
-		candidates = []
-		for project in recordings_dir.glob("*.cap"):
-			if not project.is_dir():
-				continue
-			mtime = project.stat().st_mtime_ns
-			if mtime >= started_ns and before.get(str(project)) != mtime:
-				candidates.append((mtime, project))
-		if candidates:
-			return max(candidates)[1]
-		time.sleep(0.25)
-	raise RuntimeError("No new .cap project appeared after the Instant Mode start action")
 
 
 def process_executable(pid):
@@ -1409,8 +1375,6 @@ def main():
 				args.interval_ms,
 			)
 		]
-		before = project_snapshot(args.recordings_dir)
-		started_ns = time.time_ns()
 		print(f"run {index}/{args.repetitions}: start", flush=True)
 		confirmation = {}
 		phases.append(
@@ -1419,19 +1383,15 @@ def main():
 				args.start_seconds,
 				run_dir,
 				sampler_binary,
-					app_pid,
-					args.interval_ms,
-					trigger=lambda: start_recording(
-						targets,
-						args,
-						app_pid,
-						action_sender,
-						confirmation,
-					),
-				)
+				app_pid,
+				args.interval_ms,
+				trigger=lambda: send_recording_action(
+					app_pid, action_sender, args.recordings_dir, "start",
+					json.dumps(start_action(targets, args)), confirmation,
+				),
+			)
 		)
-		finish_link_start(confirmation)
-		project = wait_for_project(args.recordings_dir, before, started_ns)
+		project, receipt = finish_link_confirmation("start", confirmation)
 		if not args.no_camera:
 			print(f"run {index}/{args.repetitions}: verify camera", flush=True)
 			camera_window_checks["recording_start"] = wait_for_camera_window(
@@ -1462,10 +1422,8 @@ def main():
 					sampler_binary,
 					app_pid,
 					args.interval_ms,
-					trigger=lambda: deep_link(
-						"pause_recording",
-						app_pid,
-						action_sender,
+					trigger=lambda: recording_action(
+						app_pid, action_sender, args.recordings_dir, "pause", receipt,
 					),
 				)
 			)
@@ -1478,10 +1436,8 @@ def main():
 					sampler_binary,
 					app_pid,
 					args.interval_ms,
-					trigger=lambda: deep_link(
-						"resume_recording",
-						app_pid,
-						action_sender,
+					trigger=lambda: recording_action(
+						app_pid, action_sender, args.recordings_dir, "resume", receipt,
 					),
 				)
 			)
@@ -1491,6 +1447,7 @@ def main():
 				action_sender,
 			)
 		print(f"run {index}/{args.repetitions}: stop", flush=True)
+		stop_confirmation = {}
 		phases.append(
 			measure_phase(
 				"stop",
@@ -1499,13 +1456,13 @@ def main():
 				sampler_binary,
 				app_pid,
 				args.interval_ms,
-				trigger=lambda: deep_link(
-					"stop_recording",
-					app_pid,
-					action_sender,
+				trigger=lambda: send_recording_action(
+					app_pid, action_sender, args.recordings_dir, "stop",
+					receipt, stop_confirmation,
 				),
 			)
 		)
+		finish_link_confirmation("stop", stop_confirmation)
 		meta = wait_for_recording_complete(project)
 		print(f"run {index}/{args.repetitions}: post-stop", flush=True)
 		phases.append(

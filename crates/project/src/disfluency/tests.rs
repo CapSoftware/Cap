@@ -51,6 +51,60 @@ fn starter_helpers_keep_their_contract() {
 }
 
 #[test]
+fn filler_matching_preserves_case_punctuation_and_stretched_spellings() {
+    for filler in HESITATION_FILLERS {
+        let word = format!("“{}!”", filler.to_uppercase());
+        assert!(is_hesitation_filler(&word));
+        assert!(is_hesitation(&word));
+    }
+    for word in DRAWN_OUT_HESITATIONS {
+        let stretched: String = word
+            .chars()
+            .flat_map(|c| std::iter::repeat_n(c, 10))
+            .collect();
+        assert!(is_hesitation(&stretched));
+        assert!(!is_hesitation_filler(&stretched));
+    }
+    for word in ["uHmmA", "um's", "'uh", "éhm", "İ", "字", "mm—hmm", "…"] {
+        assert!(!is_hesitation_filler(word), "{word}");
+        assert!(!is_hesitation(word), "{word}");
+    }
+}
+
+#[test]
+fn sentence_starts_match_looking_back_through_markers_and_separate_punctuation() {
+    let input =
+        tokens("start | okay um well so go . actually um , like so stop | right ! okay end");
+    let tokens: Vec<_> = input
+        .iter()
+        .map(|(text, start, end)| DisfluencyToken {
+            text,
+            start: *start,
+            end: *end,
+        })
+        .collect();
+    let words = words_of(&tokens);
+    for (at, word) in words.iter().enumerate() {
+        let starts = |pauses| {
+            for index in (0..at).rev() {
+                let previous = &words[index];
+                if previous.trailing.ends_sentence()
+                    || (pauses && words[index + 1].start - previous.end >= SENTENCE_PAUSE)
+                {
+                    return true;
+                }
+                if !previous.hesitation && !is_opening_marker(&previous.norm) {
+                    return false;
+                }
+            }
+            true
+        };
+        assert_eq!(word.starts_sentence, starts(false), "{word:?}");
+        assert_eq!(word.starts_sentence_or_pause, starts(true), "{word:?}");
+    }
+}
+
+#[test]
 fn drawn_out_hesitations_are_caught() {
     for spelling in [
         "ummmm", "Uhhhh,", "UMMM", "hmmmm", "mmmmm", "errrm", "errr", "aaah", "ahhhh", "ehhh",
