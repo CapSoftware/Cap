@@ -128,10 +128,6 @@ const howToStructuredData = {
 		name: step.name,
 		text: step.text,
 	})),
-	tool: {
-		"@type": "HowToTool",
-		name: "A web browser",
-	},
 };
 
 const breadcrumbSchema = createBreadcrumbSchema([
