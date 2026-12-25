@@ -662,6 +662,40 @@ impl HdrCaptureState {
     }
 }
 
+#[cfg(any(windows, test))]
+fn create_startup_frame_pool<T, E>(
+    want_float: bool,
+    mut create: impl FnMut(bool) -> Result<T, E>,
+    on_float_failure: impl FnOnce(&E),
+) -> Result<(T, bool), E> {
+    if !want_float {
+        return create(false).map(|pool| (pool, false));
+    }
+    match create(true) {
+        Ok(pool) => Ok((pool, true)),
+        Err(error) => {
+            on_float_failure(&error);
+            create(false).map(|pool| (pool, false))
+        }
+    }
+}
+
+#[cfg(any(windows, test))]
+fn startup_pool_uses_sdr(want_float: bool, pool_is_float: bool) -> bool {
+    want_float && !pool_is_float
+}
+
+#[cfg(windows)]
+impl HdrCaptureState {
+    fn follow_startup_pool(&mut self, want_float: bool, pool_is_float: bool) {
+        if startup_pool_uses_sdr(want_float, pool_is_float) {
+            self.float_capture = false;
+            self.config = None;
+            self.retry_format_change = false;
+        }
+    }
+}
+
 #[cfg(windows)]
 fn pool_pixel_format(
     state: Option<&HdrCaptureState>,
@@ -831,13 +865,34 @@ impl Capturer {
 
         let capture_pixel_format = pool_pixel_format(hdr_state.as_ref(), settings.pixel_format);
 
-        let frame_pool = Direct3D11CaptureFramePool::CreateFreeThreaded(
-            &direct3d_device,
-            capture_pixel_format,
-            frame_pool_size,
-            item_size,
+        let want_float = capture_pixel_format == DirectXPixelFormat::R16G16B16A16Float;
+        let (frame_pool, pool_is_float) = create_startup_frame_pool(
+            want_float,
+            |float| {
+                let format = if float {
+                    DirectXPixelFormat::R16G16B16A16Float
+                } else {
+                    settings.pixel_format.as_directx()
+                };
+                Direct3D11CaptureFramePool::CreateFreeThreaded(
+                    &direct3d_device,
+                    format,
+                    frame_pool_size,
+                    item_size,
+                )
+            },
+            |error| {
+                tracing::warn!(
+                    %error,
+                    "scap-direct3d: failed to create a float frame pool, retrying with the 8-bit SDR format"
+                );
+            },
         )
         .map_err(NewCapturerError::FramePool)?;
+
+        if let Some(state) = hdr_state.as_mut() {
+            state.follow_startup_pool(want_float, pool_is_float);
+        }
 
         let pool_size = Arc::new(Mutex::new((item_size.Width, item_size.Height)));
 
@@ -1721,6 +1776,125 @@ mod gpu_tests {
         assert!(
             reused.as_raw() == first_ptr || reused.as_raw() == second_ptr,
             "pool allocated a new texture instead of reusing a released one"
+        );
+    }
+}
+
+#[cfg(test)]
+mod startup_pool_tests {
+    use super::{create_startup_frame_pool, startup_pool_uses_sdr};
+
+    #[derive(Debug, PartialEq)]
+    struct PoolState {
+        float_capture: bool,
+        config: Option<u32>,
+        retry_format_change: bool,
+    }
+
+    impl PoolState {
+        fn follow_startup_pool(&mut self, want_float: bool, pool_is_float: bool) {
+            if startup_pool_uses_sdr(want_float, pool_is_float) {
+                self.float_capture = false;
+                self.config = None;
+                self.retry_format_change = false;
+            }
+        }
+    }
+
+    fn start(
+        want_float: bool,
+        float_ok: bool,
+        sdr_ok: bool,
+    ) -> (Result<bool, &'static str>, Vec<bool>, PoolState) {
+        let mut attempts = Vec::new();
+        let mut state = PoolState {
+            float_capture: want_float,
+            config: want_float.then_some(240),
+            retry_format_change: false,
+        };
+        let result = create_startup_frame_pool(
+            want_float,
+            |float| {
+                attempts.push(float);
+                if (float && float_ok) || (!float && sdr_ok) {
+                    Ok(float)
+                } else {
+                    Err(if float {
+                        "float refused"
+                    } else {
+                        "sdr refused"
+                    })
+                }
+            },
+            |_| {},
+        );
+        if let Ok((_, pool_is_float)) = result {
+            state.follow_startup_pool(want_float, pool_is_float);
+        }
+        (
+            result.map(|(_, pool_is_float)| pool_is_float),
+            attempts,
+            state,
+        )
+    }
+
+    #[test]
+    fn float_pool_success_keeps_float_state() {
+        let (result, attempts, state) = start(true, true, true);
+        assert_eq!(result, Ok(true));
+        assert_eq!(attempts, [true]);
+        assert_eq!(
+            state,
+            PoolState {
+                float_capture: true,
+                config: Some(240),
+                retry_format_change: false,
+            }
+        );
+    }
+
+    #[test]
+    fn float_pool_failure_retries_8_bit_and_state_follows() {
+        let (result, attempts, state) = start(true, false, true);
+        assert_eq!(result, Ok(false));
+        assert_eq!(attempts, [true, false]);
+        assert_eq!(
+            state,
+            PoolState {
+                float_capture: false,
+                config: None,
+                retry_format_change: false,
+            }
+        );
+    }
+
+    #[test]
+    fn both_pool_formats_failing_returns_the_8_bit_error() {
+        let (result, attempts, state) = start(true, false, false);
+        assert_eq!(result, Err("sdr refused"));
+        assert_eq!(attempts, [true, false]);
+        assert_eq!(
+            state,
+            PoolState {
+                float_capture: true,
+                config: Some(240),
+                retry_format_change: false,
+            }
+        );
+    }
+
+    #[test]
+    fn sdr_startup_creates_one_8_bit_pool() {
+        let (result, attempts, state) = start(false, true, true);
+        assert_eq!(result, Ok(false));
+        assert_eq!(attempts, [false]);
+        assert_eq!(
+            state,
+            PoolState {
+                float_capture: false,
+                config: None,
+                retry_format_change: false,
+            }
         );
     }
 }
