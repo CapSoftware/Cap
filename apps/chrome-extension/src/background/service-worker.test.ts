@@ -1859,6 +1859,75 @@ describe("upload progress broadcasts", () => {
 		expect(overlayHideSends).toHaveLength(2);
 	});
 
+	it("hides overlays on completion when the hide it waited for failed", async () => {
+		openTabs = [{ id: 1, url: "https://example.com/tab-1" }];
+		await sendRecordingBroadcast(liveStatus);
+		tabsApi.sendMessage.mockClear();
+		const failFirstWrite = deferred<() => void>();
+		sessionSet.mockImplementation((items: object, callback: () => void) => {
+			if (WEBCAM_PREVIEW_DISMISSED_KEY in items) {
+				sessionSet.mockImplementation((later: object, done: () => void) => {
+					Object.assign(stored, later);
+					done();
+				});
+				failFirstWrite.resolve(() => {
+					const runtime = chrome.runtime as { lastError?: { message: string } };
+					runtime.lastError = { message: "Storage error" };
+					callback();
+					delete runtime.lastError;
+				});
+				return;
+			}
+			callback();
+		});
+
+		const uploading = sendRecordingBroadcast(uploadingStatus(1));
+		const fail = await failFirstWrite.promise;
+		const completed = sendRecordingBroadcast({
+			phase: "completed",
+			videoId: "video" as VideoId,
+			shareUrl: "https://cap.so/s/done",
+		});
+		fail();
+		await Promise.all([uploading, completed]);
+
+		expect(tabsApi.sendMessage).toHaveBeenCalledWith(
+			1,
+			{ type: "overlay-hide" },
+			expect.any(Function),
+		);
+	});
+
+	it("turns off a camera preview that connects after the upload hide", async () => {
+		offscreenPresent = true;
+		const sent: (string | undefined)[] = [];
+		sendRuntimeMessage.mockImplementation((message, reply) => {
+			sent.push((message as { type?: string }).type);
+			reply({ ok: true, status: uploadingStatus(1) });
+		});
+		const request = (message: object) => {
+			const reply = deferred<ServiceWorkerResponse>();
+			onMessage(
+				{ target: "service-worker", ...message },
+				{ tab: { id: 1 } as chrome.tabs.Tab, url: "https://example.com" },
+				(response: ServiceWorkerResponse) => reply.resolve(response),
+			);
+			return reply.promise;
+		};
+		await sendRecordingBroadcast(liveStatus);
+		await sendRecordingBroadcast(uploadingStatus(1));
+
+		await request({ type: "register-overlay-token", token: "token" });
+		await expect(
+			request({ type: "connect-camera-preview", sessionId: "token:1" }),
+		).resolves.toMatchObject({ ok: true });
+		sent.length = 0;
+		await sendRecordingBroadcast(uploadingStatus(2));
+		await sendRecordingBroadcast(uploadingStatus(3));
+
+		expect(sent).toEqual(["disconnect-camera-previews"]);
+	});
+
 	it("hides a webcam preview that reopens while the first upload hide is still in flight", async () => {
 		const getContexts = chrome.runtime.getContexts as ReturnType<typeof vi.fn>;
 		getContexts.mockImplementation(

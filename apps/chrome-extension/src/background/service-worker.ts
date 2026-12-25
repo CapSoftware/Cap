@@ -948,7 +948,8 @@ const needsNonCaptureOverlayHide = () =>
 const ensureNonCaptureOverlaysHidden = async () => {
 	while (true) {
 		if (overlayHideInFlight) {
-			await overlayHideInFlight;
+			// A run that failed leaves the work to whoever waited for it.
+			await overlayHideInFlight.catch(() => undefined);
 			if (
 				!needsNonCaptureOverlayHide() ||
 				isRecordingPreviewStatus(recordingStatus)
@@ -962,17 +963,19 @@ const ensureNonCaptureOverlaysHidden = async () => {
 		const shouldBroadcastTabs =
 			!overlaysHiddenForNonCapture || hasActivePreviewTab();
 		const hideRun = (async () => {
+			// Marked first, so a preview that is allowed or connects while this
+			// runs clears its mark again.
+			cameraPreviewsDisconnected = true;
 			if (shouldBroadcastTabs) {
-				// Marked first, so a preview allowed while this runs clears it again.
 				overlaysHiddenForNonCapture = true;
 				try {
 					await saveWebcamPreviewDismissed(true);
-					const disconnected = await broadcastOverlayHide();
-					if (!isRecordingPreviewStatus(recordingStatus)) {
-						cameraPreviewsDisconnected = disconnected;
+					if (!(await broadcastOverlayHide())) {
+						cameraPreviewsDisconnected = false;
 					}
 				} catch (error) {
 					overlaysHiddenForNonCapture = false;
+					cameraPreviewsDisconnected = false;
 					throw error;
 				}
 				if (hasActivePreviewTab()) overlaysHiddenForNonCapture = false;
@@ -981,9 +984,7 @@ const ensureNonCaptureOverlaysHidden = async () => {
 			const disconnected = await disconnectAllCameraPreviews().catch(
 				() => false,
 			);
-			if (!isRecordingPreviewStatus(recordingStatus)) {
-				cameraPreviewsDisconnected = disconnected;
-			}
+			if (!disconnected) cameraPreviewsDisconnected = false;
 		})();
 		overlayHideInFlight = hideRun;
 		try {
@@ -2373,9 +2374,9 @@ const handleRequest = async (
 			settings: message.settings,
 			offer: message.offer,
 		});
-		return response.ok
-			? { ok: true, answer: response.answer }
-			: { ok: false, error: response.error };
+		if (!response.ok) return { ok: false, error: response.error };
+		cameraPreviewsDisconnected = false;
+		return { ok: true, answer: response.answer };
 	}
 
 	if (message.type === "disconnect-camera-preview") {
