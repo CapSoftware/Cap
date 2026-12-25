@@ -1418,6 +1418,14 @@ impl FrameSelection {
     }
 }
 
+fn export_pipeline_depth(backend: wgpu::Backend, software: bool) -> usize {
+    if software || backend == wgpu::Backend::Dx12 {
+        frame_pipeline::DEFAULT_MAX_IN_FLIGHT
+    } else {
+        frame_pipeline::EXPORT_MAX_IN_FLIGHT
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub async fn render_video_to_channel(
     constants: &RenderVideoConstants,
@@ -1512,7 +1520,11 @@ pub async fn render_video_to_channel(
 
     let mut frame_renderer = FrameRenderer::new(constants);
     frame_renderer.use_export_deadlines();
-    frame_renderer.set_pipeline_depth(frame_pipeline::EXPORT_MAX_IN_FLIGHT);
+    let pipeline_depth = export_pipeline_depth(
+        constants._adapter.get_info().backend,
+        constants.is_software_adapter,
+    );
+    frame_renderer.set_pipeline_depth(pipeline_depth);
     if owned_frames {
         frame_renderer.deliver_owned_frames();
     }
@@ -1542,7 +1554,7 @@ pub async fn render_video_to_channel(
     const MAX_CONSECUTIVE_FAILURES: u32 = 200;
 
     let mut prefetched_decode: Option<PrefetchedDecode> = None;
-    let mut in_flight = InFlightFrame::new(frame_pipeline::EXPORT_MAX_IN_FLIGHT);
+    let mut in_flight = InFlightFrame::new(pipeline_depth);
 
     loop {
         let Some(current_frame_number) = next_frame else {
@@ -2128,7 +2140,10 @@ pub async fn render_video_to_channel_nv12(
     let pipeline_depth = if stop_after_frames_sent.is_some_and(|m| m <= 1) {
         frame_pipeline::DEFAULT_MAX_IN_FLIGHT
     } else {
-        frame_pipeline::EXPORT_MAX_IN_FLIGHT
+        export_pipeline_depth(
+            constants._adapter.get_info().backend,
+            constants.is_software_adapter,
+        )
     };
 
     let renderer_setup_start = Instant::now();
@@ -8635,14 +8650,7 @@ mod export_order_tests {
         AsyncVideoDecoderHandle::for_test(sender, SIZE, SIZE)
     }
 
-    /// Exports `FRAMES` frames and returns the encoder-side frame order.
-    async fn export(
-        constants: &RenderVideoConstants,
-        screen: AsyncVideoDecoderHandle,
-        rgba: bool,
-        selection: FrameSelection,
-        video_frames: u32,
-    ) -> (Result<(), RenderingError>, Vec<u32>) {
+    fn test_project(video_frames: u32) -> ProjectConfiguration {
         let mut project = ProjectConfiguration {
             timeline: Some(
                 serde_json::from_value(serde_json::json!({
@@ -8670,7 +8678,11 @@ mod export_order_tests {
                     ..Default::default()
                 });
         }
-        let segments = vec![RenderSegment {
+        project
+    }
+
+    fn test_segments(screen: AsyncVideoDecoderHandle) -> Vec<RenderSegment> {
+        vec![RenderSegment {
             cursor: Arc::new(CursorEvents {
                 clicks: vec![],
                 moves: vec![],
@@ -8686,7 +8698,19 @@ mod export_order_tests {
                 transition_readers: None,
             },
             render_display: true,
-        }];
+        }]
+    }
+
+    /// Exports `FRAMES` frames and returns the encoder-side frame order.
+    async fn export(
+        constants: &RenderVideoConstants,
+        screen: AsyncVideoDecoderHandle,
+        rgba: bool,
+        selection: FrameSelection,
+        video_frames: u32,
+    ) -> (Result<(), RenderingError>, Vec<u32>) {
+        let project = test_project(video_frames);
+        let segments = test_segments(screen);
         let recordings = ProjectRecordingsMeta { segments: vec![] };
         if rgba {
             let (sender, mut receiver) = mpsc::channel(8);
@@ -8987,6 +9011,16 @@ mod export_order_tests {
     }
 
     #[test]
+    fn export_limits_dx12_and_software_to_one_frame() {
+        use wgpu::Backend;
+        assert_eq!(export_pipeline_depth(Backend::Dx12, false), 1);
+        for backend in [Backend::Vulkan, Backend::Metal, Backend::Gl] {
+            assert_eq!(export_pipeline_depth(backend, true), 1);
+            assert_eq!(export_pipeline_depth(backend, false), 2);
+        }
+    }
+
+    #[test]
     fn in_flight_frame_preserves_readback_allocation_failure() {
         let mut in_flight = InFlightFrame::default();
         in_flight.rendered(5, None).unwrap();
@@ -9139,22 +9173,7 @@ mod export_order_tests {
                             ),
                             ..Default::default()
                         };
-                        let make_segments = || {
-                            vec![RenderSegment {
-                                cursor: Arc::new(CursorEvents::default()),
-                                hover_changes: Arc::default(),
-                                keyboard: Arc::default(),
-                                decoders: RecordingSegmentDecoders {
-                                    screen: scripted_decoder(None, None),
-                                    display_placeholder: false,
-                                    camera: None,
-                                    source_video: None,
-                                    segment_offset: 0.0,
-                                    transition_readers: None,
-                                },
-                                render_display: true,
-                            }]
-                        };
+                        let make_segments = || test_segments(scripted_decoder(None, None));
                         let recordings = ProjectRecordingsMeta { segments: vec![] };
 
                         let (sender, mut receiver) = mpsc::channel(8);
