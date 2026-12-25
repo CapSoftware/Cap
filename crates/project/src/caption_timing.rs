@@ -433,6 +433,8 @@ fn map_captions_to_edited_timeline(
 
                 let mut mapped_words = Vec::new();
                 let mut has_timed_word = false;
+                let mut last_timed_end = None;
+                let mut last_word_is_point = false;
                 for word in &caption.words {
                     let Some((start, end)) = map_word_within_mapping(
                         f64::from(word.start),
@@ -441,9 +443,13 @@ fn map_captions_to_edited_timeline(
                     ) else {
                         continue;
                     };
-                    has_timed_word |= word.start != word.end;
+                    last_word_is_point = word.start == word.end;
+                    has_timed_word |= !last_word_is_point;
                     let (start, end) = hold_adjusted(start, end);
                     let end = end.max(start);
+                    if !last_word_is_point {
+                        last_timed_end = Some(end);
+                    }
                     mapped_words.push(CaptionWord {
                         text: word.text.clone(),
                         start: start as f32,
@@ -459,9 +465,13 @@ fn map_captions_to_edited_timeline(
                 let start = mapped_words
                     .first()
                     .map_or(f64::from(caption.start), |word| f64::from(word.start));
-                let end = mapped_words
+                let mut end = mapped_words
                     .last()
                     .map_or(f64::from(caption.end), |word| f64::from(word.end));
+                if last_word_is_point && let Some(timed_end) = last_timed_end {
+                    // A zero-length last word can sit inside the word before it.
+                    end = end.max(timed_end);
+                }
                 result.push(MappedCaption {
                     id: String::new(),
                     start,
@@ -1063,6 +1073,25 @@ mod tests {
         let track = derive_caption_track_segments(&captions, &timeline, &[10.0]);
 
         assert!(track.is_empty());
+    }
+
+    #[test]
+    fn zero_length_last_word_before_the_previous_word_ends_keeps_the_caption_open() {
+        let timeline = project(true, 0.0, 0.5).timeline.unwrap();
+        let captions = [caption_of(
+            "early",
+            vec![timed_word("hello", 1.0, 3.0), timed_word("there", 2.0, 2.0)],
+        )];
+
+        let track = derive_caption_track_segments(&captions, &timeline, &[10.0]);
+
+        assert_eq!(track.len(), 1);
+        assert_eq!(track[0].text, "hello there");
+        assert_eq!((track[0].start, track[0].end), (1.0, 3.0));
+        assert_eq!(
+            projected_words(&track[0]),
+            [("hello", 1.0, 3.0), ("there", 2.0, 2.0)]
+        );
     }
 
     #[test]
