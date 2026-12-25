@@ -29,10 +29,10 @@ const principal: Agent.AgentPrincipal["Type"] = {
 	expiresAt: null,
 };
 
-const replyTo = async (parent: {
-	id: string;
-	parentCommentId: string | null;
-}) => {
+const replyTo = async (
+	parentId: string,
+	parentOf: Record<string, string | null>,
+) => {
 	let idempotencyRow: unknown[] = [];
 	const savedCommentParams: unknown[][] = [];
 	const tx = drizzle(async (statement, params) => {
@@ -56,11 +56,11 @@ const replyTo = async (parent: {
 			return { rows: [idempotencyRow] };
 		}
 		if (statement.includes("from `comments`")) {
+			const id = Object.keys(parentOf).find((known) => params.includes(known));
+			if (!id) return { rows: [] };
 			return {
 				rows: [
-					statement.includes("`parentCommentId`")
-						? [parent.id, parent.parentCommentId]
-						: [parent.id],
+					statement.includes("`parentCommentId`") ? [id, parentOf[id]] : [id],
 				],
 			};
 		}
@@ -80,7 +80,7 @@ const replyTo = async (parent: {
 			type: "text",
 			content: "Third message in the thread",
 			timestampMs: null,
-			parentCommentId: Comment.CommentId.make(parent.id),
+			parentCommentId: Comment.CommentId.make(parentId),
 			idempotencyKey: "reply-key-1",
 			requestId: "request",
 			durationMs: null,
@@ -99,25 +99,32 @@ beforeEach(() => {
 });
 
 describe("agent replies", () => {
-	it("joins the top-level comment's thread when replying to a reply", async () => {
-		const { response, savedCommentParams } = await replyTo({
-			id: "reply",
-			parentCommentId: "root",
-		});
+	it.each([
+		["a reply", "reply"],
+		["a reply that was already nested too deep", "deepest"],
+	])(
+		"joins the top-level comment's thread when replying to %s",
+		async (_, id) => {
+			const { response, savedCommentParams } = await replyTo(id, {
+				root: null,
+				reply: "root",
+				nested: "reply",
+				deepest: "nested",
+			});
 
-		expect(response.parentCommentId).toBe("root");
-		expect(savedCommentParams).toEqual([expect.arrayContaining(["root"])]);
-		expect(createNotification).toHaveBeenCalledWith(
-			expect.objectContaining({ type: "reply", parentCommentId: "root" }),
-		);
-	});
+			expect(response.parentCommentId).toBe("root");
+			expect(savedCommentParams).toEqual([expect.arrayContaining(["root"])]);
+			expect(createNotification).toHaveBeenCalledWith(
+				expect.objectContaining({ type: "reply", parentCommentId: "root" }),
+			);
+		},
+	);
 
 	it.each([null, ""])(
 		"replies directly to a top-level comment with parent %j",
 		async (parentCommentId) => {
-			const { response, savedCommentParams } = await replyTo({
-				id: "root",
-				parentCommentId,
+			const { response, savedCommentParams } = await replyTo("root", {
+				root: parentCommentId,
 			});
 
 			expect(response.parentCommentId).toBe("root");
