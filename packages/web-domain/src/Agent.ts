@@ -310,20 +310,6 @@ export const AgentTranscriptContent = Schema.extend(
 	}),
 );
 
-export const AgentComment = Schema.Struct({
-	id: CommentId,
-	videoId: VideoId,
-	content: Schema.String,
-	timestampMs: Schema.NullOr(Schema.Number),
-	parentCommentId: Schema.NullOr(CommentId),
-	createdAt: Schema.String,
-	updatedAt: Schema.String,
-	author: Schema.Struct({
-		id: UserId,
-		name: Schema.NullOr(Schema.String),
-	}),
-});
-
 export const AgentReaction = Schema.Struct({
 	id: CommentId,
 	videoId: VideoId,
@@ -345,6 +331,7 @@ export const AgentCapCommentEntry = Schema.Struct({
 	durationMs: Schema.NullOr(Schema.Number),
 	parentCommentId: Schema.NullOr(CommentId),
 	url: Schema.String,
+	mediaUrl: Schema.NullOr(Schema.String),
 	createdAt: Schema.String,
 	updatedAt: Schema.String,
 	author: Schema.Struct({
@@ -380,7 +367,7 @@ export const AgentCapContext = Schema.Struct({
 	transcript: AgentTranscriptContent,
 	comments: Schema.extend(
 		AgentContent,
-		Schema.Struct({ value: Schema.NullOr(Schema.Array(AgentComment)) }),
+		Schema.Struct({ value: Schema.NullOr(Schema.Array(AgentCapCommentEntry)) }),
 	),
 	reactions: Schema.extend(
 		AgentContent,

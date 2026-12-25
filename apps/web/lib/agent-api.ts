@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import type { VideoMetadata } from "@cap/database/types";
 import type { Agent, Comment, User, Video } from "@cap/web-domain";
+import { commentMediaUrl } from "@/lib/comment-media";
 
 export type AgentCursor = {
 	updatedAt: string;
@@ -469,6 +470,7 @@ export type AgentFeedbackRow = {
 	type: "emoji" | "text" | "video" | "audio";
 	content: string;
 	timestamp: number | null;
+	mediaKey: string | null;
 	mediaDuration: number | null;
 	parentCommentId: Comment.CommentId | null;
 	createdAt: Date;
@@ -529,6 +531,9 @@ export const agentCapComments = ({
 				item.id,
 				parentCommentId !== null,
 			),
+			mediaUrl: item.mediaKey
+				? `${webUrl}${commentMediaUrl(item.videoId, item.mediaKey)}`
+				: null,
 			createdAt: item.createdAt.toISOString(),
 			updatedAt: item.updatedAt.toISOString(),
 			author: {
