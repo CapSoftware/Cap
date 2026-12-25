@@ -297,10 +297,10 @@ impl Search<'_> {
         let worst = self.cur.profiles[i]
             .iter()
             .zip(&self.prev.profiles[j])
-            .map(|(a, b)| a.abs_diff(*b) as u32)
+            .map(|(a, b)| a.abs_diff(*b))
             .max()
             .unwrap_or(0);
-        worst <= LINE_TOLERANCE
+        u32::from(worst) <= LINE_TOLERANCE
     }
 
     fn line_share(&self, shift: i32) -> f32 {
