@@ -2623,3 +2623,62 @@ fn persist_camera_picture(path: Option<std::path::PathBuf>, cx: &mut Context<Fee
         })
         .detach();
 }
+
+#[cfg(test)]
+mod meter_peak {
+    use super::*;
+    use std::hint::black_box;
+    use std::time::Instant;
+
+    #[test]
+    fn peak_ignores_nan_and_partial_frames() {
+        for values in [
+            [f32::NAN, -0.5, 0.25],
+            [f32::NAN; 3],
+            [f32::NEG_INFINITY, 0., 0.],
+        ] {
+            let mut data: Vec<_> = values.into_iter().flat_map(f32::to_ne_bytes).collect();
+            data.push(255);
+            let peak = values
+                .into_iter()
+                .map(|v| f64::from(v).abs())
+                .fold(0., f64::max);
+            assert_eq!(
+                sample_bytes_db_fs(&data, cpal::SampleFormat::F32),
+                (20.0 * peak.log10()).clamp(-96., 0.)
+            );
+        }
+        for value in [i16::MIN, -32767, 0, 77, 16384] {
+            let [a, b] = value.to_ne_bytes();
+            let expected = (20. * (f64::from(value).abs() / 32767.).log10()).clamp(-96., 0.);
+            assert_eq!(
+                sample_bytes_db_fs(&[0, 0, a, b, 255], cpal::SampleFormat::I16),
+                expected
+            );
+        }
+    }
+
+    #[test]
+    #[ignore = "release benchmark"]
+    fn benchmark_meter_peak() {
+        let floats: Vec<_> = (0..960)
+            .flat_map(|i| ((i as f32 * 0.01).sin() * 0.7).to_ne_bytes())
+            .collect();
+        let ints: Vec<_> = (0..960i16).flat_map(|i| (i * 25).to_ne_bytes()).collect();
+        for (format, data) in [
+            (cpal::SampleFormat::F32, floats),
+            (cpal::SampleFormat::I16, ints),
+        ] {
+            let mut timings = [std::time::Duration::ZERO; 15];
+            for elapsed in &mut timings {
+                let start = Instant::now();
+                for _ in 0..2000 {
+                    black_box(sample_bytes_db_fs(black_box(&data), black_box(format)));
+                }
+                *elapsed = start.elapsed();
+            }
+            timings.sort_unstable();
+            eprintln!("{:?}", timings[7] / 2000);
+        }
+    }
+}
