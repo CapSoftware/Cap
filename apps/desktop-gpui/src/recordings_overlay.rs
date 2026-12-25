@@ -277,6 +277,20 @@ fn existing_model(cx: &App) -> Option<Entity<Overlay>> {
         .map(|global| global.0.clone())
 }
 
+pub(crate) fn screenshots(cx: &App) -> Vec<PathBuf> {
+    existing_model(cx)
+        .map(|model| {
+            model
+                .read(cx)
+                .entries
+                .iter()
+                .filter(|entry| entry.kind == MediaKind::Screenshot)
+                .map(|entry| entry.path.clone())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 /// A screenshot brought back from capture history.
 pub fn show_screenshot(png: PathBuf, cx: &mut App) {
     let model = model(cx);

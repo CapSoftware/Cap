@@ -887,6 +887,10 @@ impl Feeds {
         cx.global::<FeedsGlobal>().0.clone()
     }
 
+    pub fn try_global(cx: &App) -> Option<Entity<Self>> {
+        cx.try_global::<FeedsGlobal>().map(|g| g.0.clone())
+    }
+
     /// The live actors, for a recording to lock. `None` when nothing is
     /// selected (or the actor died -- `recording::start` falls back to a
     /// per-recording feed in that case).

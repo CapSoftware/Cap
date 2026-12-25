@@ -2478,51 +2478,89 @@ video.get("/process/:jobId/status", async (c) => {
 	}
 
 	if (accept?.includes("text/event-stream")) {
+		const signal = c.req.raw.signal;
+		let interval: ReturnType<typeof setInterval> | null = null;
+		let closed = false;
+		let onAbort: (() => void) | null = null;
+
+		const cleanup = (controller?: ReadableStreamDefaultController) => {
+			if (closed) return;
+			closed = true;
+			if (interval !== null) {
+				clearInterval(interval);
+				interval = null;
+			}
+			if (onAbort) {
+				signal.removeEventListener("abort", onAbort);
+				onAbort = null;
+			}
+			if (controller) {
+				try {
+					controller.close();
+				} catch {}
+			}
+		};
+
 		const stream = new ReadableStream({
 			start(controller) {
 				const encoder = new TextEncoder();
 
 				const sendUpdate = () => {
+					if (closed) return false;
 					const currentJob = getJob(jobId);
 					if (!currentJob) {
-						controller.enqueue(
-							encoder.encode(
-								`data: ${JSON.stringify({ error: "Job not found" })}\n\n`,
-							),
-						);
-						controller.close();
+						try {
+							controller.enqueue(
+								encoder.encode(
+									`data: ${JSON.stringify({ error: "Job not found" })}\n\n`,
+								),
+							);
+						} catch {
+							cleanup();
+							return false;
+						}
+						cleanup(controller);
 						return false;
 					}
 
 					const progress = progressFor(currentJob);
-					controller.enqueue(
-						encoder.encode(`data: ${JSON.stringify(progress)}\n\n`),
-					);
+					try {
+						controller.enqueue(
+							encoder.encode(`data: ${JSON.stringify(progress)}\n\n`),
+						);
+					} catch {
+						cleanup();
+						return false;
+					}
 
 					if (
 						currentJob.phase === "complete" ||
 						currentJob.phase === "error" ||
 						currentJob.phase === "cancelled"
 					) {
-						controller.close();
+						cleanup(controller);
 						return false;
 					}
 
 					return true;
 				};
 
-				sendUpdate();
+				if (signal.aborted) {
+					cleanup(controller);
+					return;
+				}
 
-				const interval = setInterval(() => {
-					if (!sendUpdate()) {
-						clearInterval(interval);
-					}
+				if (!sendUpdate()) return;
+
+				onAbort = () => cleanup(controller);
+				signal.addEventListener("abort", onAbort, { once: true });
+
+				interval = setInterval(() => {
+					sendUpdate();
 				}, 1000);
-
-				c.req.raw.signal.addEventListener("abort", () => {
-					clearInterval(interval);
-					controller.close();
-				});
+			},
+			cancel() {
+				cleanup();
 			},
 		});
 

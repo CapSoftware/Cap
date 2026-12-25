@@ -28,16 +28,6 @@
 	transition: opacity 0.15s ease;
 }
 
-.dot {
-	transition:
-		cx 0.12s ease,
-		cy 0.12s ease;
-}
-
-.guide {
-	transition: transform 0.08s linear;
-}
-
 @keyframes draw {
 	to {
 		stroke-dashoffset: 0;

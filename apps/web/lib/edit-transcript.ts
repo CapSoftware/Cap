@@ -274,6 +274,19 @@ export function parseEditTranscript(value: string): EditTranscript | null {
 	};
 }
 
+function findWordRangeIndex(
+	ranges: readonly VideoEditRange[],
+	midpoint: number,
+	index: number,
+) {
+	// Overlapping words are ordered by start time, so their midpoints can go backwards.
+	while (index > 0 && (ranges[index - 1]?.end ?? 0) >= midpoint) index--;
+	while (index < ranges.length && (ranges[index]?.end ?? 0) < midpoint) {
+		index++;
+	}
+	return index;
+}
+
 /**
  * Projects a transcript stored in the ORIGINAL media timeline onto the output
  * timeline produced by `editSpec`. Words whose midpoint falls inside a cut are
@@ -301,19 +314,9 @@ export function remapEditTranscriptThroughSpec(
 
 	for (const word of transcript.words) {
 		const midpointSeconds = (word.startMs + word.endMs) / 2000;
-		while (
-			rangeIndex < keepRanges.length &&
-			(keepRanges[rangeIndex]?.end ?? 0) < midpointSeconds
-		) {
-			rangeIndex++;
-		}
-
+		rangeIndex = findWordRangeIndex(keepRanges, midpointSeconds, rangeIndex);
 		const range = keepRanges[rangeIndex];
-		if (
-			!range ||
-			midpointSeconds < range.start ||
-			midpointSeconds > range.end
-		) {
+		if (!range || !(midpointSeconds >= range.start)) {
 			continue;
 		}
 
@@ -535,10 +538,6 @@ function getCutPadding(gapMs: number) {
 	return Math.max(0, Math.min(MAX_CUT_PADDING_MS, Math.floor(gapMs / 2)));
 }
 
-function overlaps(startMs: number, endMs: number, word: EditTranscriptWord) {
-	return word.startMs < endMs && word.endMs > startMs;
-}
-
 export function planTranscriptCut(
 	words: readonly EditTranscriptWord[],
 	firstIndex: number,
@@ -557,30 +556,37 @@ export function planTranscriptCut(
 	const lastWord = words[selection.endIndex];
 	if (!firstWord || !lastWord) return null;
 
-	const hasOutsideOverlap = words.some(
-		(word, index) =>
-			(index < selection.startIndex || index > selection.endIndex) &&
-			overlaps(firstWord.startMs, lastWord.endMs, word),
-	);
-	if (hasOutsideOverlap) {
+	let previousMaxEnd = 0;
+	let selectionEnd = lastWord.endMs;
+	for (let index = 0; index < selection.endIndex; index++) {
+		const word = words[index];
+		if (!word) continue;
+		if (index < selection.startIndex) {
+			previousMaxEnd = Math.max(previousMaxEnd, word.endMs);
+		} else {
+			selectionEnd = Math.max(selectionEnd, word.endMs);
+		}
+	}
+
+	const nextWord = words[selection.endIndex + 1];
+	if (
+		previousMaxEnd > firstWord.startMs ||
+		(nextWord && nextWord.startMs < selectionEnd)
+	) {
 		return {
 			startMs: firstWord.startMs,
-			endMs: lastWord.endMs,
+			endMs: selectionEnd,
 			safe: false,
 			reason: "overlapping-speech",
 		};
 	}
 
-	const previousWord = words[selection.startIndex - 1];
-	const nextWord = words[selection.endIndex + 1];
-	const startPadding = getCutPadding(
-		firstWord.startMs - (previousWord?.endMs ?? 0),
-	);
+	const startPadding = getCutPadding(firstWord.startMs - previousMaxEnd);
 	const endPadding = getCutPadding(
-		(nextWord?.startMs ?? durationMs) - lastWord.endMs,
+		(nextWord?.startMs ?? durationMs) - selectionEnd,
 	);
 	const startMs = Math.max(0, firstWord.startMs - startPadding);
-	const endMs = Math.min(durationMs, lastWord.endMs + endPadding);
+	const endMs = Math.min(durationMs, selectionEnd + endPadding);
 	const leavesPlayableOutput =
 		startMs >= MIN_PLAYABLE_DURATION_MS ||
 		durationMs - endMs >= MIN_PLAYABLE_DURATION_MS;
@@ -596,6 +602,7 @@ export function planTranscriptCut(
 export function planFillerCuts(
 	words: readonly EditTranscriptWord[],
 	durationMs: number,
+	deletedWordIds?: ReadonlySet<string>,
 ): FillerCutPlan {
 	const ranges: TranscriptCutPlan[] = [];
 	let skippedCount = 0;
@@ -605,7 +612,7 @@ export function planFillerCuts(
 		const word = words[index];
 		if (!word) continue;
 
-		if (isFillerWord(word.text)) {
+		if (!deletedWordIds?.has(word.id) && isFillerWord(word.text)) {
 			const nextWord = words[index + 1];
 			const overlappingSpeech =
 				previousMaxEnd > word.startMs ||
@@ -668,19 +675,9 @@ export function getDeletedTranscriptWordIds(
 
 	for (const word of words) {
 		const midpointSeconds = (word.startMs + word.endMs) / 2000;
-		while (
-			rangeIndex < keepRanges.length &&
-			(keepRanges[rangeIndex]?.end ?? 0) < midpointSeconds
-		) {
-			rangeIndex++;
-		}
-
+		rangeIndex = findWordRangeIndex(keepRanges, midpointSeconds, rangeIndex);
 		const range = keepRanges[rangeIndex];
-		if (
-			!range ||
-			midpointSeconds < range.start ||
-			midpointSeconds > range.end
-		) {
+		if (!range || !(midpointSeconds >= range.start)) {
 			deletedIds.add(word.id);
 		}
 	}
