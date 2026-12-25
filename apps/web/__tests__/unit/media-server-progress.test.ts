@@ -1022,8 +1022,8 @@ describe("Loom importer completions", () => {
 		["error", true],
 		["cancelled", true],
 	])(
-		"after a Loom attempt has ended, a late %s counts: %s",
-		async (phase, counts) => {
+		"after a Loom attempt has ended, a late %s changes nothing and wakes the import: %s",
+		async (phase, wakes) => {
 			const database = loomVideo();
 			database.video.metadata = {
 				loomImportRun: {
@@ -1044,8 +1044,8 @@ describe("Loom importer completions", () => {
 				`?retryable=true&signal=loom-import:${videoId}:run-1:0`,
 			);
 			expect(response.status).toBe(200);
-			expect(database.mutations.length > 0).toBe(counts);
-			expect(mocks.signal).toHaveBeenCalledTimes(counts ? 1 : 0);
+			expect(database.mutations).toEqual([]);
+			expect(mocks.signal).toHaveBeenCalledTimes(wakes ? 1 : 0);
 			expect(mocks.transcribe).not.toHaveBeenCalled();
 		},
 	);

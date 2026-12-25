@@ -193,6 +193,10 @@ export async function POST(request: NextRequest) {
 					.for("update");
 				if (!isCurrentLoomProgress(video?.metadata, signalToken, payload))
 					return false;
+				const dispatch = video?.metadata?.loomImportRun?.mediaDispatch;
+				// A repeated failure only wakes the import again.
+				if (dispatch && dispatch.endedAttemptId === dispatch.attemptId)
+					return true;
 				await write(tx);
 				return true;
 			});
