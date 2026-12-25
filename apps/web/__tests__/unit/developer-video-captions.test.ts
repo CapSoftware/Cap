@@ -257,6 +257,36 @@ beforeEach(() => {
 });
 
 describe("creating a transcript from a stored video", () => {
+	it("transcribes a test video twice with a test key, then refuses, and hides it from live keys", async () => {
+		seedVideo({ test: true });
+
+		const first = await createTranscriptFromVideo("app-1", {
+			videoId: "video-1",
+			test: true,
+		});
+		const second = await createTranscriptFromVideo("app-1", {
+			videoId: "video-1",
+			test: true,
+		});
+		const third = await createTranscriptFromVideo("app-1", {
+			videoId: "video-1",
+			test: true,
+		});
+		const live = await createTranscriptFromVideo("app-1", {
+			videoId: "video-1",
+		});
+
+		expect(first.ok && second.ok).toBe(true);
+		expect(third).toMatchObject({
+			ok: false,
+			status: 429,
+			code: "test_transcript_limit",
+		});
+		expect(live).toMatchObject({ ok: false, status: 404 });
+		expect(transcripts()).toHaveLength(2);
+		expect(transcripts().every((row) => row.test === true)).toBe(true);
+	});
+
 	it("queues a transcript that reads the video's stored MP4 and starts it once", async () => {
 		seedVideo();
 

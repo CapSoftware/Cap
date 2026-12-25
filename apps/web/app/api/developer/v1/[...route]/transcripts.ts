@@ -1,3 +1,4 @@
+import type { DeveloperKeyMode } from "@cap/database/types";
 import { type Context, Hono } from "hono";
 import { z } from "zod";
 import { apiErrorBody } from "@/lib/api-errors";
@@ -13,6 +14,7 @@ import {
 	isTranscriptIdempotencyKey,
 	listTranscripts,
 	startTranscriptUpload,
+	TRANSCRIPT_NOT_FOUND,
 	type TranscriptFailure,
 } from "@/lib/developer-transcript-store";
 import {
@@ -22,6 +24,7 @@ import {
 	TRANSCRIPT_STATUSES,
 	transcriptUploadExpiry,
 } from "@/lib/developer-transcripts";
+import { TEST_TRANSCRIPT_SOURCE_MESSAGE } from "@/lib/infra-test-mode";
 import { developerZValidator } from "@/utils/zod-validator";
 import { withDeveloperSecretAuth } from "../../../utils";
 
@@ -29,14 +32,28 @@ export const app = new Hono<{
 	Variables: {
 		developerAppId: string;
 		developerKeyType: "secret";
+		developerKeyMode: DeveloperKeyMode;
 	};
 }>().use(withDeveloperSecretAuth);
+
+const testKeyRefusal = (c: Context) =>
+	c.json(
+		apiErrorBody(
+			"test_key_not_allowed",
+			"Test keys can only transcribe test videos",
+			TEST_TRANSCRIPT_SOURCE_MESSAGE,
+		),
+		403,
+	);
+
+const isTestKey = (c: { get(key: "developerKeyMode"): DeveloperKeyMode }) =>
+	c.get("developerKeyMode") === "test";
 
 const failureBody = (failure: TranscriptFailure) =>
 	apiErrorBody(failure.code, failure.message, failure.hint);
 
 const refuse = (c: Context, failure: TranscriptFailure) => {
-	if (failure.status === 429) {
+	if (failure.status === 429 && failure.code !== "test_transcript_limit") {
 		c.header("Retry-After", String(TRANSCRIPT_BUSY_RETRY_SECONDS));
 	}
 	return c.json(failureBody(failure), failure.status);
@@ -79,12 +96,14 @@ app.post(
 
 		const { url, videoId, ...options } = c.req.valid("json");
 		const appId = c.get("developerAppId");
+		if (isTestKey(c) && videoId === undefined) return testKeyRefusal(c);
 		const result =
 			videoId !== undefined
 				? await createTranscriptFromVideo(appId, {
 						...options,
 						videoId,
 						idempotencyKey: idempotency.key,
+						test: isTestKey(c),
 					})
 				: await createTranscriptFromUrl(appId, {
 						...options,
@@ -107,6 +126,7 @@ app.post(
 		}),
 	),
 	async (c) => {
+		if (isTestKey(c)) return testKeyRefusal(c);
 		const idempotency = readIdempotencyKey(c.req.header("idempotency-key"));
 		if (!idempotency.ok) return c.json(invalidIdempotencyKey(), 400);
 
@@ -128,6 +148,12 @@ app.post(
 );
 
 app.post("/:id/start", async (c) => {
+	if (isTestKey(c)) return testKeyRefusal(c);
+	const existing = await getTranscript(
+		c.get("developerAppId"),
+		c.req.param("id"),
+	);
+	if (existing?.test === true) return refuse(c, TRANSCRIPT_NOT_FOUND);
 	const result = await startTranscriptUpload(
 		c.get("developerAppId"),
 		c.req.param("id"),
@@ -173,6 +199,7 @@ app.get("/", async (c) => {
 			offset,
 			userId: userId ?? null,
 			status: status ?? null,
+			test: isTestKey(c),
 		},
 	);
 
@@ -203,10 +230,9 @@ app.get("/:id", async (c) => {
 		);
 	}
 
-	const transcript = await getTranscript(
-		c.get("developerAppId"),
-		c.req.param("id"),
-	);
+	const found = await getTranscript(c.get("developerAppId"), c.req.param("id"));
+	const transcript =
+		found && (found.test === true) === isTestKey(c) ? found : null;
 	if (!transcript) {
 		return c.json(
 			apiErrorBody(
@@ -245,6 +271,13 @@ app.get("/:id", async (c) => {
 });
 
 app.delete("/:id", async (c) => {
+	const existing = await getTranscript(
+		c.get("developerAppId"),
+		c.req.param("id"),
+	);
+	if (existing && (existing.test === true) !== isTestKey(c)) {
+		return refuse(c, TRANSCRIPT_NOT_FOUND);
+	}
 	const result = await deleteTranscript(
 		c.get("developerAppId"),
 		c.req.param("id"),

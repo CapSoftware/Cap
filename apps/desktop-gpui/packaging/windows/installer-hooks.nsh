@@ -56,6 +56,24 @@ SetCompressorDictSize 128
 ; Cap 0.6.0 ran its GPUI app as cap-gpui.exe next to Cap.exe. The template
 ; only closes Cap.exe before copying files, so a running cap-gpui.exe would keep
 ; the shared FFmpeg DLLs locked and stop the update with a file-in-use error.
+; Cap lists itself under "Open with" for images when it runs (Cap.Image in
+; HKCU). Removed only while it still points at this install's Cap.exe, so a
+; second install elsewhere keeps its own.
+!macro RemoveCapImageOpenWith
+  Push $0
+  ReadRegStr $0 HKCU "Software\Classes\Cap.Image\shell\open\command" ""
+  ${If} $0 == `"$INSTDIR\Cap.exe" "%1"`
+    DeleteRegKey HKCU "Software\Classes\Cap.Image"
+    DeleteRegValue HKCU "Software\Classes\.png\OpenWithProgids" "Cap.Image"
+    DeleteRegValue HKCU "Software\Classes\.jpg\OpenWithProgids" "Cap.Image"
+    DeleteRegValue HKCU "Software\Classes\.jpeg\OpenWithProgids" "Cap.Image"
+    DeleteRegValue HKCU "Software\Classes\.webp\OpenWithProgids" "Cap.Image"
+    DeleteRegValue HKCU "Software\Classes\.tif\OpenWithProgids" "Cap.Image"
+    DeleteRegValue HKCU "Software\Classes\.tiff\OpenWithProgids" "Cap.Image"
+  ${EndIf}
+  Pop $0
+!macroend
+
 !macro NSIS_HOOK_PREINSTALL
   !insertmacro CheckIfAppIsRunning "cap-gpui.exe" "${PRODUCTNAME}"
   !insertmacro EndCapMcpServers
@@ -71,4 +89,5 @@ SetCompressorDictSize 128
 !macro NSIS_HOOK_PREUNINSTALL
   !insertmacro EndCapMcpServers
   !insertmacro WaitForCapCommandLineTools "Cap was not uninstalled because its command line tool is still running."
+  !insertmacro RemoveCapImageOpenWith
 !macroend

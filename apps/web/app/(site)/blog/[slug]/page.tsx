@@ -12,6 +12,7 @@ import { ReadyToGetStarted } from "@/components/ReadyToGetStarted";
 import { parseAuthors } from "@/utils/authors";
 import { getBlogPosts } from "@/utils/blog";
 import { blogPostMetadata } from "@/utils/blog-post-metadata";
+import { createBlogPostingSchema } from "@/utils/blog-post-schema";
 import {
 	getInteractiveBlogContent,
 	isInteractiveBlogPost,
@@ -40,9 +41,20 @@ export default async function PostPage(props: PostProps) {
 		notFound();
 	}
 
+	const blogPostingJsonLd = (
+		<script type="application/ld+json">
+			{JSON.stringify(createBlogPostingSchema(post)).replace(/</g, "\\u003c")}
+		</script>
+	);
+
 	if (isInteractiveBlogPost(params.slug)) {
 		const interactiveContent = getInteractiveBlogContent(params.slug);
-		return <BlogTemplate content={interactiveContent} />;
+		return (
+			<>
+				{blogPostingJsonLd}
+				<BlogTemplate content={interactiveContent} />
+			</>
+		);
 	}
 
 	const readingTime = calculateReadingTime(post.content);
@@ -56,6 +68,7 @@ export default async function PostPage(props: PostProps) {
 
 	return (
 		<>
+			{blogPostingJsonLd}
 			<article className="px-5 py-24 mx-auto md:py-40 prose">
 				{post.metadata.image && !feature && (
 					<div className="relative mb-6 h-[200px] sm:h-[280px] md:h-[345px] w-full rounded-lg overflow-hidden">
