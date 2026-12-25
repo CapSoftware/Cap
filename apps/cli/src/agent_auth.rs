@@ -493,19 +493,23 @@ mod tests {
             let address = listener.local_addr().unwrap();
             let mut client = tokio::net::TcpStream::connect(address).await.unwrap();
             client.write_all(request).await.unwrap();
-            let result = tokio::time::timeout(
-                Duration::from_secs(1),
-                wait_for_callback(listener, "expected_state", Duration::from_millis(50)),
-            )
+            tokio::time::timeout(Duration::from_secs(1), async {
+                let result =
+                    wait_for_callback(listener, "expected_state", Duration::from_millis(50)).await;
+                assert_eq!(
+                    result.unwrap_err(),
+                    "Timed out waiting for browser approval"
+                );
+                match client.read(&mut [0]).await {
+                    Ok(0) => {}
+                    Err(error) if error.kind() == std::io::ErrorKind::ConnectionReset => {}
+                    other => {
+                        panic!("Expected the callback to close without a response, got {other:?}")
+                    }
+                }
+            })
             .await
-            .expect("The login timeout must also bound reads from a connected client");
-            assert_eq!(
-                result.unwrap_err(),
-                "Timed out waiting for browser approval"
-            );
-            let mut response = Vec::new();
-            client.read_to_end(&mut response).await.unwrap();
-            assert!(response.is_empty());
+            .expect("The login timeout must close the connected client");
         }
     }
 
