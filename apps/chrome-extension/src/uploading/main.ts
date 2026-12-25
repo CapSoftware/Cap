@@ -3,6 +3,7 @@ import { isRecordingStatusBroadcast } from "../shared/messages";
 import { enablePrimaryAction } from "../shared/primary-action";
 import { sendServiceWorkerMessage } from "../shared/runtime";
 import {
+	FAILED_RECORDINGS_KEY,
 	type FailedRecording,
 	loadFailedRecordings,
 	loadSharedRecordingState,
@@ -65,6 +66,7 @@ let lastTitleKey = "";
 let consecutivePollFailures = 0;
 let currentErrorVideoId: string | null = null;
 let currentErrorSessionId: string | undefined;
+let recoveryLookup = 0;
 let frameHandle: number | null = null;
 let lastPercentText: string | null = null;
 let lastDashOffset: string | null = null;
@@ -272,7 +274,12 @@ const syncErrorActions = (status: ErrorStatus, videoId: string | null) => {
 				"Choose the recording in Recovered recordings in Settings.";
 			return;
 		}
-		if (entry) currentErrorSessionId = entry.sessionId;
+		if (entry) {
+			currentErrorSessionId = entry.sessionId;
+			retryButton.hidden = Boolean(
+				entry.partial || !entry.userId || !entry.apiOrigin,
+			);
+		}
 		errorActions.hidden = !entry;
 	});
 };
@@ -370,9 +377,27 @@ const renderStatus = (status: RecordingStatus) => {
 	ensureFrameLoop();
 };
 
+const restoreStoredFailure = async () => {
+	if (!urlVideoId || mode !== "waiting" || redirecting) return;
+	const lookup = ++recoveryLookup;
+	const entry = await findFailedRecording(urlVideoId);
+	if (!entry || lookup !== recoveryLookup || mode !== "waiting" || redirecting)
+		return;
+	renderError({
+		phase: "error",
+		message:
+			entry === "ambiguous"
+				? "Choose the recording in Recovered recordings in Settings."
+				: (entry.message ?? "An interrupted upload is available to recover."),
+		recoverable: true,
+	});
+	syncTabTitle();
+	ensureFrameLoop();
+};
+
 const retryUpload = async () => {
 	const videoId = currentErrorVideoId;
-	if (!videoId || retrying) return;
+	if (!videoId || retrying || retryButton.hidden) return;
 	retrying = true;
 	retryButton.disabled = true;
 	downloadButton.disabled = true;
@@ -479,8 +504,12 @@ chrome.runtime.onMessage.addListener((message) => {
 // The service worker mirrors every status change into session storage, so
 // the change events keep this page live without polling round trips.
 chrome.storage.onChanged.addListener((changes, areaName) => {
-	if (areaName !== "session" || !changes[RECORDING_STATE_KEY]) return;
 	if (redirecting) return;
+	if (areaName === "local" && changes[FAILED_RECORDINGS_KEY]) {
+		void restoreStoredFailure();
+		return;
+	}
+	if (areaName !== "session" || !changes[RECORDING_STATE_KEY]) return;
 	void loadSharedRecordingState()
 		.then((state) => {
 			if (state && !redirecting) renderStatus(state.status);
@@ -501,7 +530,7 @@ const shouldPoll = () => {
 renderWaiting();
 syncTabTitle();
 ensureFrameLoop();
-void pollStatus();
+void pollStatus().then(restoreStoredFailure);
 window.setInterval(() => {
 	if (shouldPoll()) {
 		void pollStatus();

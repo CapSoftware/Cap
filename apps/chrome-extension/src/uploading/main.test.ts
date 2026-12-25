@@ -16,6 +16,9 @@ let storageListener: StorageListener;
 let dom: JSDOM;
 let polledStatus: RecordingStatus;
 let entries: FailedRecording[];
+let deferFailedLookup: boolean;
+let pendingFailedLookup: ((items: unknown) => void) | undefined;
+let sendMessage: ReturnType<typeof vi.fn>;
 const videoA = "video-a" as VideoId;
 const videoB = "video-b" as VideoId;
 const failed = {
@@ -27,6 +30,8 @@ const failed = {
 const entry: FailedRecording = {
 	sessionId: "session-a",
 	videoId: videoA,
+	userId: "user-a",
+	apiOrigin: "https://cap.test",
 	mimeType: "video/webm",
 	totalBytes: 100,
 	createdAt: 1,
@@ -44,6 +49,12 @@ beforeEach(async () => {
 	vi.useFakeTimers();
 	polledStatus = failed;
 	entries = [entry];
+	deferFailedLookup = false;
+	pendingFailedLookup = undefined;
+	sendMessage = vi.fn(
+		(_message: unknown, callback: (response: unknown) => void) =>
+			callback({ ok: true, status: polledStatus }),
+	);
 	dom = new JSDOM(
 		readFileSync(new URL("../../uploading.html", import.meta.url), "utf8"),
 		{ url: "https://extension.test/uploading.html?videoId=video-a" },
@@ -58,8 +69,7 @@ beforeEach(async () => {
 					listener = fn;
 				},
 			},
-			sendMessage: (_message: unknown, callback: (response: unknown) => void) =>
-				callback({ ok: true, status: polledStatus }),
+			sendMessage,
 		},
 		storage: {
 			onChanged: {
@@ -68,8 +78,10 @@ beforeEach(async () => {
 				},
 			},
 			local: {
-				get: (_keys: unknown, callback: (items: unknown) => void) =>
-					callback({ "cap-extension-failed-recordings": entries }),
+				get: (_keys: unknown, callback: (items: unknown) => void) => {
+					if (deferFailedLookup) pendingFailedLookup = callback;
+					else callback({ "cap-extension-failed-recordings": entries });
+				},
 			},
 			session: {
 				get: (_keys: unknown, callback: (items: unknown) => void) =>
@@ -83,10 +95,12 @@ beforeEach(async () => {
 			},
 		},
 	});
-	await import("./main");
-	await Promise.resolve();
-	await Promise.resolve();
 });
+
+const mountPage = async () => {
+	await import("./main");
+	await vi.advanceTimersByTimeAsync(0);
+};
 afterEach(() => {
 	dom.window.close();
 	vi.clearAllTimers();
@@ -101,7 +115,8 @@ const broadcast = (status: RecordingStatus) =>
 		() => undefined,
 	);
 
-it("uses Enter for a visible retry prompt without taking over other controls", () => {
+it("uses Enter for a visible retry prompt without taking over other controls", async () => {
+	await mountPage();
 	const retry = document.getElementById("retry-upload") as HTMLButtonElement;
 	const download = document.getElementById(
 		"download-recording",
@@ -132,6 +147,7 @@ it("uses Enter for a visible retry prompt without taking over other controls", (
 it.each(["broadcast", "storage"])(
 	"preserves A's retry and download through B's lifecycle via %s",
 	async (source) => {
+		await mountPage();
 		expect(document.getElementById("error-actions")?.hidden).toBe(false);
 		const statuses: RecordingStatus[] = [
 			{ phase: "creating" },
@@ -175,7 +191,8 @@ it.each(["broadcast", "storage"])(
 	},
 );
 
-it("still updates and completes the matching recording", () => {
+it("still updates and completes the matching recording", async () => {
+	await mountPage();
 	broadcast({
 		phase: "uploading",
 		videoId: videoA,
@@ -200,6 +217,7 @@ it("still updates and completes the matching recording", () => {
 });
 
 it("ignores a poll for B while the page is tracking A", async () => {
+	await mountPage();
 	broadcast({
 		phase: "uploading",
 		videoId: videoA,
@@ -221,6 +239,7 @@ it("ignores a poll for B while the page is tracking A", async () => {
 });
 
 it("asks for a choice in Settings when two saved sessions share a video id", async () => {
+	await mountPage();
 	broadcast({
 		phase: "uploading",
 		videoId: videoA,
@@ -238,6 +257,7 @@ it("asks for a choice in Settings when two saved sessions share a video id", asy
 });
 
 it("reports when a recording is no longer available to download", async () => {
+	await mountPage();
 	entries = [];
 	document.getElementById("download-recording")?.click();
 	await vi.advanceTimersByTimeAsync(0);
@@ -245,3 +265,152 @@ it("reports when a recording is no longer available to download", async () => {
 		"The recorded data is no longer available.",
 	);
 });
+
+it.each<RecordingStatus>([
+	{ phase: "idle" },
+	{
+		phase: "recording",
+		videoId: videoB,
+		startedAt: 1,
+		updatedAt: 1,
+		durationMs: 0,
+	},
+	{
+		phase: "completed",
+		videoId: videoB,
+		shareUrl: "https://cap.test/s/video-b",
+	},
+])(
+	"restores A's local recovery after reloading while the current status is $phase",
+	async (status) => {
+		polledStatus = status;
+		await mountPage();
+		expect(document.getElementById("upload-title")?.textContent).toBe(
+			"Upload needs attention",
+		);
+		expect(document.getElementById("upload-detail")?.textContent).toBe(
+			failed.message,
+		);
+		expect(document.getElementById("error-actions")?.hidden).toBe(false);
+		expect(document.getElementById("share-link")?.hidden).toBe(true);
+	},
+);
+
+it("does not restore a saved recording with a different video ID", async () => {
+	polledStatus = { phase: "idle" };
+	entries = [{ ...entry, videoId: videoB }];
+	await mountPage();
+	expect(document.getElementById("upload-title")?.textContent).toBe(
+		"Connecting to your recording",
+	);
+	expect(document.getElementById("error-actions")?.hidden).toBe(true);
+});
+
+it("keeps matching active progress when local recovery lookup returns late", async () => {
+	polledStatus = { phase: "idle" };
+	deferFailedLookup = true;
+	await mountPage();
+	expect(pendingFailedLookup).toBeDefined();
+	broadcast({
+		phase: "uploading",
+		videoId: videoA,
+		startedAt: 0,
+		updatedAt: 1,
+		durationMs: 1,
+	});
+	pendingFailedLookup?.({ "cap-extension-failed-recordings": entries });
+	await vi.advanceTimersByTimeAsync(0);
+	expect(document.getElementById("upload-title")?.textContent).toBe(
+		"Uploading your Cap",
+	);
+	expect(document.getElementById("error-actions")?.hidden).toBe(true);
+});
+
+it("restores local recovery that becomes available after the page loads", async () => {
+	polledStatus = { phase: "idle" };
+	entries = [];
+	await mountPage();
+	expect(document.getElementById("upload-title")?.textContent).toBe(
+		"Connecting to your recording",
+	);
+	entries = [entry];
+	storageListener(
+		{ "cap-extension-failed-recordings": { newValue: entries } },
+		"local",
+	);
+	await vi.advanceTimersByTimeAsync(0);
+	expect(document.getElementById("upload-title")?.textContent).toBe(
+		"Upload needs attention",
+	);
+	expect(document.getElementById("error-actions")?.hidden).toBe(false);
+});
+
+it("asks the user to choose in Settings when a reloaded page finds ambiguous recovery entries", async () => {
+	polledStatus = { phase: "idle" };
+	entries = [{ ...entry, sessionId: "session-other" }, entry];
+	await mountPage();
+	expect(document.getElementById("upload-title")?.textContent).toBe(
+		"Upload needs attention",
+	);
+	expect(document.getElementById("upload-detail")?.textContent).toContain(
+		"Settings",
+	);
+	expect(document.getElementById("error-actions")?.hidden).toBe(true);
+});
+
+it("retries only the stored session associated with the reloaded page", async () => {
+	polledStatus = { phase: "idle" };
+	entries = [entry, { ...entry, sessionId: "session-b", videoId: videoB }];
+	await mountPage();
+	document.getElementById("retry-upload")?.click();
+	await vi.advanceTimersByTimeAsync(0);
+	expect(sendMessage).toHaveBeenCalledWith(
+		{
+			target: "service-worker",
+			type: "retry-upload",
+			videoId: videoA,
+			sessionId: entry.sessionId,
+		},
+		expect.any(Function),
+	);
+});
+
+it("ignores an older recovery lookup when newer local storage has removed the entry", async () => {
+	polledStatus = { phase: "idle" };
+	deferFailedLookup = true;
+	await mountPage();
+	const olderLookup = pendingFailedLookup;
+	expect(olderLookup).toBeDefined();
+	deferFailedLookup = false;
+	entries = [];
+	storageListener(
+		{ "cap-extension-failed-recordings": { newValue: entries } },
+		"local",
+	);
+	await vi.advanceTimersByTimeAsync(0);
+	olderLookup?.({ "cap-extension-failed-recordings": [entry] });
+	await vi.advanceTimersByTimeAsync(0);
+	expect(document.getElementById("upload-title")?.textContent).toBe(
+		"Connecting to your recording",
+	);
+	expect(document.getElementById("error-actions")?.hidden).toBe(true);
+});
+
+it.each([{ partial: true }, { userId: undefined }, { apiOrigin: undefined }])(
+	"keeps download-only recovered sessions downloadable without offering retry (%j)",
+	async (overrides) => {
+		polledStatus = { phase: "idle" };
+		entries = [{ ...entry, ...overrides }];
+		await mountPage();
+		expect(document.getElementById("error-actions")?.hidden).toBe(false);
+		const retry = document.getElementById("retry-upload");
+		expect(retry?.hidden).toBe(true);
+		expect(document.getElementById("download-recording")?.hidden).toBe(false);
+		retry?.click();
+		await vi.advanceTimersByTimeAsync(0);
+		expect(sendMessage).not.toHaveBeenCalledWith(
+			expect.objectContaining({ type: "retry-upload" }),
+			expect.any(Function),
+		);
+	},
+);
