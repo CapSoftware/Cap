@@ -1181,10 +1181,13 @@ async fn export_audio_track<F: FnMut(TrackProgress)>(
                 let written = source.render(samples, &project, &mut wav)?;
                 wav.write_silence(samples - written)?;
             }
-            reporter.advance();
+            if frame_number + 1 < u64::from(total_frames) {
+                reporter.advance();
+            }
         }
         source.finish()?;
         wav.finish()?;
+        reporter.advance();
         Ok(())
     })
 }
@@ -1637,6 +1640,39 @@ mod tests {
         .await;
         assert_eq!(result, Err(TrackExportError::Cancelled));
         assert_eq!(std::fs::read_dir(output).unwrap().count(), 0);
+    }
+
+    #[tokio::test]
+    async fn an_audio_track_reaches_full_progress_once_its_file_is_complete() {
+        let dir = tempfile::tempdir().unwrap();
+        audio_recording(dir.path(), 1);
+        let output = dir.path().join("tracks");
+        let staged = output.clone();
+        let reports = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen = reports.clone();
+        export_tracks(
+            dir.path().to_path_buf(),
+            Some(project(timeline(vec![clip(0, 0.0, 1.0, 1.0)]))),
+            TrackExportSettings {
+                tracks: vec![TrackKind::Microphone],
+                fps: 30,
+                force_ffmpeg_decoder: true,
+            },
+            output,
+            Arc::new(AtomicBool::new(false)),
+            move |progress| {
+                seen.lock().unwrap().push(progress.done);
+                if progress.done == progress.total {
+                    let file = std::fs::read_dir(&staged).unwrap().next().unwrap();
+                    let bytes = std::fs::read(file.unwrap().path()).unwrap();
+                    assert_eq!(bytes.len(), 44 + 48_000 * 6);
+                    assert_eq!(bytes[..44], wav_header(48_000, 48_000 * 6));
+                }
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(*reports.lock().unwrap(), (0..=30).collect::<Vec<_>>());
     }
 
     #[test]
