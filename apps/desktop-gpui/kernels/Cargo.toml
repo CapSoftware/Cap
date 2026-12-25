@@ -59,7 +59,3 @@ harness = false
 [[bench]]
 name = "screenshot_blur"
 harness = false
-
-[[bench]]
-name = "downsample_nearest"
-harness = false
