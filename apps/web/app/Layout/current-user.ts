@@ -2,6 +2,7 @@ import { getCurrentUser } from "@cap/database/auth/session";
 import { userIsPro } from "@cap/utils";
 import { ImageUploads } from "@cap/web-backend";
 import { Effect } from "effect";
+import { isSignupTrackingPending } from "@/lib/signup-tracking";
 
 export const resolveCurrentUser = Effect.gen(function* () {
 	const imageUploads = yield* ImageUploads;
@@ -20,6 +21,7 @@ export const resolveCurrentUser = Effect.gen(function* () {
 						? yield* imageUploads.resolveImageUrl(u.image)
 						: null,
 					isPro: userIsPro(u),
+					signupTrackingPending: isSignupTrackingPending(u),
 				};
 			}),
 		),
