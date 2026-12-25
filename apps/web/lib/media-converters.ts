@@ -1,3 +1,6 @@
+import { getMp4Trim } from "./mp4-presentation";
+import { runMediaConversion } from "./run-media-conversion";
+
 export const GIF_TO_MP4_UNSUPPORTED_MESSAGE =
 	"Your browser can't convert GIFs to MP4. Try using Chrome or Edge.";
 
@@ -131,10 +134,29 @@ export const convertGifToMp4 = async (
 	}
 };
 
-export const convertMp4ToMov = async (
+export const convertMp4ToMov = (file: Blob, options: MediaConversionOptions) =>
+	convertMp4(file, "mov", options);
+
+export const convertEditedMovToMp4 = (
 	file: Blob,
+	options: MediaConversionOptions,
+) => convertMp4(file, "mp4", options);
+
+function convertMp4(
+	file: Blob,
+	target: "mov",
+	options: MediaConversionOptions,
+): Promise<Blob>;
+function convertMp4(
+	file: Blob,
+	target: "mp4",
+	options: MediaConversionOptions,
+): Promise<Blob | null>;
+async function convertMp4(
+	file: Blob,
+	target: "mov" | "mp4",
 	{ signal, onProgress }: MediaConversionOptions,
-): Promise<Blob> => {
+): Promise<Blob | null> {
 	signal.throwIfAborted();
 	const mediabunny = await import("mediabunny");
 	signal.throwIfAborted();
@@ -143,7 +165,10 @@ export const convertMp4ToMov = async (
 		formats: mediabunny.ALL_FORMATS,
 	});
 	const output = new mediabunny.Output({
-		format: new mediabunny.MovOutputFormat({ fastStart: "in-memory" }),
+		format:
+			target === "mov"
+				? new mediabunny.MovOutputFormat({ fastStart: "in-memory" })
+				: new mediabunny.Mp4OutputFormat({ fastStart: "in-memory" }),
 		target: new mediabunny.BufferTarget(),
 	});
 
@@ -151,22 +176,32 @@ export const convertMp4ToMov = async (
 		ReturnType<typeof mediabunny.Conversion.init>
 	> | null = null;
 	const cancel = () => {
-		void conversion?.cancel();
+		void conversion?.cancel().catch(() => {});
 	};
 
 	try {
 		signal.throwIfAborted();
-		// Starting at the earliest packet (AAC priming sits before zero) keeps
-		// every track on the copy path. Trimming at zero re-encodes the audio.
-		const firstTimestamp = await input.getFirstTimestamp();
+		const trim = await getMp4Trim(file, input, signal);
+		signal.throwIfAborted();
+		if (target === "mp4" && !trim) return null;
+		const start = trim ? 0 : Math.min(await input.getFirstTimestamp(), 0);
 		signal.throwIfAborted();
 		conversion = await mediabunny.Conversion.init({
 			input,
 			output,
-			trim: { start: Math.min(firstTimestamp, 0) },
+			trim: trim ?? { start },
+			...(trim && {
+				video:
+					target === "mov"
+						? { forceTranscode: true }
+						: { forceTranscode: true, codec: "avc" },
+				audio:
+					target === "mov"
+						? { forceTranscode: true }
+						: { forceTranscode: true, codec: "aac" },
+			}),
 			showWarnings: false,
 		});
-		signal.addEventListener("abort", cancel, { once: true });
 		if (signal.aborted) {
 			cancel();
 			signal.throwIfAborted();
@@ -176,25 +211,36 @@ export const convertMp4ToMov = async (
 		);
 		if (!conversion.isValid || droppedMedia) {
 			throw new Error(
-				"This MP4 file has video or audio that can't be copied into a MOV file.",
+				target === "mp4"
+					? "Your browser can't convert this video with all its tracks to MP4."
+					: "This MP4 file has video or audio that can't be copied into a MOV file.",
 			);
 		}
 
-		conversion.onProgress = (progress) => {
-			if (!signal.aborted) {
-				onProgress(progress);
-			}
-		};
-		signal.throwIfAborted();
-		await conversion.execute();
+		if (trim) {
+			await runMediaConversion(
+				conversion,
+				output,
+				{ signal, onProgress },
+				"Your browser can't convert this trimmed video. Try the latest Chrome or Edge on a computer.",
+			);
+		} else {
+			signal.addEventListener("abort", cancel, { once: true });
+			conversion.onProgress = (progress) => {
+				if (!signal.aborted) onProgress(progress);
+			};
+			await conversion.execute();
+		}
 		signal.throwIfAborted();
 
 		if (!output.target.buffer) {
-			throw new Error("The MOV file could not be created.");
+			throw new Error(`The ${target.toUpperCase()} file could not be created.`);
 		}
-		return new Blob([output.target.buffer], { type: "video/quicktime" });
+		return new Blob([output.target.buffer], {
+			type: target === "mov" ? "video/quicktime" : "video/mp4",
+		});
 	} finally {
 		signal.removeEventListener("abort", cancel);
 		input.dispose();
 	}
-};
+}
