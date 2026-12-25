@@ -1004,6 +1004,92 @@ describe("upload progress broadcasts", () => {
 		expect(dismissedWrites).toHaveLength(1);
 	});
 
+	it("opens the upload tab when stop joins an overlay hide whose storage write fails", async () => {
+		const getContexts = chrome.runtime.getContexts as ReturnType<typeof vi.fn>;
+		getContexts.mockImplementation(
+			(_filter: object, callback: (contexts: object[]) => void) =>
+				callback([{ contextType: "OFFSCREEN_DOCUMENT" }]),
+		);
+		openTabs = [{ id: 1, url: "https://example.com/tab-1" }];
+		await sendRecordingBroadcast(liveStatus);
+		tabsApi.sendMessage.mockClear();
+
+		const firstWriteHeld = deferred<() => void>();
+		const stopStatusSaved = deferred<void>();
+		const stopStatus = uploadingStatus(2);
+		let dismissedWrites = 0;
+		sessionSet.mockImplementation(
+			(items: Record<string, unknown>, callback: () => void) => {
+				if (WEBCAM_PREVIEW_DISMISSED_KEY in items) {
+					dismissedWrites += 1;
+					if (dismissedWrites === 1) {
+						firstWriteHeld.resolve(() => {
+							const runtime = chrome.runtime as {
+								lastError?: { message: string };
+							};
+							runtime.lastError = { message: "Storage error" };
+							callback();
+							delete runtime.lastError;
+						});
+						return;
+					}
+				}
+				Object.assign(stored, items);
+				callback();
+				const shared = items[RECORDING_STATE_KEY] as
+					| { status: RecordingStatus }
+					| undefined;
+				if (shared?.status === stopStatus) stopStatusSaved.resolve();
+			},
+		);
+		const sendMessage = chrome.runtime.sendMessage as ReturnType<typeof vi.fn>;
+		sendMessage.mockImplementation(
+			(
+				message: { type?: string },
+				callback: (response: OffscreenResponse) => void,
+			) =>
+				callback(
+					message.type === "stop-recording"
+						? { ok: true, status: stopStatus }
+						: { ok: true },
+				),
+		);
+
+		const joinedTick = sendRecordingBroadcast(uploadingStatus(1));
+		const failFirstWrite = await firstWriteHeld.promise;
+		const stopResult = deferred<ServiceWorkerResponse>();
+		onMessage(
+			{ target: "service-worker", type: "stop-recording" },
+			{},
+			(response: ServiceWorkerResponse) => stopResult.resolve(response),
+		);
+		await stopStatusSaved.promise;
+		expect(tabsApi.create).not.toHaveBeenCalled();
+		expect(dismissedWrites).toBe(1);
+		failFirstWrite();
+
+		await expect(joinedTick).resolves.toEqual({ ok: false });
+		await expect(stopResult.promise).resolves.toEqual({
+			ok: true,
+			status: stopStatus,
+		});
+		await tabOpened.promise;
+		expect(tabsApi.create).toHaveBeenCalledExactlyOnceWith(
+			{
+				active: true,
+				url: "chrome-extension://test/uploading.html?videoId=video-1",
+			},
+			expect.any(Function),
+		);
+
+		await sendRecordingBroadcast(uploadingStatus(3));
+		expect(tabsApi.sendMessage).toHaveBeenCalledWith(
+			1,
+			{ type: "overlay-hide" },
+			expect.any(Function),
+		);
+	});
+
 	it("retries a failed camera disconnect on the next upload tick without re-broadcasting tabs", async () => {
 		const getContexts = chrome.runtime.getContexts as ReturnType<typeof vi.fn>;
 		getContexts.mockImplementation(

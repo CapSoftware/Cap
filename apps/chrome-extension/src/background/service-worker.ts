@@ -1700,7 +1700,9 @@ const stopRecordingAndOpenDestination = async () => {
 		setRecordingStatus(response.status);
 		if (!isCapturingRecordingStatus(response.status)) {
 			externalCaptureAutoPipPending = false;
-			await ensureNonCaptureOverlaysHidden();
+			// The next status broadcast retries a failed hide, so a storage error
+			// here must not keep the upload tab from opening.
+			await ensureNonCaptureOverlaysHidden().catch(() => undefined);
 		}
 		void openRecordingDestination(response.status).catch(() => undefined);
 	}
