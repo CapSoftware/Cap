@@ -3,6 +3,7 @@
 import { type ButtonHTMLAttributes, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { trackEvent } from "@/app/utils/analytics";
 import { SpeedController } from "@/components/tools/SpeedController";
 
 vi.mock("@/lib/tool-audio", () => ({
@@ -193,6 +194,35 @@ it("discards a recording when playback fails and allows a retry", async () => {
 		expect(container.textContent).toContain("Download 1.5x Video"),
 	);
 });
+
+it.each(["loading", "recording"])(
+	"reports a bounded media error while %s without changing the message",
+	async (phase) => {
+		vi.mocked(HTMLMediaElement.prototype.play).mockResolvedValue();
+		if (phase === "recording") await startProcessing();
+		else await selectAndProcess();
+		vi.mocked(trackEvent).mockClear();
+		const message = "decoder ".repeat(20);
+		Object.defineProperty(processingVideo, "error", {
+			value: { code: 3, message },
+		});
+		processingVideo.dispatchEvent(new Event("error"));
+		await vi.waitFor(() =>
+			expect(container.textContent).toContain(
+				"Processing failed: Error loading video",
+			),
+		);
+		expect(container.textContent).not.toContain("decoder");
+		expect(trackEvent).toHaveBeenCalledWith(
+			"speed_controller_action_failed",
+			expect.objectContaining({
+				error: "Error loading video",
+				mediaErrorCode: 3,
+				mediaErrorMessage: message.slice(0, 120),
+			}),
+		);
+	},
+);
 
 it("discards a recording when video playback reports an error", async () => {
 	vi.mocked(HTMLMediaElement.prototype.play).mockResolvedValue();

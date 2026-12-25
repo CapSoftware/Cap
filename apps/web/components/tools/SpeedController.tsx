@@ -30,6 +30,17 @@ const SUPPORTED_VIDEO_FORMATS = ["mp4", "webm", "mov", "avi", "mkv"];
 
 class EmptyFinalChunk extends Error {}
 
+class VideoLoadError extends Error {
+	readonly details;
+	constructor(video: HTMLVideoElement) {
+		super("Error loading video");
+		this.details = {
+			mediaErrorCode: video.error?.code,
+			mediaErrorMessage: video.error?.message?.slice(0, 120),
+		};
+	}
+}
+
 export const SpeedController = () => {
 	const [file, setFile] = useState<File | null>(null);
 	const [isProcessing, setIsProcessing] = useState(false);
@@ -242,6 +253,7 @@ export const SpeedController = () => {
 				fileSize: file.size,
 				fileName: file.name,
 				error: err instanceof Error ? err.message : "Unknown error",
+				...(err instanceof VideoLoadError ? err.details : {}),
 				speedFactor: selectedSpeed,
 			});
 		} finally {
@@ -529,8 +541,7 @@ export const SpeedController = () => {
 							new DOMException("Processing cancelled", "AbortError"),
 						);
 					recorder.onerror = () => discardRecording(new Error(recordingError));
-					video.onerror = () =>
-						discardRecording(new Error("Error loading video"));
+					video.onerror = () => discardRecording(new VideoLoadError(video));
 
 					recorder.start(1000);
 					video
@@ -584,7 +595,7 @@ export const SpeedController = () => {
 			};
 
 			video.onerror = () => {
-				rejectOnce(new Error("Error loading video"));
+				rejectOnce(new VideoLoadError(video));
 			};
 		});
 	};
