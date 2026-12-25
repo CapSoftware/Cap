@@ -80,7 +80,7 @@ pub struct Item {
 }
 
 /// What a calendar note shows of its event.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct EventFacts {
     pub start: DateTime<Utc>,
     pub end: Option<DateTime<Utc>>,
@@ -92,7 +92,7 @@ pub struct EventFacts {
 /// A search keystroke walks every item, so each item's text is one
 /// allocation read by one `contains`. Folded parts never hold a NUL, so no
 /// match can run from one part into the next.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Folded {
     text: String,
     title_end: u32,
@@ -179,71 +179,6 @@ pub struct ItemFacts {
     pub excerpt: Option<String>,
     pub meeting_app: Option<&'static AppInfo>,
     pub event: Option<EventFacts>,
-}
-
-impl std::hash::Hash for Item {
-    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
-        let Self {
-            key,
-            kind,
-            title,
-            at,
-            duration_ms,
-            recording_mode,
-            people,
-            app,
-            has_transcript,
-            has_summary,
-            has_notes,
-            pinned,
-            trashed,
-            damaged,
-            notes_folder,
-            thumbnail,
-            excerpt,
-            meeting_app,
-            event,
-            folded,
-        } = self;
-        key.hash(state);
-        kind.hash(state);
-        title.hash(state);
-        at.hash(state);
-        duration_ms.hash(state);
-        recording_mode.hash(state);
-        people.hash(state);
-        app.hash(state);
-        has_transcript.hash(state);
-        has_summary.hash(state);
-        has_notes.hash(state);
-        pinned.hash(state);
-        trashed.hash(state);
-        damaged.hash(state);
-        notes_folder.hash(state);
-        thumbnail.hash(state);
-        excerpt.hash(state);
-        meeting_app.is_some().hash(state);
-        if let Some(info) = meeting_app {
-            let AppInfo {
-                id,
-                name,
-                kind,
-                call_noun,
-                macos_ids,
-                windows_exes,
-                linux_names,
-            } = info;
-            id.hash(state);
-            name.hash(state);
-            kind.hash(state);
-            call_noun.hash(state);
-            macos_ids.hash(state);
-            windows_exes.hash(state);
-            linux_names.hash(state);
-        }
-        event.hash(state);
-        folded.hash(state);
-    }
 }
 
 impl Item {

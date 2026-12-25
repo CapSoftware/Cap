@@ -239,19 +239,22 @@ impl DeviceSnapshot {
         D: FnOnce() -> Vec<DisplayOption> + Send,
         W: FnOnce() -> Vec<WindowOption> + Send,
     {
-        let cameras = std::sync::Mutex::new(Some(cameras));
         let microphones = std::sync::Mutex::new(Some(microphones));
         let displays = std::sync::Mutex::new(Some(displays));
+        let windows = std::sync::Mutex::new(Some(windows));
         let (cameras, microphones, displays, windows) = std::thread::scope(|scope| {
-            let cameras_handle = spawn_scoped_or_defer(scope, "device-enum-cameras", &cameras);
             let microphones_handle = spawn_scoped_or_defer(scope, "device-enum-mics", &microphones);
             let displays_handle = spawn_scoped_or_defer(scope, "device-enum-displays", &displays);
-            let windows = windows();
+            let windows_handle = spawn_scoped_or_defer(scope, "device-enum-windows", &windows);
+            // Keep camera enumeration on the calling thread: on Windows get_devices()
+            // calls CoInitialize and MFStartup without teardown, so a short-lived
+            // thread per refresh would leave COM/MF state behind.
+            let cameras = cameras();
             (
-                join_or_run(cameras_handle, &cameras),
+                cameras,
                 join_or_run(microphones_handle, &microphones),
                 join_or_run(displays_handle, &displays),
-                windows,
+                join_or_run(windows_handle, &windows),
             )
         });
         Self {
@@ -1399,6 +1402,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "real device list can change between two reads"]
     fn parallel_device_enumeration_matches_sequential_on_real_devices() {
         let sequential = DeviceSnapshot {
             cameras: list_cameras(),

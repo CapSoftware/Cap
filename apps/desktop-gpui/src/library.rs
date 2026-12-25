@@ -17,13 +17,10 @@
 //! state.
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::HashSet,
     path::{Path, PathBuf},
-    sync::{
-        Arc, LazyLock, RwLock,
-        atomic::{AtomicU64, Ordering},
-    },
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    sync::Arc,
+    time::UNIX_EPOCH,
 };
 
 use cap_project::{
@@ -174,7 +171,7 @@ fn scan_recordings(dirs: &[PathBuf], out: &mut Vec<RecentItem>) {
 // ---------------------------------------------------------------------------
 
 /// `RecordingMode`, i.e. `RecordingMetaWithMetadata::mode`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RecordingMode {
     Studio,
     Instant,
@@ -329,401 +326,6 @@ fn recording_status(meta: &RecordingMeta) -> RecordingStatus {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct FileStamp {
-    len: u64,
-    modified: Option<SystemTime>,
-    #[cfg(unix)]
-    inode: (u64, u64),
-    #[cfg(unix)]
-    changed: (i64, i64),
-}
-
-const META_MTIME_SETTLE: Duration = Duration::from_secs(3);
-const MAX_CACHED_RECORDING_METAS: usize = 4096;
-const PARALLEL_SCAN_THRESHOLD: usize = 16;
-
-impl FileStamp {
-    fn of(metadata: &std::fs::Metadata) -> Self {
-        #[cfg(unix)]
-        use std::os::unix::fs::MetadataExt;
-
-        Self {
-            len: metadata.len(),
-            modified: metadata.modified().ok(),
-            #[cfg(unix)]
-            inode: (metadata.dev(), metadata.ino()),
-            #[cfg(unix)]
-            changed: (metadata.ctime(), metadata.ctime_nsec()),
-        }
-    }
-
-    fn settled_before(&self, read_at: SystemTime) -> bool {
-        self.modified
-            .and_then(|modified| modified.checked_add(META_MTIME_SETTLE))
-            .is_some_and(|settled| settled < read_at)
-    }
-}
-
-struct CachedRecordingMeta {
-    stamp: FileStamp,
-    read_at: SystemTime,
-    bytes: Option<Arc<[u8]>>,
-    meta: Arc<RecordingMeta>,
-    last_used: AtomicU64,
-}
-
-static RECORDING_META_CACHE: LazyLock<RwLock<HashMap<PathBuf, CachedRecordingMeta>>> =
-    LazyLock::new(Default::default);
-static RECORDING_META_CLOCK: AtomicU64 = AtomicU64::new(1);
-
-#[cfg(test)]
-struct ParseCounterGuard(u64);
-
-#[cfg(test)]
-impl Drop for ParseCounterGuard {
-    fn drop(&mut self) {
-        RECORDING_META_PARSE_WATCHERS
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .retain(|(id, _, _)| *id != self.0);
-    }
-}
-
-#[cfg(test)]
-type ParseWatcher = (u64, PathBuf, Arc<std::sync::atomic::AtomicUsize>);
-
-#[cfg(test)]
-static RECORDING_META_PARSE_WATCHERS: LazyLock<std::sync::Mutex<Vec<ParseWatcher>>> =
-    LazyLock::new(Default::default);
-
-#[cfg(test)]
-static RECORDING_META_PARSE_WATCHER_ID: AtomicU64 = AtomicU64::new(1);
-
-#[cfg(test)]
-pub(crate) fn clear_recording_meta_cache_under(root: &Path) {
-    RECORDING_META_CACHE
-        .write()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .retain(|path, _| !path.starts_with(root));
-}
-
-#[cfg(test)]
-pub(crate) fn count_recording_meta_parses_under<T>(
-    root: &Path,
-    run: impl FnOnce() -> T,
-) -> (T, usize) {
-    let id = RECORDING_META_PARSE_WATCHER_ID.fetch_add(1, Ordering::Relaxed);
-    let count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    RECORDING_META_PARSE_WATCHERS
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .push((id, root.to_path_buf(), Arc::clone(&count)));
-    let _guard = ParseCounterGuard(id);
-    let result = run();
-    (result, count.load(Ordering::Relaxed))
-}
-
-#[cfg(test)]
-pub(crate) fn list_recordings_serial_uncached_in(
-    dirs: &[PathBuf],
-) -> Vec<(RecordingItem, Option<u128>)> {
-    let mut paths = Vec::new();
-    for dir in dirs {
-        let Ok(entries) = std::fs::read_dir(dir) else {
-            continue;
-        };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if !path.is_dir() || is_fresh_blank(&path) {
-                continue;
-            }
-            let sort_time_millis = media_sort_time_millis(&path);
-            paths.push((path, sort_time_millis));
-        }
-    }
-    paths.sort_by(|(_, a), (_, b)| b.total_cmp(a));
-    paths
-        .into_iter()
-        .filter_map(|(path, sort_time_millis)| {
-            let meta = RecordingMeta::load_for_project(&path).ok()?;
-            let item = recording_item(path, &meta, sort_time_millis);
-            let version = item.thumbnail.as_deref().and_then(source_version);
-            Some((item, version))
-        })
-        .collect()
-}
-
-#[cfg(test)]
-pub(crate) fn list_screenshots_serial_uncached_in(dir: &Path) -> Vec<ScreenshotItem> {
-    let mut bundles = Vec::new();
-    if let Ok(entries) = std::fs::read_dir(dir) {
-        for entry in entries.flatten() {
-            let bundle = entry.path();
-            if bundle.extension().and_then(|ext| ext.to_str()) != Some("cap") || !bundle.is_dir() {
-                continue;
-            }
-            if let Some((png, sort_time_millis)) = screenshot_png(&bundle) {
-                bundles.push((bundle, png, sort_time_millis));
-            }
-        }
-    }
-    bundles.sort_by(|(_, _, a), (_, _, b)| b.total_cmp(a));
-    bundles
-        .into_iter()
-        .filter_map(|(bundle, png, sort_time_millis)| {
-            let meta = RecordingMeta::load_for_project(&bundle).ok()?;
-            let thumbnail = if crate::screenshot_canvas::stale_edit::is_stale(&bundle) {
-                crate::screenshot_canvas::stale_edit::request(&bundle);
-                None
-            } else {
-                Some(
-                    crate::screenshot_canvas::output::edited_image(&bundle)
-                        .unwrap_or_else(|| png.clone()),
-                )
-            };
-            Some(ScreenshotItem {
-                hdr_original: crate::screenshot::hdr_original_path(&png),
-                path: png,
-                pretty_name: meta.pretty_name,
-                sort_time_millis,
-                thumbnail_version: thumbnail.as_deref().and_then(source_version),
-                thumbnail,
-                bundle,
-            })
-        })
-        .collect()
-}
-
-fn next_meta_cache_tick() -> u64 {
-    RECORDING_META_CLOCK.fetch_add(1, Ordering::Relaxed)
-}
-
-fn evict_recording_meta_cache(project_path: &Path) {
-    let present = RECORDING_META_CACHE
-        .read()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .contains_key(project_path);
-    if present {
-        RECORDING_META_CACHE
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .remove(project_path);
-    }
-}
-
-fn insert_recording_meta_cache(entries: Vec<(PathBuf, CachedRecordingMeta)>) {
-    if entries.is_empty() {
-        return;
-    }
-    let mut cache = RECORDING_META_CACHE
-        .write()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    for (path, entry) in entries {
-        cache.insert(path, entry);
-    }
-    if cache.len() > MAX_CACHED_RECORDING_METAS {
-        let mut ages: Vec<u64> = cache
-            .values()
-            .map(|entry| entry.last_used.load(Ordering::Relaxed))
-            .collect();
-        ages.sort_unstable();
-        let target = MAX_CACHED_RECORDING_METAS / 2;
-        let remove_count = cache.len().saturating_sub(target);
-        let cutoff = ages[remove_count.min(ages.len().saturating_sub(1))];
-        cache.retain(|_, entry| entry.last_used.load(Ordering::Relaxed) > cutoff);
-        if cache.len() > MAX_CACHED_RECORDING_METAS {
-            let excess = cache.len() - MAX_CACHED_RECORDING_METAS;
-            let to_remove: Vec<PathBuf> = cache.keys().take(excess).cloned().collect();
-            for key in to_remove {
-                cache.remove(&key);
-            }
-        }
-    }
-}
-
-fn load_recording_meta_uncached(project_path: &Path) -> Option<RecordingMeta> {
-    #[cfg(test)]
-    {
-        let watchers = RECORDING_META_PARSE_WATCHERS
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        for (_, root, count) in watchers.iter() {
-            if project_path.starts_with(root) {
-                count.fetch_add(1, Ordering::Relaxed);
-            }
-        }
-    }
-    RecordingMeta::load_for_project(project_path).ok()
-}
-
-fn load_recording_meta_cached(project_path: &Path) -> Option<Arc<RecordingMeta>> {
-    load_recording_meta_with_batch(project_path, None)
-}
-
-fn load_recording_meta_with_batch(
-    project_path: &Path,
-    batch: Option<&mut Vec<(PathBuf, CachedRecordingMeta)>>,
-) -> Option<Arc<RecordingMeta>> {
-    let meta_path = project_path.join("recording-meta.json");
-    let read_at = SystemTime::now();
-    let stamp = match std::fs::metadata(&meta_path) {
-        Ok(metadata) => FileStamp::of(&metadata),
-        Err(_) => {
-            evict_recording_meta_cache(project_path);
-            return None;
-        }
-    };
-
-    let cached_hit = {
-        let cache = RECORDING_META_CACHE
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        cache.get(project_path).and_then(|entry| {
-            if entry.stamp != stamp {
-                return None;
-            }
-            if entry.stamp.settled_before(entry.read_at) {
-                entry
-                    .last_used
-                    .store(next_meta_cache_tick(), Ordering::Relaxed);
-                return Some((None, Arc::clone(&entry.meta)));
-            }
-            entry
-                .bytes
-                .as_ref()
-                .map(|bytes| (Some(Arc::clone(bytes)), Arc::clone(&entry.meta)))
-        })
-    };
-
-    if let Some((unsettled_bytes, cached_meta)) = cached_hit {
-        let Some(expected_bytes) = unsettled_bytes else {
-            return Some(cached_meta);
-        };
-        if let Ok(bytes) = std::fs::read(&meta_path)
-            && bytes.as_slice() == expected_bytes.as_ref()
-        {
-            if stamp.settled_before(read_at) {
-                let promoted = CachedRecordingMeta {
-                    stamp,
-                    read_at,
-                    bytes: None,
-                    meta: Arc::clone(&cached_meta),
-                    last_used: AtomicU64::new(next_meta_cache_tick()),
-                };
-                match batch {
-                    Some(pending) => pending.push((project_path.to_path_buf(), promoted)),
-                    None => {
-                        insert_recording_meta_cache(vec![(project_path.to_path_buf(), promoted)])
-                    }
-                }
-            }
-            return Some(cached_meta);
-        }
-    }
-
-    let settled = stamp.settled_before(read_at);
-    let bytes_before = (!settled).then(|| std::fs::read(&meta_path).ok()).flatten();
-    let Some(meta) = load_recording_meta_uncached(project_path) else {
-        evict_recording_meta_cache(project_path);
-        return None;
-    };
-    let meta = Arc::new(meta);
-    let should_cache = if settled {
-        true
-    } else {
-        bytes_before.is_some()
-            && std::fs::metadata(&meta_path)
-                .ok()
-                .is_some_and(|after| FileStamp::of(&after) == stamp)
-    };
-    if should_cache {
-        let entry = CachedRecordingMeta {
-            stamp,
-            read_at,
-            bytes: bytes_before.map(Arc::from),
-            meta: Arc::clone(&meta),
-            last_used: AtomicU64::new(next_meta_cache_tick()),
-        };
-        match batch {
-            Some(pending) => pending.push((project_path.to_path_buf(), entry)),
-            None => insert_recording_meta_cache(vec![(project_path.to_path_buf(), entry)]),
-        }
-    }
-    Some(meta)
-}
-
-fn map_chunks_ordered<T, U, F>(items: Vec<T>, worker: F) -> Vec<U>
-where
-    T: Sync,
-    U: Send,
-    F: Fn(&[T]) -> Vec<U> + Sync,
-{
-    if items.len() < PARALLEL_SCAN_THRESHOLD {
-        return worker(&items);
-    }
-    let threads = std::thread::available_parallelism()
-        .map_or(4, std::num::NonZeroUsize::get)
-        .clamp(1, 8)
-        .min(items.len());
-    if threads <= 1 {
-        return worker(&items);
-    }
-    let chunk_size = items.len().div_ceil(threads);
-    let chunks: Vec<&[T]> = items.chunks(chunk_size).collect();
-    std::thread::scope(|scope| {
-        let (&first, rest) = chunks.split_first().expect("non-empty chunks");
-        let mut handles = Vec::with_capacity(rest.len());
-        for (idx, &chunk) in rest.iter().enumerate() {
-            let worker_ref = &worker;
-            let handle = std::thread::Builder::new()
-                .name("library-scan".into())
-                .spawn_scoped(scope, move || worker_ref(chunk))
-                .ok();
-            handles.push((idx + 1, handle));
-        }
-        let mut out = worker(first);
-        for (chunk_idx, handle) in handles {
-            let part = match handle {
-                Some(handle) => handle
-                    .join()
-                    .unwrap_or_else(|payload| std::panic::resume_unwind(payload)),
-                None => worker(chunks[chunk_idx]),
-            };
-            out.extend(part);
-        }
-        out
-    })
-}
-
-fn is_dir_entry(entry: &std::fs::DirEntry, path: &Path) -> bool {
-    match entry.file_type() {
-        Ok(ft) if ft.is_dir() => true,
-        Ok(ft) if ft.is_symlink() => path.is_dir(),
-        Ok(_) => false,
-        Err(_) => path.is_dir(),
-    }
-}
-
-fn collect_recording_candidates(dirs: &[PathBuf]) -> Vec<PathBuf> {
-    let mut candidates = Vec::new();
-    for dir in dirs {
-        let Ok(entries) = std::fs::read_dir(dir) else {
-            continue;
-        };
-        for entry in entries.flatten() {
-            let is_candidate = match entry.file_type() {
-                Ok(ft) => ft.is_dir() || ft.is_symlink(),
-                Err(_) => true,
-            };
-            if is_candidate {
-                candidates.push(entry.path());
-            }
-        }
-    }
-    candidates
-}
-
 #[cfg(test)]
 thread_local! {
     /// Full [`RecordingItem`]s built on this test thread. Recovery must stay on
@@ -733,16 +335,8 @@ thread_local! {
 
 /// `RecordingMetaWithMetadata::new` (`lib.rs:3888-3925`), plus the filesystem
 /// lookups a card needs.
-fn recording_item(path: PathBuf, meta: &RecordingMeta, sort_time_millis: f64) -> RecordingItem {
-    recording_item_with_version(path, meta, sort_time_millis).0
-}
-
-fn recording_item_with_version(
-    path: PathBuf,
-    meta: &RecordingMeta,
-    sort_time_millis: f64,
-) -> (RecordingItem, Option<u128>) {
-    let mode = recording_mode(meta);
+fn recording_item(path: PathBuf, meta: RecordingMeta, sort_time_millis: f64) -> RecordingItem {
+    let mode = recording_mode(&meta);
     let clip_count = match &meta.inner {
         RecordingMetaInner::Studio(studio) => match &**studio {
             StudioRecordingMeta::MultipleSegments { inner } => inner.segments.len() as u32,
@@ -750,7 +344,7 @@ fn recording_item_with_version(
         },
         RecordingMetaInner::Instant(_) => 1,
     };
-    let status = recording_status(meta);
+    let status = recording_status(&meta);
     let audio_only = meta
         .studio_meta()
         .is_some_and(StudioRecordingMeta::is_audio_only);
@@ -758,30 +352,16 @@ fn recording_item_with_version(
     #[cfg(test)]
     RECORDING_ITEM_BUILDS.with(|builds| builds.set(builds.get() + 1));
 
-    let (thumbnail, thumbnail_version, thumb_source_version) = if audio_only {
-        (None, None, None)
+    let preview = path.join("screenshots/preview.jpg");
+    let thumbnail = if preview.is_file() {
+        preview
     } else {
-        let preview = path.join("screenshots/preview.jpg");
-        let chosen = match preview.metadata() {
-            Ok(metadata) if metadata.is_file() => Some((preview, metadata)),
-            _ => {
-                let display = bundle_thumbnail_path(&path);
-                match display.metadata() {
-                    Ok(metadata) if metadata.is_file() => Some((display, metadata)),
-                    _ => None,
-                }
-            }
-        };
-        match chosen {
-            Some((thumb, metadata)) => (
-                Some(thumb),
-                metadata_mtime_nanos(&metadata),
-                metadata_source_version(&metadata),
-            ),
-            None => (None, None, None),
-        }
+        bundle_thumbnail_path(&path)
     };
-    let (status, upload, sharing) = match crate::upload::queue::status(&path, meta) {
+    let thumbnail = (!audio_only)
+        .then_some(thumbnail)
+        .filter(|thumbnail| thumbnail.is_file());
+    let (status, upload, sharing) = match crate::upload::queue::status(&path, &meta) {
         Ok(_)
             if mode == RecordingMode::Instant
                 && cap_recording::instant_video::ensure_finished(&path.join("content"))
@@ -791,15 +371,11 @@ fn recording_item_with_version(
         }
         Ok(upload) => {
             let upload = if mode == RecordingMode::Instant {
-                upload.or_else(|| crate::upload::queue::legacy_state(meta))
+                upload.or_else(|| crate::upload::queue::legacy_state(&meta))
             } else {
                 None
             };
-            (
-                status,
-                upload,
-                meta.sharing.as_ref().map(|sharing| sharing.link.clone()),
-            )
+            (status, upload, meta.sharing.map(|sharing| sharing.link))
         }
         Err(loss) => {
             let status = match status {
@@ -813,22 +389,19 @@ fn recording_item_with_version(
             (status, None, None)
         }
     };
-    (
-        RecordingItem {
-            upload,
-            mode,
-            status,
-            clip_count,
-            pretty_name: meta.pretty_name.clone(),
-            sharing,
-            sort_time_millis,
-            thumbnail_version,
-            thumbnail,
-            audio_only,
-            path,
-        },
-        thumb_source_version,
-    )
+    RecordingItem {
+        upload,
+        mode,
+        status,
+        clip_count,
+        pretty_name: meta.pretty_name,
+        sharing,
+        sort_time_millis,
+        thumbnail_version: thumbnail.as_deref().and_then(source_mtime_nanos),
+        thumbnail,
+        audio_only,
+        path,
+    }
 }
 
 /// `list_recordings` (`lib.rs:3971-3999`), against explicit directories.
@@ -844,41 +417,7 @@ fn recording_item_with_version(
 /// Recordings only: `list_screenshots` is a separate command behind a separate
 /// settings page.
 pub fn list_recordings_in(dirs: &[PathBuf]) -> Vec<RecordingItem> {
-    list_recordings_for_library_scan_in(dirs)
-        .into_iter()
-        .map(|(item, _)| item)
-        .collect()
-}
-
-pub(crate) fn list_recordings_for_library_scan_in(
-    dirs: &[PathBuf],
-) -> Vec<(RecordingItem, Option<u128>)> {
-    let candidates = collect_recording_candidates(dirs);
-    let mut items = map_chunks_ordered(candidates, |chunk| {
-        let mut pending = Vec::new();
-        let mut out = Vec::with_capacity(chunk.len());
-        for path in chunk {
-            let Ok(metadata) = path.metadata() else {
-                continue;
-            };
-            if !metadata.is_dir() || is_fresh_blank(path) {
-                continue;
-            }
-            let sort_time_millis = metadata_sort_time_millis(&metadata);
-            let Some(meta) = load_recording_meta_with_batch(path, Some(&mut pending)) else {
-                continue;
-            };
-            out.push(recording_item_with_version(
-                path.clone(),
-                &meta,
-                sort_time_millis,
-            ));
-        }
-        insert_recording_meta_cache(pending);
-        out
-    });
-    items.sort_by(|(a, _), (b, _)| b.sort_time_millis.total_cmp(&a.sort_time_millis));
-    items
+    recording_items_in(dirs).collect()
 }
 
 fn recording_items_in(dirs: &[PathBuf]) -> impl Iterator<Item = RecordingItem> {
@@ -898,7 +437,7 @@ fn recording_items_in(dirs: &[PathBuf]) -> impl Iterator<Item = RecordingItem> {
 /// checks are `stat`s.
 struct ScannedRecording {
     path: PathBuf,
-    meta: Arc<RecordingMeta>,
+    meta: RecordingMeta,
     sort_time_millis: f64,
 }
 
@@ -908,25 +447,28 @@ impl ScannedRecording {
     }
 
     fn into_item(self) -> RecordingItem {
-        recording_item(self.path, &self.meta, self.sort_time_millis)
+        recording_item(self.path, self.meta, self.sort_time_millis)
     }
 }
 
 fn scanned_recordings_in(dirs: &[PathBuf]) -> impl Iterator<Item = ScannedRecording> {
     let mut paths = Vec::new();
-    for path in collect_recording_candidates(dirs) {
-        let Ok(metadata) = path.metadata() else {
+    for dir in dirs {
+        let Ok(entries) = std::fs::read_dir(dir) else {
             continue;
         };
-        if !metadata.is_dir() || is_fresh_blank(&path) {
-            continue;
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if !path.is_dir() || is_fresh_blank(&path) {
+                continue;
+            }
+            let sort_time_millis = media_sort_time_millis(&path);
+            paths.push((path, sort_time_millis));
         }
-        let sort_time_millis = metadata_sort_time_millis(&metadata);
-        paths.push((path, sort_time_millis));
     }
     paths.sort_by(|(_, a), (_, b)| b.total_cmp(a));
     paths.into_iter().filter_map(|(path, sort_time_millis)| {
-        let meta = load_recording_meta_cached(&path)?;
+        let meta = RecordingMeta::load_for_project(&path).ok()?;
         Some(ScannedRecording {
             path,
             meta,
@@ -935,40 +477,11 @@ fn scanned_recordings_in(dirs: &[PathBuf]) -> impl Iterator<Item = ScannedRecord
     })
 }
 
-fn scanned_recordings_all_in(dirs: &[PathBuf]) -> Vec<ScannedRecording> {
-    let candidates = collect_recording_candidates(dirs);
-    let mut recordings = map_chunks_ordered(candidates, |chunk| {
-        let mut pending = Vec::new();
-        let mut out = Vec::with_capacity(chunk.len());
-        for path in chunk {
-            let Ok(metadata) = path.metadata() else {
-                continue;
-            };
-            if !metadata.is_dir() || is_fresh_blank(path) {
-                continue;
-            }
-            let sort_time_millis = metadata_sort_time_millis(&metadata);
-            let Some(meta) = load_recording_meta_with_batch(path, Some(&mut pending)) else {
-                continue;
-            };
-            out.push(ScannedRecording {
-                path: path.clone(),
-                meta,
-                sort_time_millis,
-            });
-        }
-        insert_recording_meta_cache(pending);
-        out
-    });
-    recordings.sort_by(|a, b| b.sort_time_millis.total_cmp(&a.sort_time_millis));
-    recordings
-}
-
 pub fn recording_at(path: &Path) -> Option<RecordingItem> {
-    let meta = load_recording_meta_cached(path)?;
+    let meta = RecordingMeta::load_for_project(path).ok()?;
     Some(recording_item(
         path.to_path_buf(),
-        &meta,
+        meta,
         media_sort_time_millis(path),
     ))
 }
@@ -988,8 +501,7 @@ pub fn find_incomplete_recordings_in(
     dirs: &[PathBuf],
     active_recording: Option<&Path>,
 ) -> Vec<IncompleteRecordingItem> {
-    scanned_recordings_all_in(dirs)
-        .into_iter()
+    scanned_recordings_in(dirs)
         .filter(|recording| {
             let status = recording.status();
             (matches!(
@@ -1026,7 +538,7 @@ pub fn find_incomplete_recordings_in(
                 return (segment_count > 0).then_some(IncompleteRecordingItem {
                     loss: Loss::for_recovery(&path, &meta),
                     project_path: path,
-                    pretty_name: meta.pretty_name.clone(),
+                    pretty_name: meta.pretty_name,
                     segment_count,
                     estimated_duration_secs: 0.0,
                 });
@@ -1035,7 +547,7 @@ pub fn find_incomplete_recordings_in(
             (!incomplete.recoverable_segments.is_empty()).then_some(IncompleteRecordingItem {
                 loss: None,
                 project_path: path,
-                pretty_name: meta.pretty_name.clone(),
+                pretty_name: meta.pretty_name,
                 segment_count: incomplete.recoverable_segments.len(),
                 estimated_duration_secs: incomplete.estimated_duration.as_secs_f64(),
             })
@@ -1764,10 +1276,8 @@ fn delete_recording_after_check(
         before_removal(&canonical_path)?;
         remove_recording_directory(&canonical_path, &before_removal)
             .map_err(|error| format!("Failed to delete recording: {error}"))?;
-        evict_recording_meta_cache(&canonical_path);
     }
 
-    evict_recording_meta_cache(path);
     FRESH_BLANK_PROJECTS.take_key(&key, path);
     Ok(())
 }
@@ -2205,113 +1715,62 @@ pub(crate) fn screenshot_thumbnail_is_current(
         })
 }
 
-fn collect_screenshot_candidates(dir: &Path) -> Vec<PathBuf> {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return Vec::new();
-    };
-    let mut candidates = Vec::new();
-    for entry in entries.flatten() {
-        let bundle = entry.path();
-        if bundle.extension().and_then(|ext| ext.to_str()) != Some("cap")
-            || !is_dir_entry(&entry, &bundle)
-        {
-            continue;
-        }
-        candidates.push(bundle);
-    }
-    candidates
-}
-
-fn edited_image_with_version(bundle: &Path) -> Option<(PathBuf, Option<u128>)> {
-    let edited = crate::screenshot_canvas::output::edited_path(bundle);
-    let metadata = edited.metadata().ok()?;
-    metadata
-        .is_file()
-        .then(|| (edited, metadata_source_version(&metadata)))
-}
-
-fn build_screenshot_item(
-    bundle: PathBuf,
-    png: PathBuf,
-    sort_time_millis: f64,
-    png_version: Option<u128>,
-    batch: Option<&mut Vec<(PathBuf, CachedRecordingMeta)>>,
-) -> Option<ScreenshotItem> {
-    let meta = load_recording_meta_with_batch(&bundle, batch)?;
-    let (thumbnail, thumbnail_version) = if crate::screenshot_canvas::stale_edit::is_stale(&bundle)
-    {
-        crate::screenshot_canvas::stale_edit::request(&bundle);
-        (None, None)
-    } else if let Some((edited, edited_version)) = edited_image_with_version(&bundle) {
-        (Some(edited), edited_version)
-    } else {
-        (Some(png.clone()), png_version)
-    };
-    Some(ScreenshotItem {
-        hdr_original: crate::screenshot::hdr_original_path(&png),
-        path: png,
-        pretty_name: meta.pretty_name.clone(),
-        sort_time_millis,
-        thumbnail_version,
-        thumbnail,
-        bundle,
-    })
-}
-
 /// `list_screenshots` (`lib.rs:4055-4091`): `*.cap` directories only, and the
 /// sort key is the PNG's timestamp rather than the directory's.
 pub fn list_screenshots_in(dir: &Path) -> Vec<ScreenshotItem> {
-    let candidates = collect_screenshot_candidates(dir);
-    let mut items = map_chunks_ordered(candidates, |chunk| {
-        let mut pending = Vec::new();
-        let mut out = Vec::with_capacity(chunk.len());
-        for bundle in chunk {
-            let Some((png, sort_time_millis, png_version)) = screenshot_png_with_version(bundle)
-            else {
-                continue;
-            };
-            if let Some(item) = build_screenshot_item(
-                bundle.clone(),
-                png,
-                sort_time_millis,
-                png_version,
-                Some(&mut pending),
-            ) {
-                out.push(item);
-            }
-        }
-        insert_recording_meta_cache(pending);
-        out
-    });
-    items.sort_by(|a, b| b.sort_time_millis.total_cmp(&a.sort_time_millis));
-    items
+    screenshot_items_in(dir).collect()
 }
 
 fn screenshot_items_in(dir: &Path) -> impl Iterator<Item = ScreenshotItem> {
-    let mut bundles: Vec<_> = collect_screenshot_candidates(dir)
-        .into_iter()
-        .filter_map(|bundle| {
-            let (png, sort_time_millis, png_version) = screenshot_png_with_version(&bundle)?;
-            Some((bundle, png, sort_time_millis, png_version))
-        })
-        .collect();
-    bundles.sort_by(|(_, _, a, _), (_, _, b, _)| b.total_cmp(a));
+    let mut bundles = Vec::new();
+    if let Ok(entries) = std::fs::read_dir(dir) {
+        for entry in entries.flatten() {
+            let bundle = entry.path();
+            if bundle.extension().and_then(|ext| ext.to_str()) != Some("cap") || !bundle.is_dir() {
+                continue;
+            }
+            if let Some((png, sort_time_millis)) = screenshot_png(&bundle) {
+                bundles.push((bundle, png, sort_time_millis));
+            }
+        }
+    }
+    bundles.sort_by(|(_, _, a), (_, _, b)| b.total_cmp(a));
     bundles
         .into_iter()
-        .filter_map(|(bundle, png, sort_time_millis, png_version)| {
-            build_screenshot_item(bundle, png, sort_time_millis, png_version, None)
+        .filter_map(|(bundle, png, sort_time_millis)| {
+            let meta = RecordingMeta::load_for_project(&bundle).ok()?;
+            // An edit drawn before redactions followed the text shows no
+            // thumbnail until it is drawn again.
+            let thumbnail = if crate::screenshot_canvas::stale_edit::is_stale(&bundle) {
+                crate::screenshot_canvas::stale_edit::request(&bundle);
+                None
+            } else {
+                Some(
+                    crate::screenshot_canvas::output::edited_image(&bundle)
+                        .unwrap_or_else(|| png.clone()),
+                )
+            };
+            Some(ScreenshotItem {
+                hdr_original: crate::screenshot::hdr_original_path(&png),
+                path: png,
+                pretty_name: meta.pretty_name,
+                sort_time_millis,
+                thumbnail_version: thumbnail.as_deref().and_then(source_version),
+                thumbnail,
+                bundle,
+            })
         })
 }
 
 pub fn screenshot_at(bundle: &Path) -> Option<ScreenshotItem> {
-    let (png, sort_time_millis, png_version) = screenshot_png_with_version(bundle)?;
-    let meta = load_recording_meta_cached(bundle)?;
+    let (png, sort_time_millis) = screenshot_png(bundle)?;
+    let meta = RecordingMeta::load_for_project(bundle).ok()?;
     Some(ScreenshotItem {
         path: png.clone(),
         hdr_original: crate::screenshot::hdr_original_path(&png),
-        pretty_name: meta.pretty_name.clone(),
+        pretty_name: meta.pretty_name,
         sort_time_millis,
-        thumbnail_version: png_version,
+        thumbnail_version: source_version(&png),
         thumbnail: Some(png),
         bundle: bundle.to_path_buf(),
     })
@@ -2326,23 +1785,13 @@ pub fn is_screenshot_bundle(bundle: &Path) -> bool {
 }
 
 fn screenshot_png(bundle: &Path) -> Option<(PathBuf, f64)> {
-    screenshot_png_with_version(bundle).map(|(png, sort_time_millis, _)| (png, sort_time_millis))
-}
-
-fn screenshot_png_with_version(bundle: &Path) -> Option<(PathBuf, f64, Option<u128>)> {
     let original = bundle.join("original.png");
     if let Ok(metadata) = original.metadata() {
-        return Some((
-            original,
-            metadata_sort_time_millis(&metadata),
-            metadata_source_version(&metadata),
-        ));
+        return Some((original, metadata_sort_time_millis(&metadata)));
     }
     let png = legacy_screenshot_png(bundle)?;
-    let metadata = png.metadata().ok();
-    let sort_time_millis = metadata.as_ref().map_or(0.0, metadata_sort_time_millis);
-    let version = metadata.as_ref().and_then(metadata_source_version);
-    Some((png, sort_time_millis, version))
+    let sort_time_millis = media_sort_time_millis(&png);
+    Some((png, sort_time_millis))
 }
 
 pub(crate) fn legacy_screenshot_png(bundle: &Path) -> Option<PathBuf> {
@@ -2433,16 +1882,8 @@ fn delete_screenshot_in(screenshots: &Path, path: &Path) -> Result<(), String> {
         return Err("Path is not inside the screenshots directory".to_string());
     }
     match std::fs::remove_dir_all(bundle) {
-        Ok(()) => {
-            evict_recording_meta_cache(bundle);
-            evict_recording_meta_cache(&canonical);
-            Ok(())
-        }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            evict_recording_meta_cache(bundle);
-            evict_recording_meta_cache(&canonical);
-            Ok(())
-        }
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(error) => Err(format!("Failed to delete screenshot: {error}")),
     }
 }
@@ -2611,17 +2052,14 @@ pub(crate) fn thumbnail_cache_dir() -> PathBuf {
     )
 }
 
-fn metadata_mtime_nanos(metadata: &std::fs::Metadata) -> Option<u128> {
-    metadata
+fn source_mtime_nanos(path: &Path) -> Option<u128> {
+    path.metadata()
+        .ok()?
         .modified()
         .ok()?
         .duration_since(UNIX_EPOCH)
         .ok()
         .map(|elapsed| elapsed.as_nanos())
-}
-
-fn metadata_source_version(metadata: &std::fs::Metadata) -> Option<u128> {
-    Some(metadata_mtime_nanos(metadata)? ^ ((metadata.len() as u128) << 64))
 }
 
 /// A source file's version: its mtime plus its length, so a rewrite that
@@ -2633,7 +2071,13 @@ fn metadata_source_version(metadata: &std::fs::Metadata) -> Option<u128> {
 /// above it), so this is a lossless encoding rather than a hash.
 pub(crate) fn source_version(path: &Path) -> Option<u128> {
     let metadata = path.metadata().ok()?;
-    metadata_source_version(&metadata)
+    let mtime = metadata
+        .modified()
+        .ok()?
+        .duration_since(UNIX_EPOCH)
+        .ok()?
+        .as_nanos();
+    Some(mtime ^ ((metadata.len() as u128) << 64))
 }
 
 /// FNV-1a, spelled out because `DefaultHasher`'s algorithm is unspecified
@@ -4098,7 +3542,7 @@ mod tests {
                         continue;
                     };
                     let sort_time_millis = media_sort_time_millis(&path);
-                    out.push(recording_item(path, &meta, sort_time_millis));
+                    out.push(recording_item(path, meta, sort_time_millis));
                 }
             }
             out.sort_by(|a, b| b.sort_time_millis.total_cmp(&a.sort_time_millis));
@@ -4177,7 +3621,7 @@ mod tests {
         fn write_complete_studio(recordings: &Path, index: usize) {
             let bundle = recordings.join(format!("complete-studio-{index:04}.cap"));
             std::fs::create_dir_all(&bundle).unwrap();
-            let segment_count = if index.is_multiple_of(5) { 3 } else { 1 };
+            let segment_count = if index % 5 == 0 { 3 } else { 1 };
             let segments: Vec<String> = (0..segment_count)
                 .map(|segment| {
                     format!(
@@ -4185,7 +3629,7 @@ mod tests {
                     )
                 })
                 .collect();
-            let sharing = if index.is_multiple_of(4) {
+            let sharing = if index % 4 == 0 {
                 r#"{"id":"share","link":"https://cap.so/s/share"}"#
             } else {
                 "null"
@@ -4198,11 +3642,11 @@ mod tests {
                 ),
             )
             .unwrap();
-            if index.is_multiple_of(3) {
+            if index % 3 == 0 {
                 let screenshots = bundle.join("screenshots");
                 std::fs::create_dir_all(&screenshots).unwrap();
                 std::fs::write(
-                    screenshots.join(if index.is_multiple_of(6) {
+                    screenshots.join(if index % 6 == 0 {
                         "preview.jpg"
                     } else {
                         "display.jpg"
@@ -4223,7 +3667,7 @@ mod tests {
                 ),
             )
             .unwrap();
-            if index.is_multiple_of(2) {
+            if index % 2 == 0 {
                 let state = serde_json::json!({
                     "version": 1,
                     "video_id": format!("bench-{index}"),
@@ -5845,7 +5289,7 @@ mod tests {
 
         let dirs = std::slice::from_ref(&dir);
         let scanned: Vec<String> = scanned_recordings_in(dirs)
-            .map(|recording| recording.meta.pretty_name.clone())
+            .map(|recording| recording.meta.pretty_name)
             .collect();
         assert_eq!(scanned, ["reopened-blank"]);
         let listed: Vec<String> = list_recordings_in(dirs)
@@ -6923,141 +6367,5 @@ mod tests {
             }
         }
         std::fs::remove_dir_all(root).ok();
-    }
-
-    fn backdate_file(path: &Path, seconds_ago: u64) {
-        let target = SystemTime::now()
-            .checked_sub(Duration::from_secs(seconds_ago))
-            .unwrap();
-        std::fs::File::options()
-            .write(true)
-            .open(path)
-            .unwrap()
-            .set_modified(target)
-            .unwrap();
-    }
-
-    #[test]
-    fn parallel_recording_and_screenshot_scans_match_sequential_order_including_ties() {
-        let root = temp_dir("parallel-parity");
-        let recordings = root.join("recordings");
-        let screenshots = root.join("screenshots");
-        std::fs::create_dir_all(&recordings).unwrap();
-        std::fs::create_dir_all(&screenshots).unwrap();
-
-        for i in 0..180 {
-            let bundle = write_studio_bundle(&recordings, &format!("studio-{i:03}"), (i % 3) + 1);
-            if i % 2 == 0 {
-                let thumb = bundle_thumbnail_path(&bundle);
-                std::fs::create_dir_all(thumb.parent().unwrap()).unwrap();
-                std::fs::write(&thumb, format!("thumb-{i}")).unwrap();
-            }
-            backdate_file(&bundle.join("recording-meta.json"), 60);
-        }
-        for i in 0..30 {
-            let bundle = write_bundle(
-                &recordings,
-                &format!("instant-{i:03}"),
-                &format!(
-                    r#"{{"pretty_name":"instant-{i:03}","sharing":null,"fps":30,"sample_rate":48000}}"#
-                ),
-            );
-            backdate_file(&bundle.join("recording-meta.json"), 60);
-        }
-        write_bundle(&recordings, "corrupt-rec", "{ broken");
-        std::fs::create_dir_all(recordings.join("empty-rec")).unwrap();
-        std::fs::write(recordings.join("loose.mp4"), b"x").unwrap();
-
-        let shared_png_bundle = write_bundle(
-            &screenshots,
-            "shot-tie-0",
-            r#"{"pretty_name":"shot-tie-0","sharing":null,"fps":0}"#,
-        );
-        std::fs::write(shared_png_bundle.join("original.png"), b"tie-png").unwrap();
-        backdate_file(&shared_png_bundle.join("recording-meta.json"), 60);
-
-        for i in 1..60 {
-            let bundle = write_bundle(
-                &screenshots,
-                &format!("shot-{i:03}"),
-                &format!(r#"{{"pretty_name":"shot-{i:03}","sharing":null,"fps":0}}"#),
-            );
-            if i % 5 == 0 {
-                std::fs::hard_link(
-                    shared_png_bundle.join("original.png"),
-                    bundle.join("original.png"),
-                )
-                .unwrap();
-            } else {
-                std::fs::write(bundle.join("original.png"), format!("png-{i}")).unwrap();
-            }
-            backdate_file(&bundle.join("recording-meta.json"), 60);
-        }
-        let corrupt_shot = write_bundle(&screenshots, "corrupt-shot", "{ not json");
-        std::fs::write(corrupt_shot.join("original.png"), b"png").unwrap();
-
-        let dirs = std::slice::from_ref(&recordings);
-        let expected_recs = list_recordings_serial_uncached_in(dirs);
-        let expected_shots = list_screenshots_serial_uncached_in(&screenshots);
-
-        clear_recording_meta_cache_under(&root);
-        let ((cold_recs, cold_shots), cold_parses) =
-            count_recording_meta_parses_under(&root, || {
-                (
-                    list_recordings_for_library_scan_in(dirs),
-                    list_screenshots_in(&screenshots),
-                )
-            });
-        assert_eq!(cold_recs, expected_recs);
-        assert_eq!(cold_shots, expected_shots);
-        assert_eq!(cold_parses, 272);
-
-        let ((warm_recs, warm_shots), warm_parses) =
-            count_recording_meta_parses_under(&root, || {
-                (
-                    list_recordings_for_library_scan_in(dirs),
-                    list_screenshots_in(&screenshots),
-                )
-            });
-        assert_eq!(warm_recs, expected_recs);
-        assert_eq!(warm_shots, expected_shots);
-        assert_eq!(
-            warm_parses, 2,
-            "warm settled scan must serve all 270 valid bundles from cache and only re-attempt the 2 corrupt bundles"
-        );
-
-        let target_rec = recordings.join("studio-005.cap");
-        std::fs::write(
-            target_rec.join("recording-meta.json"),
-            r#"{"pretty_name":"studio-renamed","sharing":null,"segments":[{"display":{"path":"content/segments/segment-0/display.mp4","fps":30}}]}"#,
-        )
-        .unwrap();
-        assert_eq!(
-            list_recordings_for_library_scan_in(dirs),
-            list_recordings_serial_uncached_in(dirs)
-        );
-        assert!(
-            list_recordings_in(dirs)
-                .iter()
-                .any(|item| item.pretty_name == "studio-renamed")
-        );
-
-        let target_shot = screenshots.join("shot-004.cap");
-        std::fs::write(
-            target_shot.join("recording-meta.json"),
-            r#"{"pretty_name":"shot-renamed","sharing":null,"fps":0}"#,
-        )
-        .unwrap();
-        assert_eq!(
-            list_screenshots_in(&screenshots),
-            list_screenshots_serial_uncached_in(&screenshots)
-        );
-        assert!(
-            list_screenshots_in(&screenshots)
-                .iter()
-                .any(|item| item.pretty_name == "shot-renamed")
-        );
-
-        std::fs::remove_dir_all(&root).ok();
     }
 }
