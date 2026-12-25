@@ -1774,40 +1774,63 @@ fn sample_bytes_db_fs(data: &[u8], format: cpal::SampleFormat) -> f64 {
     if sample_size == 0 || data.len() < sample_size {
         return -96.0;
     }
-    let peak = data
-        .chunks_exact(sample_size)
-        .map(|data| {
-            let value: f64 = match format {
-                SampleFormat::I8 => i8::from_ne_bytes([data[0]]) as f64 / i8::MAX as f64,
-                SampleFormat::U8 => u8::from_ne_bytes([data[0]]).to_sample::<f64>(),
-                SampleFormat::I16 => {
-                    i16::from_ne_bytes([data[0], data[1]]) as f64 / i16::MAX as f64
-                }
-                SampleFormat::U16 => u16::from_ne_bytes([data[0], data[1]]).to_sample::<f64>(),
-                SampleFormat::I32 => {
-                    i32::from_ne_bytes([data[0], data[1], data[2], data[3]]) as f64
-                        / i32::MAX as f64
-                }
-                SampleFormat::U32 => {
-                    u32::from_ne_bytes([data[0], data[1], data[2], data[3]]).to_sample::<f64>()
-                }
-                SampleFormat::I64 => {
-                    i64::from_ne_bytes([
+    let peak = match format {
+        SampleFormat::F32 => {
+            let bits = data
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|&bytes| u32::from_ne_bytes(bytes) & 0x7fff_ffff)
+                .map(|bits| {
+                    if bits <= f32::INFINITY.to_bits() {
+                        bits
+                    } else {
+                        0
+                    }
+                })
+                .max()
+                .unwrap_or(0);
+            f64::from(f32::from_bits(bits))
+        }
+        SampleFormat::I16 => {
+            let magnitude = data
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|&bytes| i16::from_ne_bytes(bytes).unsigned_abs())
+                .max()
+                .unwrap_or(0);
+            f64::from(magnitude) / f64::from(i16::MAX)
+        }
+        _ => data
+            .chunks_exact(sample_size)
+            .map(|data| {
+                let value: f64 = match format {
+                    SampleFormat::I8 => i8::from_ne_bytes([data[0]]) as f64 / i8::MAX as f64,
+                    SampleFormat::U8 => u8::from_ne_bytes([data[0]]).to_sample::<f64>(),
+                    SampleFormat::U16 => u16::from_ne_bytes([data[0], data[1]]).to_sample::<f64>(),
+                    SampleFormat::I32 => {
+                        i32::from_ne_bytes([data[0], data[1], data[2], data[3]]) as f64
+                            / i32::MAX as f64
+                    }
+                    SampleFormat::U32 => {
+                        u32::from_ne_bytes([data[0], data[1], data[2], data[3]]).to_sample::<f64>()
+                    }
+                    SampleFormat::I64 => {
+                        i64::from_ne_bytes([
+                            data[0], data[1], data[2], data[3], data[4], data[5], data[6], data[7],
+                        ]) as f64
+                            / i64::MAX as f64
+                    }
+                    SampleFormat::F64 => f64::from_ne_bytes([
                         data[0], data[1], data[2], data[3], data[4], data[5], data[6], data[7],
-                    ]) as f64
-                        / i64::MAX as f64
-                }
-                SampleFormat::F32 => {
-                    f32::from_ne_bytes([data[0], data[1], data[2], data[3]]) as f64
-                }
-                SampleFormat::F64 => f64::from_ne_bytes([
-                    data[0], data[1], data[2], data[3], data[4], data[5], data[6], data[7],
-                ]),
-                _ => 0.0,
-            };
-            value.abs()
-        })
-        .fold(0.0f64, f64::max);
+                    ]),
+                    _ => 0.0,
+                };
+                value.abs()
+            })
+            .fold(0.0f64, f64::max),
+    };
 
     (20.0 * peak.log10()).clamp(-96.0, 0.0)
 }
