@@ -1996,8 +1996,8 @@ export function EditVideoClient({
 						<DialogTitle>Restore original video?</DialogTitle>
 					</DialogHeader>
 					<DialogDescription>
-						This discards your current edits and restores the video to its
-						original recording. This can't be undone.
+						This discards your edits and brings back the video as it was before
+						them. This can't be undone.
 					</DialogDescription>
 					<DialogFooter>
 						<Button
