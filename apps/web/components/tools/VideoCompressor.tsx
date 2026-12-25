@@ -6,6 +6,7 @@ import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import { trackEvent } from "@/app/utils/analytics";
 import { getMp4Trim } from "@/lib/mp4-presentation";
+import { applyPlaybackColor } from "@/lib/playback-color";
 import { runMediaConversion } from "@/lib/run-media-conversion";
 import {
 	COMPRESSION_PRESETS,
@@ -148,6 +149,8 @@ export const VideoCompressor = () => {
 
 		runRef.current += 1;
 		const run = runRef.current;
+		const controller = new AbortController();
+		cancelRef.current = () => controller.abort();
 		const isStale = () => run !== runRef.current;
 
 		const preset = getCompressionPreset(presetId);
@@ -221,6 +224,7 @@ export const VideoCompressor = () => {
 				target: new BufferTarget(),
 			});
 
+			await applyPlaybackColor(videoTrack, file, controller.signal);
 			const conversion = await Conversion.init({
 				input,
 				output,
@@ -256,8 +260,6 @@ export const VideoCompressor = () => {
 				return;
 			}
 
-			const controller = new AbortController();
-			cancelRef.current = () => controller.abort();
 			await runMediaConversion(
 				conversion,
 				output,

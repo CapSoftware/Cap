@@ -55,6 +55,7 @@ vi.mock("mediabunny", () => ({
 		async getPrimaryVideoTrack() {
 			return {
 				displayWidth: 1280,
+				getColorSpace: async () => ({ matrix: "bt709" }),
 				displayHeight: 720,
 				computePacketStats: async () => ({ averagePacketRate: 30 }),
 			};

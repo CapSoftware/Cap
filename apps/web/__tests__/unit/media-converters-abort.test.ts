@@ -13,6 +13,7 @@ const state = vi.hoisted(() => ({
 	cancelOutput: vi.fn().mockResolvedValue(undefined),
 	cancelConversion: vi.fn().mockResolvedValue(undefined),
 	getTrim: vi.fn(),
+	getColorSpace: vi.fn(async () => ({ matrix: "bt709" })),
 	getFirstTimestamp: vi.fn().mockResolvedValue(0),
 	conversionInit: vi.fn(),
 	conversionProgressCallback: null as ((progress: number) => void) | null,
@@ -30,6 +31,7 @@ vi.mock("mediabunny", () => ({
 	},
 	Input: class {
 		getFirstTimestamp = state.getFirstTimestamp;
+		getPrimaryVideoTrack = async () => ({ getColorSpace: state.getColorSpace });
 		dispose = state.dispose;
 	},
 	MovOutputFormat: class {},
@@ -62,6 +64,7 @@ beforeEach(() => {
 	state.cancelConversion.mockClear();
 	state.getFirstTimestamp.mockReset().mockResolvedValue(0);
 	state.getTrim.mockReset();
+	state.getColorSpace.mockClear();
 	state.conversionInit.mockReset();
 	state.conversionProgressCallback = null;
 });
@@ -84,6 +87,7 @@ describe("media-converters abort handling", () => {
 			signal: new AbortController().signal,
 			onProgress: vi.fn(),
 		});
+		expect(state.getColorSpace).toHaveBeenCalledBefore(state.conversionInit);
 		expect(state.conversionInit).toHaveBeenCalledWith(
 			expect.objectContaining({
 				trim: { start: 0, end: 2 },
@@ -91,6 +95,19 @@ describe("media-converters abort handling", () => {
 				audio: { forceTranscode: true },
 			}),
 		);
+	});
+
+	it("does not read playback colour when copying an unedited MP4", async () => {
+		state.conversionInit.mockResolvedValueOnce({
+			isValid: true,
+			discardedTracks: [],
+			execute: vi.fn(),
+		});
+		await convertMp4ToMov(new Blob(["mp4"]), {
+			signal: new AbortController().signal,
+			onProgress: vi.fn(),
+		});
+		expect(state.getColorSpace).not.toHaveBeenCalled();
 	});
 
 	function startConversion(target: "editedMov" | "webm") {
@@ -260,6 +277,7 @@ describe("media-converters abort handling", () => {
 			signal: new AbortController().signal,
 			onProgress: vi.fn(),
 		});
+		expect(state.getColorSpace).not.toHaveBeenCalled();
 		expect(state.conversionInit).toHaveBeenCalledWith(
 			expect.objectContaining({
 				trim: { start: 0, end: 2 },
