@@ -4,7 +4,7 @@ import {
 	getSpaceAccess,
 	requireSpaceManager,
 } from "@/actions/organization/space-authorization";
-import { addSpaceMember } from "@/app/(org)/dashboard/spaces/[spaceId]/actions";
+import { setSpaceMembers } from "@/app/(org)/dashboard/spaces/[spaceId]/actions";
 
 const mocks = vi.hoisted(() => ({
 	rows: [] as unknown[],
@@ -68,15 +68,15 @@ describe("space authorization", () => {
 		await expect(requireSpaceManager(userId, spaceId)).rejects.toThrow();
 	});
 
-	it("prevents a removed creator from adding space members", async () => {
+	it("prevents a removed creator from changing space members", async () => {
 		mocks.rows = [
 			spaceRow({ organizationMemberRole: null, spaceMemberRole: null }),
 		];
 
 		await expect(
-			addSpaceMember({
+			setSpaceMembers({
 				spaceId,
-				userId: User.UserId.make("owner"),
+				userIds: [User.UserId.make("owner")],
 				role: "admin",
 			}),
 		).rejects.toThrow("Space not found");
