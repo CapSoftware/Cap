@@ -1,3 +1,4 @@
+import { HIDDEN_MEDIA_SECONDS, visibleSecondsOfTrimmed } from "./hidden-media";
 import type { VideoMetadata } from "./job-manager";
 import { createGuardedMediaFetch, normalizeLocalPath } from "./media-common";
 import {
@@ -211,6 +212,32 @@ async function withTrueDuration(
 	};
 }
 
+// A trimmed file is as long as the part it shows. The parser counts every
+// sample of one, so when FFmpeg names a shorter length the packets decide.
+async function withVisibleDuration(
+	path: string,
+	{ mayTrim }: ProbedMedia,
+	metadata: VideoMetadata,
+): Promise<VideoMetadata> {
+	if (!mayTrim || /^https?:\/\//i.test(path)) return metadata;
+	const result = await runFfprobe([
+		"-v",
+		"error",
+		"-show_entries",
+		"format=duration",
+		"-of",
+		"csv=p=0",
+		path,
+	]);
+	const named = Number.parseFloat(result?.stdout ?? "");
+	if (!(named > 0) || metadata.duration - named <= HIDDEN_MEDIA_SECONDS)
+		return metadata;
+	const visible = await visibleSecondsOfTrimmed(path, named);
+	return visible !== null && visible < metadata.duration
+		? { ...metadata, duration: visible }
+		: metadata;
+}
+
 // Whether a file the parser found no video in has a video stream in a codec
 // this server does not take (MPEG-2 in a transport stream, for one), as
 // opposed to having none. Cover art does not count.
@@ -256,7 +283,11 @@ async function probeMetadata(path: string): Promise<VideoMetadata> {
 		},
 	);
 	await assertSupportedCodecs(path, probed.metadata);
-	return await withTrueDuration(path, probed);
+	return await withVisibleDuration(
+		path,
+		probed,
+		await withTrueDuration(path, probed),
+	);
 }
 
 export async function probeVideo(videoUrl: string): Promise<VideoMetadata> {
