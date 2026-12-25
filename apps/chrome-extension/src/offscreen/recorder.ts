@@ -177,7 +177,7 @@ const playRecordingSound = (
 	void audio.play().catch(releaseAudio);
 };
 
-const broadcastStatus = (openRecovery = false) => {
+const broadcastStatus = (openRecovery: boolean | "late" = false) => {
 	chrome.runtime.sendMessage(
 		{
 			target: "recording-status",
@@ -1468,7 +1468,7 @@ const rememberFailedRecording = async (
 		() => {
 			if (status !== failure) return;
 			status = { ...failure, recoverable: true };
-			broadcastStatus(true);
+			broadcastStatus("late");
 		},
 	).then(
 		() => true,

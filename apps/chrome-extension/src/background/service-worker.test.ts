@@ -27,6 +27,35 @@ let closeOffscreenDocument: ReturnType<typeof vi.fn>;
 let onActionClicked: (tab: chrome.tabs.Tab) => void;
 let tabsApi: Record<string, ReturnType<typeof vi.fn>>;
 
+const failedStatus = {
+	phase: "error",
+	videoId: "previous" as VideoId,
+	message: "Upload failed",
+	recoverable: false,
+} satisfies RecordingStatus;
+const showFailedRecording = () =>
+	new Promise<void>((resolve) =>
+		onMessage(
+			{
+				target: "recording-status",
+				type: "recording-status-changed",
+				status: failedStatus,
+			},
+			{},
+			() => resolve(),
+		),
+	);
+const lateSave = () =>
+	onMessage(
+		{
+			target: "recording-status",
+			type: "recording-status-changed",
+			openRecovery: "late",
+			status: { ...failedStatus, recoverable: true },
+		},
+		{},
+		vi.fn(),
+	);
 const liveStatus: RecordingStatus = {
 	phase: "recording",
 	startedAt: 1,
@@ -182,6 +211,7 @@ describe("signed-in requests", () => {
 
 	it("asks before recording when the selected microphone cannot be opened", async () => {
 		requests.mockImplementation(async () => Response.json(oldBootstrap));
+		await showFailedRecording();
 		offscreenPresent = true;
 		const probe = nextOffscreenRequest();
 		const confirmation = deferred<string>();
@@ -211,6 +241,10 @@ describe("signed-in requests", () => {
 			micProbe: { available: false, hasSound: false },
 		});
 		const requestId = await confirmation.promise;
+		const before = stored[RECORDING_STATE_KEY];
+		lateSave();
+		expect(stored[RECORDING_STATE_KEY]).toBe(before);
+		expect(sendMessage).toHaveBeenCalledTimes(1);
 		expect(sendMessage).toHaveBeenCalledWith(
 			7,
 			expect.objectContaining({
@@ -380,6 +414,48 @@ const pollStatus = () =>
 	});
 
 describe("recording status synchronization", () => {
+	it("opens recovery for a late save without hiding the overlay again", async () => {
+		await showFailedRecording();
+		const hide = vi.fn((_id, _message, callback) => callback());
+		await pollStatus();
+		Object.assign(chrome.tabs, {
+			query: (_query: object, callback: (tabs: object[]) => void) =>
+				callback([{ id: 7, url: "https://example.test/" }]),
+			sendMessage: hide,
+		});
+		lateSave();
+		await tabOpened.promise;
+		expect(tabsApi.create).toHaveBeenCalledTimes(1);
+		expect(hide).not.toHaveBeenCalled();
+		expect(stored[RECORDING_STATE_KEY]).toMatchObject({
+			status: { ...failedStatus, recoverable: true },
+		});
+	});
+	it("ignores a late save while the offscreen error is being dismissed", async () => {
+		await showFailedRecording();
+		offscreenPresent = true;
+		const poll = nextOffscreenRequest();
+		const closing = new Promise<ServiceWorkerResponse>((resolve) =>
+			onMessage(
+				{ target: "service-worker", type: "close-extension-ui" },
+				{},
+				resolve,
+			),
+		);
+		const reply = await poll;
+		const ack = nextOffscreenRequest();
+		reply({ ok: true, status: failedStatus });
+		const finish = await ack;
+		offscreenPresent = false;
+		lateSave();
+		finish({ ok: true, status: { phase: "idle" } });
+		expect(await closing).toMatchObject({ ok: true });
+		expect(stored[RECORDING_STATE_KEY]).toMatchObject({
+			status: { phase: "idle" },
+		});
+		expect(tabsApi.create).not.toHaveBeenCalled();
+	});
+
 	it.each(["recording", "paused", "uploading"] as const)(
 		"restores %s from the offscreen document after a worker restart",
 		async (phase) => {

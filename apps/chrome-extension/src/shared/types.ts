@@ -585,7 +585,7 @@ export type OverlayMessage =
 	  };
 
 export type RecordingStatusBroadcast = {
-	openRecovery?: boolean;
+	openRecovery?: boolean | "late";
 	target: "recording-status";
 	type: "recording-status-changed";
 	status: RecordingStatus;

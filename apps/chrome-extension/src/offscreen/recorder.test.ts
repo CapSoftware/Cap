@@ -331,7 +331,7 @@ describe("streaming upload completion", () => {
 			resume();
 			await vi.advanceTimersByTimeAsync(0);
 			const opened = expect.objectContaining({
-				openRecovery: true,
+				openRecovery: "late",
 				status: expect.objectContaining({
 					phase: "error",
 					recoverable: true,

@@ -85,6 +85,7 @@ let mediaPermissionsCache: MediaPermissionSnapshot = {
 	camera: "unknown",
 	microphone: "unknown",
 };
+let recoveryVideoId: string | undefined;
 let uploadProgressTabId: number | null = null;
 let activePreviewTabId: number | null = null;
 let pendingPreviewTabId: number | null = null;
@@ -700,6 +701,7 @@ const sendWebcamPreview = async (
 };
 
 const closeAllExtensionUi = async () => {
+	recoveryVideoId = undefined;
 	const currentStatus = await syncRecordingStatus().catch(
 		() => recordingStatus,
 	);
@@ -1103,6 +1105,7 @@ const openRecordingDestinationInner = async (status: RecordingStatus) => {
 	)
 		return;
 	if ((await getUploadProgressTabId(status.videoId)) !== null) return;
+	if (status.phase === "error" && status.videoId !== recoveryVideoId) return;
 	const url = getUploadProgressUrl(status.videoId);
 	const tab = await createTab(url);
 	setUploadProgressTabId(tab.id ?? null);
@@ -1560,6 +1563,7 @@ const performRecordingStart = async (
 
 const startRecording = (mode: RecordingMode, sourceTab?: chrome.tabs.Tab) => {
 	if (recordingStartInFlight) return recordingStartInFlight;
+	recoveryVideoId = undefined;
 	const pending = performRecordingStart(mode, sourceTab);
 	const tracked = pending.finally(() => {
 		if (recordingStartInFlight === tracked) {
@@ -2193,6 +2197,21 @@ const handleRequest = async (
 
 chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
 	if (isRecordingStatusBroadcast(message)) {
+		if (message.openRecovery === "late") {
+			const { status } = message;
+			if (
+				status.phase !== "error" ||
+				!status.videoId ||
+				status.videoId !== recoveryVideoId ||
+				recordingStartInFlight
+			)
+				return false;
+			setRecordingStatus(status);
+			void openRecordingDestination(status).catch(() => undefined);
+			return false;
+		}
+		recoveryVideoId =
+			message.status.phase === "error" ? message.status.videoId : undefined;
 		setRecordingStatusAndBroadcast(message.status);
 		if (isCapturingRecordingStatus(message.status)) return false;
 
