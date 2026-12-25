@@ -30,14 +30,6 @@ export function AuthContextProvider({
 	);
 }
 
-export function useAuthContext() {
-	const context = use(AuthContext);
-	if (!context) {
-		throw new Error("useSiteContext must be used within a SiteContextProvider");
-	}
-	return context;
-}
-
 export function useCurrentUser() {
 	const context = use(AuthContext);
 	return use(context?.user ?? anonymousUser);

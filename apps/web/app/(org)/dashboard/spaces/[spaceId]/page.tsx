@@ -274,15 +274,16 @@ async function fetchSharedSpacesForVideos(
 
 	const resolvedRows = await Effect.gen(function* () {
 		const imageUploads = yield* ImageUploads;
+		const resolveImageUrl = yield* Effect.cachedFunction(
+			imageUploads.resolveImageUrl,
+		);
 
 		return yield* Effect.all(
 			rows.map(
 				Effect.fn(function* (row: SharedSpaceRow) {
 					return {
 						...row,
-						iconUrl: row.iconUrl
-							? yield* imageUploads.resolveImageUrl(row.iconUrl)
-							: null,
+						iconUrl: row.iconUrl ? yield* resolveImageUrl(row.iconUrl) : null,
 					};
 				}),
 			),

@@ -935,6 +935,7 @@ export function EditVideoClient({
 			commitState(nextState);
 			setPlayheadOnFrame(nextPlayableTime, true);
 			setVideoTimeOnFrame(nextPlayableTime, true);
+			return nextEditSpec.keepRanges;
 		},
 		[commitState, setPlayheadOnFrame, setVideoTimeOnFrame],
 	);

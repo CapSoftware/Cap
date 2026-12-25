@@ -39,10 +39,7 @@ vi.mock("@/actions/organization/authorization", async (importOriginal) => ({
 
 import { createSpace } from "@/actions/organization/create-space";
 import { updateSpace } from "@/actions/organization/update-space";
-import {
-	addSpaceMembers,
-	setSpaceMembers,
-} from "@/app/(org)/dashboard/spaces/[spaceId]/actions";
+import { setSpaceMembers } from "@/app/(org)/dashboard/spaces/[spaceId]/actions";
 
 const dialect = new MySqlDialect();
 let organizationMemberships: { organizationId: string; userId: string }[];
@@ -436,10 +433,10 @@ describe("setting space members from the space page", () => {
 	});
 });
 
-describe("adding space members from the space page", () => {
+describe("changing space members from the space page", () => {
 	it("still rejects the whole request when any id is outside the organization", async () => {
 		await expect(
-			addSpaceMembers({
+			setSpaceMembers({
 				spaceId: Space.SpaceId.make("space-1"),
 				userIds: ["teammate", "outsider-user-1"].map((id) =>
 					User.UserId.make(id),
@@ -450,15 +447,16 @@ describe("adding space members from the space page", () => {
 		expect(insertedMembers).toEqual([]);
 	});
 
-	it("adds organization members and the organization owner", async () => {
+	it("saves organization members and the organization owner", async () => {
 		await expect(
-			addSpaceMembers({
+			setSpaceMembers({
 				spaceId: Space.SpaceId.make("space-1"),
 				userIds: ["teammate", "org-owner"].map((id) => User.UserId.make(id)),
 				role: "member",
 			}),
 		).resolves.toMatchObject({ success: true });
 		expect(insertedUserRoles()).toEqual([
+			{ userId: "creator", role: "admin" },
 			{ userId: "org-owner", role: "member" },
 			{ userId: "teammate", role: "member" },
 		]);
