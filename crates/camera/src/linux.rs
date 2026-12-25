@@ -504,9 +504,9 @@ fn frame_rate_candidates(interval: FrameInterval) -> Vec<(f32, v4l::Fraction)> {
             .map(|fps| vec![(fps, fraction)])
             .unwrap_or_default(),
         FrameIntervalEnum::Stepwise(stepwise) => {
-            let min_fps = fps_from_fraction(stepwise.max).unwrap_or(0.0);
-            let max_fps = fps_from_fraction(stepwise.min).unwrap_or(f32::MAX);
-
+            let min = stepwise.min;
+            let max = stepwise.max;
+            let valid_step = stepwise.step.numerator != 0 && stepwise.step.denominator != 0;
             let continuous =
                 interval.typ == v4l::v4l_sys::v4l2_frmivaltypes_V4L2_FRMIVAL_TYPE_CONTINUOUS;
 
@@ -514,32 +514,45 @@ fn frame_rate_candidates(interval: FrameInterval) -> Vec<(f32, v4l::Fraction)> {
                 .iter()
                 .copied()
                 .filter(|&fps| {
-                    (min_fps..=max_fps).contains(&(fps as f32))
-                        && (continuous || interval_on_step(fps, stepwise.min, stepwise.step))
+                    u64::from(min.numerator) * u64::from(fps) <= u64::from(min.denominator)
+                        && u64::from(max.numerator) * u64::from(fps) >= u64::from(max.denominator)
+                        && (continuous
+                            || interval_on_step(
+                                v4l::Fraction::new(1, fps),
+                                stepwise.min,
+                                stepwise.step,
+                            ))
                 })
                 .map(|fps| (fps as f32, v4l::Fraction::new(1, fps)))
                 .collect::<Vec<_>>();
             if !continuous || rates.is_empty() {
-                rates.extend(
-                    [stepwise.min, stepwise.max]
-                        .into_iter()
-                        .filter_map(|fraction| {
-                            fps_from_fraction(fraction).map(|fps| (fps, fraction))
-                        }),
-                );
+                let preferred = rates.len();
+                for interval in [stepwise.min, stepwise.max] {
+                    if let Some(fps) = fps_from_fraction(interval)
+                        && (continuous
+                            || !valid_step
+                            || interval_on_step(interval, stepwise.min, stepwise.step))
+                        && !rates[..preferred]
+                            .iter()
+                            .any(|(preferred, _)| *preferred == fps.round())
+                    {
+                        rates.push((fps, interval));
+                    }
+                }
             }
             rates
         }
     }
 }
 
-fn interval_on_step(fps: u32, min: v4l::Fraction, step: v4l::Fraction) -> bool {
-    let fps = u128::from(fps);
-    let Some(delta) = u128::from(min.denominator).checked_sub(fps * u128::from(min.numerator))
+fn interval_on_step(interval: v4l::Fraction, min: v4l::Fraction, step: v4l::Fraction) -> bool {
+    let Some(delta) = (u128::from(interval.numerator) * u128::from(min.denominator))
+        .checked_sub(u128::from(min.numerator) * u128::from(interval.denominator))
     else {
         return false;
     };
-    let denominator = fps * u128::from(min.denominator) * u128::from(step.numerator);
+    let denominator =
+        u128::from(interval.denominator) * u128::from(min.denominator) * u128::from(step.numerator);
     denominator != 0
         && step.denominator != 0
         && (delta * u128::from(step.denominator)).is_multiple_of(denominator)
@@ -576,6 +589,51 @@ mod tests {
             rates
                 .iter()
                 .all(|(_, f)| (50 * f.numerator).is_multiple_of(f.denominator))
+        );
+    }
+
+    #[test]
+    fn stepwise_endpoints_respect_the_grid_and_prefer_exact_picker_rates() {
+        let rates = |min, max, step| {
+            frame_rate_candidates(FrameInterval {
+                index: 0,
+                fourcc: FourCC::new(b"YUYV"),
+                width: 640,
+                height: 480,
+                typ: v4l::v4l_sys::v4l2_frmivaltypes_V4L2_FRMIVAL_TYPE_STEPWISE,
+                interval: FrameIntervalEnum::Stepwise(v4l::frameinterval::Stepwise {
+                    min,
+                    max,
+                    step,
+                }),
+            })
+        };
+        let f = v4l::Fraction::new;
+        let rounded = rates(f(1, 60), f(99_999_999, 3_000_000_000), f(1, 3_000_000_000));
+        assert!(
+            rounded
+                .iter()
+                .all(|(_, interval)| u64::from(interval.numerator) * 30
+                    < u64::from(interval.denominator))
+        );
+        let endpoints = rates(f(1, 25), f(1, 20), f(0, 1));
+        assert_eq!(
+            endpoints.iter().map(|(fps, _)| *fps).collect::<Vec<_>>(),
+            [25.0, 20.0]
+        );
+        let exact = rates(f(33, 1000), f(1, 10), f(1, 3000));
+        let options: Vec<_> = exact
+            .iter()
+            .filter(|(fps, _)| fps.round() == 30.0)
+            .map(|(_, interval)| (interval.numerator, interval.denominator))
+            .collect();
+        assert_eq!(options, [(1, 30)]);
+        let uneven = rates(f(10, 1000), f(92, 1000), f(10, 1000));
+        assert!(uneven.iter().any(|(fps, _)| *fps == 100.0));
+        assert!(
+            uneven.iter().all(
+                |(_, interval)| (100 * interval.numerator).is_multiple_of(interval.denominator)
+            )
         );
     }
 
