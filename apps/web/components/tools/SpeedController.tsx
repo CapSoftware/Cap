@@ -192,7 +192,6 @@ export const SpeedController = () => {
 		trackEvent("speed_controller_action_started", {
 			action,
 			fileSize: file.size,
-			fileName: file.name,
 			speedFactor: selectedSpeed,
 		});
 
@@ -251,7 +250,6 @@ export const SpeedController = () => {
 			trackEvent("speed_controller_action_failed", {
 				action,
 				fileSize: file.size,
-				fileName: file.name,
 				error: err instanceof Error ? err.message : "Unknown error",
 				...(err instanceof VideoLoadError ? err.details : {}),
 				speedFactor: selectedSpeed,
@@ -442,7 +440,6 @@ export const SpeedController = () => {
 						trackEvent("speed_controller_action_completed", {
 							action: selectedSpeed < 1 ? "slowing_down" : "speeding_up",
 							fileSize: file?.size,
-							fileName: file?.name,
 							outputSize: blob.size,
 							speedFactor: selectedSpeed,
 						});
@@ -648,7 +645,6 @@ export const SpeedController = () => {
 		const downloadFileName = `${baseName}_${selectedSpeed}x.${extension}`;
 
 		trackEvent("speed_controller_download_clicked", {
-			fileName: downloadFileName,
 			speedFactor: selectedSpeed,
 		});
 
