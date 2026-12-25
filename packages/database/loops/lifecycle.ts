@@ -7,7 +7,16 @@ import {
 	freeOnboardingExperiment,
 	freeOnboardingVariant,
 	inFreeExperiment,
+	payerExperiment,
+	payerVariants,
 } from "./experiment";
+import {
+	type PayerFlags,
+	type PayerState,
+	payerFlags,
+	payerSignals,
+	payerWindow,
+} from "./payer";
 import {
 	type ContactProfile,
 	type CustomerCopy,
@@ -28,7 +37,10 @@ export type LifecycleContact = RemoteContact & {
 	capBehaviourExperiment?: string;
 	capBehaviourVariant?: string;
 	capBehaviourAssignedAt?: string;
-};
+	capPayerExperiment?: string;
+	capPayerVariant?: string;
+	capPayerAssignedAt?: string;
+} & Partial<PayerFlags>;
 
 export type LoopsRuntimeConfig = {
 	listId: string;
@@ -40,6 +52,8 @@ export type LoopsRuntimeConfig = {
 	freeExperimentEnrollmentEnabled?: boolean;
 	behaviourExperimentAfter?: Date;
 	behaviourExperimentEnrollmentEnabled?: boolean;
+	payerJourneyAfter?: Date;
+	payerJourneyEnabled?: boolean;
 };
 
 export function enrollmentWindow(signupAt: string, config: LoopsRuntimeConfig) {
@@ -115,6 +129,55 @@ export function behaviourSignals(
 			input.hasTeammate === false &&
 			now - firstVideoAt >= teammateDelay,
 		capFirstViewerCapId: needsFirstViewer ? (input.latestVideoId ?? "") : "",
+	};
+}
+
+const noPayerFlags = Object.fromEntries(
+	payerFlags.map((flag) => [flag, false]),
+) as PayerFlags;
+
+type PayerUpdate = Partial<
+	PayerFlags & {
+		capPaidAt: string;
+		capRenewsAt: string;
+		capLastRecordingAt: string;
+		capRecordingsSincePaid: number;
+		capViewedSincePaid: number;
+		capPayerExperiment: string;
+		capPayerVariant: string;
+		capPayerAssignedAt: string;
+	}
+>;
+
+export function payerUpdate(
+	source: LoopsProfileSource,
+	remote: LifecycleContact,
+	config: LoopsRuntimeConfig,
+	userId: string,
+	eligible: boolean,
+): PayerUpdate {
+	if (!config.payerJourneyEnabled) return {};
+	const signals = payerSignals(
+		source.payer,
+		userId,
+		config.payerJourneyAfter,
+		source.input.now,
+	);
+	if (!signals)
+		return payerFlags.some((flag) => remote[flag] === true) ? noPayerFlags : {};
+	const flags = Object.fromEntries(
+		payerFlags.map((flag) => [flag, eligible && signals.flags[flag]]),
+	) as PayerFlags;
+	return {
+		...signals.attributes,
+		...flags,
+		...(signals.arm && eligible && !remote.capPayerExperiment
+			? {
+					capPayerExperiment: payerExperiment,
+					capPayerVariant: signals.arm,
+					capPayerAssignedAt: source.input.now.toISOString(),
+				}
+			: {}),
 	};
 }
 
@@ -223,6 +286,23 @@ export function lifecycleUpdate(
 			!Number.isFinite(Date.parse(remote.capBehaviourAssignedAt ?? "")))
 	)
 		throw new Error("invalid_behaviour_experiment_assignment");
+	const payerAssigned = remote.capPayerExperiment === payerExperiment;
+	if (
+		payerAssigned &&
+		(!payerVariants.some((variant) => variant === remote.capPayerVariant) ||
+			!Number.isFinite(Date.parse(remote.capPayerAssignedAt ?? "")))
+	)
+		throw new Error("invalid_payer_experiment_assignment");
+	const payer = payerUpdate(
+		source,
+		remote,
+		config,
+		profile.userId,
+		subscribed && audience === "customer" && !teammate,
+	);
+	const payerArm = payerAssigned
+		? remote.capPayerVariant
+		: payer.capPayerVariant;
 	return {
 		...attributes,
 		...(inFreeExperiment(profile.capSignupAt, activationSignalsAfter)
@@ -235,6 +315,7 @@ export function lifecycleUpdate(
 			: {}),
 		...assignment,
 		...behaviourAssignment,
+		...payer,
 		capTeammate: teammate,
 		capAudience: audience,
 		capOrigin: teammate ? "teammate" : profile.capOrigin,
@@ -252,7 +333,9 @@ export function lifecycleUpdate(
 				? "free-v2"
 				: audience === "free" && behaviourArm === "behaviour"
 					? "free-behaviour"
-					: audience
+					: audience === "customer" && payerArm === "journey"
+						? "customer-journey"
+						: audience
 			: "idle",
 	};
 }
@@ -260,11 +343,17 @@ export function lifecycleUpdate(
 export function nextProfileCheck(
 	profile: Pick<ContactProfile, "capSignupAt">,
 	now: Date,
+	payer?: PayerState,
 ) {
 	const age = now.getTime() - Date.parse(isoDate(profile.capSignupAt));
+	const newPayer =
+		payer?.status === "fresh" &&
+		now.getTime() - Date.parse(payer.paidAt) < payerWindow;
 	return new Date(
 		now.getTime() +
-			(age < 16 * 24 * 60 * 60_000 ? 60 * 60_000 : 24 * 60 * 60_000),
+			(age < 16 * 24 * 60 * 60_000 || newPayer
+				? 60 * 60_000
+				: 24 * 60 * 60_000),
 	);
 }
 

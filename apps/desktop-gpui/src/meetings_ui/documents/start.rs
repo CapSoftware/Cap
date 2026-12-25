@@ -9,6 +9,7 @@ use crate::{
     i18n::tr,
     meetings::Meetings,
     theme::{Appearance, Theme},
+    ui::start_pill,
 };
 pub use cap_meetings::settings::StartChoice;
 
@@ -33,9 +34,10 @@ pub enum StartSize {
 pub struct StartButton {
     id: &'static str,
     palette: Palette,
+    theme: Theme,
     size: StartSize,
     menu: Option<Point<Pixels>>,
-    /// The menu asked once to start new notes while a meeting records: the
+    /// The menu asked once to start a new note while a meeting records: the
     /// next pick of that row replaces the meeting.
     confirm_replace: bool,
     /// Ticks the "Recording 2:47" clock once a second while one records.
@@ -150,6 +152,7 @@ impl StartButton {
         Self {
             id,
             palette: Palette::new(theme),
+            theme: *theme,
             size,
             menu: None,
             confirm_replace: false,
@@ -160,6 +163,7 @@ impl StartButton {
 
     pub fn set_theme(&mut self, theme: &Theme, cx: &mut Context<Self>) {
         self.palette = Palette::new(theme);
+        self.theme = *theme;
         cx.notify();
     }
 
@@ -320,26 +324,34 @@ impl Render for StartButton {
         let choice = current(cx);
         let live = recording(cx);
         self.tick_while_recording(live.is_some(), cx);
-        let (height, text, wide) = match self.size {
-            StartSize::Toolbar => (32., 13., false),
-            StartSize::Hero => (38., 14., false),
-            StartSize::Sidebar => (34., 13., true),
+        // The hero is the record overlay's Start Recording size; the toolbar
+        // and sidebar keep the height of the controls beside them.
+        let (height, text, lead, wide) = match self.size {
+            StartSize::Toolbar => (32., 13., 15., false),
+            StartSize::Hero => (44., 15.2, 16., false),
+            StartSize::Sidebar => (34., 13., 14., true),
         };
-        let soft = Hsla {
-            a: 0.14,
-            ..palette.on_ink
-        };
+        let ink = gpui::white();
+        let hover = start_pill::hover();
         let dark = Theme::new(Appearance::Dark);
         let menu = self.menu.map(|at| self.render_menu(at, live.is_some(), cx));
         let (main_mark, main_label) = match &live {
             Some((_, secs)) => (
-                mark(StartChoice::Record, &palette, palette.on_ink),
+                mark(StartChoice::Record, &palette, ink),
                 recording_label(*secs),
             ),
-            None => (
-                mark(choice, &palette, palette.on_ink),
+            // Idle, the record dot is white like Start Recording's glyph; it
+            // turns red only while a meeting records.
+            None if choice == StartChoice::Record => (
+                div()
+                    .size(px(8.))
+                    .flex_shrink_0()
+                    .rounded_full()
+                    .bg(ink)
+                    .into_any_element(),
                 label(choice).to_string(),
             ),
+            None => (mark(choice, &palette, ink), label(choice).to_string()),
         };
         // The visible label counts the seconds; the accessible name stays put so a screen reader
         // is not told about a change every second.
@@ -356,8 +368,8 @@ impl Render for StartButton {
             .flex_shrink_0()
             .items_center()
             .rounded_full()
-            .bg(palette.text)
-            .text_color(palette.on_ink)
+            .bg(start_pill::fill(&self.theme))
+            .text_color(ink)
             .text_size(px(text))
             .font_weight(FontWeight::MEDIUM)
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -369,14 +381,14 @@ impl Render for StartButton {
                     .aria_label(accessible_label)
                     .h_full()
                     .when(wide, |el| el.flex_1().min_w_0())
-                    .pl(px(if wide { 14. } else { 15. }))
+                    .pl(px(lead))
                     .pr(px(11.))
                     .flex()
                     .items_center()
                     .gap(px(8.))
                     .rounded_l_full()
                     .cursor_pointer()
-                    .hover(move |s| s.bg(soft))
+                    .hover(move |s| s.bg(hover))
                     .child(main_mark)
                     .child(div().truncate().child(main_label))
                     .on_click(cx.listener(move |this, _, _, cx| match &open_doc {
@@ -389,10 +401,6 @@ impl Render for StartButton {
                         None => this.pick(choice, cx),
                     })),
             )
-            .child(div().w(px(1.)).h(px(height * 0.45)).bg(Hsla {
-                a: 0.22,
-                ..palette.on_ink
-            }))
             .child(
                 div()
                     .id((self.id, 11usize))
@@ -405,21 +413,25 @@ impl Render for StartButton {
                         tr::documents::a11y::collapsed()
                     })
                     .h_full()
-                    .pl(px(8.))
-                    .pr(px(11.))
+                    .pl(px(10.))
+                    .pr(px(12.))
                     .flex()
                     .items_center()
                     .rounded_r_full()
+                    .border_l_1()
+                    .border_color(start_pill::divider())
+                    .bg(start_pill::caret_fill())
                     .cursor_pointer()
-                    .hover(move |s| s.bg(soft))
+                    .hover(move |s| s.bg(hover))
                     .tooltip(move |_, cx| {
                         crate::ui::Tooltip::new(&dark, tr::documents::start::more()).view(cx)
                     })
                     .child(
                         svg()
-                            .path("icons/chevron-down.svg")
-                            .size(px(12.))
-                            .text_color(palette.on_ink),
+                            .path(start_pill::CARET_ICON)
+                            .w(px(start_pill::CARET_WIDTH))
+                            .h(px(start_pill::CARET_HEIGHT))
+                            .text_color(ink),
                     )
                     .on_click(cx.listener(move |this, e: &gpui::ClickEvent, _, cx| {
                         let at = e.position();

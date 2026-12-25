@@ -1,5 +1,6 @@
 import { developerVideoTakenDownSql } from "@cap/database/developer-video-takedown";
 import * as Db from "@cap/database/schema";
+import { userIsPro } from "@cap/utils";
 import {
 	type Folder,
 	type Organisation,
@@ -31,6 +32,7 @@ const developerVideoColumns = {
 	transcriptionStatus: Db.developerVideos.transcriptionStatus,
 	processing: Db.developerVideos.processing,
 	takenDown: developerVideoTakenDownSql(),
+	test: Db.developerVideos.test,
 	createdAt: Db.developerVideos.createdAt,
 	updatedAt: Db.developerVideos.updatedAt,
 };
@@ -39,6 +41,10 @@ const normalizedRole = (role: string): OrganizationRole => {
 	const value = role.toLowerCase();
 	return value === "owner" || value === "admin" ? value : "member";
 };
+
+// Older space memberships store the role capitalised.
+const normalizedSpaceRole = (role: string): "admin" | "member" =>
+	role.toLowerCase() === "admin" ? "admin" : "member";
 
 export class AgentManagement extends Effect.Service<AgentManagement>()(
 	"AgentManagement",
@@ -130,6 +136,10 @@ export class AgentManagement extends Effect.Service<AgentManagement>()(
 					);
 					if (!row) return yield* new Policy.PolicyDeniedError();
 					const organizationRole = normalizedRole(row.organizationRole);
+					const memberRole =
+						row.memberRole === null
+							? null
+							: normalizedSpaceRole(row.memberRole);
 					const canView =
 						row.privacy === "Public" ||
 						row.createdById === userId ||
@@ -138,10 +148,11 @@ export class AgentManagement extends Effect.Service<AgentManagement>()(
 					if (!canView) return yield* new Policy.PolicyDeniedError();
 					return {
 						...row,
+						memberRole,
 						organizationRole,
 						canManage:
 							row.createdById === userId ||
-							row.memberRole === "admin" ||
+							memberRole === "admin" ||
 							organizationRole !== "member",
 					};
 				},
@@ -343,7 +354,7 @@ export class AgentManagement extends Effect.Service<AgentManagement>()(
 					organizationId: Organisation.OrganisationId,
 				) {
 					const membership = yield* getMembership(userId, organizationId);
-					return yield* database.use((db) =>
+					const rows = yield* database.use((db) =>
 						db
 							.select({
 								id: Db.spaces.id,
@@ -398,6 +409,10 @@ export class AgentManagement extends Effect.Service<AgentManagement>()(
 							)
 							.orderBy(Db.spaces.name, Db.spaces.id),
 					);
+					return rows.map((row) => ({
+						...row,
+						role: row.role === null ? null : normalizedSpaceRole(row.role),
+					}));
 				}),
 
 				listSpaceMembers: Effect.fn("AgentManagement.listSpaceMembers")(
@@ -406,7 +421,7 @@ export class AgentManagement extends Effect.Service<AgentManagement>()(
 						spaceId: Space.SpaceIdOrOrganisationId,
 					) {
 						yield* getSpaceAccess(userId, spaceId);
-						return yield* database.use((db) =>
+						const rows = yield* database.use((db) =>
 							db
 								.select({
 									id: Db.spaceMembers.id,
@@ -422,6 +437,10 @@ export class AgentManagement extends Effect.Service<AgentManagement>()(
 								.where(eq(Db.spaceMembers.spaceId, spaceId))
 								.orderBy(Db.users.email, Db.spaceMembers.id),
 						);
+						return rows.map((row) => ({
+							...row,
+							role: normalizedSpaceRole(row.role),
+						}));
 					},
 				),
 
@@ -608,6 +627,7 @@ export class AgentManagement extends Effect.Service<AgentManagement>()(
 									.select({
 										id: Db.developerApiKeys.id,
 										keyType: Db.developerApiKeys.keyType,
+										mode: Db.developerApiKeys.mode,
 										keyPrefix: Db.developerApiKeys.keyPrefix,
 										lastUsedAt: Db.developerApiKeys.lastUsedAt,
 										revokedAt: Db.developerApiKeys.revokedAt,
@@ -819,10 +839,11 @@ export class AgentManagement extends Effect.Service<AgentManagement>()(
 					capId: Video.VideoId | null,
 				) {
 					const organization = yield* getOrganization(userId, organizationId);
-					const isPro =
-						organization.ownerSubscriptionStatus === "active" ||
-						organization.ownerSubscriptionStatus === "trialing" ||
-						organization.ownerThirdPartySubscriptionId !== null;
+					const isPro = userIsPro({
+						stripeSubscriptionStatus: organization.ownerSubscriptionStatus,
+						thirdPartyStripeSubscriptionId:
+							organization.ownerThirdPartySubscriptionId,
+					});
 					if (!isPro) {
 						return yield* new Policy.PolicyDeniedError({
 							reason: "Cap Pro is required for analytics",

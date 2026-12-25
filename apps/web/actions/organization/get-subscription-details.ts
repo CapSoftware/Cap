@@ -4,10 +4,17 @@ import { db } from "@cap/database";
 import { getCurrentUser } from "@cap/database/auth/session";
 import { organizations, users } from "@cap/database/schema";
 import { serverEnv } from "@cap/env";
-import { isProSubscription, STRIPE_PLAN_IDS, stripe } from "@cap/utils";
+import {
+	capPauseStartsAt,
+	isProSubscription,
+	proEntitlementStatus,
+	STRIPE_PLAN_IDS,
+	stripe,
+} from "@cap/utils";
 import type { Organisation } from "@cap/web-domain";
 import { eq } from "drizzle-orm";
 import type Stripe from "stripe";
+import { isProGift } from "@/lib/checkout/pro-gift";
 
 export type SubscriptionDetails = {
 	planName: string;
@@ -18,8 +25,27 @@ export type SubscriptionDetails = {
 	currentPeriodEnd: number;
 	currency: string;
 	cancelAtPeriodEnd: boolean;
+	gift: boolean;
 	canSwitchToYearly: boolean;
+	pause: {
+		started: boolean;
+		startsAt: number;
+		resumesAt: number | null;
+	} | null;
+	collectionPaused: boolean;
 };
+
+// Only a pause chosen in Cap is shown and can be resumed here; a pause set in
+// Stripe directly leaves the card as it was.
+function pauseDetails(subscription: Stripe.Subscription) {
+	const startsAt = capPauseStartsAt(subscription);
+	if (startsAt === null) return null;
+	return {
+		started: proEntitlementStatus(subscription) === "paused",
+		startsAt,
+		resumesAt: subscription.pause_collection?.resumes_at ?? null,
+	};
+}
 
 // Tiered prices have no unit_amount; the per-seat cost depends on the tier
 // the quantity lands in (volume) or the blend across tiers (graduated).
@@ -115,9 +141,13 @@ export async function getSubscriptionDetails(
 		currentPeriodEnd: subscription.current_period_end,
 		currency: subscription.currency,
 		cancelAtPeriodEnd: subscription.cancel_at_period_end,
+		gift: isProGift(subscription) && subscription.cancel_at_period_end,
+		pause: pauseDetails(subscription),
+		collectionPaused: Boolean(subscription.pause_collection),
 		canSwitchToYearly:
 			subscription.status === "active" &&
 			!subscription.cancel_at_period_end &&
+			!subscription.pause_collection &&
 			subscription.items.data.length === 1 &&
 			price.id ===
 				STRIPE_PLAN_IDS[

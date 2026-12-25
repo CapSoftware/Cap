@@ -2,7 +2,7 @@ import { createServer, type IncomingMessage, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import * as S3 from "@aws-sdk/client-s3";
 import * as HttpServerRequest from "@effect/platform/HttpServerRequest";
-import { Effect, Exit } from "effect";
+import { Effect, Exit, Logger, LogLevel } from "effect";
 import { afterEach, describe, expect, it } from "vitest";
 
 import {
@@ -88,6 +88,65 @@ describe("getRequestAccessibleS3Endpoint", () => {
 			expect(signedUrl).toContain("X-Amz-Signature=");
 		} finally {
 			client.destroy();
+		}
+	});
+
+	it("signs upload parts for the browser and the media server on their own endpoints", async () => {
+		const createClient = (endpoint: string) =>
+			new S3.S3Client({
+				credentials: {
+					accessKeyId: "test-access-key",
+					secretAccessKey: "test-secret-key",
+				},
+				endpoint,
+				forcePathStyle: true,
+				region: "us-east-1",
+			});
+		const internal = createClient("http://minio:9000");
+		const external = createClient("http://localhost:9000");
+
+		try {
+			const { multipart } = await Effect.runPromise(
+				createS3BucketAccess.pipe(
+					Effect.provideService(S3BucketClientProvider, {
+						bucket: "capso",
+						getInternal: Effect.succeed(internal),
+						getPublic: Effect.succeed(external),
+						isPathStyle: true,
+					}),
+				),
+			);
+			const sign = async (
+				method:
+					| typeof multipart.getPresignedUploadPartUrl
+					| typeof multipart.getInternalPresignedUploadPartUrl,
+			) =>
+				new URL(
+					await Effect.runPromise(
+						method("owner/video/result.mp4", "upload", 2, {
+							ContentLength: 1024,
+						}),
+					),
+				);
+			const forBrowser = await sign(multipart.getPresignedUploadPartUrl);
+			const forMediaServer = await sign(
+				multipart.getInternalPresignedUploadPartUrl,
+			);
+
+			expect(forBrowser.host).toBe("localhost:9000");
+			expect(forMediaServer.host).toBe("minio:9000");
+			for (const url of [forBrowser, forMediaServer]) {
+				expect(url.pathname).toBe("/capso/owner/video/result.mp4");
+				expect(url.searchParams.get("partNumber")).toBe("2");
+				expect(url.searchParams.get("uploadId")).toBe("upload");
+				expect(url.searchParams.get("X-Amz-Expires")).toBe("3600");
+				expect(url.searchParams.get("X-Amz-SignedHeaders")).toBe(
+					"content-length;host",
+				);
+			}
+		} finally {
+			internal.destroy();
+			external.destroy();
 		}
 	});
 
@@ -395,6 +454,71 @@ describe("conditional writes on storage without If-None-Match support", () => {
 			undefined,
 		]);
 	});
+});
+
+describe("HeadObject error logging", () => {
+	it.each([
+		[404, "DEBUG"],
+		[403, "ERROR"],
+		[500, "ERROR"],
+	])(
+		"logs HTTP %i at %s without swallowing the error",
+		async (status, level) => {
+			const server = createServer((_request, response) => {
+				response.writeHead(status);
+				response.end();
+			});
+			await new Promise<void>((resolve) =>
+				server.listen(0, "127.0.0.1", resolve),
+			);
+			const { port } = server.address() as AddressInfo;
+			const client = new S3.S3Client({
+				credentials: {
+					accessKeyId: "test-access-key",
+					secretAccessKey: "test-secret-key",
+				},
+				endpoint: `http://127.0.0.1:${port}`,
+				forcePathStyle: true,
+				region: "us-east-1",
+				maxAttempts: 1,
+			});
+			try {
+				const access = await Effect.runPromise(
+					createS3BucketAccess.pipe(
+						Effect.provideService(S3BucketClientProvider, {
+							bucket: "capso",
+							getInternal: Effect.succeed(client),
+							getPublic: Effect.succeed(client),
+							isPathStyle: true,
+						}),
+					),
+				);
+				const levels: string[] = [];
+				const logger = Logger.make(({ logLevel }) => {
+					levels.push(logLevel.label);
+				});
+				const result = await Effect.runPromise(
+					access
+						.headObject("missing")
+						.pipe(
+							Effect.either,
+							Logger.withMinimumLogLevel(LogLevel.Debug),
+							Effect.provide(Logger.replace(Logger.defaultLogger, logger)),
+						),
+				);
+				expect(result._tag).toBe("Left");
+				if (result._tag === "Left") {
+					expect(result.left.cause).toMatchObject({
+						$metadata: { httpStatusCode: status },
+					});
+				}
+				expect(levels).toEqual([level]);
+			} finally {
+				client.destroy();
+				await new Promise<void>((resolve) => server.close(() => resolve()));
+			}
+		},
+	);
 });
 
 describe("multipart part listing", () => {

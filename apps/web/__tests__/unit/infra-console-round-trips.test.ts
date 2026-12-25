@@ -242,7 +242,11 @@ describe("the console loads only what a page shows", () => {
 
 		expect(state.queries).toHaveLength(3);
 		expect(reads("developer_api_keys")[0]).toContain("`appId` = ?");
-		expect(page.props).toEqual({ appId: "app-1", secretKeyPrefix: null });
+		expect(page.props).toEqual({
+			appId: "app-1",
+			secretKeyPrefix: null,
+			testSecretKeyPrefix: null,
+		});
 	});
 
 	it("counts videos and lists allowed sites only on the settings page, and only for that app", async () => {
