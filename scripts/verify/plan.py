@@ -433,8 +433,8 @@ def cmd_recording(args):
 
 
 # Perf budget (scripts/verify/perf-ab.py GROUPS): the crates whose code each
-# group times. The test binaries also link the recorder, but no timed workload
-# runs it, so a change outside these closures times the same code twice.
+# group times. The test binaries also link the recorder and encoders that make
+# fixtures, but perf-ab.py makes them in an untimed first run of each side.
 PERF = {
     "roots": {
         "export": ["cap-export"],

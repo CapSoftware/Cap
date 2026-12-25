@@ -68,7 +68,6 @@ jobs:
           if [[ "$SAME_REPO" == true ]] && grep -qE '^(\.github/workflows/perf-budget\.yml|scripts/verify/perf-(ab|build)\.py)$' "$RUNNER_TEMP/changed.txt"; then
             own_files=true
           fi
-          # Only the workloads whose code the change can reach.
           python3 scripts/verify/plan.py perf --files "$RUNNER_TEMP/changed.txt" | tee "$RUNNER_TEMP/groups.txt"
           grep '^groups=' "$RUNNER_TEMP/groups.txt" >> "$GITHUB_OUTPUT"
           if grep -qx 'groups=\[\]' "$RUNNER_TEMP/groups.txt"; then
