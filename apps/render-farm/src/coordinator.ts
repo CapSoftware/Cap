@@ -1857,17 +1857,21 @@ function straggler(): TaskState | undefined {
 			// through whose count stopped is hung: projecting from its average
 			// rate hedged one frozen near its end only when the engine watchdog
 			// fired, 30 s later.
-			const frozen =
-				frames > 0 &&
+			const stalled =
 				frames < total &&
 				now() - (state.progress?.advancedAt ?? now()) > FROZEN_MS;
 			if (typicalRate <= 0) {
 				// A restart drops the timings. A frozen chunk that had a hedge and
 				// lost it needs no timings to be worth another.
-				if (frozen && job.tasks.has(`${state.task.taskId}:dup`))
+				if (
+					stalled &&
+					(state.progress?.total ?? 0) > 0 &&
+					job.tasks.has(`${state.task.taskId}:dup`)
+				)
 					best = { state, gain: Number.POSITIVE_INFINITY };
 				continue;
 			}
+			const frozen = frames > 0 && stalled;
 			const expected = total / typicalRate + 2500;
 			// A copy with no frames long past its expected time is stuck (not
 			// merely slow): its remaining time is unknown, so always hedge it.
@@ -2920,12 +2924,16 @@ Bun.serve({
 				if (entry.phase === "reserved") continue;
 				if (state.task.kind === "video") {
 					const advanced = entry.frames > (state.progress?.frames ?? 0);
+					const startedRendering =
+						entry.total > 0 && state.progress?.total === 0;
 					if (advanced && job) job.t.lastProgress = now();
 					state.progress = {
 						...entry,
 						at: now(),
 						advancedAt:
-							advanced || !state.progress ? now() : state.progress.advancedAt,
+							advanced || startedRendering || !state.progress
+								? now()
+								: state.progress.advancedAt,
 					};
 				}
 			}

@@ -416,7 +416,12 @@ function result(state: TaskState): protocol.VideoResult {
 	};
 }
 
-function heartbeat(worker: string, taskId: string, attempt: number) {
+function heartbeat(
+	worker: string,
+	taskId: string,
+	attempt: number,
+	progress = { frames: 1, total: 30 },
+) {
 	return new Request("http://test/heartbeat", {
 		method: "POST",
 		headers: {
@@ -427,7 +432,7 @@ function heartbeat(worker: string, taskId: string, attempt: number) {
 			worker,
 			slots: 1,
 			cpus: 1,
-			running: [{ taskId, attempt, frames: 1, total: 30, elapsedMs: 100 }],
+			running: [{ taskId, attempt, ...progress, elapsedMs: 100 }],
 		}),
 	});
 }
@@ -754,35 +759,43 @@ describe("coordinator recovery", () => {
 		expect(resumed.tasks.get(hedge.task.taskId)?.state).toBe("running");
 	});
 
-	test("a stuck last chunk that lost its hedge after a restart gets another without timings", async () => {
-		const h = harness();
-		const j = job();
-		h.jobs.set(j.id, j);
-		const original = videoState(j);
-		await h.journalJob(j);
-		await h.dispatchedTask(j, original);
-		await h.dispatchedTask(j, videoState(j, true));
-		h.jobs.clear();
-		await h.resumeJobs();
+	test.each([0, 15])(
+		"a stuck last chunk with %i frames that lost its hedge after a restart gets another without timings",
+		async (frames) => {
+			const h = harness();
+			const j = job();
+			h.jobs.set(j.id, j);
+			const original = videoState(j);
+			await h.journalJob(j);
+			await h.dispatchedTask(j, original);
+			await h.dispatchedTask(j, videoState(j, true));
+			h.jobs.clear();
+			await h.resumeJobs();
 
-		const resumed = h.jobs.get(j.id) as Job;
-		const running = resumed.tasks.get("job:v0") as TaskState;
-		const hedge = resumed.tasks.get("job:v0:dup") as TaskState;
-		await h.fetch(heartbeat("worker-a", "job:v0", 1));
-		await h.fetch(heartbeat("worker-b", "job:v0:dup", 1));
-		expect([running.state, hedge.state]).toEqual(["running", "running"]);
-		expect(resumed.taskStats).toHaveLength(0);
-		if (!running.progress) throw new Error("expected progress");
+			const resumed = h.jobs.get(j.id) as Job;
+			const running = resumed.tasks.get("job:v0") as TaskState;
+			const hedge = resumed.tasks.get("job:v0:dup") as TaskState;
+			await h.fetch(heartbeat("worker-a", "job:v0", 1));
+			await h.fetch(heartbeat("worker-b", "job:v0:dup", 1));
+			expect([running.state, hedge.state]).toEqual(["running", "running"]);
+			expect(resumed.taskStats).toHaveLength(0);
+			if (!running.progress) throw new Error("expected progress");
 
-		h.requeue(hedge, "worker went away");
-		expect(h.straggler()).toBeUndefined();
-		running.progress.advancedAt = Number.NEGATIVE_INFINITY;
-		running.progress.frames = 0;
-		expect(h.straggler()).toBeUndefined();
-		running.progress.frames = 15;
-		expect(h.straggler()?.task.taskId).toBe("job:v0:dup");
-		expect(h.straggler()).toBeUndefined();
-	});
+			h.requeue(hedge, "worker went away");
+			expect(h.straggler()).toBeUndefined();
+			running.progress.advancedAt = Number.NEGATIVE_INFINITY;
+			const total = running.progress.total;
+			running.progress.frames = 0;
+			running.progress.total = 0;
+			expect(h.straggler()).toBeUndefined();
+			await h.fetch(heartbeat("worker-a", "job:v0", 1, { frames: 0, total }));
+			expect(h.straggler()).toBeUndefined();
+			running.progress.frames = frames;
+			running.progress.advancedAt = Number.NEGATIVE_INFINITY;
+			expect(h.straggler()?.task.taskId).toBe("job:v0:dup");
+			expect(h.straggler()).toBeUndefined();
+		},
+	);
 
 	test("a first dispatch writes nothing, stays retired after resume and any worker can re-attach it", async () => {
 		const h = harness();
