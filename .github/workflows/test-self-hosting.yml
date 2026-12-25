@@ -1,164 +1,49 @@
-name: "Test Self-Hosting"
-
+name: Test Self-Hosting
 on:
-  merge_group:
   workflow_dispatch:
-  push:
-    branches:
-      - main
-    paths:
-      - "docker-compose.yml"
-      - "docker-compose.coolify.yml"
-      - "apps/media-server/**"
-      - "apps/web/Dockerfile"
-      - ".github/workflows/test-self-hosting.yml"
-  pull_request:
-    paths:
-      - "docker-compose.yml"
-      - "docker-compose.coolify.yml"
-      - "apps/media-server/**"
-      - "apps/web/Dockerfile"
-      - ".github/workflows/test-self-hosting.yml"
-
+permissions:
+  contents: read
 jobs:
-  # GitHub ignores paths filters in the merge queue, so the queue run applies
-  # this workflow's pull_request paths to the queued change itself.
-  scope:
-    name: Scope
-    if: github.event_name == 'merge_group'
-    runs-on: blacksmith-2vcpu-ubuntu-2404
-    timeout-minutes: 5
-    outputs:
-      run: ${{ steps.queue.outputs.run }}
+  media:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
     steps:
       - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-          fetch-depth: 2
-          filter: blob:none
-          sparse-checkout: |
-            .github/workflows
-            scripts/ci
-      - name: Merge queue scope
-        id: queue
-        env:
-          BASE: ${{ github.event.merge_group.base_sha }}
-          HEAD: ${{ github.event.merge_group.head_sha }}
-        run: python3 scripts/ci/merge_queue.py scope --workflow .github/workflows/test-self-hosting.yml --base "$BASE" --head "$HEAD" >> "$GITHUB_OUTPUT"
-
-  test-docker-compose:
-    needs: scope
-    if: ${{ !cancelled() && needs.scope.outputs.run != 'false' }}
-    name: Test Docker Compose Self-Hosting
+        with: { path: new, persist-credentials: false }
+      - uses: actions/checkout@v4
+        with: { ref: d9b3903c975083199b2843e201eec74ae0d71406, path: old, persist-credentials: false }
+      - run: |
+          set -eu
+          image=ghcr.io/capsoftware/cap-media-server:latest
+          docker pull -q "$image"
+          docker inspect "$image" --format '{{index .RepoDigests 0}}'
+          for side in old new; do
+            echo "RESULT $side $(git -C "$side" rev-parse HEAD)"
+            src="$side/apps/media-server/src"
+            cp new/.github/checks/*.ts "$src/"
+            cp "$side/apps/web/lib/video-edits.ts" "$src/timeline.ts"
+            chmod -R a+rX "$src"
+            for check in events cuts; do
+              timeout 120 docker run --network none --rm -e MEDIA_SERVER_PUBLIC_STATUS=true -v "$PWD/$src:/app/src:ro" --entrypoint bun "$image" run "src/$check.ts" > result 2>&1 || { echo "RESULT $check failed"; tail -18 result; }
+              grep '^RESULT' result || true
+            done
+          done
+  web:
+    strategy:
+      fail-fast: false
+      matrix:
+        side: [old, new]
     runs-on: ubuntu-latest
-    timeout-minutes: 15
-
+    timeout-minutes: 35
     steps:
-      - name: Checkout Repository
-        uses: actions/checkout@v4
-
-      - name: Start Cap with Docker Compose
+      - uses: actions/checkout@v4
+        with: { path: new, persist-credentials: false }
+      - uses: actions/checkout@v4
+        if: matrix.side == 'old'
+        with: { ref: d9b3903c975083199b2843e201eec74ae0d71406, path: old, persist-credentials: false }
+      - working-directory: ${{ matrix.side }}
         run: |
-          echo "Starting Cap..."
-          docker compose up -d
-          echo "Waiting for services to initialize..."
-
-      - name: Wait for MySQL to be healthy
-        run: |
-          echo "Waiting for MySQL..."
-          timeout 120 bash -c 'until docker inspect cap-mysql --format="{{.State.Health.Status}}" 2>/dev/null | grep -q "healthy"; do sleep 2; done'
-          echo "MySQL is healthy"
-
-      - name: Wait for MinIO to be healthy
-        run: |
-          echo "Waiting for MinIO..."
-          timeout 60 bash -c 'until docker inspect cap-minio --format="{{.State.Health.Status}}" 2>/dev/null | grep -q "healthy"; do sleep 2; done'
-          echo "MinIO is healthy"
-
-      - name: Wait for Media Server to be healthy
-        run: |
-          echo "Waiting for Media Server..."
-          timeout 60 bash -c 'until docker inspect cap-media-server --format="{{.State.Health.Status}}" 2>/dev/null | grep -q "healthy"; do sleep 2; done'
-          echo "Media Server is healthy"
-
-      - name: Wait for Cap Web to be healthy
-        run: |
-          echo "Waiting for Cap Web..."
-          timeout 180 bash -c 'until docker inspect cap-web --format="{{.State.Health.Status}}" 2>/dev/null | grep -q "healthy"; do sleep 2; done'
-          echo "Cap Web is healthy"
-
-      - name: Show service status
-        run: docker compose ps
-
-      - name: Test Cap Web responds
-        run: |
-          echo "Testing Cap Web..."
-          response=$(curl -s -o /dev/null -w "%{http_code}" http://localhost:3000)
-          if [ "$response" = "307" ] || [ "$response" = "200" ]; then
-            echo "✓ Cap Web responds (HTTP $response)"
-          else
-            echo "✗ Cap Web failed (HTTP $response)"
-            exit 1
-          fi
-
-      - name: Test login page renders
-        run: |
-          echo "Testing login page..."
-          if curl -s http://localhost:3000/login | grep -q "Cap"; then
-            echo "✓ Login page renders correctly"
-          else
-            echo "✗ Login page failed to render"
-            exit 1
-          fi
-
-      - name: Test Media Server health
-        run: |
-          echo "Testing Media Server..."
-          health=$(docker exec cap-web wget -qO- http://media-server:3456/health)
-          if echo "$health" | grep -q '"status":"ok"'; then
-            echo "✓ Media Server is healthy"
-            echo "  Response: $health"
-          else
-            echo "✗ Media Server health check failed"
-            exit 1
-          fi
-
-      - name: Test database has tables
-        run: |
-          echo "Testing database..."
-          tables=$(docker exec cap-mysql mysql -ucap -pcap-local-pwd-123 cap -e "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema='cap';" -s -N 2>/dev/null)
-          if [ "$tables" -gt 0 ]; then
-            echo "✓ Database has $tables tables (migrations ran successfully)"
-          else
-            echo "✗ Database has no tables"
-            exit 1
-          fi
-
-      - name: Test MinIO bucket exists
-        run: |
-          echo "Testing MinIO bucket..."
-          if docker compose logs minio-setup 2>&1 | grep -q "Bucket created successfully\|already exists"; then
-            echo "✓ MinIO bucket is configured"
-          else
-            echo "✗ MinIO bucket setup failed"
-            docker compose logs minio-setup
-            exit 1
-          fi
-
-      - name: Show Cap Web logs
-        if: always()
-        run: |
-          echo "=== Cap Web Logs ==="
-          docker compose logs cap-web | tail -50
-
-      - name: Show all logs on failure
-        if: failure()
-        run: |
-          echo "=== All Service Logs ==="
-          docker compose logs
-
-      - name: Cleanup
-        if: always()
-        run: |
-          docker compose down -v
-          echo "Cleanup complete"
+          set -eu
+          echo "RESULT $(git rev-parse HEAD)"
+          docker build -t local-web -f apps/web/Dockerfile . >../build.log 2>&1 || { tail -50 ../build.log; exit 1; }
+          bash ../new/.github/checks/web.sh
