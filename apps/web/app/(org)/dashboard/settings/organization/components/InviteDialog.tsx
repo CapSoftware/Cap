@@ -262,6 +262,7 @@ export const InviteDialog = ({ isOpen, setIsOpen }: InviteDialogProps) => {
 						<Switch
 							checked={sendEmailNotifications}
 							onCheckedChange={setSendEmailNotifications}
+							disabled={sendInvites.isPending}
 						/>
 					</div>
 				</div>
