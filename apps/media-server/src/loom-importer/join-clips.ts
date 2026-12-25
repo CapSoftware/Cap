@@ -22,6 +22,8 @@ interface Clip {
 	start: number;
 	firstDts: number;
 	lastPts: number;
+	// When the last packet has been decoded.
+	decoded: number;
 	// Where the last packet ends, as far as can be told.
 	end: number;
 	// The same, for a picture that can stand still.
@@ -125,6 +127,7 @@ async function readSpan(
 				start: shown,
 				firstDts: decoded,
 				lastPts: shown,
+				decoded: 0,
 				end: 0,
 				held: 0,
 				listed: 0,
@@ -145,19 +148,19 @@ async function readSpan(
 	// ends sooner. A picture can stand still for seconds, so for finding a
 	// restart its last frame counts as a short one.
 	const listed = wrap(span.start + listedTicks);
-	const rest = after(listed, lastDts);
+	const last = after(span.lastPts, lastDts) > 0 ? span.lastPts : lastDts;
+	const rest = after(listed, last);
 	const longest = isPicture ? LONGEST_FRAME_TICKS : LONGEST_SOUND_PACKET_TICKS;
 	const held = Math.min(
 		step || (isPicture ? FRAME_TICKS : listedTicks),
 		rest > 0 ? Math.max(rest, FRAME_TICKS) : longest,
 	);
-	const end = isPicture ? Math.min(held, LONGEST_FRAME_TICKS) : held;
-	const shown = wrap(span.lastPts + Math.min(end, FRAME_TICKS));
-	const decoded = wrap(lastDts + end);
+	const short = isPicture ? Math.min(held, LONGEST_FRAME_TICKS) : held;
 	return {
 		...span,
-		end: after(shown, decoded) > 0 ? shown : decoded,
-		held: wrap(lastDts + held),
+		decoded: wrap(lastDts + short),
+		end: wrap(last + short),
+		held: wrap(last + held),
 		listed,
 	};
 }
@@ -209,6 +212,7 @@ async function readClips(
 			if (segment.missing) {
 				if (clip) {
 					clip.listed = wrap(clip.listed + ticks);
+					clip.decoded = wrap(clip.decoded + ticks);
 					clip.end = wrap(clip.end + ticks);
 					clip.held = wrap(clip.held + ticks);
 				} else missing += ticks;
@@ -221,7 +225,6 @@ async function readClips(
 				: {
 						...span,
 						start: wrap(span.start - missing),
-						firstDts: wrap(span.firstDts - missing),
 					};
 		}
 		if (!clip) return null;
@@ -234,9 +237,8 @@ async function readClips(
 // sound and its picture, and not shorter than its last picture.
 function clipTicks(clips: Clip[], picture: Clip): number {
 	const ends = clips.map((clip) => after(clip.held, picture.start));
-	const frame = after(picture.end, picture.lastPts);
 	return Math.max(
-		after(picture.lastPts, picture.start) + (frame > 0 ? frame : FRAME_TICKS),
+		after(picture.end, picture.start),
 		Math.min(after(picture.listed, picture.start), Math.max(...ends)),
 	);
 }
@@ -281,7 +283,7 @@ export async function joinClips(
 			return false;
 		const before = last[0];
 		const joins = last.map((clip, track) =>
-			after(clips[track]?.firstDts ?? clip.end, clip.end),
+			after(clips[track]?.firstDts ?? clip.decoded, clip.decoded),
 		);
 		const starts = last.map((clip, track) =>
 			after(clips[track]?.start ?? clip.end, clip.end),

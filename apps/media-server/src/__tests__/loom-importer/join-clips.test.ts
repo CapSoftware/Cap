@@ -98,6 +98,7 @@ describe("joinClips", () => {
 		make("wrapping", 95_443);
 		make("intro", 0, { v: 0.3, a: 0.3 });
 		make("long-sound", 0, { v: 2, a: 2.5 }, []);
+		make("much-sound", 0, { v: 2, a: 5 });
 	});
 	afterAll(async () => {
 		if (root) await rm(root, { recursive: true, force: true });
@@ -296,7 +297,6 @@ describe("joinClips", () => {
 	});
 
 	test("writes nothing when sound runs far past its picture", async () => {
-		make("much-sound", 0, { v: 2, a: 5 });
 		await untouched(await playlists(["much-sound", "zero"], [0, 1]));
 	});
 
@@ -356,9 +356,42 @@ describe("joinClips", () => {
 	});
 
 	test("joins clips when only the last one has much more sound", async () => {
-		make("much-sound", 0, { v: 2, a: 5 });
 		const lists = await playlists(["zero", "much-sound"], [0, 1]);
 		expect(await joinClips(lists)).toBe(true);
 		expect(Math.abs((starts(lists[0])[1] ?? 0) - 2)).toBeLessThan(0.1);
+	});
+
+	test("adds no pause where reordered pictures already follow on", async () => {
+		const segments = await Promise.all(
+			[0, 1].map(async (clip): Promise<ClipSegment> => {
+				const path = join(root, `reordered-${clip}-v.ts`);
+				run([
+					"ffmpeg",
+					"-v",
+					"error",
+					"-f",
+					"lavfi",
+					"-i",
+					"testsrc2=size=160x120:rate=10",
+					"-t",
+					"2",
+					"-c:v",
+					"libx264",
+					"-bf",
+					"2",
+					"-muxdelay",
+					"0",
+					"-muxpreload",
+					"0",
+					"-f",
+					"mpegts",
+					path,
+				]);
+				return { path, seconds: 2, clip, missing: false };
+			}),
+		);
+		const before = starts(segments);
+		expect(await joinClips([segments])).toBe(true);
+		expect((starts(segments)[1] ?? 0) - (before[1] ?? 0)).toBeCloseTo(2, 2);
 	});
 });
