@@ -303,16 +303,16 @@ class IndexedDbRecordingSpoolBackend implements RecordingSpoolBackend {
 
 	async deleteSession(sessionId: string) {
 		const database = await this.openDatabase();
-		const existingChunks = await this.readChunkKeys(sessionId);
 		const transaction = database.transaction(
 			[SESSIONS_STORE, CHUNKS_STORE],
 			"readwrite",
 		);
 		transaction.objectStore(SESSIONS_STORE).delete(sessionId);
-		const chunksStore = transaction.objectStore(CHUNKS_STORE);
-		existingChunks.forEach((key) => {
-			chunksStore.delete(key);
-		});
+		transaction
+			.objectStore(CHUNKS_STORE)
+			.delete(
+				IDBKeyRange.bound([sessionId, 0], [sessionId, Number.MAX_SAFE_INTEGER]),
+			);
 		await transactionToPromise(transaction);
 	}
 
@@ -353,17 +353,6 @@ class IndexedDbRecordingSpoolBackend implements RecordingSpoolBackend {
 		}
 
 		return this.databasePromise;
-	}
-
-	private async readChunkKeys(sessionId: string) {
-		const database = await this.openDatabase();
-		const transaction = database.transaction(CHUNKS_STORE, "readonly");
-		const index = transaction.objectStore(CHUNKS_STORE).index("by-session");
-		const keys = await requestToPromise(
-			index.getAllKeys(IDBKeyRange.only(sessionId)),
-		);
-		await transactionToPromise(transaction);
-		return keys;
 	}
 }
 
