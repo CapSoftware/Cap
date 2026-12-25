@@ -229,19 +229,6 @@ describe.each(["page", "widget"] as const)("%s polling ownership", (kind) => {
 		);
 	});
 
-	it("does not offer to resend a message that was saved before the connection dropped", async () => {
-		await mount(kind);
-		const text = MESSENGER_SUGGESTED_PROMPTS[0] ?? "";
-		actions.sendMessengerUserMessage.mockRejectedValueOnce(
-			new TypeError("Failed to fetch"),
-		);
-		actions.fetchMessengerConversation.mockResolvedValue(data(text, "user"));
-		await send();
-		expect(container.querySelector("[role='alert']")).toBeNull();
-		expect(container.querySelector("textarea")?.value).toBe("");
-		expect(container.textContent?.split(text)).toHaveLength(2);
-	});
-
 	it("shows a sent message once when the refresh after it fails", async () => {
 		await mount(kind);
 		const text = MESSENGER_SUGGESTED_PROMPTS[0] ?? "";

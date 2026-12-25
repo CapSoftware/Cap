@@ -212,31 +212,22 @@ export function ChatWindow({
 		isSendingRef.current = true;
 		messageVersionRef.current++;
 
-		const restoreDraft = (error: string) => {
-			setMessages((prev) => prev.filter((m) => m.id !== optimistic.id));
-			setInput(text);
-			setSendError(error);
-			isSendingRef.current = false;
-			resetPollBackoff();
-		};
-
 		startTransition(async () => {
 			const result = await sendMessengerUserMessage({
 				conversationId: conversation.id,
 				content: text,
-			}).catch(() => null);
-			if (result && "error" in result) return restoreDraft(result.error);
+			}).catch(() => ({ error: MESSENGER_SEND_UNCONFIRMED_MESSAGE }));
+			if ("error" in result) {
+				setMessages((prev) => prev.filter((m) => m.id !== optimistic.id));
+				setInput(text);
+				setSendError(result.error);
+				isSendingRef.current = false;
+				resetPollBackoff();
+				return;
+			}
 			const data = await fetchMessengerConversation(conversation.id).catch(
 				() => null,
 			);
-			if (!result) {
-				// The message may have been saved even though the response was lost.
-				const known = new Set(messages.map((m) => m.id));
-				const saved = data?.messages.some(
-					(m) => m.role === "user" && !known.has(m.id),
-				);
-				if (!saved) return restoreDraft(MESSENGER_SEND_UNCONFIRMED_MESSAGE);
-			}
 			if (data) {
 				setMessages(data.messages);
 				setConversation(data.conversation);
