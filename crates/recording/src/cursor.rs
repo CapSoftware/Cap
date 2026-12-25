@@ -1799,6 +1799,18 @@ fn add_missing_cursor_alpha(on_black: &mut [u8], on_white: &[u8], width: usize) 
 }
 
 #[cfg(windows)]
+fn cursor_pixels<'a>(
+    mut on_black: Vec<u8>,
+    width: usize,
+    draw_on_white: impl FnOnce() -> Option<&'a [u8]>,
+) -> Option<Vec<u8>> {
+    if on_black.chunks_exact(4).all(|pixel| pixel[3] == 0) {
+        add_missing_cursor_alpha(&mut on_black, draw_on_white()?, width);
+    }
+    Some(on_black)
+}
+
+#[cfg(windows)]
 fn cursor_data(cursor: windows::Win32::UI::WindowsAndMessaging::HCURSOR) -> Option<CursorData> {
     use windows::Win32::Foundation::HWND;
     use windows::Win32::Graphics::Gdi::{
@@ -1916,33 +1928,16 @@ fn cursor_data(cursor: windows::Win32::UI::WindowsAndMessaging::HCURSOR) -> Opti
             .is_ok()
                 && GdiFlush().as_bool()
         };
-        if !draw() {
-            // Clean up
-            SelectObject(mem_dc, old_bitmap);
-            let _ = DeleteObject(dib.into());
-            let _ = DeleteDC(mem_dc);
-            ReleaseDC(Some(HWND::default()), screen_dc);
-            if !icon_info.hbmColor.is_invalid() {
-                let _ = DeleteObject(icon_info.hbmColor.into());
-            }
-            if !icon_info.hbmMask.is_invalid() {
-                let _ = DeleteObject(icon_info.hbmMask.into());
-            }
-            return None;
-        }
-
-        // Get image data
         let size = (width * height * 4) as usize;
-        let mut image_data = vec![0u8; size];
-        std::ptr::copy_nonoverlapping(bits, image_data.as_mut_ptr() as *mut _, size);
-
-        if image_data.chunks_exact(4).all(|pixel| pixel[3] == 0) {
-            std::ptr::write_bytes(bits as *mut u8, 255, size);
-            if draw() {
-                let on_white = std::slice::from_raw_parts(bits as *const u8, size);
-                add_missing_cursor_alpha(&mut image_data, on_white, width as usize);
-            }
-        }
+        let pixels = if draw() {
+            let on_black = std::slice::from_raw_parts(bits.cast::<u8>(), size).to_vec();
+            cursor_pixels(on_black, width as usize, || {
+                std::ptr::write_bytes(bits.cast::<u8>(), 255, size);
+                draw().then(|| std::slice::from_raw_parts(bits.cast::<u8>(), size))
+            })
+        } else {
+            None
+        };
 
         // Calculate hotspot
         let mut hotspot_x = if !icon_info.fIcon.as_bool() {
@@ -1968,6 +1963,8 @@ fn cursor_data(cursor: windows::Win32::UI::WindowsAndMessaging::HCURSOR) -> Opti
         if !icon_info.hbmMask.is_invalid() {
             let _ = DeleteObject(icon_info.hbmMask.into());
         }
+
+        let mut image_data = pixels?;
 
         // Process the image data to ensure proper alpha channel
         for i in (0..size).step_by(4) {
@@ -2102,7 +2099,7 @@ fn cursor_data(cursor: windows::Win32::UI::WindowsAndMessaging::HCURSOR) -> Opti
 
 #[cfg(all(test, windows))]
 mod windows_cursor_image_tests {
-    use super::cursor_data;
+    use super::{cursor_data, cursor_pixels};
     use windows::Win32::UI::WindowsAndMessaging::{
         CreateCursor, DestroyCursor, HCURSOR, IDC_ARROW, LoadCursorW,
     };
@@ -2110,6 +2107,15 @@ mod windows_cursor_image_tests {
     fn recorded(cursor: HCURSOR) -> image::RgbaImage {
         let data = cursor_data(cursor).expect("cursor data");
         image::load_from_memory(&data.image).unwrap().into_rgba8()
+    }
+
+    #[test]
+    fn failed_white_draw_is_retried_but_a_hidden_cursor_is_valid() {
+        assert_eq!(cursor_pixels(vec![0; 4], 1, || None), None);
+        assert_eq!(
+            cursor_pixels(vec![0; 4], 1, || Some(&[255; 4])),
+            Some(vec![0; 4])
+        );
     }
 
     #[test]
