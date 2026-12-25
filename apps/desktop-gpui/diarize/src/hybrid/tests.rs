@@ -420,3 +420,17 @@ fn discarded_speech_does_not_lengthen_the_next_short_voice() {
         assert!(cut(&tv, 0, 1_500).is_empty());
     }
 }
+
+#[test]
+fn speaker_pieces_count_only_the_portion_inside_the_span() {
+    for end in [200, 300] {
+        let tv = voices(1_500, &[(0, end, 0), (300, 1_500, 1)]);
+        assert!(cut(&tv, 5, 1_500).is_empty());
+        assert_eq!(cut(&tv, 0, 1_500).len(), 2);
+    }
+    let tv = voices(1_500, &[(0, 310, 0), (310, 1_500, 1)]);
+    assert_eq!(
+        cut(&tv, 5, 1_500),
+        vec![(5, 310, Some(0)), (310, 1_500, Some(1))]
+    );
+}

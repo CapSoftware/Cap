@@ -381,8 +381,8 @@ fn cut(tv: &TrackVoices, start_ms: u64, end_ms: u64) -> Vec<(u64, u64, Option<us
     for (ms, v) in turns {
         let Some(v) = v else { continue };
         match runs.last_mut() {
-            Some((_, e, rv)) if *rv == v => *e = ms + 10,
-            _ => runs.push((ms, ms + 10, v)),
+            Some((_, e, rv)) if *rv == v => *e = (ms + 10).min(end_ms),
+            _ => runs.push((ms.max(start_ms), (ms + 10).min(end_ms), v)),
         }
     }
     let mut kept: Vec<(u64, u64, usize)> = Vec::new();
