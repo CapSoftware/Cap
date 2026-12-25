@@ -200,6 +200,15 @@ export class Organisations extends Effect.Service<Organisations>()(
 							(integration) => integration.id,
 						);
 
+						if (spaceIds.length > 0) {
+							// Locked by id and before their videos, as deleting a space does.
+							await tx
+								.select({ id: Db.spaces.id })
+								.from(Db.spaces)
+								.where(Dz.inArray(Db.spaces.id, spaceIds))
+								.for("update");
+						}
+
 						if (videoIds.length > 0) {
 							await tx
 								.delete(Db.comments)
@@ -225,12 +234,6 @@ export class Organisations extends Effect.Service<Organisations>()(
 						}
 
 						if (spaceIds.length > 0) {
-							// Locked by id, the order in which deleting a space locks it.
-							await tx
-								.select({ id: Db.spaces.id })
-								.from(Db.spaces)
-								.where(Dz.inArray(Db.spaces.id, spaceIds))
-								.for("update");
 							await tx
 								.delete(Db.spaceVideos)
 								.where(Dz.inArray(Db.spaceVideos.spaceId, spaceIds));
