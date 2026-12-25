@@ -1,5 +1,6 @@
 export const INFRA_BASE_PATH = "/dashboard/infra";
 export const INFRA_APP_COOKIE = "capInfraApp";
+export const INFRA_PATH_HEADER = "x-cap-infra-path";
 
 export const INFRA_SECTIONS = [
 	{ slug: "", name: "Overview" },
@@ -8,6 +9,7 @@ export const INFRA_SECTIONS = [
 	{ slug: "usage", name: "Usage" },
 	{ slug: "billing", name: "Billing" },
 	{ slug: "keys", name: "API keys" },
+	{ slug: "webhooks", name: "Webhooks" },
 	{ slug: "settings", name: "Settings" },
 ] as const;
 
@@ -25,10 +27,45 @@ export function isInfraPathname(pathname: string) {
 	);
 }
 
+const LOCAL_ORIGIN = "http://local";
+
+export function infraLoginReturnPath(
+	requested: string | null | undefined,
+	fallback: string = INFRA_BASE_PATH,
+) {
+	if (!requested?.startsWith("/") || requested.includes("\\")) {
+		return fallback;
+	}
+	try {
+		const url = new URL(requested, LOCAL_ORIGIN);
+		if (url.origin !== LOCAL_ORIGIN || !isInfraPathname(url.pathname)) {
+			return fallback;
+		}
+		url.searchParams.delete("_rsc");
+		return `${url.pathname}${url.search}`;
+	} catch {
+		return fallback;
+	}
+}
+
 export function infraAppPath(appId: string, section: InfraSection = "") {
 	const base = `${INFRA_BASE_PATH}/${encodeURIComponent(appId)}`;
 	return section ? `${base}/${section}` : base;
 }
+
+const INFRA_CONSOLE_ORIGIN = "https://cap.so";
+
+export const infraBillingUrl = (appId: string) =>
+	`${INFRA_CONSOLE_ORIGIN}${infraAppPath(appId, "billing")}`;
+
+export const infraKeysUrl = (appId: string) =>
+	`${INFRA_CONSOLE_ORIGIN}${infraAppPath(appId, "keys")}`;
+
+export const INFRA_PRO_CREDIT_NOTE =
+	"Cap Pro includes $5 of Infra credit every month.";
+
+export const infraAddCreditsHint = (appId: string) =>
+	`Add credit to this app at ${infraBillingUrl(appId)}, then retry. To try the API for free, use the app's test key (csk_test_) from ${infraKeysUrl(appId)}: test videos are free, limited and deleted after 24 hours. ${INFRA_PRO_CREDIT_NOTE}`;
 
 export function parseInfraPathname(pathname: string): {
 	appId: string | null;

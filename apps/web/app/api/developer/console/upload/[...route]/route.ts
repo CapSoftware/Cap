@@ -7,6 +7,7 @@ import {
 	HttpApiSchema,
 } from "@effect/platform";
 import { Effect, Layer, Schema } from "effect";
+import { consoleErrorResponse } from "@/lib/infra-console-errors";
 import {
 	abortInfraUpload,
 	completeInfraUpload,
@@ -23,6 +24,7 @@ const errorFields = {
 	error: Schema.String,
 	message: Schema.optional(Schema.String),
 	code: Schema.optional(Schema.String),
+	hint: Schema.optional(Schema.String),
 };
 
 class UploadBadRequest extends Schema.TaggedError<UploadBadRequest>()(
@@ -49,6 +51,12 @@ class UploadConflict extends Schema.TaggedError<UploadConflict>()(
 	HttpApiSchema.annotations({ status: 409 }),
 ) {}
 
+class UploadLimited extends Schema.TaggedError<UploadLimited>()(
+	"UploadLimited",
+	errorFields,
+	HttpApiSchema.annotations({ status: 429 }),
+) {}
+
 class UploadFailed extends Schema.TaggedError<UploadFailed>()(
 	"UploadFailed",
 	errorFields,
@@ -66,6 +74,7 @@ class Api extends HttpApi.make("InfraConsoleUploadApi").add(
 					Schema.Struct({
 						appId: Schema.String,
 						name: Schema.optional(Schema.String.pipe(Schema.maxLength(255))),
+						test: Schema.optional(Schema.Boolean),
 					}),
 				)
 				.addSuccess(Schema.Struct({ videoId: Schema.String })),
@@ -141,6 +150,7 @@ class Api extends HttpApi.make("InfraConsoleUploadApi").add(
 		.addError(UploadRefused)
 		.addError(UploadNotFound)
 		.addError(UploadConflict)
+		.addError(UploadLimited)
 		.addError(UploadFailed)
 		.middleware(HttpAuthMiddleware),
 ) {}
@@ -153,6 +163,7 @@ function refusal(result: Exclude<UploadResult<unknown>, { status: 200 }>) {
 		error: result.body.error,
 		message: text(result.body.message),
 		code: text(result.body.code),
+		hint: text(result.body.hint),
 	};
 	switch (result.status) {
 		case 400:
@@ -163,6 +174,8 @@ function refusal(result: Exclude<UploadResult<unknown>, { status: 200 }>) {
 			return new UploadNotFound(fields);
 		case 409:
 			return new UploadConflict(fields);
+		case 429:
+			return new UploadLimited(fields);
 		default:
 			return new UploadFailed(fields);
 	}
@@ -197,7 +210,11 @@ const ApiLive = HttpApiBuilder.api(Api).pipe(
 			handlers
 				.handle("create", ({ payload }) =>
 					forOwnedApp(payload.appId, () =>
-						createInfraVideo({ appId: payload.appId, name: payload.name }),
+						createInfraVideo({
+							appId: payload.appId,
+							name: payload.name,
+							test: payload.test === true,
+						}),
 					),
 				)
 				.handle("initiate", ({ payload }) =>
@@ -216,4 +233,7 @@ const ApiLive = HttpApiBuilder.api(Api).pipe(
 	),
 );
 
-export const POST = apiToHandler(ApiLive);
+const handler = apiToHandler(ApiLive);
+
+export const POST = async (request: Request) =>
+	consoleErrorResponse(await handler(request));

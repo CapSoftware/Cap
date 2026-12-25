@@ -5,6 +5,12 @@ use wgpu::util::DeviceExt;
 use crate::ProjectUniforms;
 
 const MAX_SURFACE_DIMENSION: u32 = 1280;
+const TAU: f32 = std::f32::consts::TAU;
+
+#[inline]
+fn wgsl_fract(x: f32) -> f32 {
+    x - x.floor()
+}
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Pod, Zeroable)]
@@ -15,10 +21,114 @@ struct AnimatedGradientUniforms {
     texture: [f32; 4],
     motion: [f32; 4],
     output: [f32; 4],
+    /// 1 to draw an ordered dither of the palette, then the dither's cell in
+    /// output pixels.
+    dither: [f32; 4],
+    flow_basis: [f32; 4],
+    surface_extra: [f32; 4],
+    grain_hash: [u32; 4],
+    wave_ab: [[f32; 4]; 12],
+    phase_amp: [[f32; 4]; 12],
+}
+
+/// The dither's cell in output pixels: `size` is set against a 1080p frame,
+/// so the pattern keeps its look at every export size and in the preview.
+fn dither_cell(size: f32, output: (u32, u32)) -> f32 {
+    (size * output.1.min(output.0) as f32 / 1080.0)
+        .round()
+        .max(1.0)
+}
+
+struct PrecomputedHarmonics {
+    wave_ab: [[f32; 4]; 12],
+    base_phases: [[f32; 2]; 12],
+    norm_amps: [[f32; 2]; 12],
+}
+
+fn precompute_harmonic_fields(motion_z: f32, motion_w: f32, detail: u32) -> PrecomputedHarmonics {
+    let mut wave_ab = [[0.0; 4]; 12];
+    let mut base_phases = [[0.0; 2]; 12];
+    let mut norm_amps = [[0.0; 2]; 12];
+
+    let mut weight = 0.0f32;
+    let mut amp = 1.0f32;
+    for _ in 0..detail {
+        weight += amp;
+        amp *= 0.52;
+    }
+
+    for (field_idx, seed_offset) in [0.137f32, 0.713f32].into_iter().enumerate() {
+        let base = field_idx * 6;
+        let seed = motion_z * 0.7548777 + motion_w * 0.5698403 + seed_offset;
+        let mut amplitude = 1.0f32;
+        let mut frequency = 0.36f32;
+        for level in 0..detail as usize {
+            let index = level as f32;
+            let angle = TAU * wgsl_fract(seed * 0.1732051 + index * 0.381966);
+            let (sin_a, cos_a) = angle.sin_cos();
+            let wave_a_x = cos_a * frequency;
+            let wave_a_y = sin_a * frequency;
+            let wave_b_x = -sin_a * frequency * 1.17;
+            let wave_b_y = cos_a * frequency * 1.17;
+            wave_ab[base + level] = [
+                TAU * wave_a_x,
+                TAU * wave_a_y,
+                TAU * wave_b_x,
+                TAU * wave_b_y,
+            ];
+            let phase_a = TAU * wgsl_fract(seed * 0.618034 + index * 0.4142136);
+            let phase_b = TAU * wgsl_fract(seed * 0.2718282 + index * 0.7320508 + 0.37);
+            base_phases[base + level] = [phase_a, phase_b];
+            norm_amps[base + level] = [amplitude * 0.62 / weight, amplitude * 0.38 / weight];
+            amplitude *= 0.52;
+            frequency *= 1.86;
+        }
+    }
+
+    PrecomputedHarmonics {
+        wave_ab,
+        base_phases,
+        norm_amps,
+    }
+}
+
+fn fill_phase_amp(
+    phase_amp: &mut [[f32; 4]; 12],
+    base_phases: &[[f32; 2]; 12],
+    norm_amps: &[[f32; 2]; 12],
+    time: f32,
+    detail: u32,
+) {
+    for (field_idx, field_time) in [time, time * 0.79].into_iter().enumerate() {
+        let base = field_idx * 6;
+        for level in 0..detail as usize {
+            let index = level as f32;
+            let [pa, pb] = base_phases[base + level];
+            let [aa, ab] = norm_amps[base + level];
+            phase_amp[base + level] = [
+                pa + field_time * (0.82 + index * 0.11),
+                pb - field_time * (0.57 + index * 0.08),
+                aa,
+                ab,
+            ];
+        }
+    }
+}
+
+fn grain_seed_time(motion_z: f32, motion_w: f32, time: f32) -> u32 {
+    let seed_low = (motion_z.max(0.0) * 1024.0).round() as u32;
+    let seed_high = (motion_w.max(0.0) * 1024.0).round() as u32;
+    let seed = seed_low | (seed_high << 16);
+    let time_cell = (time.abs() * 24.0).floor().max(0.0) as u32;
+    seed ^ time_cell.wrapping_mul(0xc2b2ae35)
 }
 
 impl AnimatedGradientUniforms {
-    fn new(config: &AnimatedGradientConfig, output: (u32, u32), seconds: f64) -> Self {
+    fn build(
+        config: &AnimatedGradientConfig,
+        output: (u32, u32),
+        seconds: f64,
+    ) -> (Self, [[f32; 2]; 12], [[f32; 2]; 12]) {
         let mut stops = [[0.0; 4]; 5];
         for (output, stop) in stops.iter_mut().zip(&config.color_stops) {
             *output = [
@@ -28,10 +138,30 @@ impl AnimatedGradientUniforms {
                 stop.position / 100.0,
             ];
         }
-        Self {
+        let flow_angle = config.direction.to_radians();
+        let (dir_y, dir_x) = flow_angle.sin_cos();
+        let projection_span = (dir_x.abs() + dir_y.abs()).max(0.00001);
+        let out_x = output.0 as f32;
+        let out_y = output.1 as f32;
+        let aspect = out_x.max(1.0) / out_y.max(1.0);
+        let time = (seconds * f64::from(config.motion_speed) / 50.0) as f32;
+        let motion_z = (config.seed & 65535) as f32 / 1024.0;
+        let motion_w = (config.seed >> 16) as f32 / 1024.0;
+        let detail = config.detail.round().clamp(1.0, 6.0) as u32;
+        let stop_count = (config.color_stops.len() as f32).round().clamp(2.0, 5.0) as u32;
+        let PrecomputedHarmonics {
+            wave_ab,
+            base_phases,
+            norm_amps,
+        } = precompute_harmonic_fields(motion_z, motion_w, detail);
+        let mut phase_amp = [[0.0; 4]; 12];
+        fill_phase_amp(&mut phase_amp, &base_phases, &norm_amps, time, detail);
+        let exposure = config.exposure / 100.0;
+        let ripple_size = (config.ripples * 0.03).max(0.05);
+        let uniforms = Self {
             stops,
             flow: [
-                config.direction.to_radians(),
+                flow_angle,
                 config.flow_scale,
                 config.flow_strength / 100.0,
                 config.curvature / 100.0,
@@ -45,22 +175,41 @@ impl AnimatedGradientUniforms {
             texture: [
                 config.grain_amount / 100.0,
                 config.grain_size,
-                config.exposure / 100.0,
+                exposure,
                 config.contrast / 100.0,
             ],
-            motion: [
-                (seconds * f64::from(config.motion_speed) / 50.0) as f32,
-                config.vibrance / 100.0,
-                (config.seed & 65535) as f32 / 1024.0,
-                (config.seed >> 16) as f32 / 1024.0,
+            motion: [time, config.vibrance / 100.0, motion_z, motion_w],
+            output: [out_x, out_y, config.color_stops.len() as f32, config.detail],
+            dither: [
+                f32::from(u8::from(
+                    config.style == cap_project::AnimatedGradientStyle::Dither,
+                )),
+                dither_cell(config.dither_size, output),
+                0.0,
+                0.0,
             ],
-            output: [
-                output.0 as f32,
-                output.1 as f32,
-                config.color_stops.len() as f32,
-                config.detail,
+            flow_basis: [dir_x, dir_y, 1.0 / projection_span, aspect],
+            surface_extra: [
+                config.flow_scale.max(0.2),
+                exposure.exp2(),
+                config.grain_size.max(0.5),
+                1.0 / ripple_size,
             ],
-        }
+            grain_hash: [
+                grain_seed_time(motion_z, motion_w, time),
+                detail,
+                stop_count,
+                0,
+            ],
+            wave_ab,
+            phase_amp,
+        };
+        (uniforms, base_phases, norm_amps)
+    }
+
+    #[cfg(test)]
+    fn new(config: &AnimatedGradientConfig, output: (u32, u32), seconds: f64) -> Self {
+        Self::build(config, output, seconds).0
     }
 }
 
@@ -68,6 +217,8 @@ pub struct AnimatedGradientLayer {
     config: AnimatedGradientConfig,
     motion_speed: f64,
     uniforms: AnimatedGradientUniforms,
+    base_phases: [[f32; 2]; 12],
+    norm_amps: [[f32; 2]; 12],
     buffer: wgpu::Buffer,
     surface_pipeline: wgpu::RenderPipeline,
     surface_bind_group: wgpu::BindGroup,
@@ -95,7 +246,7 @@ impl AnimatedGradientLayer {
         project: &ProjectUniforms,
     ) -> Self {
         let normalized = config.normalized();
-        let uniforms = AnimatedGradientUniforms::new(
+        let (uniforms, base_phases, norm_amps) = AnimatedGradientUniforms::build(
             &normalized,
             project.output_size,
             f64::from(project.frame_number) / f64::from(project.frame_rate.max(1)),
@@ -207,6 +358,8 @@ impl AnimatedGradientLayer {
             config,
             motion_speed: f64::from(normalized.motion_speed) / 50.0,
             uniforms,
+            base_phases,
+            norm_amps,
             buffer,
             surface_pipeline,
             surface_bind_group,
@@ -278,13 +431,34 @@ impl AnimatedGradientLayer {
         let mut uniforms = self.uniforms;
         if self.config != config {
             let normalized = config.normalized();
-            uniforms = AnimatedGradientUniforms::new(&normalized, project.output_size, seconds);
+            let (built, base_phases, norm_amps) =
+                AnimatedGradientUniforms::build(&normalized, project.output_size, seconds);
+            uniforms = built;
+            self.base_phases = base_phases;
+            self.norm_amps = norm_amps;
             self.motion_speed = f64::from(normalized.motion_speed) / 50.0;
             self.config = config;
         }
-        uniforms.motion[0] = (seconds * self.motion_speed) as f32;
-        uniforms.output[0] = project.output_size.0 as f32;
-        uniforms.output[1] = project.output_size.1 as f32;
+        let time = (seconds * self.motion_speed) as f32;
+        if uniforms.motion[0] != time {
+            uniforms.motion[0] = time;
+            let detail = uniforms.grain_hash[1];
+            fill_phase_amp(
+                &mut uniforms.phase_amp,
+                &self.base_phases,
+                &self.norm_amps,
+                time,
+                detail,
+            );
+            uniforms.grain_hash[0] = grain_seed_time(uniforms.motion[2], uniforms.motion[3], time);
+        }
+        let out_x = project.output_size.0 as f32;
+        let out_y = project.output_size.1 as f32;
+        uniforms.output[0] = out_x;
+        uniforms.output[1] = out_y;
+        uniforms.flow_basis[3] = out_x.max(1.0) / out_y.max(1.0);
+        uniforms.dither[1] =
+            dither_cell(self.config.dither_size.clamp(1.0, 8.0), project.output_size);
         if uniforms != self.uniforms {
             queue.write_buffer(&self.buffer, 0, bytemuck::bytes_of(&uniforms));
             self.uniforms = uniforms;
@@ -368,7 +542,7 @@ mod tests {
         assert_ne!(at(&config, 2.0), at(&config, 3.0));
         config.motion_speed = 0.0;
         assert_eq!(at(&config, 0.0), at(&config, 7200.0));
-        assert_eq!(std::mem::size_of::<AnimatedGradientUniforms>(), 160);
+        assert_eq!(std::mem::size_of::<AnimatedGradientUniforms>(), 608);
     }
 
     async fn test_constants() -> RenderVideoConstants {
@@ -407,6 +581,7 @@ mod tests {
             segment_time: frame as f32 / 30.0,
             recording_time: frame as f32 / 30.0,
             segment_has_camera: false,
+            display_placeholder: false,
         };
         let mut zoom = ZoomTransformTimeline::from_project(
             &project,
@@ -616,6 +791,98 @@ mod tests {
                 original,
                 background_pixels(&mut layer, &constants, legacy, 900, 30, (320, 180)).await
             );
+        }
+    }
+
+    #[test]
+    fn hoisted_harmonic_uniforms_match_shader_formula_and_update_with_time() {
+        for detail in [1.0f32, 3.0, 6.0] {
+            for seed in [0u32, 42, u32::MAX] {
+                let config = AnimatedGradientConfig {
+                    detail,
+                    seed,
+                    ..AnimatedGradientConfig::default()
+                }
+                .normalized();
+                let (mut u, base_phases, norm_amps) =
+                    AnimatedGradientUniforms::build(&config, (1920, 1080), 4.25);
+                let detail_u = detail.round().clamp(1.0, 6.0) as u32;
+                assert_eq!(u.grain_hash[1], detail_u);
+
+                let coord = [0.37f32, -0.21f32];
+                for (field_idx, (seed_offset, field_time)) in
+                    [(0.137f32, u.motion[0]), (0.713f32, u.motion[0] * 0.79)]
+                        .into_iter()
+                        .enumerate()
+                {
+                    let mut ref_val = 0.0f32;
+                    let mut ref_gx = 0.0f32;
+                    let mut ref_gy = 0.0f32;
+                    let mut amp = 1.0f32;
+                    let mut freq = 0.36f32;
+                    let mut weight = 0.0f32;
+                    let seed_val = u.motion[2] * 0.7548777 + u.motion[3] * 0.5698403 + seed_offset;
+                    for level in 0..detail_u {
+                        let idx = level as f32;
+                        let angle = TAU * wgsl_fract(seed_val * 0.1732051 + idx * 0.381966);
+                        let (dy, dx) = angle.sin_cos();
+                        let wax = dx * freq;
+                        let way = dy * freq;
+                        let wbx = -dy * freq * 1.17;
+                        let wby = dx * freq * 1.17;
+                        let pa = TAU * wgsl_fract(seed_val * 0.618034 + idx * 0.4142136);
+                        let pb = TAU * wgsl_fract(seed_val * 0.2718282 + idx * 0.7320508 + 0.37);
+                        let ta = TAU * (coord[0] * wax + coord[1] * way)
+                            + pa
+                            + field_time * (0.82 + idx * 0.11);
+                        let tb = TAU * (coord[0] * wbx + coord[1] * wby) + pb
+                            - field_time * (0.57 + idx * 0.08);
+                        ref_val += amp * (ta.sin() * 0.62 + tb.cos() * 0.38);
+                        ref_gx += amp * TAU * (ta.cos() * wax * 0.62 - tb.sin() * wbx * 0.38);
+                        ref_gy += amp * TAU * (ta.cos() * way * 0.62 - tb.sin() * wby * 0.38);
+                        weight += amp;
+                        amp *= 0.52;
+                        freq *= 1.86;
+                    }
+                    ref_val /= weight;
+                    ref_gx /= weight;
+                    ref_gy /= weight;
+
+                    let base = field_idx * 6;
+                    let mut opt_val = 0.0f32;
+                    let mut opt_gx = 0.0f32;
+                    let mut opt_gy = 0.0f32;
+                    for level in 0..detail_u as usize {
+                        let w = u.wave_ab[base + level];
+                        let p = u.phase_amp[base + level];
+                        let ta = coord[0] * w[0] + coord[1] * w[1] + p[0];
+                        let tb = coord[0] * w[2] + coord[1] * w[3] + p[1];
+                        opt_val += ta.sin() * p[2] + tb.cos() * p[3];
+                        opt_gx += ta.cos() * w[0] * p[2] - tb.sin() * w[2] * p[3];
+                        opt_gy += ta.cos() * w[1] * p[2] - tb.sin() * w[3] * p[3];
+                    }
+                    assert!((opt_val - ref_val).abs() < 1e-5);
+                    assert!((opt_gx - ref_gx).abs() < 1e-4);
+                    assert!((opt_gy - ref_gy).abs() < 1e-4);
+                }
+
+                for seconds in [0.0, 0.02, 0.05, 1.5, 4.25] {
+                    let time = (seconds * f64::from(config.motion_speed) / 50.0) as f32;
+                    u.motion[0] = time;
+                    fill_phase_amp(&mut u.phase_amp, &base_phases, &norm_amps, time, detail_u);
+                    u.grain_hash[0] = grain_seed_time(u.motion[2], u.motion[3], time);
+                    let fresh = AnimatedGradientUniforms::new(&config, (1920, 1080), seconds);
+                    assert_eq!(u, fresh);
+                    let seed_low = (u.motion[2].max(0.0) * 1024.0).round() as u32;
+                    let seed_high = (u.motion[3].max(0.0) * 1024.0).round() as u32;
+                    let expected_seed = seed_low | (seed_high << 16);
+                    let expected_cell = (time.abs() * 24.0).floor().max(0.0) as u32;
+                    assert_eq!(
+                        u.grain_hash[0],
+                        expected_seed ^ expected_cell.wrapping_mul(0xc2b2ae35)
+                    );
+                }
+            }
         }
     }
 }

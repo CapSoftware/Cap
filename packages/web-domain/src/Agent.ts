@@ -54,7 +54,7 @@ export class AgentPrincipal extends Context.Tag("AgentPrincipal")<
 		activeOrganizationId: OrganisationId;
 		scopes: ReadonlySet<AgentScope>;
 		tokenId: string;
-		tokenKind: "agent" | "legacy";
+		tokenKind: "agent" | "legacy" | "mcp";
 		expiresAt: Date | null;
 	}
 >() {}
@@ -64,6 +64,7 @@ const ErrorFields = {
 	retryable: Schema.Boolean,
 	retryAfterMs: Schema.NullOr(Schema.Number),
 	requestId: Schema.String,
+	hint: Schema.optional(Schema.String),
 };
 
 export class AgentBadRequestError extends Schema.TaggedError<AgentBadRequestError>()(
@@ -89,6 +90,7 @@ export class AgentForbiddenError extends Schema.TaggedError<AgentForbiddenError>
 	{
 		...ErrorFields,
 		code: Schema.Literal("FORBIDDEN", "PASSWORD_REQUIRED", "CONTENT_DISABLED"),
+		requiredScopes: Schema.optional(Schema.Array(AgentScope)),
 	},
 	HttpApiSchema.annotations({ status: 403 }),
 ) {}
@@ -334,6 +336,32 @@ export const AgentReaction = Schema.Struct({
 	}),
 });
 
+export const AgentCapCommentEntry = Schema.Struct({
+	id: CommentId,
+	videoId: VideoId,
+	type: Schema.Literal("text", "audio", "video"),
+	content: Schema.String,
+	timestampMs: Schema.NullOr(Schema.Number),
+	durationMs: Schema.NullOr(Schema.Number),
+	parentCommentId: Schema.NullOr(CommentId),
+	url: Schema.String,
+	createdAt: Schema.String,
+	updatedAt: Schema.String,
+	author: Schema.Struct({
+		id: UserId,
+		name: Schema.NullOr(Schema.String),
+	}),
+});
+
+export const AgentCapComments = Schema.extend(
+	AgentContent,
+	Schema.Struct({
+		id: VideoId,
+		comments: Schema.NullOr(Schema.Array(AgentCapCommentEntry)),
+		requestId: Schema.String,
+	}),
+);
+
 export const AgentCapContext = Schema.Struct({
 	cap: AgentCapSummary,
 	title: Schema.Struct({
@@ -432,7 +460,7 @@ export const AgentTokenResponse = Schema.Struct({
 
 export const AgentAuthStatusResponse = Schema.Struct({
 	authenticated: Schema.Literal(true),
-	tokenKind: Schema.Literal("agent", "legacy"),
+	tokenKind: Schema.Literal("agent", "legacy", "mcp"),
 	expiresAt: Schema.NullOr(Schema.String),
 	scopes: Schema.Array(AgentScope),
 	requestId: Schema.String,
@@ -983,26 +1011,42 @@ export const AgentDeveloperAutoTopUpInput = Schema.Struct({
 	amountCents: Schema.optional(Schema.Number),
 });
 
-export const AgentDeveloperApp = Schema.Struct({
+const AgentDeveloperAppFields = {
 	id: Schema.String,
 	name: Schema.String,
 	environment: Schema.Literal("development", "production"),
 	logoUrl: Schema.NullOr(Schema.String),
 	createdAt: Schema.String,
 	updatedAt: Schema.String,
+};
+
+export const AgentDeveloperAppSummary = Schema.Struct(AgentDeveloperAppFields);
+
+export const AgentDeveloperApp = Schema.Struct({
+	...AgentDeveloperAppFields,
 	capabilities: AgentActionCapabilities,
 });
 
 export const AgentDeveloperAppsResponse = Schema.Struct({
-	apps: Schema.Array(AgentDeveloperApp),
+	apps: Schema.Array(AgentDeveloperAppSummary),
+	capabilities: AgentActionCapabilities,
 	requestId: Schema.String,
 });
 
+export const AgentDeveloperKeyMode = Schema.Literal("live", "test");
+
 export const AgentDeveloperCredentialsResponse = Schema.Struct({
 	appId: Schema.String,
+	mode: Schema.optional(AgentDeveloperKeyMode),
 	publicKey: Schema.String,
 	secretKey: Schema.String,
+	testPublicKey: Schema.optional(Schema.String),
+	testSecretKey: Schema.optional(Schema.String),
 	requestId: Schema.String,
+});
+
+export const AgentDeveloperKeyRotateParams = Schema.Struct({
+	mode: Schema.optional(AgentDeveloperKeyMode),
 });
 
 export const AgentDeveloperAppContextResponse = Schema.Struct({
@@ -1018,6 +1062,7 @@ export const AgentDeveloperAppContextResponse = Schema.Struct({
 		Schema.Struct({
 			id: Schema.String,
 			keyType: Schema.Literal("public", "secret"),
+			mode: Schema.optional(AgentDeveloperKeyMode),
 			keyPrefix: Schema.String,
 			lastUsedAt: Schema.NullOr(Schema.String),
 			revokedAt: Schema.NullOr(Schema.String),
@@ -1059,6 +1104,11 @@ export const AgentDeveloperAppContextResponse = Schema.Struct({
 					"1440p": Schema.Number,
 					"2160p": Schema.Number,
 				}),
+				dailyChargeMinutesByTier: Schema.Struct({
+					"1080p": Schema.Number,
+					"1440p": Schema.Number,
+					"2160p": Schema.Number,
+				}),
 				dailyMicroCredits: Schema.Number,
 				monthlyMicroCredits: Schema.Number,
 			}),
@@ -1078,24 +1128,54 @@ export const AgentDeveloperVideoParams = Schema.Struct({
 	limit: Schema.optional(Schema.String),
 });
 
+export const AgentDeveloperVideoReadParams = Schema.Struct({
+	restart: Schema.optional(Schema.String),
+});
+
 export const AgentDeveloperVideo = Schema.Struct({
 	id: Schema.String,
 	appId: Schema.String,
 	externalUserId: Schema.NullOr(Schema.String),
 	name: Schema.String,
+	status: Schema.Literal("uploading", "processing", "ready", "errored"),
+	errorReason: Schema.NullOr(Schema.String),
+	playbackId: Schema.NullOr(Schema.String),
 	durationSeconds: Schema.NullOr(Schema.Number),
 	width: Schema.NullOr(Schema.Number),
 	height: Schema.NullOr(Schema.Number),
 	fps: Schema.NullOr(Schema.Number),
+	maxResolutionTier: Schema.String,
+	renditions: Schema.Array(
+		Schema.Struct({
+			name: Schema.String,
+			width: Schema.Number,
+			height: Schema.Number,
+			bitrate: Schema.Number,
+			bytes: Schema.Number,
+			codecs: Schema.NullOr(Schema.String),
+		}),
+	),
 	transcriptionStatus: Schema.NullOr(Schema.String),
+	takenDown: Schema.optional(Schema.Boolean),
+	test: Schema.optional(Schema.Boolean),
+	hlsUrl: Schema.NullOr(Schema.String),
+	mp4Url: Schema.NullOr(Schema.String),
+	posterUrl: Schema.NullOr(Schema.String),
+	shareUrl: Schema.NullOr(Schema.String),
+	embedUrl: Schema.NullOr(Schema.String),
 	createdAt: Schema.String,
 	updatedAt: Schema.String,
-	capabilities: AgentActionCapabilities,
 });
 
 export const AgentDeveloperVideosResponse = Schema.Struct({
 	videos: Schema.Array(AgentDeveloperVideo),
+	capabilities: AgentActionCapabilities,
 	nextCursor: Schema.NullOr(Schema.String),
+	requestId: Schema.String,
+});
+
+export const AgentDeveloperVideoResponse = Schema.Struct({
+	video: AgentDeveloperVideo,
 	requestId: Schema.String,
 });
 
@@ -1105,6 +1185,7 @@ export const AgentDeveloperCreditTransaction = Schema.Struct({
 		"topup",
 		"video_create",
 		"storage_daily",
+		"delivery_daily",
 		"transcription",
 		"refund",
 		"adjustment",
@@ -1168,8 +1249,9 @@ export const AgentDeveloperTranscript = Schema.Struct({
 		"error",
 	),
 	name: Schema.String,
-	sourceType: Schema.Literal("upload", "url"),
+	sourceType: Schema.Literal("upload", "url", "video"),
 	sourceUrl: Schema.NullOr(Schema.String),
+	videoId: Schema.NullOr(Schema.String),
 	durationSeconds: Schema.NullOr(Schema.Number),
 	language: Schema.NullOr(Schema.String),
 	wordCount: Schema.NullOr(Schema.Number),
@@ -1237,20 +1319,7 @@ export const AgentDeveloperVideoCompleteInput = Schema.Struct({
 	fps: Schema.optional(Schema.Number),
 });
 
-export const AgentDeveloperVideoCompleteResponse = Schema.Struct({
-	video: Schema.Struct({
-		id: Schema.String,
-		appId: Schema.String,
-		name: Schema.String,
-		status: Schema.String,
-		playbackId: Schema.NullOr(Schema.String),
-		durationSeconds: Schema.Number,
-		width: Schema.NullOr(Schema.Number),
-		height: Schema.NullOr(Schema.Number),
-		fps: Schema.NullOr(Schema.Number),
-	}),
-	requestId: Schema.String,
-});
+export const AgentDeveloperVideoCompleteResponse = AgentDeveloperVideoResponse;
 
 export const AgentMutationResponse = Schema.Struct({
 	resource: Schema.Struct({
@@ -1351,12 +1420,16 @@ export const AgentFolderCreateInput = Schema.Struct({
 	public: Schema.optional(Schema.Boolean),
 });
 
+export const AgentFolderSettingsInput = Schema.Struct({
+	publicPage: Schema.optional(PublicPageSettingsUpdate),
+});
+
 export const AgentFolderUpdateInput = Schema.Struct({
 	name: Schema.optional(Schema.String),
 	color: Schema.optional(Schema.Literal("normal", "blue", "red", "yellow")),
 	parentId: Schema.optional(Schema.NullOr(FolderId)),
 	public: Schema.optional(Schema.Boolean),
-	settings: Schema.optional(Schema.Unknown),
+	settings: Schema.optional(AgentFolderSettingsInput),
 });
 
 export const AgentSpaceCreateInput = Schema.Struct({
@@ -1489,6 +1562,11 @@ export class AgentHttpApi extends HttpApiGroup.make("agent")
 		withReadErrors(HttpApiEndpoint.get("getContext", "/caps/:id/context"))
 			.setPath(AgentVideoPath)
 			.addSuccess(AgentCapContext),
+	)
+	.add(
+		withReadErrors(HttpApiEndpoint.get("getComments", "/caps/:id/comments"))
+			.setPath(AgentVideoPath)
+			.addSuccess(AgentCapComments),
 	)
 	.add(
 		withReadErrors(HttpApiEndpoint.get("getStatus", "/caps/:id/status"))
@@ -1734,6 +1812,17 @@ export class AgentManagementHttpApi extends HttpApiGroup.make("agentManagement")
 	.add(
 		withReadErrors(
 			HttpApiEndpoint.get(
+				"getDeveloperVideo",
+				"/developer/apps/:appId/videos/:videoId",
+			),
+		)
+			.setPath(AgentDeveloperVideoPath)
+			.setUrlParams(AgentDeveloperVideoReadParams)
+			.addSuccess(AgentDeveloperVideoResponse),
+	)
+	.add(
+		withReadErrors(
+			HttpApiEndpoint.get(
 				"listDeveloperTransactions",
 				"/developer/apps/:appId/transactions",
 			),
@@ -1793,6 +1882,7 @@ export class AgentManagementHttpApi extends HttpApiGroup.make("agentManagement")
 			),
 		)
 			.setPath(AgentDeveloperAppPath)
+			.setUrlParams(AgentDeveloperKeyRotateParams)
 			.addSuccess(AgentDeveloperCredentialsResponse),
 	)
 	.add(

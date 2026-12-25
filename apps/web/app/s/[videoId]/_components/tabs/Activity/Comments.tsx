@@ -20,6 +20,7 @@ import { deleteComment } from "@/actions/videos/delete-comment";
 import { newComment } from "@/actions/videos/new-comment";
 import { useCurrentUser } from "@/app/Layout/AuthContext";
 import { FontAwesomeIcon } from "@/components/FontAwesomeIcon";
+import { toast } from "@/components/lazy-toast";
 import type { CommentType } from "../../../Share";
 import { ActivityComposer } from "./ActivityComposer";
 import CommentComponent from "./Comment";
@@ -238,6 +239,7 @@ export const Comments = Object.assign(
 					setComments((prev) => prev.filter((c) => c.id !== commentId));
 				} catch (error) {
 					console.error("Failed to delete comment:", error);
+					toast.error("Couldn't delete the comment. Please try again.");
 				}
 			},
 			[videoId, setComments],

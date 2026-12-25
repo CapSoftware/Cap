@@ -2,7 +2,7 @@ use crate::{CameraInfo, CapturedFrame, Format, FormatInfo, StartCapturingError};
 use std::{
     fs,
     path::{Path, PathBuf},
-    sync::mpsc,
+    sync::{Condvar, Mutex, MutexGuard, mpsc},
     thread,
     time::{Duration, Instant},
 };
@@ -44,6 +44,80 @@ const PREFERRED_STEPWISE_FPS: &[u32] = &[60, 30, 24, 15];
 const CAMERA_POLL_INTERVAL_MS: i32 = 250;
 const CAMERA_FRAME_TIMEOUT: Duration = Duration::from_secs(4);
 const POLLIN: i16 = 0x0001;
+/// How long a new capture of a camera waits for this process's previous
+/// capture of it to close. Past it, the camera opens anyway.
+const CAPTURE_HANDOFF_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// Captures this process has open, by device path. Two captures of one camera
+/// at a time fail: a webcam reports itself busy, and v4l2loopback ends the
+/// newer stream (EINVAL) when the older one frees its buffers. So reopening a
+/// camera right after stopping it, as switching away and back does, waits
+/// until the old capture has closed its device.
+static OPEN_CAPTURES: OpenCaptures = OpenCaptures::new();
+
+struct OpenCaptures {
+    devices: Mutex<Vec<String>>,
+    closed: Condvar,
+}
+
+impl OpenCaptures {
+    const fn new() -> Self {
+        Self {
+            devices: Mutex::new(Vec::new()),
+            closed: Condvar::new(),
+        }
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Vec<String>> {
+        self.devices
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+    }
+
+    /// `false` when `device` is still open after `timeout`.
+    fn wait_closed(&self, device: &str, timeout: Duration) -> bool {
+        let deadline = Instant::now() + timeout;
+        let mut devices = self.lock();
+        while devices.iter().any(|open| open == device) {
+            let now = Instant::now();
+            if now >= deadline {
+                return false;
+            }
+            devices = self
+                .closed
+                .wait_timeout(devices, deadline.saturating_duration_since(now))
+                .unwrap_or_else(|error| error.into_inner())
+                .0;
+        }
+        true
+    }
+
+    fn open(&self, device: &str) -> OpenCapture<'_> {
+        self.lock().push(device.to_owned());
+        OpenCapture {
+            captures: self,
+            device: device.to_owned(),
+        }
+    }
+}
+
+/// Marks a device open until dropped, which must come after its file is
+/// closed.
+struct OpenCapture<'a> {
+    captures: &'a OpenCaptures,
+    device: String,
+}
+
+impl Drop for OpenCapture<'_> {
+    fn drop(&mut self) {
+        let mut devices = self.captures.lock();
+        if let Some(index) = devices.iter().position(|open| *open == self.device) {
+            devices.swap_remove(index);
+        }
+        drop(devices);
+        self.captures.closed.notify_all();
+    }
+}
 
 #[derive(Clone, Debug)]
 pub struct NativeFormat {
@@ -185,6 +259,12 @@ pub fn start_capturing_impl(
     format: Format,
     mut callback: Box<dyn for<'a> FnMut(CapturedFrame<'a>) + Send>,
 ) -> Result<NativeCaptureHandle, StartCapturingError> {
+    if !OPEN_CAPTURES.wait_closed(camera.device_id(), CAPTURE_HANDOFF_TIMEOUT) {
+        tracing::warn!(
+            device = camera.device_id(),
+            "the previous capture of this camera has not closed; opening it anyway"
+        );
+    }
     let device = open_device(camera)?;
     let requested = V4lFormat::new(
         format.native().width,
@@ -206,10 +286,15 @@ pub fn start_capturing_impl(
     let (stop_tx, stop_rx) = mpsc::sync_channel(1);
     let (ready_tx, ready_rx) = mpsc::sync_channel(1);
     let started = Instant::now();
+    let open = OPEN_CAPTURES.open(camera.device_id());
 
     let thread = thread::Builder::new()
         .name("cap-linux-camera".to_string())
         .spawn(move || {
+            // Dropped in reverse order: the stream, then the device, and only
+            // then is the camera marked closed.
+            let _open = open;
+            let device = device;
             let mut stream = match MmapStream::with_buffers(&device, Type::VideoCapture, 4) {
                 Ok(mut stream) => {
                     stream.set_timeout(CAMERA_FRAME_TIMEOUT);
@@ -437,4 +522,39 @@ fn frame_rate_candidates(interval: FrameInterval) -> Vec<(f32, v4l::Fraction)> {
 
 fn fps_from_fraction(fraction: v4l::Fraction) -> Option<f32> {
     (fraction.numerator != 0).then_some(fraction.denominator as f32 / fraction.numerator as f32)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_camera_reopens_only_after_its_previous_capture_closes() {
+        let captures: &'static OpenCaptures = Box::leak(Box::new(OpenCaptures::new()));
+        assert!(captures.wait_closed("/dev/video0", Duration::ZERO));
+        let open = captures.open("/dev/video0");
+        assert!(captures.wait_closed("/dev/video1", Duration::ZERO));
+        assert!(!captures.wait_closed("/dev/video0", Duration::from_millis(50)));
+        let closer = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(150));
+            drop(open);
+        });
+        let waiting = Instant::now();
+        assert!(captures.wait_closed("/dev/video0", Duration::from_secs(5)));
+        let waited = waiting.elapsed();
+        closer.join().unwrap();
+        assert!(waited >= Duration::from_millis(100), "{waited:?}");
+        assert!(waited < Duration::from_secs(5), "{waited:?}");
+    }
+
+    #[test]
+    fn each_open_capture_of_a_camera_is_waited_for() {
+        let captures = OpenCaptures::new();
+        let first = captures.open("/dev/video0");
+        let second = captures.open("/dev/video0");
+        drop(first);
+        assert!(!captures.wait_closed("/dev/video0", Duration::from_millis(20)));
+        drop(second);
+        assert!(captures.wait_closed("/dev/video0", Duration::ZERO));
+    }
 }
