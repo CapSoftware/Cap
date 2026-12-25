@@ -27,14 +27,18 @@ import {
 	createAllowedFetch,
 	type Semaphore,
 } from "./fetch";
+import { LENGTH_TOLERANCE_SECONDS } from "./listed-length";
 import {
 	type AudioHandling,
 	buildAudioOnlyArgs,
+	buildLengthArgs,
 	buildRemuxArgs,
 	chooseContainer,
+	type ImportContainer,
 	isAudioCopyFailure,
 	PLAYLIST_INPUT_ARGS,
 	probeCodecs,
+	probeEnds,
 	probeOutput,
 	runCommand,
 } from "./media";
@@ -182,6 +186,8 @@ interface PreparedSource {
 	input: string;
 	inputArgs: string[];
 	skippedSeconds: number;
+	// What the playlists say, for a source that has them.
+	listed: { seconds: number; kept: boolean } | null;
 }
 
 async function prepareSource(
@@ -209,7 +215,12 @@ async function prepareSource(
 		);
 		if (result.bytes > maxBytes)
 			throw new Error("Loom imports are limited to 10 GB");
-		return { input: sourcePath, inputArgs: [], skippedSeconds: 0 };
+		return {
+			input: sourcePath,
+			inputArgs: [],
+			skippedSeconds: 0,
+			listed: null,
+		};
 	}
 	const manifestDir = join(workDir, "manifest");
 	const segmentDir = join(workDir, "segments");
@@ -263,12 +274,56 @@ async function prepareSource(
 				);
 		},
 	});
+	if (prefetched.shortenedSegments > 0)
+		console.warn(
+			`[loom-importer] ${job.jobId} video ${request.videoId}: kept ${prefetched.shortenedSegments} segments to their listed length`,
+		);
 	trustLocalPlaylist(prefetched.masterPath);
 	return {
 		input: prefetched.masterPath,
 		inputArgs: PLAYLIST_INPUT_ARGS(await getFfmpegHlsCapabilities()),
 		skippedSeconds: prefetched.skippedSeconds,
+		listed: {
+			seconds: prefetched.listedSeconds,
+			kept: prefetched.listedLengthKept,
+		},
 	};
+}
+
+// Keeps a packaged import to the length of the recording: the one Loom reports,
+// else the one its playlists give, else the picture's. The reported length is in
+// whole seconds, so it can be off by up to half a second.
+async function keepRecordingLength(
+	job: Job,
+	request: ImportRequest,
+	source: PreparedSource,
+	container: ImportContainer,
+	path: string,
+	workDir: string,
+	settings: ImporterSettings,
+	signal: AbortSignal,
+): Promise<string> {
+	const { listed } = source;
+	const ends = await probeEnds(path, signal);
+	const limit =
+		request.expectedDurationSeconds === undefined
+			? (listed?.seconds ?? ends.picture)
+			: request.expectedDurationSeconds + 0.5;
+	const length = listed?.kept ? listed.seconds : ends.last;
+	if (!limit || length <= limit + LENGTH_TOLERANCE_SECONDS) return path;
+	const kept = join(workDir, `length.${container}`);
+	await runCommand(
+		buildLengthArgs(path, kept, container, limit),
+		settings.remuxTimeoutMs,
+		signal,
+	);
+	if ((await probeEnds(kept, signal)).last > limit + LENGTH_TOLERANCE_SECONDS)
+		throw new Error("The import could not be kept to the recording's length");
+	console.warn(
+		`[loom-importer] ${job.jobId} video ${request.videoId}: kept the import to ${limit.toFixed(1)} s`,
+	);
+	await rm(path);
+	return kept;
 }
 
 async function uploadPreviews(
@@ -428,6 +483,16 @@ export async function runLoomImport(
 				);
 				await packageOutput("encode");
 			}
+			outputPath = await keepRecordingLength(
+				job,
+				request,
+				source,
+				container === "webm" ? "webm" : "mp4",
+				outputPath,
+				workDir,
+				settings,
+				signal,
+			);
 			if (container === "webm") deferredSourceKey = request.originalUpload?.key;
 		}
 		const metadata = await probeOutput(outputPath, signal);

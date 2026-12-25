@@ -342,6 +342,57 @@ describe("runLoomImport", () => {
 				),
 			);
 		}
+		await cp(hls, join(root, "hls-long-segment"), { recursive: true });
+		ffmpeg(
+			[
+				"-f",
+				"lavfi",
+				"-i",
+				"sine=frequency=440:sample_rate=48000",
+				"-t",
+				"30",
+				"-c:a",
+				"aac",
+				"-muxdelay",
+				"0",
+				"-muxpreload",
+				"0",
+				"-output_ts_offset",
+				"9.4",
+				"-f",
+				"mpegts",
+				"stream2-004.ts",
+			],
+			join(root, "hls-long-segment"),
+		);
+		ffmpeg(
+			[
+				"-f",
+				"lavfi",
+				"-t",
+				"9",
+				"-i",
+				"testsrc2=size=320x240:rate=30",
+				"-f",
+				"lavfi",
+				"-t",
+				"30",
+				"-i",
+				"sine=frequency=440:sample_rate=48000",
+				"-c:v",
+				"libx264",
+				"-preset",
+				"ultrafast",
+				"-c:a",
+				"aac",
+				"single.mp4",
+			],
+			root,
+		);
+		ffmpeg(
+			["-i", "single.mp4", "-c", "copy", "-t", "9", "single-even.mp4"],
+			root,
+		);
 		await cp(hls, join(root, "hls-holes"), { recursive: true });
 		await rm(join(root, "hls-holes", "stream2-001.ts"));
 		await rm(join(root, "hls-holes", "stream2-003.ts"));
@@ -1002,6 +1053,77 @@ describe("runLoomImport", () => {
 			}
 		}
 	});
+
+	test("keeps the sound to the length of the recording", async () => {
+		const ends = async (videoId: string) => {
+			const imported = join(root, `${videoId}.mp4`);
+			await writeFile(
+				imported,
+				uploads.get(`${videoId}/result.mp4`) ?? new Uint8Array(),
+			);
+			const result = spawnSync({
+				cmd: [
+					"ffprobe",
+					"-v",
+					"error",
+					"-show_entries",
+					"stream=codec_type,duration,nb_frames",
+					"-of",
+					"json",
+					imported,
+				],
+			});
+			const { streams } = JSON.parse(result.stdout.toString()) as {
+				streams: { codec_type: string; duration: string; nb_frames: string }[];
+			};
+			const of = (type: string) =>
+				streams.find((stream) => stream.codec_type === type);
+			return {
+				sound: Number(of("audio")?.duration),
+				frames: Number(of("video")?.nb_frames),
+			};
+		};
+		for (const [videoId, source, expectedDurationSeconds, longest] of [
+			["length-hls", "hls-long-segment/master.m3u8", undefined, 9.3],
+			["length-hls-known", "hls-long-segment/master.m3u8", 9, 9.3],
+			["length-single", "single.mp4", undefined, 9.1],
+			["length-single-known", "single.mp4", 9, 9.6],
+		] as const) {
+			const job = await run(
+				request(videoId, `${base}/media/${source}?${SIGNATURE}`, {
+					expectedDurationSeconds,
+				}),
+			);
+			expect(job?.error).toBeUndefined();
+			expect(job?.phase).toBe("complete");
+			const { sound, frames } = await ends(videoId);
+			expect(sound).toBeGreaterThan(8.5);
+			expect(sound).toBeLessThan(longest);
+			expect(frames).toBe(270);
+			expect(job?.metadata?.duration).toBeLessThan(longest + 0.3);
+		}
+	}, 60_000);
+
+	test("changes nothing in an import that has the recording's length", async () => {
+		for (const source of ["hls/master.m3u8", "single-even.mp4"]) {
+			const files: Uint8Array[] = [];
+			for (const expectedDurationSeconds of [undefined, 9, 3600]) {
+				const videoId = `same-${source.length}-${expectedDurationSeconds}`;
+				const job = await run(
+					request(videoId, `${base}/media/${source}?${SIGNATURE}`, {
+						expectedDurationSeconds,
+					}),
+				);
+				expect(job?.phase).toBe("complete");
+				files.push(uploads.get(`${videoId}/result.mp4`) ?? new Uint8Array());
+			}
+			expect(files[0]?.byteLength).toBeGreaterThan(10_000);
+			for (const file of files)
+				expect(Buffer.from(file).equals(Buffer.from(files[0] ?? []))).toBe(
+					true,
+				);
+		}
+	}, 60_000);
 
 	test("fails when Loom is missing more segments than can be skipped", async () => {
 		for (const fixture of ["hls-holes", "hls-504-holes"]) {

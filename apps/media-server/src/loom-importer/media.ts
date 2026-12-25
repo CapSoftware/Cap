@@ -74,6 +74,7 @@ interface ProbeStream {
 	r_frame_rate?: string;
 	nb_read_packets?: string;
 	duration?: string;
+	start_time?: string;
 	channels?: number;
 	sample_rate?: string;
 	level?: number;
@@ -258,6 +259,39 @@ export async function probeOutput(
 	};
 }
 
+// Where the picture and the longest track of a file end.
+export async function probeEnds(
+	path: string,
+	signal: AbortSignal,
+): Promise<{ picture: number | null; last: number }> {
+	const output = JSON.parse(
+		await runCommand(
+			[
+				"ffprobe",
+				"-v",
+				"error",
+				"-show_entries",
+				"format=duration:stream=codec_type,start_time,duration",
+				"-of",
+				"json",
+				path,
+			],
+			120_000,
+			signal,
+		),
+	) as ProbeOutput;
+	const endOf = (stream: ProbeStream) =>
+		(Number(stream.start_time) || 0) + Number(stream.duration);
+	const streams = output.streams ?? [];
+	const video = streams.find((stream) => stream.codec_type === "video");
+	const picture = video ? endOf(video) : Number.NaN;
+	const last = Math.max(
+		Number(output.format?.duration) || 0,
+		...streams.map(endOf).filter(Number.isFinite),
+	);
+	return { picture: Number.isFinite(picture) ? picture : null, last };
+}
+
 export type ImportContainer = "mp4" | "webm";
 
 export function chooseContainer(
@@ -322,6 +356,36 @@ export function buildRemuxArgs(
 		...(container === "mp4" && h264Level
 			? ["-bsf:v", `h264_metadata=level=${h264Level}`]
 			: []),
+		...(container === "mp4"
+			? ["-movflags", "+faststart", "-f", "mp4"]
+			: ["-f", "webm"]),
+		"-y",
+		output,
+	];
+}
+
+export function buildLengthArgs(
+	input: string,
+	output: string,
+	container: ImportContainer,
+	seconds: number,
+): string[] {
+	return [
+		"ffmpeg",
+		"-hide_banner",
+		"-nostdin",
+		"-loglevel",
+		"error",
+		"-i",
+		input,
+		"-map",
+		"0",
+		"-dn",
+		"-sn",
+		"-c",
+		"copy",
+		"-t",
+		seconds.toFixed(3),
 		...(container === "mp4"
 			? ["-movflags", "+faststart", "-f", "mp4"]
 			: ["-f", "webm"]),
