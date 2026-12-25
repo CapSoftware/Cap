@@ -34,6 +34,35 @@ export const consentFromContacts = (
 		: "unsubscribed";
 };
 
+export async function hasUnsubscribed(
+	email: string,
+	api: LoopsClient | null = loopsClient(),
+) {
+	if (!api) return false;
+	const contacts = await api.request<LoopsContact[]>(
+		`contacts/find?email=${encodeURIComponent(email)}`,
+	);
+	return contacts.some(
+		(contact) =>
+			contact.subscribed === false ||
+			contact.capConsent === "unsubscribed" ||
+			contact.capConsent === "suppressed",
+	);
+}
+
+export async function unsubscribeFromMarketing(
+	email: string,
+	api: LoopsClient | null = loopsClient(),
+) {
+	if (!api) return false;
+	const result = await api.request<{ success?: boolean }>(
+		"contacts/update",
+		"PUT",
+		{ email, subscribed: false },
+	);
+	return result?.success !== false;
+}
+
 export async function marketingConsent(
 	email: string,
 	api: LoopsClient | null = loopsClient(),

@@ -104,7 +104,6 @@ const owner = {
 let videoData: Record<string, unknown>;
 let ownerData: Record<string, unknown> | null;
 let earlierVideos: number;
-let noComments: boolean;
 let disableChapters: boolean;
 
 function project(
@@ -143,24 +142,6 @@ function rowsFor(query: string) {
 		return ownerData ? [project(query, { users: ownerData })] : [];
 	if (query.includes("from `space_videos`"))
 		return [["space-1", "Project", { disableChapters }, 0]];
-	if (query.includes("from `comments`"))
-		return noComments
-			? []
-			: Array.from({ length: 30 }, (_, index) =>
-					project(query, {
-						comments: {
-							id: `comment-${index}`,
-							videoId: recording.id,
-							authorId: `author-${index % 5}`,
-							content: `Review note ${index}`,
-							type: "text",
-							timestamp: index * 20,
-							createdAt,
-							updatedAt: createdAt,
-						},
-						users: { name: `Reviewer ${index % 5}` },
-					}),
-				);
 	throw new Error(`Unexpected query: ${query}`);
 }
 
@@ -182,7 +163,6 @@ beforeEach(() => {
 	videoData = { ...recording };
 	ownerData = { ...owner };
 	earlierVideos = 0;
-	noComments = false;
 	disableChapters = false;
 	mocks.query.mockReset().mockImplementation(async (query: string) => ({
 		rows: rowsFor(query),
@@ -193,7 +173,7 @@ beforeEach(() => {
 });
 
 describe("embed page server load", () => {
-	it("keeps player props, settings, comments and owner branding", async () => {
+	it("keeps player props, settings and owner branding", async () => {
 		const { props } = await loadContent({ autoplay: "true", t: "83" });
 		expect(props).toMatchObject({
 			data: { id: "video-1", duration: 600 },
@@ -212,7 +192,6 @@ describe("embed page server load", () => {
 			minimal: false,
 			showPlaybackStatusBadge: false,
 		});
-		expect(props.comments).toHaveLength(30);
 		expect(mocks.transcribe).not.toHaveBeenCalled();
 	});
 
@@ -259,15 +238,13 @@ describe("embed page server load", () => {
 		expect(mocks.resolveImage).toHaveBeenCalledTimes(1);
 	});
 
-	it("keeps missing owners and empty comments viewable", async () => {
+	it("keeps missing owners viewable", async () => {
 		ownerData = null;
-		noComments = true;
 		const { props } = await loadContent();
 		expect(props).toMatchObject({
 			ownerName: null,
 			ownerImageUrl: null,
 			branding: { type: "cap" },
-			comments: [],
 		});
 		expect(mocks.resolveImage).not.toHaveBeenCalled();
 	});
@@ -280,7 +257,7 @@ describe("embed page server load", () => {
 			if (query.startsWith("select count(")) throw error;
 			return { rows: rowsFor(query) };
 		});
-		expect((await loadContent()).props.comments).toHaveLength(30);
+		expect((await loadContent()).props.data.id).toBe("video-1");
 		expect(log).toHaveBeenCalledWith(
 			"[EmbedVideoPage] Shareable link quota check failed for video-1:",
 			expect.any(Error),
@@ -293,7 +270,7 @@ describe("embed page server load", () => {
 	});
 
 	it.each([false, true])(
-		"does not load comments or images for blocked content, screenshot=%s",
+		"does not load images for blocked content, screenshot=%s",
 		async (screenshot) => {
 			ownerData = { ...owner, stripeSubscriptionStatus: null };
 			videoData = { ...recording, isScreenshot: Number(screenshot) };
@@ -302,11 +279,6 @@ describe("embed page server load", () => {
 			expect(renderToStaticMarkup(result)).toContain(
 				screenshot ? "Screenshots cannot be embedded" : "over its free limit",
 			);
-			expect(
-				mocks.query.mock.calls.some(([query]) =>
-					query.includes("from `comments`"),
-				),
-			).toBe(false);
 			expect(mocks.resolveImage).not.toHaveBeenCalled();
 		},
 	);
@@ -328,8 +300,8 @@ describe("embed page server load", () => {
 	});
 
 	it.each([
-		{ pro: true, expectedRounds: 3, expectedQueries: 4 },
-		{ pro: false, expectedRounds: 4, expectedQueries: 5 },
+		{ pro: true, expectedRounds: 2, expectedQueries: 3 },
+		{ pro: false, expectedRounds: 3, expectedQueries: 4 },
 	])(
 		"bounds database rounds with one owner read, Pro=$pro",
 		async ({ pro, expectedRounds, expectedQueries }) => {
@@ -360,7 +332,7 @@ describe("embed page server load", () => {
 				for (const release of pending.splice(0)) release();
 			}
 			expect(settled).toBe(true);
-			expect((await page).props.comments).toHaveLength(30);
+			expect((await page).props.data.id).toBe("video-1");
 			expect({ roundTrips, queries: mocks.query.mock.calls.length }).toEqual({
 				roundTrips: expectedRounds,
 				queries: expectedQueries,
