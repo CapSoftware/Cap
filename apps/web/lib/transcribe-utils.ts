@@ -35,6 +35,7 @@ export function formatToWebVTT(result: AssemblyAIResult): string {
 	let group: string[] = [];
 	let groupStart = words[0]?.start ?? 0;
 	let groupEnd = 0;
+	let breakPending = false;
 
 	for (let i = 0; i < words.length; i++) {
 		const word = words[i];
@@ -44,12 +45,15 @@ export function formatToWebVTT(result: AssemblyAIResult): string {
 		groupEnd = Math.max(groupEnd, word.end);
 
 		const nextWord = words[i + 1];
+		breakPending ||=
+			/[,.!?;:]$/.test(word.text) ||
+			group.length >= 8 ||
+			(nextWord !== undefined && nextWord.start - groupEnd > 500);
+		// A cue ends when the next one starts, so a break waits while that would
+		// hide a word nobody has seen yet or one that outlasts the next word.
 		const shouldBreak =
 			!nextWord ||
-			(nextWord.start > groupStart &&
-				(/[,.!?;:]$/.test(word.text) ||
-					nextWord.start - groupEnd > 500 ||
-					group.length >= 8));
+			(breakPending && nextWord.start > word.start && nextWord.end >= groupEnd);
 
 		if (shouldBreak) {
 			const start = formatTimestamp(groupStart);
@@ -61,6 +65,7 @@ export function formatToWebVTT(result: AssemblyAIResult): string {
 			group = [];
 			groupStart = nextWord?.start ?? groupStart;
 			groupEnd = 0;
+			breakPending = false;
 		}
 	}
 
