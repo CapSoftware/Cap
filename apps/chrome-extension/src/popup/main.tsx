@@ -377,10 +377,15 @@ function App() {
 	// here instead of only from the options page.
 	useEffect(() => {
 		let disposed = false;
+		let latestRead = 0;
+		let shownRead = 0;
 		const refreshFailedRecordings = () => {
+			const read = ++latestRead;
 			loadFailedRecordings()
 				.then((entries) => {
-					if (!disposed) setFailedRecordingsCount(entries.length);
+					if (disposed || read < shownRead) return;
+					shownRead = read;
+					setFailedRecordingsCount(entries.length);
 				})
 				.catch(() => undefined);
 		};

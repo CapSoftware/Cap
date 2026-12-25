@@ -118,11 +118,14 @@ function RecoveredRecordingsSection() {
 	const [notice, setNotice] = useState<RecoveryNotice | null>(null);
 
 	const latestRead = useRef(0);
+	const shownRead = useRef(0);
 	const refresh = useCallback(() => {
 		const read = ++latestRead.current;
 		loadRecoveredRecordings()
 			.then((rows) => {
-				if (read === latestRead.current) setEntries(rows);
+				if (read < shownRead.current) return;
+				shownRead.current = read;
+				setEntries(rows);
 			})
 			.catch(() => undefined);
 	}, []);
