@@ -75,6 +75,9 @@ describe("share video metadata", () => {
 				streamUrl: "https://cap.so/api/playlist?videoId=video123&videoType=mp4",
 			},
 		});
+		expect(metadata.alternates?.types?.["text/markdown"]).toBe(
+			`${metadata.alternates?.canonical}.md`,
+		);
 		expect(metadata.alternates?.types?.["application/json+oembed"]).toEqual([
 			{
 				title: "Product demo | Cap Recording",
@@ -128,6 +131,7 @@ describe("share video metadata", () => {
 		});
 		expect(metadata.alternates).toEqual({
 			canonical: "https://looms.example.com/s/shot123",
+			types: { "text/markdown": "https://looms.example.com/s/shot123.md" },
 		});
 		expect(metadata.icons).toBeUndefined();
 		expect(metadata.other).toBeUndefined();
