@@ -41,6 +41,7 @@ class FakeRecorder {
 }
 
 class FakeAudioContext {
+	state = "running";
 	static connected = new WeakSet<HTMLMediaElement>();
 	destination = {};
 	createMediaElementSource(element: HTMLMediaElement) {
@@ -54,7 +55,13 @@ class FakeAudioContext {
 		return { connect: () => {} };
 	}
 	createMediaStreamDestination() {
-		return { stream: { getAudioTracks: () => [{ kind: "audio" }] } };
+		return {
+			stream: {
+				getAudioTracks: () => [
+					{ kind: "audio", clone: () => ({ kind: "audio" }) },
+				],
+			},
+		};
 	}
 }
 
