@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 
 import { ImageUpload } from "@cap/web-domain";
-import { act, createElement, type ReactNode } from "react";
+import { act, type ComponentProps, createElement, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -92,7 +92,9 @@ afterEach(async () => {
 	vi.unstubAllGlobals();
 });
 
-async function render(value = space) {
+async function render(
+	value: ComponentProps<typeof NewSpaceForm>["space"] = space,
+) {
 	await act(async () => {
 		root.render(
 			createElement(NewSpaceForm, {
@@ -232,6 +234,32 @@ describe("space settings icon edits", () => {
 		await render({ ...space, members: [] });
 		const formData = await submit();
 		expect(formData.get("name")).toBe("New design");
+	});
+
+	it("keeps what somebody else changed while the form is open", async () => {
+		await render();
+		await renameSpace("New design");
+		await render({
+			...space,
+			name: "Renamed elsewhere",
+			members: ["user-2"],
+			hasPassword: true,
+			public: true,
+			settings: { disableComments: true },
+		});
+		const formData = await submit();
+		expect(formData.get("name")).toBe("New design");
+		expect(formData.getAll("members[]")).toEqual(["user-2"]);
+		expect(formData.get("passwordAction")).toBe("keep");
+		expect(formData.get("public")).toBe("true");
+		expect(formData.get("disableComments")).toBe("true");
+	});
+
+	it("takes over a new name when the name was not edited", async () => {
+		await render();
+		await render({ ...space, name: "Renamed elsewhere" });
+		const formData = await submit();
+		expect(formData.get("name")).toBe("Renamed elsewhere");
 	});
 
 	it("initializes the draft from the next space when switching", async () => {
