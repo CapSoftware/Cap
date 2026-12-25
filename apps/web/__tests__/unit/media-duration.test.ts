@@ -161,13 +161,22 @@ describe("resolveMediaDuration", () => {
 	});
 
 	it("accepts a duration that arrives before a seekable range", async () => {
+		vi.useFakeTimers();
 		const video = document.createElement("video");
 		withoutDuration(video);
 		Object.defineProperty(video, "seekable", { value: { length: 0 } });
 		const result = resolveMediaDuration(video);
+		const seek = vi
+			.spyOn(video, "currentTime", "set")
+			.mockImplementation(() => {
+				Object.defineProperty(video, "seeking", { value: true });
+			});
 		Object.defineProperty(video, "duration", { value: REAL_DURATION });
 		video.dispatchEvent(new Event("durationchange"));
-		await expect(result).resolves.toBe(REAL_DURATION);
+		const assertion = expect(result).resolves.toBe(REAL_DURATION);
+		await vi.runAllTimersAsync();
+		await assertion;
+		expect(seek).not.toHaveBeenCalled();
 	});
 
 	it("times out if the recording never becomes seekable", async () => {

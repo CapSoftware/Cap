@@ -65,6 +65,15 @@ export function resolveMediaDuration(
 				}
 				if (!media.seeking) onFailure();
 			} else if (!rewinding) {
+				if (
+					!media.seeking &&
+					media.seekable.length === 0 &&
+					media.currentTime === 0
+				) {
+					cleanup();
+					resolve(media.duration);
+					return;
+				}
 				rewinding = true;
 				media.currentTime =
 					media.seekable.length > 0 ? media.seekable.start(0) : 0;
