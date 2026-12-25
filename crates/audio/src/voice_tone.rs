@@ -471,31 +471,29 @@ impl VoiceTone {
                 };
                 let active_workers = workers.min(uncached.len());
                 let chunk_size = uncached.len().div_ceil(active_workers);
-                let chunks: Vec<_> = std::thread::scope(|scope| {
-                    let handles: Vec<_> = uncached
-                        .chunks(chunk_size)
-                        .map(|chunk| {
-                            let this = &*self;
-                            let src = &slice_source;
-                            scope.spawn(move || {
-                                let mut buffers = BlockBuffers::new();
-                                chunk
-                                    .iter()
-                                    .map(|&(i, bs, be)| {
-                                        (i, this.compute_block_serial(src, bs..be, &mut buffers))
-                                    })
-                                    .collect::<Vec<_>>()
-                            })
+                let chunks = run_workers(uncached.chunks(chunk_size), |chunk| {
+                    let mut buffers = BlockBuffers::new();
+                    chunk
+                        .iter()
+                        .map(|&(i, bs, be)| {
+                            (
+                                i,
+                                self.compute_block_serial(&slice_source, bs..be, &mut buffers),
+                            )
                         })
-                        .collect();
-                    handles
-                        .into_iter()
-                        .map(|h| h.join().expect("voice tone block worker panicked"))
-                        .collect()
+                        .collect::<Vec<_>>()
                 });
-                for chunk in chunks {
-                    for (i, data) in chunk {
-                        computed[i] = Some(data);
+                if let Some(chunks) = chunks {
+                    for chunk in chunks {
+                        for (i, data) in chunk {
+                            computed[i] = Some(data);
+                        }
+                    }
+                } else {
+                    let mut buffers = BlockBuffers::new();
+                    for (i, bs, be) in uncached {
+                        computed[i] =
+                            Some(self.compute_block_serial(&slice_source, bs..be, &mut buffers));
                     }
                 }
             }
@@ -741,35 +739,29 @@ impl VoiceTone {
             }
         }
 
-        let results: Vec<Vec<f64>> = std::thread::scope(|scope| {
-            let handles: Vec<_> = channel_inputs
-                .into_iter()
-                .map(|mut input| {
-                    scope.spawn(move || {
-                        let mut region = if let Some(strength) = self.settings.declick {
-                            let mut scratch = DeclickScratch::new();
-                            let signal = Signal {
-                                samples: &input,
-                                offset: read_start,
-                                total,
-                            };
-                            let mut buf =
-                                input[region_start - read_start..block_end - read_start].to_vec();
-                            declick(&signal, region_start, &mut buf, strength, &mut scratch);
-                            buf
-                        } else {
-                            std::mem::take(&mut input)
-                        };
-                        Biquad::process_cascade(&self.sections, &mut region);
-                        region
-                    })
-                })
-                .collect();
-            handles
-                .into_iter()
-                .map(|handle| handle.join().expect("voice tone channel worker panicked"))
-                .collect()
-        });
+        let Some(results) = run_workers(channel_inputs, |mut input| {
+            let mut region = if let Some(strength) = self.settings.declick {
+                let mut scratch = DeclickScratch::new();
+                let signal = Signal {
+                    samples: &input,
+                    offset: read_start,
+                    total,
+                };
+                let mut buf = input[region_start - read_start..block_end - read_start].to_vec();
+                declick(&signal, region_start, &mut buf, strength, &mut scratch);
+                buf
+            } else {
+                std::mem::take(&mut input)
+            };
+            Biquad::process_cascade(&self.sections, &mut region);
+            region
+        }) else {
+            return self.compute_block_serial(
+                source,
+                block_start..block_end,
+                &mut BlockBuffers::new(),
+            );
+        };
 
         for (channel, region) in results.into_iter().enumerate() {
             for (frame, &value) in region[block_start - region_start..].iter().enumerate() {
@@ -778,6 +770,38 @@ impl VoiceTone {
         }
         output
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    static FAIL_VOICE_WORKER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+fn run_workers<I: Send, T: Send>(
+    inputs: impl IntoIterator<Item = I>,
+    work: impl Fn(I) -> T + Sync,
+) -> Option<Vec<T>> {
+    std::thread::scope(|scope| {
+        let work = &work;
+        let handles = inputs
+            .into_iter()
+            .map(|input| {
+                #[cfg(test)]
+                if FAIL_VOICE_WORKER.replace(false) {
+                    return None;
+                }
+                std::thread::Builder::new()
+                    .spawn_scoped(scope, move || work(input))
+                    .ok()
+            })
+            .collect::<Option<Vec<_>>>()?;
+        Some(
+            handles
+                .into_iter()
+                .map(|handle| handle.join().expect("voice tone worker panicked"))
+                .collect(),
+        )
+    })
 }
 
 struct WindowSliceSource<'a> {
@@ -1954,6 +1978,39 @@ mod tests {
             }
         }
         data
+    }
+
+    #[test]
+    fn unavailable_workers_preserve_stereo_and_multi_block_output() {
+        let source = Samples {
+            data: voice(1.5, 44)
+                .into_iter()
+                .flat_map(|sample| [sample, -sample * 0.8])
+                .collect(),
+            channels: 2,
+        };
+        let settings = VoiceToneSettings {
+            declick: Some(DeclickStrength::Strong),
+            ..eq_only()
+        };
+        for count in [BLOCK_FRAMES, 2 * BLOCK_FRAMES] {
+            let render = || {
+                VoiceTone::new(2, settings)
+                    .render(&source, 0, count)
+                    .samples
+            };
+            let expected = render();
+            FAIL_VOICE_WORKER.set(true);
+            let actual = render();
+            assert!(!FAIL_VOICE_WORKER.replace(false));
+            assert_eq!(actual.len(), expected.len());
+            assert!(
+                actual
+                    .iter()
+                    .zip(expected)
+                    .all(|(a, b)| a.to_bits() == b.to_bits())
+            );
+        }
     }
 
     #[test]
