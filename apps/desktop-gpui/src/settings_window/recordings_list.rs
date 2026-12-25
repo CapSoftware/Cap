@@ -113,6 +113,7 @@ impl SettingsWindow {
                 cx,
                 |this, window, cx| this.show_recording_settings(window, cx),
             )
+            .track_focus(&self.recordings.settings_focus)
             .height(px(36.))
             .into_any_element();
         let import = self

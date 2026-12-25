@@ -52,7 +52,7 @@ pub(crate) fn settings_fixture(
         project_name_input: input.clone(),
         server_url_input: input.clone(),
         _field_events: std::array::from_fn(|_| gpui::Subscription::new(|| {})),
-        recordings: Recordings::new(input.clone(), cx.focus_handle(), cx.focus_handle()),
+        recordings: Recordings::new(input.clone(), cx),
         screenshots: Screenshots::new(input),
         capture_output: Default::default(),
         placeholders: ui::CollapsibleState::new(false),

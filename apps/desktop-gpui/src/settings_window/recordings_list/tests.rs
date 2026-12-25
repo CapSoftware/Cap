@@ -332,3 +332,61 @@ fn load_more_keeps_keyboard_activation_after_appending_a_page(cx: &mut TestAppCo
         assert_eq!(list.item_count(), expected);
     }
 }
+
+#[gpui::test]
+fn tab_enters_a_scrolled_list_from_either_end(cx: &mut TestAppContext) {
+    let handle = open(cx, 60);
+    draw(handle, cx);
+    let list = handle
+        .update(cx, |view, window, cx| {
+            window.focus(&view.recordings.account_focus, cx);
+            view.recordings.list.clone()
+        })
+        .unwrap();
+    let middle = ListOffset {
+        item_ix: 10,
+        offset_in_item: px(0.),
+    };
+    list.scroll_to(middle);
+    draw(handle, cx);
+    cx.simulate_keystrokes(handle.into(), "tab");
+    draw(handle, cx);
+    handle
+        .update(cx, |view, window, _| {
+            assert!(view.recordings.settings_focus.is_focused(window));
+            assert_eq!(list.logical_scroll_top().item_ix, 0);
+        })
+        .unwrap();
+    for _ in 0..2 {
+        cx.simulate_keystrokes(handle.into(), "tab");
+        draw(handle, cx);
+    }
+    handle
+        .update(cx, |view, window, cx| {
+            assert!(view.recordings.search_input.read(cx).is_focused(window));
+            window.focus(&view.recordings.first_focus, cx);
+        })
+        .unwrap();
+    list.scroll_to(middle);
+    draw(handle, cx);
+    cx.simulate_keystrokes(handle.into(), "shift-tab");
+    draw(handle, cx);
+    handle
+        .update(cx, |view, window, cx| {
+            assert!(view.recordings.footer_focus.is_focused(window));
+            view.recordings.search = "Recording".into();
+            window.focus(&view.recordings.first_focus, cx);
+            cx.notify();
+        })
+        .unwrap();
+    list.scroll_to(middle);
+    draw(handle, cx);
+    cx.simulate_keystrokes(handle.into(), "shift-tab");
+    draw(handle, cx);
+    handle
+        .update(cx, |view, window, cx| {
+            assert!(view.recordings.search_input.read(cx).is_focused(window));
+            assert_eq!(list.logical_scroll_top().item_ix, 0);
+        })
+        .unwrap();
+}

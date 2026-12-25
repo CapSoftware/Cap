@@ -592,6 +592,9 @@ struct Recordings {
     visible_count: usize,
     list: gpui::ListState,
     header_focus: FocusHandle,
+    settings_focus: FocusHandle,
+    account_focus: FocusHandle,
+    first_focus: FocusHandle,
     search_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     footer_focus: FocusHandle,
     has_footer: Cell<bool>,
@@ -607,11 +610,7 @@ struct Recordings {
 }
 
 impl Recordings {
-    fn new(
-        search_input: Entity<ui::TextInputState>,
-        header_focus: FocusHandle,
-        footer_focus: FocusHandle,
-    ) -> Self {
+    fn new(search_input: Entity<ui::TextInputState>, cx: &gpui::App) -> Self {
         Self {
             items: None,
             tab: RecordingsTab::All,
@@ -619,9 +618,12 @@ impl Recordings {
             search: String::new(),
             visible_count: RECORDINGS_PAGE_SIZE,
             list: gpui::ListState::new(0, gpui::ListAlignment::Top, px(100.)),
-            header_focus,
+            header_focus: cx.focus_handle(),
+            settings_focus: cx.focus_handle().tab_stop(true),
+            account_focus: cx.focus_handle().tab_stop(true),
+            first_focus: cx.focus_handle().tab_stop(true),
             search_bounds: Rc::new(Cell::new(None)),
-            footer_focus: footer_focus.tab_stop(true),
+            footer_focus: cx.focus_handle().tab_stop(true),
             has_footer: Cell::new(false),
             scan: None,
             decode: None,
@@ -1120,18 +1122,38 @@ impl SettingsWindow {
             |_, _, _| false,
             |this, direction, window, cx| {
                 let recordings = &this.recordings;
-                if this.page != Page::Recordings || !recordings.has_footer.get() {
+                if this.page != Page::Recordings {
                     return None;
                 }
                 // Only mounted controls participate in GPUI's tab order.
                 let search = recordings.search_input.read(cx);
+                let has_footer = recordings.has_footer.get();
+                let entering_backwards = recordings.first_focus.is_focused(window)
+                    || this.focus.is_focused(window)
+                    || window.focused(cx).is_none();
                 match direction {
-                    ui::keyboard_nav::Direction::Next if search.is_focused(window) => {
+                    ui::keyboard_nav::Direction::Next
+                        if recordings.account_focus.is_focused(window) =>
+                    {
+                        recordings.list.scroll_to_reveal_item(0);
+                        Some(recordings.settings_focus.clone())
+                    }
+                    _ if has_footer
+                        && match direction {
+                            ui::keyboard_nav::Direction::Next => search.is_focused(window),
+                            ui::keyboard_nav::Direction::Previous => entering_backwards,
+                        } =>
+                    {
                         recordings.list.scroll_to_end();
                         Some(recordings.footer_focus.clone())
                     }
                     ui::keyboard_nav::Direction::Previous
-                        if recordings.footer_focus.is_focused(window) =>
+                        if (has_footer && recordings.footer_focus.is_focused(window))
+                            || (entering_backwards
+                                && recordings
+                                    .items
+                                    .as_ref()
+                                    .is_some_and(|items| !items.is_empty())) =>
                     {
                         let viewport = recordings.list.viewport_bounds();
                         if recordings.list.logical_scroll_top().item_ix != 0
@@ -1185,7 +1207,7 @@ impl SettingsWindow {
             project_name_input,
             server_url_input,
             _field_events: field_events,
-            recordings: Recordings::new(recordings_search, cx.focus_handle(), cx.focus_handle()),
+            recordings: Recordings::new(recordings_search, cx),
             screenshots: Screenshots::new(screenshots_search),
             output,
             capture_output,
@@ -2250,12 +2272,13 @@ impl Render for SettingsWindow {
                     .border_b_1()
                     .border_color(theme.header_border())
                     .window_control_area(gpui::WindowControlArea::Drag)
-                    .child(ui::windows_caption_controls(
+                    .child(ui::windows_caption_controls_with_focus(
                         theme,
                         window.is_window_active(),
                         window.is_maximized(),
                         true,
                         true,
+                        Some(&self.recordings.first_focus),
                     )),
             )
             .child(
@@ -2467,6 +2490,10 @@ impl SettingsWindow {
                 div()
                     .id(SharedString::from(page.slug()))
                     .when(self.keyboard_nav, ui::keyboard_nav::stop)
+                    .when(
+                        !cfg!(target_os = "windows") && self.keyboard_nav && page == Page::General,
+                        |this| this.track_focus(&self.recordings.first_focus),
+                    )
                     .role(gpui::Role::Tab)
                     .aria_label(page.label())
                     .aria_selected(selected)
@@ -2624,6 +2651,7 @@ impl SettingsWindow {
                     cx,
                     |this, window, cx| this.toggle_sign_in(window, cx),
                 )
+                .track_focus(&self.recordings.account_focus)
                 .full_width()
                 .height(px(34.))
                 .exposed()
