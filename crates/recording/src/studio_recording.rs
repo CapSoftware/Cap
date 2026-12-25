@@ -4662,6 +4662,7 @@ async fn create_segment_pipeline(
                         timed_fragments: true,
                         segment_duration: Duration::from_secs(2),
                         shared_pause_state: shared_pause_state.clone(),
+                        offload_segment_bookkeeping: true,
                         ..Default::default()
                     },
                 )
