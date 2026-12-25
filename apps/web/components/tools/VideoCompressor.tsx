@@ -1,7 +1,7 @@
 "use client";
 
 import { Button } from "@cap/ui";
-import type { Conversion, Input } from "mediabunny";
+import type { Input } from "mediabunny";
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import { trackEvent } from "@/app/utils/analytics";
@@ -51,7 +51,7 @@ export const VideoCompressor = () => {
 	const [isSupported, setIsSupported] = useState(true);
 
 	const fileInputRef = useRef<HTMLInputElement>(null);
-	const conversionRef = useRef<Conversion | null>(null);
+	const cancelRef = useRef<(() => void) | null>(null);
 	const resultUrlRef = useRef<string | null>(null);
 	// Each compression run gets a number. Leaving the page or resetting moves the number on, so a run
 	// that is still preparing knows to stop instead of encoding for nobody.
@@ -64,7 +64,7 @@ export const VideoCompressor = () => {
 
 		return () => {
 			runRef.current += 1;
-			conversionRef.current?.cancel().catch(() => {});
+			cancelRef.current?.();
 			if (resultUrlRef.current) URL.revokeObjectURL(resultUrlRef.current);
 		};
 	}, []);
@@ -246,16 +246,42 @@ export const VideoCompressor = () => {
 			}
 
 			if (isStale()) {
-				await conversion.cancel().catch(() => {});
+				void conversion.cancel().catch(() => {});
 				return;
 			}
 
-			conversionRef.current = conversion;
-			conversion.onProgress = (value) => {
-				setProgress(Math.min(Math.round(value * 100), 99));
-			};
-
-			await conversion.execute();
+			let timer: ReturnType<typeof setInterval> | undefined;
+			try {
+				await new Promise<void>((resolve, reject) => {
+					const cancel = () => {
+						reject(new Error(UNSUPPORTED_BROWSER_MESSAGE));
+						void conversion.cancel().catch(() => {});
+					};
+					cancelRef.current = cancel;
+					let idleSeconds = 0;
+					let idleLimit = 30;
+					timer = setInterval(() => {
+						if (idleLimit === 30 && output.state === "finalizing") {
+							idleSeconds = 0;
+							idleLimit = 120;
+						}
+						idleSeconds += 1;
+						if (idleSeconds >= idleLimit) cancel();
+					}, 1000);
+					let previous = 0;
+					conversion.onProgress = (value) => {
+						if (isStale()) return;
+						if (value <= previous) return;
+						previous = value;
+						idleSeconds = 0;
+						setProgress(Math.min(Math.round(value * 100), 99));
+					};
+					conversion.execute().then(resolve, reject);
+				});
+			} finally {
+				clearInterval(timer);
+				conversion.onProgress = undefined;
+			}
 			if (isStale()) return;
 
 			const buffer = output.target.buffer;
@@ -297,7 +323,7 @@ export const VideoCompressor = () => {
 		} finally {
 			input?.dispose();
 			if (!isStale()) {
-				conversionRef.current = null;
+				cancelRef.current = null;
 				setIsCompressing(false);
 			}
 		}
@@ -321,8 +347,8 @@ export const VideoCompressor = () => {
 
 	const resetCompressor = () => {
 		runRef.current += 1;
-		conversionRef.current?.cancel().catch(() => {});
-		conversionRef.current = null;
+		cancelRef.current?.();
+		cancelRef.current = null;
 		clearResult();
 		setFile(null);
 		setProgress(0);

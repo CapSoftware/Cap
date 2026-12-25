@@ -14,6 +14,7 @@ const state = {
 	users: [] as Row[],
 	updates: [] as Record<string, unknown>[],
 	inserts: [] as Record<string, unknown>[],
+	lookupError: null as Error | null,
 };
 
 const matches = (row: Row, condition: unknown) => {
@@ -27,6 +28,7 @@ const query = () => {
 	let condition: unknown;
 	let changes: Record<string, unknown> | undefined;
 	const run = () => {
+		if (!changes && state.lookupError) throw state.lookupError;
 		const rows = state.users.filter((row) => matches(row, condition));
 		if (!changes) return rows;
 		for (const row of rows) Object.assign(row, changes);
@@ -38,9 +40,8 @@ const query = () => {
 		innerJoin: () => builder,
 		where: (next: unknown) => {
 			condition = next;
-			return Object.assign(Promise.resolve().then(run), {
-				limit: async () => run(),
-			});
+			const rows = Promise.resolve().then(run);
+			return Object.assign(rows, { limit: () => rows });
 		},
 		update: () => builder,
 		set: (values: Record<string, unknown>) => {
@@ -105,6 +106,12 @@ vi.mock("@/lib/developer-credits", () => ({ addCreditsToAccount: vi.fn() }));
 vi.mock("@/lib/server-analytics", () => ({ trackServerEvent: vi.fn() }));
 const recovery = vi.hoisted(() => ({ recoverExpiredCheckout: vi.fn() }));
 vi.mock("@/lib/checkout/recovery", () => recovery);
+const proGift = vi.hoisted(() => ({
+	emailProGiftLinks: vi.fn(),
+	recordProGiftClaim: vi.fn(),
+	revokeProGift: vi.fn(),
+}));
+vi.mock("@/lib/checkout/pro-gift-server", () => proGift);
 
 const mockStripe = {
 	webhooks: { constructEvent: vi.fn() },
@@ -200,6 +207,7 @@ describe("Stripe webhook: Cap Pro checkout fulfilment", () => {
 		state.users = [];
 		state.updates = [];
 		state.inserts = [];
+		state.lookupError = null;
 		mockStripe.subscriptions.retrieve.mockResolvedValue({
 			id: "sub_1",
 			status: "active",
@@ -268,6 +276,155 @@ describe("Stripe webhook: Cap Pro checkout fulfilment", () => {
 		expect(mockStripe.customers.update).toHaveBeenCalledWith("cus_1", {
 			metadata: { userId: "user-1", source: "app" },
 		});
+	});
+
+	it.each<Record<string, string>>([
+		{ dubCustomerId: "user-1" },
+		{ guestCheckout: "true" },
+	])(
+		"asks Stripe to retry when the buyer cannot be looked up (%j)",
+		async (metadata) => {
+			vi.useFakeTimers();
+			state.users = [
+				{ id: "user-1", email: "paid@example.com", stripeSubscriptionId: null },
+			];
+			state.lookupError = new Error("connection lost");
+			mockStripe.customers.retrieve.mockResolvedValue({
+				id: "cus_1",
+				email: "paid@example.com",
+				metadata: {},
+			});
+			mockStripe.webhooks.constructEvent.mockReturnValue(completed(metadata));
+
+			const pending = POST(request());
+			await vi.runAllTimersAsync();
+			const failed = await pending;
+			vi.useRealTimers();
+
+			expect(failed.status).toBe(400);
+			expect(state.updates).toEqual([]);
+			expect(state.inserts).toEqual([]);
+			expect(mockStripe.customers.update).not.toHaveBeenCalled();
+
+			state.lookupError = null;
+			expect((await POST(request())).status).toBe(200);
+			expect(state.inserts).toEqual([]);
+			expect(state.updates).toContainEqual(
+				expect.objectContaining({
+					stripeSubscriptionId: "sub_1",
+					stripeCustomerId: "cus_1",
+				}),
+			);
+		},
+	);
+
+	it("gives no paid seats when a retried checkout's plan has ended", async () => {
+		state.users = [
+			{
+				id: "user-1",
+				email: "paid@example.com",
+				stripeSubscriptionId: "sub_1",
+				stripeSubscriptionStatus: "canceled",
+			},
+		];
+		mockStripe.customers.retrieve.mockResolvedValue({
+			id: "cus_1",
+			email: "paid@example.com",
+			metadata: { userId: "user-1" },
+		});
+		stripeSubscriptions([fakeSubscription("sub_1", "cus_1", 5, "canceled")]);
+		mockStripe.webhooks.constructEvent.mockReturnValue(
+			completed({ dubCustomerId: "user-1" }),
+		);
+
+		expect((await POST(request())).status).toBe(200);
+		expect(state.updates).toContainEqual(
+			expect.objectContaining({
+				stripeSubscriptionStatus: "canceled",
+				inviteQuota: 1,
+			}),
+		);
+	});
+
+	it("emails gift links without putting the buyer on Pro", async () => {
+		state.users = [
+			{ id: "user-1", email: "paid@example.com", stripeSubscriptionId: null },
+		];
+		for (const type of [
+			"checkout.session.completed",
+			"checkout.session.async_payment_succeeded",
+		]) {
+			const event = completed({ type: "pro_gift" }, { subscription: "" });
+			mockStripe.webhooks.constructEvent.mockReturnValue({ ...event, type });
+			expect((await POST(request())).status).toBe(200);
+		}
+		expect(proGift.emailProGiftLinks).toHaveBeenCalledTimes(2);
+		expect(state.updates).toEqual([]);
+		expect(state.inserts).toEqual([]);
+	});
+
+	it.each<Record<string, string>>([
+		{ productType: "commercialLicense" },
+		{ guestCheckout: "true" },
+	])(
+		"accepts a one-off purchase without touching the account (%j)",
+		async (metadata) => {
+			state.users = [
+				{ id: "user-1", email: "paid@example.com", stripeSubscriptionId: null },
+			];
+			mockStripe.customers.retrieve.mockResolvedValue({
+				id: "cus_1",
+				email: "paid@example.com",
+				metadata: {},
+			});
+			stripeSubscriptions([]);
+			mockStripe.webhooks.constructEvent.mockReturnValue(
+				completed(metadata, { subscription: "" }),
+			);
+
+			expect((await POST(request())).status).toBe(200);
+			expect(state.updates).toEqual([]);
+			expect(state.inserts).toEqual([]);
+			expect(mockStripe.customers.update).not.toHaveBeenCalled();
+		},
+	);
+
+	it("puts whoever claimed a gift on Pro from the creation event", async () => {
+		state.users = [
+			{ id: "user-1", email: "paid@example.com", stripeSubscriptionId: null },
+		];
+		mockStripe.customers.retrieve.mockResolvedValue({
+			id: "cus_1",
+			email: "paid@example.com",
+			metadata: { userId: "user-1" },
+		});
+		const gift = {
+			...fakeSubscription("sub_gift", "cus_1", 1),
+			metadata: { type: "pro_gift" },
+		};
+		const bought = fakeSubscription("sub_bought", "cus_1", 1);
+		stripeSubscriptions([gift]);
+
+		mockStripe.webhooks.constructEvent.mockReturnValue(
+			subscriptionEvent("customer.subscription.created", bought),
+		);
+		expect((await POST(request())).status).toBe(200);
+		expect(proGift.recordProGiftClaim).not.toHaveBeenCalled();
+		expect(state.updates).toEqual([]);
+
+		mockStripe.webhooks.constructEvent.mockReturnValue(
+			subscriptionEvent("customer.subscription.created", gift),
+		);
+		expect((await POST(request())).status).toBe(200);
+		expect(proGift.recordProGiftClaim).toHaveBeenCalledWith(gift);
+		expect(state.updates).toEqual([
+			{
+				stripeSubscriptionId: "sub_gift",
+				stripeSubscriptionStatus: "active",
+				stripeCustomerId: "cus_1",
+				inviteQuota: 1,
+			},
+		]);
 	});
 
 	it("leaves the customer alone when its userId already matches", async () => {
@@ -345,6 +502,40 @@ describe("Stripe webhook: Cap Pro checkout fulfilment", () => {
 			metadata: { userId: "user-2" },
 		});
 	});
+
+	it.each([
+		["checkout.session.completed", completed({})],
+		[
+			"customer.subscription.updated",
+			subscriptionEvent(
+				"customer.subscription.updated",
+				fakeSubscription("sub_1", "cus_1", 3),
+			),
+		],
+	])(
+		"acknowledges %s when no account matches the customer",
+		async (_, event) => {
+			vi.useFakeTimers();
+			stripeSubscriptions([fakeSubscription("sub_1", "cus_1", 3)]);
+			mockStripe.customers.retrieve.mockResolvedValue({
+				id: "cus_1",
+				email: "gone@example.com",
+				metadata: { userId: "user-gone" },
+			});
+			mockStripe.webhooks.constructEvent.mockReturnValue(event);
+
+			const pending = POST(request());
+			await vi.runAllTimersAsync();
+			const response = await pending;
+			vi.useRealTimers();
+
+			expect(response.status).toBe(202);
+			expect(state.updates).toEqual([]);
+			expect(state.inserts).toEqual([]);
+			expect(mockStripe.customers.update).not.toHaveBeenCalled();
+		},
+	);
+
 	describe("an account that already has a live subscription", () => {
 		const owner = () => ({
 			id: "user-own",

@@ -11,9 +11,9 @@ const ogImage = ogImageUrl({
 });
 
 export const metadata: Metadata = {
-	title: "WebM to MP4 converter | Cap",
+	title: "WebM to MP4 Converter - Convert Free Online | Cap",
 	description:
-		"Convert a WebM file to MP4 with Cap. Cap is an open source screen recorder with instant share links, and it exports MP4 video at up to 4K and 60 fps.",
+		"Convert WebM to MP4 for free in your browser. Drop in a .webm file up to 500 MB and download an MP4 with H.264 video. The file is not uploaded to a server.",
 	keywords: [
 		"webm to mp4 converter",
 		"convert webm to mp4 online",
@@ -23,11 +23,15 @@ export const metadata: Metadata = {
 		"webm to mp4 free online",
 		"convert webm video online",
 		"screen recording webm to mp4",
+		"webm to mp4",
+		"convert webm to mp4",
+		".webm to mp4",
+		"webm file to mp4",
 	],
 	openGraph: {
-		title: "WebM to MP4 converter | Cap",
+		title: "WebM to MP4 Converter - Convert Free Online | Cap",
 		description:
-			"Convert a WebM file to MP4 with Cap. Cap is an open source screen recorder with instant share links, and it exports MP4 video at up to 4K and 60 fps.",
+			"Convert WebM to MP4 for free in your browser. Drop in a .webm file up to 500 MB and download an MP4 with H.264 video. The file is not uploaded to a server.",
 		url: "https://cap.so/tools/convert/webm-to-mp4",
 		siteName: "Cap",
 		images: [
@@ -43,9 +47,9 @@ export const metadata: Metadata = {
 	},
 	twitter: {
 		card: "summary_large_image",
-		title: "WebM to MP4 converter | Cap",
+		title: "WebM to MP4 Converter - Convert Free Online | Cap",
 		description:
-			"Convert a WebM file to MP4 with Cap. Cap is an open source screen recorder with instant share links, and it exports MP4 video at up to 4K and 60 fps.",
+			"Convert WebM to MP4 for free in your browser. Drop in a .webm file up to 500 MB and download an MP4 with H.264 video. The file is not uploaded to a server.",
 		images: [ogImage],
 	},
 	alternates: {
@@ -57,57 +61,45 @@ const faqs = [
 	{
 		question: "How do I convert WebM to MP4 online?",
 		answer:
-			"Open Cap's WebM to MP4 converter, drag and drop your WebM file (or click to browse), then click Convert. The entire process runs in your browser — your file never leaves your device. Once complete, click Download to save the MP4 file.",
+			"Open Cap's WebM to MP4 converter and drop in your WebM file, or click to choose it. Click Convert to MP4, preview the result on the page, then click Download MP4 to save the file. The conversion runs in your browser, and the file is not uploaded to a server.",
 	},
 	{
 		question: "Is the WebM to MP4 converter free?",
-		answer:
-			"Yes, completely free with no limits on the number of conversions. There are no watermarks, no sign-up required, and no hidden fees. The converter runs entirely in your browser at zero cost.",
+		answer: "Yes. Cap's WebM to MP4 converter is free to use.",
 	},
 	{
-		question: "Why convert WebM to MP4?",
+		question: "What video format does the MP4 file use?",
 		answer:
-			"WebM is an open-source format developed by Google using VP8 or VP9 video codecs — it's the default output of browser-based screen recorders, Chrome MediaRecorder, and many web-based tools. However, WebM files are not supported by iPhones, many Android video editors, Windows Media Player, or social platforms like Instagram and TikTok. MP4 (H.264) is the universal standard supported by virtually every device, platform, browser, and video hosting service. Converting to MP4 ensures your video plays anywhere without compatibility issues.",
-	},
-	{
-		question: "Will converting WebM to MP4 reduce video quality?",
-		answer:
-			"Quality is preserved as closely as possible during conversion. The converter re-encodes to H.264 MP4 at high quality settings, which is visually lossless for most use cases. For sharing, uploading, or playing on other devices, the output quality will look identical to the original.",
+			"MP4 files made by Cap's converter use H.264 video. The video is re-encoded during the conversion.",
 	},
 	{
 		question: "Is there a file size limit?",
-		answer:
-			"The converter supports WebM files up to 500 MB. For smooth in-browser performance, files under 200 MB convert fastest. For very large WebM files, consider trimming the video first to keep only the section you need.",
+		answer: "The converter accepts WebM files up to 500 MB.",
 	},
 	{
-		question: "Does this work with screen recording WebM files?",
+		question: "What if my browser does not support WebCodecs?",
 		answer:
-			"Yes. Browser-based screen recorders, Chrome extensions, and tools using the MediaRecorder API typically produce VP8 or VP9 WebM files. Cap's converter handles both VP8 and VP9 WebM files and outputs a universally compatible H.264 MP4.",
-	},
-	{
-		question: "Does the converter work on mobile?",
-		answer:
-			"The converter works best on desktop browsers (Chrome, Edge, Brave). Mobile browser support for the underlying video processing APIs is still limited, so desktop is recommended for the most reliable results.",
+			"The converter uses your browser's WebCodecs support. If your browser does not support WebCodecs, the converter asks you to use Chrome or Edge.",
 	},
 	{
 		question: "Do I need to install any software?",
 		answer:
-			"No. The converter runs entirely in your browser — no downloads, no plugins, no extensions required. Just open the page and start converting. All processing happens locally on your device for complete privacy.",
+			"No. The converter runs in your web browser, so there is nothing to install.",
 	},
 ];
 
 const howToSteps = [
 	{
-		name: "Upload your WebM file",
-		text: "Open Cap's WebM to MP4 converter and drag and drop your WebM file into the upload area, or click to browse your files. Supports WebM files up to 500 MB, including VP8 and VP9 encoded files from screen recorders.",
+		name: "Choose your WebM file",
+		text: "Open Cap's WebM to MP4 converter and drop your WebM file into the converter, or click to choose it. The converter accepts files up to 500 MB.",
 	},
 	{
-		name: "Start the conversion",
-		text: "Click Convert. The file is processed entirely in your browser using local compute — nothing is uploaded to any server. Conversion time depends on file size and your device speed.",
+		name: "Convert to MP4",
+		text: "Click Convert to MP4. The file is converted in your browser and is not uploaded to a server.",
 	},
 	{
 		name: "Download your MP4",
-		text: "Once conversion is complete, click Download to save the MP4 file to your device. The output is a standard H.264 MP4 compatible with every device, platform, and video hosting service.",
+		text: "Preview the result on the page, then click Download MP4 to save the MP4 file with H.264 video.",
 	},
 ];
 
@@ -127,19 +119,15 @@ const faqStructuredData = {
 const howToStructuredData = {
 	"@context": "https://schema.org",
 	"@type": "HowTo",
-	name: "How to Convert WebM to MP4 Online",
+	name: "How to convert WebM to MP4 online",
 	description:
-		"Convert WebM video files to MP4 format for free using Cap's browser-based converter. No upload required.",
+		"Convert a WebM file to MP4 for free with Cap's converter, which runs in your web browser.",
 	step: howToSteps.map((step, index) => ({
 		"@type": "HowToStep",
 		position: index + 1,
 		name: step.name,
 		text: step.text,
 	})),
-	tool: {
-		"@type": "HowToTool",
-		name: "A modern web browser (Chrome, Edge, or Brave recommended)",
-	},
 };
 
 const breadcrumbSchema = createBreadcrumbSchema([
@@ -147,56 +135,56 @@ const breadcrumbSchema = createBreadcrumbSchema([
 	{ name: "Tools", url: "https://cap.so/tools" },
 	{ name: "Convert", url: "https://cap.so/tools/convert" },
 	{
-		name: "WebM to MP4 Converter",
+		name: "WebM to MP4 converter",
 		url: "https://cap.so/tools/convert/webm-to-mp4",
 	},
 ]);
 
 export default function WebmToMp4Page() {
 	const pageContent: ToolPageContent = {
-		title: "WebM to MP4 Converter",
+		title: "WebM to MP4 converter",
 		description:
-			"Convert WebM videos — including browser screen recordings and VP9 files — to the universally compatible MP4 format directly in your browser — free, private, and no installation required",
-		featuresTitle: "Why Use This WebM to MP4 Converter",
+			"Convert a WebM file to MP4 for free in your browser. Drop in a .webm file up to 500 MB, click Convert to MP4, then download the MP4. The file is converted on your device and is not uploaded to a server.",
+		featuresTitle: "Convert WebM to MP4 in your browser",
 		featuresDescription:
-			"A fast, free, and private way to convert WebM videos to MP4 — entirely in your browser with no uploads and no quality loss.",
+			"Cap's free converter turns a WebM file into an MP4 on your device. Cap also has converters for other formats, and a screen recorder that exports MP4.",
 		features: [
 			{
-				title: "100% Browser-Based",
+				title: "Converted on your device",
 				description:
-					"The entire conversion runs locally in your browser. No server uploads, no processing queues — your files stay on your device at all times.",
+					"The WebM file is converted in your web browser and is not uploaded to a server.",
 			},
 			{
-				title: "Works with Screen Recording Output",
+				title: "MP4 with H.264 video",
 				description:
-					"Most browser-based screen recorders, Chrome extensions, and MediaRecorder tools output WebM files. Cap's converter handles VP8 and VP9 WebM files and turns them into shareable MP4s.",
+					"MP4 files made by the converter use H.264 video. Preview the result on the page, then click Download MP4.",
 			},
 			{
-				title: "Universal MP4 Output",
+				title: "Files up to 500 MB",
 				description:
-					"The output is a standard H.264 MP4 file that plays on iPhones, Android phones, smart TVs, and every video hosting platform including YouTube, Vimeo, and Google Drive.",
+					"Drop in a WebM file up to 500 MB, or click to choose one from your computer.",
 			},
 			{
-				title: "Complete Privacy",
+				title: "No installation required",
 				description:
-					"Your video files never leave your device. Unlike other online converters that upload your content to remote servers, all processing happens client-side.",
+					"The converter runs in your web browser, so there is nothing to install.",
 			},
 			{
-				title: "No Sign-Up or Installation",
+				title: "More free converters",
 				description:
-					"No software downloads, browser extensions, or accounts required. Just open the page and start converting — works instantly in Chrome, Edge, and Brave.",
+					'Cap also converts <a href="/tools/convert/mov-to-mp4">MOV to MP4</a>, <a href="/tools/convert/avi-to-mp4">AVI to MP4</a> and <a href="/tools/convert/mkv-to-mp4">MKV to MP4</a>, and turns MP4 into <a href="/tools/convert/mp4-to-webm">WebM</a> or <a href="/tools/convert/mp4-to-gif">GIF</a>.',
 			},
 			{
-				title: "Unlimited Free Conversions",
+				title: "Export MP4 from Cap",
 				description:
-					"Convert as many WebM files to MP4 as you need with no daily limits, no watermarks, and no hidden fees.",
+					"Record your screen with Cap and export MP4 video at up to 4K and 60 fps from the editor.",
 			},
 		],
 		faqs,
 		cta: {
 			title: "Cap is the open source Loom alternative",
 			description:
-				"Record, edit, and share video messages with Cap. 100% open source and privacy focused. Records directly to MP4 — no conversion needed.",
+				"Cap is an open source screen recorder with instant share links. Download Cap for macOS, Windows or Linux.",
 			buttonText: "Download Cap Free",
 		},
 	};
