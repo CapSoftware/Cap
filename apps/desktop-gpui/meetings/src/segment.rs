@@ -218,8 +218,11 @@ impl Segmenter {
         }
         self.expected = Some(start.saturating_add(samples.len() as u64));
         let mut frame = std::mem::take(&mut self.pending);
-        for &sample in samples {
-            frame.push(if sample.is_finite() { sample } else { 0.0 });
+        while !samples.is_empty() {
+            let take = samples.len().min(self.frames.len - frame.len());
+            let (part, rest) = samples.split_at(take);
+            frame.extend(part.iter().map(|&s| if s.is_finite() { s } else { 0.0 }));
+            samples = rest;
             if frame.len() == self.frames.len {
                 let frame_start = self.pending_start;
                 self.pending_start = frame_start.saturating_add(frame.len() as u64);
@@ -247,13 +250,14 @@ impl Segmenter {
     }
 
     fn process(&mut self, frame_start: u64, frame: &[f32], out: &mut Vec<SpeechSegment>) {
-        let (db, zcr) = analyse(frame);
+        let (db, mean) = frame_level(frame);
         let floor = self.floor.unwrap_or(db);
         let loud = db > self.config.min_level_db;
         let speech = if self.in_speech {
             loud && db > floor + self.config.exit_db
         } else {
-            loud && db > floor + self.config.enter_db && zcr >= self.config.min_zero_crossing_rate
+            loud && db > floor + self.config.enter_db
+                && zero_crossing_rate(frame, mean) >= self.config.min_zero_crossing_rate
         };
         self.in_speech = speech;
         self.update_floor(db);
@@ -403,29 +407,57 @@ impl Segmenter {
     }
 }
 
-fn analyse(frame: &[f32]) -> (f32, f32) {
+fn frame_level(frame: &[f32]) -> (f32, f64) {
     if frame.is_empty() {
         return (-120.0, 0.0);
     }
     let n = frame.len() as f64;
     let mean = frame.iter().map(|&s| f64::from(s)).sum::<f64>() / n;
     let mut energy = 0.0f64;
-    let mut crossings = 0usize;
-    let mut previous: Option<bool> = None;
     for &sample in frame {
         let centred = f64::from(sample) - mean;
         energy += centred * centred;
-        if centred != 0.0 {
-            let positive = centred > 0.0;
+    }
+    let db = (10.0 * (energy / n + 1e-12).log10()).max(-120.0) as f32;
+    (db, mean)
+}
+
+fn zero_crossing_rate(frame: &[f32], mean: f64) -> f32 {
+    let mut crossings = 0usize;
+    let mut previous: Option<bool> = None;
+    for &sample in frame {
+        let sample = f64::from(sample);
+        if sample != mean {
+            let positive = sample > mean;
             if previous.is_some_and(|p| p != positive) {
                 crossings += 1;
             }
             previous = Some(positive);
         }
     }
-    let db = (10.0 * (energy / n + 1e-12).log10()).max(-120.0) as f32;
-    let zcr = crossings as f32 / frame.len() as f32;
-    (db, zcr)
+    crossings as f32 / frame.len() as f32
+}
+
+#[test]
+fn speech_entry_skips_samples_at_the_mean_and_preserves_split_frames() {
+    let mut audio = vec![0.0; 320];
+    audio.extend([0.25, 0.5, 0.75, 0.5].repeat(80));
+    audio.extend([0.25; 160]);
+    audio.extend([0.75; 160]);
+    audio.extend([f32::NAN, f32::INFINITY, f32::NEG_INFINITY]);
+    let mut segmenter = Segmenter::new(SegmenterConfig {
+        min_zero_crossing_rate: 159.0 / 320.0,
+        min_speech_ms: 40,
+        pre_roll_ms: 0,
+        ..SegmenterConfig::default()
+    });
+    assert!(segmenter.push(0, &audio[..321]).is_empty());
+    assert!(segmenter.push(321, &audio[321..]).is_empty());
+    let segment = segmenter.flush().unwrap();
+    assert_eq!(segment.start_sample, 320);
+    assert_eq!(segment.speech_ms, 40);
+    assert_eq!(&segment.samples[..640], &audio[320..960]);
+    assert_eq!(&segment.samples[640..], &[0.0; 3]);
 }
 
 #[test]
