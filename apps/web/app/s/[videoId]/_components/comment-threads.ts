@@ -32,10 +32,11 @@ export function groupRepliesByRoot(comments: CommentType[]) {
 
 export function bringThreadToTop<T extends ThreadedComment>(
 	comments: T[],
-	linkedId: Comment.CommentId | null,
+	linkedIds: Comment.CommentId[],
 ): T[] {
 	const byId = new Map(comments.map((comment) => [comment.id, comment]));
-	const linked = linkedId ? byId.get(linkedId) : undefined;
+	const linkedId = linkedIds.find((id) => byId.has(id));
+	const linked = linkedId && byId.get(linkedId);
 	const top = linked && findTopComment(byId, linked);
 	if (!top) return comments;
 	return [top, ...comments.filter((comment) => comment !== top)];

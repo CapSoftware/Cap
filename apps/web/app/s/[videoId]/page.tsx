@@ -828,10 +828,10 @@ async function AuthorizedContent({
 	const commentsPromise = Effect.gen(function* () {
 		const db = yield* Database;
 		const imageUploads = yield* ImageUploads;
-
-		const linkedCommentId = Option.getOrNull(
-			Option.orElse(replyId, () => commentId),
-		);
+		const linkedIds = [
+			...Option.toArray(replyId),
+			...Option.toArray(commentId),
+		];
 
 		return yield* db
 			.use((db) =>
@@ -859,7 +859,7 @@ async function AuthorizedContent({
 			)
 			.pipe(
 				Effect.map((comments) =>
-					bringThreadToTop(comments, linkedCommentId).map(
+					bringThreadToTop(comments, linkedIds).map(
 						Effect.fn(function* (c) {
 							return Object.assign(c, {
 								authorImage: yield* Option.fromNullable(c.authorImage).pipe(

@@ -316,7 +316,8 @@ describe("share comments rendering", () => {
 
 	it("puts the whole thread first when a link points at a deep reply", () => {
 		const linked = [...discussion(2), comment("deep", "nested-1")];
-		const ordered = bringThreadToTop(linked, "deep" as CommentType["id"]);
+		const top = comment("root-0").id;
+		const ordered = bringThreadToTop(linked, [comment("deep").id, top]);
 		expect(ordered.map(({ id }) => id)).toEqual([
 			"root-1",
 			"root-0",
@@ -326,7 +327,10 @@ describe("share comments rendering", () => {
 			"nested-1",
 			"deep",
 		]);
-		expect(bringThreadToTop(linked, null)).toEqual(linked);
+		expect(bringThreadToTop(ordered, [comment("deleted").id, top])[0]?.id).toBe(
+			"root-0",
+		);
+		expect(bringThreadToTop(linked, [])).toEqual(linked);
 	});
 
 	it("still renders when stored replies point at each other", async () => {
