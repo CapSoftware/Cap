@@ -482,6 +482,7 @@ export const createAgentFeedback = Effect.fn("Agent.createFeedback")(
 						const [comment] = await tx
 							.select({
 								id: Db.comments.id,
+								type: Db.comments.type,
 								parentCommentId: Db.comments.parentCommentId,
 							})
 							.from(Db.comments)
@@ -489,23 +490,22 @@ export const createAgentFeedback = Effect.fn("Agent.createFeedback")(
 								and(
 									eq(Db.comments.id, commentId),
 									eq(Db.comments.videoId, input.videoId),
-									eq(Db.comments.type, "text"),
 								),
 							)
 							.limit(1);
 						return comment;
 					};
-					let ancestor = await findComment(parentCommentId);
-					if (!ancestor) {
+					let comment = await findComment(parentCommentId);
+					if (comment?.type !== "text") {
 						await releaseIdempotency(tx, idempotency.record.id);
 						return { state: "not_found" as const };
 					}
 					// Older agent replies can be nested several levels deep, and the
 					// share page only shows replies under a top-level comment.
-					while (ancestor) {
-						parentCommentId = ancestor.parentCommentId || ancestor.id;
-						ancestor = ancestor.parentCommentId
-							? await findComment(ancestor.parentCommentId)
+					while (comment) {
+						parentCommentId = comment.id;
+						comment = comment.parentCommentId
+							? await findComment(comment.parentCommentId)
 							: undefined;
 					}
 				}

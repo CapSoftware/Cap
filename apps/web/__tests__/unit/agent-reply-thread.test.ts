@@ -32,6 +32,7 @@ const principal: Agent.AgentPrincipal["Type"] = {
 const replyTo = async (
 	parentId: string,
 	parentOf: Record<string, string | null>,
+	media: string[] = [],
 ) => {
 	let idempotencyRow: unknown[] = [];
 	const savedCommentParams: unknown[][] = [];
@@ -58,11 +59,9 @@ const replyTo = async (
 		if (statement.includes("from `comments`")) {
 			const id = Object.keys(parentOf).find((known) => params.includes(known));
 			if (!id) return { rows: [] };
-			return {
-				rows: [
-					statement.includes("`parentCommentId`") ? [id, parentOf[id]] : [id],
-				],
-			};
+			if (params.includes("text") && media.includes(id)) return { rows: [] };
+			const type = media.includes(id) ? "video" : "text";
+			return { rows: [[id, type, parentOf[id]]] };
 		}
 		if (statement.startsWith("insert into `comments`")) {
 			savedCommentParams.push(params);
@@ -119,6 +118,34 @@ describe("agent replies", () => {
 			);
 		},
 	);
+
+	it("passes a recorded reply on the way up to the top-level comment", async () => {
+		const { response } = await replyTo(
+			"nested",
+			{ root: null, recorded: "root", nested: "recorded" },
+			["recorded"],
+		);
+
+		expect(response.parentCommentId).toBe("root");
+	});
+
+	it("joins the highest reply left when the top-level comment was deleted", async () => {
+		const { response } = await replyTo("nested", {
+			reply: "deleted-root",
+			nested: "reply",
+		});
+
+		expect(response.parentCommentId).toBe("reply");
+		expect(createNotification).toHaveBeenCalledWith(
+			expect.objectContaining({ parentCommentId: "reply" }),
+		);
+	});
+
+	it("does not reply to a recording", async () => {
+		await expect(
+			replyTo("recorded", { recorded: null }, ["recorded"]),
+		).rejects.toThrow();
+	});
 
 	it.each([null, ""])(
 		"replies directly to a top-level comment with parent %j",
