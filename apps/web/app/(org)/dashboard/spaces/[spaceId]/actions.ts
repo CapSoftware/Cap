@@ -9,10 +9,7 @@ import { eq } from "drizzle-orm";
 import { revalidatePath } from "next/cache";
 import { v4 as uuidv4 } from "uuid";
 import { z } from "zod";
-import {
-	assertUsersBelongToOrganization,
-	filterUsersInOrganization,
-} from "@/actions/organization/organization-member-ids";
+import { filterUsersInOrganization } from "@/actions/organization/organization-member-ids";
 import { requireSpaceManager } from "@/actions/organization/space-authorization";
 import { normalizeSpaceRole, type SpaceRole } from "@/lib/permissions/roles";
 
