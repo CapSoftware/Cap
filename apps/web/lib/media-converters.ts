@@ -4,6 +4,7 @@ import { checkMp4, createMp4Output } from "./mp4-output";
 import { getMp4Trim } from "./mp4-presentation";
 import { applyPlaybackColor } from "./playback-color";
 import { runMediaConversion } from "./run-media-conversion";
+import { webmToAvc } from "./webm-frames";
 
 export const GIF_TO_MP4_UNSUPPORTED_MESSAGE =
 	"Your browser can't convert GIFs to MP4. Try using Chrome or Edge.";
@@ -144,8 +145,10 @@ export const convertMp4ToMov = (file: Blob, options: MediaConversionOptions) =>
 export const convertMp4ToWebm = (file: Blob, options: MediaConversionOptions) =>
 	convertMp4(file, "webm", options);
 
-export const convertMovToMp4 = (file: Blob, options: MediaConversionOptions) =>
-	convertMp4(file, "mp4", options);
+export const convertVideoToMp4 = (
+	file: Blob,
+	options: MediaConversionOptions,
+) => convertMp4(file, "mp4", options);
 
 async function webmVideoOptions(
 	track: InputVideoTrack,
@@ -197,9 +200,12 @@ async function convertMp4(
 
 	try {
 		signal.throwIfAborted();
+		const fromWebm =
+			target === "mp4" &&
+			(await input.getFormat()) instanceof mediabunny.MatroskaInputFormat;
 		const trim = await getMp4Trim(file, input, signal);
 		signal.throwIfAborted();
-		if (trim && target !== "webm") {
+		if ((trim || fromWebm) && target !== "webm") {
 			const track = await input.getPrimaryVideoTrack();
 			if (track) await applyPlaybackColor(track, file, signal);
 		}
@@ -214,6 +220,7 @@ async function convertMp4(
 				? {
 						tracks: "all",
 						video: async (track) => {
+							if (fromWebm) return webmToAvc(track, avc);
 							if (!trim && (await track.getCodec()) === "hevc") {
 								const { primaries, transfer, matrix } =
 									await track.getColorSpace();
@@ -263,6 +270,16 @@ async function convertMp4(
 			({ track }) => track.isVideoTrack() || track.isAudioTrack(),
 		);
 		if (!conversion.isValid || droppedMedia) {
+			if (
+				fromWebm &&
+				conversion.discardedTracks.some(
+					({ track, reason }) =>
+						track.isAudioTrack() && reason === "no_encodable_target_codec",
+				)
+			)
+				throw new Error(
+					"This browser can't create MP4 sound. Try Chrome, Edge or Safari on a computer.",
+				);
 			if (target === "webm") {
 				throw new Error(
 					"Your browser can't convert this MP4 to WebM with all its video and audio tracks.",
@@ -284,7 +301,7 @@ async function convertMp4(
 					? "Your browser can't convert this MP4 to WebM. Try the latest Chrome or Edge on a computer."
 					: trim
 						? "Your browser can't convert this trimmed video. Try the latest Chrome or Edge on a computer."
-						: "Your browser can't convert this MOV to MP4. Try the latest Chrome or Edge on a computer.",
+						: `Your browser can't convert this ${fromWebm ? "WebM" : "MOV"} to MP4. Try the latest Chrome or Edge on a computer.`,
 			);
 		} else {
 			signal.addEventListener("abort", cancel, { once: true });
