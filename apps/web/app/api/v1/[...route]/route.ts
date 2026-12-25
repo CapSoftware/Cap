@@ -765,7 +765,7 @@ const toCapSummary = (
 		id: row.id,
 		shareUrl: `${serverEnv().WEB_URL}/s/${row.id}`,
 		title: row.name,
-		aiTitle: getMetadataString(metadata, "aiTitle"),
+		aiTitle: locked ? null : getMetadataString(metadata, "aiTitle"),
 		createdAt: row.createdAt.toISOString(),
 		updatedAt: row.updatedAt.toISOString(),
 		durationMs: row.duration === null ? null : Math.round(row.duration * 1000),
