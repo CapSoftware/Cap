@@ -7,6 +7,7 @@ import {
 	type Semaphore,
 } from "./fetch";
 import { joinClips } from "./join-clips";
+import { keepListedLength } from "./listed-length";
 import { keepTrackIds } from "./transport-stream";
 
 export class UnsupportedStreamError extends Error {}
@@ -204,6 +205,8 @@ export interface PrefetchOptions extends Omit<DownloadToFileOptions, "signal"> {
 	priority?: boolean;
 	maxBytes: number;
 	expectedDurationSeconds?: number;
+	// False when the playlists were made here and only guess at the lengths.
+	listedDurationsKnown?: boolean;
 	onProgress?: (progress: PrefetchProgress) => void;
 }
 
@@ -212,6 +215,12 @@ export interface PrefetchResult {
 	bytes: number;
 	segments: number;
 	skippedSeconds: number;
+	shortenedSegments: number;
+	// The length the playlists give, or null when they leave part of it open.
+	listedSeconds: number | null;
+	// How much the segments hold, or null when one could not be compared with its
+	// listed length.
+	heldSeconds: number | null;
 }
 
 const MISSING_SEGMENT_FRACTION = 0.01;
@@ -475,6 +484,40 @@ export async function prefetchMaterializedHls(
 				`Loom is missing ${lost.length} of ${kept.length} ${playlist.name} segments`,
 			);
 	}
+	const clipSegments = playlists.map((playlist) => {
+		let clip = 0;
+		let line = 0;
+		return downloads
+			.filter(
+				(download) =>
+					download.playlist === playlist && !download.resource.attribute,
+			)
+			.filter((download) => !trimmed.has(download))
+			.map((download, index) => {
+				for (; line < download.resource.lineIndex; line++)
+					if (
+						playlist.lines[line]?.trim() === "#EXT-X-DISCONTINUITY" &&
+						index > 0
+					)
+						clip++;
+				return {
+					path: download.path,
+					seconds: download.duration,
+					clip,
+					missing: missing.has(download),
+				};
+			});
+	});
+	let shortenedSegments = 0;
+	let checked = options.listedDurationsKnown !== false;
+	let heldSeconds = 0;
+	if (options.listedDurationsKnown !== false)
+		for (const segments of clipSegments) {
+			const kept = await keepListedLength(segments, options.signal);
+			shortenedSegments += kept.shortened;
+			checked &&= kept.checked;
+			heldSeconds = Math.max(heldSeconds, kept.seconds);
+		}
 	for (const playlist of playlists)
 		await keepTrackIds(
 			downloads
@@ -486,33 +529,7 @@ export async function prefetchMaterializedHls(
 				)
 				.map((download) => download.path),
 		);
-	await joinClips(
-		playlists.map((playlist) => {
-			let clip = 0;
-			let line = 0;
-			return downloads
-				.filter(
-					(download) =>
-						download.playlist === playlist && !download.resource.attribute,
-				)
-				.filter((download) => !trimmed.has(download))
-				.map((download, index) => {
-					for (; line < download.resource.lineIndex; line++)
-						if (
-							playlist.lines[line]?.trim() === "#EXT-X-DISCONTINUITY" &&
-							index > 0
-						)
-							clip++;
-					return {
-						path: download.path,
-						seconds: download.duration,
-						clip,
-						missing: missing.has(download),
-					};
-				});
-		}),
-		options.signal,
-	);
+	await joinClips(clipSegments, options.signal);
 	for (const download of downloads) {
 		if (missing.has(download)) {
 			removeSegmentLines(download.playlist.lines, download.resource.lineIndex);
@@ -572,5 +589,16 @@ export async function prefetchMaterializedHls(
 		bytes: progress.bytes,
 		segments: downloads.length,
 		skippedSeconds,
+		shortenedSegments,
+		listedSeconds:
+			options.listedDurationsKnown !== false &&
+			clipSegments.flat().every(({ seconds }) => seconds > 0)
+				? Math.max(
+						...clipSegments.map((segments) =>
+							segments.reduce((sum, { seconds }) => sum + seconds, 0),
+						),
+					)
+				: null,
+		heldSeconds: checked ? heldSeconds : null,
 	};
 }

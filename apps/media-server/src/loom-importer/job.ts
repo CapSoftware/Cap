@@ -27,14 +27,19 @@ import {
 	createAllowedFetch,
 	type Semaphore,
 } from "./fetch";
+import { LENGTH_TOLERANCE_SECONDS } from "./listed-length";
 import {
 	type AudioHandling,
 	buildAudioOnlyArgs,
+	buildLengthArgs,
 	buildRemuxArgs,
 	chooseContainer,
+	type ImportContainer,
 	isAudioCopyFailure,
 	PLAYLIST_INPUT_ARGS,
 	probeCodecs,
+	probeEnds,
+	probeHeldSeconds,
 	probeOutput,
 	runCommand,
 } from "./media";
@@ -182,6 +187,9 @@ interface PreparedSource {
 	input: string;
 	inputArgs: string[];
 	skippedSeconds: number;
+	// For a source with playlists: the length they give, if they do, and how much
+	// the segments hold, if every one was kept to its part of that length.
+	playlists: { listed: number | null; held: number | null } | null;
 }
 
 async function prepareSource(
@@ -209,13 +217,19 @@ async function prepareSource(
 		);
 		if (result.bytes > maxBytes)
 			throw new Error("Loom imports are limited to 10 GB");
-		return { input: sourcePath, inputArgs: [], skippedSeconds: 0 };
+		return {
+			input: sourcePath,
+			inputArgs: [],
+			skippedSeconds: 0,
+			playlists: null,
+		};
 	}
 	const manifestDir = join(workDir, "manifest");
 	const segmentDir = join(workDir, "segments");
 	await mkdir(manifestDir);
 	await mkdir(segmentDir);
 	let master: string;
+	let listedDurationsKnown = true;
 	try {
 		master = await materializeStreamingInput(
 			request.videoUrl,
@@ -235,6 +249,7 @@ async function prepareSource(
 			: null;
 		if (!rebuilt) throw error;
 		master = rebuilt;
+		listedDurationsKnown = false;
 	}
 	if (!master.endsWith(".m3u8"))
 		throw new UnsupportedStreamError("This Loom DASH layout is not supported");
@@ -248,6 +263,7 @@ async function prepareSource(
 		priority: request.importPriority === "customer",
 		maxBytes,
 		expectedDurationSeconds: request.expectedDurationSeconds,
+		listedDurationsKnown,
 		onProgress: (progress) => {
 			if (
 				progress.completedSegments % 50 === 0 ||
@@ -263,12 +279,81 @@ async function prepareSource(
 				);
 		},
 	});
+	if (prefetched.shortenedSegments > 0)
+		console.warn(
+			`[loom-importer] ${job.jobId} video ${request.videoId}: kept ${prefetched.shortenedSegments} segments to their listed length`,
+		);
 	trustLocalPlaylist(prefetched.masterPath);
 	return {
 		input: prefetched.masterPath,
 		inputArgs: PLAYLIST_INPUT_ARGS(await getFfmpegHlsCapabilities()),
 		skippedSeconds: prefetched.skippedSeconds,
+		playlists: {
+			listed: prefetched.listedSeconds,
+			held: prefetched.heldSeconds,
+		},
 	};
+}
+
+// The reported length is in whole seconds, and segments that were each kept to
+// their listed length can overlap a little, which adds up over a recording.
+function recordingEnd(
+	reported: number | undefined,
+	playlists: PreparedSource["playlists"],
+	picture: number | null,
+): number | null {
+	const listed = playlists?.listed ?? null;
+	const held = playlists?.held ?? 0;
+	if (reported === undefined)
+		return playlists ? listed && Math.max(listed, held) : picture;
+	return listed !== null && listed <= reported + 1
+		? Math.max(listed, held, reported)
+		: reported + 0.5;
+}
+
+// A file whose segments could not be compared with their playlist is refused
+// instead of shortened, because the part that is too long can be anywhere in it.
+async function keepRecordingLength(
+	job: Job,
+	request: ImportRequest,
+	{ input, playlists }: PreparedSource,
+	container: ImportContainer,
+	path: string,
+	workDir: string,
+	settings: ImporterSettings,
+	signal: AbortSignal,
+): Promise<string> {
+	const ends = await probeEnds(path, signal);
+	const limit = recordingEnd(
+		request.expectedDurationSeconds,
+		playlists,
+		ends.picture,
+	);
+	const longest = (limit ?? 0) + LENGTH_TOLERANCE_SECONDS;
+	if (!limit || ends.last <= longest) return path;
+	if (playlists && (await probeHeldSeconds(path, signal)) <= longest)
+		return path;
+	const label = `[loom-importer] ${job.jobId} video ${request.videoId}:`;
+	if (playlists?.held === null) {
+		console.warn(`${label} longer than the recording`);
+		throw new Error("The import could not be kept to the recording's length");
+	}
+	// Three copies of a 10 GB recording would not fit in the space an import waits for.
+	await rm(playlists ? join(workDir, "segments") : input, {
+		recursive: true,
+		force: true,
+	});
+	const kept = join(workDir, `length.${container}`);
+	await runCommand(
+		buildLengthArgs(path, kept, container, limit),
+		settings.remuxTimeoutMs,
+		signal,
+	);
+	if ((await probeEnds(kept, signal)).last > longest)
+		throw new Error("The import could not be kept to the recording's length");
+	console.warn(`${label} kept the import to ${limit.toFixed(1)} s`);
+	await rm(path);
+	return kept;
 }
 
 async function uploadPreviews(
@@ -428,6 +513,16 @@ export async function runLoomImport(
 				);
 				await packageOutput("encode");
 			}
+			outputPath = await keepRecordingLength(
+				job,
+				request,
+				source,
+				container === "webm" ? "webm" : "mp4",
+				outputPath,
+				workDir,
+				settings,
+				signal,
+			);
 			if (container === "webm") deferredSourceKey = request.originalUpload?.key;
 		}
 		const metadata = await probeOutput(outputPath, signal);

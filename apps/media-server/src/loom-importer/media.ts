@@ -74,6 +74,8 @@ interface ProbeStream {
 	r_frame_rate?: string;
 	nb_read_packets?: string;
 	duration?: string;
+	start_time?: string;
+	tags?: { DURATION?: string };
 	channels?: number;
 	sample_rate?: string;
 	level?: number;
@@ -258,6 +260,90 @@ export async function probeOutput(
 	};
 }
 
+const parseClock = (value: string | undefined) => {
+	const [hours, minutes, seconds] = (value ?? "").split(":").map(Number);
+	return (hours ?? Number.NaN) * 3600 + (minutes ?? 0) * 60 + (seconds ?? 0);
+};
+
+export async function probeEnds(
+	path: string,
+	signal: AbortSignal,
+): Promise<{ picture: number | null; last: number }> {
+	const output = JSON.parse(
+		await runCommand(
+			[
+				"ffprobe",
+				"-v",
+				"error",
+				"-show_entries",
+				"format=duration:stream=codec_type,start_time,duration:stream_tags=DURATION",
+				"-of",
+				"json",
+				path,
+			],
+			120_000,
+			signal,
+		),
+	) as ProbeOutput;
+	// WebM only says where a track ends, in a tag.
+	const endOf = (stream: ProbeStream) =>
+		stream.duration === undefined
+			? parseClock(stream.tags?.DURATION)
+			: (Number(stream.start_time) || 0) + Number(stream.duration);
+	const streams = output.streams ?? [];
+	const video = streams.find((stream) => stream.codec_type === "video");
+	const picture = video ? endOf(video) : Number.NaN;
+	const last = Math.max(
+		Number(output.format?.duration) || 0,
+		...streams.map(endOf).filter(Number.isFinite),
+	);
+	return { picture: Number.isFinite(picture) ? picture : null, last };
+}
+
+// Gaps do not count. A track that stands still for more than a second between
+// two packets has one there.
+export async function probeHeldSeconds(
+	path: string,
+	signal: AbortSignal,
+): Promise<number> {
+	const output = await runCommand(
+		[
+			"ffprobe",
+			"-v",
+			"error",
+			"-show_entries",
+			"packet=stream_index,pts_time",
+			"-of",
+			"csv=p=0",
+			path,
+		],
+		10 * 60_000,
+		signal,
+	);
+	const tracks = new Map<string, number[]>();
+	for (const line of output.split("\n")) {
+		const [track = "", time = ""] = line.split(",");
+		const seconds = Number.parseFloat(time);
+		if (!Number.isFinite(seconds)) continue;
+		const times = tracks.get(track);
+		if (times) times.push(seconds);
+		else tracks.set(track, [seconds]);
+	}
+	let longest = 0;
+	for (const times of tracks.values()) {
+		times.sort((a, b) => a - b);
+		const steps = times
+			.slice(1)
+			.map((time, index) => time - (times[index] ?? 0));
+		const usual = [...steps].sort((a, b) => a - b)[steps.length >> 1] ?? 0;
+		longest = Math.max(
+			longest,
+			steps.reduce((sum, step) => sum + (step > 1 ? usual : step), usual),
+		);
+	}
+	return longest;
+}
+
 export type ImportContainer = "mp4" | "webm";
 
 export function chooseContainer(
@@ -322,6 +408,36 @@ export function buildRemuxArgs(
 		...(container === "mp4" && h264Level
 			? ["-bsf:v", `h264_metadata=level=${h264Level}`]
 			: []),
+		...(container === "mp4"
+			? ["-movflags", "+faststart", "-f", "mp4"]
+			: ["-f", "webm"]),
+		"-y",
+		output,
+	];
+}
+
+export function buildLengthArgs(
+	input: string,
+	output: string,
+	container: ImportContainer,
+	seconds: number,
+): string[] {
+	return [
+		"ffmpeg",
+		"-hide_banner",
+		"-nostdin",
+		"-loglevel",
+		"error",
+		"-i",
+		input,
+		"-map",
+		"0",
+		"-dn",
+		"-sn",
+		"-c",
+		"copy",
+		"-t",
+		seconds.toFixed(3),
 		...(container === "mp4"
 			? ["-movflags", "+faststart", "-f", "mp4"]
 			: ["-f", "webm"]),

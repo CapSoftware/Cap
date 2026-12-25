@@ -1,7 +1,7 @@
 import { readFile, stat, writeFile } from "node:fs/promises";
 import { isSameProgram, packets, readSegment } from "./transport-stream";
 
-const TICKS = 90_000;
+export const TICKS = 90_000;
 const CLOCK = 2 ** 33;
 const RESTART_TICKS = TICKS / 10;
 const OVERLAP_TICKS = TICKS / 20;
@@ -32,16 +32,16 @@ interface Clip {
 	listed: number;
 }
 
-const wrap = (ticks: number) => ((ticks % CLOCK) + CLOCK) % CLOCK;
+export const wrap = (ticks: number) => ((ticks % CLOCK) + CLOCK) % CLOCK;
 // How far a lies after b on a clock that starts again after 26.5 hours.
-const after = (a: number, b: number) => {
+export const after = (a: number, b: number) => {
 	const ticks = wrap(a - b);
 	return ticks > CLOCK / 2 ? ticks - CLOCK : ticks;
 };
 
 const at = (bytes: Uint8Array, offset: number) => bytes[offset] ?? 0;
 
-const readStamp = (bytes: Uint8Array, offset: number) =>
+export const readStamp = (bytes: Uint8Array, offset: number) =>
 	((at(bytes, offset) >> 1) & 0x07) * 2 ** 30 +
 	((at(bytes, offset + 1) << 22) |
 		((at(bytes, offset + 2) >> 1) << 15) |
@@ -65,7 +65,7 @@ interface Stamps {
 }
 
 // Where the times of every packet sit. Null when one cannot be read whole.
-function readStamps(bytes: Uint8Array): Stamps[] | null {
+export function readStamps(bytes: Uint8Array): Stamps[] | null {
 	const segment = readSegment(bytes);
 	if (!segment) return null;
 	const tracks = new Set(segment.tracks.values());
@@ -165,7 +165,7 @@ async function readSpan(
 	};
 }
 
-async function shiftSegment(path: string, ticks: number) {
+export async function shiftSegment(path: string, ticks: number) {
 	const bytes = await readFile(path);
 	const stamps = readStamps(bytes);
 	if (!stamps) throw new Error("A Loom segment changed while it was joined");
