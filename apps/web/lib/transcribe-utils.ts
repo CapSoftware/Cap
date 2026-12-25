@@ -33,7 +33,8 @@ export function formatToWebVTT(result: AssemblyAIResult): string {
 	}
 
 	let group: string[] = [];
-	let start = formatTimestamp(words[0]?.start ?? 0);
+	let startMs = words[0]?.start ?? 0;
+	let start = formatTimestamp(startMs);
 	let maxEnd = 0;
 	let wordCount = 0;
 
@@ -52,11 +53,17 @@ export function formatToWebVTT(result: AssemblyAIResult): string {
 			wordCount === 8;
 
 		if (shouldBreak) {
-			const end = formatTimestamp(maxEnd);
+			const cueEnd = nextWord
+				? Math.min(maxEnd, Math.max(startMs, nextWord.start))
+				: maxEnd;
+			const end = formatTimestamp(cueEnd);
 			output += `${captionIndex}\n${start} --> ${end}\n${group.join(" ")}\n\n`;
 			captionIndex++;
 			group = [];
-			start = nextWord ? formatTimestamp(nextWord.start) : start;
+			if (nextWord) {
+				startMs = nextWord.start;
+				start = formatTimestamp(startMs);
+			}
 			maxEnd = 0;
 			wordCount = 0;
 		}
