@@ -5,10 +5,7 @@ edition = "2024"
 
 [dependencies]
 ffmpeg = { workspace = true }
-cap-media-info = { path = "../media-info" }
 tracing = { workspace = true }
-flume = { workspace = true }
-thiserror = { workspace = true }
 workspace-hack = { version = "0.1", path = "../workspace-hack" }
 
 [target.'cfg(windows)'.dependencies]
@@ -46,7 +43,6 @@ windows = { workspace = true, features = [
     "Win32_UI_Input_KeyboardAndMouse",
     "Security_Authorization_AppCapabilityAccess",
 ] }
-windows-numerics = "0.2.0"
 
 [lints]
 workspace = true
