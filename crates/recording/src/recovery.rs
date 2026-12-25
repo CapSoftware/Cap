@@ -321,6 +321,10 @@ fn sound_end(
         .max()
 }
 
+/// A crash takes the pictures of the last fragment, which is two seconds long. Sound that goes on
+/// for longer than that means that the screen was still.
+const SOUND_PAST_THE_PICTURE: Duration = Duration::from_millis(2_500);
+
 /// Where the last picture should end, or `None` when it already does. No later fragment confirms
 /// the length that the last one claims, so it counts only close to what the picture or the sound
 /// really holds.
@@ -331,7 +335,12 @@ fn picture_end(
 ) -> Option<Duration> {
     let held = picture.max(sound.unwrap_or_default());
     let written = written.filter(|written| *written <= held + BELIEVABLE_GAP);
-    let end = held.max(written.unwrap_or_default());
+    let shown = picture.max(written.unwrap_or_default());
+    let end = if held > shown + SOUND_PAST_THE_PICTURE {
+        held
+    } else {
+        shown
+    };
     (end > picture + EARLY_PICTURE_END).then_some(end)
 }
 
@@ -8361,7 +8370,7 @@ mod clean_studio_snapshot_tests {
     fn a_picture_that_ends_before_the_sound_lasts_until_the_sound_ends() {
         let (directory, fragments) = torn_fixture();
         let project = directory.path();
-        add_fragmented_audio(project, "audio-input", 320);
+        add_fragmented_audio(project, "audio-input", 560);
         tear_fragment(fragments.last().unwrap());
         fs::write(
             fragments[0]
@@ -8469,6 +8478,11 @@ mod clean_studio_snapshot_tests {
         let secs = Duration::from_secs;
         assert_eq!(picture_end(secs(3), Some(secs(12)), None), Some(secs(12)));
         assert_eq!(picture_end(secs(3), None, Some(secs(5))), Some(secs(5)));
+        assert_eq!(picture_end(secs(3), Some(secs(5)), None), None);
+        assert_eq!(
+            picture_end(secs(3), Some(secs(5)), Some(secs(4))),
+            Some(secs(4))
+        );
         assert_eq!(
             picture_end(secs(3), Some(secs(12)), Some(secs(14))),
             Some(secs(14))
@@ -8491,7 +8505,7 @@ mod clean_studio_snapshot_tests {
     fn a_sound_that_claims_hours_does_not_make_the_picture_last_hours() {
         let (directory, fragments) = torn_fixture();
         let project = directory.path();
-        let sound = add_fragmented_audio(project, "audio-input", 320);
+        let sound = add_fragmented_audio(project, "audio-input", 560);
         let late = project.join("late.m4a");
         delay_last_packet(&sound, &late, 36_000);
         fs::rename(&late, &sound).unwrap();
@@ -8507,7 +8521,7 @@ mod clean_studio_snapshot_tests {
         let picture = get_media_duration(&project.join(OUTPUT))
             .unwrap()
             .as_secs_f64();
-        let real = 320.0 * 1024.0 / 48_000.0;
+        let real = 560.0 * 1024.0 / 48_000.0;
         assert!((picture - real).abs() < 0.1, "{picture} of {real}");
     }
 
