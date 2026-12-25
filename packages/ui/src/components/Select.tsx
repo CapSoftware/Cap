@@ -80,7 +80,7 @@ const selectItemVariants = cva(
 	cx(
 		"relative flex w-full cursor-default items-center gap-2 py-2 pr-8 pl-3 text-[13px]",
 		"rounded-lg outline-hidden select-none transition-colors duration-200",
-		"data-disabled:pointer-events-none data-disabled:opacity-50 data-disabled:text-gray-9",
+		"data-[disabled]:opacity-50 data-[disabled]:text-gray-9",
 		"[&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4",
 	),
 	{
@@ -230,18 +230,18 @@ function SelectContent({
 		<SelectPrimitive.Portal>
 			<SelectPrimitive.Content
 				data-slot="select-content"
-				className={cx(selectContentVariants({ variant }), className)}
+				className={cx(
+					selectContentVariants({ variant }),
+					position === "popper" && "min-w-[var(--radix-select-trigger-width)]",
+					className,
+				)}
 				position={position}
 				sideOffset={sideOffset}
 				{...props}
 			>
 				<SelectScrollUpButton />
 				<SelectPrimitive.Viewport
-					className={cx(
-						"p-1",
-						position === "popper" &&
-							"h-(--radix-select-trigger-height) w-full min-w-(--radix-select-trigger-width) scroll-my-1",
-					)}
+					className={cx("p-1", position === "popper" && "w-full scroll-my-1")}
 				>
 					<SelectVariantContext.Provider value={variant}>
 						{children}
