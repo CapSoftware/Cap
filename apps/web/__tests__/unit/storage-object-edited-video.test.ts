@@ -6,6 +6,8 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const mocks = vi.hoisted(() => ({
 	viewer: null as string | null,
 	edits: [] as { videoId: string }[],
+	jobs: [] as { errorCode: string | null }[],
+	jobsFail: false,
 	editsFail: false,
 	editReads: 0,
 	original: false,
@@ -20,21 +22,26 @@ const mocks = vi.hoisted(() => ({
 	video: {} as Record<string, unknown>,
 }));
 
-vi.mock("@cap/database", () => ({
-	db: () => ({
-		select: () => ({
-			from: () => ({
-				where: () => ({
-					limit: async () => {
-						mocks.editReads++;
-						if (mocks.editsFail) throw new Error("database unavailable");
-						return mocks.edits;
-					},
+vi.mock("@cap/database", async () => {
+	const { videoProcessingJobs } = await import("@cap/database/schema");
+	return {
+		db: () => ({
+			select: () => ({
+				from: (table: unknown) => ({
+					where: () => ({
+						limit: async () => {
+							mocks.editReads++;
+							const job = table === videoProcessingJobs;
+							if (job ? mocks.jobsFail : mocks.editsFail)
+								throw new Error("database unavailable");
+							return job ? mocks.jobs : mocks.edits;
+						},
+					}),
 				}),
 			}),
 		}),
-	}),
-}));
+	};
+});
 vi.mock("@cap/web-backend", async () => {
 	const { Effect, Option } = await import("effect");
 	const { buildCanViewLoaded } = await import(
@@ -171,6 +178,8 @@ describe("storage object route for edited videos", () => {
 	beforeEach(() => {
 		mocks.viewer = null;
 		mocks.edits = [];
+		mocks.jobs = [];
+		mocks.jobsFail = false;
 		mocks.editsFail = false;
 		mocks.editReads = 0;
 		mocks.original = false;
@@ -197,19 +206,34 @@ describe("storage object route for edited videos", () => {
 	});
 
 	describe.each([
-		["an edit with its own published file", editedSource, [], false],
+		["an edit with its own published file", editedSource, {}],
 		[
 			"an older edit that replaced result.mp4",
 			{ type: "desktopMP4" },
-			[{ videoId: "video" }],
-			false,
+			{ edits: [{ videoId: "video" }] },
 		],
-		["a duplicate of an edited video", { type: "desktopMP4" }, [], true],
-	])("%s", (_name, source, edits, original) => {
+		[
+			"a duplicate of an edited video",
+			{ type: "desktopMP4" },
+			{ original: true },
+		],
+		[
+			"a recording that was uploaded again",
+			{
+				type: "desktopMP4",
+				outputKey: "owner/video/.recording/outputs/reupload-1/result.mp4",
+			},
+			{},
+		],
+		[
+			"a recording with a replaced result.mp4",
+			{ type: "desktopMP4" },
+			{ jobs: [{ errorCode: "output-replaced" }] },
+		],
+	])("%s", (_name, source, state) => {
 		beforeEach(() => {
 			mocks.video.source = source;
-			mocks.edits = edits;
-			mocks.original = original;
+			Object.assign(mocks, state);
 		});
 
 		it.each(RECORDING_FILES)("does not give a viewer %s", async (name) => {
@@ -293,8 +317,11 @@ describe("storage object route for edited videos", () => {
 		{ type: "local" },
 	])("leaves a video that was never edited as it was: %o", async (source) => {
 		mocks.video.source = source;
-		for (const name of RECORDING_FILES)
-			expect((await get(name)).status).toBe(200);
+		for (const jobs of [[], [{ errorCode: null }], [{ errorCode: "other" }]]) {
+			mocks.jobs = jobs;
+			for (const name of RECORDING_FILES)
+				expect((await get(name)).status).toBe(200);
+		}
 	});
 
 	it("asks storage for a kept original only when the video may be a copy", async () => {
@@ -303,12 +330,12 @@ describe("storage object route for edited videos", () => {
 			outputKey: "owner/video/.recording/outputs/recording/one.mp4",
 		};
 		await get("segments/video/segment_001.m4s");
-		expect([mocks.editReads, mocks.heads]).toEqual([1, 0]);
+		expect([mocks.editReads, mocks.heads]).toEqual([2, 0]);
 		mocks.video.source = { type: "desktopMP4" };
 		await get("segments/video/segment_001.m4s");
-		expect([mocks.editReads, mocks.heads]).toEqual([2, 1]);
+		expect([mocks.editReads, mocks.heads]).toEqual([4, 1]);
 		await get("result.mp4");
-		expect([mocks.editReads, mocks.heads]).toEqual([2, 1]);
+		expect([mocks.editReads, mocks.heads]).toEqual([4, 1]);
 	});
 
 	it("still gives the film when only the kept original is there", async () => {
@@ -320,6 +347,7 @@ describe("storage object route for edited videos", () => {
 
 	it.each([
 		["the database", 500, { editsFail: true }],
+		["the processing job", 500, { jobsFail: true }],
 		["the storage", 500, { headFails: true }],
 	])(
 		"answers with an error when %s cannot say if there is an edit",
@@ -331,6 +359,8 @@ describe("storage object route for edited videos", () => {
 					expect((await get(name)).status).toBe(status);
 			}
 			expect(mocks.read).not.toHaveBeenCalled();
+			for (const name of PUBLISHED_FILES)
+				expect((await get(name)).status).toBe(200);
 		},
 	);
 });

@@ -1,9 +1,10 @@
 import { db } from "@cap/database";
-import { videoEdits } from "@cap/database/schema";
+import { videoEdits, videoProcessingJobs } from "@cap/database/schema";
 import { getCustomThumbnailKey } from "@cap/web-backend/src/Storage/custom-thumbnail";
 import { Video } from "@cap/web-domain";
 import { eq } from "drizzle-orm";
 import { Effect, Option } from "effect";
+import { DESKTOP_RECORDING_OUTPUT_REPLACED } from "@/lib/desktop-recording-jobs";
 import { isStorageObjectNotFound } from "@/lib/storage-not-found";
 import { getEditSourceKey } from "@/lib/video-edit-processing";
 
@@ -31,9 +32,29 @@ const hasSavedEdit = async (videoId: Video.VideoId) => {
 	return edit !== undefined;
 };
 
-// Current edits are named in the key of the published film. Older ones wrote
-// result.mp4 and only have a row in video_edits. A duplicate has neither, but
-// it has no output key and brings along the original that the first edit kept.
+const hasReplacedOutput = async (videoId: Video.VideoId) => {
+	const [job] = await db()
+		.select({ errorCode: videoProcessingJobs.errorCode })
+		.from(videoProcessingJobs)
+		.where(eq(videoProcessingJobs.videoId, videoId))
+		.limit(1);
+	return job?.errorCode === DESKTOP_RECORDING_OUTPUT_REPLACED;
+};
+
+// Edits and new uploads of the film name themselves in its key.
+const hasReplacementKey = ({
+	id,
+	ownerId,
+	source: { outputKey },
+}: Pick<StoredVideo, "id" | "ownerId" | "source">) =>
+	["edit-", "reupload-"].some((name) =>
+		outputKey?.startsWith(`${ownerId}/${id}/.recording/outputs/${name}`),
+	);
+
+// Older edits wrote result.mp4 and only have a row in video_edits. Every other
+// replacement of the film is noted on the recording's processing job. A
+// duplicate has neither, but it has no output key and brings along the original
+// that the first edit kept.
 export const isEditedVideo = <E, R>(
 	video: Pick<StoredVideo, "id" | "ownerId" | "source">,
 	headObject: HeadObject<E, R>,
@@ -41,18 +62,17 @@ export const isEditedVideo = <E, R>(
 	Effect.gen(function* () {
 		const { type, outputKey } = video.source;
 		if (type !== "desktopMP4" && type !== "webMP4") return false;
+		if (hasReplacementKey(video)) return true;
+		if (yield* Effect.tryPromise(() => hasSavedEdit(video.id))) return true;
 		if (
-			outputKey?.startsWith(
-				`${video.ownerId}/${video.id}/.recording/outputs/edit-`,
-			)
+			!outputKey &&
+			(yield* headObject(getEditSourceKey(video.ownerId, video.id)).pipe(
+				Effect.as(true),
+				Effect.catchIf(isStorageObjectNotFound, () => Effect.succeed(false)),
+			))
 		)
 			return true;
-		if (yield* Effect.tryPromise(() => hasSavedEdit(video.id))) return true;
-		if (outputKey) return false;
-		return yield* headObject(getEditSourceKey(video.ownerId, video.id)).pipe(
-			Effect.as(true),
-			Effect.catchIf(isStorageObjectNotFound, () => Effect.succeed(false)),
-		);
+		return yield* Effect.tryPromise(() => hasReplacedOutput(video.id));
 	});
 
 function isPublishedVideoFile(video: StoredVideo, key: string) {
