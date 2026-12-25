@@ -215,31 +215,17 @@ function toneLevel(samples: Float32Array, frequency: number): number {
 	);
 }
 
-// Counts the pictures and seconds of sound of each part. With everySample the
-// edit list is ignored, so it reads all that the file holds.
-export function readFilm(path: string, everySample = false) {
-	const input = [...(everySample ? ["-ignore_editlist", "1"] : []), "-i", path];
-	const pixels = ffmpeg([
-		...input,
-		"-map",
-		"0:v:0",
-		"-vf",
-		"scale=2:2",
-		"-fps_mode",
-		"passthrough",
-		"-pix_fmt",
-		"rgb24",
-		"-f",
-		"rawvideo",
-		"-",
-	]);
-	let trimmedPictures = 0;
-	const pictures = pixels.length / 12;
-	for (let at = 0; at < pixels.length; at += 12) {
-		if ((pixels[at] ?? 0) > (pixels[at + 2] ?? 0)) trimmedPictures++;
-	}
+const inputArgs = (path: string, everySample: boolean) => [
+	...(everySample ? ["-ignore_editlist", "1"] : []),
+	"-i",
+	path,
+];
+
+// Counts the seconds of sound of each part. With everySample the edit list is
+// ignored, so it reads all that the file holds.
+export function readSound(path: string, everySample = false) {
 	const sound = ffmpeg([
-		...input,
+		...inputArgs(path, everySample),
 		"-map",
 		"0:a:0",
 		"-ar",
@@ -263,10 +249,28 @@ export function readFilm(path: string, everySample = false) {
 		if (toneLevel(part, TRIMMED.tone) > toneLevel(part, VISIBLE.tone))
 			trimmedSound += window / 48_000;
 	}
-	return {
-		pictures,
-		trimmedPictures,
-		soundSeconds: samples.length / 48_000,
-		trimmedSound,
-	};
+	return { soundSeconds: samples.length / 48_000, trimmedSound };
+}
+
+export function readFilm(path: string, everySample = false) {
+	const pixels = ffmpeg([
+		...inputArgs(path, everySample),
+		"-map",
+		"0:v:0",
+		"-vf",
+		"scale=2:2",
+		"-fps_mode",
+		"passthrough",
+		"-pix_fmt",
+		"rgb24",
+		"-f",
+		"rawvideo",
+		"-",
+	]);
+	let trimmedPictures = 0;
+	const pictures = pixels.length / 12;
+	for (let at = 0; at < pixels.length; at += 12) {
+		if ((pixels[at] ?? 0) > (pixels[at + 2] ?? 0)) trimmedPictures++;
+	}
+	return { pictures, trimmedPictures, ...readSound(path, everySample) };
 }
