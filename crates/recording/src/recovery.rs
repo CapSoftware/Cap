@@ -11,7 +11,7 @@ use cap_enc_ffmpeg::remux::{
     concatenate_m4s_segments_with_init_validated, concatenate_video_fragments,
     concatenate_video_fragments_on_timeline, get_media_duration, get_video_base_fps,
     hold_last_picture, merge_video_audio, probe_media_valid, probe_video_can_decode,
-    probe_video_seek_points, remux_file, require_opens_in_ffmpeg,
+    probe_video_seek_points, remux_file, require_opens_in_ffmpeg, sound_length,
 };
 use cap_project::{
     AudioMeta, Cursors, MultipleSegment, MultipleSegments, ProjectConfiguration, RecordingMeta,
@@ -303,6 +303,10 @@ pub const RECOVERED_DIAGNOSTICS_FILE: &str = "recording-diagnostics.recovered.js
 /// A picture that ends this much earlier than it should is left as it is.
 const EARLY_PICTURE_END: Duration = Duration::from_millis(100);
 
+/// The tracks of a segment start together, and its fragments are written every few seconds. More
+/// than this between two numbers that should agree means that one of them is damaged.
+const BELIEVABLE_GAP: Duration = Duration::from_secs(10);
+
 /// Where the longest sound ends, counted from the first picture.
 fn sound_end(
     display_start: f64,
@@ -310,10 +314,25 @@ fn sound_end(
 ) -> Option<Duration> {
     sounds
         .into_iter()
+        .filter(|(start, _)| (start - display_start).abs() <= BELIEVABLE_GAP.as_secs_f64())
         .filter_map(|(start, duration)| {
             Duration::try_from_secs_f64(start - display_start + duration.as_secs_f64()).ok()
         })
         .max()
+}
+
+/// Where the last picture should end, or `None` when it already does. No later fragment confirms
+/// the length that the last one claims, so it counts only close to what the picture or the sound
+/// really holds.
+fn picture_end(
+    picture: Duration,
+    sound: Option<Duration>,
+    written: Option<Duration>,
+) -> Option<Duration> {
+    let held = picture.max(sound.unwrap_or_default());
+    let written = written.filter(|written| *written <= held + BELIEVABLE_GAP);
+    let end = held.max(written.unwrap_or_default());
+    (end > picture + EARLY_PICTURE_END).then_some(end)
 }
 
 /// How long the pictures lasted when they were written. The last one of a file that a crash cut
@@ -2636,16 +2655,13 @@ impl RecoveryManager {
                 .into_iter()
                 .filter_map(|(fragments, stem, start)| {
                     let path = dir.join(finalized_audio_name(&dir, stem, fragments?));
-                    Some((start?, get_media_duration(&path)?))
+                    Some((start?, sound_length(&path)?))
                 }),
             )
         });
-        let Some(end) = written.into_iter().chain(sound).max() else {
+        let Some(end) = picture_end(picture, sound, written) else {
             return;
         };
-        if end <= picture + EARLY_PICTURE_END {
-            return;
-        }
 
         let held = dir.join("display.held.mp4");
         let result = hold_last_picture(&display, &held, end)
@@ -8424,6 +8440,75 @@ mod clean_studio_snapshot_tests {
             picture.as_secs_f64() + 0.1 >= written.as_secs_f64(),
             "{picture:?} of {written:?}"
         );
+    }
+
+    /// A copy whose last packet comes `seconds` later than it should.
+    fn delay_last_packet(source: &Path, destination: &Path, seconds: i64) {
+        let mut input = ffmpeg::format::input(source).unwrap();
+        let stream = input.streams().best(ffmpeg::media::Type::Audio).unwrap();
+        let (parameters, time_base) = (stream.parameters(), stream.time_base());
+        let mut output = ffmpeg::format::output(destination).unwrap();
+        output.add_stream(None).unwrap().set_parameters(parameters);
+        output.write_header().unwrap();
+        let output_time_base = output.stream(0).unwrap().time_base();
+        let mut packets: Vec<_> = input.packets().map(|(_, packet)| packet).collect();
+        let last = packets.last_mut().unwrap();
+        let late = seconds * i64::from(time_base.denominator()) / i64::from(time_base.numerator());
+        last.set_dts(last.dts().map(|dts| dts + late));
+        last.set_pts(last.pts().map(|pts| pts + late));
+        for mut packet in packets {
+            packet.rescale_ts(time_base, output_time_base);
+            packet.set_stream(0);
+            packet.write_interleaved(&mut output).unwrap();
+        }
+        output.write_trailer().unwrap();
+    }
+
+    #[test]
+    fn a_length_that_only_a_damaged_file_claims_is_not_believed() {
+        let secs = Duration::from_secs;
+        assert_eq!(picture_end(secs(3), Some(secs(12)), None), Some(secs(12)));
+        assert_eq!(picture_end(secs(3), None, Some(secs(5))), Some(secs(5)));
+        assert_eq!(
+            picture_end(secs(3), Some(secs(12)), Some(secs(14))),
+            Some(secs(14))
+        );
+        assert_eq!(picture_end(secs(3), None, Some(secs(36_000))), None);
+        assert_eq!(
+            picture_end(secs(3), Some(secs(12)), Some(secs(36_000))),
+            Some(secs(12))
+        );
+        assert_eq!(picture_end(secs(12), Some(secs(12)), Some(secs(3))), None);
+
+        assert_eq!(
+            sound_end(0.5, [(0.25, secs(12))]),
+            Some(Duration::from_millis(11_750))
+        );
+        assert_eq!(sound_end(0.5, [(36_000.0, secs(12))]), None);
+    }
+
+    #[test]
+    fn a_sound_that_claims_hours_does_not_make_the_picture_last_hours() {
+        let (directory, fragments) = torn_fixture();
+        let project = directory.path();
+        let sound = add_fragmented_audio(project, "audio-input", 320);
+        let late = project.join("late.m4a");
+        delay_last_packet(&sound, &late, 36_000);
+        fs::rename(&late, &sound).unwrap();
+        tear_fragment(fragments.last().unwrap());
+        fs::write(
+            sound.with_file_name(SEGMENT_START_TIMES_FILE),
+            r#"{"display":0.0,"camera":null,"mic":0.0,"system_audio":null}"#,
+        )
+        .unwrap();
+
+        let recording = RecoveryManager::inspect_recording(project).unwrap();
+        RecoveryManager::recover(&recording).unwrap();
+        let picture = get_media_duration(&project.join(OUTPUT))
+            .unwrap()
+            .as_secs_f64();
+        let real = 320.0 * 1024.0 / 48_000.0;
+        assert!((picture - real).abs() < 0.1, "{picture} of {real}");
     }
 
     #[test]

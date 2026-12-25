@@ -1506,6 +1506,27 @@ pub fn remux_file(input_path: &Path, output_path: &Path) -> Result<(), RemuxErro
     remux_to_regular_mp4(input_path, output_path)
 }
 
+/// How much sound a file holds. A damaged file can claim any length in its header, or with one time
+/// that jumps, so the sound of every packet is added up. A packet that claims more than a second
+/// is not sound: AAC and Opus packets last a fraction of that.
+pub fn sound_length(path: &Path) -> Option<Duration> {
+    let mut input = avformat::input(path).ok()?;
+    let stream = input.streams().best(ffmpeg::media::Type::Audio)?;
+    let (sound, time_base) = (stream.index(), stream.time_base());
+    let second = i64::from(time_base.denominator()) / i64::from(time_base.numerator()).max(1);
+    let mut length = 0i64;
+    let mut packets = Packets::of(&mut input);
+    for (index, _, packet) in packets.by_ref() {
+        if index == sound && (0..=second).contains(&packet.duration()) {
+            length += packet.duration();
+        }
+    }
+    packets.finish().ok()?;
+    let micros = ffmpeg::Rescale::rescale(&length, time_base, ffmpeg::rescale::TIME_BASE);
+    let held = Duration::from_micros(u64::try_from(micros).ok()?);
+    get_media_duration(path).map(|claimed| claimed.min(held))
+}
+
 /// Copies `input_path` to a new `output_path` with its last picture lasting until `span` after the
 /// first one. A picture that lasts longer already keeps its length.
 pub fn hold_last_picture(
@@ -2006,6 +2027,52 @@ mod tests {
         );
         assert_eq!(packets[0].duration, 24 * frame);
         assert_eq!(decoded_video_frame_count(&output), 3);
+    }
+
+    /// A copy whose last packet comes `seconds` later than it should.
+    fn delay_last_packet(source: &Path, destination: &Path, seconds: i64) {
+        let mut input = ffmpeg::format::input(source).unwrap();
+        let stream = input.streams().best(ffmpeg::media::Type::Audio).unwrap();
+        let (parameters, time_base) = (stream.parameters(), stream.time_base());
+        let mut output = ffmpeg::format::output(destination).unwrap();
+        output.add_stream(None).unwrap().set_parameters(parameters);
+        output.write_header().unwrap();
+        let output_time_base = output.stream(0).unwrap().time_base();
+        let mut packets: Vec<_> = input.packets().map(|(_, packet)| packet).collect();
+        let last = packets.last_mut().unwrap();
+        let late = seconds * i64::from(time_base.denominator()) / i64::from(time_base.numerator());
+        last.set_dts(last.dts().map(|dts| dts + late));
+        last.set_pts(last.pts().map(|pts| pts + late));
+        for mut packet in packets {
+            packet.rescale_ts(time_base, output_time_base);
+            packet.set_stream(0);
+            packet.write_interleaved(&mut output).unwrap();
+        }
+        output.write_trailer().unwrap();
+    }
+
+    #[test]
+    fn the_length_of_a_sound_is_what_its_packets_hold() {
+        let directory = tempfile::tempdir().unwrap();
+        let sound = directory.path().join("sound.m4a");
+        encode_test_m4a(&sound, 100);
+        let real = 100.0 * 1024.0 / 48_000.0;
+        let length = |path: &Path| super::sound_length(path).unwrap().as_secs_f64();
+        assert!((length(&sound) - real).abs() < 0.1, "{}", length(&sound));
+
+        let late = directory.path().join("late.m4a");
+        delay_last_packet(&sound, &late, 36_000);
+        assert!(super::get_media_duration(&late).unwrap() > Duration::from_secs(30_000));
+        assert!((length(&late) - real).abs() < 0.1, "{}", length(&late));
+
+        let mut bytes = std::fs::read(&sound).unwrap();
+        for (name, duration) in [(*b"mvhd", 16), (*b"mdhd", 16), (*b"tkhd", 20)] {
+            let at = bytes.windows(4).position(|four| four == name).unwrap() + 4 + duration;
+            bytes[at..at + 4].copy_from_slice(&0x7000_0000u32.to_be_bytes());
+        }
+        let claims = directory.path().join("claims.m4a");
+        std::fs::write(&claims, bytes).unwrap();
+        assert!((length(&claims) - real).abs() < 0.1, "{}", length(&claims));
     }
 
     #[test]
