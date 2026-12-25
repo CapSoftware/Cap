@@ -132,6 +132,18 @@ const CustomThumbnailDialog = dynamic(
 const DuplicateCapMenuItem = dynamic(() => import("./DuplicateCapMenuItem"), {
 	ssr: false,
 });
+const MoveCapToOrganizationMenuItem = dynamic(
+	() =>
+		import(
+			"@/components/move-cap-to-organization/MoveCapToOrganizationMenuItem"
+		),
+	{ ssr: false },
+);
+const MoveCapToOrganizationDialog = dynamic(
+	() =>
+		import("@/components/move-cap-to-organization/MoveCapToOrganizationDialog"),
+	{ ssr: false },
+);
 
 /**
  * Where a signed-out viewer can go next. Three, not the full site nav: this
@@ -225,6 +237,10 @@ export const ShareHeader = ({
 	});
 	const [moveDialogOpen, setMoveDialogOpen] = useState(false);
 	const [moveDialogMounted, setMoveDialogMounted] = useState(false);
+	const [moveOrganizationDialogOpen, setMoveOrganizationDialogOpen] =
+		useState(false);
+	const [moveOrganizationDialogMounted, setMoveOrganizationDialogMounted] =
+		useState(false);
 	const [isEditing, setIsEditing] = useState(false);
 	const [displayTitle, setDisplayTitle] = useState(data.name);
 	const [editValue, setEditValue] = useState(data.name);
@@ -926,6 +942,15 @@ export const ShareHeader = ({
 							}}
 						/>
 					)}
+					{moveOrganizationDialogMounted && (
+						<MoveCapToOrganizationDialog
+							open={moveOrganizationDialogOpen}
+							onOpenChange={setMoveOrganizationDialogOpen}
+							videoId={data.id}
+							hasInheritedPassword={Boolean(data.hasInheritedPassword)}
+							onMoved={refresh}
+						/>
+					)}
 					{settingsDialogMounted && (
 						<SettingsDialog
 							isOpen={isSettingsDialogOpen}
@@ -1297,6 +1322,13 @@ export const ShareHeader = ({
 															</p>
 														</DropdownMenuItem>
 													)}
+													<MoveCapToOrganizationMenuItem
+														videoId={data.id}
+														onSelect={() => {
+															setMoveOrganizationDialogMounted(true);
+															setMoveOrganizationDialogOpen(true);
+														}}
+													/>
 													<DropdownMenuItem
 														onClick={() => setIsSettingsDialogOpen(true)}
 														className="flex items-center gap-2 rounded-lg"
