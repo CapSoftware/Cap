@@ -369,6 +369,45 @@ fn a_thumbnail_written_after_the_card_appears_fills_it_in(cx: &mut TestAppContex
 }
 
 #[gpui::test]
+fn cards_that_leave_the_stack_release_their_decoded_thumbnails(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let overlay = cx.new(|_| Overlay::default());
+    let [closed, pruned, overflowed, kept] =
+        ["closed", "pruned", "overflowed", "kept"].map(|name| {
+            let (recording, thumbnail) = bundle_with_thumbnail(&dir, name);
+            overlay.update(cx, |overlay, cx| {
+                overlay.add(recording.clone(), MediaKind::Recording, cx)
+            });
+            assert!(!decoded(&thumbnail, cx));
+            decode(&thumbnail, cx);
+            (recording, thumbnail)
+        });
+
+    overlay.update(cx, |overlay, cx| {
+        let id = overlay
+            .entries
+            .iter()
+            .find(|entry| entry.path == closed.0)
+            .unwrap()
+            .id;
+        overlay.remove(id, cx);
+        overlay.set_hidden(Capture::Screenshot, true, cx);
+    });
+    std::fs::remove_dir_all(&pruned.0).unwrap();
+    overlay.update(cx, |overlay, cx| {
+        overlay.set_hidden(Capture::Screenshot, false, cx);
+        overlay.set_card_limit(1, cx);
+    });
+    cx.run_until_parked();
+
+    assert_eq!(paths(&overlay, cx), vec![kept.0]);
+    assert!(!decoded(&closed.1, cx));
+    assert!(!decoded(&pruned.1, cx));
+    assert!(!decoded(&overflowed.1, cx));
+    assert!(decoded(&kept.1, cx));
+}
+
+#[gpui::test]
 fn a_screenshot_joins_only_a_stack_that_is_already_up(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let screenshot = dir.path().join("shot.cap").join("shot.png");
