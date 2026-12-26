@@ -1022,6 +1022,40 @@ describe("GET /create", () => {
 		});
 	});
 
+	it("dates the default title in the visitor's time zone", async () => {
+		vi.useFakeTimers({ toFake: ["Date"], now: new Date("2026-12-27T01:30Z") });
+		try {
+			mockGetCurrentUser.mockResolvedValue({
+				id: "fixture-user",
+				email: "fixture@example.com",
+				defaultOrgId: "fixture-org",
+				activeOrganizationId: "fixture-org",
+			});
+			mockDb.where
+				.mockResolvedValueOnce([
+					{
+						id: "fixture-org",
+						name: "Fixture organization",
+						createdAt: new Date("2026-01-01T00:00:00.000Z"),
+					},
+				])
+				.mockResolvedValueOnce([]);
+			const fixture = recordingTransactionFixture(false);
+
+			const response = await app.request(
+				"https://cap.test/create?recordingMode=desktopMP4",
+				{ headers: { "x-vercel-ip-timezone": "America/New_York" } },
+			);
+
+			const { id } = await response.json();
+			expect(fixture.committed.videos.get(id)?.name).toBe(
+				"Cap Recording - 26 December 2026",
+			);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
 	it.each<{
 		label: string;
 		headers: Record<string, string>;

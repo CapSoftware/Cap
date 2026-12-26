@@ -6,6 +6,7 @@ import { nanoId } from "@cap/database/helpers";
 import { videos, videoUploads } from "@cap/database/schema";
 import { getNewVideoPublic } from "@cap/database/video-sharing-default";
 import { userIsPro } from "@cap/utils";
+import { defaultTitleDate, VISITOR_TIME_ZONE_HEADER } from "@cap/utils/helpers";
 import { Storage as StorageService } from "@cap/web-backend";
 import {
 	type Folder,
@@ -16,6 +17,7 @@ import {
 import { eq } from "drizzle-orm";
 import { Effect, Option } from "effect";
 import { revalidatePath } from "next/cache";
+import { headers } from "next/headers";
 import { requirePersonalFolder } from "@/actions/folders/require-personal-folder";
 import { requireOrganizationAccess } from "@/actions/organization/authorization";
 import { runPromise } from "@/lib/server";
@@ -153,10 +155,9 @@ export async function createVideoAndGetUploadUrl({
 
 		await requireOrganizationAccess(user.id, orgId);
 
-		const date = new Date();
-		const formattedDate = `${date.getDate()} ${date.toLocaleString("default", {
-			month: "long",
-		})} ${date.getFullYear()}`;
+		const formattedDate = defaultTitleDate(
+			(await headers()).get(VISITOR_TIME_ZONE_HEADER),
+		);
 
 		if (videoId) {
 			const [existingVideo] = await db()

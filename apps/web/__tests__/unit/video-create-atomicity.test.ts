@@ -1,6 +1,6 @@
 import { Folder, Organisation, User, Video } from "@cap/web-domain";
 import { Effect, Option } from "effect";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
 	type CreateVideoInput,
 	VideosRepo,
@@ -117,6 +117,10 @@ vi.mock("@/lib/server", async () => ({
 	runPromise: (await import("effect")).Effect.runPromise,
 }));
 vi.mock("next/cache", () => ({ revalidatePath: mocks.revalidatePath }));
+vi.mock("next/headers", () => ({
+	headers: async () =>
+		new Headers({ "x-vercel-ip-timezone": "America/New_York" }),
+}));
 vi.mock("drizzle-orm", () => ({
 	eq:
 		(field: string, value: unknown): Predicate =>
@@ -342,6 +346,29 @@ describe("video creation for server processing", () => {
 			processingProgress: 0,
 			rawFileKey: "fixture-user/fixture-video/raw-upload.mp4",
 		});
+	});
+});
+
+describe("default titles", () => {
+	beforeEach(() => {
+		vi.useFakeTimers({ toFake: ["Date"], now: new Date("2026-12-27T01:30Z") });
+	});
+	afterEach(() => {
+		vi.useRealTimers();
+	});
+
+	it("uses the visitor's date for a recording", async () => {
+		await createVideoAndGetUploadUrl({ orgId });
+		expect(mocks.store.videos.get("fixture-video")?.name).toBe(
+			"Cap Recording - 26 December 2026",
+		);
+	});
+
+	it("uses the visitor's date for an uploaded file", async () => {
+		await createVideoForServerProcessing({ orgId });
+		expect(mocks.store.videos.get("fixture-video")?.name).toBe(
+			"Cap Upload - 26 December 2026",
+		);
 	});
 });
 
