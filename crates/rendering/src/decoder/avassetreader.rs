@@ -3,11 +3,7 @@ use std::{
     collections::{BTreeMap, VecDeque},
     path::PathBuf,
     rc::Rc,
-    sync::{
-        Arc, OnceLock,
-        atomic::{AtomicBool, Ordering},
-        mpsc,
-    },
+    sync::{Arc, OnceLock, atomic::Ordering, mpsc},
     time::Duration,
 };
 
@@ -27,8 +23,8 @@ use crate::{DecodedFrame, PixelFormat, cpu_yuv::YuvMatrix, yuv_converter::IOSurf
 use super::frame_converter::{copy_bgra_to_rgba, copy_rgba_plane};
 use super::multi_position::{DecoderPoolManager, MultiPositionDecoderConfig, ScrubDetector};
 use super::{
-    DecoderInitResult, DecoderType, FRAME_CACHE_SIZE, VideoDecoderMessage, pts_to_frame,
-    record_pts_hole,
+    DecoderInitResult, DecoderType, FRAME_CACHE_SIZE, ReaderHints, VideoDecoderMessage,
+    pts_to_frame, record_pts_hole,
 };
 
 const MAX_RELAXED_FALLBACK_DISTANCE: u32 = 8;
@@ -57,6 +53,14 @@ const MAX_CACHED_FRAMES_BELOW_REQUEST: u32 = 10;
 fn reader_capacity() -> &'static Arc<Semaphore> {
     static CAPACITY: OnceLock<Arc<Semaphore>> = OnceLock::new();
     CAPACITY.get_or_init(|| Arc::new(Semaphore::new(MAX_ACTIVE_READERS)))
+}
+
+impl ReaderHints {
+    fn keep_warm(&self, idle: Duration, available_permits: usize) -> bool {
+        !self.release_when_idle.swap(false, Ordering::Relaxed)
+            && idle < IDLE_READER_RETAIN
+            && available_permits > 0
+    }
 }
 
 #[derive(Default)]
@@ -805,19 +809,17 @@ impl AVAssetReaderDecoder {
         (decoder_idx, needs_reset)
     }
 
-    pub fn spawn(
+    pub(super) fn spawn(
         name: &'static str,
         path: PathBuf,
         fps: u32,
         rx: mpsc::Receiver<VideoDecoderMessage>,
         ready_tx: oneshot::Sender<Result<DecoderInitResult, String>>,
-        sequential_access: Arc<AtomicBool>,
+        hints: Arc<ReaderHints>,
     ) {
         let handle = tokio::runtime::Handle::current();
 
-        std::thread::spawn(move || {
-            Self::run(name, path, fps, rx, ready_tx, handle, sequential_access)
-        });
+        std::thread::spawn(move || Self::run(name, path, fps, rx, ready_tx, handle, hints));
     }
 
     fn run(
@@ -827,7 +829,7 @@ impl AVAssetReaderDecoder {
         rx: mpsc::Receiver<VideoDecoderMessage>,
         ready_tx: oneshot::Sender<Result<DecoderInitResult, String>>,
         tokio_handle: tokio::runtime::Handle,
-        sequential_access: Arc<AtomicBool>,
+        hints: Arc<ReaderHints>,
     ) {
         let dimensions = (|| {
             #[cfg(test)]
@@ -953,9 +955,7 @@ impl AVAssetReaderDecoder {
                     Err(mpsc::RecvTimeoutError::Disconnected) => break,
                     Err(mpsc::RecvTimeoutError::Timeout) => {
                         let idle = *idle_since.get_or_insert_with(std::time::Instant::now);
-                        if idle.elapsed() < IDLE_READER_RETAIN
-                            && reader_capacity().available_permits() > 0
-                        {
+                        if hints.keep_warm(idle.elapsed(), reader_capacity().available_permits()) {
                             continue;
                         }
                         idle_since = None;
@@ -1213,7 +1213,7 @@ impl AVAssetReaderDecoder {
             last_active_frame = Some(requested_frame);
 
             let frame_limit =
-                request_direction.frame_cache_limit(sequential_access.load(Ordering::Relaxed));
+                request_direction.frame_cache_limit(hints.sequential.load(Ordering::Relaxed));
             let mut exit = false;
             let mut abandoned = false;
             let mut frames_iterated = 0u32;
@@ -1855,6 +1855,17 @@ mod tests {
         let samples = &[2.0, 3.0];
         assert_eq!(clip_sample_time(samples, Some(3.0), 0.0, 30, 4.0), None);
         assert_eq!(clip_sample_time(samples, Some(2.0), 0.0, 30, 2.0), None);
+    }
+
+    #[test]
+    fn completed_clip_releases_on_the_next_idle_poll_only() {
+        let hints = ReaderHints::default();
+        assert!(hints.keep_warm(Duration::ZERO, 1));
+        hints.release_when_idle.store(true, Ordering::Relaxed);
+        assert!(!hints.keep_warm(Duration::ZERO, 1));
+        assert!(hints.keep_warm(Duration::ZERO, 1));
+        assert!(!hints.keep_warm(IDLE_READER_RETAIN, 1));
+        assert!(!hints.keep_warm(Duration::ZERO, 0));
     }
 
     #[test]
