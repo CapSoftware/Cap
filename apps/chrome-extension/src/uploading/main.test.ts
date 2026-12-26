@@ -457,6 +457,76 @@ const recoveryChanged = async (next: FailedRecording[]) => {
 	await vi.advanceTimersByTimeAsync(0);
 };
 
+it.each(["before", "after"])(
+	"keeps the Settings download instructions when partial-recovery storage changes %s the retry response",
+	async (order) => {
+		polledStatus = { phase: "idle" };
+		entries = [uncertain];
+		await mountPage();
+		const message =
+			"Only part of this recording is available. Download it in Settings.";
+		const retry = document.getElementById("retry-upload") as HTMLButtonElement;
+		const actions = document.getElementById("error-actions");
+		let respond: ((response: unknown) => void) | undefined;
+		sendMessage.mockImplementation(
+			(request: { type: string }, callback: (response: unknown) => void) => {
+				if (request.type === "retry-upload") respond = callback;
+				else callback({ ok: true, status: polledStatus });
+			},
+		);
+		retry.click();
+		const partial = [{ ...entry, videoId: null, partial: true, message }];
+		if (order === "before") await recoveryChanged(partial);
+		expect(respond).toBeDefined();
+		respond?.({ ok: false, error: message });
+		await vi.advanceTimersByTimeAsync(0);
+		expect(retry.hidden).toBe(true);
+		expect(actions?.hidden).toBe(true);
+		expect(document.getElementById("share-link")?.hidden).toBe(true);
+		if (order === "after") await recoveryChanged(partial);
+		await vi.advanceTimersByTimeAsync(2000);
+		expect(document.getElementById("upload-detail")?.textContent).toBe(message);
+		expect(retry.hidden).toBe(true);
+		expect(actions?.hidden).toBe(true);
+		retry.click();
+		expect(
+			sendMessage.mock.calls.filter(
+				([request]) => request.type === "retry-upload",
+			),
+		).toHaveLength(1);
+		broadcast({
+			phase: "uploading",
+			videoId: videoA,
+			startedAt: 0,
+			updatedAt: 1,
+			durationMs: 1,
+		});
+		expect(document.getElementById("upload-title")?.textContent).toBe(
+			"Uploading your Cap",
+		);
+	},
+);
+
+it("clears stale retry actions after an ordinary failure removes the recovered session", async () => {
+	polledStatus = { phase: "idle" };
+	await mountPage();
+	sendMessage.mockImplementation(
+		(request: { type: string }, callback: (response: unknown) => void) =>
+			callback(
+				request.type === "retry-upload"
+					? { ok: false, error: "The recorded data is no longer available." }
+					: { ok: true, status: polledStatus },
+			),
+	);
+	document.getElementById("retry-upload")?.click();
+	await vi.advanceTimersByTimeAsync(0);
+	await recoveryChanged([]);
+	expect(document.getElementById("upload-detail")?.textContent).toContain(
+		"no longer available",
+	);
+	expect(document.getElementById("error-actions")?.hidden).toBe(true);
+});
+
 it("restores the saved verification link for an uncertain completion", async () => {
 	polledStatus = { phase: "idle" };
 	entries = [uncertain];

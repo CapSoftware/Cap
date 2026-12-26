@@ -66,6 +66,9 @@ export type FailedRecording = {
 export const UNCERTAIN_COMPLETION_MESSAGE =
 	"Upload confirmation was interrupted. Open the video to verify it processed before retrying.";
 
+export const PARTIAL_RETRY_MESSAGE =
+	"Only part of this recording is available. Download it in Settings.";
+
 export const recoveryVerificationUrl = (entry: FailedRecording) => {
 	// Older entries have no marker; only the exact message emitted by the old recorder identifies uncertainty.
 	const uncertain =

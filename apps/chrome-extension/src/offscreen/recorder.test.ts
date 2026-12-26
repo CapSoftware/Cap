@@ -450,6 +450,69 @@ describe("streaming upload completion", () => {
 		},
 	);
 
+	it("moves a partial retry to Settings without starting another upload", async () => {
+		const core = await import("@cap/recorder-core");
+		const { defaultSettings, PARTIAL_RETRY_MESSAGE } = await import(
+			"../shared/storage"
+		);
+		const blob = new Blob(["saved recording"], { type: "video/webm" });
+		const release = vi.fn();
+		vi.spyOn(core, "holdRecordingSpoolLock").mockResolvedValue(release);
+		vi.spyOn(core, "recoverRecordingSpoolSession").mockResolvedValue({
+			sessionId: "spool-retry",
+			mimeType: blob.type,
+			totalBytes: blob.size,
+			chunkCount: 1,
+			createdAt: 0,
+			updatedAt: 1,
+			blob,
+			partial: true,
+		});
+		await import("./recorder");
+		const failed = {
+			sessionId: "spool-retry",
+			videoId: "video-test",
+			shareUrl: null,
+			mimeType: blob.type,
+			subpath: "raw-upload.webm",
+			durationMs: 1000,
+			width: 320,
+			height: 180,
+			fps: 30,
+			totalBytes: blob.size,
+			createdAt: 0,
+			message: "Earlier failure",
+			userId: "user-test",
+			apiOrigin: "https://cap.test",
+		};
+		expect(
+			await send({
+				type: "retry-upload",
+				failed,
+				settings: { ...defaultSettings, apiBaseUrl: "https://cap.test" },
+				auth: {
+					authApiKey: "test",
+					userId: "user-test",
+					apiBaseUrl: "https://cap.test",
+				},
+			}),
+		).toMatchObject({
+			ok: false,
+			error: PARTIAL_RETRY_MESSAGE,
+		});
+		expect(recovery).toContainEqual({
+			kind: "failure",
+			entry: {
+				...failed,
+				videoId: null,
+				partial: true,
+				message: PARTIAL_RETRY_MESSAGE,
+			},
+		});
+		expect(fetch).not.toHaveBeenCalled();
+		expect(release).toHaveBeenCalledOnce();
+	});
+
 	it.each([false, true])(
 		"updates the saved uncertainty marker on a failed retry (%s)",
 		async (uncertain) => {

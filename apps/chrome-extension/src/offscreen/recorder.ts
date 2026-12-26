@@ -28,7 +28,10 @@ import {
 import { toCameraDevices, toMicrophoneDevices } from "../shared/devices";
 import { isOffscreenRequest } from "../shared/messages";
 import { sendServiceWorkerMessage } from "../shared/runtime";
-import { UNCERTAIN_COMPLETION_MESSAGE } from "../shared/storage";
+import {
+	PARTIAL_RETRY_MESSAGE,
+	UNCERTAIN_COMPLETION_MESSAGE,
+} from "../shared/storage";
 import type {
 	ConnectCameraPreviewRequest,
 	ExtensionSettings,
@@ -1698,8 +1701,6 @@ const runFailedUploadRetry = async ({
 		orphan.blob.size !== failed.totalBytes ||
 		orphan.blob.size !== orphan.totalBytes
 	) {
-		const message =
-			"Only part of this recording is available. Download it in Settings.";
 		await requestRecovery({
 			kind: "failure",
 			entry: {
@@ -1707,10 +1708,10 @@ const runFailedUploadRetry = async ({
 				partial: true,
 				videoId: null,
 				totalBytes: orphan.blob.size,
-				message,
+				message: PARTIAL_RETRY_MESSAGE,
 			},
 		}).catch(() => undefined);
-		throw new Error(message);
+		throw new Error(PARTIAL_RETRY_MESSAGE);
 	}
 	const typedVideoId = failed.videoId as VideoId;
 	const shareUrl =

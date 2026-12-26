@@ -8,6 +8,7 @@ import {
 	type FailedRecording,
 	loadFailedRecordings,
 	loadSharedRecordingState,
+	PARTIAL_RETRY_MESSAGE,
 	RECORDING_STATE_KEY,
 	recoveryVerificationUrl,
 } from "../shared/storage";
@@ -363,8 +364,18 @@ const beginRetryPending = () => {
 };
 
 const renderRetryFailure = (message: string) => {
-	setMode("error");
-	applyStageState(`error:${message}`, "Upload needs attention", message);
+	if (message === PARTIAL_RETRY_MESSAGE) {
+		// Partial retries detach the saved session from this video, but the
+		// remaining data is still downloadable in Settings.
+		restoredFromStorage = false;
+		restoredRecoveryKey = null;
+		recoveryReadPending = false;
+		retryButton.hidden = true;
+		renderError({ phase: "error", message, recoverable: false });
+	} else {
+		setMode("error");
+		applyStageState(`error:${message}`, "Upload needs attention", message);
+	}
 	syncTabTitle();
 };
 
