@@ -76,51 +76,46 @@ impl SpeakerCache {
     ) {
         let n_cache = self.embeds.len() / HIDDEN;
         let n_fifo = self.fifo.len() / HIDDEN;
-        let n_frames = input_embeds.len() / HIDDEN;
-        // probabilities pooled to the encoder rate, zero on padding frames
-        let mut probs = vec![0f32; n_frames * SPEAKERS];
-        for e in 0..n_frames {
+        let start = n_cache + n_fifo;
+        let queued = n_fifo + n_chunk;
+        let input = &input_embeds[..(start + n_chunk) * HIDDEN];
+        if queued <= self.fifo_length {
+            self.fifo.extend_from_slice(&input[start * HIDDEN..]);
+            return;
+        }
+        let popped = self
+            .update_period
+            .max(queued - self.fifo_length)
+            .min(queued);
+        // Before compression the model re-scores the entire cache. After
+        // compression its probabilities stay fixed. The retained FIFO and
+        // look-ahead frames will be scored again in the next chunk.
+        if !self.compressed {
+            self.probs.clear();
+        }
+        let first = self.probs.len() / SPEAKERS;
+        let end = n_cache + popped;
+        self.probs.reserve((end - first) * SPEAKERS);
+        for (e, &valid) in mask[..end].iter().enumerate().skip(first) {
             for s in 0..SPEAKERS {
                 let mut acc = 0f32;
                 for k in 0..SUB {
                     let l = logits[(e * SUB + k) * SPEAKERS + s];
                     acc += 1.0 / (1.0 + (-l).exp());
                 }
-                probs[e * SPEAKERS + s] = acc / SUB as f32 * mask[e];
+                self.probs.push(acc / SUB as f32 * valid);
             }
         }
-        let start = n_cache + n_fifo;
-        let mut fifo_embeds = self.fifo.clone();
-        fifo_embeds.extend_from_slice(&input_embeds[start * HIDDEN..(start + n_chunk) * HIDDEN]);
-        let n = fifo_embeds.len() / HIDDEN;
-        let popped = if n <= self.fifo_length {
-            0
+        // The encoder input already has the cache, FIFO and chunk in order.
+        let (stored, retained) = input.split_at(end * HIDDEN);
+        self.fifo.clear();
+        self.fifo.extend_from_slice(retained);
+        if end > CACHE {
+            (self.embeds, self.probs) = compress(stored, &self.probs, silence);
+            self.compressed = true;
         } else {
-            self.update_period.max(n - self.fifo_length).min(n)
-        };
-        if popped > 0 {
-            let mut fifo_probs = probs[n_cache * SPEAKERS..(n_cache + n_fifo) * SPEAKERS].to_vec();
-            fifo_probs.extend_from_slice(&probs[start * SPEAKERS..(start + n_chunk) * SPEAKERS]);
-            let stored: Vec<f32> = if self.compressed {
-                self.probs.clone()
-            } else {
-                probs[..n_cache * SPEAKERS].to_vec()
-            };
-            let mut cache_embeds = self.embeds.clone();
-            cache_embeds.extend_from_slice(&fifo_embeds[..popped * HIDDEN]);
-            let mut cache_probs = stored;
-            cache_probs.extend_from_slice(&fifo_probs[..popped * SPEAKERS]);
-            fifo_embeds.drain(..popped * HIDDEN);
-            if cache_embeds.len() / HIDDEN > CACHE {
-                let (e, p) = compress(&cache_embeds, &cache_probs, silence);
-                cache_embeds = e;
-                cache_probs = p;
-                self.compressed = true;
-            }
-            self.embeds = cache_embeds;
-            self.probs = cache_probs;
+            self.embeds.extend_from_slice(&stored[n_cache * HIDDEN..]);
         }
-        self.fifo = fifo_embeds;
     }
 }
 
@@ -170,14 +165,16 @@ fn sort_key(v: f32) -> f32 {
 /// Indices of the `k` largest values (ties: lowest index first).
 fn top_k(values: &[f32], k: usize) -> Vec<usize> {
     let mut idx: Vec<usize> = (0..values.len()).collect();
-    // Normalise NaN to NEG_INFINITY and -0.0 to +0.0 so the comparator defines
-    // a strict total order for Rust's driftsort without changing non-NaN ties.
-    idx.sort_by(|&a, &b| {
+    let compare = |&a: &usize, &b: &usize| {
         sort_key(values[b])
             .total_cmp(&sort_key(values[a]))
             .then(a.cmp(&b))
-    });
-    idx.truncate(k);
+    };
+    if k < idx.len() {
+        idx.select_nth_unstable_by(k, compare);
+        idx.truncate(k);
+    }
+    idx.sort_unstable_by(compare);
     idx
 }
 
@@ -316,6 +313,81 @@ mod tests {
         }
         let zeros = top_k(&[-0.0, 0.0, -0.0, 0.0], 4);
         assert_eq!(zeros, vec![0, 1, 2, 3]);
+    }
+
+    #[test]
+    fn selecting_frames_keeps_the_same_ties_as_a_full_sort() {
+        let values: Vec<_> = (0..522)
+            .map(|i| match i % 29 {
+                0 => f32::NEG_INFINITY,
+                1 => f32::NAN,
+                2 => f32::INFINITY,
+                3 => -0.,
+                _ => (i % 12) as f32,
+            })
+            .collect();
+        let mut ranked: Vec<_> = (0..values.len()).collect();
+        ranked.sort_by(|&a, &b| sort_key(values[b]).total_cmp(&sort_key(values[a])));
+        for k in [0, 1, 24, 48, CACHE, values.len(), values.len() + 1] {
+            assert_eq!(top_k(&values, k), ranked[..k.min(values.len())]);
+        }
+    }
+
+    #[test]
+    fn cache_matches_full_frame_pooling_across_fifo_and_compression() {
+        let mut cache = SpeakerCache::new(40, 80);
+        let silence = vec![-1.; HIDDEN];
+        let mut stored = Vec::new();
+        let mut queued = Vec::new();
+        let mut compressed = false;
+        let mut probs = Vec::new();
+        for (step, count) in [20, 25, 50, 120, 40, 150, 10, 340].into_iter().enumerate() {
+            let mut input = cache.embeds();
+            input.extend((0..(count + 40) * HIDDEN).map(|i| (step * 1_000_000 + i) as f32));
+            let n = input.len() / HIDDEN;
+            let logits: Vec<_> = (0..n * SUB * SPEAKERS)
+                .map(|i| ((i + step) % 17) as f32 - 9.)
+                .collect();
+            let mask: Vec<_> = (0..n).map(|i| f32::from(i % 23 != 4)).collect();
+            let pooled: Vec<_> = logits
+                .as_chunks::<{ SUB * SPEAKERS }>()
+                .0
+                .iter()
+                .zip(&mask)
+                .flat_map(|(frame, valid)| {
+                    (0..SPEAKERS).map(move |s| {
+                        frame
+                            .as_chunks::<SPEAKERS>()
+                            .0
+                            .iter()
+                            .map(|row| 1. / (1. + (-row[s]).exp()))
+                            .sum::<f32>()
+                            / SUB as f32
+                            * valid
+                    })
+                })
+                .collect();
+            let start = stored.len() + queued.len();
+            queued.extend_from_slice(&input[start..start + count * HIDDEN]);
+            let n_fifo = queued.len() / HIDDEN;
+            if n_fifo > 40 {
+                let moved = 80.max(n_fifo - 40).min(n_fifo);
+                let n_cache = stored.len() / HIDDEN;
+                if !compressed {
+                    probs = pooled[..n_cache * SPEAKERS].to_vec();
+                }
+                probs.extend_from_slice(&pooled[n_cache * SPEAKERS..(n_cache + moved) * SPEAKERS]);
+                stored.extend(queued.drain(..moved * HIDDEN));
+                if stored.len() > CACHE * HIDDEN {
+                    (stored, probs) = compress(&stored, &probs, &silence);
+                    compressed = true;
+                }
+            }
+            cache.update(&input, &logits, &silence, count, &mask);
+            assert_eq!(cache.probs, probs);
+            assert_eq!(cache.embeds, stored);
+            assert_eq!(cache.fifo, queued);
+        }
     }
 
     #[test]
