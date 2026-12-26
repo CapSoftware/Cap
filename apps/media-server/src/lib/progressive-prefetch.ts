@@ -44,6 +44,9 @@ const MANIFEST_REQUEST_TIMEOUT_MS = 5_000;
 const OUTPUT_DOWNLOAD_MIN_MS = 30_000;
 const OUTPUT_DOWNLOAD_MIN_BYTES_PER_MS = 20_000;
 const MANIFEST_POLL_MS = 250;
+// The web app deletes a cancelled prefetch's files after about 60s, so the last
+// write has to end before then or it would bring the manifest back.
+const FINAL_MANIFEST_TIMEOUT_MS = 20_000;
 
 const processingFields = {
 	maxWidth: z.number().max(4096).optional(),
@@ -314,6 +317,19 @@ export async function runProgressivePrefetch(
 		cancelled.signal,
 		AbortSignal.timeout(PREFETCH_LIFETIME_MS),
 	]);
+	// A cancel does not abort this write. Storage may already hold the manifest,
+	// and the web app may have deleted the files after reading it.
+	let finalWriteStarted = false;
+	const putFinalManifest = async (manifest: PrefetchManifest) => {
+		signal.throwIfAborted();
+		cancelled.signal.throwIfAborted();
+		finalWriteStarted = true;
+		await putManifest(
+			request.manifestPresignedUrl,
+			manifest,
+			AbortSignal.any([signal, AbortSignal.timeout(FINAL_MANIFEST_TIMEOUT_MS)]),
+		);
+	};
 	const source = await createTempFile(
 		normalizeVideoInputExtension(request.inputExtension),
 	);
@@ -393,11 +409,7 @@ export async function runProgressivePrefetch(
 		if (!encoder) {
 			const reason = skipped ? "no transcode" : "source never planned";
 			await stopHeartbeat();
-			await putManifest(
-				request.manifestPresignedUrl,
-				{ state: "failed", reason },
-				lifetime,
-			);
+			await putFinalManifest({ state: "failed", reason });
 			return {
 				outcome: skipped ? "skipped" : "failed",
 				reason,
@@ -423,19 +435,15 @@ export async function runProgressivePrefetch(
 			lifetime,
 		);
 		await stopHeartbeat();
-		await putManifest(
-			request.manifestPresignedUrl,
-			{
-				state: "ready",
-				sourceEtag: result.objectEtag,
-				partSizes: result.parts.map((part) => part.size),
-				planKey: active.plan.key,
-				outputBytes,
-				outputSha256,
-				...(sourceCondition ? { sourceCondition } : {}),
-			},
-			lifetime,
-		);
+		await putFinalManifest({
+			state: "ready",
+			sourceEtag: result.objectEtag,
+			partSizes: result.parts.map((part) => part.size),
+			planKey: active.plan.key,
+			outputBytes,
+			outputSha256,
+			...(sourceCondition ? { sourceCondition } : {}),
+		});
 		return {
 			outcome: "ready",
 			parts: result.parts.length,
@@ -452,10 +460,12 @@ export async function runProgressivePrefetch(
 					? error.message.slice(0, 200)
 					: String(error);
 		await stopHeartbeat();
-		await putManifest(request.manifestPresignedUrl, {
-			state: "failed",
-			reason,
-		}).catch(() => {});
+		if (!finalWriteStarted)
+			await putManifest(
+				request.manifestPresignedUrl,
+				{ state: "failed", reason },
+				AbortSignal.timeout(FINAL_MANIFEST_TIMEOUT_MS),
+			).catch(() => {});
 		return {
 			outcome: "failed",
 			reason,

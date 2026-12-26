@@ -35,6 +35,8 @@ let source: Uint8Array;
 let sourceParts: Uint8Array[];
 const uploads = new Map<string, Upload>();
 const objects = new Map<string, Uint8Array>();
+const cancelSeen = Promise.withResolvers<void>();
+let cancelReads = 0;
 
 function md5Etag(bytes: Uint8Array) {
 	return `"${createHash("md5").update(bytes).digest("hex")}"`;
@@ -150,11 +152,22 @@ beforeAll(() => {
 				objects.set(url.pathname, new Uint8Array(await request.arrayBuffer()));
 				if (url.pathname === "/cancel-running/manifest.json")
 					objects.set("/cancel-running/cancel", new Uint8Array([1]));
+				if (
+					url.pathname === "/cancel-finishing/manifest.json" &&
+					manifest(url.pathname)?.state === "ready"
+				) {
+					objects.set("/cancel-finishing/cancel", new Uint8Array([1]));
+					await cancelSeen.promise;
+				}
 				return new Response(null, {
 					headers: { ETag: '"stored"' },
 				});
 			}
 			const object = objects.get(url.pathname);
+			if (object && url.pathname === "/cancel-finishing/cancel") {
+				cancelReads++;
+				if (cancelReads === 5) cancelSeen.resolve();
+			}
 			return object
 				? new Response(object.slice(), { headers: { ETag: '"stored"' } })
 				: s3Error("NoSuchKey");
@@ -452,6 +465,26 @@ describe("cancelled prefetch", () => {
 		});
 		expect(objects.has("/cancel-running/output.mp4")).toBe(false);
 	});
+});
+
+test("a cancel during the final write does not replace a stored ready manifest", async () => {
+	startUpload("cancel-finishing");
+	const outcome = await runProgressivePrefetch(
+		{
+			videoId: "cancel-finishing",
+			userId: "user",
+			inputExtension: ".webm",
+			partUrls: partUrls("cancel-finishing"),
+			outputPresignedUrl: `${server.url}cancel-finishing/output.mp4`,
+			manifestPresignedUrl: `${server.url}cancel-finishing/manifest.json`,
+			cancelPresignedUrl: `${server.url}cancel-finishing/cancel`,
+		},
+		AbortSignal.timeout(4_000),
+		{ pollIntervalMs: 1, cancelCheckIntervalMs: 1 },
+	);
+	expect(cancelReads).toBeGreaterThan(0);
+	expect(outcome.outcome).toBe("ready");
+	expect(manifest("/cancel-finishing/manifest.json")?.state).toBe("ready");
 });
 
 describe("validateVideoInput on a stream", () => {
