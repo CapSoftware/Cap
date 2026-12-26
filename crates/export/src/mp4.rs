@@ -444,8 +444,13 @@ impl Mp4ExportSettings {
     ) -> Result<PathBuf, String> {
         let pipeline_start = std::time::Instant::now();
         let sample_timing = base.sample_timing.clone();
+        let sampled = sample_timing.is_some();
         let output_path = base.output_path.clone();
-        let input_sounds = InputSounds::for_segments(&base.project_config, &base.segments);
+        let input_sounds = if sampled {
+            None
+        } else {
+            InputSounds::for_segments(&base.project_config, &base.segments)
+        };
         let mut streaming_audio = base
             .streaming_audio
             .take()
@@ -488,8 +493,14 @@ impl Mp4ExportSettings {
             VideoInfo::from_raw(RawVideoFormat::Nv12, output_size.0, output_size.1, fps);
         video_info.time_base = ffmpeg::Rational::new(1, fps as i32);
 
-        let audio_segments = get_audio_segments(&base.segments).await;
-        let music = load_music_tracks_uncached(&base.project_config, &base.project_path);
+        let (audio_segments, music) = if sampled {
+            (Vec::new(), cap_editor::MusicTracks::new())
+        } else {
+            (
+                get_audio_segments(&base.segments).await,
+                load_music_tracks_uncached(&base.project_config, &base.project_path),
+            )
+        };
 
         let has_recording_audio = audio_segments
             .first()
@@ -497,7 +508,7 @@ impl Mp4ExportSettings {
             .is_some();
         // Sampled estimate passes measure video only; audio is added analytically, so encoding it here would double-count it.
         let has_audio = encode_audio_for_export(
-            sample_timing.is_some(),
+            sampled,
             has_recording_audio,
             !music.is_empty(),
             input_sounds.is_some(),
