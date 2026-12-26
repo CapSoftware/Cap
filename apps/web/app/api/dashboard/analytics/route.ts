@@ -4,7 +4,10 @@ import type { NextRequest } from "next/server";
 
 import { getOrganizationAccess } from "@/actions/organization/authorization";
 import { getOrgAnalyticsData } from "@/app/(org)/dashboard/analytics/data";
-import type { AnalyticsRange } from "@/app/(org)/dashboard/analytics/types";
+import {
+	type AnalyticsRange,
+	NON_REACTION_COMMENT_TYPES,
+} from "@/app/(org)/dashboard/analytics/types";
 import { canViewCapAnalytics } from "@/lib/cap-analytics-access";
 import { canViewSpaceAnalytics } from "@/lib/space-analytics-access";
 
@@ -52,7 +55,9 @@ export async function GET(request: NextRequest) {
 			return Response.json({ error: "Forbidden" }, { status: 403 });
 		}
 
-		const data = await getOrgAnalyticsData(orgId, range, spaceId, capId);
+		const data = await getOrgAnalyticsData(orgId, range, spaceId, capId, [
+			...NON_REACTION_COMMENT_TYPES,
+		]);
 		return Response.json({ data });
 	} catch (error) {
 		console.error("Failed to load analytics", error);

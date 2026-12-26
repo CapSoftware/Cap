@@ -24,6 +24,7 @@ type OrgId = VideoRow["orgId"];
 type VideoId = VideoRow["id"];
 type SpaceVideoRow = typeof spaceVideos.$inferSelect;
 type SpaceOrOrgId = SpaceVideoRow["spaceId"];
+type CommentType = (typeof comments.$inferSelect)["type"];
 
 type CountSeriesRow = { bucket: string; count: number };
 type ViewSeriesRow = { bucket: string; views: number };
@@ -182,6 +183,7 @@ export const getOrgAnalyticsData = async (
 	range: AnalyticsRange,
 	spaceId?: string,
 	capId?: string,
+	commentTypes: CommentType[] = ["text"],
 ): Promise<OrgAnalyticsResponse> => {
 	const typedOrgId = orgId as OrgId;
 
@@ -237,8 +239,15 @@ export const getOrgAnalyticsData = async (
 		await Promise.all([
 			Promise.all([
 				queryVideoSeries(typedOrgId, from, to, bucket, videoIds),
-				queryCommentsSeries(typedOrgId, from, to, "text", bucket, videoIds),
-				queryCommentsSeries(typedOrgId, from, to, "emoji", bucket, videoIds),
+				queryCommentsSeries(
+					typedOrgId,
+					from,
+					to,
+					commentTypes,
+					bucket,
+					videoIds,
+				),
+				queryCommentsSeries(typedOrgId, from, to, ["emoji"], bucket, videoIds),
 			]),
 			runPromise(
 				Effect.gen(function* () {
@@ -546,7 +555,7 @@ const queryCommentsSeries = async (
 	orgId: OrgId,
 	from: Date,
 	to: Date,
-	type: "text" | "emoji",
+	types: CommentType[],
 	bucket: "hour" | "day",
 	spaceVideoIds?: VideoId[],
 ): Promise<CountSeriesRow[]> => {
@@ -558,7 +567,7 @@ const queryCommentsSeries = async (
 
 	const conditions = [
 		eq(videos.orgId, orgId),
-		eq(comments.type, type),
+		inArray(comments.type, types),
 		between(comments.createdAt, from, to),
 	];
 

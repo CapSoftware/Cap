@@ -70,6 +70,7 @@ import { Effect, Layer, Option, Schema } from "effect";
 import { revalidatePath } from "next/cache";
 import { start } from "workflow/api";
 import { getOrgAnalyticsData } from "@/app/(org)/dashboard/analytics/data";
+import { NON_REACTION_COMMENT_TYPES } from "@/app/(org)/dashboard/analytics/types";
 import {
 	createAgentAccessGrant,
 	readAgentAccessGrant,
@@ -675,7 +676,7 @@ const getCapRows = Effect.fn("Agent.getCapRows")(function* (
 				commentCount: sql<number>`(
 					SELECT COUNT(*) FROM ${Db.comments}
 					WHERE ${Db.comments.videoId} = ${Db.videos.id}
-						AND ${Db.comments.type} = 'text'
+						AND ${Db.comments.type} <> 'emoji'
 				)`.mapWith(Number),
 				reactionCount: sql<number>`(
 					SELECT COUNT(*) FROM ${Db.comments}
@@ -978,7 +979,7 @@ const listCaps = Effect.fn("Agent.listCaps")(function* (
 				commentCount: sql<number>`(
 					SELECT COUNT(*) FROM ${Db.comments}
 					WHERE ${Db.comments.videoId} = ${Db.videos.id}
-						AND ${Db.comments.type} = 'text'
+						AND ${Db.comments.type} <> 'emoji'
 				)`.mapWith(Number),
 				reactionCount: sql<number>`(
 					SELECT COUNT(*) FROM ${Db.comments}
@@ -3526,6 +3527,7 @@ const AgentManagementHandlersLive = HttpApiBuilder.group(
 								dashboardRange[range],
 								spaceId ?? undefined,
 								capId ?? undefined,
+								[...NON_REACTION_COMMENT_TYPES],
 							),
 						);
 						return {

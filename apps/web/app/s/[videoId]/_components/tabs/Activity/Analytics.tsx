@@ -82,7 +82,7 @@ const Analytics = (props: {
 	}, [props.videoId]);
 
 	const totalComments = useMemo(
-		() => props.comments.filter((c) => c.type === "text").length,
+		() => props.comments.filter((c) => c.type !== "emoji").length,
 		[props.comments],
 	);
 
