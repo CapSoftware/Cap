@@ -413,7 +413,11 @@ mod platform {
                                     let Some(data) = datas.first_mut() else { return };
                                     let size = data.chunk().size() as usize;
                                     if let Some(bytes) = data.data() {
-                                        deliver_audio(&bytes[..size.min(bytes.len())], pending, &mut sink);
+                                        deliver_audio(
+                                            &bytes[..size.min(bytes.len())],
+                                            pending,
+                                            &mut sink,
+                                        );
                                     }
                                 })
                                 .register()
