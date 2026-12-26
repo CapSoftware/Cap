@@ -1756,6 +1756,7 @@ tray_start_title = { text = "Start Cap recording", context = "Linux tray item ti
 tray_stop_entry = { text = "Stop recording", context = "The one entry of the Linux tray item menu once the recording has started." }
 tray_stop_hint = "Activate the Cap record tray icon to start. It turns into a stop icon while recording. Activate it again to stop."
 tray_stop_title = { text = "Stop Cap recording", context = "Linux tray item title once the recording has started." }
+window_closed = "The window you were recording closed. Everything recorded up to then was saved."
 window_unavailable = "The selected window is no longer available. Select it again."
 
 [dialog.clipboard]

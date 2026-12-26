@@ -1754,6 +1754,7 @@ tray_start_title = "Iniciar grabación de Cap"
 tray_stop_entry = "Detener grabación"
 tray_stop_hint = "Activa el icono de grabar de Cap en la bandeja para empezar. Mientras grabas se convierte en un icono de detener. Vuelve a activarlo para detener."
 tray_stop_title = "Detener grabación de Cap"
+window_closed = "La ventana que estabas grabando se cerró. Todo lo grabado hasta ese momento se guardó."
 window_unavailable = "La ventana seleccionada ya no está disponible. Vuelve a seleccionarla."
 
 [dialog.clipboard]

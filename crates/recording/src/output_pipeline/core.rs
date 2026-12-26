@@ -2664,6 +2664,7 @@ pub struct SetupCtx {
     stop_signal: PipelineStopSignal,
     digital_silence_ms: Arc<AtomicU64>,
     capture_exit: Arc<CaptureExit>,
+    paused: Arc<AtomicBool>,
 }
 
 impl SetupCtx {
@@ -2684,7 +2685,12 @@ impl SetupCtx {
             stop_signal,
             digital_silence_ms: Arc::new(AtomicU64::new(0)),
             capture_exit: Arc::default(),
+            paused: Arc::default(),
         }
+    }
+
+    pub fn paused(&self) -> Arc<AtomicBool> {
+        self.paused.clone()
     }
 
     pub fn digital_silence_ms(&self) -> Arc<AtomicU64> {
@@ -3366,6 +3372,7 @@ impl<TVideo: VideoSource> OutputPipelineBuilder<HasVideo<TVideo>> {
             build_ctx.stop_token.clone(),
             build_ctx.stop_signal.clone(),
         );
+        setup_ctx.paused = build_ctx.pause_flag.clone();
 
         let (video_source, video_rx) =
             setup_video_source::<TVideo>(video.config, &mut setup_ctx).await?;
@@ -3500,6 +3507,7 @@ impl OutputPipelineBuilder<NoVideo> {
         if self.instant_audio_stop {
             setup_ctx.instant_content = path.parent().map(Path::to_owned);
         }
+        setup_ctx.paused = build_ctx.pause_flag.clone();
 
         let (first_tx, first_rx) = oneshot::channel();
         let (first_rx, first_seen) = observe_first_timestamp(first_rx);

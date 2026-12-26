@@ -106,6 +106,14 @@ pub enum CursorCaptureMode {
     Hidden,
 }
 
+#[cfg(target_os = "macos")]
+pub fn region_window_target(
+    target: &ScreenCaptureTarget,
+    captured_window: Option<&scap_targets::WindowId>,
+) -> Option<scap_targets::WindowId> {
+    target.window().filter(|_| captured_window.is_none())
+}
+
 #[derive(Clone)]
 pub struct RecordingBaseInputs {
     pub capture_target: ScreenCaptureTarget,

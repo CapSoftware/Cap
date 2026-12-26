@@ -1754,6 +1754,7 @@ tray_start_title = "开始 Cap 录制"
 tray_stop_entry = "停止录制"
 tray_stop_hint = "点击托盘中的 Cap 录制图标即可开始。录制时它会变成停止图标。再次点击即可停止。"
 tray_stop_title = "停止 Cap 录制"
+window_closed = "你正在录制的窗口已关闭。此前录制的内容已全部保存。"
 window_unavailable = "所选窗口已不可用。请重新选择。"
 
 [dialog.clipboard]
