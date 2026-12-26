@@ -12,6 +12,7 @@ import {
 } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { bringThreadToTop } from "@/app/s/[videoId]/_components/comment-threads";
 import { PlaybackProvider } from "@/app/s/[videoId]/_components/playback/PlaybackContext";
 import { Comments } from "@/app/s/[videoId]/_components/tabs/Activity/Comments";
 import type { CommentType } from "@/app/s/[videoId]/Share";
@@ -290,22 +291,18 @@ describe("share comments rendering", () => {
 		);
 	});
 
-	it("preserves direct and legacy nested replies, order, emoji and multiline content", async () => {
+	it("shows replies of any depth under their top comment, and keeps order, emoji and multiline content", async () => {
 		comments = discussion(3);
 		comments.unshift(comment("orphan", "missing"));
-		comments.push(comment("too-deep", "nested-0"));
+		comments.push(comment("deeper", "nested-0"), comment("deepest", "deeper"));
 		await render();
-		const expected = comments
-			.filter((entry) => !entry.parentCommentId)
-			.flatMap((entry) => [
-				entry,
-				...comments.filter(
-					(reply) =>
-						reply.parentCommentId === entry.id ||
-						comments.find((parent) => parent.id === reply.parentCommentId)
-							?.parentCommentId === entry.id,
-				),
-			]);
+		const expected = [
+			["root-0", "reply-0", "nested-0", "deeper", "deepest"],
+			["root-1", "reply-1", "nested-1"],
+			["root-2", "reply-2", "nested-2"],
+		]
+			.flat()
+			.map((id) => comments.find((entry) => entry.id === id) as CommentType);
 		expect(contents()).toEqual(
 			expected.map((entry) => ({
 				id: `comment-${entry.id}`,
@@ -315,6 +312,39 @@ describe("share comments rendering", () => {
 		expect(row("root-1").querySelector("p.mt-2")?.className).toContain(
 			"whitespace-pre-wrap",
 		);
+	});
+
+	it("puts the whole thread first when a link points at a deep reply", () => {
+		const linked = [...discussion(2), comment("deep", "nested-1")];
+		const top = comment("root-0").id;
+		const ordered = bringThreadToTop(linked, [comment("deep").id, top]);
+		expect(ordered.map(({ id }) => id)).toEqual([
+			"root-1",
+			"root-0",
+			"reply-0",
+			"nested-0",
+			"reply-1",
+			"nested-1",
+			"deep",
+		]);
+		expect(bringThreadToTop(ordered, [comment("deleted").id, top])[0]?.id).toBe(
+			"root-0",
+		);
+		expect(bringThreadToTop(linked, [])).toEqual(linked);
+	});
+
+	it("still renders when stored replies point at each other", async () => {
+		comments = [
+			...discussion(1),
+			comment("loop-a", "loop-b"),
+			comment("loop-b", "loop-a"),
+		];
+		await render();
+		expect(contents().map(({ id }) => id)).toEqual([
+			"comment-root-0",
+			"comment-reply-0",
+			"comment-nested-0",
+		]);
 	});
 
 	it("uses the current reply target and callbacks when submitting or cancelling", async () => {
