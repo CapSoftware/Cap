@@ -11702,6 +11702,11 @@ async fn produce_transition_texture(
             outgoing.render_display,
         )
         .await?;
+    if outgoing.uniforms.output_size != incoming.uniforms.output_size
+        && let Some(overlays) = &mut layers.overlays
+    {
+        overlays.images.cover_target();
+    }
     let outgoing_parts = if layered {
         layers.transition_side_parts(&outgoing.uniforms)
     } else {
