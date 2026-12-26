@@ -11,6 +11,7 @@ export type CurrentUser = {
 	imageUrl: ImageUpload.ImageUrl | null;
 	defaultOrgId: Organisation.OrganisationId | null;
 	isPro: boolean;
+	signupTrackingPending: boolean;
 };
 
 const AuthContext = createContext<

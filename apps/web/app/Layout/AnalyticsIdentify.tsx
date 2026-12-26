@@ -29,9 +29,11 @@ function Inner() {
 		});
 
 		(async () => {
-			const { shouldTrack } = await checkAndMarkUserSignedUpTracked();
-			if (shouldTrack) {
-				trackEvent("user_signed_up");
+			if (user.signupTrackingPending) {
+				const { shouldTrack } = await checkAndMarkUserSignedUpTracked();
+				if (shouldTrack) {
+					trackEvent("user_signed_up");
+				}
 			}
 			trackEvent("user_signed_in");
 		})();

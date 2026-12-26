@@ -6,21 +6,8 @@ import { AD_CLICK_COOKIE, parseAdClickCookie } from "@cap/database/referrals";
 import { users } from "@cap/database/schema";
 import { sql } from "drizzle-orm";
 import { cookies } from "next/headers";
+import { isSignupTrackingPending } from "@/lib/signup-tracking";
 import { userPreferencesObject } from "@/lib/user-preferences-sql";
-
-const SIGNUP_TRACKING_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
-
-type UserPreferences = {
-	notifications?: {
-		pauseComments: boolean;
-		pauseReplies: boolean;
-		pauseViews: boolean;
-		pauseReactions: boolean;
-	};
-	trackedEvents?: {
-		user_signed_up?: boolean;
-	};
-} | null;
 
 const getAffectedRows = (result: unknown) => {
 	if (Array.isArray(result)) {
@@ -30,19 +17,6 @@ const getAffectedRows = (result: unknown) => {
 	}
 
 	return (result as { affectedRows?: number } | undefined)?.affectedRows ?? 0;
-};
-
-const getCreatedAtTime = (value: unknown) => {
-	if (value instanceof Date) {
-		return value.getTime();
-	}
-
-	if (typeof value === "string" || typeof value === "number") {
-		const parsed = new Date(value).getTime();
-		return Number.isNaN(parsed) ? null : parsed;
-	}
-
-	return null;
 };
 
 const readAdClick = async () => {
@@ -62,19 +36,7 @@ export async function checkAndMarkUserSignedUpTracked(): Promise<{
 	}
 
 	try {
-		const prefs = currentUser.preferences as UserPreferences;
-		const alreadyTracked = Boolean(prefs?.trackedEvents?.user_signed_up);
-
-		if (alreadyTracked) {
-			return { shouldTrack: false };
-		}
-
-		const createdAtTime = getCreatedAtTime(currentUser.created_at);
-
-		if (
-			createdAtTime === null ||
-			Date.now() - createdAtTime > SIGNUP_TRACKING_WINDOW_MS
-		) {
+		if (!isSignupTrackingPending(currentUser)) {
 			return { shouldTrack: false };
 		}
 
