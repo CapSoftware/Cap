@@ -59,7 +59,7 @@ pub const CONTEXT_LEAD_SECS: i64 = 10 * 60;
 pub const MENU_BAR_LEAD_SECS: i64 = 5 * 60;
 
 pub fn uses_twelve_hour_clock() -> bool {
-    crate::i18n::current() == crate::i18n::Locale::En
+    crate::meetings_ui::documents::format::uses_12_hour(crate::i18n::current())
 }
 
 pub fn clock(at: DateTime<Utc>) -> String {
