@@ -32,6 +32,7 @@ class Recorder {
 	state = "inactive";
 	ondataavailable: ((event: BlobEvent) => void) | null = null;
 	onstop: (() => void) | null = null;
+	onerror: ((event: Event) => void) | null = null;
 	constructor() {
 		Recorder.instances.push(this);
 	}
@@ -173,6 +174,115 @@ const processVideo = () => {
 	) as HTMLVideoElement;
 };
 
+function nextFailure() {
+	const failure = Promise.withResolvers<Record<string, unknown>>();
+	vi.mocked(trackEvent).mockImplementation((event, data) => {
+		if (event === "speed_controller_action_failed") failure.resolve(data ?? {});
+	});
+	return failure.promise;
+}
+
+it("reports the missing type before creating a recorder", async () => {
+	const failure = nextFailure();
+	vi.spyOn(Recorder, "isTypeSupported").mockReturnValue(false);
+	await selectAndProcess();
+	processingVideo.dispatchEvent(new Event("canplay"));
+	expect(await failure).toMatchObject({
+		stage: "no_type",
+		recorderType: "",
+		chunkCount: 0,
+		hasAudio: false,
+		progressPercent: 0,
+	});
+	expect(Recorder.instances).toHaveLength(0);
+});
+
+it("counts only nonempty chunks at the time of a recorder error", async () => {
+	const failure = nextFailure();
+	vi.mocked(HTMLMediaElement.prototype.play).mockResolvedValue();
+	await startProcessing();
+	const recorder = Recorder.instances[0];
+	if (!recorder) throw new Error("Recorder missing");
+	processingVideo.currentTime = 2;
+	recorder.emit("one");
+	recorder.emit("");
+	recorder.emit("two");
+	recorder.onerror?.(
+		new ErrorEvent("error", {
+			error: new DOMException("clip.mp4 at blob:private", "EncodingError"),
+		}),
+	);
+	recorder.emit("late");
+	recorder.onstop?.();
+	const event = await failure;
+	expect(event).toMatchObject({
+		stage: "record",
+		recorderErrorName: "EncodingError",
+		recorderType: "video/webm",
+		chunkCount: 2,
+		hasAudio: false,
+		videoWidth: 320,
+		videoHeight: 180,
+		progressPercent: 66,
+	});
+	expect(JSON.stringify(event)).not.toContain("clip.mp4");
+	expect(JSON.stringify(event)).not.toContain("blob:");
+	expect(exportsMade).toHaveLength(0);
+	expect(stopTrack).toHaveBeenCalledOnce();
+});
+
+it.each(["ended", "flush", "stop"])(
+	"identifies a late recorder error at %s without exposing its text",
+	async (stage) => {
+		const failure = nextFailure();
+		vi.mocked(HTMLMediaElement.prototype.play).mockResolvedValue();
+		if (stage === "flush")
+			vi.spyOn(Recorder.prototype, "requestData").mockImplementationOnce(
+				() => {},
+			);
+		if (stage === "stop")
+			vi.spyOn(Recorder.prototype, "stop").mockImplementationOnce(() => {});
+		await startProcessing();
+		Object.defineProperty(processingVideo, "ended", { value: true });
+		processingVideo.currentTime = 3;
+		endPlayback(stage === "ended" ? 0 : 500);
+		Recorder.instances[0]?.onerror?.(
+			new ErrorEvent("error", {
+				error: new DOMException("private", "clip.mp4"),
+			}),
+		);
+		const event = await failure;
+		expect(event).toMatchObject({
+			stage,
+			recorderErrorName: "unknown",
+			chunkCount: stage === "stop" ? 1 : 0,
+			progressPercent: 100,
+		});
+		expect(JSON.stringify(event)).not.toContain("clip.mp4");
+		expect(exportsMade).toHaveLength(0);
+	},
+);
+
+it("reports a normal stop with no nonempty chunks", async () => {
+	const failure = nextFailure();
+	vi.mocked(HTMLMediaElement.prototype.play).mockResolvedValue();
+	vi.spyOn(Recorder.prototype, "requestData").mockImplementationOnce(function (
+		this: Recorder,
+	) {
+		this.emit("");
+	});
+	vi.spyOn(Recorder.prototype, "stop").mockImplementationOnce(emptyTail);
+	await startProcessing();
+	processingVideo.currentTime = 3;
+	endPlayback();
+	expect(await failure).toMatchObject({
+		stage: "no_chunks",
+		chunkCount: 0,
+		progressPercent: 100,
+	});
+	expect(exportsMade).toHaveLength(0);
+});
+
 it("discards a recording when playback fails and allows a retry", async () => {
 	await startProcessing();
 	await vi.waitFor(() =>
@@ -195,29 +305,40 @@ it("discards a recording when playback fails and allows a retry", async () => {
 	);
 });
 
-it.each(["loading", "recording"])(
-	"reports a bounded media error while %s without changing the message",
-	async (phase) => {
+it.each([
+	[
+		"loading",
+		4,
+		"This browser can't open this video's format. Try the latest Chrome or Edge on a computer.",
+	],
+	[
+		"recording",
+		3,
+		"This browser couldn't read all of this video. Try the latest Chrome or Edge on a computer.",
+	],
+	["loading", 2, "Error loading video"],
+	["recording", 1, "Error loading video"],
+] as const)(
+	"shows a message while %s for media error %i and keeps the failed event stable",
+	async (phase, code, expected) => {
 		vi.mocked(HTMLMediaElement.prototype.play).mockResolvedValue();
 		if (phase === "recording") await startProcessing();
 		else await selectAndProcess();
 		vi.mocked(trackEvent).mockClear();
 		const message = "decoder ".repeat(20);
 		Object.defineProperty(processingVideo, "error", {
-			value: { code: 3, message },
+			value: { code, message },
 		});
 		processingVideo.dispatchEvent(new Event("error"));
 		await vi.waitFor(() =>
-			expect(container.textContent).toContain(
-				"Processing failed: Error loading video",
-			),
+			expect(container.textContent).toContain(`Processing failed: ${expected}`),
 		);
 		expect(container.textContent).not.toContain("decoder");
 		expect(trackEvent).toHaveBeenCalledWith(
 			"speed_controller_action_failed",
 			expect.objectContaining({
 				error: "Error loading video",
-				mediaErrorCode: 3,
+				mediaErrorCode: code,
 				mediaErrorMessage: message.slice(0, 120),
 			}),
 		);
@@ -394,7 +515,12 @@ it.each(["empty", "timeout"] as const)(
 );
 
 it("fails normally after a second empty final piece", async () => {
+	const failure = nextFailure();
 	await startRetry();
+	expect(trackEvent).not.toHaveBeenCalledWith(
+		"speed_controller_action_failed",
+		expect.anything(),
+	);
 	vi.mocked(Recorder.prototype.requestData).mockImplementationOnce(function (
 		this: Recorder,
 	) {
@@ -405,6 +531,7 @@ it("fails normally after a second empty final piece", async () => {
 	await vi.waitFor(() =>
 		expect(container.textContent).toContain("couldn't record the video"),
 	);
+	expect(await failure).toMatchObject({ stage: "empty_tail", chunkCount: 0 });
 	expect(Recorder.instances).toHaveLength(2);
 	expect(stopTrack).toHaveBeenCalledTimes(2);
 	expect(exportsMade).toHaveLength(0);
