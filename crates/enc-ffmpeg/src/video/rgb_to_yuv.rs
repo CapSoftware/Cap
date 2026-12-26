@@ -288,6 +288,30 @@ fn covers(stride: usize, row_bytes: usize, height: usize, len: usize) -> bool {
         .is_some_and(|need| need <= len)
 }
 
+pub(crate) fn supports(
+    src_format: Pixel,
+    src_width: u32,
+    src_height: u32,
+    dst_format: Pixel,
+    dst_width: u32,
+    dst_height: u32,
+) -> bool {
+    let same = src_width == dst_width && src_height == dst_height;
+    let exact_2x = dst_width > 0
+        && dst_height > 0
+        && src_width == dst_width.saturating_mul(2)
+        && src_height == dst_height.saturating_mul(2);
+    (same || exact_2x)
+        && matches!(
+            src_format,
+            Pixel::BGRA | Pixel::BGRZ | Pixel::RGBA | Pixel::RGBZ
+        )
+        && matches!(dst_format, Pixel::YUV420P | Pixel::NV12)
+        && dst_width.is_multiple_of(2)
+        && dst_height.is_multiple_of(2)
+        && avx2_runtime()
+}
+
 pub(crate) fn try_convert(src: &frame::Video, dst: &mut frame::Video) -> bool {
     let src_w_px = src.width();
     let src_h_px = src.height();
