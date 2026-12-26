@@ -9,7 +9,9 @@ import type { NextRequest } from "next/server";
 import { getHeaders } from "@/utils/helpers";
 
 export async function DELETE(request: NextRequest) {
-	const user = isCrossSiteCookieWrite(request) ? null : await getCurrentUser();
+	const user = isCrossSiteCookieWrite(request)
+		? null
+		: await getCurrentUser("viewer");
 	const { searchParams } = request.nextUrl;
 	const commentId = Option.fromNullable(searchParams.get("commentId")).pipe(
 		Option.map(Comment.CommentId.make),

@@ -19,9 +19,10 @@ export default async function SignupPage(props: {
 		error?: string | string[];
 	}>;
 }) {
-	const [searchParams, session] = await Promise.all([
+	const [searchParams, session, viewer] = await Promise.all([
 		props.searchParams,
 		getCurrentUser(),
+		getCurrentUser("viewer"),
 	]);
 	const [organizationId, connectionId, mobileProvider, sso, error] = [
 		searchParams.organizationId,
@@ -44,6 +45,7 @@ export default async function SignupPage(props: {
 	if (session && !isSsoEntry) {
 		redirect(getSafeNextPath(searchParams.next, serverEnv().WEB_URL));
 	}
+	if (viewer && !session && !isSsoEntry) redirect("/login");
 	return (
 		<div className="flex relative justify-center items-center w-full h-screen bg-gray-2">
 			<div className="flex absolute top-10 left-10 gap-2 justify-center items-center transition-opacity hover:opacity-75">

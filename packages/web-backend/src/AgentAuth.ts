@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { authApiKeyRowFor } from "@cap/database/auth/api-keys";
-import { isBlockedAccountEmail } from "@cap/database/auth/domain-utils";
+import { isAccountAccessRefused } from "@cap/database/auth/creator-access";
 import * as Db from "@cap/database/schema";
 import { Agent } from "@cap/web-domain";
 import { HttpServerRequest } from "@effect/platform";
@@ -149,7 +149,7 @@ export const AgentHttpAuthMiddlewareLive = Layer.effect(
 							.where(eq(Db.agentApiKeys.tokenHash, hashToken(token)))
 							.limit(1),
 					);
-					if (!row || isBlockedAccountEmail(row.email))
+					if (!row || isAccountAccessRefused(row.email))
 						return yield* authRequired();
 					if (row.revokedAt || row.expiresAt.getTime() <= Date.now()) {
 						return yield* tokenExpired();
@@ -205,7 +205,7 @@ export const AgentHttpAuthMiddlewareLive = Layer.effect(
 						.where(authApiKeyRowFor(token))
 						.limit(1),
 				);
-				if (!row || isBlockedAccountEmail(row.email))
+				if (!row || isAccountAccessRefused(row.email))
 					return yield* authRequired();
 				if (!isLegacyAgentKeySource(row.source)) return yield* authRequired();
 

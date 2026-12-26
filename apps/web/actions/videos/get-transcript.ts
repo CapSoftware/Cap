@@ -14,7 +14,7 @@ import { decodeStorageVideo } from "@/lib/video-storage";
 export async function getTranscript(
 	videoId: Video.VideoId,
 ): Promise<{ success: boolean; content?: string; message: string }> {
-	const user = await getCurrentUser();
+	const user = await getCurrentUser("viewer");
 
 	if (!videoId) {
 		return {

@@ -6,6 +6,7 @@ import { redirect } from "next/navigation";
 import { FontAwesomeIcon } from "@/components/FontAwesomeIcon";
 import { getSafeNextPath } from "../safe-next";
 import { LoginForm } from "./form";
+import { ViewerAccountNotice } from "./ViewerAccountNotice";
 
 export const dynamic = "force-dynamic";
 
@@ -19,9 +20,10 @@ export default async function LoginPage(props: {
 		error?: string | string[];
 	}>;
 }) {
-	const [searchParams, session] = await Promise.all([
+	const [searchParams, session, viewer] = await Promise.all([
 		props.searchParams,
 		getCurrentUser(),
+		getCurrentUser("viewer"),
 	]);
 	const [organizationId, connectionId, mobileProvider, sso, error] = [
 		searchParams.organizationId,
@@ -46,6 +48,12 @@ export default async function LoginPage(props: {
 		redirect(getSafeNextPath(searchParams.next, serverEnv().WEB_URL));
 	}
 
+	const viewerOnly = viewer && !session && !isSsoEntry ? viewer : null;
+	if (viewerOnly) {
+		const next = getSafeNextPath(searchParams.next, serverEnv().WEB_URL);
+		if (/^\/[sc]\//.test(next)) redirect(next);
+	}
+
 	return (
 		<div className="flex relative justify-center items-center w-full h-screen bg-gray-2">
 			<div className="flex absolute top-10 left-10 gap-2 justify-center items-center transition-opacity hover:opacity-75">
@@ -57,7 +65,11 @@ export default async function LoginPage(props: {
 					Home
 				</Link>
 			</div>
-			<LoginForm />
+			{viewerOnly ? (
+				<ViewerAccountNotice name={viewerOnly.name} />
+			) : (
+				<LoginForm />
+			)}
 		</div>
 	);
 }

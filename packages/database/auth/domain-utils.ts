@@ -76,10 +76,15 @@ export function isEmailBlockedFromSignup(
 	blockedConfig?: string,
 ): boolean {
 	if (!blockedConfig || blockedConfig.trim() === "") return false;
+	return emailMatchesList(email, blockedConfig);
+}
+
+/** Entries are domains or full addresses, comma-separated. */
+export function emailMatchesList(email: string, list: string): boolean {
 	const normalized = normalizeEmailAddress(email);
 	const emailDomain = extractDomainFromEmail(normalized);
 	if (!emailDomain) return false;
-	for (const raw of blockedConfig.split(",")) {
+	for (const raw of list.split(",")) {
 		const entry = raw.trim().toLowerCase();
 		if (!entry) continue;
 		if (entry.includes("@")) {

@@ -2,7 +2,7 @@ import "server-only";
 
 import { randomBytes } from "node:crypto";
 import { db } from "@cap/database";
-import { isBlockedAccountEmail } from "@cap/database/auth/domain-utils";
+import { isAccountAccessRefused } from "@cap/database/auth/creator-access";
 import { nanoId } from "@cap/database/helpers";
 import {
 	mcpOAuthClients,
@@ -239,7 +239,7 @@ const lockAccount = async (
 		.where(eq(users.id, userId))
 		.limit(1)
 		.for("update");
-	if (!account || isBlockedAccountEmail(account.email)) return null;
+	if (!account || isAccountAccessRefused(account.email)) return null;
 	return account;
 };
 
@@ -445,7 +445,7 @@ export const authenticateMcpBearer = async (authorization: string | null) => {
 		row.revokedAt ||
 		row.accessExpiresAt.getTime() <= Date.now() ||
 		row.resource !== mcpResource() ||
-		isBlockedAccountEmail(row.email)
+		isAccountAccessRefused(row.email)
 	)
 		return null;
 	return {
