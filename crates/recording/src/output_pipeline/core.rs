@@ -2307,6 +2307,15 @@ struct SharedWallClockPauseInner {
 pub struct SharedWallClockPause {
     flag: Arc<AtomicBool>,
     inner: Arc<std::sync::Mutex<SharedWallClockPauseInner>>,
+    /// Lock-free mirror of `inner.total_pause_duration` (nanoseconds),
+    /// updated under the inner lock at every resume. Lets the per-frame
+    /// readers skip the mutex on recordings that have never been paused —
+    /// the overwhelmingly common case (#109).
+    total_pause_nanos: Arc<AtomicU64>,
+    /// Set once any pause has ever started. While false (and the flag is
+    /// false) the locked state is provably the empty state, so readers can
+    /// answer without locking.
+    ever_paused: Arc<AtomicBool>,
 }
 
 impl SharedWallClockPause {
@@ -2318,7 +2327,18 @@ impl SharedWallClockPause {
                 pause_started_at: None,
                 total_pause_duration: Duration::ZERO,
             })),
+            total_pause_nanos: Arc::new(AtomicU64::new(0)),
+            ever_paused: Arc::new(AtomicBool::new(false)),
         }
+    }
+
+    /// Publishes the locked total to the lock-free mirror. Called with the
+    /// inner lock held, after `inner.total_pause_duration` changes.
+    fn publish_total_pause(&self, total: Duration) {
+        self.total_pause_nanos.store(
+            total.as_nanos().min(u128::from(u64::MAX)) as u64,
+            Ordering::Release,
+        );
     }
 
     fn set_paused_at(&self, paused: bool, instant: Instant) {
@@ -2341,10 +2361,12 @@ impl SharedWallClockPause {
         // exactly the pause mixed audio removes.
         if paused {
             inner.pause_started_at.get_or_insert(instant);
+            self.ever_paused.store(true, Ordering::Release);
         } else if let Some(started) = inner.pause_started_at.take() {
             inner.total_pause_duration = inner
                 .total_pause_duration
                 .saturating_add(instant.saturating_duration_since(started));
+            self.publish_total_pause(inner.total_pause_duration);
         }
         self.flag.store(paused, Ordering::Release);
     }
@@ -2367,6 +2389,11 @@ impl SharedWallClockPause {
     }
 
     fn captured_pause_duration(&self, instant: Instant) -> Duration {
+        // Lock-free fast path (see `check_with_resume`): with no pause ever
+        // recorded the sum over an empty list is exactly ZERO.
+        if !self.ever_paused.load(Ordering::Acquire) {
+            return Duration::ZERO;
+        }
         let inner = self.inner.lock().unwrap_or_else(|error| error.into_inner());
         inner
             .capture_pauses
@@ -2433,6 +2460,17 @@ impl SharedWallClockPause {
     }
 
     fn check_with_resume(&self) -> (bool, Duration, Option<Instant>) {
+        // Fast path: never paused and not currently paused — the locked
+        // state is provably empty, so the answer is (false, ZERO, None)
+        // without taking the mutex every frame (#109). `ever_paused` is
+        // only set under the lock, before `flag` in `set_paused_at`, and
+        // `flag` is loaded Acquire: observing flag=false after
+        // ever_paused=false means no pause start can be in flight that
+        // this read must respect (any later pause will set both before
+        // its flag store becomes visible to a subsequent read).
+        if !self.flag.load(Ordering::Acquire) && !self.ever_paused.load(Ordering::Acquire) {
+            return (false, Duration::ZERO, None);
+        }
         let mut inner = match self.inner.lock() {
             Ok(guard) => guard,
             Err(poisoned) => poisoned.into_inner(),
@@ -2444,10 +2482,12 @@ impl SharedWallClockPause {
         if is_paused {
             if inner.pause_started_at.is_none() {
                 inner.pause_started_at = Some(std::time::Instant::now());
+                self.ever_paused.store(true, Ordering::Release);
             }
         } else if let Some(started) = inner.pause_started_at.take() {
             let delta = started.elapsed();
             inner.total_pause_duration = inner.total_pause_duration.saturating_add(delta);
+            self.publish_total_pause(inner.total_pause_duration);
             debug!(
                 pause_delta_ms = delta.as_millis(),
                 total_pause_ms = inner.total_pause_duration.as_millis(),
@@ -2463,6 +2503,15 @@ impl SharedWallClockPause {
     }
 
     pub fn total_pause_duration(&self) -> Duration {
+        // Lock-free mirror read (see `check_with_resume`): exact whenever
+        // no pause is currently accruing unflushed — i.e. whenever the
+        // flag is false, which is every frame of a never-paused recording
+        // and every non-paused frame otherwise. While paused, the
+        // in-progress pause is in neither total (locked or mirrored),
+        // matching the previous locked read exactly, so fall through.
+        if !self.flag.load(Ordering::Acquire) {
+            return Duration::from_nanos(self.total_pause_nanos.load(Ordering::Acquire));
+        }
         match self.inner.lock() {
             Ok(guard) => guard.total_pause_duration,
             Err(poisoned) => poisoned.into_inner().total_pause_duration,
@@ -8079,6 +8128,39 @@ mod tests {
             pause.set_paused_at(true, start + Duration::from_secs(1));
             assert!(pause.check().0);
             pause.set_paused_at(false, start + Duration::from_millis(1_200));
+            assert_eq!(pause.check(), (false, Duration::from_millis(500)));
+        }
+
+        #[test]
+        fn lock_free_reads_match_locked_semantics() {
+            // Never-paused: every reader answers the empty state.
+            let fresh = SharedWallClockPause::new(Arc::new(AtomicBool::new(false)));
+            let now = Instant::now();
+            assert_eq!(fresh.check(), (false, Duration::ZERO));
+            assert_eq!(fresh.total_pause_duration(), Duration::ZERO);
+            assert_eq!(fresh.captured_pause_duration(now), Duration::ZERO);
+
+            // Paused: in-progress pause is in neither total (unchanged).
+            let flag = Arc::new(AtomicBool::new(false));
+            let pause = SharedWallClockPause::new(flag);
+            let start = Instant::now();
+            pause.set_paused_at(true, start);
+            assert_eq!(pause.check(), (true, Duration::ZERO));
+            assert_eq!(pause.total_pause_duration(), Duration::ZERO);
+            pause.set_paused_at(false, start + Duration::from_millis(300));
+
+            // Resumed: mirror and locked reads agree, and a second
+            // pause/resume cycle accumulates identically.
+            assert_eq!(pause.total_pause_duration(), Duration::from_millis(300));
+            assert_eq!(pause.check(), (false, Duration::from_millis(300)));
+            assert_eq!(
+                pause.captured_pause_duration(start + Duration::from_secs(1)),
+                Duration::from_millis(300)
+            );
+            pause.set_paused_at(true, start + Duration::from_secs(1));
+            assert_eq!(pause.check(), (true, Duration::from_millis(300)));
+            pause.set_paused_at(false, start + Duration::from_millis(1_200));
+            assert_eq!(pause.total_pause_duration(), Duration::from_millis(500));
             assert_eq!(pause.check(), (false, Duration::from_millis(500)));
         }
 
