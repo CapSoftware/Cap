@@ -406,6 +406,118 @@ fn timed(id: &str, source: Source, start: u64, text: &str, word_ms: u64) -> Utte
 }
 
 #[test]
+fn moving_or_removing_a_call_can_reveal_an_earlier_echo() {
+    let config = EchoConfig {
+        max_words: 4,
+        ..Default::default()
+    };
+    let mut transcript = Transcript::new();
+    transcript.upsert(timed(
+        "noise",
+        Source::System,
+        8_500,
+        "A few extra words to fill the window",
+        100,
+    ));
+    for (id, source) in [("call", Source::System), ("mic", Source::Mic)] {
+        transcript.upsert(timed(id, source, 10_000, "Can you hear me?", 100));
+    }
+    assert!(transcript.suppress_echo(&config).is_empty());
+    let mut moved = transcript.clone();
+    moved.upsert(timed("noise", Source::System, 90_000, "Moved", 100));
+    transcript.remove(&["noise"]);
+    assert_eq!(moved.suppress_echo(&config), ["mic"]);
+    assert_eq!(transcript.suppress_echo(&config), ["mic"]);
+}
+
+#[test]
+fn short_echo_uses_word_times_even_outside_the_line() {
+    let mut transcript = Transcript::new();
+    let config = EchoConfig {
+        short_echoes: true,
+        slack_ms: 0,
+        ..Default::default()
+    };
+    let mut call = timed("call", Source::System, 20_000, "Absolutely", 100);
+    call.start_ms = 10_000;
+    call.end_ms = 10_100;
+    transcript.upsert(call);
+    assert!(transcript.suppress_echo(&config).is_empty());
+    let mut mic = timed("mic", Source::Mic, 20_300, "Absolutely", 100);
+    mic.start_ms = 40_000;
+    mic.end_ms = 40_100;
+    transcript.upsert(mic);
+    assert_eq!(transcript.suppress_echo(&config), ["mic"]);
+}
+
+#[test]
+fn extending_a_heard_device_span_reconsiders_earlier_short_lines() {
+    let mut transcript = Transcript::new();
+    for (call, mic, start) in [("s1", "m1", 1_000), ("s2", "m2", 20_000)] {
+        transcript.upsert(timed(call, Source::System, start, "Good.", 200));
+        transcript.upsert(timed(mic, Source::Mic, start + 50, "Good.", 200));
+    }
+    let config = EchoConfig::default();
+    assert!(transcript.suppress_echo(&config).is_empty());
+    let report = transcript.suppress_echo_in(&config, &[(0, 20_050)]);
+    assert_eq!(report.removed, ["m1"]);
+    assert!(transcript.get("m2").is_some());
+    let report = transcript.suppress_echo_in(&config, &[(0, 20_051)]);
+    assert_eq!(report.removed, ["m2"]);
+}
+
+#[test]
+fn live_echo_reports_and_edits_match_a_full_scan_after_each_change() {
+    use crate::test_rng::Rng;
+
+    let mut rng = Rng::new(893);
+    let mut live = Transcript::new();
+    let mut config = EchoConfig::default();
+    let mut spans = Vec::new();
+    let phrases = [
+        "Can everyone see the slides?",
+        "Can everyone see the slides? Yes.",
+        "Please send the latest version.",
+        "Yes.",
+    ];
+    for step in 0..500 {
+        let slot = rng.below(60);
+        let source = *rng.pick(&[Source::System, Source::Mic]);
+        let id = format!("{source:?}-{slot}");
+        match rng.below(20) {
+            0 => {
+                live.remove(&[id]);
+            }
+            1 => {
+                live.retract_partials(source);
+            }
+            2 => config.slack_ms = rng.below(3_000),
+            3 => spans = vec![(rng.below(200_000), 300_000)],
+            _ => {
+                let mut line = timed(
+                    &id,
+                    source,
+                    slot * 5_000 + rng.below(300),
+                    rng.pick(&phrases),
+                    200,
+                );
+                line.is_final = rng.chance(80);
+                if rng.chance(20) {
+                    line.words.clear();
+                }
+                live.upsert(line);
+            }
+        }
+        let mut full = live.clone();
+        full.echo_scan = None;
+        let expected = full.suppress_echo_in(&config, &spans);
+        let actual = live.suppress_echo_in(&config, &spans);
+        assert_eq!(actual, expected, "step {step}");
+        assert_eq!(live, full, "step {step}");
+    }
+}
+
+#[test]
 fn an_echo_and_a_reply_can_share_one_microphone_line() {
     for prefix in [true, false] {
         let mut t = Transcript::new();

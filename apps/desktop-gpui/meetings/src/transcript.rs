@@ -280,6 +280,7 @@ pub const TURN_GAP_MS: u64 = 2_000;
 pub struct Transcript {
     utterances: Vec<Utterance>,
     id_index: HashMap<String, usize>,
+    echo_scan: Option<EchoScan>,
     mic_label: Option<String>,
     system_label: Option<String>,
     names: Option<SpeakerNames>,
@@ -451,6 +452,10 @@ impl Transcript {
             if (existing.is_final && !utterance.is_final) || *existing == utterance {
                 return false;
             }
+            if let Some(scan) = &mut self.echo_scan {
+                scan.changed(existing);
+                scan.changed(&utterance);
+            }
             if order_key(existing) == order_key(&utterance) {
                 self.utterances[pos] = utterance;
                 return true;
@@ -462,6 +467,9 @@ impl Transcript {
             self.utterances.insert(at, utterance);
             self.update_id_index_from(pos.min(at));
             return true;
+        }
+        if let Some(scan) = &mut self.echo_scan {
+            scan.changed(&utterance);
         }
         let at = if self
             .utterances
@@ -500,6 +508,14 @@ impl Transcript {
             return 0;
         }
         let before = self.utterances.len();
+        if self.echo_scan.is_some()
+            && ids
+                .iter()
+                .filter_map(|id| self.get(id.as_ref()))
+                .any(|u| u.source == Source::System && u.is_final)
+        {
+            self.echo_scan = None;
+        }
         if ids.len() > 8 {
             let set: HashSet<&str> = ids.iter().map(AsRef::as_ref).collect();
             self.utterances.retain(|u| !set.contains(u.id.as_str()));
@@ -1121,9 +1137,19 @@ impl Transcript {
         config: &EchoConfig,
         short_spans: &[(u64, u64)],
     ) -> EchoReport {
+        let scan = self.echo_scan.get_or_insert_with(|| {
+            let mut scan = EchoScan::default();
+            for line in &self.utterances {
+                scan.changed(line);
+            }
+            scan
+        });
+        let Some((mic_from, call_from)) = scan.take_window(config, short_spans) else {
+            return EchoReport::default();
+        };
+        let from = |ms| self.utterances.partition_point(|line| line.start_ms < ms);
         let mut heard_at_ms = Vec::new();
-        let calls: Vec<_> = self
-            .utterances
+        let calls: Vec<_> = self.utterances[from(call_from)..]
             .iter()
             .filter(|u| u.source == Source::System && u.is_final)
             .collect();
@@ -1134,7 +1160,10 @@ impl Transcript {
         far.sort_by_key(|w| w.start_ms);
         let mut echoes = Vec::new();
         let mut replies = Vec::new();
-        for mic in self.utterances.iter().filter(|u| u.source == Source::Mic) {
+        for mic in self.utterances[from(mic_from)..]
+            .iter()
+            .filter(|u| u.source == Source::Mic)
+        {
             let words = timed_words(mic);
             if words.len() < ECHO_MIN_WORDS {
                 let judged = short_spans
@@ -1392,6 +1421,56 @@ const ECHO_EARLY_SLACK_MS: u64 = 250;
 /// speakers measured within 60 ms, and a Bluetooth speaker adds a couple of
 /// hundred.
 const SHORT_ECHO_LAG_MS: u64 = 300;
+
+#[derive(Clone, Debug, Default)]
+struct EchoScan {
+    config: EchoConfig,
+    short_spans: Vec<(u64, u64)>,
+    changed_ms: Option<u64>,
+    max_before_ms: u64,
+    max_after_ms: u64,
+}
+
+impl EchoScan {
+    fn changed(&mut self, line: &Utterance) {
+        let mut first = line.start_ms;
+        let mut last = line.end_ms;
+        for word in &line.words {
+            first = first.min(word.start_ms);
+            last = last.max(word.start_ms);
+        }
+        self.max_before_ms = self.max_before_ms.max(line.start_ms - first);
+        self.max_after_ms = self.max_after_ms.max(last - line.start_ms);
+        self.changed_ms = Some(self.changed_ms.unwrap_or(first).min(first));
+    }
+
+    fn take_window(
+        &mut self,
+        config: &EchoConfig,
+        short_spans: &[(u64, u64)],
+    ) -> Option<(u64, u64)> {
+        let changed = self.changed_ms.take();
+        if self.config != *config || self.short_spans != short_spans {
+            self.config = *config;
+            self.short_spans = short_spans.to_vec();
+            return Some((0, 0));
+        }
+
+        // A changed call can reach back to a microphone line's last word
+        // plus early slack. That line can in turn match an older call.
+        // Saved word times can fall outside their line, in either direction.
+        let mic = changed?
+            .saturating_sub(ECHO_EARLY_SLACK_MS)
+            .saturating_sub(self.max_after_ms);
+        let lookback = config
+            .slack_ms
+            .max(SHORT_ECHO_LAG_MS.saturating_add(self.max_before_ms));
+        let call = mic
+            .saturating_sub(lookback)
+            .saturating_sub(self.max_after_ms);
+        Some((mic, call))
+    }
+}
 
 struct TimedWord {
     text: String,
