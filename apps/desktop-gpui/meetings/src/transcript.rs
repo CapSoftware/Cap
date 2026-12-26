@@ -314,6 +314,12 @@ impl LogLine {
     }
 }
 
+#[derive(Clone, Copy)]
+enum Order {
+    Maintain,
+    Defer,
+}
+
 fn order_key(u: &Utterance) -> (u64, Source, &str) {
     (u.start_ms, u.source, u.id.as_str())
 }
@@ -441,7 +447,11 @@ impl Transcript {
             .filter(move |u| u.start_ms < end_ms && u.end_ms >= start_ms)
     }
 
-    pub fn upsert(&mut self, mut utterance: Utterance) -> bool {
+    pub fn upsert(&mut self, utterance: Utterance) -> bool {
+        self.upsert_with_order(utterance, Order::Maintain)
+    }
+
+    fn upsert_with_order(&mut self, mut utterance: Utterance, order: Order) -> bool {
         if utterance.id.is_empty() {
             return false;
         }
@@ -451,7 +461,7 @@ impl Transcript {
             if (existing.is_final && !utterance.is_final) || *existing == utterance {
                 return false;
             }
-            if order_key(existing) == order_key(&utterance) {
+            if matches!(order, Order::Defer) || order_key(existing) == order_key(&utterance) {
                 self.utterances[pos] = utterance;
                 return true;
             }
@@ -463,10 +473,11 @@ impl Transcript {
             self.update_id_index_from(pos.min(at));
             return true;
         }
-        let at = if self
-            .utterances
-            .last()
-            .is_none_or(|last| order_key(last) < order_key(&utterance))
+        let at = if matches!(order, Order::Defer)
+            || self
+                .utterances
+                .last()
+                .is_none_or(|last| order_key(last) < order_key(&utterance))
         {
             self.utterances.len()
         } else {
@@ -837,20 +848,39 @@ impl Transcript {
     }
 
     pub fn apply(&mut self, line: LogLine) {
+        self.apply_with_order(line, Order::Maintain);
+    }
+
+    fn apply_with_order(&mut self, line: LogLine, order: Order) {
         match line {
             LogLine::Upsert { utterance } => {
-                self.upsert(utterance);
+                self.upsert_with_order(utterance, order);
             }
-            LogLine::Delete { ids } => {
-                self.remove(&ids);
-            }
+            LogLine::Delete { ids } => match order {
+                Order::Maintain => {
+                    self.remove(&ids);
+                }
+                Order::Defer => {
+                    for id in ids {
+                        let Some(index) = self.id_index.remove(&id) else {
+                            continue;
+                        };
+                        self.utterances.swap_remove(index);
+                        if let Some(moved) = self.utterances.get(index)
+                            && let Some(slot) = self.id_index.get_mut(&moved.id)
+                        {
+                            *slot = index;
+                        }
+                    }
+                }
+            },
             LogLine::TrimEcho { mic, call } => {
                 if let Some((reply, _)) = self
                     .get(&mic)
                     .zip(self.get(&call))
                     .and_then(|(mic, call)| split_echo(mic, call))
                 {
-                    self.upsert(reply);
+                    self.upsert_with_order(reply, order);
                 }
             }
             LogLine::RenameSpeaker { from, to } => {
@@ -1229,9 +1259,20 @@ impl Transcript {
             }
             report.lines += 1;
             match parse_line(line) {
-                Some(entry) => transcript.apply(entry),
+                // Edits refer to utterances by id. Keep log order for edits, but
+                // place repaired speech on the timeline only after replay.
+                Some(entry) => transcript.apply_with_order(entry, Order::Defer),
                 None => report.skipped += 1,
             }
+        }
+        if !transcript
+            .utterances
+            .is_sorted_by(|a, b| order_key(a) <= order_key(b))
+        {
+            transcript
+                .utterances
+                .sort_unstable_by(|a, b| order_key(a).cmp(&order_key(b)));
+            transcript.update_id_index_from(0);
         }
         Ok((transcript, report))
     }
