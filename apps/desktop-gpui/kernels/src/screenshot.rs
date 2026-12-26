@@ -249,17 +249,18 @@ pub fn blend_rect_premultiplied(
     rect: (u32, u32),
     color: [u8; 4],
 ) {
-    let alpha = f32::from(color[3]) / 255.;
-    if alpha <= 0. {
+    let alpha = u16::from(color[3]);
+    if alpha == 0 {
         return;
     }
+    let scale = |channel: u8, weight: u16| ((u16::from(channel) * weight + 127) / 255) as u8;
     let src = [
-        (f32::from(color[0]) * alpha).round() as u8,
-        (f32::from(color[1]) * alpha).round() as u8,
-        (f32::from(color[2]) * alpha).round() as u8,
+        scale(color[0], alpha),
+        scale(color[1], alpha),
+        scale(color[2], alpha),
         color[3],
     ];
-    let inverse = 1. - alpha;
+    let inverse = 255 - alpha;
     let stride = size.0 as usize * 4;
     let x0 = at.0.round() as i64;
     let y0 = at.1.round() as i64;
@@ -275,9 +276,8 @@ pub fn blend_rect_premultiplied(
             }
             let start = y as usize * stride + x as usize * 4;
             for channel in 0..4 {
-                let d = f32::from(data[start + channel]);
-                data[start + channel] =
-                    (f32::from(src[channel]) + d * inverse).round().min(255.) as u8;
+                let dst = &mut data[start + channel];
+                *dst = src[channel].saturating_add(scale(*dst, inverse));
             }
         }
     }
@@ -1011,6 +1011,31 @@ fn nearest_sample(output: u32, input: u32, output_size: u32) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn glyph_blending_matches_separately_rounded_premultiplied_channels() {
+        let row: Vec<u8> = (0..=255).flat_map(|channel| [channel; 4]).collect();
+        for alpha in 0..=255 {
+            let a = f32::from(alpha) / 255.;
+            for color in 0..=255 {
+                let mut actual = row.clone();
+                blend_rect_premultiplied(
+                    &mut actual,
+                    (256, 1),
+                    (0., 0.),
+                    (256, 1),
+                    [color, color, color, alpha],
+                );
+                let source = (f32::from(color) * a).round();
+                for (d, pixel) in actual.as_chunks::<4>().0.iter().enumerate() {
+                    let background = d as f32 * (1. - a);
+                    let rgb = (source + background).round() as u8;
+                    let out_alpha = (f32::from(alpha) + background).round() as u8;
+                    assert_eq!(*pixel, [rgb, rgb, rgb, out_alpha], "{color} {alpha} {d}");
+                }
+            }
+        }
+    }
 
     fn gradient(width: u32, height: u32) -> Vec<u8> {
         let mut rgba = Vec::with_capacity((width * height * 4) as usize);
