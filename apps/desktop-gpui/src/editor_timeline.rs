@@ -2545,7 +2545,7 @@ pub fn render_minimap(
     let zoomed_in = total - view.transform.zoom > 0.01;
     let (chip_left, chip_width) = minimap_chip(view.transform, total, bar_width);
 
-    let mut bar = div()
+    let bar = div()
         .relative()
         .w_full()
         .h(px(MINIMAP_BAR_HEIGHT))
@@ -2554,20 +2554,16 @@ pub fn render_minimap(
         .bg(Hsla::from(theme.editor.ctl_active))
         .when(!zoomed_in, |this| this.opacity(0.));
 
-    for offset in &model.clip_boundaries {
-        if *offset <= 0. || *offset >= total {
-            continue;
-        }
-        bar = bar.child(
-            div()
-                .absolute()
-                .top_0()
-                .bottom_0()
-                .left(gpui::relative((offset / total) as f32))
-                .w(px(1.))
-                .bg(with_alpha(TrackKind::Clip.color(), 0.5)),
-        );
-    }
+    let marks = zoomed_in.then(|| {
+        minimap_marks(
+            model
+                .clip_boundaries
+                .iter()
+                .filter(|offset| **offset > 0. && **offset < total)
+                .map(|offset| (offset / total) as f32)
+                .collect(),
+        )
+    });
 
     div()
         .w_full()
@@ -2575,7 +2571,7 @@ pub fn render_minimap(
         .flex()
         .items_center()
         .child(
-            bar.child(
+            bar.children(marks).child(
                 div()
                     .id("timeline-minimap-chip")
                     .absolute()
@@ -2600,6 +2596,36 @@ pub fn render_minimap(
             ),
         )
         .into_any_element()
+}
+
+fn minimap_marks(fractions: Vec<f32>) -> impl IntoElement {
+    gpui::canvas(
+        |_, _, _| (),
+        move |bounds, (), window, _| {
+            // Matches the edges gpui layout gives 1px absolute children: rounded
+            // half toward zero in device pixels, before dividing by the scale.
+            let scale = window.scale_factor();
+            let snap = |value: f32| (value.abs() - 0.5).ceil().copysign(value);
+            let bar_left = snap(f32::from(bounds.origin.x) * scale);
+            let bar_width = snap(f32::from(bounds.size.width) * scale);
+            let mark_width = snap(scale);
+            let color = with_alpha(TrackKind::Clip.color(), 0.5);
+            for fraction in fractions {
+                let start = bar_left + bar_width * fraction;
+                let left = snap(start);
+                let right = snap(start + mark_width);
+                window.paint_quad(gpui::fill(
+                    gpui::Bounds::new(
+                        gpui::point(px(left / scale), bounds.origin.y),
+                        gpui::size(px((right - left) / scale), bounds.size.height),
+                    ),
+                    color,
+                ));
+            }
+        },
+    )
+    .absolute()
+    .inset_0()
 }
 
 /// One track row, drawn as a single band across the gutter and the lane so a
