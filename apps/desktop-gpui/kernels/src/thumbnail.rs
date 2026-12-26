@@ -950,12 +950,18 @@ mod speed_tests {
                 medians[0], medians[1]
             );
         }
-        for (w, h, f) in [
-            (1920, 1080, 2),
-            (2880, 1620, 3),
-            (3840, 2160, 4),
-            (4800, 2700, 5),
+        for (w, h) in [
+            (1920, 1080),
+            (2560, 1440),
+            (3840, 2160),
+            (5120, 2880),
+            (6400, 3600),
         ] {
+            let f = prescale_factor(w, h, 320, 180);
+            if f < 2 {
+                eprintln!("{w}x{h} skips box reduction");
+                continue;
+            }
             run::<3>(w, h, f);
             run::<4>(w, h, f);
         }
