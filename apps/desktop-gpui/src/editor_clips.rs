@@ -139,6 +139,18 @@ pub(crate) fn segment_description(segments: &[TimelineSegment], index: usize) ->
 // Reorder (`ClipsSidebar.tsx:639-713`, `ED/clip-transitions.ts:277-306`)
 // ---------------------------------------------------------------------------
 
+fn moved_clip_index(index: usize, from: usize, to: usize) -> usize {
+    if index == from {
+        to
+    } else if from < index && index <= to {
+        index - 1
+    } else if to <= index && index < from {
+        index + 1
+    } else {
+        index
+    }
+}
+
 /// `transitionsAfterClipMove` (`ED/clip-transitions.ts:277-306`): a transition
 /// survives the move only if the two clips it joined are still adjacent in the
 /// new order, in which case it follows them to their new boundary.
@@ -148,17 +160,7 @@ pub(crate) fn transitions_after_clip_move(
     from: usize,
     to: usize,
 ) -> (Vec<ClipTransition>, Vec<ClipTransition>) {
-    let position = |index| {
-        if index == from {
-            to
-        } else if from < index && index <= to {
-            index - 1
-        } else if to <= index && index < from {
-            index + 1
-        } else {
-            index
-        }
-    };
+    let position = |index| moved_clip_index(index, from, to);
     let mut kept = Vec::new();
     let mut dropped = Vec::new();
     for transition in transitions {
@@ -426,6 +428,11 @@ pub(crate) fn move_clip(
         timeline.segments[from..=to].rotate_left(1);
     } else {
         timeline.segments[to..=from].rotate_right(1);
+    }
+    for track in &mut timeline.caption_segments {
+        if let Some(clip) = track.projected_clip.or(track.piece_clip) {
+            track.remap_clip(Some(moved_clip_index(clip, from, to)));
+        }
     }
     timeline.transitions = kept;
     true

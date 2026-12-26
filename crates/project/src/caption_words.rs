@@ -39,7 +39,7 @@ fn caption_char_attaches_to_previous(value: char) -> bool {
     )
 }
 
-fn caption_token_attaches_to_previous(text: &str) -> bool {
+pub(crate) fn caption_token_attaches_to_previous(text: &str) -> bool {
     text.trim()
         .chars()
         .next()
@@ -203,6 +203,9 @@ pub fn caption_display_segment(
     segment: &CaptionTrackSegment,
     hide_fillers: bool,
 ) -> Option<Cow<'_, CaptionTrackSegment>> {
+    if segment.text.trim().is_empty() {
+        return None;
+    }
     if !hide_fillers
         || (!segment
             .words
@@ -497,6 +500,9 @@ mod tests {
     fn track(text: &str, words: &[(&str, f32, f32)]) -> CaptionTrackSegment {
         CaptionTrackSegment {
             id: "caption".into(),
+            projected_clip: None,
+            piece_clip: None,
+            piece_edits: Vec::new(),
             start: f64::from(words.first().map_or(0.0, |w| w.1)),
             end: f64::from(words.last().map_or(1.0, |w| w.2)),
             text: text.into(),
@@ -514,6 +520,14 @@ mod tests {
             color_override: None,
             background_color_override: None,
             font_size_override: Some(40),
+        }
+    }
+
+    #[test]
+    fn cleared_captions_leave_overlapping_words_visible() {
+        let cleared = track(" ", &[]);
+        for hide_fillers in [false, true] {
+            assert!(caption_display_segment(&cleared, hide_fillers).is_none());
         }
     }
 

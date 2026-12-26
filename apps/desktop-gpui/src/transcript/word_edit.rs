@@ -1,6 +1,6 @@
 use cap_project::caption_words::caption_text_from_words;
 use cap_project::disfluency::normalize_word;
-use cap_project::{CaptionWord, CaptionsData};
+use cap_project::{CaptionWord, ProjectConfiguration};
 
 use super::model::{Word, word_sources};
 
@@ -18,7 +18,10 @@ fn is_spoken(text: &str) -> bool {
 /// original keeps each one's own timing; any other count shares the word's
 /// span evenly. Empty text drops the word from the captions only: the video is
 /// never cut by an edit. `false` when nothing changed.
-pub fn replace_word(captions: &mut CaptionsData, word: usize, text: &str) -> bool {
+pub fn replace_word(project: &mut ProjectConfiguration, word: usize, text: &str) -> bool {
+    let Some(captions) = project.captions.as_mut() else {
+        return false;
+    };
     let (words, sources) = word_sources(captions);
     let (Some(current), Some(members)) = (words.get(word), sources.get(word)) else {
         return false;
@@ -47,6 +50,32 @@ pub fn replace_word(captions: &mut CaptionsData, word: usize, text: &str) -> boo
             .iter()
             .filter(|&&(segment, index)| segment == head_segment && index < head_index)
             .count();
+    if let Some(timeline) = &mut project.timeline {
+        for track in &mut timeline.caption_segments {
+            if track.piece_edits.is_empty() {
+                continue;
+            }
+            let id = cap_project::source_caption_id(&track.id);
+            let Some(&(segment, _)) = removing
+                .iter()
+                .find(|&&(s, _)| captions.segments[s].id == id)
+            else {
+                continue;
+            };
+            let mut positions = Vec::with_capacity(captions.segments[segment].words.len());
+            let mut next = 0;
+            for index in 0..captions.segments[segment].words.len() {
+                let count = if (segment, index) == (head_segment, head_index) {
+                    replacements.len()
+                } else {
+                    usize::from(removing.binary_search(&(segment, index)).is_err())
+                };
+                positions.push(next..next + count);
+                next += count;
+            }
+            track.remap_caption_words(&positions);
+        }
+    }
     for &(segment, index) in removing.iter().rev() {
         captions.segments[segment].words.remove(index);
     }

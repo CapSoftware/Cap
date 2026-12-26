@@ -1968,6 +1968,297 @@ fn a_trim_made_on_the_timeline_stays_put_when_word_timings_are_refined() {
 }
 
 #[test]
+fn refinement_preserves_styles_on_unrelated_unordered_captions() {
+    let durations = &[10.];
+    let mut cut = project(&FIRST_PASS, durations);
+    let mut other = captions(&[("late", 8., 9.), ("early", 6., 7.)])
+        .segments
+        .remove(0);
+    other.id = "other".into();
+    other.start = 6.;
+    other.end = 9.;
+    cut.captions.as_mut().unwrap().segments.push(other.clone());
+    let mut after = captions(&REFINED).segments;
+    after.push(other);
+    let refined =
+        crate::transcription::RefinedCaptions::new(&cut.captions.as_ref().unwrap().segments, after);
+    cut_words(&mut cut, durations, &[(3, 4)]);
+    cap_project::synchronize_captions(&mut cut, durations);
+    let tracks = &mut timeline_mut(&mut cut).caption_segments;
+    tracks
+        .iter_mut()
+        .find(|track| track.id == "other")
+        .unwrap()
+        .font_size_override = Some(32);
+    let index = tracks
+        .iter()
+        .position(|track| track.text.ends_with("very"))
+        .unwrap();
+    tracks[index].text = "Works Very".into();
+    crate::transcription::write_caption_edit_to_source(&mut cut, index, durations);
+    let mut landing = super::RefinementLanding::new(&refined, durations, &[], None);
+    assert_eq!(landing.land(&mut cut), Some(1));
+    let other = timeline(&cut)
+        .caption_segments
+        .iter()
+        .find(|track| track.id == "other")
+        .unwrap();
+    assert_eq!(other.font_size_override, Some(32));
+}
+
+#[test]
+fn refining_a_cut_reveals_recovered_words_before_a_corrected_piece() {
+    let durations = &[5.16];
+    let mut cut = project(&FIRST_PASS, durations);
+    let mut after = captions(&REFINED).segments;
+    after[0].words.insert(
+        3,
+        CaptionWord {
+            text: "recovered".into(),
+            start: 1.33,
+            end: 1.43,
+        },
+    );
+    after[0].text = cap_project::caption_text_from_words(&after[0].words);
+    let refined =
+        crate::transcription::RefinedCaptions::new(&cut.captions.as_ref().unwrap().segments, after);
+    cut_words(&mut cut, durations, &[(3, 4)]);
+    cap_project::synchronize_captions(&mut cut, durations);
+    timeline_mut(&mut cut).caption_segments[1].text = "Works Very".into();
+    crate::transcription::write_caption_edit_to_source(&mut cut, 1, durations);
+    let mut landing = super::RefinementLanding::new(&refined, durations, &[], None);
+    assert_eq!(landing.land(&mut cut), Some(1));
+    let tracks = &timeline(&cut).caption_segments;
+    assert_eq!(tracks[0].text, "feels the same, recovered");
+    assert_eq!(tracks[0].piece_clip, None);
+    assert_eq!(tracks[1].text, "Works Very");
+}
+
+#[test]
+fn refining_a_cut_keeps_corrections_on_both_sides() {
+    let durations = &[5.16];
+    let mut cut = project(&FIRST_PASS, durations);
+    let refined = crate::transcription::RefinedCaptions::new(
+        &cut.captions.as_ref().unwrap().segments,
+        captions(&REFINED).segments,
+    );
+    cut_words(&mut cut, durations, &[(3, 4)]);
+    cap_project::synchronize_captions(&mut cut, durations);
+    for (index, text) in ["Feels The Same,", "Works Very"].into_iter().enumerate() {
+        timeline_mut(&mut cut).caption_segments[index].text = text.into();
+        crate::transcription::write_caption_edit_to_source(&mut cut, index, durations);
+    }
+    let mut landing = super::RefinementLanding::new(&refined, durations, &[], None);
+    assert_eq!(landing.land(&mut cut), Some(1));
+    let tracks = &timeline(&cut).caption_segments;
+    assert_eq!(tracks[0].text, "Feels The Same,");
+    assert_eq!(tracks[1].text, "Works Very");
+}
+
+#[test]
+fn recovered_words_keep_corrections_on_their_original_occurrences_and_chunks() {
+    let durations = &[5., 5.];
+    let check = |before: &[(&str, f64, f64)],
+                 after: &[(&str, f64, f64)],
+                 index: usize,
+                 text: &str,
+                 expected: &[&str]| {
+        let mut p = project(before, durations);
+        cap_project::synchronize_captions(&mut p, durations);
+        timeline_mut(&mut p).caption_segments[index].text = text.into();
+        crate::transcription::write_caption_edit_to_source(&mut p, index, durations);
+        let refined = crate::transcription::RefinedCaptions::new(
+            &p.captions.as_ref().unwrap().segments,
+            captions(after).segments,
+        );
+        assert!(crate::transcription::apply_refined_captions(
+            &mut p, &refined, durations
+        ));
+        let shown: Vec<_> = timeline(&p)
+            .caption_segments
+            .iter()
+            .map(|t| t.text.as_str())
+            .collect();
+        assert_eq!(shown, expected);
+    };
+    check(
+        &[("one", 1., 1.2), ("next", 7., 8.)],
+        &[("one", 1.3, 1.5), ("next", 7., 8.)],
+        0,
+        "hello world",
+        &["hello world", "next"],
+    );
+    check(
+        &[("echo", 2., 2.2), ("echo", 2.3, 2.5), ("next", 7., 8.)],
+        &[
+            ("echo", 1.8, 2.),
+            ("echo", 2.05, 2.25),
+            ("echo", 2.5, 2.7),
+            ("next", 7., 8.),
+        ],
+        0,
+        "First Second",
+        &["First Second echo", "next"],
+    );
+    check(
+        &[("red", 1., 2.), ("blue", 7., 8.)],
+        &[("red", 1., 2.), ("blue", 3., 4.), ("blue", 7., 8.)],
+        1,
+        "Blue",
+        &["red blue", "Blue"],
+    );
+    check(
+        &[("hello", 2., 3.), ("world", 7., 8.)],
+        &[("recovered", 1., 1.5), ("Hello", 2., 3.), ("world", 7., 8.)],
+        0,
+        "Hi",
+        &["recovered Hi", "world"],
+    );
+    let mut words = vec![
+        ("a", 0., 1.),
+        ("b", 1., 2.),
+        ("c", 2., 3.),
+        ("d", 3., 4.),
+        ("echo", 6., 7.),
+        ("foxtrot", 7., 8.),
+    ];
+    let original = words.clone();
+    words.insert(4, ("recovered", 5., 5.5));
+    check(
+        &original,
+        &words,
+        1,
+        "Echo Foxtrot",
+        &["a b c d", "recovered Echo", "Foxtrot"],
+    );
+    check(
+        &original,
+        &words,
+        1,
+        "summary",
+        &["a b c d", "recovered summary", ""],
+    );
+    check(
+        &original,
+        &words,
+        1,
+        "Echo and Foxtrot",
+        &["a b c d", "recovered Echo", "and Foxtrot"],
+    );
+}
+
+#[test]
+fn a_refinement_retimes_a_phrase_even_after_an_unrelated_transcript_edit() {
+    let durations = &[5., 5.];
+    let mut p = project(&[("one", 1., 1.2), ("next", 7., 8.)], durations);
+    cap_project::synchronize_captions(&mut p, durations);
+    timeline_mut(&mut p).caption_segments[0].text = "hello world".into();
+    crate::transcription::write_caption_edit_to_source(&mut p, 0, durations);
+    let refined = crate::transcription::RefinedCaptions::new(
+        &p.captions.as_ref().unwrap().segments,
+        captions(&[("one", 1.3, 1.5), ("next", 7., 8.)]).segments,
+    );
+    assert!(edit_word(&mut p, 1, "Next"));
+    assert!(crate::transcription::apply_refined_captions(
+        &mut p, &refined, durations
+    ));
+    let tracks = &timeline(&p).caption_segments;
+    assert_eq!(tracks[0].text, "hello world");
+    assert_eq!(
+        (tracks[0].words[0].start, tracks[0].words[1].end),
+        (1.3, 1.5)
+    );
+    assert_eq!(tracks[1].text, "Next");
+}
+
+#[test]
+fn replacing_a_word_across_a_join_keeps_the_full_first_piece() {
+    let durations = &[2., 3.];
+    let mut p = project(&[("greeting", 1., 3.)], durations);
+    cap_project::synchronize_captions(&mut p, durations);
+    timeline_mut(&mut p).caption_segments[0].text = "hello world".into();
+    crate::transcription::write_caption_edit_to_source(&mut p, 0, durations);
+    assert!(edit_word(&mut p, 0, "good morning"));
+    cap_project::synchronize_captions(&mut p, durations);
+    assert_eq!(timeline(&p).caption_segments[0].text, "hello world");
+    assert_eq!(timeline(&p).caption_segments[1].text, "morning");
+}
+
+#[test]
+fn deleting_part_of_a_summarized_phrase_keeps_the_summary() {
+    let durations = &[5., 5.];
+    for deleted in [0, 1] {
+        let mut p = project(
+            &[("one", 1., 2.), ("two", 3., 4.), ("next", 6., 7.)],
+            durations,
+        );
+        cap_project::synchronize_captions(&mut p, durations);
+        timeline_mut(&mut p).caption_segments[0].text = "summary".into();
+        crate::transcription::write_caption_edit_to_source(&mut p, 0, durations);
+        assert!(edit_word(&mut p, deleted, ""));
+        cap_project::synchronize_captions(&mut p, durations);
+        assert_eq!(timeline(&p).caption_segments[0].text, "summary");
+        assert_eq!(timeline(&p).caption_segments[1].text, "next");
+    }
+}
+
+#[test]
+fn a_held_frame_does_not_stretch_a_replacement_into_the_next_recording() {
+    let durations = &[10., 10.];
+    let mut p = project(&[("greeting", 9., 11.)], durations);
+    timeline_mut(&mut p).segments[0].end = 12.;
+    cap_project::synchronize_captions(&mut p, durations);
+    timeline_mut(&mut p).caption_segments[0].text = "hello world".into();
+    crate::transcription::write_caption_edit_to_source(&mut p, 0, durations);
+    cap_project::synchronize_captions(&mut p, durations);
+    let first = &timeline(&p).caption_segments[0];
+    assert_eq!(first.text, "hello world");
+    assert_eq!(first.words[1].end, 10.);
+    assert_eq!(timeline(&p).caption_segments[1].text, "greeting");
+}
+
+#[test]
+fn replacing_one_transcript_word_with_two_preserves_the_corrected_piece() {
+    let durations = &[5., 5.];
+    let mut p = project(
+        &[("one", 1., 2.), ("shared", 3., 4.), ("other", 7., 8.)],
+        durations,
+    );
+    cap_project::synchronize_captions(&mut p, durations);
+    timeline_mut(&mut p).caption_segments[0].text = "one new shared".into();
+    crate::transcription::write_caption_edit_to_source(&mut p, 0, durations);
+    assert!(edit_word(&mut p, 0, "one first"));
+    cap_project::synchronize_captions(&mut p, durations);
+    assert_eq!(timeline(&p).caption_segments[0].text, "one new shared");
+    assert_eq!(doc_texts(&p), ["one", "first", "shared", "other"]);
+}
+
+#[test]
+fn refining_a_cut_keeps_the_correction_on_the_words_after_it() {
+    for durations in [&[5.16][..], &[1.65, 3.51]] {
+        let mut cut = project(&FIRST_PASS, durations);
+        let input = cut.captions.as_ref().unwrap().segments.clone();
+        let refined =
+            crate::transcription::RefinedCaptions::new(&input, captions(&REFINED).segments);
+        cut_words(&mut cut, durations, &[(3, 4)]);
+        cap_project::synchronize_captions(&mut cut, durations);
+        let index = timeline(&cut)
+            .caption_segments
+            .iter()
+            .position(|track| track.text.ends_with("very"))
+            .unwrap();
+        timeline_mut(&mut cut).caption_segments[index].text = "Works Very".into();
+        crate::transcription::write_caption_edit_to_source(&mut cut, index, durations);
+        let mut landing = super::RefinementLanding::new(&refined, durations, &[], None);
+        assert_eq!(landing.land(&mut cut), Some(1));
+        let tracks = &timeline(&cut).caption_segments;
+        assert_eq!(tracks[0].text, "feels the same,");
+        assert_eq!(tracks[1].text, "Works Very");
+        assert_eq!(tracks[1].piece_clip, Some(1));
+    }
+}
+
+#[test]
 fn landing_a_refinement_moves_the_cut_in_the_project_and_in_undo_entries_that_have_it() {
     let durations = [5.16];
     let uncut = project(&FIRST_PASS, &durations);
@@ -2167,7 +2458,7 @@ fn a_cut_stays_put_when_the_music_split_by_it_was_given_a_fade_since() {
 }
 
 fn edit_word(project: &mut ProjectConfiguration, word: usize, text: &str) -> bool {
-    super::word_edit::replace_word(project.captions.as_mut().unwrap(), word, text)
+    super::word_edit::replace_word(project, word, text)
 }
 
 fn doc_texts(project: &ProjectConfiguration) -> Vec<String> {
