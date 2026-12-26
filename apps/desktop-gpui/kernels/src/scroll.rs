@@ -136,6 +136,22 @@ fn line_has_detail(line: &[u8]) -> bool {
 }
 
 fn profile_line(line: &[u8]) -> [u8; PROFILE_BINS] {
+    // Short bins do not amortize the packed loop on x86-64.
+    if cfg!(target_arch = "x86_64") && line.len() / 4 >= PROFILE_BINS * 16 {
+        return profile_with(line, |pixel| {
+            let rgba = u32::from_le_bytes(*pixel);
+            let red = rgba & 255;
+            let green = (rgba >> 8) & 255;
+            let blue = (rgba >> 16) & 255;
+            red * 2 + green * 5 + blue
+        });
+    }
+    profile_with(line, |pixel| {
+        pixel[0] as u32 * 2 + pixel[1] as u32 * 5 + pixel[2] as u32
+    })
+}
+
+fn profile_with(line: &[u8], weighted: impl Fn(&[u8; 4]) -> u32) -> Profile {
     let pixels = line.len() / 4;
     let mut profile = [0u8; PROFILE_BINS];
     for (bin, value) in profile.iter_mut().enumerate() {
@@ -148,7 +164,7 @@ fn profile_line(line: &[u8]) -> [u8; PROFILE_BINS] {
         }
         let mut sum = 0u32;
         for pixel in line[start * 4..end * 4].as_chunks::<4>().0 {
-            sum += (pixel[0] as u32 * 2 + pixel[1] as u32 * 5 + pixel[2] as u32) >> 3;
+            sum += weighted(pixel) >> 3;
         }
         *value = (sum / (end - start) as u32) as u8;
     }
@@ -178,6 +194,57 @@ mod tests {
                 };
                 assert_eq!(actual, expected);
             }
+        }
+    }
+
+    #[test]
+    fn brightness_matches_the_scalar_profile_at_lane_and_bin_boundaries() {
+        for width in [0, 1, 31, 32, 33, 319, 511, 512, 513, 601, 1920, 3841] {
+            let line: Vec<u8> = (0..width)
+                .flat_map(|x| {
+                    [
+                        (x * 7) as u8,
+                        (x * 13 + 3) as u8,
+                        (x * 29) as u8,
+                        (255 - x % 256) as u8,
+                    ]
+                })
+                .collect();
+            let mut expected = [0; PROFILE_BINS];
+            for (bin, value) in expected.iter_mut().enumerate() {
+                let start = bin * width / PROFILE_BINS;
+                let end = ((bin + 1) * width / PROFILE_BINS).max(start + 1).min(width);
+                if start < end {
+                    let sum: u32 = (start..end)
+                        .map(|x| {
+                            let p = &line[x * 4..];
+                            (2 * u32::from(p[0]) + 5 * u32::from(p[1]) + u32::from(p[2])) / 8
+                        })
+                        .sum();
+                    *value = (sum / (end - start) as u32) as u8;
+                }
+            }
+            assert_eq!(profile_line(&line), expected, "width {width}");
+        }
+    }
+
+    #[test]
+    #[ignore = "manual scrolling capture row benchmark"]
+    fn benchmark_scroll_rows() {
+        for width in [320, 601, 1920, 3840] {
+            let frame: Vec<_> = (0..width * 4 * 1024usize)
+                .map(|i| ((i * 17) ^ (i / 7)) as u8)
+                .collect();
+            let mut times = [0; 21];
+            for sample in &mut times {
+                let start = std::time::Instant::now();
+                for row in frame.chunks_exact(width * 4) {
+                    std::hint::black_box(describe_line(std::hint::black_box(row)));
+                }
+                *sample = start.elapsed().as_micros();
+            }
+            times.sort_unstable();
+            eprintln!("{width}x1024 row signatures {} us", times[10]);
         }
     }
 
