@@ -230,7 +230,120 @@ impl Statics {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CursorDynamicState {
+    pub cursor_opacity_bits: u32,
+    pub click_scale_factor_bits: u32,
+    pub motion_gate: bool,
+    pub blur_active: bool,
+}
+
 impl CursorLayer {
+    pub fn dynamic_state(
+        segment_frames: &DecodedSegmentFrames,
+        cursor: &CursorEvents,
+        uniforms: &ProjectUniforms,
+    ) -> Option<CursorDynamicState> {
+        let clip_visibility = uniforms.cursor_clip_visibility.clamp(0.0, 1.0);
+        if uniforms.project.cursor.hide || clip_visibility <= f32::EPSILON {
+            return None;
+        }
+        let interpolated_cursor = uniforms.interpolated_cursor.as_ref()?;
+        let cursor_uv = &interpolated_cursor.position.coord;
+        if !cursor_uv.x.is_finite() || !cursor_uv.y.is_finite() {
+            return None;
+        }
+
+        let fps = uniforms.frame_rate.max(1) as f32;
+        let fps_scale = fps / CURSOR_BASELINE_FPS;
+        let cursor_strength = (uniforms.motion_blur_amount * CURSOR_MULTIPLIER * fps_scale)
+            .clamp(0.0, CURSOR_MAX_STRENGTH);
+        let carrying_motion = uniforms
+            .display_motion
+            .filter(|_| !screen_smears_pan(&uniforms.display));
+        let frame_motion = uniforms
+            .prev_cursor
+            .as_ref()
+            .filter(|prev| prev.cursor_id == interpolated_cursor.cursor_id)
+            .map(|prev| {
+                let current = uniforms
+                    .display
+                    .source_uv_to_target(interpolated_cursor.position.coord);
+                let previous = uniforms.display.source_uv_to_target(prev.position.coord);
+                let own = (current - previous).map(|value| value as f32);
+                let carried = carrying_motion.map_or(XY::new(0.0, 0.0), |motion| {
+                    motion.carried(previous.map(|value| value as f32))
+                });
+                own + carried
+            })
+            .unwrap_or_else(|| XY::new(0.0, 0.0));
+
+        let combined_motion_px = if cursor_strength <= f32::EPSILON {
+            XY::new(0.0, 0.0)
+        } else {
+            cursor_own_motion(
+                frame_motion,
+                carrying_motion.map_or(XY::new(0.0, 0.0), |motion| motion.size_delta),
+            )
+        };
+
+        let scaled_motion = if cursor_strength > f32::EPSILON {
+            cursor_blur_vector(combined_motion_px, cursor_strength)
+        } else {
+            XY::new(0.0, 0.0)
+        };
+
+        let mut cursor_opacity = 1.0f32;
+        if uniforms.project.cursor.hide_when_idle && !cursor.moves.is_empty() {
+            let hide_delay_secs = uniforms
+                .project
+                .cursor
+                .hide_when_idle_delay
+                .max((CURSOR_IDLE_MIN_DELAY_MS / 1000.0) as f32);
+            let hide_delay_ms = (hide_delay_secs as f64 * 1000.0).max(CURSOR_IDLE_MIN_DELAY_MS);
+            cursor_opacity = compute_cursor_idle_opacity(
+                cursor,
+                segment_frames.recording_time as f64 * 1000.0,
+                hide_delay_ms,
+                uniforms.cursor_event_order.moves,
+            );
+            if cursor_opacity <= f32::EPSILON {
+                cursor_opacity = 0.0;
+            }
+        }
+        cursor_opacity *= clip_visibility;
+
+        let time_ms = (segment_frames.recording_time as f64) * 1000.0;
+        let cursor_config = &uniforms.project.cursor;
+        let click_scale_factor = match cursor_config.press_animation {
+            CursorPressAnimation::Quick => {
+                let click_t =
+                    get_click_t(&cursor.clicks, time_ms, uniforms.cursor_event_order.clicks);
+                click_t * 1.0 + (1.0 - click_t) * CLICK_SHRINK_SIZE
+            }
+            CursorPressAnimation::Held => held_press_scale(
+                &cursor.clicks,
+                time_ms,
+                uniforms.cursor_event_order.clicks,
+                (!cursor_config.raw).then_some(PressSpring {
+                    tension: f64::from(cursor_config.tension),
+                    mass: f64::from(cursor_config.mass),
+                    friction: f64::from(cursor_config.friction),
+                }),
+            ),
+        };
+
+        let motion_gate = cursor_strength > f32::EPSILON;
+        let blur_active = motion_gate && (scaled_motion.x != 0.0 || scaled_motion.y != 0.0);
+
+        Some(CursorDynamicState {
+            cursor_opacity_bits: cursor_opacity.to_bits(),
+            click_scale_factor_bits: click_scale_factor.to_bits(),
+            motion_gate,
+            blur_active,
+        })
+    }
+
     pub fn new(device: &wgpu::Device, software_gl_preview: bool) -> Self {
         let statics = Statics::new(device, software_gl_preview);
 

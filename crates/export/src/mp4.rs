@@ -647,11 +647,7 @@ impl Mp4ExportSettings {
                 None => None,
             };
 
-            let mut reusable_frame = ffmpeg::frame::Video::new(
-                ffmpeg::format::Pixel::NV12,
-                output_size.0,
-                output_size.1,
-            );
+            let mut reusable_frame = ReusableNv12Frame::new(output_size.0, output_size.1);
             let mut converted_frame: Option<ffmpeg::frame::Video> = None;
             let mut encoded_frames = 0u32;
             let encode_start = std::time::Instant::now();
@@ -671,59 +667,34 @@ impl Mp4ExportSettings {
                 }
 
                 match &input.payload {
-                    ExportFramePayload::Cpu(nv12_data) => {
-                        fill_nv12_frame_direct(
-                            &mut reusable_frame,
-                            nv12_data,
-                            input.width,
-                            input.height,
-                            input.y_stride,
-                            input.frame_number as i64,
-                        );
+                    #[cfg(target_os = "macos")]
+                    ExportFramePayload::Surface(surface) if encoder_is_hw => {
+                        let mut frame = unsafe {
+                            encoder
+                                .video_encoder()
+                                .wrap_videotoolbox_pixel_buffer(surface.as_pixel_buffer_ptr())
+                        }
+                        .map_err(|err| video_failure(err.to_string()))?;
+                        frame.set_pts(Some(input.frame_number as i64));
                         encoder
                             .queue_video_frame_reusable(
-                                &mut reusable_frame,
+                                &mut frame,
                                 &mut converted_frame,
                                 Duration::MAX,
                             )
                             .map_err(|err| video_failure(err.to_string()))?;
                     }
-                    #[cfg(target_os = "macos")]
-                    ExportFramePayload::Surface(surface) => {
-                        if encoder_is_hw {
-                            let mut frame = unsafe {
-                                encoder
-                                    .video_encoder()
-                                    .wrap_videotoolbox_pixel_buffer(surface.as_pixel_buffer_ptr())
-                            }
-                            .map_err(|err| video_failure(err.to_string()))?;
-                            frame.set_pts(Some(input.frame_number as i64));
-                            encoder
-                                .queue_video_frame_reusable(
-                                    &mut frame,
-                                    &mut converted_frame,
-                                    Duration::MAX,
-                                )
-                                .map_err(|err| video_failure(err.to_string()))?;
-                        } else {
-                            fill_nv12_frame_from_surface(
-                                &mut reusable_frame,
-                                surface,
-                                input.width,
-                                input.height,
-                                input.frame_number as i64,
+                    _ => {
+                        let mut frame = reusable_frame
+                            .prepare(&input, input.frame_number as i64)
+                            .map_err(Mp4PipelineError::Failure)?;
+                        encoder
+                            .queue_video_frame_reusable(
+                                &mut frame,
+                                &mut converted_frame,
+                                Duration::MAX,
                             )
-                            .ok_or_else(|| {
-                                "failed to lock NV12 surface for encoding".to_string()
-                            })?;
-                            encoder
-                                .queue_video_frame_reusable(
-                                    &mut reusable_frame,
-                                    &mut converted_frame,
-                                    Duration::MAX,
-                                )
-                                .map_err(|err| video_failure(err.to_string()))?;
-                        }
+                            .map_err(|err| video_failure(err.to_string()))?;
                     }
                 }
                 if let Some(worker) = &mut audio_worker {
@@ -949,6 +920,168 @@ impl ExportFrame {
     }
 }
 
+enum LastNv12Source {
+    Cpu {
+        buffer: SharedNv12Buffer,
+        width: u32,
+        height: u32,
+        y_stride: u32,
+    },
+    #[cfg(target_os = "macos")]
+    Surface {
+        surface: cap_rendering::Nv12Surface,
+        width: u32,
+        height: u32,
+    },
+}
+
+impl LastNv12Source {
+    fn from_input(input: &ExportFrame) -> Self {
+        match &input.payload {
+            ExportFramePayload::Cpu(buffer) => Self::Cpu {
+                buffer: buffer.clone(),
+                width: input.width,
+                height: input.height,
+                y_stride: input.y_stride,
+            },
+            #[cfg(target_os = "macos")]
+            ExportFramePayload::Surface(surface) => Self::Surface {
+                surface: surface.clone(),
+                width: input.width,
+                height: input.height,
+            },
+        }
+    }
+
+    fn matches(&self, input: &ExportFrame) -> bool {
+        match (self, &input.payload) {
+            (
+                Self::Cpu {
+                    buffer,
+                    width,
+                    height,
+                    y_stride,
+                },
+                ExportFramePayload::Cpu(other),
+            ) => {
+                buffer.ptr_eq(other)
+                    && *width == input.width
+                    && *height == input.height
+                    && *y_stride == input.y_stride
+            }
+            #[cfg(target_os = "macos")]
+            (
+                Self::Surface {
+                    surface,
+                    width,
+                    height,
+                },
+                ExportFramePayload::Surface(other),
+            ) => surface.ptr_eq(other) && *width == input.width && *height == input.height,
+            #[cfg(target_os = "macos")]
+            _ => false,
+        }
+    }
+}
+
+struct ReusableNv12Frame {
+    cached: ffmpeg::frame::Video,
+    width: u32,
+    height: u32,
+    // Holds the source backing alive so its pooled address cannot be recycled
+    // and falsely match a subsequent distinct frame.
+    last_source: Option<LastNv12Source>,
+    #[cfg(test)]
+    copies: u64,
+    #[cfg(test)]
+    reuses: u64,
+}
+
+impl ReusableNv12Frame {
+    fn new(width: u32, height: u32) -> Self {
+        Self {
+            cached: ffmpeg::frame::Video::new(ffmpeg::format::Pixel::NV12, width, height),
+            width,
+            height,
+            last_source: None,
+            #[cfg(test)]
+            copies: 0,
+            #[cfg(test)]
+            reuses: 0,
+        }
+    }
+
+    fn prepare(&mut self, input: &ExportFrame, pts: i64) -> Result<ffmpeg::frame::Video, String> {
+        let same_as_last = self
+            .last_source
+            .as_ref()
+            .is_some_and(|last| last.matches(input));
+
+        if !same_as_last {
+            // Allocate a fresh backing frame if the encoder still holds a
+            // reference to `cached`'s AVBufferRefs (e.g. lookahead/threading).
+            let writable = unsafe { ffmpeg::ffi::av_frame_is_writable(self.cached.as_mut_ptr()) };
+            if writable == 0 {
+                self.cached =
+                    ffmpeg::frame::Video::new(ffmpeg::format::Pixel::NV12, self.width, self.height);
+            }
+
+            match &input.payload {
+                ExportFramePayload::Cpu(nv12_data) => {
+                    fill_nv12_frame_direct(
+                        &mut self.cached,
+                        nv12_data,
+                        input.width,
+                        input.height,
+                        input.y_stride,
+                        pts,
+                    );
+                }
+                #[cfg(target_os = "macos")]
+                ExportFramePayload::Surface(surface) => {
+                    fill_nv12_frame_from_surface(
+                        &mut self.cached,
+                        surface,
+                        input.width,
+                        input.height,
+                        pts,
+                    )
+                    .ok_or_else(|| "failed to lock NV12 surface for encoding".to_string())?;
+                }
+            }
+
+            self.last_source = Some(LastNv12Source::from_input(input));
+            #[cfg(test)]
+            {
+                self.copies += 1;
+            }
+        } else {
+            #[cfg(test)]
+            {
+                self.reuses += 1;
+            }
+        }
+
+        // Shallow reference shares pixel buffers read-only while giving this
+        // submission its own independent AVFrame header and PTS.
+        let mut shallow = ffmpeg::frame::Video::empty();
+        let ret = unsafe { ffmpeg::ffi::av_frame_ref(shallow.as_mut_ptr(), self.cached.as_ptr()) };
+        if ret < 0 {
+            return Err(format!("av_frame_ref failed with status {ret}"));
+        }
+        shallow.set_pts(Some(pts));
+        Ok(shallow)
+    }
+}
+
+struct RgbaFallbackCache {
+    src: SharedNv12Buffer,
+    width: u32,
+    height: u32,
+    y_stride: u32,
+    dst: SharedNv12Buffer,
+}
+
 struct FirstFrameNv12 {
     data: Vec<u8>,
     width: u32,
@@ -956,7 +1089,10 @@ struct FirstFrameNv12 {
     y_stride: u32,
 }
 
-fn nv12_from_rendered_frame(frame: Nv12RenderedFrame) -> ExportFrame {
+fn nv12_from_rendered_frame(
+    frame: Nv12RenderedFrame,
+    rgba_cache: &mut Option<RgbaFallbackCache>,
+) -> ExportFrame {
     #[cfg(target_os = "macos")]
     if let Some(surface) = frame.surface {
         return ExportFrame {
@@ -977,6 +1113,22 @@ fn nv12_from_rendered_frame(frame: Nv12RenderedFrame) -> ExportFrame {
             frame_number: frame.frame_number,
             timeline_frame: frame.frame_number,
             payload: ExportFramePayload::Cpu(frame.data),
+        };
+    }
+
+    if let Some(cached) = rgba_cache.as_ref()
+        && cached.src.ptr_eq(&frame.data)
+        && cached.width == frame.width
+        && cached.height == frame.height
+        && cached.y_stride == frame.y_stride
+    {
+        return ExportFrame {
+            payload: ExportFramePayload::Cpu(cached.dst.clone()),
+            width: frame.width,
+            height: frame.height,
+            y_stride: frame.width,
+            frame_number: frame.frame_number,
+            timeline_frame: frame.frame_number,
         };
     }
 
@@ -1044,8 +1196,17 @@ fn nv12_from_rendered_frame(frame: Nv12RenderedFrame) -> ExportFrame {
                 }
             }
 
+            let dst = SharedNv12Buffer::from_vec(result);
+            *rgba_cache = Some(RgbaFallbackCache {
+                src: frame.data,
+                width,
+                height,
+                y_stride: frame.y_stride,
+                dst: dst.clone(),
+            });
+
             return ExportFrame {
-                payload: ExportFramePayload::Cpu(SharedNv12Buffer::from_vec(result)),
+                payload: ExportFramePayload::Cpu(dst),
                 width,
                 height,
                 y_stride: width,
@@ -1935,6 +2096,7 @@ async fn export_render_to_channel(
 
         let forward_future = async {
             let mut first_frame_data: Option<FirstFrameNv12> = None;
+            let mut rgba_fallback_cache: Option<RgbaFallbackCache> = None;
             let mut frame_count = 0u32;
             let mut consecutive_timeouts = 0u32;
             let mut encoder_blocked = Duration::ZERO;
@@ -1983,7 +2145,7 @@ async fn export_render_to_channel(
                     ));
                 }
 
-                let mut export_frame = nv12_from_rendered_frame(frame);
+                let mut export_frame = nv12_from_rendered_frame(frame, &mut rgba_fallback_cache);
                 if sampling {
                     export_frame.frame_number = frame_count;
                 }
@@ -2748,11 +2910,108 @@ mod tests {
             gpu: None,
         };
 
-        let result = nv12_from_rendered_frame(frame);
+        let result = nv12_from_rendered_frame(frame, &mut None);
         let ExportFramePayload::Cpu(nv12_data) = &result.payload else {
             panic!("CPU frame must stay a CPU payload");
         };
         assert_eq!(&**nv12_data, data.as_slice());
+    }
+
+    #[test]
+    fn reusable_nv12_frame_skips_copies_and_respects_writability() {
+        ffmpeg::init().unwrap();
+        let width = 8u32;
+        let height = 4u32;
+        let y_size = (width * height) as usize;
+        let uv_size = (width * (height / 2)) as usize;
+
+        let mut data_a = vec![0x22u8; y_size + uv_size];
+        data_a[y_size..].fill(0x88);
+        let buf_a = SharedNv12Buffer::from_vec(data_a);
+
+        let mut data_b = vec![0xCCu8; y_size + uv_size];
+        data_b[y_size..].fill(0x44);
+        let buf_b = SharedNv12Buffer::from_vec(data_b);
+
+        let mut data_c = vec![0x55u8; y_size + uv_size];
+        data_c[y_size..].fill(0x99);
+        let buf_c = SharedNv12Buffer::from_vec(data_c);
+
+        let make_frame = |buf: SharedNv12Buffer, frame_number: u32| ExportFrame {
+            payload: ExportFramePayload::Cpu(buf),
+            width,
+            height,
+            y_stride: width,
+            frame_number,
+            timeline_frame: frame_number,
+        };
+
+        let mut reusable = ReusableNv12Frame::new(width, height);
+        let f0 = reusable.prepare(&make_frame(buf_a.clone(), 0), 0).unwrap();
+        let f1 = reusable.prepare(&make_frame(buf_a.clone(), 1), 1).unwrap();
+        let f2 = reusable.prepare(&make_frame(buf_a.clone(), 2), 2).unwrap();
+
+        assert_eq!(reusable.copies, 1);
+        assert_eq!(reusable.reuses, 2);
+        assert_eq!(f0.pts(), Some(0));
+        assert_eq!(f1.pts(), Some(1));
+        assert_eq!(f2.pts(), Some(2));
+        assert_eq!(f0.data(0).as_ptr(), f1.data(0).as_ptr());
+        assert_eq!(f1.data(0).as_ptr(), f2.data(0).as_ptr());
+
+        drop(f0);
+        drop(f1);
+        let f3 = reusable.prepare(&make_frame(buf_b.clone(), 3), 3).unwrap();
+        assert_eq!(reusable.copies, 2);
+        assert_eq!(reusable.reuses, 2);
+        assert_eq!(f3.pts(), Some(3));
+        assert_ne!(f2.data(0).as_ptr(), f3.data(0).as_ptr());
+        assert_eq!(f2.data(0)[0], 0x22);
+        assert_eq!(f2.data(1)[0], 0x88);
+        assert_eq!(f3.data(0)[0], 0xCC);
+        assert_eq!(f3.data(1)[0], 0x44);
+
+        drop(f2);
+        drop(f3);
+        let cached_ptr_before = reusable.cached.data(0).as_ptr();
+        let f4 = reusable.prepare(&make_frame(buf_c, 4), 4).unwrap();
+        assert_eq!(reusable.copies, 3);
+        assert_eq!(f4.data(0).as_ptr(), cached_ptr_before);
+        assert_eq!(f4.data(0)[0], 0x55);
+        assert_eq!(f4.data(1)[0], 0x99);
+    }
+
+    #[test]
+    fn rgba_fallback_cache_reuses_converted_nv12_for_repeated_frame() {
+        ffmpeg::init().unwrap();
+        let width = 16u32;
+        let height = 8u32;
+        let rgba = SharedNv12Buffer::from_vec(vec![0x7Au8; (width * height * 4) as usize]);
+        let make = |buf: SharedNv12Buffer, frame_number: u32| Nv12RenderedFrame {
+            data: buf,
+            width,
+            height,
+            y_stride: width * 4,
+            frame_number,
+            target_time_ns: u64::from(frame_number) * 16_666_667,
+            format: GpuOutputFormat::Rgba,
+            #[cfg(target_os = "macos")]
+            surface: None,
+            #[cfg(target_os = "linux")]
+            gpu: None,
+        };
+
+        let mut cache = None;
+        let first = nv12_from_rendered_frame(make(rgba.clone(), 0), &mut cache);
+        let second = nv12_from_rendered_frame(make(rgba, 1), &mut cache);
+        let (ExportFramePayload::Cpu(first_buf), ExportFramePayload::Cpu(second_buf)) =
+            (&first.payload, &second.payload)
+        else {
+            panic!("expected CPU NV12 payloads");
+        };
+        assert!(first_buf.ptr_eq(second_buf));
+        assert_eq!(first.frame_number, 0);
+        assert_eq!(second.frame_number, 1);
     }
 
     #[test]

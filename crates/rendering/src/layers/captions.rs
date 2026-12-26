@@ -1368,6 +1368,36 @@ fn find_active_caption_segment<'a>(
     None
 }
 
+pub fn has_active_caption(
+    project: &cap_project::ProjectConfiguration,
+    frame_number: u32,
+    frame_rate: u32,
+) -> bool {
+    let Some(caption_data) = &project.captions else {
+        return false;
+    };
+    if !caption_data.settings.enabled {
+        return false;
+    }
+    let Some(timeline) = &project.timeline else {
+        return false;
+    };
+    if timeline.caption_segments.is_empty() {
+        return false;
+    }
+    if frame_rate == 0 {
+        return true;
+    }
+    let current_time = frame_number as f64 / frame_rate as f64;
+    find_active_caption_segment(
+        current_time,
+        &timeline.caption_segments,
+        caption_data.settings.fade_duration,
+        caption_data.settings.hides_fillers(),
+    )
+    .is_some()
+}
+
 /// The caption the layer picks to draw at `time`, a fading one included.
 pub fn drawn_caption_id(
     captions: &cap_project::CaptionsData,
