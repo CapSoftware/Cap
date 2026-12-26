@@ -26,6 +26,16 @@ interface PostProps {
 	}>;
 }
 
+export const dynamicParams = false;
+// Posts can embed live X posts, which would otherwise stay as they were at build.
+export const revalidate = 3600;
+
+export function generateStaticParams() {
+	return getBlogPosts()
+		.map(({ slug }) => ({ slug }))
+		.filter(({ slug }) => slug !== "introducing-cap-infra");
+}
+
 export async function generateMetadata(
 	props: PostProps,
 ): Promise<Metadata | undefined> {

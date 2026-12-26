@@ -1,6 +1,7 @@
 import type { PropsWithChildren } from "react";
 
-export const dynamic = "force-dynamic";
+// A failed GitHub star lookup hides the count until the page regenerates.
+export const revalidate = 3600;
 
 export default function SeoLayout({ children }: PropsWithChildren) {
 	return children;
