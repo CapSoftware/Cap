@@ -4,41 +4,28 @@ use ffmpeg::frame;
 // 16.16 BT.709, full range RGB to limited YUV. The luma row sums to 56284
 // (219/255) and each chroma row sums to 0, so a grey pixel stays on the
 // limited-range axis (black 16/128/128, white 235/128/128).
-#[cfg(any(target_arch = "x86_64", test))]
 const Y_R: i32 = 11_966;
-#[cfg(any(target_arch = "x86_64", test))]
 const Y_G: i32 = 40_254;
-#[cfg(any(target_arch = "x86_64", test))]
 const Y_B: i32 = 4_064;
-#[cfg(any(target_arch = "x86_64", test))]
 const CB_R: i32 = -6_596;
-#[cfg(any(target_arch = "x86_64", test))]
 const CB_G: i32 = -22_189;
-#[cfg(any(target_arch = "x86_64", test))]
 const CB_B: i32 = 28_785;
-#[cfg(any(target_arch = "x86_64", test))]
 const CR_R: i32 = 28_785;
-#[cfg(any(target_arch = "x86_64", test))]
 const CR_G: i32 = -26_145;
-#[cfg(any(target_arch = "x86_64", test))]
 const CR_B: i32 = -2_640;
 #[cfg(any(target_arch = "x86_64", test))]
 const ROUND: i32 = 1 << 15;
 
-#[cfg(any(target_arch = "x86_64", test))]
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ChannelOrder {
     Bgr,
     Rgb,
 }
 
-#[cfg(any(target_arch = "x86_64", test))]
 struct Job {
     src: *const u8,
     src_stride: usize,
-    #[cfg(target_arch = "x86_64")]
     width: usize,
-    #[cfg(target_arch = "x86_64")]
     height: usize,
     order: ChannelOrder,
     y: *mut u8,
@@ -229,21 +216,15 @@ unsafe fn sample_box(job: &BoxJob, ox: usize, oy: usize) -> (i32, i32, i32) {
     }
 }
 
-#[cfg(any(target_arch = "x86_64", test))]
+#[cfg(target_arch = "x86_64")]
 fn execute_box2(job: &BoxJob) {
-    #[cfg(target_arch = "x86_64")]
-    {
-        // SAFETY: `try_convert` calls this only after `avx2_runtime`, and each
-        // plane covers the active rectangle. The scalar tail covers a partial
-        // output row that the 8-wide kernel did not write.
-        unsafe { avx2::execute_box(job) };
-    }
-    #[cfg(not(target_arch = "x86_64"))]
-    unsafe {
-        convert_box2(job, 0, job.dst_width, 0, job.dst_height);
-    }
+    // SAFETY: `try_convert` calls this only after `avx2_runtime`, and each
+    // plane covers the active rectangle. The scalar tail covers a partial
+    // output row that the 8-wide kernel did not write.
+    unsafe { avx2::execute_box(job) };
 }
 
+#[cfg(any(target_arch = "x86_64", test))]
 fn avx2_runtime() -> bool {
     #[cfg(target_arch = "x86_64")]
     {
@@ -255,16 +236,11 @@ fn avx2_runtime() -> bool {
     }
 }
 
-#[cfg(any(target_arch = "x86_64", test))]
+#[cfg(target_arch = "x86_64")]
 fn execute(job: &Job) {
-    #[cfg(target_arch = "x86_64")]
-    {
-        // SAFETY: `try_convert` calls this only after `avx2_runtime`, and each
-        // plane covers the active rectangle.
-        unsafe { avx2::execute(job) };
-    }
-    #[cfg(not(target_arch = "x86_64"))]
-    let _ = job;
+    // SAFETY: `try_convert` calls this only after `avx2_runtime`, and each
+    // plane covers the active rectangle.
+    unsafe { avx2::execute(job) };
 }
 
 fn positive_linesize(frame: &frame::Video, plane: usize) -> Option<usize> {
@@ -301,19 +277,11 @@ pub(crate) fn try_convert(src: &frame::Video, dst: &mut frame::Video) -> bool {
     if !same && !exact_2x {
         return false;
     }
-    #[cfg(any(target_arch = "x86_64", test))]
     let order = match src.format() {
         Pixel::BGRA | Pixel::BGRZ => ChannelOrder::Bgr,
         Pixel::RGBA | Pixel::RGBZ => ChannelOrder::Rgb,
         _ => return false,
     };
-    #[cfg(not(any(target_arch = "x86_64", test)))]
-    if !matches!(
-        src.format(),
-        Pixel::BGRA | Pixel::BGRZ | Pixel::RGBA | Pixel::RGBZ
-    ) {
-        return false;
-    }
     let nv12 = match dst.format() {
         Pixel::YUV420P => false,
         Pixel::NV12 => true,
@@ -330,9 +298,6 @@ pub(crate) fn try_convert(src: &frame::Video, dst: &mut frame::Video) -> bool {
     }
     if dst_w == 0 || dst_h == 0 {
         return true;
-    }
-    if !avx2_runtime() {
-        return false;
     }
     let Some(src_stride) = positive_linesize(src, 0) else {
         return false;
@@ -370,10 +335,6 @@ pub(crate) fn try_convert(src: &frame::Video, dst: &mut frame::Video) -> bool {
         }
         (u_stride, v_stride, 0)
     };
-    #[cfg(not(any(target_arch = "x86_64", test)))]
-    let _ = (u_stride, v_stride, uv_stride, exact_2x);
-
-    #[cfg(any(target_arch = "x86_64", test))]
     {
         let src_ptr = src.data(0).as_ptr();
         let y_ptr = dst.data_mut(0).as_mut_ptr();
@@ -389,45 +350,274 @@ pub(crate) fn try_convert(src: &frame::Video, dst: &mut frame::Video) -> bool {
             (u_ptr, v_ptr, std::ptr::null_mut())
         };
 
-        if exact_2x {
-            execute_box2(&BoxJob {
-                src: src_ptr,
-                src_stride,
-                order,
-                y: y_ptr,
-                y_stride,
-                u: u_ptr,
-                u_stride,
-                v: v_ptr,
-                v_stride,
-                uv: uv_ptr,
-                uv_stride,
-                nv12,
-                dst_width: dst_w,
-                dst_height: dst_h,
-            });
-        } else {
-            execute(&Job {
-                src: src_ptr,
-                src_stride,
-                #[cfg(target_arch = "x86_64")]
-                width: dst_w,
-                #[cfg(target_arch = "x86_64")]
-                height: dst_h,
-                order,
-                y: y_ptr,
-                y_stride,
-                u: u_ptr,
-                u_stride,
-                v: v_ptr,
-                v_stride,
-                uv: uv_ptr,
-                uv_stride,
-                nv12,
-            });
+        let job = Job {
+            src: src_ptr,
+            src_stride,
+            width: dst_w,
+            height: dst_h,
+            order,
+            y: y_ptr,
+            y_stride,
+            u: u_ptr,
+            u_stride,
+            v: v_ptr,
+            v_stride,
+            uv: uv_ptr,
+            uv_stride,
+            nv12,
+        };
+        #[cfg(target_arch = "x86_64")]
+        if avx2_runtime() {
+            if exact_2x {
+                execute_box2(&BoxJob {
+                    src: src_ptr,
+                    src_stride,
+                    order,
+                    y: y_ptr,
+                    y_stride,
+                    u: u_ptr,
+                    u_stride,
+                    v: v_ptr,
+                    v_stride,
+                    uv: uv_ptr,
+                    uv_stride,
+                    nv12,
+                    dst_width: dst_w,
+                    dst_height: dst_h,
+                });
+            } else {
+                execute(&job);
+            }
+            return true;
         }
+        // SAFETY: every plane was checked above to cover its rectangle at its
+        // stride, both output sides are even, and the frames do not overlap.
+        unsafe { portable::execute(&job, if exact_2x { 2 } else { 1 }) };
     }
     true
+}
+
+// Plain Rust that LLVM vectorizes for NEON and SSE4.1, bit for bit with
+// `convert_range` and `convert_box2`. Each pass is one flat loop: the 2×2 block
+// loop this replaced compiled to scalar code on aarch64.
+mod portable {
+    use super::*;
+
+    const TILE: usize = 128;
+
+    // One 32-bit load per pixel: byte loads kept LLVM from vectorizing the reads.
+    #[inline(always)]
+    fn rgb<const BGR: bool>(pixel: &[u8; 4]) -> [u32; 3] {
+        let word = u32::from_le_bytes(*pixel);
+        let [c0, c1, c2] = [word & 0xff, (word >> 8) & 0xff, (word >> 16) & 0xff];
+        if BGR { [c2, c1, c0] } else { [c0, c1, c2] }
+    }
+
+    // The luma row sums to 219/255 of 1 << 16, so `y` never exceeds 219 and the
+    // reference's clamp to 16..=235 cannot bind.
+    #[inline(always)]
+    fn luma<const SHIFT: u32>(r: u32, g: u32, b: u32) -> u8 {
+        let y = (Y_R as u32 * r + Y_G as u32 * g + Y_B as u32 * b + (1 << (SHIFT - 1))) >> SHIFT;
+        (16 + y) as u8
+    }
+
+    #[inline(always)]
+    fn chroma<const SHIFT: u32>(r: u16, g: u16, b: u16) -> (u8, u8) {
+        let (r, g, b) = (i32::from(r), i32::from(g), i32::from(b));
+        let bias = 1 << (SHIFT - 1);
+        let cb = (CB_R * r + CB_G * g + CB_B * b + bias) >> SHIFT;
+        let cr = (CR_R * r + CR_G * g + CR_B * b + bias) >> SHIFT;
+        (
+            (128 + cb).clamp(16, 240) as u8,
+            (128 + cr).clamp(16, 240) as u8,
+        )
+    }
+
+    #[inline(always)]
+    fn luma_pixels<const BGR: bool>(src: &[[u8; 4]], dst: &mut [u8]) {
+        for (pixel, y) in src.iter().zip(dst) {
+            let [r, g, b] = rgb::<BGR>(pixel);
+            *y = luma::<16>(r, g, b);
+        }
+    }
+
+    #[inline(always)]
+    fn quad_sums<const BGR: bool>(top: &[[u8; 4]], bottom: &[[u8; 4]], sums: [&mut [u16]; 3]) {
+        let [r, g, b] = sums;
+        for ((((top, bottom), r), g), b) in top
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .zip(bottom.as_chunks::<2>().0)
+            .zip(r)
+            .zip(g)
+            .zip(b)
+        {
+            let [a, c, d, e] = [
+                rgb::<BGR>(&top[0]),
+                rgb::<BGR>(&top[1]),
+                rgb::<BGR>(&bottom[0]),
+                rgb::<BGR>(&bottom[1]),
+            ];
+            *r = (a[0] + c[0] + d[0] + e[0]) as u16;
+            *g = (a[1] + c[1] + d[1] + e[1]) as u16;
+            *b = (a[2] + c[2] + d[2] + e[2]) as u16;
+        }
+    }
+
+    #[inline(always)]
+    fn pair_sums(top: &[u16], bottom: &[u16], dst: &mut [u16]) {
+        for ((top, bottom), dst) in top
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .zip(bottom.as_chunks::<2>().0)
+            .zip(dst)
+        {
+            *dst = top[0] + top[1] + bottom[0] + bottom[1];
+        }
+    }
+
+    #[inline(always)]
+    fn luma_sums(sums: [&[u16]; 3], dst: &mut [u8]) {
+        let [r, g, b] = sums;
+        for (((r, g), b), y) in r.iter().zip(g).zip(b).zip(dst) {
+            *y = luma::<18>(u32::from(*r), u32::from(*g), u32::from(*b));
+        }
+    }
+
+    #[inline(always)]
+    fn chroma_sums<const SHIFT: u32>(sums: [&[u16]; 3], cb: &mut [u8], cr: &mut [u8]) {
+        let [r, g, b] = sums;
+        for ((((r, g), b), cb), cr) in r.iter().zip(g).zip(b).zip(cb).zip(cr) {
+            (*cb, *cr) = chroma::<SHIFT>(*r, *g, *b);
+        }
+    }
+
+    /// `job.width` and `job.height` are the even output size; the source is
+    /// `scale` (1 or 2) times larger on each side. Every plane must cover its
+    /// rectangle at its stride, and no two planes may overlap.
+    pub(super) unsafe fn execute(job: &Job, scale: usize) {
+        // SSE2 has no 32-bit lane multiply; SSE4.1's `pmulld` is what makes this
+        // fast on x86-64 CPUs without AVX2 (Pentium Silver, Celeron, Atom).
+        #[cfg(target_arch = "x86_64")]
+        if std::arch::is_x86_feature_detected!("sse4.1") {
+            return unsafe { execute_sse41(job, scale) };
+        }
+        unsafe { execute_baseline(job, scale) }
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[target_feature(enable = "sse4.1")]
+    unsafe fn execute_sse41(job: &Job, scale: usize) {
+        unsafe { execute_baseline(job, scale) }
+    }
+
+    #[inline(always)]
+    pub(super) unsafe fn execute_baseline(job: &Job, scale: usize) {
+        match job.order {
+            ChannelOrder::Bgr => unsafe { convert::<true>(job, scale) },
+            ChannelOrder::Rgb => unsafe { convert::<false>(job, scale) },
+        }
+    }
+
+    #[inline(always)]
+    unsafe fn convert<const BGR: bool>(job: &Job, scale: usize) {
+        let (width, chroma_w) = (job.width, job.width / 2);
+        for cy in 0..job.height / 2 {
+            let y = cy * 2;
+            // SAFETY: the caller guarantees every row read or written here lies
+            // inside its plane and that the planes do not overlap.
+            unsafe {
+                let row = |y: usize| {
+                    std::slice::from_raw_parts(
+                        job.src.add(y * job.src_stride).cast::<[u8; 4]>(),
+                        width * scale,
+                    )
+                };
+                let y_top = std::slice::from_raw_parts_mut(job.y.add(y * job.y_stride), width);
+                let y_bottom =
+                    std::slice::from_raw_parts_mut(job.y.add((y + 1) * job.y_stride), width);
+                let rows = if scale == 1 {
+                    [row(y), row(y + 1), &[][..], &[][..]]
+                } else {
+                    [row(y * 2), row(y * 2 + 1), row(y * 2 + 2), row(y * 2 + 3)]
+                };
+                let (mut u, mut v, mut uv) = (None, None, None);
+                if job.nv12 {
+                    uv = Some(std::slice::from_raw_parts_mut(
+                        job.uv.add(cy * job.uv_stride).cast::<[u8; 2]>(),
+                        chroma_w,
+                    ));
+                } else {
+                    u = Some(std::slice::from_raw_parts_mut(
+                        job.u.add(cy * job.u_stride),
+                        chroma_w,
+                    ));
+                    v = Some(std::slice::from_raw_parts_mut(
+                        job.v.add(cy * job.v_stride),
+                        chroma_w,
+                    ));
+                }
+                let mut c0 = 0;
+                while c0 < chroma_w {
+                    let n = TILE.min(chroma_w - c0);
+                    let x = c0 * 2;
+                    let mut cb = [0u8; TILE];
+                    let mut cr = [0u8; TILE];
+                    let mut sums = [[0u16; TILE]; 3];
+                    if scale == 1 {
+                        let (top, bottom) = (&rows[0][x..x + 2 * n], &rows[1][x..x + 2 * n]);
+                        luma_pixels::<BGR>(top, &mut y_top[x..x + 2 * n]);
+                        luma_pixels::<BGR>(bottom, &mut y_bottom[x..x + 2 * n]);
+                        let [r, g, b] = &mut sums;
+                        quad_sums::<BGR>(top, bottom, [&mut r[..n], &mut g[..n], &mut b[..n]]);
+                        let [r, g, b] = &sums;
+                        chroma_sums::<18>([&r[..n], &g[..n], &b[..n]], &mut cb[..n], &mut cr[..n]);
+                    } else {
+                        let s = x * 2;
+                        let mut upper = [[0u16; 2 * TILE]; 3];
+                        let mut lower = [[0u16; 2 * TILE]; 3];
+                        for (dst, (a, b)) in [(&mut upper, (0, 1)), (&mut lower, (2, 3))] {
+                            let [r, g, b2] = dst;
+                            quad_sums::<BGR>(
+                                &rows[a][s..s + 4 * n],
+                                &rows[b][s..s + 4 * n],
+                                [&mut r[..2 * n], &mut g[..2 * n], &mut b2[..2 * n]],
+                            );
+                        }
+                        let m = 2 * n;
+                        luma_sums(
+                            [&upper[0][..m], &upper[1][..m], &upper[2][..m]],
+                            &mut y_top[x..x + m],
+                        );
+                        luma_sums(
+                            [&lower[0][..m], &lower[1][..m], &lower[2][..m]],
+                            &mut y_bottom[x..x + m],
+                        );
+                        for channel in 0..3 {
+                            pair_sums(
+                                &upper[channel][..2 * n],
+                                &lower[channel][..2 * n],
+                                &mut sums[channel][..n],
+                            );
+                        }
+                        let [r, g, b] = &sums;
+                        chroma_sums::<20>([&r[..n], &g[..n], &b[..n]], &mut cb[..n], &mut cr[..n]);
+                    }
+                    if let Some(uv) = uv.as_deref_mut() {
+                        for ((dst, cb), cr) in uv[c0..c0 + n].iter_mut().zip(&cb).zip(&cr) {
+                            *dst = [*cb, *cr];
+                        }
+                    } else if let (Some(u), Some(v)) = (u.as_deref_mut(), v.as_deref_mut()) {
+                        u[c0..c0 + n].copy_from_slice(&cb[..n]);
+                        v[c0..c0 + n].copy_from_slice(&cr[..n]);
+                    }
+                    c0 += n;
+                }
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -860,6 +1050,7 @@ mod tests {
     enum Kernel {
         Scalar,
         Avx2,
+        Portable,
     }
 
     struct Plane {
@@ -911,9 +1102,7 @@ mod tests {
         let job = Job {
             src: src.data.as_ptr(),
             src_stride: src.stride,
-            #[cfg(target_arch = "x86_64")]
             width,
-            #[cfg(target_arch = "x86_64")]
             height,
             order,
             y: y_plane.data.as_mut_ptr(),
@@ -936,6 +1125,7 @@ mod tests {
                 #[cfg(not(target_arch = "x86_64"))]
                 let _ = job;
             }
+            Kernel::Portable => unsafe { portable::execute(&job, 1) },
         }
         (y_plane, u_plane, v_plane, uv_plane)
     }
@@ -1216,11 +1406,6 @@ mod tests {
         let width_px = width as usize;
         let height_px = height as usize;
         let mut src = frame::Video::new(Pixel::BGRZ, width, height);
-        if !avx2_ready() {
-            let mut dst = frame::Video::new(format, width, height);
-            assert!(!try_convert(&src, &mut dst), "{format:?} {width}x{height}");
-            return;
-        }
         let stride = src.stride(0);
         for y in 0..height_px {
             for x in 0..width_px {
@@ -1471,6 +1656,27 @@ mod tests {
                 #[cfg(not(target_arch = "x86_64"))]
                 let _ = job;
             }
+            Kernel::Portable => unsafe {
+                portable::execute(
+                    &Job {
+                        src: job.src,
+                        src_stride: job.src_stride,
+                        width: dst_width,
+                        height: dst_height,
+                        order,
+                        y: job.y,
+                        y_stride: job.y_stride,
+                        u: job.u,
+                        u_stride: job.u_stride,
+                        v: job.v,
+                        v_stride: job.v_stride,
+                        uv: job.uv,
+                        uv_stride: job.uv_stride,
+                        nv12,
+                    },
+                    2,
+                )
+            },
         }
         (y_plane, u_plane, v_plane, uv_plane)
     }
@@ -1578,12 +1784,6 @@ mod tests {
     #[test]
     fn exact_2x_try_convert_matches_scalar_formula() {
         ffmpeg::init().unwrap();
-        if !avx2_ready() {
-            let src = frame::Video::new(Pixel::BGRZ, 32, 16);
-            let mut dst = frame::Video::new(Pixel::YUV420P, 16, 8);
-            assert!(!try_convert(&src, &mut dst));
-            return;
-        }
         let rgb = |x: usize, y: usize| {
             (
                 (x.wrapping_mul(17).wrapping_add(y.wrapping_mul(31))) as u8,
@@ -1699,9 +1899,6 @@ mod tests {
     #[test]
     fn box2_ignores_alpha() {
         ffmpeg::init().unwrap();
-        if !avx2_ready() {
-            return;
-        }
         let mut clear = frame::Video::new(Pixel::BGRA, 32, 16);
         let mut opaque = frame::Video::new(Pixel::BGRA, 32, 16);
         for (frame, alpha) in [(&mut clear, 0u8), (&mut opaque, 255u8)] {
@@ -2023,7 +2220,6 @@ mod tests {
     #[ignore = "release timing bench, run with --ignored --nocapture"]
     fn bench_bgrz_box2_4k_to_1080() {
         ffmpeg::init().unwrap();
-        assert!(avx2_ready(), "exact 2x bench requires avx2");
         let model = std::fs::read_to_string("/proc/cpuinfo")
             .ok()
             .and_then(|text| {
@@ -2038,7 +2234,7 @@ mod tests {
             .unwrap_or(0);
         println!("cpu: {model}");
         println!("logical_cpus: {cpus}");
-        println!("avx2: true");
+        println!("avx2: {}", avx2_ready());
         println!("debug_assertions: {}", cfg!(debug_assertions));
         println!("warmup excluded from n; median is the middle sorted sample");
         println!("formula: exact 2x box, luma n=4 shift 18, chroma n=16 shift 20, BT.709 limited");
@@ -2153,6 +2349,150 @@ mod tests {
                 data[offset + 1] = (y * 255 / y_denom) as u8;
                 data[offset + 2] = ((x * 128 / x_denom) + (y * 127 / y_denom)) as u8;
                 data[offset + 3] = 255;
+            }
+        }
+    }
+
+    #[test]
+    fn portable_matches_scalar_on_even_sizes_and_padding() {
+        let rgb = |x: usize, y: usize| {
+            (
+                (x.wrapping_mul(17).wrapping_add(y.wrapping_mul(31))) as u8,
+                (x.wrapping_mul(13).wrapping_add(y.wrapping_mul(7)) ^ 0xa5) as u8,
+                (x.wrapping_mul(251).wrapping_add(y.wrapping_mul(19))) as u8,
+            )
+        };
+        for width in [2, 4, 6, 14, 16, 18, 30, 64, 66, 130, 1920] {
+            for height in [2, 4, 6, 16, 34] {
+                for pad in [0, 1, 7, 64] {
+                    for order in [ChannelOrder::Bgr, ChannelOrder::Rgb] {
+                        for nv12 in [false, true] {
+                            let scalar =
+                                run_kernel(Kernel::Scalar, order, nv12, width, height, pad, rgb);
+                            let portable =
+                                run_kernel(Kernel::Portable, order, nv12, width, height, pad, rgb);
+                            let box_scalar =
+                                run_box(Kernel::Scalar, order, nv12, width, height, pad, rgb);
+                            let box_portable =
+                                run_box(Kernel::Portable, order, nv12, width, height, pad, rgb);
+                            for (a, b) in [
+                                (&portable.0, &scalar.0),
+                                (&portable.1, &scalar.1),
+                                (&portable.2, &scalar.2),
+                                (&portable.3, &scalar.3),
+                                (&box_portable.0, &box_scalar.0),
+                                (&box_portable.1, &box_scalar.1),
+                                (&box_portable.2, &box_scalar.2),
+                                (&box_portable.3, &box_scalar.3),
+                            ] {
+                                assert_plane_eq(a, b);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn portable_matches_scalar_for_every_channel_extreme() {
+        let rgb = |x: usize, y: usize| {
+            let level = |bit: usize| {
+                if ((x * 2 + y) >> bit) & 1 == 1 {
+                    255
+                } else {
+                    0
+                }
+            };
+            (level(0), level(1), level(2))
+        };
+        for order in [ChannelOrder::Bgr, ChannelOrder::Rgb] {
+            for nv12 in [false, true] {
+                let scalar = run_kernel(Kernel::Scalar, order, nv12, 64, 8, 3, rgb);
+                let portable = run_kernel(Kernel::Portable, order, nv12, 64, 8, 3, rgb);
+                assert_plane_eq(&portable.0, &scalar.0);
+                assert_plane_eq(&portable.1, &scalar.1);
+                assert_plane_eq(&portable.2, &scalar.2);
+                assert_plane_eq(&portable.3, &scalar.3);
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "release timing bench, run with --ignored --nocapture"]
+    fn bench_portable_against_swscale() {
+        ffmpeg::init().unwrap();
+        println!("arch: {}", std::env::consts::ARCH);
+        println!("warmup excluded from n; median is the middle sorted sample");
+        for (src_w, src_h, dst_w, dst_h) in [
+            (1920u32, 1080u32, 1920u32, 1080u32),
+            (3840, 2160, 3840, 2160),
+            (3840, 2160, 1920, 1080),
+        ] {
+            for format in [Pixel::NV12, Pixel::YUV420P] {
+                let mut src = frame::Video::new(Pixel::BGRZ, src_w, src_h);
+                fill_gradient(&mut src);
+                let mut sws_dst = frame::Video::new(format, dst_w, dst_h);
+                let mut dst = frame::Video::new(format, dst_w, dst_h);
+                let mut scaler = ffmpeg::software::scaling::Context::get(
+                    Pixel::BGRZ,
+                    src_w,
+                    src_h,
+                    format,
+                    dst_w,
+                    dst_h,
+                    if src_w == dst_w {
+                        ffmpeg::software::scaling::flag::Flags::FAST_BILINEAR
+                    } else {
+                        ffmpeg::software::scaling::flag::Flags::BICUBIC
+                    },
+                )
+                .unwrap();
+                super::super::colour::use_bt709_for_rgb_input(&mut scaler, Pixel::BGRZ, format)
+                    .unwrap();
+                let sws = time_median(5, 31, || {
+                    scaler.run(&src, &mut sws_dst).unwrap();
+                    std::hint::black_box(sws_dst.data(0).as_ptr());
+                });
+                let nv12 = format == Pixel::NV12;
+                let src_stride = src.stride(0);
+                let src_ptr = src.data(0).as_ptr();
+                let y_stride = dst.stride(0);
+                let (u_stride, v_stride) = (dst.stride(1), if nv12 { 0 } else { dst.stride(2) });
+                let y_ptr = dst.data_mut(0).as_mut_ptr();
+                let p1 = dst.data_mut(1).as_mut_ptr();
+                let p2 = if nv12 {
+                    std::ptr::null_mut()
+                } else {
+                    dst.data_mut(2).as_mut_ptr()
+                };
+                let job = Job {
+                    src: src_ptr,
+                    src_stride,
+                    width: dst_w as usize,
+                    height: dst_h as usize,
+                    order: ChannelOrder::Bgr,
+                    y: y_ptr,
+                    y_stride,
+                    u: if nv12 { std::ptr::null_mut() } else { p1 },
+                    u_stride: if nv12 { 0 } else { u_stride },
+                    v: p2,
+                    v_stride,
+                    uv: if nv12 { p1 } else { std::ptr::null_mut() },
+                    uv_stride: if nv12 { u_stride } else { 0 },
+                    nv12,
+                };
+                let scale = (src_w / dst_w) as usize;
+                let portable = time_median(5, 31, || {
+                    unsafe { portable::execute(&job, scale) };
+                    std::hint::black_box(y_ptr);
+                });
+                println!(
+                    "{src_w}x{src_h} -> {dst_w}x{dst_h} {format:?}: swscale {:.3} ms, portable {:.3} ms, x{:.1}",
+                    sws / 1e6,
+                    portable / 1e6,
+                    sws / portable
+                );
             }
         }
     }
