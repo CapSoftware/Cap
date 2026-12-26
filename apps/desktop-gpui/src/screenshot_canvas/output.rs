@@ -2015,8 +2015,7 @@ fn write_temp_png(
     use std::hash::{Hash, Hasher};
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     bundle.hash(&mut hasher);
-    let dir = std::env::temp_dir()
-        .join("cap-screenshot-output")
+    let dir = temp_png_root()
         .join(purpose)
         .join(format!("{:016x}", hasher.finish()));
     std::fs::create_dir_all(&dir).map_err(|error| error.to_string())?;
@@ -2028,6 +2027,45 @@ fn write_temp_png(
     let path = dir.join(format!("{safe}.png"));
     write_image(image, SaveFormat::Png, &path, &meta)?;
     Ok(path)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn temp_png_root() -> PathBuf {
+    std::env::temp_dir().join("cap-screenshot-output")
+}
+
+/// Windows never clears `%TEMP%`; macOS already removes files there that go
+/// unused for three days, so Windows gets the same rule.
+#[cfg(windows)]
+const TEMP_PNG_KEEP: std::time::Duration = std::time::Duration::from_secs(3 * 24 * 60 * 60);
+
+#[cfg(windows)]
+pub(crate) fn sweep_temp_pngs() {
+    sweep_temp_pngs_in(&temp_png_root(), TEMP_PNG_KEEP, 3);
+}
+
+#[cfg(windows)]
+fn sweep_temp_pngs_in(dir: &Path, keep: std::time::Duration, depth: usize) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let old = |path: &Path| {
+        std::fs::metadata(path)
+            .and_then(|meta| meta.modified())
+            .ok()
+            .and_then(|modified| modified.elapsed().ok())
+            .is_some_and(|age| age > keep)
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        match entry.file_type() {
+            Ok(kind) if kind.is_dir() && depth > 1 => sweep_temp_pngs_in(&path, keep, depth - 1),
+            Ok(kind) if kind.is_file() && old(&path) => {
+                let _ = std::fs::remove_file(&path);
+            }
+            _ => {}
+        }
+    }
 }
 
 /// A newer file for the same capture and purpose replaces the one before, so
@@ -2082,6 +2120,40 @@ fn write_temp_png_in(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn the_launch_sweep_removes_only_old_screenshot_temp_files() {
+        let root = tempfile::tempdir().unwrap();
+        let capture = root.path().join("drag").join("aaaa");
+        let share = root.path().join("share").join("bbbb");
+        std::fs::create_dir_all(&capture).unwrap();
+        std::fs::create_dir_all(&share).unwrap();
+        std::fs::create_dir_all(root.path().join("print")).unwrap();
+        let old = capture.join("Old.png");
+        let legacy = root.path().join("print").join("Legacy.png");
+        let fresh = share.join("Fresh.png");
+        for file in [&old, &legacy, &fresh] {
+            std::fs::write(file, b"png").unwrap();
+        }
+        let long_ago =
+            std::time::SystemTime::now() - TEMP_PNG_KEEP - std::time::Duration::from_secs(60);
+        for file in [&old, &legacy] {
+            std::fs::File::options()
+                .write(true)
+                .open(file)
+                .unwrap()
+                .set_modified(long_ago)
+                .unwrap();
+        }
+
+        sweep_temp_pngs_in(root.path(), TEMP_PNG_KEEP, 3);
+
+        assert!(!old.exists());
+        assert!(!legacy.exists());
+        assert!(fresh.exists());
+        assert!(capture.exists(), "a writer may be about to use the folder");
+    }
 
     #[cfg(target_os = "linux")]
     #[test]
