@@ -502,6 +502,13 @@ impl Mp4ExportSettings {
             !music.is_empty(),
             input_sounds.is_some(),
         );
+        let mp4_faststart = export_mp4_faststart(
+            sample_timing.is_some(),
+            base.total_frames(fps),
+            mode.stop_after_frames_sent,
+            fps,
+            has_audio,
+        );
 
         let record_first_queued_ms = mode.record_first_queued_ms_since_pipeline;
         let software_encoder = mode.software_encoder;
@@ -547,11 +554,11 @@ impl Mp4ExportSettings {
             if let Some(path) = &reserved_encoder_path {
                 crate::check_reserved_path(path).map_err(|error| error.to_string())?;
             }
-            let mut encoder = MP4File::init_with_reserved_path(
+            let mut encoder = MP4File::init_with_faststart(
                 "output",
                 encoder_output_path.clone(),
                 reserved_encoder_path.as_deref(),
-                true,
+                mp4_faststart,
                 |o| {
                     #[cfg(target_os = "macos")]
                     if want_hw_input {
@@ -1082,6 +1089,25 @@ fn encode_audio_for_export(
     has_input_sounds: bool,
 ) -> bool {
     !sampled && (has_recording_audio || has_music || has_input_sounds)
+}
+
+fn export_mp4_faststart(
+    sampled: bool,
+    total_frames: u32,
+    stop_after_frames_sent: Option<u32>,
+    fps: u32,
+    has_audio: bool,
+) -> Mp4Faststart {
+    if sampled {
+        return Mp4Faststart::SecondPass;
+    }
+    let expected_frames =
+        stop_after_frames_sent.map_or(total_frames, |limit| limit.min(total_frames));
+    Mp4Faststart::ReserveMoov(estimate_reserved_moov_size(
+        u64::from(expected_frames),
+        fps,
+        has_audio.then_some(AudioRenderer::SAMPLE_RATE),
+    ))
 }
 
 /// Per-output-frame audio budget for the encoder loop: the AAC frame PTS (the
@@ -2335,6 +2361,34 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn export_mp4_faststart_reserves_for_full_exports_and_keeps_second_pass_for_samples() {
+        assert_eq!(
+            export_mp4_faststart(true, 1800, None, 60, false),
+            Mp4Faststart::SecondPass
+        );
+        assert_eq!(
+            export_mp4_faststart(false, 1800, None, 60, false),
+            Mp4Faststart::ReserveMoov(estimate_reserved_moov_size(1800, 60, None))
+        );
+        assert_eq!(
+            export_mp4_faststart(false, 1800, None, 60, true),
+            Mp4Faststart::ReserveMoov(estimate_reserved_moov_size(
+                1800,
+                60,
+                Some(AudioRenderer::SAMPLE_RATE),
+            ))
+        );
+        assert_eq!(
+            export_mp4_faststart(false, 1800, Some(1), 60, true),
+            Mp4Faststart::ReserveMoov(estimate_reserved_moov_size(
+                1,
+                60,
+                Some(AudioRenderer::SAMPLE_RATE),
+            ))
+        );
     }
 
     #[test]
