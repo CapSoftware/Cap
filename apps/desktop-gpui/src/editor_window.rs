@@ -126,6 +126,30 @@ pub const TRAFFIC_LIGHTS: Option<Point<Pixels>> = Some(point(px(20.), px(20.)));
 /// a constant inside `cap-editor` -- it is a parameter on `start_playback` and
 /// on the `preview_tx` tuple, so the app owns it.
 pub const EDITOR_PREVIEW_FPS: u32 = 60;
+const PLAYHEAD_WATCHDOG_STALL: Duration = Duration::from_millis(35);
+const PLAYHEAD_WATCHDOG_TICK: Duration = Duration::from_millis(16);
+
+fn playhead_watchdog_step(
+    since_last_redraw: Duration,
+    epoch_live: bool,
+    speed: cap_editor::PreviewSpeed,
+) -> (bool, Duration) {
+    // Slow playback samples alone can leave the interpolated playhead at 30 Hz.
+    if speed < cap_editor::PreviewSpeed::NORMAL {
+        let redraw = since_last_redraw >= Duration::from_millis(15);
+        return (redraw, PLAYHEAD_WATCHDOG_TICK);
+    }
+    if !epoch_live {
+        return (false, PLAYHEAD_WATCHDOG_STALL);
+    }
+    if since_last_redraw < PLAYHEAD_WATCHDOG_STALL {
+        return (
+            false,
+            PLAYHEAD_WATCHDOG_STALL.saturating_sub(since_last_redraw),
+        );
+    }
+    (true, PLAYHEAD_WATCHDOG_TICK)
+}
 
 const PREVIEW_SPEED_BUTTON_WIDTH: f32 = 46.;
 
@@ -4667,41 +4691,44 @@ impl EditorWindow {
             .stats
             .as_ref()
             .map(|stats| (Instant::now(), stats.snapshot()));
-        // Playhead events land at the preview fps (`EDITOR_PREVIEW_FPS`,
-        // 60Hz), and each one already repaints the timeline and transport
-        // through `invalidate_playback_chrome`. The ticker exists for render
-        // stalls: when frames stop arriving, it keeps the extrapolated
-        // playhead line (`last_playhead_redraw` in the ruler render) gliding.
-        // In steady state a tick that lands right after a playhead event
-        // would be a duplicate rebuild of both sections, so it only notifies
-        // once an event is overdue.
+        self.spawn_playhead_watchdog(cx);
+        cx.notify();
+    }
+
+    fn playhead_watchdog_step(&self) -> (bool, Duration) {
+        playhead_watchdog_step(
+            self.last_playhead_redraw.elapsed(),
+            self.playhead_epoch_live,
+            self.preview_speed,
+        )
+    }
+
+    fn spawn_playhead_watchdog(&mut self, cx: &mut Context<Self>) {
         self.playback_tick += 1;
         let generation = self.playback_tick;
+        let (_, mut delay) = self.playhead_watchdog_step();
         cx.spawn(async move |this, cx| {
             loop {
-                cx.background_executor()
-                    .timer(Duration::from_millis(16))
-                    .await;
-                let keep = this
+                cx.background_executor().timer(delay).await;
+                let next = this
                     .update(cx, |this, cx| {
                         if this.playback_tick != generation || !this.playing {
-                            return false;
+                            return None;
                         }
-                        if this.last_playhead_redraw.elapsed() < Duration::from_millis(15) {
-                            return true;
+                        let (redraw, next) = this.playhead_watchdog_step();
+                        if redraw {
+                            this.invalidate_playhead_layer(cx);
+                            this.invalidate_transport_clock(cx);
                         }
-                        this.invalidate_playhead_layer(cx);
-                        this.invalidate_transport_clock(cx);
-                        true
+                        Some(next)
                     })
-                    .unwrap_or(false);
-                if !keep {
-                    break;
-                }
+                    .ok()
+                    .flatten();
+                let Some(next) = next else { break };
+                delay = next;
             }
         })
         .detach();
-        cx.notify();
     }
 
     /// The 3D panel's `Play shot`: start on the shot's first frame and stop on
@@ -10047,6 +10074,9 @@ impl EditorWindow {
             instance.set_preview_speed(speed);
         }
         tracing::info!(speed = speed.as_f64(), "preview speed");
+        if self.playing && !self.preparing_transport_active() {
+            self.spawn_playhead_watchdog(cx);
+        }
         if !crate::store::set_store_setting(
             crate::store::GENERAL_SETTINGS,
             crate::store::EDITOR_PREVIEW_SPEED_KEY,
@@ -16479,6 +16509,37 @@ fn hex_to_color(rgba: [u8; 4]) -> cap_project::Color {
 mod tests {
     use super::*;
 
+    #[test]
+    fn playhead_watchdog_waits_during_healthy_playback_and_ticks_while_stalled() {
+        let ms = Duration::from_millis;
+        let step = |since| playhead_watchdog_step(since, true, cap_editor::PreviewSpeed::NORMAL);
+        assert_eq!(step(ms(16)), (false, ms(19)));
+        assert_eq!(step(ms(34)), (false, ms(1)));
+        assert_eq!(step(ms(35)), (true, ms(16)));
+        assert_eq!(step(ms(80)), (true, ms(16)));
+        assert_eq!(
+            playhead_watchdog_step(ms(80), false, cap_editor::PreviewSpeed::NORMAL),
+            (false, ms(35))
+        );
+    }
+
+    #[test]
+    fn slow_playhead_watchdog_polls_between_samples() {
+        let ms = Duration::from_millis;
+        for rate in [0.5, 0.75] {
+            let speed = cap_editor::PreviewSpeed::from_f64(rate).unwrap();
+            for epoch_live in [false, true] {
+                for (since, redraw) in [(0, false), (14, false), (15, true), (80, true)] {
+                    assert_eq!(
+                        playhead_watchdog_step(ms(since), epoch_live, speed),
+                        (redraw, ms(16)),
+                        "{rate}x, {since} ms, live {epoch_live}"
+                    );
+                }
+            }
+        }
+    }
+
     // Two 10 s recordings: the second at 0..10, then the first held to 14 s
     // (4..14) at output 10..20. A caption tied to the first shows at 18..19.
     // Its handles stop at its piece's edges (10 and 20) and its body slides
@@ -16678,6 +16739,43 @@ mod tests {
                     editor.clips.open,
                 )
             })
+        }
+
+        #[gpui::test]
+        fn slowing_down_playback_replaces_the_pending_stall_check(cx: &mut gpui::TestAppContext) {
+            let store = tempfile::tempdir().unwrap();
+            crate::store::set_test_tauri_store_path(Some(store.path().join("store")));
+            let (editor, cx) = fixture(cx);
+            let redraws = std::rc::Rc::new(std::cell::Cell::new(0));
+            editor.update(cx, |editor, cx| {
+                editor.preview_speed = cap_editor::PreviewSpeed::NORMAL;
+                editor.playing = true;
+                editor.playhead_epoch_live = false;
+                editor.spawn_playhead_watchdog(cx);
+                for layer in [
+                    editor.timeline_view.clone(),
+                    editor.timeline_overlay_view.clone(),
+                ] {
+                    let redraws = redraws.clone();
+                    cx.observe(&layer, move |_, _, _| redraws.set(redraws.get() + 1))
+                        .detach();
+                }
+            });
+            cx.run_until_parked();
+            editor.update_in(cx, |editor, window, cx| {
+                editor.set_preview_speed(
+                    cap_editor::PreviewSpeed::from_f64(0.5).unwrap(),
+                    window,
+                    cx,
+                );
+            });
+            cx.run_until_parked();
+            redraws.set(0);
+            cx.executor().advance_clock(Duration::from_millis(16));
+            cx.run_until_parked();
+            assert_eq!(redraws.get(), 1);
+            editor.update(cx, |editor, _| editor.playing = false);
+            crate::store::set_test_tauri_store_path(None);
         }
 
         fn switch(editor: &Entity<EditorWindow>, tab: PanelTab, cx: &mut gpui::VisualTestContext) {
