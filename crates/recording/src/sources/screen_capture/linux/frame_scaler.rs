@@ -5,8 +5,9 @@ use ffmpeg::frame::Video;
 
 // Instant capture stays in packed BGRZ so the camera bubble can blend before
 // encode. This scaler never calls the encoder BT.709 kernel. Exact 2× is a
-// 2×2 average and exact 4:3 (2560×1440 → 1920×1080) is an area box. Every
-// other ratio, and any format conversion, stays on swscale bilinear.
+// 2×2 average, exact 4:3 (2560×1440 → 1920×1080) and exact 3:2 (1920×1080 →
+// 1280×720) are area boxes. Every other ratio, and any format conversion, stays
+// on swscale bilinear.
 pub(super) struct FrameScaler {
     source_format: Pixel,
     source_width: u32,
@@ -22,6 +23,7 @@ enum Kind {
     Bilinear(ffmpeg::software::scaling::Context),
     Box2x,
     Area4to3,
+    Area3to2,
 }
 
 impl FrameScaler {
@@ -54,6 +56,18 @@ impl FrameScaler {
             )
         {
             Kind::Area4to3
+        } else if source_format == output.pixel_format
+            && packed_4byte(source_format)
+            && exact_downscale(
+                source_width,
+                source_height,
+                output.width,
+                output.height,
+                3,
+                2,
+            )
+        {
+            Kind::Area3to2
         } else {
             Kind::Bilinear(bilinear_context(
                 source_format,
@@ -63,10 +77,15 @@ impl FrameScaler {
             )?)
         };
         let mut scratch = Vec::new();
-        if matches!(kind, Kind::Area4to3) {
+        let samples_per_pixel = match kind {
+            Kind::Area4to3 => 16,
+            Kind::Area3to2 => 12,
+            Kind::Box2x | Kind::Bilinear(_) => 0,
+        };
+        if samples_per_pixel > 0 {
             let len = usize::try_from(output.width)
                 .ok()
-                .and_then(|width| width.checked_mul(16))
+                .and_then(|width| width.checked_mul(samples_per_pixel))
                 .ok_or_else(|| anyhow::anyhow!("frame dimensions overflow"))?;
             scratch.resize(len, 0);
         }
@@ -110,6 +129,7 @@ impl FrameScaler {
             }
             Kind::Box2x => scale_box2x(frame, output),
             Kind::Area4to3 => scale_area43(frame, output, &mut self.scratch),
+            Kind::Area3to2 => scale_area32(frame, output, &mut self.scratch),
         }
     }
 }
@@ -145,7 +165,8 @@ fn packed_4byte(format: Pixel) -> bool {
     )
 }
 
-/// `src * dst_over == dst * src_over` on both axes. 2× is (2, 1). 4:3 is (4, 3).
+/// `src * dst_over == dst * src_over` on both axes. 2× is (2, 1), 4:3 is (4, 3)
+/// and 3:2 is (3, 2).
 fn exact_downscale(
     src_w: u32,
     src_h: u32,
@@ -232,6 +253,22 @@ fn scale_area43(frame: &Video, output: VideoInfo, scratch: &mut Vec<u16>) -> any
         frame.height() as usize,
         &mut scratch[..band],
     );
+    Ok(scaled)
+}
+
+fn scale_area32(frame: &Video, output: VideoInfo, scratch: &mut [u16]) -> anyhow::Result<Video> {
+    let dw = output.width as usize;
+    let dh = output.height as usize;
+    let mut scaled = Video::new(output.pixel_format, output.width, output.height);
+    scaled.set_pts(frame.pts());
+    let (src, src_stride) = plane(frame)?;
+    let dst_stride = scaled.stride(0);
+    let dst = scaled.data_mut(0);
+    ensure!(
+        covers(dst_stride, dw * 4, dh, dst.len()) && scratch.len() >= dw * 12,
+        "3:2 area scale frame is shorter than its stride"
+    );
+    area_3to2(src, src_stride, dst, dst_stride, dw, dh, scratch);
     Ok(scaled)
 }
 
@@ -561,6 +598,41 @@ unsafe fn vertical_avx2(a: &[u16], b: &[u16], dst: &mut [u8], w0: u16, w1: u16) 
     }
 }
 
+/// Each 3×3 block becomes 2×2, with weight 2 for the outer pixels and 1 for the
+/// middle ones. Plain slices are enough for the compiler to vectorize this.
+fn area_3to2(
+    src: &[u8],
+    src_stride: usize,
+    dst: &mut [u8],
+    dst_stride: usize,
+    dw: usize,
+    dh: usize,
+    scratch: &mut [u16],
+) {
+    let src_row = dw * 6;
+    let (upper, rest) = scratch.split_at_mut(src_row);
+    let lower = &mut rest[..src_row];
+    for band in 0..dh / 2 {
+        let row = |offset: usize| &src[(band * 3 + offset) * src_stride..][..src_row];
+        let columns = row(0).iter().zip(row(1)).zip(row(2));
+        for ((upper, lower), ((&top, &middle), &bottom)) in
+            upper.iter_mut().zip(lower.iter_mut()).zip(columns)
+        {
+            *upper = 2 * u16::from(top) + u16::from(middle);
+            *lower = u16::from(middle) + 2 * u16::from(bottom);
+        }
+        for (offset, sums) in [&*upper, &*lower].into_iter().enumerate() {
+            let out = &mut dst[(band * 2 + offset) * dst_stride..][..dw * 4];
+            for (pair, block) in out.chunks_exact_mut(8).zip(sums.chunks_exact(12)) {
+                for c in 0..4 {
+                    pair[c] = ((2 * block[c] + block[4 + c] + 4) / 9) as u8;
+                    pair[4 + c] = ((block[4 + c] + 2 * block[8 + c] + 4) / 9) as u8;
+                }
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 fn area_reference(
     src: &[u8],
@@ -589,6 +661,39 @@ fn area_reference(
                     }
                 }
                 dst[y * dst_stride + x * 4 + c] = ((sum + 8) / 16) as u8;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+fn area_3to2_reference(
+    src: &[u8],
+    src_stride: usize,
+    dst: &mut [u8],
+    dst_stride: usize,
+    src_w: usize,
+    src_h: usize,
+) {
+    let dw = src_w * 2 / 3;
+    let dh = src_h * 2 / 3;
+    for y in 0..dh {
+        let phase_y = y % 2;
+        let sy = (y / 2) * 3 + phase_y;
+        let wy = [[2u16, 1], [1, 2]][phase_y];
+        for x in 0..dw {
+            let phase_x = x % 2;
+            let sx = (x / 2) * 3 + phase_x;
+            let wx = [[2u16, 1], [1, 2]][phase_x];
+            for c in 0..4 {
+                let mut sum = 0u32;
+                for dy in 0..2 {
+                    for dx in 0..2 {
+                        let pixel = u32::from(src[(sy + dy) * src_stride + (sx + dx) * 4 + c]);
+                        sum += pixel * u32::from(wy[dy]) * u32::from(wx[dx]);
+                    }
+                }
+                dst[y * dst_stride + x * 4 + c] = ((sum + 4) / 9) as u8;
             }
         }
     }
@@ -660,6 +765,20 @@ mod tests {
     }
 
     #[test]
+    fn exact_3to2_bgrz_keeps_format_pts_and_matches_the_area_box() {
+        ffmpeg::init().expect("FFmpeg initializes");
+        let frame = painted(Pixel::BGRZ, 150, 90, Some(13), |x, y| {
+            [(x * 11 + y) as u8, (y * 7) as u8, (x ^ y) as u8, 0]
+        });
+        let output = VideoInfo::from_raw_ffmpeg(Pixel::BGRZ, 100, 60, 60);
+        let scaled = scale_twice(&frame, output);
+        assert_eq!(scaled.format(), Pixel::BGRZ);
+        assert_eq!((scaled.width(), scaled.height()), (100, 60));
+        assert_eq!(scaled.pts(), Some(13));
+        assert_eq!(active(&scaled), reference_area_3to2_frame(&frame));
+    }
+
+    #[test]
     fn checkerboard_2x_is_the_rounded_average_and_not_bilinear() {
         ffmpeg::init().expect("FFmpeg initializes");
         let frame = painted(Pixel::BGRZ, 16, 12, None, |x, y| {
@@ -691,10 +810,10 @@ mod tests {
     #[test]
     fn non_matching_ratio_matches_bilinear_bytes() {
         ffmpeg::init().expect("FFmpeg initializes");
-        let frame = painted(Pixel::BGRZ, 18, 12, Some(3), |x, y| {
+        let frame = painted(Pixel::BGRZ, 20, 10, Some(3), |x, y| {
             [(x * 19) as u8, (y * 17) as u8, ((x + y) % 2) as u8 * 255, 0]
         });
-        let output = VideoInfo::from_raw_ffmpeg(Pixel::BGRZ, 12, 8, 60);
+        let output = VideoInfo::from_raw_ffmpeg(Pixel::BGRZ, 16, 8, 60);
         let scaled = scale_twice(&frame, output);
         assert_eq!(scaled.format(), Pixel::BGRZ);
         assert_eq!(scaled.pts(), Some(3));
@@ -732,7 +851,11 @@ mod tests {
     #[test]
     fn ramp_bgr_delta_against_bilinear_stays_within_a_few_levels() {
         ffmpeg::init().expect("FFmpeg initializes");
-        let cases = [(64u32, 36, 32, 18, "2x"), (64, 48, 48, 36, "4:3")];
+        let cases = [
+            (64u32, 36, 32, 18, "2x"),
+            (64, 48, 48, 36, "4:3"),
+            (60, 36, 40, 24, "3:2"),
+        ];
         for (src_w, src_h, dst_w, dst_h, label) in cases {
             let (w, h) = (src_w as usize, src_h as usize);
             let frame = painted(Pixel::BGRZ, src_w, src_h, None, |x, y| {
@@ -789,7 +912,7 @@ mod tests {
         for (src_w, src_h, dst_w, dst_h, label) in [
             (3840u32, 2160, 1920, 1080, "2x"),
             (2560, 1440, 1920, 1080, "4:3"),
-            (1920, 1080, 1280, 720, "bilinear"),
+            (1920, 1080, 1280, 720, "3:2"),
         ] {
             let frame = painted(Pixel::BGRZ, src_w, src_h, None, |x, y| {
                 [
@@ -1027,6 +1150,21 @@ mod tests {
         let dh = frame.height() as usize / 4 * 3;
         let mut dst = vec![0u8; dw * dh * 4];
         area_reference(
+            frame.data(0),
+            frame.stride(0),
+            &mut dst,
+            dw * 4,
+            frame.width() as usize,
+            frame.height() as usize,
+        );
+        dst
+    }
+
+    fn reference_area_3to2_frame(frame: &Video) -> Vec<u8> {
+        let dw = frame.width() as usize / 3 * 2;
+        let dh = frame.height() as usize / 3 * 2;
+        let mut dst = vec![0u8; dw * dh * 4];
+        area_3to2_reference(
             frame.data(0),
             frame.stride(0),
             &mut dst,
