@@ -486,7 +486,7 @@ it.each([
 		const partial = [
 			{
 				...original,
-				videoId: wasUncertain ? videoA : null,
+				videoId: videoA,
 				partial: true,
 				message,
 			},
@@ -875,3 +875,156 @@ it("retries the live error's failed recovery read without replacing its message 
 	);
 	expect(document.getElementById("error-actions")?.hidden).toBe(false);
 });
+
+const partialEntry = {
+	...uncertain,
+	partial: true,
+	message: "Only part of this recording is available. Download it in Settings.",
+};
+
+it.each(["delete", "second session", "completed"] as const)(
+	"reconciles a partial retry with %s in Settings, ignoring the stale live error",
+	async (change) => {
+		polledStatus = {
+			...failed,
+			shareUrl: uncertain.shareUrl,
+			message: uncertain.message,
+		};
+		entries = [uncertain];
+		await mountPage();
+		sendMessage.mockImplementation(
+			(request: { type: string }, callback: (response: unknown) => void) => {
+				if (request.type === "retry-upload") {
+					entries = [partialEntry];
+					callback({ ok: false, error: partialEntry.message });
+				} else callback({ ok: true, status: polledStatus });
+			},
+		);
+		document.getElementById("retry-upload")?.click();
+		await vi.advanceTimersByTimeAsync(0);
+		expect(document.getElementById("share-link")?.getAttribute("href")).toBe(
+			uncertain.shareUrl,
+		);
+		if (change === "completed") {
+			completedSpools = [entry.sessionId];
+			storageListener(
+				{ "cap-extension-completed-spools": { newValue: completedSpools } },
+				"local",
+			);
+			await vi.advanceTimersByTimeAsync(0);
+		} else {
+			await recoveryChanged(
+				change === "delete"
+					? []
+					: [
+							partialEntry,
+							{
+								...uncertain,
+								sessionId: "other-session",
+								shareUrl: "https://cap.test/s/other",
+							},
+						],
+			);
+		}
+		broadcast(polledStatus);
+		await vi.advanceTimersByTimeAsync(0);
+		expect(document.getElementById("share-link")?.hidden).toBe(true);
+		expect(
+			document.getElementById("share-link")?.getAttribute("href"),
+		).toBeNull();
+		expect(document.getElementById("error-actions")?.hidden).toBe(true);
+		expect(document.getElementById("upload-detail")?.textContent).toContain(
+			change === "second session"
+				? "Choose the recording"
+				: "no longer available",
+		);
+	},
+);
+
+it.each([true, false])(
+	"restores the Settings-only partial state when the initial poll returns the matching old error (uncertainty=%s)",
+	async (wasUncertain) => {
+		polledStatus = {
+			...failed,
+			message: wasUncertain ? uncertain.message : failed.message,
+			shareUrl: wasUncertain ? uncertain.shareUrl : undefined,
+		};
+		entries = [{ ...partialEntry, completionUncertain: wasUncertain }];
+		await mountPage();
+		expect(document.getElementById("upload-detail")?.textContent).toContain(
+			"Download it in Settings.",
+		);
+		expect(document.getElementById("error-actions")?.hidden).toBe(true);
+		expect(document.getElementById("retry-upload")?.hidden).toBe(true);
+		expect(document.getElementById("share-link")?.hidden).toBe(!wasUncertain);
+		broadcast(polledStatus);
+		await vi.advanceTimersByTimeAsync(0);
+		expect(document.getElementById("upload-detail")?.textContent).toContain(
+			"Download it in Settings.",
+		);
+		expect(document.getElementById("error-actions")?.hidden).toBe(true);
+	},
+);
+
+it("reconciles a live partial recovery after transient read failure and never overwrites fresh progress", async () => {
+	polledStatus = {
+		...failed,
+		message: uncertain.message,
+		shareUrl: uncertain.shareUrl,
+	};
+	entries = [partialEntry];
+	storageReadFailures = 1;
+	await mountPage();
+	await vi.advanceTimersByTimeAsync(2000);
+	expect(document.getElementById("upload-detail")?.textContent).toContain(
+		"Download it in Settings.",
+	);
+	expect(document.getElementById("error-actions")?.hidden).toBe(true);
+	deferFailedLookup = true;
+	await recoveryChanged([]);
+	const pending = pendingFailedLookup;
+	expect(pending).toBeDefined();
+	broadcast({
+		phase: "uploading",
+		videoId: videoA,
+		startedAt: 0,
+		durationMs: 1,
+		updatedAt: 1,
+	});
+	pending?.({ "cap-extension-failed-recordings": [partialEntry] });
+	await vi.advanceTimersByTimeAsync(0);
+	expect(document.getElementById("upload-title")?.textContent).toBe(
+		"Uploading your Cap",
+	);
+	expect(document.getElementById("share-link")?.hidden).toBe(true);
+});
+
+it.each([true, false])(
+	"restores A’s partial recovery after reloading while B records (uncertainty=%s)",
+	async (wasUncertain) => {
+		polledStatus = {
+			phase: "recording",
+			videoId: videoB,
+			startedAt: 1,
+			updatedAt: 1,
+			durationMs: 0,
+		};
+		entries = [
+			{
+				...partialEntry,
+				completionUncertain: wasUncertain,
+				shareUrl: wasUncertain ? uncertain.shareUrl : null,
+			},
+		];
+		await mountPage();
+		expect(document.getElementById("upload-detail")?.textContent).toContain(
+			"Download it in Settings.",
+		);
+		expect(document.getElementById("error-actions")?.hidden).toBe(true);
+		const link = document.getElementById("share-link");
+		expect(link?.hidden).toBe(!wasUncertain);
+		expect(link?.getAttribute("href")).toBe(
+			wasUncertain ? uncertain.shareUrl : null,
+		);
+	},
+);

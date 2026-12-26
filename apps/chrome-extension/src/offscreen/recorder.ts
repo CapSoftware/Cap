@@ -1710,9 +1710,8 @@ const runFailedUploadRetry = async ({
 			entry: {
 				...failed,
 				partial: true,
-				// Retain the video association only if the original may have
-				// completed; partial still prevents any further upload retry.
-				videoId: priorVerificationUrl ? failed.videoId : null,
+				// Keep the association so the upload page can reconcile this
+				// Settings-only recovery. Partial prevents further upload retry.
 				completionUncertain: priorUncertainty,
 				totalBytes: orphan.blob.size,
 				message: PARTIAL_RETRY_MESSAGE,

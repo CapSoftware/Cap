@@ -509,7 +509,7 @@ describe("streaming upload completion", () => {
 				kind: "failure",
 				entry: {
 					...failed,
-					videoId: completionUncertain !== false ? failed.videoId : null,
+					videoId: failed.videoId,
 					completionUncertain: completionUncertain !== false,
 					partial: true,
 					message: PARTIAL_RETRY_MESSAGE,
