@@ -202,6 +202,13 @@ pub fn read_png(png: &[u8]) -> ImageMeta {
     meta
 }
 
+pub fn append_text_chunk(out: &mut Vec<u8>, keyword: &str, text: &str) {
+    let mut data = keyword.as_bytes().to_vec();
+    data.push(0);
+    data.extend_from_slice(text.as_bytes());
+    png_chunk(out, b"tEXt", &data);
+}
+
 /// `png` with a `tEXt` chunk (`keyword`, `text`) right after its IHDR,
 /// replacing one with the same keyword. Anything that is not a PNG comes back
 /// as it was.
@@ -209,11 +216,8 @@ pub fn with_text(png: Vec<u8>, keyword: &str, text: &str) -> Vec<u8> {
     if !has_valid_png_ihdr(&png) {
         return png;
     }
-    let mut data = keyword.as_bytes().to_vec();
-    data.push(0);
-    data.extend_from_slice(text.as_bytes());
     let mut chunk = Vec::new();
-    png_chunk(&mut chunk, b"tEXt", &data);
+    append_text_chunk(&mut chunk, keyword, text);
     let replaced: Vec<std::ops::Range<usize>> = png_header_chunks(&png)
         .into_iter()
         .filter(|(kind, range)| {
