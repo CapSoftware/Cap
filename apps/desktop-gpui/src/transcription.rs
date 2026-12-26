@@ -1304,10 +1304,7 @@ fn load_word_aligner(runtime: Option<&tokio::runtime::Handle>) -> Option<align::
 fn aligns_words_in(language: &str, groups: &[Vec<CaptionWord>]) -> bool {
     match language {
         "en" => true,
-        "auto" => {
-            let words: Vec<CaptionWord> = groups.iter().flatten().cloned().collect();
-            cap_project::caption_words::reads_as_english(&words)
-        }
+        "auto" => cap_project::caption_words::reads_as_english(groups.iter().flatten()),
         _ => false,
     }
 }
@@ -6057,6 +6054,22 @@ mod tests {
             .last()
             .map(|word| (word.text.clone(), word.start, word.end));
         assert_eq!(last, Some(("yeah".to_string(), 2.2, 2.9)));
+    }
+
+    #[test]
+    fn automatic_alignment_checks_the_whole_transcript() {
+        let mut groups = vec![
+            vec![word("open", 0)],
+            vec![],
+            vec![word("the", 1), word("project", 2)],
+        ];
+        assert!(aligns_words_in("auto", &groups));
+        assert!(!aligns_words_in("fr", &groups));
+
+        groups.push(vec![word("café", 3)]);
+        assert!(!aligns_words_in("auto", &groups));
+        assert!(aligns_words_in("en", &groups));
+        assert!(!aligns_words_in("auto", &[vec![]]));
     }
 
     #[test]
