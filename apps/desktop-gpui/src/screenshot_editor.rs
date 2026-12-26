@@ -5102,7 +5102,8 @@ fn decode_preview_image(path: &Path) -> Option<Arc<RenderImage>> {
     } else {
         decoded.into_rgba8()
     };
-    Some(crate::library::rgba_to_render_image(scaled))
+    let upright = cap_gpui_kernels::codec::turn_upright(scaled, &bytes);
+    Some(crate::library::rgba_to_render_image(upright))
 }
 
 // ---------------------------------------------------------------------------
@@ -5774,6 +5775,18 @@ mod tests {
                 assert!(pixel[2].abs_diff(40) <= 4);
                 assert_eq!(pixel[3], 255);
             }
+        }
+    }
+
+    #[test]
+    fn background_preview_stands_the_way_its_camera_recorded_it() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("photo.jpg");
+        for (width, height, upright) in [(64, 32, (32, 64)), (2048, 1024, (384, 768))] {
+            std::fs::write(&path, crate::jpeg_thumbnail::sideways_photo(width, height)).unwrap();
+            let preview = decode_preview_image(&path).unwrap();
+            let size = preview.size(0);
+            assert_eq!((size.width.0, size.height.0), upright);
         }
     }
 

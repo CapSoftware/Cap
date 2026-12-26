@@ -74,6 +74,19 @@ pub fn cover_target(width: u32, height: u32, card_width: u32, card_height: u32) 
 }
 
 #[cfg(test)]
+pub(crate) fn sideways_photo(width: u32, height: u32) -> Vec<u8> {
+    use image::ImageEncoder as _;
+    let turn_right = b"II*\0\x08\0\0\0\x01\0\x12\x01\x03\0\x01\0\0\0\x06\0\0\0\0\0\0\0";
+    let mut encoded = Vec::new();
+    let mut encoder = image::codecs::jpeg::JpegEncoder::new(&mut encoded);
+    encoder.set_exif_metadata(turn_right.to_vec()).unwrap();
+    encoder
+        .encode_image(&image::RgbImage::new(width, height))
+        .unwrap();
+    encoded
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
