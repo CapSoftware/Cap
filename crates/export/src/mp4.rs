@@ -495,7 +495,13 @@ impl Mp4ExportSettings {
             .first()
             .filter(|_| !base.project_config.audio.mute)
             .is_some();
-        let has_audio = has_recording_audio || !music.is_empty() || input_sounds.is_some();
+        // Sampled estimate passes measure video only; audio is added analytically, so encoding it here would double-count it.
+        let has_audio = encode_audio_for_export(
+            sample_timing.is_some(),
+            has_recording_audio,
+            !music.is_empty(),
+            input_sounds.is_some(),
+        );
 
         let record_first_queued_ms = mode.record_first_queued_ms_since_pipeline;
         let software_encoder = mode.software_encoder;
@@ -1067,6 +1073,15 @@ fn nv12_from_rendered_frame(frame: Nv12RenderedFrame) -> ExportFrame {
         frame_number: frame.frame_number,
         timeline_frame: frame.frame_number,
     }
+}
+
+fn encode_audio_for_export(
+    sampled: bool,
+    has_recording_audio: bool,
+    has_music: bool,
+    has_input_sounds: bool,
+) -> bool {
+    !sampled && (has_recording_audio || has_music || has_input_sounds)
 }
 
 /// Per-output-frame audio budget for the encoder loop: the AAC frame PTS (the
@@ -2293,6 +2308,32 @@ mod tests {
                 cursor = pts as u64 + samples as u64;
             }
             assert_eq!(cursor, (frames * sample_rate) / fps);
+        }
+    }
+
+    #[test]
+    fn sampled_export_passes_do_not_encode_audio() {
+        for has_recording_audio in [false, true] {
+            for has_music in [false, true] {
+                for has_input_sounds in [false, true] {
+                    let audio = has_recording_audio || has_music || has_input_sounds;
+                    assert!(!encode_audio_for_export(
+                        true,
+                        has_recording_audio,
+                        has_music,
+                        has_input_sounds
+                    ));
+                    assert_eq!(
+                        encode_audio_for_export(
+                            false,
+                            has_recording_audio,
+                            has_music,
+                            has_input_sounds
+                        ),
+                        audio
+                    );
+                }
+            }
         }
     }
 

@@ -15,7 +15,7 @@
 
 use std::{
     cell::RefCell,
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     io::Write as _,
     path::{Path, PathBuf},
     rc::Rc,
@@ -456,8 +456,17 @@ const CLIP_CARD_GAP: f32 = 8.;
 /// which is constant per window.
 type ThumbKey = (u32, i64);
 
+fn clip_thumb_key(segment: &TimelineSegment) -> ThumbKey {
+    (
+        segment.recording_clip,
+        (segment.start * 1000.0).round() as i64,
+    )
+}
+
 enum ClipThumb {
-    Loading,
+    /// The request that will fill this slot. A key dropped and asked for again
+    /// can have an older decode still running, which must not fill it.
+    Loading(u64),
     Ready(Arc<RenderImage>),
     Failed,
 }
@@ -505,6 +514,12 @@ pub(crate) struct ClipsState {
     scroll: UniformListScrollHandle,
     thumbs: HashMap<ThumbKey, ClipThumb>,
     thumbs_inflight: usize,
+    /// Thumbnails no card shows any more, for `Window::drop_image`. A trim
+    /// or delete gives a card a new key, so without this every old picture
+    /// stays in memory and in the window's sprite atlas until the editor
+    /// closes.
+    retired_thumbs: Vec<Arc<RenderImage>>,
+    thumb_requests: u64,
 }
 
 impl Default for ClipsState {
@@ -524,11 +539,43 @@ impl Default for ClipsState {
             scroll: UniformListScrollHandle::new(),
             thumbs: HashMap::new(),
             thumbs_inflight: 0,
+            retired_thumbs: Vec::new(),
+            thumb_requests: 0,
         }
     }
 }
 
 impl ClipsState {
+    fn retain_thumbnails(&mut self, live: &HashSet<ThumbKey>) {
+        let retired = &mut self.retired_thumbs;
+        self.thumbs.retain(|key, thumb| {
+            let keep = live.contains(key);
+            if !keep && let ClipThumb::Ready(image) = thumb {
+                retired.push(image.clone());
+            }
+            keep
+        });
+    }
+
+    fn start_thumbnail(&mut self, key: ThumbKey) -> u64 {
+        self.thumb_requests += 1;
+        self.thumbs
+            .insert(key, ClipThumb::Loading(self.thumb_requests));
+        self.thumb_requests
+    }
+
+    fn fill_thumbnail(&mut self, key: ThumbKey, request: u64, entry: ClipThumb) {
+        if let Some(slot) = self.thumbs.get_mut(&key)
+            && matches!(slot, ClipThumb::Loading(waiting) if *waiting == request)
+        {
+            *slot = entry;
+        }
+    }
+
+    fn take_retired_thumbnails(&mut self) -> Vec<Arc<RenderImage>> {
+        std::mem::take(&mut self.retired_thumbs)
+    }
+
     pub(crate) fn has_open_menu(&self) -> bool {
         self.import_menu.is_some()
     }
@@ -833,7 +880,7 @@ impl EditorWindow {
         {
             return;
         }
-        self.clips.thumbs.insert(key, ClipThumb::Loading);
+        let request = self.clips.start_thumbnail(key);
         self.clips.thumbs_inflight += 1;
         let project_path = self.project_path.clone();
         cx.spawn(async move |this, cx| {
@@ -854,7 +901,7 @@ impl EditorWindow {
                         ClipThumb::Failed
                     }
                 };
-                this.clips.thumbs.insert(key, entry);
+                this.clips.fill_thumbnail(key, request, entry);
                 cx.notify();
             })
             .ok();
@@ -863,6 +910,20 @@ impl EditorWindow {
     }
 
     // -- The sidebar ------------------------------------------------------------
+
+    /// Frees the thumbnails no clip has any more, whichever tab is open. Runs
+    /// at the top of each editor render, before any card paints, so a picture
+    /// dropped here was last painted in an earlier frame.
+    pub(crate) fn release_stale_clip_thumbnails(&mut self, window: &mut Window) {
+        if self.clips.thumbs.is_empty() {
+            return;
+        }
+        let live = self.clip_segments().iter().map(clip_thumb_key).collect();
+        self.clips.retain_thumbnails(&live);
+        for image in self.clips.take_retired_thumbnails() {
+            let _ = window.drop_image(image);
+        }
+    }
 
     /// The Clips tab's body, under the panel's switcher: the header row with
     /// the clip count and the Record and Import actions, then the cards.
@@ -1027,10 +1088,7 @@ impl EditorWindow {
                 .meta
                 .segment_is_audio_only(segment.recording_clip as usize)
         });
-        let thumb_key: ThumbKey = (
-            segment.recording_clip,
-            (segment.start * 1000.0).round() as i64,
-        );
+        let thumb_key = clip_thumb_key(segment);
         let thumb = match self.clips.thumbs.get(&thumb_key) {
             Some(ClipThumb::Ready(image)) => Some(image.clone()),
             _ => None,
@@ -1859,6 +1917,16 @@ struct PendingImportDirectory {
     retain: bool,
 }
 
+/// A file a clip import stages, or the AppleDouble `._` sibling macOS keeps
+/// next to it on exFAT/FAT volumes.
+fn is_import_staging_file(name: &std::ffi::OsStr) -> bool {
+    let name = name.to_str().unwrap_or_default();
+    matches!(
+        name.strip_prefix("._").unwrap_or(name),
+        "display.mp4" | "display-source.mp4" | "audio.ogg"
+    )
+}
+
 impl Drop for PendingImportDirectory {
     fn drop(&mut self) {
         if self.retain {
@@ -1876,17 +1944,20 @@ impl Drop for PendingImportDirectory {
             return;
         };
         if entries.iter().any(|entry| {
-            !matches!(
-                entry.file_name().to_str(),
-                Some("display.mp4" | "display-source.mp4" | "audio.ogg")
-            ) || !entry.file_type().is_ok_and(|kind| kind.is_file())
+            !is_import_staging_file(&entry.file_name())
+                || !entry.file_type().is_ok_and(|kind| kind.is_file())
         }) {
             tracing::warn!(path = %self.path.display(), "retaining unexpected import staging contents");
             return;
         }
         for entry in entries {
-            if let Err(error) = std::fs::remove_file(entry.path()) {
-                tracing::warn!(%error, path = %entry.path().display(), "could not remove partial import");
+            match std::fs::remove_file(entry.path()) {
+                // Removing a file on exFAT/FAT also removes its AppleDouble sibling.
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => {
+                    tracing::warn!(%error, path = %entry.path().display(), "could not remove partial import");
+                }
+                Ok(()) => {}
             }
         }
         if let Err(error) = std::fs::remove_dir(&self.path) {
@@ -2266,6 +2337,9 @@ fn decode_thumbnail_frame_with_budget(
     let src_height = decoder.height();
     if src_width == 0 || src_height == 0 {
         return Err("Invalid video dimensions".to_string());
+    }
+    if decoder.format() == ffmpeg::format::Pixel::None {
+        return Err("Video has no known pixel format".to_string());
     }
 
     let scale = (THUMB_MAX_WIDTH as f32 / src_width as f32).min(1.0);
@@ -3773,6 +3847,31 @@ mod tests {
     use super::*;
     use gpui::{point, size};
 
+    #[test]
+    fn import_staging_with_apple_double_siblings_is_removed() {
+        let dir = tempfile::tempdir().unwrap();
+        let staging = dir.path().join("segment-1");
+        std::fs::create_dir(&staging).unwrap();
+        for name in ["display.mp4", "._display.mp4", "audio.ogg", "._audio.ogg"] {
+            std::fs::write(staging.join(name), b"partial").unwrap();
+        }
+        drop(PendingImportDirectory {
+            path: staging.clone(),
+            retain: false,
+        });
+        assert!(!staging.exists());
+
+        std::fs::create_dir(&staging).unwrap();
+        for name in ["display.mp4", "._notes.txt"] {
+            std::fs::write(staging.join(name), b"partial").unwrap();
+        }
+        drop(PendingImportDirectory {
+            path: staging.clone(),
+            retain: false,
+        });
+        assert!(staging.join("._notes.txt").exists());
+    }
+
     #[cfg(target_os = "linux")]
     mod rename_and_delete {
         use super::*;
@@ -3842,6 +3941,72 @@ mod tests {
                 });
             }
         }
+
+        #[gpui::test]
+        fn stale_clip_thumbnails_are_released_with_the_clips_tab_closed(
+            cx: &mut gpui::TestAppContext,
+        ) {
+            let (editor, cx) = fixture(cx);
+            editor.update_in(cx, |editor, window, _| {
+                three_clips(editor);
+                for key in [(0, 0), (0, 2000), (0, 4000), (0, 2500)] {
+                    editor.clips.thumbs.insert(key, ready_thumb());
+                }
+                editor.clips.thumbs.insert((1, 0), ClipThumb::Failed);
+                assert!(!editor.clips.open);
+                editor.release_stale_clip_thumbnails(window);
+                let mut kept: Vec<_> = editor.clips.thumbs.keys().copied().collect();
+                kept.sort_unstable();
+                assert_eq!(kept, [(0, 0), (0, 2000), (0, 4000)]);
+                assert!(editor.clips.retired_thumbs.is_empty());
+            });
+        }
+    }
+
+    fn ready_thumb() -> ClipThumb {
+        ClipThumb::Ready(Arc::new(RenderImage::new(smallvec::smallvec![
+            image::Frame::new(image::RgbaImage::new(1, 1))
+        ])))
+    }
+
+    #[test]
+    fn thumbnails_of_trimmed_or_deleted_clips_are_retired_once() {
+        let mut clips = ClipsState::default();
+        for key in [(0, 0), (0, 2000), (0, 4000)] {
+            clips.thumbs.insert(key, ready_thumb());
+        }
+        clips.start_thumbnail((0, 6000));
+        clips.thumbs.insert((1, 0), ClipThumb::Failed);
+
+        clips.retain_thumbnails(&HashSet::from([(0, 0), (0, 2500)]));
+
+        assert_eq!(clips.thumbs.keys().copied().collect::<Vec<_>>(), [(0, 0)]);
+        assert_eq!(clips.take_retired_thumbnails().len(), 2);
+        assert!(clips.take_retired_thumbnails().is_empty());
+    }
+
+    #[test]
+    fn only_the_latest_request_for_a_key_fills_it() {
+        let mut clips = ClipsState::default();
+        let dropped = clips.start_thumbnail((0, 0));
+        clips.retain_thumbnails(&HashSet::new());
+        clips.fill_thumbnail((0, 0), dropped, ready_thumb());
+        assert!(clips.thumbs.is_empty());
+
+        let older = clips.start_thumbnail((0, 0));
+        let latest = clips.start_thumbnail((0, 0));
+        clips.fill_thumbnail((0, 0), older, ClipThumb::Failed);
+        assert!(matches!(
+            clips.thumbs.get(&(0, 0)),
+            Some(ClipThumb::Loading(_))
+        ));
+        clips.fill_thumbnail((0, 0), latest, ready_thumb());
+        clips.fill_thumbnail((0, 0), older, ClipThumb::Failed);
+        assert!(matches!(
+            clips.thumbs.get(&(0, 0)),
+            Some(ClipThumb::Ready(_))
+        ));
+        assert!(clips.take_retired_thumbnails().is_empty());
     }
 
     #[test]
@@ -3899,6 +4064,48 @@ mod tests {
         }
     }
 
+    /// Runs in a process of its own.
+    #[test]
+    fn a_clip_without_a_readable_picture_has_no_thumbnail() {
+        const CHILD: &str = "CAP_GPUI_TEST_CLIP_WITHOUT_PICTURES";
+        if std::env::var_os(CHILD).is_none() {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "editor_clips::tests::a_clip_without_a_readable_picture_has_no_thumbnail",
+                    "--nocapture",
+                ])
+                .env(CHILD, "1")
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}\n{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        }
+
+        let mut clip = include_bytes!("../tests/data/clip-thumbnail-gop.mp4").to_vec();
+        let (mut at, mut blanked) = (0, false);
+        while at + 8 <= clip.len() {
+            let size = u32::from_be_bytes(clip[at..at + 4].try_into().unwrap()) as usize;
+            assert!(size >= 8, "box size {size}");
+            if &clip[at + 4..at + 8] == b"mdat" {
+                clip[at + 8..at + size].fill(0);
+                blanked = true;
+            }
+            at += size;
+        }
+        assert!(blanked);
+        let fixture = ImportFixture::new(&clip);
+        assert_eq!(
+            decode_thumbnail_frame(&fixture.source, 0.0).err(),
+            Some("Video has no known pixel format".to_string())
+        );
+    }
+
     #[test]
     fn exhausted_decode_budget_does_not_return_partial_thumbnail() {
         let fixture =
@@ -3932,7 +4139,9 @@ mod tests {
 
     impl ImportFixture {
         fn new(source_bytes: &[u8]) -> Self {
-            let imports = crate::import::IMPORT_TEST_LOCK.lock().unwrap();
+            let imports = crate::import::IMPORT_TEST_LOCK
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             ffmpeg::init().unwrap();
             let root = std::env::temp_dir().join(format!(
                 "cap-editor-import-{}-{}",
@@ -4040,7 +4249,10 @@ mod tests {
 
     impl Drop for ImportFixture {
         fn drop(&mut self) {
-            std::fs::remove_dir_all(&self.root).unwrap();
+            // A cancelled decoder closes its file on its own thread a moment later, so on
+            // Windows the folder can still be in use here. Panicking would poison
+            // IMPORT_TEST_LOCK and fail every import test that runs after this one.
+            let _ = std::fs::remove_dir_all(&self.root);
         }
     }
 

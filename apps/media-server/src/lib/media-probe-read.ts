@@ -554,7 +554,7 @@ export function readAvcParameterSets(
 	] as const) {
 		const count = (bytes[offset] ?? 0) & countMask;
 		offset += 1;
-		if (count === 0) return null;
+		if (count === 0 || (nalType === SPS_NAL_TYPE && count !== 1)) return null;
 		for (let index = 0; index < count; index++) {
 			if (offset + 2 > bytes.byteLength) return null;
 			const end = offset + 2 + bytes.readUInt16BE(offset);

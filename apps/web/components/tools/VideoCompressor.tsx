@@ -1,10 +1,14 @@
 "use client";
 
 import { Button } from "@cap/ui";
-import type { Conversion, Input } from "mediabunny";
+import type { Input } from "mediabunny";
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import { trackEvent } from "@/app/utils/analytics";
+import { createAvcOptions } from "@/lib/avc-encoder";
+import { getMp4Trim } from "@/lib/mp4-presentation";
+import { applyPlaybackColor } from "@/lib/playback-color";
+import { runMediaConversion } from "@/lib/run-media-conversion";
 import {
 	COMPRESSION_PRESETS,
 	type CompressionPresetId,
@@ -51,7 +55,7 @@ export const VideoCompressor = () => {
 	const [isSupported, setIsSupported] = useState(true);
 
 	const fileInputRef = useRef<HTMLInputElement>(null);
-	const conversionRef = useRef<Conversion | null>(null);
+	const cancelRef = useRef<(() => void) | null>(null);
 	const resultUrlRef = useRef<string | null>(null);
 	// Each compression run gets a number. Leaving the page or resetting moves the number on, so a run
 	// that is still preparing knows to stop instead of encoding for nobody.
@@ -64,7 +68,7 @@ export const VideoCompressor = () => {
 
 		return () => {
 			runRef.current += 1;
-			conversionRef.current?.cancel().catch(() => {});
+			cancelRef.current?.();
 			if (resultUrlRef.current) URL.revokeObjectURL(resultUrlRef.current);
 		};
 	}, []);
@@ -146,6 +150,9 @@ export const VideoCompressor = () => {
 
 		runRef.current += 1;
 		const run = runRef.current;
+		const controller = new AbortController();
+		const avc = createAvcOptions();
+		cancelRef.current = () => controller.abort();
 		const isStale = () => run !== runRef.current;
 
 		const preset = getCompressionPreset(presetId);
@@ -180,9 +187,10 @@ export const VideoCompressor = () => {
 				throw new Error("This file has no video track.");
 			}
 
-			const [durationSeconds, packetStats] = await Promise.all([
+			const [durationSeconds, packetStats, trim] = await Promise.all([
 				input.computeDuration(),
 				videoTrack.computePacketStats(120).catch(() => null),
+				getMp4Trim(file, input),
 			]);
 
 			const { width, height } = getOutputDimensions(
@@ -218,20 +226,26 @@ export const VideoCompressor = () => {
 				target: new BufferTarget(),
 			});
 
+			await applyPlaybackColor(videoTrack, file, controller.signal);
+			controller.signal.throwIfAborted();
 			const conversion = await Conversion.init({
 				input,
 				output,
-				video: {
+				trim,
+				video: async (track) => ({
 					codec: "avc",
+					...(await avc.forTrack(track)),
 					width,
 					height,
 					fit: "contain",
 					bitrate: bitrates.video,
 					forceTranscode: true,
+				}),
+				audio: {
+					codec: "aac",
+					...(canEncodeAac && { bitrate: bitrates.audio }),
+					forceTranscode: !!trim,
 				},
-				audio: canEncodeAac
-					? { codec: "aac", bitrate: bitrates.audio }
-					: { codec: "aac" },
 			});
 
 			if (!conversion.isValid || conversion.discardedTracks.length > 0) {
@@ -246,16 +260,21 @@ export const VideoCompressor = () => {
 			}
 
 			if (isStale()) {
-				await conversion.cancel().catch(() => {});
+				void conversion.cancel().catch(() => {});
 				return;
 			}
 
-			conversionRef.current = conversion;
-			conversion.onProgress = (value) => {
-				setProgress(Math.min(Math.round(value * 100), 99));
-			};
-
-			await conversion.execute();
+			await runMediaConversion(
+				conversion,
+				output,
+				{
+					signal: controller.signal,
+					onProgress: (value) => {
+						if (!isStale()) setProgress(Math.min(Math.round(value * 100), 99));
+					},
+				},
+				UNSUPPORTED_BROWSER_MESSAGE,
+			);
 			if (isStale()) return;
 
 			const buffer = output.target.buffer;
@@ -295,9 +314,10 @@ export const VideoCompressor = () => {
 				error: err instanceof Error ? err.message : "Unknown error",
 			});
 		} finally {
+			await avc.close();
 			input?.dispose();
 			if (!isStale()) {
-				conversionRef.current = null;
+				cancelRef.current = null;
 				setIsCompressing(false);
 			}
 		}
@@ -321,8 +341,8 @@ export const VideoCompressor = () => {
 
 	const resetCompressor = () => {
 		runRef.current += 1;
-		conversionRef.current?.cancel().catch(() => {});
-		conversionRef.current = null;
+		cancelRef.current?.();
+		cancelRef.current = null;
 		clearResult();
 		setFile(null);
 		setProgress(0);

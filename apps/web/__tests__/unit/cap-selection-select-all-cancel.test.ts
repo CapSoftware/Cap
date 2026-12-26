@@ -65,7 +65,7 @@ describe("select all matching", () => {
 
 	it("ignores the result when the selection was cleared while it loaded", async () => {
 		act(() => void selection.selectAllMatching());
-		act(() => selection.clear());
+		act(() => selection.setSelected([]));
 		await act(async () => mocks.resolve?.(allIds));
 		expect(selection.selected).toEqual([]);
 		expect(selection.isSelectingAll).toBe(false);

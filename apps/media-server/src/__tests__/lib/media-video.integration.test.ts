@@ -2216,6 +2216,49 @@ describe("browser H.264 captures", () => {
 		return bytes.subarray(type + 4, type - 4 + bytes.readUInt32BE(type - 4));
 	}
 
+	function withSecondHeaderSize(): string {
+		const source = fragmentedAvc3("two-sizes", ["320x240", "240x180"], [0, 1]);
+		const second = fragmentedAvc3("second-size", ["240x180"], [1]);
+		const extra = readAvcParameterSets(readAvcConfig(second));
+		if (!extra) throw new Error("Missing SPS or PPS");
+		const bytes = readFileSync(source);
+		const start = bytes.indexOf("avcC") + 4;
+		const pps = start + 8 + bytes.readUInt16BE(start + 6);
+		const end = pps + 3 + bytes.readUInt16BE(pps + 1);
+		const entry = (set: Buffer) =>
+			Buffer.concat([Buffer.from([set.length >> 8, set.length & 255]), set]);
+		const [sps2, pps2] = extra.sets.map(entry);
+		if (!sps2 || !pps2) throw new Error("Missing second size");
+		const grown = Buffer.concat([
+			bytes.subarray(0, pps),
+			sps2,
+			Buffer.from([2]),
+			bytes.subarray(pps + 1, end),
+			pps2,
+			bytes.subarray(end),
+		]);
+		grown[start + 5] = 0xe2;
+		for (const box of [
+			"moov",
+			"trak",
+			"mdia",
+			"minf",
+			"stbl",
+			"stsd",
+			"avc3",
+			"avcC",
+		]) {
+			const at = grown.indexOf(box) - 4;
+			grown.writeUInt32BE(
+				grown.readUInt32BE(at) + grown.length - bytes.length,
+				at,
+			);
+		}
+		const output = join(workDir, "both-sizes-in-header.mp4");
+		writeFileSync(output, grown);
+		return output;
+	}
+
 	function withoutHeaderParameterSets(source: string, name: string): string {
 		const bytes = Buffer.from(readFileSync(source));
 		bytes[bytes.indexOf("avcC") + 4 + 5] = 0xe0;
@@ -2373,6 +2416,21 @@ describe("browser H.264 captures", () => {
 		expect(output.tag).toBe("avc1");
 		expect(output.usableHeader).toBe(true);
 		expect(output.sizes).toHaveLength(90);
+		expect(new Set(output.sizes)).toEqual(new Set(["320x240"]));
+	});
+
+	test("refuses to relabel a capture switching sizes within one header", async () => {
+		const source = withSecondHeaderSize();
+		expect((readAvcConfig(source)[5] ?? 0) & 0x1f).toBe(2);
+		expect(new Set(readFrameSizes(source))).toEqual(
+			new Set(["320x240", "240x180"]),
+		);
+		const copy = await remuxed(source);
+		expect(copy.tag).toBe("avc3");
+		expect(copy.hash).toBe(readDecodedStreamHash(source, "v"));
+		const output = await processed(source);
+		expect(output.tag).toBe("avc1");
+		expect(output.sizes).toHaveLength(60);
 		expect(new Set(output.sizes)).toEqual(new Set(["320x240"]));
 	});
 

@@ -6,6 +6,9 @@ RUN pacman -Sy --noconfirm --needed base-devel git rust clang libinput libxkbcom
       pipewire seatd pango libdisplay-info libglvnd systemd-libs >/dev/null
 RUN git clone --depth 1 --branch v26.04 https://github.com/YaLTeR/niri /niri
 WORKDIR /niri
+# Arch's niri 26.04 backports niri-wm/niri#4916 for libdisplay-info 0.4.
+RUN git fetch --depth 2 origin 0cc53dd792dc308101308f9a6f37c3e2e3b3b953 \
+    && git diff -U1 FETCH_HEAD^ FETCH_HEAD -- Cargo.toml Cargo.lock | git apply
 RUN grep -n 'software EGL renderers are skipped' src/backend/tty.rs \
     && sed -i 's/!egl_device.is_software(),/true,/' src/backend/tty.rs \
     && grep -n 'software EGL renderers are skipped' -B2 src/backend/tty.rs

@@ -19,6 +19,7 @@ import {
 	hdrTransferFrom,
 	SDR_COLOR_ARGS,
 } from "./hdr";
+import { holdsHiddenMedia } from "./hidden-media";
 import { HLS_LADDER_COPIED_AUDIO_MAX_KBPS } from "./hls-ladder";
 import type { VideoMetadata } from "./job-manager";
 import {
@@ -117,6 +118,7 @@ export type StorageUploadTarget =
 			type: "put";
 			url: string;
 			ifNoneMatch?: "*";
+			recordingAttempt?: RecordingUploadAttempt;
 	  }
 	| {
 			type: "multipart";
@@ -1067,16 +1069,31 @@ async function readStreamWithLimit(
 		.join("");
 }
 
+async function readStorageResponseBody(response: Response): Promise<string> {
+	return response.body
+		? await readStreamWithLimit(response.body, STORAGE_ERROR_BODY_LIMIT_BYTES)
+		: "";
+}
+
+function storageResponseErrorFromBody(
+	prefix: string,
+	response: Response,
+	body: string,
+): Error {
+	const details = body.trim();
+	return new Error(
+		`${prefix}: ${response.status} ${response.statusText}${details ? ` ${details}` : ""}`,
+	);
+}
+
 async function storageResponseError(
 	prefix: string,
 	response: Response,
 ): Promise<Error> {
-	const body = response.body
-		? await readStreamWithLimit(response.body, STORAGE_ERROR_BODY_LIMIT_BYTES)
-		: "";
-	const details = body.trim();
-	return new Error(
-		`${prefix}: ${response.status} ${response.statusText}${details ? ` ${details}` : ""}`,
+	return storageResponseErrorFromBody(
+		prefix,
+		response,
+		await readStorageResponseBody(response),
 	);
 }
 
@@ -1959,7 +1976,13 @@ async function decideProcessVideo(
 	) as VideoProcessingOptions;
 	const opts = { ...DEFAULT_OPTIONS, ...definedOptions };
 
-	const remuxOnly = opts.remuxOnly;
+	// Trimmed media is encoded, so that only the visible part is written.
+	const trimmed = await holdsHiddenMedia(inputPath, abortSignal);
+	const remuxOnly = opts.remuxOnly && !trimmed;
+	if (opts.remuxOnly && trimmed) {
+		opts.maxWidth = Math.max(opts.maxWidth, metadata.width);
+		opts.maxHeight = Math.max(opts.maxHeight, metadata.height);
+	}
 	const [h264Stream, sourcePixelFormat] =
 		metadata.videoCodec === "h264"
 			? await Promise.all([
@@ -1996,6 +2019,7 @@ async function decideProcessVideo(
 	const hdr = traits?.hdr ?? null;
 	const targetH264Level = pickMobileSafeH264Level(metadata, opts);
 	const normalizeH264Level =
+		!trimmed &&
 		opts.normalizeH264Level &&
 		metadata.videoCodec === "h264" &&
 		browserPixelFormat &&
@@ -2006,7 +2030,8 @@ async function decideProcessVideo(
 		metadata.height <= opts.maxHeight;
 	const videoTranscode = remuxOnly
 		? false
-		: hdr !== null ||
+		: trimmed ||
+			hdr !== null ||
 			!browserPixelFormat ||
 			sourceMayChangeSize ||
 			needsVideoTranscode(metadata, opts, sourceH264Level);
@@ -2014,7 +2039,7 @@ async function decideProcessVideo(
 	// known to fit in an MP4, so that one is still encoded.
 	const audioTranscode = remuxOnly
 		? sourceHasAudio(metadata) && !metadata.audioCodec
-		: needsAudioTranscode(metadata);
+		: needsAudioTranscode(metadata) || (trimmed && sourceHasAudio(metadata));
 	const extraInputArgs = resilientFlags
 		? buildExtraInputFlags(resilientFlags)
 		: [];
@@ -2033,7 +2058,7 @@ async function decideProcessVideo(
 		options.maxOutputSeconds,
 	);
 	const capcodec =
-		videoTranscode && !normalizeH264Level && hdr === null
+		videoTranscode && !normalizeH264Level && hdr === null && !trimmed
 			? capcodecOptionsForJob(opts)
 			: null;
 	const argsInput: Omit<ProcessVideoArgsInput, "outputPath"> = {
@@ -2067,9 +2092,11 @@ async function decideProcessVideo(
 	const nvenc = nvencOptions
 		? {
 				options: nvencOptions,
+				// Trimmed media is decoded on the CPU, which drops the hidden part.
 				gpuDecode:
 					hdr === null &&
 					!sourceMayChangeSize &&
+					!trimmed &&
 					canDecodeOnGpu(
 						metadata.videoCodec,
 						traits
@@ -2973,6 +3000,42 @@ export async function generatePreviewGif(
 		: new Error("Preview GIF generation failed");
 }
 
+type RecordingUploadAttempt = {
+	userId: string;
+	videoId: string;
+	generation: string;
+	attemptId: string;
+	outputKey: string;
+};
+
+function isAttemptOutput(
+	url: string,
+	attempt: RecordingUploadAttempt,
+): boolean {
+	const { userId, videoId, generation, attemptId, outputKey } = attempt;
+	if (
+		![userId, videoId, generation, attemptId].every((id) =>
+			/^[a-zA-Z0-9_-]{1,64}$/.test(id),
+		)
+	)
+		return false;
+	const expected = `${userId}/${videoId}/.recording/outputs/${generation}/${attemptId}.mp4`;
+	return (
+		outputKey === expected && new URL(url).pathname.endsWith(`/${expected}`)
+	);
+}
+
+function isUnsupportedIfNoneMatchResponse(
+	status: number,
+	body: string,
+): boolean {
+	return (
+		status === 501 &&
+		/<Code>\s*NotImplemented\s*<\/Code>/i.test(body) &&
+		/<Header>\s*If-None-Match\s*<\/Header>/i.test(body)
+	);
+}
+
 function isRetryableUploadStatus(status: number): boolean {
 	return (
 		status === 408 ||
@@ -3060,6 +3123,7 @@ async function uploadWithRetry(
 	bodyFactory: () => Blob | BunFile,
 	ifNoneMatch?: "*",
 	abortSignal?: AbortSignal,
+	recordingAttempt?: RecordingUploadAttempt,
 ): Promise<StorageUploadReceipt> {
 	if (isGoogleDriveResumableUrl(presignedUrl) && contentLength > 0) {
 		const response = await uploadDriveResumable(
@@ -3077,9 +3141,9 @@ async function uploadWithRetry(
 		abortSignal?.throwIfAborted();
 		return receipt;
 	}
-	let lastError: Error | undefined;
+	let unconditionalRetry = false;
 
-	for (let attempt = 0; attempt <= UPLOAD_MAX_RETRIES; attempt++) {
+	for (let attempt = 0; ; attempt++) {
 		abortSignal?.throwIfAborted();
 		let response: Response;
 
@@ -3100,11 +3164,10 @@ async function uploadWithRetry(
 			abortSignal?.throwIfAborted();
 			const uploadError = err instanceof Error ? err : new Error(String(err));
 
-			if (attempt === UPLOAD_MAX_RETRIES) {
+			if (unconditionalRetry || attempt === UPLOAD_MAX_RETRIES) {
 				throw uploadError;
 			}
 
-			lastError = uploadError;
 			await sleep(UPLOAD_RETRY_BASE_MS * 2 ** attempt, undefined, {
 				signal: abortSignal,
 			});
@@ -3121,25 +3184,39 @@ async function uploadWithRetry(
 			return receipt;
 		}
 
-		const responseError = await storageResponseError(
+		const body = await readStorageResponseBody(response);
+		if (
+			ifNoneMatch &&
+			recordingAttempt &&
+			isUnsupportedIfNoneMatchResponse(response.status, body) &&
+			isAttemptOutput(presignedUrl, recordingAttempt)
+		) {
+			console.warn(
+				"[media-video] Storage does not support If-None-Match; retrying PUT without it",
+			);
+			ifNoneMatch = undefined;
+			unconditionalRetry = true;
+			continue;
+		}
+
+		const responseError = storageResponseErrorFromBody(
 			"Storage upload failed",
 			response,
+			body,
 		);
 
 		if (
+			unconditionalRetry ||
 			!isRetryableUploadStatus(response.status) ||
 			attempt === UPLOAD_MAX_RETRIES
 		) {
 			throw responseError;
 		}
 
-		lastError = responseError;
 		await sleep(UPLOAD_RETRY_BASE_MS * 2 ** attempt, undefined, {
 			signal: abortSignal,
 		});
 	}
-
-	throw lastError ?? new Error("Storage upload failed after retries");
 }
 
 export async function uploadToS3(
@@ -3531,6 +3608,7 @@ export async function uploadFileToStorage(
 			() => file(filePath),
 			target.ifNoneMatch,
 			abortSignal,
+			target.recordingAttempt,
 		);
 	}
 

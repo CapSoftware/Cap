@@ -3,6 +3,11 @@ import { HeadBucketCommand, S3Client } from "@aws-sdk/client-s3";
 import { isEmailShape } from "@cap/database/auth/domain-utils";
 import { revokeAllCredentials } from "@cap/database/auth/revoke-credentials";
 import {
+	isStripeCustomerOwnedByAnotherUser,
+	orderStripeCustomerCandidates,
+	STRIPE_CUSTOMER_LOOKUP_LIMIT,
+} from "@cap/database/auth/stripe-customer";
+import {
 	decrypt,
 	encrypt,
 	hashPassword,
@@ -71,6 +76,7 @@ import {
 } from "@/lib/agent-access-grant";
 import {
 	agentCapabilities,
+	agentCapComments,
 	agentStatus,
 	agentTranscriptRevision,
 	decodeAgentCursor,
@@ -108,6 +114,7 @@ import {
 	revokeAgentAccessToken,
 } from "@/lib/agent-token";
 import {
+	AGENT_UPLOAD_PLAN_LIMIT_MESSAGE,
 	isAgentUploadAllowedForMeasuredDuration,
 	isAgentUploadAllowedForPlan,
 } from "@/lib/agent-upload-entitlement";
@@ -193,6 +200,7 @@ import {
 import { COMPLETION_IN_PROGRESS } from "@/lib/infra-upload";
 import { resolveLoomDownload } from "@/lib/loom-csv-import";
 import { probeVideoViaMediaServer } from "@/lib/media-client";
+import { deleteOrganizationMembership } from "@/lib/organization-member-removal";
 import {
 	InviteeRequiresAcceptanceError,
 	provisionOrganizationInvitee,
@@ -223,6 +231,11 @@ import { transcribeVideo } from "@/lib/transcribe";
 import { currentVideoDownloadAccess } from "@/lib/video-download-access";
 import { startVideoProcessingWorkflow } from "@/lib/video-processing";
 import { isVideoStorageKey } from "@/lib/video-storage-key";
+import {
+	ORGANIZATION_LIMIT_MESSAGE,
+	organizationCreationLimited,
+	reserveOrganizationSlot,
+} from "@/lib/workspace-creation-limits";
 import { isAiGenerationEnabled } from "@/utils/flags";
 import {
 	calculateProSeats,
@@ -389,8 +402,6 @@ const commonError = (requestId: string, message: string) => ({
 	requestId,
 });
 
-const AGENT_UPLOAD_PLAN_LIMIT_MESSAGE =
-	"Free plan uploads require a recording duration of 5 minutes or less. Upgrade to Cap Pro to upload longer recordings.";
 const AGENT_UPLOAD_PENDING_FILE_NAME = "agent-upload.mp4";
 const AGENT_UPLOAD_REJECTION_ERROR = "AGENT_UPLOAD_DURATION_LIMIT_EXCEEDED";
 
@@ -754,7 +765,7 @@ const toCapSummary = (
 		id: row.id,
 		shareUrl: `${serverEnv().WEB_URL}/s/${row.id}`,
 		title: row.name,
-		aiTitle: getMetadataString(metadata, "aiTitle"),
+		aiTitle: locked ? null : getMetadataString(metadata, "aiTitle"),
 		createdAt: row.createdAt.toISOString(),
 		updatedAt: row.updatedAt.toISOString(),
 		durationMs: row.duration === null ? null : Math.round(row.duration * 1000),
@@ -1021,6 +1032,7 @@ const readTranscript = Effect.fn("Agent.readTranscript")(function* (
 	const [bucket] = yield* storage.getAccessForVideo(video);
 	const object = yield* bucket.getObject(
 		`${video.ownerId}/${video.id}/transcription.vtt`,
+		{ allowCachedText: true },
 	);
 	if (Option.isNone(object)) {
 		return yield* notReady(
@@ -1049,6 +1061,7 @@ const getFeedback = Effect.fn("Agent.getFeedback")(function* (
 				type: Db.comments.type,
 				content: Db.comments.content,
 				timestamp: Db.comments.timestamp,
+				mediaDuration: Db.comments.mediaDuration,
 				parentCommentId: Db.comments.parentCommentId,
 				createdAt: Db.comments.createdAt,
 				updatedAt: Db.comments.updatedAt,
@@ -1116,7 +1129,8 @@ const getContext = Effect.fn("Agent.getContext")(function* (
 			content: item.content,
 			timestampMs:
 				item.timestamp === null ? null : Math.round(item.timestamp * 1000),
-			parentCommentId: item.parentCommentId,
+			// The web app stores top-level comments with an empty parent id.
+			parentCommentId: item.parentCommentId || null,
 			createdAt: item.createdAt.toISOString(),
 			updatedAt: item.updatedAt.toISOString(),
 			author: { id: item.authorId, name: item.authorName },
@@ -1201,6 +1215,22 @@ const getContext = Effect.fn("Agent.getContext")(function* (
 		},
 		requestId,
 	};
+});
+
+const getComments = Effect.fn("Agent.getComments")(function* (
+	videoId: Video.VideoId,
+	requestId: string,
+) {
+	const { cap } = yield* getViewableCap(videoId);
+	const feedback = cap.capabilities.comments.allowed
+		? yield* getFeedback(videoId)
+		: [];
+	return agentCapComments({
+		cap,
+		feedback,
+		webUrl: serverEnv().WEB_URL,
+		requestId,
+	});
 });
 
 const unlockCap = Effect.fn("Agent.unlockCap")(function* (
@@ -1391,36 +1421,63 @@ const ensureAgentStripeCustomer = Effect.fn("Agent.ensureStripeCustomer")(
 		);
 		if (!account) return yield* notFound(requestId);
 		if (account.stripeCustomerId) return account.stripeCustomerId;
-		const customer = yield* Effect.tryPromise(async () => {
-			const existing = await stripe().customers.list({
-				email: principal.email,
-				limit: 1,
-			});
-			const first = existing.data[0];
-			if (first) {
-				return stripe().customers.update(
-					first.id,
-					{
-						metadata: { ...first.metadata, userId: principal.id },
-					},
-					{ idempotencyKey: `${providerIdempotencyKey}:customer-update` },
-				);
-			}
-			return stripe().customers.create(
-				{
-					email: principal.email,
-					metadata: { userId: principal.id },
-				},
-				{ idempotencyKey: `${providerIdempotencyKey}:customer-create` },
+
+		const email = principal.email.trim();
+		const candidates = email
+			? orderStripeCustomerCandidates(
+					(yield* Effect.tryPromise(() =>
+						stripe().customers.list({
+							email,
+							limit: STRIPE_CUSTOMER_LOOKUP_LIMIT,
+						}),
+					)).data,
+					principal.id,
+				)
+			: [];
+
+		let claimable: (typeof candidates)[number] | undefined;
+		for (const candidate of candidates) {
+			const ownedByAnotherUser = yield* database.use((db) =>
+				isStripeCustomerOwnedByAnotherUser(db, candidate, principal.id),
 			);
-		});
-		yield* database.use((db) =>
-			db
+			if (!ownedByAnotherUser) {
+				claimable = candidate;
+				break;
+			}
+		}
+
+		const customer = yield* Effect.tryPromise(() =>
+			claimable
+				? stripe().customers.update(
+						claimable.id,
+						{
+							metadata: { ...claimable.metadata, userId: principal.id },
+						},
+						{ idempotencyKey: `${providerIdempotencyKey}:customer-update` },
+					)
+				: stripe().customers.create(
+						{
+							email: principal.email,
+							metadata: { userId: principal.id },
+						},
+						{ idempotencyKey: `${providerIdempotencyKey}:customer-create` },
+					),
+		);
+
+		return yield* database.use(async (db) => {
+			await db
 				.update(Db.users)
 				.set({ stripeCustomerId: customer.id })
-				.where(eq(Db.users.id, principal.id)),
-		);
-		return customer.id;
+				.where(
+					and(eq(Db.users.id, principal.id), isNull(Db.users.stripeCustomerId)),
+				);
+			const [persisted] = await db
+				.select({ stripeCustomerId: Db.users.stripeCustomerId })
+				.from(Db.users)
+				.where(eq(Db.users.id, principal.id))
+				.limit(1);
+			return persisted?.stripeCustomerId ?? customer.id;
+		});
 	},
 );
 
@@ -2832,6 +2889,10 @@ const AgentHandlersLive = HttpApiBuilder.group(
 			.handle("getContext", ({ path }) => {
 				const requestId = makeRequestId();
 				return withMappedErrors(getContext(path.id, requestId), requestId);
+			})
+			.handle("getComments", ({ path }) => {
+				const requestId = makeRequestId();
+				return withMappedErrors(getComments(path.id, requestId), requestId);
 			})
 			.handle("getStatus", ({ path }) => {
 				const requestId = makeRequestId();
@@ -6004,47 +6065,10 @@ const AgentManagementHandlersLive = HttpApiBuilder.group(
 								) {
 									return { state: "forbidden" };
 								}
-								const result = await tx
-									.delete(Db.organizationMembers)
-									.where(
-										and(
-											eq(Db.organizationMembers.id, path.memberId),
-											eq(
-												Db.organizationMembers.organizationId,
-												path.organizationId,
-											),
-										),
-									);
-								if (affectedRows(result) === 0) return { state: "not_found" };
-								if (member.hasProSeat) {
-									await releaseProSeatSubscription(tx, member.userId);
-								}
-								const organizationSpaces = await tx
-									.select({ id: Db.spaces.id })
-									.from(Db.spaces)
-									.where(eq(Db.spaces.organizationId, path.organizationId));
-								const spaceIds = organizationSpaces.map((space) => space.id);
-								if (spaceIds.length > 0) {
-									await tx
-										.delete(Db.spaceMembers)
-										.where(
-											and(
-												eq(Db.spaceMembers.userId, member.userId),
-												inArray(Db.spaceMembers.spaceId, spaceIds),
-											),
-										);
-								}
-								await tx
-									.delete(Db.organizationInvites)
-									.where(
-										and(
-											eq(
-												Db.organizationInvites.organizationId,
-												path.organizationId,
-											),
-											sql`LOWER(TRIM(${Db.organizationInvites.invitedEmail})) = ${member.email.toLowerCase()}`,
-										),
-									);
+								await deleteOrganizationMembership(tx, path.organizationId, {
+									...member,
+									id: path.memberId,
+								});
 								const now = new Date();
 								return {
 									state: "success",
@@ -6326,7 +6350,17 @@ const AgentManagementHandlersLive = HttpApiBuilder.group(
 								idempotencyKey,
 							),
 						);
+						const headers = yield* requestHeaders;
 						return yield* runAgentMutation({
+							admit: Effect.gen(function* () {
+								if (
+									yield* Effect.promise(() =>
+										organizationCreationLimited(principal.id, headers),
+									)
+								) {
+									return yield* rateLimited(requestId, 60 * 60 * 1000);
+								}
+							}),
 							principal,
 							operation: "create_organization",
 							idempotencyKey,
@@ -6334,6 +6368,8 @@ const AgentManagementHandlersLive = HttpApiBuilder.group(
 							requestId,
 							decodeReplay: decodeMutationResponse,
 							execute: async (tx) => {
+								// Takes the owner's lock, so it comes before the first plain read.
+								const hasSlot = await reserveOrganizationSlot(tx, principal.id);
 								const [existingName] = await tx
 									.select({ id: Db.organizations.id })
 									.from(Db.organizations)
@@ -6346,6 +6382,20 @@ const AgentManagementHandlersLive = HttpApiBuilder.group(
 									.limit(1);
 								if (existingName && existingName.id !== organizationId) {
 									return { state: "conflict" };
+								}
+								if (!hasSlot) {
+									// A late retry of an earlier create still finds its organization.
+									const [created] = await tx
+										.select({ id: Db.organizations.id })
+										.from(Db.organizations)
+										.where(eq(Db.organizations.id, organizationId))
+										.limit(1);
+									if (!created) {
+										return {
+											state: "conflict",
+											message: ORGANIZATION_LIMIT_MESSAGE,
+										};
+									}
 								}
 								await tx
 									.insert(Db.organizations)

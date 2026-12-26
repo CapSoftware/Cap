@@ -42,6 +42,13 @@ describe("avc decoder configuration", () => {
 		expect(known?.sets.map((set) => [...set])).toEqual([sps, pps]);
 	});
 
+	test("requires a single SPS for copying but allows multiple picture parameter sets", () => {
+		expect(readAvcParameterSets(avcConfig([sps, otherSps], [pps]))).toBeNull();
+		expect(
+			readAvcParameterSets(avcConfig([sps], [pps, pps]))?.sets,
+		).toHaveLength(3);
+	});
+
 	test("refuses a header that cannot configure a decoder", () => {
 		expect(readAvcParameterSets(avcConfig([], []))).toBeNull();
 		expect(readAvcParameterSets(avcConfig([sps], []))).toBeNull();

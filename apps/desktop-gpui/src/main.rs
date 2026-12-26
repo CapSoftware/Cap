@@ -559,12 +559,7 @@ fn main() {
     // Before gpui exists: its appearance read is a portal call, and the
     // portals only take an app id before the first one.
     #[cfg(target_os = "linux")]
-    runtime.block_on(async {
-        tokio::join!(
-            linux_portal_id::register(),
-            capture_overlay::probe_gnome_picker()
-        );
-    });
+    runtime.block_on(linux_portal_id::register());
     #[cfg(target_os = "linux")]
     runtime.spawn(linux_hand_off::probe());
 
@@ -760,6 +755,10 @@ fn main() {
         #[cfg(target_os = "linux")]
         cx.background_executor()
             .spawn(async { linux_private_temp::sweep() })
+            .detach();
+        #[cfg(windows)]
+        cx.background_executor()
+            .spawn(async { screenshot_canvas::output::sweep_temp_pngs() })
             .detach();
         updates::schedule_startup_check(cx);
         app_windows::schedule_launch_render_warmup(cx);
