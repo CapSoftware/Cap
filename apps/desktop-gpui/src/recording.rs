@@ -77,6 +77,7 @@ pub struct StartConfig {
     /// When set, the pipeline is primed behind this gate and records nothing
     /// until the session arms it at the end of the start cue.
     pub start_gate: Option<cap_recording::RecordingStartGate>,
+    pub upload_resolution_cap: Option<u32>,
 }
 
 pub(crate) struct InstantResolutionCheck {
@@ -166,14 +167,18 @@ impl StartConfig {
         if matches!(self.target, ScreenCaptureTarget::CameraOnly) {
             return Ok(maximum);
         }
-        let chosen = match &self.instant_resolution_choice {
-            Some(choice) => choice.resolution(&auth)?,
-            None if settings.instant_mode_auto_resolution => {
-                crate::upload::bandwidth::recent_suggestion(account).map(|prompt| prompt.resolution)
-            }
-            None => None,
-        };
-        Ok(chosen.unwrap_or(maximum).min(maximum))
+        let choice = self
+            .instant_resolution_choice
+            .as_ref()
+            .map(|choice| choice.resolution(&auth))
+            .transpose()?;
+        Ok(crate::upload_health::quality::select_resolution(
+            maximum,
+            choice,
+            settings.instant_mode_auto_resolution,
+            || crate::upload::bandwidth::recent_suggestion(account).map(|p| p.resolution),
+            self.upload_resolution_cap,
+        ))
     }
 }
 
