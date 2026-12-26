@@ -118,6 +118,61 @@ fn sounds(project: &ProjectConfiguration) -> Option<Arc<InputSounds>> {
 }
 
 #[test]
+fn pitched_groups_and_tails_match_scalar_interpolation_and_ceiling() {
+    let sounds = sounds(&key_project(0.8)).unwrap();
+    let mut voice = sounds.voices[0];
+    voice.left = 0.71;
+    voice.right = 0.39;
+    for len in [4, 5, 17, 4_817] {
+        let samples: Vec<_> = (0..len).map(|i| (i % 23) as f32 / 16.0 - 0.75).collect();
+        for step in [0.94, 1.0, 1.04] {
+            voice.step = step;
+            for offset in 0..4 {
+                let mut actual: Vec<f32> = (0..(len + 4 - offset) * 2)
+                    .map(|i| [0.0, 0.2, 0.9, -1.1][i / 32 % 4])
+                    .collect();
+                let mut expected = actual.clone();
+                for (index, frame) in expected.chunks_exact_mut(2).enumerate() {
+                    let sample = cubic(&samples, (index + offset) as f32 * step);
+                    frame[0] = add_under_ceiling(frame[0], sample * voice.left);
+                    frame[1] = add_under_ceiling(frame[1], sample * voice.right);
+                }
+                mix_pitched(&samples, offset, &voice, &mut actual);
+                assert!(
+                    actual
+                        .iter()
+                        .zip(&expected)
+                        .all(|(a, b)| a.to_bits() == b.to_bits()),
+                    "length {len}, step {step}, offset {offset}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+#[ignore = "timing probe"]
+fn benchmark_input_sound_blocks() {
+    use std::{hint::black_box, time::Instant};
+    let sounds = sounds(&key_project(0.8)).unwrap();
+    let frames = 48_000 * 6;
+    for chunk in [1024, 1600] {
+        for run in 0..13 {
+            let mut out = vec![0.125; frames * 2];
+            let start = Instant::now();
+            for (index, block) in out.chunks_mut(chunk * 2).enumerate() {
+                black_box(&sounds).mix(block, index * chunk);
+            }
+            let ms = start.elapsed().as_secs_f64() * 1000.0;
+            let hash = out.iter().fold(0u32, |a, b| a.rotate_left(3) ^ b.to_bits());
+            if run >= 2 {
+                println!("input_sound,{chunk},{ms:.6},{hash}");
+            }
+        }
+    }
+}
+
+#[test]
 fn nothing_is_built_when_both_toggles_are_off() {
     let mut project = key_project(0.6);
     project.keyboard.as_mut().unwrap().settings.key_sounds = false;
