@@ -15,13 +15,18 @@ pub fn opaque_rgba(bytes: &[u8], width: usize, height: usize, stride: usize) -> 
     }
     let mut rgba = vec![0; row_bytes.checked_mul(height)?];
     for (input, output) in bytes.chunks(stride).zip(rgba.chunks_exact_mut(row_bytes)) {
-        for (src, dst) in input
+        for (src, dst) in input[..row_bytes]
             .as_chunks::<4>()
             .0
             .iter()
             .zip(output.as_chunks_mut::<4>().0)
         {
-            dst.copy_from_slice(&[src[2], src[1], src[0], 255]);
+            let px = u32::from_le_bytes(*src);
+            let out = ((px & 0x00ff_0000) >> 16)
+                | (px & 0x0000_ff00)
+                | ((px & 0x0000_00ff) << 16)
+                | 0xff00_0000;
+            *dst = out.to_le_bytes();
         }
     }
     Some(rgba)
@@ -195,5 +200,22 @@ mod tests {
         assert_eq!(opaque_rgba(&bytes, 2, 0, 12), None);
         assert_eq!(opaque_rgba(&bytes, usize::MAX, 2, 12), None);
         assert_eq!(opaque_rgba(&bytes, 2, 2, usize::MAX), None);
+    }
+
+    #[test]
+    fn opaque_rgba_swaps_channels_across_padded_and_odd_rows() {
+        for (w, h, pad) in [(1, 1, 0), (3, 5, 0), (7, 9, 4), (33, 35, 8)] {
+            let stride = w * 4 + pad;
+            let data: Vec<u8> = (0..stride * (h - 1) + w * 4)
+                .map(|i: usize| (i.wrapping_mul(37) + 5) as u8)
+                .collect();
+            let mut expected = Vec::with_capacity(w * h * 4);
+            for row in 0..h {
+                for px in data[row * stride..row * stride + w * 4].as_chunks::<4>().0 {
+                    expected.extend_from_slice(&[px[2], px[1], px[0], 255]);
+                }
+            }
+            assert_eq!(opaque_rgba(&data, w, h, stride).unwrap(), expected);
+        }
     }
 }
