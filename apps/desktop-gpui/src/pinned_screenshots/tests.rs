@@ -439,10 +439,14 @@ fn temp_dir(tag: &str) -> PathBuf {
 }
 
 fn test_pin(png: &Path, cx: &mut gpui::TestAppContext) -> WindowHandle<PinView> {
+    test_pin_with_id(1, png, cx)
+}
+
+fn test_pin_with_id(id: u64, png: &Path, cx: &mut gpui::TestAppContext) -> WindowHandle<PinView> {
     let png = png.to_path_buf();
     cx.add_window(move |window, cx| {
         PinView::new(
-            1,
+            id,
             png,
             (320., 180.),
             1.,
@@ -1092,4 +1096,191 @@ fn text_and_regular_grabs_release_only_their_own_pin_controls(cx: &mut gpui::Tes
         text.release(cx);
         assert!(!capture_held(cx));
     });
+}
+
+fn open_test_pin(id: u64, cx: &mut gpui::TestAppContext) -> WindowHandle<PinView> {
+    let handle = test_pin_with_id(id, Path::new("pin.png"), cx);
+    cx.update(|cx| {
+        pins(cx).entries.push(PinEntry {
+            id,
+            handle,
+            locked: false,
+        });
+    });
+    handle
+        .update(cx, |pin, window, _| {
+            pin.handle = Some(handle);
+            window.activate_window();
+        })
+        .unwrap();
+    cx.run_until_parked();
+    handle
+}
+
+fn set_test_lock(pin: WindowHandle<PinView>, locked: bool, cx: &mut gpui::TestAppContext) {
+    pin.update(cx, |pin, window, cx| pin.set_locked(locked, window, cx))
+        .unwrap();
+    cx.run_until_parked();
+}
+
+fn watching(cx: &mut gpui::TestAppContext) -> bool {
+    cx.update(|cx| pins(cx).pointer_watch.is_some())
+}
+
+#[gpui::test]
+fn the_pointer_is_watched_only_for_shown_pins_that_need_it(cx: &mut gpui::TestAppContext) {
+    cx.update(|cx| cx.set_global(Pins::default()));
+    let first = open_test_pin(1, cx);
+    assert!(!watching(cx));
+
+    set_test_lock(first, true, cx);
+    assert!(watching(cx));
+    cx.update(toggle_visibility);
+    cx.run_until_parked();
+    assert!(!watching(cx));
+    cx.update(toggle_visibility);
+    cx.run_until_parked();
+    assert!(watching(cx));
+
+    let second = open_test_pin(2, cx);
+    set_test_lock(second, true, cx);
+    set_test_lock(first, false, cx);
+    assert!(watching(cx));
+    close_pin(second, cx);
+    cx.run_until_parked();
+    first
+        .update(cx, |_, window, _| window.activate_window())
+        .unwrap();
+    cx.run_until_parked();
+    assert!(!watching(cx));
+
+    set_test_lock(first, true, cx);
+    assert!(watching(cx));
+    cx.update(close_all);
+    cx.run_until_parked();
+    assert!(!watching(cx));
+}
+
+#[gpui::test]
+fn an_unfocused_pin_is_watched_until_it_is_focused_again(cx: &mut gpui::TestAppContext) {
+    cx.update(|cx| cx.set_global(Pins::default()));
+    let pin = open_test_pin(1, cx);
+    assert!(!watching(cx));
+    let other = test_pin(Path::new("other.png"), cx);
+    other
+        .update(cx, |_, window, _| window.activate_window())
+        .unwrap();
+    cx.run_until_parked();
+    assert!(watching(cx));
+    pin.update(cx, |_, window, _| window.activate_window())
+        .unwrap();
+    cx.run_until_parked();
+    assert!(!watching(cx));
+}
+
+#[gpui::test]
+fn a_pin_that_opens_without_the_keyboard_is_watched(cx: &mut gpui::TestAppContext) {
+    cx.update(|cx| cx.set_global(Pins::default()));
+    let png = Path::new("pin.png");
+    let pin = test_pin(png, cx);
+    let other = test_pin(Path::new("other.png"), cx);
+    other
+        .update(cx, |_, window, _| window.activate_window())
+        .unwrap();
+    cx.run_until_parked();
+    cx.update(|cx| {
+        finish_open(
+            1,
+            pin,
+            png.to_path_buf(),
+            1.,
+            #[cfg(target_os = "linux")]
+            WaylandPin::No,
+            cx,
+        )
+    });
+    cx.run_until_parked();
+    assert!(watching(cx));
+}
+
+#[gpui::test]
+fn a_locked_pin_dims_only_after_the_pointer_has_left_it_once(cx: &mut gpui::TestAppContext) {
+    let pin = test_pin(Path::new("pin.png"), cx);
+    pin.update(cx, |pin, window, cx| {
+        pin.locked = true;
+        pin.dim_armed = false;
+        pin.set_locked_hover(true, window, cx);
+        assert_eq!(pin.locked_dim.target(), 1.);
+        assert_eq!(pin.chrome.target(), 1.);
+        pin.set_locked_hover(false, window, cx);
+        assert_eq!(pin.chrome.target(), 0.);
+        pin.set_locked_hover(true, window, cx);
+        assert_eq!(pin.locked_dim.target(), LOCKED_HOVER_OPACITY);
+        pin.set_locked_hover(false, window, cx);
+        assert_eq!(pin.locked_dim.target(), 1.);
+
+        pin.set_locked_hover(true, window, cx);
+        pin.dim_armed = false;
+        pin.pins_hidden_changed(true, window, cx);
+        pin.pins_hidden_changed(false, window, cx);
+        pin.set_locked_hover(false, window, cx);
+        pin.set_locked_hover(true, window, cx);
+        assert_eq!(pin.locked_dim.target(), LOCKED_HOVER_OPACITY);
+    })
+    .unwrap();
+}
+
+#[cfg(target_os = "linux")]
+#[gpui::test]
+fn a_wayland_pin_is_never_watched_and_keeps_its_locked_input_to_its_size(
+    cx: &mut gpui::TestAppContext,
+) {
+    cx.update(|cx| cx.set_global(Pins::default()));
+    let pin = open_test_pin(1, cx);
+    pin.update(cx, |pin, _, _| pin.wayland = WaylandPin::Window)
+        .unwrap();
+    let other = test_pin(Path::new("other.png"), cx);
+    other
+        .update(cx, |_, window, _| window.activate_window())
+        .unwrap();
+    cx.run_until_parked();
+    assert!(!watching(cx));
+
+    let input = |cx: &mut gpui::TestAppContext| {
+        cx.run_until_parked();
+        pin.update(cx, |pin, window, _| {
+            let image = linux_shadow::image_size(window.bounds().size, linux_shadow::margin());
+            let image = (f32::from(image.width), f32::from(image.height));
+            (pin.wayland_lock_size, image)
+        })
+        .unwrap()
+    };
+    set_test_lock(pin, true, cx);
+    assert!(!watching(cx));
+    let (locked, image) = input(cx);
+    assert_eq!(locked, Some(image));
+
+    cx.simulate_window_resize(pin.into(), size(px(500.), px(300.)));
+    let (resized, image) = input(cx);
+    assert_eq!(resized, Some(image));
+    assert_ne!(resized, locked);
+
+    pin.update(cx, |pin, window, cx| {
+        pin.set_wayland_hidden(true, window, cx)
+    })
+    .unwrap();
+    cx.run_until_parked();
+    pin.update(cx, |pin, window, cx| {
+        pin.set_wayland_hidden(false, window, cx);
+        assert_eq!(pin.wayland_lock_size, None);
+    })
+    .unwrap();
+    assert_eq!(input(cx).0, resized);
+
+    pin.update(cx, |pin, window, cx| {
+        pin.set_wayland_hidden(true, window, cx)
+    })
+    .unwrap();
+    set_test_lock(pin, false, cx);
+    assert_eq!(input(cx).0, None);
 }
