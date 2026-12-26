@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::{mem::MaybeUninit, path::Path};
 
 use ::md5::{Digest as _, Md5};
 use image::ImageEncoder as _;
@@ -17,38 +17,327 @@ pub fn read_cursor_events(
 }
 
 pub fn rgba_to_rgb(rgba: &[u8]) -> Vec<u8> {
-    let len = rgba.len() / 4 * 3;
-    let mut rgb = vec![0u8; len];
-    for (src, dst) in rgba.chunks_exact(4).zip(rgb.chunks_exact_mut(3)) {
-        dst[0] = src[0];
-        dst[1] = src[1];
-        dst[2] = src[2];
+    #[cfg(target_arch = "x86_64")]
+    {
+        if is_x86_feature_detected!("avx2") {
+            // SAFETY: AVX2 is verified above.
+            return unsafe { rgba_to_rgb_avx2(rgba) };
+        }
+        if is_x86_feature_detected!("ssse3") {
+            // SAFETY: SSSE3 is verified above.
+            return unsafe { rgba_to_rgb_ssse3(rgba) };
+        }
+    }
+
+    rgba_to_rgb_scalar(rgba)
+}
+
+fn rgba_to_rgb_scalar(rgba: &[u8]) -> Vec<u8> {
+    let out_len = rgba.len() / 4 * 3;
+    if out_len == 0 {
+        return Vec::new();
+    }
+    let mut rgb = Vec::with_capacity(out_len);
+    let dst = rgb.spare_capacity_mut();
+    for (src, out) in rgba
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(dst[..out_len].as_chunks_mut::<3>().0)
+    {
+        out[0] = MaybeUninit::new(src[0]);
+        out[1] = MaybeUninit::new(src[1]);
+        out[2] = MaybeUninit::new(src[2]);
+    }
+    // SAFETY: the loop writes all out_len bytes before set_len.
+    unsafe { rgb.set_len(out_len) };
+    rgb
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn rgba_to_rgb_avx2(rgba: &[u8]) -> Vec<u8> {
+    use std::arch::x86_64::*;
+
+    let pixels = rgba.len() / 4;
+    let out_len = pixels * 3;
+    if out_len == 0 {
+        return Vec::new();
+    }
+    let mut rgb = Vec::<u8>::with_capacity(out_len);
+    let src = rgba.as_ptr();
+    let dst: *mut u8 = rgb.as_mut_ptr();
+    // vpshufb operates independently per 16-byte lane, so the mask repeats.
+    let mask = _mm256_setr_epi8(
+        0, 1, 2, 4, 5, 6, 8, 9, 10, 12, 13, 14, -1, -1, -1, -1, 0, 1, 2, 4, 5, 6, 8, 9, 10, 12, 13,
+        14, -1, -1, -1, -1,
+    );
+    let mut in_off = 0usize;
+    let mut out_off = 0usize;
+    // SAFETY: out_off = 24k, in_off = 32k, out_len = 3 * pixels. The guard
+    // out_off + 28 <= out_len keeps both 16-byte stores (covering [out_off..out_off+28])
+    // in bounds and implies pixels >= 8k + 10, so in_off + 32 <= 4 * pixels <= rgba.len().
+    // At least 2 pixels remain after the loop, so the tail overwrites the 4 trailing pad bytes.
+    unsafe {
+        while out_off + 28 <= out_len {
+            let v = _mm256_loadu_si256(src.add(in_off).cast());
+            let p = _mm256_shuffle_epi8(v, mask);
+            _mm_storeu_si128(dst.add(out_off).cast(), _mm256_castsi256_si128(p));
+            _mm_storeu_si128(
+                dst.add(out_off + 12).cast(),
+                _mm256_extracti128_si256::<1>(p),
+            );
+            in_off += 32;
+            out_off += 24;
+        }
+        while in_off < pixels * 4 {
+            *dst.add(out_off) = *src.add(in_off);
+            *dst.add(out_off + 1) = *src.add(in_off + 1);
+            *dst.add(out_off + 2) = *src.add(in_off + 2);
+            in_off += 4;
+            out_off += 3;
+        }
+        rgb.set_len(out_len);
     }
     rgb
 }
 
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "ssse3")]
+unsafe fn rgba_to_rgb_ssse3(rgba: &[u8]) -> Vec<u8> {
+    use std::arch::x86_64::*;
+
+    let pixels = rgba.len() / 4;
+    let out_len = pixels * 3;
+    if out_len == 0 {
+        return Vec::new();
+    }
+    let mut rgb = Vec::<u8>::with_capacity(out_len);
+    let src = rgba.as_ptr();
+    let dst: *mut u8 = rgb.as_mut_ptr();
+    let mask = _mm_setr_epi8(0, 1, 2, 4, 5, 6, 8, 9, 10, 12, 13, 14, -1, -1, -1, -1);
+    let mut in_off = 0usize;
+    let mut out_off = 0usize;
+    // SAFETY: out_off = 12k, in_off = 16k, out_len = 3 * pixels. The guard
+    // out_off + 16 <= out_len keeps the store in bounds and implies pixels >= 4k + 6,
+    // so in_off + 16 <= 4 * pixels <= rgba.len(). The tail overwrites the 4 trailing pad bytes.
+    unsafe {
+        while out_off + 16 <= out_len {
+            let v = _mm_loadu_si128(src.add(in_off).cast());
+            let p = _mm_shuffle_epi8(v, mask);
+            _mm_storeu_si128(dst.add(out_off).cast(), p);
+            in_off += 16;
+            out_off += 12;
+        }
+        while in_off < pixels * 4 {
+            *dst.add(out_off) = *src.add(in_off);
+            *dst.add(out_off + 1) = *src.add(in_off + 1);
+            *dst.add(out_off + 2) = *src.add(in_off + 2);
+            in_off += 4;
+            out_off += 3;
+        }
+        rgb.set_len(out_len);
+    }
+    rgb
+}
+
+// Rewrites (c * a + 255 * (255 - a) + 127) / 255 as (65_152 - a * (255 - c)) / 255,
+// keeping intermediates in u16 (max 65_152 + 1 + 254 = 65_407) with exact / 255.
+#[inline(always)]
+fn blend_channel_over_white(channel: u8, alpha: u32) -> u8 {
+    let num = 65_152 - alpha * (255 - u32::from(channel));
+    ((num + 1 + (num >> 8)) >> 8) as u8
+}
+
 pub fn flatten_rgba_to_rgb_over_white(rgba: &[u8]) -> Vec<u8> {
-    let mut dst = vec![0u8; rgba.len() / 4 * 3];
-    let mut i = 0;
-    for px in rgba.chunks_exact(4) {
+    #[cfg(target_arch = "x86_64")]
+    {
+        if is_x86_feature_detected!("avx2") {
+            // SAFETY: AVX2 is verified above.
+            return unsafe { flatten_rgba_to_rgb_over_white_avx2(rgba) };
+        }
+        if is_x86_feature_detected!("sse4.1") {
+            // SAFETY: SSE4.1 (and SSSE3, which it implies) is verified above.
+            return unsafe { flatten_rgba_to_rgb_over_white_sse41(rgba) };
+        }
+    }
+
+    flatten_rgba_to_rgb_over_white_scalar(rgba)
+}
+
+fn flatten_rgba_to_rgb_over_white_scalar(rgba: &[u8]) -> Vec<u8> {
+    let out_len = rgba.len() / 4 * 3;
+    if out_len == 0 {
+        return Vec::new();
+    }
+    let mut dst = Vec::with_capacity(out_len);
+    let spare = dst.spare_capacity_mut();
+    for (px, out) in rgba
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(spare[..out_len].as_chunks_mut::<3>().0)
+    {
         let alpha = px[3];
-        let out = &mut dst[i..i + 3];
         if alpha == 255 {
-            out[0] = px[0];
-            out[1] = px[1];
-            out[2] = px[2];
+            out[0] = MaybeUninit::new(px[0]);
+            out[1] = MaybeUninit::new(px[1]);
+            out[2] = MaybeUninit::new(px[2]);
         } else if alpha == 0 {
-            out[0] = 255;
-            out[1] = 255;
-            out[2] = 255;
+            out[0] = MaybeUninit::new(255);
+            out[1] = MaybeUninit::new(255);
+            out[2] = MaybeUninit::new(255);
         } else {
             let a = u32::from(alpha);
-            let inv = 255 - a;
-            out[0] = ((u32::from(px[0]) * a + 255 * inv + 127) / 255) as u8;
-            out[1] = ((u32::from(px[1]) * a + 255 * inv + 127) / 255) as u8;
-            out[2] = ((u32::from(px[2]) * a + 255 * inv + 127) / 255) as u8;
+            out[0] = MaybeUninit::new(blend_channel_over_white(px[0], a));
+            out[1] = MaybeUninit::new(blend_channel_over_white(px[1], a));
+            out[2] = MaybeUninit::new(blend_channel_over_white(px[2], a));
         }
-        i += 3;
+    }
+    // SAFETY: the loop writes all out_len bytes before set_len.
+    unsafe { dst.set_len(out_len) };
+    dst
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn flatten_rgba_to_rgb_over_white_avx2(rgba: &[u8]) -> Vec<u8> {
+    use std::arch::x86_64::*;
+
+    let pixels = rgba.len() / 4;
+    let out_len = pixels * 3;
+    if out_len == 0 {
+        return Vec::new();
+    }
+    let mut dst = Vec::<u8>::with_capacity(out_len);
+    let src_ptr = rgba.as_ptr();
+    let dst_ptr: *mut u8 = dst.as_mut_ptr();
+    let zero = _mm256_setzero_si256();
+    let v255 = _mm256_set1_epi16(255);
+    let v65152 = _mm256_set1_epi16(65_152u16 as i16);
+    let v1 = _mm256_set1_epi16(1);
+    let alpha_mask = _mm256_set1_epi32(0xff00_0000u32 as i32);
+    let all_white = _mm_set1_epi8(0xffu8 as i8);
+    let pack_mask = _mm256_setr_epi8(
+        0, 1, 2, 4, 5, 6, 8, 9, 10, 12, 13, 14, -1, -1, -1, -1, 0, 1, 2, 4, 5, 6, 8, 9, 10, 12, 13,
+        14, -1, -1, -1, -1,
+    );
+    let mut in_off = 0usize;
+    let mut out_off = 0usize;
+    // SAFETY: same loop bound proof as rgba_to_rgb_avx2.
+    unsafe {
+        while out_off + 28 <= out_len {
+            let v = _mm256_loadu_si256(src_ptr.add(in_off).cast());
+            let alphas = _mm256_and_si256(v, alpha_mask);
+            let packed = if _mm256_testc_si256(alphas, alpha_mask) != 0 {
+                _mm256_shuffle_epi8(v, pack_mask)
+            } else if _mm256_testz_si256(alphas, alpha_mask) != 0 {
+                _mm_storeu_si128(dst_ptr.add(out_off).cast(), all_white);
+                _mm_storeu_si128(dst_ptr.add(out_off + 12).cast(), all_white);
+                in_off += 32;
+                out_off += 24;
+                continue;
+            } else {
+                let lo = _mm256_unpacklo_epi8(v, zero);
+                let hi = _mm256_unpackhi_epi8(v, zero);
+                let lo_a = _mm256_shufflehi_epi16::<0xff>(_mm256_shufflelo_epi16::<0xff>(lo));
+                let hi_a = _mm256_shufflehi_epi16::<0xff>(_mm256_shufflelo_epi16::<0xff>(hi));
+                let lo_num =
+                    _mm256_sub_epi16(v65152, _mm256_mullo_epi16(lo_a, _mm256_sub_epi16(v255, lo)));
+                let hi_num =
+                    _mm256_sub_epi16(v65152, _mm256_mullo_epi16(hi_a, _mm256_sub_epi16(v255, hi)));
+                let lo_out = _mm256_srli_epi16::<8>(_mm256_add_epi16(
+                    _mm256_add_epi16(lo_num, v1),
+                    _mm256_srli_epi16::<8>(lo_num),
+                ));
+                let hi_out = _mm256_srli_epi16::<8>(_mm256_add_epi16(
+                    _mm256_add_epi16(hi_num, v1),
+                    _mm256_srli_epi16::<8>(hi_num),
+                ));
+                _mm256_shuffle_epi8(_mm256_packus_epi16(lo_out, hi_out), pack_mask)
+            };
+            _mm_storeu_si128(dst_ptr.add(out_off).cast(), _mm256_castsi256_si128(packed));
+            _mm_storeu_si128(
+                dst_ptr.add(out_off + 12).cast(),
+                _mm256_extracti128_si256::<1>(packed),
+            );
+            in_off += 32;
+            out_off += 24;
+        }
+        while in_off < pixels * 4 {
+            let a = u32::from(*src_ptr.add(in_off + 3));
+            *dst_ptr.add(out_off) = blend_channel_over_white(*src_ptr.add(in_off), a);
+            *dst_ptr.add(out_off + 1) = blend_channel_over_white(*src_ptr.add(in_off + 1), a);
+            *dst_ptr.add(out_off + 2) = blend_channel_over_white(*src_ptr.add(in_off + 2), a);
+            in_off += 4;
+            out_off += 3;
+        }
+        dst.set_len(out_len);
+    }
+    dst
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "sse4.1")]
+unsafe fn flatten_rgba_to_rgb_over_white_sse41(rgba: &[u8]) -> Vec<u8> {
+    use std::arch::x86_64::*;
+
+    let pixels = rgba.len() / 4;
+    let out_len = pixels * 3;
+    if out_len == 0 {
+        return Vec::new();
+    }
+    let mut dst = Vec::<u8>::with_capacity(out_len);
+    let src_ptr = rgba.as_ptr();
+    let dst_ptr: *mut u8 = dst.as_mut_ptr();
+    let zero = _mm_setzero_si128();
+    let v255 = _mm_set1_epi16(255);
+    let v65152 = _mm_set1_epi16(65_152u16 as i16);
+    let v1 = _mm_set1_epi16(1);
+    let alpha_mask = _mm_set1_epi32(0xff00_0000u32 as i32);
+    let all_white = _mm_set1_epi8(0xffu8 as i8);
+    let pack_mask = _mm_setr_epi8(0, 1, 2, 4, 5, 6, 8, 9, 10, 12, 13, 14, -1, -1, -1, -1);
+    let mut in_off = 0usize;
+    let mut out_off = 0usize;
+    // SAFETY: same loop bound proof as rgba_to_rgb_ssse3.
+    unsafe {
+        while out_off + 16 <= out_len {
+            let v = _mm_loadu_si128(src_ptr.add(in_off).cast());
+            let alphas = _mm_and_si128(v, alpha_mask);
+            let packed = if _mm_testc_si128(alphas, alpha_mask) != 0 {
+                _mm_shuffle_epi8(v, pack_mask)
+            } else if _mm_testz_si128(alphas, alpha_mask) != 0 {
+                all_white
+            } else {
+                let lo = _mm_unpacklo_epi8(v, zero);
+                let hi = _mm_unpackhi_epi8(v, zero);
+                let lo_a = _mm_shufflehi_epi16::<0xff>(_mm_shufflelo_epi16::<0xff>(lo));
+                let hi_a = _mm_shufflehi_epi16::<0xff>(_mm_shufflelo_epi16::<0xff>(hi));
+                let lo_num = _mm_sub_epi16(v65152, _mm_mullo_epi16(lo_a, _mm_sub_epi16(v255, lo)));
+                let hi_num = _mm_sub_epi16(v65152, _mm_mullo_epi16(hi_a, _mm_sub_epi16(v255, hi)));
+                let lo_out = _mm_srli_epi16::<8>(_mm_add_epi16(
+                    _mm_add_epi16(lo_num, v1),
+                    _mm_srli_epi16::<8>(lo_num),
+                ));
+                let hi_out = _mm_srli_epi16::<8>(_mm_add_epi16(
+                    _mm_add_epi16(hi_num, v1),
+                    _mm_srli_epi16::<8>(hi_num),
+                ));
+                _mm_shuffle_epi8(_mm_packus_epi16(lo_out, hi_out), pack_mask)
+            };
+            _mm_storeu_si128(dst_ptr.add(out_off).cast(), packed);
+            in_off += 16;
+            out_off += 12;
+        }
+        while in_off < pixels * 4 {
+            let a = u32::from(*src_ptr.add(in_off + 3));
+            *dst_ptr.add(out_off) = blend_channel_over_white(*src_ptr.add(in_off), a);
+            *dst_ptr.add(out_off + 1) = blend_channel_over_white(*src_ptr.add(in_off + 1), a);
+            *dst_ptr.add(out_off + 2) = blend_channel_over_white(*src_ptr.add(in_off + 2), a);
+            in_off += 4;
+            out_off += 3;
+        }
+        dst.set_len(out_len);
     }
     dst
 }
@@ -318,6 +607,82 @@ mod tests {
                 flatten_rgba_to_rgb_over_white(rgba),
                 extend_flatten_rgba_to_rgb_over_white(rgba)
             );
+        }
+    }
+
+    #[test]
+    fn rgb_kernels_match_reference_across_tails_and_dispatch_paths() {
+        let exhaustive: Vec<u8> = (0..=255u8)
+            .flat_map(|alpha| {
+                (0..=255u8).flat_map(move |channel| {
+                    [channel, 255 - channel, channel.wrapping_mul(17), alpha]
+                })
+            })
+            .collect();
+        let expected_rgb = rgba_to_rgb_scalar(&exhaustive);
+        let expected_flat = extend_flatten_rgba_to_rgb_over_white(&exhaustive);
+
+        assert_eq!(rgba_to_rgb(&exhaustive), expected_rgb);
+        assert_eq!(flatten_rgba_to_rgb_over_white(&exhaustive), expected_flat);
+        assert_eq!(
+            flatten_rgba_to_rgb_over_white_scalar(&exhaustive),
+            expected_flat
+        );
+
+        #[cfg(target_arch = "x86_64")]
+        {
+            if is_x86_feature_detected!("ssse3") {
+                assert_eq!(unsafe { rgba_to_rgb_ssse3(&exhaustive) }, expected_rgb);
+            }
+            if is_x86_feature_detected!("sse4.1") {
+                assert_eq!(
+                    unsafe { flatten_rgba_to_rgb_over_white_sse41(&exhaustive) },
+                    expected_flat
+                );
+            }
+            if is_x86_feature_detected!("avx2") {
+                assert_eq!(unsafe { rgba_to_rgb_avx2(&exhaustive) }, expected_rgb);
+                assert_eq!(
+                    unsafe { flatten_rgba_to_rgb_over_white_avx2(&exhaustive) },
+                    expected_flat
+                );
+            }
+        }
+
+        for len in 0..=67 {
+            let slice = &exhaustive[..len];
+            let exp_rgb = rgba_to_rgb_scalar(slice);
+            let exp_flat = extend_flatten_rgba_to_rgb_over_white(slice);
+            assert_eq!(rgba_to_rgb(slice), exp_rgb, "rgba_to_rgb len={len}");
+            assert_eq!(
+                flatten_rgba_to_rgb_over_white(slice),
+                exp_flat,
+                "flatten len={len}"
+            );
+            assert_eq!(
+                flatten_rgba_to_rgb_over_white_scalar(slice),
+                exp_flat,
+                "flatten_scalar len={len}"
+            );
+            #[cfg(target_arch = "x86_64")]
+            {
+                if is_x86_feature_detected!("ssse3") {
+                    assert_eq!(unsafe { rgba_to_rgb_ssse3(slice) }, exp_rgb);
+                }
+                if is_x86_feature_detected!("sse4.1") {
+                    assert_eq!(
+                        unsafe { flatten_rgba_to_rgb_over_white_sse41(slice) },
+                        exp_flat
+                    );
+                }
+                if is_x86_feature_detected!("avx2") {
+                    assert_eq!(unsafe { rgba_to_rgb_avx2(slice) }, exp_rgb);
+                    assert_eq!(
+                        unsafe { flatten_rgba_to_rgb_over_white_avx2(slice) },
+                        exp_flat
+                    );
+                }
+            }
         }
     }
 
