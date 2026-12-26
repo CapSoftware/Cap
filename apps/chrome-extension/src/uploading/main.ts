@@ -258,16 +258,19 @@ const renderCompleted = (
 	}
 };
 
+const matchingFailedRecordings = async (videoId: string | null) =>
+	videoId
+		? (await loadFailedRecordings()).filter(
+				(entry) => entry.videoId === videoId,
+			)
+		: [];
+
 const findFailedRecording = async (
 	videoId: string | null,
 	sessionId?: string,
 ): Promise<RecoveryMatch> => {
-	if (!videoId) return null;
-	const failed = await loadFailedRecordings();
-	const matches = failed.filter(
-		(entry) =>
-			entry.videoId === videoId &&
-			(sessionId === undefined || entry.sessionId === sessionId),
+	const matches = (await matchingFailedRecordings(videoId)).filter(
+		(entry) => sessionId === undefined || entry.sessionId === sessionId,
 	);
 	return matches.length > 1 ? "ambiguous" : (matches[0] ?? null);
 };
@@ -292,6 +295,9 @@ const applyErrorActions = (entry: RecoveryMatch) => {
 	errorActions.hidden = !entry;
 };
 
+const RECOVERY_CHOICE_MESSAGE =
+	"Choose the recording in Recovered recordings in Settings.";
+
 const renderError = (
 	status: ErrorStatus,
 	entry?: RecoveryMatch,
@@ -300,13 +306,11 @@ const renderError = (
 	setMode("error");
 	const failureMessage =
 		status.message || "Something went wrong while uploading.";
-	const choiceMessage =
-		"Choose the recording in Recovered recordings in Settings.";
 	const message =
 		entry === "ambiguous"
 			? live
-				? `${failureMessage} ${choiceMessage}`
-				: choiceMessage
+				? `${failureMessage} ${RECOVERY_CHOICE_MESSAGE}`
+				: RECOVERY_CHOICE_MESSAGE
 			: failureMessage;
 	applyStageState(`error:${message}`, "Upload needs attention", message);
 	const recordingId = status.videoId ?? urlVideoId ?? recoveryVideoId;
@@ -372,10 +376,19 @@ const retryCopyUnavailable = (message?: string) =>
 	message === "This recording is no longer available to retry.";
 
 const renderLiveRecovery = (recovery: NonNullable<typeof liveRecovery>) => {
+	const message =
+		recovery.retryMessage ??
+		(recovery.status.message || "Something went wrong while uploading.");
+	const missingLocalCopy =
+		recovery.sessionId !== undefined &&
+		recovery.match === null &&
+		!retryCopyUnavailable(recovery.retryMessage);
 	renderError(
 		{
 			...recovery.status,
-			message: recovery.retryMessage ?? recovery.status.message,
+			message: missingLocalCopy
+				? `${message} This recording's local copy is no longer available.`
+				: message,
 		},
 		retryCopyUnavailable(recovery.retryMessage) ? null : recovery.match,
 		true,
@@ -505,9 +518,9 @@ const restoreStoredFailure = async () => {
 	}
 	const lookup = ++recoveryLookup;
 	recoveryReadPending = false;
-	let entry: RecoveryMatch;
+	let matches: FailedRecording[];
 	try {
-		entry = await findFailedRecording(videoId);
+		matches = await matchingFailedRecordings(videoId);
 	} catch {
 		if (lookup === recoveryLookup) recoveryReadPending = true;
 		return;
@@ -518,42 +531,45 @@ const restoreStoredFailure = async () => {
 			recoveryReadPending = true;
 		return;
 	}
+	// Resolve the pinned copy and overall ambiguity from the same storage snapshot.
+	// Ambiguity disables local actions, but must not hide a partial or removed copy.
 	const pinnedSessionId = liveRecovery?.sessionId ?? partialRetrySessionId;
-	if (
-		pinnedSessionId !== undefined &&
-		entry &&
-		entry !== "ambiguous" &&
-		entry.sessionId !== pinnedSessionId
-	) {
-		entry = null;
-	}
+	const ambiguous = matches.length > 1;
+	const selected =
+		pinnedSessionId !== undefined
+			? (matches.find((item) => item.sessionId === pinnedSessionId) ?? null)
+			: ambiguous
+				? null
+				: (matches[0] ?? null);
+	const entry: RecoveryMatch =
+		ambiguous && (selected || pinnedSessionId === undefined)
+			? "ambiguous"
+			: selected;
 	const shareUrl =
-		entry && entry !== "ambiguous" ? recoveryVerificationUrl(entry) : undefined;
+		selected && !ambiguous ? recoveryVerificationUrl(selected) : undefined;
 	const partialRetry =
 		!retryCopyUnavailable(liveRecovery?.retryMessage) &&
-		entry &&
-		entry !== "ambiguous" &&
-		((entry.partial && entry.message === PARTIAL_RETRY_MESSAGE) ||
-			entry.sessionId === partialRetrySessionId);
-	if (partialRetry && entry && entry !== "ambiguous") {
-		partialRetrySessionId = entry.sessionId;
+		selected &&
+		((selected.partial && selected.message === PARTIAL_RETRY_MESSAGE) ||
+			selected.sessionId === partialRetrySessionId);
+	if (partialRetry && selected) {
+		partialRetrySessionId = selected.sessionId;
 		liveRecovery = null;
 	} else if (liveRecovery && !restoredFromStorage) {
-		if (entry && entry !== "ambiguous")
-			liveRecovery.sessionId = entry.sessionId;
+		if (selected) liveRecovery.sessionId = selected.sessionId;
 		liveRecovery.match = entry;
 		renderLiveRecovery(liveRecovery);
 		return;
 	}
 	if (!entry && !restoredFromStorage) return;
-	const key =
-		entry === "ambiguous"
+	const key = partialRetry
+		? JSON.stringify(["partial", selected?.sessionId, ambiguous, shareUrl])
+		: entry === "ambiguous"
 			? "ambiguous"
 			: entry
 				? JSON.stringify([
 						entry.sessionId,
 						entry.message,
-						Boolean(partialRetry),
 						Boolean(entry.partial),
 						Boolean(entry.userId),
 						Boolean(entry.apiOrigin),
@@ -566,19 +582,20 @@ const restoreStoredFailure = async () => {
 	renderError(
 		{
 			phase: "error",
-			message:
-				entry === "ambiguous"
-					? "Choose the recording in Recovered recordings in Settings."
-					: partialRetry
-						? partialRetryMessage(shareUrl)
-						: entry
-							? (entry.message ??
-								"An interrupted upload is available to recover.")
-							: "This recording is no longer available to recover.",
+			message: partialRetry
+				? ambiguous
+					? `${partialRetryMessage(shareUrl)} ${RECOVERY_CHOICE_MESSAGE}`
+					: partialRetryMessage(shareUrl)
+				: entry === "ambiguous"
+					? RECOVERY_CHOICE_MESSAGE
+					: entry
+						? (entry.message ??
+							"An interrupted upload is available to recover.")
+						: "This recording is no longer available to recover.",
 			shareUrl,
 			recoverable: Boolean(entry) && !partialRetry,
 		},
-		entry,
+		partialRetry ? null : entry,
 	);
 	syncTabTitle();
 	ensureFrameLoop();

@@ -1246,3 +1246,160 @@ it("retains the terminal retry result over duplicate live errors while storage i
 	);
 	expect(document.getElementById("error-actions")?.hidden).toBe(true);
 });
+
+it.each([
+	[true, "delete"],
+	[false, "delete"],
+	[true, "completed"],
+	[false, "completed"],
+] as const)(
+	"tracks the selected partial lifecycle despite ambiguity (verification=%s, end=%s)",
+	async (wasUncertain, end) => {
+		polledStatus = {
+			...failed,
+			message: wasUncertain ? uncertain.message : failed.message,
+			shareUrl: wasUncertain ? uncertain.shareUrl : undefined,
+		};
+		const selected = {
+			...uncertain,
+			completionUncertain: wasUncertain,
+			shareUrl: wasUncertain ? uncertain.shareUrl : null,
+		};
+		const partial = {
+			...selected,
+			partial: true,
+			message: partialEntry.message,
+		};
+		const other = { ...entry, sessionId: "other" };
+		const third = { ...entry, sessionId: "third" };
+		entries = [selected];
+		await mountPage();
+		await recoveryChanged([selected, other]);
+		expect(document.getElementById("error-actions")?.hidden).toBe(true);
+		expect(document.getElementById("upload-detail")?.textContent).toContain(
+			"Choose the recording",
+		);
+		await recoveryChanged([partial, other]);
+		const detail = document.getElementById("upload-detail");
+		const link = document.getElementById("share-link");
+		expect(detail?.textContent).toContain("Download it in Settings.");
+		expect(detail?.textContent).toContain("Choose the recording");
+		expect(document.getElementById("error-actions")?.hidden).toBe(true);
+		expect(link?.hidden).toBe(true);
+		expect(link?.getAttribute("href")).toBeNull();
+		await recoveryChanged([partial]);
+		expect(detail?.textContent).toContain("Download it in Settings.");
+		expect(link?.hidden).toBe(!wasUncertain);
+		expect(link?.getAttribute("href")).toBe(
+			wasUncertain ? uncertain.shareUrl : null,
+		);
+		await recoveryChanged([partial, other, third]);
+		expect(link?.hidden).toBe(true);
+		if (end === "completed") {
+			completedSpools = [selected.sessionId];
+			storageListener(
+				{ "cap-extension-completed-spools": { newValue: completedSpools } },
+				"local",
+			);
+			await vi.advanceTimersByTimeAsync(0);
+		} else await recoveryChanged([other, third]);
+		broadcast(polledStatus);
+		await vi.advanceTimersByTimeAsync(0);
+		expect(detail?.textContent).toContain("no longer available");
+		expect(detail?.textContent).not.toContain("Download it in Settings.");
+		expect(link?.hidden).toBe(true);
+		expect(link?.getAttribute("href")).toBeNull();
+		expect(document.getElementById("error-actions")?.hidden).toBe(true);
+		await recoveryChanged([other]);
+		expect(detail?.textContent).toContain("no longer available");
+		expect(document.getElementById("error-actions")?.hidden).toBe(true);
+	},
+);
+
+it("reports a missing pinned local copy independently from other candidates and the live verification link", async () => {
+	polledStatus = {
+		...failed,
+		message: uncertain.message,
+		shareUrl: uncertain.shareUrl,
+	};
+	entries = [uncertain];
+	await mountPage();
+	const other = { ...entry, sessionId: "other" };
+	const third = { ...entry, sessionId: "third" };
+	await recoveryChanged([uncertain, other, third]);
+	await recoveryChanged([other, third]);
+	expect(document.getElementById("upload-detail")?.textContent).toContain(
+		"no longer available",
+	);
+	expect(document.getElementById("upload-detail")?.textContent).toContain(
+		uncertain.message,
+	);
+	expect(document.getElementById("share-link")?.getAttribute("href")).toBe(
+		uncertain.shareUrl,
+	);
+	expect(document.getElementById("error-actions")?.hidden).toBe(true);
+});
+
+it("does not restore a deleted partial session from a late ambiguous read", async () => {
+	entries = [uncertain];
+	await mountPage();
+	const other = { ...entry, sessionId: "other" };
+	await recoveryChanged([partialEntry, other]);
+	expect(document.getElementById("upload-detail")?.textContent).toContain(
+		"Download it in Settings.",
+	);
+	deferFailedLookup = true;
+	await recoveryChanged([partialEntry, other]);
+	const earlier = pendingFailedLookup;
+	expect(earlier).toBeDefined();
+	deferFailedLookup = false;
+	await recoveryChanged([other]);
+	earlier?.({ "cap-extension-failed-recordings": [partialEntry, other] });
+	await vi.advanceTimersByTimeAsync(0);
+	expect(document.getElementById("upload-detail")?.textContent).toContain(
+		"no longer available",
+	);
+	expect(
+		document.getElementById("share-link")?.getAttribute("href"),
+	).toBeNull();
+	expect(document.getElementById("error-actions")?.hidden).toBe(true);
+});
+
+it("shows a changed live status during a failed partial lookup, then reconciles the selected copy", async () => {
+	entries = [uncertain];
+	await mountPage();
+	const other = { ...entry, sessionId: "other" };
+	await recoveryChanged([uncertain, other]);
+	storageReadFailures = 2;
+	await recoveryChanged([partialEntry, other]);
+	const changed = {
+		...failed,
+		message: "A different live error",
+		shareUrl: uncertain.shareUrl,
+	};
+	broadcast(changed);
+	expect(document.getElementById("upload-detail")?.textContent).toContain(
+		changed.message,
+	);
+	expect(document.getElementById("share-link")?.getAttribute("href")).toBe(
+		uncertain.shareUrl,
+	);
+	await vi.advanceTimersByTimeAsync(2000);
+	expect(document.getElementById("upload-detail")?.textContent).toContain(
+		"Download it in Settings.",
+	);
+	expect(
+		document.getElementById("share-link")?.getAttribute("href"),
+	).toBeNull();
+	expect(document.getElementById("error-actions")?.hidden).toBe(true);
+	broadcast({
+		phase: "uploading",
+		videoId: videoA,
+		startedAt: 1,
+		updatedAt: 2,
+		durationMs: 1,
+	});
+	expect(document.getElementById("upload-title")?.textContent).toBe(
+		"Uploading your Cap",
+	);
+});
