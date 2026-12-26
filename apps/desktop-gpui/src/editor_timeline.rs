@@ -40,6 +40,9 @@ use cap_rendering::keycaps::{self, KeycapStyle};
 
 mod playback_follow;
 
+#[cfg(test)]
+mod waveform_bench;
+
 pub use playback_follow::PlaybackFollow;
 
 use cap_project::{
@@ -661,6 +664,17 @@ fn waveform_amplitude(peaks: &[f32], source_time: Option<f64>) -> f64 {
 /// `canvasHeight * (1 - scale)` (`:285-290`); gpui has no path transform on
 /// `paint_path`, so the same maths is applied to each point as it is emitted.
 pub fn waveform_path(geometry: &WaveformGeometry) -> Option<gpui::Path<Pixels>> {
+    tessellate_waveform(
+        geometry,
+        gpui::FillOptions::default()
+            .with_sweep_orientation(lyon_tessellation::Orientation::Horizontal),
+    )
+}
+
+fn tessellate_waveform(
+    geometry: &WaveformGeometry,
+    options: gpui::FillOptions,
+) -> Option<gpui::Path<Pixels>> {
     let &WaveformGeometry {
         ref peaks,
         range,
@@ -728,7 +742,15 @@ pub fn waveform_path(geometry: &WaveformGeometry) -> Option<gpui::Path<Pixels>> 
         )
     };
 
-    let mut builder = gpui::PathBuilder::fill();
+    let closing_x = (range.1 + WAVEFORM_PADDING_SECONDS - range.0) / duration;
+    // Changing sweep direction can change coverage where the curve meets
+    // the rounded baseline. Only sweep along time inside the flat section.
+    let options = if left < clip_left + radius || left + closing_x * width > clip_right - radius {
+        gpui::FillOptions::default()
+    } else {
+        options
+    };
+    let mut builder = gpui::PathBuilder::fill().with_style(gpui::PathStyle::Fill(options));
     builder.move_to(map(0., 1.));
 
     let control_step = (WAVEFORM_CONTROL_STEP / timescale / duration).min(0.25);
@@ -745,7 +767,6 @@ pub fn waveform_path(geometry: &WaveformGeometry) -> Option<gpui::Path<Pixels>> 
         builder.cubic_bezier_to(map(normalized_x, y), map(cp_x1, prev_y), map(cp_x2, y));
     }
 
-    let closing_x = (range.1 + WAVEFORM_PADDING_SECONDS - range.0) / duration;
     builder.line_to(map(closing_x, 1.));
     let baseline_left = left.max(clip_left);
     let baseline_right = (left + closing_x * width).min(clip_right);

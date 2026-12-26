@@ -35,8 +35,23 @@ thread_local! {
     static DRAG_HANDLE_X: Cell<f32> = const { Cell::new(0.) };
 }
 
+fn zoom_anchor(duration: f64, seconds: Option<&str>, fraction: Option<&str>) -> f64 {
+    if let Some(time) = seconds
+        .and_then(|value| value.parse::<f64>().ok())
+        .filter(|time| time.is_finite() && *time >= 0.)
+    {
+        return time.min(duration);
+    }
+    let fraction = fraction
+        .and_then(|value| value.parse::<f64>().ok())
+        .filter(|value| value.is_finite())
+        .unwrap_or(0.49);
+    duration * fraction.clamp(0., 1.)
+}
+
 #[derive(Clone, Copy)]
 enum Scenario {
+    Zoom,
     Tick,
     TickZoomedOut,
     Hover,
@@ -51,6 +66,7 @@ enum Scenario {
 impl Scenario {
     fn label(self) -> &'static str {
         match self {
+            Self::Zoom => "zoom",
             Self::Tick => "tick",
             Self::TickZoomedOut => "tick-zoomed-out",
             Self::Hover => "hover",
@@ -65,6 +81,17 @@ impl Scenario {
 
     fn prepare(self, view: &mut EditorWindow, window: &mut Window, cx: &mut Context<EditorWindow>) {
         match self {
+            Self::Zoom => {
+                view.stop_for_measurement(cx);
+                let duration = view.total_duration();
+                let anchor = zoom_anchor(
+                    duration,
+                    std::env::var("CAP_GPUI_AUTO_SEEK_TIME").ok().as_deref(),
+                    std::env::var("CAP_GPUI_AUTO_SEEK").ok().as_deref(),
+                );
+                view.seek_to_time(anchor, cx);
+                view.bench_zoom_to(editor_timeline::zoom_out_limit(duration), cx);
+            }
             Self::Tick => {
                 if !view.playing {
                     view.toggle_play(window, cx);
@@ -155,6 +182,12 @@ impl Scenario {
         cx: &mut Context<EditorWindow>,
     ) {
         match self {
+            Self::Zoom => {
+                let progress = iteration as f64 / (WARMUP_FRAMES + MEASURED_FRAMES - 1) as f64;
+                let widest = crate::editor_timeline::zoom_out_limit(view.total_duration());
+                let seconds = widest * (3.0 / widest).powf(progress);
+                view.bench_zoom_to(seconds, cx);
+            }
             Self::Tick | Self::TickZoomedOut | Self::Follow | Self::TickFields => {
                 view.invalidate_playback_chrome(window, cx)
             }
@@ -233,9 +266,21 @@ fn seed_caption_fields(
 }
 
 pub(crate) async fn run(handle: WindowHandle<EditorWindow>, cx: &mut AsyncApp) {
-    if !std::env::var("CAP_GPUI_AUTO_TIMELINE_BENCH").is_ok_and(|value| value == "1") {
-        return;
-    }
+    let scenarios: &[Scenario] = match std::env::var("CAP_GPUI_AUTO_TIMELINE_BENCH").as_deref() {
+        Ok("1") => &[
+            Scenario::Tick,
+            Scenario::TickZoomedOut,
+            Scenario::Hover,
+            Scenario::Follow,
+            Scenario::Clean,
+            Scenario::CaptionDownload,
+            Scenario::TickFields,
+            Scenario::LaneHover,
+            Scenario::SegmentDrag,
+        ],
+        Ok("zoom") => &[Scenario::Zoom],
+        _ => return,
+    };
 
     let started = Instant::now();
     loop {
@@ -246,6 +291,10 @@ pub(crate) async fn run(handle: WindowHandle<EditorWindow>, cx: &mut AsyncApp) {
             })
             .unwrap_or(false);
         if ready {
+            println!(
+                "timeline-bench: first-frame-and-waveforms-ms {:.3}",
+                started.elapsed().as_secs_f64() * 1000.
+            );
             break;
         }
         if started.elapsed() > READY_TIMEOUT {
@@ -275,17 +324,7 @@ pub(crate) async fn run(handle: WindowHandle<EditorWindow>, cx: &mut AsyncApp) {
     };
     println!("{header}");
 
-    for scenario in [
-        Scenario::Tick,
-        Scenario::TickZoomedOut,
-        Scenario::Hover,
-        Scenario::Follow,
-        Scenario::Clean,
-        Scenario::CaptionDownload,
-        Scenario::TickFields,
-        Scenario::LaneHover,
-        Scenario::SegmentDrag,
-    ] {
+    for &scenario in scenarios {
         if handle
             .update(cx, |view, window, cx| scenario.prepare(view, window, cx))
             .is_err()
@@ -374,6 +413,13 @@ pub(crate) async fn run(handle: WindowHandle<EditorWindow>, cx: &mut AsyncApp) {
             scenario.label(),
             draw_us.len()
         );
+    }
+
+    if !scenarios
+        .iter()
+        .any(|scenario| matches!(scenario, Scenario::TickFields))
+    {
+        std::process::exit(0);
     }
 
     // The visible case models the production sidebar on the Captions tab with
@@ -467,4 +513,31 @@ pub(crate) async fn run(handle: WindowHandle<EditorWindow>, cx: &mut AsyncApp) {
     );
 
     std::process::exit(0);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::zoom_anchor;
+
+    #[test]
+    fn invalid_zoom_seeks_fall_back_to_the_fraction_then_the_default() {
+        assert_eq!(zoom_anchor(1500., None, None), 735.);
+        for invalid in ["", "-1", "NaN", "inf", "bad"] {
+            assert_eq!(zoom_anchor(100., Some(invalid), None), 49.);
+            assert_eq!(zoom_anchor(100., Some(invalid), Some("0.5")), 50.);
+        }
+        for invalid in ["", "NaN", "inf", "bad"] {
+            assert_eq!(zoom_anchor(100., None, Some(invalid)), 49.);
+        }
+    }
+
+    #[test]
+    fn zoom_prefers_an_explicit_time_and_bounds_the_target() {
+        assert_eq!(zoom_anchor(100., Some("70"), Some("0.2")), 70.);
+        assert_eq!(zoom_anchor(100., Some("0"), Some("0.5")), 0.);
+        assert_eq!(zoom_anchor(100., Some("120"), None), 100.);
+        assert_eq!(zoom_anchor(100., None, Some("0.5")), 50.);
+        assert_eq!(zoom_anchor(100., None, Some("-1")), 0.);
+        assert_eq!(zoom_anchor(100., None, Some("2")), 100.);
+    }
 }
