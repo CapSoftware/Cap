@@ -428,6 +428,23 @@ fn dedupe_is_the_same_for_every_input_order() {
 }
 
 #[test]
+fn last_page_wins_before_grouping_events_by_second() {
+    let old = ev("same", "Original", "2026-03-10T17:00:00Z", 30);
+    let other = ev("unrelated", "Original", "2026-03-10T17:00:00Z", 30);
+    let updated = ev("same", "Moved", "2026-03-10T18:00:00.500Z", 30);
+    let mut mirror = ev("mirror", "Moved", "2026-03-10T18:00:00Z", 30);
+    mirror.link = zoom("1234567890");
+    let mut third = ev("third", "Review", "2026-03-10T18:00:00.999Z", 30);
+    third.link = mirror.link.clone();
+    third.location = Some("Room 4".into());
+    let merged = dedupe(vec![old, mirror, other.clone(), third, updated]);
+    assert_eq!(merged.len(), 2);
+    assert_eq!(merged[0], other);
+    assert_eq!(merged[1].location.as_deref(), Some("Room 4"));
+    assert_eq!(merged[1].link, zoom("1234567890"));
+}
+
+#[test]
 #[ignore]
 fn bench_calendar_merge() {
     let mut events = Vec::new();
