@@ -928,10 +928,12 @@ it.each(["delete", "second session", "completed"] as const)(
 		}
 		broadcast(polledStatus);
 		await vi.advanceTimersByTimeAsync(0);
-		expect(document.getElementById("share-link")?.hidden).toBe(true);
-		expect(
-			document.getElementById("share-link")?.getAttribute("href"),
-		).toBeNull();
+		expect(document.getElementById("share-link")?.hidden).toBe(
+			change !== "second session",
+		);
+		expect(document.getElementById("share-link")?.getAttribute("href")).toBe(
+			change === "second session" ? uncertain.shareUrl : null,
+		);
 		expect(document.getElementById("error-actions")?.hidden).toBe(true);
 		expect(document.getElementById("upload-detail")?.textContent).toContain(
 			change === "second session"
@@ -1285,8 +1287,10 @@ it.each([
 		expect(detail?.textContent).toContain("Download it in Settings.");
 		expect(detail?.textContent).toContain("Choose the recording");
 		expect(document.getElementById("error-actions")?.hidden).toBe(true);
-		expect(link?.hidden).toBe(true);
-		expect(link?.getAttribute("href")).toBeNull();
+		expect(link?.hidden).toBe(!wasUncertain);
+		expect(link?.getAttribute("href")).toBe(
+			wasUncertain ? uncertain.shareUrl : null,
+		);
 		await recoveryChanged([partial]);
 		expect(detail?.textContent).toContain("Download it in Settings.");
 		expect(link?.hidden).toBe(!wasUncertain);
@@ -1294,7 +1298,7 @@ it.each([
 			wasUncertain ? uncertain.shareUrl : null,
 		);
 		await recoveryChanged([partial, other, third]);
-		expect(link?.hidden).toBe(true);
+		expect(link?.hidden).toBe(!wasUncertain);
 		if (end === "completed") {
 			completedSpools = [selected.sessionId];
 			storageListener(
@@ -1307,11 +1311,13 @@ it.each([
 		await vi.advanceTimersByTimeAsync(0);
 		expect(detail?.textContent).toContain("no longer available");
 		expect(detail?.textContent).not.toContain("Download it in Settings.");
+		expect(detail?.textContent).toContain("Choose the recording");
 		expect(link?.hidden).toBe(true);
 		expect(link?.getAttribute("href")).toBeNull();
 		expect(document.getElementById("error-actions")?.hidden).toBe(true);
 		await recoveryChanged([other]);
 		expect(detail?.textContent).toContain("no longer available");
+		expect(detail?.textContent).not.toContain("Choose the recording");
 		expect(document.getElementById("error-actions")?.hidden).toBe(true);
 	},
 );
@@ -1330,6 +1336,9 @@ it("reports a missing pinned local copy independently from other candidates and 
 	await recoveryChanged([other, third]);
 	expect(document.getElementById("upload-detail")?.textContent).toContain(
 		"no longer available",
+	);
+	expect(document.getElementById("upload-detail")?.textContent).toContain(
+		"Choose the recording",
 	);
 	expect(document.getElementById("upload-detail")?.textContent).toContain(
 		uncertain.message,
@@ -1388,9 +1397,9 @@ it("shows a changed live status during a failed partial lookup, then reconciles 
 	expect(document.getElementById("upload-detail")?.textContent).toContain(
 		"Download it in Settings.",
 	);
-	expect(
-		document.getElementById("share-link")?.getAttribute("href"),
-	).toBeNull();
+	expect(document.getElementById("share-link")?.getAttribute("href")).toBe(
+		uncertain.shareUrl,
+	);
 	expect(document.getElementById("error-actions")?.hidden).toBe(true);
 	broadcast({
 		phase: "uploading",
@@ -1403,3 +1412,42 @@ it("shows a changed live status during a failed partial lookup, then reconciles 
 		"Uploading your Cap",
 	);
 });
+
+it.each([true, false])(
+	"keeps only a selected copy's legitimate verification source through candidate changes (live=%s)",
+	async (live) => {
+		const remoteUrl = "https://cap.test/s/remote";
+		const savedUrl = "https://cap.test/s/saved";
+		const otherUrl = "https://cap.test/s/other";
+		const selected = { ...uncertain, shareUrl: savedUrl };
+		const partial = {
+			...selected,
+			partial: true,
+			message: partialEntry.message,
+		};
+		const other = { ...uncertain, sessionId: "other", shareUrl: otherUrl };
+		polledStatus = live
+			? { ...failed, message: uncertain.message, shareUrl: remoteUrl }
+			: { phase: "idle" };
+		entries = live ? [selected] : [partial];
+		await mountPage();
+		const link = document.getElementById("share-link");
+		const detail = document.getElementById("upload-detail");
+		await recoveryChanged([partial, other]);
+		expect(link?.getAttribute("href")).toBe(live ? remoteUrl : null);
+		expect(detail?.textContent).toContain("Choose the recording");
+		expect(detail?.textContent).toContain("Download it in Settings.");
+		expect(document.getElementById("error-actions")?.hidden).toBe(true);
+		await recoveryChanged([partial]);
+		expect(link?.getAttribute("href")).toBe(live ? remoteUrl : savedUrl);
+		await recoveryChanged([other, { ...other, sessionId: "third" }]);
+		expect(detail?.textContent).toContain("no longer available");
+		expect(detail?.textContent).toContain("Choose the recording");
+		expect(link?.getAttribute("href")).toBeNull();
+		expect(document.getElementById("error-actions")?.hidden).toBe(true);
+		await recoveryChanged([other]);
+		expect(detail?.textContent).not.toContain("Choose the recording");
+		expect(link?.getAttribute("href")).toBeNull();
+		expect(document.getElementById("retry-upload")?.hidden).toBe(true);
+	},
+);

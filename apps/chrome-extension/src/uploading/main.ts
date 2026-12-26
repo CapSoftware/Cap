@@ -79,9 +79,11 @@ let liveRecovery: {
 	status: ErrorStatus;
 	sessionId?: string;
 	match?: RecoveryMatch;
+	ambiguous?: boolean;
 	retryMessage?: string;
 } | null = null;
 let partialRetrySessionId: string | undefined;
+let partialLiveVerificationUrl: string | undefined;
 let recoveryVideoId: string | null = null;
 let frameHandle: number | null = null;
 let lastPercentText: string | null = null;
@@ -383,14 +385,21 @@ const renderLiveRecovery = (recovery: NonNullable<typeof liveRecovery>) => {
 		recovery.sessionId !== undefined &&
 		recovery.match === null &&
 		!retryCopyUnavailable(recovery.retryMessage);
+	const localMessage = missingLocalCopy
+		? `${message} This recording's local copy is no longer available.`
+		: message;
+	const match = retryCopyUnavailable(recovery.retryMessage)
+		? null
+		: recovery.match;
 	renderError(
 		{
 			...recovery.status,
-			message: missingLocalCopy
-				? `${message} This recording's local copy is no longer available.`
-				: message,
+			message:
+				recovery.ambiguous && match !== "ambiguous"
+					? `${localMessage} ${RECOVERY_CHOICE_MESSAGE}`
+					: localMessage,
 		},
-		retryCopyUnavailable(recovery.retryMessage) ? null : recovery.match,
+		match,
 		true,
 	);
 };
@@ -404,6 +413,7 @@ const renderRetryFailure = (
 		// Partial retries are no longer uploadable from this page, but the
 		// remaining data is still downloadable in Settings.
 		partialRetrySessionId = previousSessionId;
+		partialLiveVerificationUrl = liveRecovery?.status.shareUrl;
 		liveRecovery = null;
 		restoredFromStorage = true;
 		restoredRecoveryKey = null;
@@ -411,8 +421,10 @@ const renderRetryFailure = (
 		retryButton.hidden = true;
 		renderError({
 			phase: "error",
-			message: partialRetryMessage(previousVerificationUrl),
-			shareUrl: previousVerificationUrl,
+			message: partialRetryMessage(
+				partialLiveVerificationUrl ?? previousVerificationUrl,
+			),
+			shareUrl: partialLiveVerificationUrl ?? previousVerificationUrl,
 			recoverable: false,
 		});
 	} else if (liveRecovery) {
@@ -477,6 +489,7 @@ const renderStatus = (status: RecordingStatus, fromRetry = false) => {
 	recoveryReadPending = false;
 	liveRecovery = null;
 	partialRetrySessionId = undefined;
+	partialLiveVerificationUrl = undefined;
 	recoveryVideoId = null;
 	recoveryLookup += 1;
 	if (status.phase === "completed") {
@@ -545,8 +558,7 @@ const restoreStoredFailure = async () => {
 		ambiguous && (selected || pinnedSessionId === undefined)
 			? "ambiguous"
 			: selected;
-	const shareUrl =
-		selected && !ambiguous ? recoveryVerificationUrl(selected) : undefined;
+
 	const partialRetry =
 		!retryCopyUnavailable(liveRecovery?.retryMessage) &&
 		selected &&
@@ -554,14 +566,27 @@ const restoreStoredFailure = async () => {
 			selected.sessionId === partialRetrySessionId);
 	if (partialRetry && selected) {
 		partialRetrySessionId = selected.sessionId;
+		partialLiveVerificationUrl = liveRecovery
+			? liveRecovery.status.shareUrl
+			: partialLiveVerificationUrl;
 		liveRecovery = null;
 	} else if (liveRecovery && !restoredFromStorage) {
 		if (selected) liveRecovery.sessionId = selected.sessionId;
 		liveRecovery.match = entry;
+		liveRecovery.ambiguous = ambiguous;
 		renderLiveRecovery(liveRecovery);
 		return;
 	}
 	if (!entry && !restoredFromStorage) return;
+	if (!selected) partialLiveVerificationUrl = undefined;
+	// A live remote verification link does not depend on the choice of
+	// local copies; a stored-only link does.
+	const shareUrl =
+		partialRetry && partialLiveVerificationUrl
+			? partialLiveVerificationUrl
+			: selected && !ambiguous
+				? recoveryVerificationUrl(selected)
+				: undefined;
 	const key = partialRetry
 		? JSON.stringify(["partial", selected?.sessionId, ambiguous, shareUrl])
 		: entry === "ambiguous"
@@ -575,7 +600,9 @@ const restoreStoredFailure = async () => {
 						Boolean(entry.apiOrigin),
 						shareUrl,
 					])
-				: "missing";
+				: ambiguous
+					? "missing:ambiguous"
+					: "missing";
 	if (restoredFromStorage && restoredRecoveryKey === key) return;
 	restoredFromStorage = true;
 	restoredRecoveryKey = key;
@@ -591,7 +618,9 @@ const restoreStoredFailure = async () => {
 					: entry
 						? (entry.message ??
 							"An interrupted upload is available to recover.")
-						: "This recording is no longer available to recover.",
+						: ambiguous
+							? `This recording is no longer available to recover. ${RECOVERY_CHOICE_MESSAGE}`
+							: "This recording is no longer available to recover.",
 			shareUrl,
 			recoverable: Boolean(entry) && !partialRetry,
 		},
