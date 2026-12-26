@@ -184,6 +184,13 @@ impl Window {
         self.0.name()
     }
 
+    #[cfg(target_os = "macos")]
+    pub fn on_screen_placement(&self) -> Option<(Display, LogicalBounds, String)> {
+        self.0
+            .on_screen_placement()
+            .map(|(display, bounds, owner_name)| (Display(display), bounds, owner_name))
+    }
+
     pub fn display_relative_logical_bounds(&self) -> Option<LogicalBounds> {
         let display = self.display()?;
 
