@@ -1969,7 +1969,7 @@ impl SettingsWindow {
             }
             MenuKind::CaptureHistoryKeep => {
                 if let Some(keep) = crate::capture_history::Keep::ALL.get(index) {
-                    if !crate::capture_history::set_keep(*keep) {
+                    if !crate::capture_history::set_keep(*keep, cx) {
                         tracing::error!("saving Keep history failed");
                     }
                     crate::tray::refresh_previous(cx);
