@@ -1,4 +1,4 @@
-use image::{DynamicImage, GenericImageView, RgbaImage};
+use image::{DynamicImage, GenericImageView, Pixel, RgbaImage};
 use std::borrow::Cow;
 
 const PRESCALE_HEADROOM: u32 = 4;
@@ -104,15 +104,22 @@ fn place_centered(resized: &RgbaImage, target_width: u32, target_height: u32) ->
     let canvas_raw = canvas.as_mut();
     let resized_raw = resized.as_raw();
 
-    if crate::screenshot::is_opaque(resized_raw) {
-        for y in 0..scaled_height as usize {
-            let canvas_start = (y + offset_y as usize) * target_stride + offset_x as usize * 4;
-            let resized_start = y * row_bytes;
-            canvas_raw[canvas_start..canvas_start + row_bytes]
-                .copy_from_slice(&resized_raw[resized_start..resized_start + row_bytes]);
+    for y in 0..scaled_height as usize {
+        let start = (y + offset_y as usize) * target_stride + offset_x as usize * 4;
+        let target = &mut canvas_raw[start..start + row_bytes];
+        let source = &resized_raw[y * row_bytes..(y + 1) * row_bytes];
+        if crate::screenshot::is_opaque(source) {
+            target.copy_from_slice(source);
+        } else {
+            for (dst, src) in target
+                .as_chunks_mut::<4>()
+                .0
+                .iter_mut()
+                .zip(source.as_chunks::<4>().0)
+            {
+                image::Rgba::from_slice_mut(dst).blend(image::Rgba::from_slice(src));
+            }
         }
-    } else {
-        image::imageops::overlay(&mut canvas, resized, offset_x as i64, offset_y as i64);
     }
 
     canvas
@@ -496,6 +503,15 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn window_corners_blend_only_on_the_rows_that_need_it() {
+        let mut image = source(217, 180, Some(255));
+        image.get_pixel_mut(0, 0)[3] = 0;
+        image.get_pixel_mut(216, 0)[3] = 127;
+        image.get_pixel_mut(216, 179)[3] = 1;
+        assert_matches_reference(&image, 320, 180);
     }
 
     #[test]
