@@ -447,3 +447,374 @@ impl Camera3DBlurPipeline {
         )
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SHADER: &str = include_str!("../shaders/camera3d-blur.wgsl");
+
+    #[test]
+    fn gaussian_recurrence_matches_normalized_kernel() {
+        for coc in [1.0_f32, 2.0, 5.0, 20.0, 60.0, 120.0, 240.0] {
+            let radius = (coc as usize).min(160);
+            let sigma = coc * 0.5;
+            let step_ratio = (-1.0 / (2.0 * sigma * sigma)).exp();
+            let step_delta = step_ratio * step_ratio;
+            let mut w = 1.0;
+            let mut d = step_ratio;
+            let mut weights = vec![1.0_f32];
+            let mut exact = vec![1.0_f64];
+            for i in 1..=radius {
+                w *= d;
+                d *= step_delta;
+                weights.push(w);
+                exact.push((-0.5 * (i as f64 / f64::from(sigma)).powi(2)).exp());
+            }
+
+            let total = 1.0 + 2.0 * weights[1..].iter().sum::<f32>();
+            let exact_total = 1.0 + 2.0 * exact[1..].iter().sum::<f64>();
+            let error: f64 = weights
+                .iter()
+                .zip(&exact)
+                .enumerate()
+                .map(|(i, (w, target))| {
+                    let multiplicity = if i == 0 { 1.0 } else { 2.0 };
+                    multiplicity * (f64::from(w / total) - target / exact_total).abs()
+                })
+                .sum();
+            eprintln!("CoC {coc}, radius {radius}, normalized L1 error {error:e}");
+            assert!(
+                error <= 1.0 / 255.0,
+                "CoC {coc}, normalized L1 error {error}"
+            );
+        }
+    }
+
+    #[test]
+    fn bokeh_taps_match_disc_rings() {
+        let (_, table) = SHADER.split_once("const BOKEH_TAPS:").unwrap();
+        let (table, _) = table.split_once(");").unwrap();
+        let mut taps = table.split("vec3<f32>(").skip(1);
+        for ring in 1..=3 {
+            let r = f64::from(ring) / 3.0;
+            for j in 0..5 * ring {
+                let angle = std::f64::consts::TAU * f64::from(j) / f64::from(5 * ring);
+                let expected = [angle.cos() * r, -angle.sin() * r, 0.7 + 0.3 * r];
+                let (values, _) = taps.next().unwrap().split_once(')').unwrap();
+                let actual: Vec<f64> = values
+                    .split(',')
+                    .map(|v| v.trim().parse().unwrap())
+                    .collect();
+                assert_eq!(actual.len(), 3);
+                for (value, target) in actual.iter().zip(expected) {
+                    assert!(
+                        (value - target).abs() < 1e-7,
+                        "ring {ring}, tap {j}, {actual:?}"
+                    );
+                }
+            }
+        }
+        assert!(taps.next().is_none());
+    }
+
+    fn test_pattern(width: u32, height: u32) -> Vec<u8> {
+        let mut pixels = Vec::with_capacity((width * height * 4) as usize);
+        for y in 0..height {
+            for x in 0..width {
+                let pixel = if (x % 37, y % 41) == (1, 2) {
+                    [255; 4]
+                } else {
+                    [
+                        255 * ((x + y) % 2) as u8,
+                        (255 * x / (width - 1)) as u8,
+                        (255 * y / (height - 1)) as u8,
+                        if (x / 23 + y / 29) % 2 == 0 { 255 } else { 0 },
+                    ]
+                };
+                pixels.extend_from_slice(&pixel);
+            }
+        }
+        pixels
+    }
+
+    fn check_gpu_parity(passes: &[f32], cases: &[(u32, u32, &[f32])]) {
+        let instance = crate::create_wgpu_instance_sync();
+        let Ok(adapter) = pollster::block_on(instance.request_adapter(&Default::default())) else {
+            eprintln!("Skipping Camera3D blur parity, no GPU adapter");
+            return;
+        };
+        eprintln!("Camera3D blur adapter {:?}", adapter.get_info());
+        let (device, queue) =
+            pollster::block_on(adapter.request_device(&Default::default())).unwrap();
+        let layer = Camera3DLayer::new(&device);
+        let blur = &layer.blur_pipeline;
+        let (bindings_and_vertex, _) = SHADER.split_once("fn blur_amount").unwrap();
+        let reference = make_pipeline(
+            &device,
+            "Reference Camera3D blur",
+            wgpu::ShaderModuleDescriptor {
+                label: None,
+                source: wgpu::ShaderSource::Wgsl(
+                    format!("{bindings_and_vertex}{REFERENCE}").into(),
+                ),
+            },
+            &blur.bind_group_layout,
+            wgpu::BlendState::REPLACE,
+        );
+        for &(width, height, strengths) in cases {
+            let size = wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            };
+            let desc = wgpu::TextureDescriptor {
+                label: None,
+                size,
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgba8Unorm,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            };
+            let pixels = test_pattern(width, height);
+            let source = device.create_texture_with_data(
+                &queue,
+                &desc,
+                wgpu::util::TextureDataOrder::LayerMajor,
+                &pixels,
+            );
+            let source_view = source.create_view(&Default::default());
+            let target = device.create_texture(&wgpu::TextureDescriptor {
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+                ..desc
+            });
+            let target_view = target.create_view(&Default::default());
+            let readback = device.create_buffer(&wgpu::BufferDescriptor {
+                label: None,
+                size: 2 * pixels.len() as u64,
+                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                mapped_at_creation: false,
+            });
+            let group =
+                blur.bind_group(&device, &layer.blur_h_buffer, &source_view, &layer.sampler);
+
+            let compare = |uniforms: Camera3DBlurUniforms| {
+                queue.write_buffer(&layer.blur_h_buffer, 0, bytemuck::bytes_of(&uniforms));
+                let mut encoder = device.create_command_encoder(&Default::default());
+                for (index, pipeline) in [&reference, &blur.render_pipeline].into_iter().enumerate()
+                {
+                    let mut passes = crate::LayerPasses {
+                        encoder: &mut encoder,
+                        open: None,
+                        split: false,
+                    };
+                    let pass =
+                        passes.pass(&target_view, wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT));
+                    pass.set_pipeline(pipeline);
+                    pass.set_bind_group(0, &group, &[]);
+                    pass.draw(0..3, 0..1);
+                    passes.encoder().copy_texture_to_buffer(
+                        target.as_image_copy(),
+                        wgpu::TexelCopyBufferInfo {
+                            buffer: &readback,
+                            layout: wgpu::TexelCopyBufferLayout {
+                                offset: (index * pixels.len()) as u64,
+                                bytes_per_row: Some(width * 4),
+                                rows_per_image: None,
+                            },
+                        },
+                        size,
+                    );
+                }
+                queue.submit([encoder.finish()]);
+                readback
+                    .slice(..)
+                    .map_async(wgpu::MapMode::Read, |result| result.unwrap());
+                device.poll(wgpu::PollType::Wait).unwrap();
+                let data = readback.slice(..).get_mapped_range();
+                let (expected, actual) = data.split_at(pixels.len());
+                let [pass, mode, strength, _] = uniforms.params0;
+                let mut max_diff = [0_u8; 4];
+                for (i, (a, b)) in actual.iter().zip(expected).enumerate() {
+                    let channel = &mut max_diff[i % 4];
+                    *channel = (*channel).max(a.abs_diff(*b));
+                }
+                if pass != 2.0 && strength < 1.0 {
+                    assert!(
+                        expected == pixels,
+                        "subpixel Gaussian changed source pixels"
+                    );
+                    assert_eq!(max_diff, [0; 4]);
+                } else {
+                    assert!(expected != pixels, "reference did not blur {uniforms:?}");
+                }
+                drop(data);
+                readback.unmap();
+                eprintln!(
+                    "{width}x{height} pass {pass} mode {mode} strength {strength} max RGBA {max_diff:?}"
+                );
+                // Hardware linear filtering uses 8-bit sub-texel weights, so an alternating 0/255
+                // 1px checkerboard can differ by two levels at large radii even with exact exp().
+                let red_limit = if pass != 2.0 && strength >= 40.0 {
+                    2
+                } else {
+                    1
+                };
+                assert!(
+                    max_diff[0] <= red_limit && max_diff[1..].iter().all(|&d| d <= 1),
+                    "{uniforms:?}, max RGBA differences {max_diff:?}"
+                );
+            };
+
+            for (mode, angle) in [(1.0, 0.0), (2.0, -1.3), (3.0, 0.35)] {
+                for &strength in strengths {
+                    for &pass in passes {
+                        compare(Camera3DBlurUniforms {
+                            params0: [pass, mode, strength, 0.0],
+                            params1: [0.48, 0.72, 0.12, angle],
+                            params2: [0.1, width as f32, height as f32, 0.0],
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn gaussian_matches_reference_on_gpu() {
+        check_gpu_parity(
+            &[0.0, 1.0],
+            &[
+                (384, 1080, &[0.75, 1.0, 2.0, 5.0, 19.0, 40.0, 60.0]),
+                (384, 2160, &[120.0]),
+                (384, 4320, &[240.0]),
+            ],
+        );
+    }
+
+    #[test]
+    fn bokeh_matches_reference_on_gpu() {
+        check_gpu_parity(&[2.0], &[(512, 288, &[2.0, 19.0, 60.0])]);
+    }
+
+    const REFERENCE: &str = r#"
+fn blur_amount(gl_uv: vec2<f32>) -> f32 {
+    let mode = u.params0.y;
+    let strength = u.params0.z;
+    let falloff = u.params0.w;
+    let resolution = u.params2.yz;
+    let aspect = resolution.x / max(resolution.y, 1.0);
+
+    let widen = 1.0 + falloff * 3.0;
+    let curve = mix(2.0, 0.7, falloff);
+
+    if (mode == 2.0) {
+        let angle = u.params1.w;
+        let dir = vec2<f32>(cos(angle), sin(angle));
+        var diff = gl_uv - vec2<f32>(0.5);
+        diff.x = diff.x * aspect;
+        let projected = dot(diff, dir);
+        let reach = aspect * 0.5 + 0.5;
+        let threshold = mix(-reach, reach, u.params2.x);
+        let d = max(projected - threshold, 0.0);
+        let t = smoothstep(0.0, 0.7 * widen, d);
+        return pow(t, curve) * strength;
+    }
+
+    var diff = gl_uv - u.params1.xy;
+    diff.x = diff.x * aspect;
+
+    var dist = 0.0;
+    if (mode == 3.0) {
+        let angle = u.params1.w;
+        let perp = vec2<f32>(sin(angle), cos(angle));
+        let d = abs(dot(diff, perp));
+        let band = u.params1.z * 0.5;
+        dist = max(d - band, 0.0);
+    } else {
+        dist = length(diff);
+    }
+
+    let edge = u.params1.z * 0.5;
+    let t = smoothstep(0.0, (edge + 0.35) * widen, dist - edge);
+    return pow(t, curve) * strength;
+}
+
+fn gaussian(gl_uv: vec2<f32>, screen_uv: vec2<f32>, horizontal: bool) -> vec4<f32> {
+    let coc = blur_amount(gl_uv);
+    let center = textureSampleLevel(t_source, s_source, screen_uv, 0.0);
+    if (coc < 0.5) {
+        return center;
+    }
+
+    let resolution = u.params2.yz;
+    let texel = 1.0 / max(resolution, vec2<f32>(1.0));
+    let radius_cap = min(resolution.y * (40.0 / 1080.0), 160.0);
+    let radius = i32(min(coc, radius_cap));
+    let sigma = coc * 0.5;
+    let inv_sigma2 = 1.0 / (2.0 * sigma * sigma);
+
+    var color = vec4<f32>(0.0);
+    var total = 0.0;
+    for (var i = -radius; i <= radius; i++) {
+        let fi = f32(i);
+        let weight = exp(-fi * fi * inv_sigma2);
+        var offset: vec2<f32>;
+        if (horizontal) {
+            offset = vec2<f32>(texel.x * fi, 0.0);
+        } else {
+            offset = vec2<f32>(0.0, texel.y * fi);
+        }
+        color += textureSampleLevel(t_source, s_source, screen_uv + offset, 0.0) * weight;
+        total += weight;
+    }
+    return color / max(total, 1e-6);
+}
+
+fn bokeh(gl_uv: vec2<f32>, screen_uv: vec2<f32>) -> vec4<f32> {
+    let coc = blur_amount(gl_uv);
+    let center = textureSampleLevel(t_source, s_source, screen_uv, 0.0);
+    if (coc < 0.5) {
+        return center;
+    }
+
+    let resolution = u.params2.yz;
+    let texel = 1.0 / max(resolution, vec2<f32>(1.0));
+    let aspect = resolution.x / max(resolution.y, 1.0);
+    let ring_step = coc / 3.0;
+
+    var acc = center;
+    var wsum = 1.0;
+    for (var ring = 1; ring <= 3; ring++) {
+        let ring_samples = ring * 5;
+        let r = f32(ring) * ring_step;
+        let ring_weight = mix(1.0, f32(ring) / 3.0, 0.3);
+        for (var j = 0; j < 15; j++) {
+            if (j >= ring_samples) {
+                break;
+            }
+            let a = 6.28318530718 * f32(j) / f32(ring_samples);
+            let offset = vec2<f32>(cos(a) / aspect, sin(a)) * r * texel.y;
+            let s = textureSampleLevel(t_source, s_source, screen_uv + vec2<f32>(offset.x, -offset.y), 0.0);
+            let luma = dot(s.rgb, vec3<f32>(0.299, 0.587, 0.114));
+            let gain = 1.0 + smoothstep(0.7, 1.0, luma) * 1.5;
+            acc += s * ring_weight * gain;
+            wsum += ring_weight * gain;
+        }
+    }
+    return acc / wsum;
+}
+
+@fragment
+fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
+    let gl_uv = vec2<f32>(in.screen_uv.x, 1.0 - in.screen_uv.y);
+    let pass_kind = u.params0.x;
+    if (pass_kind == 2.0) {
+        return bokeh(gl_uv, in.screen_uv);
+    }
+    return gaussian(gl_uv, in.screen_uv, pass_kind == 0.0);
+}
+"#;
+}
