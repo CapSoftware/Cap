@@ -1,7 +1,7 @@
 use crate::{ExporterBase, Mp4ExporterBase};
 use cap_editor::{
-    AudioRenderer, ExportAudioError, ExportAudioRenderer, InputSounds, get_audio_segments,
-    load_music_tracks_uncached,
+    AudioRenderer, ExportAudioError, ExportAudioRenderer, InputSounds, PreparedAudioProject,
+    get_audio_segments, load_music_tracks_uncached,
 };
 use cap_enc_ffmpeg::{AudioEncoder, PacketQueue, aac::AACEncoder, h264::H264Encoder, mp4::*};
 use cap_media_info::{RawVideoFormat, VideoInfo};
@@ -1156,6 +1156,7 @@ impl ExportAudioWorker {
                     fps,
                     sampled,
                 } = timeline;
+                let prepared_audio = PreparedAudioProject::new(&project);
                 let mut queue = PacketQueue::new(stream_time_base);
                 let sample_rate = u64::from(AudioRenderer::SAMPLE_RATE);
                 let fps_u64 = u64::from(fps);
@@ -1190,7 +1191,7 @@ impl ExportAudioWorker {
                             {
                                 cursor = pts as u64 + samples as u64;
                                 let mut frame = audio
-                                    .render_frame(samples, &project)
+                                    .render_frame_prepared(samples, &prepared_audio)
                                     .unwrap_or_else(|| silent_audio_frame(samples));
                                 frame.set_pts(Some(pts));
                                 let _ = encoder.send_frame_to(frame, Duration::MAX, &mut queue);
@@ -1202,15 +1203,19 @@ impl ExportAudioWorker {
                             {
                                 cursor = pts as u64 + samples as u64;
                                 let rendered = audio
-                                    .render_chunks(samples, &project, |offset, data| {
-                                        let mut frame = packed_audio_frame(data);
-                                        frame.set_pts(Some(pts + offset as i64));
-                                        encoder
-                                            .send_frame_to(frame, Duration::MAX, &mut queue)
-                                            .map_err(|error| {
-                                                ExportAudioError::Sink(error.to_string())
-                                            })
-                                    })
+                                    .render_chunks_prepared(
+                                        samples,
+                                        &prepared_audio,
+                                        |offset, data| {
+                                            let mut frame = packed_audio_frame(data);
+                                            frame.set_pts(Some(pts + offset as i64));
+                                            encoder
+                                                .send_frame_to(frame, Duration::MAX, &mut queue)
+                                                .map_err(|error| {
+                                                    ExportAudioError::Sink(error.to_string())
+                                                })
+                                        },
+                                    )
                                     .map_err(Mp4PipelineError::from)?;
                                 if rendered.is_none() {
                                     let mut offset = 0;
