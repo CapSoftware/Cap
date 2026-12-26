@@ -2009,3 +2009,38 @@ fn id_index_stays_consistent_across_upserts_removals_and_reassignments() {
     assert_eq!(t.len(), 1);
     assert_eq!(t.get("u-18").unwrap().speaker_id, Some(10));
 }
+
+#[test]
+fn named_speakers_keep_turn_order_without_materializing_grouped_text() {
+    let mut t = Transcript::new();
+    t.upsert(line_with_pause());
+    t.upsert(timed("repair", Source::Mic, 500, "with this", 300));
+
+    for (id, at, name, text) in [
+        ("blank", 300, "No speech", " \t\u{2003}"),
+        ("reply", 1_400, "Dana", "Right."),
+        ("repeat", 2_400, "Dana", "Yes."),
+        ("same-name", 3_800, "DANA", "Agreed."),
+        ("hidden", 5_300, "Sam", "Excluded voice."),
+        ("next", 6_300, "Jo", "I agree."),
+    ] {
+        let mut u = timed(id, Source::System, at, text, 200);
+        u.text = text.into();
+        u.speaker = Some(name.into());
+        t.upsert(u);
+    }
+    t.choose_voice(Voice::Named("Sam".into()), Some(true));
+    assert_eq!(t.turns()[0].utterance_ids, ["original", "repair"]);
+    assert_eq!(
+        t.named_speakers(Some("Alex")),
+        vec![
+            ("Alex".into(), true),
+            ("Dana".into(), false),
+            ("Jo".into(), false)
+        ]
+    );
+    assert_eq!(
+        t.named_speakers(None),
+        vec![("Dana".into(), false), ("Jo".into(), false)]
+    );
+}

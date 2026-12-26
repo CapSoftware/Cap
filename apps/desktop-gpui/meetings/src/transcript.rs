@@ -812,11 +812,20 @@ impl Transcript {
     pub fn named_speakers(&self, self_name: Option<&str>) -> Vec<(String, bool)> {
         let mut out: Vec<(String, bool)> = Vec::new();
         let mine = self.user_label(self_name);
-        for turn in self.turns() {
-            if self.turn_left_out(&turn) {
+        // Turn grouping can only absorb later utterances with the same source,
+        // speaker and speaker id. Names only need the first nonblank occurrence.
+        let mut seen = HashSet::new();
+        for utterance in &self.utterances {
+            let source = utterance.source;
+            let speaker = utterance.speaker.as_deref();
+            let id = utterance.speaker_id;
+            if utterance.text.trim().is_empty()
+                || !seen.insert((source, speaker, id))
+                || self.is_left_out(source, speaker, id)
+            {
                 continue;
             }
-            let label = self.turn_speaker(&turn);
+            let label = self.speaker(source, speaker, id);
             let entry = match &label {
                 SpeakerLabel::User => mine.clone().map(|name| (name, true)),
                 SpeakerLabel::Named(name) => {
