@@ -1086,7 +1086,7 @@ impl EditorPreviewFrame {
 }
 
 /// The stage's rounded preview: radius and the hairline ring around it.
-const PREVIEW_RADIUS: f32 = 6.;
+pub(crate) const PREVIEW_RADIUS: f32 = 6.;
 
 /// The breathing room between the fitted frame and the card. [`letterbox`] --
 /// which the crop dialog shares -- already eats `PLAYER_CANVAS_PADDING`, so the
@@ -1097,7 +1097,7 @@ const STAGE_INSET: f32 = PLAYER_STAGE_PADDING - PLAYER_CANVAS_PADDING;
 /// How long a paused preview has to sit still before it is redrawn at the
 /// canvas's device-pixel size. Scrubs and slider drags deliver a frame every
 /// 16 to 60 ms, so they stay on the cheaper interactive size.
-const SHARP_PREVIEW_IDLE: Duration = Duration::from_millis(150);
+pub(crate) const SHARP_PREVIEW_IDLE: Duration = Duration::from_millis(150);
 /// A pause stops the engine on the transport task, and the preview renderer
 /// ignores paused requests until it has.
 const SHARP_PREVIEW_ENGINE_WAIT: Duration = Duration::from_millis(500);
@@ -1118,10 +1118,60 @@ pub(crate) enum SharpPreview {
 
 pub(crate) type PreviewCanvasPx = Rc<std::cell::Cell<Option<[u32; 2]>>>;
 
+/// The stage and the watch card share one cell: whichever is showing the
+/// picture owns it.
+pub(crate) fn track_canvas_px(
+    canvas_px: &PreviewCanvasPx,
+    editor: &WeakEntity<EditorWindow>,
+    size: (f32, f32),
+    window: &Window,
+    cx: &mut gpui::App,
+) {
+    let scale = window.scale_factor() * crate::editor_latency::backing_scale();
+    let device = [
+        (size.0 * scale).round() as u32,
+        (size.1 * scale).round() as u32,
+    ];
+    if canvas_px.replace(Some(device)) != Some(device) {
+        let editor = editor.clone();
+        cx.defer(move |cx| {
+            let _ = editor.update(cx, |editor, cx| {
+                editor.schedule_sharp_preview(SHARP_PREVIEW_IDLE, cx);
+            });
+        });
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct PreviewPaints {
     painted: std::cell::Cell<u64>,
     waiting: std::cell::Cell<bool>,
+}
+
+impl PreviewPaints {
+    pub(crate) fn acknowledge(
+        &self,
+        frame_sequence: u64,
+        editor: &WeakEntity<EditorWindow>,
+        window: &mut Window,
+        cx: &mut gpui::App,
+    ) {
+        self.painted.set(frame_sequence);
+        if self.waiting.get() {
+            let editor = editor.clone();
+            window.defer(cx, move |window, cx| {
+                let _ = editor.update(cx, |editor, cx| {
+                    editor.show_waiting_frame(window, cx);
+                });
+            });
+        }
+    }
+}
+
+pub(crate) struct WatchPaintCounters {
+    pub(crate) stats: Option<Arc<PumpStats>>,
+    pub(crate) frame_sequence: u64,
+    pub(crate) frame_number: u32,
 }
 
 /// The playback frame that waits for the one before it to be painted.
@@ -1199,6 +1249,10 @@ struct PreviewFrameView {
     /// The stage's lift under the preview. A canvas paints raw quads, so the
     /// shadow cannot come from a style and is carried here instead.
     shadow: Vec<gpui::BoxShadow>,
+    /// Set while the watch overlay is showing the picture: the stage still
+    /// measures its rect, which is where the overlay animates back to, but
+    /// paints nothing.
+    hidden: bool,
 }
 
 impl PreviewFrameView {
@@ -1219,6 +1273,22 @@ impl PreviewFrameView {
             frame_sequence: 0,
             frame_number: 0,
             shadow: crate::theme::preview_shadow(),
+            hidden: false,
+        }
+    }
+
+    fn set_hidden(&mut self, hidden: bool, cx: &mut Context<Self>) {
+        if self.hidden != hidden {
+            self.hidden = hidden;
+            cx.notify();
+        }
+    }
+
+    fn paint_counters(&self) -> WatchPaintCounters {
+        WatchPaintCounters {
+            stats: self.stats.clone(),
+            frame_sequence: self.frame_sequence,
+            frame_number: self.frame_number,
         }
     }
 
@@ -1263,6 +1333,7 @@ impl Render for PreviewFrameView {
         let frame_sequence = self.frame_sequence;
         let frame_number = self.frame_number;
         let shadow = self.shadow.clone();
+        let hidden = self.hidden;
 
         gpui::canvas(
             |bounds, _window, _cx| bounds,
@@ -1287,19 +1358,12 @@ impl Render for PreviewFrameView {
                     container: bounds,
                     frame: fitted,
                 }));
-                let scale = window.scale_factor() * crate::editor_latency::backing_scale();
-                let device = [
-                    (width * scale).round() as u32,
-                    (height * scale).round() as u32,
-                ];
-                if canvas_px.replace(Some(device)) != Some(device) {
-                    let editor = editor.clone();
-                    cx.defer(move |cx| {
-                        let _ = editor.update(cx, |editor, cx| {
-                            editor.schedule_sharp_preview(SHARP_PREVIEW_IDLE, cx);
-                        });
-                    });
+                // While hidden, the watch card owns the canvas size and the
+                // paint acknowledgement.
+                if hidden {
+                    return;
                 }
+                track_canvas_px(&canvas_px, &editor, (width, height), window, cx);
                 let radius = px(PREVIEW_RADIUS);
                 window.paint_drop_shadows(fitted, gpui::Corners::all(radius), &shadow);
                 window.paint_quad(gpui::fill(fitted, gpui::black()).corner_radii(radius));
@@ -1320,15 +1384,7 @@ impl Render for PreviewFrameView {
                     frame_number,
                     frame_sequence,
                 );
-                paints.painted.set(frame_sequence);
-                if paints.waiting.get() {
-                    let editor = editor.clone();
-                    window.defer(cx, move |window, cx| {
-                        let _ = editor.update(cx, |editor, cx| {
-                            editor.show_waiting_frame(window, cx);
-                        });
-                    });
-                }
+                paints.acknowledge(frame_sequence, &editor, window, cx);
             },
         )
         .size_full()
@@ -1498,7 +1554,7 @@ pub struct StatsSnapshot {
 }
 
 impl PumpStats {
-    fn record_paint(&self, frame_sequence: u64) {
+    pub(crate) fn record_paint(&self, frame_sequence: u64) {
         self.painted.fetch_add(1, Ordering::Relaxed);
         if self
             .last_painted_sequence
@@ -2071,6 +2127,11 @@ pub struct EditorWindow {
     #[cfg(not(target_os = "macos"))]
     preview_stream: gpui::StreamingImage,
     preview: Entity<PreviewFrameView>,
+    pub(crate) watch_preview: Entity<crate::editor_watch::WatchView>,
+    /// The watch overlay is mounted, from the open until its return motion
+    /// lands back on the stage.
+    pub(crate) watch_preview_open: bool,
+    pub(crate) watch_preview_closing: Option<gpui::Task<()>>,
     preview_paints: Rc<PreviewPaints>,
     waiting_frame: WaitingFrame<(std::sync::Weak<EditorInstance>, EditorFrame)>,
     preview_canvas_px: PreviewCanvasPx,
@@ -2121,7 +2182,7 @@ pub struct EditorWindow {
     /// Held from the window opening until it gives up its engine, so the
     /// library refuses to delete the project from under an open editor.
     open_project: Option<crate::library::ProjectOpenInEditor>,
-    focus: FocusHandle,
+    pub(crate) focus: FocusHandle,
 
     // -- Transport ----------------------------------------------------------
     /// `editorState.playing`.
@@ -2460,7 +2521,7 @@ const ADD_TRACK_TILE_STAGGER_MS: f32 = 24.;
 const ADD_TRACK_TILE_IN_MS: f32 = 320.;
 const ADD_TRACK_TILE_SLIDE: f32 = 10.;
 
-fn ease_out_quint(t: f32) -> f32 {
+pub(crate) fn ease_out_quint(t: f32) -> f32 {
     1. - (1. - t).powi(5)
 }
 
@@ -2912,6 +2973,12 @@ impl EditorWindow {
             move |_| PreviewFrameView::new(frame_rect, canvas_px, paints, editor)
         });
         let editor = cx.entity();
+        let watch_preview = cx.new({
+            let editor = editor.downgrade();
+            let canvas_px = preview_canvas_px.clone();
+            let paints = preview_paints.clone();
+            move |_| crate::editor_watch::WatchView::new(editor, canvas_px, paints)
+        });
         let header = cx.new({
             let editor = editor.clone();
             move |cx| EditorSectionView::new(&editor, EditorSection::Header, cx)
@@ -2985,6 +3052,9 @@ impl EditorWindow {
             #[cfg(not(target_os = "macos"))]
             preview_stream: gpui::StreamingImage::new(gpui::StreamingImageFormat::Rgba8),
             preview,
+            watch_preview,
+            watch_preview_open: false,
+            watch_preview_closing: None,
             preview_paints,
             waiting_frame: WaitingFrame::default(),
             preview_canvas_px,
@@ -4065,6 +4135,24 @@ impl EditorWindow {
     /// rail of its own, and Clips and Transcript have none.
     pub(crate) fn sidebar_rail_shown(&self) -> bool {
         self.panel_tab() == crate::editor_side_panel::PanelTab::Style && self.visual_ready()
+    }
+
+    pub(crate) fn set_stage_frame_hidden(&mut self, hidden: bool, cx: &mut Context<Self>) {
+        self.preview
+            .update(cx, |preview, cx| preview.set_hidden(hidden, cx));
+    }
+
+    pub(crate) fn watch_paint_counters(&self, cx: &Context<Self>) -> WatchPaintCounters {
+        self.preview.read(cx).paint_counters()
+    }
+
+    pub(crate) fn dismiss_watch_preview_menus(&mut self) {
+        self.dismiss_transient_menus();
+        self.sidebar.menu = None;
+        self.toolbar_menu = None;
+        self.add_track = None;
+        self.clip_speed = None;
+        self.presets_menu = None;
     }
 
     fn watch_saving_progress(project: PathBuf, cx: &mut Context<Self>) {
@@ -5191,6 +5279,13 @@ impl EditorWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.watch_preview_open {
+            if event.keystroke.key == "escape" && !event.is_held {
+                self.close_watch_preview(window, cx);
+            }
+            cx.stop_propagation();
+            return;
+        }
         if self.frame_controls.is_open() && event.keystroke.key == "escape" {
             self.close_frame_controls(window, cx);
             cx.stop_propagation();
@@ -9338,11 +9433,26 @@ impl EditorWindow {
             frame.layout.output_size[1] as f32,
         );
         self.latest_frame = Some(picture.clone());
+        let watch_frame = self.watch_preview_open.then(|| picture.clone());
         let previous = self.preview.update(cx, |preview, cx| {
             preview.set_frame(picture, frame.number, frame_size, self.stats.clone(), cx)
         });
+        if let Some(watch_frame) = watch_frame {
+            let counters = self.watch_paint_counters(cx);
+            self.watch_preview.update(cx, |watch, cx| {
+                watch.set_frame(watch_frame, frame_size, counters, cx);
+            });
+        }
         if let Some(EditorPreviewFrame::Image(previous)) = previous {
-            let _ = window.drop_image(previous);
+            if self.watch_preview_open {
+                // The overlay still paints this tile until its next draw;
+                // dropping it here blanks the card on Windows wgpu.
+                cx.on_next_frame(window, move |_, window, _| {
+                    let _ = window.drop_image(previous);
+                });
+            } else {
+                let _ = window.drop_image(previous);
+            }
         }
         if let Some(stats) = &self.stats {
             stats.presented.fetch_add(1, Ordering::Relaxed);
@@ -14340,6 +14450,7 @@ impl EditorWindow {
                     .child(self.render_tool_switch(compact, cx))
                     .child(div().w(px(2.)))
                     .child(self.render_marker_list_button(compact, cx))
+                    .child(self.render_watch_preview_button(cx))
                     .child(self.header_divider())
                     // `IconCapZoomOut` -> `updateZoom(zoom * 1.1,
                     // playbackTime)`; `IconCapZoomIn` -> `zoom / 1.1`
@@ -16245,6 +16356,7 @@ impl Render for EditorWindow {
             // The clips overlays: import menu, record modal, and the card
             // drag's window-wide layer with its floating ghost.
             .children(self.render_clips_overlays(cx))
+            .children(self.watch_preview_open.then(|| self.watch_preview.clone()))
             .children(self.render_voiceover(layout.timeline_height, cx))
             // Crop mode is a modal: it goes over everything, including the
             // menu above.
