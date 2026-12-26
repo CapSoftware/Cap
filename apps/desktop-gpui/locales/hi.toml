@@ -2900,6 +2900,8 @@ file = "फ़ाइल"
 link = "शेयर लिंक"
 
 [editor.export.done]
+show_in_folder = "फ़ोल्डर में दिखाएँ"
+file_unavailable = "निर्यात की गई फ़ाइल उपलब्ध नहीं है।"
 copy_file = "क्लिपबोर्ड पर कॉपी करें"
 copy_link = "लिंक कॉपी करें"
 file_copied = "कॉपी हो गया"

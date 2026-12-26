@@ -415,6 +415,7 @@ pub struct ExportUi {
     pub rendered: u32,
     pub total_frames: u32,
     pub output_path: Option<PathBuf>,
+    reveal_failed: bool,
     pub error: Option<String>,
     pub cancel: Arc<AtomicBool>,
     pub export_task: Option<gpui::Task<()>>,
@@ -575,6 +576,7 @@ impl ExportUi {
             rendered: 0,
             total_frames: 0,
             output_path: None,
+            reveal_failed: false,
             error: None,
             cancel: Arc::new(AtomicBool::new(false)),
             export_task: None,
@@ -814,6 +816,19 @@ impl ExportUi {
         } else {
             None
         }
+    }
+
+    fn prepare_reveal(&mut self) -> Option<&Path> {
+        let file = self.output_path.as_deref().filter(|path| path.is_file());
+        self.reveal_failed = file.is_none();
+        file
+    }
+
+    fn overlay_errors(&self, unavailable: &'static str) -> impl Iterator<Item = String> {
+        self.error
+            .iter()
+            .cloned()
+            .chain(self.reveal_failed.then(|| unavailable.to_owned()))
     }
 
     fn copy_completed_export(
@@ -1065,6 +1080,16 @@ impl EditorWindow {
         }
     }
 
+    fn reveal_exported_file(&mut self, cx: &mut Context<Self>) {
+        let Some(ui) = self.export.as_mut() else {
+            return;
+        };
+        if let Some(path) = ui.prepare_reveal() {
+            library::reveal_path(path, cx);
+        }
+        cx.notify();
+    }
+
     /// Puts the finished file on the clipboard, the way the Clipboard
     /// destination does, and confirms it on the button for two seconds.
     fn copy_exported_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1073,6 +1098,7 @@ impl EditorWindow {
         };
         let result = platform::copy_file_to_clipboard(&path, cx);
         if let Some(ui) = self.export.as_mut() {
+            ui.reveal_failed = false;
             match result {
                 Ok(()) => {
                     ui.file_copied = true;
@@ -1415,6 +1441,7 @@ impl EditorWindow {
         ui.rendered = 0;
         ui.total_frames = 0;
         ui.output_path = None;
+        ui.reveal_failed = false;
         cx.notify();
 
         ui.export_task = Some(cx.spawn_in(window, async move |this, cx| {
@@ -1633,6 +1660,7 @@ impl EditorWindow {
         ui.rendered = 0;
         ui.total_frames = 0;
         ui.output_path = None;
+        ui.reveal_failed = false;
         cx.notify();
 
         ui.export_task = Some(cx.spawn_in(window, async move |this, cx| {
@@ -1820,6 +1848,7 @@ impl EditorWindow {
         ui.rendered = 0;
         ui.total_frames = 0;
         ui.output_path = None;
+        ui.reveal_failed = false;
         cx.notify();
 
         ui.export_task = Some(cx.spawn_in(window, async move |this, cx| {
@@ -4294,8 +4323,11 @@ impl EditorWindow {
         let wash = gpui::hsla(0., 0., 0., if theme.is_dark() { 0.55 } else { 0.32 });
 
         // Everything sits on one raised card, the popovers' surface.
+        let file_done = ui.phase == ExportPhase::Done && ui.destination == ExportDestination::File;
+        let tracks = ui.format == ExportFormatKind::Tracks;
         let card = div()
-            .w(px(380.))
+            .when(!file_done || tracks, |card| card.w(px(380.)))
+            .max_w_full()
             .flex()
             .flex_col()
             .items_center()
@@ -4369,16 +4401,17 @@ impl EditorWindow {
                     )
                 },
             )
-            .when_some(ui.error.clone(), |this, error| {
-                this.child(
-                    div()
-                        .max_w(px(360.))
-                        .text_size(px(12.))
-                        .text_color(Hsla::from(theme.red_9))
-                        .text_center()
-                        .child(error),
-                )
-            })
+            .children(
+                ui.overlay_errors(tr::editor::export::done::file_unavailable())
+                    .map(|error| {
+                        div()
+                            .max_w(px(360.))
+                            .text_size(px(12.))
+                            .text_color(Hsla::from(theme.red_9))
+                            .text_center()
+                            .child(error)
+                    }),
+            )
             .when(ui.phase.is_busy(), |this| {
                 this.child(
                     ui::Button::editor(
@@ -4447,8 +4480,6 @@ impl EditorWindow {
             .when(
                 ui.phase == ExportPhase::Done || ui.phase == ExportPhase::Failed,
                 |this| {
-                    // One accent action, a quieter second one beside it, and
-                    // the way back as a plain link underneath.
                     let button = |id: &'static str, primary: bool| {
                         ui::Button::editor(
                             &theme,
@@ -4462,9 +4493,15 @@ impl EditorWindow {
                         )
                     };
                     let retry = ui.clipboard_retry_path().is_some();
-                    let file_done =
-                        ui.phase == ExportPhase::Done && ui.destination == ExportDestination::File;
-                    let tracks = ui.format == ExportFormatKind::Tracks;
+                    let missing_path = ui
+                        .output_path
+                        .as_ref()
+                        .is_none_or(|path| path.as_os_str().is_empty());
+                    let open_icon = match ui.format {
+                        ExportFormatKind::Tracks => "icons/folder-open.svg",
+                        ExportFormatKind::Audio => "icons/music.svg",
+                        ExportFormatKind::Mp4 | ExportFormatKind::Gif => "icons/file-video.svg",
+                    };
                     let link_done = ui.phase == ExportPhase::Done
                         && ui.destination == ExportDestination::Link
                         && ui.share_link.is_some();
@@ -4472,7 +4509,8 @@ impl EditorWindow {
                     let open_file = move |primary: bool| {
                         let path = path.clone();
                         button("export-open-file", primary)
-                            .icon("icons/folder-open.svg")
+                            .disabled(missing_path)
+                            .icon(open_icon)
                             .label(if tracks {
                                 tr::editor::export::tracks::open_folder()
                             } else {
@@ -4485,6 +4523,7 @@ impl EditorWindow {
                             })
                     };
                     let actions = div()
+                        .max_w_full()
                         .flex()
                         .flex_row()
                         .flex_wrap()
@@ -4506,7 +4545,17 @@ impl EditorWindow {
                             let copied = ui.file_copied;
                             this.child(open_file(true)).when(!tracks, |this| {
                                 this.child(
+                                    button("export-show-in-folder", false)
+                                        .disabled(missing_path)
+                                        .icon("icons/folder.svg")
+                                        .label(tr::editor::export::done::show_in_folder())
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.reveal_exported_file(cx)
+                                        })),
+                                )
+                                .child(
                                     button("export-copy-file", false)
+                                        .disabled(missing_path)
                                         .icon(if copied {
                                             "icons/check.svg"
                                         } else {
@@ -5238,6 +5287,45 @@ mod tests {
         Arc,
         atomic::{AtomicBool, Ordering},
     };
+
+    #[test]
+    fn restoring_an_export_clears_the_reveal_error_after_a_language_change() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("recording.mp4");
+        std::fs::write(&path, b"video").unwrap();
+        let mut ui = ExportUi::from_preferences(prefs());
+        ui.output_path = Some(path.clone());
+        std::fs::remove_file(&path).unwrap();
+
+        assert_eq!(ui.prepare_reveal(), None);
+        let english = "The exported file is unavailable.";
+        let french = "Le fichier exporté est inaccessible.";
+        assert!(ui.overlay_errors(english).eq([english]));
+        assert!(ui.overlay_errors(french).eq([french]));
+
+        std::fs::write(&path, b"video").unwrap();
+        assert_eq!(ui.prepare_reveal(), Some(path.as_path()));
+        assert!(ui.overlay_errors(french).next().is_none());
+    }
+
+    #[test]
+    fn reveal_preserves_an_unrelated_error_on_failure_and_retry() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("recording.mp4");
+        let mut ui = ExportUi::from_preferences(prefs());
+        ui.output_path = Some(path.clone());
+        ui.error = Some("Clipboard is busy".into());
+
+        assert_eq!(ui.prepare_reveal(), None);
+        assert!(
+            ui.overlay_errors("Unavailable")
+                .eq(["Clipboard is busy", "Unavailable"])
+        );
+
+        std::fs::write(&path, b"video").unwrap();
+        assert_eq!(ui.prepare_reveal(), Some(path.as_path()));
+        assert!(ui.overlay_errors("Unavailable").eq(["Clipboard is busy"]));
+    }
 
     fn clipboard_export() -> ExportUi {
         ExportUi::from_preferences(prefs())

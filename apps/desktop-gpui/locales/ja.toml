@@ -2900,6 +2900,8 @@ file = "ファイル"
 link = "共有リンク"
 
 [editor.export.done]
+show_in_folder = "フォルダに表示"
+file_unavailable = "書き出したファイルにアクセスできません。"
 copy_file = "クリップボードにコピー"
 copy_link = "リンクをコピー"
 file_copied = "コピーしました"

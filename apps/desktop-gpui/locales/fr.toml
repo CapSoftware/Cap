@@ -2900,6 +2900,8 @@ file = "Fichier"
 link = "Lien de partage"
 
 [editor.export.done]
+show_in_folder = "Afficher dans le dossier"
+file_unavailable = "Le fichier exporté est inaccessible."
 copy_file = "Copier dans le presse-papiers"
 copy_link = "Copier le lien"
 file_copied = "Copié"
