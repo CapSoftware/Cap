@@ -1,3 +1,6 @@
+#[cfg(test)]
+mod mixing_tests;
+
 mod managed;
 pub use managed::*;
 
