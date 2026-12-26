@@ -123,29 +123,34 @@ export async function updateSpace(formData: FormData) {
 
 	await db().update(spaces).set(spaceUpdate).where(eq(spaces.id, id));
 
-	const organizationMemberIds = await filterUsersInOrganization(
-		access.organizationId,
-		access.organizationOwnerId,
-		members,
-	);
-	const memberIds = Array.from(
-		new Set([...organizationMemberIds, space.createdById]),
-	);
-	const existingMembers = await db()
-		.select({ userId: spaceMembers.userId, role: spaceMembers.role })
-		.from(spaceMembers)
-		.where(eq(spaceMembers.spaceId, id));
-	const existingRoleByUserId = new Map(
-		existingMembers.map((member) => [
-			member.userId,
-			normalizeSpaceRole(member.role) ?? "member",
-		]),
-	);
+	await db().transaction(async (tx) => {
+		// Removing someone from the organization locks its spaces too, so this
+		// reads the members either before that starts or after it commits.
+		await tx
+			.select({ id: spaces.id })
+			.from(spaces)
+			.where(eq(spaces.id, id))
+			.for("update");
+		const memberIds = await filterUsersInOrganization(
+			access.organizationId,
+			access.organizationOwnerId,
+			[...members, space.createdById],
+			tx,
+		);
+		const existingMembers = await tx
+			.select({ userId: spaceMembers.userId, role: spaceMembers.role })
+			.from(spaceMembers)
+			.where(eq(spaceMembers.spaceId, id));
+		const existingRoleByUserId = new Map(
+			existingMembers.map((member) => [
+				member.userId,
+				normalizeSpaceRole(member.role) ?? "member",
+			]),
+		);
 
-	await db().delete(spaceMembers).where(eq(spaceMembers.spaceId, id));
-	await db()
-		.insert(spaceMembers)
-		.values(
+		await tx.delete(spaceMembers).where(eq(spaceMembers.spaceId, id));
+		if (memberIds.length === 0) return;
+		await tx.insert(spaceMembers).values(
 			memberIds.map((userId) => {
 				const role: SpaceMemberRole =
 					userId === space.createdById
@@ -159,6 +164,7 @@ export async function updateSpace(formData: FormData) {
 				};
 			}),
 		);
+	});
 
 	if (formData.get("removeIcon") === "true") {
 		const spaceArr = await db().select().from(spaces).where(eq(spaces.id, id));

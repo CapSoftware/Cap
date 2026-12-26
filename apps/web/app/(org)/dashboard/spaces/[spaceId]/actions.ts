@@ -3,13 +3,13 @@
 import { db } from "@cap/database";
 import { getCurrentUser } from "@cap/database/auth/session";
 import { nanoIdLength } from "@cap/database/helpers";
-import { spaceMembers } from "@cap/database/schema";
+import { spaceMembers, spaces } from "@cap/database/schema";
 import { Space, User } from "@cap/web-domain";
 import { eq } from "drizzle-orm";
 import { revalidatePath } from "next/cache";
 import { v4 as uuidv4 } from "uuid";
 import { z } from "zod";
-import { assertUsersBelongToOrganization } from "@/actions/organization/organization-member-ids";
+import { filterUsersInOrganization } from "@/actions/organization/organization-member-ids";
 import { requireSpaceManager } from "@/actions/organization/space-authorization";
 import { normalizeSpaceRole, type SpaceRole } from "@/lib/permissions/roles";
 
@@ -57,24 +57,36 @@ export async function setSpaceMembers(
 			role: normalizeSpaceRole(role) ?? "member",
 		}));
 
-	await assertUsersBelongToOrganization(
-		access.organizationId,
-		access.organizationOwnerId,
-		submittedMembers.map((member) => member.userId),
+	const submittedUserIds = Array.from(
+		new Set(submittedMembers.map((member) => member.userId)),
 	);
-
 	const roleByUserId = new Map(
 		submittedMembers.map((member) => [member.userId, member.role]),
 	);
-	const allMemberIds = Array.from(
-		new Set([
-			...submittedMembers.map((member) => member.userId),
-			access.createdById,
-		]),
-	);
 	const now = new Date();
-	const values = allMemberIds.map((userId) => {
-		return {
+	const count = await db().transaction(async (tx) => {
+		// Removing someone from the organization locks its spaces too, so this
+		// reads the members either before that starts or after it commits.
+		await tx
+			.select({ id: spaces.id })
+			.from(spaces)
+			.where(eq(spaces.id, spaceId))
+			.for("update");
+		const allowedMemberIds = new Set(
+			await filterUsersInOrganization(
+				access.organizationId,
+				access.organizationOwnerId,
+				[...submittedUserIds, access.createdById],
+				tx,
+			),
+		);
+		if (submittedUserIds.some((userId) => !allowedMemberIds.has(userId))) {
+			throw new Error("All space members must belong to the organization");
+		}
+		const allMemberIds = allowedMemberIds.has(access.createdById)
+			? Array.from(new Set([...submittedUserIds, access.createdById]))
+			: submittedUserIds;
+		const values = allMemberIds.map((userId) => ({
 			id: uuidv4().substring(0, nanoIdLength),
 			spaceId,
 			userId,
@@ -84,12 +96,15 @@ export async function setSpaceMembers(
 					: ((roleByUserId.get(userId) as SpaceRole | undefined) ?? "member"),
 			createdAt: now,
 			updatedAt: now,
-		};
+		}));
+
+		await tx.delete(spaceMembers).where(eq(spaceMembers.spaceId, spaceId));
+		if (values.length > 0) {
+			await tx.insert(spaceMembers).values(values);
+		}
+		return allMemberIds.length;
 	});
 
-	await db().delete(spaceMembers).where(eq(spaceMembers.spaceId, spaceId));
-	await db().insert(spaceMembers).values(values);
-
 	revalidatePath(`/dashboard/spaces/${spaceId}`);
-	return { success: true, count: allMemberIds.length };
+	return { success: true, count };
 }
