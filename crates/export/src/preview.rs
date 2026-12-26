@@ -68,6 +68,8 @@ impl ExporterBase {
         }
         let windows = timeline_frame_windows(frame_numbers, self.total_frames(fps))?;
         let (sender, mut frames) = tokio::sync::mpsc::channel(1);
+        let cursor_timelines =
+            crate::cursor_timelines_for_segments(&self.segments, &self.project_config.cursor);
         let render = Box::pin(cap_rendering::render_video_to_channel(
             &self.render_constants,
             &self.project_config,
@@ -89,6 +91,7 @@ impl ExporterBase {
             &self.recordings,
             cap_rendering::FrameSelection::Exact(windows),
             true,
+            Some(cursor_timelines),
         ));
         let collect = async move {
             let mut rendered = Vec::with_capacity(frame_numbers.len());
