@@ -405,9 +405,23 @@ pub fn render(
         original
     } else {
         let mut canvas = RgbaImage::new(bounds.width, bounds.height);
-        imageops::replace(&mut canvas, &original, -bounds.x, -bounds.y);
+        let place = |canvas: &mut RgbaImage, source: &RgbaImage, x: i64, y: i64| {
+            use image::GenericImage;
+            if let (Ok(left), Ok(top)) = (u32::try_from(x), u32::try_from(y))
+                && canvas.copy_from(source, left, top).is_ok()
+            {
+                return;
+            }
+            imageops::replace(canvas, source, x, y);
+        };
+        place(&mut canvas, &original, -bounds.x, -bounds.y);
         for (layer, x, y) in layers {
-            imageops::overlay(&mut canvas, layer, x - bounds.x, y - bounds.y);
+            let (left, top) = (x - bounds.x, y - bounds.y);
+            if cap_gpui_kernels::screenshot::is_opaque(layer.as_raw()) {
+                place(&mut canvas, layer, left, top);
+            } else {
+                imageops::overlay(&mut canvas, layer, left, top);
+            }
         }
         canvas
     };
@@ -1101,6 +1115,65 @@ mod tests {
         assert_eq!(out.image.get_pixel(5, 5).0, [0, 0, 0, 0]);
         assert_eq!(out.image.get_pixel(25, 15).0, [0, 0, 255, 255]);
         assert!(close(out.transform.apply((0., 0.)), (20., 10.)));
+    }
+
+    #[test]
+    fn distant_layers_do_not_wrap_onto_the_visible_canvas() {
+        let base = solid(4, 4, [0, 1, 2, 255]);
+        let layer = solid(1, 1, [255, 0, 0, 255]);
+        let offset = (1_i64 << 32) + 3;
+        let out = render(
+            base.clone(),
+            &[(layer.clone(), offset, 0)],
+            &CanvasEdit::default(),
+            0,
+        )
+        .unwrap();
+        assert_eq!(out.image, base);
+        let left = render(base, &[(layer, -offset, 0)], &CanvasEdit::default(), 0).unwrap();
+        assert_eq!(left.image.get_pixel(3, 0).0, [0; 4]);
+    }
+
+    #[test]
+    fn overlapping_layers_match_source_over_at_negative_offsets() {
+        let base = solid(7, 5, [3, 4, 5, 20]);
+        let opaque = solid(5, 3, [6, 7, 8, 255]);
+        let mut mixed = solid(3, 2, [255, 0, 0, 255]);
+        mixed.put_pixel(2, 1, Rgba([0, 80, 0, 110]));
+        let mut expected = solid(9, 6, [0; 4]);
+        imageops::replace(&mut expected, &base, 2, 1);
+        imageops::overlay(&mut expected, &opaque, 0, 0);
+        imageops::overlay(&mut expected, &mixed, 1, 1);
+        let out = render(
+            base,
+            &[(opaque, -2, -1), (mixed, -1, 0)],
+            &CanvasEdit::default(),
+            0,
+        )
+        .unwrap();
+        assert_eq!(out.image, expected);
+    }
+    #[test]
+    #[ignore = "manual release benchmark"]
+    fn benchmark_canvas_layers() {
+        let base = solid(1920, 1080, [50, 100, 200, 255]);
+        let layers = [(solid(1920, 1080, [100, 50, 0, 255]), 1920, 0)];
+        let mut expected = solid(3840, 1080, [50, 100, 200, 255]);
+        imageops::overlay(&mut expected, &layers[0].0, 1920, 0);
+        let mut samples = [0; 21];
+        for sample in &mut samples {
+            let input = base.clone();
+            let start = std::time::Instant::now();
+            let result = std::hint::black_box(
+                render(input, &layers, &CanvasEdit::default(), 0)
+                    .unwrap()
+                    .image,
+            );
+            *sample = start.elapsed().as_micros();
+            assert!(result == expected);
+        }
+        samples.sort_unstable();
+        eprintln!("canvas_layers {} us", samples[10]);
     }
 
     #[test]
