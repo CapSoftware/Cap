@@ -97,6 +97,19 @@ export const findScreenshotObjectKey = (
 
 	return candidates[0]?.key ?? null;
 };
+export const findStoredScreenshotKey = Effect.fn(
+	"Videos.findStoredScreenshotKey",
+)(function* (bucket: Pick<StorageBucket, "listObjects">, videoPrefix: string) {
+	for (const prefix of SCREENSHOT_OBJECT_LIST_PREFIXES) {
+		const page = yield* bucket.listObjects({
+			prefix: `${videoPrefix}${prefix}`,
+			maxKeys: SCREENSHOT_OBJECT_LIST_MAX_KEYS,
+		});
+		const key = findScreenshotObjectKey(page.Contents ?? []);
+		if (key) return key;
+	}
+	return null;
+});
 const getFileExtensionFromKey = (fileKey: string) => {
 	const fileName = fileKey.split("/").at(-1) ?? "";
 	const extension = fileName.split(".").at(-1)?.toLowerCase();
@@ -278,20 +291,6 @@ export class Videos extends Effect.Service<Videos>()("Videos", {
 				}
 
 				return countsByPathname;
-			},
-		);
-
-		const findStoredScreenshotKey = Effect.fn("Videos.findStoredScreenshotKey")(
-			function* (bucket: StorageBucket, videoPrefix: string) {
-				for (const prefix of SCREENSHOT_OBJECT_LIST_PREFIXES) {
-					const page = yield* bucket.listObjects({
-						prefix: `${videoPrefix}${prefix}`,
-						maxKeys: SCREENSHOT_OBJECT_LIST_MAX_KEYS,
-					});
-					const key = findScreenshotObjectKey(page.Contents ?? []);
-					if (key) return key;
-				}
-				return null;
 			},
 		);
 
