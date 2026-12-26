@@ -1027,7 +1027,7 @@ impl Stitcher {
 
     pub fn length(&self) -> usize {
         let mut length = 0;
-        self.for_each_line(|_| length += 1);
+        self.for_each_span(|_, lines| length += lines.len());
         length
     }
 
@@ -1389,12 +1389,10 @@ impl Stitcher {
         added
     }
 
-    fn for_each_line(&self, mut visit: impl FnMut(LineRef<'_>)) {
+    fn for_each_span(&self, mut visit: impl FnMut(LineSource<'_>, std::ops::Range<usize>)) {
         let Some(canvas) = &self.canvas else {
             if let Some((frame, _)) = &self.prev {
-                for i in 0..frame.height as usize {
-                    visit(LineRef::Rgba(frame.line(i)));
-                }
+                visit(LineSource::Frame(frame), 0..frame.height as usize);
             }
             return;
         };
@@ -1405,9 +1403,7 @@ impl Stitcher {
             let header = (canvas.top() - top.position)
                 .clamp(0, top.frame.height as i64)
                 .min(header_band as i64) as usize;
-            for i in 0..header {
-                visit(LineRef::Rgba(top.frame.line(i)));
-            }
+            visit(LineSource::Frame(&top.frame), 0..header);
         }
         // A browser paints content that scrolled in a few frames late. Once
         // full or lost, no later frame will redraw the newest lines at either
@@ -1421,16 +1417,12 @@ impl Stitcher {
                 first += 1;
             }
         }
-        for i in first..last {
-            visit(LineRef::Rgb(canvas.line(i)));
-        }
+        visit(LineSource::Canvas(canvas), first..last);
         if let Some(deep) = &self.deepest {
             let height = deep.frame.height as usize;
             let from = ((canvas.bottom() - deep.position).clamp(0, height as i64) as usize)
                 .max(height.saturating_sub(footer_band));
-            for i in from..height {
-                visit(LineRef::Rgba(deep.frame.line(i)));
-            }
+            visit(LineSource::Frame(&deep.frame), from..height);
         }
     }
 
@@ -1459,9 +1451,17 @@ impl Stitcher {
             return None;
         }
         let mut rgb = Vec::with_capacity(self.bytes());
-        self.for_each_line(|line| match line {
-            LineRef::Rgb(line) => rgb.extend_from_slice(line),
-            LineRef::Rgba(line) => push_rgb(&mut rgb, line),
+        self.for_each_span(|source, lines| match source {
+            LineSource::Canvas(canvas) => {
+                for i in lines {
+                    rgb.extend_from_slice(canvas.line(i));
+                }
+            }
+            LineSource::Frame(frame) => {
+                for i in lines {
+                    push_rgb(&mut rgb, frame.line(i));
+                }
+            }
         });
         Some(self.finish_rgb(rgb, width))
     }
@@ -1511,32 +1511,40 @@ impl Stitcher {
                 (side, start..end)
             })
             .collect();
-        let mut index = 0usize;
-        self.for_each_line(|line| {
-            let row = ((index as f64 * scale) as usize).min(across - 1);
-            index += 1;
-            if index > 1 && ((index - 2) as f64 * scale) as usize == row {
-                return;
-            }
-            let out = &mut small[row * along * 4..(row + 1) * along * 4];
-            match line {
-                LineRef::Rgb(line) => scroll::sample_row(out, line, 3, &columns),
-                LineRef::Rgba(line) => scroll::sample_row(out, line, 4, &columns),
-            }
-            if let Some(top) = &self.topmost
-                && length > top.frame.height as usize
-            {
-                let growth = length - top.frame.height as usize;
-                for (side, range) in &sides {
-                    let row = side.line(&top.frame, index - 1, growth);
-                    scroll::sample_row(
-                        &mut out[range.start * 4..range.end * 4],
-                        row,
-                        4,
-                        &columns[range.clone()],
-                    );
+        let mut offset = 0;
+        let mut row = 0;
+        self.for_each_span(|source, lines| {
+            let end = offset + lines.len();
+            while row < across {
+                let index = preview_source_index(row, scale);
+                if index >= end {
+                    break;
                 }
+                let i = lines.start + (index - offset);
+                let out = &mut small[row * along * 4..(row + 1) * along * 4];
+                match source {
+                    LineSource::Canvas(canvas) => {
+                        scroll::sample_row(out, canvas.line(i), 3, &columns)
+                    }
+                    LineSource::Frame(frame) => scroll::sample_row(out, frame.line(i), 4, &columns),
+                }
+                if let Some(top) = &self.topmost
+                    && length > top.frame.height as usize
+                {
+                    let growth = length - top.frame.height as usize;
+                    for (side, range) in &sides {
+                        let row = side.line(&top.frame, index, growth);
+                        scroll::sample_row(
+                            &mut out[range.start * 4..range.end * 4],
+                            row,
+                            4,
+                            &columns[range.clone()],
+                        );
+                    }
+                }
+                row += 1;
             }
+            offset = end;
         });
         Some(match self.axis {
             Axis::Vertical => (along as u32, across as u32, small),
@@ -1688,9 +1696,22 @@ impl AnyDirection {
 }
 
 #[derive(Clone, Copy)]
-enum LineRef<'a> {
-    Rgb(&'a [u8]),
-    Rgba(&'a [u8]),
+enum LineSource<'a> {
+    Frame(&'a Frame),
+    Canvas(&'a Canvas),
+}
+
+fn preview_source_index(row: usize, scale: f64) -> usize {
+    // Preserve the first line whose scaled index rounds down to this row,
+    // including boundaries where division and multiplication round differently.
+    let mut index = (row as f64 / scale) as usize;
+    while index > 0 && ((index - 1) as f64 * scale) as usize >= row {
+        index -= 1;
+    }
+    while ((index as f64 * scale) as usize) < row {
+        index += 1;
+    }
+    index
 }
 
 fn transpose_rgb(image: &Stitched) -> Stitched {
@@ -3213,6 +3234,23 @@ mod tests {
         }
         assert_eq!(stitcher.push(caret), Step::Still);
         assert_eq!(stitcher.length(), 300);
+    }
+
+    #[test]
+    fn preview_samples_the_first_line_of_each_scaled_row() {
+        for length in [1, 17, 100, 299, 6500, 30600] {
+            for height in [1, 7, 29, 100, 431, 600, 700] {
+                let scale = (height as f64 / length as f64).min(1.);
+                let mut next = 0;
+                for i in 0..length {
+                    let row = (i as f64 * scale) as usize;
+                    if row == next {
+                        assert_eq!(preview_source_index(row, scale), i);
+                        next += 1;
+                    }
+                }
+            }
+        }
     }
 
     #[test]
