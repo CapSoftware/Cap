@@ -128,9 +128,10 @@ const pointerOn = (slider: string) => {
 	bar.hasPointerCapture = () => true;
 	bar.releasePointerCapture = () => {};
 	bar.getBoundingClientRect = () => new DOMRect(0, 0, 120, 10);
-	return (type: string, clientX = 0) =>
+	return (type: string, clientX = 0, pointerId = 1) =>
 		act(async () => {
-			bar.dispatchEvent(new MouseEvent(type, { bubbles: true, clientX }));
+			const event = new MouseEvent(type, { bubbles: true, clientX });
+			bar.dispatchEvent(Object.assign(event, { pointerId }));
 		});
 };
 
@@ -244,6 +245,45 @@ describe("arrow keys while the seek bar has focus", () => {
 			expect(controlsShown()).toBe(false);
 		},
 	);
+
+	it.each(["seek", "volume"])(
+		"ends a drag on the %s bar if only the release arrives",
+		async (slider) => {
+			const controlsShown = await playWithHiddenControls();
+			const point = pointerOn(slider);
+			await point("pointerdown", 90);
+			await point("pointerup", 90);
+
+			await pressOnSeekBar("Home", slider);
+			expect(controlsShown()).toBe(true);
+			await act(async () => vi.advanceTimersByTime(3000));
+			expect(controlsShown()).toBe(false);
+		},
+	);
+
+	it("keeps scrubbing with the second finger when the first one lifts", async () => {
+		const point = pointerOn("seek");
+		await point("pointerdown", 30, 1);
+		await point("pointerdown", 40, 2);
+		await point("pointerup", 40, 1);
+		await point("lostpointercapture", 0, 1);
+
+		await point("pointermove", 90, 2);
+		await runFrames();
+		expect(currentTime).toBe(90);
+	});
+
+	it("keeps the controls during a held seek when the volume bar is tapped", async () => {
+		const controlsShown = await playWithHiddenControls();
+		await pointerOn("seek")("pointerdown", 90, 1);
+		const volume = pointerOn("volume");
+		await volume("pointerdown", 120, 2);
+		await volume("pointerup", 120, 2);
+		await volume("lostpointercapture", 0, 2);
+
+		await act(async () => vi.advanceTimersByTime(3000));
+		expect(controlsShown()).toBe(true);
+	});
 
 	it("keeps the thumb on the video when a source reload undoes a skip", async () => {
 		await pressOnSeekBar("ArrowRight");

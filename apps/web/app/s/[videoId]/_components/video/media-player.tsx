@@ -1615,6 +1615,36 @@ function MediaPlayerSeekForward(props: MediaPlayerSeekForwardProps) {
 	);
 }
 
+// The slider captures every pointer on a bar and reports a key's change after
+// its commit, so only a change with a pointer down belongs to a drag.
+function createBarDrag(store: Store) {
+	const pointers = new Set<number>();
+	let started = false;
+	const end = (event: React.PointerEvent) => {
+		pointers.delete(event.pointerId);
+		if (pointers.size || !started) return;
+		started = false;
+		store.setState("dragging", false);
+	};
+
+	return {
+		start: () => {
+			if (!pointers.size) return false;
+			started = true;
+			store.setState("dragging", true);
+			return true;
+		},
+		handlers: {
+			onPointerDown: (event: React.PointerEvent) => {
+				pointers.add(event.pointerId);
+			},
+			onPointerUp: end,
+			onPointerCancel: end,
+			onLostPointerCapture: end,
+		},
+	};
+}
+
 interface SeekState {
 	isHovering: boolean;
 	pendingSeekTime: number | null;
@@ -1660,6 +1690,7 @@ function MediaPlayerSeek(props: MediaPlayerSeekProps) {
 
 	const context = useMediaPlayerContext(SEEK_NAME);
 	const store = useStoreContext(SEEK_NAME);
+	const [drag] = React.useState(() => createBarDrag(store));
 	const dispatch = useMediaDispatch();
 	const mediaCurrentTime = useMediaSelector(selectCurrentTime);
 	const mediaDuration = useMediaSelector(selectDuration);
@@ -1693,7 +1724,6 @@ function MediaPlayerSeek(props: MediaPlayerSeekProps) {
 
 	const rafIdRef = React.useRef<number | null>(null);
 	const seekThrottleRef = React.useRef<number | null>(null);
-	const pointerDownRef = React.useRef(false);
 	const hoverTimeoutRef = React.useRef<number | null>(null);
 	const lastPointerXRef = React.useRef<number>(0);
 	const lastPointerYRef = React.useRef<number>(0);
@@ -2152,18 +2182,13 @@ function MediaPlayerSeek(props: MediaPlayerSeekProps) {
 
 	const onSeek = React.useCallback(
 		(value: number[]) => {
-			// For keys the slider commits first, so the jump is already on its way.
-			if (!pointerDownRef.current) {
+			if (!drag.start()) {
 				context.onControlsShow();
 				return;
 			}
 			const time = value[0] ?? 0;
 
 			setSeekState((prev) => ({ ...prev, pendingSeekTime: time }));
-
-			if (!store.getState().dragging) {
-				store.setState("dragging", true);
-			}
 
 			if (seekThrottleRef.current) {
 				cancelAnimationFrame(seekThrottleRef.current);
@@ -2177,7 +2202,7 @@ function MediaPlayerSeek(props: MediaPlayerSeekProps) {
 				seekThrottleRef.current = null;
 			});
 		},
-		[context.onControlsShow, dispatch, store.getState, store.setState],
+		[context.onControlsShow, dispatch, drag],
 	);
 
 	const onSeekCommit = React.useCallback(
@@ -2354,13 +2379,7 @@ function MediaPlayerSeek(props: MediaPlayerSeekProps) {
 				onValueChange={onSeek}
 				onValueCommit={onSeekCommit}
 				onKeyDown={onSeekKeyDown}
-				onPointerDown={() => {
-					pointerDownRef.current = true;
-				}}
-				onLostPointerCapture={() => {
-					pointerDownRef.current = false;
-					store.setState("dragging", false);
-				}}
+				{...drag.handlers}
 				onPointerEnter={onPointerEnter}
 				onPointerLeave={onPointerLeave}
 				onPointerMove={onPointerMove}
@@ -2506,6 +2525,7 @@ function MediaPlayerVolume(props: MediaPlayerVolumeProps) {
 
 	const context = useMediaPlayerContext(VOLUME_NAME);
 	const store = useStoreContext(VOLUME_NAME);
+	const [drag] = React.useState(() => createBarDrag(store));
 	const dispatch = useMediaDispatch();
 	const mediaVolume = useMediaSelector(selectVolume);
 	const mediaMuted = useMediaSelector(selectMuted);
@@ -2547,25 +2567,18 @@ function MediaPlayerVolume(props: MediaPlayerVolumeProps) {
 		setEnhancedAudioMuted,
 	]);
 
-	const pointerDownRef = React.useRef(false);
-
 	const onVolumeChange = React.useCallback(
 		(value: number[]) => {
 			const volume = value[0] ?? 0;
 
-			// Keys report a change after their commit, which would leave "dragging" on.
-			if (!pointerDownRef.current) {
-				context.onControlsShow();
-			} else if (!store.getState().dragging) {
-				store.setState("dragging", true);
-			}
+			if (!drag.start()) context.onControlsShow();
 
 			dispatch({
 				type: MediaActionTypes.MEDIA_VOLUME_REQUEST,
 				detail: volume,
 			});
 		},
-		[context.onControlsShow, dispatch, store.getState, store.setState],
+		[context.onControlsShow, dispatch, drag],
 	);
 
 	const onVolumeCommit = React.useCallback(
@@ -2643,13 +2656,7 @@ function MediaPlayerVolume(props: MediaPlayerVolumeProps) {
 				value={[effectiveVolume]}
 				onValueChange={onVolumeChange}
 				onValueCommit={onVolumeCommit}
-				onPointerDown={() => {
-					pointerDownRef.current = true;
-				}}
-				onLostPointerCapture={() => {
-					pointerDownRef.current = false;
-					store.setState("dragging", false);
-				}}
+				{...drag.handlers}
 			>
 				{/* Gray-scale rather than literal white/zinc so the slider follows
 				    whatever tone the controls are scoped to. */}
