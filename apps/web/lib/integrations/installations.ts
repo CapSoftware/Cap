@@ -9,6 +9,7 @@ export type IntegrationInstallationSummary = {
 	id: string;
 	externalId: string;
 	displayName: string;
+	metadata: unknown;
 	createdAt: Date;
 	updatedAt: Date;
 };
@@ -99,6 +100,7 @@ export const listIntegrationInstallations = async ({
 			id: integrationInstallations.id,
 			externalId: integrationInstallations.externalId,
 			displayName: integrationInstallations.displayName,
+			metadata: integrationInstallations.metadata,
 			createdAt: integrationInstallations.createdAt,
 			updatedAt: integrationInstallations.updatedAt,
 		})
