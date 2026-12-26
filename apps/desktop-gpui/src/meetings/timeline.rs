@@ -36,7 +36,8 @@ pub struct AlignStats {
 pub struct Aligner {
     written: u64,
     started: bool,
-    window: VecDeque<(u64, i64)>,
+    window: VecDeque<u64>,
+    minima: VecDeque<(u64, i64)>,
     window_samples: u64,
     settle_samples: u64,
     tolerance: i64,
@@ -56,6 +57,7 @@ impl Aligner {
             written: 0,
             started: false,
             window: VecDeque::new(),
+            minima: VecDeque::new(),
             window_samples: ms_to_samples(window_ms),
             settle_samples: ms_to_samples(settle_ms),
             tolerance: tolerance_ms * RATE_I64 / 1000,
@@ -86,28 +88,31 @@ impl Aligner {
             placement.pad = offset as u64;
             self.stats.gaps += 1;
             self.window.clear();
+            self.minima.clear();
             self.advance(placement, len);
             return placement;
         }
-        self.window.push_back((self.written, offset));
-        while self
-            .window
-            .front()
-            .is_some_and(|(at, _)| self.written.saturating_sub(*at) > self.window_samples)
-        {
+        let cutoff = self.written.saturating_sub(self.window_samples);
+        self.window.push_back(self.written);
+        while self.window.front().is_some_and(|at| *at < cutoff) {
             self.window.pop_front();
         }
-        let spanned = self
-            .window
-            .front()
-            .map_or(0, |(at, _)| self.written.saturating_sub(*at));
-        let floor = self.window.iter().map(|(_, o)| *o).min().unwrap_or(0);
+        let spanned = self.written - self.window[0];
+        // A smaller or equal offset arriving later outlives any larger
+        // one. Keep the full timestamp window only for the settle check.
+        while self.minima.front().is_some_and(|(at, _)| *at < cutoff) {
+            self.minima.pop_front();
+        }
+        while self
+            .minima
+            .back()
+            .is_some_and(|(_, value)| *value >= offset)
+        {
+            self.minima.pop_back();
+        }
+        self.minima.push_back((self.written, offset));
         if spanned >= self.settle_samples || offset < -self.gap {
-            let floor = if offset < -self.gap {
-                floor.min(offset)
-            } else {
-                floor
-            };
+            let floor = self.minima[0].1;
             if floor > self.tolerance {
                 placement.pad = floor as u64;
             } else if floor < -self.tolerance {
@@ -116,7 +121,7 @@ impl Aligner {
             let shift = placement.pad as i64 - placement.skip as i64;
             if shift != 0 {
                 self.stats.drift_corrections += 1;
-                for entry in &mut self.window {
+                for entry in &mut self.minima {
                     entry.1 -= shift;
                 }
             }
@@ -186,5 +191,93 @@ impl Level {
 
     pub fn value(&self) -> f32 {
         self.smoothed
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clock_corrections_match_scanning_the_full_window() {
+        for (window, settle) in [(0, 0), (100, 60), (5000, 1000), (100, 200)] {
+            let mut aligner = Aligner::new(window, settle, 20, 250);
+            let mut offsets = VecDeque::new();
+            let mut stats = AlignStats::default();
+            let mut written = 0;
+            let mut seed = 83_u32;
+            for step in 0..20_000 {
+                seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                let len = [80, 320, 0, 160, 320][step % 5];
+                let offset = match step % 3000 {
+                    0 => 5000,
+                    1..=5 => -8000,
+                    6..=100 => 640,
+                    101..=400 => 0,
+                    _ => (seed % 1500) as i64 - 600,
+                };
+                let observed = written as i64 + offset;
+                let mut expected = Placement::default();
+                if step != 0 {
+                    stats.offset_samples = offset;
+                }
+                if step == 0 || offset > aligner.gap {
+                    stats.gaps += u64::from(step != 0);
+                    offsets.clear();
+                    expected.pad = offset as u64;
+                } else {
+                    offsets.push_back((written, offset));
+                    offsets.retain(|&(at, _)| written - at <= ms_to_samples(window));
+                    if written - offsets[0].0 >= ms_to_samples(settle) || offset < -aligner.gap {
+                        let floor = offsets.iter().map(|&(_, value)| value).min().unwrap();
+                        if floor > aligner.tolerance {
+                            expected.pad = floor as u64;
+                        } else if floor < -aligner.tolerance {
+                            expected.skip = (-floor as usize).min(len);
+                        }
+                        let shift = expected.pad as i64 - expected.skip as i64;
+                        if shift != 0 {
+                            stats.drift_corrections += 1;
+                            for (_, value) in &mut offsets {
+                                *value -= shift;
+                            }
+                        }
+                    }
+                }
+                stats.padded_samples += expected.pad;
+                stats.skipped_samples += expected.skip as u64;
+                written += expected.pad + (len - expected.skip) as u64;
+                assert_eq!(aligner.place(observed, len), expected, "step {step}");
+                assert_eq!(aligner.written(), written);
+                assert_eq!(aligner.stats(), stats);
+            }
+        }
+    }
+
+    #[test]
+    #[ignore]
+    fn bench_clock_drift() {
+        for frames in [80, 320] {
+            let mut times = Vec::new();
+            let callbacks = 3600 * RATE as usize / frames;
+            for _ in 0..7 {
+                let mut aligner = Aligner::default();
+                let start = std::time::Instant::now();
+                for i in 0..callbacks {
+                    let clock = (i * frames) as i64;
+                    let jitter = ((i * 37) % 151) as i64;
+                    let observed = clock + clock / 8_000 + jitter;
+                    std::hint::black_box(aligner.place(observed, frames));
+                }
+                times.push(start.elapsed());
+                assert!(aligner.stats().drift_corrections > 0);
+                assert_eq!(aligner.stats().gaps, 0);
+            }
+            times.sort_unstable();
+            eprintln!(
+                "{frames} samples, {callbacks} callbacks, median {:?}",
+                times[3]
+            );
+        }
     }
 }
