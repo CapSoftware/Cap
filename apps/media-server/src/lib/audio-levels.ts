@@ -1,6 +1,9 @@
 import { file } from "bun";
 import { z } from "zod";
-import { createAudioQualityCandidate } from "./audio-quality";
+import {
+	createAudioQualityCandidate,
+	type FileStatIdentity,
+} from "./audio-quality";
 import { canAcceptNewVideoProcess } from "./job-manager";
 import {
 	canAcceptNewAudioOperation,
@@ -28,6 +31,8 @@ export async function enhanceLocalRecording(input: {
 	jobId: string;
 	sourceKey: string;
 	sourceIdentity?: string;
+	sourceSha256?: string;
+	sourceStat?: FileStatIdentity;
 	duration: number;
 	webhookUrl?: string;
 	webhookSecret?: string;
@@ -105,6 +110,10 @@ export async function enhanceLocalRecording(input: {
 				profile: "levels",
 				abortSignal: signal,
 				maxDurationSeconds: 900,
+				verifiedSource:
+					input.sourceSha256 && input.sourceStat
+						? { sha256: input.sourceSha256, stat: input.sourceStat }
+						: undefined,
 			});
 			if (candidate.status === "unchanged") return unchanged(candidate.reason);
 			try {
@@ -131,6 +140,7 @@ export async function enhanceLocalRecording(input: {
 							expectedSha256: candidate.outputSha256,
 							expectedFileSize: outputSize,
 							expectedObjectIdentity: outputIdentity,
+							uploadedContentIdentity: candidate.outputContentIdentity,
 							abortSignal: signal,
 						}),
 				);

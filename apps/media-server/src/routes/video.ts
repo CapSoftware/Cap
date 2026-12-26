@@ -4360,6 +4360,8 @@ async function muxSegmentsAsync(
 						jobId,
 						sourceKey: context.outputKey,
 						sourceIdentity: uploadReceipt.objectIdentity,
+						sourceSha256: outputSha256,
+						sourceStat: afterHash,
 						duration: metadata.duration,
 						webhookUrl: completedJob.webhookUrl,
 						webhookSecret: completedJob.webhookSecret,

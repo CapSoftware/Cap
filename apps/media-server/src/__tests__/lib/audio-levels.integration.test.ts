@@ -9,7 +9,7 @@ import {
 	test,
 } from "bun:test";
 import { createHash } from "node:crypto";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { lstat, mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { enhanceLocalRecording } from "../../lib/audio-levels";
@@ -110,12 +110,14 @@ function call(
 function storage(
 	options: {
 		corruptUpload?: boolean;
+		etagMode?: "opaque" | "md5";
 		prepare?: (signal?: AbortSignal | null) => Promise<void>;
 		unavailable?: boolean;
 		rejectPublication?: boolean;
 	} = {},
 ) {
 	let output: ArrayBuffer | undefined;
+	let outputIdentity = '"output"';
 	let uploads = 0;
 	let publications = 0;
 	let preparations = 0;
@@ -157,17 +159,23 @@ function storage(
 			if (init?.method === "PUT") {
 				expect(new Headers(init.headers).get("If-None-Match")).toBe("*");
 				output = await new Response(init.body).arrayBuffer();
+				if (options.corruptUpload && options.etagMode === "md5")
+					new Uint8Array(output)[0] ^= 1;
+				outputIdentity =
+					options.etagMode === "md5"
+						? `"${createHash("md5").update(new Uint8Array(output)).digest("hex")}"`
+						: '"output"';
 				uploads++;
-				return new Response(null, { headers: { ETag: '"output"' } });
+				return new Response(null, { headers: { ETag: outputIdentity } });
 			}
 			if (!output) throw new Error("Output not uploaded");
-			expect(new Headers(init?.headers).get("If-Match")).toBe('"output"');
+			expect(new Headers(init?.headers).get("If-Match")).toBe(outputIdentity);
 			if (new Headers(init?.headers).get("range") === "bytes=0-0") {
 				downloadedBytes++;
 				return new Response(output.slice(0, 1), {
 					status: 206,
 					headers: {
-						ETag: '"output"',
+						ETag: outputIdentity,
 						"Content-Length": "1",
 						"Content-Range": `bytes 0-0/${output.byteLength}`,
 					},
@@ -176,10 +184,11 @@ function storage(
 			const bytes = output.slice(0);
 			downloadedBytes += bytes.byteLength;
 			fullDownloads++;
-			if (options.corruptUpload) new Uint8Array(bytes)[0] ^= 1;
+			if (options.corruptUpload && options.etagMode !== "md5")
+				new Uint8Array(bytes)[0] ^= 1;
 			return new Response(init?.method === "HEAD" ? null : bytes, {
 				headers: {
-					ETag: '"output"',
+					ETag: outputIdentity,
 					"Content-Length": String(bytes.byteLength),
 					"Content-Type": "video/mp4",
 				},
@@ -213,6 +222,39 @@ describe("local audio levels integration", () => {
 		expect(hash(await readFile(join(directory, "source.mp4")))).toBe(
 			hash(source),
 		);
+	});
+	test("skips full HTTP re-download when storage returns a matching MD5 ETag", async () => {
+		const sourcePath = join(directory, "source.mp4");
+		const sourceStat = await lstat(sourcePath, { bigint: true });
+		const opaqueObjects = storage({ etagMode: "opaque" });
+		const opaque = await call();
+		expect(opaque.status).toBe("published");
+		if (opaque.status !== "published") throw new Error(opaque.reason);
+		expect(opaqueObjects.fullDownloads()).toBe(1);
+
+		const md5Objects = storage({ etagMode: "md5" });
+		const fast = await call({
+			sourceSha256: hash(source),
+			sourceStat,
+		});
+		expect(fast.status).toBe("published");
+		if (fast.status !== "published") throw new Error(fast.reason);
+		expect(md5Objects.uploads()).toBe(1);
+		expect(md5Objects.publications()).toBe(1);
+		expect(md5Objects.fullDownloads()).toBe(0);
+		expect(md5Objects.downloadedBytes()).toBe(1);
+		expect(fast.sourceSha256).toBe(opaque.sourceSha256);
+		expect(fast.outputSha256).toBe(opaque.outputSha256);
+		expect(fast.outputSize).toBe(opaque.outputSize);
+		expect(fast.inputLufs).toBe(opaque.inputLufs);
+		expect(fast.outputLufs).toBe(opaque.outputLufs);
+		expect(fast.truePeak).toBe(opaque.truePeak);
+	});
+	test("falls back to full readback and rejects corrupted bytes when storage MD5 ETag differs", async () => {
+		const objects = storage({ etagMode: "md5", corruptUpload: true });
+		expect((await call()).status).toBe("unchanged");
+		expect(objects.fullDownloads()).toBe(1);
+		expect(objects.publications()).toBe(0);
 	});
 	test("uses its reserved verification budget independently of the completed recording job", async () => {
 		storage();
