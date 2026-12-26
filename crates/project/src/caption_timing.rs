@@ -68,6 +68,7 @@ fn clamp_caption_segment_words(segment: &CaptionSegment) -> CaptionSegment {
     }
 }
 
+#[derive(Clone)]
 struct SourceToEditedMapping {
     source_start: f64,
     source_end: f64,
@@ -306,18 +307,24 @@ fn map_captions_to_edited_timeline(
     let mut mappings = build_source_to_edited_mappings(timeline, recording_durations);
     // A caption tied to its clip (one in a held tail) reads that clip's
     // timeline segments only, past the media end too.
-    let clip_mappings: Vec<(u32, SourceToEditedMapping)> = if raw_segments
+    let mut clip_mappings: Vec<_> = if raw_segments
         .iter()
         .any(|caption| caption.recording_clip.is_some())
     {
-        build_source_to_edited_mappings(timeline, recording_durations)
-            .into_iter()
+        mappings
+            .iter()
+            .cloned()
             .zip(&timeline.segments)
             .map(|(mapping, segment)| (segment.recording_clip, mapping))
             .collect()
     } else {
         Vec::new()
     };
+    let grouped = clip_mappings.len() >= 64 && raw_segments.len() >= 16;
+    if grouped {
+        // Stable sorting keeps repeated footage in edit order for generated caption IDs.
+        clip_mappings.sort_by_key(|(clip, _)| *clip);
+    }
     end_mappings_at_media(&mut mappings, timeline, recording_durations);
     let mappings_ordered = mappings
         .iter()
@@ -370,12 +377,21 @@ fn map_captions_to_edited_timeline(
             word_bounds
         };
         let caption_mappings = match (caption.recording_clip, bounds, source_index.as_deref()) {
-            (Some(clip), _, _) => Either::Right(
-                clip_mappings
-                    .iter()
-                    .filter(move |(recording_clip, _)| *recording_clip == clip)
-                    .map(|(_, mapping)| mapping),
-            ),
+            (Some(clip), _, _) => {
+                let spans = if grouped {
+                    let first = clip_mappings.partition_point(|(id, _)| *id < clip);
+                    let count = clip_mappings[first..].partition_point(|(id, _)| *id == clip);
+                    &clip_mappings[first..first + count]
+                } else {
+                    &clip_mappings[..]
+                };
+                Either::Right(
+                    spans
+                        .iter()
+                        .filter(move |(id, _)| *id == clip)
+                        .map(|(_, mapping)| mapping),
+                )
+            }
             (None, bounds, source_index) => Either::Left(match (bounds, source_index) {
                 (Some((start, end)), _)
                     if mappings_ordered && start.is_finite() && end.is_finite() =>
@@ -660,6 +676,60 @@ mod tests {
         assert_eq!(
             transcription_source_ranges(Some(&timeline), &[10.0]),
             vec![0.0..4.0, 8.0..10.0]
+        );
+    }
+
+    #[test]
+    fn tied_captions_follow_repeated_tail_clips_in_edit_order() {
+        let timeline: TimelineConfiguration = serde_json::from_value(serde_json::json!({
+            "segments": [
+                {"recordingSegment":0, "start":1., "end":3., "timescale":1.},
+                {"recordingSegment":1, "start":0., "end":2., "timescale":1.},
+                {"recordingSegment":0, "start":0., "end":3., "timescale":2.}
+            ],
+            "zoomSegments": []
+        }))
+        .unwrap();
+        let caption = |id: &str, recording_clip| CaptionSegment {
+            id: id.into(),
+            recording_clip,
+            start: 2.25,
+            end: 2.5,
+            text: "tail".into(),
+            words: vec![],
+        };
+        let captions = [
+            caption("fixed", Some(0)),
+            caption("shared", None),
+            caption("missing", Some(2)),
+        ];
+        let projected = derive_caption_track_segments(&captions, &timeline, &[2., 2., 2.]);
+        assert_eq!(
+            projected
+                .iter()
+                .map(|segment| (segment.id.as_str(), segment.start, segment.end))
+                .collect::<Vec<_>>(),
+            [
+                ("fixed::edl0", 1.25, 1.5),
+                ("shared", 2.25, 2.5),
+                ("fixed::edl1", 5.125, 5.25),
+            ]
+        );
+        let mut long = timeline;
+        long.segments
+            .extend((0..70).map(|_| crate::TimelineSegment {
+                recording_clip: 3,
+                start: 0.,
+                end: 1.,
+                timescale: 1.,
+                ..Default::default()
+            }));
+        let mut many = captions.to_vec();
+        many.resize(20, caption("missing", Some(2)));
+        let grouped = derive_caption_track_segments(&many, &long, &[2., 2., 2., 2.]);
+        assert_eq!(
+            serde_json::to_value(grouped).unwrap(),
+            serde_json::to_value(projected).unwrap()
         );
     }
 
