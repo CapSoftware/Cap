@@ -10,6 +10,7 @@ use std::{
         Arc, OnceLock,
         atomic::{AtomicBool, Ordering},
     },
+    task::{Context, Waker},
     time::Duration,
 };
 use tokio_util::sync::CancellationToken;
@@ -867,6 +868,7 @@ impl AudioMixer {
 
             let frame_samples = filtered.samples();
             let mut frame = AudioFrame::new(filtered, output_timestamp);
+            let mut waited = false;
 
             loop {
                 match self.output.try_send(frame) {
@@ -887,10 +889,17 @@ impl AudioMixer {
                             return Ok(false);
                         }
                         frame = err.into_inner();
-                        std::thread::sleep(Duration::from_millis(1));
+                        wait_for_output_capacity(&mut self.output, self.drain_deadline);
+                        waited = true;
                     }
                     Err(_) => return Ok(false),
                 }
+            }
+
+            // Waiting for capacity can consume an input's wake, which shares
+            // this thread's park token.
+            if waited {
+                std::thread::current().unpark();
             }
 
             self.samples_out += frame_samples;
@@ -1147,6 +1156,21 @@ fn idle_wait_for(timeouts: impl IntoIterator<Item = Duration>) -> Duration {
         .min()
         .unwrap_or(MIN_IDLE_WAIT)
         .clamp(MIN_IDLE_WAIT, MAX_IDLE_WAIT)
+}
+
+fn wait_for_output_capacity(output: &mut mpsc::Sender<AudioFrame>, deadline: Option<Instant>) {
+    let waker = Waker::from(Arc::new(ThreadUnpark(std::thread::current())));
+    if output
+        .poll_ready(&mut Context::from_waker(&waker))
+        .is_pending()
+    {
+        match deadline {
+            Some(deadline) => {
+                std::thread::park_timeout(deadline.saturating_duration_since(Instant::now()))
+            }
+            None => std::thread::park(),
+        }
+    }
 }
 
 struct ThreadUnpark(std::thread::Thread);
@@ -2148,6 +2172,95 @@ mod test {
                 action_followup.is_none(),
                 "force reset must only fire once per sustained stall"
             );
+        }
+    }
+
+    mod output_wake {
+        use super::*;
+
+        fn tick_against_full_output() -> (
+            mpsc::Receiver<AudioFrame>,
+            std::sync::mpsc::Receiver<(bool, Duration)>,
+        ) {
+            let (full, filled) = std::sync::mpsc::channel();
+            let (completed, result) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let (mut mixer, mut sources, output) = mixer_fixture(MixerMode::Instant);
+                let now = Timestamp::Instant(mixer.timestamps.instant());
+                while mixer.output.try_send(mixer_frame(now)).is_ok() {}
+                for source in &mut sources {
+                    source.try_send(mixer_frame(now)).unwrap();
+                }
+                full.send(output).unwrap();
+                let running = mixer.tick(mixer.timestamps, now).unwrap();
+                let parked = Instant::now();
+                std::thread::park_timeout(Duration::from_secs(5));
+                completed.send((running, parked.elapsed())).unwrap();
+            });
+            let output = filled.recv_timeout(Duration::from_secs(5)).unwrap();
+            std::thread::sleep(Duration::from_millis(50));
+            assert!(result.try_recv().is_err());
+            (output, result)
+        }
+
+        #[test]
+        fn freed_capacity_resumes_a_blocked_mixer_without_losing_its_input_wake() {
+            let (mut output, result) = tick_against_full_output();
+            let deadline = Instant::now() + Duration::from_secs(5);
+            let (running, next_park) = loop {
+                let _ = output.try_next();
+                if let Ok(outcome) = result.recv_timeout(Duration::from_millis(1)) {
+                    break outcome;
+                }
+                assert!(Instant::now() < deadline, "the mixer never resumed");
+            };
+            assert!(running);
+            assert!(next_park < Duration::from_secs(1));
+        }
+
+        #[test]
+        fn a_dropped_receiver_releases_a_blocked_mixer() {
+            let (output, result) = tick_against_full_output();
+            drop(output);
+            let (running, _) = result.recv_timeout(Duration::from_secs(10)).unwrap();
+            assert!(!running);
+        }
+
+        #[test]
+        fn a_frame_blocked_at_stop_outlasts_a_slow_source_teardown() {
+            const PACKETS: usize = 10;
+            let timestamps = Timestamps::now();
+            let start = Timestamp::Instant(timestamps.instant());
+            let (mut input, frames) = mpsc::channel(PACKETS);
+            let mut builder = AudioMixerBuilder::new().with_timestamps(timestamps);
+            builder.add_source(SOURCE_INFO, frames);
+            let samples = mixer_frame(start).samples();
+            for index in 0..PACKETS {
+                let at = start + samples_duration(index * samples, SOURCE_INFO.sample_rate);
+                input.try_send(mixer_frame(at)).unwrap();
+            }
+            let (mut output, mut receiver) = mpsc::channel(0);
+            output.try_send(mixer_frame(start)).unwrap();
+            let (ready, _ready_rx) = oneshot::channel();
+            let stop_flag = Arc::new(AtomicBool::new(false));
+            let flag = stop_flag.clone();
+            let worker = std::thread::spawn(move || builder.run(output, ready, flag));
+
+            std::thread::sleep(Duration::from_millis(200));
+            stop_flag.store(true, Ordering::Relaxed);
+            drop(input);
+            std::thread::sleep(MIXER_STOP_TIMEOUT + Duration::from_millis(200));
+
+            assert_eq!(
+                receiver.try_next().unwrap().unwrap().samples(),
+                samples,
+                "the frame queued before the mixer started"
+            );
+            let mixed: usize = futures::executor::block_on_stream(receiver)
+                .map(|frame| frame.samples())
+                .sum();
+            worker.join().unwrap().unwrap();
+            assert!(mixed >= PACKETS * samples, "mixed {mixed} samples");
         }
     }
 
