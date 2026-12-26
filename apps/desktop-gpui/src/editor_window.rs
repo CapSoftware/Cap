@@ -2773,6 +2773,7 @@ impl EditorWindow {
         crate::theme::bind_window(window, cx);
         cx.on_release(|this: &mut Self, cx| {
             crate::screenshot_card::evict_images(this.camera_pictures_drawn.take(), cx);
+            crate::recordings_overlay::editor_closed(cx);
         })
         .detach();
         cx.observe_window_activation(window, |this, window, cx| {

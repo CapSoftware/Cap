@@ -891,7 +891,7 @@ fn same_capture(a: &Path, b: &Path) -> bool {
 /// the same file, or a card or an overlay card shows that capture (they may
 /// draw its edit or original). Deferred so the windows it checks are not
 /// mid-update.
-fn release_images(drawn: Vec<PathBuf>, cx: &mut App) {
+pub(crate) fn release_images(drawn: Vec<PathBuf>, cx: &mut App) {
     cx.defer(move |cx| {
         let pinned: Vec<PathBuf> = cx
             .windows()

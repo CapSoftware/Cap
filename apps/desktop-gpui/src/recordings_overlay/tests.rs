@@ -222,6 +222,118 @@ fn paths(overlay: &Entity<Overlay>, cx: &mut TestAppContext) -> Vec<PathBuf> {
     })
 }
 
+fn bundle_with_thumbnail(dir: &tempfile::TempDir, name: &str) -> (PathBuf, PathBuf) {
+    let path = bundle(dir, name);
+    let thumbnail = crate::library::bundle_thumbnail_path(&path);
+    std::fs::create_dir_all(thumbnail.parent().unwrap()).unwrap();
+    image::RgbImage::new(8, 8).save(&thumbnail).unwrap();
+    (path, thumbnail)
+}
+
+fn decoded(path: &Path, cx: &mut TestAppContext) -> bool {
+    let source = gpui::Resource::Path(path.into());
+    cx.update(|cx| cx.peek_asset::<gpui::ImgResourceLoader>(&source).is_some())
+}
+
+fn decode(path: &Path, cx: &mut TestAppContext) {
+    let source = gpui::Resource::Path(path.into());
+    cx.update(|cx| {
+        cx.fetch_asset::<gpui::ImgResourceLoader>(&source);
+    });
+    cx.run_until_parked();
+    assert!(decoded(path, cx));
+}
+
+#[gpui::test]
+fn a_closed_or_pushed_out_card_lets_go_of_its_thumbnail(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (first, pushed_out) = bundle_with_thumbnail(&dir, "pushed-out");
+    let (second, closed) = bundle_with_thumbnail(&dir, "closed");
+    let (third, kept) = bundle_with_thumbnail(&dir, "kept");
+    let overlay = cx.new(|_| Overlay::default());
+    overlay.update(cx, |overlay, cx| {
+        for bundle in [first, second, third] {
+            overlay.add(bundle, MediaKind::Recording, cx);
+        }
+    });
+    for path in [&closed, &pushed_out, &kept] {
+        decode(path, cx);
+    }
+
+    overlay.update(cx, |overlay, cx| {
+        let id = overlay.entries[1].id;
+        overlay.remove(id, cx);
+    });
+    cx.run_until_parked();
+    assert!(!decoded(&closed, cx));
+    assert!(decoded(&pushed_out, cx));
+
+    overlay.update(cx, |overlay, cx| overlay.set_card_limit(1, cx));
+    cx.run_until_parked();
+    assert!(!decoded(&pushed_out, cx));
+    assert!(decoded(&kept, cx), "its card is still up");
+}
+
+#[gpui::test]
+fn a_thumbnail_kept_for_an_open_editor_goes_when_the_editor_closes(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (bundle, thumbnail) = bundle_with_thumbnail(&dir, "editing");
+    let overlay = cx.new(|_| Overlay::default());
+    cx.update(|cx| cx.set_global(OverlayGlobal(overlay.clone())));
+    decode(&thumbnail, cx);
+    let key = bundle.canonicalize().unwrap();
+    let held = crate::library::ProjectOpenInEditor::begin(&key).unwrap();
+    let editor = cx.add_window(move |window, cx| {
+        let mut editor = crate::editor_window::EditorWindow::new(key, window, cx);
+        editor.hold_project(held);
+        editor
+    });
+    cx.run_until_parked();
+
+    for _ in 0..2 {
+        overlay.update(cx, |overlay, cx| {
+            overlay.add(bundle.clone(), MediaKind::Recording, cx);
+            let id = overlay.entries[0].id;
+            overlay.remove(id, cx);
+        });
+    }
+    cx.run_until_parked();
+    assert!(decoded(&thumbnail, cx), "the open editor can still draw it");
+    overlay.read_with(cx, |overlay, _| {
+        assert_eq!(overlay.kept_for_editors.len(), 1)
+    });
+
+    editor
+        .update(cx, |_, window, _| window.remove_window())
+        .unwrap();
+    cx.run_until_parked();
+    assert!(!decoded(&thumbnail, cx));
+}
+
+#[gpui::test]
+fn a_card_for_a_deleted_recording_lets_go_of_its_thumbnail(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (deleted, gone) = bundle_with_thumbnail(&dir, "deleted");
+    let (kept, shown) = bundle_with_thumbnail(&dir, "kept");
+    let overlay = cx.new(|_| Overlay::default());
+    overlay.update(cx, |overlay, cx| {
+        overlay.add(deleted.clone(), MediaKind::Recording, cx);
+        overlay.add(kept.clone(), MediaKind::Recording, cx);
+        overlay.set_hidden(Capture::Screenshot, true, cx);
+    });
+    decode(&gone, cx);
+    decode(&shown, cx);
+    std::fs::remove_dir_all(&deleted).unwrap();
+
+    overlay.update(cx, |overlay, cx| {
+        overlay.set_hidden(Capture::Screenshot, false, cx)
+    });
+    cx.run_until_parked();
+    assert_eq!(paths(&overlay, cx), vec![kept]);
+    assert!(!decoded(&gone, cx));
+    assert!(decoded(&shown, cx));
+}
+
 #[gpui::test]
 fn recordings_stack_newest_first_and_never_twice(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
@@ -254,6 +366,45 @@ fn a_thumbnail_written_after_the_card_appears_fills_it_in(cx: &mut TestAppContex
     std::fs::write(&written, b"jpeg").unwrap();
     overlay.update(cx, |overlay, cx| overlay.fill_thumbnails(cx));
     assert_eq!(thumbnail(cx), Some(written));
+}
+
+#[gpui::test]
+fn cards_that_leave_the_stack_release_their_decoded_thumbnails(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let overlay = cx.new(|_| Overlay::default());
+    let [closed, pruned, overflowed, kept] =
+        ["closed", "pruned", "overflowed", "kept"].map(|name| {
+            let (recording, thumbnail) = bundle_with_thumbnail(&dir, name);
+            overlay.update(cx, |overlay, cx| {
+                overlay.add(recording.clone(), MediaKind::Recording, cx)
+            });
+            assert!(!decoded(&thumbnail, cx));
+            decode(&thumbnail, cx);
+            (recording, thumbnail)
+        });
+
+    overlay.update(cx, |overlay, cx| {
+        let id = overlay
+            .entries
+            .iter()
+            .find(|entry| entry.path == closed.0)
+            .unwrap()
+            .id;
+        overlay.remove(id, cx);
+        overlay.set_hidden(Capture::Screenshot, true, cx);
+    });
+    std::fs::remove_dir_all(&pruned.0).unwrap();
+    overlay.update(cx, |overlay, cx| {
+        overlay.set_hidden(Capture::Screenshot, false, cx);
+        overlay.set_card_limit(1, cx);
+    });
+    cx.run_until_parked();
+
+    assert_eq!(paths(&overlay, cx), vec![kept.0]);
+    assert!(!decoded(&closed.1, cx));
+    assert!(!decoded(&pruned.1, cx));
+    assert!(!decoded(&overflowed.1, cx));
+    assert!(decoded(&kept.1, cx));
 }
 
 #[gpui::test]
