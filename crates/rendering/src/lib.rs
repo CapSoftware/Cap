@@ -602,9 +602,10 @@ pub struct PreparedMask {
 }
 
 #[derive(Clone, Copy)]
-enum FrameFetch {
+enum FrameFetch<'a> {
     Playback,
     PlaybackInitial,
+    Scrub(&'a decoder::ScrubCutoff),
     Still,
     Offline(OfflineFetch),
 }
@@ -615,7 +616,7 @@ enum OfflineFetch {
     ExactPreview { initial: bool, end: f64 },
 }
 
-impl FrameFetch {
+impl FrameFetch<'_> {
     async fn frame(
         self,
         decoder: &AsyncVideoDecoderHandle,
@@ -625,6 +626,7 @@ impl FrameFetch {
         match self {
             Self::Playback => Ok(decoder.get_frame(time).await),
             Self::PlaybackInitial | Self::Still => Ok(decoder.get_frame_initial(time).await),
+            Self::Scrub(cutoff) => Ok(decoder.get_frame_scrub(time, cutoff).await),
             Self::Offline(OfflineFetch::Export { initial, end }) => {
                 decoder
                     .get_frame_for_clip(time, initial, end + f64::from(track_offset))
@@ -938,6 +940,26 @@ impl RecordingSegmentDecoders {
         .flatten()
     }
 
+    pub async fn get_frames_scrub(
+        &self,
+        segment_time: f32,
+        needs_camera: bool,
+        needs_display: bool,
+        offsets: ClipOffsets,
+        cutoff: &decoder::ScrubCutoff,
+    ) -> Option<DecodedSegmentFrames> {
+        self.fetch_frames(
+            segment_time,
+            needs_camera,
+            needs_display,
+            offsets,
+            FrameFetch::Scrub(cutoff),
+        )
+        .await
+        .ok()
+        .flatten()
+    }
+
     /// A frame the editor shows once the playhead has settled: read from the
     /// kept source video when the segment has one, otherwise the same as
     /// [`Self::get_frames_initial`].
@@ -1028,7 +1050,7 @@ impl RecordingSegmentDecoders {
         needs_camera: bool,
         needs_display: bool,
         offsets: ClipOffsets,
-        fetch: FrameFetch,
+        fetch: FrameFetch<'_>,
     ) -> Result<Option<DecodedSegmentFrames>, decoder::ExportDecodeError> {
         let (camera_request_time, recording_time) =
             segment_timing::segment_frame_times(segment_time, self.segment_offset, offsets);
@@ -1058,7 +1080,11 @@ impl RecordingSegmentDecoders {
             let camera_frame = camera.transpose()?.flatten();
             let screen = screen?;
 
-            if screen.is_none() && !matches!(fetch, FrameFetch::PlaybackInitial | FrameFetch::Still)
+            if screen.is_none()
+                && !matches!(
+                    fetch,
+                    FrameFetch::PlaybackInitial | FrameFetch::Scrub(_) | FrameFetch::Still
+                )
             {
                 tracing::warn!(segment_time, "screen decoder returned no frame");
             }
