@@ -461,6 +461,7 @@ impl ExportAudioSources {
                     source,
                 })?;
             track.samples.clear();
+            track.head = 0;
             Ok(())
         })?;
         self.check_cancelled()
@@ -580,6 +581,7 @@ struct ExportAudioTrack {
     mic: bool,
     timing_offset_secs: f32,
     samples: Vec<f32>,
+    head: usize,
     source_start: usize,
     available_end: usize,
     eof: Option<usize>,
@@ -612,6 +614,7 @@ impl ExportAudioTrack {
             mic,
             timing_offset_secs,
             samples: Vec::new(),
+            head: 0,
             source_start: 0,
             available_end: 0,
             eof: None,
@@ -715,10 +718,28 @@ impl ExportAudioTrack {
         let retained_start = start.saturating_sub(history).max(self.source_start);
         let discard = retained_start
             .saturating_sub(self.source_start)
-            .min(self.samples.len() / channels)
+            .min((self.samples.len() - self.head) / channels)
             * channels;
-        self.samples.copy_within(discard.., 0);
-        self.samples.truncate(self.samples.len() - discard);
+        self.head += discard;
+        let incoming = end
+            .saturating_sub(self.source.position() as usize)
+            .saturating_mul(channels);
+        // The EQ window plus Studio Sound history can exceed the single-request
+        // limit even with no discarded prefix.
+        let limit = if history == STUDIO_SOUND_HISTORY_SAMPLES + VOICE_TONE_LOOKBEHIND_SAMPLES {
+            MAX_ENHANCED_WINDOW_SAMPLES + history
+        } else {
+            MAX_ENHANCED_WINDOW_SAMPLES
+        } * channels;
+        if self.head > 0
+            && (history == 0
+                || self.head == self.samples.len()
+                || self.samples.len().saturating_add(incoming) > self.samples.capacity().min(limit))
+        {
+            self.samples.copy_within(self.head.., 0);
+            self.samples.truncate(self.samples.len() - self.head);
+            self.head = 0;
+        }
         self.source_start = retained_start;
         while self.eof.is_none() && self.source.position() < end as u64 {
             let wanted = (end as u64 - self.source.position()).min(12_000) as usize;
@@ -753,7 +774,7 @@ impl ExportAudioTrack {
 
     fn view(&self) -> ExportAudioView<'_> {
         ExportAudioView {
-            samples: &self.samples,
+            samples: &self.samples[self.head..],
             channels: self.source.channels(),
             source_start: self.source_start,
             available_end: self.available_end,
@@ -2667,6 +2688,133 @@ mod tests {
     }
 
     #[test]
+    fn history_advances_inside_existing_storage_and_resets_across_gaps() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("source.wav");
+        let cancellation = Arc::new(AtomicBool::new(false));
+        for channels in [1, 2] {
+            write_wav(&path, 96_000, channels);
+            let full = AudioData::from_file(&path).unwrap();
+            let mut track =
+                ExportAudioTrack::open(&path, 0, true, 0.0, &cancellation, &cancellation).unwrap();
+            track.prepare(0, 12_000, 8_000).unwrap();
+            track.prepare(9_000, 12_000, 8_000).unwrap();
+            let stride = usize::from(channels);
+            assert_eq!(track.head, 1_000 * stride);
+            let view = track.view();
+            assert!(view.sample(1_000 * stride - 1).is_none());
+            assert_eq!(
+                view.samples,
+                &full.samples()[1_000 * stride..12_000 * stride]
+            );
+            assert!(matches!(
+                track.prepare(999, 1001, 8000),
+                Err(ExportAudioError::InvalidWindow)
+            ));
+            track.prepare(60_000, 61_000, 8_000).unwrap();
+            assert_eq!(
+                track.view().samples,
+                &full.samples()[52_000 * stride..61_000 * stride]
+            );
+            track.prepare(98_000, 99_000, 0).unwrap();
+            assert!(track.view().samples.is_empty());
+        }
+    }
+
+    fn export_eq() -> VoiceTone {
+        let mut settings = VoiceToneSettings::default();
+        settings.filters[0] = Some(cap_audio::ToneFilter::HighPass { hz: 80. });
+        VoiceTone::new(2, settings)
+    }
+
+    #[test]
+    fn combined_history_advances_without_copying_every_eq_block() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("source.wav");
+        let frames = 48_000 * 6;
+        write_wav(&path, frames, 2);
+        let cancellation = Arc::new(AtomicBool::new(false));
+        let mut track =
+            ExportAudioTrack::open(&path, 0, true, 0.0, &cancellation, &cancellation).unwrap();
+        let full = AudioData::from_file(&path).unwrap();
+        let tone = export_eq();
+        let history = STUDIO_SOUND_HISTORY_SAMPLES + VOICE_TONE_LOOKBEHIND_SAMPLES;
+        let mut deferred = 0;
+        let mut compacted = 0;
+        for start in (0..frames).step_by(800) {
+            let range = tone.source_range(start, 800);
+            let previous = track.source_start;
+            track
+                .prepare(range.start as i128, range.end as i128, history)
+                .unwrap();
+            if track.source_start == previous {
+                continue;
+            }
+            if track.head == 0 {
+                compacted += 1;
+            } else {
+                deferred += 1;
+            }
+            assert_eq!(
+                track.view().samples,
+                &full.samples()[track.source_start * 2..range.end * 2]
+            );
+            assert!(track.samples.len() <= (MAX_ENHANCED_WINDOW_SAMPLES + history) * 2);
+        }
+        assert!(deferred > 0);
+        assert!(compacted > 0);
+    }
+
+    #[test]
+    #[ignore = "timing probe"]
+    fn benchmark_export_audio_history() {
+        use std::{hint::black_box, time::Instant};
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("source.wav");
+        let frames = 48_000 * 30;
+        write_wav(&path, frames, 2);
+        let cancellation = Arc::new(AtomicBool::new(false));
+        let tone = export_eq();
+        for (case, history, eq) in [
+            ("plain", 0, None),
+            ("studio", STUDIO_SOUND_HISTORY_SAMPLES, None),
+            (
+                "combined_direct",
+                STUDIO_SOUND_HISTORY_SAMPLES + VOICE_TONE_LOOKBEHIND_SAMPLES,
+                None,
+            ),
+            (
+                "combined_eq",
+                STUDIO_SOUND_HISTORY_SAMPLES + VOICE_TONE_LOOKBEHIND_SAMPLES,
+                Some(&tone),
+            ),
+        ] {
+            for chunk in [800, 1600] {
+                for run in 0..11 {
+                    let mut track =
+                        ExportAudioTrack::open(&path, 0, true, 0.0, &cancellation, &cancellation)
+                            .unwrap();
+                    let start = Instant::now();
+                    let mut hash = 0_u32;
+                    for first in (0..frames).step_by(chunk) {
+                        let range =
+                            eq.map_or(first..first + chunk, |tone| tone.source_range(first, chunk));
+                        track
+                            .prepare(range.start as i128, range.end as i128, history)
+                            .unwrap();
+                        let view = black_box(track.view());
+                        hash = hash.rotate_left(3) ^ view.sample(first * 2).unwrap().to_bits();
+                    }
+                    let ms = start.elapsed().as_secs_f64() * 1000.0;
+                    if run >= 2 {
+                        println!("audio_{case},{chunk},{ms:.6},{hash}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn source_history_reuses_decoded_samples_and_stays_bounded() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("source.wav");
@@ -2703,8 +2851,8 @@ mod tests {
                 .unwrap();
             let end = track.source.position() as usize;
             assert_eq!(
-                track.samples,
-                full.samples()[track.source_start * 2..end * 2]
+                track.view().samples,
+                &full.samples()[track.source_start * 2..end * 2]
             );
             assert!(
                 track.samples.len()
