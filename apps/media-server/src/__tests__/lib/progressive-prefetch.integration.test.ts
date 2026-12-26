@@ -148,6 +148,8 @@ beforeAll(() => {
 				return new Promise<Response>(() => {});
 			if (request.method === "PUT") {
 				objects.set(url.pathname, new Uint8Array(await request.arrayBuffer()));
+				if (url.pathname === "/cancel-running/manifest.json")
+					objects.set("/cancel-running/cancel", new Uint8Array([1]));
 				return new Response(null, {
 					headers: { ETag: '"stored"' },
 				});
@@ -404,6 +406,51 @@ describe("progressive prefetch", () => {
 			signal: AbortSignal.timeout(4_000),
 		});
 		expect(taken.outcome).toBe("failed");
+	});
+});
+
+describe("cancelled prefetch", () => {
+	function run(name: string) {
+		return runProgressivePrefetch(
+			{
+				videoId: name,
+				userId: "user",
+				inputExtension: ".webm",
+				partUrls: partUrls(name),
+				outputPresignedUrl: `${server.url}${name}/output.mp4`,
+				manifestPresignedUrl: `${server.url}${name}/manifest.json`,
+				cancelPresignedUrl: `${server.url}${name}/cancel`,
+			},
+			AbortSignal.timeout(4_000),
+			{ pollIntervalMs: 1, cancelCheckIntervalMs: 1 },
+		);
+	}
+
+	test("writes nothing when it was cancelled before it started", async () => {
+		startUpload("cancel-early");
+		objects.set("/cancel-early/cancel", new Uint8Array([1]));
+		expect(await run("cancel-early")).toMatchObject({
+			outcome: "failed",
+			reason: "cancelled",
+		});
+		expect(manifest("/cancel-early/manifest.json")).toBeNull();
+		expect(objects.has("/cancel-early/output.mp4")).toBe(false);
+	});
+
+	test("stops a running prefetch and leaves a final manifest", async () => {
+		startUpload("cancel-running");
+		const upload = uploads.get("cancel-running") as Upload;
+		upload.visible = 1;
+		upload.missesBeforeNext = Number.POSITIVE_INFINITY;
+		expect(await run("cancel-running")).toMatchObject({
+			outcome: "failed",
+			reason: "cancelled",
+		});
+		expect(manifest("/cancel-running/manifest.json")).toEqual({
+			state: "failed",
+			reason: "cancelled",
+		});
+		expect(objects.has("/cancel-running/output.mp4")).toBe(false);
 	});
 });
 
