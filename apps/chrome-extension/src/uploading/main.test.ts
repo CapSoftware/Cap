@@ -1028,3 +1028,104 @@ it.each([true, false])(
 		);
 	},
 );
+
+it("preserves a live verification link while local recovery is ambiguous", async () => {
+	polledStatus = {
+		...failed,
+		message: uncertain.message,
+		shareUrl: uncertain.shareUrl,
+	};
+	entries = [uncertain, { ...entry, sessionId: "session-other" }];
+	await mountPage();
+	expect(document.getElementById("upload-detail")?.textContent).toContain(
+		uncertain.message,
+	);
+	expect(document.getElementById("upload-detail")?.textContent).toContain(
+		"Settings",
+	);
+	expect(document.getElementById("share-link")?.getAttribute("href")).toBe(
+		uncertain.shareUrl,
+	);
+	expect(document.getElementById("share-link")?.hidden).toBe(false);
+	expect(document.getElementById("error-actions")?.hidden).toBe(true);
+});
+
+it.each(["before", "after"])(
+	"keeps a terminal retry failure over the stale live error when storage changes %s the response",
+	async (order) => {
+		await mountPage();
+		let respond: ((response: unknown) => void) | undefined;
+		sendMessage.mockImplementation(
+			(request: { type: string }, callback: (response: unknown) => void) => {
+				if (request.type === "retry-upload") respond = callback;
+				else callback({ ok: true, status: polledStatus });
+			},
+		);
+		document.getElementById("retry-upload")?.click();
+		if (order === "before") await recoveryChanged([]);
+		expect(respond).toBeDefined();
+		respond?.({
+			ok: false,
+			error: "The recorded data is no longer available.",
+		});
+		await vi.advanceTimersByTimeAsync(0);
+		expect(document.getElementById("error-actions")?.hidden).toBe(true);
+		if (order === "after") await recoveryChanged([]);
+		broadcast(failed);
+		await vi.advanceTimersByTimeAsync(0);
+		expect(document.getElementById("upload-detail")?.textContent).toBe(
+			"The recorded data is no longer available.",
+		);
+		expect(document.getElementById("error-actions")?.hidden).toBe(true);
+		broadcast({
+			phase: "uploading",
+			videoId: videoA,
+			startedAt: 1,
+			updatedAt: 2,
+			durationMs: 1,
+		});
+		expect(document.getElementById("upload-title")?.textContent).toBe(
+			"Uploading your Cap",
+		);
+	},
+);
+
+it.each(["delete", "completed"])(
+	"does not rebind a live recovery to another saved session after %s",
+	async (change) => {
+		polledStatus = {
+			...failed,
+			message: uncertain.message,
+			shareUrl: uncertain.shareUrl,
+		};
+		entries = [uncertain];
+		await mountPage();
+		expect(document.getElementById("error-actions")?.hidden).toBe(false);
+		const replacement = {
+			...entry,
+			sessionId: "session-other",
+			shareUrl: "https://cap.test/s/other",
+		};
+		if (change === "completed") {
+			entries = [uncertain, replacement];
+			completedSpools = [uncertain.sessionId];
+			storageListener(
+				{ "cap-extension-completed-spools": { newValue: completedSpools } },
+				"local",
+			);
+			await vi.advanceTimersByTimeAsync(0);
+		} else await recoveryChanged([replacement]);
+		broadcast(polledStatus);
+		await vi.advanceTimersByTimeAsync(0);
+		expect(document.getElementById("error-actions")?.hidden).toBe(true);
+		expect(document.getElementById("share-link")?.getAttribute("href")).toBe(
+			uncertain.shareUrl,
+		);
+		document.getElementById("retry-upload")?.click();
+		expect(
+			sendMessage.mock.calls.filter(
+				([request]) => request.type === "retry-upload",
+			),
+		).toHaveLength(0);
+	},
+);
