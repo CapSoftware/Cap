@@ -222,6 +222,30 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "release benchmark"]
+    fn bench_bulk_marker_placement() {
+        let timeline = timeline(
+            (0..4000)
+                .map(|index| {
+                    let start = f64::from((index * 1777) % 4000);
+                    clip(0, start, start + 0.875)
+                })
+                .collect(),
+        );
+        let markers: Vec<_> = (0..8000).map(|i| marker(0, f64::from(i) * 0.5)).collect();
+        let mut runs = [std::time::Duration::ZERO; 7];
+        for run in &mut runs {
+            let start = std::time::Instant::now();
+            let placed = timeline.place_markers(std::hint::black_box(&markers));
+            *run = start.elapsed();
+            assert_eq!(placed.len(), markers.len());
+            assert!(placed.windows(2).all(|pair| pair[0].time < pair[1].time));
+        }
+        runs.sort_unstable();
+        eprintln!("marker placement median {:?}", runs[3]);
+    }
+
+    #[test]
     fn an_unedited_recording_places_markers_at_their_source_time() {
         let timeline = timeline(vec![clip(0, 0.0, 10.0)]);
         assert_eq!(timeline.output_time_for_source(0, 3.25), Some(3.25));
