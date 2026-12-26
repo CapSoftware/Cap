@@ -11,6 +11,8 @@ const repoRoot = path.resolve(
 );
 export const gpuiDirectory = path.join(repoRoot, "apps", "desktop-gpui");
 export const gpuiToolchain = process.env.CAP_GPUI_RUST_TOOLCHAIN || "1.95.0";
+const macosBundleDeps = "target/macos-bundle-deps";
+const ffmpegFramework = "Spacedrive.framework";
 
 const platformConfigNames = {
 	darwin: "tauri.macos.conf.json",
@@ -51,6 +53,9 @@ export function gpuiPlatformConfig(platform) {
 	if (platform === "darwin") {
 		return {
 			bundle: {
+				macOS: {
+					frameworks: [`${macosBundleDeps}/${ffmpegFramework}`],
+				},
 				resources: {
 					"../../target/native-deps/onnxruntime/lib/libonnxruntime.dylib":
 						"onnxruntime/lib/libonnxruntime.dylib",
@@ -117,6 +122,35 @@ function run(command, args, options = {}) {
 			`${command} ${args.join(" ")} failed with ${result.signal ?? result.status}`,
 		);
 	}
+}
+
+export async function verifyLinuxBundleConfig(file) {
+	const contents = await fs.readFile(file, "utf8").catch((error) => {
+		if (error.code !== "ENOENT") throw error;
+		throw new Error(
+			"Missing apps/desktop-gpui/tauri.linux.conf.json. Run `RUST_TARGET_TRIPLE=<target> bun run cap-setup` first.",
+		);
+	});
+	const { linux } = JSON.parse(contents).bundle;
+	for (const format of ["deb", "rpm", "appimage"]) {
+		if (
+			Object.hasOwn(linux[format]?.files ?? {}, "/usr/lib/cap/libheif.so.1")
+		) {
+			throw new Error(
+				"Outdated tauri.linux.conf.json still bundles libheif. Run `RUST_TARGET_TRIPLE=<target> bun run cap-setup` to regenerate it.",
+			);
+		}
+	}
+}
+
+export async function stageMacosFramework(source, destination) {
+	const framework = path.join(destination, ffmpegFramework);
+	await fs.rm(framework, { recursive: true, force: true });
+	await fs.cp(path.join(source, ffmpegFramework), framework, {
+		recursive: true,
+		verbatimSymlinks: true,
+		filter: (file) => path.basename(file) !== "Headers",
+	});
 }
 
 const sha256 = (contents) =>
@@ -215,15 +249,17 @@ export async function bundleGpui(target, args, { env = process.env } = {}) {
 	const staged = await stageMainBinary(target);
 	console.log(`Staged ${staged}`);
 	if (noBundle) return;
+	if (platform === "darwin") {
+		await stageMacosFramework(
+			path.join(repoRoot, "target/native-deps"),
+			path.join(gpuiDirectory, macosBundleDeps),
+		);
+	}
 	await writePlatformConfig(platform);
 	if (platform === "linux") {
-		await fs
-			.access(path.join(gpuiDirectory, platformConfigNames.linux))
-			.catch(() => {
-				throw new Error(
-					"Missing apps/desktop-gpui/tauri.linux.conf.json; run `RUST_TARGET_TRIPLE=<target> bun run cap-setup` first",
-				);
-			});
+		await verifyLinuxBundleConfig(
+			path.join(gpuiDirectory, platformConfigNames.linux),
+		);
 	}
 
 	if (platform === "darwin") {
