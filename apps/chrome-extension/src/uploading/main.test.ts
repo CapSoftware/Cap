@@ -1129,3 +1129,120 @@ it.each(["delete", "completed"])(
 		).toHaveLength(0);
 	},
 );
+
+it("shows Settings for a second match without rebinding the original live recovery", async () => {
+	polledStatus = {
+		...failed,
+		message: uncertain.message,
+		shareUrl: uncertain.shareUrl,
+	};
+	entries = [uncertain];
+	await mountPage();
+	const other = { ...entry, sessionId: "other" };
+	expect(document.getElementById("error-actions")?.hidden).toBe(false);
+	await recoveryChanged([uncertain, other]);
+	expect(document.getElementById("upload-detail")?.textContent).toContain(
+		"Settings",
+	);
+	expect(document.getElementById("error-actions")?.hidden).toBe(true);
+	expect(document.getElementById("share-link")?.getAttribute("href")).toBe(
+		uncertain.shareUrl,
+	);
+	await recoveryChanged([other]);
+	expect(document.getElementById("error-actions")?.hidden).toBe(true);
+	await recoveryChanged([uncertain]);
+	expect(document.getElementById("error-actions")?.hidden).toBe(false);
+	document.getElementById("retry-upload")?.click();
+	await vi.advanceTimersByTimeAsync(0);
+	expect(sendMessage).toHaveBeenCalledWith(
+		{
+			target: "service-worker",
+			type: "retry-upload",
+			videoId: videoA,
+			sessionId: uncertain.sessionId,
+		},
+		expect.any(Function),
+	);
+});
+
+it.each(["stall", "failure"])(
+	"renders a genuinely changed live error immediately despite a storage %s",
+	async (condition) => {
+		polledStatus = {
+			...failed,
+			recoverable: false,
+			shareUrl: uncertain.shareUrl,
+		};
+		await mountPage();
+		if (condition === "stall") deferFailedLookup = true;
+		else storageReadFailures = 1;
+		const changed = {
+			...failed,
+			message: "The recorder saved its local copy",
+			shareUrl: "https://cap.test/s/new",
+		};
+		broadcast(changed);
+		expect(document.getElementById("upload-detail")?.textContent).toBe(
+			changed.message,
+		);
+		expect(document.getElementById("share-link")?.getAttribute("href")).toBe(
+			changed.shareUrl,
+		);
+		expect(document.getElementById("error-actions")?.hidden).toBe(true);
+		await vi.advanceTimersByTimeAsync(0);
+		if (condition === "stall") {
+			const firstLookup = pendingFailedLookup;
+			expect(firstLookup).toBeDefined();
+			const newer = { ...changed, message: "New error", shareUrl: undefined };
+			broadcast(newer);
+			expect(document.getElementById("upload-detail")?.textContent).toBe(
+				newer.message,
+			);
+			expect(
+				document.getElementById("share-link")?.getAttribute("href"),
+			).toBeNull();
+			pendingFailedLookup?.({ "cap-extension-failed-recordings": [] });
+			await vi.advanceTimersByTimeAsync(0);
+			firstLookup?.({ "cap-extension-failed-recordings": [entry] });
+			await vi.advanceTimersByTimeAsync(0);
+			expect(document.getElementById("upload-detail")?.textContent).toBe(
+				newer.message,
+			);
+			expect(document.getElementById("error-actions")?.hidden).toBe(true);
+		} else {
+			await vi.advanceTimersByTimeAsync(2000);
+			expect(document.getElementById("upload-detail")?.textContent).toBe(
+				changed.message,
+			);
+			expect(document.getElementById("error-actions")?.hidden).toBe(false);
+		}
+	},
+);
+
+it("retains the terminal retry result over duplicate live errors while storage is unresolved", async () => {
+	await mountPage();
+	deferFailedLookup = true;
+	sendMessage.mockImplementation(
+		(request: { type: string }, callback: (response: unknown) => void) => {
+			if (request.type === "retry-upload")
+				callback({
+					ok: false,
+					error: "The recorded data is no longer available.",
+				});
+			else callback({ ok: true, status: polledStatus });
+		},
+	);
+	document.getElementById("retry-upload")?.click();
+	await vi.advanceTimersByTimeAsync(0);
+	broadcast({ ...failed });
+	expect(document.getElementById("upload-detail")?.textContent).toBe(
+		"The recorded data is no longer available.",
+	);
+	expect(document.getElementById("error-actions")?.hidden).toBe(true);
+	pendingFailedLookup?.({ "cap-extension-failed-recordings": [entry] });
+	await vi.advanceTimersByTimeAsync(0);
+	expect(document.getElementById("upload-detail")?.textContent).toBe(
+		"The recorded data is no longer available.",
+	);
+	expect(document.getElementById("error-actions")?.hidden).toBe(true);
+});
