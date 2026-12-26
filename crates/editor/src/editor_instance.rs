@@ -1376,7 +1376,10 @@ impl EditorInstance {
             crate::MusicTracks::default()
         };
 
-        let (mut handle, prev, epoch) = {
+        if fps == 0 {
+            return Err(PlaybackStartError::InvalidFps);
+        }
+        let (mut handle, epoch) = {
             let mut state = self.state.lock().await;
 
             if let Some(frame_number) = start_frame_number {
@@ -1398,6 +1401,9 @@ impl EditorInstance {
             let resource = adoption
                 .is_none()
                 .then(|| cap_utils::operation_diagnostics::resource_id(&self.project_path));
+            if let Some(previous) = state.playback_task.take() {
+                previous.stop();
+            }
             let playback_handle = playback
                 .start_inner(
                     fps,
@@ -1414,9 +1420,9 @@ impl EditorInstance {
                 tracing::warn!(%e, "failed to send playback_active=true");
             }
 
-            let prev = state.playback_task.replace(playback_handle.clone());
+            state.playback_task = Some(playback_handle.clone());
 
-            (playback_handle, prev, epoch)
+            (playback_handle, epoch)
         };
 
         let owned_handle = handle.clone();
@@ -1458,9 +1464,6 @@ impl EditorInstance {
             }
         });
 
-        if let Some(prev) = prev {
-            prev.stop();
-        }
         Ok(owned_handle)
     }
 
@@ -2412,19 +2415,19 @@ fn spawn_audio_prewarm(
                 crate::segments::recording_track_ranges(&project_rx.borrow_and_update(), &repairs);
             if previous != next {
                 cancel.store(true, Ordering::Release);
-                let Some(segments) = media.upgrade() else {
-                    break;
-                };
-                for ((segment, old), new) in segments.iter().zip(&previous).zip(&next) {
-                    if old.mic != new.mic {
-                        segment.audio.retain_cached_ranges(&new.mic);
-                    }
-                    if old.system_audio != new.system_audio {
-                        segment.system_audio.retain_cached_ranges(&new.system_audio);
-                    }
-                }
                 previous = next;
             }
+            // A watch update can coalesce A -> B -> A while playback decodes B.
+            let Some(segments) = media.upgrade() else {
+                break;
+            };
+            for (segment, ranges) in segments.iter().zip(&previous) {
+                segment.audio.retain_cached_ranges(&ranges.mic);
+                segment
+                    .system_audio
+                    .retain_cached_ranges(&ranges.system_audio);
+            }
+            drop(segments);
             if project_rx.changed().await.is_err() {
                 break;
             }
@@ -2550,7 +2553,9 @@ fn audio_loader_with_completed(
             .map(|(start, end)| *start..*end)
             .collect::<Vec<_>>();
         match cap_audio::reuse_decoded_audio_for_ranges(audio, &ranges) {
-            Ok(Some(audio)) => return AudioLoader::deferred_with_decoded(path, label, audio),
+            Ok(Some(audio)) => {
+                return AudioLoader::deferred_with_decoded(path, label, audio, ranges);
+            }
             Ok(None) => {}
             Err(error) => {
                 tracing::debug!(%error, "Completed preparing audio could not be reused");

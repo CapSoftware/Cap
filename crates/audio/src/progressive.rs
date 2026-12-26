@@ -730,11 +730,17 @@ impl ProgressiveAudio {
         }
     }
 
-    pub fn deferred_with_decoded(path: PathBuf, label: String, audio: Arc<DecodedAudio>) -> Self {
+    pub fn deferred_with_decoded(
+        path: PathBuf,
+        label: String,
+        audio: Arc<DecodedAudio>,
+        ranges: Vec<Range<usize>>,
+    ) -> Self {
         let loader = Self::deferred(path, label);
         if let Some(source) = &loader.source
             && let Ok(mut cached) = source.cached_decode.lock()
         {
+            cached.ranges = ranges;
             cached.audio = Some(audio);
         }
         loader
@@ -1549,6 +1555,22 @@ mod tests {
                 .unwrap();
             assert!(Arc::ptr_eq(&decoded, &replay));
         }
+    }
+
+    #[tokio::test]
+    async fn matching_trim_preserves_completed_audio_until_the_range_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("completed.wav");
+        wave(&path, AudioData::SAMPLE_RATE, 1);
+        let end = AudioData::SAMPLE_RATE as usize;
+        let ranges = std::iter::once(0..end).collect::<Vec<_>>();
+        let audio = decode_audio_windows(&path, &ranges, None).unwrap().unwrap();
+        let cached = Arc::downgrade(&audio);
+        let loader = ProgressiveAudio::deferred_with_decoded(path, "mic".into(), audio, ranges);
+        loader.retain_cached_ranges(&[(0, end)]);
+        assert!(cached.upgrade().is_some());
+        loader.retain_cached_ranges(&[(0, end / 2)]);
+        assert!(cached.upgrade().is_none());
     }
 
     #[tokio::test]

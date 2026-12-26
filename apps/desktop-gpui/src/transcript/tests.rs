@@ -485,6 +485,55 @@ fn cut_points_snap_to_the_quietest_moment_in_the_gap() {
     assert!((point - 1.5).abs() <= HOP_SECONDS, "{point}");
 }
 
+#[tokio::test]
+async fn transcript_energy_keeps_no_pcm_after_a_playback_trim() {
+    use cap_audio::ProgressiveAudio;
+    use std::sync::{Arc, atomic::AtomicBool};
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("transcript.wav");
+    let mut writer = hound::WavWriter::create(
+        &path,
+        hound::WavSpec {
+            channels: 2,
+            sample_rate: 48_000,
+            bits_per_sample: 16,
+            sample_format: hound::SampleFormat::Int,
+        },
+    )
+    .unwrap();
+    for frame in 0..96_000 {
+        let value = if (47_760..48_240).contains(&frame) {
+            16_384i16
+        } else {
+            0
+        };
+        writer.write_sample(value).unwrap();
+        writer.write_sample(value).unwrap();
+    }
+    writer.finalize().unwrap();
+    let loader = ProgressiveAudio::deferred(path, "mic".into());
+    let range = 0..96_000;
+    let playback = loader
+        .decode_ranges(std::slice::from_ref(&range), None)
+        .unwrap()
+        .unwrap();
+    let cached = Arc::downgrade(&playback);
+    drop(playback);
+    let energy = super::energy::stream_clip_envelope(
+        [(&loader, 0.25), (&ProgressiveAudio::none(), 0.0)],
+        2.0,
+        &Arc::new(AtomicBool::new(false)),
+    )
+    .unwrap();
+    assert!(!loader.is_started());
+    assert!(cached.upgrade().is_some());
+    loader.retain_cached_ranges(&[(0, 24_000)]);
+    assert!(cached.upgrade().is_none());
+    assert_eq!(energy.len(), 400);
+    assert_eq!(&energy[148..152], &[0.0, 0.25, 0.25, 0.0]);
+}
+
 #[test]
 fn the_envelope_honours_track_offsets_and_split_slices() {
     let mut samples = vec![0.0f32; 96_000];

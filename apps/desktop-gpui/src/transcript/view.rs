@@ -2765,46 +2765,42 @@ impl EditorWindow {
         self.transcript.energy_loading = true;
         let loaded_with = offsets.clone();
         cx.spawn(async move |this, cx| {
-            let task = cx.update(|cx| {
-                gpui_tokio::Tokio::spawn(cx, async move {
-                    let mut tracks = Vec::with_capacity(instance.segment_medias.len());
-                    for media in instance.segment_medias.iter() {
-                        tracks.push((
-                            media.audio.get().await.ok().flatten(),
-                            media.system_audio.get().await.ok().flatten(),
-                        ));
-                    }
-                    tracks
-                })
-            });
-            let tracks = task.await.unwrap_or_default();
             let started = Instant::now();
-            let envelope = cx
+            let cancel = instance.background_cancel();
+            let worker_cancel = Arc::clone(&cancel);
+            let result = cx
                 .background_executor()
                 .spawn(async move {
-                    let clips = tracks
+                    let clips = instance
+                        .segment_medias
                         .iter()
-                        .zip(&offsets)
+                        .zip(offsets)
                         .zip(&durations)
-                        .map(|(((mic, system), (mic_offset, system_offset)), duration)| {
-                            let tracks: Vec<super::energy::EnvelopeTrack> = [
-                                mic.as_ref().map(|audio| (audio, *mic_offset)),
-                                system.as_ref().map(|audio| (audio, *system_offset)),
-                            ]
-                            .into_iter()
-                            .flatten()
-                            .map(|(audio, offset_seconds)| super::energy::EnvelopeTrack {
-                                slices: audio.sample_slices().collect(),
-                                channels: audio.channels(),
-                                offset_seconds,
-                            })
-                            .collect();
-                            super::energy::clip_envelope(&tracks, *duration)
+                        .map(|((media, (mic, system)), duration)| {
+                            super::energy::stream_clip_envelope(
+                                [(&media.audio, mic), (&media.system_audio, system)],
+                                *duration,
+                                &worker_cancel,
+                            )
                         })
-                        .collect();
-                    super::energy::EnergyEnvelope::new(clips, &durations)
+                        .collect::<Result<Vec<_>, _>>()?;
+                    Ok::<_, cap_audio::AudioStreamError>(super::energy::EnergyEnvelope::new(
+                        clips, &durations,
+                    ))
                 })
                 .await;
+            if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+                return;
+            }
+            let envelope = match result {
+                Ok(envelope) => envelope,
+                Err(error) => {
+                    tracing::warn!(%error, "transcript loudness analysis failed");
+                    this.update(cx, |this, _| this.transcript.energy_loading = false)
+                        .ok();
+                    return;
+                }
+            };
             tracing::info!(
                 elapsed_ms = started.elapsed().as_secs_f64() * 1000.0,
                 silences = envelope.silences().len(),
