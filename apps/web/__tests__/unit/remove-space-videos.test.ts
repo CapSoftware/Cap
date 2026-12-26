@@ -60,15 +60,21 @@ describe("removing videos from a space", () => {
 		});
 	});
 
-	it("returns the database failure as error", async () => {
+	it("keeps database failures out of the message the user sees", async () => {
+		const logged = vi.spyOn(console, "error").mockImplementation(() => {});
 		mocks.query.mockImplementation(async (query: string) => {
 			if (query.startsWith("select")) return { rows: [[videoId]] };
 			throw new Error("connection lost");
 		});
 
-		await expect(
-			removeVideosFromSpace(spaceId, [videoId]),
-		).resolves.toMatchObject({ success: false, error: "connection lost" });
+		const result = await removeVideosFromSpace(spaceId, [videoId]);
+
+		expect(result).toEqual({
+			success: false,
+			error: "Failed to remove videos from space",
+		});
+		expect(logged).toHaveBeenCalled();
+		logged.mockRestore();
 	});
 
 	it("still removes the videos and reports the count", async () => {
