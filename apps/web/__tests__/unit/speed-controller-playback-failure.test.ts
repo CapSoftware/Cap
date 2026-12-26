@@ -82,7 +82,7 @@ beforeEach(() => {
 		const element = nativeCreateElement(tag, options);
 		if (element instanceof HTMLVideoElement) {
 			Object.defineProperties(element, {
-				duration: { value: 3 },
+				duration: { value: 3, configurable: true },
 				videoWidth: { value: 320 },
 				videoHeight: { value: 180 },
 			});
@@ -196,6 +196,59 @@ it("reports the missing type before creating a recorder", async () => {
 	});
 	expect(Recorder.instances).toHaveLength(0);
 });
+
+it("reports no chunks from the previous export when the next speed has no recorder type", async () => {
+	vi.mocked(HTMLMediaElement.prototype.play).mockResolvedValue();
+	await startProcessing();
+	endPlayback();
+	await vi.waitFor(() =>
+		expect(container.textContent).toContain("Download 1.5x Video"),
+	);
+
+	const failure = nextFailure();
+	vi.spyOn(Recorder, "isTypeSupported").mockReturnValue(false);
+	Array.from(container.querySelectorAll("button"))
+		.find((button) => button.textContent?.startsWith("2x "))
+		?.click();
+	await vi.waitFor(() =>
+		expect(container.textContent).toContain("Speed Up Video (2x)"),
+	);
+	processVideo();
+	processingVideo.dispatchEvent(new Event("canplay"));
+	expect(await failure).toMatchObject({ stage: "no_type", chunkCount: 0 });
+	expect(Recorder.instances).toHaveLength(1);
+});
+
+it.each([
+	[10, 10, 0],
+	[10, 15, 50],
+	[10, 20, 100],
+	[0, 15, 75],
+	[20, 20, 0],
+	[21, 21, 0],
+	[10, 9, 0],
+	[10, 21, 100],
+])(
+	"reports recorder progress from %i to 20 at %i as %i percent",
+	async (start, current, percent) => {
+		const failure = nextFailure();
+		vi.mocked(HTMLMediaElement.prototype.play).mockResolvedValue();
+		await selectAndProcess();
+		Object.defineProperty(processingVideo, "duration", { value: 20 });
+		processingVideo.currentTime = start;
+		processingVideo.dispatchEvent(new Event("canplay"));
+		await started.promise;
+		processingVideo.currentTime = current;
+		Recorder.instances[0]?.onerror?.(new Event("error"));
+		expect(await failure).toMatchObject({
+			stage: "record",
+			progressPercent: percent,
+		});
+		await vi.waitFor(() =>
+			expect(container.textContent).toContain("couldn't record the video"),
+		);
+	},
+);
 
 it("counts only nonempty chunks at the time of a recorder error", async () => {
 	const failure = nextFailure();

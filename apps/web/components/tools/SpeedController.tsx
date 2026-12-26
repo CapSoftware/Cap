@@ -369,6 +369,9 @@ export const SpeedController = () => {
 				try {
 					const duration = await resolveMediaDuration(video, { signal });
 					if (settled) return;
+					const start = video.currentTime;
+					const span = duration - start;
+					recordedChunksRef.current = [];
 					const hasAudio = await needsAudioTrack(inputFile);
 					const audioContext = hasAudio ? await audioReady : null;
 					if (settled) return;
@@ -387,6 +390,15 @@ export const SpeedController = () => {
 						hasAudio,
 					);
 
+					const progressPercent = () => {
+						if (!Number.isFinite(span) || span <= 0) return 0;
+						const elapsed = video.currentTime - start;
+						return Math.min(
+							100,
+							Math.max(0, Math.floor((elapsed / span) * 100)),
+						);
+					};
+
 					const recordingDetails = (stage: RecordingStage, event?: Event) => ({
 						stage,
 						recorderErrorName: event ? recorderErrorName(event) : undefined,
@@ -395,10 +407,7 @@ export const SpeedController = () => {
 						hasAudio,
 						videoWidth: canvas.width,
 						videoHeight: canvas.height,
-						progressPercent: Math.min(
-							100,
-							Math.floor((video.currentTime / duration) * 100),
-						),
+						progressPercent: progressPercent(),
 					});
 					if (!selectedMimeType)
 						throw new RecordingFailure(recordingDetails("no_type"));
@@ -435,7 +444,6 @@ export const SpeedController = () => {
 						videoBitsPerSecond: 5000000,
 					});
 					mediaRecorderRef.current = recorder;
-					recordedChunksRef.current = [];
 
 					let animationFrameId: number | undefined;
 					let endDelayTimeout: ReturnType<typeof setTimeout> | undefined;
