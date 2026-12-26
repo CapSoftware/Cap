@@ -554,6 +554,10 @@ impl CameraLayer {
         self.last_recording_time.filter(|_| !self.hidden)
     }
 
+    pub(crate) fn source_picture_for_blur(&self) -> Option<&DecodedFrameStorageIdentity> {
+        self.last_frame_storage.as_ref().filter(|_| !self.hidden)
+    }
+
     pub fn source_texture_for_blur(&self) -> Option<&wgpu::Texture> {
         if self.hidden || self.last_recording_time.is_none() {
             return None;

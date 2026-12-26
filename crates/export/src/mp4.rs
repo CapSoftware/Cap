@@ -834,6 +834,7 @@ impl Mp4ExportSettings {
             on_progress,
             (base.sample_windows.is_none() && base.reserved_encoder_path.is_none())
                 .then(|| base.project_path.clone()),
+            true,
         )
         .then(move |v| async move {
             let result = v.map_err(|error| match &error {
@@ -1912,6 +1913,7 @@ async fn export_render_to_channel(
     startup_breakdown_ms: Option<Arc<Mutex<Option<cap_rendering::Nv12RenderStartupBreakdownMs>>>>,
     mut on_progress: impl FnMut(u32) -> bool + Send,
     screenshot_project_path: Option<PathBuf>,
+    camera_masks_ahead: bool,
 ) -> Result<(), cap_rendering::RenderingError> {
     let (tx_image_data, mut video_rx) = tokio::sync::mpsc::channel::<(Nv12RenderedFrame, u32)>(8);
 
@@ -1931,6 +1933,7 @@ async fn export_render_to_channel(
             frame_windows,
             stop_after_frames_sent,
             startup_breakdown_ms,
+            camera_masks_ahead,
         ));
 
         let forward_future = async {
