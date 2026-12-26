@@ -5,7 +5,10 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { getVideosByFolderId } from "@/lib/folder";
 import { readDistinctVideoIds } from "../fixtures/distinct-video-ids";
 
-const mocks = vi.hoisted(() => ({ query: vi.fn() }));
+const mocks = vi.hoisted(() => ({
+	query: vi.fn(),
+	resolveImageUrl: vi.fn((key: string) => `https://example.com/${key}`),
+}));
 
 vi.mock("server-only", () => ({}));
 vi.mock("@cap/web-backend", async () => {
@@ -23,7 +26,8 @@ vi.mock("@cap/web-backend", async () => {
 	}) {}
 	class ImageUploads extends Effect.Service<ImageUploads>()("ImageUploads", {
 		succeed: {
-			resolveImageUrl: (key: string) => Effect.succeed(key),
+			resolveImageUrl: (key: string) =>
+				Effect.sync(() => mocks.resolveImageUrl(key)),
 		},
 	}) {}
 	return { Database, ImageUploads, resolveEffectiveVideoRules };
@@ -31,6 +35,85 @@ vi.mock("@cap/web-backend", async () => {
 
 beforeEach(() => {
 	mocks.query.mockResolvedValue({ rows: [] });
+});
+
+function videoRow(
+	id: string,
+	duration: number | null,
+	sharedOrganizations: {
+		id: string;
+		name: string;
+		iconUrl: string | null;
+	}[] = [],
+) {
+	return [
+		id,
+		"owner-1",
+		"Product walkthrough",
+		"2026-10-23 12:00:00",
+		true,
+		null,
+		{ type: "webMP4" },
+		false,
+		duration,
+		null,
+		"org-1",
+		0,
+		0,
+		sharedOrganizations,
+		"Owner",
+		"2026-10-23 12:00:00",
+		false,
+		false,
+	];
+}
+
+it("resolves each icon once across videos and sharing lists per folder load", async () => {
+	const ids = ["video-1", "video-2"];
+	const org = { id: "org-1", name: "Team", iconUrl: "org.png" };
+	mocks.query.mockImplementation(async (query: string) => {
+		if (query.includes("`folder_videos_page`"))
+			return { rows: ids.map((id) => videoRow(id, 10, [org])) };
+		if (query.includes("from `space_videos`"))
+			return {
+				rows: ids.map((id) => [
+					id,
+					"space-1",
+					"Space",
+					org.id,
+					"space.png",
+					null,
+					0,
+				]),
+			};
+		if (query.includes("from `shared_videos`"))
+			return {
+				rows: ids.map((id) => [id, org.id, org.name, org.id, org.iconUrl]),
+			};
+		return { rows: [] };
+	});
+
+	const load = getVideosByFolderId(Folder.FolderId.make("folder-1"), {
+		variant: "user",
+	}).pipe(Effect.provide([Database.Default, ImageUploads.Default]));
+
+	const videos = await Effect.runPromise(load);
+	expect(mocks.resolveImageUrl).toHaveBeenCalledTimes(2);
+	expect(videos).toMatchObject(
+		ids.map((id) => ({
+			id,
+			sharedSpaces: [
+				{ id: "space-1", iconUrl: "https://example.com/space.png" },
+				{ id: org.id, iconUrl: "https://example.com/org.png" },
+			],
+			sharedOrganizations: [
+				{ id: org.id, iconUrl: "https://example.com/org.png" },
+			],
+		})),
+	);
+
+	await Effect.runPromise(load);
+	expect(mocks.resolveImageUrl).toHaveBeenCalledTimes(4);
 });
 
 describe.each([
@@ -45,28 +128,7 @@ describe.each([
 		"preserves a stored duration of %s",
 		async (duration) => {
 			mocks.query.mockResolvedValueOnce({
-				rows: [
-					[
-						"video-1",
-						"owner-1",
-						"Product walkthrough",
-						"2026-10-23 12:00:00",
-						true,
-						null,
-						{ type: "webMP4" },
-						false,
-						duration,
-						null,
-						"org-1",
-						0,
-						0,
-						[],
-						"Owner",
-						"2026-10-23 12:00:00",
-						false,
-						false,
-					],
-				],
+				rows: [videoRow("video-1", duration)],
 			});
 			const videos = await getVideosByFolderId(
 				Folder.FolderId.make("folder-1"),
