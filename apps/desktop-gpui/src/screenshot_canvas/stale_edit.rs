@@ -292,6 +292,19 @@ pub(crate) fn pending_inverse(bundle: &Path) -> bool {
     matches!(pending_canvas(bundle), Some(CanvasSource::Inverse(_)))
 }
 
+// Before direct serialization, projects with aspectRatioExact went through
+// serde_json::Value. Inverse marks depend on its field order and number formatting.
+fn legacy_inverse_json(config: &ProjectConfiguration) -> Option<String> {
+    let ratio = config
+        .aspect_ratio
+        .as_ref()
+        .filter(|ratio| !ratio.is_legacy())?;
+    let mut value = serde_json::to_value(config).ok()?;
+    value["aspectRatio"] = serde_json::to_value(ratio.legacy()).ok()?;
+    value["aspectRatioExact"] = serde_json::to_value(ratio).ok()?;
+    serde_json::to_string_pretty(&value).ok()
+}
+
 pub(crate) fn inverse_project_matches(
     bundle: &Path,
     loaded: &std::io::Result<ProjectConfiguration>,
@@ -299,15 +312,15 @@ pub(crate) fn inverse_project_matches(
     let Some(required @ CanvasSource::Inverse(_)) = pending_canvas(bundle) else {
         return true;
     };
-    let Some(json) = loaded
-        .as_ref()
-        .ok()
-        .and_then(|config| config.to_file_json().ok())
-    else {
+    let (Ok(config), Some(edit)) = (loaded, saved_canvas(bundle)) else {
         return false;
     };
-    let digest = super::output::digest(json.as_bytes());
-    if saved_canvas(bundle).and_then(|edit| inverse_source(&edit, &digest)) != Some(required) {
+    let matches_mark = |json: String| {
+        inverse_source(&edit, &super::output::digest(json.as_bytes())) == Some(required)
+    };
+    if !config.to_file_json().is_ok_and(matches_mark)
+        && !legacy_inverse_json(config).is_some_and(matches_mark)
+    {
         return false;
     }
     let verified = Here::Replaced {
@@ -1187,6 +1200,35 @@ pub fn init(cx: &mut App) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn inverse_mark_survives_the_project_json_format_change() {
+        let dir = tempfile::tempdir().unwrap();
+        let bundle = dir.path();
+        let mut old = serde_json::to_value(ProjectConfiguration::default()).unwrap();
+        old["aspectRatio"] = "classic".into();
+        old["aspectRatioExact"] = "threeByTwo".into();
+        let bytes = serde_json::to_vec_pretty(&old).unwrap();
+        std::fs::write(bundle.join("project-config.json"), &bytes).unwrap();
+        let digest = super::super::output::digest(&bytes);
+        let Some(CanvasSource::Inverse(key)) = inverse_source(&CanvasEdit::default(), &digest)
+        else {
+            panic!("expected an inverse key");
+        };
+        write_mark(&bundle.join(SUPERSEDED), &[UNSAVED_INVERSE, &key].concat()).unwrap();
+
+        let loaded = ProjectConfiguration::load(bundle);
+        let mut changed = loaded.as_ref().unwrap().clone();
+        changed.background.padding += 1.0;
+        assert!(!inverse_project_matches(bundle, &Ok(changed)));
+        assert!(inverse_project_matches(bundle, &loaded));
+
+        write_project(bundle, &loaded.unwrap()).unwrap();
+        assert_eq!(mark_on_disk(bundle), here(bundle));
+        let reloaded = ProjectConfiguration::load(bundle);
+        assert!(inverse_project_matches(bundle, &reloaded));
+        assert!(editor_source_matches(bundle, None, false));
+    }
 
     fn bundle_with(dir: &Path, redaction: Option<cap_project::RedactStyle>, mark_it: bool) {
         let mut config = crate::screenshot_output::capture_config();
