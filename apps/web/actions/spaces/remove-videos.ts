@@ -78,7 +78,7 @@ export async function removeVideosFromSpace(
 	} catch (error) {
 		return {
 			success: false,
-			message:
+			error:
 				error instanceof Error
 					? error.message
 					: "Failed to remove videos from space",
