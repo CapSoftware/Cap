@@ -167,6 +167,66 @@ fn classify_backdrop(rgba: &[u8]) -> Backdrop {
     }
 }
 
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn blend_row_over_opaque_avx2(target: &mut [u8], source: &[u8]) {
+    use std::arch::x86_64::*;
+
+    const ALPHA_BITS: i32 = 0x8888_8888_u32 as i32;
+    let zero = _mm256_setzero_si256();
+    let v255_8 = _mm256_set1_epi8(-1);
+    let v255_16 = _mm256_set1_epi16(255);
+    let v128_16 = _mm256_set1_epi16(128);
+    let alpha_mask = _mm256_set1_epi32(0xFF00_0000_u32 as i32);
+
+    let mut targets = target.chunks_exact_mut(32);
+    let mut sources = source.chunks_exact(32);
+    for (dst_chunk, src_chunk) in targets.by_ref().zip(sources.by_ref()) {
+        unsafe {
+            let src = _mm256_loadu_si256(src_chunk.as_ptr().cast());
+            let eq_ff = _mm256_movemask_epi8(_mm256_cmpeq_epi8(src, v255_8)) & ALPHA_BITS;
+            if eq_ff == ALPHA_BITS {
+                _mm256_storeu_si256(dst_chunk.as_mut_ptr().cast(), src);
+                continue;
+            }
+            let eq_zero = _mm256_movemask_epi8(_mm256_cmpeq_epi8(src, zero)) & ALPHA_BITS;
+            if eq_zero == ALPHA_BITS {
+                continue;
+            }
+
+            let dst = _mm256_loadu_si256(dst_chunk.as_ptr().cast());
+
+            let blend = |s, d| {
+                let alpha = _mm256_shufflehi_epi16::<0xFF>(_mm256_shufflelo_epi16::<0xFF>(s));
+                let inverse = _mm256_sub_epi16(v255_16, alpha);
+                let sum =
+                    _mm256_add_epi16(_mm256_mullo_epi16(s, alpha), _mm256_mullo_epi16(d, inverse));
+                // The weighted sum is at most 255². Adding 128 and folding the high byte
+                // gives exact rounded division by 255 without overflowing a u16 lane.
+                let biased = _mm256_add_epi16(sum, v128_16);
+                _mm256_srli_epi16(_mm256_add_epi16(biased, _mm256_srli_epi16(biased, 8)), 8)
+            };
+            let lo = blend(
+                _mm256_unpacklo_epi8(src, zero),
+                _mm256_unpacklo_epi8(dst, zero),
+            );
+            let hi = blend(
+                _mm256_unpackhi_epi8(src, zero),
+                _mm256_unpackhi_epi8(dst, zero),
+            );
+            let packed = _mm256_or_si256(_mm256_packus_epi16(lo, hi), alpha_mask);
+            _mm256_storeu_si256(dst_chunk.as_mut_ptr().cast(), packed);
+        }
+    }
+    for (dst, src) in targets
+        .into_remainder()
+        .chunks_exact_mut(4)
+        .zip(sources.remainder().chunks_exact(4))
+    {
+        blend_pixel_over_opaque(dst, src.try_into().unwrap());
+    }
+}
+
 #[inline(never)]
 fn blend_row_over(target: &mut [u8], source: &[u8]) {
     match classify_backdrop(target) {
@@ -180,9 +240,11 @@ fn blend_row_over(target: &mut [u8], source: &[u8]) {
             }
         }
         Backdrop::Opaque => {
-            // Blocks of four pixels: a fully opaque block is a straight copy,
-            // anything else takes the branchless integer blend so the common
-            // run of opaque pixels never pays for per-pixel branching.
+            #[cfg(target_arch = "x86_64")]
+            if source.len() >= 32 && is_x86_feature_detected!("avx2") {
+                unsafe { blend_row_over_opaque_avx2(target, source) };
+                return;
+            }
             const ALPHA_MASK: u128 = 0xff000000ff000000ff000000ff000000;
             let mut targets = target.chunks_exact_mut(16);
             let mut sources = source.chunks_exact(16);
@@ -2196,5 +2258,23 @@ mod tests {
                 "case {case}"
             );
         }
+    }
+
+    #[test]
+    fn blend_row_over_opaque_is_bit_identical_for_all_256_levels() {
+        let mut src = Vec::with_capacity(256 * 256 * 4);
+        let mut actual = Vec::with_capacity(256 * 256 * 4);
+        for a in 0..=255u8 {
+            for v in 0..=255u8 {
+                src.extend_from_slice(&[v, 255 - v, v.wrapping_mul(13), a]);
+                actual.extend_from_slice(&[255 - v, v.wrapping_mul(7), v, 255]);
+            }
+        }
+        let mut expected = actual.clone();
+        blend_row_over(&mut actual, &src);
+        for (dst, s) in expected.chunks_exact_mut(4).zip(src.chunks_exact(4)) {
+            blend_pixel_over_opaque(dst, s.try_into().unwrap());
+        }
+        assert_eq!(actual, expected);
     }
 }
