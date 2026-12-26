@@ -6367,9 +6367,21 @@ fn format_bytes(value: Option<&str>) -> Option<String> {
 /// `formatTimestamp`: `Intl.DateTimeFormat(dateStyle: "medium", timeStyle:
 /// "short")`, e.g. "Aug 17, 2026, 10:30 PM".
 fn format_timestamp(value: &str) -> Option<String> {
+    format_timestamp_in(value, &chrono::Local)
+}
+
+fn format_timestamp_in<Tz>(value: &str, timezone: &Tz) -> Option<String>
+where
+    Tz: chrono::TimeZone,
+    Tz::Offset: std::fmt::Display,
+{
     chrono::DateTime::parse_from_rfc3339(value)
         .ok()
-        .map(|date| date.format("%b %-d, %Y, %-I:%M %p").to_string())
+        .map(|date| {
+            date.with_timezone(timezone)
+                .format("%b %-d, %Y, %-I:%M %p")
+                .to_string()
+        })
 }
 
 // ---------------------------------------------------------------------------
@@ -9911,6 +9923,21 @@ mod tests {
         assert_eq!(format_bytes(Some("2048")).as_deref(), Some("2.0 KB"));
         assert_eq!(format_bytes(Some("1073741824")).as_deref(), Some("1.0 GB"));
         assert_eq!(format_bytes(Some("16106127360")).as_deref(), Some("15 GB"));
+    }
+
+    #[test]
+    fn gdrive_timestamps_render_in_the_local_zone() {
+        let west = chrono::FixedOffset::west_opt(5 * 3600).unwrap();
+        let east = chrono::FixedOffset::east_opt(5 * 3600 + 1800).unwrap();
+        assert_eq!(
+            format_timestamp_in("2026-12-26T14:30:00.000Z", &west).as_deref(),
+            Some("Dec 26, 2026, 9:30 AM")
+        );
+        assert_eq!(
+            format_timestamp_in("2026-12-26T20:00:00.000Z", &east).as_deref(),
+            Some("Dec 27, 2026, 1:30 AM")
+        );
+        assert_eq!(format_timestamp_in("soon", &west), None);
     }
 
     #[test]
