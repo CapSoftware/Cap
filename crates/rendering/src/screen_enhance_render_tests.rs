@@ -491,3 +491,287 @@ async fn bench_enhancement_frame_time() {
         }
     }
 }
+
+#[tokio::test]
+#[ignore]
+async fn bench_enhancement_upscale_cache() {
+    let output = XY::new(3840, 2160);
+    let cursor = CursorEvents::default();
+
+    let make_project = |enhancement: ScreenEnhancement| {
+        let mut p = (*project(enhancement)).clone();
+        p.timeline = Some(
+            serde_json::from_value(serde_json::json!({
+                "segments": [],
+                "zoomSegments": []
+            }))
+            .expect("timeline"),
+        );
+        Arc::new(p)
+    };
+
+    let screen_720 = XY::new(1280, 720);
+    let fixture_720 = fixture(screen_720).await;
+    let pixels_a = edge_pattern(screen_720.x, screen_720.y);
+    let pixels_b: Vec<u8> = pixels_a.iter().map(|&b| b.wrapping_add(1)).collect();
+    let frame_a = DecodedFrame::new(pixels_a, screen_720.x, screen_720.y);
+    let frame_b = DecodedFrame::new(pixels_b, screen_720.x, screen_720.y);
+
+    let screen_1080 = XY::new(1920, 1080);
+    let fixture_1080 = fixture(screen_1080).await;
+    let pixels_1080 = edge_pattern(screen_1080.x, screen_1080.y);
+    let frame_1080 = DecodedFrame::new(pixels_1080, screen_1080.x, screen_1080.y);
+
+    struct BenchCase<'a> {
+        name: &'a str,
+        fix: &'a Fixture,
+        screen: XY<u32>,
+        fa: &'a DecodedFrame,
+        fb: &'a DecodedFrame,
+        enhancement: ScreenEnhancement,
+        flip_every: u32,
+    }
+
+    let cases = [
+        BenchCase {
+            name: "off_3x_100pct",
+            fix: &fixture_720,
+            screen: screen_720,
+            fa: &frame_a,
+            fb: &frame_b,
+            enhancement: ScreenEnhancement::default(),
+            flip_every: 0,
+        },
+        BenchCase {
+            name: "on_3x_100pct",
+            fix: &fixture_720,
+            screen: screen_720,
+            fa: &frame_a,
+            fb: &frame_b,
+            enhancement: ScreenEnhancement::on(),
+            flip_every: 0,
+        },
+        BenchCase {
+            name: "on_3x_50pct",
+            fix: &fixture_720,
+            screen: screen_720,
+            fa: &frame_a,
+            fb: &frame_b,
+            enhancement: ScreenEnhancement::on(),
+            flip_every: 2,
+        },
+        BenchCase {
+            name: "on_3x_0pct",
+            fix: &fixture_720,
+            screen: screen_720,
+            fa: &frame_a,
+            fb: &frame_b,
+            enhancement: ScreenEnhancement::on(),
+            flip_every: 1,
+        },
+        BenchCase {
+            name: "on_2x_100pct",
+            fix: &fixture_1080,
+            screen: screen_1080,
+            fa: &frame_1080,
+            fb: &frame_1080,
+            enhancement: ScreenEnhancement::on(),
+            flip_every: 0,
+        },
+    ];
+
+    println!("adapter: {}", fixture_720.constants.adapter_name);
+    for BenchCase {
+        name,
+        fix,
+        screen,
+        fa,
+        fb,
+        enhancement,
+        flip_every,
+    } in cases
+    {
+        let proj = make_project(enhancement);
+        let zoom = ZoomTransformTimeline::from_project(&proj, &cursor, 10.0, screen);
+        let mut run_ms = Vec::new();
+        for run in 0..5 {
+            let mut layers = RendererLayers::new(&fix.constants.device, &fix.constants.queue);
+            let mut renderer = FrameRenderer::new(&fix.constants);
+            #[cfg(target_os = "macos")]
+            renderer.enable_nv12_surface_output();
+            let warmup = 10u32;
+            let count = 60u32;
+            let mut started = Instant::now();
+            for i in 0..(warmup + count) {
+                if i == warmup {
+                    let _ = renderer.flush_pipeline_nv12().await;
+                    started = Instant::now();
+                }
+                let frame_num = 180 + i;
+                let df = if flip_every == 0 || (i / flip_every).is_multiple_of(2) {
+                    fa.clone()
+                } else {
+                    fb.clone()
+                };
+                let frames = DecodedSegmentFrames {
+                    screen_size: screen,
+                    screen_frame: Some(df),
+                    camera_frame: None,
+                    segment_time: frame_num as f32 / 60.0,
+                    recording_time: frame_num as f32 / 60.0,
+                    segment_has_camera: false,
+                    display_placeholder: false,
+                };
+                let uniforms = ProjectUniforms::new(
+                    &fix.constants,
+                    &proj,
+                    frame_num,
+                    60,
+                    output,
+                    &cursor,
+                    &frames,
+                    10.0,
+                    &zoom,
+                )
+                .with_quality(RenderQuality::Export);
+                if run == 0 && i == warmup {
+                    let mag = crate::screen_enhance::magnification(&uniforms.display);
+                    println!(
+                        "  [{name}] mag={mag:.3} upscales={} debands={}",
+                        uniforms.screen_enhance.upscales(),
+                        uniforms.screen_enhance.debands()
+                    );
+                }
+                let _ = renderer
+                    .render_nv12(frames, uniforms, &cursor, true, &mut layers)
+                    .await
+                    .expect("render_nv12");
+            }
+            let _ = renderer.flush_pipeline_nv12().await;
+            let elapsed_ms = started.elapsed().as_secs_f64() * 1000.0 / f64::from(count);
+            run_ms.push(elapsed_ms);
+        }
+        run_ms.sort_by(f64::total_cmp);
+        println!(
+            "{name}: median {:.3} ms/frame (min {:.3}, max {:.3}, runs {:?})",
+            run_ms[run_ms.len() / 2],
+            run_ms[0],
+            run_ms[run_ms.len() - 1],
+            run_ms.iter().map(|v| format!("{v:.3}")).collect::<Vec<_>>()
+        );
+    }
+
+    let device = &fixture_720.constants.device;
+    let queue = &fixture_720.constants.queue;
+    let src_tex = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("bench src"),
+        size: wgpu::Extent3d {
+            width: 1280,
+            height: 720,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8Unorm,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+    let src_view = src_tex.create_view(&Default::default());
+    let u3x = CompositeVideoFrameUniforms {
+        output_size: [3840.0, 2160.0],
+        frame_size: [1280.0, 720.0],
+        crop_bounds: [0.0, 0.0, 1280.0, 720.0],
+        target_bounds: [0.0, 0.0, 3840.0, 2160.0],
+        target_size: [3840.0, 2160.0],
+        ..Default::default()
+    };
+    let ef = ScreenEnhanceFrame::resolve(0.5, 0.0, 0.0, 3.0);
+    let mut iso_ms = Vec::new();
+    for _run in 0..5 {
+        let mut enhancer = crate::screen_enhance::ScreenEnhancer::new(device);
+        let warmup = 8u32;
+        let count = 40u32;
+        let mut started = Instant::now();
+        for i in 0..(warmup + count) {
+            if i == warmup {
+                let _ = device.poll(wgpu::PollType::Wait);
+                started = Instant::now();
+            }
+            let mut enc = device.create_command_encoder(&Default::default());
+            let _ = enhancer.encode(
+                device,
+                &mut enc,
+                crate::screen_enhance::EnhanceInput {
+                    view: &src_view,
+                    size: [1280, 720],
+                    frame_id: 1,
+                },
+                &u3x,
+                &ef,
+            );
+            queue.submit([enc.finish()]);
+            let _ = device.poll(wgpu::PollType::Wait);
+        }
+        iso_ms.push(started.elapsed().as_secs_f64() * 1000.0 / f64::from(count));
+    }
+    iso_ms.sort_by(f64::total_cmp);
+    println!(
+        "isolated_encode_3x_repeat: median {:.3} ms/frame (min {:.3}, max {:.3})",
+        iso_ms[iso_ms.len() / 2],
+        iso_ms[0],
+        iso_ms[iso_ms.len() - 1],
+    );
+}
+
+#[tokio::test]
+async fn cached_upscale_matches_fresh_render() {
+    let screen = XY::new(160, 120);
+    let fixture = fixture(screen).await;
+    let pixels = edge_pattern(screen.x, screen.y);
+    let shared = DecodedFrame::new(pixels.clone(), screen.x, screen.y);
+    let cursor = CursorEvents::default();
+    let on = project(ScreenEnhancement::on());
+    let zoom = ZoomTransformTimeline::from_project(&on, &cursor, 10.0, screen);
+    let mut layers = RendererLayers::new(&fixture.constants.device, &fixture.constants.queue);
+    let mut renderer = FrameRenderer::new(&fixture.constants);
+
+    for scale in [2.0_f32, 3.0_f32] {
+        let resolution = XY::new(
+            (screen.x as f32 * scale) as u32,
+            (screen.y as f32 * scale) as u32,
+        );
+        let expected = rgba(&render(&fixture, &on, &pixels, scale, RenderQuality::Export).await);
+        for index in 0..3u32 {
+            let frame_num = 60 + index;
+            let frames = DecodedSegmentFrames {
+                screen_size: screen,
+                screen_frame: Some(shared.clone()),
+                camera_frame: None,
+                segment_time: frame_num as f32 / 60.0,
+                recording_time: frame_num as f32 / 60.0,
+                segment_has_camera: false,
+                display_placeholder: false,
+            };
+            let uniforms = ProjectUniforms::new(
+                &fixture.constants,
+                &on,
+                frame_num,
+                60,
+                resolution,
+                &cursor,
+                &frames,
+                10.0,
+                &zoom,
+            )
+            .with_quality(RenderQuality::Export);
+            let actual = rgba(
+                &renderer
+                    .render_immediate(frames, uniforms, &cursor, true, &mut layers)
+                    .await
+                    .expect("frame"),
+            );
+            assert_eq!(actual, expected, "scale={scale} frame={index}");
+        }
+    }
+}
