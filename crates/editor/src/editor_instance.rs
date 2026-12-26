@@ -743,6 +743,7 @@ impl EditorInstance {
                     force_ffmpeg_for_editor,
                     true,
                     completed_audio.as_deref(),
+                    None,
                 )
                 .await
             }
@@ -2297,7 +2298,7 @@ pub async fn create_segments(
     meta: &StudioRecordingMeta,
     force_ffmpeg: bool,
 ) -> Result<Vec<SegmentMedia>, String> {
-    create_segments_with_audio(recording_meta, meta, force_ffmpeg, true, None).await
+    create_segments_with_audio(recording_meta, meta, force_ffmpeg, true, None, None).await
 }
 
 pub async fn create_segments_without_audio(
@@ -2305,7 +2306,51 @@ pub async fn create_segments_without_audio(
     meta: &StudioRecordingMeta,
     force_ffmpeg: bool,
 ) -> Result<Vec<SegmentMedia>, String> {
-    create_segments_with_audio(recording_meta, meta, force_ffmpeg, false, None).await
+    create_segments_with_audio(recording_meta, meta, force_ffmpeg, false, None, None).await
+}
+
+pub async fn create_export_segments(
+    recording_meta: &RecordingMeta,
+    meta: &StudioRecordingMeta,
+    project: &ProjectConfiguration,
+    force_ffmpeg: bool,
+    load_audio: bool,
+) -> Result<Vec<SegmentMedia>, String> {
+    create_segments_with_audio(
+        recording_meta,
+        meta,
+        force_ffmpeg,
+        load_audio,
+        None,
+        Some(project),
+    )
+    .await
+}
+
+fn export_needs_cursor(project: &ProjectConfiguration) -> bool {
+    project.can_show_cursor()
+        || project
+            .timeline
+            .as_ref()
+            .is_some_and(|timeline| !timeline.zoom_segments.is_empty())
+}
+
+fn cursor_clips(project: &ProjectConfiguration, count: usize) -> Option<Vec<bool>> {
+    let timeline = project.timeline.as_ref()?;
+    if count < 2 || timeline.segments.is_empty() {
+        return None;
+    }
+    let mut used = vec![false; count];
+    for segment in &timeline.segments {
+        *used.get_mut(segment.recording_clip as usize)? = true;
+    }
+    Some(used)
+}
+
+fn load_hover_changes(display: &Path) -> Arc<HoverChanges> {
+    Arc::new(HoverChanges::new(
+        crate::hover_analysis::cached_changes(display).unwrap_or_default(),
+    ))
 }
 
 async fn create_segments_with_audio(
@@ -2314,7 +2359,10 @@ async fn create_segments_with_audio(
     force_ffmpeg: bool,
     load_audio: bool,
     completed_audio: Option<&[CompletedAudioSegment]>,
+    export: Option<&ProjectConfiguration>,
 ) -> Result<Vec<SegmentMedia>, String> {
+    let load_cursor = export.is_none_or(export_needs_cursor);
+    let load_camera = export.is_none_or(ProjectConfiguration::requires_camera);
     let legacy_log =
         std::fs::read_to_string(recording_meta.project_path.join("recording-logs.log")).ok();
     let legacy_log = legacy_log.as_deref();
@@ -2339,6 +2387,7 @@ async fn create_segments_with_audio(
             let cursor = Arc::new(
                 s.cursor
                     .as_ref()
+                    .filter(|_| load_cursor)
                     .map(|cursor_path| {
                         let full_path = recording_meta.path(cursor_path);
                         match CursorEvents::load_from_file(&full_path) {
@@ -2361,7 +2410,11 @@ async fn create_segments_with_audio(
                 meta,
                 SegmentVideoPaths {
                     display: recording_meta.path(&s.display.path),
-                    camera: s.camera.as_ref().map(|c| recording_meta.path(&c.path)),
+                    camera: s
+                        .camera
+                        .as_ref()
+                        .filter(|_| load_camera)
+                        .map(|c| recording_meta.path(&c.path)),
                 },
                 0,
                 force_ffmpeg,
@@ -2369,10 +2422,11 @@ async fn create_segments_with_audio(
             .await
             .map_err(|e| format!("SingleSegment / {e}"))?;
 
-            let hover_changes = Arc::new(HoverChanges::new(
-                crate::hover_analysis::cached_changes(&recording_meta.path(&s.display.path))
-                    .unwrap_or_default(),
-            ));
+            let hover_changes = if load_cursor {
+                load_hover_changes(&recording_meta.path(&s.display.path))
+            } else {
+                Arc::default()
+            };
 
             Ok(vec![SegmentMedia {
                 audio,
@@ -2387,6 +2441,8 @@ async fn create_segments_with_audio(
             }])
         }
         cap_project::StudioRecordingMeta::MultipleSegments { inner, .. } => {
+            let clips = export.and_then(|project| cursor_clips(project, inner.segments.len()));
+            let clips = clips.as_deref();
             // Segments initialize concurrently: decoder setup dominates and is
             // independent per segment, while audio decodes lazily in the
             // background via AudioLoader.
@@ -2420,14 +2476,16 @@ async fn create_segments_with_audio(
                     })
                     .unwrap_or_else(AudioLoader::none);
 
-                let cursor = Arc::new(s.cursor_events(recording_meta));
-
                 let decoders = RecordingSegmentDecoders::new(
                     recording_meta,
                     meta,
                     SegmentVideoPaths {
                         display: recording_meta.path(&s.display.path),
-                        camera: s.camera.as_ref().map(|c| recording_meta.path(&c.path)),
+                        camera: s
+                            .camera
+                            .as_ref()
+                            .filter(|_| load_camera)
+                            .map(|c| recording_meta.path(&c.path)),
                     },
                     i,
                     force_ffmpeg,
@@ -2435,11 +2493,16 @@ async fn create_segments_with_audio(
                 .await
                 .map_err(|e| format!("MultipleSegments {i} / {e}"))?;
 
+                let (cursor, hover_changes) = if load_cursor && clips.is_none_or(|used| used[i]) {
+                    (
+                        Arc::new(s.cursor_events(recording_meta)),
+                        load_hover_changes(&recording_meta.path(&s.display.path)),
+                    )
+                } else {
+                    (Arc::default(), Arc::default())
+                };
+
                 let keyboard = Arc::new(s.keyboard_events(recording_meta));
-                let hover_changes = Arc::new(HoverChanges::new(
-                    crate::hover_analysis::cached_changes(&recording_meta.path(&s.display.path))
-                        .unwrap_or_default(),
-                ));
 
                 Ok::<SegmentMedia, String>(SegmentMedia {
                     audio,
@@ -2539,6 +2602,105 @@ mod tests {
         assert_ne!(cursor_timeline_settings(&cursor), on_pointer);
     }
     use cap_project::{AudioGapSummary, CursorClickEvent, CursorConfiguration, CursorMoveEvent};
+
+    #[tokio::test]
+    async fn export_skips_hidden_inputs_but_keeps_styles_and_camera_timing() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        std::fs::copy(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../video-decode/tests/fixtures/h264-no-reordering.mp4"),
+            root.join("source.mp4"),
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("cursor.json"),
+            serde_json::json!({
+                "moves": [{
+                    "time_ms": 50, "x": 0.45, "y": 0.25,
+                    "active_modifiers": [], "cursor_id": "arrow"
+                }],
+                "clicks": []
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let take = serde_json::json!({
+            "display": { "path": "source.mp4", "fps": 30, "start_time": 0.0 },
+            "camera": { "path": "source.mp4", "fps": 30, "start_time": 0.25 },
+            "cursor": "cursor.json"
+        });
+        let mut recording: RecordingMeta = serde_json::from_value(serde_json::json!({
+            "pretty_name": "Inputs", "segments": [take, take]
+        }))
+        .unwrap();
+        recording.project_path = root.to_path_buf();
+        let studio = recording.studio_meta().unwrap();
+        let mut project: ProjectConfiguration = serde_json::from_value(serde_json::json!({
+            "timeline": {
+                "segments": [
+                    { "recordingSegment": 1, "start": 0.0, "end": 0.1, "timescale": 1.0 }
+                ],
+                "zoomSegments": [],
+                "styleSegments": [{
+                    "start": 0.0, "end": 0.1, "enabled": false,
+                    "overrides": { "camera": cap_project::Camera::default(), "cursor": CursorConfiguration::default() }
+                }]
+            }
+        })).unwrap();
+        project.camera.hide = true;
+        project.cursor.hide = true;
+        let hidden = create_export_segments(&recording, studio, &project, true, false)
+            .await
+            .unwrap();
+        assert_eq!(hidden.len(), 2);
+        for segment in &hidden {
+            assert!(!segment.decoders.has_camera());
+            assert!(segment.cursor.moves.is_empty());
+            assert_eq!(segment.keyboard_offset_secs, 0.25);
+        }
+
+        project.timeline.as_mut().unwrap().style_segments[0].enabled = true;
+        let styled = create_export_segments(&recording, studio, &project, true, false)
+            .await
+            .unwrap();
+        assert!(styled[0].cursor.moves.is_empty());
+        assert!(styled[1].decoders.has_camera());
+        assert_eq!(styled[1].cursor.moves.len(), 1);
+
+        let editing = create_segments_without_audio(&recording, studio, true)
+            .await
+            .unwrap();
+        assert!(editing[0].decoders.has_camera());
+        assert_eq!(editing[0].cursor.moves.len(), 1);
+    }
+
+    #[test]
+    fn hidden_cursor_still_drives_zoom_and_uncertain_timelines_keep_all_takes() {
+        let mut project = ProjectConfiguration::default();
+        project.cursor.hide = true;
+        assert!(!export_needs_cursor(&project));
+        assert_eq!(cursor_clips(&project, 2), None);
+        project.timeline = Some(
+            serde_json::from_value(serde_json::json!({
+                "segments": [],
+                "zoomSegments": [{ "start": 0.0, "end": 1.0, "amount": 2.0, "mode": "auto" }]
+            }))
+            .unwrap(),
+        );
+        assert!(export_needs_cursor(&project));
+        assert_eq!(cursor_clips(&project, 2), None);
+        project
+            .timeline
+            .as_mut()
+            .unwrap()
+            .segments
+            .push(TimelineSegment {
+                recording_clip: 2,
+                ..Default::default()
+            });
+        assert_eq!(cursor_clips(&project, 2), None);
+    }
 
     fn scrub_request(frame: u32) -> PreviewRequest {
         Some((frame, 60, XY::new(960, 540)))
