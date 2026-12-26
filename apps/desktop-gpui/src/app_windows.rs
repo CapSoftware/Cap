@@ -820,7 +820,7 @@ pub(crate) fn export_in_flight(cx: &App) -> bool {
     })
 }
 
-pub(crate) fn flush_pending_editor_saves(cx: &mut App) -> Result<(), String> {
+pub(crate) fn prepare_editors_for_exit(cx: &mut App) -> Result<(), String> {
     if !cx.has_global::<AppWindows>() {
         return Ok(());
     }
@@ -852,6 +852,9 @@ pub(crate) fn flush_pending_editor_saves(cx: &mut App) -> Result<(), String> {
                 return Err(crate::i18n::tr::screenshot_canvas::save::failed().to_string());
             }
         }
+    }
+    if export_in_flight(cx) {
+        return Err(tr::editor::window::busy::export().into());
     }
     Ok(())
 }
@@ -12380,6 +12383,46 @@ mod tests {
         // running recording.
         assert_eq!(after_stop_release(true, true), AfterStopRelease::Leave);
         assert_eq!(after_stop_release(false, true), AfterStopRelease::Leave);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[gpui::test]
+    fn quitting_keeps_an_exporting_editor_open(cx: &mut gpui::TestAppContext) {
+        use crate::editor_export::{ExportPhase, ExportUi};
+
+        let project = tempfile::tempdir().unwrap();
+        let project_path = project.path().to_path_buf();
+        let (editor, cx) = cx
+            .add_window_view(move |window, cx| EditorWindow::new(project_path.clone(), window, cx));
+        let handle = editor.update_in(cx, |_, window, _| {
+            window.window_handle().downcast::<EditorWindow>().unwrap()
+        });
+        cx.cx.update(|cx| {
+            cx.set_global(test_app_windows(vec![(project.path().into(), handle)]));
+        });
+        for phase in [
+            ExportPhase::ChoosingFile,
+            ExportPhase::Starting,
+            ExportPhase::Rendering,
+            ExportPhase::Copying,
+            ExportPhase::Uploading,
+        ] {
+            editor.update(cx, |editor, _| {
+                let mut export = ExportUi::load();
+                export.phase = phase;
+                editor.export = Some(export);
+            });
+            assert!(
+                cx.cx.update(prepare_editors_for_exit).is_err(),
+                "quit must be refused during {phase:?}"
+            );
+        }
+        for phase in [ExportPhase::Idle, ExportPhase::Done, ExportPhase::Failed] {
+            editor.update(cx, |editor, _| {
+                editor.export.as_mut().unwrap().phase = phase;
+            });
+            assert!(cx.cx.update(prepare_editors_for_exit).is_ok(), "{phase:?}");
+        }
     }
 
     #[cfg(target_os = "linux")]

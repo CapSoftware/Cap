@@ -501,13 +501,48 @@ pub(crate) fn relaunch_executable(
     exe: &std::path::Path,
     cx: &mut gpui::App,
 ) -> std::io::Result<()> {
-    static REQUESTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
     let mut command = relaunch_command(exe, std::process::id());
-    spawn_relaunch(&mut command, &REQUESTED, || {
-        crate::menus::quit(crate::menus::QuitSource::Relaunch, cx)
-    })
-    .map(drop)
+    if cx
+        .default_global::<PendingRelaunch>()
+        .request(&mut command)?
+    {
+        crate::menus::quit(crate::menus::QuitSource::Relaunch, cx);
+    }
+    Ok(())
+}
+
+#[derive(Default)]
+struct PendingRelaunch(Option<std::process::Child>);
+
+impl gpui::Global for PendingRelaunch {}
+
+impl PendingRelaunch {
+    fn request(&mut self, command: &mut std::process::Command) -> std::io::Result<bool> {
+        if self.0.is_some() {
+            return Ok(false);
+        }
+        self.0 = Some(command.spawn()?);
+        Ok(true)
+    }
+
+    fn cancel(&mut self) -> std::io::Result<()> {
+        if let Some(child) = self.0.as_mut()
+            && child.try_wait()?.is_none()
+        {
+            child.kill()?;
+            child.wait()?;
+        }
+        self.0 = None;
+        Ok(())
+    }
+}
+
+pub(crate) fn cancel_relaunch(cx: &mut gpui::App) {
+    if cx.has_global::<PendingRelaunch>()
+        && let Err(error) = cx.global_mut::<PendingRelaunch>().cancel()
+    {
+        tracing::error!(%error, "could not cancel the pending relaunch");
+    }
 }
 
 fn relaunch_command(exe: &std::path::Path, pid: u32) -> std::process::Command {
@@ -534,28 +569,6 @@ fn relaunch_command(exe: &std::path::Path, pid: u32) -> std::process::Command {
         .arg(pid.to_string())
         .arg(target);
     command
-}
-
-fn spawn_relaunch(
-    command: &mut std::process::Command,
-    requested: &std::sync::atomic::AtomicBool,
-    quit: impl FnOnce(),
-) -> std::io::Result<Option<std::process::Child>> {
-    use std::sync::atomic::Ordering;
-
-    if requested.swap(true, Ordering::AcqRel) {
-        return Ok(None);
-    }
-    match command.spawn() {
-        Ok(child) => {
-            quit();
-            Ok(Some(child))
-        }
-        Err(error) => {
-            requested.store(false, Ordering::Release);
-            Err(error)
-        }
-    }
 }
 
 #[cfg(target_os = "macos")]
@@ -846,35 +859,20 @@ mod tests {
     use super::*;
 
     #[test]
-    fn relaunch_requests_quit_once_after_spawn_and_allows_retry_after_failure() {
-        use std::{
-            cell::Cell,
-            sync::atomic::{AtomicBool, Ordering},
-        };
-
-        let requested = AtomicBool::new(false);
-        let quits = Cell::new(0);
+    fn relaunch_can_retry_after_a_failed_spawn_or_canceled_quit() {
+        let mut pending = PendingRelaunch::default();
         assert!(
-            spawn_relaunch(&mut std::process::Command::new(""), &requested, || {
-                quits.set(quits.get() + 1);
-            })
-            .is_err()
+            pending
+                .request(&mut std::process::Command::new(""))
+                .is_err()
         );
-        assert!(!requested.load(Ordering::Acquire));
-        assert_eq!(quits.get(), 0);
-
         let mut command = std::process::Command::new(std::env::current_exe().unwrap());
         command.arg("--list").stdout(std::process::Stdio::null());
-        let mut child = spawn_relaunch(&mut command, &requested, || quits.set(quits.get() + 1))
-            .unwrap()
-            .unwrap();
-        assert!(child.wait().unwrap().success());
-        assert!(
-            spawn_relaunch(&mut command, &requested, || quits.set(quits.get() + 1))
-                .unwrap()
-                .is_none()
-        );
-        assert_eq!(quits.get(), 1);
+        assert!(pending.request(&mut command).unwrap());
+        assert!(!pending.request(&mut command).unwrap());
+        pending.cancel().unwrap();
+        assert!(pending.request(&mut command).unwrap());
+        pending.cancel().unwrap();
     }
 
     #[cfg(target_os = "macos")]

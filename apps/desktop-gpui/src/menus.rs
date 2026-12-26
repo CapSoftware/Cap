@@ -1105,7 +1105,7 @@ fn apply_quit_action(action: QuitAction, cx: &mut App) {
         QuitAction::Exit => {
             cx.global_mut::<QuitCoordinator>().observer = None;
             cx.defer(|cx| {
-                if let Err(error) = app_windows::flush_pending_editor_saves(cx) {
+                if let Err(error) = app_windows::prepare_editors_for_exit(cx) {
                     #[cfg(target_os = "linux")]
                     if cx.global::<QuitCoordinator>().session_end {
                         tracing::error!(
@@ -1116,6 +1116,7 @@ fn apply_quit_action(action: QuitAction, cx: &mut App) {
                         return;
                     }
                     cx.global_mut::<QuitCoordinator>().gate.cancel_exit();
+                    crate::permissions::cancel_relaunch(cx);
                     tracing::error!(%error, "quit canceled because editor changes could not be saved");
                     cx.spawn(async move |_| {
                         platform::alert_dialog(tr::dialog::quit::still_open(), &error);
@@ -1163,6 +1164,8 @@ fn apply_quit_action(action: QuitAction, cx: &mut App) {
                 );
                 if quit_anyway {
                     cx.update(quit_with_unconfirmed_recording);
+                } else {
+                    cx.update(crate::permissions::cancel_relaunch);
                 }
             })
             .detach();
