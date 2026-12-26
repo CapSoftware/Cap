@@ -1,7 +1,7 @@
 "use client";
 
 import type { userSelectProps } from "@cap/database/auth/session";
-import type { comments as commentsSchema, videos } from "@cap/database/schema";
+import type { videos } from "@cap/database/schema";
 import { NODE_ENV } from "@cap/env";
 import { Avatar, Logo } from "@cap/ui";
 import type { ViewerSettings } from "@cap/web-backend";
@@ -50,10 +50,6 @@ declare global {
 	}
 }
 
-type CommentWithAuthor = typeof commentsSchema.$inferSelect & {
-	authorName: string | null;
-};
-
 export const EmbedVideo = forwardRef<
 	HTMLVideoElement,
 	{
@@ -62,9 +58,10 @@ export const EmbedVideo = forwardRef<
 		};
 		branding: SharePageBranding | null;
 		posterUrl?: string | null;
+		initialPlaybackUrl?: Promise<string | null>;
+		serverPlaybackUrl?: string | null;
 		playerBrand?: PlayerBrand | null;
 		user: typeof userSelectProps | null;
-		comments: CommentWithAuthor[];
 		chapters?: { title: string; start: number }[];
 		ownerName?: string | null;
 		ownerImageUrl?: string | null;
@@ -86,9 +83,10 @@ export const EmbedVideo = forwardRef<
 			data,
 			branding,
 			posterUrl = null,
+			initialPlaybackUrl,
+			serverPlaybackUrl = null,
 			playerBrand = null,
 			user: _user,
-			comments: _comments,
 			chapters = [],
 			ownerName,
 			ownerImageUrl,
@@ -300,6 +298,8 @@ export const EmbedVideo = forwardRef<
 							mediaPlayerClassName="w-full h-full"
 							videoSrc={videoSrc}
 							rawFallbackSrc={rawFallbackSrc}
+							initialPlaybackUrl={initialPlaybackUrl}
+							serverPlaybackUrl={serverPlaybackUrl}
 							duration={data.duration}
 							showPlaybackStatusBadge={showPlaybackStatusBadge}
 							disableCaptions={captionsDisabled}

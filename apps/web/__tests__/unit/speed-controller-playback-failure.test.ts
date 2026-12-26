@@ -3,15 +3,28 @@
 import { type ButtonHTMLAttributes, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { trackEvent } from "@/app/utils/analytics";
 import { SpeedController } from "@/components/tools/SpeedController";
 
+vi.mock("@/lib/tool-audio", () => ({
+	needsAudioTrack: vi.fn(async () => false),
+}));
 vi.mock("@cap/ui", () => ({
 	Button: (props: ButtonHTMLAttributes<HTMLButtonElement>) =>
 		createElement("button", { ...props, type: "button" }),
 }));
 vi.mock("@/app/utils/analytics", () => ({ trackEvent: vi.fn() }));
 
+let started: ReturnType<typeof Promise.withResolvers<void>>;
 class Recorder {
+	requestData() {
+		this.emit("flush");
+	}
+	emit(text: string) {
+		this.ondataavailable?.({
+			data: new Blob([text], { type: "video/mp4" }),
+		} as BlobEvent);
+	}
 	static instances: Recorder[] = [];
 	static isTypeSupported(type: string) {
 		return type === "video/webm";
@@ -24,6 +37,7 @@ class Recorder {
 	}
 	start() {
 		this.state = "recording";
+		started.resolve();
 	}
 	stop() {
 		this.state = "inactive";
@@ -39,6 +53,7 @@ let container: HTMLDivElement;
 let processingVideo: HTMLVideoElement;
 let createdVideos: HTMLVideoElement[];
 let revoked: string[];
+let exportsMade: Blob[];
 let createObjectURL: typeof URL.createObjectURL;
 let revokeObjectURL: typeof URL.revokeObjectURL;
 let captureStream: PropertyDescriptor | undefined;
@@ -46,6 +61,7 @@ let stopTrack: ReturnType<typeof vi.fn>;
 
 beforeEach(() => {
 	vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", false);
+	vi.spyOn(document, "hidden", "get").mockReturnValue(false);
 	vi.stubGlobal("MediaRecorder", Recorder);
 	vi.stubGlobal("requestAnimationFrame", () => 1);
 	vi.stubGlobal("cancelAnimationFrame", vi.fn());
@@ -58,6 +74,7 @@ beforeEach(() => {
 	Recorder.instances = [];
 	createdVideos = [];
 	revoked = [];
+	exportsMade = [];
 	stopTrack = vi.fn();
 	const nativeCreateElement = document.createElement.bind(document);
 	vi.spyOn(document, "createElement").mockImplementation((tag, options) => {
@@ -89,12 +106,15 @@ beforeEach(() => {
 	createObjectURL = URL.createObjectURL;
 	revokeObjectURL = URL.revokeObjectURL;
 	let urls = 0;
-	URL.createObjectURL = () => `blob:speed-${++urls}`;
+	URL.createObjectURL = (value) => {
+		if (value instanceof Blob && !(value instanceof File))
+			exportsMade.push(value);
+		return `blob:speed-${++urls}`;
+	};
 	URL.revokeObjectURL = (url) => revoked.push(url);
 	container = document.createElement("div");
 	document.body.append(container);
 	root = createRoot(container);
-	root.render(createElement(SpeedController));
 });
 
 afterEach(() => {
@@ -111,11 +131,13 @@ afterEach(() => {
 	} else {
 		Reflect.deleteProperty(HTMLCanvasElement.prototype, "captureStream");
 	}
+	vi.useRealTimers();
 	vi.restoreAllMocks();
 	vi.unstubAllGlobals();
 });
 
-const startProcessing = async () => {
+const selectAndProcess = async () => {
+	root.render(createElement(SpeedController));
 	await vi.waitFor(() =>
 		expect(container.querySelector("input[type=file]")).not.toBeNull(),
 	);
@@ -125,8 +147,21 @@ const startProcessing = async () => {
 	});
 	input.dispatchEvent(new Event("change", { bubbles: true }));
 	await vi.waitFor(() => expect(container.textContent).toContain("clip.mp4"));
+	started = Promise.withResolvers<void>();
 	processVideo();
+};
+
+const startProcessing = async () => {
+	await selectAndProcess();
 	processingVideo.dispatchEvent(new Event("canplay"));
+	await started.promise;
+};
+
+const endPlayback = (delay = 500) => {
+	vi.useFakeTimers({ toFake: ["setTimeout"] });
+	processingVideo.dispatchEvent(new Event("ended"));
+	vi.advanceTimersByTime(delay);
+	vi.useRealTimers();
 };
 
 const processVideo = () => {
@@ -154,11 +189,40 @@ it("discards a recording when playback fails and allows a retry", async () => {
 	await vi.waitFor(() =>
 		expect(Recorder.instances[1]?.state).toBe("recording"),
 	);
-	processingVideo.dispatchEvent(new Event("ended"));
+	endPlayback();
 	await vi.waitFor(() =>
 		expect(container.textContent).toContain("Download 1.5x Video"),
 	);
 });
+
+it.each(["loading", "recording"])(
+	"reports a bounded media error while %s without changing the message",
+	async (phase) => {
+		vi.mocked(HTMLMediaElement.prototype.play).mockResolvedValue();
+		if (phase === "recording") await startProcessing();
+		else await selectAndProcess();
+		vi.mocked(trackEvent).mockClear();
+		const message = "decoder ".repeat(20);
+		Object.defineProperty(processingVideo, "error", {
+			value: { code: 3, message },
+		});
+		processingVideo.dispatchEvent(new Event("error"));
+		await vi.waitFor(() =>
+			expect(container.textContent).toContain(
+				"Processing failed: Error loading video",
+			),
+		);
+		expect(container.textContent).not.toContain("decoder");
+		expect(trackEvent).toHaveBeenCalledWith(
+			"speed_controller_action_failed",
+			expect.objectContaining({
+				error: "Error loading video",
+				mediaErrorCode: 3,
+				mediaErrorMessage: message.slice(0, 120),
+			}),
+		);
+	},
+);
 
 it("discards a recording when video playback reports an error", async () => {
 	vi.mocked(HTMLMediaElement.prototype.play).mockResolvedValue();
@@ -178,7 +242,7 @@ it("discards a recording when video playback reports an error", async () => {
 it("keeps the completed recording downloadable after a video error", async () => {
 	vi.mocked(HTMLMediaElement.prototype.play).mockResolvedValue();
 	await startProcessing();
-	processingVideo.dispatchEvent(new Event("ended"));
+	endPlayback();
 	await vi.waitFor(() =>
 		expect(container.textContent).toContain("Download 1.5x Video"),
 	);
@@ -196,4 +260,294 @@ it("keeps the completed recording downloadable after a video error", async () =>
 	expect(click).toHaveBeenCalledOnce();
 	expect(downloadedName).toBe("clip_1.5x.mp4");
 	expect(container.textContent).toContain("Download 1.5x Video");
+});
+
+it("releases the video before a pending track check returns on unmount", async () => {
+	const pending = Promise.withResolvers<boolean>();
+	const { needsAudioTrack } = await import("@/lib/tool-audio");
+	const checking = Promise.withResolvers<void>();
+	vi.mocked(needsAudioTrack)
+		.mockClear()
+		.mockImplementationOnce(() => {
+			checking.resolve();
+			return pending.promise;
+		});
+	await selectAndProcess();
+	processingVideo.dispatchEvent(new Event("canplay"));
+	await checking.promise;
+	expect(needsAudioTrack).toHaveBeenCalledOnce();
+	const src = processingVideo.src;
+	const released = Promise.withResolvers<void>();
+	const revoke = URL.revokeObjectURL;
+	URL.revokeObjectURL = (url) => {
+		revoke(url);
+		if (url === src) released.resolve();
+	};
+	const load = vi.spyOn(processingVideo, "load").mockImplementation(() => {});
+	root.unmount();
+	expect(processingVideo.hasAttribute("src")).toBe(false);
+	expect(load).toHaveBeenCalledOnce();
+	await released.promise;
+	expect(revoked).toContain(src);
+	pending.resolve(false);
+	await pending.promise;
+	expect(Recorder.instances).toHaveLength(0);
+});
+
+it("detaches the recorder if startup throws", async () => {
+	vi.spyOn(Recorder.prototype, "start").mockImplementationOnce(() => {
+		throw new Error("Cannot start recorder");
+	});
+	await selectAndProcess();
+	processingVideo.dispatchEvent(new Event("canplay"));
+	await vi.waitFor(() =>
+		expect(container.textContent).toContain("Cannot start recorder"),
+	);
+	expect(Recorder.instances[0]?.ondataavailable).toBeNull();
+	expect(Recorder.instances[0]?.onstop).toBeNull();
+	expect(stopTrack).toHaveBeenCalledOnce();
+});
+
+function emptyTail(this: Recorder) {
+	this.state = "inactive";
+	this.emit("");
+	this.onstop?.();
+}
+
+function useSafari() {
+	vi.spyOn(navigator, "userAgent", "get").mockReturnValue(
+		"Version/27.0 Safari/605.1.15",
+	);
+}
+const startRetry = async (flush: "empty" | "timeout" = "empty") => {
+	useSafari();
+	vi.mocked(HTMLMediaElement.prototype.play).mockResolvedValue();
+	vi.spyOn(Recorder.prototype, "stop").mockImplementationOnce(emptyTail);
+	vi.spyOn(Recorder.prototype, "requestData").mockImplementationOnce(function (
+		this: Recorder,
+	) {
+		if (flush === "empty") this.emit("");
+	});
+	await startProcessing();
+	Recorder.instances[0]?.emit("first attempt");
+	endPlayback(flush === "timeout" ? 1500 : 500);
+	await vi.waitFor(() =>
+		expect(createdVideos.at(-1)).not.toBe(processingVideo),
+	);
+	expect(container.textContent).not.toContain("Download 1.5x Video");
+	expect(stopTrack).toHaveBeenCalledOnce();
+	expect(Recorder.instances[0]?.ondataavailable).toBeNull();
+	processingVideo = createdVideos.at(-1) as HTMLVideoElement;
+	started = Promise.withResolvers<void>();
+	processingVideo.dispatchEvent(new Event("canplay"));
+	await started.promise;
+};
+
+it("keeps a complete Safari flush when stop adds no more bytes", async () => {
+	useSafari();
+	vi.mocked(HTMLMediaElement.prototype.play).mockResolvedValue();
+	vi.spyOn(Recorder.prototype, "stop").mockImplementationOnce(emptyTail);
+	await startProcessing();
+	Recorder.instances[0]?.emit("recorded");
+	endPlayback();
+	await vi.waitFor(() =>
+		expect(container.textContent).toContain("Download 1.5x Video"),
+	);
+	expect(Recorder.instances).toHaveLength(1);
+	expect(exportsMade.map((blob) => blob.size)).toEqual([13]);
+});
+it("keeps Safari bytes arriving after an empty flush and before the final empty event", async () => {
+	useSafari();
+	vi.mocked(HTMLMediaElement.prototype.play).mockResolvedValue();
+	vi.spyOn(Recorder.prototype, "requestData").mockImplementationOnce(function (
+		this: Recorder,
+	) {
+		this.emit("");
+	});
+	vi.spyOn(Recorder.prototype, "stop").mockImplementationOnce(function (
+		this: Recorder,
+	) {
+		this.emit("queued video");
+		emptyTail.call(this);
+	});
+	await startProcessing();
+	Recorder.instances[0]?.emit("recorded");
+	endPlayback();
+	await vi.waitFor(() =>
+		expect(container.textContent).toContain("Download 1.5x Video"),
+	);
+	expect(Recorder.instances).toHaveLength(1);
+	expect(exportsMade.map((blob) => blob.size)).toEqual([20]);
+});
+it.each(["empty", "timeout"] as const)(
+	"retries once when the flush result is %s and stop is empty",
+	async (flush) => {
+		await startRetry(flush);
+		endPlayback();
+		await vi.waitFor(() =>
+			expect(container.textContent).toContain("Download 1.5x Video"),
+		);
+		expect(Recorder.instances).toHaveLength(2);
+		expect(exportsMade.map((blob) => blob.size)).toEqual([12]);
+		expect(stopTrack).toHaveBeenCalledTimes(2);
+	},
+);
+
+it("fails normally after a second empty final piece", async () => {
+	await startRetry();
+	vi.mocked(Recorder.prototype.requestData).mockImplementationOnce(function (
+		this: Recorder,
+	) {
+		this.emit("");
+	});
+	vi.mocked(Recorder.prototype.stop).mockImplementationOnce(emptyTail);
+	endPlayback();
+	await vi.waitFor(() =>
+		expect(container.textContent).toContain("couldn't record the video"),
+	);
+	expect(Recorder.instances).toHaveLength(2);
+	expect(stopTrack).toHaveBeenCalledTimes(2);
+	expect(exportsMade).toHaveLength(0);
+	expect(container.textContent).not.toContain("Download 1.5x Video");
+});
+
+it("releases a second recording when the page closes", async () => {
+	await startRetry();
+	root.unmount();
+	expect(Recorder.instances[1]?.state).toBe("inactive");
+	expect(Recorder.instances[1]?.onstop).toBeNull();
+	expect(stopTrack).toHaveBeenCalledTimes(2);
+	expect(exportsMade).toHaveLength(0);
+});
+
+it("keeps the first recording outside Safari when stop returns no more bytes", async () => {
+	vi.spyOn(navigator, "userAgent", "get").mockReturnValue(
+		"Chrome/159.0 Safari/537.36",
+	);
+	vi.mocked(HTMLMediaElement.prototype.play).mockResolvedValue();
+	vi.spyOn(Recorder.prototype, "stop").mockImplementationOnce(emptyTail);
+	vi.spyOn(Recorder.prototype, "requestData").mockImplementationOnce(function (
+		this: Recorder,
+	) {
+		this.emit("");
+	});
+	await startProcessing();
+	Recorder.instances[0]?.emit("recorded");
+	endPlayback();
+	await vi.waitFor(() =>
+		expect(container.textContent).toContain("Download 1.5x Video"),
+	);
+	expect(Recorder.instances).toHaveLength(1);
+	expect(exportsMade[0]?.size).toBe(8);
+});
+
+it("accepts an empty requestData event before a good stop", async () => {
+	useSafari();
+	vi.mocked(HTMLMediaElement.prototype.play).mockResolvedValue();
+	vi.spyOn(Recorder.prototype, "requestData").mockImplementationOnce(function (
+		this: Recorder,
+	) {
+		this.emit("");
+	});
+	await startProcessing();
+	endPlayback();
+	await vi.waitFor(() =>
+		expect(container.textContent).toContain("Download 1.5x Video"),
+	);
+	expect(Recorder.instances).toHaveLength(1);
+	expect(exportsMade[0]?.size).toBe(7);
+});
+
+it("draws after the last frame until the requested data arrives", async () => {
+	vi.mocked(HTMLMediaElement.prototype.play).mockResolvedValue();
+	const frames = new Map<number, FrameRequestCallback>();
+	let next = 0;
+	vi.stubGlobal("requestAnimationFrame", (draw: FrameRequestCallback) => {
+		frames.set(++next, draw);
+		return next;
+	});
+	vi.stubGlobal("cancelAnimationFrame", (id: number) => frames.delete(id));
+	const drawImage = vi.fn();
+	vi.mocked(HTMLCanvasElement.prototype.getContext).mockReturnValue({
+		drawImage,
+	} as unknown as CanvasRenderingContext2D);
+	vi.spyOn(Recorder.prototype, "requestData").mockImplementationOnce(() => {});
+	await startProcessing();
+	Object.defineProperty(processingVideo, "readyState", { value: 2 });
+	vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+	processingVideo.dispatchEvent(new Event("ended"));
+	vi.advanceTimersByTime(500);
+	const first = Recorder.instances[0];
+	expect(first?.state).toBe("recording");
+	expect(drawImage).toHaveBeenCalledOnce();
+	frames.get(next)?.(0);
+	expect(drawImage).toHaveBeenCalledTimes(2);
+	first?.emit("requested");
+	expect(first?.state).toBe("inactive");
+	expect(frames.has(next)).toBe(false);
+	expect(exportsMade[0]?.size).toBe(16);
+});
+
+it("stops after one second even when hidden with no frames or flush event", async () => {
+	useSafari();
+	vi.mocked(HTMLMediaElement.prototype.play).mockResolvedValue();
+	vi.spyOn(Recorder.prototype, "requestData").mockImplementationOnce(() => {});
+	vi.spyOn(Recorder.prototype, "stop").mockImplementationOnce(emptyTail);
+	await startProcessing();
+	const first = Recorder.instances[0];
+	first?.emit("kept");
+	const visibility = vi.spyOn(document, "hidden", "get");
+	visibility.mockReturnValue(true);
+	document.dispatchEvent(new Event("visibilitychange"));
+	vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+	processingVideo.dispatchEvent(new Event("ended"));
+	vi.advanceTimersByTime(1499);
+	expect(first?.state).toBe("recording");
+	vi.advanceTimersByTime(1);
+	expect(first?.state).toBe("inactive");
+	vi.useRealTimers();
+	await vi.waitFor(() =>
+		expect(container.textContent).toContain("Download 1.5x Video"),
+	);
+	expect(Recorder.instances).toHaveLength(1);
+	expect(exportsMade[0]?.size).toBe(4);
+});
+
+it("keeps the original output when a background tab returns before stop", async () => {
+	useSafari();
+	vi.spyOn(Recorder.prototype, "requestData").mockImplementationOnce(function (
+		this: Recorder,
+	) {
+		this.emit("");
+	});
+	vi.mocked(HTMLMediaElement.prototype.play).mockResolvedValue();
+	vi.spyOn(Recorder.prototype, "stop").mockImplementationOnce(emptyTail);
+	await startProcessing();
+	Recorder.instances[0]?.emit("before hiding");
+	const visibility = vi.spyOn(document, "hidden", "get");
+	for (const hidden of [true, false]) {
+		visibility.mockReturnValue(hidden);
+		document.dispatchEvent(new Event("visibilitychange"));
+	}
+	endPlayback();
+	await vi.waitFor(() =>
+		expect(container.textContent).toContain("Download 1.5x Video"),
+	);
+	expect(Recorder.instances).toHaveLength(1);
+	expect(exportsMade).toHaveLength(1);
+});
+
+it("cancels a pending chunk flush before the timer can stop it again", async () => {
+	vi.mocked(HTMLMediaElement.prototype.play).mockResolvedValue();
+	vi.spyOn(Recorder.prototype, "requestData").mockImplementationOnce(() => {});
+	const stop = vi.spyOn(Recorder.prototype, "stop");
+	await startProcessing();
+	vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+	processingVideo.dispatchEvent(new Event("ended"));
+	vi.advanceTimersByTime(500);
+	root.unmount();
+	vi.advanceTimersByTime(3000);
+	expect(stop).toHaveBeenCalledOnce();
+	expect(stopTrack).toHaveBeenCalledOnce();
+	expect(exportsMade).toHaveLength(0);
 });

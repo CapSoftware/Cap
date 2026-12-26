@@ -16,6 +16,9 @@ use super::{
 pub enum Concern {
     MicPermission,
     NoMicrophone,
+    /// The lid is closed and only the built-in microphone, which can't hear
+    /// then, is there to record.
+    LidClosed,
     /// The microphone stopped delivering audio, or failed.
     MicNotWorking,
     SystemPermission,
@@ -59,21 +62,22 @@ impl Concern {
         match self {
             Concern::MicPermission => 0,
             Concern::NoMicrophone => 1,
-            Concern::MicNotWorking => 2,
-            Concern::SystemPermission => 3,
-            Concern::NotHearingApp(_) => 4,
-            Concern::SystemFailed(_) => 5,
-            Concern::SystemOpening => 6,
-            Concern::DiskFull => 7,
-            Concern::SignIn => 8,
-            Concern::CloudCatchingUp => 9,
-            Concern::CloudLocal => 10,
-            Concern::CloudLimitWaiting => 11,
-            Concern::CloudLimitLocal => 12,
-            Concern::WordsMissing => 13,
-            Concern::MicSilent => 14,
-            Concern::NoModel => 15,
-            Concern::TapUnsupported => 16,
+            Concern::LidClosed => 2,
+            Concern::MicNotWorking => 3,
+            Concern::SystemPermission => 4,
+            Concern::NotHearingApp(_) => 5,
+            Concern::SystemFailed(_) => 6,
+            Concern::SystemOpening => 7,
+            Concern::DiskFull => 8,
+            Concern::SignIn => 9,
+            Concern::CloudCatchingUp => 10,
+            Concern::CloudLocal => 11,
+            Concern::CloudLimitWaiting => 12,
+            Concern::CloudLimitLocal => 13,
+            Concern::WordsMissing => 14,
+            Concern::MicSilent => 15,
+            Concern::NoModel => 16,
+            Concern::TapUnsupported => 17,
         }
     }
 
@@ -188,6 +192,9 @@ pub fn concerns_with(active: &ActiveMeeting, audio_missed: bool) -> Vec<Concern>
     }
     if active.engine.unrepairable > 0 || audio_missed {
         out.push(Concern::WordsMissing);
+    }
+    if active.lid_closed {
+        out.push(Concern::LidClosed);
     }
     if active.mic.health == SourceHealth::Silent {
         out.push(Concern::MicSilent);
@@ -634,6 +641,17 @@ mod tests {
                 Concern::CloudCatchingUp,
                 Concern::MicSilent
             ]
+        );
+    }
+
+    #[test]
+    fn a_closed_lid_with_only_the_built_in_microphone_is_said_before_its_silence() {
+        let mut active = crate::meetings::tests::active_meeting();
+        active.mic.health = SourceHealth::Silent;
+        active.lid_closed = true;
+        assert_eq!(
+            concerns(&active),
+            vec![Concern::LidClosed, Concern::MicSilent]
         );
     }
 

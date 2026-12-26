@@ -102,10 +102,10 @@ import { backfillLoomImport } from "@/lib/loom-import-backfill";
 
 const org = "orgaaaaaaaaaaaa";
 const video = (overrides: Record<string, unknown> = {}) => ({
-	ownerId: "lukeaaaaaaaaaaa",
+	ownerId: "janeaaaaaaaaaaa",
 	folderId: "folderaaaaaaaaa",
 	effectiveCreatedAt: new Date("2026-09-23T10:00:00Z"),
-	orgOwnerId: "lukeaaaaaaaaaaa",
+	orgOwnerId: "janeaaaaaaaaaaa",
 	...overrides,
 });
 
@@ -115,29 +115,29 @@ beforeEach(() => {
 	mocks.inserts = [];
 	mocks.shares = [];
 	mocks.deletes = 0;
-	mocks.member.mockReset().mockResolvedValue({ userId: "mdaueraaaaaaaaa" });
+	mocks.member.mockReset().mockResolvedValue({ userId: "alexisaaaaaaaaa" });
 	mocks.provision.mockReset().mockResolvedValue({ userId: "newaaaaaaaaaaaa" });
 	mocks.reassign
 		.mockReset()
 		.mockResolvedValue({ status: "moved", copiedObjects: 3, cleanup: "done" });
 });
 
-const lukeFolder = (id = "folderbbbbbbbbb") => ({
+const janeFolder = (id = "folderbbbbbbbbb") => ({
 	id,
-	createdById: "lukeaaaaaaaaaaa",
+	createdById: "janeaaaaaaaaaaa",
 });
 
 describe("backfillLoomImport", () => {
 	it("moves the owner without touching sharing, into the sheet folder", async () => {
 		mocks.selects = [
 			[video()],
-			[lukeFolder()],
-			[lukeFolder("folderaaaaaaaaa")],
+			[janeFolder()],
+			[janeFolder("folderaaaaaaaaa")],
 		];
 		await expect(
 			backfillLoomImport(org, {
 				videoId: "videoaaaaaaaaaa",
-				ownerEmail: "MDauer@greenprojecttech.com",
+				ownerEmail: "Alexis@acme.example",
 				folderId: "folderbbbbbbbbb",
 			}),
 		).resolves.toEqual({
@@ -145,15 +145,12 @@ describe("backfillLoomImport", () => {
 			status: "updated",
 			changes: ["owner", "folder"],
 		});
-		expect(mocks.member).toHaveBeenCalledWith(
-			org,
-			"mdauer@greenprojecttech.com",
-		);
+		expect(mocks.member).toHaveBeenCalledWith(org, "alexis@acme.example");
 		expect(mocks.reassign).toHaveBeenCalledWith({
 			organizationId: org,
 			videoId: "videoaaaaaaaaaa",
-			fromUserId: "lukeaaaaaaaaaaa",
-			toUserId: "mdaueraaaaaaaaa",
+			fromUserId: "janeaaaaaaaaaaa",
+			toUserId: "alexisaaaaaaaaa",
 			options: { keepSharing: true, folderId: "folderbbbbbbbbb" },
 		});
 		expect(mocks.updates).toEqual([]);
@@ -162,11 +159,11 @@ describe("backfillLoomImport", () => {
 	it("clears an inherited folder the new owner could not open", async () => {
 		mocks.selects = [
 			[video({ orgOwnerId: "owneraaaaaaaaaa" })],
-			[{ id: "folderaaaaaaaaa", createdById: "lukeaaaaaaaaaaa" }],
+			[{ id: "folderaaaaaaaaa", createdById: "janeaaaaaaaaaaa" }],
 		];
 		await backfillLoomImport(org, {
 			videoId: "videoaaaaaaaaaa",
-			ownerEmail: "mdauer@greenprojecttech.com",
+			ownerEmail: "alexis@acme.example",
 		});
 		expect(mocks.reassign).toHaveBeenCalledWith(
 			expect.objectContaining({
@@ -176,16 +173,16 @@ describe("backfillLoomImport", () => {
 	});
 
 	it("adds an owner who is not in the workspace yet", async () => {
-		mocks.selects = [[video()], [lukeFolder("folderaaaaaaaaa")]];
+		mocks.selects = [[video()], [janeFolder("folderaaaaaaaaa")]];
 		mocks.member.mockResolvedValue(null);
 		await backfillLoomImport(org, {
 			videoId: "videoaaaaaaaaaa",
-			ownerEmail: "zephy@greenprojecttech.com",
+			ownerEmail: "robin@acme.example",
 		});
 		expect(mocks.provision).toHaveBeenCalledWith({
 			organizationId: org,
-			email: "zephy@greenprojecttech.com",
-			invitedByUserId: "lukeaaaaaaaaaaa",
+			email: "robin@acme.example",
+			invitedByUserId: "janeaaaaaaaaaaa",
 			role: "member",
 			operatorApproved: true,
 		});
@@ -210,19 +207,19 @@ describe("backfillLoomImport", () => {
 	});
 
 	it("leaves the owner alone when it already matches", async () => {
-		mocks.selects = [[video()], [lukeFolder("folderaaaaaaaaa")]];
-		mocks.member.mockResolvedValue({ userId: "lukeaaaaaaaaaaa" });
+		mocks.selects = [[video()], [janeFolder("folderaaaaaaaaa")]];
+		mocks.member.mockResolvedValue({ userId: "janeaaaaaaaaaaa" });
 		await expect(
 			backfillLoomImport(org, {
 				videoId: "videoaaaaaaaaaa",
-				ownerEmail: "luke@greenprojecttech.com",
+				ownerEmail: "jane@acme.example",
 			}),
 		).resolves.toMatchObject({ status: "unchanged" });
 		expect(mocks.reassign).not.toHaveBeenCalled();
 	});
 
 	it("sets the original date and the folder", async () => {
-		mocks.selects = [[video({ folderId: null })], [lukeFolder()]];
+		mocks.selects = [[video({ folderId: null })], [janeFolder()]];
 		await expect(
 			backfillLoomImport(org, {
 				videoId: "videoaaaaaaaaaa",
@@ -235,7 +232,7 @@ describe("backfillLoomImport", () => {
 	});
 
 	it("skips a date that already matches", async () => {
-		mocks.selects = [[video()], [lukeFolder("folderaaaaaaaaa")]];
+		mocks.selects = [[video()], [janeFolder("folderaaaaaaaaa")]];
 		await expect(
 			backfillLoomImport(org, {
 				videoId: "videoaaaaaaaaaa",
@@ -247,8 +244,8 @@ describe("backfillLoomImport", () => {
 	it("shares into the team folder once and folds duplicate shares", async () => {
 		mocks.selects = [
 			[video()],
-			[lukeFolder("teamfolderaaaaa")],
-			[lukeFolder("folderaaaaaaaaa")],
+			[janeFolder("teamfolderaaaaa")],
+			[janeFolder("folderaaaaaaaaa")],
 		];
 		mocks.shares = [[]];
 		await expect(
@@ -264,8 +261,8 @@ describe("backfillLoomImport", () => {
 		});
 		mocks.selects = [
 			[video()],
-			[lukeFolder("teamfolderaaaaa")],
-			[lukeFolder("folderaaaaaaaaa")],
+			[janeFolder("teamfolderaaaaa")],
+			[janeFolder("folderaaaaaaaaa")],
 		];
 		mocks.shares = [
 			[
@@ -308,16 +305,16 @@ describe("backfillLoomImport", () => {
 		mocks.selects = [
 			[
 				video({
-					ownerId: "zephyaaaaaaaaaa",
+					ownerId: "robinaaaaaaaaaa",
 					metadata: {
 						loomDeferredProcessing: {
 							status: "pending",
-							rawFileKey: "lukeaaaaaaaaaaa/videoaaaaaaaaaa/raw-upload.webm",
+							rawFileKey: "janeaaaaaaaaaaa/videoaaaaaaaaaa/raw-upload.webm",
 						},
 					},
 				}),
 			],
-			[lukeFolder("folderaaaaaaaaa")],
+			[janeFolder("folderaaaaaaaaa")],
 		];
 		await expect(
 			backfillLoomImport(org, { videoId: "videoaaaaaaaaaa" }),
@@ -330,7 +327,7 @@ describe("backfillLoomImport", () => {
 			"JSON_SET(?, '$.loomDeferredProcessing.rawFileKey', ?)",
 		);
 		expect(query.params).toContain(
-			"zephyaaaaaaaaaa/videoaaaaaaaaaa/raw-upload.webm",
+			"robinaaaaaaaaaa/videoaaaaaaaaaa/raw-upload.webm",
 		);
 	});
 
@@ -341,12 +338,12 @@ describe("backfillLoomImport", () => {
 					metadata: {
 						loomDeferredProcessing: {
 							status: "pending",
-							rawFileKey: "lukeaaaaaaaaaaa/videoaaaaaaaaaa/raw-upload.webm",
+							rawFileKey: "janeaaaaaaaaaaa/videoaaaaaaaaaa/raw-upload.webm",
 						},
 					},
 				}),
 			],
-			[lukeFolder("folderaaaaaaaaa")],
+			[janeFolder("folderaaaaaaaaa")],
 		];
 		await expect(
 			backfillLoomImport(org, { videoId: "videoaaaaaaaaaa" }),
@@ -354,7 +351,7 @@ describe("backfillLoomImport", () => {
 	});
 
 	it("reports moves it could not make or finish cleaning up", async () => {
-		mocks.selects = [[video()], [lukeFolder("folderaaaaaaaaa")]];
+		mocks.selects = [[video()], [janeFolder("folderaaaaaaaaa")]];
 		mocks.reassign.mockResolvedValue({
 			status: "skipped",
 			reason: "edited video",
@@ -362,10 +359,10 @@ describe("backfillLoomImport", () => {
 		await expect(
 			backfillLoomImport(org, {
 				videoId: "videoaaaaaaaaaa",
-				ownerEmail: "mdauer@greenprojecttech.com",
+				ownerEmail: "alexis@acme.example",
 			}),
 		).resolves.toMatchObject({ status: "skipped", reason: "edited video" });
-		mocks.selects = [[video()], [lukeFolder("folderaaaaaaaaa")]];
+		mocks.selects = [[video()], [janeFolder("folderaaaaaaaaa")]];
 		mocks.reassign.mockResolvedValue({
 			status: "moved",
 			copiedObjects: 3,
@@ -374,7 +371,7 @@ describe("backfillLoomImport", () => {
 		await expect(
 			backfillLoomImport(org, {
 				videoId: "videoaaaaaaaaaa",
-				ownerEmail: "mdauer@greenprojecttech.com",
+				ownerEmail: "alexis@acme.example",
 			}),
 		).resolves.toMatchObject({
 			status: "updated",

@@ -221,6 +221,28 @@ mod inline_preview_tests {
     }
 }
 
+fn chrome_shown(pointer_over: bool, window_hovered: bool, resizing: bool) -> bool {
+    (pointer_over && window_hovered) || resizing
+}
+
+#[cfg(test)]
+mod chrome_tests {
+    use super::chrome_shown;
+
+    #[test]
+    fn chrome_hides_once_the_window_loses_the_pointer_without_an_exit_event() {
+        assert!(chrome_shown(true, true, false));
+        assert!(!chrome_shown(true, false, false));
+        assert!(!chrome_shown(false, true, false));
+    }
+
+    #[test]
+    fn a_resize_keeps_the_chrome_whatever_the_hover() {
+        assert!(chrome_shown(false, false, true));
+        assert!(chrome_shown(true, false, true));
+    }
+}
+
 /// 0..1 across the 150..600 size range -- drives the toolbar scale and the
 /// issue overlay's text metrics, like `cameraToolbarScale` /
 /// `cameraOverlayTextMetrics`.
@@ -494,6 +516,7 @@ mod frame {
     pub struct Converted {
         pub buffer: arc::R<cv::PixelBuf>,
         pub dims: (usize, usize),
+        pub source_dims: (usize, usize),
         pub generation: u64,
         pub mirrored: bool,
     }
@@ -510,9 +533,6 @@ mod frame {
     /// row-copy into a `RenderImage` and the sprite-atlas re-upload
     /// (`camera-preview-convert-benchmark`: 196us -> 137us per 720p frame on
     /// the conversion alone, byte-identical output, before atlas savings).
-    /// The same transfer also downscales when a maximum size is given (blur
-    /// caps its input at 720p, [`crate::camera_blur::BLUR_MAX_DIMS`]), so
-    /// the blur path's scaling costs nothing extra.
     ///
     /// Mirroring is a second hardware pass: the conversion lands in a single
     /// scratch buffer and a `VTPixelRotationSession` with
@@ -538,6 +558,7 @@ mod frame {
         next: usize,
         src_dims: (usize, usize),
         dst_dims: (usize, usize),
+        sizing: Sizing,
         mirrored: bool,
         generation: u64,
     }
@@ -571,29 +592,59 @@ mod frame {
             .collect::<Option<Vec<_>>>()
     }
 
-    /// Scale-to-fit inside `max`, aspect preserved, never upscaling.
-    fn fit_within(src: (usize, usize), max: (usize, usize)) -> (usize, usize) {
-        let scale = (max.0 as f64 / src.0.max(1) as f64)
-            .min(max.1 as f64 / src.1.max(1) as f64)
-            .min(1.0);
-        if scale >= 1.0 {
-            return src;
+    #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+    pub enum Sizing {
+        FitWithin((usize, usize)),
+        Native,
+        CenterSquare,
+    }
+
+    impl Sizing {
+        pub fn target_dims(self, src: (usize, usize)) -> (usize, usize) {
+            let max = match self {
+                Self::Native => return src,
+                Self::CenterSquare => {
+                    // Trimming exactly to the square changes chroma at the boundary.
+                    // Leave four pixels per side outside GPUI's visible crop and
+                    // align the origin to the 4:2:0 chroma grid.
+                    let trim = (src.0.abs_diff(src.1) / 2).saturating_sub(4) & !1;
+                    return if src.0 > src.1 {
+                        (src.0 - 2 * trim, src.1)
+                    } else {
+                        (src.0, src.1 - 2 * trim)
+                    };
+                }
+                Self::FitWithin(max) => max,
+            };
+            let scale = (max.0 as f64 / src.0.max(1) as f64)
+                .min(max.1 as f64 / src.1.max(1) as f64)
+                .min(1.0);
+            if scale >= 1.0 {
+                return src;
+            }
+            (
+                ((src.0 as f64 * scale).round() as usize).max(1),
+                ((src.1 as f64 * scale).round() as usize).max(1),
+            )
         }
-        (
-            ((src.0 as f64 * scale).round() as usize).max(1),
-            ((src.1 as f64 * scale).round() as usize).max(1),
-        )
     }
 
     impl FrameConverter {
         fn new(
             src_dims: (usize, usize),
-            dst_dims: (usize, usize),
+            sizing: Sizing,
             mirrored: bool,
             generation: u64,
         ) -> Option<Self> {
             let mut session = vt::PixelTransferSession::new().ok()?;
             session.set_realtime(true).ok()?;
+            let mut dst_dims = sizing.target_dims(src_dims);
+            if sizing == Sizing::CenterSquare
+                && dst_dims != src_dims
+                && session.set_scaling_trim().is_err()
+            {
+                dst_dims = src_dims;
+            }
 
             let flip_session = if mirrored {
                 let flip = FlipSession::new();
@@ -622,36 +673,46 @@ mod frame {
                 next: 0,
                 src_dims,
                 dst_dims,
+                sizing,
                 mirrored,
                 generation,
             })
         }
 
-        /// The frame as a BGRA IOSurface-backed pixel buffer, downscaled to
-        /// fit `max_dims` when given and horizontally flipped when
-        /// `mirrored`. Recreates the rings when the camera's frame size, the
-        /// target size or the mirror toggle changes, or when `force_rebuild`
-        /// asks for a fresh rotation session (keeping the generation count
-        /// rising so no earlier ring can alias a new one).
+        /// The frame as a BGRA IOSurface-backed pixel buffer, cropped or scaled
+        /// according to `sizing` and horizontally flipped when `mirrored`.
+        /// Recreates the rings when the camera's frame size, the target size or
+        /// the mirror toggle changes, or when `force_rebuild` asks for a fresh
+        /// rotation session (keeping the generation count rising so no earlier
+        /// ring can alias a new one).
         pub fn convert(
             this: &mut Option<Self>,
             frame: &cap_recording::NativeCameraFrame,
-            max_dims: Option<(usize, usize)>,
+            mut sizing: Sizing,
             mirrored: bool,
             force_rebuild: bool,
         ) -> Option<Converted> {
             let src = frame.sample_buf.image_buf()?;
             let src_dims = (src.width(), src.height());
-            let dst_dims = max_dims.map_or(src_dims, |max| fit_within(src_dims, max));
+            if sizing == Sizing::CenterSquare {
+                let clean = src.clean_rect();
+                let encoded = src.encoded_size();
+                if clean.size != encoded
+                    || clean.origin != cidre::cg::Point::zero()
+                    || src.display_size() != encoded
+                {
+                    sizing = Sizing::Native;
+                }
+            }
             if force_rebuild
                 || this.as_ref().is_none_or(|converter| {
                     converter.src_dims != src_dims
-                        || converter.dst_dims != dst_dims
+                        || converter.sizing != sizing
                         || converter.mirrored != mirrored
                 })
             {
                 let generation = this.as_ref().map_or(0, |c| c.generation + 1);
-                *this = Self::new(src_dims, dst_dims, mirrored, generation);
+                *this = Self::new(src_dims, sizing, mirrored, generation);
             }
             let converter = this.as_mut()?;
 
@@ -676,6 +737,7 @@ mod frame {
             Some(Converted {
                 buffer: out,
                 dims: converter.dst_dims,
+                source_dims: src_dims,
                 generation: converter.generation,
                 mirrored: converter.flip_session.is_some(),
             })
@@ -1712,8 +1774,23 @@ struct ConvertJob {
 struct ConvertSettings {
     epoch: u64,
     blur_mode: Option<cap_camera_effects::BlurMode>,
+    sizing: frame::Sizing,
     mirrored: bool,
     rebuilds: u64,
+}
+
+#[cfg(target_os = "macos")]
+fn preview_sizing(
+    shape: CameraShape,
+    blur_mode: Option<cap_camera_effects::BlurMode>,
+) -> frame::Sizing {
+    if blur_mode.is_some() {
+        return frame::Sizing::FitWithin(camera_blur::BLUR_MAX_DIMS);
+    }
+    match shape {
+        CameraShape::Full => frame::Sizing::Native,
+        CameraShape::Round | CameraShape::Square => frame::Sizing::CenterSquare,
+    }
 }
 
 /// The `camera-preview-convert` thread. The VideoToolbox transfer (and the
@@ -1740,11 +1817,10 @@ fn run_preview_conversion(
         let settings = job.settings;
         let force_rebuild = rebuilds.is_some_and(|rebuilds| rebuilds != settings.rebuilds);
         rebuilds = Some(settings.rebuilds);
-        let max_dims = settings.blur_mode.map(|_| camera_blur::BLUR_MAX_DIMS);
         let result = frame::FrameConverter::convert(
             &mut converter,
             &job.frame,
-            max_dims,
+            settings.sizing,
             settings.mirrored,
             force_rebuild,
         );
@@ -1771,13 +1847,118 @@ struct BlurBridge {
     _pump: gpui::Task<()>,
 }
 
+/// X11: the bubble is an override-redirect window, which no window manager
+/// moves, so `start_window_move` leaves it where it is. While the button is
+/// held the bubble follows the pointer itself, kept where it was grabbed and
+/// inside the display under the pointer: Instant draws the camera where the
+/// bubble is, and refuses one outside the recorded display.
+#[cfg(target_os = "linux")]
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct X11Move {
+    window: u32,
+    /// Where the press landed in the window, in root window pixels.
+    grab: (i32, i32),
+    size: (u32, u32),
+    /// Display rects (x, y, width, height) in root window pixels.
+    displays: Vec<(i32, i32, u32, u32)>,
+}
+
+#[cfg(target_os = "linux")]
+impl X11Move {
+    fn new(
+        window: u32,
+        grab: (i32, i32),
+        size: (u32, u32),
+        displays: Vec<(i32, i32, u32, u32)>,
+    ) -> Self {
+        Self {
+            window,
+            grab,
+            size,
+            displays,
+        }
+    }
+
+    /// The press's own place in the window, not the pointer when the press
+    /// is handled: by then a quick drag has already moved on.
+    fn grab_at(position: (f32, f32), scale: f32) -> (i32, i32) {
+        (
+            (position.0 * scale).round() as i32,
+            (position.1 * scale).round() as i32,
+        )
+    }
+
+    fn origin_for(&self, pointer: (f64, f64)) -> (i32, i32) {
+        let (px, py) = (pointer.0.round() as i32, pointer.1.round() as i32);
+        let (x, y) = (px - self.grab.0, py - self.grab.1);
+        let inside = |&&(dx, dy, dw, dh): &&(i32, i32, u32, u32)| {
+            px >= dx
+                && py >= dy
+                && i64::from(px) < i64::from(dx) + i64::from(dw)
+                && i64::from(py) < i64::from(dy) + i64::from(dh)
+        };
+        let Some(&(dx, dy, dw, dh)) = self.displays.iter().find(inside) else {
+            return (x, y);
+        };
+        let clamp = |value: i32, start: i32, room: u32, size: u32| {
+            let end = i64::from(start) + i64::from(room) - i64::from(size);
+            i64::from(value).clamp(i64::from(start), end.max(i64::from(start))) as i32
+        };
+        (clamp(x, dx, dw, self.size.0), clamp(y, dy, dh, self.size.1))
+    }
+
+    fn start(window: &Window, press: gpui::Point<gpui::Pixels>) -> Option<Self> {
+        let id = platform::x11_window_id(window)?;
+        let frame = crate::x11_query::unmanaged_window_frame(id)?;
+        let grab = Self::grab_at(
+            (f32::from(press.x), f32::from(press.y)),
+            window.scale_factor(),
+        );
+        let displays = scap_targets::Display::list()
+            .into_iter()
+            .filter_map(|display| display.raw_handle().physical_bounds())
+            .filter_map(|bounds| {
+                let (x, y) = (bounds.position().x(), bounds.position().y());
+                let (width, height) = (bounds.size().width(), bounds.size().height());
+                (width >= 1.0 && height >= 1.0).then(|| {
+                    (
+                        x.round() as i32,
+                        y.round() as i32,
+                        width.round() as u32,
+                        height.round() as u32,
+                    )
+                })
+            })
+            .collect();
+        Some(Self::new(id, grab, (frame.2, frame.3), displays))
+    }
+
+    fn follow(&self) {
+        if let Some(pointer) = crate::x11_query::pointer() {
+            crate::x11_query::move_unmanaged_window(self.window, self.origin_for(pointer));
+        }
+    }
+
+    fn end_origin(&self, allowed: bool, pointer: Option<(f64, f64)>) -> Option<(i32, i32)> {
+        allowed.then_some(())?;
+        pointer.map(|pointer| self.origin_for(pointer))
+    }
+}
+
 pub struct CameraWindow {
     theme: Theme,
     state: CameraWindowState,
     inline: bool,
+    #[cfg(target_os = "linux")]
+    x11_move: Option<X11Move>,
     picker_size: Option<(f32, f32)>,
     size_generation: Arc<AtomicU64>,
     chrome_visible: bool,
+    /// gpui's Windows backend turns `WM_MOUSELEAVE` into the window's hover
+    /// status only, never a `MouseExited` event, so `on_hover` never clears
+    /// after the pointer leaves the bubble there. Instant captures the
+    /// bubble, so the stuck toolbar and resize brackets were recorded.
+    window_hovered: bool,
     resizing: Option<ResizeDrag>,
     hovered_handle: Option<ResizeCorner>,
     hints: crate::ui::Hints,
@@ -2059,9 +2240,12 @@ impl CameraWindow {
             theme,
             state,
             inline: false,
+            #[cfg(target_os = "linux")]
+            x11_move: None,
             picker_size: None,
             size_generation: Arc::new(AtomicU64::new(0)),
             chrome_visible: false,
+            window_hovered: true,
             resizing: None,
             hovered_handle: None,
             hints: crate::ui::Hints::default(),
@@ -2103,6 +2287,10 @@ impl CameraWindow {
         self.inline = inline;
         self.invalidate_pending_resize();
         self.resizing = None;
+        #[cfg(target_os = "linux")]
+        {
+            self.x11_move = None;
+        }
         self.chrome_visible = false;
         self.hovered_handle = None;
         self.hints.dismiss();
@@ -2180,7 +2368,6 @@ impl CameraWindow {
                 Ok(()) | Err(flume::TrySendError::Full(_)) => {}
                 Err(flume::TrySendError::Disconnected(job)) => {
                     let settings = job.settings;
-                    let max_dims = settings.blur_mode.map(|_| camera_blur::BLUR_MAX_DIMS);
                     let force_rebuild = self
                         .fallback_rebuilds
                         .is_some_and(|rebuilds| rebuilds != settings.rebuilds);
@@ -2188,7 +2375,7 @@ impl CameraWindow {
                     let converted = frame::FrameConverter::convert(
                         &mut self.fallback_converter,
                         &job.frame,
-                        max_dims,
+                        settings.sizing,
                         settings.mirrored,
                         force_rebuild,
                     );
@@ -2264,9 +2451,11 @@ impl CameraWindow {
 
     #[cfg(target_os = "macos")]
     fn convert_settings(&self, epoch: u64) -> ConvertSettings {
+        let blur_mode = self.active_blur_mode();
         ConvertSettings {
             epoch,
-            blur_mode: self.active_blur_mode(),
+            blur_mode,
+            sizing: preview_sizing(self.state.shape, blur_mode),
             mirrored: self.state.mirrored,
             rebuilds: self.convert_rebuilds,
         }
@@ -2295,8 +2484,13 @@ impl CameraWindow {
             self.effect_failures.mirror = self.state.mirrored && !converted.mirrored;
             let first_frame = self.frame_dims.is_none();
             let dims = converted.dims;
-            let dims_changed = self.frame_dims != Some(dims);
-            self.frame_dims = Some(dims);
+            let layout_dims = if blur_mode.is_some() {
+                dims
+            } else {
+                converted.source_dims
+            };
+            let dims_changed = self.frame_dims != Some(layout_dims);
+            self.frame_dims = Some(layout_dims);
 
             let mut paint_raw = blur_mode.is_none();
             if let Some(mode) = blur_mode {
@@ -2487,6 +2681,40 @@ impl CameraWindow {
         }
     }
 
+    fn chrome_shown(&self) -> bool {
+        chrome_shown(
+            self.chrome_visible,
+            self.pointer_in_window(),
+            self.resizing.is_some(),
+        )
+    }
+
+    /// Inline, the bubble is drawn by every picker overlay at once, each
+    /// full-screen, so a leave there arrives as a mouse move and the window
+    /// gate would only see whichever overlay drew last.
+    fn pointer_in_window(&self) -> bool {
+        self.inline || self.window_hovered
+    }
+
+    /// A leave only refreshes the window, and a notify during that draw never
+    /// reaches the cached toolbar, so the change lands after the frame.
+    #[cfg(target_os = "windows")]
+    fn sync_window_hover(&mut self, window: &Window, cx: &mut Context<Self>) {
+        if self.inline || window.is_window_hovered() == self.window_hovered {
+            return;
+        }
+        cx.defer_in(window, |this, window, cx| {
+            let hovered = window.is_window_hovered();
+            if !this.inline && this.window_hovered != hovered {
+                this.window_hovered = hovered;
+                if !hovered {
+                    this.hints.dismiss();
+                }
+                cx.notify();
+            }
+        });
+    }
+
     fn toolbar_fit(&self, most: usize) -> (f32, usize) {
         let width = self.picker_size.map_or_else(
             || bubble_dimensions(&self.state, self.bubble_aspect()).0,
@@ -2556,6 +2784,24 @@ impl CameraWindow {
         let generations = self.size_generation.clone();
 
         let bounds = window.bounds();
+        #[cfg(target_os = "linux")]
+        if window.wayland_surface().is_some()
+            && crate::linux_portal_id::is_gnome_session()
+            && (width > f32::from(bounds.size.width) || height > f32::from(bounds.size.height))
+        {
+            let pending = generations.clone();
+            gpui_tokio::Tokio::spawn(cx, async move {
+                tokio::time::sleep(Duration::from_millis(120)).await;
+                if pending.load(Ordering::Acquire) == generation {
+                    crate::linux_controls_gnome::fit_camera(
+                        width.round() as u32,
+                        height.round() as u32,
+                    )
+                    .await;
+                }
+            })
+            .detach();
+        }
         let (x, y) = (f32::from(bounds.origin.x), f32::from(bounds.origin.y));
         let (mut new_x, mut new_y) = (x, y);
         if let Some(display_bounds) = window.display(cx).map(|display| display.bounds()) {
@@ -2799,9 +3045,7 @@ impl CameraWindow {
                     .border_1()
                     .border_color(gpui::hsla(0., 0., 1., 0.2))
                     .text_color(theme.gray_10)
-                    .when(!self.chrome_visible && self.resizing.is_none(), |this| {
-                        this.invisible()
-                    })
+                    .when(!self.chrome_shown(), |this| this.invisible())
                     .child(self.toolbar_button(
                         "close",
                         "icons/circle-x.svg",
@@ -2956,7 +3200,7 @@ impl CameraWindow {
     /// underneath, 1px proud on every edge, so the white L keeps a contour
     /// over a light desktop (cutout mode has no backdrop behind it).
     fn render_resize_handles(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let visible = self.chrome_visible || self.resizing.is_some();
+        let visible = self.chrome_shown();
         let mut layer = div()
             .absolute()
             .top(px(CAMERA_TOOLBAR_HEIGHT))
@@ -2975,7 +3219,7 @@ impl CameraWindow {
                 .resizing
                 .as_ref()
                 .is_some_and(|drag| drag.corner == corner)
-                || self.hovered_handle == Some(corner);
+                || (self.pointer_in_window() && self.hovered_handle == Some(corner));
 
             // 14px white L-bracket 6px in from the corner, with a thicker
             // 50% black bracket underneath that pokes out 1px on every edge
@@ -3170,6 +3414,37 @@ impl CameraWindow {
             cx.notify();
         }
     }
+
+    /// The window's bounds observer saves the new place, as after any move.
+    /// A recording that starts mid-drag ends the drag where it is.
+    fn follow_move(&mut self, dragging: bool, cx: &mut Context<Self>) {
+        #[cfg(target_os = "linux")]
+        if dragging && crate::camera_picture::can_change(cx) {
+            if let Some(drag) = &self.x11_move {
+                drag.follow();
+            }
+        } else {
+            self.end_move(cx);
+        }
+        #[cfg(not(target_os = "linux"))]
+        let _ = (dragging, cx);
+    }
+
+    /// The last motion can come in with the release, already without the
+    /// button: the drag ends where the pointer is.
+    fn end_move(&mut self, cx: &mut Context<Self>) {
+        #[cfg(target_os = "linux")]
+        if let Some(drag) = self.x11_move.take() {
+            let allowed = crate::camera_picture::can_change(cx);
+            let pointer = allowed.then(crate::x11_query::pointer).flatten();
+            if let Some(origin) = drag.end_origin(allowed, pointer) {
+                crate::x11_query::move_unmanaged_window(drag.window, origin);
+            }
+            cx.notify();
+        }
+        #[cfg(not(target_os = "linux"))]
+        let _ = cx;
+    }
 }
 
 struct ToolbarHints {
@@ -3236,8 +3511,16 @@ fn toolbar_hints(
 }
 
 impl Render for CameraWindow {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        #[cfg(target_os = "windows")]
+        self.sync_window_hover(window, cx);
+        #[cfg(not(target_os = "windows"))]
+        let _ = window;
         let resizing = self.resizing.is_some();
+        #[cfg(target_os = "linux")]
+        let moving = self.x11_move.is_some();
+        #[cfg(not(target_os = "linux"))]
+        let moving = false;
 
         div()
             .id("camera-root")
@@ -3264,12 +3547,52 @@ impl Render for CameraWindow {
             }))
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(|this, _, window, _| {
-                    if this.resizing.is_none() && !this.inline {
-                        window.start_window_move();
+                cx.listener(|this, event: &gpui::MouseDownEvent, window, cx| {
+                    if this.resizing.is_some() || this.inline {
+                        return;
                     }
+                    // While a recording runs the bubble stays put: Instant
+                    // draws the camera where the bubble was at the start.
+                    #[cfg(target_os = "linux")]
+                    if crate::camera_picture::can_change(cx)
+                        && let Some(drag) = X11Move::start(window, event.position)
+                    {
+                        this.x11_move = Some(drag);
+                        cx.notify();
+                        return;
+                    }
+                    #[cfg(not(target_os = "linux"))]
+                    let _ = (event, cx);
+                    window.start_window_move();
                 }),
             )
+            .when(moving, |this| {
+                let move_camera = cx.entity().downgrade();
+                let up_camera = cx.entity().downgrade();
+                this.child(gpui::canvas(
+                    |_bounds, _window, _cx| (),
+                    move |_bounds, (), window, _cx| {
+                        let camera = move_camera.clone();
+                        window.on_mouse_event(move |event: &MouseMoveEvent, phase, _window, cx| {
+                            if phase != gpui::DispatchPhase::Bubble {
+                                return;
+                            }
+                            camera
+                                .update(cx, |this, cx| this.follow_move(event.dragging(), cx))
+                                .ok();
+                        });
+                        let camera = up_camera.clone();
+                        window.on_mouse_event(move |event: &MouseUpEvent, phase, _window, cx| {
+                            if phase != gpui::DispatchPhase::Bubble
+                                || event.button != MouseButton::Left
+                            {
+                                return;
+                            }
+                            camera.update(cx, |this, cx| this.end_move(cx)).ok();
+                        });
+                    },
+                ))
+            })
             .when(resizing, |this| {
                 let move_camera = cx.entity().downgrade();
                 let up_camera = cx.entity().downgrade();
@@ -3581,6 +3904,52 @@ fn persist_camera_position(x: f64, y: f64, capture_scale: f64) {
             "cameraWindowPositionsByMonitorName",
             Value::Object(map),
         );
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod x11_move_tests {
+    use super::X11Move;
+
+    #[test]
+    fn the_bubble_stays_held_where_it_was_grabbed() {
+        let drag = X11Move::new(7, (115, 190), (230, 286), Vec::new());
+        assert_eq!(drag.origin_for((1477.0, 710.0)), (1362, 520));
+        assert_eq!(drag.origin_for((977.4, 409.6)), (862, 220));
+    }
+
+    #[test]
+    fn the_grab_is_where_the_press_landed() {
+        assert_eq!(X11Move::grab_at((115.0, 190.0), 1.0), (115, 190));
+        assert_eq!(X11Move::grab_at((57.5, 95.0), 2.0), (115, 190));
+        assert_eq!(X11Move::grab_at((76.6, 126.7), 1.5), (115, 190));
+    }
+
+    #[test]
+    fn a_drag_ends_at_the_pointer_unless_a_recording_started() {
+        let drag = X11Move::new(7, (115, 191), (230, 286), Vec::new());
+        assert_eq!(
+            drag.end_origin(true, Some((1175.0, 511.0))),
+            Some((1060, 320))
+        );
+        assert_eq!(drag.end_origin(false, Some((1175.0, 511.0))), None);
+        assert_eq!(drag.end_origin(true, None), None);
+    }
+
+    #[test]
+    fn the_bubble_stays_on_the_display_under_the_pointer() {
+        let displays = vec![(0, 0, 1366, 768), (1366, 0, 1920, 1080)];
+        let drag = X11Move::new(7, (115, 190), (230, 286), displays);
+        // Up and left past the corner: held at the display's edges.
+        assert_eq!(drag.origin_for((421.0, 98.0)), (306, 0));
+        assert_eq!(drag.origin_for((20.0, 5.0)), (0, 0));
+        // Past the bottom-right: the whole bubble stays on the display.
+        assert_eq!(drag.origin_for((1365.0, 767.0)), (1136, 482));
+        // On the next display, its own edges.
+        assert_eq!(drag.origin_for((1400.0, 1000.0)), (1366, 794));
+        assert_eq!(drag.origin_for((2000.0, 500.0)), (1885, 310));
+        // Off every display (a gap in the layout): the pointer alone.
+        assert_eq!(drag.origin_for((2000.0, 1500.0)), (1885, 1310));
     }
 }
 
@@ -3966,5 +4335,46 @@ mod retained_preview_tests {
     fn retained_preview_rejects_non_bgra_surfaces() {
         let buffer = CVPixelBuffer::new(kCVPixelFormatType_32ARGB, 32, 16, None).unwrap();
         assert!(snapshot_preview(&buffer).is_none());
+    }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod preview_sizing_tests {
+    use super::{CameraShape, camera_blur, frame::Sizing, preview_sizing};
+
+    #[test]
+    fn square_previews_trim_only_the_hidden_axis_at_native_resolution() {
+        for shape in [CameraShape::Round, CameraShape::Square] {
+            let sizing = preview_sizing(shape, None);
+            assert_eq!(sizing.target_dims((1920, 1080)), (1088, 1080));
+            assert_eq!(sizing.target_dims((3840, 2160)), (2168, 2160));
+            assert_eq!(sizing.target_dims((1080, 1920)), (1080, 1088));
+            assert_eq!(sizing.target_dims((640, 480)), (488, 480));
+            assert_eq!(sizing.target_dims((642, 480)), (490, 480));
+            assert_eq!(sizing.target_dims((480, 480)), (480, 480));
+            assert_eq!(sizing.target_dims((484, 480)), (484, 480));
+        }
+    }
+
+    #[test]
+    fn full_preview_keeps_the_entire_source() {
+        let sizing = preview_sizing(CameraShape::Full, None);
+        for src in [(1920, 1080), (3840, 2160), (1080, 1920), (2560, 1080)] {
+            assert_eq!(sizing.target_dims(src), src);
+        }
+    }
+
+    #[test]
+    fn blur_preserves_fit_within_limit() {
+        for mode in [
+            cap_camera_effects::BlurMode::Light,
+            cap_camera_effects::BlurMode::Heavy,
+            cap_camera_effects::BlurMode::Remove,
+        ] {
+            let sizing = preview_sizing(CameraShape::Round, Some(mode));
+            assert_eq!(sizing, Sizing::FitWithin(camera_blur::BLUR_MAX_DIMS));
+            assert_eq!(sizing.target_dims((1920, 1080)), (1280, 720));
+            assert_eq!(sizing.target_dims((3840, 2160)), (1280, 720));
+        }
     }
 }

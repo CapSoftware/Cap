@@ -99,3 +99,46 @@ fn a_slow_computer_gets_the_most_compatible_model_that_keeps_up() {
         SLOW_NOTES_MODEL
     );
 }
+
+#[test]
+fn notes_keeps_explicit_choices_and_uses_compatible_backups_during_downloads() {
+    use crate::meetings::{installed_notes_model, notes_model, preferred_notes_model};
+    use crate::transcription::{NANO_MODEL, supports_nano, supports_parakeet};
+    use cap_meetings::settings::{Language, MeetingSettings};
+
+    let mut settings = MeetingSettings::default();
+    let recommended = notes_model(&Language::Auto);
+    let expected = if supports_nano() {
+        NANO_MODEL
+    } else if supports_parakeet() {
+        "best"
+    } else {
+        "small"
+    };
+    assert_eq!(recommended, expected);
+    assert_eq!(installed_notes_model(&settings, |_| true), Some(expected));
+    assert_eq!(installed_notes_model(&settings, |_| false), None);
+    if supports_parakeet() {
+        assert_eq!(
+            installed_notes_model(&settings, |m| m != NANO_MODEL),
+            Some("best")
+        );
+        settings.transcription.local_model = "best".into();
+        assert_eq!(installed_notes_model(&settings, |_| true), Some("best"));
+    }
+    settings.transcription.local_model = "medium".into();
+    assert_eq!(preferred_notes_model(&settings), "medium");
+    assert_eq!(installed_notes_model(&settings, |_| true), Some("medium"));
+    settings.transcription.local_model = NANO_MODEL.into();
+    settings.transcription.language = Language::Code("ja".into());
+    assert_eq!(preferred_notes_model(&settings), "small");
+    assert_eq!(
+        installed_notes_model(&settings, |m| m == "best" || m == NANO_MODEL),
+        None
+    );
+    settings.transcription.language = Language::Code("uk".into());
+    assert_eq!(
+        preferred_notes_model(&settings),
+        if supports_parakeet() { "best" } else { "small" }
+    );
+}

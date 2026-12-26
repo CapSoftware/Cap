@@ -5,6 +5,8 @@ export const MESSENGER_ANON_COOKIE = "cap-messenger-anon-id";
 export const MESSENGER_DEFAULT_KNOWLEDGE_TAG = "cap-support-knowledge";
 export const MESSENGER_RATE_LIMITED_MESSAGE =
 	"You're sending messages too quickly. Please wait a minute and try again.";
+export const MESSENGER_SEND_UNCONFIRMED_MESSAGE =
+	"We couldn't confirm that your message was sent. Check the chat before you try again.";
 
 export const MESSENGER_SUGGESTED_PROMPTS = [
 	"How do I record my screen?",
@@ -71,6 +73,7 @@ SOLUTIONS:
 
 FREE ONLINE TOOLS (no account needed, works in browser):
 - Loom Video Downloader: https://cap.so/tools/loom-downloader (download any public Loom video)
+- Video Compressor: https://cap.so/tools/video-compressor (make a video file smaller in the browser, no upload)
 - Video Speed Controller: https://cap.so/tools/video-speed-controller (adjust video playback speed)
 - Video Trimmer: https://cap.so/tools/trim (trim videos in browser, no upload needed)
 - Video Converter: https://cap.so/tools/convert (convert between video formats)
@@ -79,6 +82,8 @@ FREE ONLINE TOOLS (no account needed, works in browser):
   - AVI to MP4: https://cap.so/tools/convert/avi-to-mp4
   - MKV to MP4: https://cap.so/tools/convert/mkv-to-mp4
   - MP4 to GIF: https://cap.so/tools/convert/mp4-to-gif
+  - GIF to MP4: https://cap.so/tools/convert/gif-to-mp4
+  - MP4 to MOV: https://cap.so/tools/convert/mp4-to-mov
   - MP4 to MP3: https://cap.so/tools/convert/mp4-to-mp3
   - MP4 to WebM: https://cap.so/tools/convert/mp4-to-webm
 
