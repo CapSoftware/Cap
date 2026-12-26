@@ -132,10 +132,21 @@ pub fn rows_to_crop(image: &image::DynamicImage, band: Option<Band>) -> u32 {
     if rows == 0 || rows >= height {
         return 0;
     }
-    let black = image
-        .view(0, 0, width, rows)
-        .pixels()
-        .all(|(_, _, pixel)| pixel[0] <= BLACK && pixel[1] <= BLACK && pixel[2] <= BLACK);
+    let count = width as usize * rows as usize;
+    let black = match image {
+        image::DynamicImage::ImageRgb8(rgb) => {
+            rgb.as_raw()[..count * 3].iter().all(|&v| v <= BLACK)
+        }
+        image::DynamicImage::ImageRgba8(rgba) => rgba.as_raw()[..count * 4]
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .all(|&[r, g, b, _]| r <= BLACK && g <= BLACK && b <= BLACK),
+        _ => image
+            .view(0, 0, width, rows)
+            .pixels()
+            .all(|(_, _, pixel)| pixel[0] <= BLACK && pixel[1] <= BLACK && pixel[2] <= BLACK),
+    };
     if black { rows } else { 0 }
 }
 
@@ -161,6 +172,32 @@ mod tests {
         DynamicImage::ImageRgb8(RgbImage::from_fn(3024, 1964, |_, y| {
             if y < 74 { strip } else { Rgb([200, 120, 40]) }
         }))
+    }
+
+    #[test]
+    fn the_last_blue_sample_in_the_notch_band_matters_but_alpha_does_not() {
+        let mut rgba = image::RgbaImage::from_pixel(13, 982, image::Rgba([BLACK, 0, BLACK, 0]));
+        assert_eq!(
+            rows_to_crop(&DynamicImage::ImageRgba8(rgba.clone()), Some(BAND)),
+            37
+        );
+        rgba.put_pixel(12, 36, image::Rgba([0, 0, BLACK + 1, 0]));
+        assert_eq!(rows_to_crop(&DynamicImage::ImageRgba8(rgba), Some(BAND)), 0);
+    }
+    #[test]
+    #[ignore = "manual release benchmark"]
+    fn benchmark_notch_scan() {
+        let image = shot(Rgb([0, 0, 0]));
+        let expected = 74;
+        let mut samples = [0; 21];
+        for sample in &mut samples {
+            let start = std::time::Instant::now();
+            let result = std::hint::black_box(rows_to_crop(std::hint::black_box(&image), Some(BAND)));
+            *sample = start.elapsed().as_nanos();
+            assert!(result == expected);
+        }
+        samples.sort_unstable();
+        eprintln!("notch_scan {} ns", samples[10]);
     }
 
     #[test]
