@@ -2643,6 +2643,42 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "timing probe"]
+    fn benchmark_cursor_preparation() {
+        use std::{hint::black_box, time::Instant};
+        let mut cursor = dense_cursor(600);
+        cursor.clicks.clear();
+        for rate in [120, 60] {
+            if rate == 60 {
+                cursor.moves = cursor.moves.into_iter().step_by(2).collect();
+            }
+            for run in 0..13 {
+                let start = Instant::now();
+                let filtered = filter_cursor_shake(black_box(&cursor.moves));
+                let prepared = decimate_cursor_moves(black_box(&filtered));
+                let ms = start.elapsed().as_secs_f64() * 1000.0;
+                let len = black_box(&prepared).len();
+                if run >= 2 {
+                    println!("cursor_prep,{rate},{ms:.6},{len}");
+                }
+            }
+            for run in 0..9 {
+                let start = Instant::now();
+                let timeline = PrecomputedCursorTimeline::new(
+                    black_box(&cursor),
+                    Some(DEFAULT_CLICK_SPRING),
+                    None,
+                );
+                let ms = start.elapsed().as_secs_f64() * 1000.0;
+                let len = black_box(&timeline).timeline.len();
+                if run >= 2 {
+                    println!("cursor_timeline,{rate},{ms:.6},{len}");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn smoothed_timeline_releases_unused_raw_events_without_changing_output() {
         let cursor = dense_cursor(8);
         let filtered = filter_cursor_shake(&cursor.moves);
