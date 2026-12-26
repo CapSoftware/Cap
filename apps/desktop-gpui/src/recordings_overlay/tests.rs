@@ -529,7 +529,9 @@ fn a_failed_export_dialog_fails_only_the_card_waiting_for_it(cx: &mut TestAppCon
 
     overlay.update(cx, |overlay, cx| {
         assert!(overlay.begin(id, ActionKind::Save, Stage::ChoosingLocation, cx));
+        assert!(overlay.entry(id).unwrap().saving.is_some());
         overlay.dialog_failed(id, "File dialog unavailable".into(), cx);
+        assert!(overlay.entry(id).unwrap().saving.is_none());
     });
     assert_eq!(
         state(cx),

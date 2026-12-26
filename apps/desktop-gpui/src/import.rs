@@ -209,7 +209,11 @@ pub fn imports_snapshot(cx: &App) -> Vec<ImportProgress> {
 }
 
 pub fn imports_in_flight(cx: &App) -> bool {
-    ACTIVE_IMPORT_WORKERS.load(Ordering::Acquire) != 0 || !imports_snapshot(cx).is_empty()
+    import_workers_running() || !imports_snapshot(cx).is_empty()
+}
+
+pub(crate) fn import_workers_running() -> bool {
+    ACTIVE_IMPORT_WORKERS.load(Ordering::Acquire) != 0
 }
 
 pub(crate) struct InFlightImport;
@@ -217,6 +221,9 @@ pub(crate) struct InFlightImport;
 impl InFlightImport {
     pub(crate) fn begin() -> Self {
         ACTIVE_IMPORT_WORKERS.fetch_add(1, Ordering::AcqRel);
+        crate::editor_export_ahead::stop_active(
+            crate::editor_export_ahead::YieldReason::ImportRunning,
+        );
         Self
     }
 }

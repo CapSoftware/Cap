@@ -550,6 +550,25 @@ pub fn keep_drawings() -> bool {
         .unwrap_or(false)
 }
 
+pub fn prepare_exports_in_background() -> bool {
+    prepare_exports_setting() == Some(true)
+}
+
+/// `None` when the settings cannot be read.
+pub fn prepare_exports_setting() -> Option<bool> {
+    match cached_store(&tauri_store_path())?.get(GENERAL_SETTINGS) {
+        None => Some(true),
+        Some(Value::Object(settings)) => prepare_exports_in(settings),
+        Some(_) => None,
+    }
+}
+
+fn prepare_exports_in(general: &Map<String, Value>) -> Option<bool> {
+    general
+        .get(PREPARE_EXPORTS_IN_BACKGROUND_KEY)
+        .map_or(Some(true), Value::as_bool)
+}
+
 /// Write one key of one section, preserving every other byte of meaning in
 /// the file.
 ///
@@ -702,14 +721,19 @@ fn update_store(mutate: impl FnOnce(&mut Map<String, Value>) -> bool) -> bool {
     let Some(mut store) = read_store(&path) else {
         return false;
     };
+    let account = store.get("auth").cloned();
     if !mutate(&mut store) {
         return false;
     }
+    let account_changed = store.get("auth") != account.as_ref();
     if let Some(session) = auth_sessions().get(&path) {
         session.observe(Some(&store));
     }
     let written = write_store(&path, &Value::Object(store));
     store_cache().remove(&path);
+    if written && account_changed {
+        crate::editor_export_ahead::note_export_prefs_changed();
+    }
     written
 }
 
@@ -1329,6 +1353,7 @@ pub struct GeneralSettings {
     /// Whether the editor's paused preview shows the enhanced frame. Preview
     /// only: exports use the export page's own option.
     pub editor_preview_enhance: bool,
+    pub prepare_exports_in_background: bool,
     /// The Experimental page's two toggles. Both default false the way the
     /// page shows them (`!!settings.enableNativeCameraPreview` /
     /// `!!settings.outOfProcessMuxer` in experimental.tsx).
@@ -1351,6 +1376,7 @@ pub const SHOW_MAIN_WINDOW_AFTER_INSTANT_KEY: &str = "showMainWindowAfterInstant
 pub const EDITOR_PREVIEW_SPEED_KEY: &str = "editorPreviewSpeed";
 pub const EDITOR_PREVIEW_QUALITY_CHOSEN_KEY: &str = "editorPreviewQualityChosen";
 pub const EDITOR_PREVIEW_ENHANCE_KEY: &str = "editorPreviewEnhance";
+pub const PREPARE_EXPORTS_IN_BACKGROUND_KEY: &str = "prepareExportsInBackground";
 
 pub const RECORDING_MARKER_SOUND_KEY: &str = "recordingMarkerSound";
 pub const KEEP_DRAWINGS_KEY: &str = "keepDrawingsOnScreen";
@@ -1995,6 +2021,7 @@ impl GeneralSettings {
                 .and_then(cap_editor::PreviewSpeed::from_f64)
                 .unwrap_or_default(),
             editor_preview_enhance: bool_at(general, EDITOR_PREVIEW_ENHANCE_KEY, false),
+            prepare_exports_in_background: prepare_exports_in(general) == Some(true),
             enable_native_camera_preview: bool_at(general, "enableNativeCameraPreview", false),
             out_of_process_muxer: bool_at(general, "outOfProcessMuxer", false),
             confirm_without_microphone: bool_at(
@@ -4465,6 +4492,53 @@ mod tests {
         ));
         assert!(recording_marker_sound_enabled());
         assert!(GeneralSettings::load().recording_marker_sound);
+    }
+
+    #[test]
+    fn unreadable_settings_do_not_count_as_a_choice_about_preparing_exports() {
+        for (contents, setting) in [
+            (None, Some(true)),
+            (Some("{}"), Some(true)),
+            (
+                Some(r#"{ "general_settings": { "prepareExportsInBackground": false } }"#),
+                Some(false),
+            ),
+            (
+                Some(r#"{ "general_settings": { "prepareExportsInBackground": null } }"#),
+                None,
+            ),
+            (Some(r#"{ "general_settings": 1 }"#), None),
+            (Some(r#"{ "general_settings": { "prep"#), None),
+        ] {
+            let _store = TempStore::new("prepare-exports-unreadable", contents);
+            assert_eq!(prepare_exports_setting(), setting, "{contents:?}");
+            assert_eq!(prepare_exports_in_background(), setting == Some(true));
+            if store_section(GENERAL_SETTINGS).contains_key(PREPARE_EXPORTS_IN_BACKGROUND_KEY) {
+                assert!(!GeneralSettings::load().prepare_exports_in_background);
+            }
+        }
+    }
+
+    #[test]
+    fn prepare_exports_in_background_defaults_on_and_round_trips() {
+        let _store = TempStore::new("prepare-exports", Some(r#"{ "general_settings": {} }"#));
+        assert!(prepare_exports_in_background());
+        assert!(GeneralSettings::load().prepare_exports_in_background);
+        assert!(GeneralSettings::default().prepare_exports_in_background);
+        assert!(set_store_setting(
+            GENERAL_SETTINGS,
+            PREPARE_EXPORTS_IN_BACKGROUND_KEY,
+            Value::Bool(false)
+        ));
+        assert!(!prepare_exports_in_background());
+        assert!(!GeneralSettings::load().prepare_exports_in_background);
+        assert!(set_store_setting(
+            GENERAL_SETTINGS,
+            PREPARE_EXPORTS_IN_BACKGROUND_KEY,
+            Value::Bool(true)
+        ));
+        assert!(prepare_exports_in_background());
+        assert!(GeneralSettings::load().prepare_exports_in_background);
     }
 
     #[test]

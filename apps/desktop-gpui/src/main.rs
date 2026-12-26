@@ -42,6 +42,7 @@ mod editor_color;
 mod editor_crop;
 mod editor_edits;
 mod editor_export;
+mod editor_export_ahead;
 mod editor_hover_bench;
 mod editor_latency;
 mod editor_latency_bench;
@@ -764,6 +765,7 @@ fn main() {
         app_windows::schedule_launch_render_warmup(cx);
         upload::queue::init(cx);
         upload::instant_cleanup::init(cx);
+        editor_export_ahead::init(cx);
         automation::init(cx);
 
         // The app menu (and with it ⌘W/⌘M/⌘Q) and the status-bar item. Both

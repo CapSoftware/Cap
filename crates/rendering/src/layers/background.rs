@@ -390,6 +390,8 @@ pub struct BackgroundLayer {
     /// derived from a static background (e.g. its blurred copy).
     generation: u64,
     resolved_image_path: ResolvedImagePath,
+    image_path_missing: bool,
+    image_unavailable: bool,
     image_pipeline: ImageBackgroundPipeline,
     color_pipeline: GradientOrColorPipeline,
 }
@@ -400,6 +402,8 @@ impl BackgroundLayer {
             inner: None,
             generation: 0,
             resolved_image_path: ResolvedImagePath::default(),
+            image_path_missing: false,
+            image_unavailable: false,
             image_pipeline: ImageBackgroundPipeline::new(device),
             color_pipeline: GradientOrColorPipeline::new(device),
         }
@@ -410,8 +414,16 @@ impl BackgroundLayer {
         source: &BackgroundSource,
         transparent_when_empty: bool,
     ) -> Background {
-        self.resolved_image_path
-            .background(source, transparent_when_empty)
+        let background = self
+            .resolved_image_path
+            .background(source, transparent_when_empty);
+        self.image_path_missing = matches!(background, Background::Color(_))
+            && matches!(
+                source,
+                BackgroundSource::Image { path: Some(path) }
+                    | BackgroundSource::Wallpaper { path: Some(path) } if !path.is_empty()
+            );
+        background
     }
 
     pub async fn prepare(
@@ -422,6 +434,7 @@ impl BackgroundLayer {
     ) -> Result<(), RenderingError> {
         let device = &constants.device;
         let queue = &constants.queue;
+        self.image_unavailable = self.image_path_missing;
 
         match background {
             Background::AnimatedGradient(config) => match &mut self.inner {
@@ -450,6 +463,7 @@ impl BackgroundLayer {
                         {
                             Some(texture) => texture,
                             None => {
+                                self.image_unavailable = true;
                                 let fallback_background = Background::Color([1.0, 1.0, 1.0, 1.0]);
                                 let buffer = GradientOrColorUniforms::from(fallback_background)
                                     .to_buffer(device, uniforms.output_size);
@@ -555,6 +569,10 @@ impl BackgroundLayer {
         }
 
         Ok(())
+    }
+
+    pub fn image_unavailable(&self) -> bool {
+        self.image_unavailable
     }
 
     /// Identifies the current background while it renders the same pixels

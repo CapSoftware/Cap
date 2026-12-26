@@ -11,7 +11,7 @@ use crate::{
     },
 };
 
-fn resolve_music_path(project_path: &Path, path: &str) -> std::path::PathBuf {
+pub fn resolve_music_path(project_path: &Path, path: &str) -> std::path::PathBuf {
     let candidate = Path::new(path);
     if candidate.is_absolute() {
         candidate.to_path_buf()
@@ -69,8 +69,9 @@ fn decode_music_windows(
     path: &Path,
     windows: &[(usize, usize)],
     cached: Option<&MusicTrack>,
+    is_cancelled: &(dyn Fn() -> bool + Sync),
 ) -> Result<MusicTrack, String> {
-    let mut decoder = AudioFileDecoder::open(path)?;
+    let mut decoder = AudioFileDecoder::open(path)?.with_cancellation(is_cancelled);
     windows
         .iter()
         .map(|&(start, end)| {
@@ -95,6 +96,15 @@ pub fn load_music_tracks(
     project_path: &Path,
     cache: &mut MusicTracks,
 ) -> MusicTracks {
+    decode_music_tracks(project, project_path, cache, &|| false)
+}
+
+fn decode_music_tracks(
+    project: &ProjectConfiguration,
+    project_path: &Path,
+    cache: &mut MusicTracks,
+    is_cancelled: &(dyn Fn() -> bool + Sync),
+) -> MusicTracks {
     let mut result = MusicTracks::new();
     let ranges = music_track_ranges(project);
 
@@ -115,10 +125,12 @@ pub fn load_music_tracks(
     let decode = |ranges: &[(&str, Vec<(usize, usize)>)]| {
         ranges
             .iter()
+            .take_while(|_| !is_cancelled())
             .filter_map(|(path, windows)| {
                 let resolved = resolve_music_path(project_path, path);
-                match decode_music_windows(&resolved, windows, cache.get(*path)) {
+                match decode_music_windows(&resolved, windows, cache.get(*path), is_cancelled) {
                     Ok(data) => Some((path.to_string(), data)),
+                    Err(_) if is_cancelled() => None,
                     Err(error) => {
                         warn!(
                             path = %resolved.display(),
@@ -165,6 +177,15 @@ pub fn load_music_tracks_uncached(
 ) -> MusicTracks {
     let mut cache = MusicTracks::new();
     load_music_tracks(project, project_path, &mut cache)
+}
+
+pub fn load_music_tracks_unless_cancelled(
+    project: &ProjectConfiguration,
+    project_path: &Path,
+    is_cancelled: &(dyn Fn() -> bool + Sync),
+) -> Option<MusicTracks> {
+    let tracks = decode_music_tracks(project, project_path, &mut MusicTracks::new(), is_cancelled);
+    (!is_cancelled()).then_some(tracks)
 }
 
 /// Waits for a segment track's background decode, degrading a failed track to

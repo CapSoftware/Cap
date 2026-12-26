@@ -79,6 +79,35 @@ pub struct InstantUpload {
     reads: Arc<UploadReads>,
 }
 
+static ACTIVE_UPLOADS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+pub(crate) struct ActiveUploadGuard(&'static std::sync::atomic::AtomicUsize);
+
+impl ActiveUploadGuard {
+    pub(crate) fn begin() -> Self {
+        let guard = Self::count_in(&ACTIVE_UPLOADS);
+        crate::editor_export_ahead::stop_active(
+            crate::editor_export_ahead::YieldReason::UploadRunning,
+        );
+        guard
+    }
+
+    fn count_in(active: &'static std::sync::atomic::AtomicUsize) -> Self {
+        active.fetch_add(1, Ordering::AcqRel);
+        Self(active)
+    }
+}
+
+impl Drop for ActiveUploadGuard {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+pub(crate) fn uploads_in_flight() -> bool {
+    ACTIVE_UPLOADS.load(Ordering::Acquire) != 0
+}
+
 #[derive(Default)]
 struct UploadReads {
     instant_content: Option<PathBuf>,
@@ -493,6 +522,7 @@ fn start_instant_upload_with_ownership(
             context,
             upload_reads,
             async move {
+                let _upload_guard = ActiveUploadGuard::begin();
                 run_segment_upload(
                     upload_video,
                     project_path,
@@ -1741,6 +1771,7 @@ pub async fn upload_exported_video(
     progress: impl Fn(f64),
     cancel: std::sync::Arc<AtomicBool>,
 ) -> Result<UploadResult, String> {
+    let _upload_guard = ActiveUploadGuard::begin();
     check_export_cancelled(&cancel).map_err(|error| error.to_string())?;
     let auth_state = crate::store::store_section("auth");
     let Ok(context) = auth::UploadRequestContext::for_upload(
@@ -3407,6 +3438,7 @@ async fn rendered_screenshot(
     name: Option<String>,
     require_existing: bool,
 ) -> Result<Option<ScreenshotShareOutcome>, String> {
+    let _upload_guard = ActiveUploadGuard::begin();
     let auth = crate::store::auth_snapshot();
     if !auth.signed_in() {
         // The Tauri command resets a corrupt/absent auth store on this path.
@@ -5988,6 +6020,18 @@ mod exported_upload_cancellation_tests {
         release.send(()).unwrap();
         assert!(worker.await.unwrap().is_err());
         assert_eq!(attempts.load(Ordering::Acquire), 1);
+    }
+
+    #[test]
+    fn active_upload_guard_tracks_concurrent_uploads() {
+        static ACTIVE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let first = ActiveUploadGuard::count_in(&ACTIVE);
+        let second = ActiveUploadGuard::count_in(&ACTIVE);
+        assert_eq!(ACTIVE.load(Ordering::Acquire), 2);
+        drop(first);
+        assert_eq!(ACTIVE.load(Ordering::Acquire), 1);
+        drop(second);
+        assert_eq!(ACTIVE.load(Ordering::Acquire), 0);
     }
 
     #[tokio::test]

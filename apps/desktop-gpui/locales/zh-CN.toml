@@ -273,6 +273,10 @@ label = "在屏幕上保留绘制内容"
 description = "在 Studio 录制中添加标记时播放一段简短提示音。麦克风或系统音频可能会录入这段声音。"
 label = "添加标记时播放提示音"
 
+[settings.general.recording.prepare_exports]
+description = "在编辑器空闲时渲染视频，让 MP4 导出更快完成。"
+label = "在后台准备导出"
+
 [settings.general.storage]
 choose_folder = "选择文件夹"
 default_location = "默认（Application Support）"
