@@ -579,7 +579,7 @@ fn hold_past_end_export() {
                     format!("expected a black gap followed by white text, peak luma {gap_peak} then {title_peak}"),
                 );
             }
-            let expected = (duration * f64::from(fps)).ceil() as usize;
+            let expected = cap_rendering::frame_count(duration, fps) as usize;
             if frames == expected {
                 case.note(format!(
                     "{frames} frames for the {duration:.3}s timeline, peak luma {gap_peak} in the gap and {title_peak} on the title"

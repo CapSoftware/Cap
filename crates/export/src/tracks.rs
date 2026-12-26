@@ -373,7 +373,7 @@ fn roll_back(published: &[(&Path, Option<PathBuf>)]) {
 
 /// The rendered export's frame count for the same timeline and rate.
 pub fn total_frames(duration: f64, fps: u32) -> u32 {
-    (fps as f64 * duration).ceil() as u32
+    cap_rendering::frame_count(duration, fps)
 }
 
 struct Prepared {
@@ -1250,6 +1250,13 @@ mod tests {
 
     fn timeline(segments: Vec<serde_json::Value>) -> serde_json::Value {
         serde_json::json!({ "segments": segments, "zoomSegments": [] })
+    }
+
+    #[test]
+    fn a_clip_ending_on_a_frame_time_does_not_gain_a_frame() {
+        let project = project(timeline(vec![clip(0, 5.3, 6.4, 1.0)]));
+        let duration = project.timeline.as_ref().unwrap().duration();
+        assert_eq!(total_frames(duration, 30), 33);
     }
 
     #[test]

@@ -96,7 +96,7 @@ impl LoadedProject {
     }
 
     pub fn total_frames(&self, fps: u32) -> u32 {
-        (fps as f64 * self.duration()).ceil() as u32
+        cap_rendering::frame_count(self.duration(), fps)
     }
 
     pub fn render_options(&self) -> Result<RenderOptions> {
@@ -282,6 +282,51 @@ mod tests {
         assert_eq!(spans.len(), 1);
         assert_eq!(spans[0].start, 4.0);
         assert_eq!(spans[0].end, 10.0);
+    }
+
+    /// A project whose timeline is the one segment `start..end` of a
+    /// single-frame display recording.
+    fn trimmed_project(directory: &Path, start: f64, end: f64) -> LoadedProject {
+        std::fs::copy(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/small.mp4"),
+            directory.join("display.mp4"),
+        )
+        .unwrap();
+        std::fs::write(
+            directory.join("recording-meta.json"),
+            serde_json::to_vec(&serde_json::json!({
+                "pretty_name": "Trim",
+                "display": { "path": "display.mp4", "fps": 30 }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let mut project = config(0);
+        let timeline = project.timeline.as_mut().unwrap();
+        timeline.segments.truncate(1);
+        timeline.segments[0].start = start;
+        timeline.segments[0].end = end;
+        timeline.transitions.clear();
+        std::fs::write(
+            directory.join("project-config.json"),
+            serde_json::to_vec(&project).unwrap(),
+        )
+        .unwrap();
+        LoadedProject::load(directory).unwrap()
+    }
+
+    #[test]
+    fn a_trim_between_frame_times_counts_only_its_frames() {
+        crate::init_engine().unwrap();
+        for (first, last) in [(1u32, 3u32), (2, 3), (3, 12), (5, 6), (0, 30)] {
+            let directory = tempfile::tempdir().unwrap();
+            let project = trimmed_project(
+                directory.path(),
+                f64::from(first) / 30.0,
+                f64::from(last) / 30.0,
+            );
+            assert_eq!(project.total_frames(30), last - first, "{first}..{last}");
+        }
     }
 
     #[test]
