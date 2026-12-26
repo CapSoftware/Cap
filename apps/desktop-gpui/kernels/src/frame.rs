@@ -270,12 +270,15 @@ pub fn downsample_nearest(
 ) -> Vec<u8> {
     let target_width = target_width as usize;
     let target_height = target_height as usize;
-    let mut pixels = Vec::with_capacity(target_width * target_height * 4);
+    let mut pixels = vec![0u8; target_width * target_height * 4];
+    let columns: Vec<usize> = (0..target_width)
+        .map(|x| x * width / target_width * 4)
+        .collect();
     for y in 0..target_height {
         let row = &data[y * height / target_height * stride..];
-        for x in 0..target_width {
-            let offset = x * width / target_width * 4;
-            pixels.extend_from_slice(&row[offset..offset + 4]);
+        let row_out = &mut pixels[y * target_width * 4..(y + 1) * target_width * 4];
+        for (pixel, &offset) in row_out.chunks_exact_mut(4).zip(&columns) {
+            pixel.copy_from_slice(&row[offset..offset + 4]);
         }
     }
     pixels
@@ -452,6 +455,51 @@ mod tests {
             downsample_nearest(&source, 4, 4, 16, 2, 2),
             vec![0, 0, 0, 255, 2, 0, 0, 255, 0, 2, 0, 255, 2, 2, 0, 255]
         );
+    }
+
+    #[test]
+    fn downsample_matches_nearest_reference_for_padded_odd_and_upscaled_sources() {
+        fn reference(
+            data: &[u8],
+            width: usize,
+            height: usize,
+            stride: usize,
+            target_width: usize,
+            target_height: usize,
+        ) -> Vec<u8> {
+            let mut out = Vec::with_capacity(target_width * target_height * 4);
+            for y in 0..target_height {
+                for x in 0..target_width {
+                    let src = y * height / target_height * stride + x * width / target_width * 4;
+                    out.extend_from_slice(&data[src..src + 4]);
+                }
+            }
+            out
+        }
+
+        let cases = [
+            (5usize, 3usize, 32usize, 2usize, 2usize),
+            (7, 5, 28, 3, 2),
+            (3, 2, 12, 6, 4),
+            (4, 4, 16, 4, 4),
+            (16, 9, 64, 8, 8),
+            (1, 1, 4, 2, 2),
+        ];
+        for (width, height, stride, target_width, target_height) in cases {
+            let data: Vec<u8> = (0..stride * height).map(|i| (i % 251) as u8).collect();
+            assert_eq!(
+                downsample_nearest(
+                    &data,
+                    width,
+                    height,
+                    stride,
+                    target_width as u32,
+                    target_height as u32
+                ),
+                reference(&data, width, height, stride, target_width, target_height),
+                "{width}x{height} stride {stride} -> {target_width}x{target_height}"
+            );
+        }
     }
 
     const PADDED: [u8; 20] = [
