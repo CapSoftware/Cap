@@ -218,13 +218,50 @@ pub(crate) enum PanelSlider {
 /// and blurred at each strength.
 fn blurred_thumbnails(path: &std::path::Path) -> Option<Vec<Arc<RenderImage>>> {
     let image = cap_gpui_kernels::codec::open_image(path).ok()?;
-    let tile = image.resize_to_fill(88, 80, image::imageops::FilterType::Triangle).into_rgba8();
+    let tile = blurred_tile(&image);
     Some(
         [2.0f32, 4.0, 8.0]
             .into_iter()
             .map(|sigma| crate::library::rgba_to_render_image(image::imageops::blur(&tile, sigma)))
             .collect(),
     )
+}
+
+const BLURRED_TILE: (u32, u32) = (88, 80);
+
+/// Shrinks at least this large box sample. Box sampling a shrink that isn't a
+/// whole number weighs source pixels unevenly, which a blur hides from about
+/// 7x down (stripes stay within 4/255 of the Triangle fill) but not at 2.5x,
+/// where they came out up to 19/255 off.
+const BLURRED_TILE_MIN_BOX_SHRINK: f64 = 8.;
+
+/// The screenshot cover-fitted to a Blurred tile. A screenshot is usually tens
+/// of times the tile's size, where a Triangle filter weighs a wide window of
+/// source pixels for every tile pixel; box sampling, as the library's
+/// thumbnails use for big ratios, gets there in one pass, and the blur hides
+/// the difference.
+fn blurred_tile(image: &image::DynamicImage) -> image::RgbaImage {
+    let (tile_width, tile_height) = BLURRED_TILE;
+    let (source_width, source_height) = (image.width().max(1), image.height().max(1));
+    // `resize_to_fill`'s own f64 cover size, so the crop lands where it did.
+    let ratio = f64::max(
+        f64::from(tile_width) / f64::from(source_width),
+        f64::from(tile_height) / f64::from(source_height),
+    );
+    if ratio > 1. / BLURRED_TILE_MIN_BOX_SHRINK {
+        return image
+            .resize_to_fill(
+                tile_width,
+                tile_height,
+                image::imageops::FilterType::Triangle,
+            )
+            .into_rgba8();
+    }
+    let width = ((f64::from(source_width) * ratio).round() as u32).max(tile_width);
+    let height = ((f64::from(source_height) * ratio).round() as u32).max(tile_height);
+    let covered = image.thumbnail_exact(width, height).into_rgba8();
+    let (x, y) = ((width - tile_width) / 2, (height - tile_height) / 2);
+    image::imageops::crop_imm(&covered, x, y, tile_width, tile_height).to_image()
 }
 
 pub fn alignment_shift(
@@ -1781,6 +1818,131 @@ fn parse_value(text: &str) -> Option<f64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn screenshot_like(width: u32, height: u32) -> image::DynamicImage {
+        image::DynamicImage::ImageRgba8(image::RgbaImage::from_fn(width, height, |x, y| {
+            let block = (x / 97 + y / 61) % 3 == 0;
+            let base = [(x * 255 / width) as u8, (y * 255 / height) as u8, 128, 255];
+            if block {
+                image::Rgba([240, 240, 240, 255])
+            } else {
+                image::Rgba(base)
+            }
+        }))
+    }
+
+    #[test]
+    fn blurred_tiles_match_the_triangle_fill_once_blurred() {
+        for (width, height) in [
+            (5120, 2880),
+            (2880, 5120),
+            (1000, 1000),
+            (1081, 736),
+            (220, 200),
+            (90, 82),
+            (40, 30),
+        ] {
+            let image = screenshot_like(width, height);
+            let tile = super::blurred_tile(&image);
+            assert_eq!(tile.dimensions(), super::BLURRED_TILE, "{width}x{height}");
+            let reference = image
+                .resize_to_fill(88, 80, image::imageops::FilterType::Triangle)
+                .into_rgba8();
+            let (blurred, reference) = (
+                image::imageops::blur(&tile, 2.0),
+                image::imageops::blur(&reference, 2.0),
+            );
+            let total: u64 = blurred
+                .as_raw()
+                .iter()
+                .zip(reference.as_raw())
+                .map(|(a, b)| u64::from(a.abs_diff(*b)))
+                .sum();
+            let mean = total as f64 / blurred.as_raw().len() as f64;
+            assert!(
+                mean < 4.0,
+                "{width}x{height}: mean difference {mean:.2} of 255"
+            );
+        }
+    }
+
+    #[test]
+    fn striped_sources_keep_their_brightness_in_blurred_tiles() {
+        for (width, height) in [(220, 200), (308, 280), (396, 360), (704, 640), (1232, 1120)] {
+            for (period, on) in [(5, 3), (3, 2), (7, 4), (2, 1), (9, 5), (13, 6)] {
+                let image = image::DynamicImage::ImageRgba8(image::RgbaImage::from_fn(
+                    width,
+                    height,
+                    |x, _| {
+                        if x % period < on {
+                            image::Rgba([255; 4])
+                        } else {
+                            image::Rgba([0, 0, 0, 255])
+                        }
+                    },
+                ));
+                let tile = image::imageops::blur(&super::blurred_tile(&image), 2.0);
+                let reference = image::imageops::blur(
+                    &image
+                        .resize_to_fill(88, 80, image::imageops::FilterType::Triangle)
+                        .into_rgba8(),
+                    2.0,
+                );
+                let total: u64 = tile
+                    .as_raw()
+                    .iter()
+                    .zip(reference.as_raw())
+                    .map(|(a, b)| u64::from(a.abs_diff(*b)))
+                    .sum();
+                let mean = total as f64 / tile.as_raw().len() as f64;
+                assert!(
+                    mean < 5.0,
+                    "{width}x{height}, {on} of every {period} columns lit: mean difference {mean:.2} of 255"
+                );
+            }
+        }
+    }
+
+    /// From `apps/desktop-gpui` (its own workspace):
+    /// `CAP_BLURRED_BENCH_IMAGE=shot.png cargo test --bin cap-gpui benchmark_blurred_thumbnails -- --ignored --nocapture`
+    #[test]
+    #[ignore = "benchmark: builds the Blurred tiles for CAP_BLURRED_BENCH_IMAGE"]
+    fn benchmark_blurred_thumbnails() {
+        let path = std::path::PathBuf::from(
+            std::env::var("CAP_BLURRED_BENCH_IMAGE")
+                .expect("CAP_BLURRED_BENCH_IMAGE must name an image"),
+        );
+        let image = cap_gpui_kernels::codec::open_image(&path).unwrap();
+        let median = |run: &dyn Fn()| {
+            let mut times: Vec<f64> = (0..9)
+                .map(|_| {
+                    let started = std::time::Instant::now();
+                    run();
+                    started.elapsed().as_secs_f64() * 1000.
+                })
+                .collect();
+            times.sort_by(f64::total_cmp);
+            times[4]
+        };
+        let triangle = median(&|| {
+            std::hint::black_box(
+                image
+                    .resize_to_fill(88, 80, image::imageops::FilterType::Triangle)
+                    .into_rgba8(),
+            );
+        });
+        let tile = median(&|| {
+            std::hint::black_box(super::blurred_tile(&image));
+        });
+        let whole = median(&|| {
+            std::hint::black_box(super::blurred_thumbnails(&path));
+        });
+        println!(
+            "{}x{}: Triangle fill {triangle:.2} ms, blurred_tile {tile:.2} ms, blurred_thumbnails (decode + tile + 3 blurs) {whole:.2} ms",
+            image.width(),
+            image.height()
+        );
+    }
 
     #[test]
     fn typed_values_take_numbers_only() {
