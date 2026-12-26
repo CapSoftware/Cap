@@ -218,7 +218,9 @@ describe("warnIfLegacyBucketPolicy", () => {
 		const message = String(warnSpy.mock.calls[0]?.[0]);
 		expect(message).toContain("mc anonymous set none <alias>/cap");
 		expect(message).toContain("share links and playback keep working");
-		expect(message).toContain("direct links to files in the bucket stop working");
+		expect(message).toContain(
+			"direct links to files in the bucket stop working",
+		);
 	});
 
 	it("warns for MinIO single-element AWS wildcard array without modifying policy", async () => {
