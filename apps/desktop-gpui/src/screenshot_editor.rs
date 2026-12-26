@@ -4881,7 +4881,7 @@ impl Render for ScreenshotEditorWindow {
                         this.child(self.render_layers_panel(cx))
                     })
                     .child(if crop_mode {
-                        self.render_crop_canvas(cx)
+                        self.render_crop_canvas(window, cx)
                     } else {
                         self.render_preview(cx).into_any_element()
                     })
@@ -5322,6 +5322,7 @@ pub(crate) async fn run_renderer(
     let project_lost = source.project_lost;
     if handle
         .update(cx, |view, window, cx| {
+            view.canvas.renderer_pixels = (generation, Arc::downgrade(&source.rgba));
             let loaded = LoadedScreenshot {
                 config: source.config.clone(),
                 image_size,
