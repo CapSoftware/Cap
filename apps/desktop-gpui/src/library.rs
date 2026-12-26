@@ -2310,9 +2310,9 @@ pub fn thumbnail_rgba(path: &Path) -> Option<image::RgbaImage> {
         target_width,
         target_height,
     ) {
-        crate::jpeg_thumbnail::ThumbnailResize::Box => decoded
-            .thumbnail_exact(target_width, target_height)
-            .into_rgba8(),
+        crate::jpeg_thumbnail::ThumbnailResize::Box => {
+            cap_gpui_kernels::thumbnail::box_thumbnail(&decoded, target_width, target_height)
+        }
         crate::jpeg_thumbnail::ThumbnailResize::Triangle => decoded
             .resize_exact(
                 target_width,
