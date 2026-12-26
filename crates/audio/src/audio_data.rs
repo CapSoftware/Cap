@@ -9,6 +9,7 @@ use std::{
     ops::Range,
     path::Path,
     ptr::{self, NonNull},
+    sync::atomic::{AtomicBool, Ordering},
 };
 
 use crate::cast_bytes_to_f32_slice;
@@ -36,7 +37,7 @@ impl AudioData {
     pub const SAMPLE_RATE: u32 = 48_000;
 
     pub fn from_file(path: impl AsRef<Path>) -> Result<Self, String> {
-        AudioFileDecoder::open(path.as_ref())?.decode(None, false)
+        AudioFileDecoder::open(path.as_ref())?.decode(None, false, &[])
     }
 
     pub fn from_file_range(
@@ -131,18 +132,31 @@ impl<'a> AudioFileDecoder<'a> {
     }
 
     pub fn decode_range(&mut self, range: Range<usize>) -> Result<AudioData, String> {
-        self.decode(Some(range.start..range.end.max(range.start)), true)
+        self.decode_range_with_cancels(range, &[])
     }
 
-    fn decode_from_start(&mut self, range: Option<Range<usize>>) -> Result<AudioData, String> {
+    pub(crate) fn decode_range_with_cancels(
+        &mut self,
+        range: Range<usize>,
+        cancels: &[&AtomicBool],
+    ) -> Result<AudioData, String> {
+        self.decode(Some(range.start..range.end.max(range.start)), true, cancels)
+    }
+
+    fn decode_from_start(
+        &mut self,
+        range: Option<Range<usize>>,
+        cancels: &[&AtomicBool],
+    ) -> Result<AudioData, String> {
         *self = Self::open(self.path)?;
-        self.decode(range, false)
+        self.decode(range, false, cancels)
     }
 
     fn decode(
         &mut self,
         range: Option<Range<usize>>,
         allow_seek: bool,
+        cancels: &[&AtomicBool],
     ) -> Result<AudioData, String> {
         let source_start_sample = range.as_ref().map_or(0, |window| window.start);
         let covered_source_end_sample = range.as_ref().map_or(usize::MAX, |window| window.end);
@@ -162,7 +176,7 @@ impl<'a> AudioFileDecoder<'a> {
                 .seek(seek_timestamp, ..seek_timestamp)
                 .is_err()
             {
-                return self.decode_from_start(range);
+                return self.decode_from_start(range, cancels);
             }
         }
         if self.used {
@@ -195,9 +209,10 @@ impl<'a> AudioFileDecoder<'a> {
         let mut resampled_samples = Vec::new();
         let mut next_source_sample = if use_timestamps { None } else { Some(0usize) };
         let mut complete = source_start_sample == covered_source_end_sample;
+        let cancelled = || cancels.iter().any(|cancel| cancel.load(Ordering::Relaxed));
 
         'packets: for (stream, packet) in self.input_ctx.packets() {
-            if complete {
+            if complete || cancelled() {
                 break;
             }
             if stream.index() != self.index {
@@ -209,6 +224,9 @@ impl<'a> AudioFileDecoder<'a> {
                 .map_err(|e| format!("Send Packet / {e}"))?;
 
             while decoder.receive_frame(&mut decoded_frame).is_ok() {
+                if cancelled() {
+                    return Err("Cancelled".into());
+                }
                 if range.is_none() {
                     run_resampler(
                         resampler,
@@ -222,13 +240,13 @@ impl<'a> AudioFileDecoder<'a> {
                 if next_source_sample.is_none() {
                     let Some(timestamp) = decoded_frame.timestamp().or_else(|| decoded_frame.pts())
                     else {
-                        return self.decode_from_start(range);
+                        return self.decode_from_start(range, cancels);
                     };
                     let elapsed = timestamp.saturating_sub(self.stream_start_time).max(0) as f64
                         * self.stream_time_base;
                     let position = align_resampler_after_seek(resampler, elapsed)?;
                     if position > source_start_sample {
-                        return self.decode_from_start(range);
+                        return self.decode_from_start(range, cancels);
                     }
                     next_source_sample = Some(position);
                 }
@@ -254,10 +272,17 @@ impl<'a> AudioFileDecoder<'a> {
             }
         }
 
+        if cancelled() {
+            return Err("Cancelled".into());
+        }
+
         if !complete {
             decoder.send_eof().map_err(|e| format!("Send EOF / {e}"))?;
 
             while decoder.receive_frame(&mut decoded_frame).is_ok() {
+                if cancelled() {
+                    return Err("Cancelled".into());
+                }
                 if range.is_none() {
                     run_resampler(
                         resampler,
@@ -286,6 +311,10 @@ impl<'a> AudioFileDecoder<'a> {
                 if complete {
                     break;
                 }
+            }
+
+            if cancelled() {
+                return Err("Cancelled".into());
             }
 
             if !complete {
@@ -358,6 +387,28 @@ impl AudioData {
     ) -> bool {
         source_start_sample >= self.source_start_sample
             && source_end_sample <= self.covered_source_end_sample
+    }
+
+    pub(crate) fn copy_source_window(&self, range: Range<usize>) -> Option<Self> {
+        if range.start >= range.end {
+            return None;
+        }
+        let channels = usize::from(self.channels);
+        let data_start = self.source_start_sample;
+        let data_end = data_start + self.sample_count();
+        let copy_start = range.start.max(data_start);
+        let copy_end = range.end.min(data_end);
+        if copy_start >= copy_end {
+            return None;
+        }
+        let start = (copy_start - data_start) * channels;
+        let end = (copy_end - data_start) * channels;
+        Some(Self {
+            samples: self.samples[start..end].to_vec(),
+            channels: self.channels,
+            source_start_sample: copy_start,
+            covered_source_end_sample: range.end,
+        })
     }
 
     /// Interleaved 48 kHz samples starting at source sample 0. Used to

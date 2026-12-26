@@ -26,7 +26,7 @@ use crate::{
     audio_output::{AudioOutput, PlaySpec},
     editor,
     editor_instance::{CursorTimelineMemo, SegmentMedia, cursor_timeline_settings},
-    segments::get_audio_segments,
+    segments::{get_audio_segments_for_project, recording_track_ranges},
     telemetry::{
         PlaybackFrameSource, PlaybackSkipReason, PlaybackTelemetry, PlaybackTelemetryEvent,
     },
@@ -48,6 +48,17 @@ const INITIAL_PARALLEL_DECODE_TASKS: usize = 4;
 const FRAME_CACHE_SIZE: usize = 4;
 const MAX_FRAME_CACHE_BYTES: usize = 64 * 1024 * 1024;
 const RAMP_UP_FRAME_COUNT: u32 = 15;
+
+fn recording_audio_ranges(
+    project: &ProjectConfiguration,
+    segments: &[SegmentMedia],
+) -> Vec<crate::segments::RecordingAudioRanges> {
+    let repairs = segments
+        .iter()
+        .map(|segment| segment.audio_timing_repair)
+        .collect::<Vec<_>>();
+    recording_track_ranges(project, &repairs)
+}
 
 fn clip_audio_changed(previous: &ProjectConfiguration, next: &ProjectConfiguration) -> bool {
     let settings = |project: &ProjectConfiguration, segment: &cap_project::TimelineSegment| {
@@ -122,6 +133,17 @@ struct BuiltAudio {
 }
 
 impl BuiltAudio {
+    fn for_startup(
+        decoded_project: Arc<ProjectConfiguration>,
+        sounds_project: &Arc<ProjectConfiguration>,
+        cached_project: &Arc<ProjectConfiguration>,
+    ) -> Self {
+        Self {
+            project: decoded_project,
+            sounds_stale: crate::input_sounds::input_sounds_changed(sounds_project, cached_project),
+        }
+    }
+
     fn rebuilt_from(&mut self, project: &ProjectConfiguration) {
         self.project = Arc::new(project.clone());
         self.sounds_stale = false;
@@ -321,6 +343,51 @@ fn start_cursor_timeline_build(
     }
 }
 
+#[derive(Clone)]
+struct RecordingAudioRebuild {
+    revision: u64,
+    project: Arc<ProjectConfiguration>,
+    cancel: Arc<AtomicBool>,
+}
+
+impl<T> BackgroundRebuild<RecordingAudioRebuild, T> {
+    fn request_recording(&mut self, revision: u64, project: Arc<ProjectConfiguration>) {
+        if let Some((active, _)) = &self.in_flight {
+            active.cancel.store(true, Ordering::Relaxed);
+        }
+        self.request(RecordingAudioRebuild {
+            revision,
+            project,
+            cancel: Arc::default(),
+        });
+    }
+}
+
+impl RecordingAudioRebuild {
+    async fn until_stopped<T>(
+        &self,
+        mut stop: watch::Receiver<bool>,
+        decode: impl Future<Output = T>,
+    ) -> Option<T> {
+        tokio::pin!(decode);
+        tokio::select! {
+            biased;
+            _ = stop.wait_for(|stopped| *stopped) => {}
+            result = &mut decode => return Some(result),
+        }
+        self.cancel.store(true, Ordering::Relaxed);
+        // Keep the segment owners alive until blocking readers close their files.
+        decode.await;
+        None
+    }
+}
+
+impl PartialEq for RecordingAudioRebuild {
+    fn eq(&self, other: &Self) -> bool {
+        self.revision == other.revision
+    }
+}
+
 /// A value rebuilt away from the thread that uses it. The user asks for the
 /// newest key and carries on with the value it has: one build runs at a time,
 /// and a key replaced before its turn is never built.
@@ -386,6 +453,7 @@ fn has_playback_audio(audio_segments: &[crate::audio::AudioSegment], has_music: 
 
 #[derive(Debug)]
 pub enum PlaybackStartError {
+    Disposed,
     InvalidFps,
     PreparingCleanup,
     PreparingCandidate,
@@ -1234,16 +1302,16 @@ impl Playback {
             }
         });
 
-        // Resolve the background audio decodes before entering the sync
-        // playback thread. This only waits when playback starts before the
-        // decode kicked off at editor open has finished.
-        diagnostic.stage("waiting_for_audio_decode");
+        diagnostic.stage("decoding_audio_ranges");
         let audio_wait_start = Instant::now();
-        let audio_segments = if audio_enabled {
-            get_audio_segments(&self.segment_medias).await
+        let audio_project = self.project.borrow().clone();
+        let decoded_audio_project = Arc::new(audio_project.clone());
+        let mut audio_segments = if audio_enabled {
+            get_audio_segments_for_project(&self.segment_medias, &audio_project, None, None).await
         } else {
             Vec::new()
         };
+        let initial_audio_ranges = recording_audio_ranges(&audio_project, &self.segment_medias);
         // The project the sounds are built from, to catch an edit made while
         // the video warms up.
         let sounds_project = Arc::new(self.project.borrow().clone());
@@ -1439,13 +1507,11 @@ impl Playback {
             // An edit to the sounds made during warm-up is already in
             // `cached_project`, so the change check below would miss it:
             // refresh them once on the first pass.
-            let mut built_audio = BuiltAudio {
-                project: Arc::clone(&cached_project),
-                sounds_stale: crate::input_sounds::input_sounds_changed(
-                    &sounds_project,
-                    &cached_project,
-                ),
-            };
+            let mut built_audio = BuiltAudio::for_startup(
+                Arc::clone(&decoded_audio_project),
+                &sounds_project,
+                &cached_project,
+            );
             let mut speed = if adopted.is_some() {
                 PreviewSpeed::NORMAL
             } else {
@@ -1528,6 +1594,9 @@ impl Playback {
             let mut cursor_rebuild = BackgroundRebuild::new();
             let mut music_rebuild = BackgroundRebuild::new();
             let mut music_revision = 0u64;
+            let mut recording_rebuild = BackgroundRebuild::new();
+            let mut recording_revision = 0u64;
+            let mut requested_audio_ranges = initial_audio_ranges;
             let refresh_music = audio_enabled && editor.strong_count() > 0;
             if refresh_music
                 && crate::music_track_ranges(&sounds_project)
@@ -1791,6 +1860,13 @@ impl Playback {
                     preparing_owns_clock.store(false, Ordering::Release);
                     preparing_audio_released.store(true, Ordering::Release);
                     let project = self.project.borrow().clone();
+                    let required_ranges = recording_audio_ranges(&project, &self.segment_medias);
+                    if required_ranges != requested_audio_ranges {
+                        requested_audio_ranges = required_ranges.clone();
+                        recording_revision += 1;
+                        recording_rebuild
+                            .request_recording(recording_revision, Arc::new(project.clone()));
+                    }
                     built_audio.rebuilt_from(&project);
                     let ticket = self.audio_output.prepare_playback(PlaySpec {
                         segments: audio_segments.clone(),
@@ -1890,6 +1966,8 @@ impl Playback {
                 if self.project.has_changed().unwrap_or(false) || built_audio.sounds_stale {
                     let next_project = Arc::new(self.project.borrow_and_update().clone());
                     let audio_changed = built_audio.changed_by(&next_project);
+                    let required_ranges =
+                        recording_audio_ranges(&next_project, &self.segment_medias);
                     if refresh_music
                         && crate::music_track_ranges(&cached_project)
                             != crate::music_track_ranges(&next_project)
@@ -1907,7 +1985,14 @@ impl Playback {
                     );
                     cached_project = next_project;
                     preparing_audio_outgrown |= adopted.is_some() && audio_changed;
-                    if audio_enabled && adopted.is_none() && audio_changed {
+                    let ranges_changed = required_ranges != requested_audio_ranges;
+                    if audio_enabled && adopted.is_none() && (audio_changed || ranges_changed) {
+                        if ranges_changed {
+                            requested_audio_ranges = required_ranges.clone();
+                            recording_revision += 1;
+                            recording_rebuild
+                                .request_recording(recording_revision, Arc::clone(&cached_project));
+                        }
                         let input_sounds =
                             InputSounds::for_segments(&cached_project, &self.segment_medias);
                         let spec = PlaySpec {
@@ -1948,6 +2033,52 @@ impl Playback {
                         outgoing_zoom_timelines = build_outgoing_zoom_timelines(&cached_project);
                     }
                 }
+                if let Some((request, rebuilt)) = recording_rebuild.poll(|request, done| {
+                    let request = request.clone();
+                    let stop = stop_rx.clone();
+                    let segment_medias = self.segment_medias.clone();
+                    let previous = audio_segments.clone();
+                    runtime.spawn(async move {
+                        let decode = get_audio_segments_for_project(
+                            &segment_medias,
+                            &request.project,
+                            Some(&previous),
+                            Some(&request.cancel),
+                        );
+                        if let Some(rebuilt) = request.until_stopped(stop, decode).await {
+                            let _ = done.send((request, rebuilt));
+                        }
+                    });
+                }) && request.revision == recording_revision
+                {
+                    audio_segments = rebuilt;
+                    if audio_enabled && adopted.is_none() {
+                        let input_sounds =
+                            InputSounds::for_segments(&cached_project, &self.segment_medias);
+                        let spec = PlaySpec {
+                            segments: audio_segments.clone(),
+                            music: self.music.clone(),
+                            input_sounds,
+                            project: (*cached_project).clone(),
+                            duration_secs: duration,
+                            start_playhead_secs: frame_number as f64 / fps_f64,
+                            playhead_rx: audio_playhead_rx.clone(),
+                            preview_speed: self.preview_speed.clone(),
+                        };
+                        if let Some(generation) = audio_generation {
+                            self.audio_output.refresh_playback(spec, generation);
+                        } else if has_playback_audio(
+                            &audio_segments,
+                            !self.music.is_empty() || spec.input_sounds.is_some(),
+                        ) {
+                            let ticket = self.audio_output.join_playback(spec);
+                            audio_generation = Some(ticket.generation());
+                            transitioned_audio = Some(ticket);
+                            has_audio = true;
+                        }
+                    }
+                }
+
                 if hover_generation() != cursor_hover_generation {
                     cursor_hover_generation = hover_generation();
                     cursor_rebuild.request((
@@ -2720,6 +2851,41 @@ mod tests {
     }
 
     #[test]
+    fn newer_recording_edit_cancels_only_the_previous_decode() {
+        let mut rebuild = BackgroundRebuild::<RecordingAudioRebuild, ()>::new();
+        let project = Arc::new(silent_input_project());
+        rebuild.request_recording(1, Arc::clone(&project));
+        let mut worker = None;
+        rebuild.poll(|request, done| worker = Some((Arc::clone(&request.cancel), done)));
+        let (active, done) = worker.unwrap();
+        assert!(!active.load(Ordering::Relaxed));
+        rebuild.request_recording(2, project);
+        assert!(active.load(Ordering::Relaxed));
+        drop(done);
+        rebuild.poll(|request, _| assert!(!request.cancel.load(Ordering::Relaxed)));
+    }
+
+    #[tokio::test]
+    async fn playback_stop_cancels_recording_decode_even_before_worker_starts() {
+        let (stop_tx, stop) = watch::channel(false);
+        let request = RecordingAudioRebuild {
+            revision: 1,
+            project: Arc::new(silent_input_project()),
+            cancel: Arc::default(),
+        };
+        stop_tx.send(true).unwrap();
+        let mut drained = false;
+        let decode = async {
+            assert!(request.cancel.load(Ordering::Relaxed));
+            tokio::task::yield_now().await;
+            drained = true;
+        };
+        assert!(request.until_stopped(stop, decode).await.is_none());
+        assert!(drained);
+        assert!(request.cancel.load(Ordering::Relaxed));
+    }
+
+    #[test]
     fn a_superseded_cursor_change_is_never_built() {
         let mut rebuild = BackgroundRebuild::<u32, &str>::new();
         let started = std::cell::RefCell::new(Vec::new());
@@ -3007,6 +3173,24 @@ mod tests {
         });
         project.cursor.click_sounds = false;
         project
+    }
+
+    #[test]
+    fn startup_audio_compares_decode_and_latest_projects() {
+        let decoded = Arc::new(silent_input_project());
+        let mut edited_project = (*decoded).clone();
+        edited_project.audio.mute = true;
+        let edited = Arc::new(edited_project);
+        let mut built = BuiltAudio::for_startup(Arc::clone(&decoded), &decoded, &edited);
+
+        assert!(built.changed_by(&edited));
+        assert!(!built.changed_by(&edited));
+
+        let repairs = [crate::SegmentAudioTimingRepair::default()];
+        assert_ne!(
+            crate::segments::recording_track_ranges(&decoded, &repairs),
+            crate::segments::recording_track_ranges(&edited, &repairs)
+        );
     }
 
     #[test]

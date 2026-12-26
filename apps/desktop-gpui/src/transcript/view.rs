@@ -704,6 +704,14 @@ impl EditorWindow {
     /// Arriving on the Transcript tab. Only [`EditorWindow::set_panel_tab`]
     /// calls this, after closing whichever tab was open.
     pub(crate) fn open_transcript_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self
+            .transcript
+            .energy
+            .as_ref()
+            .is_some_and(|energy| energy.needs_retry())
+        {
+            self.transcript.clear_energy();
+        }
         self.transcript.open = true;
         self.transcript.dirty = true;
         let started = Instant::now();
@@ -2741,6 +2749,7 @@ impl EditorWindow {
             return false;
         }
         if !envelope.is_empty() {
+            self.transcript.energy_offsets = loaded_with;
             self.transcript.install_energy(envelope);
         }
         self.invalidate_transcript(cx);
@@ -2761,50 +2770,51 @@ impl EditorWindow {
         if self.transcript.energy.is_some() && self.transcript.energy_offsets == offsets {
             return;
         }
-        self.transcript.energy_offsets = offsets.clone();
+        if self.transcript.energy.is_some() {
+            self.transcript.clear_energy();
+        }
         self.transcript.energy_loading = true;
         let loaded_with = offsets.clone();
         cx.spawn(async move |this, cx| {
-            let task = cx.update(|cx| {
-                gpui_tokio::Tokio::spawn(cx, async move {
-                    let mut tracks = Vec::with_capacity(instance.segment_medias.len());
-                    for media in instance.segment_medias.iter() {
-                        tracks.push((
-                            media.audio.get().await.ok().flatten(),
-                            media.system_audio.get().await.ok().flatten(),
-                        ));
-                    }
-                    tracks
-                })
-            });
-            let tracks = task.await.unwrap_or_default();
             let started = Instant::now();
-            let envelope = cx
+            let cancel = instance.background_cancel();
+            let worker_cancel = Arc::clone(&cancel);
+            let result = cx
                 .background_executor()
                 .spawn(async move {
-                    let clips = tracks
+                    let clips = instance
+                        .segment_medias
                         .iter()
-                        .zip(&offsets)
+                        .zip(offsets)
                         .zip(&durations)
-                        .map(|(((mic, system), (mic_offset, system_offset)), duration)| {
-                            let tracks: Vec<super::energy::EnvelopeTrack> = [
-                                mic.as_ref().map(|audio| (audio, *mic_offset)),
-                                system.as_ref().map(|audio| (audio, *system_offset)),
-                            ]
-                            .into_iter()
-                            .flatten()
-                            .map(|(audio, offset_seconds)| super::energy::EnvelopeTrack {
-                                slices: audio.sample_slices().collect(),
-                                channels: audio.channels(),
-                                offset_seconds,
-                            })
-                            .collect();
-                            super::energy::clip_envelope(&tracks, *duration)
+                        .map(|((media, (mic, system)), duration)| {
+                            super::energy::stream_clip_envelope(
+                                [(&media.audio, mic), (&media.system_audio, system)],
+                                *duration,
+                                &worker_cancel,
+                            )
                         })
-                        .collect();
-                    super::energy::EnergyEnvelope::new(clips, &durations)
+                        .collect::<Result<Vec<_>, _>>()?;
+                    Ok::<_, cap_audio::AudioStreamError>(
+                        super::energy::EnergyEnvelope::from_measurements(clips, &durations),
+                    )
                 })
                 .await;
+            let Some(envelope) = result
+                .ok()
+                .filter(|_| !cancel.load(std::sync::atomic::Ordering::Relaxed))
+            else {
+                this.update(cx, |this, cx| {
+                    this.transcript.energy_loading = false;
+                    if let Some(current) = &this.instance
+                        && !Arc::ptr_eq(&current.background_cancel(), &cancel)
+                    {
+                        this.transcript_load_energy(cx);
+                    }
+                })
+                .ok();
+                return;
+            };
             tracing::info!(
                 elapsed_ms = started.elapsed().as_secs_f64() * 1000.0,
                 silences = envelope.silences().len(),

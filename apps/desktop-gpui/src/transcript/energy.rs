@@ -18,79 +18,210 @@ const MIN_SEPARATION_DB: f32 = 2.0 * MIN_MARGIN_DB;
 pub struct EnergyEnvelope {
     clips: Vec<Arc<[f32]>>,
     clip_offsets: Vec<f64>,
-    thresholds: Vec<f32>,
+    thresholds: Vec<Option<f32>>,
     silences: Vec<Range<f64>>,
 }
 
+struct ClipEnergy {
+    sums: Vec<f64>,
+    counts: Vec<u32>,
+    tracks: usize,
+}
+
+impl ClipEnergy {
+    fn hop_count(duration: f64) -> usize {
+        let frames = (duration.max(0.0) * SAMPLE_RATE).ceil() as usize;
+        frames.div_ceil((HOP_SECONDS * SAMPLE_RATE).round() as usize)
+    }
+
+    fn new(duration: f64) -> Self {
+        let hops = Self::hop_count(duration);
+        Self {
+            sums: vec![0.0; hops],
+            counts: vec![0; hops],
+            tracks: 0,
+        }
+    }
+
+    fn add_track(
+        &mut self,
+        channels: u16,
+        offset_seconds: f64,
+        chunks: impl IntoIterator<Item = impl AsRef<[f32]>>,
+    ) {
+        self.tracks += 1;
+        let hop = (HOP_SECONDS * SAMPLE_RATE).round() as i64;
+        let channels = usize::from(channels.max(1));
+        let mut source = -(offset_seconds * SAMPLE_RATE).round() as i64;
+        let mut channel = 0;
+        let mut mixed = 0.0;
+        for chunk in chunks {
+            for &sample in chunk.as_ref() {
+                mixed += f64::from(sample);
+                channel += 1;
+                if channel < channels {
+                    continue;
+                }
+                if source >= 0 {
+                    let index = (source / hop) as usize;
+                    if index >= self.sums.len() {
+                        return;
+                    }
+                    let mono = mixed / channels as f64;
+                    self.sums[index] += mono * mono;
+                    self.counts[index] += 1;
+                }
+                source += 1;
+                channel = 0;
+                mixed = 0.0;
+            }
+        }
+    }
+
+    fn finish(self) -> Vec<f32> {
+        self.sums
+            .into_iter()
+            .zip(self.counts)
+            .map(|(sum, count)| {
+                if count == 0 {
+                    0.0
+                } else {
+                    (sum / f64::from(count) * self.tracks as f64) as f32
+                }
+            })
+            .collect()
+    }
+}
+
+pub struct ClipMeasurement {
+    pub samples: Vec<f32>,
+    pub complete: bool,
+}
+
+pub fn stream_clip_envelope(
+    tracks: [(&cap_audio::ProgressiveAudio, f64); 2],
+    duration: f64,
+    cancel: &Arc<std::sync::atomic::AtomicBool>,
+) -> Result<ClipMeasurement, cap_audio::AudioStreamError> {
+    let mut complete = true;
+    let mut combined: Option<ClipEnergy> = None;
+    for (loader, offset) in tracks {
+        let Some(path) = loader.source_path() else {
+            continue;
+        };
+        let track = match read_track_energy(&path, duration, offset, cancel) {
+            Ok(track) => track,
+            Err(error) if error.is_cancelled() => return Err(error),
+            Err(error) => {
+                complete = false;
+                tracing::warn!(%error, "skipping unreadable transcript audio track");
+                continue;
+            }
+        };
+        if let Some(energy) = &mut combined {
+            for (sum, sample) in energy.sums.iter_mut().zip(track.sums) {
+                *sum += sample;
+            }
+            for (count, samples) in energy.counts.iter_mut().zip(track.counts) {
+                *count += samples;
+            }
+            energy.tracks += 1;
+        } else {
+            combined = Some(track);
+        }
+    }
+    let samples = match combined {
+        Some(energy) => energy.finish(),
+        None if complete => vec![0.0; ClipEnergy::hop_count(duration)],
+        None => Vec::new(),
+    };
+    Ok(ClipMeasurement { samples, complete })
+}
+
+fn read_track_energy(
+    path: &std::path::Path,
+    duration: f64,
+    offset: f64,
+    cancel: &Arc<std::sync::atomic::AtomicBool>,
+) -> Result<ClipEnergy, cap_audio::AudioStreamError> {
+    let mut stream = cap_audio::AudioStream::open(path, Arc::clone(cancel))?;
+    let mut energy = ClipEnergy::new(duration);
+    let mut failure = None;
+    energy.add_track(
+        stream.channels(),
+        offset,
+        std::iter::from_fn(|| match stream.read_chunk(SAMPLE_RATE as usize) {
+            Ok(cap_audio::ChunkRead::Chunk(chunk)) => Some(chunk.samples),
+            Ok(cap_audio::ChunkRead::Eof { .. }) => None,
+            Err(error) => {
+                failure = Some(error);
+                None
+            }
+        }),
+    );
+    if let Some(error) = failure {
+        return Err(error);
+    }
+    Ok(energy)
+}
+
+#[cfg(test)]
 pub struct EnvelopeTrack<'a> {
     pub slices: Vec<&'a [f32]>,
     pub channels: u16,
     pub offset_seconds: f64,
 }
 
+#[cfg(test)]
 pub fn clip_envelope(tracks: &[EnvelopeTrack<'_>], duration: f64) -> Vec<f32> {
-    let hop = (HOP_SECONDS * SAMPLE_RATE).round() as i64;
-    let hops = ((duration.max(0.0) * SAMPLE_RATE).ceil() as i64 + hop - 1) / hop;
-    let mut sums = vec![0.0f64; hops.max(0) as usize];
-    let mut counts = vec![0u32; sums.len()];
+    let mut energy = ClipEnergy::new(duration);
     for track in tracks {
-        let channels = usize::from(track.channels.max(1));
-        let offset = (track.offset_seconds * SAMPLE_RATE).round() as i64;
-        let mut frame: i64 = 0;
-        let mut channel = 0usize;
-        let mut mixed = 0.0f64;
-        'slices: for slice in &track.slices {
-            for sample in *slice {
-                mixed += f64::from(*sample);
-                channel += 1;
-                if channel < channels {
-                    continue;
-                }
-                let source = frame - offset;
-                frame += 1;
-                channel = 0;
-                let mono = mixed / channels as f64;
-                mixed = 0.0;
-                if source < 0 {
-                    continue;
-                }
-                let index = (source / hop) as usize;
-                if index >= sums.len() {
-                    break 'slices;
-                }
-                sums[index] += mono * mono;
-                counts[index] += 1;
-            }
-        }
+        energy.add_track(track.channels, track.offset_seconds, &track.slices);
     }
-    let per_track = tracks.len().max(1) as f64;
-    sums.iter()
-        .zip(&counts)
-        .map(|(sum, count)| {
-            if *count == 0 {
-                0.0
-            } else {
-                (sum / f64::from(*count) * per_track) as f32
-            }
-        })
-        .collect()
+    energy.finish()
 }
 
 impl EnergyEnvelope {
+    pub fn needs_retry(&self) -> bool {
+        self.thresholds.contains(&None)
+    }
+
+    #[cfg(test)]
     pub fn new(clips: Vec<Vec<f32>>, recording_durations: &[f64]) -> Self {
+        Self::from_measurements(
+            clips
+                .into_iter()
+                .map(|samples| ClipMeasurement {
+                    samples,
+                    complete: true,
+                })
+                .collect(),
+            recording_durations,
+        )
+    }
+
+    pub fn from_measurements(clips: Vec<ClipMeasurement>, recording_durations: &[f64]) -> Self {
         let clip_offsets = super::model::recording_offsets(recording_durations);
         let mut thresholds = Vec::with_capacity(clips.len());
         let mut silences = Vec::new();
         for (clip, offset) in clips.iter().zip(&clip_offsets) {
-            let (threshold, runs) = clip_silences(clip);
-            thresholds.push(threshold);
+            // Silence in one readable track says nothing about a missing track.
+            if !clip.complete {
+                thresholds.push(None);
+                continue;
+            }
+            let (threshold, runs) = clip_silences(&clip.samples);
+            thresholds.push(Some(threshold));
             silences.extend(runs.into_iter().map(|run| {
                 offset + run.start as f64 * HOP_SECONDS..offset + run.end as f64 * HOP_SECONDS
             }));
         }
         Self {
             clip_offsets,
-            clips: clips.into_iter().map(Arc::from).collect(),
+            clips: clips
+                .into_iter()
+                .map(|clip| Arc::from(clip.samples))
+                .collect(),
             thresholds,
             silences: super::model::merge_ranges(silences),
         }
@@ -112,7 +243,7 @@ impl EnergyEnvelope {
 
     pub fn silence_threshold_db(&self, source: f64) -> Option<f32> {
         let (clip, _) = self.locate(source)?;
-        self.thresholds.get(clip).copied()
+        self.thresholds.get(clip).copied().flatten()
     }
 
     pub fn is_empty(&self) -> bool {
@@ -129,7 +260,7 @@ impl EnergyEnvelope {
 
     pub fn energy_at(&self, source: f64) -> Option<f32> {
         let (clip, local) = self.locate(source)?;
-        if local < 0.0 {
+        if local < 0.0 || self.thresholds.get(clip)?.is_none() {
             return None;
         }
         self.clips
@@ -139,6 +270,7 @@ impl EnergyEnvelope {
     }
 
     pub fn smoothed_db(&self, source: f64) -> Option<f32> {
+        self.silence_threshold_db(source)?;
         let mut total = 0.0;
         let mut count = 0;
         for step in [-1.0, 0.0, 1.0] {

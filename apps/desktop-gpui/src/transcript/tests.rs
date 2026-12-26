@@ -485,6 +485,97 @@ fn cut_points_snap_to_the_quietest_moment_in_the_gap() {
     assert!((point - 1.5).abs() <= HOP_SECONDS, "{point}");
 }
 
+#[tokio::test]
+async fn transcript_energy_keeps_no_pcm_after_a_playback_trim() {
+    use cap_audio::ProgressiveAudio;
+    use std::sync::{Arc, atomic::AtomicBool};
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("transcript.wav");
+    let mut writer = hound::WavWriter::create(
+        &path,
+        hound::WavSpec {
+            channels: 2,
+            sample_rate: 48_000,
+            bits_per_sample: 16,
+            sample_format: hound::SampleFormat::Int,
+        },
+    )
+    .unwrap();
+    for frame in 0..96_000 {
+        let value = if (47_760..48_240).contains(&frame) {
+            16_384i16
+        } else {
+            0
+        };
+        writer.write_sample(value).unwrap();
+        writer.write_sample(value).unwrap();
+    }
+    writer.finalize().unwrap();
+    let loader = ProgressiveAudio::deferred(path, "mic".into());
+    let range = 0..96_000;
+    let playback = loader
+        .decode_ranges(std::slice::from_ref(&range), None)
+        .unwrap()
+        .unwrap();
+    let cached = Arc::downgrade(&playback);
+    drop(playback);
+    let missing = ProgressiveAudio::deferred(dir.path().join("missing.wav"), "system".into());
+    let energy = super::energy::stream_clip_envelope(
+        [(&loader, 0.25), (&missing, 0.0)],
+        2.0,
+        &Arc::new(AtomicBool::new(false)),
+    )
+    .unwrap();
+    assert!(!loader.is_started());
+    assert!(cached.upgrade().is_some());
+    loader.retain_cached_ranges(&[(0, 24_000)]);
+    assert!(cached.upgrade().is_none());
+    assert_eq!(energy.samples.len(), 400);
+    assert_eq!(&energy.samples[148..152], &[0.0, 0.25, 0.25, 0.0]);
+    let partial = EnergyEnvelope::from_measurements(vec![energy], &[2.0]);
+    assert!(partial.needs_retry());
+    assert_eq!(partial.smoothed_db(0.75), None);
+    assert!(partial.silences().is_empty());
+
+    std::fs::copy(
+        loader.source_path().unwrap(),
+        missing.source_path().unwrap(),
+    )
+    .unwrap();
+    let recovered = super::energy::stream_clip_envelope(
+        [(&loader, 0.25), (&missing, 0.25)],
+        2.0,
+        &Arc::new(AtomicBool::new(false)),
+    )
+    .unwrap();
+    let complete = EnergyEnvelope::from_measurements(vec![recovered], &[2.0]);
+    assert!(!complete.needs_retry());
+    assert_eq!(complete.energy_at(0.75), Some(0.5));
+}
+
+#[test]
+fn a_trackless_clip_is_silent_next_to_an_audible_clip() {
+    use cap_audio::ProgressiveAudio;
+    let silent = super::energy::stream_clip_envelope(
+        [
+            (&ProgressiveAudio::none(), 0.0),
+            (&ProgressiveAudio::none(), 0.0),
+        ],
+        1.0,
+        &Default::default(),
+    )
+    .unwrap();
+    let audible = super::energy::ClipMeasurement {
+        samples: vec![0.5; 200],
+        complete: true,
+    };
+    let energy = EnergyEnvelope::from_measurements(vec![silent, audible], &[1.0, 1.0]);
+    assert!(!energy.needs_retry());
+    assert_eq!(energy.energy_at(0.5), Some(0.0));
+    assert!(quietest_point(Some(&energy), 0.8, 1.2) < 1.0);
+}
+
 #[test]
 fn the_envelope_honours_track_offsets_and_split_slices() {
     let mut samples = vec![0.0f32; 96_000];
