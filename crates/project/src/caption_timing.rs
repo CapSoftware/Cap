@@ -542,6 +542,7 @@ impl ProjectConfiguration {
                 right: base.end - end,
                 split_padding: None,
                 trim_source: None,
+                trim_offsets: None,
                 applied: None,
             });
         true
@@ -576,6 +577,7 @@ impl ProjectConfiguration {
             right: track.end - base.end,
             split_padding: None,
             trim_source: None,
+            trim_offsets: None,
             applied: None,
         })
     }
@@ -632,6 +634,10 @@ fn caption_offsets(
         let (first, last, combined) = edges
             .entry((source_caption_id(&track.id), offset.clip_index))
             .or_insert((start, end, offset));
+        if combined.trim_source.is_none() && offset.trim_source.is_some() {
+            combined.trim_source = offset.trim_source;
+            combined.trim_offsets = offset.trim_offsets;
+        }
         if start < *first {
             *first = start;
             combined.left = offset.left;
@@ -671,7 +677,7 @@ fn project_caption_edges(
     timeline: &TimelineConfiguration,
     recording_durations: &[f64],
     duration: f64,
-) -> HashMap<usize, [f64; 2]> {
+) -> HashMap<usize, crate::CaptionDisplayOffsets> {
     let mut applied = HashMap::new();
     let sources: HashMap<_, _> = source_segments.iter().map(|s| (s.id.as_str(), s)).collect();
     let mut mappings = build_source_to_edited_mappings(timeline, recording_durations);
@@ -679,7 +685,7 @@ fn project_caption_edges(
     let holds = timeline.hold_windows();
     for (i, first) in mapped.iter().enumerate() {
         let id = source_caption_id(&first.id);
-        let Some(head) = offsets.get(&(id, first.clip_index)).copied() else {
+        let Some(mut head) = offsets.get(&(id, first.clip_index)).copied() else {
             continue;
         };
         if let Some([from, to]) = head.trim_source
@@ -690,8 +696,18 @@ fn project_caption_edges(
             let start = effective_to_output(&holds, effective(from));
             let end = effective_to_output_end(&holds, effective(to));
             if end > start {
-                let shift = |t: f64| head.at(((t - start) / (end - start)).clamp(0., 1.));
-                applied.insert(i, [shift(first.start), shift(first.end)]);
+                let [left, right] = head.trim_offsets.unwrap_or([head.left, head.right]);
+                let shift = |t: f64| {
+                    if t < start {
+                        head.left
+                    } else if t > end {
+                        head.right
+                    } else {
+                        left + (right - left) * ((t - start) / (end - start))
+                    }
+                };
+                head.applied = Some([shift(first.start), shift(first.end)]);
+                applied.insert(i, head);
             }
             continue;
         }
@@ -710,7 +726,7 @@ fn project_caption_edges(
                 let a = &timeline.segments[index - 1];
                 let b = &timeline.segments[index];
                 a.recording_clip == b.recording_clip
-                    && a.end == b.start
+                    && a.end <= b.start
                     && a.timescale == b.timescale
                     && timeline.effective_transition(index).is_none()
             }) {
@@ -756,11 +772,39 @@ fn project_caption_edges(
         if end <= start {
             continue;
         }
-        caption.apply_display_offsets([head.left, tail.right], duration, tail.right == 0.);
+        // Scale on the uncut clock, then ripple each piece by the silence removed before it.
+        let removed_before = |index: usize| {
+            let mapping = &mappings[index];
+            (whole.edited_start + (mapping.source_start - whole.source_start) / whole.timescale
+                - mapping.edited_start)
+                .max(0.)
+        };
+        caption.apply_display_offsets(
+            [head.left, tail.right],
+            duration + removed_before(tail.clip_index),
+            tail.right == 0.,
+        );
         let scale = (caption.end - caption.start) / (end - start);
         let shift = |t: f64| caption.start + (t - start) * scale - t;
         for (index, piece) in mapped[i..=last].iter().enumerate() {
-            applied.insert(i + index, [shift(piece.start), shift(piece.end)]);
+            let removed = removed_before(piece.clip_index);
+            let from = piece.start + removed;
+            let to = piece.end + removed;
+            // Editing a neighbour breaks the link, so save the exact interior edges as well.
+            if let Some(mut offset) = offsets.get(&(id, piece.clip_index)).copied() {
+                let saved = |time: f64| {
+                    head.left
+                        + (tail.right - head.left) * ((time - start) / (end - start)).clamp(0., 1.)
+                };
+                if index != 0 {
+                    offset.left = saved(from);
+                }
+                if i + index != last {
+                    offset.right = saved(to);
+                }
+                offset.applied = Some([shift(from), shift(to)]);
+                applied.insert(i + index, offset);
+            }
         }
     }
     applied
@@ -819,13 +863,15 @@ pub fn derive_caption_track_segments(
             let overrides = overrides_by_source_id
                 .as_ref()
                 .and_then(|by_id| by_id.get(source));
-            let mut display_offsets = offsets.get(&(source, segment.clip_index)).copied();
+            let projected = applied.get(&index);
+            let mut display_offsets = projected
+                .or_else(|| offsets.get(&(source, segment.clip_index)))
+                .copied();
             if let (Some(offset), Some(duration)) = (&mut display_offsets, duration) {
                 let (start, end) = (segment.start, segment.end);
                 segment.apply_display_offsets(
-                    applied
-                        .get(&index)
-                        .copied()
+                    projected
+                        .and_then(|o| o.applied)
                         .unwrap_or([offset.left, offset.right]),
                     duration,
                     offset.right == 0.,

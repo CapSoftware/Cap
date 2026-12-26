@@ -2613,12 +2613,15 @@ pub struct CaptionDisplayOffsets {
     pub clip_index: usize,
     pub left: f64,
     pub right: f64,
-    // A split through a clamped caption still scales both pieces within the original display span.
+    // Stretched pieces share a scale because reversing rounded display times can misclassify a word at a split.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub split_padding: Option<[f64; 2]>,
     // Recording-local word bounds keep the original stretch recoverable when a trim is undone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trim_source: Option<[f64; 2]>,
+    // A merge can replace an outer edge without changing the stretch inside the trimmed piece.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trim_offsets: Option<[f64; 2]>,
     // A temporary project or clip boundary can clamp the displayed span without changing the saved edit.
     #[serde(skip)]
     pub applied: Option<[f64; 2]>,
@@ -2645,14 +2648,15 @@ impl CaptionDisplayOffsets {
         }
         let width = span + self.right - self.left;
         let [before, after] = self.split_padding.unwrap_or_default();
-        let clamped = self.split_padding.is_some()
+        let linked = self.left != self.right
+            || self.split_padding.is_some()
             || (self.left - visible.left).abs() > 1e-9
             || (self.right - visible.right).abs() > 1e-9;
         Self {
             left: self.at(from),
             right: self.at(to),
             applied: Some([visible.at(from), visible.at(to)]),
-            split_padding: clamped.then_some([before + width * from, after + width * (1. - to)]),
+            split_padding: linked.then_some([before + width * from, after + width * (1. - to)]),
             ..self
         }
     }

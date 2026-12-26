@@ -1460,6 +1460,11 @@ fn remove_caption_clip(timeline: &mut TimelineConfiguration, index: usize, merge
             && let Some(&(Some((left, before)), Some((right, after)))) =
                 edges.get(cap_project::source_caption_id(&track.id))
         {
+            if offset.trim_source.is_some() && (left, right) != (offset.left, offset.right) {
+                offset
+                    .trim_offsets
+                    .get_or_insert([offset.left, offset.right]);
+            }
             offset.left = left;
             offset.right = right;
             offset.split_padding = (before > 0. || after > 0.).then_some([before, after]);
