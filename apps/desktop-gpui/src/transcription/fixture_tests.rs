@@ -22,11 +22,12 @@ pub(super) fn clip_samples(path: &Path) -> Vec<f32> {
         .chunks(channels)
         .map(|frame| frame.iter().sum::<f32>() / channels as f32)
         .collect();
-    let dir = tempfile::tempdir().expect("temp dir");
-    let wav = dir.path().join("clip.wav");
     ffmpeg::init().expect("ffmpeg");
-    write_wav_16k_mono(&mono, &wav).expect("resample");
-    read_wav_16k_mono(&wav).expect("read resampled")
+    let mut resampler = TranscriptionResampler::new(mono.len()).expect("resampler");
+    resampler.push(&mono).expect("resample");
+    let mut samples = resampler.finish().expect("resample");
+    finish_transcription_samples(&mut samples, 1.0);
+    samples
 }
 
 struct Recorded {
@@ -342,7 +343,7 @@ fn recommended_parakeet_hears_short_studio_recordings() {
         let noise = format!("anoisesrc=a=0.00005:seed=1:d={}", clip.duration);
         encode(&["-f", "lavfi", "-i", &noise], "2", "system_audio.ogg");
 
-        let segments =
+        let (segments, _) =
             transcribe_project_first_pass(&project, &mut "best", &model, "en", None, &[duration])
                 .unwrap_or_else(|error| panic!("{}: {error}", clip.id));
         let words: Vec<CaptionWord> = segments.into_iter().flat_map(|s| s.words).collect();
