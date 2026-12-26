@@ -4053,7 +4053,7 @@ impl EditorWindow {
         self.selection.as_ref()
     }
 
-    fn visual_ready(&self) -> bool {
+    pub(crate) fn visual_ready(&self) -> bool {
         self.project_ready()
             && self.latest_frame.is_some()
             && self.preparing_consumer.is_none()
@@ -6265,6 +6265,7 @@ impl EditorWindow {
             dismiss_indexed_sidebar_menu(&mut self.sidebar.menu);
             self.sidebar.style_target = None;
             self.sidebar.scroll.set_offset(gpui::point(px(0.), px(0.)));
+            self.sidebar.reset_selection_list();
             self.follow_camera3d_look(selection.as_ref());
             self.canvas_selection = selection.as_ref().and_then(|selection| {
                 if selection.indices.len() != 1 {
@@ -9550,18 +9551,28 @@ impl EditorWindow {
     /// It runs from `render` rather than from `render_rgb_input` because the
     /// focus test needs a `&Window` and the sidebar's render chain is threaded
     /// with `&self` alone.
+    pub(crate) fn sync_hex_input(
+        &self,
+        target: crate::editor_sidebar::ColorTarget,
+        input: &Entity<ui::TextInputState>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(value) = self.color_for(target) else {
+            return;
+        };
+        if input.read(cx).focus_handle().is_focused(window) {
+            return;
+        }
+        let hex = crate::editor_sidebar::rgb_to_hex(value);
+        if input.read(cx).text() != hex {
+            input.update(cx, |input, cx| input.set_text(hex, cx));
+        }
+    }
+
     pub(crate) fn sync_hex_inputs(&mut self, window: &Window, cx: &mut Context<Self>) {
         for (target, input) in self.hex_inputs.clone() {
-            let Some(value) = self.color_for(target) else {
-                continue;
-            };
-            if input.read(cx).focus_handle().is_focused(window) {
-                continue;
-            }
-            let hex = crate::editor_sidebar::rgb_to_hex(value);
-            if input.read(cx).text() != hex {
-                input.update(cx, |input, cx| input.set_text(hex, cx));
-            }
+            self.sync_hex_input(target, &input, window, cx);
         }
     }
 
