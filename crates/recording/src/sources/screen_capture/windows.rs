@@ -376,28 +376,199 @@ pub fn window_capture_size(window: &WindowId) -> Option<PhysicalSize> {
     even_capture_size(size.Width, size.Height)
 }
 
-// Windows Graphics Capture refuses any refresh that lands sooner than
-// MinUpdateInterval after the last frame it delivered. Set to exactly one
-// frame interval, a refresh arriving a hair early is refused and the next one
-// is a whole refresh later: 30 fps on a 60 Hz display recorded about 26 fps
-// with frames 50 ms apart. The interval sits half a refresh away from every
-// refresh it could clash with: when the display rate is a whole multiple of
-// the frame rate, Windows keeps every k-th refresh itself; otherwise it offers
-// every refresh and the cadence gate keeps the one nearest each frame slot,
-// before any copy.
-fn wgc_min_update_interval(fps: u32, refresh_hz: f64) -> Duration {
-    let fps = f64::from(fps.max(1));
-    if !refresh_hz.is_finite() || refresh_hz < fps * 0.98 {
-        return Duration::from_secs_f64(0.5 / fps);
+/// Keeps a capture at its frame rate on a display that refreshes faster. After
+/// every frame it tells Windows how long to hold the next one back, so that the
+/// refresh nearest the next frame slot is the first one delivered. A single
+/// interval only does that when the refresh is a whole multiple of the frame
+/// rate: 60 fps on 144 Hz takes two and three refreshes in turn, and a frame
+/// interval every time recorded 48.
+///
+/// The holding back is Windows' to do. A change it held back is delivered when
+/// the interval ends, while a frame refused on this side is gone: a window
+/// that went still right after one was recorded a picture behind until it next
+/// changed.
+///
+/// With a fullscreen app Windows can deliver sooner than asked, as if it heeded
+/// a new interval a frame late. So the waits stay between the two either side
+/// of the frame rate, and a frame that comes early fills a slot like any other.
+/// Chasing the slots more closely recorded 74 fps for 60 on 165 Hz.
+///
+/// When Windows refuses a new interval, or a display does not report its
+/// refresh, the choice falls to this side after all: Windows lets more through
+/// than the frame rate and the frames nearest the slots are kept.
+///
+/// Times are in hundred-nanosecond units, like `SystemRelativeTime`.
+#[derive(Debug, Clone, Copy)]
+struct RefreshPacer {
+    fps: f64,
+    frame_interval: i64,
+    refresh_interval: f64,
+    /// The shortest and the longest wait, while Windows does the holding back.
+    waits: Option<(f64, f64)>,
+    /// The last one Windows accepted.
+    interval: i64,
+    refused: bool,
+    refresh_read: Option<i64>,
+    due: Option<i64>,
+    last: Option<i64>,
+    last_kept: bool,
+}
+
+/// The fastest refresh an interval that lets Windows deliver more than the
+/// frame rate has been measured on. Above it, such an interval would put
+/// several times the frame rate through the frame pool.
+const HIGHEST_MEASURED_REFRESH_HZ: f64 = 64.0;
+
+const REFRESH_READ_INTERVAL: i64 = 10_000_000;
+
+impl RefreshPacer {
+    fn new(fps: u32, refresh_rates: &[f64]) -> Self {
+        let fps = f64::from(fps.max(1));
+        let mut pacer = Self {
+            fps,
+            frame_interval: (1e7 / fps).round() as i64,
+            refresh_interval: 0.0,
+            waits: None,
+            interval: 0,
+            refused: false,
+            refresh_read: None,
+            due: None,
+            last: None,
+            last_kept: false,
+        };
+        pacer.follow(refresh_rates);
+        // Windows may never accept another, so unless every wait is the same
+        // the first one has to hold the frame rate by itself.
+        pacer.interval = match pacer.waits {
+            Some((shortest, longest)) if shortest == longest => shortest as i64,
+            _ => pacer.open_interval(),
+        };
+        pacer
     }
-    let ratio = refresh_hz / fps;
-    let whole = ratio.round();
-    let refreshes = if (ratio - whole).abs() <= 0.02 * whole {
-        whole - 0.5
+
+    fn follow(&mut self, refresh_rates: &[f64]) {
+        // Windows reports 0 or 1 for a display on its default rate.
+        let known = |hz: &f64| hz.is_finite() && *hz > 1.0;
+        let fastest = refresh_rates
+            .iter()
+            .copied()
+            .filter(known)
+            .fold(self.fps, f64::max);
+        self.refresh_interval = 1e7 / fastest;
+        let paced = !self.refused && !refresh_rates.is_empty() && refresh_rates.iter().all(known);
+        self.waits = paced.then(|| {
+            refresh_rates
+                .iter()
+                .fold((f64::INFINITY, 0.0_f64), |(shortest, longest), hz| {
+                    let refresh_interval = 1e7 / hz.max(self.fps);
+                    let ratio = hz / self.fps;
+                    let whole = ratio.round().max(1.0);
+                    // Displays report whole hertz, 59 for 59.94.
+                    let (fewest, most) = if (hz - whole * self.fps).abs() <= 1.0 {
+                        (whole, whole)
+                    } else {
+                        (ratio.floor().max(1.0), ratio.ceil())
+                    };
+                    (
+                        shortest.min((fewest - 0.5) * refresh_interval),
+                        longest.max((most - 0.5) * refresh_interval),
+                    )
+                })
+        });
+    }
+
+    fn interval(&self) -> Duration {
+        Duration::from_nanos(self.interval as u64 * 100)
+    }
+
+    fn open_interval(&self) -> i64 {
+        let let_through = self
+            .refresh_interval
+            .max(1e7 / HIGHEST_MEASURED_REFRESH_HZ)
+            .min(self.frame_interval as f64);
+        (let_through / 2.0) as i64
+    }
+
+    fn wait(&self, until_due: i64) -> i64 {
+        let Some((shortest, longest)) = self.waits else {
+            return self.open_interval();
+        };
+        let refreshes = (until_due as f64 / self.refresh_interval).round();
+        ((refreshes - 0.5) * self.refresh_interval).clamp(shortest, longest) as i64
+    }
+
+    fn pace(
+        &mut self,
+        time: i64,
+        refresh_rates: impl FnOnce() -> Vec<f64>,
+        hold_next_back: impl FnOnce(i64) -> windows::core::Result<()>,
+    ) -> bool {
+        let last = self.last.replace(time);
+        // The second picture of a refresh (see `recorded_time`) shares the slot
+        // of the first, or is refused with it.
+        if last == Some(time) {
+            return self.last_kept;
+        }
+        // A display can change its refresh during a recording.
+        if self
+            .refresh_read
+            .is_none_or(|read| !(0..REFRESH_READ_INTERVAL).contains(&(time - read)))
+        {
+            self.refresh_read = Some(time);
+            self.follow(&refresh_rates());
+        }
+        // The first frame, one that ends a still stretch and one from a clock
+        // that went back start the slots again.
+        let slot = self
+            .due
+            .filter(|due| last.is_some_and(|last| last < time) && time < due + self.frame_interval)
+            .unwrap_or(time);
+        let furthest_ahead = if self.waits.is_some() {
+            // Frames only get this far ahead when Windows ignores the interval.
+            self.frame_interval * 3 / 2
+        } else {
+            self.open_interval()
+        };
+        self.last_kept = slot - time <= furthest_ahead;
+        if !self.last_kept {
+            return false;
+        }
+        let due = slot + self.frame_interval;
+        self.due = Some(due);
+
+        let interval = self.wait(due - time);
+        if (interval - self.interval).abs() as f64 > self.refresh_interval / 8.0 {
+            match hold_next_back(interval) {
+                Ok(()) => self.interval = interval,
+                Err(error) => {
+                    self.waits = None;
+                    if !std::mem::replace(&mut self.refused, true) {
+                        warn!(
+                            %error,
+                            interval,
+                            "Windows refused a new update interval, choosing frames after delivery"
+                        );
+                    }
+                }
+            }
+        }
+        true
+    }
+}
+
+/// One millisecond, which no display's refresh is shorter than. It does not
+/// follow the reported refresh, since that can be missing or out of date.
+const SECOND_PICTURE_DELAY: i64 = 10_000;
+
+/// A fullscreen app can flip twice in one refresh, and Windows then delivers
+/// both pictures with that refresh's time. The second goes a little on, ahead
+/// of the next refresh.
+fn recorded_time(time: i64, last: &mut Option<i64>, second_picture_delay: i64) -> i64 {
+    if last.replace(time) == Some(time) {
+        time + second_picture_delay
     } else {
-        0.5
-    };
-    Duration::from_secs_f64(refreshes / refresh_hz)
+        time
+    }
 }
 
 /// Why a capture keeps the update interval and cadence gate it had before
@@ -414,34 +585,7 @@ enum KeptPacing {
     SoftwareAdapter,
     AdapterNotMeasured,
     DisplayOnOtherAdapter,
-    RefreshNotMeasured,
     Unknown,
-}
-
-/// The fastest refresh an interval that lets Windows deliver more than the
-/// frame rate has been measured on. Above it, such an interval would put
-/// several times the frame rate through the frame pool, which has not been
-/// measured; one that delivers at most the frame rate is the same load as
-/// before at any refresh.
-const HIGHEST_MEASURED_REFRESH_HZ: f64 = 64.0;
-
-/// Most frames a second Windows delivers with `interval` on a steady
-/// display: one per refresh, never two closer than the interval.
-fn deliveries_per_second(interval: Duration, refresh_hz: f64) -> f64 {
-    let refreshes = (interval.as_secs_f64() * refresh_hz - 1e-9).ceil().max(1.0);
-    refresh_hz / refreshes
-}
-
-fn refresh_measured(fps: u32, refresh_hz: f64, interval: Duration) -> Result<(), KeptPacing> {
-    if !refresh_hz.is_finite() || refresh_hz <= 0.0 {
-        return Err(KeptPacing::RefreshNotMeasured);
-    }
-    if refresh_hz > HIGHEST_MEASURED_REFRESH_HZ
-        && deliveries_per_second(interval, refresh_hz) > f64::from(fps.max(1))
-    {
-        return Err(KeptPacing::RefreshNotMeasured);
-    }
-    Ok(())
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -551,6 +695,16 @@ fn every_display(displays: &[scap_direct3d::AdapterFacts]) -> scap_direct3d::Ada
     }
 }
 
+fn target_refresh_rates(display_id: &DisplayId, window: bool) -> Vec<f64> {
+    // A window can move to any display.
+    let displays = if window {
+        Display::list()
+    } else {
+        Vec::from_iter(Display::from_id(display_id))
+    };
+    displays.iter().map(Display::refresh_rate).collect()
+}
+
 fn uniform_display_scale() -> Option<bool> {
     let scales = Display::list()
         .iter()
@@ -562,31 +716,6 @@ fn uniform_display_scale() -> Option<bool> {
         .collect::<Option<Vec<f64>>>()?;
     let first = *scales.first()?;
     Some(scales.iter().all(|scale| (scale - first).abs() < 0.01))
-}
-
-// A window can move to a display with another refresh rate, where an interval
-// matched to the first display would refuse refreshes it needs. Half the
-// fastest display's refresh offers every refresh on any of them; the cadence
-// gate keeps the requested rate.
-fn wgc_window_update_interval(fps: u32, fastest_refresh_hz: f64) -> Duration {
-    let fps = f64::from(fps.max(1));
-    if !fastest_refresh_hz.is_finite() || fastest_refresh_hz < fps * 0.98 {
-        return Duration::from_secs_f64(0.5 / fps);
-    }
-    Duration::from_secs_f64(0.5 / fastest_refresh_hz)
-}
-
-/// The fastest attached display's refresh, or 0 (unknown) when any display
-/// does not report one, since that display could be the fastest.
-fn fastest_display_refresh() -> f64 {
-    let rates = Display::list()
-        .iter()
-        .map(|display| display.refresh_rate())
-        .collect::<Vec<_>>();
-    if rates.iter().any(|hz| !hz.is_finite() || *hz <= 0.0) {
-        return 0.0;
-    }
-    rates.into_iter().fold(0.0, f64::max)
 }
 
 fn even_capture_size(width: i32, height: i32) -> Option<PhysicalSize> {
@@ -660,42 +789,31 @@ impl ScreenCaptureConfig<Direct3DCapture> {
         }
 
         let window = self.config.window.is_some();
-        let refresh_hz = if window {
-            fastest_display_refresh()
-        } else {
-            Display::from_id(&self.config.display)
-                .map(|display| display.refresh_rate())
-                .unwrap_or(0.0)
-        };
-        let paced_interval = if window {
-            wgc_window_update_interval(self.config.fps, refresh_hz)
-        } else {
-            wgc_min_update_interval(self.config.fps, refresh_hz)
-        };
-        let pacing = refresh_pacing(&pacing_facts(
+        let refresh_rates = target_refresh_rates(&self.config.display, window);
+        let pacer = refresh_pacing(&pacing_facts(
             &self.config.display,
             window,
             &self.d3d_device,
         ))
-        .and_then(|()| refresh_measured(self.config.fps, refresh_hz, paced_interval));
-        match pacing {
-            Ok(()) => info!(
+        .map(|()| RefreshPacer::new(self.config.fps, &refresh_rates));
+        match &pacer {
+            Ok(_) => info!(
                 fps = self.config.fps,
-                refresh_hz, "Windows capture pacing follows the display refresh"
+                ?refresh_rates,
+                "Windows capture pacing follows the display refresh"
             ),
             Err(reason) => info!(
                 fps = self.config.fps,
-                refresh_hz,
+                ?refresh_rates,
                 ?reason,
                 "Windows capture pacing keeps the frame-interval update interval"
             ),
         }
 
         if let Ok(true) = scap_direct3d::Settings::can_min_update_interval() {
-            settings.min_update_interval = Some(if pacing.is_ok() {
-                paced_interval
-            } else {
-                Duration::from_secs_f64(1.0 / self.config.fps as f64)
+            settings.min_update_interval = Some(match &pacer {
+                Ok(pacer) => pacer.interval(),
+                Err(_) => Duration::from_secs_f64(1.0 / self.config.fps as f64),
             });
         }
 
@@ -710,7 +828,7 @@ impl ScreenCaptureConfig<Direct3DCapture> {
                 window_id: self.config.window.clone(),
                 settings,
                 d3d_device: self.d3d_device.clone(),
-                refresh_pacing: pacing.is_ok(),
+                pacer: pacer.ok(),
             },
             self.system_audio.then_some(SystemAudioSourceConfig),
         ))
@@ -729,7 +847,7 @@ pub struct VideoSourceConfig {
     window_id: Option<WindowId>,
     settings: scap_direct3d::Settings,
     pub d3d_device: ID3D11Device,
-    refresh_pacing: bool,
+    pacer: Option<RefreshPacer>,
 }
 pub struct VideoSource {
     video_info: VideoInfo,
@@ -849,7 +967,7 @@ struct CreateCapturerParams<'a> {
     /// Nominal frame interval in QPC hundred-nanosecond units; `None`
     /// disables rate capping.
     cadence_interval_hns: Option<i64>,
-    refresh_pacing: bool,
+    pacer: Option<RefreshPacer>,
     expected_width: u32,
     expected_height: u32,
     frame_scaler: Arc<Mutex<WindowsFrameScaler>>,
@@ -879,37 +997,41 @@ fn create_d3d_capturer(
             .map_err(|e| anyhow!("Failed to create GraphicsCaptureItem: {}", e))?,
     };
 
-    scap_direct3d::Capturer::new_with_optional_admission(
+    scap_direct3d::Capturer::new_with_admission(
         capture_item,
         params.settings.clone(),
-        {
-            // WGC delivers a frame per screen update (up to the monitor
-            // refresh rate on systems without MinUpdateInterval support), so
-            // cap delivery at the nominal rate before the frame is copied,
-            // converted or queued.
-            params
-                .cadence_interval_hns
-                .filter(|_| params.refresh_pacing)
-                .map(|interval| {
-                    let video_decimated_counter = params.video_decimated_counter.clone();
-                    let mut gate = FrameCadenceGate::nearest_deadline(interval);
-                    move |capture_time: windows::Foundation::TimeSpan| {
-                        let admitted = gate.admit(capture_time.Duration);
-                        if !admitted {
-                            video_decimated_counter.fetch_add(1, atomic::Ordering::Relaxed);
-                        }
-                        admitted
+        params
+            .pacer
+            .map(|mut pacer| {
+                let video_decimated_counter = params.video_decimated_counter.clone();
+                let display_id = params.display_id.clone();
+                let window = params.window_id.is_some();
+                move |capture_time: windows::Foundation::TimeSpan, set_interval: &scap_direct3d::SetMinUpdateInterval| {
+                    let keep = pacer.pace(
+                        capture_time.Duration,
+                        || target_refresh_rates(&display_id, window),
+                        |interval| set_interval(Duration::from_nanos(interval as u64 * 100)),
+                    );
+                    if !keep {
+                        video_decimated_counter.fetch_add(1, atomic::Ordering::Relaxed);
                     }
-                })
-        },
+                    keep
+                }
+            }),
         {
             let video_frame_counter = params.video_frame_counter.clone();
             let video_drop_counter = params.video_drop_counter.clone();
             let video_decimated_counter = params.video_decimated_counter.clone();
+            // WGC delivers a frame per screen update (up to the monitor
+            // refresh rate on systems without MinUpdateInterval support), so
+            // cap delivery at the nominal rate before the frame is converted
+            // or queued.
             let mut cadence_gate = params
                 .cadence_interval_hns
-                .filter(|_| !params.refresh_pacing)
+                .filter(|_| params.pacer.is_none())
                 .map(FrameCadenceGate::new);
+            let second_picture_delay = params.pacer.map_or(0, |_| SECOND_PICTURE_DELAY);
+            let mut last_time = None;
             let mut tx = params.video_tx.clone();
             let expected_width = params.expected_width;
             let expected_height = params.expected_height;
@@ -933,7 +1055,11 @@ fn create_d3d_capturer(
                 }
 
                 let timestamp = Timestamp::PerformanceCounter(
-                    PerformanceCounterTimestamp::from_100ns(capture_time.Duration),
+                    PerformanceCounterTimestamp::from_100ns(recorded_time(
+                        capture_time.Duration,
+                        &mut last_time,
+                        second_picture_delay,
+                    )),
                 );
 
                 let frame_width = frame.width();
@@ -1052,9 +1178,9 @@ impl output_pipeline::VideoSource for VideoSource {
             video_info,
             display_id,
             window_id,
-            settings,
+            mut settings,
             d3d_device,
-            refresh_pacing,
+            mut pacer,
         }: Self::Config,
         video_tx: mpsc::Sender<Self::Frame>,
         ctx: &mut output_pipeline::SetupCtx,
@@ -1087,7 +1213,12 @@ impl output_pipeline::VideoSource for VideoSource {
         // high-refresh monitors from recording far more frames than the
         // nominal rate. For sources at or below nominal it admits everything.
         let cadence_interval_hns = if std::env::var("CAP_DISABLE_CAPTURE_CADENCE").is_ok() {
-            info!("Capture cadence gate disabled via CAP_DISABLE_CAPTURE_CADENCE");
+            info!("Capture pacing and cadence gate disabled via CAP_DISABLE_CAPTURE_CADENCE");
+            // Left unset, Windows holds frames back by a default of 16 ms.
+            settings.min_update_interval = settings
+                .min_update_interval
+                .map(|_| Duration::from_millis(1));
+            pacer = None;
             None
         } else {
             let fps = video_info.fps();
@@ -1124,7 +1255,7 @@ impl output_pipeline::VideoSource for VideoSource {
                             video_drop_counter: &video_drop_counter,
                             video_decimated_counter: &video_decimated_counter,
                             cadence_interval_hns,
-                            refresh_pacing,
+                            pacer,
                             expected_width,
                             expected_height,
                             frame_scaler: frame_scaler.clone(),
@@ -1962,70 +2093,6 @@ impl output_pipeline::AudioSource for SystemAudioSource {
 mod update_interval_tests {
     use super::*;
 
-    const EARLY_OR_LATE: f64 = 0.000_2;
-
-    fn refreshes_taken(interval: f64, refresh: f64, jitter: f64) -> f64 {
-        ((interval - jitter) / refresh).floor() + 1.0
-    }
-
-    #[test]
-    fn windows_keeps_whole_multiples_itself_and_offers_every_refresh_otherwise() {
-        for (reported, actual) in [
-            (50.0, 50.0),
-            (59.0, 59.94),
-            (60.0, 59.94),
-            (60.0, 60.0),
-            (75.0, 75.0),
-            (120.0, 120.0),
-            (144.0, 144.0),
-            (165.0, 165.0),
-            (240.0, 240.0),
-        ] {
-            let refresh = 1.0 / actual;
-            for fps in [15u32, 24, 25, 30, 48, 50, 60, 90, 100, 120, 144, 165, 240] {
-                if f64::from(fps) > reported {
-                    continue;
-                }
-                let interval = wgc_min_update_interval(fps, reported).as_secs_f64();
-                let ratio = actual / f64::from(fps);
-                let expected = if (ratio - ratio.round()).abs() <= 0.03 * ratio.round() {
-                    ratio.round()
-                } else {
-                    1.0
-                };
-                for jitter in [EARLY_OR_LATE, -EARLY_OR_LATE] {
-                    let taken = refreshes_taken(interval, refresh, jitter);
-                    assert_eq!(
-                        taken, expected,
-                        "{fps} fps on {actual} Hz (reported {reported}): takes every {taken} refreshes"
-                    );
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn a_full_frame_interval_skips_a_refresh_at_30_fps_on_60_hz() {
-        let refresh = 1.0 / 60.0;
-        assert_eq!(refreshes_taken(1.0 / 30.0, refresh, EARLY_OR_LATE), 2.0);
-        assert_eq!(refreshes_taken(1.0 / 30.0, refresh, -EARLY_OR_LATE), 3.0);
-    }
-
-    #[test]
-    fn never_longer_than_a_frame_whatever_the_display_reports() {
-        for reported in [
-            0.0, 1.0, 24.0, 30.0, 59.0, 59.94, 60.0, 64.0, 120.0, 144.0, 240.0, 1000.0,
-        ] {
-            for fps in [1u32, 15, 24, 25, 30, 48, 50, 60, 90, 120, 144, 240] {
-                let interval = wgc_min_update_interval(fps, reported).as_secs_f64();
-                assert!(
-                    interval < 1.0 / f64::from(fps),
-                    "{fps} fps with a reported {reported} Hz: {interval} s is not shorter than a frame"
-                );
-            }
-        }
-    }
-
     fn answers() -> [Option<bool>; 3] {
         [None, Some(true), Some(false)]
     }
@@ -2139,110 +2206,6 @@ mod update_interval_tests {
     }
 
     #[test]
-    fn a_window_offers_every_refresh_on_any_display() {
-        let displays = [50.0, 59.94, 60.0, 75.0, 120.0, 144.0, 165.0, 240.0];
-        for fastest in displays {
-            for fps in [15u32, 24, 25, 30, 48, 50, 60, 90, 120] {
-                if f64::from(fps) > fastest {
-                    continue;
-                }
-                let interval = wgc_window_update_interval(fps, fastest).as_secs_f64();
-                assert!(interval < 1.0 / f64::from(fps));
-                for actual in displays.iter().filter(|hz| **hz <= fastest) {
-                    let taken = refreshes_taken(interval, 1.0 / actual, EARLY_OR_LATE);
-                    assert_eq!(
-                        taken, 1.0,
-                        "{fps} fps window on a {actual} Hz display (fastest {fastest} Hz)"
-                    );
-                }
-            }
-        }
-        assert_eq!(
-            wgc_window_update_interval(30, 0.0),
-            Duration::from_secs_f64(0.5 / 30.0)
-        );
-    }
-
-    /// Frames Windows delivers in `seconds` from a steady display refreshing at
-    /// `refresh_hz`, each refresh a little early or late, when no two
-    /// deliveries may be closer than `interval`.
-    fn delivered(interval: f64, refresh_hz: f64, seconds: f64) -> usize {
-        let mut last: Option<f64> = None;
-        let mut count = 0;
-        for n in 0..(seconds * refresh_hz) as u64 {
-            let jitter = if n % 3 == 1 {
-                EARLY_OR_LATE
-            } else {
-                -EARLY_OR_LATE
-            };
-            let t = n as f64 / refresh_hz + jitter;
-            if last.is_none_or(|last| t - last >= interval) {
-                last = Some(t);
-                count += 1;
-            }
-        }
-        count
-    }
-
-    fn paced(fps: u32, refresh_hz: f64, window: bool) -> Duration {
-        if window {
-            wgc_window_update_interval(fps, refresh_hz)
-        } else {
-            wgc_min_update_interval(fps, refresh_hz)
-        }
-    }
-
-    #[test]
-    fn above_the_measured_refresh_only_frame_rate_deliveries_follow_it() {
-        let mut refreshes: Vec<f64> = (1..=360).map(f64::from).collect();
-        refreshes.extend([59.94, 119.88, 143.86, 164.84, 239.76]);
-        for refresh_hz in refreshes {
-            for fps in [
-                1u32, 10, 15, 24, 25, 30, 48, 50, 55, 60, 72, 90, 100, 120, 144, 165, 240,
-            ] {
-                for window in [false, true] {
-                    let interval = paced(fps, refresh_hz, window);
-                    match refresh_measured(fps, refresh_hz, interval) {
-                        Ok(()) if refresh_hz > HIGHEST_MEASURED_REFRESH_HZ => {
-                            let seconds = 10.0;
-                            let count = delivered(interval.as_secs_f64(), refresh_hz, seconds);
-                            assert!(
-                                count as f64 <= f64::from(fps) * seconds + 1.0,
-                                "{fps} fps (window {window}) on {refresh_hz} Hz delivers {count} in {seconds} s"
-                            );
-                        }
-                        Ok(()) => {}
-                        Err(reason) => {
-                            assert_eq!(reason, KeptPacing::RefreshNotMeasured);
-                            assert!(
-                                refresh_hz > HIGHEST_MEASURED_REFRESH_HZ,
-                                "{fps} fps (window {window}) on a measured {refresh_hz} Hz is gated"
-                            );
-                        }
-                    }
-                }
-            }
-        }
-
-        let gated = |fps, refresh_hz, window| {
-            refresh_measured(fps, refresh_hz, paced(fps, refresh_hz, window)).is_err()
-        };
-        assert!(!gated(30, 60.0, false) && !gated(30, 60.0, true));
-        assert!(!gated(30, 64.0, false) && !gated(60, 64.0, true));
-        assert!(gated(30, 144.0, false), "every refresh on 144 Hz");
-        assert!(gated(30, 144.0, true), "a window on a 144 Hz display");
-        assert!(gated(60, 240.0, true));
-        assert!(
-            !gated(48, 144.0, false),
-            "every third refresh is 48 a second"
-        );
-        assert!(!gated(60, 120.0, false) && !gated(60, 240.0, false));
-        for unknown in [0.0, -1.0, f64::NAN, f64::INFINITY] {
-            assert!(gated(30, unknown, false) && gated(30, unknown, true));
-        }
-    }
-
-    #[test]
     fn a_window_follows_the_display_refresh_only_when_every_display_would() {
         let enabled = |adapter| {
             refresh_pacing(&PacingFacts {
@@ -2344,74 +2307,334 @@ mod update_interval_tests {
         presents
     }
 
-    fn admitted(presents: &[f64], interval: f64, mut gate: FrameCadenceGate) -> usize {
-        let mut last: Option<f64> = None;
-        let mut count = 0;
-        for &t in presents {
-            if last.is_some_and(|last| t - last < interval) {
-                continue;
+    /// Windows' side of a capture. It delivers a changed picture at the first
+    /// present no sooner than the interval after its last delivery, and one it
+    /// held back stays due until then.
+    #[derive(Clone, Copy, Default)]
+    struct Windows {
+        /// Looks at each present up to this much later than it happened.
+        up_to_late: i64,
+        /// Heeds a new interval this long after the frame it was set on.
+        heeds_after: i64,
+        /// Refuses new intervals from the first of these up to the second.
+        refuses: (usize, usize),
+    }
+
+    /// Reproduces the uneven steps seen while recording a fullscreen app.
+    const BUSY: Windows = Windows {
+        up_to_late: 40_000,
+        heeds_after: 100_000,
+        refuses: (0, 0),
+    };
+
+    impl Windows {
+        fn deliver(
+            self,
+            presents: impl IntoIterator<Item = (f64, usize)>,
+            mut interval: i64,
+            mut pace: impl FnMut(i64, &mut dyn FnMut(i64) -> windows::core::Result<()>) -> bool,
+        ) -> Vec<(i64, usize)> {
+            let mut last: Option<(i64, usize)> = None;
+            let mut changes = std::collections::VecDeque::new();
+            let mut asked = 0;
+            let mut kept = Vec::new();
+            for (n, (seconds, picture)) in presents.into_iter().enumerate() {
+                let time = 1_000_000_000 + (seconds * 1e7).round() as i64;
+                let now = time + self.up_to_late * (n as i64 * 7919 % 101) / 100;
+                while let Some((at, changed)) = changes.front().copied()
+                    && at <= now
+                {
+                    interval = changed;
+                    changes.pop_front();
+                }
+                if last.is_some_and(|(at, shown)| shown == picture || now - at < interval) {
+                    continue;
+                }
+                last = Some((now, picture));
+                let keep = pace(time, &mut |changed| {
+                    asked += 1;
+                    if (self.refuses.0..self.refuses.1).contains(&(asked - 1)) {
+                        return Err(windows::Win32::Foundation::E_FAIL.into());
+                    }
+                    changes.push_back((now + self.heeds_after, changed));
+                    Ok(())
+                });
+                if keep {
+                    kept.push((time, picture));
+                }
             }
-            last = Some(t);
-            if gate.admit(1_000_000_000 + (t * 1e7).round() as i64) {
-                count += 1;
-            }
+            kept
         }
-        count
+
+        fn paced(
+            self,
+            fps: u32,
+            refresh_rates: impl Fn() -> Vec<f64>,
+            presents: impl IntoIterator<Item = (f64, usize)>,
+        ) -> Vec<(i64, usize)> {
+            let mut pacer = RefreshPacer::new(fps, &refresh_rates());
+            self.deliver(presents, pacer.interval, |time, set_interval| {
+                pacer.pace(time, &refresh_rates, set_interval)
+            })
+        }
+    }
+
+    /// A Windows that takes every new interval and then ignores it.
+    fn keeps(pacer: &mut RefreshPacer, refresh_hz: f64, time: i64) -> bool {
+        pacer.pace(time, || vec![refresh_hz], |_| Ok(()))
+    }
+
+    fn on_the_frame_interval(
+        fps: u32,
+        presents: impl IntoIterator<Item = (f64, usize)>,
+    ) -> Vec<(i64, usize)> {
+        let interval = (1e7 / f64::from(fps)).round() as i64;
+        Windows::default().deliver(presents, interval, |_, _| true)
+    }
+
+    fn moving(refresh_hz: f64, seconds: f64) -> impl Iterator<Item = (f64, usize)> {
+        (0..(seconds * refresh_hz) as usize).map(move |n| {
+            let jitter = ((n * 7919) % 201) as f64 / 1e6 - 1e-4;
+            (n as f64 / refresh_hz + jitter, n)
+        })
+    }
+
+    fn rate(frames: &[(i64, usize)]) -> f64 {
+        let span = frames.last().unwrap().0 - frames[0].0;
+        (frames.len() - 1) as f64 * 1e7 / span as f64
     }
 
     #[test]
-    fn variable_refresh_never_admits_fewer_than_main_or_more_than_the_frame_rate() {
+    fn every_display_fills_the_frame_rate_in_even_steps() {
+        for (actual, reported) in [
+            (59.94, 59.0),
+            (60.0, 60.0),
+            (74.97, 75.0),
+            (100.0, 100.0),
+            (119.88, 120.0),
+            (143.98, 144.0),
+            (164.9, 165.0),
+            (180.0, 180.0),
+            (240.0, 240.0),
+            (360.0, 360.0),
+        ] {
+            for fps in [24u32, 25, 30, 48, 50, 60, 90, 120] {
+                if f64::from(fps) > actual * 1.01 {
+                    continue;
+                }
+                let frames = Windows::default().paced(fps, || vec![reported], moving(actual, 60.0));
+                let recorded = rate(&frames);
+                assert!(
+                    (recorded / f64::from(fps) - 1.0).abs() < 0.002,
+                    "{fps} fps on {actual} Hz: {recorded}"
+                );
+                let step = actual / f64::from(fps);
+                let (fewest, most) = if (step - step.round()).abs() < 0.01 {
+                    (step.round(), step.round())
+                } else {
+                    (step.floor(), step.ceil())
+                };
+                for pair in frames.windows(2) {
+                    let refreshes = (pair[1].1 - pair[0].1) as f64;
+                    assert!(
+                        (fewest..=most).contains(&refreshes),
+                        "{fps} fps on {actual} Hz: a step of {refreshes} refreshes"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_windows_that_heeds_the_interval_late_does_not_change_the_frame_rate() {
         for (fps, refresh_hz) in [
             (24u32, 60.0),
-            (25, 50.0),
+            (25, 60.0),
+            (60, 75.0),
+            (60, 100.0),
+            (30, 144.0),
+            (60, 144.0),
+            (120, 144.0),
+            (24, 165.0),
+            (60, 165.0),
+            (120, 165.0),
+            (120, 180.0),
+        ] {
+            let recorded = rate(&BUSY.paced(fps, || vec![refresh_hz], moving(refresh_hz, 60.0)));
+            assert!(
+                (recorded / f64::from(fps) - 1.0).abs() < 0.02,
+                "{fps} fps on {refresh_hz} Hz: {recorded}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_windows_that_ignores_the_interval_is_held_to_the_frame_rate() {
+        for (fps, refresh_hz) in [(24u32, 60.0), (30, 60.0), (60, 144.0), (60, 240.0)] {
+            let mut pacer = RefreshPacer::new(fps, &[refresh_hz]);
+            let recorded = rate(&Windows::default().deliver(
+                moving(refresh_hz, 60.0),
+                0,
+                |time, _| keeps(&mut pacer, refresh_hz, time),
+            ));
+            assert!(
+                (recorded / f64::from(fps) - 1.0).abs() < 0.002,
+                "{fps} fps on {refresh_hz} Hz: {recorded}"
+            );
+        }
+    }
+
+    #[test]
+    fn one_frame_interval_misses_the_frame_rate_unless_the_refresh_divides_into_it() {
+        for (refresh_hz, fps, recorded) in [
+            (60.0, 24u32, 20.0),
+            (75.0, 60, 37.5),
+            (144.0, 30, 28.8),
+            (144.0, 60, 48.0),
+            (144.0, 120, 72.0),
+            (165.0, 60, 55.0),
+            (165.0, 120, 82.5),
+            (180.0, 120, 90.0),
+        ] {
+            let fixed = rate(&on_the_frame_interval(fps, moving(refresh_hz, 20.0)));
+            assert!(
+                (fixed - recorded).abs() < 0.1,
+                "{fps} fps on {refresh_hz} Hz: {fixed}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_whole_multiple_of_the_frame_rate_never_changes_the_interval() {
+        for (fps, refresh_hz) in [
+            (30u32, 60.0),
+            (60, 60.0),
+            (60, 120.0),
+            (60, 180.0),
+            (60, 240.0),
+        ] {
+            let mut pacer = RefreshPacer::new(fps, &[refresh_hz]);
+            let expected = 1.0 / f64::from(fps) - 0.5 / refresh_hz;
+            assert!((pacer.interval().as_secs_f64() - expected).abs() < 1e-6);
+            Windows::default().deliver(moving(refresh_hz, 60.0), pacer.interval, |time, _| {
+                pacer.pace(
+                    time,
+                    || vec![refresh_hz],
+                    |interval| panic!("{fps} fps on {refresh_hz} Hz asked for {interval}"),
+                )
+            });
+        }
+    }
+
+    #[test]
+    fn the_last_picture_before_a_still_screen_is_recorded() {
+        for (fps, refresh_hz) in [
+            (30u32, 60.0),
+            (24, 60.0),
+            (25, 60.0),
+            (60, 75.0),
+            (60, 144.0),
+            (120, 144.0),
+            (60, 165.0),
+            (24, 180.0),
+            (120, 180.0),
+        ] {
+            let mut picture = 0;
+            let mut shown = Vec::new();
+            let mut last_of_each = Vec::new();
+            for burst in 0..200 {
+                for _ in 0..1 + (burst * 37) % 23 {
+                    picture += 1;
+                    shown.push(picture);
+                }
+                last_of_each.push(picture);
+                shown.extend(std::iter::repeat_n(picture, refresh_hz as usize / 4));
+            }
+            for windows in [Windows::default(), BUSY] {
+                let recorded = windows
+                    .paced(
+                        fps,
+                        || vec![refresh_hz],
+                        shown
+                            .iter()
+                            .enumerate()
+                            .map(|(n, picture)| (n as f64 / refresh_hz, *picture)),
+                    )
+                    .into_iter()
+                    .map(|(_, picture)| picture)
+                    .collect::<std::collections::HashSet<_>>();
+                let lost = last_of_each
+                    .iter()
+                    .filter(|picture| !recorded.contains(picture))
+                    .count();
+                assert_eq!(lost, 0, "{fps} fps on {refresh_hz} Hz");
+            }
+        }
+    }
+
+    #[test]
+    fn a_window_keeps_its_frame_rate_on_every_display() {
+        for displays in [
+            [144.0, 60.0],
+            [165.0, 60.0],
+            [180.0, 60.0],
+            [240.0, 60.0],
+            [120.0, 75.0],
+            [165.0, 144.0],
+        ] {
+            for actual in displays {
+                for fps in [24u32, 25, 30, 60] {
+                    let recorded = rate(&Windows::default().paced(
+                        fps,
+                        || displays.to_vec(),
+                        moving(actual, 30.0),
+                    ));
+                    assert!(
+                        (recorded / f64::from(fps) - 1.0).abs() < 0.005,
+                        "{fps} fps on the {actual} Hz of {displays:?}: {recorded}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn variable_refresh_records_no_less_than_the_frame_interval_and_no_more_than_the_frame_rate() {
+        for (fps, refresh_hz) in [
+            (24u32, 60.0),
             (30, 60.0),
             (60, 60.0),
-            (30, 64.0),
-            (60, 64.0),
-            (30, 90.0),
-            (45, 90.0),
             (50, 100.0),
             (30, 120.0),
-            (40, 120.0),
             (60, 120.0),
             (30, 144.0),
-            (48, 144.0),
-            (72, 144.0),
-            (30, 240.0),
+            (60, 144.0),
+            (120, 144.0),
+            (60, 165.0),
+            (120, 165.0),
             (60, 240.0),
-            (80, 240.0),
         ] {
-            let nominal = (1e7 / f64::from(fps)).round() as i64;
-            for window in [false, true] {
-                let paced_interval = paced(fps, refresh_hz, window);
-                let (interval, gate): (f64, fn(i64) -> FrameCadenceGate) =
-                    match refresh_measured(fps, refresh_hz, paced_interval) {
-                        Ok(()) => (
-                            paced_interval.as_secs_f64(),
-                            FrameCadenceGate::nearest_deadline,
-                        ),
-                        Err(_) => (1.0 / f64::from(fps), FrameCadenceGate::new),
-                    };
-                for slowest_hz in [20.0, 30.0, 48.0] {
-                    for pattern in 0..3 {
-                        for seed in 0..20 {
-                            let presents = variable_refresh(seed, pattern, slowest_hz, refresh_hz);
-                            let span = presents.last().unwrap() - presents[0];
-                            let main = admitted(
-                                &presents,
-                                1.0 / f64::from(fps),
-                                FrameCadenceGate::new(nominal),
-                            );
-                            let head = admitted(&presents, interval, gate(nominal));
-                            let case = format!(
-                                "{fps} fps (window {window}) on {refresh_hz} Hz VRR down to {slowest_hz} Hz, pattern {pattern}, seed {seed}"
-                            );
-                            assert!(head >= main, "{case}: head {head} < main {main}");
-                            assert!(
-                                head as f64 <= f64::from(fps) * span + 2.0,
-                                "{case}: head {head} in {span:.2} s"
-                            );
-                        }
+            for slowest_hz in [20.0, 30.0, 48.0] {
+                for pattern in 0..3 {
+                    for seed in 0..20 {
+                        let presents = variable_refresh(seed, pattern, slowest_hz, refresh_hz)
+                            .into_iter()
+                            .enumerate()
+                            .map(|(n, time)| (time, n))
+                            .collect::<Vec<_>>();
+                        let span = presents.last().unwrap().0 - presents[0].0;
+                        let fixed = on_the_frame_interval(fps, presents.iter().copied()).len();
+                        let recorded = Windows::default()
+                            .paced(fps, || vec![refresh_hz], presents)
+                            .len();
+                        let case = format!(
+                            "{fps} fps on {refresh_hz} Hz VRR down to {slowest_hz} Hz, pattern {pattern}, seed {seed}"
+                        );
+                        assert!(recorded >= fixed, "{case}: {recorded} < {fixed}");
+                        assert!(
+                            recorded as f64 <= f64::from(fps) * span + 3.0,
+                            "{case}: {recorded} in {span:.2} s"
+                        );
                     }
                 }
             }
@@ -2419,15 +2642,145 @@ mod update_interval_tests {
     }
 
     #[test]
-    fn an_unknown_refresh_rate_keeps_half_a_frame() {
-        assert_eq!(
-            wgc_min_update_interval(30, 0.0),
-            Duration::from_secs_f64(0.5 / 30.0)
-        );
-        assert_eq!(
-            wgc_min_update_interval(0, f64::NAN),
-            Duration::from_millis(500)
-        );
+    fn a_second_picture_of_one_refresh_is_recorded_between_it_and_the_next() {
+        let mut pacer = RefreshPacer::new(120, &[144.0]);
+        let mut last = None;
+        let mut times = Vec::new();
+        for time in [1_000_000, 1_000_000, 1_069_444, 1_138_889] {
+            assert!(keeps(&mut pacer, 144.0, time));
+            times.push(recorded_time(time, &mut last, SECOND_PICTURE_DELAY));
+        }
+        assert_eq!(times, [1_000_000, 1_010_000, 1_069_444, 1_138_889]);
+    }
+
+    #[test]
+    fn a_second_picture_stays_ahead_of_the_next_when_the_refresh_is_misreported() {
+        for (fps, at_first, later, actual) in [
+            (24u32, 1.0, 1.0, 60.0),
+            (60, 1.0, 1.0, 144.0),
+            (60, 60.0, 144.0, 144.0),
+            (60, 60.0, 360.0, 360.0),
+        ] {
+            let mut pacer = RefreshPacer::new(fps, &[at_first]);
+            // Some refreshes show nothing new, so that frames also come late.
+            let flipped_twice = moving(actual, 60.0)
+                .filter(|(_, n)| n % 7 < 4)
+                .flat_map(|(time, n)| [(time, 2 * n), (time, 2 * n + 1)]);
+            let frames = Windows::default()
+                .deliver(flipped_twice, 0, |time, _| keeps(&mut pacer, later, time));
+            let mut last = None;
+            let times = frames
+                .iter()
+                .map(|(time, _)| recorded_time(*time, &mut last, SECOND_PICTURE_DELAY))
+                .collect::<Vec<_>>();
+            assert!(
+                times.is_sorted_by(|earlier, later| earlier < later),
+                "{fps} fps on {actual} Hz, reported as {at_first} and then {later}"
+            );
+        }
+    }
+
+    #[test]
+    fn both_pictures_of_a_refresh_are_kept_or_neither() {
+        for (fps, refresh_hz) in [(24u32, 60.0), (30, 60.0), (60, 144.0), (60, 240.0)] {
+            let mut pacer = RefreshPacer::new(fps, &[refresh_hz]);
+            let flipped_twice =
+                moving(refresh_hz, 60.0).flat_map(|(time, n)| [(time, 2 * n), (time, 2 * n + 1)]);
+            // Only a Windows that ignores the interval has frames refused.
+            let mut frames = Windows::default().deliver(flipped_twice, 0, |time, _| {
+                keeps(&mut pacer, refresh_hz, time)
+            });
+            let pictures = frames.len();
+            frames.dedup_by_key(|(time, _)| *time);
+            assert_eq!(pictures, 2 * frames.len(), "{fps} fps on {refresh_hz} Hz");
+            let recorded = rate(&frames);
+            assert!(
+                (recorded / f64::from(fps) - 1.0).abs() < 0.002,
+                "{fps} fps on {refresh_hz} Hz: {recorded}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_clock_that_goes_back_starts_the_slots_again() {
+        let mut pacer = RefreshPacer::new(60, &[144.0]);
+        for time in [900_000_000, 900_138_889, 100_000_000, 100_138_889] {
+            assert!(keeps(&mut pacer, 144.0, time), "{time}");
+        }
+    }
+
+    #[test]
+    fn a_refused_interval_does_not_slow_a_recording_down() {
+        for (fps, refresh_hz) in [
+            (24u32, 60.0),
+            (25, 60.0),
+            (60, 75.0),
+            (60, 144.0),
+            (120, 144.0),
+            (24, 180.0),
+        ] {
+            for refuses in [(0, usize::MAX), (0, 1), (5, 6)] {
+                let windows = Windows {
+                    refuses,
+                    ..Windows::default()
+                };
+                let recorded =
+                    rate(&windows.paced(fps, || vec![refresh_hz], moving(refresh_hz, 60.0)));
+                assert!(
+                    (recorded / f64::from(fps) - 1.0).abs() < 0.005,
+                    "{fps} fps on {refresh_hz} Hz, refusing {refuses:?}: {recorded}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_second_display_that_reports_1_hz_does_not_slow_a_window_down() {
+        for unknown in [1.0, 0.0, -1.0, f64::NAN, f64::INFINITY] {
+            for displays in [vec![60.0, unknown], vec![144.0, unknown], vec![unknown]] {
+                for actual in [60.0, 75.0, 144.0] {
+                    for fps in [24u32, 25, 30, 60] {
+                        let recorded = rate(&Windows::default().paced(
+                            fps,
+                            || displays.clone(),
+                            moving(actual, 30.0),
+                        ));
+                        assert!(
+                            (recorded / f64::from(fps) - 1.0).abs() < 0.01,
+                            "{fps} fps on {actual} Hz with {displays:?}: {recorded}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_refresh_that_changes_during_a_recording_does_not_change_the_frame_rate() {
+        for (before, after) in [
+            (60.0, 144.0),
+            (144.0, 60.0),
+            (60.0, 75.0),
+            (240.0, 144.0),
+            (180.0, 165.0),
+        ] {
+            for fps in [24u32, 30, 48, 60, 120] {
+                let refresh_hz = std::cell::Cell::new(before);
+                let presents = moving(before, 10.0).chain(
+                    moving(after, 21.0)
+                        .map(|(seconds, picture)| (seconds + 10.0, picture + 1_000_000))
+                        .inspect(|_| refresh_hz.set(after)),
+                );
+                let mut frames = Windows::default().paced(fps, || vec![refresh_hz.get()], presents);
+                // The pacer notices within a second.
+                frames.retain(|(time, _)| *time > 1_000_000_000 + 11 * 10_000_000);
+                let recorded = rate(&frames);
+                assert!(
+                    (recorded / f64::from(fps).min(after) - 1.0).abs() < 0.01,
+                    "{fps} fps, {before} Hz to {after} Hz: {recorded}"
+                );
+            }
+        }
     }
 }
 

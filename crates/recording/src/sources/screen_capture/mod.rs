@@ -694,7 +694,8 @@ where
     let reported_refresh_rate = reported_refresh_rate.into();
     let fallback_refresh = 60;
     let rounded_refresh = reported_refresh_rate.round();
-    let is_invalid_refresh = !rounded_refresh.is_finite() || rounded_refresh <= 0.0;
+    // Windows reports 0 or 1 for a display on its default rate.
+    let is_invalid_refresh = !rounded_refresh.is_finite() || rounded_refresh <= 1.0;
     let capped_refresh = if is_invalid_refresh {
         fallback_refresh as f64
     } else {
@@ -854,6 +855,7 @@ mod tests {
             (240.0, 240),
             (360.0, 240),
             (0.0, 60),
+            (1.0, 60),
             (f64::NAN, 60),
         ] {
             assert_eq!(
