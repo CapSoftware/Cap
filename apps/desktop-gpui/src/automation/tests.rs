@@ -1558,3 +1558,303 @@ async fn text_recognition_reports_that_it_is_unavailable() {
     let ctx = TriggerContext::new().with_image_path(PathBuf::from("shot.png"));
     assert!(host.recognize_text_to_clipboard(&ctx).await.is_err());
 }
+
+fn run_export_test<F: std::future::Future<Output = ()>>(test: impl FnOnce() -> F + Send + 'static) {
+    std::thread::Builder::new()
+        .stack_size(crate::MEDIA_THREAD_STACK_SIZE)
+        .spawn(move || {
+            tokio::runtime::Builder::new_multi_thread()
+                .enable_all()
+                .build()
+                .unwrap()
+                .block_on(test());
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+fn studio_recording(root: &Path) -> PathBuf {
+    let project = root.join("Automation Recording.cap");
+    cap_verify::audio_fixture::write(
+        &cap_verify::audio_fixture::mix(cap_verify::report::Tier::Fast),
+        &project,
+    )
+    .unwrap();
+    project
+}
+
+fn render_profile(format: ExportFormat) -> ExportProfile {
+    ExportProfile {
+        format,
+        fps: 30,
+        resolution_base: cap_project::XY { x: 320, y: 180 },
+        compression: Some(AutomationExportCompression::Web),
+        preset_name: None,
+    }
+}
+
+fn custom_folder(dir: &Path) -> ExportDestination {
+    ExportDestination::CustomPath {
+        dir: dir.to_string_lossy().into_owned(),
+    }
+}
+
+fn mic_path(project: &Path) -> PathBuf {
+    let meta = cap_project::RecordingMeta::load_for_project(project).unwrap();
+    let Some(cap_project::StudioRecordingMeta::MultipleSegments { inner }) = meta.studio_meta()
+    else {
+        panic!("expected a multi-segment Studio recording");
+    };
+    meta.path(&inner.segments[0].mic.as_ref().unwrap().path)
+}
+
+fn frame_hashes(path: &Path) -> Vec<u64> {
+    use ffmpeg::format::Pixel;
+    use std::hash::{Hash, Hasher};
+    let mut hashes = Vec::new();
+    cap_verify::media::decode_video(path, |picture| {
+        let frame = &picture.frame;
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        for plane in 0..frame.planes() {
+            let width = frame.plane_width(plane) as usize;
+            let row_bytes = match (frame.format(), plane) {
+                (Pixel::YUV420P | Pixel::YUVJ420P, _) | (Pixel::NV12, 0) => width,
+                (Pixel::NV12, _) => width * 2,
+                (Pixel::RGBA | Pixel::BGRA, _) => width * 4,
+                (format, _) => panic!("unexpected decoded format {format:?}"),
+            };
+            for row in frame
+                .data(plane)
+                .chunks(frame.stride(plane))
+                .take(frame.plane_height(plane) as usize)
+            {
+                row[..row_bytes].hash(&mut hasher);
+            }
+        }
+        hashes.push(hasher.finish());
+    })
+    .unwrap();
+    hashes
+}
+
+fn folder_entries(dir: &Path) -> Vec<String> {
+    let mut names = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect::<Vec<_>>();
+    names.sort();
+    names
+}
+
+#[test]
+#[ignore = "requires a wgpu adapter"]
+fn automation_mp4_streams_audio_into_project_and_custom_folders() {
+    run_export_test(|| async {
+        let root = tempfile::tempdir().unwrap();
+        let project = studio_recording(root.path());
+        let exports = root.path().join("exports");
+        let profile = render_profile(ExportFormat::Mp4);
+
+        let eager = root.path().join("eager.mp4");
+        let base = Box::pin(
+            cap_export::ExporterBase::builder(project.clone())
+                .with_output_path(eager.clone())
+                .build(),
+        )
+        .await
+        .unwrap();
+        Box::pin(
+            cap_export::mp4::Mp4ExportSettings {
+                fps: profile.fps,
+                resolution_base: profile.resolution_base,
+                compression: export_compression(profile.compression),
+                custom_bpp: None,
+                force_ffmpeg_decoder: false,
+                optimize_filesize: false,
+            }
+            .export(base, |_| true),
+        )
+        .await
+        .unwrap();
+        let eager_audio = cap_verify::media::decode_audio(&eager, None).unwrap();
+        let eager_frames = frame_hashes(&eager);
+        assert!(!eager_audio.channels[0].is_empty());
+        assert!(!eager_frames.is_empty());
+
+        for destination in [
+            ExportDestination::ProjectFolder,
+            custom_folder(&exports),
+            ExportDestination::ProjectFolder,
+        ] {
+            let (prepared, reservation) =
+                Box::pin(prepare_render(&project, ExportFormat::Mp4, &destination))
+                    .await
+                    .unwrap();
+            assert!(matches!(&prepared, PreparedRender::Mp4(base) if base.uses_streaming_audio()));
+            let output = Box::pin(prepared.export(&profile)).await.unwrap();
+            reservation.keep();
+            let audio = cap_verify::media::decode_audio(&output, None).unwrap();
+            assert_eq!(audio.sample_rate, eager_audio.sample_rate);
+            assert_eq!(audio.channels, eager_audio.channels);
+            assert_eq!(frame_hashes(&output), eager_frames);
+        }
+        assert_eq!(folder_entries(&exports), ["Automation Recording.mp4"]);
+    });
+}
+
+fn edit_first_segment(project: &Path, edit: impl FnOnce(&mut cap_project::MultipleSegments)) {
+    let mut meta = cap_project::RecordingMeta::load_for_project(project).unwrap();
+    let cap_project::RecordingMetaInner::Studio(studio) = &mut meta.inner else {
+        panic!("expected a Studio recording");
+    };
+    let cap_project::StudioRecordingMeta::MultipleSegments { inner } = studio.as_mut() else {
+        panic!("expected a multi-segment Studio recording");
+    };
+    edit(inner);
+    meta.save_for_project().unwrap();
+}
+
+fn damage_mic_after(project: &Path, seconds: f64) {
+    let mic = mic_path(project);
+    let decoded = cap_verify::media::decode_audio(&mic, None).unwrap();
+    let m4a = mic.with_extension("m4a");
+    cap_verify::media::write_audio(
+        &m4a,
+        &decoded.channels,
+        decoded.sample_rate,
+        cap_verify::media::AudioCodec::Aac,
+        128_000,
+    )
+    .unwrap();
+    edit_first_segment(project, |inner| {
+        let mic = inner.segments[0].mic.as_mut().unwrap();
+        mic.path = mic.path.with_extension("m4a");
+    });
+    let mut input = ffmpeg::format::input(&m4a).unwrap();
+    let (position, size) = input
+        .packets()
+        .find_map(|(stream, packet)| {
+            let time = packet.pts()? as f64 * f64::from(stream.time_base());
+            (time > seconds).then(|| (packet.position() as usize, packet.size()))
+        })
+        .unwrap();
+    drop(input);
+    let mut bytes = std::fs::read(&m4a).unwrap();
+    bytes[position..position + size].fill(0xff);
+    std::fs::write(&m4a, bytes).unwrap();
+}
+
+#[test]
+#[ignore = "requires a wgpu adapter"]
+fn failed_or_abandoned_automation_mp4_exports_leave_no_files_behind() {
+    run_export_test(|| async {
+        let root = tempfile::tempdir().unwrap();
+        let project = studio_recording(root.path());
+        let exports = root.path().join("exports");
+        let profile = render_profile(ExportFormat::Mp4);
+        let project_output = cap_project::RecordingMeta::load_for_project(&project)
+            .unwrap()
+            .output_path();
+        damage_mic_after(&project, 4.0);
+
+        for destination in [ExportDestination::ProjectFolder, custom_folder(&exports)] {
+            let (prepared, reservation) =
+                Box::pin(prepare_render(&project, ExportFormat::Mp4, &destination))
+                    .await
+                    .unwrap();
+            assert!(matches!(&prepared, PreparedRender::Mp4(base) if base.uses_streaming_audio()));
+            drop(prepared);
+            drop(reservation);
+
+            let error = Box::pin(render(&project, &profile, &destination))
+                .await
+                .unwrap_err();
+            assert!(error.contains("audio-input.m4a"), "{error}");
+        }
+        assert!(folder_entries(&exports).is_empty());
+        assert!(!project_output.exists());
+        assert!(
+            folder_entries(project_output.parent().unwrap())
+                .iter()
+                .all(|name| !name.starts_with(".cap-export"))
+        );
+    });
+}
+
+#[test]
+#[ignore = "requires a wgpu adapter"]
+fn gif_and_mov_automations_never_decode_recording_audio() {
+    run_export_test(|| async {
+        let root = tempfile::tempdir().unwrap();
+        let project = studio_recording(root.path());
+        let render_all = |folder: PathBuf| {
+            let project = project.clone();
+            async move {
+                let mut frames = Vec::new();
+                for format in [ExportFormat::Gif, ExportFormat::Mov] {
+                    let output = Box::pin(render(
+                        &project,
+                        &render_profile(format),
+                        &custom_folder(&folder),
+                    ))
+                    .await
+                    .unwrap();
+                    frames.push(frame_hashes(&output));
+                }
+                assert_eq!(
+                    folder_entries(&folder),
+                    ["Automation Recording.gif", "Automation Recording.mov"]
+                );
+                frames
+            }
+        };
+        let intact = render_all(root.path().join("intact")).await;
+        assert!(intact.iter().all(|frames| !frames.is_empty()));
+
+        std::fs::write(mic_path(&project), b"not audio").unwrap();
+        assert!(
+            Box::pin(cap_export::ExporterBase::builder(project.clone()).build())
+                .await
+                .is_err()
+        );
+        assert_eq!(render_all(root.path().join("damaged")).await, intact);
+    });
+}
+
+#[test]
+#[ignore = "requires a wgpu adapter"]
+fn video_only_automation_exports_still_draw_audio_only_visuals() {
+    run_export_test(|| async {
+        let root = tempfile::tempdir().unwrap();
+        let project = studio_recording(root.path());
+        edit_first_segment(&project, |inner| inner.audio_only = true);
+        let mut config = cap_project::ProjectConfiguration::load(&project).unwrap();
+        for visuals in [false, true] {
+            config.audio_visuals = Some(Box::new(cap_project::AudioVisualsConfiguration {
+                enabled: visuals,
+                ..Default::default()
+            }));
+            config.write(&project).unwrap();
+            for format in [ExportFormat::Gif, ExportFormat::Mov] {
+                let exports = root.path().join(format!("{visuals}-{format:?}"));
+                let output = Box::pin(render(
+                    &project,
+                    &render_profile(format),
+                    &custom_folder(&exports),
+                ))
+                .await
+                .unwrap();
+                let distinct = frame_hashes(&output)
+                    .into_iter()
+                    .collect::<HashSet<_>>()
+                    .len();
+                assert_eq!(
+                    distinct > 1,
+                    visuals,
+                    "{format:?}: {distinct} distinct frames"
+                );
+            }
+        }
+    });
+}
