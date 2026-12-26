@@ -1579,7 +1579,8 @@ fn avassetreader_stops_reading_only_once_every_request_is_abandoned() {
 #[test]
 fn answers_track_the_request_time_between_grid_lines() {
     let runtime = runtime();
-    let mut decoders = vec![Decoder::Ffmpeg];
+    let mut decoders = vec![];
+    decoders.push(Decoder::Ffmpeg);
     #[cfg(target_os = "macos")]
     decoders.push(Decoder::Avf);
     for phase in [0.0, 0.3, 0.5, 0.75, 0.99] {
