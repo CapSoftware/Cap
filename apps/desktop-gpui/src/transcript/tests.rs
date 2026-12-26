@@ -520,8 +520,9 @@ async fn transcript_energy_keeps_no_pcm_after_a_playback_trim() {
         .unwrap();
     let cached = Arc::downgrade(&playback);
     drop(playback);
+    let missing = ProgressiveAudio::deferred(dir.path().join("missing.wav"), "system".into());
     let energy = super::energy::stream_clip_envelope(
-        [(&loader, 0.25), (&ProgressiveAudio::none(), 0.0)],
+        [(&loader, 0.25), (&missing, 0.0)],
         2.0,
         &Arc::new(AtomicBool::new(false)),
     )

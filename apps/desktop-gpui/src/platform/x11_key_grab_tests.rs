@@ -282,22 +282,19 @@ fn the_picker_hears_escape_pressed_in_another_app() {
     let presses = crate::platform::escape_hotkey_events();
     crate::platform::register_escape_hotkey();
     let held = Instant::now() + Duration::from_secs(2);
-    // Probing with grab_key can win the race against the worker and prevent
-    // registration. Wait for a real press to be intercepted instead.
-    loop {
-        app.press_escape();
-        if app.escape_presses_seen() == 0 {
-            break;
-        }
+    while app.escape_is_free() {
         assert!(
             Instant::now() < held,
             "register_escape_hotkey grabbed nothing"
         );
+        std::thread::sleep(Duration::from_millis(20));
     }
+    app.press_escape();
     assert!(
         presses.recv_timeout(Duration::from_secs(1)).is_ok(),
         "the picker did not hear Escape"
     );
+    assert_eq!(app.escape_presses_seen(), 0);
 
     crate::platform::unregister_escape_hotkey();
     let released = Instant::now() + Duration::from_secs(2);

@@ -2741,6 +2741,7 @@ impl EditorWindow {
             return false;
         }
         if !envelope.is_empty() {
+            self.transcript.energy_offsets = loaded_with;
             self.transcript.install_energy(envelope);
         }
         self.invalidate_transcript(cx);
@@ -2761,7 +2762,9 @@ impl EditorWindow {
         if self.transcript.energy.is_some() && self.transcript.energy_offsets == offsets {
             return;
         }
-        self.transcript.energy_offsets = offsets.clone();
+        if self.transcript.energy.is_some() {
+            self.transcript.clear_energy();
+        }
         self.transcript.energy_loading = true;
         let loaded_with = offsets.clone();
         cx.spawn(async move |this, cx| {
@@ -2789,17 +2792,20 @@ impl EditorWindow {
                     ))
                 })
                 .await;
-            if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+            let Some(envelope) = result
+                .ok()
+                .filter(|_| !cancel.load(std::sync::atomic::Ordering::Relaxed))
+            else {
+                this.update(cx, |this, cx| {
+                    this.transcript.energy_loading = false;
+                    if let Some(current) = &this.instance
+                        && !Arc::ptr_eq(&current.background_cancel(), &cancel)
+                    {
+                        this.transcript_load_energy(cx);
+                    }
+                })
+                .ok();
                 return;
-            }
-            let envelope = match result {
-                Ok(envelope) => envelope,
-                Err(error) => {
-                    tracing::warn!(%error, "transcript loudness analysis failed");
-                    this.update(cx, |this, _| this.transcript.energy_loading = false)
-                        .ok();
-                    return;
-                }
             };
             tracing::info!(
                 elapsed_ms = started.elapsed().as_secs_f64() * 1000.0,

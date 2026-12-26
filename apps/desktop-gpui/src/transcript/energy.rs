@@ -94,30 +94,59 @@ pub fn stream_clip_envelope(
     duration: f64,
     cancel: &Arc<std::sync::atomic::AtomicBool>,
 ) -> Result<Vec<f32>, cap_audio::AudioStreamError> {
-    let mut energy = ClipEnergy::new(duration);
+    let mut combined: Option<ClipEnergy> = None;
     for (loader, offset) in tracks {
         let Some(path) = loader.source_path() else {
             continue;
         };
-        let mut stream = cap_audio::AudioStream::open(&path, Arc::clone(cancel))?;
-        let mut failure = None;
-        energy.add_track(
-            stream.channels(),
-            offset,
-            std::iter::from_fn(|| match stream.read_chunk(SAMPLE_RATE as usize) {
-                Ok(cap_audio::ChunkRead::Chunk(chunk)) => Some(chunk.samples),
-                Ok(cap_audio::ChunkRead::Eof { .. }) => None,
-                Err(error) => {
-                    failure = Some(error);
-                    None
-                }
-            }),
-        );
-        if let Some(error) = failure {
-            return Err(error);
+        let track = match read_track_energy(&path, duration, offset, cancel) {
+            Ok(track) => track,
+            Err(error) if error.is_cancelled() => return Err(error),
+            Err(error) => {
+                tracing::warn!(%error, "skipping unreadable transcript audio track");
+                continue;
+            }
+        };
+        if let Some(energy) = &mut combined {
+            for (sum, sample) in energy.sums.iter_mut().zip(track.sums) {
+                *sum += sample;
+            }
+            for (count, samples) in energy.counts.iter_mut().zip(track.counts) {
+                *count += samples;
+            }
+            energy.tracks += 1;
+        } else {
+            combined = Some(track);
         }
     }
-    Ok(energy.finish())
+    Ok(combined.map(ClipEnergy::finish).unwrap_or_default())
+}
+
+fn read_track_energy(
+    path: &std::path::Path,
+    duration: f64,
+    offset: f64,
+    cancel: &Arc<std::sync::atomic::AtomicBool>,
+) -> Result<ClipEnergy, cap_audio::AudioStreamError> {
+    let mut stream = cap_audio::AudioStream::open(path, Arc::clone(cancel))?;
+    let mut energy = ClipEnergy::new(duration);
+    let mut failure = None;
+    energy.add_track(
+        stream.channels(),
+        offset,
+        std::iter::from_fn(|| match stream.read_chunk(SAMPLE_RATE as usize) {
+            Ok(cap_audio::ChunkRead::Chunk(chunk)) => Some(chunk.samples),
+            Ok(cap_audio::ChunkRead::Eof { .. }) => None,
+            Err(error) => {
+                failure = Some(error);
+                None
+            }
+        }),
+    );
+    if let Some(error) = failure {
+        return Err(error);
+    }
+    Ok(energy)
 }
 
 #[cfg(test)]

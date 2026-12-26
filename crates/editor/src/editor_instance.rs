@@ -1401,6 +1401,7 @@ impl EditorInstance {
             let resource = adoption
                 .is_none()
                 .then(|| cap_utils::operation_diagnostics::resource_id(&self.project_path));
+            let epoch = self.playback_epoch.fetch_add(1, Ordering::SeqCst) + 1;
             if let Some(previous) = state.playback_task.take() {
                 previous.stop();
             }
@@ -1415,7 +1416,6 @@ impl EditorInstance {
                 )
                 .await?;
 
-            let epoch = self.playback_epoch.fetch_add(1, Ordering::SeqCst) + 1;
             if let Err(e) = self.playback_active.send(true) {
                 tracing::warn!(%e, "failed to send playback_active=true");
             }
