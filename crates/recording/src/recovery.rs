@@ -10,8 +10,8 @@ use cap_enc_ffmpeg::remux::{
     concatenate_audio_to_ogg, concatenate_m4s_segments_with_init,
     concatenate_m4s_segments_with_init_validated, concatenate_video_fragments,
     concatenate_video_fragments_on_timeline, get_media_duration, get_video_base_fps,
-    merge_video_audio, probe_media_valid, probe_video_can_decode, probe_video_seek_points,
-    remux_file, require_opens_in_ffmpeg,
+    hold_last_picture, merge_video_audio, probe_media_valid, probe_video_can_decode,
+    probe_video_seek_points, remux_file, require_opens_in_ffmpeg, sound_length,
 };
 use cap_project::{
     AudioMeta, Cursors, MultipleSegment, MultipleSegments, ProjectConfiguration, RecordingMeta,
@@ -299,6 +299,61 @@ pub const SEGMENT_START_TIMES_FILE: &str = "start-times.json";
 /// Where [`RecoveryManager::salvage`] keeps a recovered recording's track
 /// failure evidence, so it no longer blocks opening the recovered project.
 pub const RECOVERED_DIAGNOSTICS_FILE: &str = "recording-diagnostics.recovered.json";
+
+/// A picture that ends this much earlier than it should is left as it is.
+const EARLY_PICTURE_END: Duration = Duration::from_millis(100);
+
+/// The tracks of a segment start together, and its fragments are written every few seconds. More
+/// than this between two numbers that should agree means that one of them is damaged.
+const BELIEVABLE_GAP: Duration = Duration::from_secs(10);
+
+/// Where the longest sound ends, counted from the first picture.
+fn sound_end(
+    display_start: f64,
+    sounds: impl IntoIterator<Item = (f64, Duration)>,
+) -> Option<Duration> {
+    sounds
+        .into_iter()
+        .filter(|(start, _)| (start - display_start).abs() <= BELIEVABLE_GAP.as_secs_f64())
+        .filter_map(|(start, duration)| {
+            Duration::try_from_secs_f64(start - display_start + duration.as_secs_f64()).ok()
+        })
+        .max()
+}
+
+/// A crash takes the pictures of the last fragment, which is two seconds long. Sound that goes on
+/// for longer than that means that the screen was still.
+const SOUND_PAST_THE_PICTURE: Duration = Duration::from_millis(2_500);
+
+/// Where the last picture should end, or `None` when it already does. No later fragment confirms
+/// the length that the last one claims, so it counts only close to what the picture or the sound
+/// really holds.
+fn picture_end(
+    picture: Duration,
+    sound: Option<Duration>,
+    written: Option<Duration>,
+) -> Option<Duration> {
+    let held = picture.max(sound.unwrap_or_default());
+    let written = written.filter(|written| *written <= held + BELIEVABLE_GAP);
+    let shown = picture.max(written.unwrap_or_default());
+    let end = if held > shown + SOUND_PAST_THE_PICTURE {
+        held
+    } else {
+        shown
+    };
+    (end > picture + EARLY_PICTURE_END).then_some(end)
+}
+
+/// How long the pictures lasted when they were written. The last one of a file that a crash cut
+/// has no picture after it, and FFmpeg gives it the length of one frame.
+fn fragments_span(segment: &RecoverableSegment) -> Option<Duration> {
+    let init = segment.display_init_segment.as_deref()?;
+    segment
+        .display_fragments
+        .iter()
+        .map(|fragment| Some(read_fragment_prefix(init, fragment).ok()?.duration))
+        .sum()
+}
 
 fn persisted_start_times(segment_dir: &Path) -> Option<crate::studio_recording::SegmentStartTimes> {
     let raw = std::fs::read(segment_dir.join(SEGMENT_START_TIMES_FILE)).ok()?;
@@ -2581,6 +2636,86 @@ impl RecoveryManager {
         })
     }
 
+    /// Nothing is captured while the screen stays still, so a crash leaves the picture ending at
+    /// the last change while the sound went on, and the timeline follows the picture. The last
+    /// picture is what the screen showed until the end. Only a copy that was made and checked
+    /// takes the place of the staged track. Without one the segment stays as it is.
+    fn hold_picture_to_the_end(
+        recording: &IncompleteRecording,
+        segment: &RecoverableSegment,
+        written: Option<Duration>,
+    ) {
+        let project = &recording.project_path;
+        let dir = project.join(format!("content/segments/segment-{}", segment.index));
+        let display = dir.join("display.mp4");
+        let Some(picture) = get_media_duration(&display) else {
+            return;
+        };
+        // The start times that the recovered recording is played with.
+        let display_start = match recording.meta.studio_meta() {
+            Some(StudioRecordingMeta::MultipleSegments { inner }) => inner
+                .segments
+                .get(segment.index as usize)
+                .and_then(|original| original.display.start_time),
+            _ => None,
+        }
+        .or(persisted_start_times(&dir).map(|times| times.display));
+        let sound = display_start.and_then(|display| {
+            let [mic, system_audio] =
+                Self::recorded_sound_starts(&recording.meta, &dir, segment.index);
+            sound_end(
+                display,
+                [
+                    (segment.mic_fragments.as_deref(), "audio-input", mic),
+                    (
+                        segment.system_audio_fragments.as_deref(),
+                        "system_audio",
+                        system_audio,
+                    ),
+                ]
+                .into_iter()
+                .filter_map(|(fragments, stem, start)| {
+                    let path = dir.join(finalized_audio_name(&dir, stem, fragments?));
+                    let start = start_time_or_display_fallback(start, display_start)?;
+                    Some((start, sound_length(&path)?))
+                }),
+            )
+        });
+        let Some(end) = picture_end(picture, sound, written) else {
+            return;
+        };
+
+        // Not in the segment, whose files are all published.
+        let held = project.join("display.held.mp4");
+        let result = hold_last_picture(&display, &held, end)
+            .map_err(RecoveryError::VideoConcat)
+            .and_then(|()| {
+                validate_recovery_track(&held, ffmpeg::media::Type::Video, VideoValidation::Full)
+            })
+            .and_then(|()| {
+                probe_video_seek_points(&held, EXPORT_SEEK_PROBE_SAMPLE_COUNT)
+                    .map_err(RecoveryError::Validation)
+            })
+            .and_then(|()| match get_media_duration(&held) {
+                Some(reached) if reached.abs_diff(end) <= EARLY_PICTURE_END => Ok(()),
+                reached => Err(RecoveryError::Validation(format!(
+                    "The held picture ends at {reached:?} instead of {end:?}"
+                ))),
+            })
+            .and_then(|()| rename_recovery_path(&held, &display).map_err(RecoveryError::Io));
+        match result {
+            Ok(()) => finalization_info!(
+                picture_secs = picture.as_secs_f64(),
+                end_secs = end.as_secs_f64(),
+                "The last picture lasts until the recording ends"
+            ),
+            Err(error) => {
+                warn!(%error, "The last picture could not be held until the recording ends");
+                let _ = std::fs::remove_file(&held);
+            }
+        }
+    }
+
     fn validate_segment_outputs(
         project: &Path,
         segment: &RecoverableSegment,
@@ -2660,8 +2795,20 @@ impl RecoveryManager {
 
         let mut audio_validations = Vec::with_capacity(recording.recoverable_segments.len());
         for segment in &recording.recoverable_segments {
+            let written = match purpose {
+                RecoveryPurpose::Finalize => None,
+                _ => fragments_span(segment),
+            };
             match Self::finalize_segment(recording, segment, video_validation) {
-                Ok(validations) => audio_validations.push(Some(validations)),
+                Ok(validations) => {
+                    // A stand-in was made as long as the sound.
+                    if !matches!(purpose, RecoveryPurpose::Finalize)
+                        && !stand_ins.contains(&segment.index)
+                    {
+                        Self::hold_picture_to_the_end(recording, segment, written);
+                    }
+                    audio_validations.push(Some(validations));
+                }
                 Err(error) if can_be_left_out(segment.index) => {
                     Self::leave_out_stand_in(segment.index, &error, restore)?;
                     left_out.push(segment.index);
@@ -8244,6 +8391,233 @@ mod clean_studio_snapshot_tests {
         assert_eq!(timeline.segments.len(), 1);
         assert_eq!(timeline.segments[0].start, 0.0);
         assert!((timeline.segments[0].end - display_duration).abs() < 0.001);
+    }
+
+    #[test]
+    fn a_picture_that_ends_before_the_sound_lasts_until_the_sound_ends() {
+        let (directory, fragments) = torn_fixture();
+        let project = directory.path();
+        add_fragmented_audio(project, "audio-input", 560);
+        tear_fragment(fragments.last().unwrap());
+        fs::write(
+            fragments[0]
+                .parent()
+                .and_then(Path::parent)
+                .unwrap()
+                .join(SEGMENT_START_TIMES_FILE),
+            r#"{"display":0.5,"camera":null,"mic":0.25,"system_audio":null}"#,
+        )
+        .unwrap();
+        let recording = RecoveryManager::inspect_recording(project).unwrap();
+        let recovered = RecoveryManager::recover(&recording).unwrap();
+        let StudioRecordingMeta::MultipleSegments { inner } = recovered.meta else {
+            panic!("Expected segmented Studio metadata");
+        };
+        let mic = inner.segments[0].mic.as_ref().expect("mic track kept");
+        let sound = get_media_duration(&project.join(mic.path.as_str())).unwrap();
+        let picture = get_media_duration(&project.join(OUTPUT)).unwrap();
+        assert!((picture.as_secs_f64() + 0.25 - sound.as_secs_f64()).abs() < 0.05);
+        let timeline = ProjectConfiguration::load(project)
+            .unwrap()
+            .timeline
+            .unwrap();
+        assert!((timeline.segments[0].end - picture.as_secs_f64()).abs() < 0.001);
+        assert!((1..TORN_FIXTURE_FRAMES).contains(&recovered_packets(project)));
+    }
+
+    #[test]
+    fn a_still_picture_lasts_as_long_as_its_fragments_say() {
+        let (directory, _) = torn_fixture();
+        let project = directory.path();
+        let display = project.join(DISPLAY);
+        let recorder = tempfile::tempdir().unwrap();
+        let recording_to = recorder.path().join("display");
+        let mut encoder = SegmentedVideoEncoder::init_with_timed_fragments(
+            recording_to.clone(),
+            cap_media_info::VideoInfo {
+                pixel_format: cap_media_info::Pixel::NV12,
+                width: 320,
+                height: 240,
+                time_base: ffmpeg::Rational(1, 1_000_000),
+                frame_rate: ffmpeg::Rational(30, 1),
+            },
+            SegmentedVideoEncoderConfig::default(),
+            true,
+        )
+        .unwrap();
+        let moving = (0..30u64).map(|frame| Duration::from_micros(frame * 1_000_000 / 30));
+        for (index, at) in moving.chain((1..=9).map(Duration::from_secs)).enumerate() {
+            let mut frame = ffmpeg::frame::Video::new(ffmpeg::format::Pixel::NV12, 320, 240);
+            frame.data_mut(0).fill(32 + index as u8);
+            frame.data_mut(1).fill(128);
+            encoder.queue_frame(frame, at).unwrap();
+        }
+        // What is on the disk now is what a killed app leaves.
+        fs::remove_dir_all(&display).unwrap();
+        fs::create_dir(&display).unwrap();
+        for entry in fs::read_dir(&recording_to).unwrap() {
+            let entry = entry.unwrap();
+            fs::copy(entry.path(), display.join(entry.file_name())).unwrap();
+        }
+        drop(encoder);
+        let written: Duration = fs::read_dir(&display)
+            .unwrap()
+            .filter_map(|entry| {
+                read_fragment_prefix(&display.join("init.mp4"), &entry.unwrap().path()).ok()
+            })
+            .map(|prefix| prefix.duration)
+            .sum();
+        assert!(written >= Duration::from_secs(2), "{written:?}");
+
+        let recording = RecoveryManager::inspect_recording(project).unwrap();
+        RecoveryManager::recover(&recording).unwrap();
+        let picture = get_media_duration(&project.join(OUTPUT)).unwrap();
+        assert!(
+            picture.as_secs_f64() + 0.1 >= written.as_secs_f64(),
+            "{picture:?} of {written:?}"
+        );
+    }
+
+    /// A copy whose last packet comes `seconds` later than it should.
+    fn delay_last_packet(source: &Path, destination: &Path, seconds: i64) {
+        let mut input = ffmpeg::format::input(source).unwrap();
+        let stream = input.streams().best(ffmpeg::media::Type::Audio).unwrap();
+        let (parameters, time_base) = (stream.parameters(), stream.time_base());
+        let mut output = ffmpeg::format::output(destination).unwrap();
+        output.add_stream(None).unwrap().set_parameters(parameters);
+        output.write_header().unwrap();
+        let output_time_base = output.stream(0).unwrap().time_base();
+        let mut packets: Vec<_> = input.packets().map(|(_, packet)| packet).collect();
+        let last = packets.last_mut().unwrap();
+        let late = seconds * i64::from(time_base.denominator()) / i64::from(time_base.numerator());
+        last.set_dts(last.dts().map(|dts| dts + late));
+        last.set_pts(last.pts().map(|pts| pts + late));
+        for mut packet in packets {
+            packet.rescale_ts(time_base, output_time_base);
+            packet.set_stream(0);
+            packet.write_interleaved(&mut output).unwrap();
+        }
+        output.write_trailer().unwrap();
+    }
+
+    #[test]
+    fn a_length_that_only_a_damaged_file_claims_is_not_believed() {
+        let secs = Duration::from_secs;
+        assert_eq!(picture_end(secs(3), Some(secs(12)), None), Some(secs(12)));
+        assert_eq!(picture_end(secs(3), None, Some(secs(5))), Some(secs(5)));
+        assert_eq!(picture_end(secs(3), Some(secs(5)), None), None);
+        assert_eq!(
+            picture_end(secs(3), Some(secs(5)), Some(secs(4))),
+            Some(secs(4))
+        );
+        assert_eq!(
+            picture_end(secs(3), Some(secs(12)), Some(secs(14))),
+            Some(secs(14))
+        );
+        assert_eq!(picture_end(secs(3), None, Some(secs(36_000))), None);
+        assert_eq!(
+            picture_end(secs(3), Some(secs(12)), Some(secs(36_000))),
+            Some(secs(12))
+        );
+        assert_eq!(picture_end(secs(12), Some(secs(12)), Some(secs(3))), None);
+
+        assert_eq!(
+            sound_end(0.5, [(0.25, secs(12))]),
+            Some(Duration::from_millis(11_750))
+        );
+        assert_eq!(sound_end(0.5, [(36_000.0, secs(12))]), None);
+    }
+
+    #[test]
+    fn a_sound_that_claims_hours_does_not_make_the_picture_last_hours() {
+        let (directory, fragments) = torn_fixture();
+        let project = directory.path();
+        let sound = add_fragmented_audio(project, "audio-input", 560);
+        let late = project.join("late.m4a");
+        delay_last_packet(&sound, &late, 36_000);
+        fs::rename(&late, &sound).unwrap();
+        tear_fragment(fragments.last().unwrap());
+        fs::write(
+            sound.with_file_name(SEGMENT_START_TIMES_FILE),
+            r#"{"display":0.0,"camera":null,"mic":0.0,"system_audio":null}"#,
+        )
+        .unwrap();
+
+        let recording = RecoveryManager::inspect_recording(project).unwrap();
+        RecoveryManager::recover(&recording).unwrap();
+        let picture = get_media_duration(&project.join(OUTPUT))
+            .unwrap()
+            .as_secs_f64();
+        let real = 560.0 * 1024.0 / 48_000.0;
+        assert!((picture - real).abs() < 0.1, "{picture} of {real}");
+    }
+
+    #[test]
+    fn the_picture_is_held_by_the_start_times_the_recording_is_played_with() {
+        let (directory, fragments) = torn_fixture();
+        let project = directory.path();
+        let sound = add_fragmented_audio(project, "audio-input", 560);
+        tear_fragment(fragments.last().unwrap());
+        let start_times = sound.with_file_name(SEGMENT_START_TIMES_FILE);
+        fs::write(
+            &start_times,
+            r#"{"display":0.0,"camera":null,"mic":0.0,"system_audio":null}"#,
+        )
+        .unwrap();
+        let mut recording = RecoveryManager::inspect_recording(project).unwrap();
+        let without_times = recording.meta.clone();
+        let recovered = RecoveryManager::recover(&recording).unwrap();
+        let picture = || {
+            get_media_duration(&project.join(OUTPUT))
+                .unwrap()
+                .as_secs_f64()
+        };
+        let real = 560.0 * 1024.0 / 48_000.0;
+        assert!((picture() - real).abs() < 0.1, "{}", picture());
+
+        // The file beside the segment now says that the sound starts 5 s late.
+        fs::write(
+            &start_times,
+            r#"{"display":0.0,"camera":null,"mic":5.0,"system_audio":null}"#,
+        )
+        .unwrap();
+        recording.meta.inner = RecordingMetaInner::Studio(Box::new(recovered.meta));
+        let segment = recording.recoverable_segments[0].clone();
+        RecoveryManager::hold_picture_to_the_end(&recording, &segment, None);
+        assert!((picture() - real).abs() < 0.1, "{}", picture());
+
+        recording.meta = without_times;
+        RecoveryManager::hold_picture_to_the_end(&recording, &segment, None);
+        assert!((picture() - real - 5.0).abs() < 0.1, "{}", picture());
+    }
+
+    #[test]
+    fn a_picture_that_cannot_be_held_leaves_the_segment_as_it_is() {
+        let (directory, _) = torn_fixture();
+        let project = directory.path();
+        let recording = RecoveryManager::inspect_recording(project).unwrap();
+        RecoveryManager::recover(&recording).unwrap();
+        let output = project.join(OUTPUT);
+        let before = fs::read(&output).unwrap();
+        let blocked = project.join("display.held.mp4");
+        fs::create_dir(&blocked).unwrap();
+
+        RecoveryManager::hold_picture_to_the_end(
+            &recording,
+            &recording.recoverable_segments[0],
+            Some(Duration::from_secs(12)),
+        );
+        assert_eq!(fs::read(&output).unwrap(), before);
+
+        fs::remove_dir(&blocked).unwrap();
+        RecoveryManager::hold_picture_to_the_end(
+            &recording,
+            &recording.recoverable_segments[0],
+            Some(Duration::from_secs(12)),
+        );
+        let held = get_media_duration(&output).unwrap().as_secs_f64();
+        assert!((held - 12.0).abs() < 0.05, "{held}");
+        assert!(!blocked.exists());
     }
 
     #[test]

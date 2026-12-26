@@ -1506,6 +1506,130 @@ pub fn remux_file(input_path: &Path, output_path: &Path) -> Result<(), RemuxErro
     remux_to_regular_mp4(input_path, output_path)
 }
 
+/// How much sound a file holds. A damaged file can claim any length in its header or between two
+/// packets, so the packets are added up and none counts for more than it can hold: 1024 samples of
+/// AAC, or the 120 ms of the longest Opus packet.
+pub fn sound_length(path: &Path) -> Option<Duration> {
+    let mut input = avformat::input(path).ok()?;
+    let stream = input.streams().best(ffmpeg::media::Type::Audio)?;
+    let (sound, time_base) = (stream.index(), stream.time_base());
+    let parameters = stream.parameters();
+    let rate = unsafe { (*parameters.as_ptr()).sample_rate };
+    let longest = match parameters.id() {
+        avcodec::Id::AAC if rate > 0 => ffmpeg::Rational(1024, rate),
+        _ => ffmpeg::Rational(120, 1000),
+    };
+    let longest = ffmpeg::Rescale::rescale(&1i64, longest, time_base);
+    let mut length = 0i64;
+    let mut packets = Packets::of(&mut input);
+    for (index, _, packet) in packets.by_ref() {
+        if index == sound {
+            length = length.saturating_add(packet.duration().clamp(0, longest.max(0)));
+        }
+    }
+    packets.finish().ok()?;
+    let micros = ffmpeg::Rescale::rescale(&length, time_base, ffmpeg::rescale::TIME_BASE);
+    let held = u64::try_from(micros).ok().filter(|micros| *micros > 0)?;
+    get_media_duration(path).map(|claimed| claimed.min(Duration::from_micros(held)))
+}
+
+/// Copies `input_path` to a new `output_path` with its last picture lasting until `span` after the
+/// first one. A picture that lasts longer already keeps its length. Fails when the last packet is
+/// not the last picture.
+pub fn hold_last_picture(
+    input_path: &Path,
+    output_path: &Path,
+    span: Duration,
+) -> Result<(), RemuxError> {
+    let mut ictx = avformat::input(input_path)?;
+    let video = ictx
+        .streams()
+        .best(ffmpeg::media::Type::Video)
+        .ok_or(RemuxError::VideoValidation("No video stream found"))?
+        .index();
+    let mut octx = avformat::output(output_path)?;
+    let mut remuxer = StreamRemuxer::new(&ictx, &mut octx)?;
+    let mut packets = Packets::of(&mut ictx);
+    let mut first = None;
+    let mut shown = None;
+    let mut held: Option<(ffmpeg::Rational, ffmpeg::Packet)> = None;
+    for (index, time_base, packet) in packets.by_ref() {
+        if index != video {
+            remuxer.write_packet(packet, time_base, &mut octx)?;
+            continue;
+        }
+        first = first.or(packet.dts());
+        shown = shown.max(packet.pts());
+        if let Some((time_base, previous)) = held.replace((time_base, packet)) {
+            remuxer.write_packet(previous, time_base, &mut octx)?;
+        }
+    }
+    packets.finish()?;
+    let (time_base, mut last) =
+        held.ok_or(RemuxError::VideoValidation("Video contains no packets"))?;
+    if last.pts() < shown {
+        return Err(RemuxError::VideoValidation(
+            "The last packet is not the last picture",
+        ));
+    }
+    if let (Some(first), Some(dts)) = (first, last.dts()) {
+        let span = ffmpeg::Rescale::rescale(
+            &i64::try_from(span.as_nanos()).unwrap_or(i64::MAX),
+            ffmpeg::Rational(1, 1_000_000_000),
+            time_base,
+        );
+        let duration = first.saturating_add(span).saturating_sub(dts);
+        if duration > last.duration() {
+            last.set_duration(duration);
+        }
+    }
+    remuxer.write_packet(last, time_base, &mut octx)?;
+    octx.write_trailer()?;
+    drop((ictx, octx));
+    require_same_pictures(input_path, output_path)
+}
+
+/// Reads both files and fails unless they hold the same pictures at the same times. How long each
+/// one lasts is not compared.
+fn require_same_pictures(input_path: &Path, output_path: &Path) -> Result<(), RemuxError> {
+    const CHANGED: RemuxError = RemuxError::VideoValidation("The copy changed a picture");
+    let (mut input, mut output) = (avformat::input(input_path)?, avformat::input(output_path)?);
+    let video = |file: &avformat::context::Input| {
+        file.streams()
+            .best(ffmpeg::media::Type::Video)
+            .map(|stream| stream.index())
+            .ok_or(CHANGED)
+    };
+    let (source, copy) = (video(&input)?, video(&output)?);
+    let (mut sources, mut copies) = (Packets::of(&mut input), Packets::of(&mut output));
+    let mut starts = None;
+    loop {
+        let (from, before, to, after) = match (
+            sources.by_ref().find(|(index, ..)| *index == source),
+            copies.by_ref().find(|(index, ..)| *index == copy),
+        ) {
+            (Some((_, from, before)), Some((_, to, after))) => (from, before, to, after),
+            (None, None) => break,
+            _ => return Err(CHANGED),
+        };
+        let times = |packet: &ffmpeg::Packet, time_base: ffmpeg::Rational| {
+            [packet.dts(), packet.pts()]
+                .map(|time| time.map(|time| ffmpeg::Rescale::rescale(&time, time_base, from)))
+        };
+        let (old, new) = (times(&before, from), times(&after, to));
+        let (old_start, new_start) = *starts.get_or_insert((old[0], new[0]));
+        let since = |times: [Option<i64>; 2], start: Option<i64>| {
+            times.map(|time| time.zip(start).map(|(time, start)| time - start))
+        };
+        if since(old, old_start) != since(new, new_start) || before.data() != after.data() {
+            return Err(CHANGED);
+        }
+    }
+    sources.finish()?;
+    copies.finish()?;
+    Ok(())
+}
+
 /// Stream-copies the video track of `input_path` to `output_path` with every
 /// timestamp multiplied by `scale`. Used to repair recordings whose video
 /// track was stamped at the wrong rate (e.g. a 60fps camera recorded as
@@ -1958,6 +2082,117 @@ mod tests {
         );
         assert_eq!(packets[0].duration, 24 * frame);
         assert_eq!(decoded_video_frame_count(&output), 3);
+    }
+
+    /// A copy whose packets come later than they should: the last one by `seconds`, and every one
+    /// by `each_ms` more than the one before it.
+    fn delay_packets(source: &Path, destination: &Path, seconds: i64, each_ms: i64) {
+        let mut input = ffmpeg::format::input(source).unwrap();
+        let stream = input.streams().best(ffmpeg::media::Type::Audio).unwrap();
+        let (parameters, time_base) = (stream.parameters(), stream.time_base());
+        let mut output = ffmpeg::format::output(destination).unwrap();
+        output.add_stream(None).unwrap().set_parameters(parameters);
+        output.write_header().unwrap();
+        let output_time_base = output.stream(0).unwrap().time_base();
+        let mut packets: Vec<_> = input.packets().map(|(_, packet)| packet).collect();
+        let last = packets.last_mut().unwrap();
+        let late = seconds * i64::from(time_base.denominator()) / i64::from(time_base.numerator());
+        last.set_dts(last.dts().map(|dts| dts + late));
+        last.set_pts(last.pts().map(|pts| pts + late));
+        for (index, mut packet) in packets.into_iter().enumerate() {
+            let late = index as i64 * each_ms * i64::from(time_base.denominator())
+                / (1000 * i64::from(time_base.numerator()));
+            packet.set_dts(packet.dts().map(|dts| dts + late));
+            packet.set_pts(packet.pts().map(|pts| pts + late));
+            packet.rescale_ts(time_base, output_time_base);
+            packet.set_stream(0);
+            packet.write_interleaved(&mut output).unwrap();
+        }
+        output.write_trailer().unwrap();
+    }
+
+    #[test]
+    fn the_length_of_a_sound_is_what_its_packets_hold() {
+        let directory = tempfile::tempdir().unwrap();
+        let sound = directory.path().join("sound.m4a");
+        encode_test_m4a(&sound, 100);
+        let real = 100.0 * 1024.0 / 48_000.0;
+        let length = |path: &Path| super::sound_length(path).unwrap().as_secs_f64();
+        assert!((length(&sound) - real).abs() < 0.1, "{}", length(&sound));
+
+        let late = directory.path().join("late.m4a");
+        delay_packets(&sound, &late, 36_000, 0);
+        assert!(super::get_media_duration(&late).unwrap() > Duration::from_secs(30_000));
+        assert!((length(&late) - real).abs() < 0.1, "{}", length(&late));
+
+        let slow = directory.path().join("slow.m4a");
+        delay_packets(&sound, &slow, 0, 500);
+        assert!(super::get_media_duration(&slow).unwrap() > Duration::from_secs(45));
+        assert!((length(&slow) - real).abs() < 0.1, "{}", length(&slow));
+
+        let mut bytes = std::fs::read(&sound).unwrap();
+        for (name, duration) in [(*b"mvhd", 16), (*b"mdhd", 16), (*b"tkhd", 20)] {
+            let at = bytes.windows(4).position(|four| four == name).unwrap() + 4 + duration;
+            bytes[at..at + 4].copy_from_slice(&0x7000_0000u32.to_be_bytes());
+        }
+        let claims = directory.path().join("claims.m4a");
+        std::fs::write(&claims, bytes).unwrap();
+        assert!((length(&claims) - real).abs() < 0.1, "{}", length(&claims));
+    }
+
+    #[test]
+    fn holding_the_last_picture_keeps_every_other_packet_and_never_shortens() {
+        let directory = tempfile::tempdir().unwrap();
+        let (init, segments) = encode_test_frames(&directory.path().join("source"), 30);
+        let source = directory.path().join("display.mp4");
+        concatenate_m4s_segments_with_init(&init, &segments, &source).unwrap();
+        let (time_base, before) = video_packet_contents(&source);
+
+        let held = directory.path().join("held.mp4");
+        super::hold_last_picture(&source, &held, Duration::from_secs(3)).unwrap();
+        let (held_time_base, after) = video_packet_contents(&held);
+        assert_eq!(held_time_base, time_base);
+        assert_eq!(after.len(), before.len());
+        assert_eq!(after[..after.len() - 1], before[..before.len() - 1]);
+        let last = after.last().unwrap();
+        assert_eq!(
+            last.dts.unwrap() + last.duration - after[0].dts.unwrap(),
+            3 * i64::from(time_base.denominator()) / i64::from(time_base.numerator())
+        );
+        assert_eq!(decoded_video_frame_count(&held), 30);
+
+        let same = directory.path().join("same.mp4");
+        super::hold_last_picture(&held, &same, Duration::from_millis(500)).unwrap();
+        assert_eq!(video_packet_contents(&same).1, after);
+
+        // The last two pictures are shown in the other order.
+        let mut input = ffmpeg::format::input(&source).unwrap();
+        let reordered = directory.path().join("reordered.mp4");
+        let mut output = ffmpeg::format::output(&reordered).unwrap();
+        let parameters = input.stream(0).unwrap().parameters();
+        output.add_stream(None).unwrap().set_parameters(parameters);
+        output.write_header().unwrap();
+        let output_time_base = output.stream(0).unwrap().time_base();
+        let mut packets: Vec<_> = input.packets().map(|(_, packet)| packet).collect();
+        let early = packets.len() - 2;
+        let frame = packets[early + 1].pts().unwrap() - packets[early].pts().unwrap();
+        let later = packets[early].pts().map(|pts| pts + 2 * frame);
+        packets[early].set_pts(later);
+        for mut packet in packets {
+            packet.rescale_ts(time_base, output_time_base);
+            packet.set_stream(0);
+            packet.write_interleaved(&mut output).unwrap();
+        }
+        output.write_trailer().unwrap();
+        super::require_same_pictures(&source, &held).unwrap();
+        super::require_same_pictures(&source, &reordered).unwrap_err();
+        let (init, segments) = encode_test_frames(&directory.path().join("shorter"), 29);
+        let shorter = directory.path().join("shorter.mp4");
+        concatenate_m4s_segments_with_init(&init, &segments, &shorter).unwrap();
+        super::require_same_pictures(&source, &shorter).unwrap_err();
+
+        let refused = directory.path().join("refused.mp4");
+        super::hold_last_picture(&reordered, &refused, Duration::from_secs(3)).unwrap_err();
     }
 
     #[test]
