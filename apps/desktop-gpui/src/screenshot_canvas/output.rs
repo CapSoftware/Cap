@@ -346,7 +346,7 @@ pub fn write_edit(image: &RgbaImage, bundle: &Path) -> Result<PathBuf, String> {
     write_edit_marked(
         image,
         bundle,
-        super::stale_edit::mark,
+        EditOrigin::Editor,
         project_digest(bundle).as_deref(),
         None,
         false,
@@ -358,7 +358,7 @@ pub fn write_edit_from(
     bundle: &Path,
     drawn_from: Option<&str>,
 ) -> Result<PathBuf, String> {
-    write_edit_marked(image, bundle, super::stale_edit::mark, drawn_from, None, true)
+    write_edit_marked(image, bundle, EditOrigin::Editor, drawn_from, None, true)
 }
 
 /// [`write_edit`] for an edit drawn again from its project rather than made
@@ -372,14 +372,7 @@ pub fn write_redrawn_edit_from(
     bundle: &Path,
     drawn_from: Option<&str>,
 ) -> Result<PathBuf, String> {
-    write_edit_marked(
-        image,
-        bundle,
-        super::stale_edit::mark_redrawn,
-        drawn_from,
-        None,
-        false,
-    )
+    write_edit_marked(image, bundle, EditOrigin::Redraw, drawn_from, None, false)
 }
 
 /// [`write_redrawn_edit_from`] for a redraw that began at `generation`
@@ -393,7 +386,7 @@ pub fn write_redrawn_edit_since(
     write_edit_marked(
         image,
         bundle,
-        super::stale_edit::mark_redrawn,
+        EditOrigin::Redraw,
         drawn_from,
         Some(generation),
         true,
@@ -429,18 +422,35 @@ fn same_project(bundle: &Path, drawn_from: Option<&str>) -> bool {
     }
 }
 
+enum EditOrigin {
+    Editor,
+    Redraw,
+}
+
 fn write_edit_marked(
     image: &RgbaImage,
     bundle: &Path,
-    mark: fn(Vec<u8>) -> Vec<u8>,
+    origin: EditOrigin,
     drawn_from: Option<&str>,
     since: Option<u64>,
     check_project: bool,
 ) -> Result<PathBuf, String> {
     let (width, height) = image.dimensions();
-    let png = crate::screenshot_export::encode_rgba_png(image.as_raw(), width, height)?;
-    let png = mark(image_meta::tag_png(png, &file_meta(bundle)));
-    let png = super::stale_edit::with_project(png, drawn_from);
+    let chunks = super::stale_edit::edit_chunks(
+        &file_meta(bundle),
+        matches!(origin, EditOrigin::Redraw),
+        drawn_from,
+    );
+    let mut png = Vec::new();
+    let writer = image_meta::PngChunkWriter::new(&mut png, chunks);
+    cap_gpui_kernels::png::write(
+        writer,
+        image.as_raw(),
+        width,
+        height,
+        image::ExtendedColorType::Rgba8,
+    )
+    .map_err(tr::screenshot_editor::error::encode)?;
     let path = edited_path(bundle);
     // Each writer its own part file, so two writes never share one.
     static WRITES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
