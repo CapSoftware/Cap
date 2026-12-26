@@ -2726,16 +2726,16 @@ impl MainWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let Some(recording) = self.incomplete_recording.clone() else {
+            return;
+        };
         if recover {
-            self.run_incomplete_recording_action(true, window, cx);
+            self.run_incomplete_recording_action(recording.project_path, true, window, cx);
             return;
         }
         if self.recovery_pending || self.session.read(cx).phase != Phase::Idle {
             return;
         }
-        let Some(recording) = self.incomplete_recording.clone() else {
-            return;
-        };
         // The alert spins a modal loop that re-enters gpui, so it must not run
         // inside this click's update: the first task to update the app while
         // it is open aborts the app with "RefCell already borrowed".
@@ -2758,7 +2758,7 @@ impl MainWindow {
                     this.recovery_pending,
                     this.session.read(cx).phase,
                 ) {
-                    this.run_incomplete_recording_action(false, window, cx);
+                    this.run_incomplete_recording_action(recording.project_path, false, window, cx);
                 }
             })
             .ok();
@@ -2768,6 +2768,7 @@ impl MainWindow {
 
     fn run_incomplete_recording_action(
         &mut self,
+        path: std::path::PathBuf,
         recover: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -2775,9 +2776,8 @@ impl MainWindow {
         if self.recovery_pending || self.session.read(cx).phase != Phase::Idle {
             return;
         }
-        let Some(recording) = self.incomplete_recording.clone() else {
-            return;
-        };
+        let failed_stop = self.session.read(cx).failed_stop();
+        let is_failed_stop = recover && failed_stop.is_some_and(|(failed, _)| *failed == path);
 
         self.recovery_pending = true;
         self.recovery_error = None;
@@ -2785,12 +2785,13 @@ impl MainWindow {
         window.refresh();
 
         self.recovery_action_task = Some(cx.spawn_in(window, async move |this, cx| {
+            let project_path = path.clone();
             let result = if recover {
-                cx.background_executor().spawn(async move {
-                    library::recover_incomplete_recording(&recording.project_path)
-                }).await
+                cx.background_executor()
+                    .spawn(async move { library::recover_incomplete_recording(&project_path) })
+                    .await
             } else {
-                let path = recording.project_path;
+                let path = project_path;
                 let Ok(task) = cx.update(|_, cx| {
                     gpui_tokio::Tokio::spawn(
                         cx,
@@ -2806,6 +2807,16 @@ impl MainWindow {
 
             this.update_in(cx, |this, window, cx| {
                 this.recovery_pending = false;
+                if is_failed_stop {
+                    this.session.update(cx, |session, cx| {
+                        session.end_failed_stop(&path, result.as_ref().err().map(String::as_str));
+                        cx.notify();
+                    });
+                }
+                let is_shown = this
+                    .incomplete_recording
+                    .as_ref()
+                    .is_some_and(|shown| shown.project_path == path);
                 match result {
                     Ok((project_path, loss)) => {
                         if let Some(loss) = loss {
@@ -2816,8 +2827,10 @@ impl MainWindow {
                                 }
                             });
                         }
-                        this.incomplete_recording = None;
-                        this.recovery_error = None;
+                        if is_shown {
+                            this.incomplete_recording = None;
+                            this.recovery_error = None;
+                        }
                         this.refresh_open_library(window, cx);
                         this.scan_incomplete_recordings(window, cx, std::time::Duration::ZERO);
                         if recover {
@@ -2830,7 +2843,9 @@ impl MainWindow {
                     }
                     Err(error) => {
                         tracing::warn!(%error, "incomplete recording action failed");
-                        this.recovery_error = Some(error);
+                        if is_shown {
+                            this.recovery_error = Some(error);
+                        }
                     }
                 }
                 cx.notify();
@@ -4913,6 +4928,7 @@ impl MainWindow {
                             )
                             .child(
                                 div()
+                                    .min_w_0()
                                     .text_size(px(15.))
                                     .line_height(px(20.))
                                     .font_weight(FontWeight::SEMIBOLD)
@@ -5427,13 +5443,19 @@ impl MainWindow {
                                     .child(segments),
                             )
                             .when_some(self.recovery_error.clone(), |this, error| {
+                                let mut text = crate::i18n::messages::localize(&error);
+                                if error == crate::recording::RECORDING_NOT_FINISHED {
+                                    let path = recording.project_path.display().to_string();
+                                    text =
+                                        format!("{text}\n{}", crate::streaming_mode::text(&path));
+                                }
                                 this.child(
                                     div()
                                         .mt(px(4.))
                                         .text_size(px(11.))
                                         .line_height(px(15.))
                                         .text_color(theme.red_11)
-                                        .child(error),
+                                        .child(text),
                                 )
                             }),
                     )
@@ -6319,14 +6341,25 @@ impl MainWindow {
 
     fn render_idle_error(&self, error: String, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = self.theme;
-        let copied = self.copied_error.as_deref() == Some(error.as_str());
+        let unfinished = self.session.read(cx).failed_stop().cloned();
         let title = if error == crate::recording::MICROPHONE_UNAVAILABLE {
             tr::message::recording::startup_failed()
+        } else if unfinished.is_some() {
+            tr::main::recovery::not_finished()
         } else {
             tr::main::error::title()
         };
         let shown = crate::i18n::messages::localize(&error);
-        let copy_text = shown.clone();
+        let copy_text = match &unfinished {
+            Some((path, reason)) => format!("{shown}\n\n{reason}\n{}", path.display()),
+            None => shown.clone(),
+        };
+        let copied = self.copied_error.as_ref() == Some(&copy_text);
+        let dismiss_variant = if unfinished.is_some() {
+            ui::ButtonVariant::Gray
+        } else {
+            ui::ButtonVariant::Blue
+        };
 
         let body = div()
             .flex()
@@ -6342,12 +6375,33 @@ impl MainWindow {
                     .line_height(px(18.))
                     .text_color(theme.gray_12),
             )
+            .when_some(unfinished, |body, (path, _)| {
+                body.child(
+                    ui::Button::plain(
+                        &theme,
+                        "recover-recording-error",
+                        ui::ButtonVariant::Blue,
+                        ui::ButtonSize::Lg,
+                    )
+                    .label(if self.recovery_pending {
+                        "..."
+                    } else {
+                        tr::main::recovery::recover()
+                    })
+                    .disabled(self.recovery_pending)
+                    .full_width()
+                    .exposed()
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.run_incomplete_recording_action(path.clone(), true, window, cx);
+                    })),
+                )
+            })
             .child(
                 div()
                     .flex()
                     .gap(px(8.))
                     .child(
-                        div().flex_1().child(
+                        div().flex_1().min_w_0().child(
                             ui::Button::plain(
                                 &theme,
                                 "copy-recording-error",
@@ -6371,18 +6425,18 @@ impl MainWindow {
                                     cx.write_to_clipboard(gpui::ClipboardItem::new_string(
                                         copy_text.clone(),
                                     ));
-                                    this.copied_error = Some(error.clone());
+                                    this.copied_error = Some(copy_text.clone());
                                     cx.notify();
                                 },
                             )),
                         ),
                     )
                     .child(
-                        div().flex_1().child(
+                        div().flex_1().min_w_0().child(
                             ui::Button::plain(
                                 &theme,
                                 "dismiss-recording-error",
-                                ui::ButtonVariant::Blue,
+                                dismiss_variant,
                                 ui::ButtonSize::Lg,
                             )
                             .label(tr::common::dismiss())

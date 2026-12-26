@@ -14054,6 +14054,17 @@ impl EditorWindow {
     /// the canvas.
     fn render_error_state(&self, message: &str) -> impl IntoElement {
         let theme = self.theme;
+        let (title, message) = match message {
+            crate::recording::RECORDING_NOT_FINISHED => (
+                tr::main::recovery::not_finished(),
+                tr::main::recovery::not_finished_editor().to_string(),
+            ),
+            crate::recording::RECORDING_NOT_OPENED => (
+                tr::main::recovery::not_finished(),
+                crate::i18n::messages::localize(message),
+            ),
+            _ => (tr::editor::window::open::failed(), message.to_string()),
+        };
         div()
             .absolute()
             .inset_0()
@@ -14074,14 +14085,14 @@ impl EditorWindow {
                     .text_size(px(15.))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(Hsla::from(theme.editor.text_1))
-                    .child(tr::editor::window::open::failed()),
+                    .child(title),
             )
             .child(
                 div()
                     .max_w(px(520.))
                     .text_size(px(13.))
                     .text_color(Hsla::from(theme.editor.text_2))
-                    .child(SharedString::from(message.to_string())),
+                    .child(message),
             )
             .child(
                 div()

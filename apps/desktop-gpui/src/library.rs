@@ -636,9 +636,7 @@ fn recover_incomplete_recording_in(
         return Ok(canonical_path);
     }
 
-    let incomplete = RecoveryManager::inspect_recording(project_path).ok_or_else(|| {
-        tr::main::recovery::error::nothing_saved(canonical_path.display()).to_string()
-    })?;
+    let incomplete = look_for_recording(project_path, &canonical_path)?;
     crate::recording::ensure_finalization_storage(
         &canonical_path,
         cap_utils::disk_space::FinalizationKind::Studio,
@@ -670,6 +668,29 @@ fn recover_incomplete_recording_in(
     Ok(recovered.project_path)
 }
 
+fn look_for_recording(
+    project_path: &Path,
+    shown_path: &Path,
+) -> Result<cap_recording::recovery::IncompleteRecording, String> {
+    let look = || RecoveryManager::inspect_recording(project_path);
+    if let Some(found) = look() {
+        return Ok(found);
+    }
+    if let Some(error) = RecoveryManager::why_nothing_was_found(project_path) {
+        return Err(recovery_failure_message(&error, shown_path));
+    }
+    // What was held a moment ago can be free now.
+    look()
+        .ok_or_else(|| tr::main::recovery::error::nothing_saved(shown_path.display()).to_string())
+}
+
+fn nothing_found_message(project_path: &Path) -> String {
+    match RecoveryManager::why_nothing_was_found(project_path) {
+        Some(error) => recovery_failure_message(&error, project_path),
+        None => tr::main::recovery::error::nothing_saved(project_path.display()).to_string(),
+    }
+}
+
 fn recovery_failure_message(
     error: &cap_recording::recovery::RecoveryError,
     project_path: &Path,
@@ -677,11 +698,13 @@ fn recovery_failure_message(
     use cap_recording::recovery::RecoveryError;
     let path = project_path.display();
     match error {
-        RecoveryError::NoRecoverableSegments => {
-            tr::main::recovery::error::nothing_saved(path).to_string()
-        }
+        RecoveryError::NoRecoverableSegments => nothing_found_message(project_path),
         error if is_storage_full(error) => {
             tr::main::recovery::error::storage(error.to_string(), path).to_string()
+        }
+        error if error.is_refused_read() => {
+            tracing::warn!(path = %path, %error, "a file was refused while finishing a recording");
+            crate::recording::RECORDING_NOT_FINISHED.to_string()
         }
         error => tr::main::recovery::error::rebuild_failed(error.to_string(), path).to_string(),
     }
@@ -727,6 +750,13 @@ pub fn recover_interrupted_for_editing(
         active_recording,
         opens_as_is,
     )
+    .map_err(|error| {
+        if error == crate::recording::RECORDING_NOT_FINISHED {
+            crate::recording::RECORDING_NOT_OPENED.into()
+        } else {
+            error
+        }
+    })
 }
 
 fn recover_interrupted_for_editing_in(
@@ -749,8 +779,21 @@ fn recover_interrupted_for_editing_in(
     };
     // A recovery an earlier run left part way (or an older build stranded)
     // is put back first, so everything below sees the original layout.
-    RecoveryManager::restore_interrupted_recovery(project_path)
-        .map_err(|error| recovery_failure_message(&error, project_path))?;
+    RecoveryManager::restore_interrupted_recovery(project_path).map_err(|error| {
+        let is_finished = || {
+            RecordingMeta::load_for_project(project_path).is_ok_and(|meta| {
+                meta.studio_meta().is_some_and(|studio| {
+                    matches!(studio.status(), StudioRecordingStatus::Complete)
+                })
+            })
+        };
+        if error.is_refused_read() && is_finished() {
+            let path = project_path.display();
+            tr::main::recovery::error::rebuild_failed(error.to_string(), path).to_string()
+        } else {
+            recovery_failure_message(&error, project_path)
+        }
+    })?;
     let Ok(meta) = RecordingMeta::load_for_project(project_path) else {
         return Ok(false);
     };
@@ -781,17 +824,20 @@ fn recover_interrupted_for_editing_in(
     if cap_recording::recovery::finishing::contains(project_path) {
         return Err(tr::dialog::saving::in_background().to_string());
     }
-    if RecoveryManager::inspect_recording(project_path).is_none() {
-        let has_segments = match studio {
-            StudioRecordingMeta::MultipleSegments { inner } => !inner.segments.is_empty(),
-            StudioRecordingMeta::SingleSegment { .. } => true,
-        };
-        return match studio.status() {
-            StudioRecordingStatus::Failed { .. } if has_segments && !studio.is_audio_only() => {
-                Ok(false)
-            }
-            _ => Err(tr::main::recovery::error::nothing_saved(project_path.display()).to_string()),
-        };
+    let has_segments = match studio {
+        StudioRecordingMeta::MultipleSegments { inner } => !inner.segments.is_empty(),
+        StudioRecordingMeta::SingleSegment { .. } => true,
+    };
+    if matches!(studio.status(), StudioRecordingStatus::Failed { .. })
+        && has_segments
+        && !studio.is_audio_only()
+    {
+        // It opens as it is, so nobody waits for a second look.
+        if RecoveryManager::inspect_recording(project_path).is_none() {
+            return Ok(false);
+        }
+    } else {
+        look_for_recording(project_path, project_path)?;
     }
     tracing::info!(path = %project_path.display(), "recovering an interrupted recording before editing");
     recover_incomplete_recording_in(dirs, &library_path).map(|_| true)
@@ -4452,6 +4498,33 @@ mod tests {
         let message =
             recovery_failure_message(&RecoveryError::VideoConcat(RemuxError::NoFragments), path);
         assert!(message.starts_with("Cap could not rebuild"), "{message}");
+        let message = recovery_failure_message(&RecoveryError::Unread("Part of it".into()), path);
+        assert_eq!(message, crate::recording::RECORDING_NOT_FINISHED);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_held_lock_does_not_make_a_finished_recording_unfinished() {
+        use std::os::fd::AsRawFd;
+
+        let _ = ffmpeg::init();
+        let root = temp_dir("held-lock");
+        let recordings = root.join("recordings");
+        std::fs::create_dir_all(&recordings).unwrap();
+        let dirs = std::slice::from_ref(&recordings);
+        let name = "Cap 2026-11-03 at 10.00.00";
+        for (status, expected) in [
+            ("Complete", "Cap could not rebuild"),
+            ("NeedsRemux", crate::recording::RECORDING_NOT_FINISHED),
+        ] {
+            let project = write_incomplete_bundle(&recordings, status, name, status, true);
+            let lock = std::fs::File::create(project.join(".recovery.lock")).unwrap();
+            assert_eq!(unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX) }, 0);
+            let error =
+                recover_interrupted_for_editing_in(dirs, &project, None, |_| true).unwrap_err();
+            assert!(error.starts_with(expected), "{status}: {error}");
+        }
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

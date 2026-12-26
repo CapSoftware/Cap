@@ -1347,6 +1347,9 @@ discard = "Descartar"
 duration_minutes = "~{minutes} min"
 duration_minutes_seconds = "~{minutes} min {seconds} s"
 duration_seconds = "~{seconds} s"
+not_finished = "Esta grabación aún no está terminada"
+not_finished_editor = "Cap no pudo leer uno de los archivos de la grabación, quizá porque otra app lo estaba usando. No se ha eliminado nada. Cierra esta ventana y luego pulsa Recuperar en la ventana de Cap."
+not_read = "Cap no pudo leer uno de los archivos de la grabación, quizá porque otra app lo estaba usando. No se ha eliminado nada."
 recover = "Recuperar"
 segments = { one = "{count} segmento", many = "{count} de segmentos", other = "{count} segmentos" }
 segments_with_duration = { one = "{count} segmento · {duration}", many = "{count} de segmentos · {duration}", other = "{count} segmentos · {duration}" }
@@ -3893,6 +3896,8 @@ window_still_resizing = "La ventana aún se está redimensionando. Vuelve a inic
 startup_cancelled = "Se canceló el inicio de la grabación; los archivos locales se conservan"
 instant_cleanup_unconfirmed = "No se ha confirmado la limpieza de la captura Instant; los archivos locales se conservan"
 finalization_no_result = "La finalización de la grabación terminó sin resultado. Tus archivos se han conservado."
+not_finished = "Cap no pudo leer uno de los archivos de la grabación, quizá porque otra app lo estaba usando. No se ha eliminado nada. Pulsa Recuperar para volver a intentarlo."
+not_finished_again = "Cap no pudo leer uno de los archivos de la grabación, quizá porque otra app lo estaba usando. No se ha eliminado nada. Cierra esta ventana y vuelve a abrir la grabación."
 stopped_metadata_unsaved = "La captura se detuvo, pero no se pudieron guardar sus metadatos; los archivos locales se conservan"
 discard_stop_unconfirmed = "Al descartar en Studio no se ha confirmado la detención de la captura; los archivos locales se conservan"
 discard_unconfirmed = "No se ha confirmado el descarte de Studio; los archivos locales se conservan"

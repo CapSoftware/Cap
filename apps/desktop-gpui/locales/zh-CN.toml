@@ -1347,6 +1347,9 @@ discard = "丢弃"
 duration_minutes = "约 {minutes} 分钟"
 duration_minutes_seconds = "约 {minutes} 分 {seconds} 秒"
 duration_seconds = "约 {seconds} 秒"
+not_finished = "此录制尚未完成"
+not_finished_editor = "Cap 无法读取录制中的一个文件，可能是因为其他应用正在使用它。没有删除任何内容。请关闭此窗口，然后在 Cap 窗口中点击“恢复”。"
+not_read = "Cap 无法读取录制中的一个文件，可能是因为其他应用正在使用它。没有删除任何内容。"
 recover = "恢复"
 segments = { other = "{count} 个分段" }
 segments_with_duration = { other = "{count} 个分段 · {duration}" }
@@ -3893,6 +3896,8 @@ window_still_resizing = "窗口仍在调整大小。请再次尝试开始录制�
 startup_cancelled = "录制启动已取消；本地文件已保留"
 instant_cleanup_unconfirmed = "无法确认 Instant 捕获清理已完成；本地文件已保留"
 finalization_no_result = "录制收尾未返回结果。你的文件已保留。"
+not_finished = "Cap 无法读取录制中的一个文件，可能是因为其他应用正在使用它。没有删除任何内容。点击“恢复”可重试。"
+not_finished_again = "Cap 无法读取录制中的一个文件，可能是因为其他应用正在使用它。没有删除任何内容。请关闭此窗口，然后重新打开此录制。"
 stopped_metadata_unsaved = "捕获已停止，但无法保存停止信息；本地文件已保留"
 discard_stop_unconfirmed = "丢弃 Studio 录制时无法确认捕获已停止；本地文件已保留"
 discard_unconfirmed = "无法确认 Studio 丢弃已完成；本地文件已保留"
