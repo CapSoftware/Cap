@@ -118,6 +118,28 @@ fn sounds(project: &ProjectConfiguration) -> Option<Arc<InputSounds>> {
 }
 
 #[test]
+#[ignore = "timing probe"]
+fn benchmark_input_sound_blocks() {
+    use std::{hint::black_box, time::Instant};
+    let sounds = sounds(&key_project(0.8)).unwrap();
+    let frames = 48_000 * 6;
+    for chunk in [1024, 1600] {
+        for run in 0..13 {
+            let mut out = vec![0.125; frames * 2];
+            let start = Instant::now();
+            for (index, block) in out.chunks_mut(chunk * 2).enumerate() {
+                black_box(&sounds).mix(block, index * chunk);
+            }
+            let ms = start.elapsed().as_secs_f64() * 1000.0;
+            let hash = out.iter().fold(0u32, |a, b| a.rotate_left(3) ^ b.to_bits());
+            if run >= 2 {
+                println!("input_sound,{chunk},{ms:.6},{hash}");
+            }
+        }
+    }
+}
+
+#[test]
 fn nothing_is_built_when_both_toggles_are_off() {
     let mut project = key_project(0.6);
     project.keyboard.as_mut().unwrap().settings.key_sounds = false;
