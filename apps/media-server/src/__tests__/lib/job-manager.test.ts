@@ -633,6 +633,50 @@ describe("job totals", () => {
 });
 
 describe("webhook delivery", () => {
+	test("holds terminal delivery while staging is being removed", async () => {
+		const job = createTrackedJob("job-webhook-deferred-terminal");
+		const phases: JobProgress["phase"][] = [];
+		const progressReceived = Promise.withResolvers<void>();
+		const releaseProgress = Promise.withResolvers<void>();
+		const receiver = Bun.serve({
+			hostname: "127.0.0.1",
+			port: 0,
+			async fetch(request) {
+				const { phase } = (await request.json()) as JobProgress;
+				phases.push(phase);
+				if (phase === "processing") {
+					progressReceived.resolve();
+					await releaseProgress.promise;
+				}
+				return new Response(null, { status: 200 });
+			},
+		});
+		job.webhookUrl = receiver.url.href;
+		updateJob(job.jobId, { phase: "processing" });
+		const progressDelivery = sendWebhook(job);
+		try {
+			await progressReceived.promise;
+			job.terminalWebhookDeferred = true;
+			updateJob(job.jobId, { phase: "complete", progress: 100 });
+			releaseProgress.resolve();
+			await progressDelivery;
+
+			job.webhookLastAttemptAt = undefined;
+			cleanupExpiredJobs();
+			await job.webhookPromise;
+			expect(getJob(job.jobId)?.phase).toBe("complete");
+			expect(phases).toEqual(["processing"]);
+
+			job.terminalWebhookDeferred = false;
+			await sendWebhook(job);
+			expect(phases).toEqual(["processing", "complete"]);
+			expect(job.terminalWebhookAcknowledgedAt).toBeNumber();
+		} finally {
+			releaseProgress.resolve();
+			receiver.stop(true);
+		}
+	});
+
 	test("settles with no acknowledgement when a delivery cannot be built and delivers the next update", async () => {
 		const job = createTrackedJob("job-webhook-unserializable");
 		job.webhookUrl = "https://webhook.example.test/progress";

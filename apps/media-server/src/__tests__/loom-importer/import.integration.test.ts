@@ -7,12 +7,16 @@ import {
 	readFile,
 	rename,
 	rm,
+	watch,
 	writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { setImmediate as yieldToEventLoop } from "node:timers/promises";
 import { spawnSync } from "bun";
 import { createJob, generateJobId, getJob } from "../../lib/job-manager";
+import { getActiveSubprocessCount } from "../../lib/subprocess";
+import { ensureInstanceDir } from "../../lib/temp-files";
 import { Semaphore } from "../../loom-importer/fetch";
 import {
 	type ImporterSettings,
@@ -87,12 +91,39 @@ function streamStart(output: ReturnType<typeof probe>, type: string) {
 	);
 }
 
+async function waitForPreviewGif(
+	tempDir: string,
+	existing: Set<string>,
+	signal: AbortSignal,
+) {
+	const watcherController = new AbortController();
+	const changes = watch(tempDir, {
+		signal: AbortSignal.any([signal, watcherController.signal]),
+	})[Symbol.asyncIterator]();
+	let change = changes.next();
+	try {
+		for (;;) {
+			const filename = (await readdir(tempDir)).find(
+				(name) => name.endsWith(".gif") && !existing.has(name),
+			);
+			if (filename) return join(tempDir, filename);
+			await change;
+			change = changes.next();
+		}
+	} finally {
+		watcherController.abort();
+		await change.catch(() => {});
+		await changes.return?.();
+	}
+}
+
 describe("runLoomImport", () => {
 	let root: string;
 	let server: ReturnType<typeof Bun.serve>;
 	let base: string;
 	const uploads = new Map<string, Uint8Array>();
 	const webhooks: Array<Record<string, unknown>> = [];
+	const terminalWorkDirs = new Map<string, string[][]>();
 	const sourceRequests: string[] = [];
 
 	beforeAll(async () => {
@@ -732,7 +763,25 @@ describe("runLoomImport", () => {
 					});
 				}
 				if (url.pathname === "/webhook") {
-					webhooks.push(await request.json());
+					const payload = (await request.json()) as Record<string, unknown>;
+					webhooks.push(payload);
+					const { phase, videoId } = payload;
+					if (
+						typeof videoId === "string" &&
+						(phase === "complete" || phase === "error" || phase === "cancelled")
+					) {
+						const entries = await readdir(join(root, "work"));
+						const deliveries = terminalWorkDirs.get(videoId) ?? [];
+						deliveries.push(
+							entries.filter((entry) => entry.startsWith(`${videoId}-`)),
+						);
+						terminalWorkDirs.set(videoId, deliveries);
+						if (
+							videoId === "staging-before-complete" &&
+							deliveries.length === 1
+						)
+							return new Response("Retry this webhook", { status: 503 });
+					}
 					return Response.json({ success: true });
 				}
 				return new Response("not found", { status: 404 });
@@ -774,20 +823,17 @@ describe("runLoomImport", () => {
 		...extra,
 	});
 
-	async function run(input: ImportRequest) {
+	async function run(
+		input: ImportRequest,
+		signal = new AbortController().signal,
+	) {
 		const job = createJob(
 			generateJobId(),
 			input.videoId,
 			input.userId,
 			input.webhookUrl,
 		);
-		await runLoomImport(
-			job,
-			input,
-			settings(),
-			new Semaphore(8),
-			new AbortController().signal,
-		);
+		await runLoomImport(job, input, settings(), new Semaphore(8), signal);
 		return getJob(job.jobId);
 	}
 
@@ -1532,6 +1578,109 @@ describe("runLoomImport", () => {
 		);
 		expect(job?.phase).toBe("error");
 		expect(job?.error).toContain("not allowed");
+	});
+
+	test.each(["complete", "error"] as const)(
+		"releases staging files before the %s webhook",
+		async (phase) => {
+			const videoId = `staging-before-${phase}`;
+			const job = await run(
+				request(videoId, `${base}/open/opus-only.webm`, {
+					outputPresignedUrl:
+						phase === "complete"
+							? `${base}/put/${videoId}/result.mp4`
+							: `${base}/missing-output`,
+					thumbnailPresignedUrl: undefined,
+					previewGifPresignedUrl: undefined,
+				}),
+			);
+			expect(job?.phase).toBe(phase);
+			expect(terminalWorkDirs.get(videoId)).toEqual(
+				phase === "complete" ? [[], []] : [[]],
+			);
+			expect(job?.terminalWebhookAcknowledgedAt).toBeTypeOf("number");
+		},
+	);
+
+	test("removes a rendered GIF and staging before the cancelled webhook", async () => {
+		const videoId = "staging-before-cancelled";
+		const workRoot = settings().workRoot;
+		const controller = new AbortController();
+		const thumbnailReceived = Promise.withResolvers<void>();
+		const releaseThumbnail = Promise.withResolvers<void>();
+		const snapshots: { workspace: string[]; gifExists: boolean }[] = [];
+		const waitSignal = AbortSignal.timeout(4_000);
+		const tempDir = await ensureInstanceDir(join(tmpdir(), "cap-media-server"));
+		const existing = new Set(await readdir(tempDir));
+		let gifPath: string | undefined;
+		const receiver = Bun.serve({
+			hostname: "127.0.0.1",
+			port: 0,
+			async fetch(request) {
+				if (request.method === "PUT") {
+					await request.arrayBuffer();
+					thumbnailReceived.resolve();
+					await releaseThumbnail.promise;
+					return new Response(null, { headers: { ETag: '"thumbnail"' } });
+				}
+
+				const { phase } = (await request.json()) as { phase?: string };
+				if (phase === "cancelled" && gifPath) {
+					snapshots.push({
+						workspace: (await readdir(workRoot)).filter((name) =>
+							name.startsWith(`${videoId}-`),
+						),
+						gifExists: await Bun.file(gifPath).exists(),
+					});
+				}
+				return Response.json({ success: true });
+			},
+		});
+		const receiverOrigin = `http://127.0.0.1:${receiver.port}`;
+		const imported = run(
+			request(videoId, `${base}/open/opus-only.webm`, {
+				thumbnailPresignedUrl: `${receiverOrigin}/thumbnail.jpg`,
+				webhookUrl: `${receiverOrigin}/webhook`,
+			}),
+			controller.signal,
+		);
+		try {
+			const abort = new Promise<never>((_, reject) =>
+				waitSignal.addEventListener("abort", () => reject(waitSignal.reason), {
+					once: true,
+				}),
+			);
+			await Promise.race([thumbnailReceived.promise, abort]);
+			gifPath = await waitForPreviewGif(tempDir, existing, waitSignal);
+
+			while (getActiveSubprocessCount() > 0) {
+				waitSignal.throwIfAborted();
+				await yieldToEventLoop();
+			}
+			const gif = await readFile(gifPath);
+			expect(gif.subarray(0, 3).toString()).toBe("GIF");
+			expect(gif.at(-1)).toBe(0x3b);
+			expect(await readdir(workRoot)).toEqual(
+				expect.arrayContaining([
+					expect.stringMatching(/^staging-before-cancelled-/),
+				]),
+			);
+
+			controller.abort();
+			const job = await imported;
+			expect(job?.phase).toBe("cancelled");
+			expect(job?.terminalWebhookAcknowledgedAt).toBeTypeOf("number");
+			expect(snapshots).toEqual([{ workspace: [], gifExists: false }]);
+		} finally {
+			controller.abort();
+			releaseThumbnail.resolve();
+			try {
+				await imported;
+			} finally {
+				receiver.stop(true);
+				if (gifPath) await rm(gifPath, { force: true });
+			}
+		}
 	});
 
 	test("leaves no working files behind", async () => {
