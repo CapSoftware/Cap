@@ -74,6 +74,41 @@ struct ReservedOutput {
     guard: Option<Arc<dyn Send + Sync>>,
 }
 
+/// Windows exports decode with FFmpeg, as the editor's playback already does there. Media
+/// Foundation keeps the GPU's video decoder saturated on a Studio recording's screen track while
+/// the CPU idles, so exports waited on it. It stays the fallback when FFmpeg cannot open a track,
+/// unless the export was cancelled meanwhile. Previews and stills keep the platform default.
+async fn create_export_segments(
+    recording_meta: &RecordingMeta,
+    studio_meta: &StudioRecordingMeta,
+    force_ffmpeg: bool,
+    ffmpeg_first: bool,
+    load_audio: bool,
+    cancellation: Option<&AtomicBool>,
+) -> Result<Vec<SegmentMedia>, String> {
+    let create = |force_ffmpeg| async move {
+        if load_audio {
+            cap_editor::create_segments(recording_meta, studio_meta, force_ffmpeg).await
+        } else {
+            cap_editor::create_segments_without_audio(recording_meta, studio_meta, force_ffmpeg)
+                .await
+        }
+    };
+    if force_ffmpeg || !ffmpeg_first {
+        return create(force_ffmpeg).await;
+    }
+    match create(true).await {
+        Ok(segments) => Ok(segments),
+        Err(error) if cancellation.is_some_and(|cancel| cancel.load(Ordering::Relaxed)) => {
+            Err(error)
+        }
+        Err(error) => {
+            tracing::warn!(%error, "FFmpeg could not open the recording, decoding with Media Foundation");
+            create(false).await
+        }
+    }
+}
+
 pub struct ExporterBuilder {
     project_path: PathBuf,
     config: Option<ProjectConfiguration>,
@@ -82,6 +117,7 @@ pub struct ExporterBuilder {
     force_ffmpeg_decoder: bool,
     screen_enhancement: Option<bool>,
     keep_playback_audio: bool,
+    final_export: bool,
 }
 
 impl ExporterBuilder {
@@ -143,7 +179,7 @@ impl ExporterBuilder {
     }
 
     pub async fn build(self) -> Result<ExporterBase, ExporterBuildError> {
-        self.build_inner(None, true, None).await
+        self.final_export().build_inner(None, true, None).await
     }
 
     pub async fn build_video_only(self) -> Result<ExporterBase, ExporterBuildError> {
@@ -154,16 +190,24 @@ impl ExporterBuilder {
         self,
         cancellation: Arc<AtomicBool>,
     ) -> Result<ExporterBase, ExporterBuildError> {
-        self.build_inner(Some(cancellation), false, None).await
+        self.final_export()
+            .build_inner(Some(cancellation), false, None)
+            .await
     }
 
     pub async fn build_for_mp4(
         self,
         cancellation: Arc<AtomicBool>,
     ) -> Result<Mp4ExporterBase, ExporterBuildError> {
-        self.build_inner(Some(cancellation), true, None)
+        self.final_export()
+            .build_inner(Some(cancellation), true, None)
             .await
             .map(Mp4ExporterBase)
+    }
+
+    fn final_export(mut self) -> Self {
+        self.final_export = true;
+        self
     }
 
     fn load_project_config(&mut self) -> Result<ProjectConfiguration, ExporterBuildError> {
@@ -285,6 +329,7 @@ impl ExporterBuilder {
         }
 
         let user_cancellation = cancellation.clone();
+        let ffmpeg_first = cfg!(windows) && self.final_export;
         let audio_cancellation = if stream_audio {
             cancellation.map(ExportAudioCancellation::new)
         } else {
@@ -298,29 +343,38 @@ impl ExporterBuilder {
             let preparation = tokio::task::spawn_blocking(move || {
                 ExportAudioPreparation::open(&recording, &studio, cancellation, abort)
             });
-            let segments = cap_editor::create_segments_without_audio(
+            let segments = create_export_segments(
                 &recording_meta,
                 studio_meta,
                 self.force_ffmpeg_decoder,
+                ffmpeg_first,
+                false,
+                user_cancellation.as_deref(),
             )
             .await;
             let (segments, audio) =
                 finish_audio_preparation(segments, preparation, &control.stop).await?;
             (segments, Some(audio))
         } else if !include_audio {
-            let segments = cap_editor::create_segments_without_audio(
+            let segments = create_export_segments(
                 &recording_meta,
                 studio_meta,
                 self.force_ffmpeg_decoder,
+                ffmpeg_first,
+                false,
+                user_cancellation.as_deref(),
             )
             .await
             .map_err(Error::MediaLoad)?;
             (segments, None)
         } else {
-            let segments = cap_editor::create_segments(
+            let segments = create_export_segments(
                 &recording_meta,
                 studio_meta,
                 self.force_ffmpeg_decoder,
+                ffmpeg_first,
+                true,
+                user_cancellation.as_deref(),
             )
             .await
             .map_err(Error::MediaLoad)?;
@@ -763,6 +817,7 @@ impl ExporterBase {
             force_ffmpeg_decoder: false,
             screen_enhancement: None,
             keep_playback_audio: false,
+            final_export: false,
         }
     }
 }
