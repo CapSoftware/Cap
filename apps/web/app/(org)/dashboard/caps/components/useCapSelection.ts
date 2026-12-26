@@ -21,11 +21,13 @@ export type CapSelection = ReturnType<typeof useCapSelection>;
 
 export function useCapSelection({
 	pageIds,
+	page,
 	enabled = true,
 	totalCount,
 	view,
 }: {
 	pageIds: readonly Video.VideoId[];
+	page?: number;
 	enabled?: boolean;
 	totalCount?: number;
 	view?: SelectAllView;
@@ -36,6 +38,7 @@ export function useCapSelection({
 	const [isSelectingAll, setIsSelectingAll] = useState(false);
 	const anchorRef = useRef<Video.VideoId | null>(null);
 	const selectedRef = useRef(selected);
+	const selectAllRequestRef = useRef(0);
 	useEffect(() => {
 		selectedRef.current = selected;
 	}, [selected]);
@@ -83,6 +86,21 @@ export function useCapSelection({
 		);
 	}, [pageIds]);
 
+	const clear = useCallback(() => {
+		anchorRef.current = null;
+		selectedRef.current = [];
+		selectAllRequestRef.current++;
+		setIsSelectingAll(false);
+		setSelectedState([]);
+	}, []);
+
+	const previousPageRef = useRef(page);
+	useEffect(() => {
+		if (previousPageRef.current === page) return;
+		previousPageRef.current = page;
+		clear();
+	}, [page, clear]);
+
 	const canSelectAllMatching =
 		Boolean(view) &&
 		typeof totalCount === "number" &&
@@ -95,6 +113,7 @@ export function useCapSelection({
 		if (!view) return;
 		setIsSelectingAll(true);
 		const requestedFrom = selectedRef.current;
+		const request = ++selectAllRequestRef.current;
 		try {
 			const { ids, truncated } = await listCapIdsInView(view);
 			if (selectedRef.current !== requestedFrom) return;
@@ -102,9 +121,10 @@ export function useCapSelection({
 			setMatchingCount(ids.length);
 			setMatchingTruncated(truncated);
 		} catch {
+			if (request !== selectAllRequestRef.current) return;
 			toast.error("Couldn't select every Cap. Please try again.");
 		} finally {
-			setIsSelectingAll(false);
+			if (request === selectAllRequestRef.current) setIsSelectingAll(false);
 		}
 	}, [view]);
 

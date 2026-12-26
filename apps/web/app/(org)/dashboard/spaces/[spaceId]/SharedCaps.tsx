@@ -217,6 +217,7 @@ export const SharedCaps = ({
 		[spaceData, spaceId, organizationData?.id],
 	);
 	const selection = useCapSelection({
+		page,
 		pageIds,
 		enabled: canManageCurrentSharedCollection,
 		totalCount: count,
@@ -254,15 +255,15 @@ export const SharedCaps = ({
 		placement: ReorderPlacement,
 	) => {
 		const previous = orderedData;
+		let reordered: SharedVideoData | undefined;
 		if (placement.type !== "start" || page === 1) {
 			const byId = new Map(previous.map((video) => [video.id, video]));
 			const nextIds = reorderIds(pageIds, videoIds, placement);
-			setOrderedData(
-				nextIds.flatMap((id) => {
-					const video = byId.get(id as Video.VideoId);
-					return video ? [video] : [];
-				}),
-			);
+			reordered = nextIds.flatMap((id) => {
+				const video = byId.get(id as Video.VideoId);
+				return video ? [video] : [];
+			});
+			setOrderedData(reordered);
 			const [firstId] = videoIds;
 			const moved = firstId ? byId.get(firstId) : undefined;
 			const index = firstId ? nextIds.indexOf(firstId) : -1;
@@ -275,7 +276,8 @@ export const SharedCaps = ({
 		try {
 			await reorderSpaceVideos({ spaceId, videoIds, placement });
 		} catch {
-			setOrderedData(previous);
+			// Another page may be open by now; its Caps stay.
+			setOrderedData((current) => (current === reordered ? previous : current));
 			toast.error("Couldn't save the new order. Please try again.");
 		}
 		router.refresh();

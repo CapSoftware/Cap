@@ -9,7 +9,7 @@ import { faTrash } from "@fortawesome/free-solid-svg-icons/faTrash";
 import NumberFlow from "@number-flow/react";
 import { AnimatePresence, motion } from "framer-motion";
 import { FolderInput } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { ConfirmationDialog } from "@/app/(org)/dashboard/_components/ConfirmationDialog";
 import { FontAwesomeIcon } from "@/components/FontAwesomeIcon";
 import type { MoveLocation } from "@/lib/move-items";
@@ -65,6 +65,13 @@ export const SelectedCapsBar = ({
 	const [confirmOpen, setConfirmOpen] = useState(false);
 	const [moveOpen, setMoveOpen] = useState(false);
 	const dragging = useLibraryDrag() !== null;
+	const hasSelection = selectedCaps.length > 0;
+
+	useEffect(() => {
+		if (hasSelection) return;
+		setConfirmOpen(false);
+		setMoveOpen(false);
+	}, [hasSelection]);
 
 	const handleConfirmDelete = () => {
 		deleteSelectedCaps?.();
@@ -73,7 +80,7 @@ export const SelectedCapsBar = ({
 
 	return (
 		<AnimatePresence>
-			{selectedCaps.length > 0 && (
+			{hasSelection && (
 				<>
 					<motion.div
 						className="flex flex-wrap fixed inset-x-3 bottom-[152px] z-50 gap-x-3 gap-y-2 justify-between items-center p-3 mx-auto max-w-2xl rounded-xl border shadow-lg sm:inset-x-0 sm:bottom-12 sm:max-lg:max-w-[min(42rem,calc(100vw-200px))] border-gray-2 bg-gray-1"
