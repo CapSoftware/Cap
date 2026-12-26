@@ -66,15 +66,45 @@ fn build_silence_keepalive(device: &cpal::Device) -> Option<Stream> {
 }
 
 pub fn create_capturer(
-    mut data_callback: impl FnMut(&cpal::Data, &InputCallbackInfo, &StreamConfig) + Send + 'static,
+    data_callback: impl FnMut(&cpal::Data, &InputCallbackInfo, &StreamConfig) + Send + 'static,
+    error_callback: impl FnMut(StreamError) + Send + 'static,
+) -> Result<Capturer, CapturerError> {
+    use cpal::traits::HostTrait;
+
+    let host = cpal::default_host();
+    let output_device = host
+        .default_output_device()
+        .ok_or(CapturerError::NoDevice)?;
+    build_capturer(host, output_device, data_callback, error_callback)
+}
+
+/// Uses the first output device whose name exactly matches `name`.
+/// If no match is available, returns [`CapturerError::NoDevice`] without
+/// falling back to the default output.
+pub fn create_capturer_for_output_device(
+    name: &str,
+    data_callback: impl FnMut(&cpal::Data, &InputCallbackInfo, &StreamConfig) + Send + 'static,
     error_callback: impl FnMut(StreamError) + Send + 'static,
 ) -> Result<Capturer, CapturerError> {
     use cpal::traits::{DeviceTrait, HostTrait};
 
     let host = cpal::default_host();
     let output_device = host
-        .default_output_device()
+        .output_devices()
+        .map_err(|_| CapturerError::NoDevice)?
+        .find(|device| device.name().is_ok_and(|candidate| candidate == name))
         .ok_or(CapturerError::NoDevice)?;
+    build_capturer(host, output_device, data_callback, error_callback)
+}
+
+fn build_capturer(
+    host: cpal::Host,
+    output_device: cpal::Device,
+    mut data_callback: impl FnMut(&cpal::Data, &InputCallbackInfo, &StreamConfig) + Send + 'static,
+    error_callback: impl FnMut(StreamError) + Send + 'static,
+) -> Result<Capturer, CapturerError> {
+    use cpal::traits::DeviceTrait;
+
     let supported_config = output_device
         .default_output_config()
         .map_err(|e| CapturerError::DefaultConfig(e.to_string()))?;
@@ -165,5 +195,16 @@ impl Capturer {
         {
             false
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unknown_output_does_not_fall_back_to_default() {
+        let result = create_capturer_for_output_device("\0", |_, _, _| {}, |_| {});
+        assert!(matches!(result, Err(CapturerError::NoDevice)));
     }
 }
