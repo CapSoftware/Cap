@@ -2077,8 +2077,8 @@ impl Playback {
                         tokio::select! {
                             biased;
                             _ = stop_rx.changed() => false,
-                            result = tokio::time::timeout(Duration::from_secs(2), adoption.stop_and_wait()) => {
-                                matches!(result, Ok(Some(exit)) if !exit.cleanup_failed)
+                            exit = adoption.stop_and_wait() => {
+                                exit.is_some_and(|exit| !exit.cleanup_failed)
                             }
                         }
                     });
@@ -2104,7 +2104,7 @@ impl Playback {
                         tokio::select! {
                             biased;
                             _ = stop_rx.changed() => false,
-                            result = tokio::time::timeout(Duration::from_secs(2), ticket.wait_started()) => result.unwrap_or(false),
+                            started = ticket.wait_started() => started,
                         }
                     });
                     if !started || *stop_rx.borrow() {

@@ -1636,7 +1636,15 @@ async fn native_studio_sound_releases_preparing_audio_and_preserves_transport() 
             segment.camera.as_mut().unwrap().path = "camera".into();
         }
         fixture.metadata.save_for_project().unwrap();
-        let output = Arc::new(crate::AudioOutput::new_headless(Box::new(|_, _| {})));
+        let (hold, requested) = flume::bounded(1);
+        let (held, blocked) = flume::bounded(1);
+        let (release, resume) = flume::bounded(1);
+        let output = Arc::new(crate::AudioOutput::new_headless(Box::new(move |_, _| {
+            if requested.try_recv().is_ok() {
+                held.send(()).unwrap();
+                let _ = resume.recv();
+            }
+        })));
         let session = crate::PreparingPlaybackSession::spawn(
             fixture.input(),
             (0..3)
@@ -1667,9 +1675,12 @@ async fn native_studio_sound_releases_preparing_audio_and_preserves_transport() 
             .unwrap()
             .unwrap();
         let (frames, mut received) = tokio::sync::watch::channel(None);
+        let (positions, mut playhead) = tokio::sync::watch::channel(0);
         let candidate = crate::EditorInstance::new_with_startup_inputs(
             fixture.metadata.project_path.clone(),
-            |_| {},
+            move |state| {
+                positions.send_replace(state.playhead_position);
+            },
             Box::new(move |output, _| {
                 let frame = match output {
                     crate::EditorFrameOutput::Rgba(frame) => frame.frame_number,
@@ -1735,24 +1746,45 @@ async fn native_studio_sound_releases_preparing_audio_and_preserves_transport() 
         .await
         .expect("Prepared editor did not present a handoff frame");
         let external_handle = candidate.state.lock().await.playback_task.clone().unwrap();
-        candidate
-            .project_config
-            .0
-            .send_modify(|project| project.audio.improve = true);
-        tokio::time::timeout(Duration::from_secs(10), async {
-            while candidate.preparing_adoption().is_some() {
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-            while !external_handle.seek(18) {
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-            while candidate.state.lock().await.playhead_position < 18 {
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-        })
-        .await
-        .unwrap();
         let mut active = candidate.playback_watch();
+        assert!(*active.borrow_and_update());
+        let mut phase = "pausing the audio callback";
+        let result = tokio::time::timeout(Duration::from_secs(10), async {
+            if !initially_enabled {
+                hold.send(()).unwrap();
+                blocked.recv_async().await.unwrap();
+            }
+            candidate
+                .project_config
+                .0
+                .send_modify(|project| project.audio.improve = true);
+            if !initially_enabled {
+                phase = "waiting for the slow audio callback";
+                let stopped = tokio::time::timeout(
+                    Duration::from_millis(2300),
+                    active.wait_for(|playing| !*playing),
+                ).await;
+                release.send(()).unwrap();
+                assert!(stopped.is_err(), "Playback stopped before audio output acknowledged removal");
+            }
+            phase = "releasing the preparing audio";
+            tokio::select! {
+                _ = active.wait_for(|playing| !*playing) => panic!("Playback stopped during Studio Sound handoff"),
+                result = playhead.wait_for(|_| candidate.preparing_adoption().is_none()) => { drop(result.unwrap()); }
+            }
+            assert!(external_handle.seek(90), "Playback rejected the seek after handoff");
+            phase = "presenting video after the seek";
+            tokio::select! {
+                _ = active.wait_for(|playing| !*playing) => panic!("Playback stopped after the seek"),
+                result = received.wait_for(|frame| frame.is_some_and(|frame| frame >= 90)) => { drop(result.unwrap()); }
+            }
+            phase = "updating the playhead after the seek";
+            drop(playhead.wait_for(|frame| *frame >= 90).await.unwrap());
+        }).await;
+        assert!(
+            result.is_ok(),
+            "Timed out {phase} (initially enabled: {initially_enabled})"
+        );
         assert!(*active.borrow_and_update());
         external_handle.stop();
         tokio::time::timeout(Duration::from_secs(5), async {
