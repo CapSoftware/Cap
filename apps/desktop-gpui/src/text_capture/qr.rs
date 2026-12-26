@@ -35,13 +35,17 @@ pub fn decode(image: &image::RgbaImage) -> Vec<Code> {
 /// Rec. 601 luma, with transparent pixels read as white (a pinned PNG with a
 /// clear margin must not turn its margin into a dark frame).
 fn luma(image: &image::RgbaImage) -> Vec<u8> {
+    let intensity = |[r, g, b, _]: [u8; 4]| {
+        (299 * u32::from(r) + 587 * u32::from(g) + 114 * u32::from(b)) / 1000
+    };
+    if cap_gpui_kernels::screenshot::is_opaque(image.as_raw()) {
+        return image.pixels().map(|p| intensity(p.0) as u8).collect();
+    }
     image
         .pixels()
-        .map(|pixel| {
-            let [r, g, b, a] = pixel.0;
-            let y = (299 * u32::from(r) + 587 * u32::from(g) + 114 * u32::from(b)) / 1000;
-            let a = u32::from(a);
-            ((y * a + 255 * (255 - a)) / 255) as u8
+        .map(|p| {
+            let a = u32::from(p[3]);
+            ((intensity(p.0) * a + 255 * (255 - a)) / 255) as u8
         })
         .collect()
 }
@@ -122,6 +126,32 @@ mod tests {
 
     fn payloads(image: &image::RgbaImage) -> Vec<String> {
         decode(image).into_iter().map(|code| code.payload).collect()
+    }
+
+    #[test]
+    fn luma_composites_every_alpha_over_white() {
+        let image = image::RgbaImage::from_fn(256, 1, |x, _| image::Rgba([20, 100, 230, x as u8]));
+        let gray = luma(&image);
+        for (value, alpha) in gray.into_iter().zip(0u32..) {
+            assert_eq!(value, ((90 * alpha + 255 * (255 - alpha)) / 255) as u8);
+        }
+        let opaque = image::RgbaImage::from_pixel(17, 1, image::Rgba([20, 100, 230, 255]));
+        assert_eq!(luma(&opaque), vec![90; 17]);
+    }
+    #[test]
+    #[ignore = "manual release benchmark"]
+    fn benchmark_qr_luma() {
+        let input = canvas_with_code("https://cap.so", 8, (400, 250), (1920, 1080));
+        let expected: Vec<_> = input.pixels().map(|p| p[0]).collect();
+        let mut samples = [0; 21];
+        for sample in &mut samples {
+            let start = std::time::Instant::now();
+            let result = std::hint::black_box(luma(&input));
+            *sample = start.elapsed().as_micros();
+            assert!(result == expected);
+        }
+        samples.sort_unstable();
+        eprintln!("qr_luma {} us", samples[10]);
     }
 
     #[test]
