@@ -1,16 +1,28 @@
 import { afterEach, describe, expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { uploadDriveResumable } from "../../lib/drive-resumable-upload";
 import {
 	assertMediaUrlAllowed,
 	classifyHostLiteral,
 	createGuardedMediaFetch,
 	fetchCheckedMediaUrl,
+	fetchGuardedMedia,
 	MediaAddressError,
 	type MediaAddressPolicy,
 	parsePrivateMediaHosts,
 } from "../../lib/media-address-guard";
+import { extractAudio } from "../../lib/media-audio";
 import { getSourceSize } from "../../lib/media-common";
 import { MediaInputPolicyError } from "../../lib/media-input-policy";
+import { probeVideo } from "../../lib/media-probe";
 import { childProcessEnv } from "../../lib/media-spawn";
+import {
+	downloadVideoToTemp,
+	generateThumbnail,
+	uploadToS3,
+} from "../../lib/media-video";
+import { verifyRecording } from "../../lib/recording-verification";
 
 const NONE: ReadonlySet<string> = new Set();
 const ANY: ReadonlySet<string> = new Set(["*"]);
@@ -497,5 +509,224 @@ describe("getSourceSize", () => {
 		expect(origin.hits).toEqual([]);
 		process.env.MEDIA_SERVER_INTERNAL_MEDIA_HOSTS = "127.0.0.1";
 		expect(await getSourceSize(`${origin.url}/video.mp4`)).toBe(777);
+	});
+});
+
+describe("callbacks and uploads", () => {
+	test("internal hosts still reject reserved addresses", async () => {
+		const url = "http://storage.internal/latest";
+		const guarded = createGuardedMediaFetch(url, {
+			privateHosts: new Set(["storage.internal"]),
+			resolveHost: resolvesTo("169.254.169.254"),
+		});
+		await expect(guarded(url)).rejects.toBeInstanceOf(MediaAddressError);
+	});
+
+	test("resolves relative redirects against the checked hostname", async () => {
+		const hosts: string[] = [];
+		const server = Bun.serve({
+			hostname: "127.0.0.1",
+			port: 0,
+			fetch(request) {
+				hosts.push(request.headers.get("host") ?? "");
+				return new URL(request.url).pathname === "/start"
+					? new Response(null, { status: 302, headers: { location: "/end" } })
+					: new Response("ok");
+			},
+		});
+		servers.push(server);
+		const origin = `http://storage.internal:${server.port}`;
+		const guarded = createGuardedMediaFetch(origin, {
+			privateHosts: new Set(["storage.internal"]),
+			resolveHost: resolvesTo("127.0.0.1"),
+		});
+		const response = await guarded(`${origin}/start`);
+		expect(await response.text()).toBe("ok");
+		expect(response.url).toBe(`${origin}/end`);
+		expect(hosts).toEqual([new URL(origin).host, new URL(origin).host]);
+	});
+
+	test.each(["manual", "error"] as const)(
+		"never forwards callback secrets with redirect mode %s",
+		async (redirect) => {
+			const origin = serve(
+				() =>
+					new Response(null, {
+						status: 307,
+						headers: { location: "/target" },
+					}),
+			);
+			const request = fetchGuardedMedia(`${origin.url}/callback`, {
+				method: "POST",
+				redirect,
+				headers: { "x-media-server-secret": "test-secret" },
+				body: "details",
+			});
+			if (redirect === "error")
+				await expect(request).rejects.toThrow("Redirects are not allowed");
+			else expect((await request).status).toBe(307);
+			expect(origin.hits).toEqual(["/callback"]);
+		},
+	);
+
+	test.each(["PUT", "POST"])(
+		"retries a refused %s connection at the next checked address",
+		async (method) => {
+			const bodies: string[] = [];
+			const server = Bun.serve({
+				hostname: "127.0.0.1",
+				port: 0,
+				async fetch(request) {
+					bodies.push(await request.text());
+					return new Response(null, { status: 204 });
+				},
+			});
+			servers.push(server);
+			const url = `http://storage.internal:${server.port}/upload`;
+			const guarded = createGuardedMediaFetch(url, {
+				privateHosts: new Set(["storage.internal"]),
+				resolveHost: resolvesTo("127.0.0.2", "127.0.0.1"),
+			});
+			const response = await guarded(url, {
+				method,
+				body: method === "PUT" ? new Blob(["upload"]) : "upload",
+			});
+			expect(response.status).toBe(204);
+			expect(bodies).toEqual(["upload"]);
+		},
+	);
+
+	test("does not retry a streaming upload on a second address", async () => {
+		const origin = serve(() => new Response(null, { status: 204 }));
+		const port = new URL(origin.url).port;
+		const url = `http://storage.internal:${port}/upload`;
+		const guarded = createGuardedMediaFetch(url, {
+			privateHosts: new Set(["storage.internal"]),
+			resolveHost: resolvesTo("127.0.0.2", "127.0.0.1"),
+		});
+		await expect(
+			guarded(url, { method: "PUT", body: new Blob(["upload"]).stream() }),
+		).rejects.toThrow();
+		expect(origin.hits).toEqual([]);
+	});
+
+	test("blocks private upload destinations immediately without retrying", async () => {
+		const started = performance.now();
+		await expect(
+			uploadToS3(
+				new Uint8Array([1, 2, 3]),
+				"http://169.254.169.254/upload",
+				"application/octet-stream",
+			),
+		).rejects.toBeInstanceOf(MediaAddressError);
+		await expect(
+			uploadDriveResumable(
+				"http://169.254.169.254/upload",
+				new Blob([new Uint8Array([1, 2, 3])]),
+				"application/octet-stream",
+			),
+		).rejects.toBeInstanceOf(MediaAddressError);
+		expect(performance.now() - started).toBeLessThan(1_000);
+	});
+});
+
+describe("redirects to a private address", () => {
+	const video = readFileSync(
+		join(import.meta.dir, "..", "fixtures", "test-with-audio.mp4"),
+	);
+
+	function privateRedirectServer() {
+		let secretHits = 0;
+		let firstHits = 0;
+		const server = Bun.serve({
+			hostname: "127.0.0.1",
+			port: 0,
+			fetch(request): Response {
+				const url = new URL(request.url);
+				if (url.pathname === "/secret") {
+					secretHits += 1;
+					return new Response(video, {
+						headers: { "content-type": "video/mp4" },
+					});
+				}
+				firstHits++;
+				const destination = new URL("/secret", server.url);
+				destination.hostname = "127.0.0.2";
+				return new Response(null, {
+					status: 302,
+					headers: {
+						location: destination.toString(),
+					},
+				});
+			},
+		});
+		servers.push(server);
+
+		return {
+			server,
+			firstHits: () => firstHits,
+			url: `${server.url}clip.mp4`,
+			secretHits: () => secretHits,
+		};
+	}
+
+	test("probe does not fetch the redirect target", async () => {
+		const target = privateRedirectServer();
+		await expect(probeVideo(target.url)).rejects.toBeInstanceOf(
+			MediaInputPolicyError,
+		);
+		expect(target.firstHits()).toBeGreaterThan(0);
+		expect(target.secretHits()).toBe(0);
+	});
+
+	test("probe preserves URL policy refusals before reading the input", async () => {
+		await expect(
+			probeVideo("https://169.254.169.254/video.mp4"),
+		).rejects.toBeInstanceOf(MediaAddressError);
+	});
+
+	test("audio extraction does not fetch the redirect target", async () => {
+		const target = privateRedirectServer();
+		await expect(extractAudio(target.url)).rejects.toThrow();
+		expect(target.firstHits()).toBeGreaterThan(0);
+		expect(target.secretHits()).toBe(0);
+	});
+
+	test("thumbnail generation does not fetch the redirect target", async () => {
+		const target = privateRedirectServer();
+		await expect(generateThumbnail(target.url, 1)).rejects.toThrow();
+		expect(target.firstHits()).toBeGreaterThan(0);
+		expect(target.secretHits()).toBe(0);
+	});
+
+	test("recording verification does not fetch the redirect target", async () => {
+		const target = privateRedirectServer();
+		await expect(
+			verifyRecording(target.url, {
+				allowObservedDuration: true,
+				requireAudio: false,
+			}),
+		).rejects.toThrow("403");
+		expect(target.firstHits()).toBeGreaterThan(0);
+		expect(target.secretHits()).toBe(0);
+	});
+
+	test("parallel ranged downloads do not fetch the redirect target", async () => {
+		const previousConcurrency = process.env.MEDIA_SERVER_DOWNLOAD_CONCURRENCY;
+		process.env.MEDIA_SERVER_DOWNLOAD_CONCURRENCY = "4";
+		const target = privateRedirectServer();
+		try {
+			await expect(downloadVideoToTemp(target.url, "mp4")).rejects.toThrow(
+				MediaInputPolicyError,
+			);
+			expect(target.firstHits()).toBeGreaterThan(0);
+			expect(target.secretHits()).toBe(0);
+		} finally {
+			if (previousConcurrency === undefined) {
+				delete process.env.MEDIA_SERVER_DOWNLOAD_CONCURRENCY;
+			} else {
+				process.env.MEDIA_SERVER_DOWNLOAD_CONCURRENCY = previousConcurrency;
+			}
+		}
 	});
 });

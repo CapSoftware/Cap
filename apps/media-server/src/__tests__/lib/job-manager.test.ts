@@ -135,7 +135,8 @@ describe("durable recording workers", () => {
 	test("serializes an in-flight active callback and immediately drains terminal proof", async () => {
 		const job = createRecordingWorker("worker-terminal-drain");
 		const payloads: JobProgress[] = [];
-		let release: ((response: Response) => void) | undefined;
+		const startedProcessing = Promise.withResolvers<void>();
+		const release = Promise.withResolvers<Response>();
 		let inFlight = 0;
 		let maximumInFlight = 0;
 		globalThis.fetch = (async (_input, init) => {
@@ -144,10 +145,10 @@ describe("durable recording workers", () => {
 			inFlight++;
 			maximumInFlight = Math.max(maximumInFlight, inFlight);
 			try {
-				if (payload.phase === "processing")
-					return await new Promise<Response>((resolve) => {
-						release = resolve;
-					});
+				if (payload.phase === "processing") {
+					startedProcessing.resolve();
+					return await release.promise;
+				}
 				return workerAcknowledgement(payload);
 			} finally {
 				inFlight--;
@@ -158,8 +159,9 @@ describe("durable recording workers", () => {
 		const sending = sendWebhook(job);
 		updateJob(job.jobId, { phase: "complete", progress: 100 });
 		expect(sendWebhook(job)).toBe(sending);
+		await startedProcessing.promise;
 		const started = performance.now();
-		release?.(new Response(null, { status: 503 }));
+		release.resolve(new Response(null, { status: 503 }));
 		await sending;
 		expect(performance.now() - started).toBeLessThan(400);
 		expect(maximumInFlight).toBe(1);

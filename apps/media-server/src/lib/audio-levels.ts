@@ -2,6 +2,7 @@ import { file } from "bun";
 import { z } from "zod";
 import { createAudioQualityCandidate } from "./audio-quality";
 import { canAcceptNewVideoProcess } from "./job-manager";
+import { fetchGuardedMedia } from "./media-address-guard";
 import {
 	canAcceptNewAudioOperation,
 	withMediaOperation,
@@ -74,14 +75,14 @@ export async function enhanceLocalRecording(input: {
 				AbortSignal.timeout(120_000),
 			]);
 			const callback = async (body: Record<string, unknown>) => {
-				const response = await fetch(webhookUrl, {
+				const response = await fetchGuardedMedia(webhookUrl, {
+					redirect: "error",
 					method: "POST",
 					headers: {
 						"Content-Type": "application/json",
 						"x-media-server-secret": webhookSecret,
 					},
 					body: JSON.stringify({ kind: "audio-levels", ...body }),
-					redirect: "error",
 					signal,
 				});
 				if (!response.ok) throw new Error("Audio publication unavailable");

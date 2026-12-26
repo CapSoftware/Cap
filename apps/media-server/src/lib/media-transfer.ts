@@ -4,7 +4,7 @@ import { open, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
-import { createGuardedMediaFetch } from "./media-address-guard";
+import { fetchGuardedMedia } from "./media-address-guard";
 import {
 	ensureInstanceDir,
 	getInstanceDir,
@@ -187,7 +187,7 @@ export async function getMediaDownloadTarget(
 		throw new Error("Untrusted media authorization origin");
 	const secret = process.env.MEDIA_SERVER_WEBHOOK_SECRET;
 	if (!secret) throw new Error("Media authorization is unavailable");
-	const response = await fetch(input, {
+	const response = await fetchGuardedMedia(input, {
 		headers: {
 			"x-cap-internal-download": "1",
 			"x-media-server-secret": secret,
@@ -231,7 +231,7 @@ export async function downloadDriveRevision(
 		fetcher?: typeof fetch;
 	} = {},
 ): Promise<number> {
-	const fetcher = options.fetcher ?? fetch;
+	const fetcher = options.fetcher ?? fetchGuardedMedia;
 	const writer = await open(path, "wx", 0o600);
 	const hash = createHash("sha256");
 	let bytes = 0;
@@ -490,8 +490,7 @@ export async function fetchMedia(
 		init.signal ?? undefined,
 		headers.get("if-match") ?? undefined,
 	);
-	if (!local)
-		return createGuardedMediaFetch(input, { fetchImpl: fetch })(input, init);
+	if (!local) return fetchGuardedMedia(input, init);
 	const range = headers.get("range");
 	const match = range?.match(/^bytes=(\d+)-(\d*)$/);
 	const start = match ? Number(match[1]) : 0;
