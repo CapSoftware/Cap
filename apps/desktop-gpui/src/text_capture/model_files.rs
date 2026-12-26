@@ -106,7 +106,51 @@ fn verified(model: Model, bytes: &[u8]) -> bool {
         .all(|(byte, pair)| pair == [HEX[usize::from(byte >> 4)], HEX[usize::from(byte & 15)]])
 }
 
-fn read_model(dir: &Path, model: Model) -> io::Result<Option<Vec<u8>>> {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct ModelStamp {
+    dev: u64,
+    ino: u64,
+    size: u64,
+    mtime: i64,
+    mtime_nsec: i64,
+    ctime: i64,
+    ctime_nsec: i64,
+}
+
+impl ModelStamp {
+    fn from_metadata(meta: &Metadata) -> Self {
+        Self {
+            dev: meta.dev(),
+            ino: meta.ino(),
+            size: meta.len(),
+            mtime: meta.mtime(),
+            mtime_nsec: meta.mtime_nsec(),
+            ctime: meta.ctime(),
+            ctime_nsec: meta.ctime_nsec(),
+        }
+    }
+}
+
+pub(super) fn stamp(dir: &Path) -> Result<[ModelStamp; 3], String> {
+    check_dir(dir).map_err(|e| e.to_string())?;
+    let stat = |model: Model| -> Result<ModelStamp, String> {
+        let meta = dir
+            .join(model.name)
+            .symlink_metadata()
+            .map_err(|e| match e.kind() {
+                io::ErrorKind::NotFound => INVALID.to_string(),
+                _ => e.to_string(),
+            })?;
+        if !matches_size(&meta, model).map_err(|e| e.to_string())? {
+            return Err(INVALID.to_string());
+        }
+        Ok(ModelStamp::from_metadata(&meta))
+    };
+    let [detector, latin, multilingual] = MODELS;
+    Ok([stat(detector)?, stat(latin)?, stat(multilingual)?])
+}
+
+fn read_model_with_stamp(dir: &Path, model: Model) -> io::Result<Option<(Vec<u8>, ModelStamp)>> {
     let path = dir.join(model.name);
     if !present(&path, model)? {
         return Ok(None);
@@ -115,23 +159,48 @@ fn read_model(dir: &Path, model: Model) -> io::Result<Option<Vec<u8>>> {
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
         .open(path)?;
-    if !matches_size(&file.metadata()?, model)? {
+    let meta = file.metadata()?;
+    if !matches_size(&meta, model)? {
         return Ok(None);
     }
     let mut bytes = Vec::with_capacity(model.size as usize + 1);
     file.take(model.size + 1).read_to_end(&mut bytes)?;
-    Ok(verified(model, &bytes).then_some(bytes))
+    Ok(verified(model, &bytes).then_some((bytes, ModelStamp::from_metadata(&meta))))
 }
 
-pub(super) fn load_verified(dir: &Path) -> Result<[Vec<u8>; 3], String> {
+fn read_model(dir: &Path, model: Model) -> io::Result<Option<Vec<u8>>> {
+    read_model_with_stamp(dir, model).map(|pair| pair.map(|(bytes, _)| bytes))
+}
+
+pub(super) fn load_verified_with_stamp(
+    dir: &Path,
+) -> Result<([Vec<u8>; 3], [ModelStamp; 3]), String> {
     check_dir(dir).map_err(|e| e.to_string())?;
-    let load = |model| {
-        read_model(dir, model)
+    let load = |model: Model| -> Result<(Vec<u8>, ModelStamp), String> {
+        read_model_with_stamp(dir, model)
             .map_err(|e| e.to_string())?
             .ok_or_else(|| INVALID.to_string())
     };
     let [detector, latin, multilingual] = MODELS;
-    Ok([load(detector)?, load(latin)?, load(multilingual)?])
+    std::thread::scope(|scope| {
+        let latin = scope.spawn(|| load(latin));
+        let multilingual = scope.spawn(|| load(multilingual));
+        let detector = load(detector)?;
+        let latin = latin
+            .join()
+            .map_err(|_| "Could not verify the Latin model".to_string())??;
+        let multilingual = multilingual
+            .join()
+            .map_err(|_| "Could not verify the multilingual model".to_string())??;
+        Ok((
+            [detector.0, latin.0, multilingual.0],
+            [detector.1, latin.1, multilingual.1],
+        ))
+    })
+}
+
+pub(super) fn load_verified(dir: &Path) -> Result<[Vec<u8>; 3], String> {
+    load_verified_with_stamp(dir).map(|(models, _)| models)
 }
 
 fn missing(dir: &Path, models: &[Model]) -> io::Result<Vec<Model>> {
@@ -389,6 +458,41 @@ mod tests {
         }
         assert!(ready(root.path()));
         assert!(load_verified(root.path()).is_err());
+    }
+
+    #[test]
+    fn stamp_detects_missing_replaced_and_unsafe_model_files() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("models");
+        fs::create_dir(&dir).unwrap();
+        for model in MODELS {
+            fs::File::create(dir.join(model.name))
+                .unwrap()
+                .set_len(model.size)
+                .unwrap();
+        }
+        let initial = stamp(&dir).unwrap();
+        assert_eq!(stamp(&dir).unwrap(), initial);
+
+        let replacement = dir.join("replacement.tmp");
+        fs::File::create(&replacement)
+            .unwrap()
+            .set_len(MODELS[0].size)
+            .unwrap();
+        fs::rename(&replacement, dir.join(MODELS[0].name)).unwrap();
+        let replaced = stamp(&dir).unwrap();
+        assert_ne!(replaced[0], initial[0]);
+        assert_eq!(replaced[1..], initial[1..]);
+
+        fs::set_permissions(dir.join(MODELS[1].name), fs::Permissions::from_mode(0o664)).unwrap();
+        assert!(stamp(&dir).is_err());
+        fs::set_permissions(dir.join(MODELS[1].name), fs::Permissions::from_mode(0o600)).unwrap();
+        assert!(stamp(&dir).is_ok());
+
+        fs::remove_file(dir.join(MODELS[2].name)).unwrap();
+        assert!(stamp(&dir).is_err());
     }
 
     #[tokio::test]

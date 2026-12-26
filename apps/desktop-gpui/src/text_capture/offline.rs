@@ -1,15 +1,20 @@
+use std::collections::HashMap;
 use std::fs::OpenOptions;
 use std::io::{Cursor, Read};
 use std::os::unix::fs::OpenOptionsExt as _;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::thread;
 
 use anyhow::{Context, Result, ensure};
 use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader, RgbImage};
 use ort::session::Session;
+use ort::session::builder::PrepackedWeights;
 use ort::value::Tensor;
 
 use super::format::{Recognized, TextLine};
+use super::model_files::ModelStamp;
 
 const LATIN: &str = include_str!("ocr-latin-keys.txt");
 const CJK: &str = include_str!("ocr-cjk-keys.txt");
@@ -21,17 +26,193 @@ const MAX_LINES: usize = 64;
 const MAX_LINE_WIDTH: usize = 2048;
 const MAX_TOTAL_WIDTH: usize = 24_576;
 const LINE_HEIGHT: usize = 48;
+const MAX_REC_WORKERS: usize = 6;
+const REC_WORKER_STACK_BYTES: usize = 16 * 1024 * 1024;
 
-pub(super) fn recognize(path: &Path, dir: &Path) -> Result<Recognized, String> {
-    let image = open_image(path).map_err(|error| format!("Cannot read the selection: {error}"))?;
-    if is_uniform(&image) {
-        return Ok(Recognized::default());
+static ONNX_READY: OnceLock<()> = OnceLock::new();
+static LATIN_KEYS: OnceLock<Vec<&'static str>> = OnceLock::new();
+static CJK_KEYS: OnceLock<Vec<&'static str>> = OnceLock::new();
+
+fn ensure_onnx_runtime() -> Result<(), String> {
+    if ONNX_READY.get().is_some() {
+        return Ok(());
     }
-    let models = super::model_files::load_verified(dir)
-        .map_err(|error| format!("Invalid model: {error}"))?;
     cap_camera_effects::initialize_onnx_runtime()
         .map_err(|error| format!("Cannot start offline text recognition: {error}"))?;
-    run(image, models).map_err(|error| format!("Offline text recognition failed: {error}"))
+    let _ = ONNX_READY.set(());
+    Ok(())
+}
+
+fn latin_keys() -> &'static [&'static str] {
+    LATIN_KEYS.get_or_init(|| LATIN.lines().collect())
+}
+
+fn cjk_keys() -> &'static [&'static str] {
+    CJK_KEYS.get_or_init(|| CJK.lines().collect())
+}
+
+pub(super) struct OfflineEngine {
+    loaded: Option<LoadedModels>,
+}
+
+// PP-OCRv5 recognition regresses with batch>1 on CPU because large multi-line
+// activations and 18,385-class outputs spill L2 cache; parallel batch=1
+// sessions sharing PrepackedWeights scale across cores with identical math.
+struct RecPool {
+    weights: PrepackedWeights,
+    sessions: Vec<Session>,
+}
+
+struct LoadedModels {
+    dir: PathBuf,
+    stamps: [ModelStamp; 3],
+    detector: Session,
+    latin: RecPool,
+    cjk: RecPool,
+    /// For each worker target, the widest text for which growing the pools
+    /// added no worker, because the existing ones could take every line left.
+    no_growth_widths: HashMap<usize, usize>,
+}
+
+impl LoadedModels {
+    fn wants_growth(&self, target: usize, text_width: usize) -> bool {
+        let smallest = self.latin.sessions.len().min(self.cjk.sessions.len());
+        should_grow(smallest, target, text_width, &self.no_growth_widths)
+    }
+
+    fn workers(&self) -> usize {
+        self.latin.sessions.len() + self.cjk.sessions.len()
+    }
+}
+
+fn should_grow(
+    sessions: usize,
+    target: usize,
+    text_width: usize,
+    no_growth_widths: &HashMap<usize, usize>,
+) -> bool {
+    let fruitless = no_growth_widths.get(&target).copied().unwrap_or(0);
+    target > 1 && sessions < target && text_width > fruitless
+}
+
+impl OfflineEngine {
+    pub(super) fn new() -> Self {
+        Self { loaded: None }
+    }
+
+    pub(super) fn recognize(&mut self, path: &Path, dir: &Path) -> Result<Recognized, String> {
+        let image =
+            open_image(path).map_err(|error| format!("Cannot read the selection: {error}"))?;
+        if is_uniform(&image) {
+            return Ok(Recognized::default());
+        }
+        let current_stamp = match super::model_files::stamp(dir) {
+            Ok(stamp) => stamp,
+            Err(error) => {
+                self.loaded = None;
+                return Err(format!("Invalid model: {error}"));
+            }
+        };
+        let is_fresh = self
+            .loaded
+            .as_ref()
+            .is_some_and(|loaded| loaded.dir == dir && loaded.stamps == current_stamp);
+        if !is_fresh {
+            self.loaded = None;
+            let (models, stamps) = super::model_files::load_verified_with_stamp(dir)
+                .map_err(|error| format!("Invalid model: {error}"))?;
+            ensure_onnx_runtime()?;
+            let [detector, latin_bytes, cjk_bytes] = models;
+            let (loaded, regions) =
+                load_models_with_detect(dir, stamps, detector, &latin_bytes, &cjk_bytes, &image)
+                    .map_err(|error| format!("Offline text recognition failed: {error}"))?;
+            let loaded = self.loaded.insert(loaded);
+            let regions =
+                regions.map_err(|error| format!("Offline text recognition failed: {error}"))?;
+            let inputs = line_inputs(&image, &regions)
+                .map_err(|error| format!("Offline text recognition failed: {error}"))?;
+            return recognize_regions(
+                &mut loaded.latin,
+                &mut loaded.cjk,
+                inputs,
+                regions,
+                Some(&latin_bytes),
+                Some(&cjk_bytes),
+            )
+            .map_err(|error| format!("Offline text recognition failed: {error}"));
+        }
+        let loaded = self.loaded.as_mut().expect("loaded models checked above");
+        let regions = detect(&mut loaded.detector, &image)
+            .map_err(|error| format!("Offline text recognition failed: {error}"))?;
+        // Rejects unsupported text before any model file is read again.
+        let inputs = line_inputs(&image, &regions)
+            .map_err(|error| format!("Offline text recognition failed: {error}"))?;
+        let text_width = inputs.iter().map(|line| line.stride).sum();
+        let target = max_rec_workers().min(regions.len());
+        let expansion = if loaded.wants_growth(target, text_width) {
+            match super::model_files::load_verified_with_stamp(dir) {
+                Ok(([_, latin_bytes, cjk_bytes], stamps)) if stamps == loaded.stamps => {
+                    Some((latin_bytes, cjk_bytes))
+                }
+                Ok(([detector, latin_bytes, cjk_bytes], stamps)) => {
+                    self.loaded = None;
+                    let (reloaded, regions) = load_models_with_detect(
+                        dir,
+                        stamps,
+                        detector,
+                        &latin_bytes,
+                        &cjk_bytes,
+                        &image,
+                    )
+                    .map_err(|error| format!("Offline text recognition failed: {error}"))?;
+                    let reloaded = self.loaded.insert(reloaded);
+                    let regions = regions
+                        .map_err(|error| format!("Offline text recognition failed: {error}"))?;
+                    let inputs = line_inputs(&image, &regions)
+                        .map_err(|error| format!("Offline text recognition failed: {error}"))?;
+                    return recognize_regions(
+                        &mut reloaded.latin,
+                        &mut reloaded.cjk,
+                        inputs,
+                        regions,
+                        Some(&latin_bytes),
+                        Some(&cjk_bytes),
+                    )
+                    .map_err(|error| format!("Offline text recognition failed: {error}"));
+                }
+                Err(error) => {
+                    self.loaded = None;
+                    return Err(format!("Invalid model: {error}"));
+                }
+            }
+        } else {
+            None
+        };
+        let (latin_bytes, cjk_bytes) = match &expansion {
+            Some((latin, cjk)) => (Some(latin.as_slice()), Some(cjk.as_slice())),
+            None => (None, None),
+        };
+        drop(image);
+        let workers = loaded.workers();
+        let recognized = recognize_regions(
+            &mut loaded.latin,
+            &mut loaded.cjk,
+            inputs,
+            regions,
+            latin_bytes,
+            cjk_bytes,
+        )
+        .map_err(|error| format!("Offline text recognition failed: {error}"))?;
+        if expansion.is_some() && loaded.workers() == workers {
+            loaded.no_growth_widths.insert(target, text_width);
+        }
+        Ok(recognized)
+    }
+}
+
+pub(super) fn recognize(path: &Path, dir: &Path) -> Result<Recognized, String> {
+    let mut engine = OfflineEngine::new();
+    engine.recognize(path, dir)
 }
 
 fn open_image(path: &Path) -> Result<RgbImage> {
@@ -86,41 +267,152 @@ fn is_uniform(image: &RgbImage) -> bool {
     bytes[3..] == bytes[..bytes.len() - 3]
 }
 
-fn session(bytes: Vec<u8>) -> ort::Result<Session> {
+fn detector_session(bytes: &[u8], intra_threads: usize) -> ort::Result<Session> {
     Session::builder()?
-        .with_intra_threads(2)?
+        .with_intra_threads(intra_threads)?
         .with_inter_threads(1)?
         .with_intra_op_spinning(false)?
         .with_inter_op_spinning(false)?
-        .commit_from_memory(&bytes)
+        .with_memory_pattern(false)?
+        .with_execution_providers([ort::ep::CPU::default().with_arena_allocator(false).build()])?
+        .commit_from_memory(bytes)
 }
 
-fn run(image: RgbImage, [detector, latin, cjk]: [Vec<u8>; 3]) -> Result<Recognized> {
-    let (regions, latin, cjk) = thread::scope(|scope| -> Result<_> {
-        let latin = thread::Builder::new().spawn_scoped(scope, move || session(latin))?;
-        let cjk = thread::Builder::new().spawn_scoped(scope, move || session(cjk))?;
-        let regions = detect(&mut session(detector)?, &image);
+fn recognizer_session(
+    bytes: &[u8],
+    intra_threads: usize,
+    weights: &PrepackedWeights,
+) -> ort::Result<Session> {
+    Session::builder()?
+        .with_intra_threads(intra_threads)?
+        .with_inter_threads(1)?
+        .with_intra_op_spinning(false)?
+        .with_inter_op_spinning(false)?
+        .with_memory_pattern(false)?
+        .with_execution_providers([ort::ep::CPU::default().with_arena_allocator(false).build()])?
+        .with_prepacked_weights(weights)?
+        .commit_from_memory(bytes)
+}
+
+fn available_cpus() -> usize {
+    thread::available_parallelism()
+        .map(usize::from)
+        .unwrap_or(2)
+}
+
+fn detector_threads() -> usize {
+    (available_cpus() / 2).clamp(2, 6)
+}
+
+fn primary_rec_threads() -> usize {
+    (available_cpus() / 4).clamp(2, 4)
+}
+
+fn max_rec_workers() -> usize {
+    (available_cpus() / 2).clamp(1, MAX_REC_WORKERS)
+}
+
+struct FlagOnDrop<'a>(&'a AtomicBool);
+
+impl Drop for FlagOnDrop<'_> {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Release);
+    }
+}
+
+fn load_models_with_detect(
+    dir: &Path,
+    stamps: [ModelStamp; 3],
+    detector: Vec<u8>,
+    latin_bytes: &[u8],
+    cjk_bytes: &[u8],
+    image: &RgbImage,
+) -> Result<(LoadedModels, Result<Vec<Region>>)> {
+    let det_t = detector_threads();
+    let rec_t = primary_rec_threads();
+    let max_workers = max_rec_workers();
+    let detect_done = AtomicBool::new(false);
+    thread::scope(|scope| -> Result<_> {
+        let done_latin = &detect_done;
+        let latin =
+            thread::Builder::new().spawn_scoped(scope, move || -> ort::Result<RecPool> {
+                let weights = PrepackedWeights::new();
+                let mut sessions = Vec::with_capacity(max_workers);
+                sessions.push(recognizer_session(latin_bytes, rec_t, &weights)?);
+                while !done_latin.load(Ordering::Acquire) && sessions.len() < max_workers {
+                    sessions.push(recognizer_session(latin_bytes, 1, &weights)?);
+                }
+                Ok(RecPool { weights, sessions })
+            })?;
+        let done_cjk = &detect_done;
+        let cjk = thread::Builder::new().spawn_scoped(scope, move || -> ort::Result<RecPool> {
+            let weights = PrepackedWeights::new();
+            let mut sessions = Vec::with_capacity(max_workers);
+            sessions.push(recognizer_session(cjk_bytes, rec_t, &weights)?);
+            while !done_cjk.load(Ordering::Acquire) && sessions.len() < max_workers {
+                sessions.push(recognizer_session(cjk_bytes, 1, &weights)?);
+            }
+            Ok(RecPool { weights, sessions })
+        })?;
+        let (detector, regions) = {
+            let _finish = FlagOnDrop(&detect_done);
+            let mut detector = detector_session(&detector, det_t)?;
+            let regions = detect(&mut detector, image);
+            (detector, regions)
+        };
         let latin = latin
             .join()
             .map_err(|_| anyhow::anyhow!("Latin model failed to load"))??;
         let cjk = cjk
             .join()
             .map_err(|_| anyhow::anyhow!("CJK model failed to load"))??;
-        Ok((regions?, latin, cjk))
-    })?;
-    let inputs = line_inputs(&image, &regions)?;
-    drop(image);
-    let (latin, cjk) = thread::scope(|scope| -> Result<_> {
+        Ok((
+            LoadedModels {
+                dir: dir.to_path_buf(),
+                stamps,
+                detector,
+                latin,
+                cjk,
+                no_growth_widths: HashMap::new(),
+            },
+            regions,
+        ))
+    })
+}
+
+struct LineInput {
+    stride: usize,
+    tensor: Tensor<f32>,
+}
+
+struct BuiltWorkers {
+    sessions: Vec<Session>,
+    predictions: Vec<(usize, Prediction)>,
+}
+
+fn recognize_regions(
+    latin: &mut RecPool,
+    cjk: &mut RecPool,
+    inputs: Vec<LineInput>,
+    regions: Vec<Region>,
+    latin_bytes: Option<&[u8]>,
+    cjk_bytes: Option<&[u8]>,
+) -> Result<Recognized> {
+    let mut order: Vec<usize> = (0..inputs.len()).collect();
+    order.sort_unstable_by(|&a, &b| inputs[b].stride.cmp(&inputs[a].stride));
+    let (latin_preds, cjk_preds) = thread::scope(|scope| -> Result<_> {
         let western = thread::Builder::new()
-            .stack_size(16 * 1024 * 1024)
-            .spawn_scoped(scope, || read_lines(latin, &inputs, LATIN))?;
-        let east = read_lines(cjk, &inputs, CJK);
+            .stack_size(REC_WORKER_STACK_BYTES)
+            .spawn_scoped(scope, || {
+                read_lines(latin, &inputs, &order, latin_keys(), latin_bytes)
+            })?;
+        let east = read_lines(cjk, &inputs, &order, cjk_keys(), cjk_bytes);
         let western = western
             .join()
             .map_err(|_| anyhow::anyhow!("Latin recognition failed"))?;
         Ok((western?, east?))
     })?;
-    assemble(regions, latin, cjk)
+    assemble(regions, latin_preds, cjk_preds)
 }
 
 fn assemble(
@@ -170,9 +462,9 @@ impl Region {
     }
 }
 
-fn line_inputs(image: &RgbImage, regions: &[Region]) -> Result<Vec<Tensor<f32>>> {
+fn line_inputs(image: &RgbImage, regions: &[Region]) -> Result<Vec<LineInput>> {
     let mut total = 0;
-    let mut inputs = Vec::with_capacity(regions.len());
+    let mut specs = Vec::with_capacity(regions.len());
     for &region in regions {
         let width = region.line_width()?;
         let stride = width.max(320);
@@ -181,17 +473,73 @@ fn line_inputs(image: &RgbImage, regions: &[Region]) -> Result<Vec<Tensor<f32>>>
             total <= MAX_TOTAL_WIDTH,
             "Too much text for offline recognition"
         );
-        inputs.push(input(
-            image,
-            region,
-            width,
-            LINE_HEIGHT,
-            stride,
-            [0.5; 3],
-            [0.5; 3],
-        )?);
+        specs.push((region, width, stride));
     }
-    Ok(inputs)
+    if specs.len() <= 2 {
+        return specs
+            .into_iter()
+            .map(|(region, width, stride)| {
+                Ok(LineInput {
+                    stride,
+                    tensor: input(
+                        image,
+                        region,
+                        width,
+                        LINE_HEIGHT,
+                        stride,
+                        [0.5; 3],
+                        [0.5; 3],
+                    )?,
+                })
+            })
+            .collect();
+    }
+    let next = AtomicUsize::new(0);
+    let workers = available_cpus().min(specs.len());
+    let mut outputs: Vec<Option<LineInput>> = (0..specs.len()).map(|_| None).collect();
+    let chunks: Vec<Result<Vec<(usize, LineInput)>>> = thread::scope(|scope| {
+        let handles: Vec<_> = (0..workers)
+            .map(|_| {
+                scope.spawn(|| -> Result<Vec<(usize, LineInput)>> {
+                    let mut local = Vec::new();
+                    loop {
+                        let idx = next.fetch_add(1, Ordering::Relaxed);
+                        let Some(&(region, width, stride)) = specs.get(idx) else {
+                            break;
+                        };
+                        let tensor = input(
+                            image,
+                            region,
+                            width,
+                            LINE_HEIGHT,
+                            stride,
+                            [0.5; 3],
+                            [0.5; 3],
+                        )?;
+                        local.push((idx, LineInput { stride, tensor }));
+                    }
+                    Ok(local)
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .map(|handle| {
+                handle
+                    .join()
+                    .map_err(|_| anyhow::anyhow!("Line preprocessing failed"))?
+            })
+            .collect()
+    });
+    for chunk in chunks {
+        for (idx, item) in chunk? {
+            outputs[idx] = Some(item);
+        }
+    }
+    outputs
+        .into_iter()
+        .map(|item| item.context("Incomplete line preprocessing"))
+        .collect()
 }
 
 fn axis(i: usize, size: usize, extent: usize) -> (usize, usize, f32) {
@@ -357,20 +705,199 @@ struct Prediction {
     minimum: f32,
 }
 
-fn read_lines(
-    mut model: Session,
-    inputs: &[Tensor<f32>],
-    dictionary: &str,
-) -> Result<Vec<Prediction>> {
-    let keys: Vec<_> = dictionary.lines().collect();
-    let mut lines = Vec::with_capacity(inputs.len());
-    for input in inputs {
-        let outputs = model.run(ort::inputs![input])?;
-        ensure!(outputs.len() == 1, "Missing recognition output");
-        let (shape, scores) = outputs[0].try_extract_tensor::<f32>()?;
-        lines.push(decode(&keys, shape, scores)?);
+fn recognize_one(model: &mut Session, input: &Tensor<f32>, keys: &[&str]) -> Result<Prediction> {
+    let outputs = model.run(ort::inputs![input])?;
+    ensure!(outputs.len() == 1, "Missing recognition output");
+    let (shape, scores) = outputs[0].try_extract_tensor::<f32>()?;
+    decode(keys, shape, scores)
+}
+
+fn recognition_work_loop(
+    model: &mut Session,
+    next: &AtomicUsize,
+    failed: &AtomicBool,
+    inputs: &[LineInput],
+    order: &[usize],
+    keys: &[&str],
+) -> Result<Vec<(usize, Prediction)>> {
+    let mut local = Vec::new();
+    loop {
+        if failed.load(Ordering::Relaxed) {
+            break;
+        }
+        let slot = next.fetch_add(1, Ordering::Relaxed);
+        let Some(&idx) = order.get(slot) else {
+            break;
+        };
+        match recognize_one(model, &inputs[idx].tensor, keys) {
+            Ok(prediction) => local.push((idx, prediction)),
+            Err(error) => {
+                failed.store(true, Ordering::Relaxed);
+                return Err(error);
+            }
+        }
     }
-    Ok(lines)
+    Ok(local)
+}
+
+fn read_lines(
+    pool: &mut RecPool,
+    inputs: &[LineInput],
+    order: &[usize],
+    keys: &[&str],
+    model_bytes: Option<&[u8]>,
+) -> Result<Vec<Prediction>> {
+    let total = inputs.len();
+    if total == 0 {
+        return Ok(Vec::new());
+    }
+    if total == 1 {
+        return Ok(vec![recognize_one(
+            &mut pool.sessions[0],
+            &inputs[0].tensor,
+            keys,
+        )?]);
+    }
+    let target = max_rec_workers().min(total);
+    let existing = pool.sessions.len().min(total);
+    let grow_by = if model_bytes.is_some() {
+        target.saturating_sub(pool.sessions.len())
+    } else {
+        0
+    };
+    let next = AtomicUsize::new(0);
+    let failed = AtomicBool::new(false);
+    let weights = &pool.weights;
+    let sessions = &mut pool.sessions[..existing];
+    let (chunks, extra) = thread::scope(|scope| -> Result<_> {
+        let builder = if grow_by > 0
+            && let Some(bytes) = model_bytes
+        {
+            let next_ref = &next;
+            let failed_ref = &failed;
+            Some(
+                thread::Builder::new()
+                    .stack_size(REC_WORKER_STACK_BYTES)
+                    .spawn_scoped(scope, move || -> Result<BuiltWorkers> {
+                        let mut spawned = Vec::with_capacity(grow_by);
+                        for _ in 0..grow_by {
+                            if failed_ref.load(Ordering::Relaxed) {
+                                break;
+                            }
+                            // Setting a session up would only delay lines the
+                            // running workers are about to take.
+                            let remaining = total.saturating_sub(next_ref.load(Ordering::Relaxed));
+                            if remaining <= existing + spawned.len() {
+                                break;
+                            }
+                            let mut session = match recognizer_session(bytes, 1, weights) {
+                                Ok(session) => session,
+                                // The running workers can finish without it.
+                                Err(error) => {
+                                    eprintln!("Could not add a recognizer: {error}");
+                                    break;
+                                }
+                            };
+                            let worker = thread::Builder::new()
+                                .stack_size(REC_WORKER_STACK_BYTES)
+                                .spawn_scoped(scope, move || {
+                                    let result = recognition_work_loop(
+                                        &mut session,
+                                        next_ref,
+                                        failed_ref,
+                                        inputs,
+                                        order,
+                                        keys,
+                                    );
+                                    (session, result)
+                                });
+                            match worker {
+                                Ok(handle) => spawned.push(handle),
+                                Err(error) => {
+                                    eprintln!("Could not start a recognizer: {error}");
+                                    break;
+                                }
+                            }
+                        }
+                        let mut new_sessions = Vec::with_capacity(spawned.len());
+                        let mut new_preds = Vec::new();
+                        let mut first_error = None;
+                        for handle in spawned {
+                            let (session, result) = handle
+                                .join()
+                                .map_err(|_| anyhow::anyhow!("Recognition worker failed"))?;
+                            new_sessions.push(session);
+                            match result {
+                                Ok(preds) => new_preds.extend(preds),
+                                Err(error) => {
+                                    if first_error.is_none() {
+                                        first_error = Some(error);
+                                    }
+                                }
+                            }
+                        }
+                        if let Some(error) = first_error {
+                            return Err(error);
+                        }
+                        Ok(BuiltWorkers {
+                            sessions: new_sessions,
+                            predictions: new_preds,
+                        })
+                    })?,
+            )
+        } else {
+            None
+        };
+        let mut handles = Vec::with_capacity(existing.saturating_sub(1));
+        let (first, rest) = sessions.split_first_mut().context("Missing recognizer")?;
+        for session in rest {
+            let next_ref = &next;
+            let failed_ref = &failed;
+            handles.push(
+                thread::Builder::new()
+                    .stack_size(REC_WORKER_STACK_BYTES)
+                    .spawn_scoped(scope, move || {
+                        recognition_work_loop(session, next_ref, failed_ref, inputs, order, keys)
+                    })?,
+            );
+        }
+        let mut results = Vec::with_capacity(existing);
+        results.push(recognition_work_loop(
+            first, &next, &failed, inputs, order, keys,
+        ));
+        for handle in handles {
+            results.push(
+                handle
+                    .join()
+                    .map_err(|_| anyhow::anyhow!("Recognition worker failed"))?,
+            );
+        }
+        let extra = match builder {
+            Some(handle) => Some(
+                handle
+                    .join()
+                    .map_err(|_| anyhow::anyhow!("Recognition worker setup failed"))??,
+            ),
+            None => None,
+        };
+        Ok((results, extra))
+    })?;
+    let mut predictions: Vec<Option<Prediction>> = (0..total).map(|_| None).collect();
+    if let Some(built) = extra {
+        pool.sessions.extend(built.sessions);
+        for (idx, prediction) in built.predictions {
+            predictions[idx] = Some(prediction);
+        }
+    }
+    for chunk in chunks {
+        for (idx, prediction) in chunk? {
+            predictions[idx] = Some(prediction);
+        }
+    }
+    predictions
+        .into_iter()
+        .map(|prediction| prediction.context("Incomplete recognition"))
+        .collect()
 }
 
 #[link(name = "Accelerate", kind = "framework")]
@@ -604,5 +1131,49 @@ mod tests {
         assert!(!result.transcript);
         assert!(result.codes.is_empty());
         assert_eq!(result.lines[0], TextLine::new("One", 10., 8., 200., 24.));
+    }
+
+    #[test]
+    fn pools_grow_again_only_for_wider_text_or_another_target_than_a_fruitless_try() {
+        let untried = HashMap::new();
+        assert!(!should_grow(1, 1, 320, &untried));
+        assert!(!should_grow(6, 6, 9_000, &untried));
+        assert!(should_grow(1, 2, 640, &untried));
+
+        let two_wide_lines = HashMap::from([(2, 2_048)]);
+        assert!(!should_grow(1, 2, 2_048, &two_wide_lines));
+        assert!(should_grow(1, 2, 4_000, &two_wide_lines));
+        assert!(should_grow(1, 6, 1_920, &two_wide_lines));
+    }
+
+    #[test]
+    fn too_much_text_is_rejected_before_recognition() {
+        let image = RgbImage::from_pixel(2048, 48, image::Rgb([255; 3]));
+        let line = Region {
+            x: 0,
+            y: 0,
+            w: 2048,
+            h: 48,
+        };
+        assert!(line_inputs(&image, &vec![line; 12]).is_ok());
+        assert!(line_inputs(&image, &vec![line; 13]).is_err());
+    }
+
+    #[test]
+    fn engine_invalidates_when_model_directory_becomes_invalid() {
+        let root = tempfile::tempdir().unwrap();
+        let image_path = root.path().join("warmup.png");
+        std::fs::write(&image_path, include_bytes!("warmup.png")).unwrap();
+        let blank_path = root.path().join("blank.png");
+        std::fs::write(&blank_path, png(DynamicImage::new_rgb8(8, 8))).unwrap();
+        let missing_dir = root.path().join("missing-models");
+
+        let mut engine = OfflineEngine::new();
+        assert_eq!(
+            engine.recognize(&blank_path, &missing_dir).unwrap(),
+            Recognized::default()
+        );
+        let err = engine.recognize(&image_path, &missing_dir).unwrap_err();
+        assert!(err.starts_with("Invalid model: "), "{err}");
     }
 }
