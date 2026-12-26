@@ -45,10 +45,16 @@ pub fn with_project(png: Vec<u8>, drawn_from: Option<&str>) -> Vec<u8> {
 /// The marker sits right after IHDR, so the file's head is enough.
 fn head_text(edited: &Path, keyword: &str) -> Option<String> {
     use std::io::Read as _;
-    let mut head = Vec::new();
-    std::fs::File::open(edited)
-        .and_then(|file| file.take(1 << 16).read_to_end(&mut head))
-        .ok()?;
+    let mut file = std::fs::File::open(edited).ok()?.take(1 << 16);
+    let mut head = Vec::with_capacity(1024);
+    file.by_ref().take(1024).read_to_end(&mut head).ok()?;
+    if let Some(value) = image_meta::read_text(&head, keyword) {
+        return Some(value);
+    }
+    if head.len() < 1024 {
+        return None;
+    }
+    file.read_to_end(&mut head).ok()?;
     image_meta::read_text(&head, keyword)
 }
 
@@ -1811,6 +1817,41 @@ mod tests {
         let done = ran.clone();
         cx.update(|cx| when_ready(dir.path(), cx, move |_| done.set(true)));
         assert!(ran.get(), "no editor: at once");
+    }
+
+    #[test]
+    fn markers_after_another_chunk_still_obey_the_read_limit() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("edited.png");
+        let png = cap_gpui_kernels::codec::encode_png_rgba(&[1, 2, 3, 255], 1, 1).unwrap();
+        for length in [32, 960, 2048, 65536] {
+            let bytes = image_meta::with_text(mark(png.clone()), "Other", &"x".repeat(length));
+            std::fs::write(&path, &bytes).unwrap();
+            assert_eq!(
+                head_text(&path, KEYWORD),
+                image_meta::read_text(&bytes[..bytes.len().min(65536)], KEYWORD)
+            );
+        }
+    }
+    #[test]
+    #[ignore = "manual release benchmark"]
+    fn benchmark_edit_marker() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("edited.png");
+        let png = std::fs::read(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("docs/main-window-expanded.png"),
+        )
+        .unwrap();
+        std::fs::write(&path, mark(png)).unwrap();
+        let mut samples = [0; 21];
+        for sample in &mut samples {
+            let start = std::time::Instant::now();
+            let result = std::hint::black_box((0..100).filter(|_| marked(&path)).count());
+            *sample = start.elapsed().as_micros();
+            assert_eq!(result, 100);
+        }
+        samples.sort_unstable();
+        eprintln!("edit_marker {} us", samples[10]);
     }
 
     #[test]
