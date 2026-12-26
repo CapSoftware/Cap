@@ -1,4 +1,4 @@
-import { Space, Video } from "@cap/web-domain";
+import { Organisation, Space, Video } from "@cap/web-domain";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { removeVideosFromSpace } from "@/actions/spaces/remove-videos";
 
@@ -24,10 +24,16 @@ vi.mock("next/cache", () => ({ revalidatePath: vi.fn() }));
 
 const spaceId = Space.SpaceId.make("space-1");
 const videoId = Video.VideoId.make("video-1");
+const orgId = Organisation.OrganisationId.make("org-1");
+let logged: ReturnType<typeof vi.spyOn>;
 
 beforeEach(() => {
+	logged?.mockRestore();
+	logged = vi.spyOn(console, "error").mockImplementation(() => {});
 	mocks.query.mockReset();
-	mocks.user.mockResolvedValue({ id: "owner", activeOrganizationId: "org-1" });
+	mocks.settingsManager.mockReset();
+	mocks.settingsManager.mockResolvedValue(undefined);
+	mocks.user.mockResolvedValue({ id: "owner", activeOrganizationId: orgId });
 	mocks.spaceAccess.mockResolvedValue({ canManage: true });
 	mocks.query.mockImplementation(async (query: string) =>
 		query.startsWith("select")
@@ -60,8 +66,21 @@ describe("removing videos from a space", () => {
 		});
 	});
 
+	it("returns the reason when the user cannot manage the organization", async () => {
+		mocks.settingsManager.mockRejectedValue(
+			new Error("Only admins and owners can manage organization settings"),
+		);
+
+		await expect(
+			removeVideosFromSpace(orgId, [videoId]),
+		).resolves.toMatchObject({
+			success: false,
+			error: "Only admins and owners can manage organization settings",
+		});
+		expect(mocks.query).not.toHaveBeenCalled();
+	});
+
 	it("keeps database failures out of the message the user sees", async () => {
-		const logged = vi.spyOn(console, "error").mockImplementation(() => {});
 		mocks.query.mockImplementation(async (query: string) => {
 			if (query.startsWith("select")) return { rows: [[videoId]] };
 			throw new Error("connection lost");
@@ -74,7 +93,6 @@ describe("removing videos from a space", () => {
 			error: "Failed to remove videos from space",
 		});
 		expect(logged).toHaveBeenCalled();
-		logged.mockRestore();
 	});
 
 	it("still removes the videos and reports the count", async () => {

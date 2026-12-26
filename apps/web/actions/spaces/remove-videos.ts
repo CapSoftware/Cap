@@ -4,12 +4,10 @@ import { db } from "@cap/database";
 import { getCurrentUser } from "@cap/database/auth/session";
 import { sharedVideos, spaceVideos, videos } from "@cap/database/schema";
 import type { Space, Video } from "@cap/web-domain";
-import { and, eq, inArray } from "drizzle-orm";
+import { and, DrizzleQueryError, eq, inArray } from "drizzle-orm";
 import { revalidatePath } from "next/cache";
 import { requireOrganizationSettingsManager } from "@/actions/organization/authorization";
 import { getSpaceAccess } from "@/actions/organization/space-authorization";
-
-class RemoveVideosError extends Error {}
 
 export async function removeVideosFromSpace(
 	spaceId: Space.SpaceIdOrOrganisationId,
@@ -19,11 +17,11 @@ export async function removeVideosFromSpace(
 		const user = await getCurrentUser();
 
 		if (!user || !user.id) {
-			throw new RemoveVideosError("Unauthorized");
+			throw new Error("Unauthorized");
 		}
 
 		if (!spaceId || !videoIds || videoIds.length === 0) {
-			throw new RemoveVideosError("Missing required data");
+			throw new Error("Missing required data");
 		}
 
 		const isAllSpacesEntry = user.activeOrganizationId === spaceId;
@@ -33,7 +31,7 @@ export async function removeVideosFromSpace(
 		} else {
 			const access = await getSpaceAccess(user.id, spaceId);
 			if (!access?.canManage) {
-				throw new RemoveVideosError(
+				throw new Error(
 					"You don't have permission to remove videos from this space",
 				);
 			}
@@ -47,7 +45,7 @@ export async function removeVideosFromSpace(
 		const validVideoIds = userVideos.map((v) => v.id);
 
 		if (validVideoIds.length === 0) {
-			throw new RemoveVideosError("No valid videos found");
+			throw new Error("No valid videos found");
 		}
 
 		if (isAllSpacesEntry) {
@@ -78,13 +76,11 @@ export async function removeVideosFromSpace(
 			deletedCount: validVideoIds.length,
 		};
 	} catch (error) {
-		if (!(error instanceof RemoveVideosError)) {
-			console.error("Error removing videos from space:", error);
-		}
+		console.error("Error removing videos from space:", error);
 		return {
 			success: false,
 			error:
-				error instanceof RemoveVideosError
+				error instanceof Error && !(error instanceof DrizzleQueryError)
 					? error.message
 					: "Failed to remove videos from space",
 		};
