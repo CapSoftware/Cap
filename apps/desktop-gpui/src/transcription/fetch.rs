@@ -178,17 +178,17 @@ pub async fn verified(
     size: Option<u64>,
     received: &(dyn Fn(i64) + Send + Sync),
 ) -> Result<(), String> {
-    use sha2::Digest as _;
     let (mut file, mut have) =
         reopen(staging).map_err(|e| format!("Failed to create {staging:?}: {e}"))?;
-    let mut hasher = sha2::Sha256::new();
+    let mut hasher = super::sha256::Hasher::new();
     if size.is_some_and(|size| have > size) {
         restart(&mut file).map_err(|e| format!("Failed to create {staging:?}: {e}"))?;
         have = 0;
     } else if have > 0 {
         let mut kept =
             File::open(staging).map_err(|e| format!("Failed to read {staging:?}: {e}"))?;
-        std::io::copy(&mut kept, &mut hasher)
+        hasher
+            .update_file(&mut kept)
             .map_err(|e| format!("Failed to read {staging:?}: {e}"))?;
         received(have as i64);
     }
@@ -198,7 +198,7 @@ pub async fn verified(
             received(chunk.len() as i64);
         }
         Progress::Rewound(bytes) => {
-            hasher = sha2::Sha256::new();
+            hasher = super::sha256::Hasher::new();
             received(-(bytes as i64));
         }
     };
@@ -215,11 +215,7 @@ pub async fn verified(
     // power cut never leaves a verified name on unwritten bytes.
     file.sync_all()
         .map_err(|e| format!("Error while writing to file: {e}"))?;
-    let hex: String = hasher
-        .finalize()
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect();
+    let hex = hasher.finalize_hex();
     if hex != sha256 {
         let _ = std::fs::remove_file(staging);
         return Err(format!("The download is corrupt (sha256 {hex})"));

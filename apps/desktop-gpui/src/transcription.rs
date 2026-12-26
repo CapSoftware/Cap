@@ -25,14 +25,14 @@
 use std::{
     collections::{HashMap, HashSet},
     fs::File,
-    io::{Read, Write},
+    io::Write,
     ops::Range,
     path::{Path, PathBuf},
     sync::{
         Arc, LazyLock, Mutex, PoisonError, TryLockError,
         atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
     },
-    time::Duration,
+    time::{Duration, SystemTime},
 };
 
 use cap_editor::{TranscriptionAudioSource, TranscriptionAudioTake, append_transcription_audio};
@@ -42,7 +42,7 @@ use cap_project::{
     TimelineSegment,
 };
 use ffmpeg::{
-    ChannelLayout, codec as avcodec,
+    ChannelLayout,
     format::{self as avformat},
     software::resampling,
 };
@@ -159,6 +159,7 @@ pub fn parakeet_built() -> bool {
 fn onnx_runtime_loads() -> bool {
     #[cfg(all(target_os = "macos", not(test)))]
     {
+        use std::io::Read as _;
         static LOADS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
         *LOADS.get_or_init(|| {
             let path = cap_camera_effects::onnx_runtime_library_path();
@@ -371,8 +372,7 @@ pub(crate) fn model_available(model: &str) -> bool {
         return false;
     }
     let state = hub();
-    !(model == NANO_MODEL && state.nano_load_failed)
-        && !state.downloading(model)
+    !(state.downloading(model) || (model == NANO_MODEL && state.nano_load_failed))
         && state.deleting.as_deref() != Some(model)
 }
 
@@ -618,6 +618,7 @@ fn delete_model_files(model: &str) -> Result<(), String> {
     if model == NANO_MODEL {
         let _guard = lock_transcription_worker_slot();
         nano::release();
+        nano::clear_verified_cache();
         std::fs::remove_dir_all(&path).map_err(|e| format!("Failed to delete Cohere Nano: {e}"))?;
         hub().nano_load_failed = false;
         Ok(())
@@ -642,6 +643,8 @@ pub fn begin_generation(project_path: &Path) -> bool {
     hub.generation_errors.remove(project_path);
     hub.no_speech.remove(project_path);
     hub.generating.insert(project_path.to_path_buf());
+    drop(hub);
+    clear_recent_transcription_audio_for(project_path);
     true
 }
 
@@ -698,6 +701,7 @@ pub fn cancel_refinement(project_path: &Path) {
     if let Some(stop) = hub().refining.remove(project_path) {
         stop.store(true, Ordering::Relaxed);
     }
+    clear_recent_transcription_audio_for(project_path);
 }
 
 /// Threads each refinement model gets: fewer than recognition's four, so the
@@ -1228,8 +1232,215 @@ fn aligner_installed(path: &Path) -> bool {
     std::fs::metadata(path).is_ok_and(|metadata| metadata.len() == ALIGNER_BYTES)
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct FileStamp {
+    len: u64,
+    modified: Option<SystemTime>,
+    #[cfg(unix)]
+    ctime: (i64, i64),
+    #[cfg(unix)]
+    dev_ino: (u64, u64),
+}
+
+impl FileStamp {
+    fn from_metadata(meta: &std::fs::Metadata) -> Self {
+        #[cfg(unix)]
+        use std::os::unix::fs::MetadataExt as _;
+        Self {
+            len: meta.len(),
+            modified: meta.modified().ok(),
+            #[cfg(unix)]
+            ctime: (meta.ctime(), meta.ctime_nsec()),
+            #[cfg(unix)]
+            dev_ino: (meta.dev(), meta.ino()),
+        }
+    }
+
+    fn read_regular(path: &Path) -> Option<Self> {
+        let meta = std::fs::symlink_metadata(path).ok()?;
+        meta.is_file().then(|| Self::from_metadata(&meta))
+    }
+
+    fn is_settled(self) -> bool {
+        self.modified.is_some_and(|modified| {
+            SystemTime::now()
+                .duration_since(modified)
+                .is_ok_and(|age| age >= Duration::from_millis(50))
+        })
+    }
+}
+
+mod sha256 {
+    use std::{
+        fs::File,
+        io::{self, Read},
+        sync::atomic::{AtomicBool, Ordering},
+    };
+
+    pub(super) const FILE_BUFFER_BYTES: usize = 4 * 1024 * 1024;
+    const MIN_BUFFER_BYTES: usize = 4 * 1024;
+    const DEFAULT_BUFFER_BYTES: usize = 64 * 1024;
+
+    #[cfg(target_os = "macos")]
+    mod imp {
+        use std::ffi::c_void;
+
+        #[repr(C)]
+        struct CcSha256Ctx {
+            count: [u32; 2],
+            hash: [u32; 8],
+            wbuf: [u32; 16],
+        }
+
+        unsafe extern "C" {
+            fn CC_SHA256_Init(c: *mut CcSha256Ctx) -> i32;
+            fn CC_SHA256_Update(c: *mut CcSha256Ctx, data: *const c_void, len: u32) -> i32;
+            fn CC_SHA256_Final(md: *mut u8, c: *mut CcSha256Ctx) -> i32;
+        }
+
+        pub(super) struct Hasher {
+            ctx: CcSha256Ctx,
+        }
+
+        impl Hasher {
+            pub(super) fn new() -> Self {
+                let mut ctx = CcSha256Ctx {
+                    count: [0; 2],
+                    hash: [0; 8],
+                    wbuf: [0; 16],
+                };
+                // SAFETY: `ctx` is an aligned `CC_SHA256_CTX` owned by `self`.
+                unsafe {
+                    CC_SHA256_Init(&mut ctx);
+                }
+                Self { ctx }
+            }
+
+            pub(super) fn update(&mut self, data: &[u8]) {
+                for chunk in data.chunks(u32::MAX as usize) {
+                    // SAFETY: `self.ctx` was initialized by `CC_SHA256_Init` and `chunk.len() <= u32::MAX`.
+                    unsafe {
+                        CC_SHA256_Update(
+                            &mut self.ctx,
+                            chunk.as_ptr().cast::<c_void>(),
+                            chunk.len() as u32,
+                        );
+                    }
+                }
+            }
+
+            pub(super) fn finalize(mut self) -> [u8; 32] {
+                let mut digest = [0u8; 32];
+                // SAFETY: `digest` holds `CC_SHA256_DIGEST_LENGTH` (32) bytes and `self.ctx` is initialized.
+                unsafe {
+                    CC_SHA256_Final(digest.as_mut_ptr(), &mut self.ctx);
+                }
+                digest
+            }
+        }
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    mod imp {
+        use sha2::{Digest as _, Sha256};
+
+        pub(super) struct Hasher(Sha256);
+
+        impl Hasher {
+            pub(super) fn new() -> Self {
+                Self(Sha256::new())
+            }
+
+            pub(super) fn update(&mut self, data: &[u8]) {
+                self.0.update(data);
+            }
+
+            pub(super) fn finalize(self) -> [u8; 32] {
+                self.0.finalize().into()
+            }
+        }
+    }
+
+    pub(super) struct Hasher(imp::Hasher);
+
+    impl Hasher {
+        pub(super) fn new() -> Self {
+            Self(imp::Hasher::new())
+        }
+
+        pub(super) fn update(&mut self, data: &[u8]) {
+            self.0.update(data);
+        }
+
+        pub(super) fn update_file(&mut self, file: &mut File) -> io::Result<u64> {
+            let buffer_len = file
+                .metadata()
+                .ok()
+                .map(|m| m.len())
+                .filter(|&len| len > 0)
+                .map_or(DEFAULT_BUFFER_BYTES, |len| {
+                    usize::try_from(len.min(FILE_BUFFER_BYTES as u64))
+                        .unwrap_or(FILE_BUFFER_BYTES)
+                        .max(MIN_BUFFER_BYTES)
+                });
+            self.update_reader_cancellable(file, buffer_len, None)
+        }
+
+        pub(super) fn update_reader_cancellable(
+            &mut self,
+            reader: &mut impl Read,
+            buffer_len: usize,
+            stop: Option<&AtomicBool>,
+        ) -> io::Result<u64> {
+            let mut buf = vec![0u8; buffer_len.max(MIN_BUFFER_BYTES)];
+            let mut total = 0u64;
+            loop {
+                if stop.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
+                    return Err(io::Error::new(
+                        io::ErrorKind::Interrupted,
+                        "SHA-256 verification cancelled",
+                    ));
+                }
+                let read = match reader.read(&mut buf) {
+                    Ok(0) => return Ok(total),
+                    Ok(n) => n,
+                    Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
+                    Err(err) => return Err(err),
+                };
+                self.update(&buf[..read]);
+                total = total.saturating_add(read as u64);
+            }
+        }
+
+        pub(super) fn finalize(self) -> [u8; 32] {
+            self.0.finalize()
+        }
+
+        pub(super) fn finalize_hex(self) -> String {
+            to_hex(&self.finalize())
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn file_hex(path: &std::path::Path) -> io::Result<String> {
+        let mut file = File::open(path)?;
+        let mut hasher = Hasher::new();
+        hasher.update_file(&mut file)?;
+        Ok(hasher.finalize_hex())
+    }
+
+    pub(super) fn to_hex(digest: &[u8; 32]) -> String {
+        const HEX: &[u8; 16] = b"0123456789abcdef";
+        let mut out = String::with_capacity(64);
+        for &byte in digest {
+            out.push(HEX[(byte >> 4) as usize] as char);
+            out.push(HEX[(byte & 0x0f) as usize] as char);
+        }
+        out
+    }
+}
+
 async fn download_aligner(path: &Path) -> Result<(), String> {
-    use sha2::Digest as _;
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| format!("Failed to create {parent:?}: {e}"))?;
     }
@@ -1249,7 +1460,7 @@ async fn download_aligner(path: &Path) -> Result<(), String> {
         }
         let mut file =
             File::create(&staging).map_err(|e| format!("Failed to create {staging:?}: {e}"))?;
-        let mut hasher = sha2::Sha256::new();
+        let mut hasher = sha256::Hasher::new();
         let mut stream = response.bytes_stream();
         while let Some(chunk) = stream.next().await {
             let chunk = chunk.map_err(|e| format!("Error while downloading: {e}"))?;
@@ -1259,8 +1470,7 @@ async fn download_aligner(path: &Path) -> Result<(), String> {
         }
         file.flush()
             .map_err(|e| format!("Failed to flush the word aligner: {e}"))?;
-        let digest = hasher.finalize();
-        let hex: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
+        let hex = hasher.finalize_hex();
         if hex != ALIGNER_SHA256 {
             return Err(format!(
                 "The word aligner download is corrupt (sha256 {hex})"
@@ -1414,14 +1624,95 @@ fn release_whisper_context_after_transcription() {
 fn release_whisper_context_after_transcription() {}
 
 #[cfg(not(all(target_os = "macos", target_arch = "x86_64")))]
-struct CachedParakeetContext {
+struct CachedParakeet<T> {
     model_dir: String,
-    model: Arc<Mutex<ParakeetTDT>>,
+    model: Arc<Mutex<T>>,
 }
+
+#[cfg(not(all(target_os = "macos", target_arch = "x86_64")))]
+type CachedParakeetContext = CachedParakeet<ParakeetTDT>;
 
 #[cfg(not(all(target_os = "macos", target_arch = "x86_64")))]
 static PARAKEET_CONTEXT: LazyLock<Mutex<Option<CachedParakeetContext>>> =
     LazyLock::new(|| Mutex::new(None));
+
+#[cfg(not(all(target_os = "macos", target_arch = "x86_64")))]
+fn with_refinement_parakeet_from<T, R>(
+    cache: &Mutex<Option<CachedParakeet<T>>>,
+    model_dir: &str,
+    live_meetings: usize,
+    load: impl FnOnce() -> Result<T, String>,
+    on_warm_use: impl FnOnce(),
+    on_warm_done: impl FnOnce(),
+    run: impl FnOnce(&mut T) -> R,
+) -> Result<(R, bool), String> {
+    let warm = {
+        let mut guard = cache.lock().unwrap_or_else(PoisonError::into_inner);
+        match guard.as_ref() {
+            Some(cached) if cached.model_dir == model_dir => Some(Arc::clone(&cached.model)),
+            Some(_) if live_meetings == 0 => {
+                let evicted = guard.take();
+                drop(guard);
+                drop(evicted);
+                None
+            }
+            _ => None,
+        }
+    };
+    if let Some(model_arc) = warm {
+        tracing::debug!("Reusing warm Parakeet TDT model for caption refinement");
+        on_warm_use();
+        let mut parakeet = model_arc
+            .lock()
+            .map_err(|e| format!("Failed to lock Parakeet model: {e}"))?;
+        let result = run(&mut parakeet);
+        drop(parakeet);
+        if live_meetings == 0 {
+            on_warm_done();
+        }
+        return Ok((result, true));
+    }
+    let mut parakeet = load()?;
+    Ok((run(&mut parakeet), false))
+}
+
+#[cfg(not(all(target_os = "macos", target_arch = "x86_64")))]
+fn with_refinement_parakeet<R>(
+    model_dir: &str,
+    run: impl FnOnce(&mut ParakeetTDT) -> R,
+) -> Result<R, String> {
+    let live_meetings = LIVE_MEETINGS.load(Ordering::Acquire);
+    let (result, _) = with_refinement_parakeet_from(
+        &PARAKEET_CONTEXT,
+        model_dir,
+        live_meetings,
+        || load_parakeet(model_dir, Some(REFINEMENT_THREADS)),
+        keep_parakeet_loaded,
+        schedule_parakeet_release,
+        run,
+    )?;
+    Ok(result)
+}
+
+#[cfg(not(all(target_os = "macos", target_arch = "x86_64")))]
+fn release_idle_parakeet_for_aligner() {
+    if LIVE_MEETINGS.load(Ordering::Acquire) != 0 {
+        return;
+    }
+    let evicted = {
+        let mut guard = PARAKEET_CONTEXT
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        guard.take()
+    };
+    if evicted.is_some() {
+        drop(evicted);
+        return_freed_memory();
+    }
+}
+
+#[cfg(all(target_os = "macos", target_arch = "x86_64"))]
+fn release_idle_parakeet_for_aligner() {}
 
 #[cfg(not(all(target_os = "macos", target_arch = "x86_64")))]
 fn invalidate_parakeet_cache_for_dir(model_dir: &Path) {
@@ -1544,14 +1835,18 @@ fn decode_transcription_source(
     })
 }
 
-/// `normalize_audio_for_transcription` (`captions.rs:885-915`).
-fn normalize_audio_for_transcription(samples: &mut [f32]) -> f32 {
-    let gain = transcription_gain(samples);
+fn apply_transcription_gain(samples: &mut [f32], gain: f32) {
     if (gain - 1.0).abs() > 0.01 {
         for sample in samples {
             *sample = (*sample * gain).clamp(-0.98, 0.98);
         }
     }
+}
+
+/// `normalize_audio_for_transcription` (`captions.rs:885-915`).
+fn normalize_audio_for_transcription(samples: &mut [f32]) -> f32 {
+    let gain = transcription_gain(samples);
+    apply_transcription_gain(samples, gain);
     gain
 }
 
@@ -1560,15 +1855,16 @@ fn transcription_gain(samples: &[f32]) -> f32 {
         return 1.0;
     }
 
-    let peak = samples
+    let (peak, sum_sq) = samples
         .iter()
-        .fold(0.0_f32, |max, sample| max.max(sample.abs()));
+        .fold((0.0_f32, 0.0_f32), |(peak, sum_sq), &sample| {
+            (peak.max(sample.abs()), sum_sq + sample * sample)
+        });
     if peak <= f32::EPSILON {
         return 1.0;
     }
 
-    let rms =
-        (samples.iter().map(|sample| sample * sample).sum::<f32>() / samples.len() as f32).sqrt();
+    let rms = (sum_sq / samples.len() as f32).sqrt();
     if rms <= f32::EPSILON {
         return 1.0;
     }
@@ -1585,6 +1881,7 @@ fn extract_project_audio(
     recording_durations: &[f64],
     range: Range<f64>,
     final_samples: &mut Vec<f32>,
+    mut audio_stamps: Option<&mut Option<Vec<(PathBuf, FileStamp)>>>,
 ) -> Result<bool, String> {
     let tracks: Vec<Vec<(&cap_project::AudioMeta, f64)>> = match studio {
         StudioRecordingMeta::SingleSegment { segment } => {
@@ -1627,6 +1924,15 @@ fn extract_project_audio(
             if !path.exists() {
                 continue;
             }
+            if let Some(stamps_slot) = audio_stamps.as_deref_mut()
+                && let Some(stamps) = stamps_slot.as_mut()
+                && !stamps.iter().any(|(seen, _)| seen == &path)
+            {
+                match FileStamp::read_regular(&path) {
+                    Some(stamp) => stamps.push((path.clone(), stamp)),
+                    None => *stamps_slot = None,
+                }
+            }
             match decode_transcription_source(&path, offset, start..end) {
                 Ok(source) => {
                     any_audio = true;
@@ -1651,9 +1957,66 @@ fn extract_project_audio(
     Ok(any_audio)
 }
 
+fn resample_48k_to_16k_mono(mixed_samples: &[f32]) -> Result<Vec<f32>, String> {
+    if mixed_samples.is_empty() {
+        return Ok(Vec::new());
+    }
+    const CHUNK_SAMPLES: usize = 1024;
+    let channel_layout = ChannelLayout::MONO;
+    let mut resampler = resampling::Context::get(
+        avformat::Sample::F32(avformat::sample::Type::Packed),
+        channel_layout,
+        DECODE_SAMPLE_RATE,
+        avformat::Sample::I16(avformat::sample::Type::Packed),
+        channel_layout,
+        WHISPER_SAMPLE_RATE,
+    )
+    .map_err(|e| format!("Failed to create resampler: {e}"))?;
+
+    let mut out = Vec::with_capacity(mixed_samples.len() / 3 + 16);
+    let mut input_frame = ffmpeg::frame::Audio::new(
+        avformat::Sample::F32(avformat::sample::Type::Packed),
+        CHUNK_SAMPLES,
+        channel_layout,
+    );
+    input_frame.set_rate(DECODE_SAMPLE_RATE);
+    let mut output_frame = ffmpeg::frame::Audio::new(
+        avformat::Sample::I16(avformat::sample::Type::Packed),
+        CHUNK_SAMPLES,
+        channel_layout,
+    );
+    output_frame.set_rate(WHISPER_SAMPLE_RATE);
+
+    for chunk in mixed_samples.chunks(CHUNK_SAMPLES) {
+        input_frame.set_samples(chunk.len());
+        // SAFETY: `chunk` is a valid slice of native-endian `f32` samples copied into FFmpeg's packed `F32` frame buffer.
+        let bytes = unsafe {
+            std::slice::from_raw_parts(chunk.as_ptr().cast::<u8>(), std::mem::size_of_val(chunk))
+        };
+        input_frame.data_mut(0)[..bytes.len()].copy_from_slice(bytes);
+
+        // `swr_convert_frame` shrinks `nb_samples` to the actual produced count; restore allocated capacity before each chunk.
+        output_frame.set_samples(CHUNK_SAMPLES);
+        if let Err(error) = resampler.run(&input_frame, &mut output_frame) {
+            tracing::error!("Failed to resample chunk: {error}");
+            continue;
+        }
+        let sample_count = output_frame.samples();
+        let pcm = &output_frame.data(0)[..sample_count * 2];
+        out.extend(
+            pcm.chunks_exact(2)
+                .map(|pair| f32::from(i16::from_le_bytes([pair[0], pair[1]])) / 32768.0),
+        );
+    }
+
+    Ok(out)
+}
+
 /// The samples of a 16 kHz mono 16-bit PCM WAV, read past its header and any
 /// extra chunks so the first sample lands at time zero.
+#[cfg(test)]
 fn read_wav_16k_mono(path: &Path) -> Result<Vec<f32>, String> {
+    use std::io::Read as _;
     let mut bytes = Vec::new();
     File::open(path)
         .map_err(|e| format!("Failed to open audio file: {e} at path: {path:?}"))?
@@ -1704,7 +2067,9 @@ fn read_wav_16k_mono(path: &Path) -> Result<Vec<f32>, String> {
 
 /// The WAV encode half of the recording-directory arm
 /// (`captions.rs:372-515`): 48kHz f32 mono in, 16kHz s16le mono WAV out.
+#[cfg(test)]
 fn write_wav_16k_mono(mixed_samples: &[f32], output_path: &Path) -> Result<(), String> {
+    use ffmpeg::codec as avcodec;
     let mut output =
         avformat::output(&output_path).map_err(|e| format!("Failed to create output file: {e}"))?;
 
@@ -1934,15 +2299,15 @@ fn process_with_whisper(
     transcription_hints: &[String],
     options: &VerbatimOptions,
 ) -> Result<Vec<Vec<CaptionWord>>, String> {
-    let audio_data_f32: std::borrow::Cow<'_, [f32]> =
-        if (transcription_gain(samples) - 1.0).abs() > 0.01 {
-            let mut boosted = samples.to_vec();
-            let gain = normalize_audio_for_transcription(&mut boosted);
-            tracing::info!("Applied Whisper input gain: {gain:.2}x");
-            boosted.into()
-        } else {
-            samples.into()
-        };
+    let gain = transcription_gain(samples);
+    let audio_data_f32: std::borrow::Cow<'_, [f32]> = if (gain - 1.0).abs() > 0.01 {
+        let mut boosted = samples.to_vec();
+        apply_transcription_gain(&mut boosted, gain);
+        tracing::info!("Applied Whisper input gain: {gain:.2}x");
+        boosted.into()
+    } else {
+        samples.into()
+    };
     let language =
         if options.whisper_filler_prompt && language == "auto" && !audio_data_f32.is_empty() {
             let detected = detect_whisper_language(&context, &audio_data_f32)?;
@@ -2106,16 +2471,19 @@ fn parakeet_chunk_ranges(samples: &[f32], sample_rate: usize) -> Vec<std::ops::R
 #[cfg(not(all(target_os = "macos", target_arch = "x86_64")))]
 fn cached_parakeet(model_dir: &str) -> Result<Arc<Mutex<ParakeetTDT>>, String> {
     let cached_model = {
-        let guard = PARAKEET_CONTEXT
+        let mut guard = PARAKEET_CONTEXT
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        guard.as_ref().and_then(|cached| {
-            if cached.model_dir == model_dir {
-                Some(Arc::clone(&cached.model))
-            } else {
+        match guard.as_ref() {
+            Some(cached) if cached.model_dir == model_dir => Some(Arc::clone(&cached.model)),
+            Some(_) => {
+                let evicted = guard.take();
+                drop(guard);
+                drop(evicted);
                 None
             }
-        })
+            None => None,
+        }
     };
 
     if let Some(model) = cached_model {
@@ -2295,17 +2663,23 @@ fn recover_empty_first_pass(
     model_dir: &str,
     options: &VerbatimOptions,
 ) -> Result<Vec<Vec<CaptionWord>>, String> {
+    let stop = AtomicBool::new(false);
+    let mut words = Vec::new();
+    let spans = unheard_speech_spans(samples, &words, &stop);
+    if spans.is_empty() {
+        return Ok(vec![words]);
+    }
     let model = cached_parakeet(model_dir)?;
     let mut parakeet = model
         .lock()
         .map_err(|e| format!("Failed to lock Parakeet model: {e}"))?;
-    let mut words = Vec::new();
-    recover_unheard_speech(
+    recover_unheard_spans(
         samples,
         &mut words,
         &mut parakeet,
+        &spans,
         options.parakeet_subword_words,
-        &AtomicBool::new(false),
+        &stop,
     );
     Ok(vec![words])
 }
@@ -2319,23 +2693,25 @@ fn recover_empty_first_pass(
     Ok(Vec::new())
 }
 
-/// The int8 Parakeet model can stop emitting after a pause and lose the rest
-/// of a chunk. Sound no word covers is decoded again on its own, in bounded
-/// chunks; a failed span keeps the words already heard.
 #[cfg(not(all(target_os = "macos", target_arch = "x86_64")))]
-fn recover_unheard_speech(
+struct UnheardSpan {
+    span: (f64, f64),
+    range: Range<usize>,
+    voiced: f64,
+}
+
+#[cfg(not(all(target_os = "macos", target_arch = "x86_64")))]
+fn unheard_speech_spans(
     samples: &[f32],
-    words: &mut Vec<CaptionWord>,
-    parakeet: &mut ParakeetTDT,
-    subwords: bool,
+    words: &[CaptionWord],
     stop: &AtomicBool,
-) {
+) -> Vec<UnheardSpan> {
     let rate = WHISPER_SAMPLE_RATE as usize;
-    let before = words.len();
     let loudness = verbatim::Loudness::new(samples, WHISPER_SAMPLE_RATE);
+    let mut spans = Vec::new();
     for span in verbatim::uncovered_speech(words, &loudness) {
         if stop.load(Ordering::Relaxed) {
-            return;
+            return Vec::new();
         }
         let first = ((span.0 * rate as f64) as usize).min(samples.len());
         let last = ((span.1 * rate as f64) as usize).min(samples.len());
@@ -2345,25 +2721,78 @@ fn recover_unheard_speech(
         let Some(voiced) = verbatim::span_voicing(samples, WHISPER_SAMPLE_RATE, span) else {
             continue;
         };
+        spans.push(UnheardSpan {
+            span,
+            range: first..last,
+            voiced,
+        });
+    }
+    spans
+}
+
+#[cfg(not(all(target_os = "macos", target_arch = "x86_64")))]
+fn recover_unheard_spans_with(
+    samples: &[f32],
+    words: &mut Vec<CaptionWord>,
+    spans: &[UnheardSpan],
+    stop: &AtomicBool,
+    mut decode_chunk: impl FnMut(Range<usize>) -> Result<Vec<CaptionWord>, String>,
+) {
+    let rate = WHISPER_SAMPLE_RATE as usize;
+    let before = words.len();
+    for unheard in spans {
+        if stop.load(Ordering::Relaxed) {
+            return;
+        }
         let mut found = Vec::new();
-        for part in parakeet_chunk_ranges(&samples[first..last], rate) {
-            match decode_parakeet(
-                parakeet,
-                samples,
-                first + part.start..first + part.end,
-                rate / 2,
-                subwords,
-            ) {
+        for part in parakeet_chunk_ranges(&samples[unheard.range.clone()], rate) {
+            if stop.load(Ordering::Relaxed) {
+                return;
+            }
+            match decode_chunk(unheard.range.start + part.start..unheard.range.start + part.end) {
                 Ok(part_words) => found.extend(part_words),
                 Err(error) => tracing::warn!("Re-decoding unheard speech failed: {error}"),
             }
         }
-        verbatim::insert_recovered(words, found, span, voiced);
+        verbatim::insert_recovered(words, found, unheard.span, unheard.voiced);
     }
     tracing::info!(
         "Recovered {} words from unheard speech",
         words.len().saturating_sub(before)
     );
+}
+
+#[cfg(not(all(target_os = "macos", target_arch = "x86_64")))]
+fn recover_unheard_spans(
+    samples: &[f32],
+    words: &mut Vec<CaptionWord>,
+    parakeet: &mut ParakeetTDT,
+    spans: &[UnheardSpan],
+    subwords: bool,
+    stop: &AtomicBool,
+) {
+    let rate = WHISPER_SAMPLE_RATE as usize;
+    recover_unheard_spans_with(samples, words, spans, stop, |range| {
+        decode_parakeet(parakeet, samples, range, rate / 2, subwords)
+    });
+}
+
+/// The int8 Parakeet model can stop emitting after a pause and lose the rest
+/// of a chunk. Sound no word covers is decoded again on its own, in bounded
+/// chunks; a failed span keeps the words already heard.
+#[cfg(all(test, not(all(target_os = "macos", target_arch = "x86_64"))))]
+fn recover_unheard_speech(
+    samples: &[f32],
+    words: &mut Vec<CaptionWord>,
+    parakeet: &mut ParakeetTDT,
+    subwords: bool,
+    stop: &AtomicBool,
+) {
+    let spans = unheard_speech_spans(samples, words, stop);
+    if spans.is_empty() {
+        return;
+    }
+    recover_unheard_spans(samples, words, parakeet, &spans, subwords, stop);
 }
 
 #[cfg(test)]
@@ -2508,6 +2937,7 @@ fn process_with_parakeet(
 // Transcribe entry point
 // ---------------------------------------------------------------------------
 
+#[cfg(test)]
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 struct TranscriptionAudioOffset {
@@ -2627,23 +3057,41 @@ fn transcribe_project_first_pass(
     timeline: Option<&TimelineConfiguration>,
     recording_durations: &[f64],
 ) -> Result<Vec<CaptionSegment>, String> {
-    transcribe_project_with(project_path, timeline, recording_durations, |audio_path| {
-        let samples = read_wav_16k_mono(audio_path)?;
-        let options = VerbatimOptions::default().first_pass();
-        let groups =
-            decode_first_pass(model, model_file, language, &samples, &options, None, None)?;
-        let groups = finish_words_tuned(
-            groups,
-            &samples,
-            &options,
-            None,
-            &TUNING,
-            &AtomicBool::new(false),
-        );
-        let mut groups = groups;
-        spell_caption_groups(&caption_corrector(), &mut groups);
-        Ok(caption_segments_from_groups(groups, language))
-    })
+    let ranges = cap_project::transcription_source_ranges(timeline, recording_durations);
+    let audio = extract_transcription_samples(
+        project_path,
+        &ranges,
+        recording_durations,
+        &AtomicBool::new(false),
+    )?;
+    let options = VerbatimOptions::default().first_pass();
+    let groups = decode_first_pass(
+        model,
+        model_file,
+        language,
+        &audio.samples,
+        &options,
+        None,
+        None,
+    )?;
+    let mut groups = finish_words_tuned(
+        groups,
+        &audio.samples,
+        &options,
+        None,
+        &TUNING,
+        &AtomicBool::new(false),
+    );
+    spell_caption_groups(&caption_corrector(), &mut groups);
+    let segments = restore_source_timestamps(
+        caption_segments_from_groups(groups, language),
+        &audio.offsets,
+    );
+    if segments.is_empty() {
+        return Err(NO_SPEECH.to_string());
+    }
+    store_recent_transcription_audio(project_path, &ranges, recording_durations, audio);
+    Ok(segments)
 }
 
 /// The words the user added to the dictionary. Cap's own entries are for
@@ -2863,6 +3311,7 @@ fn preload_parakeet(_model_dir: &str) -> Result<(), String> {
 pub(crate) fn release_live_models() {
     {
         let _guard = lock_transcription_worker_slot();
+        clear_recent_transcription_audio();
         release_whisper_context_after_transcription();
         release_parakeet_now();
         nano::release();
@@ -2912,6 +3361,7 @@ pub(crate) fn release_live_models_if_idle() -> bool {
     release_whisper_context_after_transcription();
     release_parakeet_now();
     nano::release();
+    clear_recent_transcription_audio();
     drop(guard);
     return_freed_memory();
     true
@@ -2946,15 +3396,164 @@ pub struct Transcript {
     pub refinement: RefinementRequest,
 }
 
-/// Extracts `ranges` of the project's audio, as one 16 kHz mono WAV, and runs
-/// `engine` on it with where each range landed.
-fn with_transcription_audio<T>(
+struct PreparedTranscriptionAudio {
+    samples: Vec<f32>,
+    offsets: Vec<TranscriptionAudioOffset>,
+    audio_stamps: Option<Vec<(PathBuf, FileStamp)>>,
+}
+
+struct NormalizedProjectAudio {
+    samples_48k: Vec<f32>,
+    offsets: Vec<TranscriptionAudioOffset>,
+    audio_stamps: Option<Vec<(PathBuf, FileStamp)>>,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct RecentAudioKey {
+    project_path: PathBuf,
+    ranges: Vec<(u64, u64)>,
+    recording_durations: Vec<u64>,
+}
+
+impl RecentAudioKey {
+    fn new(project_path: &Path, ranges: &[Range<f64>], recording_durations: &[f64]) -> Self {
+        let bits = |value: f64| {
+            if value == 0.0 {
+                0.0_f64.to_bits()
+            } else {
+                value.to_bits()
+            }
+        };
+        Self {
+            project_path: project_path.to_path_buf(),
+            ranges: ranges
+                .iter()
+                .map(|range| (bits(range.start), bits(range.end)))
+                .collect(),
+            recording_durations: recording_durations.iter().copied().map(bits).collect(),
+        }
+    }
+}
+
+struct RecentTranscriptionAudio {
+    key: RecentAudioKey,
+    audio: PreparedTranscriptionAudio,
+}
+
+const RECENT_AUDIO_IDLE_RELEASE: Duration = Duration::from_secs(30);
+const RECENT_AUDIO_MAX_SAMPLES: usize = 4 * 3600 * WHISPER_SAMPLE_RATE as usize;
+
+static RECENT_TRANSCRIPTION_AUDIO: LazyLock<Mutex<Option<RecentTranscriptionAudio>>> =
+    LazyLock::new(|| Mutex::new(None));
+static RECENT_AUDIO_GENERATION: AtomicU64 = AtomicU64::new(0);
+
+fn clear_recent_transcription_audio() {
+    RECENT_AUDIO_GENERATION.fetch_add(1, Ordering::AcqRel);
+    let evicted = RECENT_TRANSCRIPTION_AUDIO
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .take();
+    drop(evicted);
+}
+
+fn clear_recent_transcription_audio_for(project_path: &Path) {
+    let evicted = {
+        let mut guard = RECENT_TRANSCRIPTION_AUDIO
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if guard
+            .as_ref()
+            .is_some_and(|cached| cached.key.project_path == project_path)
+        {
+            RECENT_AUDIO_GENERATION.fetch_add(1, Ordering::AcqRel);
+            guard.take()
+        } else {
+            None
+        }
+    };
+    drop(evicted);
+}
+
+fn schedule_recent_audio_release(
+    delay: Duration,
+) -> std::io::Result<std::thread::JoinHandle<bool>> {
+    let generation = RECENT_AUDIO_GENERATION.fetch_add(1, Ordering::AcqRel) + 1;
+    std::thread::Builder::new()
+        .name("transcription-audio-release".into())
+        .spawn(move || {
+            std::thread::sleep(delay);
+            let evicted = {
+                let mut guard = RECENT_TRANSCRIPTION_AUDIO
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner);
+                if RECENT_AUDIO_GENERATION.load(Ordering::Acquire) != generation {
+                    return false;
+                }
+                guard.take()
+            };
+            let was_cached = evicted.is_some();
+            drop(evicted);
+            if was_cached {
+                return_freed_memory();
+            }
+            was_cached
+        })
+}
+
+fn store_recent_transcription_audio(
+    project_path: &Path,
+    ranges: &[Range<f64>],
+    recording_durations: &[f64],
+    audio: PreparedTranscriptionAudio,
+) {
+    if audio.samples.len() > RECENT_AUDIO_MAX_SAMPLES || audio.audio_stamps.is_none() {
+        clear_recent_transcription_audio_for(project_path);
+        return;
+    }
+    let key = RecentAudioKey::new(project_path, ranges, recording_durations);
+    let replaced = {
+        let mut guard = RECENT_TRANSCRIPTION_AUDIO
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        guard.replace(RecentTranscriptionAudio { key, audio })
+    };
+    drop(replaced);
+    if let Err(error) = schedule_recent_audio_release(RECENT_AUDIO_IDLE_RELEASE) {
+        tracing::warn!("Failed to schedule transcription audio release: {error}");
+    }
+}
+
+fn take_recent_transcription_audio(
+    project_path: &Path,
+    ranges: &[Range<f64>],
+    recording_durations: &[f64],
+) -> Option<PreparedTranscriptionAudio> {
+    let key = RecentAudioKey::new(project_path, ranges, recording_durations);
+    let candidate = {
+        let mut guard = RECENT_TRANSCRIPTION_AUDIO
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if guard.as_ref().is_some_and(|cached| cached.key == key) {
+            RECENT_AUDIO_GENERATION.fetch_add(1, Ordering::AcqRel);
+            guard.take()
+        } else {
+            None
+        }
+    }?;
+    let stamps = candidate.audio.audio_stamps.as_ref()?;
+    let unchanged = stamps
+        .iter()
+        .all(|(path, expected)| FileStamp::read_regular(path) == Some(*expected));
+    unchanged.then_some(candidate.audio)
+}
+
+fn extract_normalized_48k_audio(
     project_path: &Path,
     ranges: &[Range<f64>],
     recording_durations: &[f64],
     stop: &AtomicBool,
-    engine: impl FnOnce(&Path, &[TranscriptionAudioOffset]) -> Result<T, String>,
-) -> Result<T, String> {
+    collect_stamps: bool,
+) -> Result<NormalizedProjectAudio, String> {
     ffmpeg::init().map_err(|e| format!("Failed to initialise ffmpeg: {e}"))?;
     let meta = RecordingMeta::load_for_project(project_path)
         .map_err(|e| format!("Failed to read recording metadata: {e}"))?;
@@ -2962,6 +3561,86 @@ fn with_transcription_audio<T>(
         return Err("Only studio recordings can be transcribed".to_string());
     };
     studio.ensure_ordinary_media_access(&meta.project_path)?;
+    let mut samples = Vec::new();
+    let mut offsets = Vec::new();
+    let mut audio_stamps = collect_stamps.then(Vec::new);
+    for range in ranges.iter().cloned() {
+        if stop.load(Ordering::Relaxed) {
+            return Err("Audio extraction stopped".to_string());
+        }
+        let start = samples.len();
+        if !extract_project_audio(
+            &meta,
+            studio,
+            recording_durations,
+            range.clone(),
+            &mut samples,
+            collect_stamps.then_some(&mut audio_stamps),
+        )? {
+            continue;
+        }
+        offsets.push(TranscriptionAudioOffset {
+            concatenated_start: start as f64 / f64::from(DECODE_SAMPLE_RATE),
+            source_start: range.start,
+            length: (samples.len() - start) as f64 / f64::from(DECODE_SAMPLE_RATE),
+        });
+    }
+    if offsets.is_empty() {
+        return Err("No audio sources found in the selected timeline".to_string());
+    }
+    let gain = normalize_audio_for_transcription(&mut samples);
+    if (gain - 1.0).abs() > 0.01 {
+        tracing::info!("Applied transcription audio gain: {gain:.2}x");
+    }
+    Ok(NormalizedProjectAudio {
+        samples_48k: samples,
+        offsets,
+        audio_stamps,
+    })
+}
+
+fn extract_transcription_samples(
+    project_path: &Path,
+    ranges: &[Range<f64>],
+    recording_durations: &[f64],
+    stop: &AtomicBool,
+) -> Result<PreparedTranscriptionAudio, String> {
+    let extracted =
+        extract_normalized_48k_audio(project_path, ranges, recording_durations, stop, true)?;
+    let samples = resample_48k_to_16k_mono(&extracted.samples_48k)?;
+    Ok(PreparedTranscriptionAudio {
+        samples,
+        offsets: extracted.offsets,
+        audio_stamps: extracted.audio_stamps,
+    })
+}
+
+fn take_or_extract_transcription_samples(
+    project_path: &Path,
+    ranges: &[Range<f64>],
+    recording_durations: &[f64],
+    stop: &AtomicBool,
+) -> Result<PreparedTranscriptionAudio, String> {
+    if let Some(audio) = take_recent_transcription_audio(project_path, ranges, recording_durations)
+    {
+        tracing::debug!("Reusing in-memory 16 kHz transcription audio for refinement");
+        return Ok(audio);
+    }
+    extract_transcription_samples(project_path, ranges, recording_durations, stop)
+}
+
+/// Extracts `ranges` of the project's audio, as one 16 kHz mono WAV, and runs
+/// `engine` on it with where each range landed.
+#[cfg(test)]
+fn with_transcription_audio<T>(
+    project_path: &Path,
+    ranges: &[Range<f64>],
+    recording_durations: &[f64],
+    stop: &AtomicBool,
+    engine: impl FnOnce(&Path, &[TranscriptionAudioOffset]) -> Result<T, String>,
+) -> Result<T, String> {
+    let extracted =
+        extract_normalized_48k_audio(project_path, ranges, recording_durations, stop, false)?;
     let temp_dir = std::env::temp_dir().join(format!(
         "cap-gpui-transcription-{}-{}",
         std::process::id(),
@@ -2972,38 +3651,9 @@ fn with_transcription_audio<T>(
     let audio_path = temp_dir.join("audio.wav");
 
     let result = (|| {
-        let mut samples = Vec::new();
-        let mut offsets = Vec::new();
-        for range in ranges.iter().cloned() {
-            if stop.load(Ordering::Relaxed) {
-                return Err("Audio extraction stopped".to_string());
-            }
-            let start = samples.len();
-            if !extract_project_audio(
-                &meta,
-                studio,
-                recording_durations,
-                range.clone(),
-                &mut samples,
-            )? {
-                continue;
-            }
-            offsets.push(TranscriptionAudioOffset {
-                concatenated_start: start as f64 / f64::from(DECODE_SAMPLE_RATE),
-                source_start: range.start,
-                length: (samples.len() - start) as f64 / f64::from(DECODE_SAMPLE_RATE),
-            });
-        }
-        if offsets.is_empty() {
-            return Err("No audio sources found in the selected timeline".to_string());
-        }
-        let gain = normalize_audio_for_transcription(&mut samples);
-        if (gain - 1.0).abs() > 0.01 {
-            tracing::info!("Applied transcription audio gain: {gain:.2}x");
-        }
-        write_wav_16k_mono(&samples, &audio_path)?;
-        drop(samples);
-        engine(&audio_path, &offsets)
+        write_wav_16k_mono(&extracted.samples_48k, &audio_path)?;
+        drop(extracted.samples_48k);
+        engine(&audio_path, &extracted.offsets)
     })();
 
     let _ = std::fs::remove_dir_all(&temp_dir);
@@ -3014,6 +3664,7 @@ pub const NO_SPEECH: &str = "No speech detected in the audio";
 
 /// [`with_transcription_audio`] over the timeline's ranges, with `engine`'s
 /// segments moved back to source time.
+#[cfg(test)]
 fn transcribe_project_with(
     project_path: &Path,
     timeline: Option<&TimelineConfiguration>,
@@ -6112,5 +6763,260 @@ mod tests {
             "Caption model not found. Please download it first"
         );
         assert_eq!(caption_generation_error_message("boom"), "boom");
+    }
+
+    #[test]
+    fn hardware_sha256_matches_sha2_across_sizes_and_corruption() {
+        use sha2::Digest as _;
+
+        let dir = tempfile::tempdir().unwrap();
+        let ref_hex = |data: &[u8]| -> String {
+            let digest: [u8; 32] = sha2::Sha256::digest(data).into();
+            sha256::to_hex(&digest)
+        };
+
+        let sizes = [
+            0usize,
+            1,
+            63,
+            64,
+            65,
+            4095,
+            4096,
+            65_537,
+            sha256::FILE_BUFFER_BYTES - 1,
+            sha256::FILE_BUFFER_BYTES,
+            sha256::FILE_BUFFER_BYTES + 1,
+            2 * sha256::FILE_BUFFER_BYTES + 1_048_581,
+        ];
+        for size in sizes {
+            let mut data = vec![0u8; size];
+            let mut state = (size as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ 0xA5A5_5A5A;
+            for chunk in data.chunks_mut(8) {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                let bytes = state.to_le_bytes();
+                chunk.copy_from_slice(&bytes[..chunk.len()]);
+            }
+            let expected = ref_hex(&data);
+            let path = dir.path().join(format!("sample-{size}.bin"));
+            std::fs::write(&path, &data).unwrap();
+
+            assert_eq!(
+                sha256::file_hex(&path).unwrap(),
+                expected,
+                "file_hex mismatch for {size} bytes"
+            );
+
+            let mut streaming = sha256::Hasher::new();
+            let mut offset = 0usize;
+            for step in [7usize, 64, 4093, 65_536, 1_000_003] {
+                if offset >= data.len() {
+                    break;
+                }
+                let end = (offset + step).min(data.len());
+                streaming.update(&data[offset..end]);
+                offset = end;
+            }
+            if offset < data.len() {
+                streaming.update(&data[offset..]);
+            }
+            assert_eq!(
+                streaming.finalize_hex(),
+                expected,
+                "streaming mismatch for {size} bytes"
+            );
+
+            if !data.is_empty() {
+                let mut corrupted = data;
+                let mid = corrupted.len() / 2;
+                corrupted[mid] ^= 0x01;
+                std::fs::write(&path, &corrupted).unwrap();
+                assert_ne!(
+                    sha256::file_hex(&path).unwrap(),
+                    expected,
+                    "corrupted {size}-byte file must not match original digest"
+                );
+            }
+        }
+
+        let stop = AtomicBool::new(true);
+        let mut cursor = std::io::Cursor::new(vec![42u8; 64 * 1024]);
+        let mut hasher = sha256::Hasher::new();
+        let err = hasher
+            .update_reader_cancellable(&mut cursor, 4096, Some(&stop))
+            .unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::Interrupted);
+    }
+
+    #[test]
+    fn in_memory_resample_matches_wav_disk_round_trip_bit_for_bit() {
+        ffmpeg::init().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+
+        for count in [0usize, 1, 511, 1024, 1025, 48_000, 48_000 * 3 + 777] {
+            let input: Vec<f32> = (0..count)
+                .map(|i| {
+                    let t = i as f32 / DECODE_SAMPLE_RATE as f32;
+                    0.45 * (t * 440.0 * std::f32::consts::TAU).sin()
+                        + 0.25 * (t * 1137.0 * std::f32::consts::TAU).cos()
+                })
+                .collect();
+
+            let in_memory = resample_48k_to_16k_mono(&input).unwrap();
+            let wav_path = dir.path().join(format!("roundtrip-{count}.wav"));
+            write_wav_16k_mono(&input, &wav_path).unwrap();
+            let from_disk = read_wav_16k_mono(&wav_path).unwrap();
+
+            assert_eq!(
+                in_memory.len(),
+                from_disk.len(),
+                "sample count mismatch for {count} input samples"
+            );
+            for (idx, (a, b)) in in_memory.iter().zip(&from_disk).enumerate() {
+                assert_eq!(
+                    a.to_bits(),
+                    b.to_bits(),
+                    "bit mismatch at sample {idx} for {count} input samples: {a} vs {b}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn recent_transcription_audio_handoff_reuses_consumes_and_invalidates_on_change() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path().join("demo.cap");
+        std::fs::create_dir_all(&project).unwrap();
+        let audio_file = project.join("audio.ogg");
+        std::fs::write(&audio_file, b"original-audio-bytes").unwrap();
+        let stamp = FileStamp::read_regular(&audio_file).unwrap();
+        let ranges = [0.0..5.0];
+        let durations = [5.0];
+
+        clear_recent_transcription_audio();
+        store_recent_transcription_audio(
+            &project,
+            &ranges,
+            &durations,
+            PreparedTranscriptionAudio {
+                samples: vec![0.25, -0.5, 0.75],
+                offsets: vec![TranscriptionAudioOffset {
+                    concatenated_start: 0.0,
+                    source_start: 0.0,
+                    length: 5.0,
+                }],
+                audio_stamps: Some(vec![(audio_file.clone(), stamp)]),
+            },
+        );
+        let taken = take_recent_transcription_audio(&project, &ranges, &durations)
+            .expect("matching recent audio should hit");
+        assert_eq!(taken.samples, vec![0.25, -0.5, 0.75]);
+        assert!(
+            take_recent_transcription_audio(&project, &ranges, &durations).is_none(),
+            "recent audio handoff is one-shot"
+        );
+
+        store_recent_transcription_audio(
+            &project,
+            &ranges,
+            &durations,
+            PreparedTranscriptionAudio {
+                samples: vec![0.1],
+                offsets: vec![],
+                audio_stamps: Some(vec![(audio_file.clone(), stamp)]),
+            },
+        );
+        std::fs::write(&audio_file, b"modified-audio-bytes-now").unwrap();
+        assert!(
+            take_recent_transcription_audio(&project, &ranges, &durations).is_none(),
+            "modified audio file must invalidate recent handoff"
+        );
+
+        let updated_stamp = FileStamp::read_regular(&audio_file).unwrap();
+        store_recent_transcription_audio(
+            &project,
+            &ranges,
+            &durations,
+            PreparedTranscriptionAudio {
+                samples: vec![0.2],
+                offsets: vec![],
+                audio_stamps: Some(vec![(audio_file, updated_stamp)]),
+            },
+        );
+        clear_recent_transcription_audio_for(&project);
+        assert!(take_recent_transcription_audio(&project, &ranges, &durations).is_none());
+
+        let updated_stamp = FileStamp::read_regular(&project.join("audio.ogg")).unwrap();
+        {
+            let mut guard = RECENT_TRANSCRIPTION_AUDIO
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            *guard = Some(RecentTranscriptionAudio {
+                key: RecentAudioKey::new(&project, &ranges, &durations),
+                audio: PreparedTranscriptionAudio {
+                    samples: vec![0.3],
+                    offsets: vec![],
+                    audio_stamps: Some(vec![(project.join("audio.ogg"), updated_stamp)]),
+                },
+            });
+        }
+        let handle = schedule_recent_audio_release(Duration::from_millis(10)).expect("spawns");
+        assert!(handle.join().expect("joins"));
+        assert!(take_recent_transcription_audio(&project, &ranges, &durations).is_none());
+    }
+
+    #[test]
+    fn extract_transcription_samples_matches_disk_wav_on_studio_fixture() {
+        use cap_verify::{
+            audio_code::AudioSource,
+            fixture::{self, AudioTrackSpec, FixtureSpec, SegmentSpec, Timing, VideoTrackSpec},
+        };
+
+        let spec = FixtureSpec {
+            name: "captions-pcm-parity".into(),
+            segments: vec![SegmentSpec {
+                display: VideoTrackSpec::new(320, 180, 30, Timing::Constant { duration: 2.0 }),
+                camera: None,
+                mic: Some(AudioTrackSpec {
+                    source: AudioSource::Mic,
+                    sample_rate: 48_000,
+                    channels: 1,
+                    duration: 2.0,
+                    start_time: 0.0,
+                }),
+                system_audio: Some(AudioTrackSpec {
+                    source: AudioSource::System,
+                    sample_rate: 48_000,
+                    channels: 2,
+                    duration: 2.0,
+                    start_time: 0.0,
+                }),
+            }],
+        };
+        let project = fixture::ensure_fixture(&spec, fixture::write_fixture).expect("fixture");
+        let ranges = [0.25..1.75];
+        let durations = [2.0];
+        let stop = AtomicBool::new(false);
+
+        let disk_samples =
+            with_transcription_audio(&project, &ranges, &durations, &stop, |p, _| {
+                read_wav_16k_mono(p)
+            })
+            .unwrap();
+        let mem_audio =
+            extract_transcription_samples(&project, &ranges, &durations, &stop).unwrap();
+
+        assert_eq!(mem_audio.samples.len(), disk_samples.len());
+        for (idx, (a, b)) in mem_audio.samples.iter().zip(&disk_samples).enumerate() {
+            assert_eq!(a.to_bits(), b.to_bits(), "bit mismatch at sample {idx}");
+        }
+        assert!(
+            mem_audio
+                .audio_stamps
+                .as_ref()
+                .is_some_and(|stamps| !stamps.is_empty())
+        );
     }
 }
