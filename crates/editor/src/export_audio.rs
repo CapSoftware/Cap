@@ -2667,6 +2667,46 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "timing probe"]
+    fn benchmark_export_audio_history() {
+        use std::{hint::black_box, time::Instant};
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("source.wav");
+        let frames = 48_000 * 30;
+        write_wav(&path, frames, 2);
+        let cancellation = Arc::new(AtomicBool::new(false));
+        for (case, history) in [
+            ("plain", 0),
+            ("studio", STUDIO_SOUND_HISTORY_SAMPLES),
+            (
+                "combined",
+                STUDIO_SOUND_HISTORY_SAMPLES + VOICE_TONE_LOOKBEHIND_SAMPLES,
+            ),
+        ] {
+            for chunk in [800, 1600] {
+                for run in 0..11 {
+                    let mut track =
+                        ExportAudioTrack::open(&path, 0, true, 0.0, &cancellation, &cancellation)
+                            .unwrap();
+                    let start = Instant::now();
+                    let mut hash = 0_u32;
+                    for first in (0..frames).step_by(chunk) {
+                        track
+                            .prepare(first as i128, (first + chunk) as i128, history)
+                            .unwrap();
+                        let view = black_box(track.view());
+                        hash = hash.rotate_left(3) ^ view.sample(first * 2).unwrap().to_bits();
+                    }
+                    let ms = start.elapsed().as_secs_f64() * 1000.0;
+                    if run >= 2 {
+                        println!("audio_{case},{chunk},{ms:.6},{hash}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn source_history_reuses_decoded_samples_and_stays_bounded() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("source.wav");
