@@ -13,9 +13,10 @@ pub fn normalize_word(text: &str) -> String {
 pub fn is_hesitation_filler(text: &str) -> bool {
     let word = trim_word(text);
     if word.is_ascii() {
-        HESITATION_FILLERS
-            .iter()
-            .any(|filler| filler.eq_ignore_ascii_case(word))
+        matches!(word.len(), 2 | 3)
+            && HESITATION_FILLERS
+                .iter()
+                .any(|filler| filler.eq_ignore_ascii_case(word))
     } else {
         HESITATION_FILLERS.contains(&word.to_lowercase().as_str())
     }
