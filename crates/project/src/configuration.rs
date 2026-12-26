@@ -3045,18 +3045,32 @@ impl TimelineConfiguration {
     /// hidden run. The ramp is skipped at the timeline's own start and end so
     /// the cursor never blinks in for a hidden first or last clip.
     pub fn cursor_visibility_at(&self, output_time: f64) -> f64 {
-        self.cursor_visibility().map_or(1.0, |visibility| {
+        self.cursor_windows().map_or(1.0, |visibility| {
             visibility.at(output_time, &self.hold_windows())
         })
     }
 
     pub(crate) fn cursor_visibility(&self) -> Option<CursorVisibility> {
+        let mut visibility = self.cursor_windows()?;
+        visibility.ordered = visibility.windows.len() >= 16
+            && visibility
+                .windows
+                .windows(2)
+                .all(|pair| pair[0].0 <= pair[1].0 && pair[0].1 <= pair[1].1);
+        Some(visibility)
+    }
+
+    fn cursor_windows(&self) -> Option<CursorVisibility> {
         self.segments
             .iter()
             .any(TimelineSegment::hides_cursor)
             .then(|| {
                 let (windows, total) = self.hidden_cursor_windows();
-                CursorVisibility { windows, total }
+                CursorVisibility {
+                    windows,
+                    total,
+                    ordered: false,
+                }
             })
     }
 }
@@ -3064,33 +3078,39 @@ impl TimelineConfiguration {
 pub(crate) struct CursorVisibility {
     windows: Vec<(f64, f64)>,
     total: f64,
+    ordered: bool,
 }
 
 impl CursorVisibility {
     pub(crate) fn at(&self, output_time: f64, holds: &[(f64, f64)]) -> f64 {
         let time = output_time - held_time_before(holds, output_time);
-        for &(start, end) in &self.windows {
-            if time < start || time >= end {
-                continue;
-            }
-            let from_start = if start <= 1e-9 {
-                f64::INFINITY
-            } else {
-                time - start
-            };
-            let from_end = if end >= self.total - 1e-9 {
-                f64::INFINITY
-            } else {
-                end - time
-            };
-            let edge = from_start.min(from_end);
-            if edge >= CLIP_CURSOR_FADE_SECS {
-                return 0.0;
-            }
-            let t = (edge / CLIP_CURSOR_FADE_SECS).clamp(0.0, 1.0);
-            return 1.0 - t * t * (3.0 - 2.0 * t);
+        let window = if self.ordered && !time.is_nan() {
+            let index = self.windows.partition_point(|&(_, end)| time >= end);
+            self.windows.get(index).filter(|&&(start, _)| time >= start)
+        } else {
+            self.windows
+                .iter()
+                .find(|&&(start, end)| !(time < start || time >= end))
+        };
+        let Some(&(start, end)) = window else {
+            return 1.0;
+        };
+        let from_start = if start <= 1e-9 {
+            f64::INFINITY
+        } else {
+            time - start
+        };
+        let from_end = if end >= self.total - 1e-9 {
+            f64::INFINITY
+        } else {
+            end - time
+        };
+        let edge = from_start.min(from_end);
+        if edge >= CLIP_CURSOR_FADE_SECS {
+            return 0.0;
         }
-        1.0
+        let t = (edge / CLIP_CURSOR_FADE_SECS).clamp(0.0, 1.0);
+        1.0 - t * t * (3.0 - 2.0 * t)
     }
 }
 
@@ -6463,6 +6483,69 @@ mod tests {
         let legacy: TimelineSegment =
             serde_json::from_str(r#"{"timescale":1.0,"start":0.0,"end":1.0}"#).unwrap();
         assert!(!legacy.hides_cursor());
+    }
+
+    #[test]
+    fn hidden_run_lookup_matches_every_fade_edge_and_hold() {
+        let mut timeline = cursor_timeline(
+            (0..150)
+                .map(|index| clip(0., 1.25, index % 3 != 1))
+                .collect(),
+        );
+        timeline.text_segments = vec![fullscreen_text(30., 31.), fullscreen_text(55., 58.)];
+        let holds = timeline.hold_windows();
+        let visibility = timeline.cursor_visibility().unwrap();
+        let frame = timeline.cursor_windows().unwrap();
+        assert!(!frame.ordered);
+        assert!(visibility.ordered);
+        for tick in -1..=20000 {
+            let time = f64::from(tick) / 100.;
+            assert_eq!(
+                visibility.at(time, &holds),
+                frame.at(time, &holds),
+                "{time}"
+            );
+        }
+        timeline.segments[90].end = -30.;
+        assert!(!timeline.cursor_visibility().unwrap().ordered);
+    }
+
+    #[test]
+    #[ignore = "release benchmark"]
+    fn bench_hidden_clip_clicks() {
+        use crate::input_sounds::{InputSoundTake, input_sound_events};
+        let mut project = ProjectConfiguration {
+            timeline: Some(cursor_timeline(
+                (0..4000)
+                    .map(|i| clip(f64::from(i), f64::from(i + 1), i % 2 == 0))
+                    .collect(),
+            )),
+            ..Default::default()
+        };
+        project.cursor.click_sounds = true;
+        let clicks: Vec<_> = (0..16000)
+            .map(|i| crate::CursorClickEvent {
+                time_ms: 125. + f64::from(i) * 250.,
+                down: i % 2 == 0,
+                active_modifiers: vec![],
+                cursor_num: 0,
+                cursor_id: "0".into(),
+            })
+            .collect();
+        let takes = [InputSoundTake {
+            keyboard: &crate::KeyboardEvents::default(),
+            keyboard_offset_secs: 0.,
+            clicks: &clicks,
+        }];
+        let mut runs = [std::time::Duration::ZERO; 7];
+        for run in &mut runs {
+            let start = std::time::Instant::now();
+            let events = input_sound_events(std::hint::black_box(&project), &takes);
+            *run = start.elapsed();
+            assert!(events.len() >= 8000 && events.len() < clicks.len());
+        }
+        runs.sort_unstable();
+        eprintln!("hidden cursor clicks median {:?}", runs[3]);
     }
 
     #[test]
