@@ -1163,7 +1163,7 @@ impl MacOSFragmentedM4SCameraMuxer {
             preset: self.preset,
             bpp: self.bpp,
             output_size: self.output_size,
-            prefer_videotoolbox_hw_input: false,
+            prefer_videotoolbox_hw_input: true,
             ..Default::default()
         };
 
@@ -1179,6 +1179,7 @@ impl MacOSFragmentedM4SCameraMuxer {
         if let Some(tx) = &self.segment_tx {
             encoder.set_segment_callback(tx.clone());
         }
+        let hw_input = encoder.is_videotoolbox_hw_input();
         let encoder = Arc::new(Mutex::new(encoder));
         let encoder_clone = encoder.clone();
         let video_config = self.video_config;
@@ -1195,8 +1196,9 @@ impl MacOSFragmentedM4SCameraMuxer {
                     _ => ffmpeg::format::Pixel::NV12,
                 };
 
-                let mut frame_pool =
-                    FramePool::new(pixel_format, video_config.width, video_config.height);
+                let mut frame_pool = (!hw_input)
+                    .then(|| FramePool::new(pixel_format, video_config.width, video_config.height));
+                let mut hw_scaler: Option<crate::sources::FrameScaler> = None;
 
                 if ready_tx.send(Ok(())).is_err() {
                     return Err(anyhow!(
@@ -1225,8 +1227,15 @@ impl MacOSFragmentedM4SCameraMuxer {
                     }
 
                     let convert_start = std::time::Instant::now();
-                    let frame = frame_pool.get_frame();
-                    let fill_result = fill_frame_from_sample_buf(&sample_buf, frame);
+                    let prepared = match frame_pool.as_mut() {
+                        Some(frame_pool) => {
+                            fill_frame_from_sample_buf(&sample_buf, frame_pool.get_frame())
+                                .map(|()| None)
+                                .map_err(|e| anyhow!("{e:?}"))
+                        }
+                        None => prepare_camera_hw_input(sample_buf, &video_config, &mut hw_scaler)
+                            .map(Some),
+                    };
                     let convert_elapsed_ms = convert_start.elapsed().as_millis();
 
                     if convert_elapsed_ms > slow_threshold_ms {
@@ -1241,16 +1250,33 @@ impl MacOSFragmentedM4SCameraMuxer {
                         }
                     }
 
-                    match fill_result {
-                        Ok(()) => {
+                    match prepared {
+                        Ok(hw_sample_buf) => {
                             let encode_start = std::time::Instant::now();
-                            let owned_frame = frame_pool.take_frame();
 
                             match encoder_clone.lock() {
                                 Ok(mut encoder) => {
-                                    let result = encoder
-                                        .queue_frame(owned_frame, timestamp)
-                                        .map_err(anyhow::Error::from);
+                                    let result = match (frame_pool.as_mut(), hw_sample_buf.as_ref())
+                                    {
+                                        (Some(frame_pool), _) => encoder
+                                            .queue_frame(frame_pool.take_frame(), timestamp)
+                                            .map_err(anyhow::Error::from),
+                                        (None, Some(ready_buf)) => match ready_buf.image_buf() {
+                                            Some(image_buf) => {
+                                                let ptr = (std::ptr::from_ref(image_buf)
+                                                    as *const std::ffi::c_void)
+                                                    .cast_mut();
+                                                unsafe {
+                                                    encoder.queue_hw_pixel_buffer(ptr, timestamp)
+                                                }
+                                                .map_err(anyhow::Error::from)
+                                            }
+                                            None => Err(anyhow!("sample buffer has no image buffer")),
+                                        },
+                                        (None, None) => {
+                                            Err(anyhow!("sample buffer has no image buffer"))
+                                        }
+                                    };
                                     handle_encode_result(
                                         &mut encoder,
                                         result,
@@ -1322,11 +1348,51 @@ impl MacOSFragmentedM4SCameraMuxer {
 
         info!(
             path = %self.base_path.display(),
+            hw_input,
             "Started M4S fragmented camera encoder"
         );
 
         Ok(())
     }
+}
+
+// Mid-recording camera switches (`CameraTrackInput::attach`) can change frame size or pixel
+// format on the same track, so mismatched frames are hardware-converted to match the encoder
+// instead of being dropped.
+fn prepare_camera_hw_input(
+    sample_buf: cidre::arc::R<cidre::cm::SampleBuf>,
+    video_config: &VideoInfo,
+    hw_scaler: &mut Option<crate::sources::FrameScaler>,
+) -> anyhow::Result<cidre::arc::R<cidre::cm::SampleBuf>> {
+    let image_buf = sample_buf
+        .image_buf()
+        .ok_or_else(|| anyhow!("sample buffer has no image buffer"))?;
+    if image_buf.pixel_format() == cidre::cv::PixelFormat::_420V
+        && image_buf.width() == video_config.width as usize
+        && image_buf.height() == video_config.height as usize
+    {
+        return Ok(sample_buf);
+    }
+    let scaler = match hw_scaler {
+        Some(scaler) => scaler,
+        None => {
+            let created = crate::sources::FrameScaler::copier(
+                video_config.width as usize,
+                video_config.height as usize,
+            )
+            .ok_or_else(|| {
+                anyhow!(
+                    "failed to initialize camera hardware scaler for {}x{}",
+                    video_config.width,
+                    video_config.height
+                )
+            })?;
+            hw_scaler.insert(created)
+        }
+    };
+    scaler
+        .scale_frame(&sample_buf)
+        .ok_or_else(|| anyhow!("failed to scale/convert camera frame for zero-copy encoder"))
 }
 
 impl VideoMuxer for MacOSFragmentedM4SCameraMuxer {
@@ -1441,6 +1507,354 @@ mod instant_writer_tests {
         }
         assert!(
             encoder_join_result(BlockingThreadFinish::TimedOut(anyhow!("studio")), None).is_err()
+        );
+    }
+}
+
+#[cfg(test)]
+mod camera_hw_input_tests {
+    use super::*;
+    use cidre::{arc, cf, cm, cv};
+
+    const WIDTH: usize = 320;
+    const HEIGHT: usize = 240;
+    const FRAMES: usize = 20;
+
+    fn sample_buf_sized(
+        width: usize,
+        height: usize,
+        format: cv::PixelFormat,
+        index: usize,
+    ) -> arc::R<cm::SampleBuf> {
+        let io_surface_properties = cf::Dictionary::new();
+        let keys: [&cf::Type; 1] = [cv::pixel_buffer::keys::io_surf_props().as_ref()];
+        let values: [&cf::Type; 1] = [io_surface_properties.as_ref()];
+        let attrs = cf::Dictionary::with_keys_values(&keys, &values).unwrap();
+        let mut pixel_buf = cv::PixelBuf::new(width, height, format, Some(&attrs)).unwrap();
+        assert!(pixel_buf.io_surf().is_some());
+        unsafe {
+            pixel_buf
+                .lock_base_addr(cv::pixel_buffer::LockFlags::DEFAULT)
+                .result()
+                .unwrap();
+            for plane in 0..pixel_buf.plane_count().max(1) {
+                let (base, stride, rows) = if pixel_buf.plane_count() == 0 {
+                    let (base, stride) =
+                        super::super::macos_frame_convert::test_base_address(pixel_buf.as_ref());
+                    (base, stride, height)
+                } else {
+                    (
+                        pixel_buf.plane_base_address(plane).cast_mut(),
+                        pixel_buf.plane_bytes_per_row(plane),
+                        pixel_buf.plane_height(plane),
+                    )
+                };
+                for row in 0..rows {
+                    for col in 0..stride {
+                        let value = if plane == 0 {
+                            40 + ((row + col + index * 3) % 160)
+                        } else {
+                            128
+                        };
+                        *base.add(row * stride + col) = value as u8;
+                    }
+                }
+            }
+            pixel_buf.unlock_lock_base_addr(cv::pixel_buffer::LockFlags::DEFAULT);
+        }
+        let format_desc = cm::VideoFormatDesc::with_image_buf(pixel_buf.as_ref()).unwrap();
+        let timing = cm::SampleTimingInfo {
+            duration: cm::Time::new(1, 30),
+            pts: cm::Time::new(index as i64, 30),
+            dts: cm::Time::invalid(),
+        };
+        cm::SampleBuf::with_image_buf(
+            pixel_buf.as_ref(),
+            true,
+            None,
+            std::ptr::null(),
+            format_desc.as_ref(),
+            &timing,
+        )
+        .unwrap()
+    }
+
+    fn sample_buf(format: cv::PixelFormat, index: usize) -> arc::R<cm::SampleBuf> {
+        sample_buf_sized(WIDTH, HEIGHT, format, index)
+    }
+
+    fn decoded_luma(dir: &std::path::Path) -> Vec<Vec<u8>> {
+        let mut segments: Vec<_> = std::fs::read_dir(dir)
+            .unwrap()
+            .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+            .filter(|path| path.extension().is_some_and(|ext| ext == "m4s"))
+            .collect();
+        segments.sort();
+        let output = dir.join("assembled.mp4");
+        cap_enc_ffmpeg::remux::concatenate_m4s_segments_with_init(
+            &dir.join("init.mp4"),
+            &segments,
+            &output,
+        )
+        .unwrap();
+
+        let mut input = ffmpeg::format::input(&output).unwrap();
+        let stream_index = input
+            .streams()
+            .best(ffmpeg::media::Type::Video)
+            .unwrap()
+            .index();
+        let params = input.stream(stream_index).unwrap().parameters();
+        let mut decoder = ffmpeg::codec::context::Context::from_parameters(params)
+            .unwrap()
+            .decoder()
+            .video()
+            .unwrap();
+        let mut frames = Vec::new();
+        let mut collect = |decoder: &mut ffmpeg::decoder::Video| {
+            let mut frame = ffmpeg::frame::Video::empty();
+            while decoder.receive_frame(&mut frame).is_ok() {
+                assert_eq!(
+                    (frame.width() as usize, frame.height() as usize),
+                    (WIDTH, HEIGHT)
+                );
+                let stride = frame.stride(0);
+                frames.push(
+                    (0..HEIGHT)
+                        .flat_map(|row| frame.data(0)[row * stride..row * stride + WIDTH].to_vec())
+                        .collect(),
+                );
+            }
+        };
+        for (stream, packet) in input.packets() {
+            if stream.index() == stream_index && decoder.send_packet(&packet).is_ok() {
+                collect(&mut decoder);
+            }
+        }
+        let _ = decoder.send_eof();
+        collect(&mut decoder);
+        frames
+    }
+
+    async fn record(
+        format: cv::PixelFormat,
+        raw: cap_media_info::RawVideoFormat,
+        output_size: Option<(u32, u32)>,
+    ) -> (bool, Vec<Vec<u8>>, tempfile::TempDir) {
+        let dir = tempfile::tempdir().unwrap();
+        let mut tasks = TaskPool::default();
+        let mut muxer = MacOSFragmentedM4SCameraMuxer::setup(
+            MacOSFragmentedM4SCameraMuxerConfig {
+                output_size,
+                ..Default::default()
+            },
+            dir.path().join("camera"),
+            Some(VideoInfo::from_raw(raw, WIDTH as u32, HEIGHT as u32, 30)),
+            None,
+            Arc::new(AtomicBool::new(false)),
+            &mut tasks,
+        )
+        .await
+        .unwrap();
+
+        let start = std::time::Instant::now();
+        for index in 0..FRAMES {
+            let timestamp = Duration::from_millis(index as u64 * 33);
+            muxer
+                .send_video_frame(
+                    NativeCameraFrame {
+                        sample_buf: sample_buf(format, index),
+                        timestamp: cap_timestamp::Timestamp::Instant(start + timestamp),
+                    },
+                    timestamp,
+                )
+                .unwrap();
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let hw_input = muxer
+            .state
+            .as_ref()
+            .unwrap()
+            .encoder
+            .lock()
+            .unwrap()
+            .is_videotoolbox_hw_input();
+        muxer
+            .finish(Duration::from_millis(FRAMES as u64 * 33))
+            .unwrap()
+            .unwrap();
+        let frames = if output_size.is_none() {
+            decoded_luma(&dir.path().join("camera"))
+        } else {
+            Vec::new()
+        };
+        (hw_input, frames, dir)
+    }
+
+    fn mean_abs_delta(a: &[u8], b: &[u8]) -> f64 {
+        a.iter()
+            .zip(b)
+            .map(|(a, b)| a.abs_diff(*b) as f64)
+            .sum::<f64>()
+            / a.len() as f64
+    }
+
+    #[tokio::test]
+    async fn nv12_iosurface_camera_frames_encode_zero_copy() {
+        let (hw_input, frames, _dir) = record(
+            cv::PixelFormat::_420V,
+            cap_media_info::RawVideoFormat::Nv12,
+            None,
+        )
+        .await;
+        if !hw_input {
+            assert!(
+                std::env::var_os("CAP_REQUIRE_VIDEOTOOLBOX").is_none(),
+                "zero-copy VideoToolbox input is required but unavailable"
+            );
+            eprintln!("skipped: zero-copy VideoToolbox input unavailable");
+            return;
+        }
+        assert!(
+            frames.len() >= FRAMES - 1,
+            "decoded {} frames",
+            frames.len()
+        );
+        for (index, decoded) in frames.iter().enumerate() {
+            let source = sample_buf(cv::PixelFormat::_420V, index);
+            let mut expected =
+                ffmpeg::frame::Video::new(ffmpeg::format::Pixel::NV12, WIDTH as u32, HEIGHT as u32);
+            super::fill_frame_from_sample_buf(&source, &mut expected).unwrap();
+            let stride = expected.stride(0);
+            let expected: Vec<u8> = (0..HEIGHT)
+                .flat_map(|row| expected.data(0)[row * stride..row * stride + WIDTH].to_vec())
+                .collect();
+            let delta = mean_abs_delta(decoded, &expected);
+            assert!(delta < 6.0, "frame {index} mean luma delta {delta}");
+        }
+    }
+
+    #[tokio::test]
+    async fn non_nv12_and_scaled_camera_output_keep_the_software_frame_path() {
+        let (hw_input, frames, _dir) = record(
+            cv::PixelFormat::_2VUY,
+            cap_media_info::RawVideoFormat::Uyvy,
+            None,
+        )
+        .await;
+        assert!(!hw_input);
+        assert!(
+            frames.len() >= FRAMES - 1,
+            "decoded {} frames",
+            frames.len()
+        );
+
+        let (hw_input, _, dir) = record(
+            cv::PixelFormat::_420V,
+            cap_media_info::RawVideoFormat::Nv12,
+            Some((160, 120)),
+        )
+        .await;
+        assert!(!hw_input);
+        assert!(
+            std::fs::read_dir(dir.path().join("camera"))
+                .unwrap()
+                .filter_map(Result::ok)
+                .any(|entry| entry.path().extension().is_some_and(|ext| ext == "m4s"))
+        );
+    }
+
+    #[test]
+    fn hw_input_passes_matching_frames_and_converts_camera_switches() {
+        let config = VideoInfo::from_raw(
+            cap_media_info::RawVideoFormat::Nv12,
+            WIDTH as u32,
+            HEIGHT as u32,
+            30,
+        );
+        let mut scaler = None;
+        let matching = sample_buf(cv::PixelFormat::_420V, 0);
+        let original_ptr = std::ptr::from_ref(matching.image_buf().unwrap());
+        let passthrough = prepare_camera_hw_input(matching, &config, &mut scaler).unwrap();
+        assert!(scaler.is_none());
+        assert_eq!(
+            std::ptr::from_ref(passthrough.image_buf().unwrap()),
+            original_ptr
+        );
+
+        let resized = prepare_camera_hw_input(
+            sample_buf_sized(640, 480, cv::PixelFormat::_420V, 1),
+            &config,
+            &mut scaler,
+        )
+        .unwrap();
+        assert!(scaler.is_some());
+        let resized_img = resized.image_buf().unwrap();
+        assert_eq!(resized_img.pixel_format(), cv::PixelFormat::_420V);
+        assert_eq!((resized_img.width(), resized_img.height()), (WIDTH, HEIGHT));
+
+        let converted = prepare_camera_hw_input(
+            sample_buf_sized(640, 480, cv::PixelFormat::_2VUY, 2),
+            &config,
+            &mut scaler,
+        )
+        .unwrap();
+        let converted_img = converted.image_buf().unwrap();
+        assert_eq!(converted_img.pixel_format(), cv::PixelFormat::_420V);
+        assert_eq!(
+            (converted_img.width(), converted_img.height()),
+            (WIDTH, HEIGHT)
+        );
+    }
+
+    #[tokio::test]
+    async fn mid_recording_camera_switch_keeps_encoding_frames() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut tasks = TaskPool::default();
+        let mut muxer = MacOSFragmentedM4SCameraMuxer::setup(
+            MacOSFragmentedM4SCameraMuxerConfig::default(),
+            dir.path().join("camera"),
+            Some(VideoInfo::from_raw(
+                cap_media_info::RawVideoFormat::Nv12,
+                WIDTH as u32,
+                HEIGHT as u32,
+                30,
+            )),
+            None,
+            Arc::new(AtomicBool::new(false)),
+            &mut tasks,
+        )
+        .await
+        .unwrap();
+
+        let start = std::time::Instant::now();
+        for index in 0..FRAMES {
+            let timestamp = Duration::from_millis(index as u64 * 33);
+            let buf = if index < FRAMES / 2 {
+                sample_buf_sized(WIDTH, HEIGHT, cv::PixelFormat::_420V, index)
+            } else {
+                sample_buf_sized(640, 480, cv::PixelFormat::_420V, index)
+            };
+            muxer
+                .send_video_frame(
+                    NativeCameraFrame {
+                        sample_buf: buf,
+                        timestamp: cap_timestamp::Timestamp::Instant(start + timestamp),
+                    },
+                    timestamp,
+                )
+                .unwrap();
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        muxer
+            .finish(Duration::from_millis(FRAMES as u64 * 33))
+            .unwrap()
+            .unwrap();
+        let frames = decoded_luma(&dir.path().join("camera"));
+        assert!(
+            frames.len() >= FRAMES - 1,
+            "decoded {} of {FRAMES} frames across mid-recording camera switch",
+            frames.len()
         );
     }
 }
