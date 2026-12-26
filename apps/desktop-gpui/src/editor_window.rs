@@ -6353,6 +6353,24 @@ impl EditorWindow {
         }
     }
 
+    fn hit_test_track(
+        &self,
+        kind: TrackKind,
+        lane: u32,
+        x: f64,
+        position: f64,
+        secs_per_pixel: f64,
+    ) -> Hit {
+        let segments = self.timeline.segments(kind);
+        if kind != TrackKind::Keyboard {
+            return edits::hit_test(segments, lane, x, position, secs_per_pixel);
+        }
+        let next_starts = self.timeline.keyboard_next_starts();
+        edits::hit_test_with_ends(segments, lane, x, position, secs_per_pixel, |index, seg| {
+            timeline::keyboard_visible_end(seg, next_starts[index], secs_per_pixel)
+        })
+    }
+
     /// A press on a track row. Whatever it lands on decides everything:
     /// a handle trims, a body moves (or splits, in split mode), and bare track
     /// falls through to the timeline container's own press-to-seek -- except on
@@ -6390,13 +6408,7 @@ impl EditorWindow {
         } else {
             self.total_duration()
         };
-        let hit = edits::hit_test(
-            &timeline::drawn_segments(kind, self.timeline.segments(kind), secs_per_pixel),
-            lane,
-            x,
-            position,
-            secs_per_pixel,
-        );
+        let hit = self.hit_test_track(kind, lane, x, position, secs_per_pixel);
         let press_time = timeline::time_from_x(
             f32::from(event.position.x),
             viewport_width,
@@ -6531,7 +6543,8 @@ impl EditorWindow {
         // A key press's end handle sits where its drawn end is, so the trim
         // starts there.
         let drawn_end = if kind == TrackKind::Keyboard {
-            timeline::keyboard_visible_ends(segments, secs_per_pixel)[index].unwrap_or(end)
+            let next_starts = self.timeline.keyboard_next_starts();
+            timeline::keyboard_visible_end(&segments[index], next_starts[index], secs_per_pixel)
         } else {
             end
         };
@@ -8771,13 +8784,7 @@ impl EditorWindow {
         let secs_per_pixel = self.secs_per_pixel(viewport_width);
         let x = self.content_x(window_x);
         let position = self.view.transform.position;
-        let hit = edits::hit_test(
-            &timeline::drawn_segments(kind, self.timeline.segments(kind), secs_per_pixel),
-            lane,
-            x,
-            position,
-            secs_per_pixel,
-        );
+        let hit = self.hit_test_track(kind, lane, x, position, secs_per_pixel);
 
         let hovered = match hit {
             Hit::Body { index } | Hit::Handle { index, .. } => Some((kind, lane, index)),
@@ -11462,13 +11469,7 @@ impl EditorWindow {
         let viewport_width: f32 = window.viewport_size().width.into();
         let secs_per_pixel = self.secs_per_pixel(viewport_width);
         let x = self.content_x(f32::from(event.position.x));
-        let hit = edits::hit_test(
-            &timeline::drawn_segments(kind, self.timeline.segments(kind), secs_per_pixel),
-            lane,
-            x,
-            self.view.transform.position,
-            secs_per_pixel,
-        );
+        let hit = self.hit_test_track(kind, lane, x, self.view.transform.position, secs_per_pixel);
         cx.stop_propagation();
         self.range.menu = None;
         let (Hit::Body { index } | Hit::Handle { index, .. }) = hit else {
