@@ -1942,6 +1942,40 @@ mod tests {
     use std::arch::is_x86_feature_detected;
 
     #[test]
+    #[ignore = "timing probe"]
+    fn benchmark_full_chroma_decode() {
+        use std::{hint::black_box, time::Instant};
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(4)
+            .build()
+            .unwrap();
+        for (width, height) in [(1920, 1080), (3840, 2160)] {
+            let data: Vec<u8> = (0..width * height * 3)
+                .map(|i| (i * 47 + i / 7) as u8)
+                .collect();
+            let planes = [0, 1, 2].map(|i| (&data[i * width * height..][..width * height], width));
+            let mut out = vec![0; width * height * 4];
+            pool.install(|| {
+                for run in 0..13 {
+                    let start = Instant::now();
+                    yuv444p_to_rgba_with_matrix(
+                        black_box(planes),
+                        width,
+                        height,
+                        black_box(&mut out),
+                        YuvMatrix::Bt709,
+                    );
+                    let ms = start.elapsed().as_secs_f64() * 1000.0;
+                    let sum = out.iter().step_by(4093).map(|&x| u64::from(x)).sum::<u64>();
+                    if run >= 2 {
+                        println!("full_chroma,{width},{ms:.6},{sum}");
+                    }
+                }
+            });
+        }
+    }
+
+    #[test]
     fn test_nv12_basic_conversion() {
         let width = 4u32;
         let height = 4u32;
