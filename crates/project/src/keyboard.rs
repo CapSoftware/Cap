@@ -2624,6 +2624,53 @@ mod timing_tests {
     }
 
     #[test]
+    #[ignore = "release benchmark"]
+    fn bench_legacy_keyboard_styles() {
+        let directory = tempfile::tempdir().unwrap();
+        let keys: Vec<_> = (0..8000).map(|i| ("a", f64::from(i) + 0.1)).collect();
+        let captured = events(&keys);
+        captured
+            .write_to_file(&directory.path().join("keyboard.bin"))
+            .unwrap();
+        let mut meta: crate::RecordingMeta = serde_json::from_value(serde_json::json!({
+            "pretty_name":"legacy", "segments":[{"display":{"path":"display.mp4","fps":30,"start_time":0.0},"keyboard":"keyboard.bin"}],"cursors":{}
+        })).unwrap();
+        meta.project_path = directory.path().to_path_buf();
+        let settings = typing_settings();
+        let mut track = timeline(serde_json::json!([{"start":0.0,"end":8000.0,"timescale":1.0}]));
+        track.keyboard_segments = group_key_events(
+            &captured,
+            settings.grouping_threshold_ms,
+            f64::from(settings.linger_duration) * 1000.,
+            settings.show_modifiers,
+            settings.show_special_keys,
+        );
+        for (i, label) in track.keyboard_segments.iter_mut().enumerate() {
+            label.font_size_override = Some(i as u32);
+        }
+        let project = crate::ProjectConfiguration {
+            keyboard: Some(crate::KeyboardData { settings }),
+            timeline: Some(track),
+            ..Default::default()
+        };
+        let mut runs = [std::time::Duration::ZERO; 5];
+        for run in &mut runs {
+            let mut draft = project.clone();
+            let start = std::time::Instant::now();
+            synchronize_legacy_keyboard(&meta, &mut draft);
+            *run = start.elapsed();
+            let labels = draft.timeline.unwrap().keyboard_segments;
+            assert_eq!(labels.len(), keys.len());
+            for (i, label) in labels.iter().enumerate() {
+                assert!(label.id.starts_with("kb-edit-"));
+                assert_eq!(label.font_size_override, Some(i as u32));
+            }
+        }
+        runs.sort_unstable();
+        eprintln!("legacy keyboard median {:?}", runs[2]);
+    }
+
+    #[test]
     fn legacy_tracks_migrate_once_and_preserve_authored_payloads() {
         let directory = tempfile::tempdir().unwrap();
         let captured = events(&[("a", 8.2)]);
