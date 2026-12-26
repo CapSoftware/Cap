@@ -73,7 +73,7 @@ fn decode_image(bytes: &[u8]) -> Result<RgbImage> {
     if image.color().has_alpha() {
         let rgba = image.as_rgba8().context("Unsupported alpha channel")?;
         ensure!(
-            rgba.as_raw().chunks_exact(4).all(|pixel| pixel[3] == 255),
+            cap_gpui_kernels::screenshot::is_opaque(rgba.as_raw()),
             "Non-opaque selection"
         );
     }
@@ -604,5 +604,49 @@ mod tests {
         assert!(!result.transcript);
         assert!(result.codes.is_empty());
         assert_eq!(result.lines[0], TextLine::new("One", 10., 8., 200., 24.));
+    }
+}
+
+#[cfg(test)]
+mod ocr_alpha {
+    use super::*;
+    use std::hint::black_box;
+    use std::time::Instant;
+
+    fn encode(image: image::RgbaImage) -> Vec<u8> {
+        let mut bytes = Cursor::new(Vec::new());
+        image.write_to(&mut bytes, ImageFormat::Png).unwrap();
+        bytes.into_inner()
+    }
+
+    #[test]
+    fn rejects_transparency_in_each_group_and_the_last_pixel() {
+        for index in [0, 15, 16, 31, 32] {
+            let mut image = image::RgbaImage::from_pixel(33, 1, image::Rgba([1, 2, 3, 255]));
+            image.get_pixel_mut(index, 0)[3] = 254;
+            let bytes = encode(image);
+            assert_eq!(
+                decode_image(&bytes).unwrap_err().to_string(),
+                "Non-opaque selection"
+            );
+        }
+    }
+
+    #[test]
+    #[ignore = "release benchmark"]
+    fn benchmark_ocr_alpha() {
+        let bytes = encode(image::RgbaImage::from_pixel(
+            1920,
+            1080,
+            image::Rgba([42, 33, 21, 255]),
+        ));
+        let mut timings = [std::time::Duration::ZERO; 15];
+        for elapsed in &mut timings {
+            let start = Instant::now();
+            black_box(decode_image(black_box(&bytes)).unwrap());
+            *elapsed = start.elapsed();
+        }
+        timings.sort_unstable();
+        eprintln!("{:?}", timings[7]);
     }
 }
