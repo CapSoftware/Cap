@@ -498,7 +498,7 @@ fn live_echo_reports_and_edits_match_a_full_scan_after_each_change() {
                     &id,
                     source,
                     slot * 5_000 + rng.below(300),
-                    rng.pick(&phrases),
+                    rng.pick::<&str>(&phrases),
                     200,
                 );
                 line.is_final = rng.chance(80);
