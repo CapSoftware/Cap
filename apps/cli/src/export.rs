@@ -64,7 +64,7 @@ pub struct Export {
     /// Output file for a single project, or directory for several
     #[arg(long, short = 'o')]
     output: Option<PathBuf>,
-    /// Container to export: mp4 (default), gif, or mov. NOT the output mode — use --json for JSON
+    /// Container to export: mp4, gif, or mov; defaults to the --output extension, else mp4. NOT the output mode — use --json for JSON
     #[arg(long, value_enum)]
     format: Option<ExportFormat>,
     /// Frames per second to render
@@ -527,9 +527,32 @@ fn plan_batch_outputs(
     Ok(planned)
 }
 
+fn names_directory(output: &Path) -> bool {
+    output.is_dir()
+        || output
+            .as_os_str()
+            .to_string_lossy()
+            .ends_with(std::path::is_separator)
+}
+
+fn format_from_output(output: &Path) -> Option<ExportFormat> {
+    if names_directory(output) {
+        return None;
+    }
+    let extension = output.extension()?.to_str()?;
+    ExportFormat::value_variants()
+        .iter()
+        .copied()
+        .find(|format| {
+            format
+                .to_possible_value()
+                .is_some_and(|value| value.get_name().eq_ignore_ascii_case(extension))
+        })
+}
+
 impl Export {
-    fn resolve_settings(&self) -> Result<CliExportSettings, String> {
-        let flags = ExportFlags {
+    fn resolve_settings(&self, output: Option<&Path>) -> Result<CliExportSettings, String> {
+        let mut flags = ExportFlags {
             format: self.format,
             fps: self.fps,
             resolution: self.resolution.clone(),
@@ -548,7 +571,10 @@ impl Export {
                 }
                 settings_from_json(json)
             }
-            None => settings_from_flags(&flags),
+            None => {
+                flags.format = flags.format.or_else(|| output.and_then(format_from_output));
+                settings_from_flags(&flags)
+            }
         }
     }
 
@@ -590,8 +616,10 @@ impl Export {
                 .run_tracks(&tracks, progress_json, completion_json, stdout)
                 .await;
         }
-        let settings = self.resolve_settings()?;
-        let (projects, output) = split_projects_and_output(self.project_paths, self.output)?;
+        let (projects, output) =
+            split_projects_and_output(self.project_paths.clone(), self.output.clone())?;
+        let format_hint = output.as_deref().filter(|_| projects.len() == 1);
+        let settings = self.resolve_settings(format_hint)?;
 
         if projects.len() == 1 {
             return Self::export_project(
@@ -2870,5 +2898,74 @@ mod tests {
         .unwrap();
         assert_eq!(planned[0].1, PathBuf::from("/tmp/exports/release.v1.mp4"));
         assert_eq!(planned[1].1, PathBuf::from("/tmp/exports/release.v2.mp4"));
+    }
+
+    fn parsed_export(args: &[&str]) -> Export {
+        use clap::Parser;
+
+        let command = ["cap", "export", "project.cap"]
+            .into_iter()
+            .chain(args.iter().copied());
+        let Some(crate::Commands::Export(export)) =
+            crate::Cli::try_parse_from(command).unwrap().command
+        else {
+            unreachable!()
+        };
+        export
+    }
+
+    #[test]
+    fn output_extension_picks_the_container_when_no_format_is_given() {
+        let export = parsed_export(&[]);
+        let settings = |output: &str| export.resolve_settings(Some(Path::new(output))).unwrap();
+
+        assert!(matches!(settings("demo.gif"), CliExportSettings::Gif(_)));
+        assert!(matches!(settings("DEMO.MOV"), CliExportSettings::Mov(_)));
+        assert!(matches!(settings("demo.mp4"), CliExportSettings::Mp4(_)));
+        assert!(matches!(settings("demo.webm"), CliExportSettings::Mp4(_)));
+        assert!(matches!(settings("demo"), CliExportSettings::Mp4(_)));
+        assert_eq!(settings("demo.gif").fps(), 30);
+        assert_eq!(settings("demo.mov").fps(), 60);
+        assert!(matches!(
+            export.resolve_settings(None).unwrap(),
+            CliExportSettings::Mp4(_)
+        ));
+    }
+
+    #[test]
+    fn a_folder_named_like_a_container_does_not_pick_the_format() {
+        let export = parsed_export(&[]);
+        let settings = |output: &Path| export.resolve_settings(Some(output)).unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let folder = temp.path().join("exports.gif");
+
+        assert!(matches!(settings(&folder), CliExportSettings::Gif(_)));
+        std::fs::create_dir(&folder).unwrap();
+        assert!(matches!(settings(&folder), CliExportSettings::Mp4(_)));
+    }
+
+    #[test]
+    fn a_trailing_separator_does_not_pick_the_format() {
+        let export = parsed_export(&[]);
+        let output = format!("not-created.gif{}", std::path::MAIN_SEPARATOR);
+        let settings = export.resolve_settings(Some(Path::new(&output)));
+        assert!(matches!(settings.unwrap(), CliExportSettings::Mp4(_)));
+    }
+
+    #[test]
+    fn explicit_format_wins_over_the_output_extension() {
+        let export = parsed_export(&["--format", "mp4"]);
+        let settings = export.resolve_settings(Some(Path::new("demo.gif")));
+        assert!(matches!(settings.unwrap(), CliExportSettings::Mp4(_)));
+    }
+
+    #[test]
+    fn settings_json_is_not_overridden_by_the_output_extension() {
+        let export = parsed_export(&[
+            "--settings-json",
+            r#"{"format":"Mp4","fps":24,"resolution_base":{"x":640,"y":360},"compression":"Maximum","custom_bpp":null}"#,
+        ]);
+        let settings = export.resolve_settings(Some(Path::new("demo.gif")));
+        assert!(matches!(settings.unwrap(), CliExportSettings::Mp4(_)));
     }
 }
