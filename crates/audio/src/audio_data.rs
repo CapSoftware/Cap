@@ -13,12 +13,19 @@ use std::{
 
 use crate::cast_bytes_to_f32_slice;
 
+pub(crate) const RESAMPLER_FILTER_SIZE: u64 = 128;
+pub(crate) const RESAMPLER_CUTOFF_NUM: u64 = 97;
+pub(crate) const RESAMPLER_CUTOFF_DEN: u64 = 100;
+
 pub fn high_quality_resampler_options() -> ffmpeg::Dictionary<'static> {
     let mut options = ffmpeg::Dictionary::new();
-    options.set("filter_size", "128");
+    options.set("filter_size", &RESAMPLER_FILTER_SIZE.to_string());
     // FFmpeg parses option values with strtod, which honours LC_NUMERIC. GTK applies the
     // user's locale on Linux, so "0.97" fails with EINVAL under comma-decimal locales (#2359).
-    options.set("cutoff", "97/100");
+    options.set(
+        "cutoff",
+        &format!("{RESAMPLER_CUTOFF_NUM}/{RESAMPLER_CUTOFF_DEN}"),
+    );
     options
 }
 
