@@ -445,19 +445,158 @@ pub fn cover(image: &RgbImage, width: u32, height: u32) -> RgbImage {
     );
     let scaled_w = ((f64::from(source_w) * scale).ceil() as u32).max(width);
     let scaled_h = ((f64::from(source_h) * scale).ceil() as u32).max(height);
-    let scaled = if (scaled_w, scaled_h) == (source_w, source_h) {
-        image.clone()
-    } else {
-        image::imageops::resize(
-            image,
-            scaled_w,
-            scaled_h,
-            image::imageops::FilterType::Triangle,
-        )
-    };
-    let x = (scaled_w - width) / 2;
-    let y = (scaled_h - height) / 2;
-    image::imageops::crop_imm(&scaled, x, y, width, height).to_image()
+    let crop_x = (scaled_w - width) / 2;
+    let crop_y = (scaled_h - height) / 2;
+    if (scaled_w, scaled_h) == (source_w, source_h) {
+        return image::imageops::crop_imm(image, crop_x, crop_y, width, height).to_image();
+    }
+    resize_triangle_crop(image, scaled_w, scaled_h, crop_x, crop_y, width, height)
+}
+
+struct TriangleTaps {
+    starts: Vec<usize>,
+    offsets: Vec<usize>,
+    weights: Vec<f32>,
+    min_src: usize,
+    max_src: usize,
+}
+
+fn build_triangle_taps(
+    src_len: u32,
+    scaled_len: u32,
+    crop_start: u32,
+    crop_len: u32,
+) -> TriangleTaps {
+    let ratio = src_len as f32 / scaled_len as f32;
+    let sratio = ratio.max(1.0);
+    let taps_per_out = (2.0 * sratio).ceil() as usize + 2;
+
+    let mut starts = Vec::with_capacity(crop_len as usize);
+    let mut offsets = Vec::with_capacity(crop_len as usize + 1);
+    let mut weights = Vec::with_capacity(crop_len as usize * taps_per_out);
+    offsets.push(0);
+
+    let mut min_src = src_len as usize;
+    let mut max_src = 0usize;
+
+    for out in crop_start..crop_start + crop_len {
+        let input = (out as f32 + 0.5) * ratio;
+        let left = ((input - sratio).floor() as i64).clamp(0, i64::from(src_len) - 1) as u32;
+        let right =
+            ((input + sratio).ceil() as i64).clamp(i64::from(left) + 1, i64::from(src_len)) as u32;
+        let center = input - 0.5;
+
+        let w_start = weights.len();
+        let mut sum = 0.0f32;
+        let mut first = left;
+        let mut last = left;
+        for i in left..right {
+            let dist = ((i as f32 - center) / sratio).abs();
+            let w = if dist < 1.0 { 1.0 - dist } else { 0.0 };
+            if w > 0.0 {
+                if sum == 0.0 {
+                    first = i;
+                }
+                last = i + 1;
+                weights.push(w);
+                sum += w;
+            } else if sum > 0.0 {
+                weights.push(0.0);
+            }
+        }
+        while weights.last() == Some(&0.0) {
+            weights.pop();
+        }
+        if sum > 0.0 {
+            for w in &mut weights[w_start..] {
+                *w /= sum;
+            }
+        }
+
+        min_src = min_src.min(first as usize);
+        max_src = max_src.max(last as usize);
+        starts.push(first as usize);
+        offsets.push(weights.len());
+    }
+
+    TriangleTaps {
+        starts,
+        offsets,
+        weights,
+        min_src,
+        max_src,
+    }
+}
+
+fn resize_triangle_crop(
+    image: &RgbImage,
+    scaled_w: u32,
+    scaled_h: u32,
+    crop_x: u32,
+    crop_y: u32,
+    width: u32,
+    height: u32,
+) -> RgbImage {
+    let (source_w, source_h) = image.dimensions();
+    let x_taps = build_triangle_taps(source_w, scaled_w, crop_x, width);
+    let y_taps = build_triangle_taps(source_h, scaled_h, crop_y, height);
+
+    let src = image.as_raw();
+    let src_stride = source_w as usize * 3;
+    let min_x = x_taps.min_src;
+    let active_w = x_taps.max_src.saturating_sub(min_x);
+    let active_bytes = active_w * 3;
+    let row_start_byte = min_x * 3;
+
+    let mut vert_row = vec![[0.0f32; 3]; active_w];
+    let mut out = vec![0u8; width as usize * height as usize * 3];
+    let out_stride = width as usize * 3;
+
+    for out_y in 0..height as usize {
+        let top = y_taps.starts[out_y];
+        let wy = &y_taps.weights[y_taps.offsets[out_y]..y_taps.offsets[out_y + 1]];
+        if let Some((&w0, rest)) = wy.split_first() {
+            let src_row_off = top * src_stride + row_start_byte;
+            let src_slice = &src[src_row_off..src_row_off + active_bytes];
+            for (acc, px) in vert_row.iter_mut().zip(src_slice.chunks_exact(3)) {
+                acc[0] = f32::from(px[0]) * w0;
+                acc[1] = f32::from(px[1]) * w0;
+                acc[2] = f32::from(px[2]) * w0;
+            }
+            for (k, &w) in rest.iter().enumerate() {
+                let src_row_off = (top + k + 1) * src_stride + row_start_byte;
+                let src_slice = &src[src_row_off..src_row_off + active_bytes];
+                for (acc, px) in vert_row.iter_mut().zip(src_slice.chunks_exact(3)) {
+                    acc[0] += f32::from(px[0]) * w;
+                    acc[1] += f32::from(px[1]) * w;
+                    acc[2] += f32::from(px[2]) * w;
+                }
+            }
+        } else {
+            vert_row.fill([0.0; 3]);
+        }
+
+        let dst_row = &mut out[out_y * out_stride..(out_y + 1) * out_stride];
+        for (out_x, dst_px) in dst_row.chunks_exact_mut(3).enumerate() {
+            let left = x_taps.starts[out_x] - min_x;
+            let wx = &x_taps.weights[x_taps.offsets[out_x]..x_taps.offsets[out_x + 1]];
+            let mut r = 0.0f32;
+            let mut g = 0.0f32;
+            let mut b = 0.0f32;
+            for (acc, &w) in vert_row[left..left + wx.len()].iter().zip(wx) {
+                r += acc[0] * w;
+                g += acc[1] * w;
+                b += acc[2] * w;
+            }
+            dst_px[0] = (f64::from(r.clamp(0.0, 255.0)) + 0.5) as u8;
+            dst_px[1] = (f64::from(g.clamp(0.0, 255.0)) + 0.5) as u8;
+            dst_px[2] = (f64::from(b.clamp(0.0, 255.0)) + 0.5) as u8;
+        }
+    }
+
+    let mut result = RgbImage::from_raw(width, height, out).unwrap();
+    let _ = result.set_color_space(image.color_space());
+    result
 }
 
 pub fn blend_pixel(dst: &mut [u8; 4], src: [u8; 4]) {
@@ -1288,5 +1427,65 @@ mod tests {
 
         let small = RgbImage::from_pixel(2, 2, image::Rgb([7, 7, 7]));
         assert_eq!(cover(&small, 30, 20).get_pixel(29, 19).0, [7, 7, 7]);
+    }
+
+    #[test]
+    fn cover_matches_image_resize_and_crop() {
+        let cases = [
+            (40, 20, 20, 10),
+            (64, 16, 20, 16),
+            (40, 10, 10, 10),
+            (16, 64, 16, 20),
+            (40, 30, 20, 30),
+            (12, 9, 30, 20),
+            (1, 7, 15, 15),
+            (7, 1, 15, 15),
+            (3, 3, 1, 1),
+            (0, 10, 10, 10),
+            (10, 10, 0, 10),
+        ];
+        for (sw, sh, dw, dh) in cases {
+            let mut src = RgbImage::new(sw, sh);
+            for (x, y, pixel) in src.enumerate_pixels_mut() {
+                *pixel = image::Rgb([
+                    (x.wrapping_mul(31) ^ y.wrapping_mul(17)) as u8,
+                    (x.wrapping_mul(7) + y.wrapping_mul(3)) as u8,
+                    (y.wrapping_mul(13) ^ x.wrapping_mul(5)) as u8,
+                ]);
+            }
+            let expected = if sw == 0 || sh == 0 || dw == 0 || dh == 0 {
+                RgbImage::new(dw, dh)
+            } else {
+                let scale = f64::max(f64::from(dw) / f64::from(sw), f64::from(dh) / f64::from(sh));
+                let scaled_w = ((f64::from(sw) * scale).ceil() as u32).max(dw);
+                let scaled_h = ((f64::from(sh) * scale).ceil() as u32).max(dh);
+                let scaled = if (scaled_w, scaled_h) == (sw, sh) {
+                    src.clone()
+                } else {
+                    image::imageops::resize(
+                        &src,
+                        scaled_w,
+                        scaled_h,
+                        image::imageops::FilterType::Triangle,
+                    )
+                };
+                image::imageops::crop_imm(&scaled, (scaled_w - dw) / 2, (scaled_h - dh) / 2, dw, dh)
+                    .to_image()
+            };
+            assert_eq!(cover(&src, dw, dh), expected, "{sw}x{sh} -> {dw}x{dh}");
+        }
+    }
+
+    #[test]
+    fn cover_preserves_color_space_and_rounds_below_half_down() {
+        let mut src = RgbImage::new(10, 2);
+        src.put_pixel(4, 0, image::Rgb([1, 0, 0]));
+        assert_eq!(cover(&src, 6, 1).get_pixel(2, 0).0, [0, 0, 0]);
+
+        let mut p3 = RgbImage::from_pixel(8, 6, image::Rgb([40, 80, 120]));
+        p3.set_color_space(image::metadata::Cicp::DISPLAY_P3)
+            .unwrap();
+        let out = cover(&p3, 4, 3);
+        assert_eq!(out.color_space(), image::metadata::Cicp::DISPLAY_P3);
     }
 }
