@@ -1,7 +1,14 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+	mkdirSync,
+	mkdtempSync,
+	readFileSync,
+	rmSync,
+	symlinkSync,
+	writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { probeVideoFile } from "../../lib/media-probe";
@@ -9,6 +16,7 @@ import { planSpeculativeProcess } from "../../lib/media-video";
 import {
 	processVideoOptionsFor,
 	runProgressivePrefetch,
+	startSpeculativeEncoder,
 	takeSpeculativeOutput,
 } from "../../lib/progressive-prefetch";
 import {
@@ -37,6 +45,7 @@ const uploads = new Map<string, Upload>();
 const objects = new Map<string, Uint8Array>();
 const cancelSeen = Promise.withResolvers<void>();
 let cancelReads = 0;
+let finalWrites = 0;
 
 function md5Etag(bytes: Uint8Array) {
 	return `"${createHash("md5").update(bytes).digest("hex")}"`;
@@ -157,7 +166,9 @@ beforeAll(() => {
 					manifest(url.pathname)?.state === "ready"
 				) {
 					objects.set("/cancel-finishing/cancel", new Uint8Array([1]));
+					finalWrites++;
 					await cancelSeen.promise;
+					return s3Error("InternalError", 500);
 				}
 				return new Response(null, {
 					headers: { ETag: '"stored"' },
@@ -467,7 +478,7 @@ describe("cancelled prefetch", () => {
 	});
 });
 
-test("a cancel during the final write does not replace a stored ready manifest", async () => {
+test("a cancel during the final write stops it without a retry or a failed manifest", async () => {
 	startUpload("cancel-finishing");
 	const outcome = await runProgressivePrefetch(
 		{
@@ -483,8 +494,32 @@ test("a cancel during the final write does not replace a stored ready manifest",
 		{ pollIntervalMs: 1, cancelCheckIntervalMs: 1 },
 	);
 	expect(cancelReads).toBeGreaterThan(0);
-	expect(outcome.outcome).toBe("ready");
+	expect(outcome).toMatchObject({ outcome: "failed", reason: "cancelled" });
+	expect(finalWrites).toBe(1);
 	expect(manifest("/cancel-finishing/manifest.json")?.state).toBe("ready");
+});
+
+test("fails instead of waiting on its input when ffmpeg cannot start", async () => {
+	const { path } = await downloadedSource(source, "never-starts.webm");
+	const request = {
+		videoId: "never-starts",
+		userId: "user",
+		partUrls: partUrls("never-starts", 1),
+		outputPresignedUrl: `${server.url}never-starts/output.mp4`,
+		manifestPresignedUrl: `${server.url}never-starts/manifest.json`,
+	};
+	const bin = join(directory, "only-ffprobe");
+	mkdirSync(bin);
+	symlinkSync(Bun.which("ffprobe") as string, join(bin, "ffprobe"));
+	const searchPath = process.env.PATH;
+	process.env.PATH = bin;
+	try {
+		await expect(
+			startSpeculativeEncoder(path, request, AbortSignal.timeout(4_000)),
+		).rejects.toThrow("ffmpeg");
+	} finally {
+		process.env.PATH = searchPath;
+	}
 });
 
 describe("validateVideoInput on a stream", () => {

@@ -224,7 +224,7 @@ async function feedSourceValidator(
 	});
 }
 
-async function startSpeculativeEncoder(
+export async function startSpeculativeEncoder(
 	sourcePath: string,
 	request: PrefetchRequest,
 	signal: AbortSignal,
@@ -265,17 +265,18 @@ async function startSpeculativeEncoder(
 	);
 	done.catch((error: unknown) => {
 		failure = error;
+		// If ffmpeg never started, nothing reads the stream, and both a write and
+		// an abort of the writer would wait forever.
+		void stream.readable.cancel(error).catch(() => {});
 	});
 	const input = stream.writable.getWriter();
 	try {
-		// If ffmpeg never starts, nothing reads the stream and the write alone
-		// would wait forever.
 		await Promise.race([
 			input.write(new Uint8Array(await file(sourcePath).arrayBuffer())),
 			done,
 		]);
 	} catch (error) {
-		await input.abort().catch(() => {});
+		void input.abort().catch(() => {});
 		await done.catch(() => {});
 		await output.cleanup();
 		throw error;
@@ -317,17 +318,19 @@ export async function runProgressivePrefetch(
 		cancelled.signal,
 		AbortSignal.timeout(PREFETCH_LIFETIME_MS),
 	]);
-	// A cancel does not abort this write. Storage may already hold the manifest,
-	// and the web app may have deleted the files after reading it.
+	// Storage may hold the manifest even if this write fails, and the web app may
+	// have deleted the files after reading it, so nothing is written afterwards.
 	let finalWriteStarted = false;
 	const putFinalManifest = async (manifest: PrefetchManifest) => {
-		signal.throwIfAborted();
-		cancelled.signal.throwIfAborted();
+		lifetime.throwIfAborted();
 		finalWriteStarted = true;
 		await putManifest(
 			request.manifestPresignedUrl,
 			manifest,
-			AbortSignal.any([signal, AbortSignal.timeout(FINAL_MANIFEST_TIMEOUT_MS)]),
+			AbortSignal.any([
+				lifetime,
+				AbortSignal.timeout(FINAL_MANIFEST_TIMEOUT_MS),
+			]),
 		);
 	};
 	const source = await createTempFile(
