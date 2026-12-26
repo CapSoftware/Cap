@@ -2534,6 +2534,14 @@ const TEXT_MENU_WIDTH: f32 = 250.;
 /// the card opens on.
 const CLIP_MENU_HEIGHT_ESTIMATE: f32 = 510.;
 
+fn clip_speed_badge_indices(open: Option<usize>, hovered: Option<usize>) -> [Option<usize>; 2] {
+    match (open, hovered) {
+        (Some(a), Some(b)) if a != b => [Some(a.min(b)), Some(a.max(b))],
+        (Some(index), _) | (_, Some(index)) => [Some(index), None],
+        (None, None) => [None, None],
+    }
+}
+
 /// The clip settings menu (`ClipSettingsControl`, `TL/ClipTrack.tsx`), opened
 /// from the clip's cog or by right-clicking the clip.
 #[derive(Clone, Copy)]
@@ -11921,7 +11929,13 @@ impl EditorWindow {
             .top_0()
             .bottom_0()
             .overflow_hidden();
-        for (index, segment) in model.clips.iter().enumerate() {
+        for index in clip_speed_badge_indices(open, hovered)
+            .into_iter()
+            .flatten()
+        {
+            let Some(segment) = model.clips.get(index) else {
+                continue;
+            };
             if !self
                 .view
                 .transform
@@ -11930,9 +11944,6 @@ impl EditorWindow {
                 continue;
             }
             let active = open == Some(index);
-            if !active && hovered != Some(index) {
-                continue;
-            }
             let x = ((segment.start - self.view.transform.position) / secs_per_pixel) as f32;
             let width = ((segment.end - segment.start) / secs_per_pixel) as f32;
             let end = (x + width).min(lane_width);
@@ -16478,6 +16489,25 @@ fn hex_to_color(rgba: [u8; 4]) -> cap_project::Color {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clip_speed_badges_keep_order_without_duplicate_or_stale_clips() {
+        for len in [0, 1, 3] {
+            for open in [None, Some(0), Some(1), Some(3), Some(usize::MAX)] {
+                for hovered in [None, Some(0), Some(1), Some(3), Some(usize::MAX)] {
+                    let expected: Vec<_> = (0..len)
+                        .filter(|&index| open == Some(index) || hovered == Some(index))
+                        .collect();
+                    let indices: Vec<_> = clip_speed_badge_indices(open, hovered)
+                        .into_iter()
+                        .flatten()
+                        .filter(|&index| index < len)
+                        .collect();
+                    assert_eq!(indices, expected);
+                }
+            }
+        }
+    }
 
     // Two 10 s recordings: the second at 0..10, then the first held to 14 s
     // (4..14) at output 10..20. A caption tied to the first shows at 18..19.
