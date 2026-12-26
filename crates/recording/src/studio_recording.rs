@@ -2450,29 +2450,12 @@ impl Pipeline {
                     result => result,
                 };
                 // ScreenCaptureKit ends the screen pipeline cleanly when its source goes away
-                // (display asleep or unplugged, window closed, sharing stopped). The other tracks
-                // are cancelled with it, so without a completion the app would keep showing a
-                // live recording that captures nothing.
-                #[cfg(target_os = "macos")]
+                // (display asleep or unplugged, window closed, sharing stopped), and so do a
+                // Wayland screen share and Audio Only system audio on Linux. Without a completion
+                // the app would keep showing a live recording that captures nothing.
+                #[cfg(any(target_os = "macos", target_os = "linux"))]
                 if required && res.is_ok() && !stopping.load(std::sync::atomic::Ordering::Acquire) {
-                    warn!(?track, "Studio screen capture ended before Stop");
-                    completion_tx.send_if_modified(|current| {
-                        if current.is_none() {
-                            *current = Some(Ok(()));
-                            true
-                        } else {
-                            false
-                        }
-                    });
-                    continue;
-                }
-                #[cfg(target_os = "linux")]
-                if matches!(track, RecordingTrackKind::SystemAudio)
-                    && required
-                    && res.is_ok()
-                    && !stopping.load(std::sync::atomic::Ordering::Acquire)
-                {
-                    warn!(?track, "Audio-only system audio ended before Stop");
+                    warn!(?track, "Studio capture ended before Stop");
                     completion_tx.send_if_modified(|current| {
                         if current.is_none() {
                             *current = Some(Ok(()));
@@ -7804,10 +7787,10 @@ mod tests {
         }
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     type CompletionSender = watch::Sender<Option<Result<(), PipelineDoneError>>>;
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     async fn watched_screen_pipeline() -> (
         Pipeline,
         flume::Sender<TestVideoFrame>,
@@ -7858,12 +7841,13 @@ mod tests {
     }
 
     /// ScreenCaptureKit losing its source (display asleep or unplugged, window
-    /// closed) cancels the screen pipeline, which then ends without an error.
+    /// closed) cancels the screen pipeline, which then ends without an error. A
+    /// Wayland screen share that ends does the same.
     /// The recording must report that it ended, or the app keeps a live
     /// recording that captures nothing (#3578).
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     #[tokio::test]
-    async fn macos_screen_capture_ending_before_stop_completes_the_recording() {
+    async fn screen_capture_ending_before_stop_completes_the_recording() {
         let (pipeline, screen_tx, done, _actor_completion, _temp_dir) =
             watched_screen_pipeline().await;
         assert!(done.clone().now_or_never().is_none());
@@ -7878,9 +7862,9 @@ mod tests {
         assert!(pipeline.track_failures.lock().unwrap().is_empty());
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     #[tokio::test]
-    async fn macos_pause_or_stop_does_not_complete_the_recording() {
+    async fn pause_or_stop_does_not_complete_the_recording() {
         let (pipeline, screen_tx, done, _actor_completion, _temp_dir) =
             watched_screen_pipeline().await;
         let stopping = tokio::spawn(pipeline.stop());
