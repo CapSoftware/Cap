@@ -426,3 +426,46 @@ fn dedupe_is_the_same_for_every_input_order() {
         assert_eq!(merged[0].description.as_deref(), Some("From the feed"));
     }
 }
+
+#[test]
+#[ignore]
+fn bench_calendar_merge() {
+    let mut events = Vec::new();
+    for i in 0..5_000 {
+        let mut event = ev(
+            &format!("primary-{i}"),
+            &format!("Planning session {i}"),
+            "2026-03-10T17:00:00Z",
+            30,
+        );
+        event.start += Duration::minutes(i * 5);
+        event.end += Duration::minutes(i * 5);
+        event.link = zoom(&(8_451_234_567_i64 + i).to_string());
+        if i % 5 == 0 {
+            let mut mirror = event.clone();
+            mirror.source = SourceKind::Ics;
+            mirror.calendar_id = "secondary".into();
+            mirror.description = Some("From the calendar feed".into());
+            events.push(mirror);
+        }
+        events.push(event);
+    }
+    let mut times = Vec::new();
+    for _ in 0..15 {
+        let batch = events.clone();
+        let start = std::time::Instant::now();
+        let agenda = Agenda::new(batch, &Filter::default());
+        times.push(start.elapsed());
+        assert_eq!(agenda.events().len(), 5_000);
+        assert_eq!(
+            agenda
+                .events()
+                .iter()
+                .filter(|e| e.description.is_some())
+                .count(),
+            1_000
+        );
+    }
+    times.sort_unstable();
+    eprintln!("6,000 calendar entries, median merge {:?}", times[7]);
+}
