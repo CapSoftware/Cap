@@ -1,6 +1,5 @@
 "use client";
 
-import type { VideoMetadata } from "@cap/database/types";
 import type { SpaceRuleSource, ViewerSettingKey } from "@cap/web-backend";
 import type { Folder, ImageUpload, Video } from "@cap/web-domain";
 import { faBuilding } from "@fortawesome/free-solid-svg-icons/faBuilding";
@@ -8,6 +7,7 @@ import { faUser } from "@fortawesome/free-solid-svg-icons/faUser";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
 import { FontAwesomeIcon } from "@/components/FontAwesomeIcon";
+import type { CapCardMetadata } from "@/lib/cap-card-metadata";
 import { useEffectMutation, useRpcClient } from "@/lib/EffectRuntime";
 import type { MoveLocation } from "@/lib/move-items";
 import {
@@ -25,7 +25,7 @@ interface SharedCapCardProps {
 		totalComments: number;
 		totalReactions: number;
 		ownerName: string | null;
-		metadata?: VideoMetadata;
+		metadata?: CapCardMetadata;
 		isScreenshot: boolean;
 		hasPassword?: boolean;
 		hasInheritedPassword?: boolean;

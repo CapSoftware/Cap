@@ -3,6 +3,7 @@ import { Folder, Organisation, Space } from "@cap/web-domain";
 import { Effect } from "effect";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { getVideosByFolderId } from "@/lib/folder";
+import { cardMetadata, fullVideoMetadata } from "../fixtures/cap-card-metadata";
 import { readDistinctVideoIds } from "../fixtures/distinct-video-ids";
 
 const mocks = vi.hoisted(() => ({ query: vi.fn() }));
@@ -97,6 +98,43 @@ describe.each([
 		organizationId: Organisation.OrganisationId.make("org-1"),
 	} as const,
 ])("$variant folder listing", (root) => {
+	it("returns only the metadata the cards use", async () => {
+		mocks.query.mockResolvedValueOnce({
+			rows: [
+				[
+					"video-1",
+					"owner-1",
+					"Product walkthrough",
+					"2026-10-23 12:00:00",
+					true,
+					fullVideoMetadata,
+					{ type: "webMP4" },
+					false,
+					60,
+					null,
+					"org-1",
+					0,
+					0,
+					[],
+					"Owner",
+					"2026-10-23 12:00:00",
+					true,
+					false,
+				],
+			],
+		});
+		const videos = await getVideosByFolderId(
+			Folder.FolderId.make("folder-1"),
+			root,
+		).pipe(
+			Effect.provide(Database.Default),
+			Effect.provide(ImageUploads.Default),
+			Effect.runPromise,
+		);
+
+		expect(videos.map((video) => video.metadata)).toEqual([cardMetadata]);
+	});
+
 	it("lists every video in the folder and sorts only by selected columns", async () => {
 		await getVideosByFolderId(Folder.FolderId.make("folder-1"), root).pipe(
 			Effect.provide(Database.Default),

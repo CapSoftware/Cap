@@ -1,6 +1,5 @@
 "use client";
 
-import type { VideoMetadata } from "@cap/database/types";
 import { Button } from "@cap/ui";
 import type { SpaceRuleSource, ViewerSettingKey } from "@cap/web-backend";
 import type {
@@ -30,6 +29,7 @@ import {
 	type SeededThumbnails,
 	SeededThumbnailsProvider,
 } from "@/components/VideoThumbnail";
+import type { CapCardMetadata } from "@/lib/cap-card-metadata";
 import { DEFAULT_DASHBOARD_PAGE_SIZE } from "@/lib/dashboard-page-size";
 import { CAP_DRAG_TYPE, parseCapDrag } from "@/lib/move-items";
 import { parsePageParam } from "@/lib/page-param";
@@ -83,7 +83,7 @@ type SharedVideoData = {
 	totalComments: number;
 	totalReactions: number;
 	ownerName: string | null;
-	metadata?: VideoMetadata;
+	metadata?: CapCardMetadata;
 	isScreenshot: boolean;
 	hasPassword?: boolean;
 	hasInheritedPassword?: boolean;

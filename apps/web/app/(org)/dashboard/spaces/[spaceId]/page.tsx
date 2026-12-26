@@ -32,6 +32,7 @@ import { and, desc, eq, inArray, isNull, or, type SQL, sql } from "drizzle-orm";
 import { Effect } from "effect";
 import type { Metadata } from "next";
 import { notFound } from "next/navigation";
+import { toCapCardMetadata } from "@/lib/cap-card-metadata";
 import { resolveDashboardPageSize } from "@/lib/dashboard-page-size";
 import { parsePageParam } from "@/lib/page-param";
 import { seedThumbnailUrls } from "@/lib/seeded-thumbnails";
@@ -498,9 +499,7 @@ export default async function SharedCapsPage(props: {
 				inheritedSpaceSettings: rules.inheritedSettings,
 				sharedSpaces,
 				ownerName: video.ownerName ?? null,
-				metadata: video.metadata as
-					| { customCreatedAt?: string; [key: string]: unknown }
-					| undefined,
+				metadata: toCapCardMetadata(video.metadata),
 			};
 		});
 
@@ -650,9 +649,7 @@ export default async function SharedCapsPage(props: {
 				inheritedSpaceSettings: rules.inheritedSettings,
 				sharedSpaces,
 				ownerName: video.ownerName ?? null,
-				metadata: video.metadata as
-					| { customCreatedAt?: string; [key: string]: unknown }
-					| undefined,
+				metadata: toCapCardMetadata(video.metadata),
 			};
 		});
 
