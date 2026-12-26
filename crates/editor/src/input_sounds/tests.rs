@@ -349,3 +349,70 @@ fn showing_or_hiding_typing_rebuilds_the_sounds() {
     settings.show_typing = !settings.show_typing;
     assert!(input_sounds_changed(&before, &after));
 }
+
+#[test]
+fn disk_backed_click_loading_matches_loaded_events() {
+    let clicks = vec![
+        CursorClickEvent {
+            active_modifiers: Vec::new(),
+            cursor_num: 0,
+            cursor_id: "0".into(),
+            time_ms: 1_000.0,
+            down: true,
+        },
+        CursorClickEvent {
+            active_modifiers: Vec::new(),
+            cursor_num: 0,
+            cursor_id: "0".into(),
+            time_ms: 1_080.0,
+            down: false,
+        },
+    ];
+    let events = cap_project::CursorEvents {
+        moves: (0..600)
+            .map(|index| cap_project::CursorMoveEvent {
+                active_modifiers: Vec::new(),
+                cursor_id: if index % 20 == 0 { "1" } else { "0" }.into(),
+                time_ms: index as f64 * 16.0,
+                x: 0.25,
+                y: 0.5,
+            })
+            .collect(),
+        clicks: clicks.clone(),
+    };
+    let directory = tempfile::tempdir().unwrap();
+    let segment_dir = directory.path().join("segment-0");
+    std::fs::create_dir_all(&segment_dir).unwrap();
+    std::fs::write(
+        segment_dir.join("cursor.json"),
+        serde_json::to_vec(&events).unwrap(),
+    )
+    .unwrap();
+    let mut meta: cap_project::RecordingMeta = serde_json::from_value(serde_json::json!({
+        "pretty_name": "input-sounds-test",
+        "segments": [{
+            "display": {"path": "segment-0/display.mp4", "fps": 30, "start_time": 0.0},
+            "cursor": "segment-0/cursor.json"
+        }],
+        "cursors": {}
+    }))
+    .unwrap();
+    meta.project_path = directory.path().to_path_buf();
+    let studio = meta.studio_meta().unwrap();
+    let mut project = key_project(0.6);
+    project.keyboard.as_mut().unwrap().settings.key_sounds = false;
+
+    let loaded = InputSounds::load(&project, &meta, studio).unwrap();
+    let keyboard = cap_project::KeyboardEvents::default();
+    let direct = InputSounds::new(
+        &project,
+        &[InputSoundTake {
+            keyboard: &keyboard,
+            keyboard_offset_secs: 0.0,
+            clicks: &clicks,
+        }],
+    )
+    .unwrap();
+    assert_eq!(loaded.len(), direct.len());
+    assert_eq!(loaded.fingerprint(), direct.fingerprint());
+}

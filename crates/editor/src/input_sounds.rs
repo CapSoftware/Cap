@@ -219,9 +219,16 @@ impl InputSounds {
                     .as_ref()
                     .filter(|_| clicks)
                     .and_then(|path| {
-                        cap_project::CursorEvents::load_from_file(&recording.path(path)).ok()
+                        let path = recording.path(path);
+                        cap_project::CursorEvents::load_clicks_from_file(&path)
+                            .map_err(|error| {
+                                warn!(
+                                    "Failed to load cursor clicks from {}: {error}",
+                                    path.display()
+                                );
+                            })
+                            .ok()
                     })
-                    .map(|cursor| cursor.clicks)
                     .unwrap_or_default();
                 vec![(KeyboardEvents::default(), 0.0, clicks)]
             }
@@ -237,7 +244,21 @@ impl InputSounds {
                         },
                         segment.latest_start_time().unwrap_or(0.0),
                         if clicks {
-                            segment.cursor_events(recording).clicks
+                            segment
+                                .cursor
+                                .as_ref()
+                                .and_then(|path| {
+                                    let path = recording.path(path);
+                                    cap_project::CursorEvents::load_clicks_from_file(&path)
+                                        .map_err(|error| {
+                                            warn!(
+                                                "Failed to load cursor clicks from {}: {error}",
+                                                path.display()
+                                            );
+                                        })
+                                        .ok()
+                                })
+                                .unwrap_or_default()
                         } else {
                             Vec::new()
                         },
