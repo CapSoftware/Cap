@@ -1976,7 +1976,7 @@ pub(super) async fn render_output(
         .map_err(|_| tr::screenshot_editor::error::renderer_stopped().to_string())??;
     cx.background_executor()
         .spawn(async move {
-            let out = crate::screenshot_export::composite(&raw, &config);
+            let out = crate::screenshot_export::composite(raw, &config);
             RgbaImage::from_raw(out.width, out.height, out.rgba)
                 .ok_or_else(|| "The rendered screenshot has the wrong size".to_string())
         })
@@ -2209,7 +2209,7 @@ mod tests {
                 base_width: 200,
                 base_height: 100,
             };
-            crate::screenshot_export::composite(&raw, project).rgba
+            crate::screenshot_export::composite(raw, project).rgba
         }
     }
 
