@@ -388,3 +388,49 @@ fn near_tied_model_output_never_moves_an_established_speaker() {
     assert_eq!(stats.relabelled_ms, 0);
     assert_eq!(p.segments[2].spans, spans);
 }
+
+#[test]
+fn leading_short_voice_run_is_absorbed_instead_of_emitting_a_short_piece() {
+    let tv = voices(3_000, &[(0, 100, 1), (100, 1_500, 0), (1_500, 2_500, 1)]);
+    assert_eq!(
+        cut(&tv, 0, 2_500),
+        vec![(0, 1_500, Some(0)), (1_500, 2_500, Some(1))]
+    );
+    let single = voices(2_000, &[(0, 100, 1), (100, 1_500, 0)]);
+    assert!(cut(&single, 0, 1_500).is_empty());
+}
+
+#[test]
+fn a_short_first_word_keeps_its_speaker_when_the_pause_makes_a_full_piece() {
+    for next in [300, 500] {
+        let tv = voices(1_500, &[(0, 200, 0), (next, 1_500, 1)]);
+        assert_eq!(
+            cut(&tv, 0, 1_500),
+            vec![(0, next, Some(0)), (next, 1_500, Some(1))]
+        );
+    }
+}
+
+#[test]
+fn discarded_speech_does_not_lengthen_the_next_short_voice() {
+    let blip = voices(1_500, &[(0, 200, 0), (200, 300, 1), (300, 1_500, 0)]);
+    let silence = voices(1_500, &[(290, 300, 1), (300, 1_500, 0)]);
+    let short = voices(1_500, &[(0, 200, 0), (290, 1_500, 1)]);
+    for tv in [blip, silence, short] {
+        assert!(cut(&tv, 0, 1_500).is_empty());
+    }
+}
+
+#[test]
+fn speaker_pieces_count_only_the_portion_inside_the_span() {
+    for end in [200, 300] {
+        let tv = voices(1_500, &[(0, end, 0), (300, 1_500, 1)]);
+        assert!(cut(&tv, 5, 1_500).is_empty());
+        assert_eq!(cut(&tv, 0, 1_500).len(), 2);
+    }
+    let tv = voices(1_500, &[(0, 310, 0), (310, 1_500, 1)]);
+    assert_eq!(
+        cut(&tv, 5, 1_500),
+        vec![(5, 310, Some(0)), (310, 1_500, Some(1))]
+    );
+}
