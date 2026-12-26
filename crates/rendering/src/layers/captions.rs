@@ -2,7 +2,10 @@ use std::borrow::Cow;
 use std::ops::Range;
 
 use bytemuck::{Pod, Zeroable};
-use cap_project::{CaptionWord, XY, caption_words::caption_display_segment};
+use cap_project::{
+    CaptionWord, XY,
+    caption_words::{caption_display_segment, caption_segment_effective_end},
+};
 use glyphon::cosmic_text::LayoutRunIter;
 use glyphon::{
     Attrs, Buffer, Cache, Color, Family, FontSystem, Metrics, Resolution, Shaping, SwashCache,
@@ -221,11 +224,6 @@ const SOFT_EDGE: f32 = 0.16;
 /// on a dark background.
 const SOFT_RIM: f32 = 0.3;
 const BOUNCE_OFFSET_PIXELS: f32 = 8.0;
-// Safety net for caption segments whose trailing word end was stretched across a
-// silence by transcription (e.g. a 16s "seconds."). Without this, such a segment
-// stays on screen for the whole inflated duration. Value comes from the shared
-// caption word utilities so it stays in sync with the transcription layers.
-const MAX_CAPTION_WORD_DURATION: f64 = cap_project::caption_words::MAX_CAPTION_WORD_DURATION as f64;
 
 fn ease_out_cubic(t: f32) -> f32 {
     let t = t.clamp(0.0, 1.0);
@@ -287,10 +285,6 @@ fn calculate_caption_pop_scale(current_time: f64, start: f64, end: f64, fade_dur
 }
 
 fn find_active_word_index(current_time: f32, words: &[CaptionWord]) -> Option<usize> {
-    if words.is_empty() {
-        return None;
-    }
-
     if let Some(idx) = words
         .iter()
         .position(|w| current_time >= w.start && current_time < w.end)
@@ -298,14 +292,26 @@ fn find_active_word_index(current_time: f32, words: &[CaptionWord]) -> Option<us
         return Some(idx);
     }
 
-    let mut last_before: Option<usize> = None;
-    for (idx, word) in words.iter().enumerate() {
-        if current_time >= word.end {
-            last_before = Some(idx);
-        }
-    }
-
-    last_before.or(Some(0))
+    let timed = words
+        .iter()
+        .enumerate()
+        .filter(|(_, word)| word.start < word.end);
+    timed
+        .clone()
+        .filter(|(_, word)| word.end <= current_time)
+        .max_by(|(_, a), (_, b)| {
+            a.end
+                .total_cmp(&b.end)
+                .then_with(|| a.start.total_cmp(&b.start))
+        })
+        .or_else(|| {
+            // A clipped word can start the caption without lasting long enough to highlight.
+            if words.iter().any(|word| word.start <= current_time) {
+                return None;
+            }
+            timed.min_by(|(_, a), (_, b)| a.start.total_cmp(&b.start))
+        })
+        .map(|(index, _)| index)
 }
 
 fn word_byte_range(
@@ -339,6 +345,9 @@ fn calculate_word_highlight(
     all_words: &[CaptionWord],
     transition_duration: f32,
 ) -> f32 {
+    if word.start >= word.end {
+        return 0.0;
+    }
     if transition_duration <= 0.0 {
         if current_time >= word.start && current_time < word.end {
             return 1.0;
@@ -346,40 +355,34 @@ fn calculate_word_highlight(
         return 0.0;
     }
 
-    let next_word_start = if word_idx + 1 < all_words.len() {
-        Some(all_words[word_idx + 1].start)
-    } else {
-        None
-    };
-
     if current_time >= word.start && current_time < word.end {
         let time_since_start = current_time - word.start;
         let fade_in = ease_out_cubic(time_since_start / transition_duration);
         return fade_in;
     }
 
-    if current_time >= word.end {
-        if let Some(next_start) = next_word_start {
-            if current_time < next_start {
-                let time_since_end = current_time - word.end;
-                let gap_duration = next_start - word.end;
-                let effective_duration = transition_duration.min(gap_duration);
-
-                if time_since_end < effective_duration {
-                    let progress = time_since_end / effective_duration;
-                    return 1.0 - ease_in_cubic(progress);
-                }
-            }
-        } else {
-            let time_since_end = current_time - word.end;
-            if time_since_end < transition_duration {
-                let progress = time_since_end / transition_duration;
-                return 1.0 - ease_in_cubic(progress);
-            }
-        }
+    let elapsed = current_time - word.end;
+    if elapsed < 0.0 || elapsed >= transition_duration {
+        return 0.0;
     }
-
-    0.0
+    let next_start = all_words
+        .iter()
+        .enumerate()
+        .filter(|(index, other)| {
+            other.start < other.end
+                && (other.end, other.start, *index) > (word.end, word.start, word_idx)
+        })
+        .map(|(_, other)| other.start)
+        .min_by(f32::total_cmp);
+    let duration = next_start.map_or(transition_duration, |next| {
+        transition_duration.min(next - word.end)
+    });
+    if elapsed < duration {
+        let peak = ease_out_cubic((word.end - word.start) / transition_duration);
+        peak * (1.0 - ease_in_cubic(elapsed / duration))
+    } else {
+        0.0
+    }
 }
 
 fn caption_rgba(rgb: [f32; 3], alpha: f32) -> Color {
@@ -1322,15 +1325,6 @@ struct ActiveCaptionSegment<'a> {
     segment: Cow<'a, cap_project::CaptionTrackSegment>,
 }
 
-fn caption_segment_effective_end(segment: &cap_project::CaptionTrackSegment) -> f64 {
-    match segment.words.last() {
-        Some(last) => segment
-            .end
-            .min(last.start as f64 + MAX_CAPTION_WORD_DURATION),
-        None => segment.end,
-    }
-}
-
 fn find_active_caption_segment<'a>(
     time: f64,
     segments: &'a [cap_project::CaptionTrackSegment],
@@ -1687,9 +1681,18 @@ mod tests {
     fn effective_end_clamps_inflated_trailing_word() {
         let seg = segment(36.1, 42.31, vec![word(36.1, 42.31)]);
         assert!(
-            (caption_segment_effective_end(&seg) - (36.1 + super::MAX_CAPTION_WORD_DURATION)).abs()
+            (caption_segment_effective_end(&seg)
+                - (36.1 + f64::from(cap_project::MAX_CAPTION_WORD_DURATION)))
+            .abs()
                 < 1e-4
         );
+    }
+
+    #[test]
+    fn out_of_order_word_times_stay_visible_through_the_latest_word() {
+        let segments = [segment(1.0, 4.5, vec![word(4.0, 4.5), word(1.0, 1.5)])];
+        assert!(find_active_caption_segment(4.25, &segments, 0.0, false).is_some());
+        assert!(find_active_caption_segment(4.5, &segments, 0.0, false).is_none());
     }
 
     #[test]
@@ -1753,6 +1756,106 @@ mod tests {
         assert!(find_active_caption_segment(41.0, &segments, 0.2, true).is_none());
         // Still active while the (capped) word is on screen.
         assert!(find_active_caption_segment(37.0, &segments, 0.2, true).is_some());
+    }
+
+    #[test]
+    fn highlighting_follows_time_through_gaps_and_fade_out() {
+        let words = [word(4.0, 4.5), word(1.0, 1.5)];
+        let fade = super::calculate_word_highlight(4.6, &words[0], 0, &words, 0.2);
+        assert!(fade > 0. && fade < 1.);
+        assert_eq!(
+            super::calculate_word_highlight(4.0, &words[1], 1, &words, 3.),
+            0.
+        );
+        for (time, index) in [(0.9, 1), (1.2, 1), (2.0, 1), (4.25, 0), (4.6, 0)] {
+            assert_eq!(find_active_word_index(time, &words), Some(index));
+        }
+    }
+
+    #[test]
+    fn nested_highlights_fade_only_after_the_last_word_ends() {
+        let short = word(2., 2.5);
+        let long = word(1., 3.);
+        for (words, last) in [([short.clone(), long.clone()], 1), ([long, short], 0)] {
+            let intensity = |time, index: usize| {
+                super::calculate_word_highlight(time, &words[index], index, &words, 0.25)
+            };
+            assert_eq!(intensity(2.5, 1 - last), 0.);
+            assert_eq!(intensity(2.625, 1 - last), 0.);
+            assert_eq!(intensity(2.625, last), 1.);
+            assert_eq!(intensity(3.125, last), 0.875);
+            assert_eq!(intensity(3.25, last), 0.);
+        }
+
+        let short = word(2., 3.);
+        let long = word(1., 3.);
+        for (words, last) in [([short.clone(), long.clone()], 0), ([long, short], 1)] {
+            let intensity = |index: usize| {
+                super::calculate_word_highlight(3.125, &words[index], index, &words, 0.25)
+            };
+            assert_eq!(intensity(last), 0.875);
+            assert_eq!(intensity(1 - last), 0.);
+            assert_eq!(find_active_word_index(3.125, &words), Some(last));
+        }
+    }
+
+    #[test]
+    fn a_short_tied_highlight_fades_from_the_brightness_it_reached() {
+        let short = word(2.96, 3.);
+        let long = word(1., 3.);
+        for (words, last) in [([short.clone(), long.clone()], 0), ([long, short], 1)] {
+            let intensity =
+                |time| super::calculate_word_highlight(time, &words[last], last, &words, 0.25);
+            let peak = super::ease_out_cubic((3. - 2.96) / 0.25);
+            assert!((intensity(3.) - peak).abs() < 1e-5);
+            assert!((intensity(3.125) - peak * 0.875).abs() < 1e-5);
+            assert_eq!(intensity(3.25), 0.);
+        }
+    }
+
+    #[test]
+    fn collapsed_words_never_take_the_highlight() {
+        let empty = word(3., 3.);
+        let long = word(1., 3.);
+        for (words, last) in [([empty.clone(), long.clone()], 1), ([long, empty], 0)] {
+            assert_eq!(find_active_word_index(3.125, &words), Some(last));
+            assert_eq!(
+                super::calculate_word_highlight(3.125, &words[last], last, &words, 0.25),
+                0.875
+            );
+            assert_eq!(
+                super::calculate_word_highlight(3.125, &words[1 - last], 1 - last, &words, 0.25),
+                0.
+            );
+        }
+        assert_eq!(find_active_word_index(1., &[word(3., 3.)]), None);
+        assert_eq!(find_active_word_index(4., &[word(3., 3.)]), None);
+        assert_eq!(
+            find_active_word_index(0., &[word(1., 1.), word(2., 3.)]),
+            Some(1)
+        );
+    }
+
+    #[test]
+    fn a_collapsed_leading_word_leaves_the_gap_without_a_pill() {
+        let collapsed = word(1., 1.);
+        let next = word(3., 4.);
+        for (words, index) in [
+            (vec![collapsed.clone(), next.clone()], 1),
+            (vec![next, collapsed], 0),
+        ] {
+            let segments = [segment(1., 4., words)];
+            for time in [1., 2., 2.99, 3., 4.1] {
+                let active = find_active_caption_segment(time, &segments, 0.25, false).unwrap();
+                assert_eq!(
+                    find_active_word_index(time as f32, &active.segment.words),
+                    (time >= 3.).then_some(index),
+                    "at {time}s"
+                );
+            }
+        }
+        let words = [word(0., 0.5), word(1., 1.), word(3., 4.)];
+        assert_eq!(find_active_word_index(2., &words), Some(0));
     }
 
     #[test]
