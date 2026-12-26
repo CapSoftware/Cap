@@ -317,4 +317,39 @@ mod tests {
         let zeros = top_k(&[-0.0, 0.0, -0.0, 0.0], 4);
         assert_eq!(zeros, vec![0, 1, 2, 3]);
     }
+
+    #[test]
+    #[ignore]
+    fn bench_speaker_cache() {
+        let frames = CACHE + 40 + 340 + 40;
+        let (data, mut logits) = chunk(frames, 0, 0.1);
+        for (i, logit) in logits.iter_mut().enumerate() {
+            let speaker = (i / (SPEAKERS * SUB * 50)) % SPEAKERS;
+            *logit = if i % SPEAKERS == speaker { 5.0 } else { -5.0 } + (i % 17) as f32 * 0.05;
+        }
+        let silence = vec![0.; HIDDEN];
+        let mask = vec![1.; frames];
+        let mut times = Vec::new();
+        for _ in 0..9 {
+            let mut cache = SpeakerCache::offline();
+            let start = std::time::Instant::now();
+            for _ in 0..264 {
+                let mut input = cache.embeds();
+                input.extend_from_slice(&data[..(340 + 40) * HIDDEN]);
+                let n = input.len() / HIDDEN;
+                cache.update(
+                    &input,
+                    &logits[..n * SPEAKERS * SUB],
+                    &silence,
+                    340,
+                    &mask[..n],
+                );
+                std::hint::black_box(&cache);
+            }
+            times.push(start.elapsed());
+            assert_eq!(cache.frames(), CACHE + 40);
+        }
+        times.sort_unstable();
+        eprintln!("264 cache updates, median {:?}", times[4]);
+    }
 }
