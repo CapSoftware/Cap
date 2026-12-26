@@ -381,6 +381,32 @@ pub fn plan(original: (u32, u32), layers: &[((u32, u32), i64, i64)], edit: &Canv
     (size, transform)
 }
 
+fn crop_before_orientation(edit: &CanvasEdit, composed: (u32, u32)) -> Option<IRect> {
+    let mut crop = edit.crop?;
+    let mut size = turned_size(composed, edit.quarter_turns);
+    // An expansion can sample the full, oriented border to pick its fill colour.
+    if crop.width == 0
+        || crop.height == 0
+        || crop.x < 0
+        || crop.y < 0
+        || crop.x > i64::from(size.0) - i64::from(crop.width)
+        || crop.y > i64::from(size.1) - i64::from(crop.height)
+    {
+        return None;
+    }
+    if edit.flip_vertical {
+        crop = flip_rect(crop, size, false);
+    }
+    if edit.flip_horizontal {
+        crop = flip_rect(crop, size, true);
+    }
+    for _ in 0..edit.quarter_turns % 4 {
+        crop = turn_rect(crop, size, false);
+        size = (size.1, size.0);
+    }
+    Some(crop)
+}
+
 pub fn render(
     original: RgbaImage,
     layers: &[(RgbaImage, i64, i64)],
@@ -399,9 +425,20 @@ pub fn render(
         ));
     }
 
-    let bounds = composed_bounds(original.dimensions(), &layer_sizes);
-    let mut transform = Affine::translate(-bounds.x as f64, -bounds.y as f64);
-    let mut image = if layers.is_empty() {
+    let full_bounds = composed_bounds(original.dimensions(), &layer_sizes);
+    let mut transform = Affine::translate(-full_bounds.x as f64, -full_bounds.y as f64);
+    let composed = (full_bounds.width, full_bounds.height);
+    let source_crop = crop_before_orientation(edit, composed);
+    let bounds = match source_crop {
+        Some(rect) => IRect::new(
+            full_bounds.x + rect.x,
+            full_bounds.y + rect.y,
+            rect.width,
+            rect.height,
+        ),
+        None => full_bounds,
+    };
+    let mut image = if layers.is_empty() && source_crop.is_none() {
         original
     } else {
         let mut canvas = RgbaImage::new(bounds.width, bounds.height);
@@ -412,7 +449,6 @@ pub fn render(
         canvas
     };
 
-    let composed = image.dimensions();
     image = match edit.quarter_turns % 4 {
         1 => imageops::rotate90(&image),
         2 => imageops::rotate180(&image),
@@ -434,7 +470,9 @@ pub fn render(
     .after(&transform);
 
     if let Some(crop) = edit.crop {
-        image = crop_or_expand(&image, crop, edit.fill.resolve(&image));
+        if source_crop.is_none() {
+            image = crop_or_expand(&image, crop, edit.fill.resolve(&image));
+        }
         transform = Affine::translate(-crop.x as f64, -crop.y as f64).after(&transform);
     }
 
