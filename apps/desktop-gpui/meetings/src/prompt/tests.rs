@@ -1678,6 +1678,21 @@ fn reminders_after_system_sleep_follow_the_lateness_rule_once() {
 }
 
 #[test]
+fn calendar_refresh_preserves_first_instances_and_clears_disappeared_reminders() {
+    let mut sim = Sim::new();
+    let first = ev("first", "Planning", 300_000, 60_000, true);
+    let next = ev("second", "Design", 500_000, 60_000, true);
+    let stale = ev("first", "Old title", 900_000, 60_000, false);
+    let missing = ev("gone", "Removed", 800_000, 60_000, false);
+    sim.planner
+        .seen_events
+        .extend([event_key(&first), event_key(&missing)]);
+    sim.events(vec![first.clone(), next.clone(), stale]);
+    assert_eq!(sim.planner.seen_events, HashSet::from([event_key(&first)]));
+    assert_eq!(sim.planner.events, [first, next]);
+}
+
+#[test]
 #[ignore]
 fn bench_calendar_refresh() {
     for count in [400, 4_000] {

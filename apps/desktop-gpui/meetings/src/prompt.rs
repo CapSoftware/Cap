@@ -285,14 +285,11 @@ impl PromptPlanner {
     pub fn set_events(&mut self, now: Now, events: Vec<EventInfo>) -> Vec<PromptAction> {
         let now = self.sync(now);
         let mut out = self.advance(now);
-        let mut unique: Vec<EventInfo> = Vec::with_capacity(events.len());
-        for event in events {
-            if !unique.iter().any(|e| e.id == event.id) {
-                unique.push(event);
-            }
-        }
-        self.events = unique;
-        let ids: HashSet<String> = self.events.iter().map(|e| e.id.clone()).collect();
+        let mut ids = HashSet::with_capacity(events.len());
+        self.events = events
+            .into_iter()
+            .filter(|event| ids.insert(event.id.clone()))
+            .collect();
         self.seen_events.retain(|(id, _)| ids.contains(id));
 
         let mut actions: Vec<(u64, Option<DismissReason>)> = Vec::new();
