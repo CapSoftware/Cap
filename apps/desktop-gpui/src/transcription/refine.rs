@@ -257,6 +257,11 @@ fn follow_caption_corrections(
         for (old, word) in original.words.iter().enumerate() {
             let last = words.len() - (original.words.len() - old);
             let key = cap_project::disfluency::normalize_word(&word.text);
+            let repeated = [old.checked_sub(1), Some(old + 1)]
+                .into_iter()
+                .flatten()
+                .filter_map(|i| original.words.get(i))
+                .any(|other| cap_project::disfluency::normalize_word(&other.text) == key);
             let rank = |i: usize| {
                 let candidate = words[i].2;
                 let changed = candidate.text != word.text
@@ -264,7 +269,11 @@ fn follow_caption_corrections(
                         || cap_project::disfluency::normalize_word(&candidate.text) != key);
                 let distance =
                     (candidate.start - word.start).abs() + (candidate.end - word.end).abs();
-                (changed, distance.to_bits())
+                (
+                    changed,
+                    distance != 0.,
+                    if repeated { 0 } else { distance.to_bits() },
+                )
             };
             let chosen = (next..=last).min_by_key(|&i| rank(i)).unwrap_or(next);
             let (chunk, index, _) = words[chosen];
@@ -273,13 +282,13 @@ fn follow_caption_corrections(
         }
         for (chunk, map) in chunks.iter().zip(&positions).skip(1) {
             let mut continuation = track.clone();
-            continuation.remap_caption_words(map);
+            continuation.remap_refined_words(map, &original.words, &chunk.words);
             if continuation.piece_clip.is_some() {
                 continuation.id.clone_from(&chunk.id);
                 continuations.push(continuation);
             }
         }
-        track.remap_caption_words(&positions[0]);
+        track.remap_refined_words(&positions[0], &original.words, &chunks[0].words);
     }
     timeline.caption_segments.extend(continuations);
 }
@@ -300,19 +309,34 @@ pub fn apply_refined_captions(
     else {
         return false;
     };
+    let edited = project.timeline.as_mut().filter(|timeline| {
+        timeline
+            .caption_segments
+            .iter()
+            .any(|track| track.piece_clip.is_some())
+    });
     if words_signature(&captions.segments) == refined.input_signature {
-        if let Some(timeline) = &mut project.timeline
-            && timeline
-                .caption_segments
-                .iter()
-                .any(|track| track.piece_clip.is_some())
-        {
+        if let Some(timeline) = edited {
             follow_caption_corrections(timeline, &captions.segments, &refined.segments);
         }
         captions.segments = refined.segments.clone();
     } else {
+        let mut corrections = HashMap::new();
+        if let Some(timeline) = edited {
+            for track in &mut timeline.caption_segments {
+                if track.piece_clip.is_some() && !track.piece_edits.is_empty() {
+                    corrections
+                        .entry(cap_project::source_caption_id(&track.id).to_owned())
+                        .or_insert_with(Vec::new)
+                        .push(track);
+                }
+            }
+        }
         let mut changed = false;
         for segment in &mut captions.segments {
+            let edits = corrections
+                .remove(&segment.id)
+                .map(|tracks| (tracks, segment.words.clone()));
             let mut moved = false;
             for word in &mut segment.words {
                 if let Some((start, end)) = refined.retime_of(word)
@@ -324,6 +348,12 @@ pub fn apply_refined_captions(
             }
             if moved {
                 align::keep_order(&mut segment.words);
+                if let Some((tracks, before)) = edits {
+                    let positions: Vec<_> = (0..before.len()).map(|i| i..i + 1).collect();
+                    for track in tracks {
+                        track.remap_refined_words(&positions, &before, &segment.words);
+                    }
+                }
                 if let (Some(first), Some(last)) = (segment.words.first(), segment.words.last()) {
                     (segment.start, segment.end) = (first.start, last.end);
                 }

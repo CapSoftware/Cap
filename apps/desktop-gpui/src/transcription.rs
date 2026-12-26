@@ -4142,6 +4142,25 @@ mod tests {
     }
 
     #[test]
+    fn extending_a_merged_clip_restores_an_entirely_hidden_edit() {
+        use crate::editor_edits::{ClipMergeDirection, merge_clip_segments};
+        let mut p = cut_caption_project(
+            &[(0., 5., 1.), (5., 10., 1.)],
+            &[("one", 1., 2.), ("two", 7., 8.)],
+        );
+        edit_caption_piece(&mut p, 0, |t| t.text = "One".into());
+        assert_eq!(
+            merge_clip_segments(p.timeline.as_mut().unwrap(), 0, ClipMergeDirection::Next),
+            Some(0)
+        );
+        for (start, expected) in [(0., "One two"), (5., "two"), (0., "One two")] {
+            p.timeline.as_mut().unwrap().segments[0].start = start;
+            cap_project::synchronize_captions(&mut p, &[10.]);
+            assert_eq!(shown_pieces(&p)[0].0, expected);
+        }
+    }
+
+    #[test]
     fn merging_a_word_across_the_join_applies_its_correction_once() {
         use crate::editor_edits::{ClipMergeDirection, merge_clip_segments};
         for index in [0, 1] {

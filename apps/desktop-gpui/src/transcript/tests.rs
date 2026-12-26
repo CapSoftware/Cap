@@ -2082,6 +2082,25 @@ fn recovered_words_keep_corrections_on_their_original_occurrences_and_chunks() {
         assert_eq!(shown, expected);
     };
     check(
+        &[("one", 1., 1.2), ("next", 7., 8.)],
+        &[("one", 1.3, 1.5), ("next", 7., 8.)],
+        0,
+        "hello world",
+        &["hello world", "next"],
+    );
+    check(
+        &[("echo", 2., 2.2), ("echo", 2.3, 2.5), ("next", 7., 8.)],
+        &[
+            ("echo", 1.8, 2.),
+            ("echo", 2.05, 2.25),
+            ("echo", 2.5, 2.7),
+            ("next", 7., 8.),
+        ],
+        0,
+        "First Second",
+        &["First Second echo", "next"],
+    );
+    check(
         &[("red", 1., 2.), ("blue", 7., 8.)],
         &[("red", 1., 2.), ("blue", 3., 4.), ("blue", 7., 8.)],
         1,
@@ -2116,9 +2135,86 @@ fn recovered_words_keep_corrections_on_their_original_occurrences_and_chunks() {
         &original,
         &words,
         1,
+        "summary",
+        &["a b c d", "recovered summary", ""],
+    );
+    check(
+        &original,
+        &words,
+        1,
         "Echo and Foxtrot",
         &["a b c d", "recovered Echo", "and Foxtrot"],
     );
+}
+
+#[test]
+fn a_refinement_retimes_a_phrase_even_after_an_unrelated_transcript_edit() {
+    let durations = &[5., 5.];
+    let mut p = project(&[("one", 1., 1.2), ("next", 7., 8.)], durations);
+    cap_project::synchronize_captions(&mut p, durations);
+    timeline_mut(&mut p).caption_segments[0].text = "hello world".into();
+    crate::transcription::write_caption_edit_to_source(&mut p, 0, durations);
+    let refined = crate::transcription::RefinedCaptions::new(
+        &p.captions.as_ref().unwrap().segments,
+        captions(&[("one", 1.3, 1.5), ("next", 7., 8.)]).segments,
+    );
+    assert!(edit_word(&mut p, 1, "Next"));
+    assert!(crate::transcription::apply_refined_captions(
+        &mut p, &refined, durations
+    ));
+    let tracks = &timeline(&p).caption_segments;
+    assert_eq!(tracks[0].text, "hello world");
+    assert_eq!(
+        (tracks[0].words[0].start, tracks[0].words[1].end),
+        (1.3, 1.5)
+    );
+    assert_eq!(tracks[1].text, "Next");
+}
+
+#[test]
+fn replacing_a_word_across_a_join_keeps_the_full_first_piece() {
+    let durations = &[2., 3.];
+    let mut p = project(&[("greeting", 1., 3.)], durations);
+    cap_project::synchronize_captions(&mut p, durations);
+    timeline_mut(&mut p).caption_segments[0].text = "hello world".into();
+    crate::transcription::write_caption_edit_to_source(&mut p, 0, durations);
+    assert!(edit_word(&mut p, 0, "good morning"));
+    cap_project::synchronize_captions(&mut p, durations);
+    assert_eq!(timeline(&p).caption_segments[0].text, "hello world");
+    assert_eq!(timeline(&p).caption_segments[1].text, "morning");
+}
+
+#[test]
+fn deleting_part_of_a_summarized_phrase_keeps_the_summary() {
+    let durations = &[5., 5.];
+    for deleted in [0, 1] {
+        let mut p = project(
+            &[("one", 1., 2.), ("two", 3., 4.), ("next", 6., 7.)],
+            durations,
+        );
+        cap_project::synchronize_captions(&mut p, durations);
+        timeline_mut(&mut p).caption_segments[0].text = "summary".into();
+        crate::transcription::write_caption_edit_to_source(&mut p, 0, durations);
+        assert!(edit_word(&mut p, deleted, ""));
+        cap_project::synchronize_captions(&mut p, durations);
+        assert_eq!(timeline(&p).caption_segments[0].text, "summary");
+        assert_eq!(timeline(&p).caption_segments[1].text, "next");
+    }
+}
+
+#[test]
+fn a_held_frame_does_not_stretch_a_replacement_into_the_next_recording() {
+    let durations = &[10., 10.];
+    let mut p = project(&[("greeting", 9., 11.)], durations);
+    timeline_mut(&mut p).segments[0].end = 12.;
+    cap_project::synchronize_captions(&mut p, durations);
+    timeline_mut(&mut p).caption_segments[0].text = "hello world".into();
+    crate::transcription::write_caption_edit_to_source(&mut p, 0, durations);
+    cap_project::synchronize_captions(&mut p, durations);
+    let first = &timeline(&p).caption_segments[0];
+    assert_eq!(first.text, "hello world");
+    assert_eq!(first.words[1].end, 10.);
+    assert_eq!(timeline(&p).caption_segments[1].text, "greeting");
 }
 
 #[test]

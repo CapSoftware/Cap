@@ -516,15 +516,30 @@ fn typed_tokens(text: &str) -> impl Iterator<Item = (&str, &str)> {
     })
 }
 
+fn source_bounds(words: &[CaptionWord], indices: impl Iterator<Item = usize>) -> Option<[f64; 2]> {
+    let mut start = f64::INFINITY;
+    let mut end = f64::NEG_INFINITY;
+    for index in indices {
+        let word = words.get(index)?;
+        start = start.min(f64::from(word.start));
+        end = end.max(f64::from(
+            word.end.min(word.start + MAX_CAPTION_WORD_DURATION),
+        ));
+    }
+    (start < end).then_some([start, end])
+}
+
 impl CaptionPieceEdit {
-    fn remapped(&self, positions: &[Range<usize>]) -> Option<Self> {
+    fn remapped(&self, positions: &[Range<usize>], partitioned: bool) -> Option<Self> {
         let indices = |i: &usize| positions.get(*i).cloned().unwrap_or_default();
         let source_words: Vec<_> = self.source_words.iter().flat_map(indices).collect();
         if source_words.is_empty() {
             return None;
         }
         let complete = self.source_words.iter().all(|i| !indices(i).is_empty());
-        let text = if complete {
+        let text = if complete
+            || (!partitioned && self.text.split_whitespace().count() < self.source_words.len())
+        {
             self.text.clone()
         } else {
             let mut text = String::new();
@@ -553,14 +568,47 @@ impl CaptionTrackSegment {
     }
 
     pub fn remap_caption_words(&mut self, positions: &[Range<usize>]) {
+        self.remap_edits(positions, false);
+    }
+
+    fn remap_edits(&mut self, positions: &[Range<usize>], partitioned: bool) {
         self.piece_edits = self
             .piece_edits
             .iter()
-            .filter_map(|edit| edit.remapped(positions))
+            .filter_map(|edit| edit.remapped(positions, partitioned))
             .collect();
         if self.piece_edits.is_empty() {
             self.piece_clip = None;
         }
+    }
+
+    pub fn remap_refined_words(
+        &mut self,
+        positions: &[Range<usize>],
+        before: &[CaptionWord],
+        after: &[CaptionWord],
+    ) {
+        for edit in &mut self.piece_edits {
+            let Some([a, b]) = edit.source_span else {
+                continue;
+            };
+            let Some([start, end]) = source_bounds(before, edit.source_words.iter().copied())
+            else {
+                continue;
+            };
+            let mapped = edit
+                .source_words
+                .iter()
+                .flat_map(|&index| positions.get(index).cloned().unwrap_or_default());
+            if let Some([from, to]) = source_bounds(after, mapped)
+                && (start, end) != (from, to)
+            {
+                let retime =
+                    |time: f64| from + ((time - start) / (end - start)).clamp(0., 1.) * (to - from);
+                edit.source_span = Some([retime(a), retime(b)]);
+            }
+        }
+        self.remap_edits(positions, true);
     }
 
     fn filtered_text(&self, keep: impl Fn(&CaptionWord) -> bool) -> String {
@@ -623,7 +671,9 @@ impl MappedCaption {
             let Some(&first) = positions.first() else {
                 continue;
             };
-            if edit.text.split_whitespace().count() == edit.source_words.len() {
+            if edit.source_span.is_none()
+                && edit.text.split_whitespace().count() == edit.source_words.len()
+            {
                 for (source, (typed, token)) in
                     edit.source_words.iter().zip(typed_tokens(&edit.text))
                 {
@@ -726,7 +776,10 @@ impl TimelineConfiguration {
         else {
             return;
         };
-        let mappings = build_source_to_edited_mappings(self, durations);
+        let mut mappings = build_source_to_edited_mappings(self, durations);
+        if source.recording_clip.is_none() {
+            end_mappings_at_media(&mut mappings, self, durations);
+        }
         let mapping = mappings.get(base.clip_index);
         if !track.piece_edits.is_empty() {
             let mut current = base.clone();
@@ -748,17 +801,10 @@ impl TimelineConfiguration {
             if edit.source_words.len() != edit.text.split_whitespace().count()
                 && let Some(mapping) = mapping
             {
-                let mut start = f64::INFINITY;
-                let mut end = f64::NEG_INFINITY;
-                for &index in &edit.source_words {
-                    let word = &source.words[index];
-                    start = start.min(f64::from(word.start));
-                    end = end.max(f64::from(
-                        word.end.min(word.start + MAX_CAPTION_WORD_DURATION),
-                    ));
-                }
-                edit.source_span =
-                    Some([start.max(mapping.source_start), end.min(mapping.source_end)]);
+                edit.source_span = source_bounds(&source.words, edit.source_words.iter().copied())
+                    .map(|[start, end]| {
+                        [start.max(mapping.source_start), end.min(mapping.source_end)]
+                    });
             }
             track.piece_edits.push(edit);
             base.correct_text(&track.text);
@@ -865,40 +911,40 @@ fn project_caption_tracks(
                     let piece = source_segments
                         .iter()
                         .find(|s| s.id == source_caption_id(&id))?;
-                    let mut next = 0;
+                    let mut remaining: Vec<_> = piece.words.iter().enumerate().rev().collect();
                     let positions: Vec<_> = original
                         .words
                         .iter()
                         .map(|old| {
-                            let Some(offset) = piece.words[next..].iter().position(|word| {
+                            let Some(pos) = remaining.iter().rposition(|(_, word)| {
                                 word.text == old.text
                                     && word.start >= old.start
                                     && word.end <= old.end
                             }) else {
                                 return 0..0;
                             };
-                            let i = next + offset;
-                            next = i + 1;
-                            i..next
+                            let (i, _) = remaining.remove(pos);
+                            i..i + 1
                         })
                         .collect();
                     piece_edits = track
                         .piece_edits
                         .iter()
-                        .filter_map(|edit| edit.remapped(&positions))
+                        .filter_map(|edit| edit.remapped(&positions, split.is_some()))
                         .collect();
                 } else {
                     piece_edits.clone_from(&track.piece_edits);
                 }
-                if !piece_edits
+                if piece_edits.is_empty() {
+                    return None;
+                }
+                if piece_edits
                     .iter()
                     .flat_map(|edit| &edit.source_words)
                     .any(|index| segment.source_words.binary_search(index).is_ok())
                 {
-                    piece_edits.clear();
-                    return None;
+                    segment.apply_edits(&piece_edits, mappings.get(segment.clip_index), &holds);
                 }
-                segment.apply_edits(&piece_edits, mappings.get(segment.clip_index), &holds);
                 return Some(segment.clip_index);
             }
             let mut text = track.text.clone();
