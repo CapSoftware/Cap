@@ -29,26 +29,21 @@ pub fn rgba_to_rgb(rgba: &[u8]) -> Vec<u8> {
 
 pub fn flatten_rgba_to_rgb_over_white(rgba: &[u8]) -> Vec<u8> {
     let mut dst = vec![0u8; rgba.len() / 4 * 3];
-    let mut i = 0;
-    for px in rgba.chunks_exact(4) {
-        let alpha = px[3];
-        let out = &mut dst[i..i + 3];
-        if alpha == 255 {
-            out[0] = px[0];
-            out[1] = px[1];
-            out[2] = px[2];
-        } else if alpha == 0 {
-            out[0] = 255;
-            out[1] = 255;
-            out[2] = 255;
-        } else {
-            let a = u32::from(alpha);
-            let inv = 255 - a;
-            out[0] = ((u32::from(px[0]) * a + 255 * inv + 127) / 255) as u8;
-            out[1] = ((u32::from(px[1]) * a + 255 * inv + 127) / 255) as u8;
-            out[2] = ((u32::from(px[2]) * a + 255 * inv + 127) / 255) as u8;
-        }
-        i += 3;
+    for (out, &[r, g, b, alpha]) in dst
+        .as_chunks_mut::<3>()
+        .0
+        .iter_mut()
+        .zip(rgba.as_chunks::<4>().0)
+    {
+        *out = match alpha {
+            255 => [r, g, b],
+            0 => [255; 3],
+            a => {
+                let a = u32::from(a);
+                let white = 255 * (255 - a) + 127;
+                [r, g, b].map(|c| ((u32::from(c) * a + white) / 255) as u8)
+            }
+        };
     }
     dst
 }
@@ -237,6 +232,28 @@ mod tests {
             rgba_to_rgb(&[1, 2, 3, 4, 5, 6, 7, 8]),
             vec![1, 2, 3, 5, 6, 7]
         );
+    }
+
+    #[test]
+    #[ignore = "manual release benchmark"]
+    fn benchmark_jpeg_flatten() {
+        let input = rgba_with_alpha(1920 * 1080, |i| {
+            if i % 1920 < 16 {
+                (i % 16 * 16) as u8
+            } else {
+                255
+            }
+        });
+        let expected = extend_flatten_rgba_to_rgb_over_white(&input);
+        let mut samples = [0; 21];
+        for sample in &mut samples {
+            let start = std::time::Instant::now();
+            let result = std::hint::black_box(flatten_rgba_to_rgb_over_white(&input));
+            *sample = start.elapsed().as_micros();
+            assert!(result == expected);
+        }
+        samples.sort_unstable();
+        eprintln!("jpeg_flatten {} us", samples[10]);
     }
 
     #[test]
