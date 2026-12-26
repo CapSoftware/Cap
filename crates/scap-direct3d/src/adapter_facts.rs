@@ -1,9 +1,10 @@
+use crate::hdr::is_hdr_color_space;
 use windows::{
     Win32::Graphics::{
         Direct3D11::ID3D11Device,
         Dxgi::{
-            Common::DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020, CreateDXGIFactory1,
-            DXGI_ADAPTER_FLAG_SOFTWARE, IDXGIAdapter1, IDXGIDevice, IDXGIFactory1, IDXGIOutput6,
+            CreateDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE, IDXGIAdapter1, IDXGIDevice,
+            IDXGIFactory1, IDXGIOutput6,
         },
         Gdi::HMONITOR,
     },
@@ -66,7 +67,7 @@ pub fn adapter_facts(device: &ID3D11Device, monitor: HMONITOR) -> AdapterFacts {
                 .cast::<IDXGIOutput6>()
                 .and_then(|output| unsafe { output.GetDesc1() })
                 .ok()
-                .map(|desc| desc.ColorSpace == DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020);
+                .map(|desc| is_hdr_color_space(desc.ColorSpace));
             return facts;
         }
     }
