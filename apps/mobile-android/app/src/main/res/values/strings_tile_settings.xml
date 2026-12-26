@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="tile_settings_title">Quick Settings</string>
+    <string name="tile_settings_recorder">Recorder tile</string>
+    <string name="tile_settings_description">Choose which mode starts when you tap the tile.</string>
+    <string name="tile_settings_instant">Record and upload.</string>
+    <string name="tile_settings_studio">Edit before you share.</string>
+    <string name="tile_settings_screenshot">Capture a single frame.</string>
+</resources>
