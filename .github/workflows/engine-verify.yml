@@ -180,7 +180,7 @@ jobs:
               echo "Engine or high-risk code changed in a draft: FAST tier; marking the pull request ready runs the FULL tier." | tee -a "$GITHUB_STEP_SUMMARY"
             else
               tier=full
-              echo "Engine or high-risk code changed: running the FULL tier." | tee -a "$GITHUB_STEP_SUMMARY"
+              echo "Engine or high-risk code changed: FULL tier for the suites this run plans." | tee -a "$GITHUB_STEP_SUMMARY"
             fi
           fi
           echo "tier=$tier" >> "$GITHUB_OUTPUT"
