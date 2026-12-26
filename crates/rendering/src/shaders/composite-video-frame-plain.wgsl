@@ -58,12 +58,8 @@ fn settle_into_detail(smeared: vec4<f32>, detail: vec3<f32>, smear_uv: vec2<f32>
 }
 
 // stand-in: path_kernel
-// The same test as the full shader's, so fs_main compiles to the same code in
-// both pipelines and their pixels stay identical. A draw that turns the path
-// kernel on never reaches this pipeline (uses_layer_filters), so the loops
-// below are left out.
 fn path_kernel_on(blur_active: bool) -> bool {
-    return blur_active && uniforms.motion_blur_kernel >= 0.5;
+    return false;
 }
 
 fn path_shadow(
@@ -80,23 +76,6 @@ fn path_shadow(
     return still;
 }
 
-fn path_move_taps(
-    target_uv: vec2<f32>,
-    velocity_uv: vec2<f32>,
-    crop_bounds_uv: vec4<f32>,
-    shrink: ShrinkRing,
-    p: vec2<f32>,
-) -> vec4<f32> {
-    return vec4<f32>(0.0);
-}
-
-fn path_zoom_taps(
-    p: vec2<f32>,
-    target_uv: vec2<f32>,
-    scaled_dir: vec2<f32>,
-    crop_bounds_uv: vec4<f32>,
-    shrink: ShrinkRing,
-    dither: f32,
-) -> vec4<f32> {
-    return vec4<f32>(0.0);
+fn motion_tap_count(zoom: bool, path_kernel: bool) -> i32 {
+    return select(20, 13, zoom);
 }

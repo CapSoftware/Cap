@@ -79,16 +79,11 @@ fn interleaved_noise(p: vec2<f32>) -> f32 {
 }
 
 // Taps for the path kernel: a pan streak and a zoom ray.
-const PATH_MOVE_TAPS: i32 = 20;
-const PATH_ZOOM_TAPS: i32 = 16;
-
-// The path kernel's code sits in its own layer filter region, so the plain
-// pipeline compiles none of it: software renderers run the plain module at
-// main's cost, and a frame that blurs with the path kernel takes the full
-// pipeline (CompositeVideoFrameUniforms::uses_layer_filters).
 // layer filters: begin path_kernel
 // Positions along the path where the shadow is evaluated.
 const PATH_SHADOW_TAPS: i32 = 8;
+const PATH_MOVE_TAPS: i32 = 20;
+const PATH_ZOOM_TAPS: i32 = 16;
 
 fn path_kernel_on(blur_active: bool) -> bool {
     return blur_active && uniforms.motion_blur_kernel >= 0.5;
@@ -150,97 +145,11 @@ fn path_shadow(
     return vec4<f32>(0.0, 0.0, 0.0, shadow_sum / f32(PATH_SHADOW_TAPS) * shadow_opacity);
 }
 
-fn path_move_taps(
-    target_uv: vec2<f32>,
-    velocity_uv: vec2<f32>,
-    crop_bounds_uv: vec4<f32>,
-    shrink: ShrinkRing,
-    p: vec2<f32>,
-) -> vec4<f32> {
-    let phase = interleaved_noise(p);
-    let tap_total = f32(PATH_MOVE_TAPS);
-    var accum = vec3<f32>(0.0);
-    var alpha_sum = 0.0;
-    let quad_uv = quad_center_target_uv(p);
-    let interior = uniforms.preserve_source_alpha <= 0.5
-        && segment_strictly_inside_card(
-            quad_uv,
-            quad_uv + velocity_uv,
-            dither_fwidth_margin_px(velocity_uv, tap_total) + 1.0,
-        );
-    if interior {
-        let ds = opaque_downscale_params(crop_bounds_uv, shrink);
-        if ds.enabled {
-            let start_c = cropped_ray_start(target_uv, ds);
-            let delta_c = cropped_ray_delta(velocity_uv, ds);
-            for (var i = 0; i < PATH_MOVE_TAPS; i = i + 1) {
-                let c = start_c + delta_c * ((f32(i) + phase) / tap_total);
-                accum += sample_opaque_downscale_at(c, ds);
-            }
-        } else {
-            for (var i = 0; i < PATH_MOVE_TAPS; i = i + 1) {
-                let sample_uv = target_uv + velocity_uv * ((f32(i) + phase) / tap_total);
-                accum += sample_layer(sample_uv, crop_bounds_uv, shrink).rgb;
-            }
-        }
-        alpha_sum = tap_total;
-    } else {
-        for (var i = 0; i < PATH_MOVE_TAPS; i = i + 1) {
-            let sample_uv = target_uv + velocity_uv * ((f32(i) + phase) / tap_total);
-            var tap = sample_layer(sample_uv, crop_bounds_uv, shrink);
-            tap = apply_rounded_corners(tap, sample_uv);
-            accum += tap.rgb * tap.a;
-            alpha_sum += tap.a;
-        }
+fn motion_tap_count(zoom: bool, path_kernel: bool) -> i32 {
+    if path_kernel {
+        return select(PATH_MOVE_TAPS, PATH_ZOOM_TAPS, zoom);
     }
-    return vec4<f32>(accum, alpha_sum);
-}
-
-fn path_zoom_taps(
-    p: vec2<f32>,
-    target_uv: vec2<f32>,
-    scaled_dir: vec2<f32>,
-    crop_bounds_uv: vec4<f32>,
-    shrink: ShrinkRing,
-    dither: f32,
-) -> vec4<f32> {
-    let taps = f32(PATH_ZOOM_TAPS);
-    var accum = vec3<f32>(0.0);
-    var alpha_sum = 0.0;
-    let quad_uv = quad_center_target_uv(p);
-    let quad_dir = zoom_ray_uv(quad_uv);
-    let interior = uniforms.preserve_source_alpha <= 0.5
-        && segment_strictly_inside_card(
-            quad_uv,
-            quad_uv + quad_dir,
-            dither_fwidth_margin_px(quad_dir, taps) + 4.0,
-        );
-    if interior {
-        let ds = opaque_downscale_params(crop_bounds_uv, shrink);
-        if ds.enabled {
-            let start_c = cropped_ray_start(target_uv, ds);
-            let delta_c = cropped_ray_delta(scaled_dir, ds);
-            for (var i = 0; i < PATH_ZOOM_TAPS; i = i + 1) {
-                let c = start_c + delta_c * ((f32(i) + dither) / taps);
-                accum += sample_opaque_downscale_at(c, ds);
-            }
-        } else {
-            for (var i = 0; i < PATH_ZOOM_TAPS; i = i + 1) {
-                let sample_uv = target_uv + scaled_dir * ((f32(i) + dither) / taps);
-                accum += sample_layer(sample_uv, crop_bounds_uv, shrink).rgb;
-            }
-        }
-        alpha_sum = taps;
-    } else {
-        for (var i = 0; i < PATH_ZOOM_TAPS; i = i + 1) {
-            let sample_uv = target_uv + scaled_dir * ((f32(i) + dither) / taps);
-            var tap = sample_layer(sample_uv, crop_bounds_uv, shrink);
-            tap = apply_rounded_corners(tap, sample_uv);
-            accum += tap.rgb * tap.a;
-            alpha_sum += tap.a;
-        }
-    }
-    return vec4<f32>(accum, alpha_sum);
+    return select(20, 13, zoom);
 }
 // layer filters: end path_kernel
 
@@ -548,174 +457,66 @@ fn composite_layer(
     // layer filters: begin preview_motion
     let detail = detail_amount(crop_bounds_uv);
     let sample_target_uv = clamp(target_uv, vec2<f32>(0.0), vec2<f32>(1.0));
-    let zoom_amount = uniforms.motion_blur_params.z;
-
-    if !blur_active {
-        let base_color = sample_still_layer(
-            sample_target_uv,
-            crop_bounds_uv,
-            shrink,
-            detail,
-            shape_coverage,
-        );
+    let zoom = blur_mode >= 1.5;
+    let still = select(
+        length(uniforms.motion_blur_vector) < 1e-5,
+        uniforms.motion_blur_params.z < 1e-4,
+        zoom,
+    );
+    if !blur_active || still {
+        let base_color = sample_still_layer(sample_target_uv, crop_bounds_uv, shrink, detail, shape_coverage);
         return composite_source_over(apply_color_grade(base_color, target_uv, p), shadow_color);
     }
 
-    // Length-based semantics: the user amount is baked into the LENGTH of
-    // the kernel (velocity vector / zoom ray) on the CPU side, and the output
-    // is the fully blurred result — never a crossfade with the sharp frame
-    // (a sharp copy mixed over a smear reads as ghosting, not motion). Alpha
-    // is accumulated with the same kernel so the card edge smears along the
-    // motion instead of staying crisp around streaked content. A zero-length
-    // kernel is the identity, so blur fades in and out with velocity
-    // continuously and needs no strength ramp.
-    if blur_mode < 1.5 {
-        let velocity_uv = uniforms.motion_blur_vector;
-        if length(velocity_uv) < 1e-5 {
-            let base_color = sample_still_layer(
-                sample_target_uv,
-                crop_bounds_uv,
-                shrink,
-                detail,
-                shape_coverage,
-            );
-            return composite_source_over(apply_color_grade(base_color, target_uv, p), shadow_color);
-        }
-
-        var accum = vec3<f32>(0.0);
-        var alpha_sum = 0.0;
-        var tap_total = 21.0;
-
-        if path_kernel {
-            let sums = path_move_taps(target_uv, velocity_uv, crop_bounds_uv, shrink, p);
-            accum = sums.rgb;
-            alpha_sum = sums.a;
-            tap_total = f32(PATH_MOVE_TAPS);
-        } else {
-            let k = 20.0;
-            let quad_uv = quad_center_target_uv(p);
-            let interior = uniforms.preserve_source_alpha <= 0.5
-                && segment_strictly_inside_card(quad_uv, quad_uv + velocity_uv, 1.0);
-            if interior {
-                let ds = opaque_downscale_params(crop_bounds_uv, shrink);
-                if ds.enabled {
-                    let start_c = cropped_ray_start(target_uv, ds);
-                    let delta_c = cropped_ray_delta(velocity_uv, ds);
-                    for (var i = 0; i < 20; i = i + 1) {
-                        let c = start_c + delta_c * (f32(i) / k);
-                        let weight = select(1.0, 2.0, i == 0);
-                        accum += sample_opaque_downscale_at(c, ds) * weight;
-                    }
-                } else {
-                    for (var i = 0; i < 20; i = i + 1) {
-                        let sample_uv = target_uv + velocity_uv * (f32(i) / k);
-                        let weight = select(1.0, 2.0, i == 0);
-                        accum += sample_layer(sample_uv, crop_bounds_uv, shrink).rgb * weight;
-                    }
-                }
-                alpha_sum = 21.0;
-            } else {
-                for (var i = 0; i < 20; i = i + 1) {
-                    let sample_uv = target_uv + velocity_uv * (f32(i) / k);
-                    var tap = sample_layer(sample_uv, crop_bounds_uv, shrink);
-                    tap = apply_rounded_corners(tap, sample_uv);
-                    let weight = select(1.0, 2.0, i == 0);
-                    accum += tap.rgb * tap.a * weight;
-                    alpha_sum += tap.a * weight;
-                }
-            }
-        }
-
-        let out_alpha = (alpha_sum / tap_total) * uniforms.opacity;
-        if out_alpha <= 0.0001 || alpha_sum <= 0.0001 {
-            return shadow_color;
-        }
-        var smeared = vec4(accum / alpha_sum, out_alpha);
-        if detail > 0.0 && length(velocity_uv * uniforms.target_size) < DETAIL_SETTLE_MAX_SMEAR_PX {
-            let detailed = sample_detail(sample_target_uv, crop_bounds_uv, shrink, detail);
-            let plain = sample_layer(sample_target_uv, crop_bounds_uv, shrink);
-            smeared = settle_into_detail(smeared, detailed.rgb - plain.rgb, velocity_uv);
-        }
-        return composite_source_over(
-            apply_color_grade(smeared, target_uv, p),
-            shadow_color
-        );
+    let quad_uv = quad_center_target_uv(p);
+    var ray = uniforms.motion_blur_vector;
+    var quad_ray = ray;
+    if zoom {
+        ray = zoom_ray_uv(target_uv);
+        quad_ray = zoom_ray_uv(quad_uv);
     }
-
-    let zoom_center = uniforms.motion_blur_zoom_center;
-    let dir = zoom_center - target_uv;
-    let center_dist = length(dir);
-    if center_dist < 1e-4 || zoom_amount < 1e-4 {
-        let base_color = sample_still_layer(
-            sample_target_uv,
-            crop_bounds_uv,
-            shrink,
-            detail,
-            shape_coverage,
-        );
-        return composite_source_over(apply_color_grade(base_color, target_uv, p), shadow_color);
-    }
-
-    let ray_sign = select(1.0, -1.0, uniforms.motion_blur_params.w > 0.5);
-    let scaled_dir = dir / center_dist * min(center_dist * min(zoom_amount, 1.0), MAX_ZOOM_RAY_UV)
-        * ray_sign;
-    let max_kernel = 13.0;
-    let dither = interleaved_noise(p);
-
+    let taps = motion_tap_count(zoom, path_kernel);
+    let dithered = path_kernel || zoom;
+    let phase = select(0.0, interleaved_noise(p), dithered);
+    let margin = select(1.0, 4.0, zoom)
+        + select(0.0, dither_fwidth_margin_px(quad_ray, f32(taps)), dithered);
+    let interior = uniforms.preserve_source_alpha <= 0.5
+        && segment_strictly_inside_card(quad_uv, quad_uv + quad_ray, margin);
+    let ds = opaque_downscale_params(crop_bounds_uv, shrink);
+    let start_c = cropped_ray_start(target_uv, ds);
+    let delta_c = cropped_ray_delta(ray, ds);
     var accum = vec3<f32>(0.0);
     var alpha_sum = 0.0;
     var weight_sum = 0.0;
-
-    if path_kernel {
-        let sums = path_zoom_taps(p, target_uv, scaled_dir, crop_bounds_uv, shrink, dither);
-        accum = sums.rgb;
-        alpha_sum = sums.a;
-        weight_sum = f32(PATH_ZOOM_TAPS);
-    } else {
-        let quad_uv = quad_center_target_uv(p);
-        let quad_dir = zoom_ray_uv(quad_uv);
-        let interior = uniforms.preserve_source_alpha <= 0.5
-            && segment_strictly_inside_card(
-                quad_uv,
-                quad_uv + quad_dir,
-                dither_fwidth_margin_px(quad_dir, max_kernel) + 4.0,
-            );
-        if interior {
-            let ds = opaque_downscale_params(crop_bounds_uv, shrink);
-            if ds.enabled {
-                let start_c = cropped_ray_start(target_uv, ds);
-                let delta_c = cropped_ray_delta(scaled_dir, ds);
-                for (var i = 0; i < 13; i = i + 1) {
-                    let percent = (f32(i) + dither) / max_kernel;
-                    let weight = 4.0 * (percent - percent * percent);
-                    let c = start_c + delta_c * percent;
-                    accum += sample_opaque_downscale_at(c, ds) * weight;
-                    weight_sum += weight;
-                }
-            } else {
-                for (var i = 0; i < 13; i = i + 1) {
-                    let percent = (f32(i) + dither) / max_kernel;
-                    let weight = 4.0 * (percent - percent * percent);
-                    let sample_uv = target_uv + scaled_dir * percent;
-                    accum += sample_layer(sample_uv, crop_bounds_uv, shrink).rgb * weight;
-                    weight_sum += weight;
-                }
+    for (var i = 0; i < taps; i = i + 1) {
+        let percent = (f32(i) + phase) / f32(taps);
+        var weight = 1.0;
+        if !path_kernel {
+            if zoom {
+                weight = 4.0 * (percent - percent * percent);
+            } else if i == 0 {
+                weight = 2.0;
             }
-            alpha_sum = weight_sum;
+        }
+        weight_sum += weight;
+        if interior && ds.enabled {
+            accum += sample_opaque_downscale_at(start_c + delta_c * percent, ds) * weight;
+            alpha_sum += weight;
         } else {
-            for (var i = 0; i < 13; i = i + 1) {
-                let percent = (f32(i) + dither) / max_kernel;
-                let weight = 4.0 * (percent - percent * percent);
-                let sample_uv = target_uv + scaled_dir * percent;
-                var tap = sample_layer(sample_uv, crop_bounds_uv, shrink);
-                tap = apply_rounded_corners(tap, sample_uv);
-                accum += tap.rgb * tap.a * weight;
-                alpha_sum += tap.a * weight;
-                weight_sum += weight;
+            let uv = target_uv + ray * percent;
+            var tap = sample_layer(uv, crop_bounds_uv, shrink);
+            if !interior {
+                tap = apply_rounded_corners(tap, uv);
             }
+            accum += tap.rgb * tap.a * weight;
+            alpha_sum += tap.a * weight;
         }
     }
 
+    if zoom && length(uniforms.motion_blur_zoom_center - target_uv) < 1e-4 {
+        let base_color = sample_still_layer(sample_target_uv, crop_bounds_uv, shrink, detail, shape_coverage);
+        return composite_source_over(apply_color_grade(base_color, target_uv, p), shadow_color);
+    }
     if weight_sum <= 0.0001 || alpha_sum <= 0.0001 {
         return shadow_color;
     }
@@ -724,10 +525,10 @@ fn composite_layer(
         return shadow_color;
     }
     var smeared = vec4(accum / alpha_sum, out_alpha);
-    if detail > 0.0 && length(scaled_dir * uniforms.target_size) < DETAIL_SETTLE_MAX_SMEAR_PX {
+    if detail > 0.0 && length(ray * uniforms.target_size) < DETAIL_SETTLE_MAX_SMEAR_PX {
         let detailed = sample_detail(sample_target_uv, crop_bounds_uv, shrink, detail);
         let plain = sample_layer(sample_target_uv, crop_bounds_uv, shrink);
-        smeared = settle_into_detail(smeared, detailed.rgb - plain.rgb, scaled_dir);
+        smeared = settle_into_detail(smeared, detailed.rgb - plain.rgb, ray);
     }
     return composite_source_over(
         apply_color_grade(smeared, target_uv, p),
