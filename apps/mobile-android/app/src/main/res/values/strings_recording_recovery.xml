@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <plurals name="failed_recordings">
+        <item quantity="one">%1$d failed upload</item>
+        <item quantity="other">%1$d failed uploads</item>
+    </plurals>
+    <string name="review_failed_uploads">Review failed uploads</string>
+    <string name="failed_uploads_title">Failed uploads</string>
+    <string name="failed_recording">Recording</string>
+    <string name="failed_recording_duration">%1$s · %2$s</string>
+    <string name="failed_recording_hint">You can close this screen and try again from the recorder.</string>
+    <string name="discard_failed_recording">Discard recording</string>
+    <string name="discard_failed_warning">This deletes the recording from this device and cancels the upload. You can’t undo this.</string>
+</resources>
