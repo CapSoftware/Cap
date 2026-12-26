@@ -2043,6 +2043,10 @@ loading_preview = "Chargement de l'aperçu..."
 zoom_in = "Zoom avant"
 zoom_out = "Zoom arrière"
 project_lost = "Cap n'a pas pu lire les modifications de cette capture. Ses masquages ne sont pas affichés, ajoutez-les à nouveau avant de la partager."
+lens = "Loupe"
+lens_hint = "Glisser du détail à la loupe · Échap pour annuler"
+lens_shadow = "Ombre"
+lens_source = "Alt-glisser la source"
 
 [screenshot_editor.annotation]
 done = "Terminé"

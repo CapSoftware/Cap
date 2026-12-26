@@ -295,6 +295,7 @@ impl ScreenshotEditorWindow {
         }
         self.fade_out_tool_popover(cx);
         self.annotation_state.group_menu = None;
+        self.annotation_state.lens.cancel();
         self.annotation_state.picking = false;
         #[cfg(target_os = "linux")]
         self.annotation_state.eyedropper.invalidate();
@@ -598,6 +599,14 @@ impl ScreenshotEditorWindow {
         cx.notify();
     }
 
+    fn arm_lens(&mut self, cx: &mut Context<Self>) {
+        let armed = !self.annotation_state.lens.armed;
+        self.select_tool(Tool::Select, cx);
+        self.selected_annotation = None;
+        self.annotation_state.lens.armed = armed;
+        cx.notify();
+    }
+
     pub(crate) fn annotation_key_down(
         &mut self,
         key: &str,
@@ -605,6 +614,19 @@ impl ScreenshotEditorWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        if key == "m"
+            && modifiers.alt
+            && !modifiers.shift
+            && !modifiers.control
+            && !modifiers.platform
+        {
+            self.arm_lens(cx);
+            return true;
+        }
+        if key == "escape" && self.annotation_state.lens.cancel() {
+            cx.notify();
+            return true;
+        }
         if key == "escape" {
             self.end_picker_drag(cx);
             if self.annotation_state.group_menu.take().is_some() {
@@ -743,6 +765,16 @@ impl ScreenshotEditorWindow {
             }
             group = group.child(self.render_tool_slot(index, slot, quiet, window, cx));
         }
+        group = group.child(
+            ui::EditorButton::plain(&theme, "lens-tool")
+                .label(tr::screenshot_editor::lens())
+                .height(px(26.))
+                .pressed(self.annotation_state.lens.armed)
+                .on_click(cx.listener(|this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.arm_lens(cx);
+                })),
+        );
         let cell = self.annotation_state.tool_group.clone();
         div()
             .relative()
@@ -1402,6 +1434,65 @@ impl ScreenshotEditorWindow {
             .bg(crate::screenshot_canvas::chrome_bg(&theme))
             .text_size(px(12.))
             .text_color(theme.gray_11);
+        if self.annotation_state.lens.armed {
+            return Some(
+                row.child(tr::screenshot_editor::lens_hint())
+                    .into_any_element(),
+            );
+        }
+        if let Some(lens) = self.selected().and_then(lens::source) {
+            for (i, label) in [
+                format!("{}×", lens.zoom),
+                "○ / □".to_string(),
+                tr::screenshot_editor::lens_shadow().to_string(),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                row = row.child(
+                    ui::EditorButton::plain(&theme, ["lens-zoom", "lens-shape", "lens-shadow"][i])
+                        .label(label)
+                        .height(px(26.))
+                        .pressed(
+                            i == 2
+                                && self.selected().and_then(|a| a.style.as_ref()?.shadow)
+                                    == Some(true),
+                        )
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.edit_selected(
+                                move |a| {
+                                    let Some(style) = a.style.as_mut() else {
+                                        return false;
+                                    };
+                                    let Some(lens) = style.magnifier.as_mut() else {
+                                        return false;
+                                    };
+                                    match i {
+                                        0 => {
+                                            lens.zoom =
+                                                if lens.zoom >= 4. { 2. } else { lens.zoom + 1. }
+                                        }
+                                        1 => {
+                                            a.annotation_type =
+                                                if a.annotation_type == AnnotationType::Circle {
+                                                    AnnotationType::Rectangle
+                                                } else {
+                                                    AnnotationType::Circle
+                                                }
+                                        }
+                                        _ => style.shadow = Some(!style.shadow.unwrap_or_default()),
+                                    }
+                                    true
+                                },
+                                window,
+                                cx,
+                            );
+                        })),
+                );
+            }
+            row = row.child(tr::screenshot_editor::lens_source());
+        }
         if controls.is_empty() {
             return Some(
                 row.child(tr::screenshot_tools::control::none())
@@ -1781,6 +1872,8 @@ impl ScreenshotEditorWindow {
     /// The canvas colour pick is armed; Esc cancels it instead of closing.
     pub(crate) fn tool_picking(&self) -> bool {
         self.annotation_state.picking
+            || self.annotation_state.lens.armed
+            || self.annotation_state.lens.dragging()
     }
 
     pub(super) fn fade_out_tool_popover(&mut self, cx: &mut Context<Self>) {
