@@ -17,6 +17,7 @@ use std::{
     time::Duration,
 };
 
+use cap_gpui_kernels::rotation::{Plane, Turn};
 use cap_project::{
     AudioMeta, Cursors, MultipleSegment, MultipleSegments, Platform, ProjectConfiguration,
     RecordingMeta, RecordingMetaInner, SingleSegment, StudioRecordingMeta, StudioRecordingStatus,
@@ -2467,9 +2468,12 @@ impl SourceRotation {
     }
 
     fn apply(self, frame: ffmpeg::frame::Video) -> Result<ffmpeg::frame::Video, String> {
-        if self == Self::None {
-            return Ok(frame);
-        }
+        let turn = match self {
+            Self::None => return Ok(frame),
+            Self::Clockwise90 => Turn::Clockwise90,
+            Self::Clockwise180 => Turn::Clockwise180,
+            Self::Clockwise270 => Turn::Clockwise270,
+        };
         let format = frame.format();
         if !matches!(format, avformat::Pixel::YUV420P | avformat::Pixel::NV12) {
             return Err(format!("Cannot rotate {format:?} video frames"));
@@ -2477,83 +2481,22 @@ impl SourceRotation {
         let (width, height) = self.rotated_size(frame.width(), frame.height());
         let mut rotated = ffmpeg::frame::Video::new(format, width, height);
         for plane in 0..frame.planes() {
-            let sample_bytes = if format == avformat::Pixel::NV12 && plane == 1 {
-                2
-            } else {
-                1
-            };
-            let source = SourcePlane {
+            let source = Plane {
                 data: frame.data(plane),
                 stride: frame.stride(plane),
                 width: frame.plane_width(plane) as usize,
                 height: frame.plane_height(plane) as usize,
-                sample_bytes,
             };
             let dst_stride = rotated.stride(plane);
-            source.rotate_into(rotated.data_mut(plane), dst_stride, self);
+            let dst = rotated.data_mut(plane);
+            if format == avformat::Pixel::NV12 && plane == 1 {
+                source.turn_into::<2>(dst, dst_stride, turn);
+            } else {
+                source.turn_into::<1>(dst, dst_stride, turn);
+            }
         }
         rotated.set_pts(frame.pts());
         Ok(rotated)
-    }
-}
-
-struct SourcePlane<'a> {
-    data: &'a [u8],
-    stride: usize,
-    width: usize,
-    height: usize,
-    sample_bytes: usize,
-}
-
-impl SourcePlane<'_> {
-    fn rotate_into(&self, dst: &mut [u8], dst_stride: usize, rotation: SourceRotation) {
-        match self.sample_bytes {
-            2 => self.rotate_samples::<2>(dst, dst_stride, rotation),
-            _ => self.rotate_samples::<1>(dst, dst_stride, rotation),
-        }
-    }
-
-    fn rotate_samples<const SAMPLE: usize>(
-        &self,
-        dst: &mut [u8],
-        dst_stride: usize,
-        rotation: SourceRotation,
-    ) {
-        let (width, height) = (self.width, self.height);
-        match rotation {
-            SourceRotation::None => self.copy_tiles::<SAMPLE>(dst, dst_stride, |x, y| (x, y)),
-            SourceRotation::Clockwise90 => {
-                self.copy_tiles::<SAMPLE>(dst, dst_stride, |x, y| (height - 1 - y, x))
-            }
-            SourceRotation::Clockwise180 => {
-                self.copy_tiles::<SAMPLE>(dst, dst_stride, |x, y| (width - 1 - x, height - 1 - y))
-            }
-            SourceRotation::Clockwise270 => {
-                self.copy_tiles::<SAMPLE>(dst, dst_stride, |x, y| (y, width - 1 - x))
-            }
-        }
-    }
-
-    fn copy_tiles<const SAMPLE: usize>(
-        &self,
-        dst: &mut [u8],
-        dst_stride: usize,
-        destination: impl Fn(usize, usize) -> (usize, usize),
-    ) {
-        const TILE: usize = 64;
-        for tile_y in (0..self.height).step_by(TILE) {
-            for tile_x in (0..self.width).step_by(TILE) {
-                for y in tile_y..(tile_y + TILE).min(self.height) {
-                    let row = &self.data[y * self.stride..];
-                    for x in tile_x..(tile_x + TILE).min(self.width) {
-                        let (dst_x, dst_y) = destination(x, y);
-                        let to = dst_y * dst_stride + dst_x * SAMPLE;
-                        let from = x * SAMPLE;
-                        dst[to..to + SAMPLE].copy_from_slice(&row[from..from + SAMPLE]);
-                    }
-                }
-            }
-        }
     }
 }
 
@@ -4535,7 +4478,7 @@ mod tests {
 
     /// The source position whose sample lands at (x, y) of a plane turned
     /// clockwise, written from the output side so it does not mirror
-    /// `rotate_samples`.
+    /// `Plane::turn_into`.
     fn source_position(
         rotation: SourceRotation,
         source_width: usize,
