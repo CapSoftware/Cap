@@ -224,11 +224,88 @@ impl DeviceSnapshot {
     /// window-server queries are both slow enough to drop frames — so callers
     /// should run it on the background executor, never inside `render`.
     pub fn enumerate() -> Self {
+        Self::enumerate_with(
+            list_cameras,
+            list_microphone_names,
+            list_displays,
+            list_windows,
+        )
+    }
+
+    fn enumerate_with<C, M, D, W>(cameras: C, microphones: M, displays: D, windows: W) -> Self
+    where
+        C: FnOnce() -> Vec<CameraOption> + Send,
+        M: FnOnce() -> Vec<MicrophoneOption> + Send,
+        D: FnOnce() -> Vec<DisplayOption> + Send,
+        W: FnOnce() -> Vec<WindowOption> + Send,
+    {
+        let microphones = std::sync::Mutex::new(Some(microphones));
+        let displays = std::sync::Mutex::new(Some(displays));
+        let windows = std::sync::Mutex::new(Some(windows));
+        let (cameras, microphones, displays, windows) = std::thread::scope(|scope| {
+            let microphones_handle = spawn_scoped_or_defer(scope, "device-enum-mics", &microphones);
+            let displays_handle = spawn_scoped_or_defer(scope, "device-enum-displays", &displays);
+            let windows_handle = spawn_scoped_or_defer(scope, "device-enum-windows", &windows);
+            // Keep camera enumeration on the calling thread: on Windows get_devices()
+            // calls CoInitialize and MFStartup without teardown, so a short-lived
+            // thread per refresh would leave COM/MF state behind.
+            let cameras = cameras();
+            (
+                cameras,
+                join_or_run(microphones_handle, &microphones),
+                join_or_run(displays_handle, &displays),
+                join_or_run(windows_handle, &windows),
+            )
+        });
         Self {
-            cameras: list_cameras(),
-            microphones: list_microphone_names(),
-            displays: list_displays(),
-            windows: list_windows(),
+            cameras,
+            microphones,
+            displays,
+            windows,
+        }
+    }
+}
+
+fn spawn_scoped_or_defer<'scope, 'env, T, F>(
+    scope: &'scope std::thread::Scope<'scope, 'env>,
+    name: &str,
+    task: &'env std::sync::Mutex<Option<F>>,
+) -> Option<std::thread::ScopedJoinHandle<'scope, T>>
+where
+    T: Send + 'env,
+    F: FnOnce() -> T + Send + 'env,
+{
+    std::thread::Builder::new()
+        .name(name.into())
+        .spawn_scoped(scope, move || {
+            let run = task
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .take()
+                .expect("enumeration task runs once");
+            run()
+        })
+        .ok()
+}
+
+fn join_or_run<T, F>(
+    handle: Option<std::thread::ScopedJoinHandle<'_, T>>,
+    task: &std::sync::Mutex<Option<F>>,
+) -> T
+where
+    F: FnOnce() -> T,
+{
+    match handle {
+        Some(handle) => handle
+            .join()
+            .unwrap_or_else(|payload| std::panic::resume_unwind(payload)),
+        None => {
+            let run = task
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .take()
+                .expect("deferred enumeration task was not run");
+            run()
         }
     }
 }
@@ -667,10 +744,21 @@ impl TargetSnapshot {
     /// Blocking window-server queries, same rule as `DeviceSnapshot::enumerate`:
     /// background executor or a tokio worker, never `render`.
     pub fn enumerate() -> Self {
-        Self {
-            displays: list_displays(),
-            windows: list_windows(),
-        }
+        Self::enumerate_with(list_displays, list_windows)
+    }
+
+    fn enumerate_with<D, W>(displays: D, windows: W) -> Self
+    where
+        D: FnOnce() -> Vec<DisplayOption> + Send,
+        W: FnOnce() -> Vec<WindowOption> + Send,
+    {
+        let displays = std::sync::Mutex::new(Some(displays));
+        let (displays, windows) = std::thread::scope(|scope| {
+            let displays_handle = spawn_scoped_or_defer(scope, "target-enum-displays", &displays);
+            let windows = windows();
+            (join_or_run(displays_handle, &displays), windows)
+        });
+        Self { displays, windows }
     }
 }
 
@@ -1187,6 +1275,235 @@ mod tests {
         assert!(
             !targets.displays.is_empty(),
             "expected at least one display"
+        );
+    }
+
+    #[test]
+    fn parallel_device_enumeration_runs_concurrently_and_preserves_order() {
+        use std::str::FromStr;
+        use std::sync::{Arc, Barrier};
+
+        let barrier = Arc::new(Barrier::new(4));
+        let b1 = barrier.clone();
+        let b2 = barrier.clone();
+        let b3 = barrier.clone();
+        let b4 = barrier;
+
+        let expected_cameras = vec![
+            CameraOption {
+                device_id: "cam-1".into(),
+                model_id: None,
+                label: "Camera 1".into(),
+                best_format: None,
+                formats: Vec::new(),
+            },
+            CameraOption {
+                device_id: "cam-2".into(),
+                model_id: None,
+                label: "Camera 2".into(),
+                best_format: None,
+                formats: Vec::new(),
+            },
+        ];
+        let expected_mics = vec![
+            MicrophoneOption {
+                name: "Mic A".into(),
+                sample_rate: None,
+                channels: None,
+            },
+            MicrophoneOption {
+                name: "Mic B".into(),
+                sample_rate: None,
+                channels: None,
+            },
+        ];
+        let expected_displays = vec![DisplayOption {
+            id: DisplayId::from_str("1").unwrap(),
+            label: "Display 1".into(),
+            refresh_rate: 60.0,
+        }];
+        let expected_windows = vec![WindowOption {
+            id: WindowId::from_str("10").unwrap(),
+            label: "Window 10".into(),
+            app: "App".into(),
+            size: Some((800, 600)),
+            position: Some((0.0, 0.0)),
+            refresh_rate: Some(60.0),
+        }];
+
+        let cameras_out = expected_cameras.clone();
+        let mics_out = expected_mics.clone();
+        let displays_out = expected_displays.clone();
+        let windows_out = expected_windows.clone();
+
+        let snapshot = DeviceSnapshot::enumerate_with(
+            move || {
+                b1.wait();
+                cameras_out
+            },
+            move || {
+                b2.wait();
+                mics_out
+            },
+            move || {
+                b3.wait();
+                displays_out
+            },
+            move || {
+                b4.wait();
+                windows_out
+            },
+        );
+        assert_eq!(snapshot.cameras, expected_cameras);
+        assert_eq!(snapshot.microphones, expected_mics);
+        assert_eq!(snapshot.displays, expected_displays);
+        assert_eq!(snapshot.windows, expected_windows);
+
+        let fallback = std::sync::Mutex::new(Some(|| 42usize));
+        assert_eq!(join_or_run(None, &fallback), 42);
+    }
+
+    #[test]
+    fn parallel_target_enumeration_runs_concurrently_and_preserves_order() {
+        use std::str::FromStr;
+        use std::sync::{Arc, Barrier};
+
+        let barrier = Arc::new(Barrier::new(2));
+        let b1 = barrier.clone();
+        let b2 = barrier;
+        let expected_displays = vec![DisplayOption {
+            id: DisplayId::from_str("1").unwrap(),
+            label: "Display 1".into(),
+            refresh_rate: 60.0,
+        }];
+        let expected_windows = vec![WindowOption {
+            id: WindowId::from_str("20").unwrap(),
+            label: "Window 20".into(),
+            app: "App".into(),
+            size: Some((1280, 720)),
+            position: Some((10.0, 20.0)),
+            refresh_rate: Some(60.0),
+        }];
+
+        let displays_out = expected_displays.clone();
+        let windows_out = expected_windows.clone();
+        let targets = TargetSnapshot::enumerate_with(
+            move || {
+                b1.wait();
+                displays_out
+            },
+            move || {
+                b2.wait();
+                windows_out
+            },
+        );
+        assert_eq!(targets.displays, expected_displays);
+        assert_eq!(targets.windows, expected_windows);
+    }
+
+    #[test]
+    #[ignore = "real device list can change between two reads"]
+    fn parallel_device_enumeration_matches_sequential_on_real_devices() {
+        let sequential = DeviceSnapshot {
+            cameras: list_cameras(),
+            microphones: list_microphone_names(),
+            displays: list_displays(),
+            windows: list_windows(),
+        };
+        let parallel = DeviceSnapshot::enumerate();
+
+        assert_eq!(parallel.cameras, sequential.cameras);
+        assert_eq!(parallel.microphones, sequential.microphones);
+        assert_eq!(parallel.displays, sequential.displays);
+        assert!(
+            parallel
+                .windows
+                .iter()
+                .all(|window| !window.label.trim().is_empty())
+        );
+    }
+
+    #[test]
+    #[ignore = "interleaved device enumeration release benchmark"]
+    fn benchmark_device_enumeration_parallel_vs_sequential() {
+        use std::hint::black_box;
+        use std::time::Instant;
+
+        let sequential_devices = || DeviceSnapshot {
+            cameras: list_cameras(),
+            microphones: list_microphone_names(),
+            displays: list_displays(),
+            windows: list_windows(),
+        };
+        let sequential_targets = || TargetSnapshot {
+            displays: list_displays(),
+            windows: list_windows(),
+        };
+
+        let baseline = sequential_devices();
+        let current = DeviceSnapshot::enumerate();
+        assert_eq!(current.cameras, baseline.cameras);
+        assert_eq!(current.microphones, baseline.microphones);
+        assert_eq!(current.displays, baseline.displays);
+
+        let measure_ms = |run: &dyn Fn() -> usize| {
+            let started = Instant::now();
+            black_box(run());
+            started.elapsed().as_secs_f64() * 1000.0
+        };
+
+        let seq_dev = || {
+            let snap = sequential_devices();
+            snap.cameras.len() + snap.microphones.len() + snap.displays.len() + snap.windows.len()
+        };
+        let par_dev = || {
+            let snap = DeviceSnapshot::enumerate();
+            snap.cameras.len() + snap.microphones.len() + snap.displays.len() + snap.windows.len()
+        };
+        let seq_tgt = || {
+            let snap = sequential_targets();
+            snap.displays.len() + snap.windows.len()
+        };
+        let par_tgt = || {
+            let snap = TargetSnapshot::enumerate();
+            snap.displays.len() + snap.windows.len()
+        };
+
+        let mut seq_dev_runs = Vec::new();
+        let mut par_dev_runs = Vec::new();
+        let mut seq_tgt_runs = Vec::new();
+        let mut par_tgt_runs = Vec::new();
+
+        for round in 0..5 {
+            if round % 2 == 0 {
+                seq_dev_runs.push(measure_ms(&seq_dev));
+                par_dev_runs.push(measure_ms(&par_dev));
+                seq_tgt_runs.push(measure_ms(&seq_tgt));
+                par_tgt_runs.push(measure_ms(&par_tgt));
+            } else {
+                par_dev_runs.push(measure_ms(&par_dev));
+                seq_dev_runs.push(measure_ms(&seq_dev));
+                par_tgt_runs.push(measure_ms(&par_tgt));
+                seq_tgt_runs.push(measure_ms(&seq_tgt));
+            }
+        }
+
+        let median = |mut runs: Vec<f64>| {
+            runs.sort_by(f64::total_cmp);
+            runs[runs.len() / 2]
+        };
+        let seq_dev_med = median(seq_dev_runs.clone());
+        let par_dev_med = median(par_dev_runs.clone());
+        let seq_tgt_med = median(seq_tgt_runs.clone());
+        let par_tgt_med = median(par_tgt_runs.clone());
+
+        println!(
+            "device_enumerate seq_median_ms={seq_dev_med:.3} par_median_ms={par_dev_med:.3} speedup={:.2}x seq_runs={seq_dev_runs:.3?} par_runs={par_dev_runs:.3?}",
+            seq_dev_med / par_dev_med
+        );
+        println!(
+            "target_enumerate seq_median_ms={seq_tgt_med:.3} par_median_ms={par_tgt_med:.3} speedup={:.2}x seq_runs={seq_tgt_runs:.3?} par_runs={par_tgt_runs:.3?}",
+            seq_tgt_med / par_tgt_med
         );
     }
 }
