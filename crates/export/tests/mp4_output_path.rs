@@ -109,6 +109,52 @@ fn assert_rendered(output: &Path, total: u32) {
     );
 }
 
+#[tokio::test]
+#[ignore = "requires ffmpeg and a wgpu adapter"]
+async fn mp4_export_seeks_before_a_keyframe_presented_at_the_cut() {
+    let directory = tempfile::tempdir().unwrap();
+    let project = directory.path().join("project.cap");
+    fs::create_dir(&project).unwrap();
+    fs::copy(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../video-decode/tests/fixtures/h264-varying-composition-offset.mp4"),
+        project.join("display.mp4"),
+    )
+    .unwrap();
+    fs::write(
+        project.join("recording-meta.json"),
+        r#"{"pretty_name":"MP4 cut","display":{"path":"display.mp4","fps":30}}"#,
+    )
+    .unwrap();
+
+    let config = serde_json::from_value(serde_json::json!({
+        "timeline": {
+            "segments": [
+                {"recordingSegment": 0, "start": 2.5, "end": 2.75, "timescale": 1.0},
+                {"recordingSegment": 0, "start": 1.75, "end": 2.0, "timescale": 1.0}
+            ],
+            "zoomSegments": []
+        }
+    }))
+    .unwrap();
+    let base = Box::pin(
+        ExporterBase::builder(project)
+            .with_config(config)
+            .with_force_ffmpeg_decoder(true)
+            .with_output_path(directory.path().join("cut.mp4"))
+            .build(),
+    )
+    .await
+    .unwrap();
+    let settings = Mp4ExportSettings {
+        fps: 24,
+        force_ffmpeg_decoder: true,
+        ..settings()
+    };
+    let written = Box::pin(settings.export(base, |_| true)).await.unwrap();
+    assert_rendered(&written, 12);
+}
+
 fn export_reserved(project: &Path, output: &Path) {
     fs::write(output, b"").unwrap();
     let runtime = tokio::runtime::Builder::new_current_thread()
