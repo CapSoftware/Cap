@@ -15,7 +15,7 @@
 
 use std::{
     cell::RefCell,
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     io::Write as _,
     path::{Path, PathBuf},
     rc::Rc,
@@ -456,8 +456,17 @@ const CLIP_CARD_GAP: f32 = 8.;
 /// which is constant per window.
 type ThumbKey = (u32, i64);
 
+fn clip_thumb_key(segment: &TimelineSegment) -> ThumbKey {
+    (
+        segment.recording_clip,
+        (segment.start * 1000.0).round() as i64,
+    )
+}
+
 enum ClipThumb {
-    Loading,
+    /// The request that will fill this slot. A key dropped and asked for again
+    /// can have an older decode still running, which must not fill it.
+    Loading(u64),
     Ready(Arc<RenderImage>),
     Failed,
 }
@@ -505,6 +514,12 @@ pub(crate) struct ClipsState {
     scroll: UniformListScrollHandle,
     thumbs: HashMap<ThumbKey, ClipThumb>,
     thumbs_inflight: usize,
+    /// Thumbnails no card shows any more, for `Window::drop_image`. A trim
+    /// or delete gives a card a new key, so without this every old picture
+    /// stays in memory and in the window's sprite atlas until the editor
+    /// closes.
+    retired_thumbs: Vec<Arc<RenderImage>>,
+    thumb_requests: u64,
 }
 
 impl Default for ClipsState {
@@ -524,11 +539,43 @@ impl Default for ClipsState {
             scroll: UniformListScrollHandle::new(),
             thumbs: HashMap::new(),
             thumbs_inflight: 0,
+            retired_thumbs: Vec::new(),
+            thumb_requests: 0,
         }
     }
 }
 
 impl ClipsState {
+    fn retain_thumbnails(&mut self, live: &HashSet<ThumbKey>) {
+        let retired = &mut self.retired_thumbs;
+        self.thumbs.retain(|key, thumb| {
+            let keep = live.contains(key);
+            if !keep && let ClipThumb::Ready(image) = thumb {
+                retired.push(image.clone());
+            }
+            keep
+        });
+    }
+
+    fn start_thumbnail(&mut self, key: ThumbKey) -> u64 {
+        self.thumb_requests += 1;
+        self.thumbs
+            .insert(key, ClipThumb::Loading(self.thumb_requests));
+        self.thumb_requests
+    }
+
+    fn fill_thumbnail(&mut self, key: ThumbKey, request: u64, entry: ClipThumb) {
+        if let Some(slot) = self.thumbs.get_mut(&key)
+            && matches!(slot, ClipThumb::Loading(waiting) if *waiting == request)
+        {
+            *slot = entry;
+        }
+    }
+
+    fn take_retired_thumbnails(&mut self) -> Vec<Arc<RenderImage>> {
+        std::mem::take(&mut self.retired_thumbs)
+    }
+
     pub(crate) fn has_open_menu(&self) -> bool {
         self.import_menu.is_some()
     }
@@ -833,7 +880,7 @@ impl EditorWindow {
         {
             return;
         }
-        self.clips.thumbs.insert(key, ClipThumb::Loading);
+        let request = self.clips.start_thumbnail(key);
         self.clips.thumbs_inflight += 1;
         let project_path = self.project_path.clone();
         cx.spawn(async move |this, cx| {
@@ -854,7 +901,7 @@ impl EditorWindow {
                         ClipThumb::Failed
                     }
                 };
-                this.clips.thumbs.insert(key, entry);
+                this.clips.fill_thumbnail(key, request, entry);
                 cx.notify();
             })
             .ok();
@@ -863,6 +910,20 @@ impl EditorWindow {
     }
 
     // -- The sidebar ------------------------------------------------------------
+
+    /// Frees the thumbnails no clip has any more, whichever tab is open. Runs
+    /// at the top of each editor render, before any card paints, so a picture
+    /// dropped here was last painted in an earlier frame.
+    pub(crate) fn release_stale_clip_thumbnails(&mut self, window: &mut Window) {
+        if self.clips.thumbs.is_empty() {
+            return;
+        }
+        let live = self.clip_segments().iter().map(clip_thumb_key).collect();
+        self.clips.retain_thumbnails(&live);
+        for image in self.clips.take_retired_thumbnails() {
+            let _ = window.drop_image(image);
+        }
+    }
 
     /// The Clips tab's body, under the panel's switcher: the header row with
     /// the clip count and the Record and Import actions, then the cards.
@@ -1027,10 +1088,7 @@ impl EditorWindow {
                 .meta
                 .segment_is_audio_only(segment.recording_clip as usize)
         });
-        let thumb_key: ThumbKey = (
-            segment.recording_clip,
-            (segment.start * 1000.0).round() as i64,
-        );
+        let thumb_key = clip_thumb_key(segment);
         let thumb = match self.clips.thumbs.get(&thumb_key) {
             Some(ClipThumb::Ready(image)) => Some(image.clone()),
             _ => None,
@@ -3883,6 +3941,72 @@ mod tests {
                 });
             }
         }
+
+        #[gpui::test]
+        fn stale_clip_thumbnails_are_released_with_the_clips_tab_closed(
+            cx: &mut gpui::TestAppContext,
+        ) {
+            let (editor, cx) = fixture(cx);
+            editor.update_in(cx, |editor, window, _| {
+                three_clips(editor);
+                for key in [(0, 0), (0, 2000), (0, 4000), (0, 2500)] {
+                    editor.clips.thumbs.insert(key, ready_thumb());
+                }
+                editor.clips.thumbs.insert((1, 0), ClipThumb::Failed);
+                assert!(!editor.clips.open);
+                editor.release_stale_clip_thumbnails(window);
+                let mut kept: Vec<_> = editor.clips.thumbs.keys().copied().collect();
+                kept.sort_unstable();
+                assert_eq!(kept, [(0, 0), (0, 2000), (0, 4000)]);
+                assert!(editor.clips.retired_thumbs.is_empty());
+            });
+        }
+    }
+
+    fn ready_thumb() -> ClipThumb {
+        ClipThumb::Ready(Arc::new(RenderImage::new(smallvec::smallvec![
+            image::Frame::new(image::RgbaImage::new(1, 1))
+        ])))
+    }
+
+    #[test]
+    fn thumbnails_of_trimmed_or_deleted_clips_are_retired_once() {
+        let mut clips = ClipsState::default();
+        for key in [(0, 0), (0, 2000), (0, 4000)] {
+            clips.thumbs.insert(key, ready_thumb());
+        }
+        clips.start_thumbnail((0, 6000));
+        clips.thumbs.insert((1, 0), ClipThumb::Failed);
+
+        clips.retain_thumbnails(&HashSet::from([(0, 0), (0, 2500)]));
+
+        assert_eq!(clips.thumbs.keys().copied().collect::<Vec<_>>(), [(0, 0)]);
+        assert_eq!(clips.take_retired_thumbnails().len(), 2);
+        assert!(clips.take_retired_thumbnails().is_empty());
+    }
+
+    #[test]
+    fn only_the_latest_request_for_a_key_fills_it() {
+        let mut clips = ClipsState::default();
+        let dropped = clips.start_thumbnail((0, 0));
+        clips.retain_thumbnails(&HashSet::new());
+        clips.fill_thumbnail((0, 0), dropped, ready_thumb());
+        assert!(clips.thumbs.is_empty());
+
+        let older = clips.start_thumbnail((0, 0));
+        let latest = clips.start_thumbnail((0, 0));
+        clips.fill_thumbnail((0, 0), older, ClipThumb::Failed);
+        assert!(matches!(
+            clips.thumbs.get(&(0, 0)),
+            Some(ClipThumb::Loading(_))
+        ));
+        clips.fill_thumbnail((0, 0), latest, ready_thumb());
+        clips.fill_thumbnail((0, 0), older, ClipThumb::Failed);
+        assert!(matches!(
+            clips.thumbs.get(&(0, 0)),
+            Some(ClipThumb::Ready(_))
+        ));
+        assert!(clips.take_retired_thumbnails().is_empty());
     }
 
     #[test]
