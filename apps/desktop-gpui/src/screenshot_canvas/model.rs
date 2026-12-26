@@ -1255,6 +1255,95 @@ mod tests {
     }
 
     #[test]
+    fn cropping_before_composition_matches_the_full_canvas_and_map() {
+        let source = RgbaImage::from_fn(13, 9, |x, y| {
+            Rgba([x as u8, y as u8, 63, (x * 19 + y * 7) as u8])
+        });
+        let layers = [
+            (solid(7, 5, [211, 31, 63, 120]), -4, 2),
+            (solid(9, 7, [0, 255, 42, 214]), 1, -3),
+            (solid(3, 4, [81, 24, 70, 255]), 18, 8),
+        ];
+        for inputs in [&layers[..], &[]] {
+            let sizes: Vec<_> = inputs
+                .iter()
+                .map(|(im, x, y)| (im.dimensions(), *x, *y))
+                .collect();
+            for turns in 0..4 {
+                for flips in 0..4 {
+                    let mut edit = CanvasEdit {
+                        quarter_turns: turns,
+                        flip_horizontal: flips & 1 != 0,
+                        flip_vertical: flips & 2 != 0,
+                        ..CanvasEdit::default()
+                    };
+                    let full = render(source.clone(), inputs, &edit, 0).unwrap().image;
+                    let (w, h) = full.dimensions();
+                    for crop in [
+                        IRect::new(0, 0, 1, 1),
+                        IRect::new(2, 1, 6, 7),
+                        IRect::new(i64::from(w) - 5, i64::from(h) - 3, 5, 3),
+                        IRect::new(-2, 3, w + 4, h),
+                        IRect::of_size((w, h)),
+                    ] {
+                        edit.crop = Some(crop);
+                        edit.fill = CanvasFill::Custom { rgba: [1, 2, 3, 4] };
+                        let expected = crop_or_expand(&full, crop, edit.fill.resolve(&full));
+                        let actual = render(source.clone(), inputs, &edit, 0).unwrap();
+                        assert_eq!(actual.image, expected, "{edit:?}");
+                        assert_eq!(
+                            actual.transform,
+                            plan(source.dimensions(), &sizes, &edit, 0).1
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "release benchmark"]
+    fn benchmark_canvas_crop() {
+        let source = RgbaImage::from_fn(3840, 2160, |x, y| {
+            Rgba([x as u8, (y / 8) as u8, (x ^ y) as u8, 255])
+        });
+        let layers = [
+            (solid(1920, 1080, [24, 55, 10, 192]), -480, 200),
+            (solid(1920, 1080, [10, 70, 81, 255]), 2200, 600),
+        ];
+        for (inputs, turns) in [
+            (&layers[..], 1),
+            (&layers[..], 0),
+            (&[][..], 1),
+            (&[][..], 0),
+        ] {
+            let crop = IRect::new(540, 720, 960, 540);
+            let mut edit = CanvasEdit {
+                quarter_turns: turns,
+                ..CanvasEdit::default()
+            };
+            let full = render(source.clone(), inputs, &edit, 0).unwrap().image;
+            let expected = crop_or_expand(&full, crop, Rgba([0; 4]));
+            drop(full);
+            edit.crop = Some(crop);
+            let mut times = [std::time::Duration::ZERO; 11];
+            for elapsed in &mut times {
+                let input = source.clone();
+                let start = std::time::Instant::now();
+                let out = render(input, inputs, &edit, 0).unwrap();
+                *elapsed = start.elapsed();
+                assert!(out.image == expected);
+            }
+            times.sort_unstable();
+            eprintln!(
+                "layers={} turns={turns} median={:?}",
+                inputs.len(),
+                times[5]
+            );
+        }
+    }
+
+    #[test]
     fn canvas_resize_matches_lanczos_in_both_directions() {
         let mut image = RgbaImage::from_fn(53, 37, |x, y| {
             Rgba([x as u8, y as u8, (x ^ y) as u8, (x * 7 + y * 5) as u8])
