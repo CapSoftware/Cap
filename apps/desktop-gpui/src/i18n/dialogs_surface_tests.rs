@@ -161,10 +161,6 @@ fn dialog_surfaces_match_the_literals_they_replaced() {
             "Starting the diagnostic...",
         ),
         (
-            tr::dialog::no_microphone_body(),
-            "This recording will not include your voice.",
-        ),
-        (
             tr::dialog::delete_recording::already_deleting(),
             "This recording is already being deleted.",
         ),

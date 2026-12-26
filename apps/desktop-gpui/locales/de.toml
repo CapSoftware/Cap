@@ -1722,7 +1722,6 @@ recording_studio = "Studio-Test wird aufgenommen..."
 starting = "Diagnose wird gestartet..."
 
 [dialog]
-no_microphone_body = "Diese Aufnahme enthält Ihre Stimme nicht."
 open_recording_failed = "Diese Aufnahme konnte nicht geöffnet werden: {error}"
 
 [dialog.capture]
