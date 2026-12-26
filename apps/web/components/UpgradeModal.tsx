@@ -39,7 +39,7 @@ import {
 	CHECKOUT_FAILED_MESSAGE,
 	CHECKOUT_RATE_LIMITED_MESSAGE,
 } from "@/lib/checkout/messages";
-import type { CheckoutSource } from "@/lib/checkout/plans";
+import { type CheckoutSource, checkoutPath } from "@/lib/checkout/plans";
 import { Fit, Layout, useRive } from "@/lib/rive";
 
 export interface UpgradeModalProps {
@@ -251,10 +251,15 @@ const UpgradeModalImpl = ({
 				const data = (await response?.json().catch(() => null)) ?? {};
 
 				if (data.auth === false) {
-					localStorage.setItem("pendingPriceId", planId);
-					localStorage.setItem("pendingQuantity", proQuantity.toString());
-					if (checkoutTab) navigate("/login?next=/dashboard");
-					else push(`/login?next=/dashboard`);
+					const checkout = checkoutPath({
+						plan: isAnnual ? "yearly" : "monthly",
+						seats: proQuantity,
+						onboarding,
+						source,
+					});
+					const login = `/login?next=${encodeURIComponent(checkout)}`;
+					if (checkoutTab) navigate(login);
+					else push(login);
 					return;
 				}
 
