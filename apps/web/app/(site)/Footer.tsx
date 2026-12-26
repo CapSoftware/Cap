@@ -7,7 +7,7 @@ import { faXTwitter } from "@fortawesome/free-brands-svg-icons/faXTwitter";
 import { faChevronDown } from "@fortawesome/free-solid-svg-icons/faChevronDown";
 import Link from "next/link";
 import type { ComponentProps } from "react";
-import { useState } from "react";
+import { useState, useSyncExternalStore } from "react";
 import { COMPLIANCE_SEALS, ComplianceSeal } from "@/components/ComplianceSeals";
 import { FontAwesomeIcon } from "@/components/FontAwesomeIcon";
 
@@ -224,6 +224,23 @@ const FooterColumn = ({
 	);
 };
 
+const subscribeToNothing = () => () => {};
+
+// React keeps the year from a cached page when it hydrates, so the changed key
+// replaces that text with the visitor's current year.
+const CurrentYear = () => {
+	const hydrated = useSyncExternalStore(
+		subscribeToNothing,
+		() => true,
+		() => false,
+	);
+	return (
+		<span key={String(hydrated)} suppressHydrationWarning>
+			{new Date().getFullYear()}
+		</span>
+	);
+};
+
 export const Footer = () => {
 	return (
 		<footer className="overflow-hidden relative border-t border-gray-4">
@@ -282,8 +299,8 @@ export const Footer = () => {
 					<div className="flex flex-col gap-6 pt-8 mt-20 border-t sm:flex-row sm:justify-between sm:items-end border-gray-4">
 						<div className="flex flex-col gap-4">
 							<ComplianceBadges />
-							<p className="text-sm text-gray-9" suppressHydrationWarning>
-								© Cap Software, Inc. {new Date().getFullYear()}.
+							<p className="text-sm text-gray-9">
+								© Cap Software, Inc. <CurrentYear />.
 							</p>
 						</div>
 						<div className="flex flex-wrap gap-x-8 gap-y-2">
