@@ -34,6 +34,7 @@ beforeEach(() => {
 	mocks.settingsManager.mockReset();
 	mocks.settingsManager.mockResolvedValue(undefined);
 	mocks.user.mockResolvedValue({ id: "owner", activeOrganizationId: orgId });
+	mocks.spaceAccess.mockReset();
 	mocks.spaceAccess.mockResolvedValue({ canManage: true });
 	mocks.query.mockImplementation(async (query: string) =>
 		query.startsWith("select")
@@ -78,6 +79,15 @@ describe("removing videos from a space", () => {
 			error: "Only admins and owners can manage organization settings",
 		});
 		expect(mocks.query).not.toHaveBeenCalled();
+	});
+
+	it("keeps other server errors out of the message the user sees", async () => {
+		mocks.spaceAccess.mockRejectedValue(new Error("internal lookup detail"));
+
+		await expect(removeVideosFromSpace(spaceId, [videoId])).resolves.toEqual({
+			success: false,
+			error: "Failed to remove videos from space",
+		});
 	});
 
 	it("keeps database failures out of the message the user sees", async () => {
