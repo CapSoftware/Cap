@@ -5,6 +5,24 @@ type GifPart = {
 };
 type GifOptions = { delay: number; quality: number; dither: boolean };
 
+function gifWorkerLimit() {
+	// Use extra frame buffers only when the browser reports a capable desktop.
+	const {
+		userAgentData,
+		hardwareConcurrency,
+		deviceMemory = 0,
+	} = navigator as Navigator & {
+		userAgentData?: { mobile: boolean; platform: string };
+		deviceMemory?: number;
+	};
+	return userAgentData?.mobile === false &&
+		["macOS", "Windows", "Linux"].includes(userAgentData.platform) &&
+		hardwareConcurrency >= 8 &&
+		deviceMemory >= 8
+		? 4
+		: 2;
+}
+
 export async function encodeGif(
 	pixels: CanvasRenderingContext2D,
 	count: number,
@@ -53,7 +71,8 @@ export async function encodeGif(
 			cancel = () => reject(signal.reason);
 			signal.addEventListener("abort", cancel);
 			const fail = () => reject(new Error("GIF encoding failed"));
-			while (workers.length < Math.min(2, count)) {
+			const limit = Math.min(count, gifWorkerLimit());
+			while (workers.length < limit) {
 				const worker = new Worker("/gif.worker.js");
 				workers.push(worker);
 				idle.push(worker);

@@ -5,7 +5,7 @@ afterEach(() => {
 	vi.unstubAllGlobals();
 });
 
-it("keeps frame order and only the last page's padding when workers finish out of order", async () => {
+async function encodeOutOfOrder(count: number) {
 	let finishFirst: (() => void) | undefined;
 	const terminate = vi.fn();
 	class PageWorker {
@@ -21,11 +21,11 @@ it("keeps frame order and only the last page's padding when workers finish out o
 					new MessageEvent("message", { data: { index, data, cursor: 1 } }),
 				);
 			};
-			if (index === 0) finishFirst = reply;
+			if (index === 0 && count > 1) finishFirst = reply;
 			else
 				queueMicrotask(() => {
 					reply();
-					if (index === 2) finishFirst?.();
+					if (index === count - 1) finishFirst?.();
 				});
 		}
 	}
@@ -34,19 +34,60 @@ it("keeps frame order and only the last page's padding when workers finish out o
 		canvas: { width: 1, height: 1 },
 		getImageData: () => ({ data: new Uint8ClampedArray(4) }),
 	} as unknown as CanvasRenderingContext2D;
-	const pending = encodeGif(
+	const result = await encodeGif(
 		pixels,
-		3,
+		count,
 		{ delay: 50, quality: 10, dither: false },
 		async () => {},
 		vi.fn(),
 		new AbortController().signal,
 	);
 
-	const result = await pending;
 	expect(result.type).toBe("image/gif");
+	const expected = Array.from({ length: count }, (_, index) => [
+		10 + index,
+		index,
+	]).flat();
 	expect(Array.from(new Uint8Array(await result.arrayBuffer()))).toEqual([
-		10, 0, 11, 1, 12, 2, 99,
+		...expected,
+		99,
 	]);
-	expect(terminate).toHaveBeenCalledTimes(2);
-});
+	return terminate.mock.calls.length;
+}
+
+const mac = { mobile: false, platform: "macOS" };
+
+it.each([
+	["Mac", mac, 8, 8, 5, 4],
+	["Windows PC", { ...mac, platform: "Windows" }, 16, 16, 5, 4],
+	["Linux PC", { ...mac, platform: "Linux" }, 8, 8, 5, 4],
+	["phone", { mobile: true, platform: "Android" }, 8, 8, 5, 2],
+	["mobile browser in desktop mode", { ...mac, mobile: true }, 8, 8, 5, 2],
+	["Android tablet", { mobile: false, platform: "Android" }, 8, 8, 5, 2],
+	["iPad", { mobile: false, platform: "iOS" }, 8, 8, 5, 2],
+	["Safari", undefined, 8, undefined, 5, 2],
+	["Firefox", undefined, 8, 8, 5, 2],
+	["four cores", mac, 4, 8, 5, 2],
+	["4 GB of memory", mac, 8, 4, 5, 2],
+	["unknown memory", mac, 8, undefined, 5, 2],
+	["unknown mobile status", { platform: "macOS" }, 8, 8, 5, 2],
+	["two frames", mac, 8, 8, 2, 2],
+	["one frame", mac, 8, 8, 1, 1],
+] as const)(
+	"%s uses the expected worker count and preserves frame order",
+	async (
+		_,
+		userAgentData,
+		hardwareConcurrency,
+		deviceMemory,
+		count,
+		workers,
+	) => {
+		vi.stubGlobal("navigator", {
+			userAgentData,
+			hardwareConcurrency,
+			deviceMemory,
+		});
+		expect(await encodeOutOfOrder(count)).toBe(workers);
+	},
+);
