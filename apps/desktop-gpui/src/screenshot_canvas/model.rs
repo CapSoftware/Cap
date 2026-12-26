@@ -443,6 +443,7 @@ pub fn render(
     } else {
         let mut canvas = RgbaImage::new(bounds.width, bounds.height);
         imageops::replace(&mut canvas, &original, -bounds.x, -bounds.y);
+        drop(original);
         for (layer, x, y) in layers {
             imageops::overlay(&mut canvas, layer, x - bounds.x, y - bounds.y);
         }
