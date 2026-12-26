@@ -168,17 +168,17 @@ pub enum WindowEvent {
 }
 
 /// What a window thumbnail was captured from: the row's
-/// [`window_entry_signature`] and the capture time.
+/// [`WindowEntrySignature`] and the capture time.
 #[derive(Clone, Debug)]
 pub struct CapturedWindow {
-    signature: String,
+    signature: WindowEntrySignature,
     at: std::time::Instant,
 }
 
 impl CapturedWindow {
     pub fn new(window: &WindowOption, at: std::time::Instant) -> Self {
         Self {
-            signature: window_entry_signature(window),
+            signature: WindowEntrySignature::new(window),
             at,
         }
     }
@@ -206,7 +206,7 @@ pub struct ThumbnailCache {
     window_entries: HashMap<String, CapturedWindow>,
     /// Signature of the list the cached display thumbnails were captured from.
     display_signature: Option<String>,
-    window_signature: Option<String>,
+    window_signature: Option<Vec<WindowEntrySignature>>,
     display_inflight: bool,
     window_inflight: bool,
     /// Set once the launch prewarm has been scheduled, so it never runs twice.
@@ -327,7 +327,7 @@ impl ThumbnailCache {
         self.display_signature = Some(signature);
     }
 
-    pub fn set_window_signature(&mut self, signature: String) {
+    pub(crate) fn set_window_signature(&mut self, signature: Vec<WindowEntrySignature>) {
         self.window_signature = Some(signature);
     }
 
@@ -338,7 +338,13 @@ impl ThumbnailCache {
     }
 
     pub fn windows_stale(&self, list: &[WindowOption]) -> bool {
-        self.window_signature.as_deref() != Some(window_signature(list).as_str())
+        self.window_signature.as_ref().is_none_or(|stored| {
+            stored.len() != list.len()
+                || stored
+                    .iter()
+                    .zip(list)
+                    .any(|(entry, live)| !entry.matches(live))
+        })
     }
 
     /// `cancelScheduledTargetListPrewarm` guards the Tauri prewarm against
@@ -474,34 +480,51 @@ pub fn render_thumbnail_slot(
         )
 }
 
-/// `createWindowSignature` (`new-main/index.tsx:376-398`): every field that can
-/// change what a window's thumbnail should look like, joined per item with `:`
-/// and across items with `|`.
-///
-/// The join characters and the field order are the source's; the *numeric*
-/// formatting is Rust's, because the string never leaves this process — it is
-/// only ever compared against another string this function produced.
-pub fn window_signature(list: &[WindowOption]) -> String {
-    list.iter()
-        .map(window_entry_signature)
-        .collect::<Vec<_>>()
-        .join("|")
+#[derive(Clone, Debug)]
+pub(crate) struct WindowEntrySignature {
+    id: WindowId,
+    app: String,
+    label: String,
+    size: (u32, u32),
+    position: (u64, u64),
+    refresh_rate: u64,
 }
 
-pub fn window_entry_signature(window: &WindowOption) -> String {
-    let (x, y) = window.position.unwrap_or((0., 0.));
-    let (width, height) = window.size.unwrap_or((0, 0));
-    format!(
-        "{}:{}:{}:{}:{}:{}:{}:{}",
-        window.id,
-        window.app,
-        window.label,
-        x,
-        y,
-        width,
-        height,
-        window.refresh_rate.unwrap_or(0.),
-    )
+impl WindowEntrySignature {
+    fn new(window: &WindowOption) -> Self {
+        let (x, y) = window.position.unwrap_or_default();
+        Self {
+            id: window.id.clone(),
+            app: window.app.clone(),
+            label: window.label.clone(),
+            size: window.size.unwrap_or_default(),
+            position: (window_float_bits(x), window_float_bits(y)),
+            refresh_rate: window_float_bits(window.refresh_rate.unwrap_or_default()),
+        }
+    }
+
+    fn matches(&self, window: &WindowOption) -> bool {
+        let (x, y) = window.position.unwrap_or_default();
+        self.id == window.id
+            && self.app == window.app
+            && self.label == window.label
+            && self.size == window.size.unwrap_or_default()
+            && self.position == (window_float_bits(x), window_float_bits(y))
+            && self.refresh_rate == window_float_bits(window.refresh_rate.unwrap_or_default())
+    }
+}
+
+fn window_float_bits(value: f64) -> u64 {
+    // Display collapsed NaN payloads and signs but distinguished -0 from 0.
+    if value.is_nan() {
+        f64::NAN.to_bits()
+    } else {
+        value.to_bits()
+    }
+}
+
+pub(crate) fn window_signature(list: &[WindowOption]) -> Vec<WindowEntrySignature> {
+    list.iter().map(WindowEntrySignature::new).collect()
 }
 
 /// Whether a sweep has to capture `window` again: it is new, its last capture
@@ -516,7 +539,7 @@ pub fn window_needs_capture(
     now: std::time::Instant,
 ) -> bool {
     captured.get(&window.id.to_string()).is_none_or(|entry| {
-        entry.signature != window_entry_signature(window)
+        !entry.signature.matches(window)
             || now.saturating_duration_since(entry.at) >= THUMBNAIL_STALE_TIME
     })
 }
@@ -1568,34 +1591,125 @@ mod tests {
         }
     }
 
-    #[test]
-    fn window_signature_joins_every_field_the_source_joins() {
-        let list = [window("1", "Cap", "Main"), window("2", "Cap", "Editor")];
-        assert_eq!(
-            window_signature(&list),
-            "1:Cap:Main:0:0:1920:1080:60|2:Cap:Editor:0:0:1920:1080:60"
-        );
+    fn legacy_window_entry(window: &WindowOption) -> String {
+        let (x, y) = window.position.unwrap_or((0., 0.));
+        let (width, height) = window.size.unwrap_or((0, 0));
+        format!(
+            "{}:{}:{}:{}:{}:{}:{}:{}",
+            window.id,
+            window.app,
+            window.label,
+            x,
+            y,
+            width,
+            height,
+            window.refresh_rate.unwrap_or(0.),
+        )
+    }
+
+    fn legacy_window_list(list: &[WindowOption]) -> String {
+        list.iter()
+            .map(legacy_window_entry)
+            .collect::<Vec<_>>()
+            .join("|")
     }
 
     #[test]
-    fn window_signature_notices_a_move_a_resize_a_rename_and_a_reorder() {
-        let base = [window("1", "Cap", "Main")];
+    fn typed_window_comparison_matches_legacy_with_unambiguous_fields() {
+        let base = window("1", "Cap", "Main");
+        let cases = [
+            base.clone(),
+            window("2", "Cap", "Main"),
+            window("1", "Finder", "Main"),
+            window("1", "Cap", "Editor"),
+            WindowOption {
+                position: Some((12.5, -14.)),
+                ..base.clone()
+            },
+            WindowOption {
+                position: Some((-0., 0.)),
+                ..base.clone()
+            },
+            WindowOption {
+                size: Some((1, 2)),
+                ..base.clone()
+            },
+            WindowOption {
+                refresh_rate: Some(59.94),
+                ..base.clone()
+            },
+            WindowOption {
+                position: None,
+                size: None,
+                refresh_rate: None,
+                ..base.clone()
+            },
+            WindowOption {
+                position: Some((0., 0.)),
+                size: Some((0, 0)),
+                refresh_rate: Some(0.),
+                ..base.clone()
+            },
+            WindowOption {
+                position: Some((f64::NAN, f64::INFINITY)),
+                refresh_rate: Some(f64::NAN),
+                ..base.clone()
+            },
+            WindowOption {
+                position: Some((-f64::NAN, f64::INFINITY)),
+                refresh_rate: Some(f64::from_bits(f64::NAN.to_bits() + 1)),
+                ..base.clone()
+            },
+        ];
+        let now = Instant::now();
+        for stored in &cases {
+            let mut cache = ThumbnailCache::default();
+            cache.set_window_signature(window_signature(std::slice::from_ref(stored)));
+            let captured =
+                HashMap::from([(stored.id.to_string(), CapturedWindow::new(stored, now))]);
+            for live in &cases {
+                let changed = legacy_window_entry(stored) != legacy_window_entry(live);
+                assert_eq!(cache.windows_stale(std::slice::from_ref(live)), changed);
+                assert_eq!(window_needs_capture(&captured, live, now), changed);
+            }
+        }
 
-        let mut moved = base.clone();
-        moved[0].position = Some((10., 0.));
-        assert_ne!(window_signature(&base), window_signature(&moved));
+        let ordered = [cases[0].clone(), cases[1].clone()];
+        let mut cache = ThumbnailCache::default();
+        cache.set_window_signature(window_signature(&ordered));
+        let candidates = [
+            vec![],
+            vec![ordered[0].clone()],
+            vec![ordered[1].clone(), ordered[0].clone()],
+            ordered.to_vec(),
+        ];
+        for list in candidates {
+            assert_eq!(
+                cache.windows_stale(&list),
+                legacy_window_list(&list) != legacy_window_list(&ordered)
+            );
+        }
+    }
 
-        let mut resized = base.clone();
-        resized[0].size = Some((1280, 720));
-        assert_ne!(window_signature(&base), window_signature(&resized));
+    #[test]
+    fn delimiters_in_window_names_do_not_hide_changed_windows() {
+        let stored = window("1", "A:B", "C|D");
+        let live = window("1", "A", "B:C|D");
+        assert_eq!(legacy_window_entry(&stored), legacy_window_entry(&live));
 
-        let mut renamed = base.clone();
-        renamed[0].label = "Untitled".into();
-        assert_ne!(window_signature(&base), window_signature(&renamed));
+        let now = Instant::now();
+        let captured = HashMap::from([(stored.id.to_string(), CapturedWindow::new(&stored, now))]);
+        assert!(window_needs_capture(&captured, &live, now));
 
-        let pair = [window("1", "Cap", "Main"), window("2", "Cap", "Editor")];
-        let swapped = [window("2", "Cap", "Editor"), window("1", "Cap", "Main")];
-        assert_ne!(window_signature(&pair), window_signature(&swapped));
+        let mut cache = ThumbnailCache::default();
+        cache.set_window_signature(window_signature(&[stored]));
+        assert!(cache.windows_stale(&[live]));
+
+        let joined = [window("1", "Cap", "First:0:0:1920:1080:60|2:Cap:Second")];
+        let separate = [window("1", "Cap", "First"), window("2", "Cap", "Second")];
+        assert_eq!(legacy_window_list(&joined), legacy_window_list(&separate));
+        cache.set_window_signature(window_signature(&joined));
+        assert!(cache.windows_stale(&separate));
     }
 
     #[test]
@@ -1617,7 +1731,10 @@ mod tests {
 
     #[test]
     fn an_empty_list_has_an_empty_signature() {
-        assert_eq!(window_signature(&[]), "");
+        let mut cache = ThumbnailCache::default();
+        assert!(cache.windows_stale(&[]));
+        cache.set_window_signature(window_signature(&[]));
+        assert!(!cache.windows_stale(&[]));
         assert_eq!(display_signature(&[]), "");
     }
 
@@ -1817,19 +1934,6 @@ mod tests {
             &list[0],
             stale
         ));
-    }
-
-    #[test]
-    fn window_signature_is_its_entries_joined() {
-        let list = [window("1", "Cap", "Main"), window("2", "Cap", "Editor")];
-        assert_eq!(
-            window_signature(&list),
-            format!(
-                "{}|{}",
-                window_entry_signature(&list[0]),
-                window_entry_signature(&list[1])
-            )
-        );
     }
 
     #[test]
