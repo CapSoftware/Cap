@@ -321,22 +321,21 @@ impl EditorWindow {
     ) -> Vec<Selection> {
         let mut group: Vec<Selection> = Vec::new();
         for row in rows {
-            let segments = model.segments(row.kind);
+            let segments = model.track(row.kind);
             let visible_ends = if row.kind == TrackKind::Keyboard {
                 timeline::keyboard_visible_ends(segments, secs_per_pixel)
             } else {
                 Vec::new()
             };
             let indices = segments
-                .iter()
-                .enumerate()
+                .in_range(row.lane, (start, end))
                 .filter(|(index, segment)| {
                     let visible_end = visible_ends
                         .get(*index)
                         .copied()
                         .flatten()
                         .unwrap_or(segment.end);
-                    segment.lane == row.lane && segment.start < end && visible_end > start
+                    segment.start < end && visible_end > start
                 })
                 .map(|(index, _)| index);
             for index in indices {
@@ -1214,7 +1213,7 @@ mod tests {
             },
         };
         let model = TimelineModel {
-            keyboard: vec![key(0., 5.), key(1., 6.)],
+            keyboard: [key(0., 5.), key(1., 6.)].into_iter().collect(),
             ..Default::default()
         };
         let rows = [TrackRow {
