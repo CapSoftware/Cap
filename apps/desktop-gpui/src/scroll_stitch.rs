@@ -582,6 +582,53 @@ impl Search<'_> {
             .then_some(shift)
     }
 
+    fn profile_candidates(&self, max_shift: usize, hint: i32) -> Vec<(i32, f32)> {
+        let moving = self.moving();
+        let max = max_shift as i32;
+        let step_for =
+            |shift: i32| ((moving - shift.unsigned_abs() as usize) / PROFILE_SEARCH_SAMPLES).max(1);
+        let first = hint.clamp(-max, max);
+        let initial = self.profile_error(first, step_for(first));
+        let mut best = initial;
+        let mut scores = Vec::with_capacity(2 * max_shift + 1);
+        for shift in -max..=max {
+            let step = step_for(shift);
+            let limit = best + PROFILE_TOLERANCE;
+            if shift == first {
+                scores.push((shift, initial));
+                continue;
+            }
+            if limit <= 16. {
+                let span = self.overlap(shift);
+                let count = span.len().div_ceil(step);
+                if count > 16 {
+                    // The first 16 absolute differences give a lower bound even
+                    // if every remaining sample matches. A power of two keeps
+                    // the conversion back from the partial mean exact.
+                    let start = (span.start as i64 + shift as i64) as usize;
+                    let len = 15 * step + 1;
+                    let prefix = scroll::profile_error(
+                        &self.prev.profiles[start..start + len],
+                        &self.cur.profiles[span.start..span.start + len],
+                        step,
+                    );
+                    if prefix * 16. / count as f32 > limit {
+                        continue;
+                    }
+                }
+            }
+            let error = self.profile_error(shift, step);
+            if error <= limit {
+                best = best.min(error);
+                scores.push((shift, error));
+            }
+        }
+        scores.sort_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(Ordering::Equal));
+        scores.truncate(8);
+        scores.retain(|(_, error)| *error <= best + PROFILE_TOLERANCE);
+        scores
+    }
+
     fn find(&self, hint: i32) -> Option<i32> {
         let max_shift = self.max_shift()?;
         let shifts = self.unique_shifts();
@@ -611,20 +658,8 @@ impl Search<'_> {
             return Some(shift);
         }
 
-        let moving = self.moving();
-        let mut scored: Vec<(i32, f32)> = (-(max_shift as i32)..=max_shift as i32)
-            .map(|shift| {
-                let overlap = moving - shift.unsigned_abs() as usize;
-                let step = (overlap / PROFILE_SEARCH_SAMPLES).max(1);
-                (shift, self.profile_error(shift, step))
-            })
-            .collect();
-        scored.sort_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(Ordering::Equal));
-        let lowest = scored.first()?.1;
-        scored
+        self.profile_candidates(max_shift, hint)
             .iter()
-            .take(8)
-            .filter(|(_, error)| *error <= lowest + PROFILE_TOLERANCE)
             .filter(|(shift, _)| self.detailed_lines(*shift) >= MIN_DETAILED_LINES)
             .map(|&(shift, _)| (shift, self.profile_error(shift, 1)))
             .filter(|(_, error)| *error <= PROFILE_TOLERANCE)
@@ -3701,5 +3736,102 @@ mod tests {
             preview.0, preview.1, result.width, result.height
         );
         assert_eq!(result.height as usize, 1600 + 60 * 120);
+    }
+}
+
+#[cfg(test)]
+mod speed_tests {
+    use super::*;
+    use std::{hint::black_box, time::Instant};
+
+    fn exhaustive(search: &Search<'_>, max_shift: usize) -> Vec<(i32, f32)> {
+        let moving = search.moving();
+        let mut scored: Vec<_> = (-(max_shift as i32)..=max_shift as i32)
+            .map(|shift| {
+                let overlap = moving - shift.unsigned_abs() as usize;
+                let step = (overlap / PROFILE_SEARCH_SAMPLES).max(1);
+                (shift, search.profile_error(shift, step))
+            })
+            .collect();
+        scored.sort_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(Ordering::Equal));
+        let lowest = scored[0].1;
+        scored
+            .into_iter()
+            .take(8)
+            .filter(|(_, error)| *error <= lowest + PROFILE_TOLERANCE)
+            .collect()
+    }
+    fn fixture(lines: usize, offset: usize, levels: usize) -> Signature {
+        let profiles = (offset..offset + lines)
+            .map(|i| {
+                std::array::from_fn(|j| ((i * 719 + j * 89 + i * j * 41 + i / 13) % levels) as u8)
+            })
+            .collect();
+        Signature {
+            hashes: vec![0; lines],
+            profiles,
+            detailed: vec![true; lines],
+        }
+    }
+    #[test]
+    fn shortlisting_matches_full_scoring_in_both_directions() {
+        for len in [19, 32, 63, 64, 127, 256, 517, 1080] {
+            for levels in [1, 6, 17, 240] {
+                let a = fixture(len, 0, levels);
+                let b = fixture(len, len / 7, levels);
+                for (prev, cur) in [(&a, &b), (&b, &a)] {
+                    let search = Search {
+                        prev,
+                        cur,
+                        start: 2,
+                        end: len - 2,
+                    };
+                    let max = search.max_shift().unwrap();
+                    let expected = exhaustive(&search, max);
+                    for hint in [0, len as i32 / 7, -(len as i32) / 7, 9999, -9999] {
+                        assert_eq!(search.profile_candidates(max, hint), expected);
+                    }
+                }
+            }
+        }
+    }
+    #[test]
+    #[ignore = "optimized benchmark"]
+    fn bench_scroll_candidates() {
+        let a = fixture(2160, 0, 254);
+        let mut b = fixture(2160, 120, 254);
+        for row in &mut b.profiles {
+            for value in row {
+                *value += 1;
+            }
+        }
+        let search = Search {
+            prev: &a,
+            cur: &b,
+            start: 0,
+            end: 2160,
+        };
+        let max = search.max_shift().unwrap();
+        for hint in [120, 0, -120] {
+            assert_eq!(
+                exhaustive(&search, max),
+                search.profile_candidates(max, hint)
+            );
+            for prune in [false, true] {
+                let mut times = [std::time::Duration::ZERO; 11];
+                for t in &mut times {
+                    let start = Instant::now();
+                    let result = if prune {
+                        black_box(&search).profile_candidates(max, hint)
+                    } else {
+                        exhaustive(black_box(&search), max)
+                    };
+                    *t = start.elapsed();
+                    black_box(result);
+                }
+                times.sort_unstable();
+                eprintln!("hint {hint}, prune {prune} {:?}", times[5]);
+            }
+        }
     }
 }
