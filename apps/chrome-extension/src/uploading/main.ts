@@ -477,6 +477,7 @@ const renderStatus = (status: RecordingStatus, fromRetry = false) => {
 		liveRecovery.status = status;
 		if (!status.recoverable) {
 			liveRecovery.match = undefined;
+			liveRecovery.ambiguous = undefined;
 			recoveryLookup += 1;
 			recoveryReadPending = false;
 		}
@@ -515,9 +516,7 @@ const hasRecoveryContext = () =>
 	!redirecting &&
 	(mode === "waiting" ||
 		(mode === "error" &&
-			(restoredFromStorage ||
-				liveRecovery?.status.recoverable ||
-				liveRecovery?.retryMessage)));
+			(restoredFromStorage || liveRecovery?.status.recoverable)));
 const canRestoreStoredFailure = () =>
 	hasRecoveryContext() && !retrying && !retryPendingFreshStatus;
 

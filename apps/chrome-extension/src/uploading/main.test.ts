@@ -1451,3 +1451,87 @@ it.each([true, false])(
 		expect(document.getElementById("retry-upload")?.hidden).toBe(true);
 	},
 );
+
+it.each([
+	["settled", "broadcast", false],
+	["stalled", "session", true],
+	["failed", "broadcast", true],
+	["stalled", "broadcast", false],
+] as const)(
+	"disables local recovery after a %s lookup and %s error (verification=%s)",
+	async (condition, source, verify) => {
+		entries = [uncertain];
+		polledStatus = { ...failed, shareUrl: uncertain.shareUrl };
+		await mountPage();
+		const other = { ...entry, sessionId: "other" };
+		const candidates = [uncertain, other];
+		await recoveryChanged(candidates);
+		const detail = document.getElementById("upload-detail");
+		const link = document.getElementById("share-link");
+		expect(detail?.textContent).toContain("Choose the recording");
+		if (condition === "stalled") deferFailedLookup = true;
+		if (condition === "failed") storageReadFailures = 1;
+		await recoveryChanged(candidates);
+		const earlier = pendingFailedLookup;
+		if (condition === "stalled") expect(earlier).toBeDefined();
+		const disabled = {
+			...failed,
+			message: "Local recovery disabled",
+			recoverable: false,
+			shareUrl: verify ? "https://cap.test/s/updated" : undefined,
+		};
+		polledStatus = disabled;
+		if (source === "session") {
+			storageListener(
+				{ "cap-extension-recording-state": { newValue: { status: disabled } } },
+				"session",
+			);
+			await vi.advanceTimersByTimeAsync(0);
+		} else broadcast(disabled);
+		expect(detail?.textContent).toBe(disabled.message);
+		expect(link?.getAttribute("href")).toBe(disabled.shareUrl ?? null);
+		expect(document.getElementById("error-actions")?.hidden).toBe(true);
+		expect(document.getElementById("retry-upload")?.hidden).toBe(true);
+		deferFailedLookup = false;
+		const reads = localReads;
+		earlier?.({ "cap-extension-failed-recordings": candidates });
+		await recoveryChanged(candidates);
+		await vi.advanceTimersByTimeAsync(2000);
+		expect(localReads).toBe(reads);
+		expect(detail?.textContent).toBe(disabled.message);
+		expect(link?.getAttribute("href")).toBe(disabled.shareUrl ?? null);
+		await recoveryChanged([other]);
+		broadcast({ ...failed, message: "Local recovery available again" });
+		await vi.advanceTimersByTimeAsync(0);
+		expect(detail?.textContent).toContain("no longer available");
+		expect(detail?.textContent).not.toContain("Choose the recording");
+		expect(document.getElementById("error-actions")?.hidden).toBe(true);
+		await recoveryChanged([uncertain]);
+		expect(document.getElementById("error-actions")?.hidden).toBe(false);
+	},
+);
+
+it("does not restore local guidance for a disabled live error after a terminal retry result", async () => {
+	await mountPage();
+	sendMessage.mockImplementation(
+		(request: { type: string }, callback: (response: unknown) => void) =>
+			callback(
+				request.type === "retry-upload"
+					? { ok: false, error: "The recorded data is no longer available." }
+					: { ok: true, status: polledStatus },
+			),
+	);
+	document.getElementById("retry-upload")?.click();
+	await vi.advanceTimersByTimeAsync(0);
+	const other = { ...entry, sessionId: "other" };
+	await recoveryChanged([entry, other]);
+	const detail = document.getElementById("upload-detail");
+	expect(detail?.textContent).toContain("Choose the recording");
+	broadcast({ ...failed, recoverable: false });
+	const reads = localReads;
+	await recoveryChanged([partialEntry, other]);
+	await vi.advanceTimersByTimeAsync(2000);
+	expect(detail?.textContent).toBe("The recorded data is no longer available.");
+	expect(document.getElementById("error-actions")?.hidden).toBe(true);
+	expect(localReads).toBe(reads);
+});
