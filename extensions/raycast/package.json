@@ -1,0 +1,267 @@
+{
+	"$schema": "https://www.raycast.com/schemas/extension.json",
+	"name": "cap",
+	"title": "Cap",
+	"description": "Start and stop Cap recordings, copy shareable video links, take screenshots, and jump straight to your Cap dashboard.",
+	"icon": "icon.png",
+	"author": "cap",
+	"categories": [
+		"Productivity",
+		"Media"
+	],
+	"license": "MIT",
+	"platforms": [
+		"macOS"
+	],
+	"preferences": [
+		{
+			"name": "recordingMode",
+			"title": "Default Recording Mode",
+			"description": "Choose whether Start Recording uses your saved Cap Desktop mode or overrides it.",
+			"type": "dropdown",
+			"required": false,
+			"default": "cap-default",
+			"data": [
+				{
+					"title": "Use Cap Desktop Default",
+					"value": "cap-default"
+				},
+				{
+					"title": "Instant Mode",
+					"value": "instant"
+				},
+				{
+					"title": "Studio Mode",
+					"value": "studio"
+				}
+			]
+		},
+		{
+			"name": "defaultDisplay",
+			"title": "Default Display Name",
+			"description": "Optional display name to record (for example, Built-in Retina Display). Leave blank to automatically use your primary display.",
+			"type": "textfield",
+			"required": false,
+			"placeholder": "Auto-detect primary display"
+		},
+		{
+			"name": "copyVideoUrlOnStop",
+			"title": "Copy Video URL on Stop",
+			"description": "Automatically copy the recording's shareable video URL to the clipboard after stopping.",
+			"label": "Copy shareable video link to clipboard",
+			"type": "checkbox",
+			"required": false,
+			"default": true
+		},
+		{
+			"name": "serverUrl",
+			"title": "Cap Server URL",
+			"description": "Optional custom Cap server URL for self-hosted instances. Leave blank to read your Cap Desktop setting (defaults to https://cap.so).",
+			"type": "textfield",
+			"required": false,
+			"placeholder": "https://cap.so"
+		}
+	],
+	"commands": [
+		{
+			"name": "start-recording",
+			"title": "Start Recording",
+			"description": "Start a new Cap recording using your default settings.",
+			"mode": "no-view",
+			"arguments": [
+				{
+					"name": "mode",
+					"type": "dropdown",
+					"placeholder": "Recording mode (optional)",
+					"required": false,
+					"data": [
+						{
+							"title": "Default",
+							"value": "cap-default"
+						},
+						{
+							"title": "Instant",
+							"value": "instant"
+						},
+						{
+							"title": "Studio",
+							"value": "studio"
+						}
+					]
+				},
+				{
+					"name": "display",
+					"type": "text",
+					"placeholder": "Display name (optional)",
+					"required": false
+				}
+			]
+		},
+		{
+			"name": "stop-recording",
+			"title": "Stop Recording",
+			"description": "Stop the active Cap recording and copy the shareable video URL to your clipboard.",
+			"mode": "no-view"
+		},
+		{
+			"name": "open-dashboard",
+			"title": "Open Dashboard",
+			"description": "Open your Cap web dashboard in your default browser.",
+			"mode": "no-view"
+		},
+		{
+			"name": "recent-recordings",
+			"title": "Recent Recordings",
+			"description": "Browse recent local Cap recordings, copy shareable links, or open them in the Cap editor.",
+			"mode": "view"
+		},
+		{
+			"name": "take-screenshot",
+			"title": "Take Screenshot",
+			"description": "Trigger a Cap screenshot capture.",
+			"mode": "no-view",
+			"arguments": [
+				{
+					"name": "action",
+					"type": "dropdown",
+					"placeholder": "Capture type",
+					"required": false,
+					"data": [
+						{
+							"title": "Area",
+							"value": "area"
+						},
+						{
+							"title": "Window",
+							"value": "window"
+						},
+						{
+							"title": "Fullscreen",
+							"value": "fullscreen"
+						},
+						{
+							"title": "Previous Area",
+							"value": "previous"
+						},
+						{
+							"title": "All-in-One",
+							"value": "all-in-one"
+						},
+						{
+							"title": "Scrolling",
+							"value": "scrolling"
+						},
+						{
+							"title": "Self Timer",
+							"value": "timer"
+						},
+						{
+							"title": "Text Recognition (OCR)",
+							"value": "text"
+						},
+						{
+							"title": "Capture History",
+							"value": "history"
+						},
+						{
+							"title": "Pin Last Screenshot",
+							"value": "pin-last"
+						}
+					]
+				}
+			]
+		},
+		{
+			"name": "open-settings",
+			"title": "Open Settings",
+			"description": "Open Cap Desktop settings to a specific section.",
+			"mode": "no-view",
+			"arguments": [
+				{
+					"name": "page",
+					"type": "dropdown",
+					"placeholder": "Settings page (optional)",
+					"required": false,
+					"data": [
+						{
+							"title": "General",
+							"value": "general"
+						},
+						{
+							"title": "Quality",
+							"value": "quality"
+						},
+						{
+							"title": "Shortcuts",
+							"value": "hotkeys"
+						},
+						{
+							"title": "CLI",
+							"value": "cli"
+						},
+						{
+							"title": "Recordings",
+							"value": "recordings"
+						},
+						{
+							"title": "Screenshots",
+							"value": "screenshots"
+						},
+						{
+							"title": "Annotate",
+							"value": "annotate"
+						},
+						{
+							"title": "Meetings",
+							"value": "meetings"
+						},
+						{
+							"title": "Automations",
+							"value": "automations"
+						},
+						{
+							"title": "Transcription",
+							"value": "transcription"
+						},
+						{
+							"title": "Integrations",
+							"value": "integrations"
+						},
+						{
+							"title": "License",
+							"value": "license"
+						},
+						{
+							"title": "Experimental",
+							"value": "experimental"
+						},
+						{
+							"title": "Feedback",
+							"value": "feedback"
+						},
+						{
+							"title": "Changelog",
+							"value": "changelog"
+						}
+					]
+				}
+			]
+		}
+	],
+	"dependencies": {
+		"@raycast/api": "^1.93.0"
+	},
+	"devDependencies": {
+		"@types/node": "^22.13.10",
+		"@types/react": "^19.0.10",
+		"typescript": "^5.8.3"
+	},
+	"scripts": {
+		"build": "ray build -e dist",
+		"dev": "ray develop",
+		"lint": "ray lint",
+		"fix-lint": "ray lint --fix",
+		"typecheck": "tsc --noEmit",
+		"test": "bun test"
+	}
+}
