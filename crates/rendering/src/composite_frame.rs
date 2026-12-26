@@ -837,6 +837,32 @@ mod shader_hotpath_tests {
         let pan_unmirrored = render_frame(&device, &queue, &full, &src_view, pan, out_w, out_h);
         let pan_plain = render_frame(&device, &queue, &plain, &src_view, pan, out_w, out_h);
         assert_eq!(pan_unmirrored, pan_plain);
+        let bordered_pan = CompositeVideoFrameUniforms {
+            border_enabled: 1.0,
+            border_width: 2.0,
+            border_color: [0.2, 0.4, 0.9, 1.0],
+            motion_blur_vector: [0.004, 0.0],
+            ..pan
+        };
+        let bordered_full = render_frame(
+            &device,
+            &queue,
+            &full,
+            &src_view,
+            bordered_pan,
+            out_w,
+            out_h,
+        );
+        let bordered_plain = render_frame(
+            &device,
+            &queue,
+            &plain,
+            &src_view,
+            bordered_pan,
+            out_w,
+            out_h,
+        );
+        assert!(bordered_full == bordered_plain, "bordered pan blur differs");
         let mut pan_mirrored = pan;
         pan_mirrored.mirror_x = 1.0;
         pan_mirrored.motion_blur_vector = [-0.08, 0.0];

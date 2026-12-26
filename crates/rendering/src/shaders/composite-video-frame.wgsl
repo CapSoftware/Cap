@@ -145,7 +145,7 @@ fn path_shadow(
     for (var i = 0; i < PATH_SHADOW_TAPS; i = i + 1) {
         let q = p + path_px * ((f32(i) + phase) / f32(PATH_SHADOW_TAPS)) - center;
         let d = sdf_rounded_rect(q, size, corner_radius_for(q), uniforms.rounding_type);
-        shadow_sum += smoothstep(shadow_size + shadow_blur, -shadow_blur, abs(d));
+        shadow_sum += 1.0 - smoothstep(-shadow_blur, shadow_size + shadow_blur, abs(d));
     }
     return vec4<f32>(0.0, 0.0, 0.0, shadow_sum / f32(PATH_SHADOW_TAPS) * shadow_opacity);
 }
@@ -435,7 +435,7 @@ fn fs_main(@builtin(position) frag_coord: vec4<f32>) -> @location(0) vec4<f32> {
         shadow_size = shadow_strength * (uniforms.shadow_size / 100.0) * min_frame_size;
         shadow_opacity = shadow_strength * (uniforms.shadow_opacity / 100.0);
         shadow_blur = shadow_strength * (uniforms.shadow_blur / 100.0) * min_frame_size;
-        let shadow_strength_final = smoothstep(shadow_size + shadow_blur, -shadow_blur, abs(dist));
+        let shadow_strength_final = 1.0 - smoothstep(-shadow_blur, shadow_size + shadow_blur, abs(dist));
         shadow_color = vec4<f32>(0.0, 0.0, 0.0, shadow_strength_final * shadow_opacity);
     }
 
@@ -507,28 +507,43 @@ fn fs_main(@builtin(position) frag_coord: vec4<f32>) -> @location(0) vec4<f32> {
         border_coverage = clamp(border_outer_coverage - shape_coverage, 0.0, 1.0);
     }
 
-    if target_uv.x < -edge_padding_uv.x - blur_reach_uv.x ||
-        target_uv.x > 1.0 + edge_padding_uv.x + blur_reach_uv.x ||
-        target_uv.y < -edge_padding_uv.y - blur_reach_uv.y ||
-        target_uv.y > 1.0 + edge_padding_uv.y + blur_reach_uv.y
-    {
+    let apron_uv = select(target_uv, quad_center_target_uv(p), blur_active);
+    let padding = edge_padding_uv + blur_reach_uv;
+    if any(apron_uv < -padding) || any(apron_uv > vec2<f32>(1.0) + padding) {
         return shadow_color;
     }
 
-    if (border_coverage > 0.001) {
-        let border_color = vec4<f32>(
-            uniforms.border_color.xyz,
-            border_coverage * uniforms.border_color.w
-        );
+    let on_border = border_coverage > 0.001;
+    let border_color = vec4<f32>(uniforms.border_color.xyz, border_coverage * uniforms.border_color.w);
+    if !blur_active {
+        if on_border {
+            return composite_source_over(border_color, shadow_color);
+        }
+        if shape_coverage <= 0.001 {
+            return shadow_color;
+        }
+    }
+
+    let layer = composite_layer(
+        p, target_uv, crop_bounds_uv, shape_coverage,
+        shadow_color, blur_mode, blur_active, path_kernel,
+    );
+    if on_border {
         return composite_source_over(border_color, shadow_color);
     }
+    return layer;
+}
 
-    // Outside the card the blur can still land content (the smear escapes the
-    // card edge along the motion), so only take the fast exit when inactive.
-    if shape_coverage <= 0.001 && !blur_active {
-        return shadow_color;
-    }
-
+fn composite_layer(
+    p: vec2<f32>,
+    target_uv: vec2<f32>,
+    crop_bounds_uv: vec4<f32>,
+    shape_coverage: f32,
+    shadow_color: vec4<f32>,
+    blur_mode: f32,
+    blur_active: bool,
+    path_kernel: bool,
+) -> vec4<f32> {
     let shrink = shrink_ring(crop_bounds_uv);
     // layer filters: begin preview_motion
     let detail = detail_amount(crop_bounds_uv);
