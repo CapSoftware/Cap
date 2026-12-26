@@ -4,6 +4,7 @@ import { Organisations } from "@cap/web-backend/src/Organisations/index";
 import { Storage } from "@cap/web-backend/src/Storage/index";
 import {
 	getDuplicateVideoMetadata,
+	getDuplicateVideoSource,
 	planVideoDuplicate,
 } from "@cap/web-backend/src/Videos/duplicate";
 import {
@@ -123,19 +124,23 @@ async function listOperationObjects(snapshot: CapSnapshot) {
 	);
 	const prefix = `${snapshot.ownerId}/${snapshot.id}/`;
 	const keys: string[] = [];
+	const writtenAt = new Map<string, Date | undefined>();
 	let continuationToken: string | undefined;
 	do {
 		const page = await bucket
 			.listObjects({ prefix, maxKeys: 1_000, continuationToken })
 			.pipe(runWorkflowPromise);
 		for (const object of page.Contents ?? []) {
-			if (object.Key) keys.push(object.Key);
+			if (!object.Key) continue;
+			keys.push(object.Key);
+			if (bucket.provider === "s3")
+				writtenAt.set(object.Key, object.LastModified);
 		}
 		continuationToken = page.IsTruncated
 			? page.NextContinuationToken
 			: undefined;
 	} while (continuationToken);
-	return { bucket, keys, prefix };
+	return { bucket, keys, prefix, writtenAt };
 }
 
 async function copyCapObjects(payload: OperationPayload) {
@@ -143,11 +148,35 @@ async function copyCapObjects(payload: OperationPayload) {
 
 	if (!payload.destinationId)
 		throw new FatalError("Duplicate destination missing");
-	const { bucket, keys, prefix } = await listOperationObjects(payload.snapshot);
+	const { bucket, keys, prefix, writtenAt } = await listOperationObjects(
+		payload.snapshot,
+	);
 	const destinationPrefix = `${payload.snapshot.ownerId}/${payload.destinationId}/`;
-	const plan = planVideoDuplicate(payload.snapshot);
+	const videoId = Video.VideoId.make(payload.snapshot.id);
+	const [savedEdit] = await db()
+		.select({ videoId: Db.videoEdits.videoId })
+		.from(Db.videoEdits)
+		.where(eq(Db.videoEdits.videoId, videoId))
+		.limit(1);
+	const [job] = await db()
+		.select({
+			errorCode: Db.videoProcessingJobs.errorCode,
+			updatedAt: Db.videoProcessingJobs.updatedAt,
+		})
+		.from(Db.videoProcessingJobs)
+		.where(eq(Db.videoProcessingJobs.videoId, videoId))
+		.limit(1);
+	const plan = planVideoDuplicate(payload.snapshot, {
+		hasSavedEdit: savedEdit !== undefined,
+		job,
+		metadata: payload.snapshot.metadata,
+		transcriptionStatus: payload.snapshot.transcriptionStatus,
+	});
 	await Effect.forEach(
-		[...plan.publishedKeys, ...keys.filter(plan.copiesListedKey)],
+		[
+			...plan.publishedKeys,
+			...keys.filter((key) => plan.copiesListedKey(key, writtenAt.get(key))),
+		],
 		(key) =>
 			bucket.copyObjectForRecording(
 				`${bucket.bucketName}/${key}`,
@@ -217,7 +246,7 @@ async function createDuplicate(operationId: string, payload: OperationPayload) {
 					| "SKIPPED"
 					| "NO_AUDIO"
 					| null,
-				source: planVideoDuplicate(snapshot).source,
+				source: getDuplicateVideoSource(snapshot),
 				folderId: snapshot.folderId
 					? Folder.FolderId.make(snapshot.folderId)
 					: null,
