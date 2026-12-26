@@ -199,6 +199,106 @@ jobs:
 
             main();
 
+  # The CLI and muxer that ship inside Cap. They are their own Cargo workspace,
+  # so they build on their own runners while the build job compiles the app.
+  tools:
+    name: tools (${{ matrix.settings.target }})
+    needs: draft
+    if: ${{ needs.draft.outputs.needs_release == 'true' }}
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        settings:
+          - target: x86_64-apple-darwin
+            runner: macos-latest-xlarge
+          - target: aarch64-apple-darwin
+            runner: macos-latest-xlarge
+          - target: x86_64-pc-windows-msvc
+            runner: windows-2022
+          - target: x86_64-unknown-linux-gnu
+            runner: ubuntu-22.04
+    runs-on: ${{ matrix.settings.runner }}
+    timeout-minutes: 60
+    env:
+      RUST_TARGET_TRIPLE: ${{ matrix.settings.target }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.sha }}
+          persist-credentials: false
+
+      - name: Install Linux desktop dependencies
+        if: ${{ runner.os == 'Linux' }}
+        uses: ./.github/actions/install-desktop-deps
+
+      - name: Rust setup
+        uses: dtolnay/rust-toolchain@1.88.0
+        with:
+          targets: ${{ matrix.settings.target }}
+
+      - name: Stamp build version
+        shell: bash
+        env:
+          BUILD_VERSION: ${{ inputs.version }}
+        # promote-nightly can rebuild a commit from before the Tauri app was
+        # removed, where apps/desktop/src-tauri/Cargo.toml was the version
+        # source, so that manifest is stamped too when it exists.
+        run: |
+          node -e '
+            const fs = require("fs");
+            const version = process.env.BUILD_VERSION;
+            const manifests = ["apps/desktop-gpui/Cargo.toml", "apps/desktop/src-tauri/Cargo.toml"];
+            for (const path of manifests.filter((path, index) => index === 0 || fs.existsSync(path))) {
+              let toml = fs.readFileSync(path, "utf8");
+              const re = /^version = ".*"$/m;
+              if (!re.test(toml)) {
+                console.error("package.version line not found in " + path);
+                process.exit(1);
+              }
+              toml = toml.replace(re, "version = \"" + version + "\"");
+              fs.writeFileSync(path, toml);
+              console.log("Stamped " + path + " with " + version);
+            }
+          '
+          node scripts/sync-desktop-versions.mjs
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Native dependencies
+        shell: bash
+        run: node scripts/setup.js
+
+      - name: Stage PipeWire headers (Linux)
+        if: ${{ runner.os == 'Linux' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          dir="$(bash scripts/stage-pipewire-headers.sh "$RUNNER_TEMP/pipewire-headers")"
+          echo "PKG_CONFIG_PATH=$dir${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}" >> "$GITHUB_ENV"
+
+      # The sidecars ship inside Cap, which is itself stripped, and nothing
+      # symbolicates them, so their symbol tables are dead weight in every
+      # download.
+      - name: Build desktop binaries
+        shell: bash
+        env:
+          CARGO_PROFILE_RELEASE_DEBUG: "0"
+          CARGO_PROFILE_RELEASE_STRIP: symbols
+        run: ./scripts/build-desktop-binaries.sh ${{ matrix.settings.target }}
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: release-tools-${{ matrix.settings.target }}
+          path: apps/desktop-gpui/binaries/cap-*
+          if-no-files-found: error
+          retention-days: 30
+          overwrite: true
+
   build:
     needs: draft
     if: ${{ needs.draft.outputs.needs_release == 'true' }}
@@ -281,7 +381,7 @@ jobs:
           rustup show active-toolchain
 
       # Release builds get their own cache flavour (release-profile rlibs for
-      # both the root workspace and the standalone GPUI workspace). Save it
+      # the standalone GPUI workspace). Save it
       # even when the job fails later, because the Windows job most often dies
       # at SignPath approval, long after the compile it would have cached.
       # The Linux key names its build image: objects built against a newer
@@ -292,9 +392,7 @@ jobs:
           prefix-key: ${{ runner.os == 'Linux' && format('v1-rust-release-{0}', matrix.settings.runner) || 'v1-rust-release' }}
           save-cache: true
           cache-on-failure: true
-          workspaces: |
-            . -> target
-            apps/desktop-gpui -> target
+          workspaces: apps/desktop-gpui -> target
 
       # Nightly and promoted builds carry a version that differs from the
       # committed Cargo.toml; Tauri reads the app version from package.version,
@@ -363,16 +461,6 @@ jobs:
           dir="$(bash scripts/stage-pipewire-headers.sh "$RUNNER_TEMP/pipewire-headers")"
           echo "PKG_CONFIG_PATH=$dir${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}" >> "$GITHUB_ENV"
 
-      # The sidecars ship inside Cap, which is itself stripped, and nothing
-      # symbolicates them, so their symbol tables are dead weight in every
-      # download.
-      - name: Build desktop binaries
-        shell: bash
-        env:
-          CARGO_PROFILE_RELEASE_DEBUG: "0"
-          CARGO_PROFILE_RELEASE_STRIP: symbols
-        run: ./scripts/build-desktop-binaries.sh ${{ matrix.settings.target }}
-
       # The final link used to peak well above the 16GB stock Linux runner and
       # get OOM-killed ("runner received a shutdown signal") under fat LTO +
       # full debuginfo. The release profile is thin LTO + line tables now, but
@@ -432,21 +520,75 @@ jobs:
           test -e "$out/libva-drm.so.2"
           echo "CAP_APPIMAGE_LIBVA_DIR=$out" >> "$GITHUB_ENV"
 
+      - name: Build Cap
+        shell: bash
+        env:
+          RUST_TARGET_TRIPLE: ${{ matrix.settings.target }}
+        run: bash scripts/build-gpui-binary.sh release ${{ matrix.settings.target }}
+
+      # Not a job dependency: the app takes far longer to compile, so waiting
+      # for the tools before starting it would add their whole build time.
+      - name: Wait for the CLI and muxer
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET: ${{ matrix.settings.target }}
+        run: |
+          set -euo pipefail
+          run="repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          deadline=$((SECONDS + 2400))
+          until [[ -n "$(gh api "$run/artifacts?per_page=100" --jq ".artifacts[] | select(.name == \"release-tools-$TARGET\" and (.expired | not)) | .id" || true)" ]]; do
+            state="$(gh api "$run/jobs?per_page=100" --jq "[.jobs[] | select(.name | endswith(\"tools ($TARGET)\")) | .conclusion][0] // \"running\"" || echo unknown)"
+            if [[ "$state" == failure || "$state" == cancelled || "$state" == timed_out || $SECONDS -ge $deadline ]]; then
+              echo "::error::The CLI and muxer for $TARGET are not available (job $state)."
+              exit 1
+            fi
+            sleep 20
+          done
+
+      # One failed lookup here would throw away the whole app build.
+      - name: Fetch the CLI and muxer
+        id: tools
+        continue-on-error: true
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: release-tools-${{ matrix.settings.target }}
+          path: apps/desktop-gpui/binaries
+
+      - name: Pause before fetching again
+        if: ${{ steps.tools.outcome == 'failure' }}
+        shell: bash
+        run: sleep 30
+
+      - name: Fetch the CLI and muxer again
+        if: ${{ steps.tools.outcome == 'failure' }}
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: release-tools-${{ matrix.settings.target }}
+          path: apps/desktop-gpui/binaries
+
+      # Artifacts do not keep the executable bit.
+      - name: Make the CLI and muxer executable
+        shell: bash
+        run: |
+          chmod +x apps/desktop-gpui/binaries/cap-*
+          ls -la apps/desktop-gpui/binaries
+
       # The Tauri bundler is only the packager here: it lays the prebuilt GPUI
       # binary out in the same app bundle, installer and package formats the
       # Tauri updater already installs, so existing installs update into Cap.
-      - name: Build Cap
+      - name: Package Cap
         shell: bash
         run: |
           case "$RUNNER_OS" in
             Linux)
-              node scripts/build-linux-packages.mjs "$TARGET" --verbose
+              node scripts/build-linux-packages.mjs "$TARGET" --skip-build --verbose
               ;;
             macOS)
-              node scripts/bundle-gpui.mjs "$TARGET" --bundles app,dmg
+              node scripts/bundle-gpui.mjs "$TARGET" --skip-build --bundles app,dmg
               ;;
             Windows)
-              node scripts/bundle-gpui.mjs "$TARGET" --no-bundle
+              node scripts/bundle-gpui.mjs "$TARGET" --skip-build --no-bundle
               ;;
           esac
         env:
