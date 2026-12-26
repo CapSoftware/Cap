@@ -70,6 +70,7 @@ let lastTitleKey = "";
 let consecutivePollFailures = 0;
 let currentErrorVideoId: string | null = null;
 let currentErrorSessionId: string | undefined;
+let currentErrorVerificationUrl: string | undefined;
 let recoveryLookup = 0;
 let restoredFromStorage = false;
 let restoredRecoveryKey: string | null = null;
@@ -172,6 +173,8 @@ const getOverallPercent = (status: ActiveStatus) => {
 const hideErrorActions = () => {
 	currentErrorVideoId = null;
 	currentErrorSessionId = undefined;
+	currentErrorVerificationUrl = undefined;
+	retryButton.hidden = true;
 	errorActions.hidden = true;
 };
 
@@ -268,12 +271,17 @@ const fileExtensionForMimeType = (mimeType: string) =>
 const applyErrorActions = (entry: RecoveryMatch) => {
 	if (entry === "ambiguous") {
 		currentErrorSessionId = undefined;
+		currentErrorVerificationUrl = undefined;
+		retryButton.hidden = true;
 		errorActions.hidden = true;
 		detailElement.textContent =
 			"Choose the recording in Recovered recordings in Settings.";
 		return;
 	}
 	currentErrorSessionId = entry?.sessionId;
+	currentErrorVerificationUrl = entry
+		? recoveryVerificationUrl(entry)
+		: undefined;
 	retryButton.hidden =
 		!entry || Boolean(entry.partial || !entry.userId || !entry.apiOrigin);
 	errorActions.hidden = !entry;
@@ -363,15 +371,28 @@ const beginRetryPending = () => {
 	}, RETRY_STATUS_TIMEOUT_MS);
 };
 
-const renderRetryFailure = (message: string) => {
+const partialRetryMessage = (verificationUrl?: string) =>
+	verificationUrl
+		? `${PARTIAL_RETRY_MESSAGE} Open the video to check whether the original upload processed.`
+		: PARTIAL_RETRY_MESSAGE;
+
+const renderRetryFailure = (
+	message: string,
+	previousVerificationUrl?: string,
+) => {
 	if (message === PARTIAL_RETRY_MESSAGE) {
-		// Partial retries detach the saved session from this video, but the
+		// Partial retries are no longer uploadable from this page, but the
 		// remaining data is still downloadable in Settings.
 		restoredFromStorage = false;
 		restoredRecoveryKey = null;
 		recoveryReadPending = false;
 		retryButton.hidden = true;
-		renderError({ phase: "error", message, recoverable: false });
+		renderError({
+			phase: "error",
+			message: partialRetryMessage(previousVerificationUrl),
+			shareUrl: previousVerificationUrl,
+			recoverable: false,
+		});
 	} else {
 		setMode("error");
 		applyStageState(`error:${message}`, "Upload needs attention", message);
@@ -450,6 +471,11 @@ const restoreStoredFailure = async () => {
 	if (!entry && !restoredFromStorage) return;
 	const shareUrl =
 		entry && entry !== "ambiguous" ? recoveryVerificationUrl(entry) : undefined;
+	const partialRetry =
+		entry &&
+		entry !== "ambiguous" &&
+		entry.partial &&
+		entry.message === PARTIAL_RETRY_MESSAGE;
 	const key =
 		entry === "ambiguous"
 			? "ambiguous"
@@ -472,12 +498,14 @@ const restoreStoredFailure = async () => {
 			message:
 				entry === "ambiguous"
 					? "Choose the recording in Recovered recordings in Settings."
-					: entry
-						? (entry.message ??
-							"An interrupted upload is available to recover.")
-						: "This recording is no longer available to recover.",
+					: partialRetry
+						? partialRetryMessage(shareUrl)
+						: entry
+							? (entry.message ??
+								"An interrupted upload is available to recover.")
+							: "This recording is no longer available to recover.",
 			shareUrl,
-			recoverable: Boolean(entry),
+			recoverable: Boolean(entry) && !partialRetry,
 		},
 		entry,
 	);
@@ -488,6 +516,7 @@ const restoreStoredFailure = async () => {
 const retryUpload = async () => {
 	const videoId = currentErrorVideoId;
 	if (!videoId || retrying || retryButton.hidden) return;
+	const previousVerificationUrl = currentErrorVerificationUrl;
 	retrying = true;
 	retryButton.disabled = true;
 	downloadButton.disabled = true;
@@ -508,7 +537,7 @@ const retryUpload = async () => {
 		if (response.ok && response.status) {
 			renderStatus(response.status);
 		} else if (!response.ok) {
-			renderRetryFailure(response.error);
+			renderRetryFailure(response.error, previousVerificationUrl);
 		}
 	} catch {
 		// The message channel dies when the service worker restarts mid-retry,

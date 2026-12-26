@@ -457,11 +457,19 @@ const recoveryChanged = async (next: FailedRecording[]) => {
 	await vi.advanceTimersByTimeAsync(0);
 };
 
-it.each(["before", "after"])(
-	"keeps the Settings download instructions when partial-recovery storage changes %s the retry response",
-	async (order) => {
+it.each([
+	["before", true],
+	["after", true],
+	["before", false],
+	["after", false],
+])(
+	"keeps the Settings download instructions when partial recovery changes %s the retry response (uncertainty=%s)",
+	async (order, wasUncertain) => {
 		polledStatus = { phase: "idle" };
-		entries = [uncertain];
+		const original = wasUncertain
+			? uncertain
+			: { ...entry, shareUrl: uncertain.shareUrl, completionUncertain: false };
+		entries = [original];
 		await mountPage();
 		const message =
 			"Only part of this recording is available. Download it in Settings.";
@@ -475,17 +483,34 @@ it.each(["before", "after"])(
 			},
 		);
 		retry.click();
-		const partial = [{ ...entry, videoId: null, partial: true, message }];
+		const partial = [
+			{
+				...original,
+				videoId: wasUncertain ? videoA : null,
+				partial: true,
+				message,
+			},
+		];
 		if (order === "before") await recoveryChanged(partial);
 		expect(respond).toBeDefined();
 		respond?.({ ok: false, error: message });
 		await vi.advanceTimersByTimeAsync(0);
 		expect(retry.hidden).toBe(true);
 		expect(actions?.hidden).toBe(true);
-		expect(document.getElementById("share-link")?.hidden).toBe(true);
+		const link = document.getElementById("share-link");
+		expect(link?.hidden).toBe(!wasUncertain);
+		if (wasUncertain)
+			expect(link?.getAttribute("href")).toBe(uncertain.shareUrl);
 		if (order === "after") await recoveryChanged(partial);
 		await vi.advanceTimersByTimeAsync(2000);
-		expect(document.getElementById("upload-detail")?.textContent).toBe(message);
+		expect(document.getElementById("upload-detail")?.textContent).toContain(
+			message,
+		);
+		if (wasUncertain)
+			expect(document.getElementById("upload-detail")?.textContent).toContain(
+				"original upload",
+			);
+		expect(link?.hidden).toBe(!wasUncertain);
 		expect(retry.hidden).toBe(true);
 		expect(actions?.hidden).toBe(true);
 		retry.click();
@@ -506,6 +531,32 @@ it.each(["before", "after"])(
 		);
 	},
 );
+
+it("restores only Settings instructions and verification after reloading a partial retry", async () => {
+	polledStatus = { phase: "idle" };
+	entries = [
+		{
+			...uncertain,
+			partial: true,
+			message:
+				"Only part of this recording is available. Download it in Settings.",
+		},
+	];
+	await mountPage();
+	expect(document.getElementById("upload-detail")?.textContent).toContain(
+		"Download it in Settings.",
+	);
+	expect(document.getElementById("upload-detail")?.textContent).toContain(
+		"original upload",
+	);
+	expect(document.getElementById("error-actions")?.hidden).toBe(true);
+	expect(document.getElementById("retry-upload")?.hidden).toBe(true);
+	const link = document.getElementById("share-link");
+	expect(link?.hidden).toBe(false);
+	expect(link?.getAttribute("href")).toBe(uncertain.shareUrl);
+	await recoveryChanged([]);
+	expect(link?.hidden).toBe(true);
+});
 
 it("clears stale retry actions after an ordinary failure removes the recovered session", async () => {
 	polledStatus = { phase: "idle" };

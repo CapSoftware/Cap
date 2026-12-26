@@ -69,14 +69,16 @@ export const UNCERTAIN_COMPLETION_MESSAGE =
 export const PARTIAL_RETRY_MESSAGE =
 	"Only part of this recording is available. Download it in Settings.";
 
-export const recoveryVerificationUrl = (entry: FailedRecording) => {
-	// Older entries have no marker; only the exact message emitted by the old recorder identifies uncertainty.
-	const uncertain =
-		entry.completionUncertain === true ||
-		(entry.completionUncertain === undefined &&
-			entry.message === UNCERTAIN_COMPLETION_MESSAGE);
-	return uncertain ? (entry.shareUrl ?? undefined) : undefined;
-};
+// Older entries have no marker; only the exact message emitted by the old recorder identifies uncertainty.
+export const recoveryCompletionUncertain = (entry: FailedRecording) =>
+	entry.completionUncertain === true ||
+	(entry.completionUncertain === undefined &&
+		entry.message === UNCERTAIN_COMPLETION_MESSAGE);
+
+export const recoveryVerificationUrl = (entry: FailedRecording) =>
+	recoveryCompletionUncertain(entry)
+		? (entry.shareUrl ?? undefined)
+		: undefined;
 
 export const defaultSettings: ExtensionSettings = {
 	apiBaseUrl: DEFAULT_API_BASE_URL,
