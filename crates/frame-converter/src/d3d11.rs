@@ -292,12 +292,16 @@ struct D3D11Resources {
     #[allow(dead_code)]
     device: ID3D11Device,
     context: ID3D11DeviceContext,
+    #[allow(dead_code)]
     video_device: ID3D11VideoDevice,
     video_context: ID3D11VideoContext,
     processor: ID3D11VideoProcessor,
+    #[allow(dead_code)]
     enumerator: ID3D11VideoProcessorEnumerator,
     input_texture: ID3D11Texture2D,
     output_texture: ID3D11Texture2D,
+    input_view: ID3D11VideoProcessorInputView,
+    output_view: ID3D11VideoProcessorOutputView,
     input_shared_handle: Option<HANDLE>,
     output_shared_handle: Option<HANDLE>,
     staging_input: ID3D11Texture2D,
@@ -579,6 +583,70 @@ impl D3D11Converter {
             );
         }
 
+        let input_view_desc = D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC {
+            FourCC: 0,
+            ViewDimension: D3D11_VPIV_DIMENSION_TEXTURE2D,
+            Anonymous:
+                windows::Win32::Graphics::Direct3D11::D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC_0 {
+                    Texture2D: windows::Win32::Graphics::Direct3D11::D3D11_TEX2D_VPIV {
+                        MipSlice: 0,
+                        ArraySlice: 0,
+                    },
+                },
+        };
+
+        let input_view = unsafe {
+            let mut view: Option<ID3D11VideoProcessorInputView> = None;
+            video_device
+                .CreateVideoProcessorInputView(
+                    &input_texture,
+                    &enumerator,
+                    &input_view_desc,
+                    Some(&mut view),
+                )
+                .map_err(|e| {
+                    ConvertError::HardwareUnavailable(format!(
+                        "CreateVideoProcessorInputView failed: {e:?}"
+                    ))
+                })?;
+            view.ok_or_else(|| {
+                ConvertError::HardwareUnavailable(
+                    "CreateVideoProcessorInputView returned null".to_string(),
+                )
+            })?
+        };
+
+        let output_view_desc = D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC {
+            ViewDimension: D3D11_VPOV_DIMENSION_TEXTURE2D,
+            Anonymous:
+                windows::Win32::Graphics::Direct3D11::D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC_0 {
+                    Texture2D: windows::Win32::Graphics::Direct3D11::D3D11_TEX2D_VPOV {
+                        MipSlice: 0,
+                    },
+                },
+        };
+
+        let output_view = unsafe {
+            let mut view: Option<ID3D11VideoProcessorOutputView> = None;
+            video_device
+                .CreateVideoProcessorOutputView(
+                    &output_texture,
+                    &enumerator,
+                    &output_view_desc,
+                    Some(&mut view),
+                )
+                .map_err(|e| {
+                    ConvertError::HardwareUnavailable(format!(
+                        "CreateVideoProcessorOutputView failed: {e:?}"
+                    ))
+                })?;
+            view.ok_or_else(|| {
+                ConvertError::HardwareUnavailable(
+                    "CreateVideoProcessorOutputView returned null".to_string(),
+                )
+            })?
+        };
+
         let resources = D3D11Resources {
             device,
             context,
@@ -588,6 +656,8 @@ impl D3D11Converter {
             enumerator,
             input_texture,
             output_texture,
+            input_view,
+            output_view,
             input_shared_handle,
             output_shared_handle,
             staging_input,
@@ -730,80 +800,30 @@ impl FrameConverter for D3D11Converter {
                 .context
                 .CopyResource(&resources.input_texture, &resources.staging_input);
 
-            let input_view_desc = D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC {
-                FourCC: 0,
-                ViewDimension: D3D11_VPIV_DIMENSION_TEXTURE2D,
-                Anonymous:
-                    windows::Win32::Graphics::Direct3D11::D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC_0 {
-                        Texture2D: windows::Win32::Graphics::Direct3D11::D3D11_TEX2D_VPIV {
-                            MipSlice: 0,
-                            ArraySlice: 0,
-                        },
-                    },
-            };
-
-            let mut input_view: Option<ID3D11VideoProcessorInputView> = None;
-            resources
-                .video_device
-                .CreateVideoProcessorInputView(
-                    &resources.input_texture,
-                    &resources.enumerator,
-                    &input_view_desc,
-                    Some(&mut input_view),
-                )
-                .map_err(|e| {
-                    ConvertError::ConversionFailed(format!("CreateInputView failed: {e:?}"))
-                })?;
-            let input_view = input_view.ok_or_else(|| {
-                ConvertError::ConversionFailed("CreateInputView returned null".to_string())
-            })?;
-
-            let output_view_desc = D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC {
-                ViewDimension: D3D11_VPOV_DIMENSION_TEXTURE2D,
-                Anonymous:
-                    windows::Win32::Graphics::Direct3D11::D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC_0 {
-                        Texture2D: windows::Win32::Graphics::Direct3D11::D3D11_TEX2D_VPOV {
-                            MipSlice: 0,
-                        },
-                    },
-            };
-
-            let mut output_view: Option<ID3D11VideoProcessorOutputView> = None;
-            resources
-                .video_device
-                .CreateVideoProcessorOutputView(
-                    &resources.output_texture,
-                    &resources.enumerator,
-                    &output_view_desc,
-                    Some(&mut output_view),
-                )
-                .map_err(|e| {
-                    ConvertError::ConversionFailed(format!("CreateOutputView failed: {e:?}"))
-                })?;
-            let output_view = output_view.ok_or_else(|| {
-                ConvertError::ConversionFailed("CreateOutputView returned null".to_string())
-            })?;
-
-            let stream = D3D11_VIDEO_PROCESSOR_STREAM {
+            let mut streams = [D3D11_VIDEO_PROCESSOR_STREAM {
                 Enable: true.into(),
                 OutputIndex: 0,
                 InputFrameOrField: 0,
                 PastFrames: 0,
                 FutureFrames: 0,
                 ppPastSurfaces: ptr::null_mut(),
-                pInputSurface: std::mem::transmute_copy(&input_view),
+                pInputSurface: ManuallyDrop::new(Some(resources.input_view.clone())),
                 ppFutureSurfaces: ptr::null_mut(),
                 ppPastSurfacesRight: ptr::null_mut(),
                 pInputSurfaceRight: ManuallyDrop::new(None),
                 ppFutureSurfacesRight: ptr::null_mut(),
-            };
+            }];
 
-            resources
-                .video_context
-                .VideoProcessorBlt(&resources.processor, &output_view, 0, &[stream])
-                .map_err(|e| {
-                    ConvertError::ConversionFailed(format!("VideoProcessorBlt failed: {e:?}"))
-                })?;
+            let blt_result = resources.video_context.VideoProcessorBlt(
+                &resources.processor,
+                &resources.output_view,
+                0,
+                &streams,
+            );
+            ManuallyDrop::drop(&mut streams[0].pInputSurface);
+            blt_result.map_err(|e| {
+                ConvertError::ConversionFailed(format!("VideoProcessorBlt failed: {e:?}"))
+            })?;
 
             if !self.verified_gpu_usage.swap(true, Ordering::Relaxed) {
                 tracing::info!(
@@ -1009,79 +1029,91 @@ fn extract_shared_handle(texture: &ID3D11Texture2D) -> Option<HANDLE> {
     }
 }
 
+unsafe fn copy_strided_plane(
+    src: *const u8,
+    src_stride: usize,
+    dst: *mut u8,
+    dst_stride: usize,
+    row_bytes: usize,
+    height: usize,
+) {
+    if src_stride == dst_stride && row_bytes <= src_stride {
+        unsafe {
+            ptr::copy_nonoverlapping(src, dst, height.saturating_mul(src_stride));
+        }
+        return;
+    }
+
+    for y in 0..height {
+        unsafe {
+            ptr::copy_nonoverlapping(src.add(y * src_stride), dst.add(y * dst_stride), row_bytes);
+        }
+    }
+}
+
 unsafe fn copy_frame_to_mapped(frame: &frame::Video, dst: *mut u8, dst_stride: usize) {
     let height = frame.height() as usize;
     let width = frame.width() as usize;
     let format = frame.format();
 
     match format {
-        Pixel::NV12 => {
-            for y in 0..height {
-                unsafe {
-                    ptr::copy_nonoverlapping(
-                        frame.data(0).as_ptr().add(y * frame.stride(0)),
-                        dst.add(y * dst_stride),
-                        width,
-                    );
-                }
-            }
-            let uv_offset = height * dst_stride;
-            for y in 0..height / 2 {
-                unsafe {
-                    ptr::copy_nonoverlapping(
-                        frame.data(1).as_ptr().add(y * frame.stride(1)),
-                        dst.add(uv_offset + y * dst_stride),
-                        width,
-                    );
-                }
-            }
-        }
-        Pixel::YUYV422 => {
+        Pixel::NV12 => unsafe {
+            copy_strided_plane(
+                frame.data(0).as_ptr(),
+                frame.stride(0),
+                dst,
+                dst_stride,
+                width,
+                height,
+            );
+            copy_strided_plane(
+                frame.data(1).as_ptr(),
+                frame.stride(1),
+                dst.add(height * dst_stride),
+                dst_stride,
+                width,
+                height / 2,
+            );
+        },
+        Pixel::YUYV422 => unsafe {
+            copy_strided_plane(
+                frame.data(0).as_ptr(),
+                frame.stride(0),
+                dst,
+                dst_stride,
+                width * 2,
+                height,
+            );
+        },
+        Pixel::BGRA | Pixel::RGBA => unsafe {
+            copy_strided_plane(
+                frame.data(0).as_ptr(),
+                frame.stride(0),
+                dst,
+                dst_stride,
+                width * 4,
+                height,
+            );
+        },
+        Pixel::P010LE => unsafe {
             let row_bytes = width * 2;
-            for y in 0..height {
-                unsafe {
-                    ptr::copy_nonoverlapping(
-                        frame.data(0).as_ptr().add(y * frame.stride(0)),
-                        dst.add(y * dst_stride),
-                        row_bytes,
-                    );
-                }
-            }
-        }
-        Pixel::BGRA | Pixel::RGBA => {
-            let row_bytes = width * 4;
-            for y in 0..height {
-                unsafe {
-                    ptr::copy_nonoverlapping(
-                        frame.data(0).as_ptr().add(y * frame.stride(0)),
-                        dst.add(y * dst_stride),
-                        row_bytes,
-                    );
-                }
-            }
-        }
-        Pixel::P010LE => {
-            let row_bytes = width * 2;
-            for y in 0..height {
-                unsafe {
-                    ptr::copy_nonoverlapping(
-                        frame.data(0).as_ptr().add(y * frame.stride(0)),
-                        dst.add(y * dst_stride),
-                        row_bytes,
-                    );
-                }
-            }
-            let uv_offset = height * dst_stride;
-            for y in 0..height / 2 {
-                unsafe {
-                    ptr::copy_nonoverlapping(
-                        frame.data(1).as_ptr().add(y * frame.stride(1)),
-                        dst.add(uv_offset + y * dst_stride),
-                        row_bytes,
-                    );
-                }
-            }
-        }
+            copy_strided_plane(
+                frame.data(0).as_ptr(),
+                frame.stride(0),
+                dst,
+                dst_stride,
+                row_bytes,
+                height,
+            );
+            copy_strided_plane(
+                frame.data(1).as_ptr(),
+                frame.stride(1),
+                dst.add(height * dst_stride),
+                dst_stride,
+                row_bytes,
+                height / 2,
+            );
+        },
         _ => {}
     }
 }
@@ -1092,73 +1124,69 @@ unsafe fn copy_mapped_to_frame(src: *const u8, src_stride: usize, frame: &mut fr
     let format = frame.format();
 
     match format {
-        Pixel::NV12 => {
-            for y in 0..height {
-                unsafe {
-                    ptr::copy_nonoverlapping(
-                        src.add(y * src_stride),
-                        frame.data_mut(0).as_mut_ptr().add(y * frame.stride(0)),
-                        width,
-                    );
-                }
-            }
-            let uv_offset = height * src_stride;
-            for y in 0..height / 2 {
-                unsafe {
-                    ptr::copy_nonoverlapping(
-                        src.add(uv_offset + y * src_stride),
-                        frame.data_mut(1).as_mut_ptr().add(y * frame.stride(1)),
-                        width,
-                    );
-                }
-            }
-        }
-        Pixel::YUYV422 => {
+        Pixel::NV12 => unsafe {
+            let dst_stride_y = frame.stride(0);
+            copy_strided_plane(
+                src,
+                src_stride,
+                frame.data_mut(0).as_mut_ptr(),
+                dst_stride_y,
+                width,
+                height,
+            );
+            let dst_stride_uv = frame.stride(1);
+            copy_strided_plane(
+                src.add(height * src_stride),
+                src_stride,
+                frame.data_mut(1).as_mut_ptr(),
+                dst_stride_uv,
+                width,
+                height / 2,
+            );
+        },
+        Pixel::YUYV422 => unsafe {
+            let dst_stride = frame.stride(0);
+            copy_strided_plane(
+                src,
+                src_stride,
+                frame.data_mut(0).as_mut_ptr(),
+                dst_stride,
+                width * 2,
+                height,
+            );
+        },
+        Pixel::BGRA | Pixel::RGBA => unsafe {
+            let dst_stride = frame.stride(0);
+            copy_strided_plane(
+                src,
+                src_stride,
+                frame.data_mut(0).as_mut_ptr(),
+                dst_stride,
+                width * 4,
+                height,
+            );
+        },
+        Pixel::P010LE => unsafe {
             let row_bytes = width * 2;
-            for y in 0..height {
-                unsafe {
-                    ptr::copy_nonoverlapping(
-                        src.add(y * src_stride),
-                        frame.data_mut(0).as_mut_ptr().add(y * frame.stride(0)),
-                        row_bytes,
-                    );
-                }
-            }
-        }
-        Pixel::BGRA | Pixel::RGBA => {
-            let row_bytes = width * 4;
-            for y in 0..height {
-                unsafe {
-                    ptr::copy_nonoverlapping(
-                        src.add(y * src_stride),
-                        frame.data_mut(0).as_mut_ptr().add(y * frame.stride(0)),
-                        row_bytes,
-                    );
-                }
-            }
-        }
-        Pixel::P010LE => {
-            let row_bytes = width * 2;
-            for y in 0..height {
-                unsafe {
-                    ptr::copy_nonoverlapping(
-                        src.add(y * src_stride),
-                        frame.data_mut(0).as_mut_ptr().add(y * frame.stride(0)),
-                        row_bytes,
-                    );
-                }
-            }
-            let uv_offset = height * src_stride;
-            for y in 0..height / 2 {
-                unsafe {
-                    ptr::copy_nonoverlapping(
-                        src.add(uv_offset + y * src_stride),
-                        frame.data_mut(1).as_mut_ptr().add(y * frame.stride(1)),
-                        row_bytes,
-                    );
-                }
-            }
-        }
+            let dst_stride_y = frame.stride(0);
+            copy_strided_plane(
+                src,
+                src_stride,
+                frame.data_mut(0).as_mut_ptr(),
+                dst_stride_y,
+                row_bytes,
+                height,
+            );
+            let dst_stride_uv = frame.stride(1);
+            copy_strided_plane(
+                src.add(height * src_stride),
+                src_stride,
+                frame.data_mut(1).as_mut_ptr(),
+                dst_stride_uv,
+                row_bytes,
+                height / 2,
+            );
+        },
         _ => {}
     }
 }
@@ -1182,5 +1210,34 @@ impl Drop for D3D11Resources {
                 tracing::error!("Failed to close output shared handle: {:?}", e);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn d3d11_converter_reuses_cached_views_across_frames() {
+        let config = ConversionConfig::new(Pixel::BGRA, 320, 180, Pixel::NV12, 320, 180);
+        let Ok(converter) = D3D11Converter::new(config) else {
+            // Headless CI runners without a D3D11 hardware video processor skip cleanly.
+            return;
+        };
+
+        let mut output = frame::Video::new(Pixel::NV12, 320, 180);
+        for i in 0..10u8 {
+            let mut input = frame::Video::new(Pixel::BGRA, 320, 180);
+            input.data_mut(0).fill(i.wrapping_mul(25));
+            input.set_pts(Some(i as i64 * 33_333));
+
+            converter
+                .convert_into(input, &mut output)
+                .expect("D3D11 conversion should succeed across repeated frames");
+            assert_eq!(output.pts(), Some(i as i64 * 33_333));
+        }
+
+        assert_eq!(converter.conversion_count(), 10);
+        assert_eq!(converter.verify_hardware_usage(), Some(true));
     }
 }

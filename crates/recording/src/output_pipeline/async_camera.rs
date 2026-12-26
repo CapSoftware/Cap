@@ -5,7 +5,7 @@ use crate::{
 use anyhow::{Context, anyhow};
 use cap_enc_ffmpeg::{aac::AACEncoder, h264::*};
 use cap_frame_converter::{
-    AsyncConverterPool, ConversionConfig, ConvertError, ConverterPoolConfig, DropStrategy,
+    AsyncConverterPool, ConversionConfig, ConvertError, ConverterPoolConfig,
 };
 use cap_media_info::{AudioInfo, VideoInfo};
 use std::{
@@ -32,6 +32,8 @@ pub struct AsyncCameraMp4Muxer {
     frames_encoded: u64,
 }
 
+const MAX_CAMERA_QUEUE_BYTES: usize = 128 * 1024 * 1024;
+
 pub struct AsyncCameraMuxerConfig {
     pub worker_count: usize,
     pub input_capacity: usize,
@@ -42,9 +44,24 @@ impl Default for AsyncCameraMuxerConfig {
     fn default() -> Self {
         Self {
             worker_count: 4,
-            input_capacity: 120,
-            output_capacity: 90,
+            input_capacity: 16,
+            output_capacity: 12,
         }
+    }
+}
+
+impl AsyncCameraMuxerConfig {
+    pub(crate) fn converter_pool_config(
+        &self,
+        conversion: &ConversionConfig,
+    ) -> ConverterPoolConfig {
+        ConverterPoolConfig::budgeted(
+            conversion,
+            self.worker_count,
+            self.input_capacity,
+            self.output_capacity,
+            MAX_CAMERA_QUEUE_BYTES,
+        )
     }
 }
 
@@ -83,20 +100,20 @@ impl Muxer for AsyncCameraMp4Muxer {
                         requirements.output_height,
                     );
 
-                    let pool_config = ConverterPoolConfig {
-                        worker_count: config.worker_count,
-                        input_capacity: config.input_capacity,
-                        output_capacity: config.output_capacity,
-                        drop_strategy: DropStrategy::DropOldest,
-                        ..Default::default()
-                    };
+                    let pool_config = config.converter_pool_config(&conversion_config);
+                    let input_cap = pool_config.input_capacity;
+                    let output_cap = pool_config.output_capacity;
+                    let frame_pool_cap = pool_config.frame_pool_capacity;
 
                     let pool = AsyncConverterPool::from_config(conversion_config, pool_config)
                         .map_err(|e| anyhow!("Failed to create converter pool: {e}"))?;
 
                     info!(
-                        "Created async converter pool with {} workers for camera encoding",
-                        config.worker_count
+                        workers = config.worker_count,
+                        input_capacity = input_cap,
+                        output_capacity = output_cap,
+                        frame_pool_capacity = frame_pool_cap,
+                        "Created async converter pool for camera encoding"
                     );
 
                     Some(pool)
@@ -149,14 +166,15 @@ impl Muxer for AsyncCameraMp4Muxer {
                 let encoder_ref = encoder;
                 let output_ref = &mut self.output;
                 let last_pts = &mut self.last_pts;
+                let frame_pool = pool.frame_pool().cloned();
 
                 pool.drain_with_timeout(
-                    |converted| {
+                    |mut converted| {
                         let pts = converted.frame.pts().unwrap_or(0);
                         if last_pts.is_none_or(|last| pts > last) {
                             let timestamp = Duration::from_micros(pts as u64);
-                            if let Err(e) = encoder_ref.queue_preconverted_frame(
-                                converted.frame,
+                            if let Err(e) = encoder_ref.queue_preconverted_frame_ref(
+                                &mut converted.frame,
                                 timestamp,
                                 output_ref,
                             ) {
@@ -166,11 +184,22 @@ impl Muxer for AsyncCameraMp4Muxer {
                             }
                             *last_pts = Some(pts);
                         }
+                        if let Some(ref fp) = frame_pool {
+                            fp.put(converted.frame);
+                        }
                     },
                     drain_timeout,
                 );
             } else {
-                pool.drain_with_timeout(|_| {}, drain_timeout);
+                let frame_pool = pool.frame_pool().cloned();
+                pool.drain_with_timeout(
+                    |converted| {
+                        if let Some(ref fp) = frame_pool {
+                            fp.put(converted.frame);
+                        }
+                    },
+                    drain_timeout,
+                );
             }
 
             info!(
@@ -235,37 +264,51 @@ impl VideoMuxer for AsyncCameraMp4Muxer {
             }
 
             let mut encoded_this_call = 0u64;
-            while let Some(converted) = pool.try_recv() {
+            while let Some(mut converted) = pool.try_recv() {
                 let pts = converted.frame.pts().unwrap_or(0);
-                if self.last_pts.is_none_or(|last| pts > last) {
+                let result = if self.last_pts.is_none_or(|last| pts > last) {
                     let frame_timestamp = Duration::from_micros(pts as u64);
-                    encoder.queue_preconverted_frame(
-                        converted.frame,
+                    let res = encoder.queue_preconverted_frame_ref(
+                        &mut converted.frame,
                         frame_timestamp,
                         &mut self.output,
-                    )?;
-                    self.last_pts = Some(pts);
-                    encoded_this_call += 1;
-                    self.frames_encoded += 1;
-                }
+                    );
+                    if res.is_ok() {
+                        self.last_pts = Some(pts);
+                        encoded_this_call += 1;
+                        self.frames_encoded += 1;
+                    }
+                    res
+                } else {
+                    Ok(())
+                };
+                pool.return_frame(converted.frame);
+                result?;
             }
 
             let backlog = self.frames_submitted.saturating_sub(self.frames_encoded);
             if encoded_this_call == 0
                 && backlog > 10
-                && let Some(converted) = pool.recv_timeout(Duration::from_millis(5))
+                && let Some(mut converted) = pool.recv_timeout(Duration::from_millis(5))
             {
                 let pts = converted.frame.pts().unwrap_or(0);
-                if self.last_pts.is_none_or(|last| pts > last) {
+                let result = if self.last_pts.is_none_or(|last| pts > last) {
                     let frame_timestamp = Duration::from_micros(pts as u64);
-                    encoder.queue_preconverted_frame(
-                        converted.frame,
+                    let res = encoder.queue_preconverted_frame_ref(
+                        &mut converted.frame,
                         frame_timestamp,
                         &mut self.output,
-                    )?;
-                    self.last_pts = Some(pts);
-                    self.frames_encoded += 1;
-                }
+                    );
+                    if res.is_ok() {
+                        self.last_pts = Some(pts);
+                        self.frames_encoded += 1;
+                    }
+                    res
+                } else {
+                    Ok(())
+                };
+                pool.return_frame(converted.frame);
+                result?;
             }
 
             if self.frames_submitted.is_multiple_of(60) {
@@ -291,5 +334,103 @@ impl AudioMuxer for AsyncCameraMp4Muxer {
         }
 
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cap_frame_converter::estimate_frame_bytes;
+    use cap_timestamp::Timestamp;
+    use ffmpeg::format::Pixel;
+
+    #[test]
+    fn default_camera_muxer_config_stays_within_memory_budget() {
+        let cfg = AsyncCameraMuxerConfig::default();
+
+        for (w, h, in_fmt) in [
+            (1920, 1080, Pixel::BGRA),
+            (1920, 1080, Pixel::UYVY422),
+            (3840, 2160, Pixel::BGRA),
+            (3840, 2160, Pixel::YUYV422),
+        ] {
+            let conv = ConversionConfig::new(in_fmt, w, h, Pixel::NV12, w, h);
+            let pool_cfg = cfg.converter_pool_config(&conv);
+            let input_bytes = pool_cfg.input_capacity * estimate_frame_bytes(in_fmt, w, h);
+            let output_bytes = pool_cfg.output_capacity * estimate_frame_bytes(Pixel::NV12, w, h);
+            assert!(
+                input_bytes + output_bytes
+                    <= MAX_CAMERA_QUEUE_BYTES + estimate_frame_bytes(in_fmt, w, h),
+                "{w}x{h} {in_fmt:?}: in={input_bytes} out={output_bytes}"
+            );
+            assert!(pool_cfg.input_capacity <= cfg.input_capacity);
+            assert!(pool_cfg.output_capacity <= cfg.output_capacity);
+        }
+    }
+
+    #[tokio::test]
+    async fn async_camera_muxer_recycles_converter_pool_frames() {
+        ffmpeg::init().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let output_path = dir.path().join("camera.mp4");
+        let video_info = VideoInfo::from_raw(cap_media_info::RawVideoFormat::Yuyv422, 320, 180, 30);
+
+        let mut muxer = AsyncCameraMp4Muxer::setup(
+            AsyncCameraMuxerConfig {
+                worker_count: 1,
+                input_capacity: 4,
+                output_capacity: 4,
+            },
+            output_path.clone(),
+            Some(video_info),
+            None,
+            Arc::new(AtomicBool::new(false)),
+            &mut TaskPool::default(),
+        )
+        .await
+        .unwrap();
+
+        let frame_pool = muxer
+            .converter_pool
+            .as_ref()
+            .and_then(|pool| pool.frame_pool().cloned())
+            .expect("YUYV422 -> NV12/YUV420P camera conversion uses a frame pool");
+
+        let start = std::time::Instant::now();
+        for i in 0..40u64 {
+            let mut inner = ffmpeg::frame::Video::new(Pixel::YUYV422, 320, 180);
+            inner.data_mut(0).fill((i % 250) as u8);
+            let frame = FFmpegVideoFrame {
+                inner,
+                timestamp: Timestamp::Instant(start),
+            };
+            muxer
+                .send_video_frame(frame, Duration::from_millis(i * 33))
+                .unwrap();
+            std::thread::sleep(Duration::from_millis(2));
+        }
+
+        muxer
+            .finish(Duration::from_millis(40 * 33))
+            .unwrap()
+            .unwrap();
+
+        let stats = frame_pool.stats();
+        assert!(
+            stats.returns > 0,
+            "expected encoded frames to be returned to VideoFramePool, stats={stats:?}"
+        );
+        assert!(
+            stats.reuses > 0,
+            "expected steady-state VideoFramePool reuse instead of per-frame allocation, stats={stats:?}"
+        );
+        assert!(
+            stats.allocations < 40,
+            "expected far fewer allocations than 40 frames, stats={stats:?}"
+        );
+        assert!(
+            std::fs::metadata(&output_path).unwrap().len() > 0,
+            "expected non-empty encoded MP4 output"
+        );
     }
 }
