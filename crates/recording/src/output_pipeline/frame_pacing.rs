@@ -28,6 +28,46 @@ pub(crate) enum Paced<F> {
     End,
 }
 
+pub(crate) enum PacedPixels<F, P> {
+    Pending(Option<F>),
+    Ready(P),
+}
+
+impl<F, P> PacedPixels<F, P> {
+    pub(crate) fn new(frame: Option<F>, read: impl FnOnce(&F) -> Option<P>) -> Self {
+        match frame.as_ref().and_then(read) {
+            Some(pixels) => Self::Ready(pixels),
+            None => Self::Pending(frame),
+        }
+    }
+
+    pub(crate) fn frame_to_encode(
+        &mut self,
+        new_frame: Option<F>,
+        read: impl FnOnce(&F) -> Option<P>,
+    ) -> Option<&P> {
+        let pixels = match (new_frame, &mut *self) {
+            (Some(frame), Self::Pending(retained)) => {
+                let pixels = read(&frame);
+                if pixels.is_none() {
+                    *retained = Some(frame);
+                }
+                pixels
+            }
+            (Some(frame), Self::Ready(_)) => read(&frame),
+            (None, Self::Pending(retained)) => retained.as_ref().and_then(read),
+            (None, Self::Ready(_)) => None,
+        };
+        if let Some(pixels) = pixels {
+            *self = Self::Ready(pixels);
+        }
+        match self {
+            Self::Ready(pixels) => Some(pixels),
+            Self::Pending(_) => None,
+        }
+    }
+}
+
 pub(crate) struct FramePacer {
     interval: Duration,
     last: Option<LastFrame>,
@@ -137,7 +177,10 @@ impl FramePacer {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::{Arc, mpsc::sync_channel};
+    use std::{
+        rc::Rc,
+        sync::{Arc, mpsc::sync_channel},
+    };
 
     // Long intervals so a loaded runner's oversleep (tens of ms) never
     // reaches the three-interval stall in the jitter test.
@@ -300,6 +343,102 @@ mod tests {
         assert_eq!(first, at(2));
         assert!(arrived.elapsed() < INTERVAL * 8);
         drop(tx);
+    }
+
+    fn record(
+        carried: &mut PacedPixels<u8, u8>,
+        emitted: &mut Vec<Duration>,
+        frame: Option<u8>,
+        stamp: Duration,
+    ) {
+        if carried
+            .frame_to_encode(frame, |pixels| Some(*pixels))
+            .is_some()
+        {
+            emitted.push(stamp);
+        }
+    }
+
+    fn static_switch_timestamps(keep_carried_frame: bool) -> Vec<Duration> {
+        let interval = Duration::from_secs(1) / 30;
+        let mut carried = PacedPixels::Pending(None);
+        let mut emitted = Vec::new();
+        let mut stamp = Duration::ZERO;
+        record(&mut carried, &mut emitted, Some(1), stamp);
+        for _ in 0..30 {
+            stamp += interval;
+            record(&mut carried, &mut emitted, None, stamp);
+        }
+        if !keep_carried_frame {
+            carried = PacedPixels::Pending(None);
+        }
+        for _ in 0..90 {
+            stamp += interval;
+            record(&mut carried, &mut emitted, None, stamp);
+        }
+        stamp += interval;
+        record(&mut carried, &mut emitted, Some(2), stamp);
+        emitted
+    }
+
+    fn widest_gap(timestamps: &[Duration]) -> Duration {
+        timestamps
+            .windows(2)
+            .map(|pair| pair[1].saturating_sub(pair[0]))
+            .max()
+            .unwrap_or(Duration::ZERO)
+    }
+
+    #[test]
+    fn static_screen_across_the_software_switch_has_no_multi_frame_gap() {
+        let interval = Duration::from_secs(1) / 30;
+        let kept = static_switch_timestamps(true);
+        let kept_gap = widest_gap(&kept);
+        assert!(
+            kept_gap <= interval * 2,
+            "static handover gap {kept_gap:?} exceeds two frame intervals ({interval:?})"
+        );
+        assert_eq!(kept.len(), 122);
+
+        let dropped = static_switch_timestamps(false);
+        let dropped_gap = widest_gap(&dropped);
+        assert!(
+            dropped_gap > interval * 2,
+            "clearing the carried frame should open the static-screen gap"
+        );
+    }
+
+    #[test]
+    fn a_failed_screen_read_at_the_switch_is_retried_on_repeat() {
+        let mut pixels = PacedPixels::new(Some(7), |_| None);
+
+        assert_eq!(pixels.frame_to_encode(None, |frame| Some(*frame)), Some(&7));
+        assert_eq!(
+            pixels.frame_to_encode(None, |_| panic!("pixels already held")),
+            Some(&7)
+        );
+    }
+
+    #[test]
+    fn a_newer_unreadable_frame_replaces_the_retained_frame() {
+        let mut pixels = PacedPixels::new(Some(7), |_| None);
+
+        assert_eq!(pixels.frame_to_encode(Some(8), |_| None), None);
+        assert_eq!(pixels.frame_to_encode(None, |frame| Some(*frame)), Some(&8));
+    }
+
+    #[test]
+    fn a_successful_read_releases_the_retained_frame() {
+        let frame = Rc::new(7);
+        let retained = Rc::downgrade(&frame);
+        let mut pixels = PacedPixels::new(Some(frame), |_| None);
+        assert!(retained.upgrade().is_some());
+
+        assert_eq!(
+            pixels.frame_to_encode(None, |frame| Some(**frame)),
+            Some(&7)
+        );
+        assert!(retained.upgrade().is_none());
     }
 
     #[test]
