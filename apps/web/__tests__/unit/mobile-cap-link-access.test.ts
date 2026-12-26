@@ -157,6 +157,7 @@ vi.mock("@/lib/server", async () => {
 });
 
 describe("mobile Cap link access", () => {
+	let GET: typeof import("@/app/api/mobile/[...route]/route").GET;
 	let PATCH: typeof import("@/app/api/mobile/[...route]/route").PATCH;
 
 	beforeAll(async () => {
@@ -172,7 +173,7 @@ describe("mobile Cap link access", () => {
 			CAP_AWS_SECRET_KEY: "synthetic",
 			NODE_ENV: "test",
 		});
-		({ PATCH } = await import("@/app/api/mobile/[...route]/route"));
+		({ GET, PATCH } = await import("@/app/api/mobile/[...route]/route"));
 	});
 
 	beforeEach(() => {
@@ -197,6 +198,9 @@ describe("mobile Cap link access", () => {
 				body: JSON.stringify(body),
 			}),
 		);
+
+	const audience = () =>
+		GET(new Request("http://localhost/api/mobile/caps/video/sharing/audience"));
 
 	const settingsParams = () =>
 		new MySqlDialect().sqlToQuery(
@@ -281,6 +285,36 @@ describe("mobile Cap link access", () => {
 			404,
 		);
 		expect(mocks.update).not.toHaveBeenCalled();
+	});
+
+	it.each([
+		["company.com", true, true, true],
+		["company.com", false, true, false],
+		[null, true, false, false],
+		["  ", true, false, false],
+	] as const)(
+		"uses the Cap organisation restriction %j and override %j for sharing choices",
+		async (domain, allowOverride, expectedRestriction, expectedAnyone) => {
+			mocks.linkState = {
+				videoSettings: null,
+				organizationSettings: { allowPublicLinkOverride: allowOverride },
+				allowedEmailDomain: domain,
+			};
+
+			const response = await audience();
+
+			expect(response.status).toBe(200);
+			expect(await response.json()).toEqual({
+				hasOrganizationRestriction: expectedRestriction,
+				canOpenToAnyone: expectedAnyone,
+			});
+		},
+	);
+
+	it("does not expose another organisation's sharing choices", async () => {
+		mocks.ownerId = "someone-else";
+
+		expect((await audience()).status).toBe(404);
 	});
 
 	it.each([
