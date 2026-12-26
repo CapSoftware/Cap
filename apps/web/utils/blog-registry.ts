@@ -1,4 +1,5 @@
 import { howToRecordAGoogleMeetContent } from "../content/blog-content/how-to-record-a-google-meet";
+import { howToRecordAPresentationOnPowerpointContent } from "../content/blog-content/how-to-record-a-presentation-on-powerpoint";
 import { howToRecordATeamsMeetingContent } from "../content/blog-content/how-to-record-a-teams-meeting";
 import { howToRecordAVideoOnPcContent } from "../content/blog-content/how-to-record-a-video-on-pc";
 import { howToRecordAZoomMeetingContent } from "../content/blog-content/how-to-record-a-zoom-meeting";
@@ -11,6 +12,8 @@ import { recordScreenWindowsContent } from "../content/blog-content/windows-11-r
 
 export const INTERACTIVE_BLOG_REGISTRY = {
 	[howToRecordAGoogleMeetContent.slug]: howToRecordAGoogleMeetContent,
+	[howToRecordAPresentationOnPowerpointContent.slug]:
+		howToRecordAPresentationOnPowerpointContent,
 	[howToRecordATeamsMeetingContent.slug]: howToRecordATeamsMeetingContent,
 	[howToRecordAZoomMeetingContent.slug]: howToRecordAZoomMeetingContent,
 	[howToRecordAVideoOnPcContent.slug]: howToRecordAVideoOnPcContent,
