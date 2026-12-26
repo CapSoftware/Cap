@@ -460,6 +460,7 @@ pub fn restore_hole(
                 && (a.end - b.start).abs() < TOUCH_EPSILON
                 && a.timescale == b.timescale
                 && a.volume == b.volume
+                && a.voice_eq == b.voice_eq
                 && a.speed_audio_mode == b.speed_audio_mode
                 && a.hide_cursor == b.hide_cursor
                 && (b.name.is_none() || a.name == b.name)
