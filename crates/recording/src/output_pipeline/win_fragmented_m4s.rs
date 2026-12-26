@@ -8,6 +8,7 @@ use super::screen_conversion::{
     ScreenSender, convert_before_encoding, queue_capacity, screen_queue,
 };
 use super::win::reference_video_frame;
+use super::win_d3d11_nv12::ScreenConverter;
 use crate::{
     AudioFrame, AudioMuxer, Muxer, SharedPauseState, TaskPool, VideoMuxer,
     output_pipeline::{NativeCameraFrame, camera_frame_to_ffmpeg},
@@ -16,6 +17,7 @@ use crate::{
 };
 use anyhow::{Context, anyhow};
 use cap_enc_ffmpeg::StorageCall;
+use cap_enc_ffmpeg::download_hw_frame;
 use cap_enc_ffmpeg::h264::{H264EncoderBuilder, H264Preset};
 use cap_enc_ffmpeg::segmented_stream::{
     DiskSpaceCallback, QueueFrameError, SegmentedVideoEncoder, SegmentedVideoEncoderConfig,
@@ -33,6 +35,7 @@ use std::{
     time::Duration,
 };
 use tracing::*;
+use windows::Win32::Graphics::Direct3D11::ID3D11Device;
 
 const DEFAULT_MUXER_BUFFER_SIZE: usize = 240;
 
@@ -333,6 +336,24 @@ fn finish_segmented_encoder_impl(
     }
 }
 
+/// A still screen repeats its last frame. Once the encoder runs in software, a
+/// GPU frame is read back once for all of its repeats, or dropped if its device
+/// is gone.
+fn repeat_frame(
+    last_frame: &mut Option<ffmpeg::frame::Video>,
+    encoder: &Mutex<SegmentedVideoEncoder>,
+) -> Option<ffmpeg::frame::Video> {
+    if let Some(frame) = last_frame
+        && frame.format() == Pixel::D3D11
+        && encoder.lock().is_ok_and(|enc| !enc.takes_d3d11_frames())
+    {
+        *last_frame = download_hw_frame(frame)
+            .inspect_err(|error| warn!(%error, "Cannot repeat the last GPU screen frame"))
+            .ok();
+    }
+    last_frame.as_ref().and_then(reference_video_frame)
+}
+
 struct EncoderState {
     video_tx: Option<ScreenSender<screen_capture::ScreenFrame>>,
     encoder: Arc<Mutex<SegmentedVideoEncoder>>,
@@ -358,6 +379,7 @@ pub struct WindowsFragmentedM4SMuxer {
     health_tx: SharedHealthSender,
     finish_wait: Option<EncoderFinishWait>,
     stop_cut: Option<super::core::StopCut>,
+    d3d_device: Option<ID3D11Device>,
 }
 
 pub struct WindowsFragmentedM4SMuxerConfig {
@@ -373,6 +395,9 @@ pub struct WindowsFragmentedM4SMuxerConfig {
         Option<std::sync::mpsc::Sender<cap_enc_ffmpeg::segmented_stream::SegmentCompletedEvent>>,
     pub offload_segment_bookkeeping: bool,
     pub finish_wait: Option<EncoderFinishWait>,
+    /// The capture's device, to convert and encode its frames without a copy
+    /// through system memory.
+    pub d3d_device: Option<ID3D11Device>,
 }
 
 impl Default for WindowsFragmentedM4SMuxerConfig {
@@ -389,6 +414,7 @@ impl Default for WindowsFragmentedM4SMuxerConfig {
             segment_tx: None,
             offload_segment_bookkeeping: false,
             finish_wait: None,
+            d3d_device: None,
         }
     }
 }
@@ -443,6 +469,7 @@ impl Muxer for WindowsFragmentedM4SMuxer {
             health_tx: SharedHealthSender::new(),
             finish_wait: config.finish_wait,
             stop_cut: super::core::StopCut::current(),
+            d3d_device: config.d3d_device,
         };
 
         muxer.start_encoder()?;
@@ -498,12 +525,18 @@ impl WindowsFragmentedM4SMuxer {
         let (video_tx, video_rx) = screen_queue::<screen_capture::ScreenFrame>(4);
         let (ready_tx, ready_rx) = sync_channel::<anyhow::Result<()>>(1);
 
+        let mut converter = ScreenConverter::new(
+            self.d3d_device.as_ref(),
+            self.video_config,
+            self.output_size,
+        );
         let encoder_config = SegmentedVideoEncoderConfig {
             segment_duration: self.segment_duration,
             preset: self.preset,
             bpp: self.bpp,
             output_size: self.output_size,
             prefer_videotoolbox_hw_input: false,
+            d3d11_frames: converter.gpu_frames(),
             ..Default::default()
         };
 
@@ -513,6 +546,9 @@ impl WindowsFragmentedM4SMuxer {
             encoder_config,
             self.timed_fragments,
         )?;
+        if !encoder.takes_d3d11_frames() {
+            converter = ScreenConverter::default();
+        }
         if let Some(callback) = &self.disk_space_callback {
             encoder.set_disk_space_callback(callback.clone());
         }
@@ -659,19 +695,16 @@ impl WindowsFragmentedM4SMuxer {
                             Err(e) => {
                                 warn!("Failed to convert D3D11 frame: {e:?}");
                                 duplicated_frames += 1;
-                                (
-                                    last_ffmpeg_frame.as_ref().and_then(reference_video_frame),
-                                    ts,
-                                )
+                                (repeat_frame(&mut last_ffmpeg_frame, &encoder_clone), ts)
                             }
                         }
                     }
                     Paced::Repeat(ts) => {
-                        let Some(f) = &last_ffmpeg_frame else {
+                        let Some(f) = repeat_frame(&mut last_ffmpeg_frame, &encoder_clone) else {
                             continue;
                         };
                         duplicated_frames += 1;
-                        (reference_video_frame(f), ts)
+                        (Some(f), ts)
                     }
                     Paced::End => {
                         let mut drained = 0u64;
@@ -763,7 +796,7 @@ impl WindowsFragmentedM4SMuxer {
                     capacity,
                     |frame| {
                         let start = std::time::Instant::now();
-                        let pixels = frame.as_ffmpeg();
+                        let pixels = converter.convert(&frame);
                         (pixels, start.elapsed().as_millis())
                     },
                     encode,
@@ -1325,10 +1358,30 @@ impl AudioMuxer for WindowsFragmentedM4SCameraMuxer {
 #[cfg(test)]
 mod tests {
     use super::{
-        EncoderFinishWait, FinishableEncoderState, SharedHealthSender,
-        finish_segmented_encoder_impl, reference_video_frame,
+        EncoderFinishWait, FinishableEncoderState, Mutex, Pixel, SegmentedVideoEncoder,
+        SegmentedVideoEncoderConfig, SharedHealthSender, VideoInfo, finish_segmented_encoder_impl,
+        reference_video_frame, repeat_frame,
     };
     use std::{thread::JoinHandle, time::Duration};
+
+    #[test]
+    fn a_gpu_frame_is_read_back_once_for_an_encoder_that_cannot_take_it() {
+        let Some(frame) = super::super::win_d3d11_nv12::tests::white_gpu_frame() else {
+            return;
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let info = VideoInfo::from_raw(cap_media_info::RawVideoFormat::Rgba, 320, 180, 30);
+        let config = SegmentedVideoEncoderConfig::default();
+        let encoder = SegmentedVideoEncoder::init(dir.path().join("video"), info, config).unwrap();
+        let encoder = Mutex::new(encoder);
+
+        let mut last_frame = Some(frame);
+        let first = repeat_frame(&mut last_frame, &encoder).unwrap();
+        let second = repeat_frame(&mut last_frame, &encoder).unwrap();
+        assert_eq!(first.format(), Pixel::NV12);
+        assert!(first.data(0)[0].abs_diff(235) <= 2);
+        assert_eq!(first.data(0).as_ptr(), second.data(0).as_ptr());
+    }
 
     struct ExitedEncoder(Option<JoinHandle<anyhow::Result<()>>>);
 

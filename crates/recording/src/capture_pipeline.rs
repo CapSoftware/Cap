@@ -335,6 +335,7 @@ impl MakeCapturePipeline for screen_capture::Direct3DCapture {
                     })
                     .await
             } else {
+                let d3d_device = screen_capture.d3d_device.clone();
                 OutputPipeline::builder(fragments_dir)
                     .with_video::<screen_capture::VideoSource>(screen_capture)
                     .with_timestamps(start_time)
@@ -351,6 +352,7 @@ impl MakeCapturePipeline for screen_capture::Direct3DCapture {
                         segment_tx: None,
                         offload_segment_bookkeeping: true,
                         finish_wait: Some(encoder_preferences.finish_wait()),
+                        d3d_device: Some(d3d_device),
                     })
                     .await
             }
@@ -388,6 +390,7 @@ impl MakeCapturePipeline for screen_capture::Direct3DCapture {
         start_gate: Option<RecordingStartGate>,
         segment_tx: Option<std::sync::mpsc::Sender<SegmentCompletedEvent>>,
     ) -> anyhow::Result<OutputPipeline> {
+        let d3d_device = screen_capture.d3d_device.clone();
         OutputPipeline::builder(segments_dir)
             .with_video::<screen_capture::VideoSource>(screen_capture)
             .with_timestamps(start_time)
@@ -404,6 +407,7 @@ impl MakeCapturePipeline for screen_capture::Direct3DCapture {
                 segment_tx,
                 offload_segment_bookkeeping: false,
                 finish_wait: None,
+                d3d_device: Some(d3d_device),
             })
             .await
     }
@@ -731,7 +735,7 @@ pub fn create_d3d_device()
 -> windows::core::Result<windows::Win32::Graphics::Direct3D11::ID3D11Device> {
     use windows::Win32::Graphics::{
         Direct3D::{D3D_DRIVER_TYPE, D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_UNKNOWN},
-        Direct3D11::{D3D11_CREATE_DEVICE_FLAG, ID3D11Device},
+        Direct3D11::{D3D11_CREATE_DEVICE_FLAG, D3D11_CREATE_DEVICE_VIDEO_SUPPORT, ID3D11Device},
     };
 
     let mut device = None;
@@ -748,7 +752,13 @@ pub fn create_d3d_device()
     };
 
     if let Ok(selected) = cap_d3d_adapter::select_capture_adapter(None) {
-        if let Err(error) = create_d3d_device_on_adapter(&selected.adapter, flags, &mut device) {
+        // Only this adapter is known not to be a virtual display, whose driver
+        // can crash on the video work this flag allows.
+        let video_flags = flags | D3D11_CREATE_DEVICE_VIDEO_SUPPORT;
+        if let Err(error) =
+            create_d3d_device_on_adapter(&selected.adapter, video_flags, &mut device)
+                .or_else(|_| create_d3d_device_on_adapter(&selected.adapter, flags, &mut device))
+        {
             tracing::warn!(
                 adapter = %selected.description,
                 error = ?error,
