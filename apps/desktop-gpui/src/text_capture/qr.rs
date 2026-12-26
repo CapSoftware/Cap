@@ -50,15 +50,21 @@ fn halve(gray: &[u8], width: usize, height: usize) -> (Vec<u8>, usize, usize) {
     let (half_width, half_height) = ((width / 2).max(1), (height / 2).max(1));
     let mut half = Vec::with_capacity(half_width * half_height);
     for y in 0..half_height {
-        for x in 0..half_width {
-            let (x0, y0) = (x * 2, y * 2);
-            let (x1, y1) = ((x0 + 1).min(width - 1), (y0 + 1).min(height - 1));
-            let sum = u32::from(gray[y0 * width + x0])
-                + u32::from(gray[y0 * width + x1])
-                + u32::from(gray[y1 * width + x0])
-                + u32::from(gray[y1 * width + x1]);
-            half.push((sum / 4) as u8);
+        let top = &gray[2 * y * width..][..width];
+        let bottom = &gray[(2 * y + 1).min(height - 1) * width..][..width];
+        if width == 1 {
+            half.push(((u16::from(top[0]) + u16::from(bottom[0])) / 2) as u8);
+            continue;
         }
+        half.extend(
+            top.as_chunks::<2>()
+                .0
+                .iter()
+                .zip(bottom.as_chunks::<2>().0)
+                .map(|(&[a, b], &[c, d])| {
+                    ((u16::from(a) + u16::from(b) + u16::from(c) + u16::from(d)) / 4) as u8
+                }),
+        );
     }
     (half, half_width, half_height)
 }
@@ -83,6 +89,17 @@ fn scan(gray: &[u8], width: usize, height: usize) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn half_size_ignores_unpaired_edges_and_repeats_single_pixels() {
+        assert_eq!(
+            halve(&[255, 255, 0, 255, 254, 0, 0, 0, 0], 3, 3),
+            (vec![254], 1, 1)
+        );
+        assert_eq!(halve(&[1, 4, 9, 12], 1, 4), (vec![2, 10], 1, 2));
+        assert_eq!(halve(&[1, 4, 9, 12], 4, 1), (vec![2, 10], 2, 1));
+        assert_eq!(halve(&[255], 1, 1), (vec![255], 1, 1));
+    }
 
     /// Draws `payload` as a QR code with a quiet zone at `(left, top)` on a
     /// white `width` x `height` canvas, `module` pixels per module.
