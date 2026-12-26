@@ -2395,6 +2395,7 @@ pub struct EditorWindow {
     /// The look shown on the video while its card is hovered, and the
     /// project to put back when the pointer leaves.
     look_preview: Option<(usize, ProjectConfiguration)>,
+    look_hover: LookHoverIntent,
     preset_dialog: Option<PresetDialog>,
     style_presets: style_preset_ui::StylePresetsState,
     caption_sync_signature: Option<u64>,
@@ -2533,6 +2534,44 @@ const TEXT_MENU_WIDTH: f32 = 250.;
 /// Roughly the menu's laid-out height; only decides which side of its anchor
 /// the card opens on.
 const CLIP_MENU_HEIGHT_ESTIMATE: f32 = 510.;
+
+const LOOK_HOVER_BATCH: Duration = Duration::from_millis(16);
+
+#[derive(Default)]
+struct LookHoverIntent {
+    target: Option<usize>,
+    scheduled: bool,
+}
+
+impl LookHoverIntent {
+    fn update(&mut self, index: usize, hovered: bool) -> bool {
+        let target = if hovered {
+            Some(index)
+        } else if self.target == Some(index) {
+            None
+        } else {
+            return false;
+        };
+        if self.target == target {
+            return false;
+        }
+        self.target = target;
+        !std::mem::replace(&mut self.scheduled, true)
+    }
+
+    fn pending(&self) -> Option<Option<usize>> {
+        self.scheduled.then_some(self.target)
+    }
+
+    fn flush(&mut self) -> Option<usize> {
+        self.scheduled = false;
+        self.target
+    }
+
+    fn cancel(&mut self) -> bool {
+        self.target.take().is_some() && self.scheduled
+    }
+}
 
 /// The clip settings menu (`ClipSettingsControl`, `TL/ClipTrack.tsx`), opened
 /// from the clip's cog or by right-clicking the clip.
@@ -3137,6 +3176,7 @@ impl EditorWindow {
             timeline_resize: None,
             presets_menu: None,
             look_preview: None,
+            look_hover: LookHoverIntent::default(),
             preset_dialog: None,
             style_presets: style_preset_ui::StylePresetsState::load(),
             caption_sync_signature: None,
@@ -5369,8 +5409,7 @@ impl EditorWindow {
                 || self.preset_dialog.is_some()
                 || self.style_presets.menu_open())
         {
-            self.end_look_preview(cx);
-            self.presets_menu = None;
+            self.close_presets_menu(cx);
             self.preset_dialog = None;
             self.style_presets.close_menu();
             cx.stop_propagation();
@@ -10251,6 +10290,13 @@ impl EditorWindow {
         cx.notify();
     }
 
+    pub(crate) fn close_presets_menu(&mut self, cx: &mut Context<Self>) {
+        self.end_look_preview(cx);
+        if self.presets_menu.take().is_some() {
+            cx.notify();
+        }
+    }
+
     fn open_presets_menu(
         &mut self,
         anchor: gpui::Point<Pixels>,
@@ -10261,8 +10307,7 @@ impl EditorWindow {
             return;
         }
         if self.presets_menu.is_some() {
-            self.presets_menu = None;
-            cx.notify();
+            self.close_presets_menu(cx);
             return;
         }
         let focus = self.focus_handle_for_menu();
@@ -10296,6 +10341,31 @@ impl EditorWindow {
         self.apply_project_preset(next, window, cx);
     }
 
+    fn queue_look_hover(&mut self, index: usize, hovered: bool, cx: &mut Context<Self>) {
+        let target = self.look_hover.target;
+        let schedule = self.look_hover.update(index, hovered);
+        if self.look_hover.target != target {
+            cx.notify();
+        }
+        if schedule {
+            // A parked macOS frame pacer can run on_next_frame before the next vsync.
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(LOOK_HOVER_BATCH).await;
+                let _ = this.update(cx, |this, cx| {
+                    let target = this.look_hover.flush();
+                    if this.presets_menu.is_some()
+                        && let Some(index) = target
+                    {
+                        this.preview_look(index, cx);
+                    } else {
+                        this.end_look_preview(cx);
+                    }
+                });
+            })
+            .detach();
+        }
+    }
+
     /// Shows look `index` on the video while its card is hovered, without
     /// saving it or adding an undo step.
     fn preview_look(&mut self, index: usize, cx: &mut Context<Self>) {
@@ -10324,11 +10394,15 @@ impl EditorWindow {
     /// the look off, and end the preview so nothing restores over it.
     /// Returns whether a preview was ended.
     fn keep_edit_under_look_preview(&mut self) -> bool {
+        self.look_hover.cancel();
         crate::looks::keep_edit_under_preview(&mut self.project, &mut self.look_preview)
     }
 
     /// Puts the project back as it was before a look was previewed.
     pub(crate) fn end_look_preview(&mut self, cx: &mut Context<Self>) {
+        if self.look_hover.cancel() {
+            cx.notify();
+        }
         let Some((_, saved)) = self.look_preview.take() else {
             return;
         };
@@ -10363,16 +10437,8 @@ impl EditorWindow {
                     .rounded(px(12.))
                     .cursor_pointer()
                     .hover(move |style| style.bg(Hsla::from(editor.ctl)))
-                    .on_hover(cx.listener(move |this, hovered: &bool, _window, cx| {
-                        if *hovered {
-                            this.preview_look(index, cx);
-                        } else if this
-                            .look_preview
-                            .as_ref()
-                            .is_some_and(|(shown, _)| *shown == index)
-                        {
-                            this.end_look_preview(cx);
-                        }
+                    .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                        this.queue_look_hover(index, *hovered, cx);
                     }))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.apply_look_at(index, window, cx);
@@ -10425,6 +10491,12 @@ impl EditorWindow {
             .into_any_element()
     }
 
+    fn detailed_look(&self) -> Option<usize> {
+        self.look_hover
+            .pending()
+            .unwrap_or_else(|| self.look_preview.as_ref().map(|(index, _)| *index))
+    }
+
     /// Under the gallery: the hovered look (or the one the project wears),
     /// what it is for, and every setting it changes, so a look's effect is
     /// clear before it is applied. The video behind shows it live.
@@ -10432,9 +10504,8 @@ impl EditorWindow {
         let theme = self.theme;
         let editor = theme.editor;
         let look = self
-            .look_preview
-            .as_ref()
-            .and_then(|(index, _)| crate::looks::LOOKS.get(*index))
+            .detailed_look()
+            .and_then(|index| crate::looks::LOOKS.get(index))
             .or_else(|| {
                 current.and_then(|id| crate::looks::LOOKS.iter().find(|look| look.id == id))
             });
@@ -10562,7 +10633,7 @@ impl EditorWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.presets_menu = None;
+        self.close_presets_menu(cx);
         self.refresh_animated_gradient_library();
         let previous_animated_gradient = self.animated_gradient_config().cloned();
         self.edit_project("apply-preset", window, cx, move |project| {
@@ -10608,8 +10679,7 @@ impl EditorWindow {
             _ => String::new(),
         };
         // The dropdown closes when its dialog opens, as Kobalte's does.
-        self.end_look_preview(cx);
-        self.presets_menu = None;
+        self.close_presets_menu(cx);
         self.preset_dialog = Some(dialog);
         if !matches!(dialog, PresetDialog::Delete { .. }) {
             self.preset_name_input.update(cx, |input, cx| {
@@ -12776,9 +12846,7 @@ impl EditorWindow {
                         .size_full()
                         .occlude()
                         .on_click(cx.listener(|this, _, _window, cx| {
-                            this.end_look_preview(cx);
-                            this.presets_menu = None;
-                            cx.notify();
+                            this.close_presets_menu(cx);
                         })),
                 )
                 .child(
@@ -16479,6 +16547,24 @@ fn hex_to_color(rgba: [u8; 4]) -> cap_project::Color {
 mod tests {
     use super::*;
 
+    #[test]
+    fn looks_hover_uses_the_last_card_and_ignores_an_old_leave() {
+        let mut hover = LookHoverIntent::default();
+        assert!(hover.update(1, true));
+        assert!(!hover.update(2, true));
+        assert!(!hover.update(1, false));
+        assert_eq!(hover.flush(), Some(2));
+        assert!(hover.update(2, false));
+        assert!(!hover.update(3, true));
+        assert!(!hover.update(3, false));
+        assert_eq!(hover.flush(), None);
+        assert!(hover.update(4, true));
+        hover.cancel();
+        assert_eq!(hover.flush(), None);
+        assert!(hover.update(5, true));
+        assert_eq!(hover.flush(), Some(5));
+    }
+
     // Two 10 s recordings: the second at 0..10, then the first held to 14 s
     // (4..14) at output 10..20. A caption tied to the first shows at 18..19.
     // Its handles stop at its piece's edges (10 and 20) and its body slides
@@ -16678,6 +16764,73 @@ mod tests {
                     editor.clips.open,
                 )
             })
+        }
+
+        #[gpui::test]
+        fn look_details_follow_the_hover_before_the_preview_is_requested(
+            cx: &mut gpui::TestAppContext,
+        ) {
+            let (editor, cx) = fixture(cx);
+            editor.update(cx, |editor, _| {
+                editor.presets_menu = Some(PresetsMenu {
+                    origin: point(px(0.), px(0.)),
+                    store: Default::default(),
+                    submenu: None,
+                    scroll: gpui::ScrollHandle::new(),
+                    current_look: None,
+                });
+            });
+            let shown = |editor: &Entity<EditorWindow>, cx: &mut gpui::VisualTestContext| {
+                editor.read_with(cx, |editor, _| {
+                    let previewed = editor.look_preview.as_ref().map(|(index, _)| *index);
+                    (editor.detailed_look(), previewed)
+                })
+            };
+            let hover = |events: &[(usize, bool)], cx: &mut gpui::VisualTestContext| {
+                editor.update(cx, |editor, cx| {
+                    for &(index, hovered) in events {
+                        editor.queue_look_hover(index, hovered, cx);
+                    }
+                });
+                cx.run_until_parked();
+            };
+            let flush = |cx: &mut gpui::VisualTestContext| {
+                cx.executor().advance_clock(LOOK_HOVER_BATCH);
+                cx.run_until_parked();
+            };
+
+            hover(&[(1, true)], cx);
+            assert_eq!(shown(&editor, cx), (Some(1), None));
+            flush(cx);
+            assert_eq!(shown(&editor, cx), (Some(1), Some(1)));
+
+            hover(&[(2, true), (1, false)], cx);
+            assert_eq!(shown(&editor, cx), (Some(2), Some(1)));
+            flush(cx);
+            assert_eq!(shown(&editor, cx), (Some(2), Some(2)));
+
+            hover(&[(2, false)], cx);
+            assert_eq!(shown(&editor, cx), (None, Some(2)));
+            flush(cx);
+            assert_eq!(shown(&editor, cx), (None, None));
+
+            hover(&[(3, true)], cx);
+            let notified = std::rc::Rc::new(std::cell::Cell::new(false));
+            let seen = notified.clone();
+            let observation =
+                editor.update(cx, |_, cx| cx.observe_self(move |_, _| seen.set(true)));
+            editor.update(cx, |editor, cx| editor.end_look_preview(cx));
+            cx.run_until_parked();
+            assert!(notified.get());
+            drop(observation);
+            assert_eq!(shown(&editor, cx), (None, None));
+            flush(cx);
+            assert_eq!(shown(&editor, cx), (None, None));
+
+            hover(&[(4, true)], cx);
+            editor.update(cx, |editor, cx| editor.close_presets_menu(cx));
+            flush(cx);
+            assert_eq!(shown(&editor, cx), (None, None));
         }
 
         fn switch(editor: &Entity<EditorWindow>, tab: PanelTab, cx: &mut gpui::VisualTestContext) {
