@@ -339,6 +339,10 @@ fn filter_up(previous: &[u8], current: &[u8], out: &mut [u8]) -> u64 {
         .zip(current.chunks(256))
         .zip(previous.chunks(256))
     {
+        if cur_chunk == prev_chunk {
+            out_chunk.fill(0);
+            continue;
+        }
         let mut chunk_cost = 0u16;
         for ((dst, &cur), &prev) in out_chunk.iter_mut().zip(cur_chunk).zip(prev_chunk) {
             let diff = cur.wrapping_sub(prev);
@@ -453,6 +457,10 @@ fn filter_paeth(
         .zip(previous[bpp..].chunks(256))
         .zip(previous[..len - bpp].chunks(256))
     {
+        if cur_chunk == prev_chunk && left_chunk == up_left_chunk {
+            out_chunk.fill(0);
+            continue;
+        }
         let mut chunk_cost = 0u16;
         for ((((dst, &cur), &a), &b), &c) in out_chunk
             .iter_mut()
@@ -506,6 +514,33 @@ fn paeth(a: u8, b: u8, c: u8) -> u8 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "manual release benchmark"]
+    fn benchmark_png_up() {
+        let data = image::open(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../docs/main-window-expanded.png"),
+        )
+        .unwrap()
+        .into_rgba8();
+        let stride = data.width() as usize * 4;
+        let mut out = vec![0; (stride + 1) * data.height() as usize];
+        filter_rows(&data, stride, 4, 0, &mut out);
+        let expected = out.clone();
+        let mut samples = [0; 21];
+        for sample in &mut samples {
+            let start = std::time::Instant::now();
+            let result = std::hint::black_box({
+                filter_rows(&data, stride, 4, 0, &mut out);
+                &out
+            });
+            *sample = start.elapsed().as_micros();
+            assert!(result == &expected);
+        }
+        samples.sort_unstable();
+        eprintln!("png_up {} us", samples[10]);
+    }
 
     #[test]
     fn signed_filter_cost_matches_wide_reference_across_chunk_boundaries() {
@@ -786,6 +821,25 @@ mod tests {
         };
 
         for bpp in [3usize, 4] {
+            let previous = vec![10; 3 * 256 + bpp];
+            let mut current = previous.clone();
+            let second_paeth_chunk = bpp + 256;
+            current[second_paeth_chunk - bpp] = 42;
+
+            let mut expected = vec![0; current.len()];
+            let mut actual = vec![0xaa; current.len()];
+            ref_apply(2, bpp, &previous, &current, &mut expected);
+            let cost = filter_up(&previous, &current, &mut actual);
+            assert_eq!(actual, expected, "Up bpp={bpp}");
+            assert_eq!(cost, sum_abs(&expected));
+
+            actual.fill(0xaa);
+            ref_apply(4, bpp, &previous, &current, &mut expected);
+            assert_ne!(expected[second_paeth_chunk], 0);
+            let cost = filter_paeth(bpp, &previous, &current, &mut actual, u64::MAX);
+            assert_eq!(actual, expected, "Paeth bpp={bpp}");
+            assert_eq!(cost, Some(sum_abs(&expected)));
+
             for width in [1usize, 3, 17, 64, 257] {
                 let stride = width * bpp;
                 let cases: Vec<(Vec<u8>, Vec<u8>)> = vec![
