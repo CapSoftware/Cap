@@ -726,7 +726,13 @@ impl ExportAudioTrack {
         let incoming = end
             .saturating_sub(self.source.position() as usize)
             .saturating_mul(channels);
-        let limit = MAX_ENHANCED_WINDOW_SAMPLES * channels;
+        // The EQ window plus Studio Sound history can exceed the single-request
+        // limit even with no discarded prefix.
+        let limit = if history == STUDIO_SOUND_HISTORY_SAMPLES + VOICE_TONE_LOOKBEHIND_SAMPLES {
+            MAX_ENHANCED_WINDOW_SAMPLES + history
+        } else {
+            MAX_ENHANCED_WINDOW_SAMPLES
+        } * channels;
         if self.head > 0
             && (history == 0
                 || self.head == self.samples.len()
@@ -2717,6 +2723,50 @@ mod tests {
         }
     }
 
+    fn export_eq() -> VoiceTone {
+        let mut settings = VoiceToneSettings::default();
+        settings.filters[0] = Some(cap_audio::ToneFilter::HighPass { hz: 80. });
+        VoiceTone::new(2, settings)
+    }
+
+    #[test]
+    fn combined_history_advances_without_copying_every_eq_block() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("source.wav");
+        let frames = 48_000 * 6;
+        write_wav(&path, frames, 2);
+        let cancellation = Arc::new(AtomicBool::new(false));
+        let mut track =
+            ExportAudioTrack::open(&path, 0, true, 0.0, &cancellation, &cancellation).unwrap();
+        let full = AudioData::from_file(&path).unwrap();
+        let tone = export_eq();
+        let history = STUDIO_SOUND_HISTORY_SAMPLES + VOICE_TONE_LOOKBEHIND_SAMPLES;
+        let mut deferred = 0;
+        let mut compacted = 0;
+        for start in (0..frames).step_by(800) {
+            let range = tone.source_range(start, 800);
+            let previous = track.source_start;
+            track
+                .prepare(range.start as i128, range.end as i128, history)
+                .unwrap();
+            if track.source_start == previous {
+                continue;
+            }
+            if track.head == 0 {
+                compacted += 1;
+            } else {
+                deferred += 1;
+            }
+            assert_eq!(
+                track.view().samples,
+                &full.samples()[track.source_start * 2..range.end * 2]
+            );
+            assert!(track.samples.len() <= (MAX_ENHANCED_WINDOW_SAMPLES + history) * 2);
+        }
+        assert!(deferred > 0);
+        assert!(compacted > 0);
+    }
+
     #[test]
     #[ignore = "timing probe"]
     fn benchmark_export_audio_history() {
@@ -2726,12 +2776,19 @@ mod tests {
         let frames = 48_000 * 30;
         write_wav(&path, frames, 2);
         let cancellation = Arc::new(AtomicBool::new(false));
-        for (case, history) in [
-            ("plain", 0),
-            ("studio", STUDIO_SOUND_HISTORY_SAMPLES),
+        let tone = export_eq();
+        for (case, history, eq) in [
+            ("plain", 0, None),
+            ("studio", STUDIO_SOUND_HISTORY_SAMPLES, None),
             (
-                "combined",
+                "combined_direct",
                 STUDIO_SOUND_HISTORY_SAMPLES + VOICE_TONE_LOOKBEHIND_SAMPLES,
+                None,
+            ),
+            (
+                "combined_eq",
+                STUDIO_SOUND_HISTORY_SAMPLES + VOICE_TONE_LOOKBEHIND_SAMPLES,
+                Some(&tone),
             ),
         ] {
             for chunk in [800, 1600] {
@@ -2742,8 +2799,10 @@ mod tests {
                     let start = Instant::now();
                     let mut hash = 0_u32;
                     for first in (0..frames).step_by(chunk) {
+                        let range =
+                            eq.map_or(first..first + chunk, |tone| tone.source_range(first, chunk));
                         track
-                            .prepare(first as i128, (first + chunk) as i128, history)
+                            .prepare(range.start as i128, range.end as i128, history)
                             .unwrap();
                         let view = black_box(track.view());
                         hash = hash.rotate_left(3) ^ view.sample(first * 2).unwrap().to_bits();
