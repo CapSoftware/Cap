@@ -62,6 +62,23 @@ pub fn push_rgb(out: &mut Vec<u8>, rgba: &[u8]) {
 }
 
 pub fn copy_rgb(out: &mut [u8], rgba: &[u8]) {
+    #[cfg(target_arch = "x86_64")]
+    let (out, rgba) = {
+        let groups = (out.len() / 12).min(rgba.len() / 16);
+        let (packed, rest) = out.split_at_mut(groups * 12);
+        let (source, tail) = rgba.split_at(groups * 16);
+        for (dst, s) in packed
+            .as_chunks_mut::<12>()
+            .0
+            .iter_mut()
+            .zip(source.as_chunks::<16>().0)
+        {
+            *dst = [
+                s[0], s[1], s[2], s[4], s[5], s[6], s[8], s[9], s[10], s[12], s[13], s[14],
+            ];
+        }
+        (rest, tail)
+    };
     for (to, from) in out
         .as_chunks_mut::<3>()
         .0
@@ -195,5 +212,52 @@ mod tests {
         assert_eq!(opaque_rgba(&bytes, 2, 0, 12), None);
         assert_eq!(opaque_rgba(&bytes, usize::MAX, 2, 12), None);
         assert_eq!(opaque_rgba(&bytes, 2, 2, usize::MAX), None);
+    }
+}
+
+#[cfg(test)]
+mod stitch_rgb {
+    use super::*;
+    use std::hint::black_box;
+    use std::time::Instant;
+
+    #[test]
+    fn partial_input_and_short_outputs_keep_their_tails() {
+        let data: Vec<u8> = (0..128).collect();
+        for input in 0..=data.len() {
+            for len in 0..=100 {
+                let mut actual = vec![211; len];
+                let mut expected = actual.clone();
+                copy_rgb(&mut actual, &data[..input]);
+                for (dst, src) in expected
+                    .as_chunks_mut::<3>()
+                    .0
+                    .iter_mut()
+                    .zip(data[..input].as_chunks::<4>().0.iter())
+                {
+                    dst.copy_from_slice(&src[..3]);
+                }
+                assert_eq!(actual, expected);
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "release benchmark"]
+    fn benchmark_stitch_rgb() {
+        for width in [1920, 3841] {
+            let src: Vec<_> = (0..width * 4).map(|i| i as u8).collect();
+            let mut dst = vec![0; width * 3];
+            let mut timings = [std::time::Duration::ZERO; 15];
+            for elapsed in &mut timings {
+                let start = Instant::now();
+                for _ in 0..4096 {
+                    copy_rgb(black_box(&mut dst), black_box(&src));
+                }
+                *elapsed = start.elapsed();
+            }
+            timings.sort_unstable();
+            eprintln!("{:?}", timings[7] / 4096);
+        }
     }
 }
