@@ -209,30 +209,47 @@ fn input(
     mean: [f32; 3],
     deviation: [f32; 3],
 ) -> ort::Result<Tensor<f32>> {
+    let planes = input_planes(image, area, width, height, stride, mean, deviation);
+    Tensor::from_array(([1, 3, height, stride], planes))
+}
+
+fn input_planes(
+    image: &RgbImage,
+    area: Region,
+    width: usize,
+    height: usize,
+    stride: usize,
+    mean: [f32; 3],
+    deviation: [f32; 3],
+) -> Vec<f32> {
     let mut planes = vec![0.; 3 * height * stride];
+    let (blue, rest) = planes.split_at_mut(height * stride);
+    let (green, red) = rest.split_at_mut(height * stride);
     let columns: Vec<_> = (0..width).map(|x| axis(x, area.w, width)).collect();
-    let row_bytes = image.width() as usize * 3;
-    let pixels = image.as_raw();
-    for (channel, (&offset, &scale)) in mean.iter().zip(&deviation).enumerate() {
-        for y in 0..height {
-            let (a, b, dy) = axis(y, area.h, height);
-            let top = &pixels[(a + area.y) * row_bytes + area.x * 3..];
-            let bottom = &pixels[(b + area.y) * row_bytes + area.x * 3..];
-            let start = (channel * height + y) * stride;
-            let row = &mut planes[start..start + width];
-            for (dst, &(l, r, dx)) in row.iter_mut().zip(&columns) {
-                let left = 3 * l + 2 - channel;
-                let right = 3 * r + 2 - channel;
-                let p = top[left] as f32;
-                let q = bottom[left] as f32;
-                let upper = p + (top[right] as f32 - p) * dx;
-                let lower = q + (bottom[right] as f32 - q) * dx;
+    let row_width = image.width() as usize;
+    let pixels = image.as_raw().as_chunks::<3>().0;
+    for y in 0..height {
+        let (a, b, dy) = axis(y, area.h, height);
+        let top = &pixels[(a + area.y) * row_width + area.x..];
+        let bottom = &pixels[(b + area.y) * row_width + area.x..];
+        for (x, &(l, r, dx)) in columns.iter().enumerate() {
+            let (tl, tr, bl, br) = (top[l], top[r], bottom[l], bottom[r]);
+            let value = |channel: usize| {
+                let c = 2 - channel;
+                let p = tl[c] as f32;
+                let q = bl[c] as f32;
+                let upper = p + (tr[c] as f32 - p) * dx;
+                let lower = q + (br[c] as f32 - q) * dx;
                 let sample = (upper + (lower - upper) * dy) / 255.;
-                *dst = (sample - offset) / scale;
-            }
+                (sample - mean[channel]) / deviation[channel]
+            };
+            let i = y * stride + x;
+            blue[i] = value(0);
+            green[i] = value(1);
+            red[i] = value(2);
         }
     }
-    Tensor::from_array(([1, 3, height, stride], planes))
+    planes
 }
 
 fn detect(model: &mut Session, image: &RgbImage) -> Result<Vec<Region>> {
@@ -470,6 +487,58 @@ mod tests {
         let mut bytes = Cursor::new(Vec::new());
         image.write_to(&mut bytes, ImageFormat::Png).unwrap();
         bytes.into_inner()
+    }
+
+    #[test]
+    fn input_planes_interpolate_the_crop_in_bgr_order_and_leave_padding_zero() {
+        let mut image = RgbImage::from_pixel(4, 4, image::Rgb([255; 3]));
+        for (x, y, v) in [(1, 1, 0), (2, 1, 40), (1, 2, 80), (2, 2, 120)] {
+            image.put_pixel(x, y, image::Rgb([v, v + 10, v + 20]));
+        }
+        let crop = Region {
+            x: 1,
+            y: 1,
+            w: 2,
+            h: 2,
+        };
+        let planes = input_planes(&image, crop, 3, 1, 4, [0., 0.5, 0.25], [1., 0.5, 0.25]);
+        for (i, v) in [40., 60., 80.].into_iter().enumerate() {
+            assert_eq!(planes[i], (v + 20.) / 255.);
+            assert_eq!(planes[i + 4], ((v + 10.) / 255. - 0.5) / 0.5);
+            assert_eq!(planes[i + 8], (v / 255. - 0.25) / 0.25);
+        }
+        assert_eq!([planes[3], planes[7], planes[11]], [0.; 3]);
+    }
+
+    #[test]
+    #[ignore = "manual offline detector input benchmark"]
+    fn benchmark_detector_input() {
+        let image = RgbImage::from_fn(1920, 1080, |x, y| {
+            image::Rgb([(x * y) as u8, (x + 3 * y) as u8, (x ^ y) as u8])
+        });
+        let area = Region {
+            x: 0,
+            y: 0,
+            w: 1920,
+            h: 1080,
+        };
+        let mut times = [0; 11];
+        for time in &mut times {
+            let start = std::time::Instant::now();
+            let planes = input_planes(
+                &image,
+                area,
+                1280,
+                736,
+                1280,
+                [0.485, 0.456, 0.406],
+                [0.229, 0.224, 0.225],
+            );
+            *time = start.elapsed().as_micros();
+            std::hint::black_box(planes);
+        }
+        times.sort_unstable();
+        eprintln!("detector input {} us", times[5]);
     }
 
     #[test]
