@@ -1494,30 +1494,19 @@ async fn hdr_window_capture_round_trips_through_the_library_and_editor() {
                 std::fs::read(original).unwrap(),
                 std::fs::read(&export).unwrap()
             );
-            let info = std::process::Command::new("/usr/bin/sips")
-                .args([
-                    "-g",
-                    "bitsPerSample",
-                    "-g",
-                    "profile",
-                    "-g",
-                    "pixelWidth",
-                    "-g",
-                    "pixelHeight",
-                ])
-                .arg(export)
-                .output()
-                .unwrap();
-            let properties = String::from_utf8(info.stdout).unwrap();
-            assert!(info.status.success());
-            for expected in [
-                "bitsPerSample: 10".to_string(),
-                "2100 PQ".to_string(),
-                format!("pixelWidth: {}", source.width),
-                format!("pixelHeight: {}", source.height),
-            ] {
-                assert!(properties.contains(&expected), "{properties}");
-            }
+            let info = crate::macos_imageio::probe_image_info(&export).unwrap();
+            assert_eq!(info.bits_per_sample, Some(10), "{info:?}");
+            assert!(
+                info.profile
+                    .as_deref()
+                    .is_some_and(|profile| profile.contains("2100 PQ")),
+                "{info:?}"
+            );
+            assert_eq!(
+                (info.pixel_width, info.pixel_height),
+                (source.width, source.height),
+                "{info:?}"
+            );
         }
     }
 }
