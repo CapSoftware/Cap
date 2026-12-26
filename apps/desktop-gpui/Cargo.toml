@@ -321,6 +321,11 @@ objc2 = { version = "0.6.5", features = ["exception"] }
 # only -- the versions stay pinned, or a second objc2 universe gets built.
 objc2-app-kit = { version = "0.3.2", features = [
     "NSAppearance",
+    "NSButtonCell",
+    "NSCell",
+    "NSMenu",
+    "NSMenuItem",
+    "NSPopUpButtonCell",
     "NSWindow",
     "NSView",
     "NSResponder",

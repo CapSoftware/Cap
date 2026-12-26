@@ -1813,10 +1813,70 @@ impl SettingsWindow {
 
     // -- Menus -------------------------------------------------------------
 
+    fn prepare_menu_items(&mut self, kind: MenuKind, cx: &gpui::App) -> Vec<ui::MenuItem> {
+        if kind == MenuKind::Meetings(crate::meetings_ui::settings::MeetingsMenu::Template)
+            && let Some(meetings) = crate::meetings::Meetings::try_global(cx)
+        {
+            self.pages.meetings.templates = meetings.read(cx).templates();
+        }
+        self.menu_items(kind)
+    }
+
     pub(crate) fn open_menu(
         &mut self,
         kind: MenuKind,
         origin: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let items = self.prepare_menu_items(kind, cx);
+        self.open_menu_with_state(kind, ui::MenuState::new(origin, &items), window, cx);
+    }
+
+    pub(crate) fn open_select_menu(
+        &mut self,
+        kind: MenuKind,
+        trigger_bounds: gpui::Bounds<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let items = self.prepare_menu_items(kind, cx);
+        let settings = cx.weak_entity();
+        let shown = items.clone();
+        if crate::platform::popup_menu::show_select_popup(
+            window,
+            trigger_bounds,
+            &items,
+            move |index, window, cx| {
+                let _ = settings.update(cx, |this, cx| {
+                    let now = this.prepare_menu_items(kind, cx);
+                    if let Some(index) =
+                        crate::platform::popup_menu::follow_row(&shown, &now, index)
+                    {
+                        this.choose(kind, index, window, cx);
+                    }
+                });
+            },
+            cx,
+        ) {
+            if self.menu.is_some() {
+                self.close_menu(window, cx);
+                cx.notify();
+            }
+            return;
+        }
+        self.open_menu_with_state(
+            kind,
+            ui::MenuState::anchored(trigger_bounds, &items),
+            window,
+            cx,
+        );
+    }
+
+    fn open_menu_with_state(
+        &mut self,
+        kind: MenuKind,
+        state: ui::MenuState,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -1830,11 +1890,10 @@ impl SettingsWindow {
             .flatten();
         let focus = self.focus.clone();
         window.focus(&focus, cx);
-        let items = self.menu_items(kind);
         self.menu = Some(OpenMenu {
             kind,
             return_focus,
-            state: ui::MenuState::new(origin, &items),
+            state,
         });
         cx.notify();
     }
@@ -2849,8 +2908,11 @@ impl SettingsWindow {
 
         let children = if empty_library {
             vec![
-                self.empty_library_message(Page::Recordings.icon(), tr::settings::recordings::empty_library())
-                    .into_any_element(),
+                self.empty_library_message(
+                    Page::Recordings.icon(),
+                    tr::settings::recordings::empty_library(),
+                )
+                .into_any_element(),
             ]
         } else {
             vec![
@@ -5901,9 +5963,9 @@ impl SettingsWindow {
         kind: MenuKind,
         cx: &mut Context<Self>,
     ) -> ui::Select {
-        ui::Select::settings(&self.theme, id, label).on_click(cx.listener(
-            move |this, event: &gpui::ClickEvent, window, cx| {
-                this.open_menu(kind, event.position(), window, cx);
+        ui::Select::settings(&self.theme, id, label).on_open(cx.listener(
+            move |this, bounds: &gpui::Bounds<Pixels>, window, cx| {
+                this.open_select_menu(kind, *bounds, window, cx);
             },
         ))
     }
@@ -6200,8 +6262,8 @@ fn shows_main_window_start_row() -> bool {
     cfg!(any(target_os = "macos", windows))
 }
 
-mod screenshot_output_page;
 mod annotate_page;
+mod screenshot_output_page;
 
 /// Pairs each listed screenshot with the image its row already had, when that
 /// image is of the same thumbnail file and version (an edit saved since makes
@@ -6256,7 +6318,6 @@ fn bitrate_mbps_at(fraction: f32) -> u32 {
         store::MAX_STUDIO_VIDEO_BITRATE_MBPS,
     )
 }
-
 
 /// Linux names the tray plainly when the desktop has none (GNOME without
 /// the AppIndicator extension), so a missing icon is never a mystery.

@@ -1313,13 +1313,36 @@ impl EditorWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let items = self.sidebar_menu_items(kind);
+        let editor = cx.weak_entity();
+        let shown = items.clone();
+        if crate::platform::popup_menu::show_select_popup(
+            window,
+            trigger_bounds,
+            &items,
+            move |index, window, cx| {
+                let _ = editor.update(cx, |this, cx| {
+                    let now = this.sidebar_menu_items(kind);
+                    if let Some(index) =
+                        crate::platform::popup_menu::follow_row(&shown, &now, index)
+                    {
+                        this.choose_sidebar_menu(kind, index, window, cx);
+                    }
+                });
+            },
+            cx,
+        ) {
+            if self.sidebar.menu.take().is_some() {
+                cx.notify();
+            }
+            return;
+        }
         // A focused field would swallow the menu's arrows and Enter before the
         // root's `on_key_down` ever saw them -- its bindings sit deeper in the
         // dispatch path -- so opening a menu takes focus back, exactly as
         // clicking a `<button>` blurs a focused `<input>` in the webview.
         let focus = self.focus_handle_for_menu();
         window.focus(&focus, cx);
-        let items = self.sidebar_menu_items(kind);
         self.sidebar.menu = Some(OpenMenu {
             kind,
             state: ui::MenuState::anchored(trigger_bounds, &items),
@@ -6808,9 +6831,8 @@ mod tests {
                 .unwrap();
         }
         let project_path = project.path().to_path_buf();
-        let (editor, cx) = cx.add_window_view(move |window, cx| {
-            EditorWindow::new(project_path.clone(), window, cx)
-        });
+        let (editor, cx) = cx
+            .add_window_view(move |window, cx| EditorWindow::new(project_path.clone(), window, cx));
         cx.run_until_parked();
         let source = |relative: &str| gpui::Resource::Path(project.path().join(relative).into());
         let show = |picture: Option<&str>, cx: &mut gpui::VisualTestContext| {

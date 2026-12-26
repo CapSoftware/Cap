@@ -988,11 +988,7 @@ impl SettingsWindow {
         kind: MenuKind,
         cx: &mut Context<Self>,
     ) -> ui::Select {
-        ui::Select::settings(&self.theme, id, label).on_click(cx.listener(
-            move |this, event: &gpui::ClickEvent, window, cx| {
-                this.open_menu(kind, event.position(), window, cx);
-            },
-        ))
+        self.select(id, label, kind, cx)
     }
 
     /// A page-owned single-line input on the settings surface.
