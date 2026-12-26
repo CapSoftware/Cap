@@ -633,6 +633,21 @@ fn find_is_unicode_aware_and_case_folding() {
 }
 
 #[test]
+fn find_keeps_original_offsets_across_mixed_blocks() {
+    let mut editor = editor("İ CAT\n\nCat cat\n\nİ cat");
+    let found = editor.find("cAt", false);
+    assert_eq!(
+        found
+            .iter()
+            .map(|hit| (hit.block, hit.range.clone()))
+            .collect::<Vec<_>>(),
+        [(0, 3..6), (1, 0..3), (1, 4..7), (2, 3..6)]
+    );
+    editor.replace_all("CAT", false, "dog");
+    assert_eq!(texts(&editor), ["İ dog", "dog dog", "İ dog"]);
+}
+
+#[test]
 fn find_spans_cjk_rtl_and_emoji() {
     let editor = editor("中文测试 שלום עולם \u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}x");
     assert_eq!(editor.find("测试", true)[0].range, 6..12);
