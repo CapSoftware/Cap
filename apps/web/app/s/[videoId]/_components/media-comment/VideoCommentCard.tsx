@@ -41,6 +41,7 @@ interface VideoCommentCardProps {
 	comment: MediaComment;
 	localUrl?: string;
 	className?: string;
+	onPlayerOpenChange?: (open: boolean) => void;
 }
 
 /**
@@ -52,6 +53,7 @@ export const VideoCommentCard = ({
 	comment,
 	localUrl,
 	className,
+	onPlayerOpenChange,
 }: VideoCommentCardProps) => {
 	const [playing, setPlaying] = useState(false);
 	const [expanded, setExpanded] = useState(false);
@@ -119,7 +121,8 @@ export const VideoCommentCard = ({
 		collapse();
 		videoRef.current = el;
 		setExpanded(true);
-	}, [collapse]);
+		onPlayerOpenChange?.(true);
+	}, [collapse, onPlayerOpenChange]);
 
 	// The <video> mounts only after the play click, so claiming happens via ref
 	// callback rather than an effect racing autoPlay.
@@ -289,7 +292,10 @@ export const VideoCommentCard = ({
 				<CommentMiniPlayer
 					comment={comment}
 					src={src}
-					onClose={() => setExpanded(false)}
+					onClose={() => {
+						setExpanded(false);
+						onPlayerOpenChange?.(false);
+					}}
 				/>
 			)}
 		</div>
