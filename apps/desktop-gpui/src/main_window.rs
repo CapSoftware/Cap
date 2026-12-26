@@ -143,13 +143,18 @@ fn load_screenshot_hotkeys() -> [Option<crate::store::Hotkey>; 3] {
         .map(|action| raw.get(action).and_then(crate::store::hotkey_from_value))
 }
 
+fn connected_camera<'a>(
+    id: &recording::DeviceOrModelID,
+    cameras: &'a [CameraOption],
+) -> Option<&'a CameraOption> {
+    cameras.iter().find(|camera| match id {
+        recording::DeviceOrModelID::DeviceID(id) => camera.device_id == *id,
+        recording::DeviceOrModelID::ModelID(model) => camera.model_id.as_ref() == Some(model),
+    })
+}
+
 fn remembered_camera(id: &recording::DeviceOrModelID, cameras: &[CameraOption]) -> CameraOption {
-    cameras
-        .iter()
-        .find(|camera| match id {
-            recording::DeviceOrModelID::DeviceID(id) => camera.device_id == *id,
-            recording::DeviceOrModelID::ModelID(model) => camera.model_id.as_ref() == Some(model),
-        })
+    connected_camera(id, cameras)
         .cloned()
         .unwrap_or_else(|| CameraOption {
             device_id: match id {
@@ -188,15 +193,8 @@ fn remembered_microphone(name: &str, microphones: &[MicrophoneOption]) -> Microp
         })
 }
 
-fn should_confirm_microphone(
-    selected: Option<&str>,
-    microphones: &[MicrophoneOption],
-    turned_off: bool,
-) -> bool {
-    match selected {
-        Some(name) => !microphones.iter().any(|device| device.name == name),
-        None => !turned_off,
-    }
+fn should_confirm_microphone(connected: Option<bool>, turned_off: bool) -> bool {
+    !connected.unwrap_or(turned_off)
 }
 
 pub(crate) fn remember_microphone_off(off: bool) {
@@ -222,6 +220,55 @@ fn link_start_devices(enumerating: bool, format_pending: bool) -> LinkStartDevic
     } else {
         LinkStartDevices::Ready
     }
+}
+
+fn clear_microphone(config: &mut recording::StartConfig) {
+    config.microphone = None;
+    config.mic_feed = None;
+    config.input_readiness.microphone = None;
+}
+
+fn skip_disconnected_inputs(
+    config: &mut recording::StartConfig,
+    devices: &mut DeviceSnapshot,
+    fresh_cameras: Option<devices::InputSnapshot>,
+    microphone_connected: Option<bool>,
+    confirm_without_microphone: bool,
+) {
+    if let Some(cameras) = fresh_cameras {
+        cameras.install(devices);
+    }
+    let camera_missing = config
+        .camera
+        .as_ref()
+        .is_some_and(|id| connected_camera(id, &devices.cameras).is_none());
+    if camera_missing && !matches!(config.target, ScreenCaptureTarget::CameraOnly) {
+        tracing::warn!("Selected camera is not connected, recording without it");
+        config.camera = None;
+        config.camera_feed = None;
+        config.input_readiness.camera = None;
+    }
+    if microphone_connected == Some(false) && !confirm_without_microphone {
+        tracing::warn!("Selected microphone is not connected, recording without it");
+        clear_microphone(config);
+    } else if microphone_connected == Some(true)
+        && let Some(Err(error)) = config
+            .input_readiness
+            .microphone
+            .as_ref()
+            .and_then(|ready| ready.peek())
+        && recording::is_missing_microphone(error)
+    {
+        config.input_readiness.microphone = None;
+        config.mic_feed = None;
+    }
+}
+
+fn missing_audio_source(
+    config: &recording::StartConfig,
+    microphone_connected: Option<bool>,
+) -> bool {
+    config.target.is_audio_only() && !config.system_audio && microphone_connected != Some(true)
 }
 
 fn take_pending_recording_inputs(
@@ -3507,6 +3554,16 @@ impl MainWindow {
         self.start_recording_as(target, Vec::new(), Some(mode), cx);
     }
 
+    fn show_missing_audio_source(&self, cx: &mut Context<Self>) {
+        self.session.update(cx, |session, cx| {
+            session.error = Some(tr::main::error::audio_only_needs_audio().into());
+            cx.notify();
+        });
+        if self.session.read(cx).editor_recording_target().is_some() {
+            cx.defer(app_windows::abort_editor_recording_flow);
+        }
+    }
+
     fn start_recording_as(
         &mut self,
         target: ScreenCaptureTarget,
@@ -3546,13 +3603,7 @@ impl MainWindow {
             return;
         }
         if target.is_audio_only() && self.microphone.is_none() && !self.system_audio {
-            self.session.update(cx, |session, cx| {
-                session.error = Some(tr::main::error::audio_only_needs_audio().into());
-                cx.notify();
-            });
-            if editor_flow {
-                cx.defer(app_windows::abort_editor_recording_flow);
-            }
+            self.show_missing_audio_source(cx);
             return;
         }
         if matches!(target, ScreenCaptureTarget::CameraOnly) && self.camera.is_none() {
@@ -3619,7 +3670,7 @@ impl MainWindow {
 
     pub(crate) fn start_recording_config(
         &mut self,
-        config: recording::StartConfig,
+        mut config: recording::StartConfig,
         cx: &mut Context<Self>,
     ) {
         if self.enumerating
@@ -3636,20 +3687,71 @@ impl MainWindow {
         let Ok(permit) = self.prepare_deep_link_start(cx) else {
             return;
         };
-        self.start_after_microphone_check(config, permit, cx);
+        let previous_cameras = config
+            .camera
+            .is_some()
+            .then(|| self.devices.cameras.clone());
+        let microphone = config.microphone.clone();
+        cx.spawn(async move |this, cx| {
+            let (cameras, microphone_connected) = cx
+                .background_executor()
+                .spawn(async move {
+                    let cameras =
+                        previous_cameras.map(|previous| devices::InputSnapshot::cameras(&previous));
+                    let connected = microphone.as_deref().map(|name| {
+                        crate::meetings::pickable_input(name)
+                            && cap_recording::feeds::microphone::MicrophoneFeed::is_connected(name)
+                    });
+                    (cameras, connected)
+                })
+                .await;
+            this.update(cx, |this, cx| {
+                if !this.recording_start_is_current(&permit, cx) {
+                    this.finish_recording_start(&permit);
+                    return;
+                }
+                let confirm_without_microphone =
+                    crate::store::GeneralSettings::load().confirm_without_microphone;
+                skip_disconnected_inputs(
+                    &mut config,
+                    &mut this.devices,
+                    cameras,
+                    microphone_connected,
+                    confirm_without_microphone,
+                );
+                cx.notify();
+                if missing_audio_source(&config, microphone_connected) {
+                    this.finish_recording_start(&permit);
+                    this.show_missing_audio_source(cx);
+                    cx.defer(app_windows::show_main_window);
+                    return;
+                }
+                this.start_after_microphone_check(
+                    config,
+                    permit,
+                    microphone_connected,
+                    confirm_without_microphone,
+                    cx,
+                );
+            })
+            .ok();
+        })
+        .detach();
     }
 
     fn start_after_microphone_check(
         &mut self,
         config: recording::StartConfig,
         permit: RecordingStartPermit,
+        microphone_connected: Option<bool>,
+        confirm_without_microphone: bool,
         cx: &mut Context<Self>,
     ) {
-        if should_confirm_microphone(
-            config.microphone.as_deref(),
-            &self.devices.microphones,
-            crate::store::recording_microphone_off(),
-        ) && crate::store::GeneralSettings::load().confirm_without_microphone
+        if confirm_without_microphone
+            && should_confirm_microphone(
+                microphone_connected,
+                crate::store::recording_microphone_off(),
+            )
         {
             self.microphone_warning = Some(MicrophoneWarning {
                 config,
@@ -3724,7 +3826,19 @@ impl MainWindow {
             return;
         }
         match link_start_devices(self.enumerating, self.device_format_pending.is_some()) {
-            LinkStartDevices::Ready => self.start_after_microphone_check(config, permit, cx),
+            LinkStartDevices::Ready => {
+                let connected = config
+                    .microphone
+                    .as_ref()
+                    .map(|name| self.devices.microphones.iter().any(|mic| mic.name == *name));
+                self.start_after_microphone_check(
+                    config,
+                    permit,
+                    connected,
+                    crate::store::GeneralSettings::load().confirm_without_microphone,
+                    cx,
+                );
+            }
             LinkStartDevices::Wait => self.queue_link_start(config, permit, cx),
             LinkStartDevices::NotReady => self.refuse_link_start(&permit, cx),
         }
@@ -3821,8 +3935,7 @@ impl MainWindow {
         if warning.config.microphone.is_none() {
             remember_microphone_off(true);
         }
-        warning.config.microphone = None;
-        warning.config.mic_feed = None;
+        clear_microphone(&mut warning.config);
         self.check_upload_before_start(warning.config, warning.permit, cx);
         cx.notify();
     }
@@ -11005,26 +11118,247 @@ mod remembered_device_tests {
         );
     }
 
+    fn start_config(
+        target: ScreenCaptureTarget,
+        camera: recording::DeviceOrModelID,
+        microphone: &str,
+    ) -> recording::StartConfig {
+        recording::StartConfig {
+            mode: recording::RecordingMode::Studio,
+            instant_account: None,
+            instant_resolution_choice: None,
+            target,
+            microphone: Some(microphone.to_string()),
+            camera: Some(camera),
+            device_settings: crate::store::RecordingDeviceSettings::default(),
+            input_readiness: feeds::InputReadiness::default(),
+            system_audio: false,
+            excluded_windows: Vec::new(),
+            camera_feed: None,
+            mic_feed: None,
+            mic_meter: None,
+            camera_picture: None,
+            #[cfg(target_os = "linux")]
+            linux_instant_picture: None,
+            #[cfg(target_os = "linux")]
+            linux_instant_camera: None,
+            start_gate: None,
+        }
+    }
+
+    fn display_target() -> ScreenCaptureTarget {
+        ScreenCaptureTarget::Display {
+            id: "1".parse().unwrap(),
+        }
+    }
+
+    fn connected_devices() -> DeviceSnapshot {
+        DeviceSnapshot {
+            cameras: vec![camera("connected-camera", Some("046d:08e5"))],
+            microphones: vec![MicrophoneOption {
+                name: "Connected microphone".into(),
+                sample_rate: None,
+                channels: None,
+            }],
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_start_checks_a_fresh_scan_rather_than_the_launch_lists() {
+        use futures_util::FutureExt as _;
+        let camera = recording::DeviceOrModelID::DeviceID("connected-camera".into());
+
+        let mut unplugged_since_launch = connected_devices();
+        let mut config = start_config(display_target(), camera.clone(), "Connected microphone");
+        config.input_readiness.camera = Some(std::future::pending().boxed().shared());
+        config.input_readiness.microphone = Some(std::future::pending().boxed().shared());
+        skip_disconnected_inputs(
+            &mut config,
+            &mut unplugged_since_launch,
+            Some(devices::InputSnapshot::Cameras(Vec::new())),
+            Some(false),
+            false,
+        );
+        assert!(config.camera.is_none());
+        assert!(config.microphone.is_none());
+        assert!(config.input_readiness.camera.is_none());
+        assert!(config.input_readiness.microphone.is_none());
+        assert!(unplugged_since_launch.cameras.is_empty());
+
+        let mut plugged_in_since_launch = DeviceSnapshot::default();
+        let mut config = start_config(display_target(), camera.clone(), "Connected microphone");
+        skip_disconnected_inputs(
+            &mut config,
+            &mut plugged_in_since_launch,
+            Some(devices::InputSnapshot::Cameras(connected_devices().cameras)),
+            Some(true),
+            false,
+        );
+        assert_eq!(config.camera, Some(camera));
+        assert_eq!(config.microphone.as_deref(), Some("Connected microphone"));
+        assert_eq!(plugged_in_since_launch.cameras, connected_devices().cameras);
+    }
+
+    #[test]
+    fn a_start_skips_remembered_inputs_that_are_unplugged() {
+        let unplugged_model = cap_camera::ModelID::try_from("1234:5678".to_string()).unwrap();
+        for camera in [
+            recording::DeviceOrModelID::DeviceID("unplugged-camera".into()),
+            recording::DeviceOrModelID::ModelID(unplugged_model),
+        ] {
+            let mut config = start_config(display_target(), camera, "Unplugged microphone");
+            skip_disconnected_inputs(
+                &mut config,
+                &mut connected_devices(),
+                None,
+                Some(false),
+                false,
+            );
+            assert!(config.camera.is_none());
+            assert!(config.microphone.is_none());
+        }
+    }
+
+    #[test]
+    fn a_missing_remembered_microphone_stays_selected_until_confirmation() {
+        let camera = recording::DeviceOrModelID::DeviceID("connected-camera".into());
+        let mut config = start_config(display_target(), camera, "Unplugged microphone");
+        let mut devices = connected_devices();
+        skip_disconnected_inputs(&mut config, &mut devices, None, Some(false), true);
+        assert_eq!(config.microphone.as_deref(), Some("Unplugged microphone"));
+        assert!(should_confirm_microphone(Some(false), true));
+    }
+
+    #[test]
+    fn a_start_keeps_connected_inputs() {
+        let connected_model = cap_camera::ModelID::try_from("046d:08e5".to_string()).unwrap();
+        for camera in [
+            recording::DeviceOrModelID::DeviceID("connected-camera".into()),
+            recording::DeviceOrModelID::ModelID(connected_model),
+        ] {
+            let mut config = start_config(display_target(), camera.clone(), "Connected microphone");
+            skip_disconnected_inputs(
+                &mut config,
+                &mut connected_devices(),
+                None,
+                Some(true),
+                false,
+            );
+            assert_eq!(config.camera, Some(camera));
+            assert_eq!(config.microphone.as_deref(), Some("Connected microphone"));
+        }
+    }
+
+    #[test]
+    fn camera_only_still_requires_its_camera() {
+        let unplugged = recording::DeviceOrModelID::DeviceID("unplugged-camera".into());
+        let mut config = start_config(
+            ScreenCaptureTarget::CameraOnly,
+            unplugged.clone(),
+            "Unplugged microphone",
+        );
+        skip_disconnected_inputs(
+            &mut config,
+            &mut connected_devices(),
+            None,
+            Some(false),
+            false,
+        );
+        assert_eq!(config.camera, Some(unplugged));
+        assert!(config.microphone.is_none());
+    }
+
+    #[test]
+    fn confirming_without_a_link_microphone_keeps_the_requested_camera() {
+        use futures_util::FutureExt as _;
+        let camera = recording::DeviceOrModelID::DeviceID("link-camera".into());
+        let mut config = start_config(display_target(), camera.clone(), "Missing microphone");
+        config.input_readiness.microphone = Some(std::future::pending().boxed().shared());
+        clear_microphone(&mut config);
+        assert!(config.microphone.is_none());
+        assert!(config.mic_feed.is_none());
+        assert!(config.input_readiness.microphone.is_none());
+        assert_eq!(config.camera, Some(camera));
+    }
+
     #[test]
     fn confirms_an_unchosen_or_missing_microphone_but_not_one_turned_off() {
-        let microphones = [MicrophoneOption {
-            name: "Connected microphone".into(),
-            sample_rate: Some(48000),
-            channels: Some(1),
-        }];
-        assert!(should_confirm_microphone(None, &microphones, false));
-        assert!(!should_confirm_microphone(None, &microphones, true));
+        assert!(should_confirm_microphone(None, false));
+        assert!(!should_confirm_microphone(None, true));
         for turned_off in [false, true] {
-            assert!(!should_confirm_microphone(
-                Some("Connected microphone"),
-                &microphones,
-                turned_off
-            ));
-            assert!(should_confirm_microphone(
-                Some("Unplugged microphone"),
-                &microphones,
-                turned_off
-            ));
+            assert!(!should_confirm_microphone(Some(true), turned_off));
+            assert!(should_confirm_microphone(Some(false), turned_off));
+        }
+    }
+
+    #[test]
+    fn a_live_microphone_missing_from_the_picker_keeps_its_pending_setup() {
+        use futures_util::FutureExt as _;
+        let camera = recording::DeviceOrModelID::DeviceID("connected-camera".into());
+        let mut config = start_config(display_target(), camera, "Exclusive input");
+        config.input_readiness.microphone = Some(std::future::pending().boxed().shared());
+        skip_disconnected_inputs(
+            &mut config,
+            &mut connected_devices(),
+            None,
+            Some(true),
+            false,
+        );
+        assert_eq!(config.microphone.as_deref(), Some("Exclusive input"));
+        assert!(config.input_readiness.microphone.is_some());
+        assert!(!should_confirm_microphone(Some(true), false));
+    }
+
+    #[test]
+    fn a_reconnected_microphone_retries_only_a_lost_device() {
+        use futures_util::FutureExt as _;
+        let camera = recording::DeviceOrModelID::DeviceID("connected-camera".into());
+        for (error, retry) in [
+            ("DeviceNotFound", true),
+            ("BuildStream: No such device", true),
+            ("Microphone permission denied", false),
+            ("Device selection changed before it was ready", false),
+        ] {
+            let mut config = start_config(display_target(), camera.clone(), "Reconnected input");
+            let failed: feeds::InputReady = std::future::ready(Err(error.into())).boxed().shared();
+            assert!(failed.clone().now_or_never().unwrap().is_err());
+            config.input_readiness.microphone = Some(failed);
+            skip_disconnected_inputs(
+                &mut config,
+                &mut connected_devices(),
+                None,
+                Some(true),
+                true,
+            );
+            assert_eq!(config.microphone.as_deref(), Some("Reconnected input"));
+            assert_eq!(
+                config.input_readiness.microphone.is_none(),
+                retry,
+                "{error}"
+            );
+        }
+    }
+
+    #[test]
+    fn unplugging_the_only_audio_source_blocks_start_with_or_without_confirmation() {
+        let camera = recording::DeviceOrModelID::DeviceID("connected-camera".into());
+        for confirm in [true, false] {
+            let mut config = start_config(
+                ScreenCaptureTarget::AudioOnly,
+                camera.clone(),
+                "Missing input",
+            );
+            skip_disconnected_inputs(
+                &mut config,
+                &mut connected_devices(),
+                None,
+                Some(false),
+                confirm,
+            );
+            assert!(missing_audio_source(&config, Some(false)));
+            config.system_audio = true;
+            assert!(!missing_audio_source(&config, Some(false)));
         }
     }
 

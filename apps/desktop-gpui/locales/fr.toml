@@ -1728,7 +1728,6 @@ recording_studio = "Enregistrement du test Studio..."
 starting = "Démarrage du diagnostic..."
 
 [dialog]
-no_microphone_body = "Cet enregistrement n'inclura pas votre voix."
 open_recording_failed = "Impossible d'ouvrir cet enregistrement : {error}"
 
 [dialog.capture]

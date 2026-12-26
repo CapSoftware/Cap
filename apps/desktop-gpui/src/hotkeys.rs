@@ -23,11 +23,12 @@ use global_hotkey::{
     GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState,
     hotkey::{Code, HotKey, Modifiers},
 };
-use gpui::{App, Global, PromptButton, PromptLevel};
+use gpui::{App, Global};
 
+#[cfg(target_os = "linux")]
+use crate::i18n::tr;
 use crate::{
     app_windows,
-    i18n::tr,
     main_window::{Mode, TargetType},
     session::{Phase, RecordingSession},
     store,
@@ -1625,28 +1626,6 @@ fn dispatch_without_mode(action: HotkeyAction, pressed_at: std::time::Instant, c
     }
 }
 
-fn microphone_available(name: &str) -> bool {
-    use cap_recording::feeds::microphone::MicrophoneFeed;
-
-    if cfg!(target_os = "macos") {
-        MicrophoneFeed::list_names()
-            .iter()
-            .any(|device| device == name)
-    } else if cfg!(target_os = "linux") {
-        // Listing opens every ALSA device as the recording starts, which takes
-        // a bare-card default from the sound server; it also misses a card
-        // the open microphone already holds.
-        MicrophoneFeed::is_connected(name)
-    } else {
-        MicrophoneFeed::list().contains_key(name)
-    }
-}
-
-/// `start_recording_from_hotkey` + the `RequestStartRecording` listener
-/// (`hotkeys.rs:158-177`, `lib.rs:5529-5551` over there): confirm a start
-/// without a working microphone, then record. Mic/camera come off the main
-/// window's current selections through its ordinary start path.
-///
 /// The mode goes to this one start and the selected mode stays as it is, the
 /// way the Tauri listener hands it straight to the engine. Setting it here
 /// once left a Start Studio press switching the main window to Studio for
@@ -1667,20 +1646,7 @@ fn start_from_hotkey(mode: Mode, cx: &mut App) {
         });
     let stored = stored_target();
 
-    // `is_recording_active_or_pending` (`hotkeys.rs:162-170` over there): an
-    // active session skips the confirm -- the re-start is a no-op either way,
-    // `start_recording_with_target`'s phase check here and `start_recording`'s
-    // over there.
-    let idle = RecordingSession::global(cx).read(cx).phase == Phase::Idle;
-    let confirm = !screenshot && idle && store::GeneralSettings::load().confirm_without_microphone;
-    let mic_name = main.read(cx).ok().and_then(|view| {
-        view.microphone_selection()
-            .map(|microphone| microphone.name.clone())
-    });
-
     cx.spawn(async move |cx| {
-        // Window and display lookups enumerate the system, so they run off
-        // the main thread along with the microphone probe below.
         let target = cx
             .background_executor()
             .spawn(async move {
@@ -1691,59 +1657,7 @@ fn start_from_hotkey(mode: Mode, cx: &mut App) {
                 })
             })
             .await;
-        if !confirm {
-            cx.update(|cx| start_now(main, mode, target, cx));
-            return;
-        }
-        // The availability probe the Tauri confirm runs. On macOS that is a
-        // name match (`microphone_available_for_confirmation` over there):
-        // `MicrophoneFeed::list()` reads every input device's configuration,
-        // which held the hotkey start for over 100 ms. No selection means no
-        // microphone, which needs no enumeration to know.
-        let unselected = mic_name.is_none();
-        let available = match mic_name {
-            Some(name) => {
-                cx.background_executor()
-                    .spawn(async move { microphone_available(&name) })
-                    .await
-            }
-            None => store::recording_microphone_off(),
-        };
-        if available {
-            cx.update(|cx| start_now(main, mode, target, cx));
-            return;
-        }
-        // The Tauri dialog, word for word
-        // (`confirm_direct_recording_without_microphone`). gpui prompts are
-        // window sheets rather than free-standing alerts, so the main window
-        // comes forward to host it.
-        let receiver = cx.update(|cx| {
-            app_windows::show_main_window(cx);
-            cx.activate(true);
-            main.update(cx, |_, window, cx| {
-                window.prompt(
-                    PromptLevel::Warning,
-                    tr::main::mic_warning::title(),
-                    Some(tr::dialog::no_microphone_body()),
-                    &[
-                        PromptButton::ok(tr::main::mic_warning::record_without()),
-                        PromptButton::cancel(tr::common::cancel()),
-                    ],
-                    cx,
-                )
-            })
-        });
-        let Ok(receiver) = receiver else {
-            return;
-        };
-        // `receiver.await.unwrap_or(false)`: a dismissed sheet records
-        // nothing.
-        if receiver.await == Ok(0) {
-            if unselected {
-                crate::main_window::remember_microphone_off(true);
-            }
-            cx.update(|cx| start_now(main, mode, target, cx));
-        }
+        cx.update(|cx| start_now(main, mode, target, cx));
     })
     .detach();
 }

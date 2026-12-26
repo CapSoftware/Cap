@@ -1730,7 +1730,6 @@ recording_studio = "Recording the studio test..."
 starting = "Starting the diagnostic..."
 
 [dialog]
-no_microphone_body = "This recording will not include your voice."
 open_recording_failed = { text = "Opening this recording failed: {error}", context = "{error} is a technical error message, usually in English." }
 
 [dialog.capture]
