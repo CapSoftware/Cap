@@ -394,6 +394,17 @@ export const GoogleDriveScreenRecorderPage = () => {
 						))}
 					</ol>
 				</div>
+				<p className="mx-auto mt-10 max-w-2xl text-center text-gray-10">
+					Google Meet saves its own recordings to the meeting organizer's Google
+					Drive. To record a Meet call with Cap, follow our guide to{" "}
+					<a
+						href="/blog/how-to-record-a-google-meet"
+						className="font-semibold text-blue-500 transition-colors hover:text-blue-600"
+					>
+						recording a Google Meet
+					</a>
+					.
+				</p>
 			</div>
 
 			<div className="px-5 mx-auto mt-32 max-w-3xl md:mt-44">
