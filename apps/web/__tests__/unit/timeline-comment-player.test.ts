@@ -139,6 +139,14 @@ describe("a video comment opened from its timeline card", () => {
 		expect(document.querySelector("[data-timeline-card]")).toBeNull();
 	});
 
+	it("takes a hovered card with it when closed before the hover timer runs", async () => {
+		await hoverMarker();
+		await openPlayer();
+		await act(async () => find("[data-mini-player]").click());
+
+		expect(document.querySelector("[data-timeline-card]")).toBeNull();
+	});
+
 	it("leaves a card the viewer pinned open when it closes", async () => {
 		await act(async () => find("[data-comment-id]").click());
 		await openPlayer();

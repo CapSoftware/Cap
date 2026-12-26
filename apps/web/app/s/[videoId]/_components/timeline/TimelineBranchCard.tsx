@@ -28,7 +28,7 @@ interface TimelineBranchCardProps {
 	reduceMotion: boolean;
 	pinned: boolean;
 	onSeek: (time: number) => void;
-	onPin: (id: string | null) => void;
+	onPin: (id: string) => void;
 	onKeepOpen: () => void;
 	onClose: () => void;
 }
@@ -102,7 +102,7 @@ export function TimelineBranchCard({
 								onPin(node.id);
 								return;
 							}
-							if (!pinnedBeforePlayer.current) onPin(null);
+							if (!pinnedBeforePlayer.current) onClose();
 						}}
 					/>
 				) : (
