@@ -257,6 +257,22 @@ label = "点击时自动缩放"
 description = "新建和自动生成的缩放片段所用的缩放倍数。"
 label = "默认缩放倍数"
 
+[settings.general.recording.auto_zoom_hold]
+description = "点击后等待多久再缩小。"
+label = "点击后保持缩放"
+seconds_1 = "1 秒"
+seconds_1_5 = "1.5 秒"
+seconds_2_5 = "2.5 秒"
+seconds_4 = "4 秒"
+
+[settings.general.recording.auto_zoom_merge]
+description = "间隔短于此值的缩放会合并为一次。重叠的缩放总会合并。"
+label = "合并相近的点击"
+never = "从不"
+seconds_1 = "1 秒"
+seconds_2_5 = "2.5 秒"
+seconds_5 = "5 秒"
+
 [settings.general.recording.capture_keyboard]
 description = "记录按键，以便在编辑器中添加键盘按键显示。"
 label = "记录键盘按键"

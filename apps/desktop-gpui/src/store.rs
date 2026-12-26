@@ -1293,6 +1293,8 @@ pub struct GeneralSettings {
     pub custom_cursor_capture: bool,
     pub auto_zoom_on_clicks: bool,
     pub default_zoom_amount: Option<f32>,
+    pub auto_zoom_hold_ms: Option<u32>,
+    pub auto_zoom_merge_gap_ms: Option<u32>,
     pub capture_keyboard_events: bool,
     pub macbook_notch_overlay: bool,
     /// GPUI-only `recordingMarkerSound`: a short cue when a marker is added
@@ -1352,6 +1354,8 @@ pub const EDITOR_PREVIEW_SPEED_KEY: &str = "editorPreviewSpeed";
 pub const EDITOR_PREVIEW_QUALITY_CHOSEN_KEY: &str = "editorPreviewQualityChosen";
 pub const EDITOR_PREVIEW_ENHANCE_KEY: &str = "editorPreviewEnhance";
 
+pub const AUTO_ZOOM_HOLD_MS_KEY: &str = "autoZoomHoldMs";
+pub const AUTO_ZOOM_MERGE_GAP_MS_KEY: &str = "autoZoomMergeGapMs";
 pub const RECORDING_MARKER_SOUND_KEY: &str = "recordingMarkerSound";
 pub const KEEP_DRAWINGS_KEY: &str = "keepDrawingsOnScreen";
 pub const STEREO_MICROPHONE_KEY: &str = "stereoMicrophone";
@@ -1783,12 +1787,16 @@ pub fn install_profiles() -> [(&'static str, Map<String, Value>, bool); 3] {
         ("fresh", Map::new(), false),
         (
             "onboarded",
-            section(serde_json::json!({ "hasCompletedStartup": true, "hasCompletedOnboarding": true })),
+            section(
+                serde_json::json!({ "hasCompletedStartup": true, "hasCompletedOnboarding": true }),
+            ),
             true,
         ),
         (
             "started, not onboarded",
-            section(serde_json::json!({ "hasCompletedStartup": true, "hasCompletedOnboarding": false })),
+            section(
+                serde_json::json!({ "hasCompletedStartup": true, "hasCompletedOnboarding": false }),
+            ),
             true,
         ),
     ]
@@ -1885,6 +1893,16 @@ impl GeneralSettings {
         )
     }
 
+    pub fn auto_zoom_timing(&self) -> cap_project::auto_zoom::AutoZoomTiming {
+        let defaults = cap_project::auto_zoom::AutoZoomTiming::default();
+        cap_project::auto_zoom::AutoZoomTiming {
+            hold_ms: self.auto_zoom_hold_ms.map_or(defaults.hold_ms, f64::from),
+            merge_gap_ms: self
+                .auto_zoom_merge_gap_ms
+                .map_or(defaults.merge_gap_ms, f64::from),
+        }
+    }
+
     pub fn load() -> Self {
         let store = cached_store(&tauri_store_path()).unwrap_or_default();
         let empty = Map::new();
@@ -1960,6 +1978,8 @@ impl GeneralSettings {
             custom_cursor_capture: bool_at(general, "custom_cursor_capture2", true),
             auto_zoom_on_clicks: bool_at(general, "autoZoomOnClicks", true),
             default_zoom_amount: opt_f32_at(general, "defaultZoomAmount"),
+            auto_zoom_hold_ms: opt_u32_at(general, AUTO_ZOOM_HOLD_MS_KEY),
+            auto_zoom_merge_gap_ms: opt_u32_at(general, AUTO_ZOOM_MERGE_GAP_MS_KEY),
             capture_keyboard_events: bool_at(general, "captureKeyboardEvents", true),
             macbook_notch_overlay: bool_at(general, "macbookNotchOverlay", false),
             recording_marker_sound: bool_at(general, RECORDING_MARKER_SOUND_KEY, false),
@@ -4063,6 +4083,34 @@ mod tests {
                 Some(expected * 1_000_000)
             );
         }
+    }
+
+    #[test]
+    fn auto_zoom_timing_reads_the_chosen_hold_and_merge_gap() {
+        {
+            let _store = TempStore::new(
+                "auto-zoom-timing",
+                Some(
+                    r#"{ "general_settings": { "autoZoomHoldMs": 1000, "autoZoomMergeGapMs": 0 } }"#,
+                ),
+            );
+            assert_eq!(
+                GeneralSettings::load().auto_zoom_timing(),
+                cap_project::auto_zoom::AutoZoomTiming {
+                    hold_ms: 1000.0,
+                    merge_gap_ms: 0.0,
+                }
+            );
+        }
+
+        let _store = TempStore::new(
+            "auto-zoom-timing-absent",
+            Some(r#"{ "general_settings": {} }"#),
+        );
+        assert_eq!(
+            GeneralSettings::load().auto_zoom_timing(),
+            cap_project::auto_zoom::AutoZoomTiming::default()
+        );
     }
 
     /// Every value the page can read back has to survive the round trip, and
