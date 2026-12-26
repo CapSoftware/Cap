@@ -61,6 +61,10 @@ fn canonical_lock_path(project: &Path) -> io::Result<PathBuf> {
         .join(format!("{}.lock", blake3::hash(&identity).to_hex())))
 }
 
+fn lock_ownership_anchor(project: &Path) -> &Path {
+    project.parent().unwrap_or(project)
+}
+
 #[must_use]
 pub struct RecordingLock {
     id: u64,
@@ -86,7 +90,7 @@ impl RecordingLock {
         let file = loop {
             let result = with_lock_directory(|| {
                 create_lock_dir(directory)?;
-                LockFile::exclusive(&path)
+                LockFile::exclusive(&path, lock_ownership_anchor(&project))
             });
             match result {
                 Ok(file) => break file,
@@ -183,7 +187,7 @@ pub(crate) fn writer_elsewhere(project: &Path) -> io::Result<bool> {
         return Ok(entry.is_starting());
     }
     let path = canonical_lock_path(project)?;
-    match LockFile::shared(&path) {
+    match LockFile::shared(&path, lock_ownership_anchor(project)) {
         Ok(_) => Ok(false),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
         Err(error) if is_busy(&error) => Ok(true),
@@ -264,8 +268,8 @@ pub(super) fn probe(project: &Path) -> Result<RecordingProbe, RecoveryError> {
             Ok(free)
         };
     }
-    let path = match lock_path(project) {
-        Ok((_, path)) => path,
+    let (project, path) = match lock_path(project) {
+        Ok((project, path)) => (project, path),
         Err(error) => {
             tracing::debug!(path = %project.display(), %error, "No recording lock to check");
             return Ok(free);
@@ -281,7 +285,7 @@ pub(super) fn probe(project: &Path) -> Result<RecordingProbe, RecoveryError> {
             Err(_) => return Ok(free),
         }
     }
-    match LockFile::shared(&path) {
+    match LockFile::shared(&path, lock_ownership_anchor(&project)) {
         Ok(lock) => {
             #[cfg(unix)]
             if let Some(file) = &lock.file {
@@ -382,8 +386,10 @@ fn create_lock_dir(directory: &Path) -> io::Result<()> {
     }
     #[cfg(unix)]
     {
-        use std::os::unix::fs::MetadataExt;
-        if metadata.uid() != unsafe { libc::geteuid() } {
+        if !super::unix_file_is_consistently_owned(
+            directory.parent().unwrap_or(directory),
+            &metadata,
+        ) {
             return Err(io::Error::other("Recording lock directory is not private"));
         }
     }
@@ -419,21 +425,25 @@ struct OwnedLock {
 }
 
 impl LockFile {
-    fn exclusive(path: &Path) -> io::Result<Self> {
-        Self::exclusive_with(path, &mut || {})
+    fn exclusive(path: &Path, ownership_anchor: &Path) -> io::Result<Self> {
+        Self::exclusive_with(path, ownership_anchor, &mut || {})
     }
 
     /// On unix the lock is retaken once if the file at `path` changed
     /// between the open and the lock (a probe removed a stale file then), so
     /// a recorder never holds a lock no later probe can find.
-    fn exclusive_with(path: &Path, after_open: &mut dyn FnMut()) -> io::Result<Self> {
-        let file = Self::lock_exclusive(path, after_open)?;
+    fn exclusive_with(
+        path: &Path,
+        ownership_anchor: &Path,
+        after_open: &mut dyn FnMut(),
+    ) -> io::Result<Self> {
+        let file = Self::lock_exclusive(path, ownership_anchor, after_open)?;
         #[cfg(unix)]
         let file = if same_file(&file, path) {
             file
         } else {
             drop(file);
-            let file = Self::lock_exclusive(path, after_open)?;
+            let file = Self::lock_exclusive(path, ownership_anchor, after_open)?;
             if !same_file(&file, path) {
                 return Err(io::Error::other(
                     "Recording lock was replaced while taking it",
@@ -451,8 +461,12 @@ impl LockFile {
         })
     }
 
-    fn lock_exclusive(path: &Path, after_open: &mut dyn FnMut()) -> io::Result<File> {
-        let file = Self::open_exclusive(path)?;
+    fn lock_exclusive(
+        path: &Path,
+        ownership_anchor: &Path,
+        after_open: &mut dyn FnMut(),
+    ) -> io::Result<File> {
+        let file = Self::open_exclusive(path, ownership_anchor)?;
         after_open();
         #[cfg(unix)]
         {
@@ -468,7 +482,7 @@ impl LockFile {
         Ok(file)
     }
 
-    fn open_exclusive(path: &Path) -> io::Result<File> {
+    fn open_exclusive(path: &Path, _ownership_anchor: &Path) -> io::Result<File> {
         let mut options = std::fs::OpenOptions::new();
         options.read(true).write(true).create(true).truncate(false);
         #[cfg(unix)]
@@ -510,19 +524,20 @@ impl LockFile {
         #[cfg(unix)]
         {
             use std::os::unix::fs::MetadataExt;
-            let owned = metadata.uid() == unsafe { libc::geteuid() };
             #[cfg(target_os = "macos")]
-            if owned && metadata.nlink() == 0 {
+            if metadata.uid() == unsafe { libc::geteuid() } && metadata.nlink() == 0 {
                 return Err(io::ErrorKind::NotFound.into());
             }
-            if !owned || metadata.nlink() != 1 {
+            if metadata.nlink() != 1
+                || !super::unix_file_is_consistently_owned(_ownership_anchor, &metadata)
+            {
                 return Err(io::Error::other("Recording lock is not exclusively owned"));
             }
         }
         Ok(file)
     }
 
-    fn shared(path: &Path) -> io::Result<Self> {
+    fn shared(path: &Path, _ownership_anchor: &Path) -> io::Result<Self> {
         let mut options = std::fs::OpenOptions::new();
         options.read(true);
         #[cfg(unix)]
@@ -551,14 +566,16 @@ impl LockFile {
                 .parent()
                 .ok_or_else(|| io::Error::other("Invalid recording lock path"))?
                 .symlink_metadata()?;
-            if !directory.is_dir() || directory.uid() != unsafe { libc::geteuid() } {
+            if !directory.is_dir()
+                || !super::unix_file_is_consistently_owned(_ownership_anchor, &directory)
+            {
                 return Err(io::Error::other("Invalid recording lock directory"));
             }
             let metadata = file.metadata()?;
             if !metadata.is_file()
                 || metadata.len() != 0
                 || metadata.nlink() != 1
-                || metadata.uid() != unsafe { libc::geteuid() }
+                || !super::unix_file_is_consistently_owned(_ownership_anchor, &metadata)
             {
                 return Err(io::Error::other("Invalid recording lock"));
             }
@@ -1368,7 +1385,7 @@ mod tests {
         std::fs::write(&path, b"").unwrap();
 
         let mut replaced = false;
-        let lock = super::LockFile::exclusive_with(&path, &mut || {
+        let lock = super::LockFile::exclusive_with(&path, recordings.path(), &mut || {
             if !replaced {
                 replaced = true;
                 std::fs::remove_file(&path).unwrap();
