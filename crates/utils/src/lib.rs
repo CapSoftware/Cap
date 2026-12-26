@@ -277,21 +277,34 @@ pub fn moment_format_to_chrono(template_format: &str) -> Cow<'_, str> {
 }
 
 fn is_part_of_word(format: &str, token: std::ops::Range<usize>) -> bool {
-    let start = format[..token.start]
-        .trim_end_matches(char::is_alphabetic)
-        .len();
-    let end = format.len()
-        - format[token.end..]
-            .trim_start_matches(char::is_alphabetic)
-            .len();
+    let is_mark = |c: char| matches!(c, '\u{300}'..='\u{36f}');
+    let in_run = |c: char| c.is_alphabetic() || is_mark(c) || matches!(c, '\'' | '’');
+    let is_word_letter =
+        |c: char| is_mark(c) || (c.is_lowercase() && !matches!(c, 'h' | 'm' | 's' | 'a'));
+
+    let before = &format[..token.start];
+    let after = &format[token.end..];
+    let start = before.trim_end_matches(in_run).len();
+    let end = format.len() - after.trim_start_matches(in_run).len();
     let run = &format[start..end];
 
-    let has_other_letters = run
-        .chars()
-        .any(|c| c.is_lowercase() && !matches!(c, 'h' | 'm' | 's' | 'a'));
-    let has_compact_token = ["YY", "MM", "DD", "HH"].iter().any(|t| run.contains(t));
+    if !run.contains(is_word_letter) {
+        return false;
+    }
 
-    has_other_letters && (token.len() == 1 || !has_compact_token)
+    let is_compact = ["YY", "MM", "DD", "HH", "hhmm", "mmss"]
+        .iter()
+        .any(|t| run.contains(t))
+        || ["hh", "mm", "ss"].iter().any(|t| run.starts_with(t));
+    if !is_compact {
+        return true;
+    }
+
+    let is_single_lowercase = matches!(&format[token.clone()], "h" | "m" | "s" | "a");
+    let next = after.chars().next().filter(|c| in_run(*c));
+    let follows_word_letter = before.chars().next_back().is_some_and(is_word_letter);
+
+    is_single_lowercase && next.map_or(follows_word_letter, is_word_letter)
 }
 
 #[cfg(test)]
@@ -367,6 +380,12 @@ mod tests {
             "Monday session %Y"
         );
         assert_eq!(moment_format_to_chrono("mañana D"), "mañana %-d");
+        assert_eq!(
+            moment_format_to_chrono("sa\u{301}bado D"),
+            "sa\u{301}bado %-d"
+        );
+        assert_eq!(moment_format_to_chrono("YYYY day's"), "%Y day's");
+        assert_eq!(moment_format_to_chrono("YYYY day’s"), "%Y day’s");
     }
 
     #[test]
@@ -374,6 +393,14 @@ mod tests {
         assert_eq!(moment_format_to_chrono("YYYYMMDDTHHmmss"), "%Y%m%dT%H%M%S");
         assert_eq!(moment_format_to_chrono("YYYYMMDDvHHmm"), "%Y%m%dv%H%M");
         assert_eq!(moment_format_to_chrono("DDth MMMM"), "%dth %B");
+        assert_eq!(
+            moment_format_to_chrono("YYYYMMDDtHHmmssa"),
+            "%Y%m%dt%H%M%S%P"
+        );
+        assert_eq!(moment_format_to_chrono("YYYYMMDDvhmm"), "%Y%m%dv%-I%M");
+        assert_eq!(moment_format_to_chrono("YYYYMMDDatHHmm"), "%Y%m%dat%H%M");
+        assert_eq!(moment_format_to_chrono("hhmmssz"), "%I%M%Sz");
+        assert_eq!(moment_format_to_chrono("HH:mm:ssz"), "%H:%M:%Sz");
         assert_eq!(moment_format_to_chrono("YYYY年M月D日"), "%Y年%-m月%-d日");
         assert_eq!(moment_format_to_chrono("h:mma"), "%-I:%M%P");
     }
