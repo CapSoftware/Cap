@@ -188,7 +188,7 @@ fn is_untouched_clip(
     {
         return false;
     }
-    let Some(&clip_start) = crate::caption_timing::clip_timeline_offsets(timeline).get(position)
+    let Some(clip_start) = crate::caption_timing::clip_timeline_offsets(timeline).nth(position)
     else {
         return false;
     };
