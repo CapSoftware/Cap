@@ -960,8 +960,11 @@ recordings. `platform::install_occlusion_shim` overrides `occlusionState` on
 gpui's own window classes to OR the documented bit back in whenever AppKit
 reports any visibility, and `apply_panel_behavior` re-fires the occlusion
 handler so the link starts. With it, the bar timer ticks and the camera
-renders at capture cadence while another app is frontmost. Remove the shim
-when the gpui pin understands the macOS 26 bit.
+renders at capture cadence while another app is frontmost. macOS 27 reports
+the documented bit again but leaves `0x2000` on windows nobody can see, so
+there a shown window only borrows the bit until AppKit has reported it once;
+otherwise a covered editor would go on drawing. Remove the shim when the gpui
+pin understands the macOS 26 bit.
 
 Running from a dev build needs the ffmpeg dylibs the binary's install names
 point at (`@executable_path/../Frameworks/Spacedrive.framework/...`):

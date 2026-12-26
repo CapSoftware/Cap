@@ -1821,11 +1821,12 @@ mod mac {
     ///
     /// The shim overrides `occlusionState` on gpui's own window subclasses
     /// (`GPUIWindow`, `GPUIPanel`) to OR the documented bit back in whenever
-    /// AppKit reports any visibility at all (on macOS 27+, only on a window
-    /// that is ordered in). gpui's gate then passes and its own occlusion
-    /// handling keeps working (a truly occluded window still reports 0 and, on
-    /// macOS 27+, an ordered-out one keeps its raw state, so both stop their
-    /// link). Remove when the gpui pin understands the macOS 26 bit.
+    /// AppKit reports any visibility at all (on macOS 27+, only until AppKit
+    /// has set it itself on a window that is ordered in). gpui's gate then
+    /// passes and its own occlusion handling keeps working (a truly occluded
+    /// window still reports 0 and, on macOS 27+, a hidden one keeps its raw
+    /// state, so both stop their link). Remove when the gpui pin understands
+    /// the macOS 26 bit.
     ///
     /// Call once, before any window opens; [`kick_display_link`] re-fires the
     /// (self-delegating) occlusion handler for windows that opened before the
@@ -1904,6 +1905,7 @@ mod mac {
     }
 
     fn rerun_occlusion_handler(ns_window: &NSWindow) {
+        super::macos_occlusion::window_shown(ns_window);
         unsafe {
             let _: () = objc2::msg_send![ns_window, windowDidChangeOcclusionState: std::ptr::null_mut::<AnyObject>()];
         }
@@ -1913,7 +1915,7 @@ mod mac {
     /// stops), every native show re-runs the gate rather than trusting AppKit
     /// to post an occlusion change for the window coming back.
     fn rerun_occlusion_handler_after_show(ns_window: &NSWindow) {
-        if super::macos_occlusion::ordered_out_windows_keep_raw_state() {
+        if super::macos_occlusion::hidden_windows_keep_raw_state() {
             rerun_occlusion_handler(ns_window);
         }
     }
@@ -2402,8 +2404,14 @@ mod mac {
     /// rebuild and must not steal focus from whatever the user is typing in.
     /// Same task-only rule as every other ordering call here.
     pub fn order_front_native(native: &NativeWindow) {
+        // A window already on screen only moves forward, so what AppKit last
+        // reported about it still holds. Treating it as newly shown would
+        // make it draw while another app's window still hides it.
+        let was_visible = native.0.isVisible();
         native.0.orderFrontRegardless();
-        rerun_occlusion_handler_after_show(&native.0);
+        if !was_visible {
+            rerun_occlusion_handler_after_show(&native.0);
+        }
     }
 
     /// Lift a floating panel to the front of its level, first restoring the

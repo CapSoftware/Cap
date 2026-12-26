@@ -586,9 +586,13 @@ fn observe_spaces(cx: &mut App) {
                     .await;
                 if fill.is_some() {
                     handle
-                        .update(cx, |view, _, cx| {
+                        .update(cx, |view, window, cx| {
                             view.fill = fill;
                             cx.notify();
+                            // A desktop-only screenshot takes the cover from
+                            // behind the windows that hide it, so it has to
+                            // draw the new picture while it is hidden.
+                            crate::platform::kick_display_link(window);
                         })
                         .ok();
                 }
