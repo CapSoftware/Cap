@@ -396,6 +396,17 @@ fn tab_in_paragraph_inserts_and_removes_literal_tab() {
 }
 
 #[test]
+fn indent_excludes_line_after_selected_newline() {
+    let mut editor = editor("```\none\n\ttwo\n```");
+    select(&mut editor, (0, 0), (0, 4));
+    editor.indent();
+    assert_eq!(texts(&editor), ["\tone\n\ttwo"]);
+    assert_eq!(editor.selected_plain_text(), "one\n");
+    editor.outdent();
+    assert_eq!(texts(&editor), ["one\n\ttwo"]);
+}
+
+#[test]
 fn insert_rule_in_every_position() {
     let mut editor = editor("");
     editor.insert_rule();
@@ -612,6 +623,19 @@ fn pasting_a_url_over_a_selection_links_it() {
 }
 
 #[test]
+fn find_matches_greek_sigma_in_each_case() {
+    let editor = editor("ΟΣ ος οσ");
+    for query in ["ΟΣ", "ος", "οσ"] {
+        let ranges: Vec<_> = editor
+            .find(query, false)
+            .into_iter()
+            .map(|m| m.range)
+            .collect();
+        assert_eq!(ranges, [0..4, 5..9, 10..14]);
+    }
+}
+
+#[test]
 fn find_is_unicode_aware_and_case_folding() {
     let editor = editor("Straße STRASSE\n\nİstanbul istanbul\n\ncafe\u{301} café ÉCOLE école");
     let found = editor.find("strasse", false);
@@ -696,4 +720,49 @@ fn origin_turns_author_when_user_types_into_generated_line() {
         editor.document().blocks[1].origin,
         cap_notes::Origin::Generated
     );
+}
+
+#[test]
+fn url_paste_replaces_selected_code_literally() {
+    for paste in [Editor::paste_plain, Editor::paste_markdown] {
+        let mut editor = editor("```\nuse old here\n```");
+        select(&mut editor, (0, 4), (0, 7));
+        paste(&mut editor, "https://cap.so");
+        assert_eq!(texts(&editor), ["use https://cap.so here"]);
+    }
+}
+
+#[test]
+fn url_paste_replaces_code_selection_ending_at_next_paragraph_start() {
+    for paste in [Editor::paste_plain, Editor::paste_markdown] {
+        let mut editor = editor("```\nuse old\n```\n\n# [next](https://example.com)");
+        select(&mut editor, (0, 4), (1, 0));
+        paste(&mut editor, "https://cap.so");
+        assert_eq!(texts(&editor), ["use https://cap.so", "next"]);
+        assert_eq!(
+            kinds(&editor),
+            vec![
+                BlockKind::Code {
+                    language: String::new(),
+                },
+                BlockKind::Heading(1),
+            ]
+        );
+        assert_eq!(
+            md(&editor),
+            "```\nuse https://cap.so\n```\n\n# [next](https://example.com)\n"
+        );
+        check(&editor).unwrap();
+    }
+}
+
+#[test]
+fn url_paste_over_a_paragraph_break_still_joins_the_paragraphs() {
+    for paste in [Editor::paste_plain, Editor::paste_markdown] {
+        let mut editor = editor("one\n\ntwo");
+        select(&mut editor, (0, 3), (1, 0));
+        paste(&mut editor, "https://cap.so");
+        assert_eq!(texts(&editor), ["onehttps://cap.sotwo"]);
+        check(&editor).unwrap();
+    }
 }

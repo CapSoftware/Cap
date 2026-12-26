@@ -363,12 +363,74 @@ impl ScreenCaptureFormat for CMSampleBufferCapture {
 
     fn audio_info() -> AudioInfo {
         AudioInfo::new(
-            ffmpeg::format::Sample::F32(ffmpeg::format::sample::Type::Planar),
-            48_000,
-            2,
+            SYSTEM_AUDIO_FORMAT,
+            SYSTEM_AUDIO_RATE,
+            SYSTEM_AUDIO_CHANNELS as u16,
         )
         .expect("static F32/48kHz/stereo audio config")
     }
+}
+
+const SYSTEM_AUDIO_FORMAT: ffmpeg::format::Sample =
+    ffmpeg::format::Sample::F32(ffmpeg::format::sample::Type::Planar);
+const SYSTEM_AUDIO_RATE: u32 = 48_000;
+const SYSTEM_AUDIO_CHANNELS: usize = 2;
+
+#[derive(Debug, thiserror::Error)]
+enum SystemAudioCopyError {
+    #[error("audio chunk has no samples")]
+    Empty,
+    #[error("audio plane holds {plane_bytes} bytes but {samples} samples need {expected}")]
+    PlaneSizeMismatch {
+        plane_bytes: usize,
+        samples: usize,
+        expected: usize,
+    },
+    #[error("audio buffer holds {available} bytes but its planes need {needed}")]
+    SourceTooShort { needed: usize, available: usize },
+    #[error("could not allocate an audio frame for {samples} samples")]
+    Allocation { samples: usize },
+}
+
+fn copy_system_audio_planes(
+    samples: usize,
+    source: &[u8],
+    plane_bytes: usize,
+) -> Result<ffmpeg::frame::Audio, SystemAudioCopyError> {
+    if samples == 0 {
+        return Err(SystemAudioCopyError::Empty);
+    }
+    let expected = samples.saturating_mul(SYSTEM_AUDIO_FORMAT.bytes());
+    if plane_bytes != expected {
+        return Err(SystemAudioCopyError::PlaneSizeMismatch {
+            plane_bytes,
+            samples,
+            expected,
+        });
+    }
+    let needed = plane_bytes.saturating_mul(SYSTEM_AUDIO_CHANNELS);
+    if source.len() < needed {
+        return Err(SystemAudioCopyError::SourceTooShort {
+            needed,
+            available: source.len(),
+        });
+    }
+
+    let mut frame = new_system_audio_frame(samples);
+    if frame.planes() != SYSTEM_AUDIO_CHANNELS {
+        return Err(SystemAudioCopyError::Allocation { samples });
+    }
+    for (plane, data) in source[..needed].chunks_exact(plane_bytes).enumerate() {
+        frame.data_mut(plane)[..plane_bytes].copy_from_slice(data);
+    }
+    Ok(frame)
+}
+
+fn new_system_audio_frame(samples: usize) -> ffmpeg::frame::Audio {
+    let mut frame =
+        ffmpeg::frame::Audio::new(SYSTEM_AUDIO_FORMAT, samples, ffmpeg::ChannelLayout::STEREO);
+    frame.set_rate(SYSTEM_AUDIO_RATE);
+    frame
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -793,8 +855,6 @@ impl ScreenCaptureConfig<CMSampleBufferCapture> {
                             }
                         }
                         scap_screencapturekit::Frame::Audio(_) => {
-                            use ffmpeg::ChannelLayout;
-
                             cap_fail::fail_ret!("screen_capture audio frame skip");
 
                             let Some(audio_tx) = &mut audio_tx else {
@@ -810,28 +870,17 @@ impl ScreenCaptureConfig<CMSampleBufferCapture> {
                                 return;
                             };
 
-                            let mut frame = ffmpeg::frame::Audio::new(
-                                ffmpeg::format::Sample::F32(ffmpeg::format::sample::Type::Planar),
+                            let frame = match copy_system_audio_planes(
                                 sample_buffer.num_samples() as usize,
-                                ChannelLayout::STEREO,
-                            );
-                            frame.set_rate(48_000);
-                            let data_bytes_size =
-                                buf_list.list().buffers[0].data_bytes_size as usize;
-                            for i in 0..frame.planes() {
-                                let start = i.saturating_mul(data_bytes_size);
-                                let end = start.saturating_add(data_bytes_size);
-                                let Some(source) = slice.get(start..end) else {
-                                    warn!("Audio buffer slice too small for plane data, dropping audio chunk");
-                                    return;
-                                };
-                                let destination = frame.data_mut(i);
-                                if destination.len() != source.len() {
-                                    warn!("Audio frame plane size mismatch, dropping audio chunk");
+                                slice,
+                                buf_list.list().buffers[0].data_bytes_size as usize,
+                            ) {
+                                Ok(frame) => frame,
+                                Err(err) => {
+                                    warn!(%err, "Dropping system audio chunk");
                                     return;
                                 }
-                                destination.copy_from_slice(source);
-                            }
+                            };
 
                             match output_pipeline::send_with_stall_budget_futures(
                                 audio_tx,
@@ -2169,8 +2218,6 @@ async fn rebuild_capturer(
                         }
                     }
                     scap_screencapturekit::Frame::Audio(_) => {
-                        use ffmpeg::ChannelLayout;
-
                         cap_fail::fail_ret!("screen_capture audio frame skip");
 
                         let Some(audio_tx) = &mut audio_tx else {
@@ -2186,19 +2233,17 @@ async fn rebuild_capturer(
                             return;
                         };
 
-                        let mut frame = ffmpeg::frame::Audio::new(
-                            ffmpeg::format::Sample::F32(ffmpeg::format::sample::Type::Planar),
+                        let frame = match copy_system_audio_planes(
                             sample_buffer.num_samples() as usize,
-                            ChannelLayout::STEREO,
-                        );
-                        frame.set_rate(48_000);
-                        let data_bytes_size = buf_list.list().buffers[0].data_bytes_size;
-                        for i in 0..frame.planes() {
-                            frame.data_mut(i).copy_from_slice(
-                                &slice[i * data_bytes_size as usize
-                                    ..(i + 1) * data_bytes_size as usize],
-                            );
-                        }
+                            slice,
+                            buf_list.list().buffers[0].data_bytes_size as usize,
+                        ) {
+                            Ok(frame) => frame,
+                            Err(err) => {
+                                warn!(%err, "Dropping system audio chunk");
+                                return;
+                            }
+                        };
 
                         match output_pipeline::send_with_stall_budget_futures(
                             audio_tx,
@@ -2972,5 +3017,71 @@ mod tests {
         assert!(shutdown.elapsed() < STALLED_RUNNER);
         assert!(!probe.freed());
         drop(hold);
+    }
+
+    fn planar_chunk(samples: usize, left: f32, right: f32) -> Vec<u8> {
+        std::iter::repeat_n(left, samples)
+            .chain(std::iter::repeat_n(right, samples))
+            .flat_map(f32::to_ne_bytes)
+            .collect()
+    }
+
+    fn plane_values(frame: &ffmpeg::frame::Audio, plane: usize) -> &[f32] {
+        &frame.plane::<f32>(plane)[..frame.samples()]
+    }
+
+    #[test]
+    fn system_audio_copy_fills_both_planes() {
+        let source = planar_chunk(1024, 0.25, -0.5);
+
+        let frame = copy_system_audio_planes(1024, &source, 4096).unwrap();
+
+        assert_eq!(frame.samples(), 1024);
+        assert_eq!(frame.rate(), SYSTEM_AUDIO_RATE);
+        assert_eq!(frame.format(), SYSTEM_AUDIO_FORMAT);
+        assert_eq!(frame.channel_layout(), ffmpeg::ChannelLayout::STEREO);
+        assert!(plane_values(&frame, 0).iter().all(|&v| v == 0.25));
+        assert!(plane_values(&frame, 1).iter().all(|&v| v == -0.5));
+    }
+
+    #[test]
+    fn system_audio_copy_drops_a_buffer_shorter_than_its_planes() {
+        let source = planar_chunk(1024, 0.25, -0.5);
+
+        let result = copy_system_audio_planes(1024, &source[..4096 + 100], 4096);
+
+        assert!(matches!(
+            result,
+            Err(SystemAudioCopyError::SourceTooShort {
+                needed: 8192,
+                available: 4196,
+            })
+        ));
+    }
+
+    #[test]
+    fn system_audio_copy_drops_planes_that_do_not_match_the_sample_count() {
+        let source = planar_chunk(1024, 0.25, -0.5);
+
+        assert!(matches!(
+            copy_system_audio_planes(1024, &source, 2048),
+            Err(SystemAudioCopyError::PlaneSizeMismatch { .. })
+        ));
+        assert!(matches!(
+            copy_system_audio_planes(0, &[], 0),
+            Err(SystemAudioCopyError::Empty)
+        ));
+    }
+
+    #[test]
+    fn system_audio_copy_handles_sample_counts_ffmpeg_pads() {
+        let source = planar_chunk(1000, 0.75, 0.125);
+
+        let frame = copy_system_audio_planes(1000, &source, 4000).unwrap();
+
+        assert!(frame.data(0).len() > 4000);
+        assert_eq!(frame.samples(), 1000);
+        assert!(plane_values(&frame, 0).iter().all(|&v| v == 0.75));
+        assert!(plane_values(&frame, 1).iter().all(|&v| v == 0.125));
     }
 }

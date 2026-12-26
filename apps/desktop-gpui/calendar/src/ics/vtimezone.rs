@@ -117,11 +117,16 @@ pub(crate) fn resolve_vtimezone(
     if tzid.is_empty() {
         return None;
     }
-    if let Some(zone @ (Zone::Named(_) | Zone::Utc)) = resolve_tzid(&tzid) {
+    let offset_prefixed = tzid.trim_matches('"').trim_start().starts_with('(');
+    if !offset_prefixed && let Some(zone @ (Zone::Named(_) | Zone::Utc)) = resolve_tzid(&tzid) {
         return Some((tzid, zone, ZoneResolution::Named));
     }
     let obs = observances(comp);
-    let standard = latest(&obs, false).or_else(|| latest(&obs, true))?;
+    let Some(standard) = latest(&obs, false).or_else(|| latest(&obs, true)) else {
+        return resolve_tzid(&tzid)
+            .filter(|zone| matches!(zone, Zone::Named(_) | Zone::Utc))
+            .map(|zone| (tzid, zone, ZoneResolution::Named));
+    };
     let std_offset = standard.to;
     let daylight = latest(&obs, true).filter(|d| !std::ptr::eq(*d, standard));
     let base_year = obs
