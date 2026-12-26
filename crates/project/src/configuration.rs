@@ -6466,6 +6466,44 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "release benchmark"]
+    fn bench_hidden_clip_clicks() {
+        use crate::input_sounds::{InputSoundTake, input_sound_events};
+        let mut project = ProjectConfiguration {
+            timeline: Some(cursor_timeline(
+                (0..4000)
+                    .map(|i| clip(f64::from(i), f64::from(i + 1), i % 2 == 0))
+                    .collect(),
+            )),
+            ..Default::default()
+        };
+        project.cursor.click_sounds = true;
+        let clicks: Vec<_> = (0..16000)
+            .map(|i| crate::CursorClickEvent {
+                time_ms: 125. + f64::from(i) * 250.,
+                down: i % 2 == 0,
+                active_modifiers: vec![],
+                cursor_num: 0,
+                cursor_id: "0".into(),
+            })
+            .collect();
+        let takes = [InputSoundTake {
+            keyboard: &crate::KeyboardEvents::default(),
+            keyboard_offset_secs: 0.,
+            clicks: &clicks,
+        }];
+        let mut runs = [std::time::Duration::ZERO; 7];
+        for run in &mut runs {
+            let start = std::time::Instant::now();
+            let events = input_sound_events(std::hint::black_box(&project), &takes);
+            *run = start.elapsed();
+            assert!(events.len() >= 8000 && events.len() < clicks.len());
+        }
+        runs.sort_unstable();
+        eprintln!("hidden cursor clicks median {:?}", runs[3]);
+    }
+
+    #[test]
     fn cursor_visibility_is_full_without_hidden_clips() {
         let timeline = cursor_timeline(vec![clip(0.0, 4.0, false), clip(4.0, 8.0, false)]);
         for time in [0.0, 3.9, 4.0, 7.9] {
