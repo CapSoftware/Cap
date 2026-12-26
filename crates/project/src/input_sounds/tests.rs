@@ -990,6 +990,36 @@ fn assert_times(actual: &[f64], expected: &[f64]) {
 }
 
 #[test]
+#[ignore = "release benchmark"]
+fn bench_manual_key_sounds() {
+    let mut project = one_clip(true);
+    let timeline = project.timeline.as_mut().unwrap();
+    timeline.segments = (0..4096)
+        .map(|i| crate::TimelineSegment {
+            start: f64::from(i),
+            end: f64::from(i + 1),
+            timescale: 1.,
+            ..Default::default()
+        })
+        .collect();
+    timeline.keyboard_segments = (0..1024)
+        .map(|i| {
+            let start = f64::from(i * 4);
+            manual(&i.to_string(), start, start + 3., "show example")
+        })
+        .collect();
+    let mut runs = [std::time::Duration::ZERO; 7];
+    for run in &mut runs {
+        let start = std::time::Instant::now();
+        let events = input_sound_events(std::hint::black_box(&project), &[]);
+        *run = start.elapsed();
+        assert_eq!(events.len(), 1024 * 12 * 2);
+    }
+    runs.sort_unstable();
+    eprintln!("manual key sounds median {:?}", runs[3]);
+}
+
+#[test]
 fn only_the_keyboard_segment_on_screen_makes_sound_where_two_overlap() {
     let keyboard = KeyboardEvents {
         presses: [3_000.0, 4_050.0, 6_000.0]
