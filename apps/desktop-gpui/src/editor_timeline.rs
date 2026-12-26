@@ -39,8 +39,10 @@ use std::{
 use cap_rendering::keycaps::{self, KeycapStyle};
 
 mod playback_follow;
+mod track_segments;
 
 pub use playback_follow::PlaybackFollow;
+pub use track_segments::TrackSegments;
 
 use cap_project::{
     CaptionTrackSegment, MaskKind, OverlayTrack, OverlayTrackKind, ProjectConfiguration, SceneMode,
@@ -1493,19 +1495,19 @@ impl TrackRow {
 /// Everything the timeline draws, derived once per project-config change.
 #[derive(Debug, Clone, Default)]
 pub struct TimelineModel {
-    pub style: Vec<Segment>,
-    pub image: Vec<Segment>,
+    pub style: TrackSegments,
+    pub image: TrackSegments,
     pub rows: Vec<TrackRow>,
-    pub clips: Vec<Segment>,
-    pub zoom: Vec<Segment>,
-    pub scene: Vec<Segment>,
-    pub three_d: Vec<Segment>,
-    pub text: Vec<Segment>,
-    pub shape: Vec<Segment>,
-    pub mask: Vec<Segment>,
-    pub audio: Vec<Segment>,
-    pub caption: Vec<Segment>,
-    pub keyboard: Vec<Segment>,
+    pub clips: TrackSegments,
+    pub zoom: TrackSegments,
+    pub scene: TrackSegments,
+    pub three_d: TrackSegments,
+    pub text: TrackSegments,
+    pub shape: TrackSegments,
+    pub mask: TrackSegments,
+    pub audio: TrackSegments,
+    pub caption: TrackSegments,
+    pub keyboard: TrackSegments,
     /// `clipTimelineOffsets` (`ED/clip-transitions.ts:91-106`) -- where each
     /// clip's box starts in output time, transitions subtracted.
     pub clip_boundaries: Vec<f64>,
@@ -1589,14 +1591,18 @@ impl TimelineModel {
         TRACK_HEIGHT
     }
 
-    fn segments_for(&self, row: TrackRow) -> &[Segment] {
-        self.segments(row.kind)
+    fn segments_for(&self, row: TrackRow) -> &TrackSegments {
+        self.track(row.kind)
     }
 
     /// The drawn segments of one track, in **config index order** -- which is
     /// what the selection and every mutator in [`crate::editor_edits`] address
     /// them by. Multi-lane tracks keep every lane in one list; the row filters.
     pub fn segments(&self, kind: TrackKind) -> &[Segment] {
+        self.track(kind)
+    }
+
+    pub(crate) fn track(&self, kind: TrackKind) -> &TrackSegments {
         match kind {
             TrackKind::Style => &self.style,
             TrackKind::Image => &self.image,
@@ -2083,7 +2089,7 @@ fn clip_rows(
     offsets: &[f64],
     holds: &[(f64, f64)],
     multiple_clips: bool,
-) -> Vec<Segment> {
+) -> TrackSegments {
     timeline
         .segments
         .iter()
@@ -2690,11 +2696,7 @@ pub fn render_segment_glows(
             Vec::new()
         };
         let top = row_index as f32 * (height + TRACK_ROW_GAP) + scroll_y;
-        for (index, segment) in segments
-            .iter()
-            .enumerate()
-            .filter(|(_, segment)| segment.lane == row.lane)
-        {
+        for (index, segment) in segments.in_range(row.lane, view.transform.visible_range()) {
             let end = visible_ends
                 .get(index)
                 .copied()
@@ -2768,7 +2770,7 @@ fn render_track_content(
         .voiceover
         .filter(|(_, _, lane, _)| row.kind == TrackKind::Audio && *lane == row.lane);
     if recording.is_none()
-        && !segments.iter().any(|segment| segment.lane == row.lane)
+        && !segments.has_lane(row.lane)
         && let Some(empty) = render_empty_track(
             theme,
             row.kind,
@@ -2786,18 +2788,7 @@ fn render_track_content(
         Vec::new()
     };
 
-    // Enumerated before the lane filter so the index stays the **config**
-    // index -- what the selection and every mutator address segments by.
-    for (index, segment) in segments
-        .iter()
-        .enumerate()
-        .filter(|(_, segment)| segment.lane == row.lane)
-    {
-        // `SEGMENT_RENDER_PADDING` culling (`TL/context.ts:14, 57-68`): a
-        // segment outside the viewport plus two seconds is never built.
-        if !view.transform.segment_visible(segment.start, segment.end) {
-            continue;
-        }
+    for (index, segment) in segments.in_range(row.lane, view.transform.visible_range()) {
         // Key presses linger after the key goes up, so one often runs past
         // the next press; the overlay then shows the newer one. Each is drawn
         // only as far as `keyboard_visible_ends` puts it, so the row reads
@@ -6388,7 +6379,7 @@ mod tests {
             },
         };
         let model = TimelineModel {
-            zoom: vec![zoom(2.0, 5.0), zoom(20.0, 24.0)],
+            zoom: [zoom(2.0, 5.0), zoom(20.0, 24.0)].into_iter().collect(),
             total_duration: 30.,
             ..TimelineModel::default()
         };
@@ -6417,7 +6408,7 @@ mod tests {
         );
         // A gap too small to hold one: nothing.
         let tight = TimelineModel {
-            zoom: vec![zoom(2.0, 5.0), zoom(5.4, 8.0)],
+            zoom: [zoom(2.0, 5.0), zoom(5.4, 8.0)].into_iter().collect(),
             ..model.clone()
         };
         assert_eq!(new_zoom_segment(&tight, 5.2, secs_per_pixel), None);
@@ -6431,7 +6422,7 @@ mod tests {
     #[test]
     fn zoom_creation_respects_gap_edges_at_zoomed_out_scales() {
         let model = TimelineModel {
-            zoom: vec![Segment {
+            zoom: [Segment {
                 start: 20.0,
                 end: 24.0,
                 lane: 0,
@@ -6439,7 +6430,9 @@ mod tests {
                     amount: 1.5,
                     automatic: true,
                 },
-            }],
+            }]
+            .into_iter()
+            .collect(),
             total_duration: 30.0,
             ..TimelineModel::default()
         };
@@ -6450,7 +6443,7 @@ mod tests {
     #[test]
     fn zoom_creation_requires_a_full_gap_inside_the_timeline() {
         let model = TimelineModel {
-            zoom: vec![Segment {
+            zoom: [Segment {
                 start: 2.0,
                 end: 8.0,
                 lane: 0,
@@ -6458,7 +6451,9 @@ mod tests {
                     amount: 1.5,
                     automatic: true,
                 },
-            }],
+            }]
+            .into_iter()
+            .collect(),
             total_duration: 10.0,
             ..TimelineModel::default()
         };
@@ -6488,7 +6483,7 @@ mod tests {
             },
         };
         let model = TimelineModel {
-            scene: vec![scene(2.0, 5.0), scene(8.0, 11.0)],
+            scene: [scene(2.0, 5.0), scene(8.0, 11.0)].into_iter().collect(),
             total_duration: 20.0,
             ..TimelineModel::default()
         };

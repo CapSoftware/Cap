@@ -385,6 +385,35 @@ pub enum Hit {
     Empty,
 }
 
+pub(crate) fn hit_test(
+    segments: &[Segment],
+    lane: u32,
+    x: f64,
+    position: f64,
+    secs_per_pixel: f64,
+) -> Hit {
+    let indices = (0..segments.len()).filter(|&index| segments[index].lane == lane);
+    hit_test_candidates(segments, indices, x, position, secs_per_pixel)
+}
+
+#[inline]
+pub(crate) fn hit_test_track(
+    model: &editor_timeline::TimelineModel,
+    kind: TrackKind,
+    lane: u32,
+    x: f64,
+    position: f64,
+    secs_per_pixel: f64,
+) -> Hit {
+    let track = model.track(kind);
+    let drawn = editor_timeline::drawn_segments(kind, track, secs_per_pixel);
+    if !track.uses_index() {
+        return hit_test(&drawn, lane, x, position, secs_per_pixel);
+    }
+    let indices = track.near_pointer(lane, x, position, secs_per_pixel, HANDLE_HIT_PX);
+    hit_test_candidates(&drawn, indices, x, position, secs_per_pixel)
+}
+
 /// Which segment (and which part of it) is under `x`, where `x` is pixels from
 /// the **content column's** left edge.
 ///
@@ -394,9 +423,9 @@ pub enum Hit {
 /// grabbing "the left clip's end" actually trims the right clip. Deliberate
 /// deviation: a press *inside* a segment's own box belongs to that segment's
 /// nearest handle; a neighbour's handle only reaches across empty space.
-pub fn hit_test(
+fn hit_test_candidates(
     segments: &[Segment],
-    lane: u32,
+    indices: impl DoubleEndedIterator<Item = usize> + Clone,
     x: f64,
     position: f64,
     secs_per_pixel: f64,
@@ -410,10 +439,8 @@ pub fn hit_test(
 
     // Pass 1: handles clipped to their own box. Later segments win ties at a
     // shared edge, matching the paint order.
-    for (index, segment) in segments.iter().enumerate().rev() {
-        if segment.lane != lane {
-            continue;
-        }
+    for index in indices.clone().rev() {
+        let segment = &segments[index];
         let (left, right) = edges(segment);
         if x < left || x > right {
             continue;
@@ -444,10 +471,8 @@ pub fn hit_test(
     }
 
     // Pass 2: the overhanging halves, for grabs from just outside the box.
-    for (index, segment) in segments.iter().enumerate().rev() {
-        if segment.lane != lane {
-            continue;
-        }
+    for index in indices.clone().rev() {
+        let segment = &segments[index];
         let (left, right) = edges(segment);
         if (x - left).abs() <= HANDLE_HIT_PX {
             return Hit::Handle { index, start: true };
@@ -460,10 +485,8 @@ pub fn hit_test(
         }
     }
 
-    for (index, segment) in segments.iter().enumerate().rev() {
-        if segment.lane != lane {
-            continue;
-        }
+    for index in indices.rev() {
+        let segment = &segments[index];
         let (left, right) = edges(segment);
         if x >= left && x <= right {
             return Hit::Body { index };
@@ -3527,9 +3550,9 @@ mod tests {
 
     fn segments(model: &TimelineModel, kind: TrackKind) -> Vec<Segment> {
         match kind {
-            TrackKind::Zoom => model.zoom.clone(),
-            TrackKind::Clip => model.clips.clone(),
-            TrackKind::Mask => model.mask.clone(),
+            TrackKind::Zoom => model.zoom.to_vec(),
+            TrackKind::Clip => model.clips.to_vec(),
+            TrackKind::Mask => model.mask.to_vec(),
             _ => Vec::new(),
         }
     }
@@ -4175,8 +4198,8 @@ mod tests {
         ] {
             let model = TimelineModel::build(&project, false, false);
             let track = match kind {
-                TrackKind::Zoom => model.zoom.clone(),
-                _ => model.scene.clone(),
+                TrackKind::Zoom => model.zoom.to_vec(),
+                _ => model.scene.to_vec(),
             };
             for (index, (start, end)) in expected.into_iter().enumerate() {
                 assert_eq!(

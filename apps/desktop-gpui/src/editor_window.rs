@@ -6390,13 +6390,7 @@ impl EditorWindow {
         } else {
             self.total_duration()
         };
-        let hit = edits::hit_test(
-            &timeline::drawn_segments(kind, self.timeline.segments(kind), secs_per_pixel),
-            lane,
-            x,
-            position,
-            secs_per_pixel,
-        );
+        let hit = edits::hit_test_track(&self.timeline, kind, lane, x, position, secs_per_pixel);
         let press_time = timeline::time_from_x(
             f32::from(event.position.x),
             viewport_width,
@@ -7499,7 +7493,7 @@ impl EditorWindow {
         if from.len() != self.timeline.clips.len()
             || from
                 .iter()
-                .zip(&self.timeline.clips)
+                .zip(self.timeline.clips.iter())
                 .all(|((start, end), clip)| {
                     (start - clip.start).abs() < 1e-6 && (end - clip.end).abs() < 1e-6
                 })
@@ -8771,13 +8765,7 @@ impl EditorWindow {
         let secs_per_pixel = self.secs_per_pixel(viewport_width);
         let x = self.content_x(window_x);
         let position = self.view.transform.position;
-        let hit = edits::hit_test(
-            &timeline::drawn_segments(kind, self.timeline.segments(kind), secs_per_pixel),
-            lane,
-            x,
-            position,
-            secs_per_pixel,
-        );
+        let hit = edits::hit_test_track(&self.timeline, kind, lane, x, position, secs_per_pixel);
 
         let hovered = match hit {
             Hit::Body { index } | Hit::Handle { index, .. } => Some((kind, lane, index)),
@@ -11462,8 +11450,9 @@ impl EditorWindow {
         let viewport_width: f32 = window.viewport_size().width.into();
         let secs_per_pixel = self.secs_per_pixel(viewport_width);
         let x = self.content_x(f32::from(event.position.x));
-        let hit = edits::hit_test(
-            &timeline::drawn_segments(kind, self.timeline.segments(kind), secs_per_pixel),
+        let hit = edits::hit_test_track(
+            &self.timeline,
+            kind,
             lane,
             x,
             self.view.transform.position,
