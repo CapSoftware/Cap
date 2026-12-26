@@ -7425,10 +7425,6 @@ impl EditorWindow {
         if let Some(draft) = self.clip_draft {
             let (boxes, gap) = self.ghost_clip_boxes()?;
             let mut model = self.timeline.clone();
-            for (clip, (start, end)) in model.clips.iter_mut().zip(&boxes) {
-                clip.start = *start;
-                clip.end = *end;
-            }
             if let Some(clip) = model.clips.get_mut(draft.index)
                 && let timeline::SegmentDetail::Clip {
                     source_start,
@@ -7439,6 +7435,7 @@ impl EditorWindow {
                 *source_start = draft.start;
                 *source_duration = draft.end - draft.start;
             }
+            model.clips.preview_trim(&boxes);
             model.clip_ghost_gap = gap;
             return Some(model);
         }
@@ -7454,10 +7451,7 @@ impl EditorWindow {
         }
         let eased = 1. - (1. - progress).powi(5);
         let mut model = self.timeline.clone();
-        for (clip, (from_start, from_end)) in model.clips.iter_mut().zip(&anim.from) {
-            clip.start = from_start + (clip.start - from_start) * eased;
-            clip.end = from_end + (clip.end - from_end) * eased;
-        }
+        model.clips.animate_trim_release(&anim.from, eased);
         Some(model)
     }
 

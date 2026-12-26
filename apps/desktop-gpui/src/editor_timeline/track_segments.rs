@@ -55,6 +55,45 @@ impl TrackSegments {
         self.len() >= INDEX_THRESHOLD
     }
 
+    pub(crate) fn preview_trim(&mut self, boxes: &[(f64, f64)]) {
+        self.update_clip_boxes(boxes, |_, bounds| bounds);
+    }
+
+    pub(crate) fn animate_trim_release(&mut self, from: &[(f64, f64)], eased: f64) {
+        self.update_clip_boxes(from, |clip, (start, end)| {
+            (
+                start + (clip.start - start) * eased,
+                end + (clip.end - end) * eased,
+            )
+        });
+    }
+
+    fn update_clip_boxes(
+        &mut self,
+        boxes: &[(f64, f64)],
+        position: impl Fn(&Segment, (f64, f64)) -> (f64, f64),
+    ) {
+        let lane = self.first().map_or(0, |clip| clip.lane);
+        let mut ordered = self.uses_index() && boxes.len() == self.len();
+        let mut previous = (f64::NEG_INFINITY, f64::NEG_INFINITY);
+        for (clip, &bounds) in self.segments.iter_mut().zip(boxes) {
+            let (start, end) = position(clip, bounds);
+            ordered = ordered
+                && clip.lane == lane
+                && start <= end
+                && previous.0 <= start
+                && previous.1 <= end;
+            clip.start = start;
+            clip.end = end;
+            previous = (start, end);
+        }
+        self.lanes = if ordered {
+            OnceLock::from(Lanes::Ordered(lane))
+        } else {
+            OnceLock::new()
+        };
+    }
+
     fn lanes(&self) -> Option<&Lanes> {
         if !self.uses_index() {
             return None;
@@ -234,6 +273,52 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn trim_preview_and_release_are_ready_for_culling_before_the_first_query() {
+        for count in [INDEX_THRESHOLD, 512] {
+            let track = masks(count, 1);
+            let mut boxes: Vec<_> = track.iter().map(|clip| (clip.start, clip.end)).collect();
+            boxes[0].1 += 1.;
+            for (start, end) in &mut boxes[1..] {
+                *start += 1.;
+                *end += 1.;
+            }
+            for warm in [false, true] {
+                if warm {
+                    assert!(track.has_lane(0));
+                }
+                let mut preview = track.clone();
+                preview.preview_trim(&boxes);
+                let mut release = track.clone();
+                release.animate_trim_release(&boxes, 0.5);
+                for (frame, expected) in [(&preview, 1), (&release, 2)] {
+                    assert!(matches!(frame.lanes.get(), Some(Lanes::Ordered(0))));
+                    assert!(frame.has_lane(0));
+                    let hits: Vec<_> = frame.in_range(0, (1.6, 1.6)).map(|(i, _)| i).collect();
+                    assert_eq!(hits, [expected]);
+                }
+                assert_eq!(track[1].start, 0.5);
+            }
+        }
+    }
+
+    #[test]
+    fn unordered_trim_boxes_fall_back_to_exact_culling() {
+        let mut track = masks(INDEX_THRESHOLD, 1);
+        assert!(track.has_lane(0));
+        let mut boxes: Vec<_> = track.iter().map(|clip| (clip.start, clip.end)).collect();
+        boxes.swap(0, 63);
+        track.preview_trim(&boxes);
+        assert!(track.lanes.get().is_none());
+        assert_eq!(
+            track
+                .in_range(0, (0.1, 0.1))
+                .map(|(i, _)| i)
+                .collect::<Vec<_>>(),
+            [63]
+        );
     }
 
     #[test]
