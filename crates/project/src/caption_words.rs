@@ -267,27 +267,53 @@ const ENGLISH_MARKERS: [&str; 24] = [
     "on", "but", "with", "was", "just", "be", "are", "have", "what",
 ];
 
+enum EnglishToken {
+    Empty,
+    Marker,
+    Other,
+    Invalid,
+}
+
+fn english_token(text: &str) -> EnglishToken {
+    let text = crate::disfluency::trim_word(text);
+    if text.is_empty() {
+        return EnglishToken::Empty;
+    }
+    let token = if text.is_ascii() {
+        Cow::Borrowed(text)
+    } else {
+        Cow::Owned(text.to_lowercase())
+    };
+    if !token
+        .bytes()
+        .all(|c| c.is_ascii_alphanumeric() || c == b'\'' || c == b'-')
+    {
+        EnglishToken::Invalid
+    } else if ENGLISH_MARKERS
+        .iter()
+        .any(|marker| marker.eq_ignore_ascii_case(&token))
+    {
+        EnglishToken::Marker
+    } else {
+        EnglishToken::Other
+    }
+}
+
 /// Whether a transcript reads as English: plain letters only, and enough of
 /// its words are common English ones. The filler list is English ("er" and
 /// "um" are ordinary German words), so only English captions hide fillers.
+#[inline]
 pub fn reads_as_english<'a>(words: impl IntoIterator<Item = &'a CaptionWord>) -> bool {
     let mut total = 0usize;
     let mut markers = 0usize;
     for word in words {
-        let lower = crate::disfluency::normalize_word(&word.text);
-        if lower.is_empty() {
-            continue;
+        match english_token(&word.text) {
+            EnglishToken::Empty => continue,
+            EnglishToken::Invalid => return false,
+            EnglishToken::Marker => markers += 1,
+            EnglishToken::Other => {}
         }
         total += 1;
-        if ENGLISH_MARKERS.contains(&lower.as_str()) {
-            markers += 1;
-        }
-        if !lower
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '\'' || c == '-')
-        {
-            return false;
-        }
     }
     total > 0 && markers * 8 >= total
 }
@@ -582,6 +608,23 @@ mod tests {
         let shown = caption_display_segment(&wordless, true).unwrap();
         assert_eq!(shown.text, "okay then");
         assert_eq!((shown.start, shown.end), (4.0, 6.0));
+    }
+
+    #[test]
+    fn english_detection_counts_mixed_case_markers_and_skips_punctuation() {
+        let tokens = words(&[
+            "(ThE!)", "…", "it's", "re-run", "42", "new", "project", "update", "today", "again",
+        ]);
+        assert!(reads_as_english(&tokens[..9]));
+        assert!(!reads_as_english(&tokens));
+        assert!(!reads_as_english(&words(&["...", "—"])));
+        assert!(!reads_as_english(&words(&["THE", "a/b"])));
+    }
+
+    #[test]
+    fn english_detection_validates_unicode_after_lowercasing() {
+        assert!(reads_as_english(&words(&["WE", "K"])));
+        assert!(!reads_as_english(&words(&["WE", "İ"])));
     }
 
     #[test]
