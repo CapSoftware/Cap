@@ -2275,6 +2275,12 @@ impl SegmentUi<'_> {
                     })
             })
     }
+
+    fn row_can_glow(&self, model: &TimelineModel, row: TrackRow) -> bool {
+        self.hovered
+            .is_some_and(|(kind, lane, _)| kind == row.kind && lane == row.lane)
+            || self.row_selected(model, row)
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -2683,6 +2689,9 @@ pub fn render_segment_glows(
     let dark = theme.is_dark();
     let mut glows = Vec::new();
     for (row_index, row) in model.rows.iter().enumerate() {
+        if !ui.row_can_glow(model, *row) {
+            continue;
+        }
         let segments = model.segments_for(*row);
         let visible_ends = if row.kind == TrackKind::Keyboard {
             keyboard_visible_ends(segments, secs_per_pixel)
@@ -5846,6 +5855,42 @@ mod tests {
         // A gap still produces the rows below it -- lane 1 exists because
         // lane 2 is used.
         assert_eq!(lane_count(&[segment(0), segment(2)]), 3);
+    }
+
+    #[test]
+    fn only_hovered_and_selected_lanes_can_glow() {
+        let model = TimelineModel {
+            mask: [1, 2, 0]
+                .map(|lane| Segment {
+                    start: 0.,
+                    end: 1.,
+                    lane,
+                    detail: SegmentDetail::Mask { label: "Highlight" },
+                })
+                .into(),
+            ..Default::default()
+        };
+        let group = [
+            Selection::single(TrackKind::Keyboard, 99),
+            Selection::single(TrackKind::Mask, 1),
+        ];
+        let ui = SegmentUi {
+            hovered: Some((TrackKind::Mask, 0, 2)),
+            group: &group,
+            ..Default::default()
+        };
+        let mask = |lane| TrackRow {
+            kind: TrackKind::Mask,
+            lane,
+        };
+        assert!(ui.row_can_glow(&model, mask(0)));
+        assert!(ui.row_can_glow(&model, mask(2)));
+        assert!(!ui.row_can_glow(&model, mask(1)));
+        let keyboard = TrackRow {
+            kind: TrackKind::Keyboard,
+            lane: 0,
+        };
+        assert!(!ui.row_can_glow(&model, keyboard));
     }
 
     #[test]
