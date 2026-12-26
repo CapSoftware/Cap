@@ -381,6 +381,32 @@ pub fn plan(original: (u32, u32), layers: &[((u32, u32), i64, i64)], edit: &Canv
     (size, transform)
 }
 
+fn crop_before_orientation(edit: &CanvasEdit, composed: (u32, u32)) -> Option<IRect> {
+    let mut crop = edit.crop?;
+    let mut size = turned_size(composed, edit.quarter_turns);
+    // An expansion can sample the full, oriented border to pick its fill colour.
+    if crop.width == 0
+        || crop.height == 0
+        || crop.x < 0
+        || crop.y < 0
+        || crop.x > i64::from(size.0) - i64::from(crop.width)
+        || crop.y > i64::from(size.1) - i64::from(crop.height)
+    {
+        return None;
+    }
+    if edit.flip_vertical {
+        crop = flip_rect(crop, size, false);
+    }
+    if edit.flip_horizontal {
+        crop = flip_rect(crop, size, true);
+    }
+    for _ in 0..edit.quarter_turns % 4 {
+        crop = turn_rect(crop, size, false);
+        size = (size.1, size.0);
+    }
+    Some(crop)
+}
+
 pub fn render(
     original: RgbaImage,
     layers: &[(RgbaImage, i64, i64)],
@@ -399,20 +425,31 @@ pub fn render(
         ));
     }
 
-    let bounds = composed_bounds(original.dimensions(), &layer_sizes);
-    let mut transform = Affine::translate(-bounds.x as f64, -bounds.y as f64);
-    let mut image = if layers.is_empty() {
+    let full_bounds = composed_bounds(original.dimensions(), &layer_sizes);
+    let mut transform = Affine::translate(-full_bounds.x as f64, -full_bounds.y as f64);
+    let composed = (full_bounds.width, full_bounds.height);
+    let source_crop = crop_before_orientation(edit, composed);
+    let bounds = match source_crop {
+        Some(rect) => IRect::new(
+            full_bounds.x + rect.x,
+            full_bounds.y + rect.y,
+            rect.width,
+            rect.height,
+        ),
+        None => full_bounds,
+    };
+    let mut image = if layers.is_empty() && source_crop.is_none() {
         original
     } else {
         let mut canvas = RgbaImage::new(bounds.width, bounds.height);
         imageops::replace(&mut canvas, &original, -bounds.x, -bounds.y);
+        drop(original);
         for (layer, x, y) in layers {
             imageops::overlay(&mut canvas, layer, x - bounds.x, y - bounds.y);
         }
         canvas
     };
 
-    let composed = image.dimensions();
     image = match edit.quarter_turns % 4 {
         1 => imageops::rotate90(&image),
         2 => imageops::rotate180(&image),
@@ -434,7 +471,9 @@ pub fn render(
     .after(&transform);
 
     if let Some(crop) = edit.crop {
-        image = crop_or_expand(&image, crop, edit.fill.resolve(&image));
+        if source_crop.is_none() {
+            image = crop_or_expand(&image, crop, edit.fill.resolve(&image));
+        }
         transform = Affine::translate(-crop.x as f64, -crop.y as f64).after(&transform);
     }
 
@@ -1252,6 +1291,95 @@ mod tests {
         }
         let moved = move_crop(IRect::new(0, 0, 3, 2), (10., 10.), rules);
         assert!(moved.width == 3);
+    }
+
+    #[test]
+    fn cropping_before_composition_matches_the_full_canvas_and_map() {
+        let source = RgbaImage::from_fn(13, 9, |x, y| {
+            Rgba([x as u8, y as u8, 63, (x * 19 + y * 7) as u8])
+        });
+        let layers = [
+            (solid(7, 5, [211, 31, 63, 120]), -4, 2),
+            (solid(9, 7, [0, 255, 42, 214]), 1, -3),
+            (solid(3, 4, [81, 24, 70, 255]), 18, 8),
+        ];
+        for inputs in [&layers[..], &[]] {
+            let sizes: Vec<_> = inputs
+                .iter()
+                .map(|(im, x, y)| (im.dimensions(), *x, *y))
+                .collect();
+            for turns in 0..4 {
+                for flips in 0..4 {
+                    let mut edit = CanvasEdit {
+                        quarter_turns: turns,
+                        flip_horizontal: flips & 1 != 0,
+                        flip_vertical: flips & 2 != 0,
+                        ..CanvasEdit::default()
+                    };
+                    let full = render(source.clone(), inputs, &edit, 0).unwrap().image;
+                    let (w, h) = full.dimensions();
+                    for crop in [
+                        IRect::new(0, 0, 1, 1),
+                        IRect::new(2, 1, 6, 7),
+                        IRect::new(i64::from(w) - 5, i64::from(h) - 3, 5, 3),
+                        IRect::new(-2, 3, w + 4, h),
+                        IRect::of_size((w, h)),
+                    ] {
+                        edit.crop = Some(crop);
+                        edit.fill = CanvasFill::Custom { rgba: [1, 2, 3, 4] };
+                        let expected = crop_or_expand(&full, crop, edit.fill.resolve(&full));
+                        let actual = render(source.clone(), inputs, &edit, 0).unwrap();
+                        assert_eq!(actual.image, expected, "{edit:?}");
+                        assert_eq!(
+                            actual.transform,
+                            plan(source.dimensions(), &sizes, &edit, 0).1
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "release benchmark"]
+    fn benchmark_canvas_crop() {
+        let source = RgbaImage::from_fn(3840, 2160, |x, y| {
+            Rgba([x as u8, (y / 8) as u8, (x ^ y) as u8, 255])
+        });
+        let layers = [
+            (solid(1920, 1080, [24, 55, 10, 192]), -480, 200),
+            (solid(1920, 1080, [10, 70, 81, 255]), 2200, 600),
+        ];
+        for (inputs, turns) in [
+            (&layers[..], 1),
+            (&layers[..], 0),
+            (&[][..], 1),
+            (&[][..], 0),
+        ] {
+            let crop = IRect::new(540, 720, 960, 540);
+            let mut edit = CanvasEdit {
+                quarter_turns: turns,
+                ..CanvasEdit::default()
+            };
+            let full = render(source.clone(), inputs, &edit, 0).unwrap().image;
+            let expected = crop_or_expand(&full, crop, Rgba([0; 4]));
+            drop(full);
+            edit.crop = Some(crop);
+            let mut times = [std::time::Duration::ZERO; 11];
+            for elapsed in &mut times {
+                let input = source.clone();
+                let start = std::time::Instant::now();
+                let out = render(input, inputs, &edit, 0).unwrap();
+                *elapsed = start.elapsed();
+                assert!(out.image == expected);
+            }
+            times.sort_unstable();
+            eprintln!(
+                "layers={} turns={turns} median={:?}",
+                inputs.len(),
+                times[5]
+            );
+        }
     }
 
     #[test]
