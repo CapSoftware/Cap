@@ -605,6 +605,17 @@ impl ZoomClusters {
 
 #[derive(Debug)]
 pub(crate) struct ClickCluster {
+    start_time_ms: f64,
+    center: (f64, f64),
+}
+
+impl ClickCluster {
+    fn center(&self) -> (f64, f64) {
+        self.center
+    }
+}
+
+struct ClusterBuilder {
     min_x: f64,
     max_x: f64,
     min_y: f64,
@@ -615,15 +626,12 @@ pub(crate) struct ClickCluster {
     /// how long the cursor stayed there.
     last_x: f64,
     last_y: f64,
-    /// Time-weighted centre, set by [`Self::finish`] under
-    /// [`FollowRule::TimeWeighted`].
-    weighted_center: Option<(f64, f64)>,
     weight_ms: f64,
     weighted_x: f64,
     weighted_y: f64,
 }
 
-impl ClickCluster {
+impl ClusterBuilder {
     fn new(x: f64, y: f64, time_ms: f64) -> Self {
         Self {
             min_x: x,
@@ -634,7 +642,6 @@ impl ClickCluster {
             last_time_ms: time_ms,
             last_x: x,
             last_y: y,
-            weighted_center: None,
             weight_ms: 0.0,
             weighted_x: 0.0,
             weighted_y: 0.0,
@@ -651,17 +658,29 @@ impl ClickCluster {
 
     /// Closes the cluster at `end_ms` (when the next one starts, or a short
     /// hold after its last sample) and fixes its time-weighted centre.
-    fn finish(&mut self, end_ms: f64) {
-        self.weigh_last(end_ms);
-        let center = if self.weight_ms > 0.0 {
-            (
-                self.weighted_x / self.weight_ms,
-                self.weighted_y / self.weight_ms,
-            )
-        } else {
-            (self.last_x, self.last_y)
-        };
-        self.weighted_center = (center.0.is_finite() && center.1.is_finite()).then_some(center);
+    fn finish(mut self, end_ms: f64, time_weighted: bool) -> ClickCluster {
+        let mut center = (
+            (self.min_x + self.max_x) / 2.0,
+            (self.min_y + self.max_y) / 2.0,
+        );
+        if time_weighted {
+            self.weigh_last(end_ms);
+            let weighted = if self.weight_ms > 0.0 {
+                (
+                    self.weighted_x / self.weight_ms,
+                    self.weighted_y / self.weight_ms,
+                )
+            } else {
+                (self.last_x, self.last_y)
+            };
+            if weighted.0.is_finite() && weighted.1.is_finite() {
+                center = weighted;
+            }
+        }
+        ClickCluster {
+            start_time_ms: self.start_time_ms,
+            center,
+        }
     }
 
     fn can_add(&self, x: f64, y: f64, max_w: f64, max_h: f64) -> bool {
@@ -670,8 +689,10 @@ impl ClickCluster {
         new_w <= max_w && new_h <= max_h
     }
 
-    fn add(&mut self, x: f64, y: f64, time_ms: f64) {
-        self.weigh_last(time_ms);
+    fn add(&mut self, x: f64, y: f64, time_ms: f64, time_weighted: bool) {
+        if time_weighted {
+            self.weigh_last(time_ms);
+        }
         self.min_x = self.min_x.min(x);
         self.max_x = self.max_x.max(x);
         self.min_y = self.min_y.min(y);
@@ -679,13 +700,6 @@ impl ClickCluster {
         self.last_time_ms = time_ms;
         self.last_x = x;
         self.last_y = y;
-    }
-
-    fn center(&self) -> (f64, f64) {
-        self.weighted_center.unwrap_or((
-            (self.min_x + self.max_x) / 2.0,
-            (self.min_y + self.max_y) / 2.0,
-        ))
     }
 }
 
@@ -741,11 +755,10 @@ pub(crate) fn build_clusters(
         (moves, moves, moves)
     };
 
-    let events_in_range: Vec<&cap_project::CursorMoveEvent> = range_moves
+    let mut events_in_range = range_moves
         .iter()
         .filter(finite)
-        .filter(|m| m.time_ms >= start_ms && m.time_ms <= end_ms)
-        .collect();
+        .filter(|m| m.time_ms >= start_ms && m.time_ms <= end_ms);
 
     let previous = moves_until_start
         .iter()
@@ -753,7 +766,7 @@ pub(crate) fn build_clusters(
         .rev()
         .find(|m| m.time_ms <= start_ms);
 
-    if events_in_range.is_empty() {
+    let Some(first_event) = events_in_range.next() else {
         let fallback = previous.or_else(|| {
             moves_from_start
                 .iter()
@@ -763,21 +776,19 @@ pub(crate) fn build_clusters(
 
         if let Some(evt) = fallback {
             let (x, y) = map_uv(evt.x, evt.y);
-            let mut cluster = ClickCluster::new(x, y, evt.time_ms);
-            if time_weighted {
-                cluster.finish(evt.time_ms + LAST_SAMPLE_WEIGHT_MS);
-            }
-            return vec![cluster];
+            let cluster = ClusterBuilder::new(x, y, evt.time_ms);
+            return vec![cluster.finish(evt.time_ms + LAST_SAMPLE_WEIGHT_MS, time_weighted)];
         }
         return vec![];
-    }
+    };
 
-    let mut events = previous
-        .filter(|_| events_in_range[0].time_ms > start_ms)
+    let carry = previous.filter(|_| first_event.time_ms > start_ms);
+    let first = carry.unwrap_or(first_event);
+    let events = carry
+        .map(|_| first_event)
         .into_iter()
         .chain(events_in_range);
     let mut clusters = Vec::new();
-    let first = events.next().unwrap();
     let (first_x, first_y) = map_uv(first.x, first.y);
     // Under the time-weighted rule a position held from before the segment
     // counts from the segment's start, not from whenever it was reached.
@@ -786,24 +797,19 @@ pub(crate) fn build_clusters(
     } else {
         first.time_ms
     };
-    let mut current = ClickCluster::new(first_x, first_y, first_time);
+    let mut current = ClusterBuilder::new(first_x, first_y, first_time);
 
     for evt in events {
         let (x, y) = map_uv(evt.x, evt.y);
         if current.can_add(x, y, cluster_w, cluster_h) {
-            current.add(x, y, evt.time_ms);
+            current.add(x, y, evt.time_ms, time_weighted);
         } else {
-            if time_weighted {
-                current.finish(evt.time_ms);
-            }
-            clusters.push(current);
-            current = ClickCluster::new(x, y, evt.time_ms);
+            clusters.push(current.finish(evt.time_ms, time_weighted));
+            current = ClusterBuilder::new(x, y, evt.time_ms);
         }
     }
-    if time_weighted {
-        current.finish(current.last_time_ms + LAST_SAMPLE_WEIGHT_MS);
-    }
-    clusters.push(current);
+    let end = current.last_time_ms + LAST_SAMPLE_WEIGHT_MS;
+    clusters.push(current.finish(end, time_weighted));
 
     clusters
 }
@@ -5125,6 +5131,33 @@ mod tests {
     }
 
     #[test]
+    fn cluster_stream_carries_the_last_usable_position_only_before_the_first_event() {
+        let cursor = CursorEvents {
+            moves: vec![
+                move_event(100.0, 0.1, 0.1),
+                move_event(250.0, -1.0, -1.0),
+                move_event(500.0, 0.9, 0.9),
+                move_event(500.0, 0.2, 0.2),
+            ],
+            clicks: vec![],
+        };
+        for ordered in [true, false] {
+            for rule in [FollowRule::BoxMiddle, FollowRule::TimeWeighted] {
+                let centers = |start, end| {
+                    build_clusters(&cursor, ordered, start, end, 2.0, None, rule)
+                        .into_iter()
+                        .map(|cluster| cluster.center().0)
+                        .collect::<Vec<_>>()
+                };
+                assert_eq!(centers(0.2, 0.4), [0.1]);
+                assert_eq!(centers(0.2, 0.5).len(), 3);
+                assert_eq!(centers(0.5, 0.5).len(), 2);
+                assert_eq!(centers(0.0, 0.01), [0.1]);
+            }
+        }
+    }
+
+    #[test]
     fn ordered_cluster_search_matches_full_scan() {
         let moves = vec![
             move_event(f64::NEG_INFINITY, 0.1, 0.1),
@@ -5227,7 +5260,10 @@ mod tests {
                     .map(|index| {
                         let start = starts[sequence % starts.len()];
                         sequence /= starts.len();
-                        ClickCluster::new(f64::from(index), f64::from(index) * 0.5, start)
+                        ClickCluster {
+                            start_time_ms: start,
+                            center: (f64::from(index), f64::from(index) * 0.5),
+                        }
                     })
                     .collect();
                 let centers = ClusterCenters::new(clusters);
