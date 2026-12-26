@@ -44,7 +44,7 @@ export const howToRecordAGoogleMeetContent = {
 					title: "Step 1: Install Cap and allow access",
 					content: `
             <p>Download Cap from <a href="/download">cap.so/download</a>. Cap Desktop runs on macOS 12.3 or later, with native builds for Apple silicon and Intel Macs, and on 64-bit Windows 10 version 1903 or later, including Windows 11. Recording system audio on a Mac needs macOS 13 or later.</p>
-            <p>On a Mac, Cap asks for microphone access the first time you pick a microphone.</p>
+            <p>On a Mac, click <strong>Allow screen recording</strong> during setup so Cap can capture displays, windows and system audio, and <strong>Allow accessibility</strong> if prompted. If you skipped or revoked access, turn Cap on under <strong>Screen Recording</strong> (and <strong>Accessibility</strong> if prompted) in macOS System Settings, or System Preferences on macOS 12. Cap asks for microphone access on a Mac the first time you pick a microphone.</p>
             <p>Studio Mode works on your computer without a Cap account. To record in Instant Mode or create a shareable link, sign in to your Cap account.</p>
           `,
 				},
@@ -62,7 +62,7 @@ export const howToRecordAGoogleMeetContent = {
 					title: "Step 3: Pick the Meet window and your audio",
 					content: `
             <ol>
-              <li>Under <strong>Choose a capture source</strong>, click <strong>Window</strong> and choose the browser window your Meet call is in. Click <strong>Display</strong> instead to record everything on your screen, including slides or a document you present from another app, or <strong>Area</strong> to record a part of the screen you select.</li>
+              <li>Under <strong>Choose a capture source</strong>, click <strong>Window</strong> and choose the browser window your Meet call is in. By default, <strong>Window</strong> uses <strong>Screen region</strong>, which records whatever is visible inside that window's area on screen, including overlapping windows or notifications. Turn on <strong>Focus mode</strong> in the window picker (or choose <strong>Focused window</strong> under <strong>Window capture style</strong> in Settings) to record only the Meet window on its own; in Instant Mode with a camera on, Cap still records the screen region so the camera stays in the video. Click <strong>Display</strong> instead to record everything on your screen, including slides or a document you present from another app, or <strong>Area</strong> to record a part of the screen you select.</li>
               <li>Click the microphone, which reads <strong>No microphone</strong> until you pick one, and choose the headset or microphone you use for the call.</li>
               <li>Turn on the <strong>System audio</strong> switch. System audio records the sound your computer plays, together with your microphone.</li>
               <li>Tell everyone on the call that you are recording, then click <strong>Start recording</strong>. When the meeting ends, click <strong>Stop recording</strong>.</li>
@@ -80,10 +80,10 @@ export const howToRecordAGoogleMeetContent = {
               <li>Add captions, which are generated on your own computer after a one-time model download, and download them as SubRip (.srt) or WebVTT (.vtt) files.</li>
               <li>Export the screen, camera, microphone and system audio as separate files for use in another video editor.</li>
             </ul>
-            <p>Then click <strong>Export</strong>, choose <strong>File</strong>, <strong>Clipboard</strong> or <strong>Shareable link</strong> under Destination, and click <strong>Export to file</strong>, <strong>Export to clipboard</strong> or <strong>Create shareable link</strong>.</p>
+            <p>Then click <strong>Export</strong>, choose <strong>File</strong>, <strong>Clipboard</strong> or <strong>Shareable link</strong> under <strong>Destination</strong>, make sure <strong>MP4</strong> is selected under <strong>Format</strong> (the editor remembers the last format you used, so it can stay on GIF without audio), and click <strong>Export to file</strong>, <strong>Export to clipboard</strong> or <strong>Create shareable link</strong>.</p>
             <ul>
               <li>Cap exports MP4 video at up to 4K and 60 frames per second.</li>
-              <li>A shareable link can be public, private to signed-in viewers with access, or password protected. You can invite specific viewers by email without adding them to your organization or using a Pro seat.</li>
+              <li>A shareable link can be public, private to signed-in viewers with access, or, on Cap Pro, password protected. You can invite specific viewers by email without adding them to your organization or using a Pro seat.</li>
               <li>Viewers can leave timestamped comments, replies and reactions on the recording.</li>
               <li>Cap transcribes uploaded recordings automatically, so the share page has captions and a transcript. On Cap Pro, Cap AI writes a title, a summary and clickable chapters.</li>
             </ul>
@@ -142,7 +142,7 @@ export const howToRecordAGoogleMeetContent = {
 			question:
 				"How do I share a Google Meet recording with people outside my company?",
 			answer:
-				"Create a shareable link in Cap and set it to public, private to signed-in viewers with access, or password protected. You can invite specific viewers by email without adding them to your organization or using a Pro seat.",
+				"Create a shareable link in Cap and set it to public, private to signed-in viewers with access, or, on Cap Pro, password protected. You can invite specific viewers by email without adding them to your organization or using a Pro seat.",
 		},
 		{
 			question: "How much does Cap cost for recording work meetings?",
