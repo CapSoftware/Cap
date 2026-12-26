@@ -222,6 +222,7 @@ beforeEach(() => {
 	vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({
 		canvas: { width: 320, height: 180 },
 		fillRect: vi.fn(),
+		clearRect: () => eventLog.push("clear"),
 		getImageData: () => ({ data: new Uint8ClampedArray([0, 0, 0, alpha]) }),
 		drawImage: vi.fn((source: CanvasImageSource) => {
 			if (!(source instanceof HTMLVideoElement)) return;
@@ -324,9 +325,14 @@ describe("MediaFormatConverter", () => {
 				await finished.promise;
 			});
 
-			const attempts = 1 + Math.min(2, empty);
-			expect(eventLog.filter((event) => event.startsWith("draw:"))).toEqual([
-				...Array(attempts).fill("draw:0"),
+			const repeats = Math.min(2, empty);
+			expect(
+				eventLog.filter(
+					(event) => event === "clear" || event.startsWith("draw:"),
+				),
+			).toEqual([
+				"draw:0",
+				...Array(repeats).fill(["clear", "draw:0"]).flat(),
 				`draw:${videoDuration / 3}`,
 				`draw:${2 * (videoDuration / 3)}`,
 			]);

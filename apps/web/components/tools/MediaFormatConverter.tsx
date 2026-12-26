@@ -653,7 +653,11 @@ export const MediaFormatConverter = ({
 			const pixels = copy.getContext("2d");
 			if (!pixels) throw new Error("Failed to get canvas context");
 
-			const drawFrame = async (index: number, signal: AbortSignal) => {
+			const drawFrame = async (
+				index: number,
+				signal: AbortSignal,
+				repeat = false,
+			) => {
 				const time = index * (videoDuration / frameCount);
 				const seek = (position: number) =>
 					waitForVideoEvent(
@@ -679,6 +683,7 @@ export const MediaFormatConverter = ({
 					await seek(time);
 				}
 				if (run.isStale()) throw abortError();
+				if (repeat) ctx.clearRect(0, 0, targetWidth, targetHeight);
 				ctx.drawImage(videoElement, 0, 0, targetWidth, targetHeight);
 			};
 
@@ -696,8 +701,8 @@ export const MediaFormatConverter = ({
 					const timer = setTimeout(() => retry.abort(timeout), 2000);
 					signal.addEventListener("abort", cancel);
 					try {
-						await drawFrame(0, retry.signal);
-						if (!hasPaintedPixel(ctx)) await drawFrame(0, retry.signal);
+						await drawFrame(0, retry.signal, true);
+						if (!hasPaintedPixel(ctx)) await drawFrame(0, retry.signal, true);
 					} catch (error) {
 						if (signal.aborted || error !== timeout) throw error;
 					} finally {

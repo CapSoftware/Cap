@@ -128,6 +128,7 @@ beforeEach(async () => {
 		drawImage,
 		canvas: { width: 160, height: 90 },
 		fillRect: vi.fn(),
+		clearRect: vi.fn(),
 		getImageData: () => ({ data: new Uint8ClampedArray(4) }),
 	} as unknown as CanvasRenderingContext2D);
 	container = document.createElement("div");
