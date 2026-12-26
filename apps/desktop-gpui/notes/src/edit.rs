@@ -239,7 +239,7 @@ impl Editor {
         if text == "\n" {
             return self.insert_newline();
         }
-        let typed = text.graphemes(true).count() == 1 && !text.contains('\n');
+        let typed = text.graphemes(true).nth(1).is_none() && !text.contains('\n');
         let collapsed = self.selection.is_collapsed();
         self.begin();
         let (start, end) = self.ordered();
