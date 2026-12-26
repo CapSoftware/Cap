@@ -452,6 +452,7 @@ impl AudioSink {
 
 struct WavWriter {
     file: BufWriter<File>,
+    pcm: Vec<[u8; 2]>,
     frames: u64,
 }
 
@@ -465,6 +466,7 @@ impl WavWriter {
             .map_err(|error| format!("Could not create {}: {error}", path.display()))?;
         let mut writer = Self {
             file: BufWriter::with_capacity(1 << 20, file),
+            pcm: Vec::new(),
             frames: 0,
         };
         writer.header(0)?;
@@ -494,17 +496,21 @@ impl WavWriter {
     fn write(&mut self, interleaved: &[f32]) -> Result<(), TrackExportError> {
         let frames = interleaved.len() / usize::from(WAV_CHANNELS);
         self.reserve(frames as u64)?;
-        let mut bytes = Vec::with_capacity(frames * usize::from(WAV_CHANNELS) * 2);
-        for sample in &interleaved[..frames * usize::from(WAV_CHANNELS)] {
-            bytes.extend_from_slice(&pcm16(*sample));
-        }
-        self.file.write_all(&bytes).map_err(io_error)
+        let samples = &interleaved[..frames * usize::from(WAV_CHANNELS)];
+        self.pcm.clear();
+        self.pcm.extend(samples.iter().copied().map(pcm16));
+        self.file
+            .write_all(self.pcm.as_flattened())
+            .map_err(io_error)
     }
 
     fn write_silence(&mut self, frames: usize) -> Result<(), TrackExportError> {
         self.reserve(frames as u64)?;
-        let bytes = vec![0u8; frames * Self::bytes_per_frame() as usize];
-        self.file.write_all(&bytes).map_err(io_error)
+        self.pcm.clear();
+        self.pcm.resize(frames * usize::from(WAV_CHANNELS), [0; 2]);
+        self.file
+            .write_all(self.pcm.as_flattened())
+            .map_err(io_error)
     }
 
     fn finish(mut self) -> Result<(), TrackExportError> {
@@ -597,6 +603,27 @@ mod tests {
         assert_eq!(i16::from_le_bytes(pcm16(-1.5)), -32_767);
         assert_eq!(i16::from_le_bytes(pcm16(0.5)), 16_384);
         assert_eq!(i16::from_le_bytes(pcm16(f32::NAN)), 0);
+    }
+
+    #[test]
+    fn wav_blocks_keep_only_complete_frames_and_zero_the_gap() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("mix.wav");
+        let mut wav = WavWriter::create(&path).unwrap();
+        let samples = [1.5, -1.5, 0.5, -0.25, f32::NAN, f32::INFINITY];
+        wav.write(&samples).unwrap();
+        wav.write_silence(1).unwrap();
+        wav.write(&[-0.5, 0.25, 1.0]).unwrap();
+        wav.finish().unwrap();
+
+        let bytes = std::fs::read(path).unwrap();
+        let expected = samples
+            .into_iter()
+            .chain([0.0, 0.0, -0.5, 0.25])
+            .flat_map(pcm16)
+            .collect::<Vec<_>>();
+        assert_eq!(&bytes[..44], &wav_header(48_000, 20));
+        assert_eq!(&bytes[44..], expected);
     }
 
     #[test]
