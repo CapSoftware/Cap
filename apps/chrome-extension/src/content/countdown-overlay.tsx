@@ -1,12 +1,16 @@
 import { type CSSProperties, useCallback, useEffect, useState } from "react";
-import { isOverlayMessage } from "../shared/messages";
+import {
+	isOverlayMessage,
+	isRecordingStatusBroadcast,
+} from "../shared/messages";
 import { sendServiceWorkerMessage } from "../shared/runtime";
-import { getStartupCountdown, remainingCountdown } from "./startup-messages";
-
-type ActiveCountdown = {
-	seconds: number;
-	durationMs: number;
-};
+import {
+	type CountdownClock,
+	createCountdownClock,
+	getStartupCountdown,
+	remainingCountdown,
+	scheduleCountdown,
+} from "./startup-messages";
 
 // The offscreen recorder waits the full countdown duration before capturing,
 // but the relay to this tab adds latency, so the overlay must clear with margin
@@ -24,7 +28,7 @@ const classNames = (...values: Array<string | false | null | undefined>) =>
 // duration, so this component is purely visual; pressing Escape cancels the
 // pending start.
 export function CountdownOverlay() {
-	const [countdown, setCountdown] = useState<ActiveCountdown | null>(null);
+	const [countdown, setCountdown] = useState<CountdownClock | null>(null);
 	const [value, setValue] = useState(0);
 	const [leaving, setLeaving] = useState(false);
 
@@ -49,14 +53,23 @@ export function CountdownOverlay() {
 			_sender: chrome.runtime.MessageSender,
 			sendResponse: (response?: unknown) => void,
 		) => {
+			if (isRecordingStatusBroadcast(message)) {
+				if (
+					message.status.phase === "recording" ||
+					message.status.phase === "paused"
+				)
+					dismiss();
+				return false;
+			}
 			if (!isOverlayMessage(message)) return false;
 			if (message.type === "overlay-countdown") {
 				sendResponse({ ok: true });
-				const remaining = remainingCountdown(message);
+				const clock = createCountdownClock(message);
+				const remaining = remainingCountdown(clock);
 				if (!remaining || remaining.durationMs <= REMOVE_LEAD_MS) return false;
 				setLeaving(false);
 				setValue(remaining.seconds);
-				setCountdown(remaining);
+				setCountdown(clock);
 				return false;
 			}
 			// A stop or teardown elsewhere (panel stop button, capture ended)
@@ -76,19 +89,16 @@ export function CountdownOverlay() {
 
 	useEffect(() => {
 		if (!countdown) return;
-		const perNumberMs = countdown.durationMs / countdown.seconds;
-		let current = countdown.seconds;
-		setValue(current);
-
-		const interval = window.setInterval(() => {
-			current -= 1;
-			if (current <= 0) {
-				window.clearInterval(interval);
-				return;
-			}
-			setValue(current);
-		}, perNumberMs);
-		const removeAt = Math.max(0, countdown.durationMs - REMOVE_LEAD_MS);
+		const remaining = remainingCountdown(countdown);
+		if (!remaining || remaining.durationMs <= REMOVE_LEAD_MS) {
+			dismiss();
+			return;
+		}
+		const cancelTimer = scheduleCountdown(countdown, (seconds) => {
+			if (seconds === null) dismiss();
+			else setValue(seconds);
+		});
+		const removeAt = Math.max(0, remaining.durationMs - REMOVE_LEAD_MS);
 		const hideTimer = window.setTimeout(
 			() => setLeaving(true),
 			Math.max(0, removeAt - FADE_MS),
@@ -99,11 +109,11 @@ export function CountdownOverlay() {
 		}, removeAt);
 
 		return () => {
-			window.clearInterval(interval);
+			cancelTimer();
 			window.clearTimeout(hideTimer);
 			window.clearTimeout(removeTimer);
 		};
-	}, [countdown]);
+	}, [countdown, dismiss]);
 
 	useEffect(() => {
 		if (!countdown) return;
@@ -119,7 +129,7 @@ export function CountdownOverlay() {
 
 	if (!countdown) return null;
 
-	const perNumberMs = countdown.durationMs / countdown.seconds;
+	const perNumberMs = countdown.stepMs;
 
 	return (
 		<div
