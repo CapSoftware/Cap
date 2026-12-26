@@ -226,7 +226,11 @@ function RecoveredRecordingsSection() {
 			refresh();
 			if (!response.ok) throw new Error(response.error);
 			if (response.status?.phase === "error") {
-				throw new Error(response.status.message);
+				return {
+					kind: "error",
+					message: response.status.message,
+					shareUrl: response.status.shareUrl,
+				};
 			}
 			return {
 				kind: "success",

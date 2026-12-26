@@ -33,6 +33,7 @@ import {
 	loadStoredAuth,
 	loadUploadProgressTab,
 	loadWebcamPreviewDismissed,
+	PARTIAL_RETRY_MESSAGE,
 	registerOverlayToken,
 	saveAuth,
 	saveAuthError,
@@ -2171,7 +2172,6 @@ const handleRequest = async (
 					error: "This recording is no longer available to retry.",
 				};
 			if (
-				failed.partial ||
 				failed.userId !== auth.userId ||
 				failed.apiOrigin !== new URL(settings.apiBaseUrl).origin
 			)
@@ -2179,6 +2179,7 @@ const handleRequest = async (
 					ok: false,
 					error: "Sign in to the original Cap account to retry this upload.",
 				};
+			if (failed.partial) return { ok: false, error: PARTIAL_RETRY_MESSAGE };
 			const response = await sendOffscreen({
 				target: "offscreen",
 				type: "retry-upload",
