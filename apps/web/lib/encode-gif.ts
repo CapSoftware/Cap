@@ -6,7 +6,6 @@ type GifPart = {
 type GifOptions = { delay: number; quality: number; dither: boolean };
 
 function gifWorkerLimit() {
-	// Use extra frame buffers only when the browser reports a capable desktop.
 	const {
 		userAgentData,
 		hardwareConcurrency,
@@ -15,6 +14,10 @@ function gifWorkerLimit() {
 		userAgentData?: { mobile: boolean; platform: string };
 		deviceMemory?: number;
 	};
+	// Chrome on Android tablets can report Linux in desktop mode.
+	if (userAgentData?.platform === "Linux" && navigator.maxTouchPoints !== 0)
+		return 2;
+
 	return userAgentData?.mobile === false &&
 		["macOS", "Windows", "Linux"].includes(userAgentData.platform) &&
 		hardwareConcurrency >= 8 &&

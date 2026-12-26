@@ -56,11 +56,16 @@ async function encodeOutOfOrder(count: number) {
 }
 
 const mac = { mobile: false, platform: "macOS" };
+const linux = { ...mac, platform: "Linux" };
 
 it.each([
 	["Mac", mac, 8, 8, 5, 4],
 	["Windows PC", { ...mac, platform: "Windows" }, 16, 16, 5, 4],
-	["Linux PC", { ...mac, platform: "Linux" }, 8, 8, 5, 4],
+	["Windows touchscreen", { ...mac, platform: "Windows" }, 8, 8, 5, 4, 5],
+	["Linux PC", linux, 8, 8, 5, 4, 0],
+	["Linux touchscreen", linux, 8, 8, 5, 2, 1],
+	["Android tablet in desktop mode", linux, 8, 8, 5, 2, 5],
+	["unknown Linux touch support", linux, 8, 8, 5, 2],
 	["phone", { mobile: true, platform: "Android" }, 8, 8, 5, 2],
 	["mobile browser in desktop mode", { ...mac, mobile: true }, 8, 8, 5, 2],
 	["Android tablet", { mobile: false, platform: "Android" }, 8, 8, 5, 2],
@@ -82,11 +87,13 @@ it.each([
 		deviceMemory,
 		count,
 		workers,
+		maxTouchPoints?: number,
 	) => {
 		vi.stubGlobal("navigator", {
 			userAgentData,
 			hardwareConcurrency,
 			deviceMemory,
+			maxTouchPoints,
 		});
 		expect(await encodeOutOfOrder(count)).toBe(workers);
 	},
