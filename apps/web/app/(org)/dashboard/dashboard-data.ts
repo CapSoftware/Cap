@@ -266,9 +266,18 @@ function loadSpaces(
 	}).pipe(runPromise);
 }
 
+function resolveOrganizationIcon(iconUrl: OrganizationRow["iconUrl"]) {
+	return Effect.gen(function* () {
+		if (!iconUrl) return null;
+		const images = yield* ImageUploads;
+		return yield* images.resolveImageUrl(iconUrl);
+	});
+}
+
 async function loadAllSpacesEntry(
 	activeOrgInfo: OrganizationRow,
 	currentOrganizationRolePromise: Promise<OrganizationRole | null>,
+	icon = resolveOrganizationIcon(activeOrgInfo.iconUrl),
 ): Promise<Spaces> {
 	const [orgMemberCountResult, orgVideoCountResult, currentOrganizationRole] =
 		await Promise.all([
@@ -288,10 +297,6 @@ async function loadAllSpacesEntry(
 	const orgVideoCount = orgVideoCountResult[0]?.value || 0;
 
 	return Effect.gen(function* () {
-		const imageUploads = yield* ImageUploads;
-
-		const iconUrl = activeOrgInfo.iconUrl;
-
 		return {
 			id: activeOrgInfo.id,
 			primary: true,
@@ -299,7 +304,7 @@ async function loadAllSpacesEntry(
 			name: `All ${activeOrgInfo.name}`,
 			description: `View all content in ${activeOrgInfo.name}`,
 			organizationId: activeOrgInfo.id,
-			iconUrl: iconUrl ? yield* imageUploads.resolveImageUrl(iconUrl) : null,
+			iconUrl: yield* icon,
 			memberCount: orgMemberCount,
 			createdById: activeOrgInfo.ownerId,
 			videoCount: orgVideoCount,
@@ -345,6 +350,7 @@ async function loadActiveOrganizationData(
 		activeOrganizationId,
 		activeOrgInfo,
 	}: NonNullable<Awaited<ReturnType<typeof resolveActiveOrganization>>>,
+	activeIcon: ReturnType<typeof resolveOrganizationIcon>,
 ) {
 	const currentOrganizationRole = loadActiveOrganizationRole(
 		user,
@@ -366,7 +372,7 @@ async function loadActiveOrganizationData(
 				.limit(1),
 			loadSpaces(user, activeOrganizationId, currentOrganizationRole),
 			activeOrgInfo
-				? loadAllSpacesEntry(activeOrgInfo, currentOrganizationRole)
+				? loadAllSpacesEntry(activeOrgInfo, currentOrganizationRole, activeIcon)
 				: Promise.resolve(null),
 			activeOrgInfo
 				? db()
@@ -420,6 +426,10 @@ export async function getDashboardData(
 				: Promise.resolve<(typeof organizationInvites.$inferSelect)[]>([]);
 
 		const activeOrganizationId = active?.activeOrganizationId;
+		const activeIconUrl = active?.activeOrgInfo?.iconUrl;
+		const activeIcon = activeIconUrl
+			? Effect.runSync(Effect.cached(resolveOrganizationIcon(activeIconUrl)))
+			: Effect.succeed(null);
 		const organizationSelectPromise: Promise<Organization[]> = Effect.all(
 			userOrganizations.map(
 				Effect.fn(function* (organization) {
@@ -572,9 +582,9 @@ export async function getDashboardData(
 					return {
 						organization: {
 							...organization,
-							iconUrl: organization.iconUrl
-								? yield* iconImages.resolveImageUrl(organization.iconUrl)
-								: null,
+							iconUrl: yield* isActiveOrganization
+								? activeIcon
+								: resolveOrganizationIcon(organization.iconUrl),
 							shareableLinkIconUrl: organization.shareableLinkIconUrl
 								? yield* iconImages.resolveImageUrl(
 										organization.shareableLinkIconUrl,
@@ -618,7 +628,9 @@ export async function getDashboardData(
 
 		const [, activeData, organizationSelect] = await Promise.all([
 			organizationInvitesPromise,
-			active ? loadActiveOrganizationData(user, active) : Promise.resolve(null),
+			active
+				? loadActiveOrganizationData(user, active, activeIcon)
+				: Promise.resolve(null),
 			organizationSelectPromise,
 		]);
 
