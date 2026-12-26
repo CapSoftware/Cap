@@ -107,7 +107,30 @@ export type ConditionalWriteOptions = {
 	// fails the write every time. Only callers whose key is unique to the attempt and
 	// whose object is verified afterwards opt in to one retry without the header.
 	retryWithoutUnsupportedIfNoneMatch?: boolean;
+	// Otherwise the SDK keeps sending and retrying after the caller stops waiting. Only
+	// callers that also delete a write S3 had already accepted opt in.
+	abortOnInterrupt?: boolean;
 };
+
+const sendWrite = <T>(
+	getClient: Effect.Effect<S3.S3Client, Cause.UnknownException>,
+	send: (
+		client: S3.S3Client,
+		request?: { abortSignal: AbortSignal },
+	) => Promise<T>,
+	options: ConditionalWriteOptions | undefined,
+): Effect.Effect<T, S3Error> =>
+	options?.abortOnInterrupt
+		? getClient.pipe(
+				Effect.mapError((cause) => new S3Error({ cause })),
+				Effect.flatMap((client) =>
+					Effect.tryPromise({
+						try: (abortSignal) => send(client, { abortSignal }),
+						catch: (cause) => new S3Error({ cause }),
+					}).pipe(Effect.tapError(Effect.logError)),
+				),
+			)
+		: wrapS3Promise(getClient.pipe(Effect.map((client) => send(client))));
 
 const isUnsupportedIfNoneMatch = (error: S3Error) => {
 	const cause = error.cause;
@@ -402,19 +425,19 @@ export const createS3BucketAccess = Effect.gen(function* () {
 			withoutUnsupportedIfNoneMatch(
 				args,
 				(input) =>
-					wrapS3Promise(
-						provider.getInternal.pipe(
-							Effect.map((client) =>
-								client.send(
-									new S3.CopyObjectCommand({
-										Bucket: provider.bucket,
-										CopySource: source,
-										Key: key,
-										...input,
-									}),
-								),
+					sendWrite(
+						provider.getInternal,
+						(client, request) =>
+							client.send(
+								new S3.CopyObjectCommand({
+									Bucket: provider.bucket,
+									CopySource: source,
+									Key: key,
+									...input,
+								}),
+								request,
 							),
-						),
+						options,
 					),
 				"CopyObject",
 				options,
@@ -623,19 +646,19 @@ export const createS3BucketAccess = Effect.gen(function* () {
 				withoutUnsupportedIfNoneMatch(
 					args,
 					(input) =>
-						wrapS3Promise(
-							provider.getInternal.pipe(
-								Effect.map((client) =>
-									client.send(
-										new S3.CompleteMultipartUploadCommand({
-											Bucket: provider.bucket,
-											Key: key,
-											UploadId: uploadId,
-											...input,
-										}),
-									),
+						sendWrite(
+							provider.getInternal,
+							(client, request) =>
+								client.send(
+									new S3.CompleteMultipartUploadCommand({
+										Bucket: provider.bucket,
+										Key: key,
+										UploadId: uploadId,
+										...input,
+									}),
+									request,
 								),
-							),
+							options,
 						),
 					"CompleteMultipartUpload",
 					options,

@@ -8,7 +8,7 @@ import {
 	type User,
 	type Video,
 } from "@cap/web-domain";
-import { Effect, Exit, Option } from "effect";
+import { type Duration, Effect, Exit, Option } from "effect";
 
 import { S3Buckets } from "../S3Buckets/index.ts";
 import type {
@@ -316,6 +316,38 @@ const makeGoogleDriveTokenStore = (
 		),
 });
 
+export type RecordingCopySourceHint = {
+	size?: number;
+	eTag?: string;
+};
+
+export type RecordingCopyOptions = {
+	sourceHint?: RecordingCopySourceHint;
+	// Gives up on a stalled S3 write and aborts it. The caller must delete the
+	// destination again later, because S3 may already have accepted the write.
+	abandonStalledWriteAfter?: Duration.DurationInput;
+};
+
+const STRONG_ETAG_PATTERN = /^"[\x21\x23-\x7e]+"$/;
+const SINGLE_COPY_LIMIT = 5 * 1024 ** 3;
+const MULTIPART_COPY_CONCURRENCY = 8;
+
+const usableSingleCopySourceHint = (
+	hint: RecordingCopySourceHint | undefined,
+) => {
+	if (
+		hint?.size === undefined ||
+		!Number.isSafeInteger(hint.size) ||
+		hint.size < 0 ||
+		hint.size > SINGLE_COPY_LIMIT ||
+		!hint.eTag ||
+		!STRONG_ETAG_PATTERN.test(hint.eTag)
+	) {
+		return null;
+	}
+	return { fileSize: hint.size, objectIdentity: hint.eTag };
+};
+
 const recordingCopyMetadata = (metadata: {
 	ContentLength?: number;
 	ETag?: string;
@@ -327,7 +359,7 @@ const recordingCopyMetadata = (metadata: {
 		!Number.isSafeInteger(fileSize) ||
 		fileSize < 0 ||
 		!objectIdentity ||
-		!/^"[\x21\x23-\x7e]+"$/.test(objectIdentity)
+		!STRONG_ETAG_PATTERN.test(objectIdentity)
 	) {
 		return Effect.fail(
 			new StorageDomain.StorageError({
@@ -344,8 +376,24 @@ const copyS3ObjectForRecording = (
 	s3: S3BucketAccess,
 	source: string,
 	key: string,
-) =>
-	Effect.gen(function* () {
+	{ sourceHint, abandonStalledWriteAfter }: RecordingCopyOptions = {},
+) => {
+	const writeOptions = {
+		abortOnInterrupt: abandonStalledWriteAfter !== undefined,
+	};
+	const boundWrite = <A, E, R>(write: Effect.Effect<A, E, R>) =>
+		abandonStalledWriteAfter === undefined
+			? write
+			: write.pipe(
+					Effect.timeoutFail({
+						duration: abandonStalledWriteAfter,
+						onTimeout: () =>
+							new StorageDomain.StorageError({
+								cause: new Error(`Recording copy timed out in S3 (${key})`),
+							}),
+					}),
+				);
+	return Effect.gen(function* () {
 		const prefix = `${s3.bucketName}/`;
 		if (!source.startsWith(prefix) || source.slice(prefix.length) === key) {
 			return yield* Effect.fail(
@@ -357,25 +405,34 @@ const copyS3ObjectForRecording = (
 			);
 		}
 		const sourceKey = source.slice(prefix.length);
-		const sourceMetadata = yield* s3.headObject(sourceKey);
-		const { fileSize, objectIdentity } =
-			yield* recordingCopyMetadata(sourceMetadata);
+		const hinted = usableSingleCopySourceHint(sourceHint);
+		const sourceMetadata = hinted ? undefined : yield* s3.headObject(sourceKey);
+		const { fileSize, objectIdentity } = hinted
+			? hinted
+			: yield* recordingCopyMetadata(sourceMetadata ?? {});
 		const copySource = `${prefix}${sourceKey.split("/").map(encodeURIComponent).join("/")}`;
-		const singleCopyLimit = 5 * 1024 ** 3;
-		const copiedIdentity = yield* fileSize <= singleCopyLimit
+		const copiedIdentity = yield* fileSize <= SINGLE_COPY_LIMIT
 			? s3
-					.copyObject(copySource, key, { CopySourceIfMatch: objectIdentity })
-					.pipe(Effect.map((result) => result.CopyObjectResult?.ETag))
+					.copyObject(
+						copySource,
+						key,
+						{ CopySourceIfMatch: objectIdentity },
+						writeOptions,
+					)
+					.pipe(
+						boundWrite,
+						Effect.map((result) => result.CopyObjectResult?.ETag),
+					)
 			: Effect.acquireUseRelease(
 					s3.multipart
 						.create(key, {
-							ContentType: sourceMetadata.ContentType,
-							CacheControl: sourceMetadata.CacheControl,
-							ContentDisposition: sourceMetadata.ContentDisposition,
-							ContentEncoding: sourceMetadata.ContentEncoding,
-							ContentLanguage: sourceMetadata.ContentLanguage,
-							Expires: sourceMetadata.Expires,
-							Metadata: sourceMetadata.Metadata,
+							ContentType: sourceMetadata?.ContentType,
+							CacheControl: sourceMetadata?.CacheControl,
+							ContentDisposition: sourceMetadata?.ContentDisposition,
+							ContentEncoding: sourceMetadata?.ContentEncoding,
+							ContentLanguage: sourceMetadata?.ContentLanguage,
+							Expires: sourceMetadata?.Expires,
+							Metadata: sourceMetadata?.Metadata,
 						})
 						.pipe(
 							Effect.flatMap((upload) =>
@@ -396,7 +453,7 @@ const copyS3ObjectForRecording = (
 								128 * 1024 ** 2,
 								Math.ceil(fileSize / 10_000),
 							);
-							if (partSize > singleCopyLimit) {
+							if (partSize > SINGLE_COPY_LIMIT) {
 								return yield* Effect.fail(
 									new StorageDomain.StorageError({
 										cause: new Error("Recording exceeds multipart copy limits"),
@@ -433,12 +490,16 @@ const copyS3ObjectForRecording = (
 										}
 										return { PartNumber: index + 1, ETag: etag };
 									}),
-								{ concurrency: 3 },
+								{ concurrency: MULTIPART_COPY_CONCURRENCY },
 							);
-							const result = yield* s3.multipart.complete(key, uploadId, {
-								MultipartUpload: { Parts: parts },
-								IfNoneMatch: "*",
-							});
+							const result = yield* s3.multipart
+								.complete(
+									key,
+									uploadId,
+									{ MultipartUpload: { Parts: parts }, IfNoneMatch: "*" },
+									writeOptions,
+								)
+								.pipe(boundWrite);
 							return result.ETag;
 						}),
 					(uploadId, exit) =>
@@ -451,10 +512,10 @@ const copyS3ObjectForRecording = (
 								)
 							: Effect.void,
 				);
-		const [currentSource, currentDestination] = yield* Effect.all([
-			s3.headObject(sourceKey),
-			s3.headObject(key),
-		]);
+		const [currentSource, currentDestination] = yield* Effect.all(
+			[s3.headObject(sourceKey), s3.headObject(key)],
+			{ concurrency: 2 },
+		);
 		yield* recordingCopyMetadata(currentDestination);
 		if (
 			currentSource.ContentLength !== fileSize ||
@@ -472,6 +533,7 @@ const copyS3ObjectForRecording = (
 			);
 		}
 	}).pipe(mapStorageError);
+};
 
 const makeS3Access = (s3: S3BucketAccess) => ({
 	provider: "s3" as const,
@@ -543,8 +605,11 @@ const makeS3Access = (s3: S3BucketAccess) => ({
 		args?: Omit<S3.CopyObjectCommandInput, "Bucket" | "CopySource" | "Key">,
 		options?: ConditionalWriteOptions,
 	) => mapStorageError(s3.copyObject(source, key, args, options)),
-	copyObjectForRecording: (source: string, key: string) =>
-		copyS3ObjectForRecording(s3, source, key),
+	copyObjectForRecording: (
+		source: string,
+		key: string,
+		options?: RecordingCopyOptions,
+	) => copyS3ObjectForRecording(s3, source, key, options),
 	deleteObject: (key: string) =>
 		mapStorageError(s3.deleteObject(key)).pipe(Effect.asVoid),
 	deleteObjects: (objects: Array<{ Key?: string }>) =>
@@ -761,7 +826,11 @@ const makeGoogleDriveAccess = ({
 				),
 			);
 		});
-	const copyObjectForRecording = (source: string, key: string) =>
+	const copyObjectForRecording = (
+		source: string,
+		key: string,
+		_options?: RecordingCopyOptions,
+	) =>
 		Effect.gen(function* () {
 			const sourceKey = parseSourceKey(source);
 			if (!source.startsWith("google-drive/") || sourceKey === key) {
@@ -801,14 +870,17 @@ const makeGoogleDriveAccess = ({
 			}).pipe(mapStorageError);
 			const currentSource = yield* getObjectRecord(sourceKey);
 			const destination = yield* getObjectRecord(key);
-			const [after, copied] = yield* Effect.all([
-				getGoogleDriveFileMetadata(config, before.id, tokenStore),
-				getGoogleDriveFileMetadata(
-					config,
-					destination.providerObjectId,
-					tokenStore,
-				),
-			]);
+			const [after, copied] = yield* Effect.all(
+				[
+					getGoogleDriveFileMetadata(config, before.id, tokenStore),
+					getGoogleDriveFileMetadata(
+						config,
+						destination.providerObjectId,
+						tokenStore,
+					),
+				],
+				{ concurrency: 2 },
+			);
 			yield* recordingCopyMetadata({
 				ContentLength: parseGoogleDriveContentLength(copied) ?? undefined,
 				ETag: getGoogleDriveRecordingIdentity(copied) ?? undefined,
@@ -1240,8 +1312,18 @@ function withPublishedRecordingOutput<
 			args?: Omit<S3.CopyObjectCommandInput, "Bucket" | "CopySource" | "Key">,
 			options?: ConditionalWriteOptions,
 		) => access.copyObject(resolveCopySource(source), key, args, options),
-		copyObjectForRecording: (source: string, key: string) =>
-			access.copyObjectForRecording(resolveCopySource(source), key),
+		copyObjectForRecording: (
+			source: string,
+			key: string,
+			options?: RecordingCopyOptions,
+		) => {
+			const resolved = resolveCopySource(source);
+			return access.copyObjectForRecording(
+				resolved,
+				key,
+				resolved === source ? options : { ...options, sourceHint: undefined },
+			);
+		},
 	};
 	if (access.provider === "googleDrive") {
 		return Object.assign({}, access, shared, {
