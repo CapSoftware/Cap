@@ -678,18 +678,20 @@ pub fn yuv444p_to_rgba_with_matrix(
 ) {
     use rayon::prelude::*;
 
-    let row_bytes = width * 4;
-    let [(y_data, y_stride), (u_data, u_stride), (v_data, v_stride)] = planes;
-    let fits = |data: &[u8], stride: usize| {
-        height == 0 || (stride >= width && data.len() >= stride * (height - 1) + width)
+    let Some(row_bytes) = width.checked_mul(4).filter(|&bytes| bytes > 0) else {
+        return;
     };
-    if output.len() < row_bytes * height
-        || !fits(y_data, y_stride)
-        || !fits(u_data, u_stride)
-        || !fits(v_data, v_stride)
+    let [(y_data, y_stride), (u_data, u_stride), (v_data, v_stride)] = planes;
+    if height == 0
+        || height > output.len() / row_bytes
+        || planes.iter().any(|(data, stride)| {
+            *stride < width || data.len() < width || height - 1 > (data.len() - width) / stride
+        })
     {
         return;
     }
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    let vectorized = is_x86_feature_detected!("avx2");
     let (rv, gu, gv, bu) = matrix.chroma_gains();
     output[..row_bytes * height]
         .par_chunks_mut(row_bytes)
@@ -698,6 +700,18 @@ pub fn yuv444p_to_rgba_with_matrix(
             let y = &y_data[row * y_stride..row * y_stride + width];
             let u = &u_data[row * u_stride..row * u_stride + width];
             let v = &v_data[row * v_stride..row * v_stride + width];
+            #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+            let (y, u, v, out) = if vectorized {
+                let (ys, y_tail) = y.as_chunks::<8>();
+                let (us, u_tail) = u.as_chunks::<8>();
+                let (vs, v_tail) = v.as_chunks::<8>();
+                let (pixels, tail) = out.as_chunks_mut::<32>();
+                // The feature check covers all workers, and each 8-pixel group fits one store.
+                unsafe { avx2_yuv::yuv444p(ys, us, vs, pixels, matrix) };
+                (y_tail, u_tail, v_tail, tail)
+            } else {
+                (y, u, v, out)
+            };
             for (((pixel, &y), &u), &v) in out.chunks_exact_mut(4).zip(y).zip(u).zip(v) {
                 let luma = 298 * (i32::from(y) - 16);
                 let d = i32::from(u) - 128;
@@ -1852,6 +1866,31 @@ mod avx2_yuv {
         }
     }
 
+    #[target_feature(enable = "avx2")]
+    pub(super) unsafe fn yuv444p(
+        y: &[[u8; 8]],
+        u: &[[u8; 8]],
+        v: &[[u8; 8]],
+        output: &mut [[u8; 32]],
+        matrix: YuvMatrix,
+    ) {
+        unsafe {
+            let coeffs = Coeffs::new(matrix);
+            for (((y, u), v), out) in y.iter().zip(u).zip(v).zip(output) {
+                let luma = luma8(y.as_ptr(), &coeffs);
+                let d = _mm256_sub_epi32(
+                    _mm256_cvtepu8_epi32(_mm_loadl_epi64(u.as_ptr().cast())),
+                    coeffs.bias128,
+                );
+                let e = _mm256_sub_epi32(
+                    _mm256_cvtepu8_epi32(_mm_loadl_epi64(v.as_ptr().cast())),
+                    coeffs.bias128,
+                );
+                store_rgba(out.as_mut_ptr(), luma, d, e, &coeffs);
+            }
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     #[target_feature(enable = "avx2")]
     pub(super) unsafe fn nv12(
@@ -1940,6 +1979,40 @@ mod tests {
     use super::*;
     #[cfg(any(target_arch = "x86_64", target_arch = "x86"))]
     use std::arch::is_x86_feature_detected;
+
+    #[test]
+    fn full_chroma_matches_scalar_for_independent_strides_and_all_tails() {
+        for width in 1..=33 {
+            let height = 9;
+            let strides = [width + 5, width + 3, width + 7];
+            let data = strides.map(|stride| {
+                (0..stride * (height - 1) + width)
+                    .map(|i| (i * 79 + stride) as u8)
+                    .collect::<Vec<_>>()
+            });
+            let planes = [0, 1, 2].map(|i| (data[i].as_slice(), strides[i]));
+            for matrix in [YuvMatrix::Bt601, YuvMatrix::Bt709] {
+                let mut expected = vec![13; width * height * 4 + 9];
+                for row in 0..height {
+                    for x in 0..width {
+                        let [y, u, v] =
+                            planes.map(|(plane, stride)| i32::from(plane[row * stride + x]));
+                        let [r, g, b] = matrix.ycbcr_to_rgb(y - 16, u - 128, v - 128);
+                        let offset = (row * width + x) * 4;
+                        expected[offset..offset + 4].copy_from_slice(&[r, g, b, 255]);
+                    }
+                }
+                let mut output = vec![13; expected.len()];
+                yuv444p_to_rgba_with_matrix(planes, width, height, &mut output, matrix);
+                assert_eq!(output, expected);
+                let mut invalid = planes;
+                invalid[1].0 = &data[1][..data[1].len() - 1];
+                output.fill(13);
+                yuv444p_to_rgba_with_matrix(invalid, width, height, &mut output, matrix);
+                assert!(output.iter().all(|&byte| byte == 13));
+            }
+        }
+    }
 
     #[test]
     #[ignore = "timing probe"]
