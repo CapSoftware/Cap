@@ -87,13 +87,14 @@ export function defaultTitleDate(
 	timeZone: string | null | undefined,
 	date = new Date(),
 ): string {
-	const format = (timeZone?: string) =>
-		new Intl.DateTimeFormat("en-GB", {
-			day: "numeric",
-			month: "long",
-			year: "numeric",
-			timeZone,
-		}).format(date);
+	const format = (timeZone?: string) => {
+		const part = (locale: string, options: Intl.DateTimeFormatOptions) =>
+			new Intl.DateTimeFormat(locale, { ...options, timeZone }).format(date);
+		const day = part("en-GB", { day: "numeric" });
+		const month = part("default", { month: "long" });
+		const year = part("en-GB", { year: "numeric" });
+		return `${day} ${month} ${year}`;
+	};
 
 	try {
 		return format(timeZone?.trim() || undefined);

@@ -20,4 +20,12 @@ describe("defaultTitleDate", () => {
 			expect(defaultTitleDate(timeZone, evening)).toBe(serverDate);
 		}
 	});
+
+	it("keeps the month in the server's default language", () => {
+		const month = evening.toLocaleString("default", {
+			month: "long",
+			timeZone: "Asia/Kolkata",
+		});
+		expect(defaultTitleDate("Asia/Kolkata", evening)).toBe(`27 ${month} 2026`);
+	});
 });
