@@ -2387,9 +2387,12 @@ mod tests {
     }
 
     /// A shown frame for a fixture editor (its pixels are never read).
-    fn blank_frame(size: (f32, f32)) -> std::sync::Arc<gpui::RenderImage> {
+    fn blank_frame(size: (f32, f32)) -> crate::screenshot_editor::FrameRows {
         let buffer = RgbaImage::new(size.0 as u32, size.1 as u32);
-        std::sync::Arc::new(gpui::RenderImage::new(smallvec::smallvec![image::Frame::new(buffer)]))
+        crate::screenshot_editor::FrameRows {
+            data: std::sync::Arc::new(buffer.into_raw()),
+            stride: size.0 as usize * 4,
+        }
     }
 
     /// The editor showing the fixture's capture with one redaction, its frame
@@ -3108,11 +3111,12 @@ mod tests {
             (mask.x, mask.y, mask.width, mask.height)
         }
 
-        fn blank_frame(size: (f32, f32)) -> std::sync::Arc<gpui::RenderImage> {
+        fn blank_frame(size: (f32, f32)) -> crate::screenshot_editor::FrameRows {
             let buffer = image::RgbaImage::new(size.0 as u32, size.1 as u32);
-            std::sync::Arc::new(gpui::RenderImage::new(smallvec::smallvec![
-                image::Frame::new(buffer)
-            ]))
+            crate::screenshot_editor::FrameRows {
+                data: std::sync::Arc::new(buffer.into_raw()),
+                stride: size.0 as usize * 4,
+            }
         }
 
         /// An inset set while the capture's first frame is still rendering:
@@ -3294,7 +3298,7 @@ mod tests {
         });
         cx.run_until_parked();
         fixture.editor.read_with(cx, |editor, _| {
-            let shown = editor.frame.as_ref().expect("a frame is shown").size(0);
+            let shown = editor.frame.as_ref().expect("a frame is shown").size();
             let (scale, offset) = crate::screenshot_annotations::contained_fit(shown, editor.frame_size)
                 .expect("the older frame is letterboxed inside the new one");
             let image = (
