@@ -928,7 +928,8 @@ pub fn synchronize_legacy_keyboard(
     );
     let unchanged =
         takes.is_some() && legacy_keyboard_tracks_match(&legacy, &timeline.keyboard_segments);
-    let stale_cut_track = takes.as_ref().is_some_and(|takes| takes.len() == 1)
+    let stale_cut_track = !unchanged
+        && takes.as_ref().is_some_and(|takes| takes.len() == 1)
         && legacy_keyboard_after_cuts(&legacy, timeline).is_some_and(|projected| {
             legacy_keyboard_tracks_match(&projected, &timeline.keyboard_segments)
         });
@@ -938,6 +939,18 @@ pub fn synchronize_legacy_keyboard(
     }
     let mut generated =
         project_keyboard_events(takes.as_deref().unwrap_or_default(), timeline, &settings);
+    if !timeline.keyboard_segments.iter().any(|label| {
+        label.fade_duration_override.is_some()
+            || label.position_override.is_some()
+            || label.color_override.is_some()
+            || label.background_color_override.is_some()
+            || label.font_size_override.is_some()
+            || label.uppercase_override.is_some()
+    }) {
+        timeline.keyboard_segments = generated;
+        return;
+    }
+    let styles = LegacyStyles::new(&legacy, &timeline.keyboard_segments);
     let clip_offsets = crate::caption_timing::clip_timeline_offsets(timeline);
     let holds = timeline.hold_windows();
     for segment in &mut generated {
@@ -959,18 +972,7 @@ pub fn synchronize_legacy_keyboard(
         let source_time =
             clip.start + (segment.start - held_time - clip_offsets[index]) * clip.timescale;
         let captured = source_time + legacy_keyboard_capture_offset(meta, clip.recording_clip);
-        let Some(source) = legacy
-            .iter()
-            .rev()
-            .find(|source| captured >= source.start && captured < source.end)
-        else {
-            continue;
-        };
-        let Some(previous) = timeline
-            .keyboard_segments
-            .iter()
-            .find(|previous| previous.id == source.id)
-        else {
+        let Some(previous) = styles.at(captured) else {
             continue;
         };
         segment.fade_duration_override = previous.fade_duration_override;
@@ -981,6 +983,44 @@ pub fn synchronize_legacy_keyboard(
         segment.uppercase_override = previous.uppercase_override;
     }
     timeline.keyboard_segments = generated;
+}
+
+struct LegacyStyles<'a> {
+    legacy: &'a [KeyboardTrackSegment],
+    ordered: bool,
+    saved: std::collections::HashMap<&'a str, &'a KeyboardTrackSegment>,
+}
+
+impl<'a> LegacyStyles<'a> {
+    fn new(legacy: &'a [KeyboardTrackSegment], saved: &'a [KeyboardTrackSegment]) -> Self {
+        let mut by_id = std::collections::HashMap::with_capacity(saved.len());
+        for segment in saved {
+            by_id.entry(segment.id.as_str()).or_insert(segment);
+        }
+        let ordered = legacy
+            .iter()
+            .all(|segment| segment.start.is_finite() && segment.end.is_finite())
+            && legacy
+                .windows(2)
+                .all(|pair| pair[0].start <= pair[1].start && pair[0].end <= pair[1].end);
+        Self {
+            legacy,
+            ordered,
+            saved: by_id,
+        }
+    }
+
+    fn at(&self, captured: f64) -> Option<&'a KeyboardTrackSegment> {
+        let contains =
+            |label: &&KeyboardTrackSegment| captured >= label.start && captured < label.end;
+        let source = if self.ordered {
+            let past = self.legacy.partition_point(|label| label.start <= captured);
+            self.legacy[..past].last().filter(contains)
+        } else {
+            self.legacy.iter().rev().find(contains)
+        }?;
+        self.saved.get(source.id.as_str()).copied()
+    }
 }
 
 struct PreparedKeyboardEvents<'a> {
@@ -2621,6 +2661,80 @@ mod timing_tests {
             .write_to_file(&directory.path().join("keyboard.bin"))
             .unwrap();
         assert!(project_has_keyboard_capture(&meta));
+    }
+
+    #[test]
+    fn legacy_style_lookup_prefers_last_active_label_and_first_saved_id() {
+        let mut labels = group_key_events(
+            &events(&[("a", 0.), ("b", 1.), ("c", 2.)]),
+            500.,
+            800.,
+            true,
+            true,
+        );
+        let mut saved = labels.clone();
+        saved.push(labels[1].clone());
+        saved[1].font_size_override = Some(123);
+        labels[0].end = 1.25;
+        let styles = LegacyStyles::new(&labels, &saved);
+        assert!(styles.ordered);
+        assert_eq!(styles.at(1.).unwrap().font_size_override, Some(123));
+        assert!(styles.at(1.9).is_none());
+        assert!(styles.at(f64::NAN).is_none());
+        labels[0].end = 3.;
+        let styles = LegacyStyles::new(&labels, &saved);
+        assert!(!styles.ordered);
+        assert_eq!(styles.at(1.9).unwrap().id, saved[0].id);
+        labels.reverse();
+        let styles = LegacyStyles::new(&labels, &saved);
+        assert_eq!(styles.at(1.1).unwrap().id, saved[0].id);
+    }
+
+    #[test]
+    #[ignore = "release benchmark"]
+    fn bench_legacy_keyboard_styles() {
+        let directory = tempfile::tempdir().unwrap();
+        let keys: Vec<_> = (0..8000).map(|i| ("a", f64::from(i) + 0.1)).collect();
+        let captured = events(&keys);
+        captured
+            .write_to_file(&directory.path().join("keyboard.bin"))
+            .unwrap();
+        let mut meta: crate::RecordingMeta = serde_json::from_value(serde_json::json!({
+            "pretty_name":"legacy", "segments":[{"display":{"path":"display.mp4","fps":30,"start_time":0.0},"keyboard":"keyboard.bin"}],"cursors":{}
+        })).unwrap();
+        meta.project_path = directory.path().to_path_buf();
+        let settings = typing_settings();
+        let mut track = timeline(serde_json::json!([{"start":0.0,"end":8000.0,"timescale":1.0}]));
+        track.keyboard_segments = group_key_events(
+            &captured,
+            settings.grouping_threshold_ms,
+            f64::from(settings.linger_duration) * 1000.,
+            settings.show_modifiers,
+            settings.show_special_keys,
+        );
+        for (i, label) in track.keyboard_segments.iter_mut().enumerate() {
+            label.font_size_override = Some(i as u32);
+        }
+        let project = crate::ProjectConfiguration {
+            keyboard: Some(crate::KeyboardData { settings }),
+            timeline: Some(track),
+            ..Default::default()
+        };
+        let mut runs = [std::time::Duration::ZERO; 5];
+        for run in &mut runs {
+            let mut draft = project.clone();
+            let start = std::time::Instant::now();
+            synchronize_legacy_keyboard(&meta, &mut draft);
+            *run = start.elapsed();
+            let labels = draft.timeline.unwrap().keyboard_segments;
+            assert_eq!(labels.len(), keys.len());
+            for (i, label) in labels.iter().enumerate() {
+                assert!(label.id.starts_with("kb-edit-"));
+                assert_eq!(label.font_size_override, Some(i as u32));
+            }
+        }
+        runs.sort_unstable();
+        eprintln!("legacy keyboard median {:?}", runs[2]);
     }
 
     #[test]
