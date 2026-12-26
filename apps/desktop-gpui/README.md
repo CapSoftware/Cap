@@ -1710,19 +1710,15 @@ slice of the segment, not its centre (`useSegmentVisibleBox`,
 `TL/Track.tsx:147-181`): a segment wider than the viewport has its true centre
 off screen.
 
-### The waveform is ported, not skipped
+### Timeline waveforms
 
-The clip track's mic and system-audio waveforms are real. The data path needed
-no new infrastructure: `EditorInstance::segment_medias[i].audio` is an
-`AudioLoader` whose `get()` resolves when the background decode finishes, which
-is exactly what `get_mic_waveforms` (`lib.rs:4395-4412`) awaits. The peak
-extraction — one absolute-dBFS value per ~100ms chunk, silence pinned to -60
-rather than -inf — lives in the Tauri *app* (`src-tauri/src/audio.rs:42-73`)
-rather than in a crate, so it is transcribed into `waveform_peaks` and unit
-tested. It runs on the background executor once per project, fire-and-forget,
-exactly as `commands.getMicWaveforms().then(setMicWaveforms)` does
-(`ED/context.ts:1526-1539`) — the editor never waits on it, and the waveform
-simply appears.
+The editor reads the mic and system audio paths from `AudioLoader::source_path()`.
+On the background executor, `cap_editor::track_waveform_peaks` streams each
+source in chunks of up to one second and computes a peak every 100 ms.
+The timeline keeps the peaks and displays them as each project loads.
+Waveform extraction runs independently of the playback cache. Closing the
+editor cancels the work, and the reader keeps the editor instance alive until
+its files close.
 
 The curve itself is `createWaveformPath` (`TL/ClipTrack.tsx:69-127`) verbatim,
 cubic-bezier control points included, through `gpui::PathBuilder` and

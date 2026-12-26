@@ -1226,6 +1226,7 @@ impl EditorInstance {
         self.background_cancel.store(true, Ordering::Relaxed);
         self.cancel_audio_prewarm();
         self.playback_epoch.fetch_add(1, Ordering::SeqCst);
+        self.playback_active.send_replace(false);
         let mut state = self.state.lock().await;
 
         if let Some(handle) = state.playback_task.take() {
@@ -1416,8 +1417,9 @@ impl EditorInstance {
                 )
                 .await?;
 
-            if let Err(e) = self.playback_active.send(true) {
-                tracing::warn!(%e, "failed to send playback_active=true");
+            if !publish_playback_start(&self.playback_active, &self.background_cancel) {
+                playback_handle.stop();
+                return Err(PlaybackStartError::Disposed);
             }
 
             state.playback_task = Some(playback_handle.clone());
@@ -2396,6 +2398,17 @@ impl RecordingAudioPrewarm {
     }
 }
 
+fn publish_playback_start(active: &watch::Sender<bool>, disposed: &AtomicBool) -> bool {
+    // Serialize the cancellation check with disposal's final inactive notification.
+    active.send_if_modified(|playing| {
+        if disposed.load(Ordering::Relaxed) {
+            return false;
+        }
+        *playing = true;
+        true
+    })
+}
+
 type AudioPrewarmJob = (AudioLoader, Vec<(usize, usize)>);
 
 fn spawn_audio_prewarm(
@@ -2878,6 +2891,18 @@ fn get_calibration_offset(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn disposal_during_audio_decode_cannot_reactivate_playback() {
+        let (active, status) = watch::channel(false);
+        let disposed = AtomicBool::new(false);
+        assert!(publish_playback_start(&active, &disposed));
+        assert!(*status.borrow());
+        disposed.store(true, Ordering::Relaxed);
+        active.send_replace(false);
+        assert!(!publish_playback_start(&active, &disposed));
+        assert!(!*status.borrow());
+    }
 
     #[test]
     fn changing_how_the_cursor_follows_rebuilds_its_timeline() {

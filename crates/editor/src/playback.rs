@@ -453,6 +453,7 @@ fn has_playback_audio(audio_segments: &[crate::audio::AudioSegment], has_music: 
 
 #[derive(Debug)]
 pub enum PlaybackStartError {
+    Disposed,
     InvalidFps,
     PreparingCleanup,
     PreparingCandidate,

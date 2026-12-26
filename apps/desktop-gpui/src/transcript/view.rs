@@ -704,6 +704,14 @@ impl EditorWindow {
     /// Arriving on the Transcript tab. Only [`EditorWindow::set_panel_tab`]
     /// calls this, after closing whichever tab was open.
     pub(crate) fn open_transcript_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self
+            .transcript
+            .energy
+            .as_ref()
+            .is_some_and(|energy| energy.needs_retry())
+        {
+            self.transcript.clear_energy();
+        }
         self.transcript.open = true;
         self.transcript.dirty = true;
         let started = Instant::now();
@@ -2787,9 +2795,9 @@ impl EditorWindow {
                             )
                         })
                         .collect::<Result<Vec<_>, _>>()?;
-                    Ok::<_, cap_audio::AudioStreamError>(super::energy::EnergyEnvelope::new(
-                        clips, &durations,
-                    ))
+                    Ok::<_, cap_audio::AudioStreamError>(
+                        super::energy::EnergyEnvelope::from_measurements(clips, &durations),
+                    )
                 })
                 .await;
             let Some(envelope) = result

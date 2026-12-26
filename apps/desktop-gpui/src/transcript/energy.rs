@@ -18,7 +18,7 @@ const MIN_SEPARATION_DB: f32 = 2.0 * MIN_MARGIN_DB;
 pub struct EnergyEnvelope {
     clips: Vec<Arc<[f32]>>,
     clip_offsets: Vec<f64>,
-    thresholds: Vec<f32>,
+    thresholds: Vec<Option<f32>>,
     silences: Vec<Range<f64>>,
 }
 
@@ -29,9 +29,13 @@ struct ClipEnergy {
 }
 
 impl ClipEnergy {
-    fn new(duration: f64) -> Self {
+    fn hop_count(duration: f64) -> usize {
         let frames = (duration.max(0.0) * SAMPLE_RATE).ceil() as usize;
-        let hops = frames.div_ceil((HOP_SECONDS * SAMPLE_RATE).round() as usize);
+        frames.div_ceil((HOP_SECONDS * SAMPLE_RATE).round() as usize)
+    }
+
+    fn new(duration: f64) -> Self {
+        let hops = Self::hop_count(duration);
         Self {
             sums: vec![0.0; hops],
             counts: vec![0; hops],
@@ -89,11 +93,17 @@ impl ClipEnergy {
     }
 }
 
+pub struct ClipMeasurement {
+    pub samples: Vec<f32>,
+    pub complete: bool,
+}
+
 pub fn stream_clip_envelope(
     tracks: [(&cap_audio::ProgressiveAudio, f64); 2],
     duration: f64,
     cancel: &Arc<std::sync::atomic::AtomicBool>,
-) -> Result<Vec<f32>, cap_audio::AudioStreamError> {
+) -> Result<ClipMeasurement, cap_audio::AudioStreamError> {
+    let mut complete = true;
     let mut combined: Option<ClipEnergy> = None;
     for (loader, offset) in tracks {
         let Some(path) = loader.source_path() else {
@@ -103,6 +113,7 @@ pub fn stream_clip_envelope(
             Ok(track) => track,
             Err(error) if error.is_cancelled() => return Err(error),
             Err(error) => {
+                complete = false;
                 tracing::warn!(%error, "skipping unreadable transcript audio track");
                 continue;
             }
@@ -119,7 +130,12 @@ pub fn stream_clip_envelope(
             combined = Some(track);
         }
     }
-    Ok(combined.map(ClipEnergy::finish).unwrap_or_default())
+    let samples = match combined {
+        Some(energy) => energy.finish(),
+        None if complete => vec![0.0; ClipEnergy::hop_count(duration)],
+        None => Vec::new(),
+    };
+    Ok(ClipMeasurement { samples, complete })
 }
 
 fn read_track_energy(
@@ -166,20 +182,46 @@ pub fn clip_envelope(tracks: &[EnvelopeTrack<'_>], duration: f64) -> Vec<f32> {
 }
 
 impl EnergyEnvelope {
+    pub fn needs_retry(&self) -> bool {
+        self.thresholds.contains(&None)
+    }
+
+    #[cfg(test)]
     pub fn new(clips: Vec<Vec<f32>>, recording_durations: &[f64]) -> Self {
+        Self::from_measurements(
+            clips
+                .into_iter()
+                .map(|samples| ClipMeasurement {
+                    samples,
+                    complete: true,
+                })
+                .collect(),
+            recording_durations,
+        )
+    }
+
+    pub fn from_measurements(clips: Vec<ClipMeasurement>, recording_durations: &[f64]) -> Self {
         let clip_offsets = super::model::recording_offsets(recording_durations);
         let mut thresholds = Vec::with_capacity(clips.len());
         let mut silences = Vec::new();
         for (clip, offset) in clips.iter().zip(&clip_offsets) {
-            let (threshold, runs) = clip_silences(clip);
-            thresholds.push(threshold);
+            // Silence in one readable track says nothing about a missing track.
+            if !clip.complete {
+                thresholds.push(None);
+                continue;
+            }
+            let (threshold, runs) = clip_silences(&clip.samples);
+            thresholds.push(Some(threshold));
             silences.extend(runs.into_iter().map(|run| {
                 offset + run.start as f64 * HOP_SECONDS..offset + run.end as f64 * HOP_SECONDS
             }));
         }
         Self {
             clip_offsets,
-            clips: clips.into_iter().map(Arc::from).collect(),
+            clips: clips
+                .into_iter()
+                .map(|clip| Arc::from(clip.samples))
+                .collect(),
             thresholds,
             silences: super::model::merge_ranges(silences),
         }
@@ -201,7 +243,7 @@ impl EnergyEnvelope {
 
     pub fn silence_threshold_db(&self, source: f64) -> Option<f32> {
         let (clip, _) = self.locate(source)?;
-        self.thresholds.get(clip).copied()
+        self.thresholds.get(clip).copied().flatten()
     }
 
     pub fn is_empty(&self) -> bool {
@@ -218,7 +260,7 @@ impl EnergyEnvelope {
 
     pub fn energy_at(&self, source: f64) -> Option<f32> {
         let (clip, local) = self.locate(source)?;
-        if local < 0.0 {
+        if local < 0.0 || self.thresholds.get(clip)?.is_none() {
             return None;
         }
         self.clips
@@ -228,6 +270,7 @@ impl EnergyEnvelope {
     }
 
     pub fn smoothed_db(&self, source: f64) -> Option<f32> {
+        self.silence_threshold_db(source)?;
         let mut total = 0.0;
         let mut count = 0;
         for step in [-1.0, 0.0, 1.0] {
