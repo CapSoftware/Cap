@@ -21,7 +21,18 @@ unsafe extern "C" {
 /// thread first copies the frame into its own buffer with a hardware pixel
 /// transfer and releases this one before any Vision work: a slow
 /// segmentation can never read a slot the ring has already rewritten.
-pub struct SharedPixelBuffer(pub arc::R<cv::PixelBuf>);
+pub struct SharedPixelBuffer {
+    pub pixels: arc::R<cv::PixelBuf>,
+    pub immutable: bool,
+}
+
+impl SharedPixelBuffer {
+    fn repeats(&self, previous: &Self) -> bool {
+        self.immutable
+            && previous.immutable
+            && std::ptr::eq(self.pixels.as_ref(), previous.pixels.as_ref())
+    }
+}
 unsafe impl Send for SharedPixelBuffer {}
 
 pub type VisionMask<'a> = (&'a [u8], (u32, u32));
@@ -163,6 +174,7 @@ struct Session {
 struct RepeatedFrame {
     pixels: Vec<u8>,
     dimensions: (u32, u32),
+    buffer: Option<SharedPixelBuffer>,
     mask: Vec<f32>,
     mask_dimensions: Option<(u32, u32)>,
 }
@@ -206,16 +218,18 @@ impl Session {
         self.request = Request::new();
         self.cleanup.previous.clear();
         self.repeat.mask_dimensions = None;
+        self.repeat.buffer = None;
     }
 
     fn segment(&mut self, job: &mut VisionJob) -> Result<(), String> {
         let cached = self.repeat.mask_dimensions.take();
-        let mut repeated = None;
+        let repeated;
         let mut from_pixels = false;
+        let mut from_buffer = None;
         let input = match std::mem::replace(&mut job.input, VisionInput::None) {
             VisionInput::PixelBuffer(buffer) => {
                 let (width, height) =
-                    input_dimensions(buffer.0.width() as u32, buffer.0.height() as u32);
+                    input_dimensions(buffer.pixels.width() as u32, buffer.pixels.height() as u32);
                 let (width, height) = (width as usize, height as usize);
                 let transfer = match &mut self.transfer {
                     Some(transfer) => transfer,
@@ -232,9 +246,18 @@ impl Session {
                     Some(input) if input.width() == width && input.height() == height => input,
                     slot => slot.insert(create_input(width, height)?),
                 };
-                transfer
-                    .transfer(&buffer.0, input)
-                    .map_err(|error| format!("copy segmentation frame: {error:?}"))?;
+                repeated = cached.filter(|_| {
+                    self.repeat
+                        .buffer
+                        .as_ref()
+                        .is_some_and(|last| buffer.repeats(last))
+                });
+                if repeated.is_none() {
+                    transfer
+                        .transfer(&buffer.pixels, input)
+                        .map_err(|error| format!("copy segmentation frame: {error:?}"))?;
+                }
+                from_buffer = buffer.immutable.then_some(buffer);
                 input.clone()
             }
             VisionInput::Pixels => {
@@ -264,13 +287,23 @@ impl Session {
             repeated
         } else {
             self.analyse(&input, job)?;
-            (from_pixels && matches!(self.request, Request::Instances(_))).then(|| {
+            ((from_pixels || from_buffer.is_some())
+                && matches!(self.request, Request::Instances(_)))
+            .then(|| {
                 self.repeat.mask.clone_from(&self.cleanup.mask);
-                std::mem::swap(&mut self.repeat.pixels, &mut job.bgra);
-                self.repeat.dimensions = job.dimensions;
+                if from_pixels {
+                    std::mem::swap(&mut self.repeat.pixels, &mut job.bgra);
+                    self.repeat.dimensions = job.dimensions;
+                } else {
+                    self.repeat.dimensions = (0, 0);
+                }
+                self.repeat.buffer = from_buffer.take();
                 job.mask_dimensions
             })
         };
+        if reusable.is_none() {
+            self.repeat.buffer = None;
+        }
         self.cleanup.motion_frame(&input, job.mask_dimensions)?;
         self.cleanup.finish(job.mask_dimensions, &mut job.mask);
         self.repeat.mask_dimensions = reusable;
@@ -637,7 +670,7 @@ impl VisionSegmenter {
 
     pub fn submit_pixel_buffer(&mut self, buffer: SharedPixelBuffer) -> anyhow::Result<()> {
         let mut job = self.take_idle()?;
-        job.dimensions = (buffer.0.width() as u32, buffer.0.height() as u32);
+        job.dimensions = (buffer.pixels.width() as u32, buffer.pixels.height() as u32);
         job.input = VisionInput::PixelBuffer(buffer);
         self.send(job)
     }
@@ -723,6 +756,23 @@ pub fn input_dimensions(width: u32, height: u32) -> (u32, u32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_immutable_frames_can_repeat_by_address() {
+        let pixels = create_input(16, 16).unwrap();
+        let live = SharedPixelBuffer {
+            pixels: pixels.clone(),
+            immutable: false,
+        };
+        let decoded = SharedPixelBuffer {
+            pixels,
+            immutable: true,
+        };
+        assert!(!live.repeats(&live));
+        assert!(!live.repeats(&decoded));
+        assert!(!decoded.repeats(&live));
+        assert!(decoded.repeats(&decoded));
+    }
 
     #[test]
     fn input_is_bounded_and_keeps_aspect() {

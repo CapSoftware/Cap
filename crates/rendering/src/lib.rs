@@ -10543,6 +10543,7 @@ impl RendererLayers {
 
     fn run_shared_camera_blur_with_encoder(
         &mut self,
+        #[cfg(target_os = "macos")] frame: Option<&DecodedFrame>,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         encoder: &mut wgpu::CommandEncoder,
@@ -10562,6 +10563,13 @@ impl RendererLayers {
             return;
         };
 
+        #[cfg(target_os = "macos")]
+        let segmentation_source = if self.camera.source_texture_for_blur().is_some() {
+            self.camera.segmentation_source_for_blur(frame)
+        } else {
+            self.camera_only.segmentation_source_for_blur(frame)
+        };
+
         let source_texture = self
             .camera
             .source_texture_for_blur()
@@ -10578,6 +10586,10 @@ impl RendererLayers {
             .or_else(|| self.camera_only.source_time_for_blur())
         {
             processor.set_frame_time(time);
+        }
+        #[cfg(target_os = "macos")]
+        if let Some(buffer) = segmentation_source {
+            processor.set_immutable_segmentation_source(buffer);
         }
         // YUV conversion in the caller's encoder must complete before segmentation reads this frame.
         let pending = std::mem::replace(
@@ -10840,6 +10852,8 @@ impl RendererLayers {
         let start = Instant::now();
         if let Some(mode) = uniforms.camera_background_effect_mode() {
             self.run_shared_camera_blur_with_encoder(
+                #[cfg(target_os = "macos")]
+                segment_frames.camera_frame.as_ref(),
                 &constants.device,
                 &constants.queue,
                 encoder,
