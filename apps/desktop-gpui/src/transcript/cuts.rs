@@ -314,13 +314,13 @@ pub enum RestoreBlocker {
 
 const TOUCH_EPSILON: f64 = 1e-6;
 
-pub fn restore_hole(
-    timeline: &mut TimelineConfiguration,
+fn restore_hole(
+    mut next: TimelineConfiguration,
     recording_durations: &[f64],
     removed_takes: &[cap_project::TimelineSegment],
     hole: Range<f64>,
     must_cover: f64,
-) -> Result<(), RestoreBlocker> {
+) -> Result<TimelineConfiguration, RestoreBlocker> {
     let offsets = recording_offsets(recording_durations);
     let clip_bounds = |clip: u32| {
         let start = offsets.get(clip as usize).copied().unwrap_or(0.0);
@@ -330,7 +330,6 @@ pub fn restore_hole(
             .unwrap_or(f64::INFINITY);
         (start, start + duration)
     };
-    let mut next = timeline.clone();
     let mappings = build_mappings(&next, recording_durations);
     let left = mappings
         .iter()
@@ -390,6 +389,13 @@ pub fn restore_hole(
     let last_missing = right.map_or(recording_durations.len() as u32, |right| {
         right.recording_clip
     });
+    let neighbor = if first_missing < last_missing {
+        left.or(right)
+            .and_then(|mapping| next.segments.get(mapping.segment))
+            .cloned()
+    } else {
+        None
+    };
     let mut index = match (left, right) {
         (Some(left), _) => left.segment + 1,
         (None, Some(right)) => right.segment,
@@ -413,16 +419,14 @@ pub fn restore_hole(
         let removed = removed_takes
             .iter()
             .find(|segment| segment.recording_clip == clip);
-        let template = removed
-            .or_else(|| {
-                left.or(right)
-                    .and_then(|mapping| timeline.segments.get(mapping.segment))
-            })
-            .cloned()
-            .unwrap_or(cap_project::TimelineSegment {
-                timescale: 1.0,
-                ..Default::default()
-            });
+        let template =
+            removed
+                .or(neighbor.as_ref())
+                .cloned()
+                .unwrap_or(cap_project::TimelineSegment {
+                    timescale: 1.0,
+                    ..Default::default()
+                });
         next.segments.insert(
             index,
             cap_project::TimelineSegment {
@@ -472,8 +476,7 @@ pub fn restore_hole(
             );
         }
     }
-    *timeline = next;
-    Ok(())
+    Ok(next)
 }
 
 /// Brings back every cut word in `words`, one cut stretch at a time, and
@@ -507,7 +510,7 @@ pub fn restore_words(
             word.start
         };
         let hole = edl.hole_around(point).ok_or(RestoreBlocker::NotAdjacent)?;
-        restore_hole(&mut next, recording_durations, removed_takes, hole, point)?;
+        next = restore_hole(next, recording_durations, removed_takes, hole, point)?;
         restored += 1;
     }
     *timeline = next;
@@ -674,10 +677,15 @@ fn follow_planned_cuts(
         else {
             continue;
         };
-        let mut next = timeline.clone();
-        if restore_hole(&mut next, recording_durations, removed_takes, hole, inside).is_err() {
+        let Ok(mut next) = restore_hole(
+            timeline.clone(),
+            recording_durations,
+            removed_takes,
+            hole,
+            inside,
+        ) else {
             continue;
-        }
+        };
         if !rejoin_split_audio(&timeline.audio_segments, &mut next.audio_segments) {
             continue;
         }
@@ -694,3 +702,7 @@ fn follow_planned_cuts(
     }
     moved
 }
+
+#[cfg(test)]
+#[path = "restore_tests.rs"]
+mod restore_tests;
