@@ -2,16 +2,14 @@ import {
 	BucketAlreadyExists,
 	BucketAlreadyOwnedByYou,
 	CreateBucketCommand,
-	DeleteBucketPolicyCommand,
 	GetBucketPolicyCommand,
-	PutBucketPolicyCommand,
 	type S3Client,
 } from "@aws-sdk/client-s3";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
-	cleanupLegacyBucketPolicy,
 	createS3Bucket,
 	isLegacyCapPublicPolicyStatement,
+	warnIfLegacyBucketPolicy,
 } from "../../instrumentation.node";
 
 vi.mock("@cap/env", () => ({
@@ -182,15 +180,17 @@ describe("isLegacyCapPublicPolicyStatement", () => {
 	});
 });
 
-describe("cleanupLegacyBucketPolicy", () => {
+describe("warnIfLegacyBucketPolicy", () => {
 	const mockSend = vi.fn();
 	const client = { send: mockSend } as unknown as S3Client;
 
 	beforeEach(() => {
 		mockSend.mockReset();
+		vi.restoreAllMocks();
 	});
 
-	it("deletes the policy when the legacy statement is the only statement", async () => {
+	it("leaves legacy policy untouched and prints the mc command note with link impact", async () => {
+		const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
 		mockSend.mockImplementation(async (command) => {
 			if (command instanceof GetBucketPolicyCommand) {
 				return {
@@ -207,64 +207,53 @@ describe("cleanupLegacyBucketPolicy", () => {
 					}),
 				};
 			}
-			if (command instanceof DeleteBucketPolicyCommand) {
-				return {};
+			throw new Error(`Unexpected command: ${command.constructor.name}`);
+		});
+
+		await warnIfLegacyBucketPolicy(client, "cap");
+
+		expect(mockSend).toHaveBeenCalledTimes(1);
+		expect(mockSend.mock.calls[0]?.[0]).toBeInstanceOf(GetBucketPolicyCommand);
+		expect(warnSpy).toHaveBeenCalledTimes(1);
+		const message = String(warnSpy.mock.calls[0]?.[0]);
+		expect(message).toContain("mc anonymous set none <alias>/cap");
+		expect(message).toContain("share links and playback keep working");
+		expect(message).toContain("direct links to files in the bucket stop working");
+	});
+
+	it("warns for MinIO single-element AWS wildcard array without modifying policy", async () => {
+		const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+		mockSend.mockImplementation(async (command) => {
+			if (command instanceof GetBucketPolicyCommand) {
+				return {
+					Policy: JSON.stringify({
+						Version: "2012-10-17",
+						Statement: [
+							{
+								Effect: "Allow",
+								Principal: { AWS: ["*"] },
+								Action: ["s3:GetObject"],
+								Resource: ["arn:aws:s3:::cap/*"],
+							},
+						],
+					}),
+				};
 			}
 			throw new Error(`Unexpected command: ${command.constructor.name}`);
 		});
 
-		await cleanupLegacyBucketPolicy(client, "cap");
+		await warnIfLegacyBucketPolicy(client, "cap");
 
-		expect(mockSend).toHaveBeenCalledTimes(2);
+		expect(mockSend).toHaveBeenCalledTimes(1);
 		expect(mockSend.mock.calls[0]?.[0]).toBeInstanceOf(GetBucketPolicyCommand);
-		expect(mockSend.mock.calls[1]?.[0]).toBeInstanceOf(
-			DeleteBucketPolicyCommand,
+		expect(warnSpy).toHaveBeenCalledTimes(1);
+		expect(String(warnSpy.mock.calls[0]?.[0])).toContain(
+			"mc anonymous set none <alias>/cap",
 		);
 	});
 
-	it("removes only the legacy statement and preserves custom statements", async () => {
-		const customStatement = {
-			Sid: "CustomBackupSync",
-			Effect: "Allow",
-			Principal: { AWS: "arn:aws:iam::123456789012:role/BackupRole" },
-			Action: ["s3:GetObject", "s3:ListBucket"],
-			Resource: ["arn:aws:s3:::cap", "arn:aws:s3:::cap/*"],
-		};
-
-		mockSend.mockImplementation(async (command) => {
-			if (command instanceof GetBucketPolicyCommand) {
-				return {
-					Policy: JSON.stringify({
-						Version: "2012-10-17",
-						Statement: [
-							{
-								Effect: "Allow",
-								Principal: "*",
-								Action: ["s3:GetObject"],
-								Resource: ["arn:aws:s3:::cap/*"],
-							},
-							customStatement,
-						],
-					}),
-				};
-			}
-			if (command instanceof PutBucketPolicyCommand) {
-				return {};
-			}
-			throw new Error(`Unexpected command: ${command.constructor.name}`);
-		});
-
-		await cleanupLegacyBucketPolicy(client, "cap");
-
-		expect(mockSend).toHaveBeenCalledTimes(2);
-		expect(mockSend.mock.calls[0]?.[0]).toBeInstanceOf(GetBucketPolicyCommand);
-		const putCommand = mockSend.mock.calls[1]?.[0] as PutBucketPolicyCommand;
-		expect(putCommand).toBeInstanceOf(PutBucketPolicyCommand);
-		const parsed = JSON.parse(putCommand.input.Policy as string);
-		expect(parsed.Statement).toEqual([customStatement]);
-	});
-
-	it("does not modify policy when no legacy public statement is present", async () => {
+	it("does not warn when no legacy public statement is present", async () => {
+		const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
 		const customStatement = {
 			Effect: "Allow",
 			Principal: { AWS: "arn:aws:iam::123456789012:role/BackupRole" },
@@ -284,13 +273,15 @@ describe("cleanupLegacyBucketPolicy", () => {
 			throw new Error(`Unexpected command: ${command.constructor.name}`);
 		});
 
-		await cleanupLegacyBucketPolicy(client, "cap");
+		await warnIfLegacyBucketPolicy(client, "cap");
 
 		expect(mockSend).toHaveBeenCalledTimes(1);
 		expect(mockSend.mock.calls[0]?.[0]).toBeInstanceOf(GetBucketPolicyCommand);
+		expect(warnSpy).not.toHaveBeenCalled();
 	});
 
 	it("ignores NoSuchBucketPolicy gracefully", async () => {
+		const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
 		mockSend.mockImplementation(async (command) => {
 			if (command instanceof GetBucketPolicyCommand) {
 				const error = new Error("The bucket policy does not exist");
@@ -301,9 +292,10 @@ describe("cleanupLegacyBucketPolicy", () => {
 		});
 
 		await expect(
-			cleanupLegacyBucketPolicy(client, "cap"),
+			warnIfLegacyBucketPolicy(client, "cap"),
 		).resolves.toBeUndefined();
 		expect(mockSend).toHaveBeenCalledTimes(1);
+		expect(warnSpy).not.toHaveBeenCalled();
 	});
 });
 
@@ -313,26 +305,21 @@ describe("createS3Bucket", () => {
 
 	beforeEach(() => {
 		mockSend.mockReset();
+		vi.restoreAllMocks();
 	});
 
-	it("creates bucket and checks for policy cleanup without applying public read policy", async () => {
+	it("creates a new bucket without applying or inspecting a public read policy", async () => {
 		mockSend.mockImplementation(async (command) => {
 			if (command instanceof CreateBucketCommand) {
 				return {};
-			}
-			if (command instanceof GetBucketPolicyCommand) {
-				const error = new Error("The bucket policy does not exist");
-				error.name = "NoSuchBucketPolicy";
-				throw error;
 			}
 			throw new Error(`Unexpected command: ${command.constructor.name}`);
 		});
 
 		await createS3Bucket(client);
 
-		expect(mockSend).toHaveBeenCalledTimes(2);
+		expect(mockSend).toHaveBeenCalledTimes(1);
 		expect(mockSend.mock.calls[0]?.[0]).toBeInstanceOf(CreateBucketCommand);
-		expect(mockSend.mock.calls[1]?.[0]).toBeInstanceOf(GetBucketPolicyCommand);
 	});
 
 	it("handles existing bucket when CreateBucket throws BucketAlreadyOwnedByYou", async () => {

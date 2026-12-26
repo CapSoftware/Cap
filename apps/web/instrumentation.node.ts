@@ -6,9 +6,7 @@ import {
 	BucketAlreadyExists,
 	BucketAlreadyOwnedByYou,
 	CreateBucketCommand,
-	DeleteBucketPolicyCommand,
 	GetBucketPolicyCommand,
-	PutBucketPolicyCommand,
 	S3Client,
 } from "@aws-sdk/client-s3";
 import { migrateDb } from "@cap/database/migrate";
@@ -104,7 +102,7 @@ export function isLegacyCapPublicPolicyStatement(
 	return resources.length === 1 && resources[0] === expectedArn;
 }
 
-export async function cleanupLegacyBucketPolicy(
+export async function warnIfLegacyBucketPolicy(
 	s3Client: S3Client,
 	bucket: string,
 ) {
@@ -129,25 +127,9 @@ export async function cleanupLegacyBucketPolicy(
 		);
 		if (!legacyFound) return;
 
-		const remainingStatements = rawStatements.filter(
-			(stmt) => !isLegacyCapPublicPolicyStatement(stmt, bucket),
+		console.warn(
+			`⚠️ Existing S3 bucket "${bucket}" has a legacy public-read bucket policy. Leaving it unchanged at startup. To remove public read access, run: mc anonymous set none <alias>/${bucket} — share links and playback keep working after it, and direct links to files in the bucket stop working.`,
 		);
-
-		if (remainingStatements.length === 0) {
-			await s3Client.send(new DeleteBucketPolicyCommand({ Bucket: bucket }));
-			console.log("Removed legacy public S3 bucket policy");
-		} else {
-			await s3Client.send(
-				new PutBucketPolicyCommand({
-					Bucket: bucket,
-					Policy: JSON.stringify({
-						...parsed,
-						Statement: remainingStatements,
-					}),
-				}),
-			);
-			console.log("Removed legacy public read statement from S3 bucket policy");
-		}
 	} catch (error: unknown) {
 		const name =
 			typeof error === "object" && error !== null && "name" in error
@@ -182,6 +164,7 @@ export async function createS3Bucket(client?: S3Client) {
 	try {
 		await s3Client.send(new CreateBucketCommand({ Bucket: bucket }));
 		console.log("Created S3 bucket");
+		return;
 	} catch (error: unknown) {
 		const isExistingBucketError =
 			error instanceof BucketAlreadyOwnedByYou ||
@@ -200,7 +183,7 @@ export async function createS3Bucket(client?: S3Client) {
 		}
 	}
 
-	await cleanupLegacyBucketPolicy(s3Client, bucket);
+	await warnIfLegacyBucketPolicy(s3Client, bucket);
 }
 
 async function runMigrations() {
