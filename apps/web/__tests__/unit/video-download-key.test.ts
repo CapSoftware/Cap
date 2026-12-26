@@ -241,6 +241,31 @@ describe("current video download", () => {
 		expect(mocks.sign).not.toHaveBeenCalled();
 	});
 
+	it("does not sign a download when a listed screenshot is not yet stored", async () => {
+		const imageKey = "owner/video/screenshot/screen-capture.png";
+		const headObject = vi.fn(() => Effect.fail(new Error("NotFound")));
+		mocks.rows = [[screenshot], [{ phase: "uploading" }]];
+		mocks.sign.mockReturnValue(
+			Effect.succeed("https://media.example.com/image.png"),
+		);
+		mocks.access.mockReturnValue(
+			Effect.succeed([
+				{
+					listObjects: () => Effect.succeed({ Contents: [{ Key: imageKey }] }),
+					headObject,
+					getSignedDownloadUrl: mocks.sign,
+				},
+			]),
+		);
+
+		expect(await getVideoDownloadInfo(Video.VideoId.make("video"))).toEqual({
+			success: false,
+			error: "Video file is not available for download yet.",
+		});
+		expect(headObject).toHaveBeenCalledExactlyOnceWith(imageKey);
+		expect(mocks.sign).not.toHaveBeenCalled();
+	});
+
 	it("checks screenshot passwords before accessing storage", async () => {
 		mocks.userId = "member";
 		mocks.rows = [[{ ...screenshot, password: "video-hash" }], []];

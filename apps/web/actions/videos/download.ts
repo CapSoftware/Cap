@@ -191,6 +191,8 @@ export async function getVideoDownloadInfo(
 				Option.fromNullable(video.password),
 			);
 			const [bucket] = yield* Storage.getAccessForVideo(decodedVideo);
+			let targetKey = downloadKey;
+			let targetFilename = filename;
 			if (variant === "current" && video.isScreenshot) {
 				const objects = yield* bucket.listObjects({
 					prefix: `${video.ownerId}/${videoId}/`,
@@ -200,23 +202,20 @@ export async function getVideoDownloadInfo(
 				const extension = screenshotKey.slice(
 					screenshotKey.lastIndexOf(".") + 1,
 				);
-				const screenshotFilename = `${video.name}.${extension}`;
-				return {
-					downloadUrl: yield* bucket.getSignedDownloadUrl(
-						screenshotKey,
-						screenshotFilename,
-					),
-					filename: screenshotFilename,
-				};
+				targetKey = screenshotKey;
+				targetFilename = `${video.name}.${extension}`;
 			}
-			const exists = yield* bucket.headObject(downloadKey).pipe(
+			const exists = yield* bucket.headObject(targetKey).pipe(
 				Effect.as(true),
 				Effect.catchAll(() => Effect.succeed(false)),
 			);
 			if (!exists) return null;
 			return {
-				downloadUrl: yield* bucket.getSignedDownloadUrl(downloadKey, filename),
-				filename,
+				downloadUrl: yield* bucket.getSignedDownloadUrl(
+					targetKey,
+					targetFilename,
+				),
+				filename: targetFilename,
 			};
 		}).pipe(
 			(effect) =>
