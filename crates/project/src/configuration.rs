@@ -15,6 +15,8 @@ use specta::Type;
 use crate::{AudioVisualsConfiguration, DisplayNotch};
 
 #[cfg(test)]
+mod background_path_tests;
+#[cfg(test)]
 mod clip_transition_tests;
 mod markers;
 #[cfg(test)]
@@ -111,6 +113,73 @@ impl Default for BackgroundSource {
         BackgroundSource::Color {
             value: [255, 255, 255],
             alpha: 255,
+        }
+    }
+}
+
+fn bundled_background(project: &Path, saved: &Path) -> Option<String> {
+    let assets = saved.parent()?;
+    let bundle = assets.parent()?;
+    let in_bundle = bundle.as_os_str().is_empty()
+        || bundle == Path::new(".")
+        || bundle
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("cap"));
+    if assets.file_name()? != "assets" || !in_bundle {
+        return None;
+    }
+    std::path::absolute(project.join("assets").join(saved.file_name()?))
+        .ok()?
+        .into_os_string()
+        .into_string()
+        .ok()
+}
+
+fn is_timestamped_desktop_snapshot(path: &Path) -> bool {
+    path.file_stem()
+        .and_then(|stem| stem.to_str())
+        .and_then(|stem| stem.strip_prefix("current-desktop-background-"))
+        .is_some_and(|timestamp| timestamp.parse::<u128>().is_ok())
+}
+
+fn prefer_bundled_background(saved: &Path) -> bool {
+    use std::io::ErrorKind;
+    use std::path::{Component, Prefix};
+
+    if !saved.is_absolute() {
+        return true;
+    }
+    if let Some(Component::Prefix(prefix)) = saved.components().next()
+        && matches!(prefix.kind(), Prefix::UNC(..) | Prefix::VerbatimUNC(..))
+    {
+        // Probing an offline share can block loading, and unrelated recordings
+        // share the same legacy wallpaper filename.
+        return is_timestamped_desktop_snapshot(saved);
+    }
+    match saved.metadata() {
+        Ok(metadata) => !metadata.is_file(),
+        Err(error) => matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory),
+    }
+}
+
+impl BackgroundSource {
+    fn resolve_project_asset(&mut self, project_path: &Path) {
+        let (Self::Wallpaper { path: Some(path) } | Self::Image { path: Some(path) }) = self else {
+            return;
+        };
+        let saved = Path::new(path);
+        let candidate = bundled_background(project_path, saved).or_else(|| {
+            if cfg!(windows) || saved.is_absolute() || !path.contains('\\') {
+                return None;
+            }
+            bundled_background(project_path, Path::new(&path.replace('\\', "/")))
+        });
+        let Some(local) = candidate else {
+            return;
+        };
+        let candidate = Path::new(&local);
+        if saved != candidate && candidate.is_file() && prefer_bundled_background(saved) {
+            *path = local;
         }
     }
 }
@@ -4378,6 +4447,14 @@ impl ProjectConfiguration {
             .and_then(|value| serde_json::from_value::<AspectRatio>(value).ok())
         {
             config.aspect_ratio = Some(exact);
+        }
+        config.background.source.resolve_project_asset(project_path);
+        if let Some(timeline) = config.timeline.as_mut() {
+            for segment in &mut timeline.style_segments {
+                if let Some(background) = segment.overrides.background.as_mut() {
+                    background.source.resolve_project_asset(project_path);
+                }
+            }
         }
         let cursor_motion_blur = config.cursor.motion_blur.clamp(0.0, 1.0);
         let screen_motion_blur = config.screen_motion_blur.clamp(0.0, 1.0);
