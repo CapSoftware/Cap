@@ -1450,6 +1450,7 @@ impl Playback {
             tokio_util::task::AbortOnDropHandle::new(tokio::spawn(resolve_playback_audio(
                 self.segment_medias.clone(),
                 sounds_project.clone(),
+                audio_wait_start,
             )))
         });
         let mut pending_audio = None;
@@ -1471,12 +1472,12 @@ impl Playback {
         if let Some(resolved) = &resolved_audio {
             if let Some(telemetry) = &self.telemetry {
                 telemetry.emit(PlaybackTelemetryEvent::AudioSegmentsResolved {
-                    elapsed: audio_wait_start.elapsed(),
+                    elapsed: resolved.elapsed,
                 });
             }
             diagnostic.field(Field::number(
                 "audio_decode_wait_ms",
-                audio_wait_start.elapsed().as_millis() as u64,
+                resolved.elapsed.as_millis() as u64,
             ));
             let has_extra_audio =
                 audio_enabled && (!self.music.is_empty() || resolved.input_sounds.is_some());
@@ -1605,6 +1606,9 @@ impl Playback {
                         if first_frame_time.is_none()
                             && warmup_start.elapsed() > warmup_no_frames_timeout
                         {
+                            if pending_audio.is_some() {
+                                break;
+                            }
                             warn!(
                                 "Playback warmup timed out waiting for first frame after {:?}",
                                 warmup_start.elapsed()
@@ -1673,7 +1677,9 @@ impl Playback {
                 }
                 diagnostic.stage("waiting_for_audio_decode");
                 let wait_started = Instant::now();
-                if let Some(telemetry) = &self.telemetry {
+                if !task.is_finished()
+                    && let Some(telemetry) = &self.telemetry
+                {
                     telemetry.emit(PlaybackTelemetryEvent::WaitingForRecordedAudio {
                         elapsed: audio_wait_start.elapsed(),
                     });
@@ -1699,16 +1705,16 @@ impl Playback {
                         pending_audio = None;
                         if let Some(telemetry) = &self.telemetry {
                             telemetry.emit(PlaybackTelemetryEvent::AudioSegmentsResolved {
-                                elapsed: audio_wait_start.elapsed(),
+                                elapsed: resolved.elapsed,
                             });
                         }
                         diagnostic.field(Field::number(
                             "audio_decode_wait_ms",
-                            audio_wait_start.elapsed().as_millis() as u64,
+                            resolved.elapsed.as_millis() as u64,
                         ));
-                        if waits_before_warmup {
+                        if waits_before_warmup || first_frame_time.is_none() {
+                            warmup_start = warmup_start.max(audio_wait_start + resolved.elapsed);
                             ready_audio = Some(resolved);
-                            warmup_start = Instant::now();
                             first_frame_time = None;
                             diagnostic.stage("preparing_playback");
                             continue;
@@ -1721,6 +1727,7 @@ impl Playback {
             let ResolvedPlaybackAudio {
                 segments: audio_segments,
                 input_sounds,
+                ..
             } = resolved_audio;
             let has_extra_audio =
                 audio_enabled && (!self.music.is_empty() || input_sounds.is_some());
@@ -2890,6 +2897,7 @@ fn wait_for_recorded_audio(
 
 #[derive(Default)]
 struct ResolvedPlaybackAudio {
+    elapsed: Duration,
     segments: Vec<crate::audio::AudioSegment>,
     input_sounds: Option<Arc<InputSounds>>,
 }
@@ -2897,6 +2905,7 @@ struct ResolvedPlaybackAudio {
 async fn resolve_playback_audio(
     segment_medias: Arc<Vec<SegmentMedia>>,
     project: Arc<ProjectConfiguration>,
+    started: Instant,
 ) -> ResolvedPlaybackAudio {
     let sound_medias = Arc::clone(&segment_medias);
     let (segments, input_sounds) = tokio::join!(
@@ -2904,6 +2913,7 @@ async fn resolve_playback_audio(
         tokio::task::spawn_blocking(move || InputSounds::for_segments(&project, &sound_medias)),
     );
     ResolvedPlaybackAudio {
+        elapsed: started.elapsed(),
         segments,
         input_sounds: input_sounds.ok().flatten(),
     }

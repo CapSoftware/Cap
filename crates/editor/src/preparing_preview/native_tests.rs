@@ -2440,6 +2440,27 @@ async fn play_during_audio_decode_starts_with_audio_once_the_decode_finishes() {
     playback.editor.dispose().await;
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn slow_audio_allows_seeking_back_from_an_unavailable_frame_after_warmup() {
+    let mut playback = play_with_pending_mic().await;
+    waiting_for_recorded_audio(&mut playback.telemetry).await;
+    assert!(playback.handle.seek(60 * 30));
+    waiting_for_recorded_audio(&mut playback.telemetry).await;
+    assert!(playback.handle.seek(20));
+    waiting_for_recorded_audio(&mut playback.telemetry).await;
+    finish_mic(playback.producer);
+    let (resolved, frame) = tokio::time::timeout(
+        Duration::from_secs(10),
+        first_submitted_frame(&mut playback.telemetry),
+    )
+    .await
+    .expect("the buffered seek must start after audio resolves");
+    assert!(resolved);
+    assert!(frame >= 20);
+    playback.handle.stop();
+    playback.editor.dispose().await;
+}
+
 /// A seek made while the play waits for its recorded audio is where playback
 /// starts once the audio is ready, not the frame pressed from.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
