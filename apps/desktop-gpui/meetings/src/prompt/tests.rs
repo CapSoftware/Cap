@@ -1676,3 +1676,34 @@ fn reminders_after_system_sleep_follow_the_lateness_rule_once() {
         assert!(log.iter().any(|a| a == "dismiss #2 EventOver"), "{log:?}");
     }
 }
+
+#[test]
+#[ignore]
+fn bench_calendar_refresh() {
+    for count in [400, 4_000] {
+        let events: Vec<_> = (0..count)
+            .map(|i| {
+                ev(
+                    &format!("shared-work-calendar-{i:08}"),
+                    "Planning",
+                    (i + 1) * 300_000,
+                    60_000,
+                    true,
+                )
+            })
+            .collect();
+        let mut sim = Sim::new();
+        let mut times = Vec::new();
+        for _ in 0..11 {
+            let batch = events.clone();
+            let now = sim.clock();
+            let start = std::time::Instant::now();
+            let actions = sim.planner.set_events(now, batch);
+            times.push(start.elapsed());
+            assert!(actions.is_empty());
+            assert_eq!(sim.planner.events, events);
+        }
+        times.sort_unstable();
+        eprintln!("{count} events, median refresh {:?}", times[5]);
+    }
+}
