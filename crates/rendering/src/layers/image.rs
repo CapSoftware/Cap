@@ -189,16 +189,272 @@ fn texture_dimensions(width: u32, height: u32, max_dimension: u32) -> (u32, u32)
     )
 }
 
-fn premultiplied_mips(mut rgba: RgbaImage, max_dimension: u32) -> Vec<RgbaImage> {
-    for pixel in rgba.pixels_mut() {
-        let alpha = u16::from(pixel[3]);
-        for channel in &mut pixel.0[..3] {
-            *channel = ((u16::from(*channel) * alpha + 127) / 255) as u8;
+#[inline]
+fn mul_div255_round(channel: u8, alpha: u32) -> u8 {
+    let x = u32::from(channel) * alpha + 127;
+    ((x + 1 + (x >> 8)) >> 8) as u8
+}
+
+fn premultiply_rgba_in_place(bytes: &mut [u8]) {
+    const ALPHA_MASK: u128 =
+        u128::from_ne_bytes([0, 0, 0, 0xff, 0, 0, 0, 0xff, 0, 0, 0, 0xff, 0, 0, 0, 0xff]);
+    let (blocks, tail) = bytes.as_chunks_mut::<16>();
+    for block in blocks {
+        let masked = u128::from_ne_bytes(*block) & ALPHA_MASK;
+        if masked == ALPHA_MASK {
+            continue;
+        }
+        if masked == 0 {
+            block.fill(0);
+            continue;
+        }
+        for pixel in block.chunks_exact_mut(4) {
+            let alpha = u32::from(pixel[3]);
+            pixel[0] = mul_div255_round(pixel[0], alpha);
+            pixel[1] = mul_div255_round(pixel[1], alpha);
+            pixel[2] = mul_div255_round(pixel[2], alpha);
         }
     }
+    for pixel in tail.chunks_exact_mut(4) {
+        let alpha = u32::from(pixel[3]);
+        pixel[0] = mul_div255_round(pixel[0], alpha);
+        pixel[1] = mul_div255_round(pixel[1], alpha);
+        pixel[2] = mul_div255_round(pixel[2], alpha);
+    }
+}
+
+struct TriangleAxis {
+    starts: Vec<u32>,
+    offsets: Vec<usize>,
+    counts: Vec<u32>,
+    weights: Vec<f32>,
+}
+
+impl TriangleAxis {
+    fn build(src_len: u32, dst_len: u32) -> Self {
+        let ratio = src_len as f32 / dst_len as f32;
+        let sratio = ratio.max(1.0);
+        let mut starts = Vec::with_capacity(dst_len as usize);
+        let mut offsets = Vec::with_capacity(dst_len as usize);
+        let mut counts = Vec::with_capacity(dst_len as usize);
+        let mut weights = Vec::new();
+        for out in 0..dst_len {
+            let input = (out as f32 + 0.5) * ratio;
+            let left = (input - sratio).floor() as i64;
+            let left = left.clamp(0, i64::from(src_len) - 1) as u32;
+            let right = (input + sratio).ceil() as i64;
+            let right = right.clamp(i64::from(left) + 1, i64::from(src_len)) as u32;
+            let center = input - 0.5;
+            let offset = weights.len();
+            let mut sum = 0.0f32;
+            for i in left..right {
+                let x = ((i as f32 - center) / sratio).abs();
+                let w = if x < 1.0 { 1.0 - x } else { 0.0 };
+                weights.push(w);
+                sum += w;
+            }
+            for w in &mut weights[offset..] {
+                *w /= sum;
+            }
+            starts.push(left);
+            offsets.push(offset);
+            counts.push(right - left);
+        }
+        Self {
+            starts,
+            offsets,
+            counts,
+            weights,
+        }
+    }
+}
+
+#[inline]
+fn quantize_channel(value: f32) -> u8 {
+    value.clamp(0.0, 255.0).round() as u8
+}
+
+#[inline]
+fn sample_horizontal_pixel(src_pixels: &[[f32; 4]], start: usize, weights: &[f32]) -> [u8; 4] {
+    let mut acc = [0.0f32; 4];
+    for (pixel, &weight) in src_pixels[start..start + weights.len()].iter().zip(weights) {
+        acc[0] += pixel[0] * weight;
+        acc[1] += pixel[1] * weight;
+        acc[2] += pixel[2] * weight;
+        acc[3] += pixel[3] * weight;
+    }
+    [
+        quantize_channel(acc[0]),
+        quantize_channel(acc[1]),
+        quantize_channel(acc[2]),
+        quantize_channel(acc[3]),
+    ]
+}
+
+fn sample_horizontal_row_f32(src_row: &[f32], dst_row: &mut [u8], axis: &TriangleAxis) {
+    let (src_pixels, _) = src_row.as_chunks::<4>();
+    let (dst_pixels, _) = dst_row.as_chunks_mut::<4>();
+    for (out_x, dst) in dst_pixels.iter_mut().enumerate() {
+        let start = axis.starts[out_x] as usize;
+        let offset = axis.offsets[out_x];
+        let count = axis.counts[out_x] as usize;
+        *dst = sample_horizontal_pixel(src_pixels, start, &axis.weights[offset..offset + count]);
+    }
+}
+
+fn sample_horizontal_pixel_from_u16_8x(
+    src_pixels: &[[u16; 4]],
+    start: usize,
+    weights: &[f32],
+) -> [u8; 4] {
+    let mut acc = [0.0f32; 4];
+    for (pixel, &weight) in src_pixels[start..start + weights.len()].iter().zip(weights) {
+        acc[0] += (f32::from(pixel[0]) * 0.125) * weight;
+        acc[1] += (f32::from(pixel[1]) * 0.125) * weight;
+        acc[2] += (f32::from(pixel[2]) * 0.125) * weight;
+        acc[3] += (f32::from(pixel[3]) * 0.125) * weight;
+    }
+    [
+        quantize_channel(acc[0]),
+        quantize_channel(acc[1]),
+        quantize_channel(acc[2]),
+        quantize_channel(acc[3]),
+    ]
+}
+
+fn accumulate_row_f32(dst: &mut [f32], src: &[u8], weight: f32, replace: bool) {
+    if replace {
+        for (slot, &pixel) in dst.iter_mut().zip(src) {
+            *slot = f32::from(pixel) * weight;
+        }
+    } else {
+        for (slot, &pixel) in dst.iter_mut().zip(src) {
+            *slot += f32::from(pixel) * weight;
+        }
+    }
+}
+
+/// Mirrors `image::imageops::resize(..., FilterType::Triangle)` row-by-row so
+/// mip generation avoids the full-frame `Rgba32FImage` intermediate buffer,
+/// using exact `[1, 3, 3, 1] / 8` integer weights for interior 2x halving.
+fn resize_triangle_rgba(src: &RgbaImage, new_width: u32, new_height: u32) -> RgbaImage {
+    let (width, height) = src.dimensions();
+    if width == 0 || height == 0 || new_width == 0 || new_height == 0 {
+        return RgbaImage::new(new_width, new_height);
+    }
+    if width == new_width && height == new_height {
+        return src.clone();
+    }
+
+    let vertical_axis = TriangleAxis::build(height, new_height);
+    let horizontal_axis = TriangleAxis::build(width, new_width);
+    let src_bytes = src.as_raw();
+    let src_row_bytes = width as usize * 4;
+    let dst_row_bytes = new_width as usize * 4;
+    let mut out = vec![0u8; dst_row_bytes * new_height as usize];
+    let mut vertical_f32 = vec![0.0f32; src_row_bytes];
+
+    if width == new_width * 2 && height == new_height * 2 && new_width >= 2 && new_height >= 2 {
+        let mut vertical_u16 = vec![0u16; src_row_bytes];
+        let last_out_y = new_height as usize - 1;
+        let last_out_x = new_width as usize - 1;
+        for out_y in 0..new_height as usize {
+            let dst_row = &mut out[out_y * dst_row_bytes..(out_y + 1) * dst_row_bytes];
+            if out_y == 0 || out_y == last_out_y {
+                let start_y = vertical_axis.starts[out_y] as usize;
+                let offset = vertical_axis.offsets[out_y];
+                let count = vertical_axis.counts[out_y] as usize;
+                for (tap, &weight) in vertical_axis.weights[offset..offset + count]
+                    .iter()
+                    .enumerate()
+                {
+                    let row_start = (start_y + tap) * src_row_bytes;
+                    accumulate_row_f32(
+                        &mut vertical_f32,
+                        &src_bytes[row_start..row_start + src_row_bytes],
+                        weight,
+                        tap == 0,
+                    );
+                }
+                sample_horizontal_row_f32(&vertical_f32, dst_row, &horizontal_axis);
+                continue;
+            }
+
+            let y0 = (2 * out_y - 1) * src_row_bytes;
+            let r0 = &src_bytes[y0..y0 + src_row_bytes];
+            let r1 = &src_bytes[y0 + src_row_bytes..y0 + 2 * src_row_bytes];
+            let r2 = &src_bytes[y0 + 2 * src_row_bytes..y0 + 3 * src_row_bytes];
+            let r3 = &src_bytes[y0 + 3 * src_row_bytes..y0 + 4 * src_row_bytes];
+            for (slot, (((&a, &b), &c), &d)) in vertical_u16
+                .iter_mut()
+                .zip(r0.iter().zip(r1).zip(r2).zip(r3))
+            {
+                *slot = u16::from(a) + u16::from(d) + (u16::from(b) + u16::from(c)) * 3;
+            }
+
+            let (src_px, _) = vertical_u16.as_chunks::<4>();
+            let (dst_px, _) = dst_row.as_chunks_mut::<4>();
+            let offset0 = horizontal_axis.offsets[0];
+            let count0 = horizontal_axis.counts[0] as usize;
+            dst_px[0] = sample_horizontal_pixel_from_u16_8x(
+                src_px,
+                horizontal_axis.starts[0] as usize,
+                &horizontal_axis.weights[offset0..offset0 + count0],
+            );
+            for (out_x, dst) in dst_px[1..last_out_x].iter_mut().enumerate() {
+                let x0 = 2 * out_x + 1;
+                let p0 = src_px[x0];
+                let p1 = src_px[x0 + 1];
+                let p2 = src_px[x0 + 2];
+                let p3 = src_px[x0 + 3];
+                *dst = [
+                    ((p0[0] + p3[0] + (p1[0] + p2[0]) * 3 + 32) >> 6) as u8,
+                    ((p0[1] + p3[1] + (p1[1] + p2[1]) * 3 + 32) >> 6) as u8,
+                    ((p0[2] + p3[2] + (p1[2] + p2[2]) * 3 + 32) >> 6) as u8,
+                    ((p0[3] + p3[3] + (p1[3] + p2[3]) * 3 + 32) >> 6) as u8,
+                ];
+            }
+            let offset_last = horizontal_axis.offsets[last_out_x];
+            let count_last = horizontal_axis.counts[last_out_x] as usize;
+            dst_px[last_out_x] = sample_horizontal_pixel_from_u16_8x(
+                src_px,
+                horizontal_axis.starts[last_out_x] as usize,
+                &horizontal_axis.weights[offset_last..offset_last + count_last],
+            );
+        }
+        return RgbaImage::from_raw(new_width, new_height, out)
+            .expect("resized RGBA dimensions match output buffer");
+    }
+
+    for out_y in 0..new_height as usize {
+        let start_y = vertical_axis.starts[out_y] as usize;
+        let offset = vertical_axis.offsets[out_y];
+        let count = vertical_axis.counts[out_y] as usize;
+        for (tap, &weight) in vertical_axis.weights[offset..offset + count]
+            .iter()
+            .enumerate()
+        {
+            let row_start = (start_y + tap) * src_row_bytes;
+            accumulate_row_f32(
+                &mut vertical_f32,
+                &src_bytes[row_start..row_start + src_row_bytes],
+                weight,
+                tap == 0,
+            );
+        }
+        let dst_row = &mut out[out_y * dst_row_bytes..(out_y + 1) * dst_row_bytes];
+        sample_horizontal_row_f32(&vertical_f32, dst_row, &horizontal_axis);
+    }
+
+    RgbaImage::from_raw(new_width, new_height, out)
+        .expect("resized RGBA dimensions match output buffer")
+}
+
+fn premultiplied_mips(mut rgba: RgbaImage, max_dimension: u32) -> Vec<RgbaImage> {
+    premultiply_rgba_in_place(rgba.as_mut());
     let (width, height) = texture_dimensions(rgba.width(), rgba.height(), max_dimension);
     if rgba.dimensions() != (width, height) {
-        rgba = image::imageops::resize(&rgba, width, height, image::imageops::FilterType::Triangle);
+        rgba = resize_triangle_rgba(&rgba, width, height);
     }
     let mut levels = vec![rgba];
     while let Some(previous) = levels.last() {
@@ -206,11 +462,10 @@ fn premultiplied_mips(mut rgba: RgbaImage, max_dimension: u32) -> Vec<RgbaImage>
         if width == 1 && height == 1 {
             break;
         }
-        levels.push(image::imageops::resize(
+        levels.push(resize_triangle_rgba(
             previous,
             (width / 2).max(1),
             (height / 2).max(1),
-            image::imageops::FilterType::Triangle,
         ));
     }
     levels
@@ -720,6 +975,134 @@ mod tests {
         let downscaled = premultiplied_mips(rgba, 1);
         assert_eq!(downscaled[0].dimensions(), (1, 1));
         assert_eq!(downscaled[0].get_pixel(0, 0).0, mip);
+    }
+
+    #[test]
+    fn mul_div255_round_matches_exact_division_for_every_pair() {
+        for alpha in 0u32..=255 {
+            for channel in 0u8..=255 {
+                let expected = ((u32::from(channel) * alpha + 127) / 255) as u8;
+                assert_eq!(mul_div255_round(channel, alpha), expected);
+            }
+        }
+    }
+
+    #[test]
+    fn premultiply_rgba_in_place_matches_scalar_reference_across_blocks_and_tail() {
+        let mut pixels = Vec::new();
+        for alpha in [255u8; 4] {
+            pixels.extend_from_slice(&[13, 127, 254, alpha]);
+        }
+        for alpha in [0u8; 4] {
+            pixels.extend_from_slice(&[255, 199, 7, alpha]);
+        }
+        for (i, alpha) in [0u8, 64, 191, 255, 1, 128, 254].into_iter().enumerate() {
+            pixels.extend_from_slice(&[
+                (i as u8).wrapping_mul(53).wrapping_add(11),
+                (i as u8).wrapping_mul(97).wrapping_add(23),
+                (i as u8).wrapping_mul(149).wrapping_add(251),
+                alpha,
+            ]);
+        }
+        let mut expected = pixels.clone();
+        for pixel in expected.chunks_exact_mut(4) {
+            let alpha = u16::from(pixel[3]);
+            for channel in &mut pixel[..3] {
+                *channel = ((u16::from(*channel) * alpha + 127) / 255) as u8;
+            }
+        }
+        premultiply_rgba_in_place(&mut pixels);
+        assert_eq!(pixels, expected);
+    }
+
+    fn patterned_rgba(width: u32, height: u32) -> RgbaImage {
+        RgbaImage::from_fn(width, height, |x, y| {
+            let seed = x
+                .wrapping_mul(73_856_093)
+                .wrapping_add(y.wrapping_mul(19_349_663));
+            let alpha = match (x + y * 3) % 7 {
+                0 => 0,
+                1 => 255,
+                _ => ((seed >> 24) & 0xff) as u8,
+            };
+            image::Rgba([
+                (seed & 0xff) as u8,
+                ((seed >> 8) & 0xff) as u8,
+                ((seed >> 16) & 0xff) as u8,
+                alpha,
+            ])
+        })
+    }
+
+    #[test]
+    fn resize_triangle_rgba_matches_imageops_bit_for_bit() {
+        let cases = [
+            (2, 1, 1, 1),
+            (1, 2, 1, 1),
+            (4, 4, 2, 2),
+            (6, 6, 3, 3),
+            (8, 6, 4, 3),
+            (64, 36, 32, 18),
+            (33, 17, 16, 8),
+            (33, 17, 16, 4),
+            (19, 11, 9, 5),
+            (135, 75, 67, 37),
+        ];
+        for (src_w, src_h, dst_w, dst_h) in cases {
+            let src = patterned_rgba(src_w, src_h);
+            let actual = resize_triangle_rgba(&src, dst_w, dst_h);
+            let expected =
+                image::imageops::resize(&src, dst_w, dst_h, image::imageops::FilterType::Triangle);
+            assert_eq!(
+                actual.as_raw(),
+                expected.as_raw(),
+                "mismatch for {src_w}x{src_h} -> {dst_w}x{dst_h}"
+            );
+        }
+    }
+
+    #[test]
+    fn premultiplied_mips_matches_reference_pipeline() {
+        for (width, height, max_dimension) in [(66, 35, 8192), (100, 50, 32), (64, 64, 8192)] {
+            let src = patterned_rgba(width, height);
+            let actual = premultiplied_mips(src.clone(), max_dimension);
+
+            let mut ref_img = src;
+            for pixel in ref_img.pixels_mut() {
+                let alpha = u16::from(pixel[3]);
+                for channel in &mut pixel.0[..3] {
+                    *channel = ((u16::from(*channel) * alpha + 127) / 255) as u8;
+                }
+            }
+            let (tw, th) = texture_dimensions(ref_img.width(), ref_img.height(), max_dimension);
+            if ref_img.dimensions() != (tw, th) {
+                ref_img = image::imageops::resize(
+                    &ref_img,
+                    tw,
+                    th,
+                    image::imageops::FilterType::Triangle,
+                );
+            }
+            let mut expected = vec![ref_img];
+            while let Some(previous) = expected.last() {
+                let (w, h) = previous.dimensions();
+                if w == 1 && h == 1 {
+                    break;
+                }
+                expected.push(image::imageops::resize(
+                    previous,
+                    (w / 2).max(1),
+                    (h / 2).max(1),
+                    image::imageops::FilterType::Triangle,
+                ));
+            }
+
+            assert_eq!(actual.len(), expected.len());
+            for (level, (got, want)) in actual.iter().zip(&expected).enumerate() {
+                assert_eq!(got.dimensions(), want.dimensions(), "level {level}");
+                assert_eq!(got.as_raw(), want.as_raw(), "level {level}");
+            }
+        }
     }
 
     #[test]
