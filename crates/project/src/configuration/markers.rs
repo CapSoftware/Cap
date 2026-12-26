@@ -145,12 +145,38 @@ impl TimelineConfiguration {
         }
         let spans = self.clip_spans();
         let holds = self.hold_windows();
+        let ordered = (markers.len() >= 16 && spans.len() >= 32)
+            .then(|| {
+                let mut order: Vec<_> = spans
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, span)| span.end > span.start)
+                    .collect();
+                order.sort_unstable_by(|(_, a), (_, b)| {
+                    a.recording_clip
+                        .cmp(&b.recording_clip)
+                        .then_with(|| a.start.total_cmp(&b.start))
+                });
+                order
+            })
+            .filter(|order| {
+                order.windows(2).all(|pair| {
+                    let (a, b) = (pair[0].1, pair[1].1);
+                    a.recording_clip != b.recording_clip || a.end <= b.start
+                })
+            });
         let mut placed: Vec<PlacedMarker> = markers
             .iter()
             .enumerate()
             .filter_map(|(index, marker)| {
-                output_time_in(&spans, &holds, marker.recording_clip, marker.time)
-                    .map(|time| PlacedMarker { index, time })
+                let time = match &ordered {
+                    Some(order) => {
+                        let span = ordered_span(order, marker.recording_clip, marker.time)?;
+                        span.output_time(&holds, marker.time)
+                    }
+                    None => output_time_in(&spans, &holds, marker.recording_clip, marker.time)?,
+                };
+                Some(PlacedMarker { index, time })
             })
             .collect();
         placed.sort_by(|a, b| a.time.total_cmp(&b.time).then(a.index.cmp(&b.index)));
@@ -179,8 +205,46 @@ fn output_time_in(
                 .filter(playable)
                 .find(|span| (source_time - span.end).abs() <= CLIP_END_TOLERANCE)
         })?;
-    let gapless = span.offset + (source_time.min(span.end) - span.start) / span.timescale;
-    Some(effective_to_output(holds, gapless.max(0.0)))
+    Some(span.output_time(holds, source_time))
+}
+
+impl ClipSpan {
+    fn output_time(&self, holds: &[(f64, f64)], source_time: f64) -> f64 {
+        let gapless = self.offset + (source_time.min(self.end) - self.start) / self.timescale;
+        effective_to_output(holds, gapless.max(0.0))
+    }
+}
+
+fn ordered_span<'a>(
+    order: &[(usize, &'a ClipSpan)],
+    recording: u32,
+    time: f64,
+) -> Option<&'a ClipSpan> {
+    if !time.is_finite() {
+        return None;
+    }
+    let first = order.partition_point(|(_, span)| {
+        span.recording_clip < recording
+            || (span.recording_clip == recording && time - span.end > CLIP_END_TOLERANCE)
+    });
+    // At a split the incoming clip wins over the previous clip's exact
+    // end. Several very short clips can also end within the same tolerance.
+    let mut boundary = None;
+    for &(index, span) in &order[first..] {
+        if span.recording_clip != recording {
+            break;
+        }
+        if span.start <= time && time < span.end {
+            return Some(span);
+        }
+        if (time - span.end).abs() > CLIP_END_TOLERANCE {
+            break;
+        }
+        if boundary.is_none_or(|(earlier, _)| index < earlier) {
+            boundary = Some((index, span));
+        }
+    }
+    boundary.map(|(_, span)| span)
 }
 
 #[cfg(test)]
@@ -219,6 +283,42 @@ mod tests {
 
     fn close(a: f64, b: f64) -> bool {
         (a - b).abs() < 1e-9
+    }
+
+    #[test]
+    fn bulk_placement_matches_individual_lookups_across_reorders_and_repeats() {
+        let mut clips: Vec<_> = (0..100)
+            .rev()
+            .map(|i| {
+                let start = f64::from(i);
+                clip(i % 2, start, start + 1.)
+            })
+            .collect();
+        clips.extend([clip(2, 1., 1.0000003), clip(2, 0., 1.), clip(2, 1., 1.)]);
+        let mut markers: Vec<_> = (0..210).map(|i| marker(i % 2, f64::from(i) / 2.)).collect();
+        markers.extend([
+            marker(2, 1.),
+            marker(2, 1.0000004),
+            marker(1, 2.0000001),
+            marker(0, 5.00001),
+            marker(0, f64::NAN),
+            marker(3, 0.),
+        ]);
+        let mut timeline = timeline(clips);
+        for _ in 0..2 {
+            let mut expected: Vec<_> = markers
+                .iter()
+                .enumerate()
+                .filter_map(|(index, marker)| {
+                    let time =
+                        timeline.output_time_for_source(marker.recording_clip, marker.time)?;
+                    Some(PlacedMarker { index, time })
+                })
+                .collect();
+            expected.sort_by(|a, b| a.time.total_cmp(&b.time));
+            assert_eq!(timeline.place_markers(&markers), expected);
+            timeline.segments.insert(0, clip(0, 0., 8.));
+        }
     }
 
     #[test]
