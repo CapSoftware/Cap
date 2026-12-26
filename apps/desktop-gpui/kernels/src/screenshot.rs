@@ -458,6 +458,25 @@ fn copy_region(
     copied
 }
 
+const TRIANGLE_PIXELS_PER_THREAD: usize = 128 * 1024;
+
+#[cfg(test)]
+thread_local! {
+    static TRIANGLE_TEST: std::cell::Cell<Option<(usize, bool)>> = const { std::cell::Cell::new(None) };
+}
+const MAX_TRIANGLE_THREADS: usize = 8;
+
+struct TrianglePass<'a> {
+    src: &'a [u8],
+    stride: usize,
+    x_offset: usize,
+    y0: u32,
+    row_bytes: usize,
+    vertical_weights: &'a AxisSamples,
+    horizontal_weights: &'a AxisSamples,
+    packed: Option<&'a [Tap2]>,
+}
+
 // image::imageops::resize with FilterType::Triangle samples vertically into
 // f32, then horizontally, and rounds only when the horizontal pass stores.
 // Doing those passes in the other order, or rounding the intermediate, changes bytes.
@@ -480,36 +499,114 @@ fn resize_triangle(
     let vertical_weights = triangle_axis(height, new_height);
     let horizontal_weights = triangle_axis(width, new_width);
     let row_bytes = width as usize * 4;
-    let mut vertical = vec![0f32; row_bytes];
     let packed = (horizontal_weights.max_taps <= 2).then(|| pack_tap2(&horizontal_weights));
     let out_row = new_width as usize * 4;
-    let mut out = vec![0u8; out_row * new_height as usize];
-    for out_y in 0..new_height as usize {
-        let tap_count = vertical_weights.count[out_y] as usize;
-        let weight_at = vertical_weights.offset[out_y];
-        let src_y0 = vertical_weights.start[out_y];
-        let weights = &vertical_weights.weights[weight_at..weight_at + tap_count];
-        for (tap, &weight) in weights.iter().enumerate() {
-            let src_y = src_y0 + tap as u32;
-            let start = (y0 + src_y) as usize * stride + x0 as usize * 4;
-            accumulate_row(
-                &mut vertical,
-                &src[start..start + row_bytes],
-                weight,
-                tap == 0,
-            );
-        }
-        let dst = &mut out[out_y * out_row..(out_y + 1) * out_row];
-        if let Some(packed) = &packed {
-            sample_horizontal_tap2(&vertical, dst, packed);
-        } else {
-            sample_horizontal_general(&vertical, dst, &horizontal_weights);
-        }
+    let total_rows = new_height as usize;
+    let mut out = vec![0u8; out_row * total_rows];
+
+    let work_pixels = (width as usize * height as usize).max(new_width as usize * total_rows);
+    let limit = (work_pixels / TRIANGLE_PIXELS_PER_THREAD)
+        .min(total_rows / 8)
+        .min(MAX_TRIANGLE_THREADS);
+    let threads = if limit > 1 {
+        std::thread::available_parallelism()
+            .map(usize::from)
+            .unwrap_or(1)
+            .min(limit)
+    } else {
+        1
+    };
+    #[cfg(test)]
+    let threads = TRIANGLE_TEST.get().map_or(threads, |(count, _)| count);
+
+    let pass = TrianglePass {
+        src,
+        stride,
+        x_offset: x0 as usize * 4,
+        y0,
+        row_bytes,
+        vertical_weights: &vertical_weights,
+        horizontal_weights: &horizontal_weights,
+        packed: packed.as_deref(),
+    };
+
+    let complete = threads > 1
+        && std::thread::scope(|scope| {
+            let rows = total_rows.div_ceil(threads);
+            let pass = &pass;
+            for (index, strip) in out.chunks_mut(rows * out_row).enumerate() {
+                #[cfg(test)]
+                if index == 1 && TRIANGLE_TEST.get().is_some_and(|(_, fail)| fail) {
+                    return false;
+                }
+                if std::thread::Builder::new()
+                    .spawn_scoped(scope, move || {
+                        resize_triangle_rows(pass, index * rows, strip, out_row);
+                    })
+                    .is_err()
+                {
+                    return false;
+                }
+            }
+            true
+        });
+    if !complete {
+        resize_triangle_rows(&pass, 0, &mut out, out_row);
     }
     out
 }
 
-// Separate from resize setup so the SAXPY vectorizes on its own.
+fn resize_triangle_rows(pass: &TrianglePass<'_>, first_y: usize, out: &mut [u8], out_row: usize) {
+    let mut vertical = vec![0f32; pass.row_bytes];
+    for (local_y, dst) in out.chunks_exact_mut(out_row).enumerate() {
+        let out_y = first_y + local_y;
+        let tap_count = pass.vertical_weights.count[out_y] as usize;
+        let weight_at = pass.vertical_weights.offset[out_y];
+        let src_y0 = pass.vertical_weights.start[out_y];
+        let weights = &pass.vertical_weights.weights[weight_at..weight_at + tap_count];
+        let row_slice = |tap: usize| {
+            let start = (pass.y0 + src_y0 + tap as u32) as usize * pass.stride + pass.x_offset;
+            &pass.src[start..start + pass.row_bytes]
+        };
+
+        let dst_vert = &mut vertical[..pass.row_bytes];
+        let mut tap = 0;
+        if weights.len() >= 4 {
+            accumulate_rows_4(
+                dst_vert,
+                [row_slice(0), row_slice(1), row_slice(2), row_slice(3)],
+                [weights[0], weights[1], weights[2], weights[3]],
+            );
+            tap = 4;
+        } else if weights.len() >= 2 {
+            accumulate_rows_2(dst_vert, row_slice(0), weights[0], row_slice(1), weights[1]);
+            tap = 2;
+        } else if let Some(&w0) = weights.first() {
+            accumulate_row(dst_vert, row_slice(0), w0, true);
+            tap = 1;
+        }
+        while tap + 2 <= weights.len() {
+            accumulate_rows_add_2(
+                dst_vert,
+                row_slice(tap),
+                weights[tap],
+                row_slice(tap + 1),
+                weights[tap + 1],
+            );
+            tap += 2;
+        }
+        if tap < weights.len() {
+            accumulate_row(dst_vert, row_slice(tap), weights[tap], false);
+        }
+
+        if let Some(packed) = pass.packed {
+            sample_horizontal_tap2(&vertical, dst, packed);
+        } else {
+            sample_horizontal_general(&vertical, dst, pass.horizontal_weights);
+        }
+    }
+}
+
 #[inline(never)]
 fn accumulate_row(dst: &mut [f32], src: &[u8], weight: f32, replace: bool) {
     if replace {
@@ -520,6 +617,35 @@ fn accumulate_row(dst: &mut [f32], src: &[u8], weight: f32, replace: bool) {
         for (slot, &pixel) in dst.iter_mut().zip(src) {
             *slot += f32::from(pixel) * weight;
         }
+    }
+}
+
+#[inline(never)]
+fn accumulate_rows_2(dst: &mut [f32], src0: &[u8], w0: f32, src1: &[u8], w1: f32) {
+    for ((slot, &p0), &p1) in dst.iter_mut().zip(src0).zip(src1) {
+        *slot = f32::from(p0) * w0 + f32::from(p1) * w1;
+    }
+}
+
+#[inline(never)]
+fn accumulate_rows_add_2(dst: &mut [f32], src0: &[u8], w0: f32, src1: &[u8], w1: f32) {
+    for ((slot, &p0), &p1) in dst.iter_mut().zip(src0).zip(src1) {
+        *slot = (*slot + f32::from(p0) * w0) + f32::from(p1) * w1;
+    }
+}
+
+#[inline(never)]
+fn accumulate_rows_4(dst: &mut [f32], srcs: [&[u8]; 4], weights: [f32; 4]) {
+    for ((((slot, &p0), &p1), &p2), &p3) in dst
+        .iter_mut()
+        .zip(srcs[0])
+        .zip(srcs[1])
+        .zip(srcs[2])
+        .zip(srcs[3])
+    {
+        *slot = ((f32::from(p0) * weights[0] + f32::from(p1) * weights[1])
+            + f32::from(p2) * weights[2])
+            + f32::from(p3) * weights[3];
     }
 }
 
@@ -1844,6 +1970,43 @@ mod tests {
         }
         for value in values {
             assert_eq!(quantize_channel(value), expected(value), "{value:?}");
+        }
+    }
+
+    #[test]
+    fn failed_blur_worker_redraws_the_whole_region() {
+        let rgba: Vec<_> = (0..533 * 247 * 4).map(|i| (i % 251) as u8).collect();
+        for region in [(0, 0, 533, 247), (2, 3, 531, 244), (0, 5, 417, 242)] {
+            for level in [3.0, 16.0, 40.0] {
+                let expected = reference_blur(&rgba, 533, region, level);
+                for setting in [(1, false), (8, false), (8, true)] {
+                    TRIANGLE_TEST.set(Some(setting));
+                    let actual = mask_filter(&rgba, 533, 247, region, false, level).unwrap();
+                    TRIANGLE_TEST.set(None);
+                    assert_eq!(
+                        actual.into_raw(),
+                        expected,
+                        "{region:?} {level} {setting:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn blur_parallel_and_subrect_matches_image_triangle() {
+        let (frame_width, frame_height) = (1037u32, 531u32);
+        let rgba: Vec<u8> = (0..frame_width * frame_height * 4)
+            .map(|i| (i.wrapping_mul(37).wrapping_add(i >> 7) % 251) as u8)
+            .collect();
+        for region in [(0, 0, 640, 500), (11, 17, 1025, 513)] {
+            for level in [3.0, 8.0, 16.0, 40.0] {
+                let actual =
+                    mask_filter(&rgba, frame_width, frame_height, region, false, level).unwrap();
+                let expected = reference_blur(&rgba, frame_width, region, level);
+                assert_eq!(actual.dimensions(), (region.2, region.3));
+                assert_eq!(actual.into_raw(), expected, "{region:?} at {level}");
+            }
         }
     }
 
