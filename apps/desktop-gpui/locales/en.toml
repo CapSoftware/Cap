@@ -5858,7 +5858,7 @@ text_help = "Drag over text or click a window to copy its text"
 text_keys = "Arrows nudge 1 pt · Esc cancels"
 
 [capture_overlay.magnifier]
-hex_hint = { text = "{hex} \u00b7 C copies", context = "{hex} is a colour such as #2C3561. C is the key that copies it." }
+hex_hint = { text = "{hex} · C copy · D text · V average · X format", context = "{hex} is a colour such as #2C3561. C is the key that copies it." }
 hex_copied = { text = "{hex} copied", context = "{hex} is a colour such as #2C3561, just copied with the C key." }
 
 [main.after_capture]

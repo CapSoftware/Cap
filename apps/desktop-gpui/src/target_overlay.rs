@@ -1791,6 +1791,7 @@ pub struct OverlayWindow {
     /// The key hint strip, for the first few Area captures.
     key_hints: bool,
     /// The colour C last copied from the magnifier, and when.
+    color_format: crate::capture_overlay::color::Format,
     color_copied: Option<(String, Instant)>,
     area_hover: Option<AreaZone>,
     /// The camera still has to follow the area: after a drag step (so it
@@ -2065,6 +2066,7 @@ impl OverlayWindow {
             area_snap: area_snap_rects(controls_work_area, &[], logical),
             area_windows_requested: false,
             key_hints: crate::capture_overlay::key_hints_due(),
+            color_format: Default::default(),
             color_copied: None,
             area_hover: None,
             area_camera_pending: locked_area.is_some(),
@@ -5826,6 +5828,7 @@ impl OverlayWindow {
             if key == "space" && drawing {
                 return true;
             }
+            use crate::capture_overlay::{PickerKey, color::Sample};
             match crate::capture_overlay::picker_key(
                 key,
                 &keystroke.modifiers,
@@ -5849,9 +5852,26 @@ impl OverlayWindow {
                     });
                     return true;
                 }
-                crate::capture_overlay::PickerKey::CopyColor => {
-                    if let Some(hex) = self.color_under_magnifier(cx) {
+                PickerKey::CycleFormat if self.capture_settings.magnifier_enabled() => {
+                    self.color_format = self.color_format.next();
+                    self.color_copied = None;
+                    repaint(window, cx);
+                    return true;
+                }
+                action @ (PickerKey::CopyColor | PickerKey::CopyAverage | PickerKey::CopyText) => {
+                    let mode = match (action, self.crop) {
+                        (PickerKey::CopyAverage, Some(rect)) => Sample::Average(rect),
+                        (PickerKey::CopyText, _) => Sample::Text,
+                        _ => Sample::Pixel,
+                    };
+                    if let Some(hex) = self.color_under_magnifier(mode, cx) {
                         cx.write_to_clipboard(gpui::ClipboardItem::new_string(hex.clone()));
+                        if drawing && action == PickerKey::CopyAverage {
+                            // Releasing a fresh draw would overwrite the copied value with a screenshot.
+                            self.drag = None;
+                            self.snap_guides.clear();
+                            self.area_snapped = None;
+                        }
                         self.color_copied = Some((hex, Instant::now()));
                         cx.spawn(async move |this, cx| {
                             cx.background_executor().timer(COLOR_COPIED_SHOWN).await;
@@ -7048,7 +7068,11 @@ impl OverlayWindow {
     }
 
     /// The colour under the pointer while the magnifier shows it.
-    fn color_under_magnifier(&self, cx: &App) -> Option<String> {
+    fn color_under_magnifier(
+        &self,
+        mode: crate::capture_overlay::color::Sample,
+        cx: &App,
+    ) -> Option<String> {
         if !self.capture_settings.magnifier_enabled() {
             return None;
         }
@@ -7057,7 +7081,8 @@ impl OverlayWindow {
             .frozen_frame(cx)
             .or_else(|| self.backdrop.image())
             .or_else(|| self.opening_still(cx))?;
-        crate::capture_overlay::pixel_hex(&image, pointer, self.display_size)
+        self.color_format
+            .sample(&image, pointer, self.display_size, mode)
     }
 
     /// Windows and Linux have no window list taken at open, so they use the
@@ -7258,15 +7283,20 @@ impl OverlayWindow {
         match loupe {
             Some(loupe) => {
                 aids.push(loupe.into_any_element());
-                if let Some(hex) = source
-                    .as_ref()
-                    .and_then(|image| crate::capture_overlay::pixel_hex(image, pointer, display))
-                {
-                    let copied = self.color_copied.as_ref().is_some_and(|(copied, at)| {
-                        *copied == hex && at.elapsed() < COLOR_COPIED_SHOWN
-                    });
-                    let text = if copied {
-                        tr::capture_overlay::magnifier::hex_copied(&hex)
+                if let Some(hex) = source.as_ref().and_then(|image| {
+                    self.color_format.sample(
+                        image,
+                        pointer,
+                        display,
+                        crate::capture_overlay::color::Sample::Pixel,
+                    )
+                }) {
+                    let text = if let Some((value, _)) = self
+                        .color_copied
+                        .as_ref()
+                        .filter(|(_, at)| at.elapsed() < COLOR_COPIED_SHOWN)
+                    {
+                        tr::capture_overlay::magnifier::hex_copied(value)
                     } else {
                         tr::capture_overlay::magnifier::hex_hint(&hex)
                     };
