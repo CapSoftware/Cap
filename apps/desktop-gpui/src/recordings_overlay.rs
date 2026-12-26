@@ -1611,7 +1611,7 @@ pub(crate) fn save_share_link(
 fn load_details(project: &Path) -> Details {
     Details {
         duration_secs: recording_duration_secs(project),
-        size_bytes: directory_size(project),
+        size_bytes: crate::recording_size::bytes(project).unwrap_or_default(),
     }
 }
 
@@ -1639,20 +1639,6 @@ fn recording_duration_secs(project: &Path) -> Option<f64> {
             }
             (total > 0.).then_some(total)
         })
-}
-
-fn directory_size(path: &Path) -> u64 {
-    let Ok(entries) = std::fs::read_dir(path) else {
-        return std::fs::metadata(path).map(|meta| meta.len()).unwrap_or(0);
-    };
-    entries
-        .flatten()
-        .map(|entry| match entry.file_type() {
-            Ok(kind) if kind.is_dir() => directory_size(&entry.path()),
-            Ok(kind) if kind.is_file() => entry.metadata().map(|meta| meta.len()).unwrap_or(0),
-            _ => 0,
-        })
-        .sum()
 }
 
 pub struct OverlayView {
