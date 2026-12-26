@@ -661,9 +661,9 @@ fn plain_pipeline_draws_the_same_pixels_when_no_layer_filter_applies() {
                         preserve_alpha,
                         motion_blur,
                         adjust,
-                        ..shrunk_draw(&source, ratio)
+                        ..shrunk_draw(source, ratio)
                     };
-                    let uniforms = uniforms_for(&source, &draw);
+                    let uniforms = uniforms_for(source, &draw);
                     let chosen = gpu.pipeline.pipeline_for(&uniforms);
                     let shrink = ((uniforms.crop_bounds[2] - uniforms.crop_bounds[0])
                         / uniforms.target_size[0])
@@ -685,8 +685,8 @@ fn plain_pipeline_draws_the_same_pixels_when_no_layer_filter_applies() {
                     let case = format!(
                         "{kind} ratio {ratio} preserve_alpha {preserve_alpha} blur {motion_blur:?}"
                     );
-                    let plain = render_with(&gpu, &source, &draw, chosen);
-                    let full = render(&gpu, &source, &draw);
+                    let plain = render_with(&gpu, source, &draw, chosen);
+                    let full = render(&gpu, source, &draw);
                     // On WARP the blur taps' rounded-corner coverage calls fwidth() after
                     // the border's per-pixel early return in composite-video-frame.wgsl,
                     // so pixels next to a blurred card's border change between identical

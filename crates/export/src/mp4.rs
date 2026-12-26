@@ -519,12 +519,15 @@ impl Mp4ExportSettings {
             let _temporary_output_guard = encoder_temporary_output;
             trace!("Creating MP4File encoder (NV12 path)");
 
-            // The encoder's input mode has to match what the renderer actually
-            // produces, so the first frame decides: IOSurface frames open
-            // VideoToolbox for zero-copy hardware input (falling back to
-            // software frames if that fails), CPU frames keep today's path.
+            let cancelled = || {
+                encoder_cancellation.as_ref().is_some_and(|cancel| cancel.load(Ordering::Relaxed))
+                    || encoder_user_cancellation.as_ref().is_some_and(|cancel| cancel.load(Ordering::Relaxed))
+            };
+            // Only VideoToolbox needs the first frame to choose between IOSurface
+            // and CPU input. Other encoders can open while the renderer starts.
+            #[cfg(target_os = "macos")]
             let first_frame = frame_rx.recv().ok();
-            if encoder_cancellation.as_ref().is_some_and(|cancel| cancel.load(Ordering::Relaxed)) || encoder_user_cancellation.as_ref().is_some_and(|cancel| cancel.load(Ordering::Relaxed)) {
+            if cancelled() {
                 return Err(Mp4PipelineError::Interrupted);
             }
             #[cfg(target_os = "macos")]
@@ -547,7 +550,7 @@ impl Mp4ExportSettings {
             if let Some(path) = &reserved_encoder_path {
                 crate::check_reserved_path(path).map_err(|error| error.to_string())?;
             }
-            let mut encoder = MP4File::init_with_reserved_path(
+            let encoder = MP4File::init_with_reserved_path(
                 "output",
                 encoder_output_path.clone(),
                 reserved_encoder_path.as_deref(),
@@ -597,8 +600,11 @@ impl Mp4ExportSettings {
                         Err(error) => Some(Err(error.into())),
                     }
                 },
-            )
-            .map_err(|v| v.to_string())?;
+            );
+            if cancelled() {
+                return Err(Mp4PipelineError::Interrupted);
+            }
+            let mut encoder = encoder.map_err(|v| v.to_string())?;
             if let Some(timing) = &sample_timing {
                 encoder.video_mut().set_packet_stats(timing.packet_stats());
             }
@@ -616,6 +622,12 @@ impl Mp4ExportSettings {
                 hardware_video,
                 "Created MP4File encoder (NV12, export settings)"
             );
+
+            #[cfg(not(target_os = "macos"))]
+            let first_frame = frame_rx.recv().ok();
+            if cancelled() {
+                return Err(Mp4PipelineError::Interrupted);
+            }
 
             let mut audio_worker = match detached_audio {
                 Some(audio_encoder) => {
@@ -663,7 +675,7 @@ impl Mp4ExportSettings {
                 if sample_timing.as_ref().is_some_and(|timing| timing.is_cancelled()) {
                     return Err(Mp4PipelineError::Interrupted);
                 }
-                if encoder_cancellation.as_ref().is_some_and(|cancel| cancel.load(Ordering::Relaxed)) || encoder_user_cancellation.as_ref().is_some_and(|cancel| cancel.load(Ordering::Relaxed)) {
+                if cancelled() {
                     return Err(Mp4PipelineError::Interrupted);
                 }
                 if let Some(worker) = &mut audio_worker {
@@ -766,7 +778,7 @@ impl Mp4ExportSettings {
             if let Some(audio) = &mut streaming_audio {
                 audio.validate_to_end().map_err(Mp4PipelineError::from)?;
             }
-            if encoder_cancellation.as_ref().is_some_and(|cancel| cancel.load(Ordering::Relaxed)) || encoder_user_cancellation.as_ref().is_some_and(|cancel| cancel.load(Ordering::Relaxed)) {
+            if cancelled() {
                 return Err(Mp4PipelineError::Interrupted);
             }
 
@@ -2749,10 +2761,11 @@ mod tests {
         };
 
         let result = nv12_from_rendered_frame(frame);
-        let ExportFramePayload::Cpu(nv12_data) = &result.payload else {
-            panic!("CPU frame must stay a CPU payload");
-        };
-        assert_eq!(&**nv12_data, data.as_slice());
+        match &result.payload {
+            ExportFramePayload::Cpu(nv12_data) => assert_eq!(&**nv12_data, data.as_slice()),
+            #[cfg(target_os = "macos")]
+            ExportFramePayload::Surface(_) => panic!("CPU frame must stay a CPU payload"),
+        }
     }
 
     #[test]
