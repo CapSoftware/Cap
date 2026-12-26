@@ -71,23 +71,26 @@ fn box_half_size() -> vec2<f32> {
     return max(uniforms.rect_size * 0.5 - vec2<f32>(uniforms.feather), vec2<f32>(1e-6));
 }
 
-// The source read at `uv` moved into the mask's box, so a blur or a
-// pixelation is made of the box's own pixels only.
-fn sample_inside(uv: vec2<f32>) -> vec4<f32> {
-    let reach = max(box_half_size() - 0.5 * source_texel(), vec2<f32>(0.0));
-    let inside = clamp(uv, uniforms.rect_center - reach, uniforms.rect_center + reach);
-    return textureSampleLevel(source_texture, source_sampler, inside, 0.0);
+fn clamp_bounds(texel: vec2<f32>) -> vec4<f32> {
+    let reach = max(box_half_size() - 0.5 * texel, vec2<f32>(0.0));
+    return vec4<f32>(uniforms.rect_center - reach, uniforms.rect_center + reach);
+}
+
+fn sample_clamped(uv: vec2<f32>, bounds: vec4<f32>) -> vec4<f32> {
+    return textureSampleLevel(source_texture, source_sampler, clamp(uv, bounds.xy, bounds.zw), 0.0);
 }
 
 // Four taps 0.75 of a source texel out on the diagonals weigh the 4x4 texels
 // around a half-size texel 1-3-3-1 per axis.
 fn reduce_sample(uv: vec2<f32>) -> vec4<f32> {
-    let offset = 0.75 * source_texel();
+    let texel = source_texel();
+    let bounds = clamp_bounds(texel);
+    let offset = 0.75 * texel;
     return 0.25 * (
-        sample_inside(uv + vec2<f32>(-offset.x, -offset.y))
-            + sample_inside(uv + vec2<f32>(offset.x, -offset.y))
-            + sample_inside(uv + vec2<f32>(-offset.x, offset.y))
-            + sample_inside(uv + offset)
+        sample_clamped(uv + vec2<f32>(-offset.x, -offset.y), bounds)
+            + sample_clamped(uv + vec2<f32>(offset.x, -offset.y), bounds)
+            + sample_clamped(uv + vec2<f32>(-offset.x, offset.y), bounds)
+            + sample_clamped(uv + offset, bounds)
     );
 }
 
@@ -106,36 +109,60 @@ fn enlarge_sample(uv: vec2<f32>) -> vec4<f32> {
 // The mean of the cell `uv` falls in. `cells` of them tile the mask's box on
 // each axis, and the reduced copy's texels are at most a quarter of a cell.
 fn cell_average(uv: vec2<f32>) -> vec4<f32> {
+    let texel = source_texel();
+    let bounds = clamp_bounds(texel);
     let extent = box_half_size();
     let low = uniforms.rect_center - extent;
     let cell = 2.0 * extent / uniforms.cells;
     let origin = low + clamp(floor((uv - low) / cell), vec2<f32>(0.0), uniforms.cells - 1.0) * cell;
+    let step = 0.25 * cell;
+    let start = origin + 0.5 * step;
+    let x0 = clamp(start.x, bounds.x, bounds.z);
+    let x1 = clamp(start.x + step.x, bounds.x, bounds.z);
+    let x2 = clamp(start.x + 2.0 * step.x, bounds.x, bounds.z);
+    let x3 = clamp(start.x + 3.0 * step.x, bounds.x, bounds.z);
     var color = vec4<f32>(0.0);
     for (var y = 0; y < 4; y++) {
-        for (var x = 0; x < 4; x++) {
-            let at = (vec2<f32>(f32(x), f32(y)) + 0.5) * 0.25;
-            color += sample_inside(origin + at * cell);
-        }
+        let cy = clamp(start.y + f32(y) * step.y, bounds.y, bounds.w);
+        color += textureSampleLevel(source_texture, source_sampler, vec2<f32>(x0, cy), 0.0)
+            + textureSampleLevel(source_texture, source_sampler, vec2<f32>(x1, cy), 0.0)
+            + textureSampleLevel(source_texture, source_sampler, vec2<f32>(x2, cy), 0.0)
+            + textureSampleLevel(source_texture, source_sampler, vec2<f32>(x3, cy), 0.0);
     }
     return color / 16.0;
 }
 
+const BLUR_WEIGHTS: array<f32, 13> = array<f32, 13>(
+    0.099908358,
+    0.096834501,
+    0.088168817,
+    0.075414785,
+    0.060597482,
+    0.045741379,
+    0.032435495,
+    0.021606698,
+    0.013521126,
+    0.007948660,
+    0.004389667,
+    0.002277329,
+    0.001109882,
+);
+
 // `effect_size` is the reach in source texels; the layer picks a reduced copy
 // on which the taps sit no more than a texel apart.
 fn blur_sample(uv: vec2<f32>, direction: vec2<f32>) -> vec4<f32> {
+    let texel = source_texel();
+    let bounds = clamp_bounds(texel);
     let radius = max(uniforms.effect_size, 1.0);
-    let sample_step = direction * radius * source_texel() / 12.0;
-    var color = vec4<f32>(0.0);
-    var weight_sum = 0.0;
+    let sample_step = direction * radius * texel / 12.0;
 
-    for (var index = -12; index <= 12; index++) {
-        let distance = f32(index) / 4.0;
-        let weight = exp(-0.5 * distance * distance);
-        color += sample_inside(uv + f32(index) * sample_step) * weight;
-        weight_sum += weight;
+    var color = sample_clamped(uv, bounds) * BLUR_WEIGHTS[0];
+    for (var i = 1; i <= 12; i++) {
+        let delta = sample_step * f32(i);
+        color += (sample_clamped(uv - delta, bounds) + sample_clamped(uv + delta, bounds))
+            * BLUR_WEIGHTS[i];
     }
-
-    return color / weight_sum;
+    return color;
 }
 
 @fragment
