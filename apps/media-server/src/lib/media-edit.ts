@@ -36,6 +36,7 @@ const RANGE_MERGE_EPSILON = 0.001;
 const DEFAULT_TIMEOUT_MS = 10 * 60 * 1000;
 const MAX_TIMEOUT_MS = 60 * 60 * 1000;
 const DEFAULT_OUTPUT_FPS = 30;
+export const MAX_OUTPUT_FPS = 120;
 const MAX_TRANSCODE_RANGES_PER_BATCH = 4;
 const EDIT_CRF = 18;
 
@@ -94,9 +95,9 @@ function formatTime(value: number) {
 	return roundTime(value).toFixed(3);
 }
 
-function getOutputFps(fps: number | undefined) {
+export function getOutputFps(fps: number | undefined) {
 	return Number.isFinite(fps) && fps && fps > 0
-		? Math.min(120, Math.max(1, Math.round(fps * 100) / 100))
+		? Math.min(MAX_OUTPUT_FPS, Math.max(1, Math.round(fps * 100) / 100))
 		: DEFAULT_OUTPUT_FPS;
 }
 

@@ -35,6 +35,7 @@ import {
 	UPLOAD_TIMEOUT_MS,
 	withTimeout,
 } from "./media-common";
+import { getOutputFps } from "./media-edit";
 import {
 	assertMediaFileContent,
 	assertTrustedStreamingUrl,
@@ -96,6 +97,7 @@ const MAX_STDERR_BYTES = 64 * 1024;
 const REPAIR_TIMEOUT_MS = 5 * 60 * 1000;
 const MAX_LEVEL_4_2_WIDTH = 2048;
 const MAX_LEVEL_4_2_HEIGHT = 1088;
+const MAX_LEVEL_4_2_MACROBLOCKS_PER_SECOND = 522_240;
 const MAX_LEVEL_5_1_WIDTH = 4096;
 const MAX_LEVEL_5_1_HEIGHT = 2304;
 const MULTIPART_MIN_PART_SIZE_BYTES = 5 * 1024 * 1024;
@@ -1712,6 +1714,40 @@ async function probeH264PixelFormat(
 		abortSignal,
 	);
 	return stdout?.split(/\s+/)[0] || null;
+}
+
+// Whether browsers and phones play this H.264 as it is. A level that cannot
+// be read counts as too high. The level is not held against a source above
+// 1080p or with more macroblocks a second than level 4.2 allows, because an
+// edit render of it can need a higher level too.
+export async function isBrowserPlayableH264(
+	inputPath: string,
+	metadata: VideoMetadata,
+	abortSignal?: AbortSignal,
+): Promise<boolean> {
+	if (metadata.videoCodec !== "h264") return false;
+	abortSignal?.throwIfAborted();
+	const [level, pixelFormat] = await Promise.all([
+		probeH264Level(inputPath, abortSignal),
+		probeH264PixelFormat(inputPath, abortSignal),
+	]);
+	abortSignal?.throwIfAborted();
+	const longEdge = Math.max(metadata.width, metadata.height);
+	const shortEdge = Math.min(metadata.width, metadata.height);
+	const macroblocksPerSecond =
+		Math.ceil(longEdge / 16) *
+		Math.ceil(shortEdge / 16) *
+		getOutputFps(metadata.fps);
+	const renderCanNeedHigherLevel =
+		longEdge > DEFAULT_OPTIONS.maxWidth ||
+		shortEdge > DEFAULT_OPTIONS.maxHeight ||
+		macroblocksPerSecond > MAX_LEVEL_4_2_MACROBLOCKS_PER_SECOND;
+	return (
+		pixelFormat !== null &&
+		BROWSER_H264_PIXEL_FORMATS.has(pixelFormat) &&
+		(renderCanNeedHigherLevel ||
+			(level !== null && level <= pickMobileSafeH264Level(metadata).value))
+	);
 }
 
 export async function probeVideoRotation(
