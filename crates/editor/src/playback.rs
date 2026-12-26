@@ -495,6 +495,55 @@ fn receive_prefetched_frame(
     }
 }
 
+// A late decode can race the nonblocking drain. Give the due frame the
+// rest of this tick's wait, without renewing the deadline for each decode.
+// Keep a late result on timeout: PrefetchBehind does not send the additional
+// frame request that a PrefetchTimeout would.
+fn receive_playback_frame(
+    receiver: &PrefetchReceiver,
+    seek_generation: u64,
+    frame_number: u32,
+    timeout: Duration,
+) -> Result<PrefetchedFrame, std_mpsc::RecvTimeoutError> {
+    use std_mpsc::RecvTimeoutError::Timeout;
+
+    let deadline = Instant::now() + timeout;
+    let mut late = None;
+    let mut final_drain = false;
+    let mut polls_left = PREFETCH_CHANNEL_SIZE;
+    loop {
+        let wait = if final_drain {
+            Duration::ZERO
+        } else {
+            deadline.saturating_duration_since(Instant::now())
+        };
+        // A producer can refill a slot as soon as we free it. Bound the
+        // final nonblocking drain even for frames from an earlier seek.
+        if wait.is_zero() {
+            if polls_left == 0 {
+                return late.ok_or(Timeout);
+            }
+            polls_left -= 1;
+        }
+        match receiver.frames.recv_timeout(wait) {
+            Ok(frame) => {
+                receiver.capacity.notify_one();
+                if frame.seek_generation != seek_generation {
+                    continue;
+                }
+                if frame.frame_number >= frame_number {
+                    return Ok(frame);
+                }
+                late = Some(frame);
+            }
+            // Keep the existing last-chance poll for a completion racing timeout.
+            Err(Timeout) if !final_drain => final_drain = true,
+            Err(Timeout) => return late.ok_or(Timeout),
+            Err(err) => return Err(err),
+        }
+    }
+}
+
 fn make_room_for_slowdown(
     receiver: &PrefetchReceiver,
     buffer: &mut VecDeque<PrefetchedFrame>,
@@ -2137,18 +2186,14 @@ impl Playback {
                         let _ = frame_request_tx.send((seek_generation, frame_number));
 
                         let wait_ms = if total_frames_rendered < 15 { 20 } else { 8 };
-                        let prefetched_opt = match receive_prefetched_frame(
+                        let prefetched_opt = match receive_playback_frame(
                             &prefetch_rx,
                             seek_generation,
+                            frame_number,
                             Duration::from_millis(wait_ms),
                         ) {
                             Ok(p) => Some(p),
-                            Err(std_mpsc::RecvTimeoutError::Timeout) => receive_prefetched_frame(
-                                &prefetch_rx,
-                                seek_generation,
-                                Duration::ZERO,
-                            )
-                            .ok(),
+                            Err(std_mpsc::RecvTimeoutError::Timeout) => None,
                             Err(std_mpsc::RecvTimeoutError::Disconnected) => {
                                 break 'playback;
                             }
@@ -3272,6 +3317,73 @@ mod tests {
         assert_eq!(target.seek_generation, 2);
         let next = receive_prefetched_frame(&receiver, 2, Duration::ZERO).unwrap();
         assert_eq!(next.frame_number, 481);
+    }
+
+    #[test]
+    fn late_decodes_dont_hide_the_due_frame_or_consume_the_next_one() {
+        let (sender, receiver) = prefetch_channel(4);
+        for (generation, frame) in [(1, 900), (2, 479), (2, 480), (2, 481)] {
+            assert!(sender.try_send(prefetched_frame(generation, frame)).is_ok());
+        }
+
+        let due = receive_playback_frame(&receiver, 2, 480, Duration::ZERO).unwrap();
+        assert_eq!((due.seek_generation, due.frame_number), (2, 480));
+        let next = receive_prefetched_frame(&receiver, 2, Duration::ZERO).unwrap();
+        assert_eq!(next.frame_number, 481);
+    }
+
+    #[test]
+    fn playback_keeps_waiting_for_the_due_frame_after_a_late_decode() {
+        let (sender, receiver) = prefetch_channel(0);
+        let due = PREFETCH_CHANNEL_SIZE as u32 + 1;
+        let consumer = std::thread::spawn(move || {
+            receive_playback_frame(&receiver, 2, due, Duration::from_secs(5))
+                .map(|frame| frame.frame_number)
+        });
+
+        // Each send waits for consumption. Even a racing final drain cannot
+        // reach the due frame if the receiver stops waiting after frame zero.
+        for frame in 0..=due {
+            assert!(sender.send(prefetched_frame(2, frame)).is_ok());
+        }
+        assert_eq!(consumer.join().unwrap(), Ok(due));
+    }
+
+    #[test]
+    fn late_decodes_preserve_future_frames_and_the_behind_skip_path() {
+        let (sender, receiver) = prefetch_channel(2);
+        let receive = || receive_playback_frame(&receiver, 2, 480, Duration::ZERO);
+        for frame in [479, 482] {
+            assert!(sender.try_send(prefetched_frame(2, frame)).is_ok());
+        }
+        assert_eq!(receive().unwrap().frame_number, 482);
+
+        assert!(sender.try_send(prefetched_frame(2, 479)).is_ok());
+        assert_eq!(receive().unwrap().frame_number, 479);
+        assert!(matches!(
+            receive(),
+            Err(std_mpsc::RecvTimeoutError::Timeout)
+        ));
+        assert!(sender.try_send(prefetched_frame(2, 479)).is_ok());
+        drop(sender);
+        assert!(matches!(
+            receive(),
+            Err(std_mpsc::RecvTimeoutError::Disconnected)
+        ));
+    }
+
+    #[test]
+    fn expired_playback_wait_bounds_the_final_drain_across_seeks() {
+        let (sender, receiver) = prefetch_channel(PREFETCH_CHANNEL_SIZE + 1);
+        for _ in 0..PREFETCH_CHANNEL_SIZE {
+            assert!(sender.try_send(prefetched_frame(1, 479)).is_ok());
+        }
+        assert!(sender.try_send(prefetched_frame(2, 480)).is_ok());
+        assert!(matches!(
+            receive_playback_frame(&receiver, 2, 480, Duration::ZERO),
+            Err(std_mpsc::RecvTimeoutError::Timeout)
+        ));
+        assert_eq!(receiver.frames.try_recv().unwrap().frame_number, 480);
     }
 
     #[test]
