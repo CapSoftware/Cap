@@ -590,11 +590,19 @@ struct Recordings {
     search: String,
     /// `visibleCount`, reset to `PAGE_SIZE` by a tab or search change.
     visible_count: usize,
+    list: gpui::ListState,
+    header_focus: FocusHandle,
+    settings_focus: FocusHandle,
+    account_focus: FocusHandle,
+    first_focus: FocusHandle,
+    search_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+    footer_focus: FocusHandle,
+    has_footer: Cell<bool>,
     /// The scan task. Dropping it cancels, so a refresh that arrives mid-scan
     /// replaces the old one rather than racing it.
     scan: Option<gpui::Task<()>>,
-    /// The thumbnail decode for the rows on screen, replaced whenever more of
-    /// them come into view.
+    /// The thumbnail decode for the selected page, replaced whenever more rows
+    /// are included by pagination or search.
     decode: Option<gpui::Task<()>>,
     /// The 2s poll, armed only while something in the list is still being
     /// written (`refetchInterval`).
@@ -602,13 +610,21 @@ struct Recordings {
 }
 
 impl Recordings {
-    fn new(search_input: Entity<ui::TextInputState>) -> Self {
+    fn new(search_input: Entity<ui::TextInputState>, cx: &gpui::App) -> Self {
         Self {
             items: None,
             tab: RecordingsTab::All,
             search_input,
             search: String::new(),
             visible_count: RECORDINGS_PAGE_SIZE,
+            list: gpui::ListState::new(0, gpui::ListAlignment::Top, px(100.)),
+            header_focus: cx.focus_handle(),
+            settings_focus: cx.focus_handle().tab_stop(true),
+            account_focus: cx.focus_handle().tab_stop(true),
+            first_focus: cx.focus_handle().tab_stop(true),
+            search_bounds: Rc::new(Cell::new(None)),
+            footer_focus: cx.focus_handle().tab_stop(true),
+            has_footer: Cell::new(false),
             scan: None,
             decode: None,
             tick: None,
@@ -712,8 +728,8 @@ impl Screenshots {
     }
 }
 
-/// The rows a list paints, as indices into the unfiltered scan, so the list and
-/// its thumbnail decode agree on what is on screen.
+/// Indices into the full scan after filtering and pagination. Thumbnail decoding
+/// follows this selection even when the list only mounts rows in the viewport.
 struct VisibleRows {
     indices: Vec<usize>,
     /// `filteredRecordings().length`, which the empty state and "Load more"
@@ -1099,9 +1115,60 @@ impl SettingsWindow {
         {
             schedule_settings_scroll_y(page, &page_scroll, y, window);
         }
-        let keyboard_nav = ui::keyboard_nav::install(window, cx, |this: &Self, _| {
-            this.menu.is_some() || this.shortcut_listening()
-        });
+        let keyboard_nav = ui::keyboard_nav::install_with_target(
+            window,
+            cx,
+            |this: &Self, _, _| this.menu.is_some() || this.shortcut_listening(),
+            |_, _, _| false,
+            |this, direction, window, cx| {
+                let recordings = &this.recordings;
+                if this.page != Page::Recordings {
+                    return None;
+                }
+                // Only mounted controls participate in GPUI's tab order.
+                let search = recordings.search_input.read(cx);
+                let has_footer = recordings.has_footer.get();
+                let entering_backwards = recordings.first_focus.is_focused(window)
+                    || this.focus.is_focused(window)
+                    || window.focused(cx).is_none();
+                match direction {
+                    ui::keyboard_nav::Direction::Next
+                        if recordings.account_focus.is_focused(window) =>
+                    {
+                        recordings.list.scroll_to_reveal_item(0);
+                        Some(recordings.settings_focus.clone())
+                    }
+                    _ if has_footer
+                        && match direction {
+                            ui::keyboard_nav::Direction::Next => search.is_focused(window),
+                            ui::keyboard_nav::Direction::Previous => entering_backwards,
+                        } =>
+                    {
+                        recordings.list.scroll_to_end();
+                        Some(recordings.footer_focus.clone())
+                    }
+                    ui::keyboard_nav::Direction::Previous
+                        if (has_footer && recordings.footer_focus.is_focused(window))
+                            || (entering_backwards
+                                && recordings
+                                    .items
+                                    .as_ref()
+                                    .is_some_and(|items| !items.is_empty())) =>
+                    {
+                        let viewport = recordings.list.viewport_bounds();
+                        if recordings.list.logical_scroll_top().item_ix != 0
+                            || !recordings.search_bounds.get().is_some_and(|b| {
+                                b.top() >= viewport.top() && b.bottom() <= viewport.bottom()
+                            })
+                        {
+                            recordings.list.scroll_to_reveal_item(0);
+                        }
+                        Some(search.focus_handle())
+                    }
+                    _ => None,
+                }
+            },
+        );
 
         Self {
             theme,
@@ -1140,7 +1207,7 @@ impl SettingsWindow {
             project_name_input,
             server_url_input,
             _field_events: field_events,
-            recordings: Recordings::new(recordings_search),
+            recordings: Recordings::new(recordings_search, cx),
             screenshots: Screenshots::new(screenshots_search),
             output,
             capture_output,
@@ -1191,6 +1258,7 @@ impl SettingsWindow {
     /// page } })` navigates a live one.
     pub fn set_page(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
         if self.page != page {
+            self.recordings.list.reset(0);
             self.page_scroll = ScrollHandle::new();
             self.instant_quality_anchor = ScrollAnchor::for_handle(self.page_scroll.clone());
             self.studio_quality_anchor = ScrollAnchor::for_handle(self.page_scroll.clone());
@@ -2204,12 +2272,13 @@ impl Render for SettingsWindow {
                     .border_b_1()
                     .border_color(theme.header_border())
                     .window_control_area(gpui::WindowControlArea::Drag)
-                    .child(ui::windows_caption_controls(
+                    .child(ui::windows_caption_controls_with_focus(
                         theme,
                         window.is_window_active(),
                         window.is_maximized(),
                         true,
                         true,
+                        Some(&self.recordings.first_focus),
                     )),
             )
             .child(
@@ -2421,6 +2490,10 @@ impl SettingsWindow {
                 div()
                     .id(SharedString::from(page.slug()))
                     .when(self.keyboard_nav, ui::keyboard_nav::stop)
+                    .when(
+                        !cfg!(target_os = "windows") && self.keyboard_nav && page == Page::General,
+                        |this| this.track_focus(&self.recordings.first_focus),
+                    )
                     .role(gpui::Role::Tab)
                     .aria_label(page.label())
                     .aria_selected(selected)
@@ -2578,6 +2651,7 @@ impl SettingsWindow {
                     cx,
                     |this, window, cx| this.toggle_sign_in(window, cx),
                 )
+                .track_focus(&self.recordings.account_focus)
                 .full_width()
                 .height(px(34.))
                 .exposed()
@@ -2767,15 +2841,14 @@ impl SettingsWindow {
                     .flex_col()
                     .flex_1()
                     .min_h_0()
-                    .overflow_y_scroll()
-                    .track_scroll(&self.page_scroll)
-                    // `.cap-settings-page > .px-6 { max-width: none; padding:
-                    //  18px var(--macos-settings-content-padding-x) 28px }`,
-                    //  and `space-y-7` between sections.
-                    .pt(px(18.))
-                    .px(px(CONTENT_PADDING_X))
-                    .pb(px(28.))
-                    .gap(px(28.))
+                    .when(self.page != Page::Recordings, |this| {
+                        this.overflow_y_scroll()
+                            .track_scroll(&self.page_scroll)
+                            .pt(px(18.))
+                            .px(px(CONTENT_PADDING_X))
+                            .pb(px(28.))
+                            .gap(px(28.))
+                    })
                     .children(match self.page {
                         Page::General => self.render_general(window, cx),
                         Page::Quality => self.render_recording_quality(cx),
@@ -2797,78 +2870,6 @@ impl SettingsWindow {
     }
 
     // -- The Recordings page -----------------------------------------------
-
-    /// `settings/recordings.tsx`.
-    ///
-    /// The header is a `<Section>` with an Import button; below it a filter bar
-    /// (three tab pills and the search field) and the bordered list, which is
-    /// replaced wholesale by "No recordings found" when the library is empty.
-    fn render_recordings(&self, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
-        // `variant="gray" size="sm" class="h-[36px] px-3 gap-1.5"` --
-        // `importVideoFromPicker` (`recordings.tsx:192-215`), through this
-        // build's own remux pipeline.
-        let settings = self
-            .button(
-                "recordings-settings",
-                (ui::ButtonVariant::Gray, Some("icons/settings.svg")),
-                tr::recording_options::settings(),
-                false,
-                cx,
-                |this, window, cx| this.show_recording_settings(window, cx),
-            )
-            .height(px(36.))
-            .into_any_element();
-        let import = self
-            .button(
-                "recordings-import",
-                (ui::ButtonVariant::Gray, Some("icons/import.svg")),
-                tr::settings::recordings::import(),
-                false,
-                cx,
-                |_, _, cx| crate::import::pick_and_import_video(cx),
-            )
-            .height(px(36.))
-            .into_any_element();
-        let actions = div()
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(px(8.))
-            .child(settings)
-            .child(import)
-            .into_any_element();
-
-        // `when={recordings.data && recordings.data.length > 0}`: an empty
-        // library and a scan still in flight take the same branch, because the
-        // route has no loading state of its own.
-        let empty_library = self
-            .recordings
-            .items
-            .as_ref()
-            .is_none_or(|items| items.is_empty());
-
-        let children = if empty_library {
-            vec![
-                self.empty_library_message(Page::Recordings.icon(), tr::settings::recordings::empty_library())
-                    .into_any_element(),
-            ]
-        } else {
-            vec![
-                self.render_recordings_filters(cx).into_any_element(),
-                self.render_recordings_list(cx).into_any_element(),
-            ]
-        };
-
-        vec![
-            self.section(
-                tr::settings::recordings::title(),
-                Some(tr::settings::recordings::description()),
-                Some(actions),
-                children,
-            )
-            .into_any_element(),
-        ]
-    }
 
     fn render_screenshots(&self, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
         let settings = div()
@@ -3319,6 +3320,7 @@ impl SettingsWindow {
         // `ui::TextInput::search` draws the same glyph as a flow child at the
         // same offset, so the overlay is not reproduced -- there is nothing for
         // it to overlay.
+        let bounds = self.recordings.search_bounds.clone();
         let search = div().flex().flex_row().items_center().w(px(260.)).child(
             ui::TextInput::search(&theme, "recordings-search", &self.recordings.search_input)
                 .height(px(36.))
@@ -3340,77 +3342,8 @@ impl SettingsWindow {
             .border_b_1()
             .border_color(theme.settings_border())
             .child(tabs)
+            .on_children_prepainted(move |children, _, _| bounds.set(children.last().copied()))
             .child(search)
-    }
-
-    /// The list: `flex relative flex-col flex-1 rounded-xl border bg-gray-2
-    /// border-gray-3`, with the "Load more" footer under it.
-    fn render_recordings_list(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = self.theme;
-        let rows = self.recordings.items.as_deref().unwrap_or_default();
-        let VisibleRows {
-            indices,
-            matching: total,
-        } = self.recordings.visible_rows();
-        let has_search = !self.recordings.trimmed_search().is_empty();
-        let visible = indices.len();
-        let more = has_more_recordings(total, has_search, self.recordings.visible_count);
-
-        // Built up front rather than in a `.children(map(..))`: the closure
-        // would have to hold `cx` across every row, which it cannot.
-        let mut items = Vec::with_capacity(visible);
-        for (index, row) in indices.into_iter().map(|row| &rows[row]).enumerate() {
-            // `not-last:border-b` counts the *rendered* rows, so the border
-            // stops at the last visible one rather than the last matching one.
-            items.push(
-                self.render_recording_row(row, index + 1 == visible, cx)
-                    .into_any_element(),
-            );
-        }
-
-        div()
-            .flex()
-            .flex_col()
-            .relative()
-            // `rounded-xl`, which the settings material takes to 10px.
-            .rounded(px(10.))
-            .border_1()
-            .border_color(theme.settings_border())
-            .bg(theme.settings_card_bg())
-            .overflow_hidden()
-            .when(total == 0, |this| {
-                this.child(self.recordings_message(recordings_empty_message(
-                    self.recordings.tab,
-                    self.recordings.trimmed_search(),
-                )))
-            })
-            .child(div().flex().flex_col().w_full().children(items))
-            .when(more, |this| {
-                this.child(
-                    // `flex justify-center p-3 border-t border-gray-3`
-                    div()
-                        .flex()
-                        .flex_row()
-                        .justify_center()
-                        .p(px(12.))
-                        .border_t_1()
-                        .border_color(theme.settings_border())
-                        .child(self.button(
-                            "recordings-load-more",
-                            (ui::ButtonVariant::Gray, None),
-                            tr::settings::recordings::load_more(),
-                            false,
-                            cx,
-                            |this, window, cx| {
-                                let total = this.recordings.visible_rows().matching;
-                                this.recordings.visible_count =
-                                    load_more_count(this.recordings.visible_count, total);
-                                this.decode_visible_recordings(window, cx);
-                                cx.notify();
-                            },
-                        )),
-                )
-            })
     }
 
     /// One `<RecordingItem>`: `flex flex-row justify-between p-3 items-center
@@ -7014,5 +6947,11 @@ fn schedule_settings_scroll_y(page: Page, page_scroll: &ScrollHandle, y: f32, wi
 
 #[cfg(test)]
 pub(crate) mod recording_action_tests;
+
+#[cfg(test)]
+mod render_bench;
+
+mod recordings_list;
+
 #[cfg(test)]
 mod screenshot_settings_tests;
