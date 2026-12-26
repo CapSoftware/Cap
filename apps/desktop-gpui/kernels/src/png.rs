@@ -299,6 +299,42 @@ fn adaptive_filter(
         output.fill(0);
         return 2;
     }
+
+    let width = current.len();
+    if width >= 256
+        && current[0] == current[bpp]
+        && current[bpp..] == current[..width - bpp]
+        && previous[bpp..] == previous[..width - bpp]
+    {
+        // On two solid rows Paeth predicts the left pixel after the first,
+        // so it ties or beats Up. Sub can still win immediately at zero.
+        let sub = sum_abs(&current[..bpp]);
+        let paeth_cost = filter_up(&previous[..bpp], &current[..bpp], &mut output[..bpp]);
+        if sub != 0 {
+            let limit = sub.min(paeth_cost - 1);
+            if filter_avg(bpp, previous, current, candidate, limit).is_some() {
+                output.copy_from_slice(candidate);
+                return 3;
+            }
+        }
+        output[bpp..].fill(0);
+        if sub < paeth_cost {
+            output[..bpp].copy_from_slice(&current[..bpp]);
+            return 1;
+        }
+        return 4;
+    }
+    score_filters(bpp, previous, current, output, candidate)
+}
+
+#[inline]
+fn score_filters(
+    bpp: usize,
+    previous: &[u8],
+    current: &[u8],
+    output: &mut [u8],
+    candidate: &mut [u8],
+) -> u8 {
     let mut best_in_output = true;
     let mut best = 2u8;
     let mut best_cost = filter_up(previous, current, output);
@@ -473,7 +509,6 @@ fn filter_paeth(
     Some(cost)
 }
 
-#[cfg(test)]
 fn sum_abs(buf: &[u8]) -> u64 {
     // Each chunk sums to at most 256 * 128, keeping the narrow reduction exact.
     buf.chunks(256)
@@ -812,6 +847,105 @@ mod tests {
                     assert_eq!(got_kind, ref_kind, "kind mismatch bpp={bpp} width={width}");
                     assert_eq!(out, ref_row, "row mismatch bpp={bpp} width={width}");
                 }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod speed_tests {
+    use super::*;
+    use std::{hint::black_box, time::Instant};
+
+    #[test]
+    fn solid_rows_match_all_filters_including_ties() {
+        let mut seed = 22u32;
+        for bpp in [3, 4] {
+            for width in [13, 86, 1024] {
+                for step in 0..512 {
+                    let mut pixel = || {
+                        (0..bpp)
+                            .map(|_| {
+                                seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                                (seed >> 24) as u8
+                            })
+                            .collect::<Vec<_>>()
+                    };
+                    let prev = pixel();
+                    let cur = match step % 5 {
+                        0 => vec![0; bpp],
+                        1 => prev.iter().map(|v| v.saturating_sub(1)).collect(),
+                        2 => prev.iter().map(|v| v >> 1).collect(),
+                        _ => pixel(),
+                    };
+                    if prev == cur {
+                        continue;
+                    }
+                    let previous = prev.repeat(width);
+                    let current = cur.repeat(width);
+                    let mut out = vec![33; current.len()];
+                    let mut reference = vec![11; current.len()];
+                    let mut scratch = vec![7; current.len()];
+                    assert_eq!(
+                        adaptive_filter(bpp, &previous, &current, &mut out, &mut scratch),
+                        score_filters(bpp, &previous, &current, &mut reference, &mut scratch)
+                    );
+                    assert_eq!(out, reference);
+                }
+            }
+        }
+    }
+    #[test]
+    #[ignore = "optimized benchmark"]
+    fn bench_gradient_filtering() {
+        fn previous(
+            bpp: usize,
+            above: &[u8],
+            row: &[u8],
+            out: &mut [u8],
+            scratch: &mut [u8],
+        ) -> u8 {
+            if above == row {
+                out.fill(0);
+                return 2;
+            }
+            score_filters(bpp, above, row, out, scratch)
+        }
+        let mut out = vec![0; 3840 * 4];
+        let mut scratch = out.clone();
+        for gradient in [true, false] {
+            let pixels: Vec<_> = (0..256)
+                .flat_map(|y| {
+                    (0..3840).flat_map(move |x| {
+                        let tone = if gradient { y } else { x * 97 + y * 23 };
+                        [tone as u8, (tone * 7) as u8, 130, 255]
+                    })
+                })
+                .collect();
+            let mut times = [[std::time::Duration::ZERO; 2]; 15];
+            for (i, pair) in times.iter_mut().enumerate() {
+                for j in 0..2 {
+                    let n = (i + j) % 2;
+                    let run = [previous, adaptive_filter][n];
+                    let start = Instant::now();
+                    let rows = pixels.as_chunks::<{ 3840 * 4 }>().0;
+                    for pair in rows.windows(2) {
+                        black_box(run(
+                            4,
+                            black_box(&pair[0]),
+                            black_box(&pair[1]),
+                            &mut out,
+                            &mut scratch,
+                        ));
+                        black_box(&out);
+                    }
+                    pair[n] = start.elapsed();
+                }
+            }
+            for (i, name) in ["previous", "current"].iter().enumerate() {
+                let mut samples = times.map(|pair| pair[i]);
+                samples.sort_unstable();
+                eprintln!("solid={gradient} {name} {:?}", samples[7]);
             }
         }
     }
