@@ -457,15 +457,13 @@ impl TransitionCompositor {
         }
     }
 
-    pub fn capture_incoming_and_render(
+    pub fn render_frames(
         &self,
         queue: &wgpu::Queue,
         encoder: &mut wgpu::CommandEncoder,
-        source: &wgpu::Texture,
         target: &wgpu::TextureView,
         parameters: TransitionParameters,
     ) {
-        self.capture_incoming(encoder, source);
         self.draw(queue, encoder, target, &parameters, CompositePass::Frames);
     }
 
