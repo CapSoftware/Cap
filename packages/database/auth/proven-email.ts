@@ -4,6 +4,7 @@ import { db } from "../index.ts";
 import { users } from "../schema.ts";
 import { normalizeEmailAddress } from "./domain-utils.ts";
 import { GOOGLE_ONE_TAP_PROVIDER_ID } from "./google-one-tap.ts";
+import { oidcEmailVerification } from "./oidc-email-verification.ts";
 
 export type ProvenEmailSignIn = {
 	provider: string | undefined;
@@ -16,7 +17,10 @@ export type ProvenEmailSignIn = {
 function verifiedClaimEmail(profile: unknown) {
 	if (!profile || typeof profile !== "object") return null;
 	const claims = profile as { email?: unknown; email_verified?: unknown };
-	if (claims.email_verified !== true || typeof claims.email !== "string")
+	if (
+		oidcEmailVerification(claims.email_verified) !== "verified" ||
+		typeof claims.email !== "string"
+	)
 		return null;
 	return claims.email;
 }
