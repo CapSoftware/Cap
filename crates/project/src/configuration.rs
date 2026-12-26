@@ -2607,9 +2607,73 @@ pub enum TimelineFrameMapping<'a> {
     },
 }
 
+#[derive(Type, Serialize, Deserialize, Clone, Copy, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct CaptionDisplayOffsets {
+    pub clip_index: usize,
+    pub left: f64,
+    pub right: f64,
+    // Stretched pieces share a scale because reversing rounded display times can misclassify a word at a split.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub split_padding: Option<[f64; 2]>,
+    // Recording-local word bounds keep the original stretch recoverable when a trim is undone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trim_source: Option<[f64; 2]>,
+    // A merge can replace an outer edge without changing the stretch inside the trimmed piece.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trim_offsets: Option<[f64; 2]>,
+    // A temporary project or clip boundary can clamp the displayed span without changing the saved edit.
+    #[serde(skip)]
+    pub applied: Option<[f64; 2]>,
+}
+
+impl CaptionDisplayOffsets {
+    pub fn visible(self) -> Self {
+        let [left, right] = self.applied.unwrap_or([self.left, self.right]);
+        Self {
+            left,
+            right,
+            applied: None,
+            ..self
+        }
+    }
+
+    pub fn piece(self, span: f64, from: f64, to: f64) -> Self {
+        let visible = self.visible();
+        if self.trim_source.is_some() {
+            return Self {
+                applied: Some([visible.at(from), visible.at(to)]),
+                ..self
+            };
+        }
+        let width = span + self.right - self.left;
+        let [before, after] = self.split_padding.unwrap_or_default();
+        let linked = self.left != self.right
+            || self.split_padding.is_some()
+            || (self.left - visible.left).abs() > 1e-9
+            || (self.right - visible.right).abs() > 1e-9;
+        Self {
+            left: self.at(from),
+            right: self.at(to),
+            applied: Some([visible.at(from), visible.at(to)]),
+            split_padding: linked.then_some([before + width * from, after + width * (1. - to)]),
+            ..self
+        }
+    }
+
+    pub fn at(self, fraction: f64) -> f64 {
+        self.left + (self.right - self.left) * fraction
+    }
+}
+
 #[derive(Type, Serialize, Deserialize, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct CaptionTrackSegment {
+    // An untouched neighbour supplies the original outer edge when two clips merge.
+    #[serde(skip)]
+    pub projected_clip: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display_offsets: Option<CaptionDisplayOffsets>,
     pub id: String,
     pub start: f64,
     pub end: f64,

@@ -3574,8 +3574,14 @@ impl EditorWindow {
             let Some(segment) = timeline.caption_segments.get_mut(index) else {
                 return false;
             };
+            let timing = (segment.start, segment.end);
             if !change(segment) {
                 return false;
+            }
+            if timing != (segment.start, segment.end)
+                && project.save_caption_display_timing(index, &recording_durations)
+            {
+                return true;
             }
             crate::transcription::write_caption_edit_to_source(
                 project,

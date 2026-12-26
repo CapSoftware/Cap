@@ -2905,6 +2905,8 @@ mod tests {
         timeline
             .caption_segments
             .push(cap_project::CaptionTrackSegment {
+                projected_clip: None,
+                display_offsets: None,
                 id: "a".into(),
                 start: 0.,
                 end: 2.,
@@ -2955,6 +2957,8 @@ mod tests {
         project.captions = Some(captions);
         project.timeline.as_mut().unwrap().caption_segments.push(
             cap_project::CaptionTrackSegment {
+                projected_clip: None,
+                display_offsets: None,
                 id: "a".into(),
                 start: 0.,
                 end: 2.,
