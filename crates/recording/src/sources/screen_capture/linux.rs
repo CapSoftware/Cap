@@ -2056,7 +2056,7 @@ fn process_pipewire_frame(
             &mut state.imported,
         )?
     } else {
-        frame_from_pipewire_data(&mut datas[0], state.format, crop_bounds)?
+        frame_from_pipewire_data(&mut datas[0], state.format, crop_bounds, state.video_info)?
     };
     let Some(raw_frame) = raw_frame else {
         return Ok(Some(StallSendOutcome::StalledAndDropped { waited_ms: 0 }));
@@ -2267,6 +2267,7 @@ fn frame_from_pipewire_data(
     data: &mut spa::buffer::Data,
     format: spa::param::video::VideoInfoRaw,
     crop_bounds: Option<CropBounds>,
+    output: VideoInfo,
 ) -> anyhow::Result<Option<ffmpeg::frame::Video>> {
     let (pixel_format, bytes_per_pixel) =
         pipewire_pixel_format(format.format()).ok_or_else(|| {
@@ -2346,37 +2347,65 @@ fn frame_from_pipewire_data(
     } else {
         source.len()
     };
-    let row_bytes = crop_width * bytes_per_pixel;
+    let start = offset + crop_y * source_stride + crop_x * bytes_per_pixel;
+    let pixels = source
+        .get(start..source_limit)
+        .context("PipeWire frame starts outside its buffer")?;
+    copy_pipewire_frame(
+        pixels,
+        source_stride,
+        (pixel_format, bytes_per_pixel),
+        (crop_width, crop_height),
+        output,
+    )
+    .map(Some)
+}
 
-    let mut frame = ffmpeg::frame::Video::new(pixel_format, crop_width as u32, crop_height as u32);
+fn copy_pipewire_frame(
+    source: &[u8],
+    source_stride: usize,
+    (format, bytes_per_pixel): (ffmpeg::format::Pixel, usize),
+    (width, height): (usize, usize),
+    output: VideoInfo,
+) -> anyhow::Result<ffmpeg::frame::Video> {
+    use ffmpeg::format::Pixel;
+
+    // Converting before a resize would switch some bilinear paths to box filters.
+    let native_size = output.width == 0
+        || output.height == 0
+        || (output.width as usize, output.height as usize) == (width, height);
+    let convert = native_size
+        && output.pixel_format == Pixel::BGRZ
+        && matches!(format, Pixel::BGRA | Pixel::RGBA | Pixel::RGBZ);
+    let swap_rb = convert && format != Pixel::BGRA;
+    let target = if convert { Pixel::BGRZ } else { format };
+    let row_bytes = width * bytes_per_pixel;
+    let mut frame = cap_media_info::try_video_frame(target, width as u32, height as u32)?;
     let target_stride = frame.stride(0);
     if target_stride < row_bytes {
-        bail!(
-            "PipeWire target frame stride was too small: {} for {}x{}",
-            target_stride,
-            crop_width,
-            crop_height
-        );
+        bail!("PipeWire target frame stride was too small: {target_stride} for {width}x{height}");
     }
-
-    for y in 0..crop_height {
-        let source_start = offset + (crop_y + y) * source_stride + crop_x * bytes_per_pixel;
-        let source_end = source_start + row_bytes;
-        if source_end > source_limit {
-            bail!(
-                "PipeWire screen capture frame was too small: {} bytes for {}x{}",
-                source.len(),
-                source_width,
-                source_height
-            );
+    let pixels = frame.data_mut(0);
+    for y in 0..height {
+        let start = y * source_stride;
+        let src = source
+            .get(start..start + row_bytes)
+            .context("PipeWire screen capture frame was too small")?;
+        let dst = &mut pixels[y * target_stride..][..row_bytes];
+        if swap_rb {
+            for (s, d) in src
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .zip(dst.as_chunks_mut::<4>().0)
+            {
+                *d = [s[2], s[1], s[0], s[3]];
+            }
+        } else {
+            dst.copy_from_slice(src);
         }
-
-        let target_start = y * target_stride;
-        frame.data_mut(0)[target_start..target_start + row_bytes]
-            .copy_from_slice(&source[source_start..source_end]);
     }
-
-    Ok(Some(frame))
+    Ok(frame)
 }
 
 /// A frame with a GPU-tiled modifier, read back through EGL as RGBA.
@@ -6563,7 +6592,7 @@ mod pipewire_frame_tests {
             height: height as u32,
         });
         format.set_modifier(0);
-        let frame = frame_from_pipewire_data(data, format, None)
+        let frame = frame_from_pipewire_data(data, format, None, super::native_size_video_info())
             .unwrap()
             .expect("a frame");
         assert_eq!((frame.width(), frame.height()), (4, 3));
@@ -6621,7 +6650,7 @@ mod pipewire_frame_tests {
             width: width as u32,
             height: height as u32,
         });
-        let frame = frame_from_pipewire_data(data, format, None)
+        let frame = frame_from_pipewire_data(data, format, None, super::native_size_video_info())
             .unwrap()
             .expect("a frame");
         unsafe {
@@ -6683,7 +6712,7 @@ mod pipewire_frame_tests {
             width: width as u32,
             height: height as u32,
         });
-        let frame = frame_from_pipewire_data(data, format, None)
+        let frame = frame_from_pipewire_data(data, format, None, super::native_size_video_info())
             .unwrap()
             .expect("a frame");
         (0..height)
@@ -6901,6 +6930,156 @@ mod pipewire_frame_tests {
         assert!(!prefers_wayland_environment(true, true, Some("x11")));
         assert!(!prefers_wayland_environment(true, true, None));
         assert!(!prefers_wayland_environment(false, true, Some("wayland")));
+    }
+
+    #[test]
+    fn native_pipewire_crop_matches_swscale_and_keeps_source_bytes_owned() {
+        use super::{CropBounds, PhysicalPosition, PhysicalSize};
+        use ffmpeg::format::Pixel;
+        use spa::param::video::VideoFormat;
+
+        let (width, height, stride, offset) = (23, 8, 103, 13);
+        let mut bytes: Vec<_> = (0..offset + height * stride)
+            .map(|i| (i * 13 + i / 7) as u8)
+            .collect();
+        let mut chunk = spa::sys::spa_chunk {
+            offset: offset as u32,
+            size: (stride * height) as u32,
+            stride: stride as i32,
+            flags: 0,
+        };
+        let mut raw: spa::sys::spa_data = unsafe { std::mem::zeroed() };
+        raw.type_ = spa::sys::SPA_DATA_MemPtr;
+        raw.flags = spa::sys::SPA_DATA_FLAG_READABLE;
+        raw.maxsize = bytes.len() as u32;
+        raw.data = bytes.as_mut_ptr().cast();
+        raw.chunk = &mut chunk;
+        let data = unsafe { &mut *(&mut raw as *mut spa::sys::spa_data as *mut spa::buffer::Data) };
+
+        let crop = Some(CropBounds::new(
+            PhysicalPosition::new(3.0, 2.0),
+            PhysicalSize::new(19.0, 5.0),
+        ));
+        let output = VideoInfo::from_raw_ffmpeg(Pixel::BGRZ, 19, 5, 60);
+        let mut format = spa::param::video::VideoInfoRaw::new();
+        format.set_size(spa::utils::Rectangle {
+            width,
+            height: height as u32,
+        });
+        for color in [
+            VideoFormat::BGRA,
+            VideoFormat::RGBA,
+            VideoFormat::RGBx,
+            VideoFormat::BGRx,
+        ] {
+            format.set_format(color);
+            let original = super::pipewire_pixel_format(color).unwrap().0;
+            let source = frame_from_pipewire_data(
+                data,
+                format,
+                crop,
+                VideoInfo {
+                    pixel_format: original,
+                    ..output
+                },
+            )
+            .unwrap()
+            .unwrap();
+            let reference = prepare_pipewire_frame(source, &mut None, output).unwrap();
+            for size in [
+                output,
+                super::native_size_video_info(),
+                VideoInfo { width: 0, ..output },
+                VideoInfo {
+                    height: 0,
+                    ..output
+                },
+            ] {
+                let frame = frame_from_pipewire_data(data, format, crop, size)
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(frame.format(), Pixel::BGRZ);
+                assert_eq!((frame.width(), frame.height()), (19, 5));
+                for y in 0..5 {
+                    let row = &frame.data(0)[y * frame.stride(0)..][..19 * 4];
+                    let expected = &reference.data(0)[y * reference.stride(0)..][..19 * 4];
+                    for (actual, expected) in row.chunks_exact(4).zip(expected.chunks_exact(4)) {
+                        assert_eq!(&actual[..3], &expected[..3]);
+                    }
+                    let start = offset + (y + 2) * stride + 3 * 4;
+                    let pixel = &bytes[start..start + 4];
+                    assert_eq!(row[1], pixel[1]);
+                    assert_eq!(row[3], pixel[3]);
+                }
+            }
+        }
+        chunk.size = 5;
+        assert!(frame_from_pipewire_data(data, format, crop, output).is_err());
+    }
+
+    #[test]
+    fn pipewire_resize_keeps_the_source_format_for_bilinear_scaling() {
+        use ffmpeg::format::Pixel;
+        let output = VideoInfo::from_raw_ffmpeg(Pixel::BGRZ, 8, 6, 60);
+        for pixel in [Pixel::BGRA, Pixel::RGBZ, Pixel::RGBA] {
+            let frame =
+                super::copy_pipewire_frame(&[7; 16 * 12 * 4], 64, (pixel, 4), (16, 12), output)
+                    .unwrap();
+            assert_eq!(frame.format(), pixel);
+        }
+    }
+
+    #[test]
+    #[ignore = "release timing of PipeWire frame preparation"]
+    fn bench_pipewire_native_frame() {
+        use ffmpeg::format::Pixel;
+        use std::{hint::black_box, time::Instant};
+        for (width, height) in [(1920, 1080), (3840, 2160)] {
+            let stride = width * 4 + 128;
+            let pixels: Vec<_> = (0..stride * height)
+                .map(|p| (p * 19 + p / 23) as u8)
+                .collect();
+            let output = VideoInfo::from_raw_ffmpeg(Pixel::BGRZ, width as u32, height as u32, 60);
+            for format in [Pixel::BGRZ, Pixel::BGRA, Pixel::RGBZ, Pixel::RGBA] {
+                let mut scaler = None;
+                let mut timings = [Vec::new(), Vec::new()];
+                for trial in 0..35 {
+                    for pass in 0..2 {
+                        let i = (pass + trial) % 2;
+                        let copy_target = if i == 0 {
+                            VideoInfo {
+                                pixel_format: format,
+                                ..output
+                            }
+                        } else {
+                            output
+                        };
+                        let start = Instant::now();
+                        let source = super::copy_pipewire_frame(
+                            black_box(&pixels),
+                            stride,
+                            (format, 4),
+                            (width, height),
+                            copy_target,
+                        )
+                        .unwrap();
+                        let frame = prepare_pipewire_frame(source, &mut scaler, output).unwrap();
+                        black_box(frame.data(0));
+                        drop(frame);
+                        if trial >= 4 {
+                            timings[i].push(start.elapsed().as_nanos());
+                        }
+                    }
+                }
+                for times in &mut timings {
+                    times.sort_unstable();
+                }
+                println!(
+                    "{width}x{height} {format:?} median ns, copy then convert = {}, fused = {}",
+                    timings[0][15], timings[1][15]
+                );
+            }
+        }
     }
 
     #[test]
