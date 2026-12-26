@@ -664,6 +664,51 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "release benchmark"]
+    fn bench_clip_bound_captions() {
+        let mut timeline: TimelineConfiguration = serde_json::from_value(serde_json::json!({
+            "segments": [], "zoomSegments": []
+        }))
+        .unwrap();
+        timeline.segments = (0..4096)
+            .map(|i| crate::TimelineSegment {
+                recording_clip: i,
+                start: 0.,
+                end: 2.5,
+                timescale: 1.,
+                ..Default::default()
+            })
+            .collect();
+        let captions: Vec<_> = (0..4096)
+            .map(|i| CaptionSegment {
+                id: i.to_string(),
+                recording_clip: Some(i),
+                start: i as f32 * 2. + 1.75,
+                end: i as f32 * 2. + 2.25,
+                text: "tail".into(),
+                words: vec![],
+            })
+            .collect();
+        let durations = vec![2.; captions.len()];
+        let mut runs = [std::time::Duration::ZERO; 7];
+        for run in &mut runs {
+            let start = std::time::Instant::now();
+            let projected = derive_caption_track_segments(
+                std::hint::black_box(&captions),
+                &timeline,
+                &durations,
+            );
+            *run = start.elapsed();
+            assert_eq!(projected.len(), captions.len());
+            for (i, caption) in projected.iter().enumerate() {
+                assert_eq!(caption.end, i as f64 * 2.5 + 2.25);
+            }
+        }
+        runs.sort_unstable();
+        eprintln!("clip-bound captions median {:?}", runs[3]);
+    }
+
+    #[test]
     fn transcription_coverage_accepts_identical_ranges() {
         let ranges = [1.0..4.0, 6.0..10.0];
         assert!(transcription_ranges_cover(&ranges, &ranges));
