@@ -10,6 +10,7 @@
 use std::ffi::c_void;
 use std::ptr::{null, null_mut};
 
+use cidre::{cf, cm, vt};
 use ffmpeg::sys::{
     AVBufferRef, AVCodecContext, AVHWDeviceType, AVHWFramesContext, AVPixelFormat,
     av_buffer_create, av_buffer_ref, av_buffer_unref, av_hwdevice_ctx_create, av_hwframe_ctx_alloc,
@@ -20,6 +21,44 @@ use ffmpeg::sys::{
 unsafe extern "C" {
     fn CFRetain(cf: *const c_void) -> *const c_void;
     fn CFRelease(cf: *const c_void);
+}
+
+/// FFmpeg only logs a minimum QP the encoder rejects, so ask VideoToolbox
+/// first. The property is newer than the oldest macOS Cap runs on, so it is
+/// named here rather than linked.
+pub(crate) fn supports_quality_floor(width: u32, height: u32, min_qp: u8) -> bool {
+    const APPLE_SILICON_H264: &str = "com.apple.videotoolbox.videoencoder.ave.avc";
+
+    let Ok(mut session) = vt::CompressionSession::new::<c_void>(
+        width,
+        height,
+        cm::VideoCodec::H264,
+        None,
+        None,
+        None,
+        None,
+        null_mut(),
+    ) else {
+        return false;
+    };
+    let min_qp = cf::Number::from_i32(min_qp.into());
+    let property = cf::String::from_str("MinAllowedFrameQP");
+    let on_apple_silicon = session
+        .prop(vt::compression_properties::keys::encoder_id())
+        .ok()
+        .flatten()
+        .and_then(|id| id.try_as_string().map(|id| id.to_string()))
+        .is_some_and(|id| id == APPLE_SILICON_H264);
+    let supported = on_apple_silicon
+        && session.set_prop(&property, Some(&min_qp)).is_ok()
+        && session
+            .prop(&property)
+            .ok()
+            .flatten()
+            .and_then(|value| value.try_as_number().and_then(|value| value.to_i32()))
+            == min_qp.to_i32();
+    session.invalidate();
+    supported
 }
 
 #[derive(thiserror::Error, Debug)]
