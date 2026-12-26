@@ -59,6 +59,90 @@ describe("formatToWebVTT", () => {
 		});
 	});
 
+	it("keeps each cue visible until its longest-running word ends", () => {
+		const vtt = formatToWebVTT({
+			words: [
+				{ text: "Tomorrow", start: 1000, end: 1900 },
+				{ text: "Yes", start: 1100, end: 1300 },
+				{ text: "please.", start: 1950, end: 2200 },
+				{ text: "Agreed", start: 2500, end: 3200 },
+				{ text: "OK", start: 2600, end: 2800 },
+			],
+		});
+
+		expect(vtt).toContain("00:00:01.000 --> 00:00:01.900\nTomorrow Yes\n");
+		expect(vtt).toContain("00:00:01.950 --> 00:00:02.200\nplease.");
+		expect(vtt).toContain("00:00:02.500 --> 00:00:03.200\nAgreed OK");
+	});
+
+	it("ends a cue when the next one starts so it cannot reappear", () => {
+		const vtt = formatToWebVTT({
+			words: [
+				{ text: "Tomorrow", start: 400, end: 1300 },
+				{ text: "Yes.", start: 500, end: 900 },
+				{ text: "Short.", start: 1000, end: 1400 },
+			],
+		});
+
+		expect(vtt).toBe(
+			"WEBVTT\n\n" +
+				"1\n00:00:00.400 --> 00:00:01.000\nTomorrow Yes.\n\n" +
+				"2\n00:00:01.000 --> 00:00:01.400\nShort.\n\n",
+		);
+	});
+
+	it("keeps a caption on screen until everyone has stopped speaking", () => {
+		const vtt = formatToWebVTT({
+			words: [
+				{ text: "Tomorrow", start: 400, end: 2300 },
+				{ text: "Yes.", start: 500, end: 900 },
+				{ text: "Short.", start: 1000, end: 1400 },
+				{ text: "Then", start: 2300, end: 2500 },
+			],
+		});
+
+		expect(vtt).toBe(
+			"WEBVTT\n\n" +
+				"1\n00:00:00.400 --> 00:00:01.000\nTomorrow Yes.\n\n" +
+				"2\n00:00:01.000 --> 00:00:02.300\nShort.\n\n" +
+				"3\n00:00:02.300 --> 00:00:02.500\nThen\n\n",
+		);
+	});
+
+	it("shows a word after a pause only once it is spoken", () => {
+		const vtt = formatToWebVTT({
+			words: [
+				{ text: "Tomorrow.", start: 400, end: 4300 },
+				{ text: "Yes", start: 1000, end: 1400 },
+				{ text: "Later.", start: 4000, end: 4500 },
+			],
+		});
+
+		expect(vtt).toBe(
+			"WEBVTT\n\n" +
+				"1\n00:00:00.400 --> 00:00:01.000\nTomorrow.\n\n" +
+				"2\n00:00:01.000 --> 00:00:04.000\nYes\n\n" +
+				"3\n00:00:04.000 --> 00:00:04.500\nLater.\n\n",
+		);
+	});
+
+	it("keeps words that start together in one cue and breaks after them", () => {
+		const vtt = formatToWebVTT({
+			words: [
+				{ text: "Well", start: 700, end: 950 },
+				{ text: "Yes.", start: 1000, end: 1200 },
+				{ text: "No", start: 1000, end: 1500 },
+				{ text: "Maybe.", start: 1600, end: 2000 },
+			],
+		});
+
+		expect(vtt).toBe(
+			"WEBVTT\n\n" +
+				"1\n00:00:00.700 --> 00:00:01.500\nWell Yes. No\n\n" +
+				"2\n00:00:01.600 --> 00:00:02.000\nMaybe.\n\n",
+		);
+	});
+
 	it("generates valid WebVTT header", () => {
 		expect(formatToWebVTT({ words: [] })).toBe("WEBVTT\n\n");
 	});
