@@ -101,6 +101,22 @@ struct CachedDraw {
     group: wgpu::BindGroup,
 }
 
+pub(crate) fn visible_images_for_key(
+    segments: &[ImageSegment],
+    frame_number: u32,
+    frame_rate: u32,
+    output_size: (u32, u32),
+) -> Vec<(u32, String, [u8; 48])> {
+    visible_images(segments, frame_number, frame_rate, output_size)
+        .into_iter()
+        .map(|(segment, uniforms)| {
+            let mut bytes = [0u8; 48];
+            bytes.copy_from_slice(bytemuck::bytes_of(&uniforms));
+            (segment.track, segment.path.clone(), bytes)
+        })
+        .collect()
+}
+
 fn visible_images(
     segments: &[ImageSegment],
     frame_number: u32,
@@ -311,6 +327,7 @@ pub struct ImageLayer {
     cached_draws: Vec<CachedDraw>,
     cache: HashMap<PathBuf, CacheEntry>,
     active_textures: HashMap<PathBuf, ActiveTexture>,
+    missing_image: bool,
     counter: u64,
 }
 
@@ -358,6 +375,7 @@ impl ImageLayer {
             cached_draws: Vec::new(),
             cache: HashMap::new(),
             active_textures: HashMap::new(),
+            missing_image: false,
             counter: 0,
         }
     }
@@ -538,6 +556,7 @@ impl ImageLayer {
     pub async fn prepare(&mut self, constants: &RenderVideoConstants, uniforms: &ProjectUniforms) {
         self.draws.clear();
         self.draw_tracks.clear();
+        self.missing_image = false;
         let mut previous_textures = std::mem::take(&mut self.active_textures);
         let Some(timeline) = &uniforms.project.timeline else {
             self.cache.clear();
@@ -580,6 +599,7 @@ impl ImageLayer {
             Ok(versions) => versions,
             Err(error) => {
                 tracing::warn!(%error, "Image overlay metadata task failed");
+                self.missing_image = true;
                 self.cached_draws.clear();
                 return;
             }
@@ -623,9 +643,15 @@ impl ImageLayer {
                     image_uniforms,
                     segment.track,
                 );
+            } else {
+                self.missing_image = true;
             }
         }
         self.cached_draws.truncate(self.draws.len());
+    }
+
+    pub fn is_missing_image(&self) -> bool {
+        self.missing_image
     }
 
     pub fn has_content(&self) -> bool {

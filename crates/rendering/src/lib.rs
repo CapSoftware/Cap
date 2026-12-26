@@ -31,6 +31,7 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 use std::{
+    collections::HashSet,
     path::{Path, PathBuf},
     time::Instant,
 };
@@ -47,6 +48,7 @@ mod cursor_interpolation;
 pub mod d3d_texture;
 pub mod decoder;
 mod export_activity;
+pub mod export_segment_key;
 pub mod frame_chrome;
 mod frame_pipeline;
 mod frame_windows;
@@ -88,7 +90,9 @@ pub use decoder::{DecodedFrame, DecoderStatus, DecoderType, PixelFormat};
 pub use frame_pipeline::Nv12Surface;
 #[cfg(target_os = "macos")]
 pub use frame_pipeline::SurfaceFrame;
-pub use frame_pipeline::{GpuOutputFormat, Nv12RenderedFrame, RenderedFrame, SharedNv12Buffer};
+pub use frame_pipeline::{
+    FrameSubstitution, GpuOutputFormat, Nv12RenderedFrame, RenderedFrame, SharedNv12Buffer,
+};
 #[cfg(target_os = "macos")]
 pub use frame_pipeline::{PendingSurface, RgbaToBgraSurfaceConverter};
 pub use frame_windows::FrameWindows;
@@ -578,6 +582,20 @@ pub struct RenderOptions {
     pub camera_size: Option<XY<u32>>,
     pub screen_size: XY<u32>,
     pub preserve_screen_alpha: bool,
+}
+
+impl RenderOptions {
+    pub fn for_video(segments: &[SegmentRecordings]) -> Result<Self, RenderingError> {
+        let first = segments.first().ok_or(RenderingError::NoSegments)?;
+        Ok(Self {
+            screen_size: XY::new(first.display.width, first.display.height),
+            camera_size: first
+                .camera
+                .as_ref()
+                .map(|camera| XY::new(camera.width, camera.height)),
+            preserve_screen_alpha: false,
+        })
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1800,7 +1818,11 @@ pub async fn render_video_to_channel(
                         "Rendered frame has zero dimensions"
                     );
                     if let Some(ref last_frame) = last_successful_frame {
-                        let fallback = last_frame.held_as(frame.frame_number, fps);
+                        let fallback = last_frame.held_as(
+                            frame.frame_number,
+                            fps,
+                            FrameSubstitution::RenderFailed,
+                        );
                         sender.send((fallback, current_frame_number)).await?;
                     }
                 }
@@ -1825,7 +1847,11 @@ pub async fn render_video_to_channel(
                         sender.send((frame, current_frame_number)).await?;
                     }
                     if let Some(ref last_frame) = last_successful_frame {
-                        let fallback = last_frame.held_as(current_frame_number, fps);
+                        let fallback = last_frame.held_as(
+                            current_frame_number,
+                            fps,
+                            FrameSubstitution::RenderFailed,
+                        );
                         sender.send((fallback, current_frame_number)).await?;
                     }
                 }
@@ -1881,7 +1907,11 @@ pub async fn render_video_to_channel(
                     sender.send((frame, current_frame_number)).await?;
                 }
                 if let Some(ref last_frame) = last_successful_frame {
-                    let fallback = last_frame.held_as(current_frame_number, fps);
+                    let fallback = last_frame.held_as(
+                        current_frame_number,
+                        fps,
+                        FrameSubstitution::DecodeFailed,
+                    );
                     sender.send((fallback, current_frame_number)).await?;
                 }
             } else {
@@ -2167,6 +2197,7 @@ pub async fn render_video_to_channel_nv12(
 
     let mut prefetched_decode: Option<PrefetchedDecode> = None;
     let mut in_flight = InFlightFrame::default();
+    let mut incomplete_frames = HashSet::new();
 
     let mut channel_frames_sent = 0u32;
     let mut stopped_after_frame_limit = false;
@@ -2294,6 +2325,15 @@ pub async fn render_video_to_channel_nv12(
 
         if let Some(segment_frames) = segment_frames {
             consecutive_failures = 0;
+            let misses_camera = |frames: &DecodedSegmentFrames| {
+                needs_camera && frames.segment_has_camera && frames.camera_frame.is_none()
+            };
+            if (transition_mapping.is_some() && outgoing_frames.is_none())
+                || misses_camera(&segment_frames)
+                || outgoing_frames.as_ref().is_some_and(misses_camera)
+            {
+                let _added = incomplete_frames.insert(current_frame_number);
+            }
 
             let zoom_timeline = &zoom_timelines[segment_clip_index];
             let precomputed_cursor = &precomputed_cursor_timelines[segment_clip_index];
@@ -2537,10 +2577,14 @@ pub async fn render_video_to_channel_nv12(
             if layers.camera_blur_unavailable {
                 return Err(RenderingError::CameraBlurUnavailable);
             }
+            if layers.picture_unavailable {
+                let _added = incomplete_frames.insert(current_frame_number);
+            }
 
             match render_result {
-                Ok(Some(frame)) if frame.width > 0 && frame.height > 0 => {
+                Ok(Some(mut frame)) if frame.width > 0 && frame.height > 0 => {
                     in_flight.rendered(current_frame_number, Some(frame.frame_number))?;
+                    frame.mark_incomplete(&mut incomplete_frames);
                     if record_first_frame_nv12_phases {
                         if let Some(ref slot) = startup_breakdown_ms
                             && let Ok(mut guard) = slot.lock()
@@ -2578,7 +2622,11 @@ pub async fn render_video_to_channel_nv12(
                         "Rendered NV12 frame has zero dimensions"
                     );
                     if let Some(ref last_frame) = last_successful_frame {
-                        let fallback = last_frame.held_as(frame.frame_number, fps);
+                        let fallback = last_frame.held_as(
+                            frame.frame_number,
+                            fps,
+                            FrameSubstitution::RenderFailed,
+                        );
                         sender.send((fallback, current_frame_number)).await?;
                         channel_frames_sent += 1;
                         if stop_after_frames_sent.is_some_and(|m| channel_frames_sent >= m) {
@@ -2599,11 +2647,12 @@ pub async fn render_video_to_channel_nv12(
                         return Err(e);
                     }
                     // A substitute must not overtake the frame still in the GPU.
-                    if let Some(frame) =
+                    if let Some(mut frame) =
                         in_flight.drain(frame_renderer.flush_pipeline_nv12().await)?
                         && frame.width > 0
                         && frame.height > 0
                     {
+                        frame.mark_incomplete(&mut incomplete_frames);
                         last_successful_frame = Some(frame.clone_metadata_with_data());
                         sender.send((frame, current_frame_number)).await?;
                         channel_frames_sent += 1;
@@ -2613,7 +2662,11 @@ pub async fn render_video_to_channel_nv12(
                         }
                     }
                     if let Some(ref last_frame) = last_successful_frame {
-                        let fallback = last_frame.held_as(current_frame_number, fps);
+                        let fallback = last_frame.held_as(
+                            current_frame_number,
+                            fps,
+                            FrameSubstitution::RenderFailed,
+                        );
                         sender.send((fallback, current_frame_number)).await?;
                         channel_frames_sent += 1;
                         if stop_after_frames_sent.is_some_and(|m| channel_frames_sent >= m) {
@@ -2666,10 +2719,12 @@ pub async fn render_video_to_channel_nv12(
                     "Frame decode failed after retries - using previous NV12 frame"
                 );
                 // A substitute must not overtake the frame still in the GPU.
-                if let Some(frame) = in_flight.drain(frame_renderer.flush_pipeline_nv12().await)?
+                if let Some(mut frame) =
+                    in_flight.drain(frame_renderer.flush_pipeline_nv12().await)?
                     && frame.width > 0
                     && frame.height > 0
                 {
+                    frame.mark_incomplete(&mut incomplete_frames);
                     last_successful_frame = Some(frame.clone_metadata_with_data());
                     sender.send((frame, current_frame_number)).await?;
                     channel_frames_sent += 1;
@@ -2679,7 +2734,11 @@ pub async fn render_video_to_channel_nv12(
                     }
                 }
                 if let Some(ref last_frame) = last_successful_frame {
-                    let fallback = last_frame.held_as(current_frame_number, fps);
+                    let fallback = last_frame.held_as(
+                        current_frame_number,
+                        fps,
+                        FrameSubstitution::DecodeFailed,
+                    );
                     sender.send((fallback, current_frame_number)).await?;
                     channel_frames_sent += 1;
                     if stop_after_frames_sent.is_some_and(|m| channel_frames_sent >= m) {
@@ -2704,10 +2763,12 @@ pub async fn render_video_to_channel_nv12(
     }
 
     if !stopped_after_frame_limit
-        && let Some(final_frame) = in_flight.drain(frame_renderer.flush_pipeline_nv12().await)?
+        && let Some(mut final_frame) =
+            in_flight.drain(frame_renderer.flush_pipeline_nv12().await)?
         && final_frame.width > 0
         && final_frame.height > 0
     {
+        final_frame.mark_incomplete(&mut incomplete_frames);
         sender.send((final_frame, last_frame_number)).await?;
     }
 
@@ -2738,7 +2799,7 @@ trait ExportFrame: Sized {
     fn frame_number(&self) -> u32;
     /// A copy of this picture shown at `frame_number`, for a frame that has
     /// no picture of its own.
-    fn held_as(&self, frame_number: u32, fps: u32) -> Self;
+    fn held_as(&self, frame_number: u32, fps: u32, reason: FrameSubstitution) -> Self;
 }
 
 impl ExportFrame for RenderedFrame {
@@ -2746,7 +2807,7 @@ impl ExportFrame for RenderedFrame {
         self.frame_number
     }
 
-    fn held_as(&self, frame_number: u32, fps: u32) -> Self {
+    fn held_as(&self, frame_number: u32, fps: u32, _reason: FrameSubstitution) -> Self {
         let mut held = self.clone();
         held.frame_number = frame_number;
         held.target_time_ns = (frame_number as u64 * 1_000_000_000) / fps as u64;
@@ -2759,9 +2820,10 @@ impl ExportFrame for Nv12RenderedFrame {
         self.frame_number
     }
 
-    fn held_as(&self, frame_number: u32, fps: u32) -> Self {
+    fn held_as(&self, frame_number: u32, fps: u32, reason: FrameSubstitution) -> Self {
         let mut held = self.clone_metadata_with_data();
         held.frame_number = frame_number;
+        held.substituted = Some(reason);
         held.target_time_ns = (frame_number as u64 * 1_000_000_000) / fps as u64;
         held
     }
@@ -3403,16 +3465,7 @@ impl RenderVideoConstants {
         recording_meta: RecordingMeta,
         meta: StudioRecordingMeta,
     ) -> Result<Self, RenderingError> {
-        let first_segment = segments.first().ok_or(RenderingError::NoSegments)?;
-
-        let options = RenderOptions {
-            screen_size: XY::new(first_segment.display.width, first_segment.display.height),
-            camera_size: first_segment
-                .camera
-                .as_ref()
-                .map(|c| XY::new(c.width, c.height)),
-            preserve_screen_alpha: false,
-        };
+        let options = RenderOptions::for_video(segments)?;
 
         let background_textures = Arc::new(BackgroundTextureCache::default());
 
@@ -3478,16 +3531,7 @@ impl RenderVideoConstants {
         recording_meta: RecordingMeta,
         meta: StudioRecordingMeta,
     ) -> Result<Self, RenderingError> {
-        let first_segment = segments.first().ok_or(RenderingError::NoSegments)?;
-
-        let options = RenderOptions {
-            screen_size: XY::new(first_segment.display.width, first_segment.display.height),
-            camera_size: first_segment
-                .camera
-                .as_ref()
-                .map(|c| XY::new(c.width, c.height)),
-            preserve_screen_alpha: false,
-        };
+        let options = RenderOptions::for_video(segments)?;
 
         Self::new_with_options(options, recording_meta, meta).await
     }
@@ -3739,6 +3783,42 @@ fn fit_crop_to_target(
 pub struct ClickRipple {
     pub position: Coord<RawDisplayUVSpace>,
     pub progress: f32,
+}
+
+struct UniformsContext<'a> {
+    options: &'a RenderOptions,
+    meta: &'a StudioRecordingMeta,
+    project_styles: &'a ProjectStyleCache,
+    camera_picture_size: Option<XY<u32>>,
+    camera_frame_size_override: Option<XY<u32>>,
+    audio_levels: Option<Arc<AudioLevels>>,
+}
+
+impl<'a> UniformsContext<'a> {
+    fn from_constants(constants: &'a RenderVideoConstants, inputs: &FrameInputs<'_>) -> Self {
+        Self {
+            options: &constants.options,
+            meta: &constants.meta,
+            project_styles: &constants.project_styles,
+            camera_picture_size: constants
+                .camera_picture(inputs.project)
+                .map(|picture| XY::new(picture.width(), picture.height())),
+            camera_frame_size_override: None,
+            audio_levels: constants.audio_levels(),
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct FrameInputs<'a> {
+    project: &'a Arc<ProjectConfiguration>,
+    frame_number: u32,
+    fps: u32,
+    resolution_base: XY<u32>,
+    cursor_events: &'a CursorEvents,
+    segment_frames: &'a DecodedSegmentFrames,
+    total_duration: f64,
+    zoom_timeline: &'a ZoomTransformTimeline,
 }
 
 #[derive(Clone, Debug)]
@@ -5100,8 +5180,7 @@ impl ProjectUniforms {
             }
         };
 
-        Self::new_inner(
-            constants,
+        let inputs = FrameInputs {
             project,
             frame_number,
             fps,
@@ -5110,6 +5189,10 @@ impl ProjectUniforms {
             segment_frames,
             total_duration,
             zoom_timeline,
+        };
+        Self::new_with_context(
+            &UniformsContext::from_constants(constants, &inputs),
+            inputs,
             &cursor_interp_fn,
             cursor_event_order,
         )
@@ -5128,6 +5211,35 @@ impl ProjectUniforms {
         zoom_timeline: &ZoomTransformTimeline,
         precomputed_cursor: &PrecomputedCursorTimeline,
     ) -> Self {
+        let inputs = FrameInputs {
+            project,
+            frame_number,
+            fps,
+            resolution_base,
+            cursor_events,
+            segment_frames,
+            total_duration,
+            zoom_timeline,
+        };
+        Self::new_with_precomputed_cursor_and_context(
+            &UniformsContext::from_constants(constants, &inputs),
+            inputs,
+            precomputed_cursor,
+        )
+    }
+
+    fn new_with_precomputed_cursor_and_context(
+        context: &UniformsContext<'_>,
+        inputs: FrameInputs<'_>,
+        precomputed_cursor: &PrecomputedCursorTimeline,
+    ) -> Self {
+        let FrameInputs {
+            project,
+            frame_number,
+            fps,
+            cursor_events,
+            ..
+        } = inputs;
         let frame_time = f64::from(frame_number) / f64::from(fps.max(1));
         let cursor = project.cursor_at(frame_time);
         let current_click = cursor.click_spring_config();
@@ -5167,9 +5279,22 @@ impl ProjectUniforms {
             }
         };
 
-        Self::new_inner(
-            constants,
-            project,
+        Self::new_with_context(
+            context,
+            inputs,
+            &cursor_interp_fn,
+            precomputed_cursor.event_order(),
+        )
+    }
+
+    fn new_with_context(
+        context: &UniformsContext<'_>,
+        inputs: FrameInputs<'_>,
+        cursor_interp_fn: &dyn Fn(f32) -> Option<InterpolatedCursorPosition>,
+        cursor_event_order: CursorEventOrder,
+    ) -> Self {
+        let FrameInputs {
+            project: shared_project,
             frame_number,
             fps,
             resolution_base,
@@ -5177,27 +5302,9 @@ impl ProjectUniforms {
             segment_frames,
             total_duration,
             zoom_timeline,
-            &cursor_interp_fn,
-            precomputed_cursor.event_order(),
-        )
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn new_inner(
-        constants: &RenderVideoConstants,
-        shared_project: &Arc<ProjectConfiguration>,
-        frame_number: u32,
-        fps: u32,
-        resolution_base: XY<u32>,
-        cursor_events: &CursorEvents,
-        segment_frames: &DecodedSegmentFrames,
-        total_duration: f64,
-        zoom_timeline: &ZoomTransformTimeline,
-        cursor_interp_fn: &dyn Fn(f32) -> Option<InterpolatedCursorPosition>,
-        cursor_event_order: CursorEventOrder,
-    ) -> Self {
+        } = inputs;
         let project = shared_project.as_ref();
-        let options = &constants.options;
+        let options = context.options;
         let timeline_time = f64::from(frame_number) / f64::from(fps.max(1));
         let timeline_tail = segment_frames.display_placeholder
             && segment_frames.screen_frame.is_none()
@@ -5211,19 +5318,21 @@ impl ProjectUniforms {
                     style.overrides.background.is_some() && style.is_active_at(timeline_time)
                 })
             });
-        let camera_picture = if timeline_tail {
+        let camera_picture_size = if timeline_tail {
             None
         } else {
-            constants.camera_picture(project)
+            context.camera_picture_size
         };
-        let camera_size = match &camera_picture {
-            Some(picture) => Some(XY::new(picture.width(), picture.height())),
+        let camera_size = match camera_picture_size {
+            Some(size) => Some(size),
             None if timeline_tail => None,
             None => options.camera_size.map(|size| {
                 segment_frames
                     .camera_frame
                     .as_ref()
-                    .map_or(size, |frame| XY::new(frame.width(), frame.height()))
+                    .map(|frame| XY::new(frame.width(), frame.height()))
+                    .or(context.camera_frame_size_override)
+                    .unwrap_or(size)
             }),
         };
         let output_size = Self::get_output_size(options, project, resolution_base);
@@ -5241,7 +5350,7 @@ impl ProjectUniforms {
             project.cursor_visibility_at(timeline_time) as f32
         };
         let camera_only_padding = project.camera_only_padding_at(timeline_time);
-        let styled_project = constants
+        let styled_project = context
             .project_styles
             .resolve(shared_project, timeline_time);
         let display_layout = Self::styled_or_base_display_layout(
@@ -5348,7 +5457,7 @@ impl ProjectUniforms {
             f64::from(frame_number.saturating_sub(1)) / f64::from(fps.max(1)),
             scene_segments,
         ));
-        let audio_only = constants.is_audio_only();
+        let audio_only = context.meta.is_audio_only();
         if audio_only || segment_frames.display_placeholder {
             scene.screen_opacity = 0.0;
             prev_scene.screen_opacity = 0.0;
@@ -5834,7 +5943,7 @@ impl ProjectUniforms {
             let notch = project
                 .background
                 .notch
-                .and_then(|config| config.resolve(constants.meta.display_notch()))
+                .and_then(|config| config.resolve(context.meta.display_notch()))
                 .and_then(|notch| {
                     let placement = notch_bounds(notch, options, project, layout, &zoom)?;
                     // Rasterize at the unzoomed size and let zoom scale the
@@ -6366,7 +6475,7 @@ impl ProjectUniforms {
 
         let audio_visualizer = match (audio_only, project.audio_visuals.as_ref()) {
             (true, Some(visuals)) if visuals.enabled && !timeline_tail => {
-                let levels = constants.audio_levels().unwrap_or_default();
+                let levels = context.audio_levels.clone().unwrap_or_default();
                 let clip = project
                     .get_segment_time(timeline_time)
                     .map_or(0, |(_, segment)| segment.recording_clip as usize);
@@ -6391,7 +6500,7 @@ impl ProjectUniforms {
             display,
             camera,
             camera_only,
-            camera_is_picture: camera_picture.is_some(),
+            camera_is_picture: camera_picture_size.is_some(),
             frame_chrome,
             notch,
             display_outer_bounds,
@@ -8809,6 +8918,227 @@ mod export_order_tests {
     }
 
     #[test]
+    fn frames_without_a_camera_or_a_transition_side_are_marked() {
+        let _guard = EXPORTS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        std::thread::Builder::new()
+            .stack_size(64 * 1024 * 1024)
+            .spawn(|| {
+                tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .unwrap()
+                    .block_on(async {
+                        let Some(mut constants) = constants(false).await else {
+                            eprintln!("No graphics adapter available for the missing side test");
+                            return;
+                        };
+                        constants.options.camera_size = Some(XY::new(SIZE, SIZE));
+                        let clip_end = f64::from(FRAMES) / f64::from(FPS) - 0.001;
+                        let project = ProjectConfiguration {
+                            timeline: Some(
+                                serde_json::from_value(serde_json::json!({
+                                    "segments": [
+                                        { "recordingSegment": 0, "timescale": 1.0,
+                                          "start": 0.0, "end": clip_end },
+                                        { "recordingSegment": 1, "timescale": 1.0,
+                                          "start": 0.0, "end": clip_end }
+                                    ],
+                                    "transitions": [{
+                                        "segmentIndex": 1,
+                                        "type": "crossFade",
+                                        "duration": 4.0 / f64::from(FPS)
+                                    }],
+                                    "zoomSegments": []
+                                }))
+                                .unwrap(),
+                            ),
+                            ..Default::default()
+                        };
+                        let clip = |screen, camera| RenderSegment {
+                            cursor: Arc::default(),
+                            hover_changes: Arc::default(),
+                            keyboard: Arc::default(),
+                            decoders: RecordingSegmentDecoders {
+                                screen: scripted_decoder(None, screen),
+                                display_placeholder: false,
+                                camera: Some(scripted_decoder(None, camera)),
+                                source_video: None,
+                                segment_offset: 0.0,
+                                transition_readers: None,
+                            },
+                            render_display: true,
+                        };
+                        let recordings = ProjectRecordingsMeta { segments: vec![] };
+                        let (sender, mut receiver) = mpsc::channel(8);
+                        let render = render_video_to_channel_nv12(
+                            &constants,
+                            &project,
+                            sender,
+                            &constants.recording_meta,
+                            &constants.meta,
+                            vec![clip(Some(9), Some(10)), clip(None, Some(8))],
+                            FPS,
+                            XY::new(SIZE, SIZE),
+                            &recordings,
+                            None,
+                            None,
+                            None,
+                        );
+                        let collect = async {
+                            let mut frames = Vec::new();
+                            while let Some((frame, _)) = receiver.recv().await {
+                                frames.push((frame.frame_number, frame.substituted));
+                            }
+                            frames
+                        };
+                        let (result, frames) = tokio::join!(render, collect);
+                        result.unwrap();
+                        let expected: Vec<_> = (0..FRAMES * 2 - 4)
+                            .map(|frame| {
+                                let missing = [9, 10, 16].contains(&frame);
+                                (frame, missing.then_some(FrameSubstitution::DecodeFailed))
+                            })
+                            .collect();
+                        assert_eq!(frames, expected);
+                    });
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
+    #[test]
+    fn frames_without_a_picture_they_need_are_marked() {
+        let _guard = EXPORTS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        std::thread::Builder::new()
+            .stack_size(64 * 1024 * 1024)
+            .spawn(|| {
+                tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .unwrap()
+                    .block_on(async {
+                        let dir = tempfile::tempdir().unwrap();
+                        let broken = dir.path().join("broken.png");
+                        std::fs::write(&broken, b"not a picture").unwrap();
+                        let seconds = |frame: u32| f64::from(frame) / f64::from(FPS);
+                        let timeline = |images: serde_json::Value| {
+                            serde_json::from_value(serde_json::json!({
+                                "segments": [{
+                                    "recordingSegment": 0, "timescale": 1.0,
+                                    "start": 0.0, "end": seconds(FRAMES) - 0.001
+                                }],
+                                "zoomSegments": [],
+                                "imageSegments": images
+                            }))
+                            .unwrap()
+                        };
+                        let plain = ProjectConfiguration {
+                            timeline: Some(timeline(serde_json::json!([]))),
+                            ..Default::default()
+                        };
+                        let mut overlay = plain.clone();
+                        overlay.timeline = Some(timeline(serde_json::json!([{
+                            "path": "broken.png",
+                            "start": seconds(4) - 0.001,
+                            "end": seconds(7) - 0.001
+                        }])));
+                        let mut background = plain.clone();
+                        background.background.source = cap_project::BackgroundSource::Image {
+                            path: Some(broken.to_string_lossy().into_owned()),
+                        };
+                        let mut camera_picture = plain.clone();
+                        camera_picture.camera_picture = Some("broken.png".into());
+                        let moves = CursorEvents {
+                            clicks: Vec::new(),
+                            moves: vec![cap_project::CursorMoveEvent {
+                                active_modifiers: Vec::new(),
+                                cursor_id: "0".into(),
+                                time_ms: 0.0,
+                                x: 0.5,
+                                y: 0.5,
+                            }],
+                        };
+                        let still = CursorEvents::default();
+                        for (name, project, cursor, marked) in [
+                            ("nothing missing", &plain, &still, 0..0),
+                            ("image overlay", &overlay, &still, 4..7),
+                            ("background", &background, &still, 0..FRAMES),
+                            ("camera picture", &camera_picture, &still, 0..FRAMES),
+                            ("recorded cursor", &plain, &moves, 0..FRAMES),
+                        ] {
+                            let Some(mut constants) = constants(false).await else {
+                                eprintln!("No graphics adapter available for the picture test");
+                                return;
+                            };
+                            constants.recording_meta.project_path = dir.path().to_path_buf();
+                            constants.meta = serde_json::from_value(serde_json::json!({
+                                "segments": [{ "display": { "path": "display.mp4", "fps": FPS } }],
+                                "cursors": { "0": {
+                                    "imagePath": "broken.png", "hotspot": { "x": 0.0, "y": 0.0 }
+                                } }
+                            }))
+                            .unwrap();
+                            let recordings = ProjectRecordingsMeta { segments: vec![] };
+                            let (sender, mut receiver) = mpsc::channel(8);
+                            let render = render_video_to_channel_nv12(
+                                &constants,
+                                project,
+                                sender,
+                                &constants.recording_meta,
+                                &constants.meta,
+                                vec![RenderSegment {
+                                    cursor: Arc::new(cursor.clone()),
+                                    hover_changes: Arc::default(),
+                                    keyboard: Arc::default(),
+                                    decoders: RecordingSegmentDecoders {
+                                        screen: scripted_decoder(None, None),
+                                        display_placeholder: false,
+                                        camera: None,
+                                        source_video: None,
+                                        segment_offset: 0.0,
+                                        transition_readers: None,
+                                    },
+                                    render_display: true,
+                                }],
+                                FPS,
+                                XY::new(SIZE, SIZE),
+                                &recordings,
+                                None,
+                                None,
+                                None,
+                            );
+                            let collect = async {
+                                let mut frames = Vec::new();
+                                while let Some((frame, _)) = receiver.recv().await {
+                                    frames.push((frame.frame_number, frame.substituted));
+                                }
+                                frames
+                            };
+                            let (result, frames) = tokio::join!(render, collect);
+                            result.unwrap();
+                            let expected: Vec<_> = (0..FRAMES)
+                                .map(|frame| {
+                                    let substituted = marked
+                                        .contains(&frame)
+                                        .then_some(FrameSubstitution::DecodeFailed);
+                                    (frame, substituted)
+                                })
+                                .collect();
+                            assert_eq!(frames, expected, "{name}");
+                        }
+                    });
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
+    #[test]
     fn rgba_and_nv12_export_every_frame_after_the_video_ends() {
         for rgba in [true, false] {
             let Some((result, order)) = run_export_case(false, None, None, None, rgba, FRAMES / 2)
@@ -9945,6 +10275,7 @@ impl<'a> FrameRenderer<'a> {
             frame_number,
             target_time_ns,
             format: frame_pipeline::GpuOutputFormat::Nv12,
+            substituted: None,
             #[cfg(target_os = "macos")]
             surface: None,
             #[cfg(target_os = "linux")]
@@ -10074,6 +10405,7 @@ pub struct RendererLayers {
     camera_blur_processor: Option<cap_camera_effects::BlurProcessor>,
     camera_blur_init_failed: bool,
     camera_blur_unavailable: bool,
+    picture_unavailable: bool,
     realtime_camera_effects: bool,
     /// The camera picture the camera layers last showed. A replaced picture
     /// arrives at the same recording time as the old one, which the layers
@@ -10390,6 +10722,7 @@ impl RendererLayers {
                 camera_blur_processor: None,
                 camera_blur_init_failed: false,
                 camera_blur_unavailable: false,
+                picture_unavailable: false,
                 realtime_camera_effects: false,
                 camera_picture_shown: None,
                 #[cfg(test)]
@@ -10443,6 +10776,10 @@ impl RendererLayers {
         self.cursor
             .get_or_insert_with(|| Self::new_cursor(&constants.device, false))
             .prepare(segment_frames, cursor, uniforms, constants);
+        self.picture_unavailable |= self
+            .cursor
+            .as_ref()
+            .is_some_and(|cursor| cursor.image_unavailable());
     }
 
     fn ensure_overlay_layers(
@@ -10663,6 +11000,7 @@ impl RendererLayers {
     ) -> Result<(), RenderingError> {
         self.ensure_overlay_layers(constants, uniforms)?;
         self.camera_blur_unavailable = false;
+        self.picture_unavailable = false;
         let render_display = render_display && !uniforms.timeline_tail;
         if !uniforms.black_background {
             let background = self.background.background_for(
@@ -10672,6 +11010,7 @@ impl RendererLayers {
             self.background
                 .prepare(constants, uniforms, background)
                 .await?;
+            self.picture_unavailable |= self.background.image_unavailable();
         }
 
         self.background_blur.prepare(&constants.queue, uniforms);
@@ -10704,6 +11043,10 @@ impl RendererLayers {
             None
         };
         self.follow_camera_picture(camera_picture.as_ref());
+        self.picture_unavailable |= !uniforms.timeline_tail
+            && constants.options.camera_size.is_none()
+            && uniforms.project.camera_picture.is_some()
+            && camera_picture.is_none();
         let has_camera = segment_frames.segment_has_camera || camera_picture.is_some();
         let camera_frame_data = if let Some(picture) = &camera_picture {
             Some((
@@ -10760,6 +11103,7 @@ impl RendererLayers {
 
         if let Some(overlays) = &mut self.overlays {
             overlays.images.prepare(constants, uniforms).await;
+            self.picture_unavailable |= overlays.images.is_missing_image();
             overlays.shapes.prepare(
                 &constants.device,
                 &constants.queue,
@@ -10869,6 +11213,7 @@ impl RendererLayers {
     ) -> Result<FrameRenderStageTimings, RenderingError> {
         self.ensure_overlay_layers(constants, uniforms)?;
         self.camera_blur_unavailable = false;
+        self.picture_unavailable = false;
         let mut timings = FrameRenderStageTimings::default();
 
         let start = Instant::now();
@@ -10881,6 +11226,7 @@ impl RendererLayers {
             self.background
                 .prepare(constants, uniforms, background)
                 .await?;
+            self.picture_unavailable |= self.background.image_unavailable();
         }
         timings.background_prepare_duration = start.elapsed();
 
@@ -10926,6 +11272,10 @@ impl RendererLayers {
             None
         };
         self.follow_camera_picture(camera_picture.as_ref());
+        self.picture_unavailable |= !uniforms.timeline_tail
+            && constants.options.camera_size.is_none()
+            && uniforms.project.camera_picture.is_some()
+            && camera_picture.is_none();
         let has_camera = segment_frames.segment_has_camera || camera_picture.is_some();
         let camera_frame_data = if let Some(picture) = &camera_picture {
             Some((
@@ -10995,6 +11345,7 @@ impl RendererLayers {
         if let Some(overlays) = &mut self.overlays {
             let start = Instant::now();
             overlays.images.prepare(constants, uniforms).await;
+            self.picture_unavailable |= overlays.images.is_missing_image();
             overlays.shapes.prepare(
                 &constants.device,
                 &constants.queue,
@@ -11722,6 +12073,7 @@ async fn produce_transition_texture(
         .submit(std::iter::once(outgoing_encoder.finish()));
 
     let outgoing_camera_blur_unavailable = layers.camera_blur_unavailable;
+    let outgoing_picture_unavailable = layers.picture_unavailable;
     let mut incoming_encoder =
         constants
             .device
@@ -11739,6 +12091,7 @@ async fn produce_transition_texture(
         )
         .await;
     layers.camera_blur_unavailable |= outgoing_camera_blur_unavailable;
+    layers.picture_unavailable |= outgoing_picture_unavailable;
     incoming_prepare?;
 
     if !layered {

@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::ops::Deref;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -1304,6 +1305,7 @@ impl PendingNv12External {
             frame_number: self.frame_number,
             target_time_ns,
             format: GpuOutputFormat::Nv12,
+            substituted: None,
             gpu: Some(Arc::new(crate::linux_gpu::GpuNv12Output {
                 slot,
                 y_stride: self.y_stride,
@@ -1377,6 +1379,7 @@ impl PendingNv12Surface {
             frame_number: self.frame_number,
             target_time_ns,
             format: GpuOutputFormat::Nv12,
+            substituted: None,
             surface: Some(Nv12Surface(self.pixel_buffer)),
             #[cfg(target_os = "linux")]
             gpu: None,
@@ -1459,6 +1462,7 @@ impl PendingNv12Readback {
             frame_number: self.frame_number,
             target_time_ns,
             format: GpuOutputFormat::Nv12,
+            substituted: None,
             #[cfg(target_os = "macos")]
             surface: None,
             #[cfg(target_os = "linux")]
@@ -1479,6 +1483,12 @@ pub enum GpuOutputFormat {
     Rgba,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FrameSubstitution {
+    DecodeFailed,
+    RenderFailed,
+}
+
 pub struct Nv12RenderedFrame {
     pub data: SharedNv12Buffer,
     pub width: u32,
@@ -1487,6 +1497,7 @@ pub struct Nv12RenderedFrame {
     pub frame_number: u32,
     pub target_time_ns: u64,
     pub format: GpuOutputFormat,
+    pub substituted: Option<FrameSubstitution>,
     /// When set, the frame lives in an IOSurface-backed CVPixelBuffer and
     /// `data` is empty (surface-output mode; macOS export path).
     #[cfg(target_os = "macos")]
@@ -1498,6 +1509,13 @@ pub struct Nv12RenderedFrame {
 }
 
 impl Nv12RenderedFrame {
+    /// A frame drawn without the camera, a transition side or a picture it needs stands in for the real one.
+    pub(crate) fn mark_incomplete(&mut self, incomplete_frames: &mut HashSet<u32>) {
+        if incomplete_frames.remove(&self.frame_number) {
+            self.substituted = Some(FrameSubstitution::DecodeFailed);
+        }
+    }
+
     pub fn clone_metadata_with_data(&self) -> Self {
         Self {
             data: self.data.clone(),
@@ -1507,6 +1525,7 @@ impl Nv12RenderedFrame {
             frame_number: self.frame_number,
             target_time_ns: self.target_time_ns,
             format: self.format,
+            substituted: self.substituted,
             #[cfg(target_os = "macos")]
             surface: self.surface.clone(),
             #[cfg(target_os = "linux")]
@@ -2597,6 +2616,7 @@ pub async fn finish_encoder_nv12_pooled(
             frame_number: f.frame_number,
             target_time_ns: f.target_time_ns,
             format: GpuOutputFormat::Rgba,
+            substituted: None,
             #[cfg(target_os = "macos")]
             surface: None,
             #[cfg(target_os = "linux")]

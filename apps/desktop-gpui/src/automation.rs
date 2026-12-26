@@ -11,6 +11,7 @@ use cap_automation::{
     ExportProfile, PrecedingAction, Trigger, TriggerContext, sanitize_filename_component,
 };
 use cap_recording::sources::screen_capture::ScreenCaptureTarget;
+use futures_util::FutureExt as _;
 use gpui::App;
 
 const WEBHOOK_TIMEOUT: Duration = Duration::from_secs(30);
@@ -1274,10 +1275,12 @@ async fn render(
     let reservation = ReservedOutput(reserved);
     // Boxed so the exporter's large futures live on the heap, not on the
     // stack of whichever thread polls the automation run.
-    let base = Box::pin(builder.build())
+    let base = builder
+        .build()
+        .boxed()
         .await
         .map_err(|error| format!("{error}"))?;
-    let output = Box::pin(async {
+    let output = async {
         match profile.format {
             ExportFormat::Mp4 => {
                 cap_export::mp4::Mp4ExportSettings {
@@ -1310,7 +1313,8 @@ async fn render(
                 .await
             }
         }
-    })
+    }
+    .boxed()
     .await
     .map_err(|error| format!("Export failed: {error}"))?;
     reservation.keep();
