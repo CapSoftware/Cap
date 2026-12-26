@@ -286,8 +286,27 @@ impl From<DeepLinkAction> for UrlAction {
     }
 }
 
+fn exact_editor_raw_url(raw: &str) -> bool {
+    raw.split_once("://").is_some_and(|(scheme, rest)| {
+        scheme.eq_ignore_ascii_case("cap-desktop") && rest == "editor/new"
+    })
+}
+
+pub(crate) fn parse_raw_url(raw: &str) -> Result<UrlAction, ActionParseFromUrlError> {
+    let url = Url::parse(raw).map_err(|_| ActionParseFromUrlError::Invalid)?;
+    if url.domain() == Some("editor") {
+        if url.scheme() != "cap-desktop" {
+            return Err(ActionParseFromUrlError::NotAction);
+        }
+        if !exact_editor_raw_url(raw) {
+            return Err(ActionParseFromUrlError::Invalid);
+        }
+    }
+    parse_url(&url)
+}
+
 /// Exact host match, like [`DeepLinkAction::try_from`]: `action`,
-/// `screenshot` and `settings` are ours, anything else (the sign-in
+/// `screenshot`, `settings` and `editor` are ours, anything else (the sign-in
 /// callback's `auth`) is [`ActionParseFromUrlError::NotAction`]. A bare
 /// screenshot name keeps its own exact parser; a name with parameters, or a
 /// newer one, is a [`crate::url_commands::Command`].
@@ -303,6 +322,10 @@ pub fn parse_url(url: &Url) -> Result<UrlAction, ActionParseFromUrlError> {
         Some("settings") => crate::url_commands::parse_settings(url)
             .map(UrlAction::Command)
             .map_err(|_| ActionParseFromUrlError::Invalid),
+        Some("editor") if url.scheme() == "cap-desktop" => crate::url_commands::parse_editor(url)
+            .map(UrlAction::Command)
+            .map_err(|_| ActionParseFromUrlError::Invalid),
+        Some("editor") => Err(ActionParseFromUrlError::NotAction),
         _ => DeepLinkAction::try_from(url).map(UrlAction::Action),
     }
 }
@@ -578,7 +601,7 @@ fn submit_action_url(raw: &str) {
         }
         return;
     }
-    match parse_url(&url) {
+    match parse_raw_url(raw) {
         Ok(action) => submit_url_action(action),
         Err(ActionParseFromUrlError::ParseFailed(message)) => {
             tracing::error!(
@@ -1338,6 +1361,7 @@ mod tests {
             "cap-desktop://screenshot/desktop-icons?set=hide",
             "cap-desktop://screenshot/bring-back",
             "cap-desktop://settings/screenshots",
+            "cap-desktop://editor/new",
         ] {
             let url = Url::parse(raw).unwrap();
             let Ok(UrlAction::Command(command)) = parse_url(&url) else {
@@ -1353,11 +1377,60 @@ mod tests {
             "cap-desktop://screenshot/area?then=upload",
             "cap-desktop://screenshot/area?x=1",
             "cap-desktop://settings/nowhere",
+            "cap-desktop://editor",
+            "cap-desktop://editor/new/",
+            "cap-desktop://editor/new?x=1",
         ] {
             let url = Url::parse(raw).unwrap();
             assert_eq!(
                 parse_url(&url),
                 Err(ActionParseFromUrlError::Invalid),
+                "{raw}"
+            );
+        }
+    }
+
+    #[test]
+    fn editor_route_checks_the_raw_path_before_normalization() {
+        for raw in [
+            "cap-desktop://editor/new/",
+            "cap-desktop://editor/new//",
+            "cap-desktop://editor/new/more",
+            "cap-desktop://editor//new",
+            "cap-desktop://editor/./new",
+            "cap-desktop://editor/other/../new",
+            "cap-desktop://editor/new/../new",
+            "cap-desktop://editor/%2e%2e/editor/new",
+            "cap-desktop://editor/new%2f",
+            "cap-desktop://editor/%6eew",
+            "cap-desktop://editor/new?",
+            "cap-desktop://editor/new?x=1",
+            "cap-desktop://editor/new#x",
+            "cap-desktop://user@editor/new",
+            "cap-desktop://@editor/new",
+            "cap-desktop://:@editor/new",
+            "cap-desktop://editor:9/new",
+            "cap-desktop://editor:/new",
+            "cap-desktop://editor\t/new",
+            "cap-desktop://editor\n/new",
+            "cap-desktop://editor",
+            "cap-desktop://editor/",
+            "cap-desktop://editor/blank",
+        ] {
+            assert_eq!(
+                parse_raw_url(raw),
+                Err(ActionParseFromUrlError::Invalid),
+                "{raw}"
+            );
+        }
+        assert_eq!(
+            parse_raw_url("cap-desktop://editor/new"),
+            Ok(UrlAction::Command(crate::url_commands::Command::NewEditor))
+        );
+        for raw in ["https://editor/new", "cap://editor/new"] {
+            assert_eq!(
+                parse_raw_url(raw),
+                Err(ActionParseFromUrlError::NotAction),
                 "{raw}"
             );
         }

@@ -792,8 +792,7 @@ fn parse_linux_reopen_action(raw: &str) -> std::io::Result<crate::deeplink::UrlA
     if !(raw.starts_with("cap-desktop://") || raw.starts_with("cap://")) {
         return Err(invalid());
     }
-    let url = reqwest::Url::parse(raw).map_err(|_| invalid())?;
-    crate::deeplink::parse_url(&url).map_err(|_| invalid())
+    crate::deeplink::parse_raw_url(raw).map_err(|_| invalid())
 }
 
 /// A sign-in link the browser opens, which a relaunch hands to the running
