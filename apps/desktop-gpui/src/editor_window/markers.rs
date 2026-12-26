@@ -20,6 +20,11 @@ const FLAG_ICON: f32 = 12.;
 const FLAG_POLE: f32 = FLAG_ICON * 4.166_67 / 20.;
 const FLAG_PAD: f32 = 3.;
 const MARKER_LIST_WIDTH: f32 = 300.;
+const MARKER_ROW_HEIGHT: f32 = 34.;
+const MARKER_ROW_GAP: f32 = 2.;
+const MARKER_LIST_MAX_HEIGHT: f32 = 264.;
+const MARKER_LIST_PADDING: f32 = 6.;
+const MARKER_LIST_EAGER_ROWS: usize = 12;
 const MARKER_EDITOR_WIDTH: f32 = 252.;
 const MARKER_POPOVER_MARGIN: f32 = 12.;
 
@@ -33,7 +38,7 @@ pub(super) struct MarkersState {
     list: Option<Point<Pixels>>,
     editor: Option<MarkerEditor>,
     label_input: Entity<ui::TextInputState>,
-    list_scroll: gpui::ScrollHandle,
+    list_scroll: gpui::UniformListScrollHandle,
 }
 
 #[derive(Clone, Debug)]
@@ -181,7 +186,7 @@ impl MarkersState {
             list: None,
             editor: None,
             label_input,
-            list_scroll: gpui::ScrollHandle::new(),
+            list_scroll: gpui::UniformListScrollHandle::new(),
         }
     }
 
@@ -1058,6 +1063,93 @@ impl EditorWindow {
             })
     }
 
+    fn render_marker_row(
+        &self,
+        ordinal: usize,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::AnyElement> {
+        let placed = self.markers.placed.get(ordinal)?;
+        let marker = self.project.markers.get(placed.index)?;
+        let theme = self.theme;
+        let id = marker.id.clone();
+        let selected = self.markers.selected.as_deref() == Some(marker.id.as_str());
+        let time = placed.time;
+        let edit_id = id.clone();
+        let delete_id = id.clone();
+        Some(
+            div()
+                .id(SharedString::from(format!("marker-row-{}", marker.id)))
+                .flex()
+                .flex_row()
+                .flex_none()
+                .items_center()
+                .gap(px(8.))
+                .h(px(MARKER_ROW_HEIGHT))
+                .pl(px(10.))
+                .pr(px(4.))
+                .rounded(px(8.))
+                .cursor_pointer()
+                .when(selected, |row| row.bg(Hsla::from(theme.editor.ctl)))
+                .hover(|row| row.bg(Hsla::from(theme.editor.ctl_hover)))
+                .child(
+                    div()
+                        .flex_none()
+                        .size(px(8.))
+                        .rounded_full()
+                        .bg(parse_marker_color(marker.color.as_deref())),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(px(13.))
+                        .text_color(Hsla::from(theme.editor.text_1))
+                        .child(marker_name(marker, ordinal)),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .text_size(px(12.))
+                        .font_features(crate::editor_timeline::tabular_numerals())
+                        .text_color(Hsla::from(theme.editor.text_3))
+                        .child(timeline::format_time(time)),
+                )
+                .child(
+                    self.marker_icon_button(
+                        SharedString::from(format!("marker-edit-{}", marker.id)),
+                        "icons/edit.svg",
+                        tr::editor::markers::edit(),
+                        &[],
+                        true,
+                    )
+                    .on_click(cx.listener(
+                        move |this, event: &gpui::ClickEvent, window, cx| {
+                            this.open_marker_editor(edit_id.clone(), event.position(), window, cx);
+                        },
+                    )),
+                )
+                .child(
+                    self.marker_icon_button(
+                        SharedString::from(format!("marker-delete-{}", marker.id)),
+                        "icons/trash.svg",
+                        tr::editor::markers::delete(),
+                        &[],
+                        true,
+                    )
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.delete_marker(&delete_id, window, cx);
+                    })),
+                )
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.select_marker(Some(id.clone()), cx);
+                    this.seek_to_marker_time(time, cx);
+                }))
+                .into_any_element(),
+        )
+    }
+
     fn render_marker_list(
         &self,
         anchor: Point<Pixels>,
@@ -1136,99 +1228,7 @@ impl EditorWindow {
                 ),
             );
 
-        let rows: Vec<gpui::AnyElement> = placed
-            .iter()
-            .enumerate()
-            .filter_map(|(ordinal, placed)| {
-                let marker = self.project.markers.get(placed.index)?;
-                let id = marker.id.clone();
-                let selected = self.markers.selected.as_deref() == Some(marker.id.as_str());
-                let time = placed.time;
-                let edit_id = id.clone();
-                let delete_id = id.clone();
-                Some(
-                    div()
-                        .id(SharedString::from(format!("marker-row-{}", marker.id)))
-                        .flex()
-                        .flex_row()
-                        .flex_none()
-                        .items_center()
-                        .gap(px(8.))
-                        .h(px(34.))
-                        .pl(px(10.))
-                        .pr(px(4.))
-                        .rounded(px(8.))
-                        .cursor_pointer()
-                        .when(selected, |row| row.bg(Hsla::from(theme.editor.ctl)))
-                        .hover(|row| row.bg(Hsla::from(theme.editor.ctl_hover)))
-                        .child(
-                            div()
-                                .flex_none()
-                                .size(px(8.))
-                                .rounded_full()
-                                .bg(parse_marker_color(marker.color.as_deref())),
-                        )
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .truncate()
-                                .text_size(px(13.))
-                                .text_color(Hsla::from(theme.editor.text_1))
-                                .child(marker_name(marker, ordinal)),
-                        )
-                        .child(
-                            div()
-                                .flex_none()
-                                .text_size(px(12.))
-                                .font_features(crate::editor_timeline::tabular_numerals())
-                                .text_color(Hsla::from(theme.editor.text_3))
-                                .child(timeline::format_time(time)),
-                        )
-                        .child(
-                            self.marker_icon_button(
-                                SharedString::from(format!("marker-edit-{}", marker.id)),
-                                "icons/edit.svg",
-                                tr::editor::markers::edit(),
-                                &[],
-                                true,
-                            )
-                            .on_click(cx.listener(
-                                move |this, event: &gpui::ClickEvent, window, cx| {
-                                    this.open_marker_editor(
-                                        edit_id.clone(),
-                                        event.position(),
-                                        window,
-                                        cx,
-                                    );
-                                },
-                            )),
-                        )
-                        .child(
-                            self.marker_icon_button(
-                                SharedString::from(format!("marker-delete-{}", marker.id)),
-                                "icons/trash.svg",
-                                tr::editor::markers::delete(),
-                                &[],
-                                true,
-                            )
-                            .on_click(cx.listener(
-                                move |this, _, window, cx| {
-                                    this.delete_marker(&delete_id, window, cx);
-                                },
-                            )),
-                        )
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.select_marker(Some(id.clone()), cx);
-                            this.seek_to_marker_time(time, cx);
-                        }))
-                        .into_any_element(),
-                )
-            })
-            .collect();
-
-        let body = if rows.is_empty() {
+        let body = if placed.is_empty() {
             div()
                 .px(px(14.))
                 .py(px(16.))
@@ -1237,19 +1237,50 @@ impl EditorWindow {
                 .text_color(Hsla::from(theme.editor.text_3))
                 .child(tr::editor::markers::empty())
                 .into_any_element()
-        } else {
+        } else if placed.len() <= MARKER_LIST_EAGER_ROWS {
+            // A uniform list measures a row before painting. Keep the cheap
+            // eager layout when almost every row already fits in the popover.
+            let scroll = self.markers.list_scroll.0.borrow().base_handle.clone();
             div()
                 .id("marker-list-rows")
                 .flex()
                 .flex_col()
                 .min_h_0()
-                .max_h(px(264.))
-                .p(px(6.))
-                .gap(px(2.))
+                .max_h(px(MARKER_LIST_MAX_HEIGHT))
+                .p(px(MARKER_LIST_PADDING))
+                .gap(px(MARKER_ROW_GAP))
                 .overflow_y_scroll()
-                .track_scroll(&self.markers.list_scroll)
-                .children(rows)
+                .track_scroll(&scroll)
+                .children(
+                    (0..placed.len()).filter_map(|ordinal| self.render_marker_row(ordinal, cx)),
+                )
                 .into_any_element()
+        } else {
+            let count = placed.len();
+            let row_height = MARKER_ROW_HEIGHT + MARKER_ROW_GAP;
+            let max_list_height =
+                MARKER_LIST_MAX_HEIGHT - 2. * MARKER_LIST_PADDING + MARKER_ROW_GAP;
+            let list_height = (count as f32 * row_height).min(max_list_height);
+            gpui::uniform_list(
+                "marker-list-rows",
+                count,
+                cx.processor(|this, range: std::ops::Range<usize>, _, cx| {
+                    range
+                        .map(|ordinal| {
+                            div()
+                                .h(px(MARKER_ROW_HEIGHT + MARKER_ROW_GAP))
+                                .children(this.render_marker_row(ordinal, cx))
+                        })
+                        .collect()
+                }),
+            )
+            .track_scroll(&self.markers.list_scroll)
+            .px(px(MARKER_LIST_PADDING))
+            .pt(px(MARKER_LIST_PADDING))
+            // Each virtual row includes a trailing gap, including the last.
+            .pb(px(MARKER_LIST_PADDING - MARKER_ROW_GAP))
+            .h(px(list_height + 2. * MARKER_LIST_PADDING - MARKER_ROW_GAP))
+            .into_any_element()
         };
 
         let can_split = !placed.is_empty();
