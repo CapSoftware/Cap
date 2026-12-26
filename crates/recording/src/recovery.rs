@@ -4679,10 +4679,12 @@ fn unix_volume_ignores_file_permissions(directory: &Path) -> bool {
         .mode(0o600)
         .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
         .open(&path);
-    let fixed = file.as_ref().is_ok_and(|file| {
-        file.metadata()
-            .is_ok_and(|metadata| metadata.mode() & 0o077 != 0)
-    });
+    let Ok(file) = file else {
+        return false;
+    };
+    let fixed = file
+        .metadata()
+        .is_ok_and(|metadata| metadata.mode() & 0o077 != 0);
     drop(file);
     let _ = std::fs::remove_file(path);
     fixed
@@ -4690,17 +4692,62 @@ fn unix_volume_ignores_file_permissions(directory: &Path) -> bool {
 
 #[cfg(unix)]
 fn unix_volume_ignores_directory_permissions(directory: &Path) -> bool {
-    use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+    use std::os::fd::AsRawFd;
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 
-    let path = directory.join(format!(".permission-probe-{}", uuid::Uuid::new_v4()));
-    let mut builder = std::fs::DirBuilder::new();
-    builder.mode(0o700);
-    let created = builder.create(&path);
-    let fixed = created.is_ok()
-        && path
-            .symlink_metadata()
-            .is_ok_and(|metadata| metadata.mode() & 0o077 != 0);
-    let _ = std::fs::remove_dir(path);
+    let Ok(parent) = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+        .open(directory)
+    else {
+        return false;
+    };
+    let fd = parent.as_raw_fd();
+    // A full FAT volume cannot allocate a probe directory. Its modes are mount-wide.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    {
+        let mut stat = std::mem::MaybeUninit::<libc::statfs>::uninit();
+        if unsafe { libc::fstatfs(fd, stat.as_mut_ptr()) } == 0 {
+            let stat = unsafe { stat.assume_init() };
+            #[cfg(target_os = "linux")]
+            if matches!(stat.f_type as u32, 0x4d44 | 0x2011_bab0) {
+                return true;
+            }
+            #[cfg(target_os = "macos")]
+            if matches!(
+                unsafe { std::ffi::CStr::from_ptr(stat.f_fstypename.as_ptr()) }.to_bytes(),
+                b"msdos" | b"exfat"
+            ) {
+                return true;
+            }
+        }
+    }
+
+    // mkdirat cannot return a handle. Only probe where another user cannot swap the entry.
+    let Ok(meta) = parent.metadata() else {
+        return false;
+    };
+    if meta.uid() != unsafe { libc::geteuid() } || meta.mode() & 0o022 != 0 {
+        return false;
+    }
+    let Ok(name) = std::ffi::CString::new(format!(".permission-probe-{}", uuid::Uuid::new_v4()))
+    else {
+        return false;
+    };
+    if unsafe { libc::mkdirat(fd, name.as_ptr(), 0o700) } != 0 {
+        return false;
+    }
+    let mut stat = std::mem::MaybeUninit::<libc::stat>::uninit();
+    let fixed = unsafe {
+        libc::fstatat(
+            fd,
+            name.as_ptr(),
+            stat.as_mut_ptr(),
+            libc::AT_SYMLINK_NOFOLLOW,
+        ) == 0
+            && stat.assume_init().st_mode & 0o077 != 0
+    };
+    let _ = unsafe { libc::unlinkat(fd, name.as_ptr(), libc::AT_REMOVEDIR) };
     fixed
 }
 
@@ -11964,6 +12011,16 @@ mod transactional_recovery_tests {
         assert!(!unix_mode_is_private(0o644, false, || false, || true));
         assert!(unix_mode_is_private(0o644, false, || true, || false));
         assert!(unix_mode_is_private(0o600, false, || false, || false));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn directory_probe_rejects_symlink_parents() {
+        let root = tempfile::tempdir().unwrap();
+        let link = root.path().join("link");
+        std::os::unix::fs::symlink(root.path(), &link).unwrap();
+        assert!(!unix_volume_ignores_directory_permissions(&link));
+        assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 1);
     }
 
     #[cfg(unix)]
