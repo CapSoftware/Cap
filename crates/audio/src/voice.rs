@@ -230,6 +230,12 @@ pub enum VoiceSource<'a, T> {
 }
 
 impl<T: AudioSampleSource> AudioSampleSource for VoiceSource<'_, T> {
+    fn contiguous_frames_from(&self, frame: usize) -> usize {
+        match self {
+            Self::Original(source) => source.contiguous_frames_from(frame),
+            Self::Enhanced(source) => source.contiguous_frames_from(frame),
+        }
+    }
     fn channels(&self) -> u16 {
         match self {
             Self::Original(source) => source.channels(),

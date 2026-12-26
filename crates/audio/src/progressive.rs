@@ -181,6 +181,10 @@ impl From<Arc<AudioData>> for DecodedAudio {
 }
 
 impl AudioSampleSource for DecodedAudio {
+    fn contiguous_frames_from(&self, frame: usize) -> usize {
+        self.contiguous_frames_from(frame)
+    }
+
     fn channels(&self) -> u16 {
         self.channels
     }
@@ -558,6 +562,16 @@ impl AudioSampleWindow {
 }
 
 impl AudioSampleSource for AudioSampleWindow {
+    fn contiguous_frames_from(&self, frame: usize) -> usize {
+        match &self.storage {
+            WindowStorage::Complete(audio) => audio.contiguous_frames_from(frame),
+            WindowStorage::Blocks { .. } if self.available.contains(&frame) => {
+                (self.available.end - frame).min(BLOCK_FRAMES - frame % BLOCK_FRAMES)
+            }
+            WindowStorage::Blocks { .. } => 0,
+        }
+    }
+
     fn channels(&self) -> u16 {
         self.channels
     }
@@ -726,6 +740,11 @@ mod tests {
         assert_eq!(window.available_range(), BLOCK_FRAMES..BLOCK_FRAMES * 2);
         assert_eq!(window.sample_count(), BLOCK_FRAMES * 2);
         assert_eq!(window.complete_sample_count(), None);
+        let source = crate::VoiceSource::Original(&window);
+        assert_eq!(source.contiguous_frames_from(BLOCK_FRAMES - 1), 0);
+        assert_eq!(source.contiguous_frames_from(BLOCK_FRAMES), BLOCK_FRAMES);
+        assert_eq!(source.contiguous_frames_from(BLOCK_FRAMES * 2 - 1), 1);
+        assert_eq!(source.contiguous_frames_from(BLOCK_FRAMES * 2), 0);
         assert!(window.sample(BLOCK_FRAMES * 2 - 1).is_none());
         assert!(window.sample(BLOCK_FRAMES * 4).is_none());
         let pending = loader.pending.lock().unwrap();
