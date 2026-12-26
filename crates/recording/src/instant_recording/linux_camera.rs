@@ -2,7 +2,7 @@ use crate::{
     feeds::camera::{self, CameraFeedLock},
     ffmpeg::FFmpegVideoFrame,
     output_pipeline::{
-        self, SetupCtx, StallSendOutcome, VideoSource, send_with_stall_budget_futures,
+        self, SetupCtx, StallSendOutcome, VideoFrame, VideoSource, send_with_stall_budget_futures,
     },
     sources::screen_capture,
 };
@@ -1105,11 +1105,11 @@ fn compositor_thread(
                         None => continue,
                     },
                     _ = stale => Event::Stale,
-                    result = camera => Event::Camera(result),
                     result = screen => Event::Screen(result),
+                    result = camera => Event::Camera(result),
                 }
             };
-            match event {
+            let output = match event {
                 Event::Stop | Event::Screen(None) => break,
                 Event::Switch(CameraSwitchRequest { command, reply }) => {
                     let result = switch_camera(
@@ -1122,61 +1122,73 @@ fn compositor_thread(
                         &mut freshness_anchor,
                     );
                     let _ = reply.send(result);
+                    continue;
                 }
-                Event::Stale => match drawn {
-                    DrawnCamera::Live { ref receiver, .. } if receiver.is_still() => {}
-                    DrawnCamera::Live { .. } => {
-                        anyhow::bail!("Required camera stopped delivering fresh frames")
+                Event::Stale => {
+                    match drawn {
+                        DrawnCamera::Live { ref receiver, .. } if receiver.is_still() => {}
+                        DrawnCamera::Live { .. } => {
+                            anyhow::bail!("Required camera stopped delivering fresh frames")
+                        }
+                        DrawnCamera::Held(_) => {
+                            tracing::warn!(
+                                "no camera was attached after a switch; recording without one"
+                            );
+                            drawn = DrawnCamera::Hidden;
+                        }
+                        DrawnCamera::Hidden => {}
                     }
-                    DrawnCamera::Held(_) => {
-                        tracing::warn!(
-                            "no camera was attached after a switch; recording without one"
-                        );
-                        drawn = DrawnCamera::Hidden;
-                    }
-                    DrawnCamera::Hidden => {}
-                },
+                    continue;
+                }
                 Event::Camera(frame) => {
                     latest_camera = frame?;
                     camera_generation += 1;
                     validate_camera_frame(&latest_camera, Instant::now())?;
                     freshness_anchor = camera_freshness_anchor(&latest_camera, Instant::now());
-                }
-                Event::Screen(Some(screen)) => {
-                    let output = match &mut drawn {
-                        DrawnCamera::Live { receiver, .. } => {
-                            if let Some(frame) = receiver.latest()? {
-                                latest_camera = frame;
-                                camera_generation += 1;
-                                freshness_anchor =
-                                    camera_freshness_anchor(&latest_camera, Instant::now());
-                            }
-                            if !receiver.is_still() {
-                                validate_camera_frame(&latest_camera, Instant::now())?;
-                            }
-                            compositor.compose(screen, &latest_camera, camera_generation)
-                        }
-                        DrawnCamera::Held(_) => {
-                            compositor.compose(screen, &latest_camera, camera_generation)
-                        }
-                        DrawnCamera::Hidden => compositor.passthrough(screen),
-                    }
-                    .context("Required camera composition failed")?;
-                    if stop_token.is_cancelled() {
-                        break;
-                    }
-                    if matches!(
-                        send_with_stall_budget_futures(
-                            &mut video_tx,
-                            output,
-                            "linux-instant-camera-compositor",
-                            &health_tx,
-                        ),
-                        StallSendOutcome::Disconnected
-                    ) {
-                        break;
+                    let Some(output) = compositor
+                        .redraw_still_screen(&latest_camera, camera_generation, freshness_anchor)
+                        .context("Required camera composition failed")?
+                    else {
+                        continue;
+                    };
+                    match video_tx.try_send(output) {
+                        Err(error) if error.is_disconnected() => break,
+                        _ => continue,
                     }
                 }
+                Event::Screen(Some(screen)) => match &mut drawn {
+                    DrawnCamera::Live { receiver, .. } => {
+                        if let Some(frame) = receiver.latest()? {
+                            latest_camera = frame;
+                            camera_generation += 1;
+                            freshness_anchor =
+                                camera_freshness_anchor(&latest_camera, Instant::now());
+                        }
+                        if !receiver.is_still() {
+                            validate_camera_frame(&latest_camera, Instant::now())?;
+                        }
+                        compositor.compose(screen, &latest_camera, camera_generation)
+                    }
+                    DrawnCamera::Held(_) => {
+                        compositor.compose(screen, &latest_camera, camera_generation)
+                    }
+                    DrawnCamera::Hidden => compositor.passthrough(screen),
+                }
+                .context("Required camera composition failed")?,
+            };
+            if stop_token.is_cancelled() {
+                break;
+            }
+            if matches!(
+                send_with_stall_budget_futures(
+                    &mut video_tx,
+                    output,
+                    "linux-instant-camera-compositor",
+                    &health_tx,
+                ),
+                StallSendOutcome::Disconnected
+            ) {
+                break;
             }
         }
         Ok(())
@@ -1452,6 +1464,15 @@ fn overlay_runs(frame: &ffmpeg::frame::Video) -> OverlayRuns {
     }
 }
 
+/// The newest screen frame. Wayland compositors send one only when the screen
+/// changes, so a camera over a still screen is drawn on this one again.
+struct LastScreen {
+    frame: FFmpegVideoFrame,
+    /// The pixels the camera covers in `frame`, or empty when it has no camera.
+    under_camera: Vec<u8>,
+    redraw_due: Instant,
+}
+
 struct Compositor {
     info: VideoInfo,
     presentation: LinuxCameraPresentation,
@@ -1461,6 +1482,7 @@ struct Compositor {
     camera_overlay: Option<(u64, ffmpeg::frame::Video)>,
     camera_mask: Option<Arc<[f64]>>,
     run_cache: OverlayRunCache,
+    last_screen: Option<LastScreen>,
 }
 
 impl Compositor {
@@ -1474,7 +1496,68 @@ impl Compositor {
             camera_overlay: None,
             camera_mask: None,
             run_cache: OverlayRunCache::default(),
+            last_screen: None,
         }
+    }
+
+    fn remember_screen(&mut self, frame: &FFmpegVideoFrame, under_camera: Vec<u8>) {
+        let captured_at = camera_freshness_anchor(frame, Instant::now());
+        self.last_screen = frame.duplicate().map(|frame| LastScreen {
+            frame,
+            under_camera,
+            redraw_due: captured_at + self.frame_interval() * 2,
+        });
+    }
+
+    fn frame_interval(&self) -> Duration {
+        Duration::from_secs(1) / self.info.fps().max(1)
+    }
+
+    /// The last screen frame with a newer camera frame on it, once the screen
+    /// has been still for two frame intervals and no faster than the recording's
+    /// frame rate.
+    fn redraw_still_screen(
+        &mut self,
+        camera: &FFmpegVideoFrame,
+        camera_generation: u64,
+        camera_at: Instant,
+    ) -> anyhow::Result<Option<FFmpegVideoFrame>> {
+        let interval = self.frame_interval();
+        // A quarter interval early still counts, so camera jitter skips no frame.
+        let Some(last) = self
+            .last_screen
+            .take_if(|last| camera_at + interval / 4 >= last.redraw_due)
+        else {
+            return Ok(None);
+        };
+        let mut screen = FFmpegVideoFrame {
+            inner: last.frame.inner.clone(),
+            timestamp: Timestamp::Instant(camera_at),
+        };
+        if !last.under_camera.is_empty()
+            && let Some(layout) = PackedRgbLayout::of(screen.inner.format())
+        {
+            let row_bytes = self.presentation.rect.width as usize * layout.bytes_per_pixel;
+            for (row, pixels) in last.under_camera.chunks_exact(row_bytes).enumerate() {
+                let start = self.camera_row_start(&screen.inner, layout, row);
+                screen.inner.data_mut(0)[start..start + row_bytes].copy_from_slice(pixels);
+            }
+        }
+        let output = self.compose(screen, camera, camera_generation)?;
+        if let Some(redrawn) = self.last_screen.as_mut() {
+            redrawn.redraw_due = (last.redraw_due + interval).max(camera_at);
+        }
+        Ok(Some(output))
+    }
+
+    fn camera_row_start(
+        &self,
+        screen: &ffmpeg::frame::Video,
+        layout: PackedRgbLayout,
+        row: usize,
+    ) -> usize {
+        let rect = self.presentation.rect;
+        (rect.y as usize + row) * screen.stride(0) + rect.x as usize * layout.bytes_per_pixel
     }
 
     fn overlay_is_current(&self, generation: u64, width: u32, height: u32) -> bool {
@@ -1549,12 +1632,24 @@ impl Compositor {
         camera_generation: u64,
     ) -> anyhow::Result<FFmpegVideoFrame> {
         let Some(layout) = self.in_place_layout(&mut screen.inner) else {
+            self.remember_screen(&screen, Vec::new());
             return self.compose_converted(&screen, camera, camera_generation);
         };
         self.presentation
             .validate(self.info.width, self.info.height)?;
         let rect = self.presentation.rect;
         self.ensure_camera_overlay(&camera.inner, camera_generation)?;
+        let mut under_camera = self
+            .last_screen
+            .take()
+            .map(|last| last.under_camera)
+            .unwrap_or_default();
+        under_camera.clear();
+        let row_bytes = rect.width as usize * layout.bytes_per_pixel;
+        for row in 0..rect.height as usize {
+            let start = self.camera_row_start(&screen.inner, layout, row);
+            under_camera.extend_from_slice(&screen.inner.data(0)[start..start + row_bytes]);
+        }
         let camera_overlay = &self
             .camera_overlay
             .as_ref()
@@ -1569,6 +1664,7 @@ impl Compositor {
             rect.y as usize,
             Some(runs),
         )?;
+        self.remember_screen(&screen, under_camera);
         Ok(screen)
     }
 
@@ -1619,6 +1715,7 @@ impl Compositor {
 
     /// The screen frame as the encoder takes it, with no camera on it.
     fn passthrough(&mut self, screen: FFmpegVideoFrame) -> anyhow::Result<FFmpegVideoFrame> {
+        self.remember_screen(&screen, Vec::new());
         let inner = &screen.inner;
         if inner.format() == self.info.pixel_format
             && inner.width() == self.info.width
@@ -3551,6 +3648,161 @@ mod tests {
                 .is_ok()
         );
         assert!(worker.output.next().await.is_none());
+    }
+
+    #[tokio::test]
+    async fn a_still_screen_keeps_showing_the_moving_camera() {
+        ffmpeg::init().unwrap();
+        let mut worker = start_test_compositor(colored_camera(RED));
+        let mut screen = camera_frame();
+        screen.inner.data_mut(0).fill(0);
+        let still_since = Instant::now()
+            .checked_sub(Duration::from_millis(500))
+            .unwrap();
+        screen.timestamp = Timestamp::Instant(still_since);
+        worker.screen.send(screen).await.unwrap();
+        let first = worker.output.next().await.unwrap();
+        assert_eq!(&first.inner.data(0)[..4], &RED);
+
+        let camera = colored_camera(BLUE);
+        let Timestamp::Instant(camera_at) = camera.timestamp else {
+            panic!("monotonic fixture")
+        };
+        worker.camera.send(camera).unwrap();
+        let redrawn = tokio::time::timeout(Duration::from_secs(2), worker.output.next())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(&redrawn.inner.data(0)[..4], &BLUE);
+        assert_eq!(&redrawn.inner.data(0)[8..12], &[0, 0, 0, 0]);
+        assert!(matches!(redrawn.timestamp, Timestamp::Instant(at) if at == camera_at));
+        worker.stop.cancel();
+        assert!(worker.done.await.unwrap().is_ok());
+    }
+
+    #[test]
+    fn a_redrawn_still_screen_matches_a_fresh_one_at_the_recording_rate() {
+        ffmpeg::init().unwrap();
+        let start = Instant::now();
+        let at = |ms: u64| start + Duration::from_millis(ms);
+        let round = LinuxCameraPresentation {
+            rect: LinuxCameraRect {
+                x: 13,
+                y: 7,
+                width: 32,
+                height: 32,
+            },
+            shape: LinuxCameraShape::Round,
+            mirrored: false,
+            effect: LinuxCameraEffect::None,
+        };
+        let info = VideoInfo::from_raw_ffmpeg(Pixel::BGRZ, 64, 48, 30);
+        let camera = |seed, ms| FFmpegVideoFrame {
+            inner: pattern_frame(Pixel::RGBA, 64, 64, seed),
+            timestamp: Timestamp::Instant(at(ms)),
+        };
+        let pixels = |frame: &FFmpegVideoFrame| {
+            let row = frame.inner.width() as usize * 4;
+            frame
+                .inner
+                .data(0)
+                .chunks(frame.inner.stride(0))
+                .take(frame.inner.height() as usize)
+                .flat_map(|line| line[..row].to_vec())
+                .collect::<Vec<_>>()
+        };
+        for format in [Pixel::BGRZ, Pixel::RGBA] {
+            let screen = || FFmpegVideoFrame {
+                inner: pattern_frame(format, 64, 48, 3),
+                timestamp: Timestamp::Instant(at(0)),
+            };
+            for camera_hidden in [false, true] {
+                let mut compositor = Compositor::new(info, round);
+                if camera_hidden {
+                    compositor.passthrough(screen()).unwrap();
+                } else {
+                    compositor.compose(screen(), &camera(1, 0), 0).unwrap();
+                }
+                for (generation, ms, due) in [
+                    (1, 33, false),
+                    (2, 67, true),
+                    (3, 83, false),
+                    (4, 100, true),
+                    (5, 133, true),
+                ] {
+                    let camera = camera(generation as u32 + 1, ms);
+                    let redrawn = compositor
+                        .redraw_still_screen(&camera, generation, at(ms))
+                        .unwrap();
+                    assert_eq!(redrawn.is_some(), due, "camera frame at {ms} ms");
+                    if let Some(redrawn) = redrawn {
+                        let fresh = Compositor::new(info, round)
+                            .compose(screen(), &camera, generation)
+                            .unwrap();
+                        assert!(
+                            pixels(&redrawn) == pixels(&fresh),
+                            "{format:?} redraw at {ms} ms differs from a fresh frame"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_faster_camera_redraws_a_still_screen_at_the_recording_rate() {
+        ffmpeg::init().unwrap();
+        let start = Instant::now();
+        for camera_fps in [24u32, 30, 50, 60, 120] {
+            let mut compositor = Compositor::new(
+                VideoInfo::from_raw_ffmpeg(Pixel::RGBA, 4, 4, 30),
+                presentation(2, 2),
+            );
+            let mut frame = camera_frame();
+            frame.timestamp = Timestamp::Instant(start);
+            compositor.compose(frame, &camera_frame(), 0).unwrap();
+            let redrawn = (1..=camera_fps * 4)
+                .filter(|index| {
+                    let at = start + Duration::from_secs(1) * *index / camera_fps;
+                    compositor
+                        .redraw_still_screen(&camera_frame(), u64::from(*index), at)
+                        .unwrap()
+                        .is_some()
+                })
+                .count() as u32;
+            let expected = camera_fps.min(30) * 4;
+            assert!(
+                (expected - 3..=expected).contains(&redrawn),
+                "{camera_fps} fps camera: {redrawn} redraws in 4 s, expected about {expected}"
+            );
+        }
+    }
+
+    /// The camera keeps arriving while the encoder is behind: a redraw is
+    /// dropped instead of waiting, so the next screen frame is not held up.
+    #[tokio::test]
+    async fn a_redraw_never_waits_for_a_full_output() {
+        ffmpeg::init().unwrap();
+        let mut worker = start_test_compositor(colored_camera(RED));
+        let mut screen = camera_frame();
+        screen.timestamp = Timestamp::Instant(
+            Instant::now()
+                .checked_sub(Duration::from_millis(500))
+                .unwrap(),
+        );
+        worker.screen.send(screen).await.unwrap();
+        let started = Instant::now();
+        for index in 0..20 {
+            let mut camera = colored_camera(BLUE);
+            camera.timestamp = Timestamp::Instant(started + Duration::from_millis(40) * index);
+            worker
+                .camera
+                .send_timeout(camera, Duration::from_secs(1))
+                .unwrap();
+        }
+        assert!(started.elapsed() < Duration::from_millis(500));
+        worker.stop.cancel();
+        assert!(worker.done.await.unwrap().is_ok());
     }
 
     #[tokio::test]
