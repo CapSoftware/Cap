@@ -1,0 +1,133 @@
+package so.cap.mobile.features.home
+
+import android.content.ClipboardManager
+import android.content.Context
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.rememberTextFieldState
+import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.unit.dp
+import java.net.URI
+import java.net.URISyntaxException
+import kotlinx.coroutines.launch
+import so.cap.kit.CapApiError
+import so.cap.kit.CapApiException
+import so.cap.kit.CapId
+import so.cap.kit.SafeUrl
+import so.cap.mobile.R
+import so.cap.mobile.app.UploadCenter
+import so.cap.mobile.designsystem.CapButton
+import so.cap.mobile.designsystem.CapButtonStyle
+
+private const val PASTE_LIMIT = 2048
+
+internal fun pastedText(context: Context): String? {
+    val clip = context.getSystemService(ClipboardManager::class.java).primaryClip
+    val item = clip?.takeIf { it.itemCount > 0 }?.getItemAt(0)
+    return (item?.text ?: item?.uri?.toString())?.take(PASTE_LIMIT)?.toString()
+}
+
+fun loomImportUrl(input: String): String? {
+    val url = SafeUrl.web(input.trim()) ?: return null
+    val host =
+        try {
+            URI(url).host?.lowercase()
+        } catch (_: URISyntaxException) {
+            null
+        } ?: return null
+    return url.takeIf { host == "loom.com" || host.endsWith(".loom.com") }
+}
+
+@Composable
+fun LoomImportSheet(uploads: UploadCenter, onImported: (CapId) -> Unit, onCancel: () -> Unit) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val link = rememberTextFieldState()
+    val input = link.text.toString()
+    val url = remember(input) { loomImportUrl(input) }
+    var isImporting by remember { mutableStateOf(false) }
+    var error by rememberSaveable(input) { mutableStateOf<String?>(null) }
+    val enterALink = stringResource(R.string.loom_error_link)
+    val needsPro = stringResource(R.string.loom_error_pro)
+    val refused = stringResource(R.string.loom_error_refused)
+    val start: () -> Unit = start@{
+        if (isImporting) return@start
+        if (url == null) {
+            error = enterALink
+            return@start
+        }
+        isImporting = true
+        error = null
+        scope.launch {
+            try {
+                val id = uploads.importLoom(url)
+                if (id != null) onImported(id) else onCancel()
+            } catch (failure: CapApiException) {
+                error =
+                    when (failure.error) {
+                        CapApiError.Forbidden -> needsPro
+                        CapApiError.BadRequest -> refused
+                        else -> failure.error.description
+                    }
+            } finally {
+                isImporting = false
+            }
+        }
+    }
+    LibrarySheet(
+        title = stringResource(R.string.add_import_loom),
+        onDismiss = onCancel,
+        working = isImporting,
+    ) {
+        LibraryField(
+            state = link,
+            label = stringResource(R.string.loom_link_header),
+            placeholder = stringResource(R.string.loom_placeholder),
+            hint = stringResource(R.string.loom_footer),
+            keyboardOptions =
+                KeyboardOptions(
+                    capitalization = KeyboardCapitalization.None,
+                    autoCorrectEnabled = false,
+                    keyboardType = KeyboardType.Uri,
+                    imeAction = ImeAction.Go,
+                ),
+            onSubmit = start,
+            working = isImporting,
+            problem = if (input.isNotBlank() && url == null) enterALink else error,
+        )
+        val submit =
+            if (error != null && url != null) stringResource(R.string.home_try_again)
+            else stringResource(R.string.loom_import)
+        CapButton(
+            submit,
+            start,
+            Modifier.fillMaxWidth().padding(top = 20.dp),
+            enabled = url != null,
+            loading = isImporting,
+        )
+        CapButton(
+            stringResource(R.string.link_paste),
+            {
+                val pasted = pastedText(context)
+                if (pasted == null) error = enterALink else link.setTextAndPlaceCursorAtEnd(pasted)
+            },
+            Modifier.fillMaxWidth().padding(top = 8.dp),
+            style = CapButtonStyle.Quiet,
+            enabled = !isImporting,
+        )
+    }
+}

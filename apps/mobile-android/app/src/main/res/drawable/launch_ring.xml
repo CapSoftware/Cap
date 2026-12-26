@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The system cuts a splash icon to a circle two thirds of its size, so the ring keeps to the middle third. -->
+<inset xmlns:android="http://schemas.android.com/apk/res/android"
+    android:drawable="@drawable/cap_ring"
+    android:inset="33.3333%" />

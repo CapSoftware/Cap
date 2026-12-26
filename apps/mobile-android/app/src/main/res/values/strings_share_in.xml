@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="share_in_label">Upload</string>
+    <string name="share_in_title">Upload to Cap</string>
+    <string name="share_in_name">Name</string>
+    <string name="share_in_folder">Folder</string>
+    <string name="share_in_choose_folder">Choose a folder</string>
+    <string name="share_in_upload">Upload and copy link</string>
+    <string name="share_in_done">Uploading. Your link is copied.</string>
+    <string name="share_in_waiting">Saved. It uploads when you’re back online.</string>
+    <plurals name="share_in_done_many">
+        <item quantity="one">Uploading. %d link is copied.</item>
+        <item quantity="other">Uploading. %d links are copied.</item>
+    </plurals>
+    <plurals name="share_in_items">
+        <item quantity="one">%d item</item>
+        <item quantity="other">%d items</item>
+    </plurals>
+    <plurals name="share_in_upload_many">
+        <item quantity="one">Upload %d and copy link</item>
+        <item quantity="other">Upload %d and copy links</item>
+    </plurals>
+    <string name="share_in_signed_out">Sign in to Cap, then share this again.</string>
+    <string name="share_in_open_cap">Open Cap</string>
+    <string name="share_in_unreadable">Cap can\'t read this file. Save it to your phone first, then share it again.</string>
+    <string name="share_in_video">Video</string>
+    <string name="share_in_photo">Photo</string>
+    <string name="share_in_more">+%d</string>
+    <string name="shortcut_latest">Latest Cap</string>
+    <string name="shortcut_instant">Instant recording</string>
+    <string name="shortcut_studio">Studio recording</string>
+</resources>

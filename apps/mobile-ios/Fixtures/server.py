@@ -165,7 +165,7 @@ if os.environ.get("CAP_FIXTURE_SHOWCASE"):
         {"id": "folder_internal", "name": "Onboarding", "color": "red", "parentId": None, "videoCount": 4},
     ]
     titles = [
-        ("london", "Product update: the new editor", 312, 1840, 6, 14, None),
+        ("london", "Product update: the new editor", 70, 1840, 4, 6, None),
         ("sf", "Design review: share page", 214, 422, 4, 9, None),
         ("monaco", "Q4 roadmap walkthrough", 1420, 96, 11, 3, None),
         ("rome", "Setting up your workspace", 188, 357, 2, 6, None),
@@ -182,16 +182,17 @@ if os.environ.get("CAP_FIXTURE_SHOWCASE"):
         return c
     caps = [cap(i, t) for i, t in enumerate(titles)]
     jordan = ("user_sam", "Jordan Lee"); priya = ("user_ana", "Priya Patel"); me = ("user_richie", "Maya Chen")
+    # The demo clip lasts 70 seconds, and every moment here matches what its captions say then.
     comments = [
-        comment("c1", "text", "The timeline snapping feels so much better. Can we ship this next week?", 42.5, jordan, 180),
+        comment("c1", "text", "The timeline snapping feels so much better. Can we ship this next week?", 18.5, jordan, 180),
         comment("c2", "text", "Yes, it's already in the release branch.", None, me, 170, "c1"),
-        comment("c3", "text", "Small thing: the zoom handles overlap the playhead here.", 72.0, priya, 95),
-        comment("c4", "text", "Auto zoom following the cursor is so good. Sharing this with the sales team.", 118.0, ("user_alex", "Alex Kim"), 40),
-        comment("r1", "emoji", "🔥", 12.0, jordan, 60), comment("r2", "emoji", "🔥", 30.0, priya, 50), comment("r3", "emoji", "👍", 50.0, jordan, 40),
-        comment("r4", "emoji", "🙌", 55.0, priya, 30), comment("r5", "emoji", "😍", 96.0, ("user_alex", "Alex Kim"), 20), comment("r6", "emoji", "🔥", 140.0, priya, 10),
+        comment("c3", "text", "Small thing: the zoom handles overlap the playhead here.", 32.0, priya, 95),
+        comment("c4", "text", "Auto zoom following the cursor is so good. Sharing this with the sales team.", 45.0, ("user_alex", "Alex Kim"), 40),
+        comment("r1", "emoji", "🔥", 9.0, jordan, 60), comment("r2", "emoji", "🔥", 20.0, priya, 50), comment("r3", "emoji", "👍", 22.0, jordan, 40),
+        comment("r4", "emoji", "🙌", 47.0, priya, 30), comment("r5", "emoji", "😍", 46.0, ("user_alex", "Alex Kim"), 20), comment("r6", "emoji", "🔥", 62.0, priya, 10),
     ]
     store = {"cap_london": None}
-    detail_extra = {"summary": "Maya walks through the redesigned editor: faster timeline snapping, new zoom handles, smarter auto zoom that follows the cursor and a cleaner export flow. She finishes by sharing a link straight from the editor.", "chapters": [{"title": "What's new", "start": 0}, {"title": "Timeline snapping", "start": 38}, {"title": "Zoom handles and auto zoom", "start": 96}, {"title": "Export and sharing", "start": 214}], "transcriptionStatus": "COMPLETE"}
+    detail_extra = {"summary": "Maya walks through the redesigned editor: faster timeline snapping, new zoom handles, smarter auto zoom that follows the cursor and a cleaner export flow. She finishes by sharing a link straight from the editor.", "chapters": [{"title": "What's new", "start": 0}, {"title": "Timeline snapping", "start": 7}, {"title": "Zoom handles and auto zoom", "start": 28}, {"title": "Export and sharing", "start": 49}], "transcriptionStatus": "COMPLETE"}
     VTT = VTT.replace("Hey everyone, quick walkthrough of the new editor in Cap 0.6.2.", "Hey everyone, quick walkthrough of the new editor.")
 
 class H(BaseHTTPRequestHandler):
@@ -270,7 +271,7 @@ class H(BaseHTTPRequestHandler):
             for lst in store.values():
                 if lst: lst[:] = [c for c in lst if c["id"] != m3.group(1) and c.get("parentCommentId") != m3.group(1)]
             return self.send(200, {"success": True})
-        if path == "/api/mobile/bootstrap": return self.send(200, {"user": user, "organizations": orgs, "activeOrganizationId": "org_cap", "rootFolders": folders, "spaces": spaces})
+        if path == "/api/mobile/bootstrap": return self.send(200, {"user": user, "organizations": orgs, "activeOrganizationId": user["activeOrganizationId"], "rootFolders": folders, "spaces": spaces})
         if path == "/api/desktop/plan": return self.send(200, {"upgraded": True, "stripeSubscriptionStatus": "active"})
         if path == "/api/mobile/caps":
             items = [{k: val for k, val in c.items() if not k.startswith("_")} for c in (caps if "folderId" not in q else caps[:3])]
@@ -286,12 +287,17 @@ class H(BaseHTTPRequestHandler):
             PUSH_TOKENS.pop(str(self.body().get("token", "")).lower(), None)
             return self.send(200, {"success": True})
         if path == "/fixture/push-tokens": return self.send(200, PUSH_TOKENS)
+        if path == "/api/mobile/user/active-organization" and self.command == "PATCH":
+            organization = str(self.body().get("organizationId", ""))
+            if organization not in {o["id"] for o in orgs}: return self.send(400, {})
+            user["activeOrganizationId"] = organization
+            return self.send(200, {"user": user, "organizations": orgs, "activeOrganizationId": organization, "rootFolders": folders, "spaces": spaces})
         if path == "/api/mobile/user/notification-preferences":
             if self.command == "PATCH":
                 time.sleep(random.uniform(0, 0.3))  # lets concurrent saves finish out of order
                 NOTIFICATIONS.update({k: v for k, v in self.body().items() if k in NOTIFICATIONS and isinstance(v, bool)})
             return self.send(200, NOTIFICATIONS)
-        if path == "/api/mobile/organization/settings": return self.send(200, {"id": "org_cap", "name": orgs[0]["name"], "role": "owner", "canManage": True, "iconUrl": None, "allowedEmailDomain": "cap.so", "customDomain": "videos.cap.so", "domainVerified": True})
+        if path == "/api/mobile/organization/settings": return self.send(200, {"id": "org_cap", "name": orgs[0]["name"], "role": "owner", "canManage": True, "iconUrl": None, "allowedEmailDomain": "cap.so", "allowPublicLinkOverride": True, "customDomain": "videos.cap.so", "domainVerified": True})
         for done in [k for k, v in EDITS.items() if v["until"] <= datetime.now(timezone.utc).timestamp()]:
             edited = next((x for x in caps if x["id"] == done), None)
             if edited and edited.get("upload") and edited["upload"].get("processingMessage") == "Applying your edit": edited["upload"] = None
@@ -305,6 +311,7 @@ class H(BaseHTTPRequestHandler):
                 if cid == "cap_locked": return self.send(200, {"status": "granted" if unlocked else "password_required"})
                 if cid == "cap_restricted": return self.send(200, {"status": "restricted"})
                 return self.send(200, {"status": "granted"})
+            if sub == "/sharing/audience": return self.send(200, {"hasOrganizationRestriction": True, "canOpenToAnyone": True})
             if sub == "/unlock":
                 b = self.body()
                 return self.send(200, {"accessToken": UNLOCK_TOKEN, "expiresAt": "2099-01-01T00:00:00.000Z"}) if cid == "cap_locked" and b.get("password") == "letmein" else self.send(403, {})

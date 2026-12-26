@@ -1,0 +1,149 @@
+name: Android release
+
+on:
+  workflow_dispatch:
+    inputs:
+      upload_to_play:
+        description: Upload the signed AAB to the Play internal track
+        required: false
+        type: boolean
+        default: false
+      version_code:
+        description: Android versionCode override, blank uses the GitHub run number
+        required: false
+        type: string
+        default: ""
+  push:
+    tags:
+      - "android-v*"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: Build signed AAB
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-java@v6.3.0
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - uses: gradle/actions/setup-gradle@v6.4.1
+
+      - uses: android-actions/setup-android@v4.0.4
+        with:
+          packages: platform-tools ndk;30.0.16248370 cmake;4.1.2
+
+      - name: Write optional Firebase configuration
+        working-directory: apps/mobile-android
+        env:
+          GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -z "$GOOGLE_SERVICES_JSON" ]]; then
+            echo "GOOGLE_SERVICES_JSON is absent; building without Firebase"
+            exit 0
+          fi
+          python3 - <<'PY'
+          import json
+          import os
+          import pathlib
+
+          value = os.environ["GOOGLE_SERVICES_JSON"]
+          json.loads(value)
+          pathlib.Path("app/google-services.json").write_text(value)
+          print("Wrote app/google-services.json")
+          PY
+
+      - name: Decode upload key and check signing secrets
+        env:
+          CAP_UPLOAD_KEYSTORE_BASE64: ${{ secrets.CAP_UPLOAD_KEYSTORE_BASE64 }}
+          CAP_UPLOAD_STORE_PASSWORD: ${{ secrets.CAP_UPLOAD_STORE_PASSWORD }}
+          CAP_UPLOAD_KEY_ALIAS: ${{ secrets.CAP_UPLOAD_KEY_ALIAS }}
+          CAP_UPLOAD_KEY_PASSWORD: ${{ secrets.CAP_UPLOAD_KEY_PASSWORD }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          for name in CAP_UPLOAD_KEYSTORE_BASE64 CAP_UPLOAD_STORE_PASSWORD CAP_UPLOAD_KEY_ALIAS CAP_UPLOAD_KEY_PASSWORD; do
+            if [[ -z "${!name}" ]]; then
+              echo "::error::$name is required"
+              exit 1
+            fi
+          done
+          printf '%s' "$CAP_UPLOAD_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/cap-upload.keystore"
+          chmod 600 "$RUNNER_TEMP/cap-upload.keystore"
+          echo "CAP_UPLOAD_KEYSTORE=$RUNNER_TEMP/cap-upload.keystore" >> "$GITHUB_ENV"
+
+      - name: Build signed release bundle
+        working-directory: apps/mobile-android
+        env:
+          CAP_UPLOAD_STORE_PASSWORD: ${{ secrets.CAP_UPLOAD_STORE_PASSWORD }}
+          CAP_UPLOAD_KEY_ALIAS: ${{ secrets.CAP_UPLOAD_KEY_ALIAS }}
+          CAP_UPLOAD_KEY_PASSWORD: ${{ secrets.CAP_UPLOAD_KEY_PASSWORD }}
+          CAP_ANDROID_VERSION_CODE: ${{ inputs.version_code || github.run_number }}
+        shell: bash
+        run: ./gradlew :app:bundleRelease --console=plain --no-daemon
+
+      - name: Check release outputs
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -s apps/mobile-android/app/build/outputs/bundle/release/app-release.aab
+          test -s apps/mobile-android/app/build/outputs/mapping/release/mapping.txt
+          stat -c '%n %s bytes' \
+            apps/mobile-android/app/build/outputs/bundle/release/app-release.aab \
+            apps/mobile-android/app/build/outputs/mapping/release/mapping.txt | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: cap-android-release-${{ github.run_number }}
+          path: |
+            apps/mobile-android/app/build/outputs/bundle/release/app-release.aab
+            apps/mobile-android/app/build/outputs/mapping/release/mapping.txt
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Decide Play upload
+        id: play
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          UPLOAD_INPUT: ${{ inputs.upload_to_play || false }}
+          PLAY_SERVICE_ACCOUNT_JSON: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          requested=false
+          if [[ "$EVENT_NAME" == "push" || "$UPLOAD_INPUT" == "true" ]]; then
+            requested=true
+          fi
+          upload=false
+          if [[ "$requested" == true && -n "$PLAY_SERVICE_ACCOUNT_JSON" ]]; then
+            upload=true
+          fi
+          if [[ "$requested" == true && "$upload" == false ]]; then
+            echo "::warning::Play upload requested but PLAY_SERVICE_ACCOUNT_JSON is absent; artifact only"
+          fi
+          echo "upload=$upload" >> "$GITHUB_OUTPUT"
+
+      - name: Upload to Play internal track
+        if: steps.play.outputs.upload == 'true'
+        uses: r0adkll/upload-google-play@v1.1.5
+        with:
+          serviceAccountJsonPlainText: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
+          packageName: so.cap.mobile
+          releaseFiles: apps/mobile-android/app/build/outputs/bundle/release/app-release.aab
+          tracks: internal
+          status: completed
+          mappingFile: apps/mobile-android/app/build/outputs/mapping/release/mapping.txt

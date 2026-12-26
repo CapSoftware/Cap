@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="long_screenshot_whole_page">Whole page</string>
+    <string name="long_screenshot_one_screen">One screen</string>
+    <string name="long_screenshot_extent">How much to capture</string>
+    <string name="long_screenshot_caption">Stitched as you scroll</string>
+    <string name="long_screenshot_capture">Capture the whole page</string>
+    <string name="long_screenshot_title">Whole page screenshot</string>
+    <string name="long_screenshot_starts">Starts in %1$d</string>
+    <string name="long_screenshot_scroll">Scroll down the page</string>
+    <plurals name="long_screenshot_screens">
+        <item quantity="one">%d screen so far</item>
+        <item quantity="other">%d screens so far</item>
+    </plurals>
+    <string name="long_screenshot_slower">Scroll a little slower</string>
+    <string name="long_screenshot_go_back">Scroll back up a little</string>
+    <string name="long_screenshot_joining">Putting it together</string>
+    <string name="long_screenshot_done">Done</string>
+    <string name="long_screenshot_cancel">Cancel the screenshot</string>
+    <string name="long_screenshot_cancel_short">Cancel</string>
+    <string name="long_screenshot_done_here">Tap Done here when you reach the end.</string>
+    <string name="long_screenshot_failed">Cap couldn\'t capture the page. Try again.</string>
+    <string name="long_screenshot_no_room">Your phone is out of space, so Cap couldn\'t keep the page.</string>
+</resources>

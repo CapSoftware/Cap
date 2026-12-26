@@ -1,0 +1,25 @@
+<resources>
+    <string name="recording_blocked_signed_out">Sign in to Cap to record.</string>
+    <string name="recording_blocked_busy">Cap is already recording. Stop that recording first.</string>
+    <string name="recording_blocked_space">Your phone is almost full. Free up some space to record.</string>
+    <string name="recording_blocked_policy">Your organisation doesn\'t allow screen recording on this phone.</string>
+    <string name="recording_blocked_encoder">This phone\'s video encoder is busy. Close other video or camera apps and try again.</string>
+    <string name="recording_blocked_consent">Android withdrew permission to record the screen. Start again to allow it.</string>
+    <string name="recording_ended_locked">Recording stopped when the screen turned off.</string>
+    <string name="recording_ended_revoked">Recording stopped because screen sharing was turned off.</string>
+    <string name="recording_ended_limit">Recording stopped at 5 minutes, the free plan limit.</string>
+    <string name="recording_ended_space">Recording stopped because your phone is almost full.</string>
+    <string name="recording_ended_encoder">Recording stopped because the video encoder failed.</string>
+    <string name="recording_ended_write">Recording stopped because the video couldn\'t be saved.</string>
+    <string name="recording_cut_space">Your phone ran out of space, so the recording stopped at %1$s. It\'s saved.</string>
+    <string name="recording_cut_limit">The recording stopped at %1$s, the free plan limit. It\'s saved.</string>
+    <string name="recording_cut_locked">The screen turned off, so the recording stopped at %1$s. It\'s saved.</string>
+    <string name="recording_cut_encoder">Your phone stopped encoding video, so the recording stopped at %1$s. It\'s saved.</string>
+    <string name="recording_cut_write">Cap couldn\'t write any more of the recording, so it ends at %1$s. It\'s saved.</string>
+    <string name="recording_cut_closed">Cap closed while you were recording, so it ends at %1$s. It\'s saved.</string>
+
+    <string name="recording_quiet_label">Do Not Disturb</string>
+    <string name="recording_quiet_detail">Silence calls and notifications</string>
+    <string name="recording_quiet_rule">Recording with Cap</string>
+    <string name="recording_quiet_trigger">While Cap is recording</string>
+</resources>
