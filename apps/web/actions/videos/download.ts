@@ -4,7 +4,7 @@ import { db } from "@cap/database";
 import { getCurrentUser } from "@cap/database/auth/session";
 import { videoEdits, videos, videoUploads } from "@cap/database/schema";
 import {
-	findScreenshotObjectKey,
+	findStoredScreenshotKey,
 	makeCurrentUser,
 	Storage,
 	VideosPolicy,
@@ -194,10 +194,10 @@ export async function getVideoDownloadInfo(
 			let targetKey = downloadKey;
 			let targetFilename = filename;
 			if (variant === "current" && video.isScreenshot) {
-				const objects = yield* bucket.listObjects({
-					prefix: `${video.ownerId}/${videoId}/`,
-				});
-				const screenshotKey = findScreenshotObjectKey(objects.Contents ?? []);
+				const screenshotKey = yield* findStoredScreenshotKey(
+					bucket,
+					`${video.ownerId}/${videoId}/`,
+				);
 				if (!screenshotKey) return null;
 				const extension = screenshotKey.slice(
 					screenshotKey.lastIndexOf(".") + 1,

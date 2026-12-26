@@ -64,7 +64,7 @@ vi.mock("@cap/web-backend", async (importOriginal) => {
 		}),
 	}) {}
 	return {
-		findScreenshotObjectKey: actual.findScreenshotObjectKey,
+		findStoredScreenshotKey: actual.findStoredScreenshotKey,
 		Storage: { getAccessForVideo: mocks.access },
 		VideosPolicy,
 		makeCurrentUser: actual.makeCurrentUser,
@@ -212,7 +212,8 @@ describe("current video download", () => {
 				filename: `Diagram.${extension}`,
 			});
 			expect(listObjects).toHaveBeenCalledExactlyOnceWith({
-				prefix: "owner/video/",
+				prefix: "owner/video/screenshot/screen-capture.",
+				maxKeys: 100,
 			});
 			expect(mocks.sign).toHaveBeenCalledExactlyOnceWith(
 				imageKey,
@@ -220,6 +221,69 @@ describe("current video download", () => {
 			);
 		},
 	);
+
+	it("prefers screenshot/screen-capture over a newer legacy key and falls back to legacy", async () => {
+		const canonicalKey = "owner/video/screenshot/screen-capture.png";
+		const legacyKey = "owner/video/screen-capture.jpg";
+		const downloadUrl = "https://media.example.com/image";
+		const stored = [
+			{ Key: canonicalKey, LastModified: new Date("2026-11-09T00:00:00Z") },
+			{ Key: legacyKey, LastModified: new Date("2026-11-10T00:00:00Z") },
+		];
+		const listObjects = vi.fn(({ prefix }: { prefix: string }) =>
+			Effect.succeed({
+				Contents: stored.filter((item) => item.Key.startsWith(prefix)),
+			}),
+		);
+		mocks.rows = [[screenshot], []];
+		mocks.sign.mockReturnValue(Effect.succeed(downloadUrl));
+		mocks.access.mockReturnValue(
+			Effect.succeed([
+				{
+					listObjects,
+					headObject: () => Effect.succeed({}),
+					getSignedDownloadUrl: mocks.sign,
+				},
+			]),
+		);
+
+		expect(await getVideoDownloadInfo(Video.VideoId.make("video"))).toEqual({
+			success: true,
+			downloadUrl,
+			filename: "Diagram.png",
+		});
+		expect(listObjects).toHaveBeenCalledExactlyOnceWith({
+			prefix: "owner/video/screenshot/screen-capture.",
+			maxKeys: 100,
+		});
+		expect(mocks.sign).toHaveBeenCalledExactlyOnceWith(
+			canonicalKey,
+			"Diagram.png",
+		);
+
+		stored.shift();
+		listObjects.mockClear();
+		mocks.sign.mockClear();
+		mocks.rows = [[screenshot], []];
+
+		expect(await getVideoDownloadInfo(Video.VideoId.make("video"))).toEqual({
+			success: true,
+			downloadUrl,
+			filename: "Diagram.jpg",
+		});
+		expect(listObjects).toHaveBeenNthCalledWith(1, {
+			prefix: "owner/video/screenshot/screen-capture.",
+			maxKeys: 100,
+		});
+		expect(listObjects).toHaveBeenNthCalledWith(2, {
+			prefix: "owner/video/screen-capture.",
+			maxKeys: 100,
+		});
+		expect(mocks.sign).toHaveBeenCalledExactlyOnceWith(
+			legacyKey,
+			"Diagram.jpg",
+		);
+	});
 
 	it("does not sign a download when the screenshot is missing", async () => {
 		mocks.rows = [[screenshot], []];
