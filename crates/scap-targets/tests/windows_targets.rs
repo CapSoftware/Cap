@@ -4,19 +4,21 @@ use scap_targets::{Window, WindowId, platform::WindowListCache};
 use std::{
     io::{BufRead, BufReader, Write},
     process::{Child, Command, Stdio},
-    sync::mpsc,
+    sync::{Once, mpsc},
     time::Duration,
 };
 use windows::{
     Win32::{
-        Foundation::{HWND, LPARAM, WPARAM},
+        Foundation::{HWND, LPARAM, POINT, WPARAM},
         UI::{
             HiDpi::{PROCESS_PER_MONITOR_DPI_AWARE, SetProcessDpiAwareness},
             WindowsAndMessaging::{
-                CreateWindowExW, DestroyWindow, DispatchMessageW, IDI_APPLICATION, IDI_WARNING,
-                LoadIconW, MSG, PM_REMOVE, PeekMessageW, SW_MINIMIZE, SendMessageW, ShowWindow,
+                CreateWindowExW, DestroyWindow, DispatchMessageW, GetCursorPos, IDI_APPLICATION,
+                IDI_WARNING, LoadIconW, MSG, PM_REMOVE, PeekMessageW, SW_MINIMIZE, SWP_NOACTIVATE,
+                SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SendMessageW, SetWindowPos, ShowWindow,
                 TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE, WM_SETICON, WS_CHILD,
-                WS_EX_TOOLWINDOW, WS_OVERLAPPEDWINDOW, WS_POPUP, WS_VISIBLE,
+                WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_OVERLAPPEDWINDOW, WS_POPUP,
+                WS_VISIBLE,
             },
         },
     },
@@ -66,14 +68,21 @@ impl Drop for FixtureProcess {
     }
 }
 
+fn set_dpi_awareness() {
+    static INIT: Once = Once::new();
+    INIT.call_once(|| {
+        unsafe { SetProcessDpiAwareness(PROCESS_PER_MONITOR_DPI_AWARE) }
+            .expect("match CLI per-monitor DPI awareness");
+    });
+}
+
 #[test]
 fn window_fixture_process() {
     if std::env::var_os("CAP_WINDOW_DISCOVERY_FIXTURE").is_none() {
         return;
     }
 
-    unsafe { SetProcessDpiAwareness(PROCESS_PER_MONITOR_DPI_AWARE) }
-        .expect("match CLI per-monitor DPI awareness");
+    set_dpi_awareness();
 
     let normal = TestWindow::new(WS_OVERLAPPEDWINDOW | WS_VISIBLE, WINDOW_EX_STYLE(0), None);
     let popup = TestWindow::new(WS_POPUP | WS_VISIBLE, WINDOW_EX_STYLE(0), Some(normal.0));
@@ -104,6 +113,10 @@ fn window_fixture_process() {
     );
     std::io::stdout().flush().unwrap();
 
+    wait_for_fixture_stop();
+}
+
+fn wait_for_fixture_stop() {
     let (stop_tx, stop_rx) = mpsc::channel();
     std::thread::spawn(move || {
         let mut line = String::new();
@@ -123,8 +136,7 @@ fn window_fixture_process() {
 
 #[test]
 fn discovers_foreign_top_level_windows_and_preserves_target_filters() {
-    unsafe { SetProcessDpiAwareness(PROCESS_PER_MONITOR_DPI_AWARE) }
-        .expect("match CLI per-monitor DPI awareness");
+    set_dpi_awareness();
     let mut fixture = FixtureProcess(
         Command::new(std::env::current_exe().unwrap())
             .args(["--exact", "window_fixture_process", "--nocapture"])
@@ -224,4 +236,94 @@ fn discovers_foreign_top_level_windows_and_preserves_target_filters() {
         .write_all(b"stop\n")
         .unwrap();
     assert!(fixture.0.wait().unwrap().success());
+}
+
+#[test]
+fn picker_fixture_process() {
+    if std::env::var_os("CAP_PICKER_FIXTURE").is_none() {
+        return;
+    }
+
+    set_dpi_awareness();
+    let window = TestWindow(
+        unsafe {
+            CreateWindowExW(
+                WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+                w!("EDIT"),
+                w!("Cap window picker regression"),
+                WS_POPUP,
+                0,
+                0,
+                160,
+                160,
+                None,
+                None,
+                None,
+                None,
+            )
+        }
+        .expect("create native test window"),
+    );
+    println!("PICKER_FIXTURE {}", window.id());
+    std::io::stdout().flush().unwrap();
+    wait_for_fixture_stop();
+}
+
+#[test]
+fn the_picker_finds_an_app_with_cap_in_its_file_name() {
+    set_dpi_awareness();
+    let folder = std::env::temp_dir().join(format!("cap-window-picker-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let app = folder.join("inkscape.exe");
+    std::fs::copy(std::env::current_exe().unwrap(), &app).unwrap();
+    let mut fixture = FixtureProcess(
+        Command::new(&app)
+            .args(["--exact", "picker_fixture_process", "--nocapture"])
+            .env("CAP_PICKER_FIXTURE", "1")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .expect("start native picker fixture"),
+    );
+    let output = fixture.0.stdout.take().unwrap();
+    let (ready_tx, ready_rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        for line in BufReader::new(output).lines().map_while(Result::ok) {
+            if let Some((_, id)) = line.split_once("PICKER_FIXTURE ") {
+                let _ = ready_tx.send(id.to_owned());
+                break;
+            }
+        }
+    });
+    let id = ready_rx
+        .recv_timeout(Duration::from_secs(15))
+        .expect("native picker fixture must become ready");
+
+    let hwnd = HWND(id.parse::<usize>().unwrap() as *mut _);
+    let mut picked = None;
+    for _ in 0..10 {
+        let mut point = POINT::default();
+        unsafe {
+            GetCursorPos(&mut point).expect("read pointer position");
+            SetWindowPos(
+                hwnd,
+                None,
+                point.x - 80,
+                point.y - 80,
+                0,
+                0,
+                SWP_NOACTIVATE | SWP_NOSIZE | SWP_NOZORDER | SWP_SHOWWINDOW,
+            )
+            .expect("place the fixture under the pointer");
+        }
+        picked = Window::get_topmost_at_cursor().map(|window| window.id().to_string());
+        let mut after = POINT::default();
+        unsafe { GetCursorPos(&mut after) }.expect("check pointer position");
+        if picked.as_ref() == Some(&id) || point == after {
+            break;
+        }
+    }
+    drop(fixture);
+    std::fs::remove_dir_all(&folder).unwrap();
+    assert_eq!(picked, Some(id));
 }
