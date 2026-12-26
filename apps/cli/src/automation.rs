@@ -111,7 +111,11 @@ impl AutomationHost for CliAutomationHost {
         if let Some(project) = &ctx.project_path {
             crate::instant_integrity::require_complete(project)?;
         }
-        std::fs::copy(src, &dst).map_err(|e| format!("Failed to copy file: {e}"))?;
+        let dst = reserve_unused_path(&dst)?;
+        if let Err(error) = std::fs::copy(src, &dst) {
+            let _ = std::fs::remove_file(&dst);
+            return Err(format!("Failed to copy file: {error}"));
+        }
         tracing::info!(dst = %dst.display(), "automation: saved file");
         Ok(())
     }
@@ -409,6 +413,82 @@ impl AutomationHost for CliAutomationHost {
         crate::instant_integrity::require_complete(path)?;
         std::fs::remove_dir_all(path).map_err(|e| format!("Failed to delete: {e}"))
     }
+}
+
+const MAX_NAME_ATTEMPTS: u32 = 10_000;
+const MAX_FILE_NAME_UNITS: usize = 255;
+
+fn reserve_unused_path(wanted: &Path) -> Result<PathBuf, String> {
+    reserve_unused_path_with(wanted, |path| {
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(path)
+            .map(drop)
+    })
+}
+
+fn reserve_unused_path_with(
+    wanted: &Path,
+    create: impl Fn(&Path) -> std::io::Result<()>,
+) -> Result<PathBuf, String> {
+    // NTFS and APFS limit names by UTF-16 units, ext4 by bytes, and a network
+    // share follows its server, so count bytes only once a name is refused.
+    let mut count_bytes = false;
+    let mut attempt = 0;
+    while attempt < MAX_NAME_ATTEMPTS {
+        let units = if count_bytes {
+            char::len_utf8
+        } else {
+            char::len_utf16
+        };
+        let candidate = numbered_path(wanted, attempt, units);
+        match create(&candidate) {
+            Ok(()) => return Ok(candidate),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => attempt += 1,
+            Err(error)
+                if error.kind() == std::io::ErrorKind::InvalidFilename
+                    && attempt > 0
+                    && !count_bytes =>
+            {
+                count_bytes = true;
+            }
+            Err(_) if candidate.symlink_metadata().is_ok() => attempt += 1,
+            Err(error) => {
+                return Err(format!("Failed to create {}: {error}", candidate.display()));
+            }
+        }
+    }
+    Err(format!(
+        "No free file name left next to {}",
+        wanted.display()
+    ))
+}
+
+fn numbered_path(wanted: &Path, attempt: u32, units: fn(char) -> usize) -> PathBuf {
+    if attempt == 0 {
+        return wanted.to_path_buf();
+    }
+    let stem = wanted
+        .file_stem()
+        .map(|stem| stem.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let suffix = match wanted.extension() {
+        Some(extension) => format!(" ({attempt}).{}", extension.to_string_lossy()),
+        None => format!(" ({attempt})"),
+    };
+    let mut room = MAX_FILE_NAME_UNITS.saturating_sub(suffix.chars().map(units).sum());
+    let mut name = String::new();
+    for character in stem.chars() {
+        let needed = units(character);
+        if needed > room {
+            break;
+        }
+        room -= needed;
+        name.push(character);
+    }
+    name.push_str(&suffix);
+    wanted.with_file_name(name)
 }
 
 fn map_compression(
@@ -725,7 +805,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn cli_save_to_location_copies_and_replaces_a_distinct_destination() {
+    async fn cli_save_to_location_keeps_an_existing_distinct_destination() {
         let temp = tempfile::tempdir().unwrap();
         let source = temp.path().join("capture.png");
         let destination = temp.path().join("saved");
@@ -733,24 +813,161 @@ mod tests {
             .with_image_path(source.clone())
             .with_window_title("Capture".to_string());
 
-        for contents in [b"original screenshot", b"updated screenshot!"] {
+        for contents in [
+            b"original screenshot".as_slice(),
+            b"updated screenshot!",
+            b"third screenshot",
+        ] {
             std::fs::write(&source, contents).unwrap();
             CliAutomationHost
                 .save_to_location(&ctx, destination.to_str().unwrap(), Some("{window}.png"))
                 .await
                 .unwrap();
-
             assert_eq!(std::fs::read(&source).unwrap(), contents);
+        }
+
+        assert_eq!(
+            std::fs::read(destination.join("Capture.png")).unwrap(),
+            b"original screenshot"
+        );
+        assert_eq!(
+            std::fs::read(destination.join("Capture (1).png")).unwrap(),
+            b"updated screenshot!"
+        );
+        assert_eq!(
+            std::fs::read(destination.join("Capture (2).png")).unwrap(),
+            b"third screenshot"
+        );
+    }
+
+    #[tokio::test]
+    async fn cli_save_to_location_skips_a_folder_holding_the_wanted_name() {
+        let temp = tempfile::tempdir().unwrap();
+        let source = temp.path().join("capture.png");
+        std::fs::write(&source, b"screenshot").unwrap();
+        std::fs::create_dir(temp.path().join("saved.png")).unwrap();
+        let ctx = TriggerContext::new().with_image_path(source);
+
+        CliAutomationHost
+            .save_to_location(&ctx, temp.path().to_str().unwrap(), Some("saved.png"))
+            .await
+            .unwrap();
+
+        assert_eq!(
+            std::fs::read(temp.path().join("saved (1).png")).unwrap(),
+            b"screenshot"
+        );
+    }
+
+    #[tokio::test]
+    async fn cli_save_to_location_numbers_a_name_already_at_the_length_limit() {
+        let temp = tempfile::tempdir().unwrap();
+        let source = temp.path().join("capture.png");
+        let wanted = format!("{}.png", "a".repeat(251));
+        let ctx = TriggerContext::new().with_image_path(source.clone());
+
+        for contents in [b"first".as_slice(), b"second"] {
+            std::fs::write(&source, contents).unwrap();
+            CliAutomationHost
+                .save_to_location(&ctx, temp.path().to_str().unwrap(), Some(&wanted))
+                .await
+                .unwrap();
+        }
+
+        assert_eq!(std::fs::read(temp.path().join(&wanted)).unwrap(), b"first");
+        assert_eq!(
+            std::fs::read(temp.path().join(format!("{} (1).png", "a".repeat(247)))).unwrap(),
+            b"second"
+        );
+    }
+
+    #[test]
+    fn numbered_names_trim_whole_characters_to_fit_the_limit() {
+        let wanted = Path::new("/saved").join(format!("{}.png", "😀".repeat(125)));
+
+        for (units, kept) in [
+            (char::len_utf16 as fn(char) -> usize, 123),
+            (char::len_utf8, 61),
+        ] {
             assert_eq!(
-                std::fs::read(destination.join("Capture.png")).unwrap(),
-                contents
+                numbered_path(&wanted, 1, units),
+                Path::new("/saved").join(format!("{} (1).png", "😀".repeat(kept)))
             );
         }
     }
 
+    #[test]
+    fn reserving_a_name_falls_back_to_bytes_when_the_destination_refuses_it() {
+        let temp = tempfile::tempdir().unwrap();
+        let wanted = temp.path().join(format!("{}.png", "漢".repeat(83)));
+        let create_with_byte_limit = |path: &Path| {
+            if path.file_name().unwrap().len() > 255 {
+                return Err(std::io::ErrorKind::InvalidFilename.into());
+            }
+            std::fs::File::create_new(path).map(drop)
+        };
+
+        let reserved: Vec<_> = (0..3)
+            .map(|_| reserve_unused_path_with(&wanted, create_with_byte_limit).unwrap())
+            .collect();
+
+        let numbered = |number| {
+            temp.path()
+                .join(format!("{} ({number}).png", "漢".repeat(82)))
+        };
+        assert_eq!(reserved, [wanted, numbered(1), numbered(2)]);
+    }
+
+    #[test]
+    fn reserving_a_name_that_is_itself_too_long_reports_the_error() {
+        let temp = tempfile::tempdir().unwrap();
+        let wanted = temp.path().join(format!("{}.png", "a".repeat(252)));
+
+        let error = reserve_unused_path(&wanted).unwrap_err();
+
+        assert!(error.starts_with("Failed to create"), "{error}");
+        assert_eq!(std::fs::read_dir(temp.path()).unwrap().count(), 0);
+    }
+
+    #[cfg(any(windows, target_os = "macos"))]
+    #[tokio::test]
+    async fn cli_save_to_location_keeps_long_non_ascii_names_that_fit() {
+        let temp = tempfile::tempdir().unwrap();
+        let source = temp.path().join("capture.png");
+        std::fs::write(&source, b"screenshot").unwrap();
+        let ctx = TriggerContext::new().with_image_path(source);
+        let stem = "漢".repeat(83);
+
+        for ending in ["A", "B"] {
+            let wanted = format!("{stem}{ending}.png");
+            for _ in 0..2 {
+                CliAutomationHost
+                    .save_to_location(&ctx, temp.path().to_str().unwrap(), Some(&wanted))
+                    .await
+                    .unwrap();
+            }
+            let copy = temp.path().join(format!("{stem}{ending} (1).png"));
+            assert!(copy.exists(), "missing copy for {ending}");
+        }
+    }
+
+    #[tokio::test]
+    async fn cli_save_to_location_leaves_no_empty_file_when_the_copy_fails() {
+        let temp = tempfile::tempdir().unwrap();
+        let destination = temp.path().join("saved");
+        let ctx = TriggerContext::new().with_image_path(temp.path().join("missing.png"));
+
+        let result = CliAutomationHost
+            .save_to_location(&ctx, destination.to_str().unwrap(), Some("saved.png"))
+            .await;
+
+        assert!(result.is_err());
+        assert_eq!(std::fs::read_dir(&destination).unwrap().count(), 0);
+    }
+
     #[cfg(unix)]
     #[tokio::test]
-    async fn cli_save_to_location_overwrites_a_write_only_destination() {
+    async fn cli_save_to_location_keeps_a_write_only_destination() {
         use std::os::unix::fs::PermissionsExt;
 
         let temp = tempfile::tempdir().unwrap();
@@ -768,7 +985,11 @@ mod tests {
         result.unwrap();
 
         assert_eq!(std::fs::read(source).unwrap(), b"new screenshot");
-        assert_eq!(std::fs::read(destination).unwrap(), b"new screenshot");
+        assert_eq!(std::fs::read(destination).unwrap(), b"previous screenshot");
+        assert_eq!(
+            std::fs::read(temp.path().join("saved (1).png")).unwrap(),
+            b"new screenshot"
+        );
     }
 
     #[test]
