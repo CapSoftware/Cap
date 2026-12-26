@@ -3364,6 +3364,17 @@ pub struct SetInput {
 
 pub struct CheckInput(pub String);
 
+pub struct InputActive(pub String);
+
+impl MicrophoneFeed {
+    fn input_is_fresh(&self, attached: &AttachedState, label: &str) -> bool {
+        attached.label == label
+            && self.last_samples.is_some_and(|(id, received)| {
+                id == attached.id && received.elapsed() < Duration::from_millis(250)
+            })
+    }
+}
+
 impl Message<CheckInput> for MicrophoneFeed {
     type Reply = bool;
 
@@ -3375,10 +3386,29 @@ impl Message<CheckInput> for MicrophoneFeed {
         else {
             return false;
         };
-        attached.label == msg.0
-            && self.last_samples.is_some_and(|(id, received)| {
-                id == attached.id && received.elapsed() < Duration::from_millis(250)
+        self.input_is_fresh(attached, &msg.0)
+    }
+}
+
+impl Message<InputActive> for MicrophoneFeed {
+    type Reply = bool;
+
+    async fn handle(
+        &mut self,
+        msg: InputActive,
+        _: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        let attached = match &self.state {
+            State::Open(OpenState {
+                connecting: None,
+                attached: Some(attached),
             })
+            | State::Locked {
+                inner: attached, ..
+            } => attached,
+            _ => return false,
+        };
+        self.input_is_fresh(attached, &msg.0)
     }
 }
 
@@ -5227,6 +5257,57 @@ mod tests {
             });
             let feed = MicrophoneFeed::spawn(microphone);
             assert_eq!(feed.ask(CheckInput(label.into())).await.unwrap(), expected);
+            assert!(matches!(done_rx.try_recv(), Err(mpsc::TryRecvError::Empty)));
+            feed.kill();
+            feed.wait_for_stop().await;
+        }
+    }
+
+    #[tokio::test]
+    async fn microphone_input_active_accepts_open_and_locked_fresh_samples() {
+        for (locked, age, expected) in [
+            (false, Some(0), true),
+            (true, Some(0), true),
+            (true, Some(500), false),
+            (true, None, false),
+        ] {
+            let (errors, _errors_rx) = flume::bounded(1);
+            let (done_tx, done_rx) = mpsc::sync_channel(1);
+            let mut microphone = MicrophoneFeed::new(errors);
+            let attached = AttachedState {
+                id: 1,
+                label: "selected".into(),
+                config: SupportedStreamConfig::new(
+                    1,
+                    cpal::SampleRate(48_000),
+                    cpal::SupportedBufferSize::Unknown,
+                    SampleFormat::F32,
+                ),
+                buffer_size_frames: None,
+                done_tx,
+            };
+            let token = Arc::new(());
+            microphone.state = if locked {
+                State::Locked {
+                    inner: attached,
+                    token: Arc::downgrade(&token),
+                }
+            } else {
+                State::Open(OpenState {
+                    connecting: None,
+                    attached: Some(attached),
+                })
+            };
+            microphone.last_samples = age.and_then(|age| {
+                Instant::now()
+                    .checked_sub(Duration::from_millis(age))
+                    .map(|received| (1, received))
+            });
+            let feed = MicrophoneFeed::spawn(microphone);
+            assert_eq!(
+                feed.ask(InputActive("selected".into())).await.unwrap(),
+                expected
+            );
             assert!(matches!(done_rx.try_recv(), Err(mpsc::TryRecvError::Empty)));
             feed.kill();
             feed.wait_for_stop().await;

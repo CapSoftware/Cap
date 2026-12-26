@@ -502,6 +502,11 @@ pub struct CheckInput {
     pub settings: Option<CameraDeviceSettings>,
 }
 
+pub struct InputActive {
+    pub id: DeviceOrModelID,
+    pub settings: Option<CameraDeviceSettings>,
+}
+
 pub struct RemoveInput;
 
 pub struct AddSender(pub flume::Sender<FFmpegVideoFrame>);
@@ -1446,6 +1451,22 @@ async fn setup_camera(
     })
 }
 
+impl CameraFeed {
+    fn input_is_fresh(
+        &self,
+        attached: &AttachedState,
+        id: &DeviceOrModelID,
+        settings: &Option<CameraDeviceSettings>,
+    ) -> bool {
+        !self.setup_cancel.is_cancelled()
+            && &attached.id == id
+            && &attached.settings == settings
+            && attached
+                .last_frame_at
+                .is_some_and(|received| received.elapsed() < Duration::from_millis(250))
+    }
+}
+
 impl Message<CheckInput> for CameraFeed {
     type Reply = bool;
 
@@ -1457,12 +1478,29 @@ impl Message<CheckInput> for CameraFeed {
         else {
             return false;
         };
-        !self.setup_cancel.is_cancelled()
-            && attached.id == msg.id
-            && attached.settings == msg.settings
-            && attached
-                .last_frame_at
-                .is_some_and(|received| received.elapsed() < Duration::from_millis(250))
+        self.input_is_fresh(attached, &msg.id, &msg.settings)
+    }
+}
+
+impl Message<InputActive> for CameraFeed {
+    type Reply = bool;
+
+    async fn handle(
+        &mut self,
+        msg: InputActive,
+        _: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        let attached = match &self.state {
+            State::Open(OpenState {
+                connecting: None,
+                attached: Some(attached),
+            })
+            | State::Locked {
+                inner: attached, ..
+            } => attached,
+            _ => return false,
+        };
+        self.input_is_fresh(attached, &msg.id, &msg.settings)
     }
 }
 
@@ -1844,7 +1882,10 @@ impl Message<NewFrame> for CameraFeed {
         if let State::Open(OpenState {
             connecting: None,
             attached: Some(attached),
-        }) = &mut self.state
+        })
+        | State::Locked {
+            inner: attached, ..
+        } = &mut self.state
         {
             attached.last_frame_at = Some(std::time::Instant::now());
         }
@@ -1880,7 +1921,10 @@ impl Message<NewNativeFrame> for CameraFeed {
         if let State::Open(OpenState {
             connecting: None,
             attached: Some(attached),
-        }) = &mut self.state
+        })
+        | State::Locked {
+            inner: attached, ..
+        } = &mut self.state
         {
             attached.last_frame_at = Some(std::time::Instant::now());
         }
@@ -2356,6 +2400,48 @@ mod tests {
                 ..CameraFeed::default()
             });
             assert!(!feed.ask(CheckInput { id, settings: None }).await.unwrap());
+            feed.kill();
+            feed.wait_for_stop().await;
+        }
+    }
+
+    #[tokio::test]
+    async fn camera_input_active_accepts_open_and_locked_fresh_frames() {
+        for (locked, age, cancelled, expected) in [
+            (false, Some(0), false, true),
+            (true, Some(0), false, true),
+            (true, Some(500), false, false),
+            (true, None, false, false),
+            (true, Some(0), true, false),
+        ] {
+            let (connection, _stopped) = test_camera_connection(1);
+            let id = connection.id.clone();
+            let mut attached = AttachedState::new(id.clone(), connection);
+            attached.last_frame_at = age
+                .and_then(|age| std::time::Instant::now().checked_sub(Duration::from_millis(age)));
+            let token = Arc::new(());
+            let camera = CameraFeed {
+                state: if locked {
+                    State::Locked {
+                        inner: attached,
+                        token: Arc::downgrade(&token),
+                    }
+                } else {
+                    State::Open(OpenState {
+                        connecting: None,
+                        attached: Some(attached),
+                    })
+                },
+                ..CameraFeed::default()
+            };
+            if cancelled {
+                camera.setup_cancel.cancel();
+            }
+            let feed = CameraFeed::spawn(camera);
+            assert_eq!(
+                feed.ask(InputActive { id, settings: None }).await.unwrap(),
+                expected
+            );
             feed.kill();
             feed.wait_for_stop().await;
         }

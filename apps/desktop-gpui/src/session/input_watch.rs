@@ -15,8 +15,9 @@
 
 use std::time::Duration;
 
-use cap_recording::feeds::microphone;
+use cap_recording::feeds::{camera, microphone};
 use gpui::{Context, Task};
+use kameo::actor::ActorRef;
 
 use super::{InputKind, Phase, RecordingSession};
 use crate::feeds::Feeds;
@@ -64,6 +65,36 @@ struct Presence {
 /// is one only once this recording has seen it present.
 fn microphone_warns(seen: Option<&str>, watched: Option<&str>, linux: bool) -> bool {
     !linux || watched != Some("default") || seen == watched
+}
+
+fn should_check_microphone_activity(label: &str, disconnected: bool, linux: bool) -> bool {
+    !(disconnected || linux && label == "default")
+}
+
+fn unconfirmed_inputs(watched: &WatchedInputs, mic_live: bool, cam_live: bool) -> WatchedInputs {
+    WatchedInputs {
+        microphone: watched.microphone.clone().filter(|_| !mic_live),
+        camera: watched.camera.clone().filter(|_| !cam_live),
+    }
+}
+
+fn merge_presence(
+    watched: &WatchedInputs,
+    mic_live: bool,
+    cam_live: bool,
+    listed: Presence,
+) -> Presence {
+    Presence {
+        microphone: watched.microphone.as_ref().and(if mic_live {
+            Some(true)
+        } else {
+            listed.microphone
+        }),
+        camera: watched
+            .camera
+            .as_ref()
+            .and(if cam_live { Some(true) } else { listed.camera }),
+    }
 }
 
 /// What a poll means: which inputs are now gone, and which came back and
@@ -114,18 +145,31 @@ impl RecordingSession {
             loop {
                 cx.background_executor().timer(wait).await;
                 wait = POLL;
-                let Ok(Some(watched)) = this.update(cx, |this, cx| {
-                    (this.recording_generation == generation
-                        && matches!(this.phase, Phase::Recording { .. }))
-                    .then(|| this.watched_inputs(cx))
+                let Ok(Some((watched, checks))) = this.update(cx, |this, cx| {
+                    if this.recording_generation != generation
+                        || !matches!(this.phase, Phase::Recording { .. })
+                    {
+                        return None;
+                    }
+                    let watched = this.watched_inputs(cx);
+                    let checks = this.spawn_activity_checks(&watched, cx);
+                    Some((watched, checks))
                 }) else {
                     return;
                 };
-                let polled = watched.clone();
-                let presence = cx
-                    .background_executor()
-                    .spawn(async move { list_presence(&polled) })
-                    .await;
+                let (mic_live, cam_live) = match checks {
+                    Some(task) => task.await.unwrap_or((false, false)),
+                    None => (false, false),
+                };
+                let unconfirmed = unconfirmed_inputs(&watched, mic_live, cam_live);
+                let listed = if unconfirmed.microphone.is_some() || unconfirmed.camera.is_some() {
+                    cx.background_executor()
+                        .spawn(async move { list_presence(&unconfirmed) })
+                        .await
+                } else {
+                    Presence::default()
+                };
+                let presence = merge_presence(&watched, mic_live, cam_live, listed);
                 if this
                     .update(cx, |this, cx| {
                         let current = this.watched_inputs(cx);
@@ -138,6 +182,75 @@ impl RecordingSession {
                 }
             }
         }));
+    }
+
+    fn microphone_actor(&self, cx: &gpui::App) -> Option<ActorRef<microphone::MicrophoneFeed>> {
+        self.active
+            .as_ref()
+            .and_then(|active| {
+                active
+                    .switched_microphone_actor()
+                    .or_else(|| active.owned_microphone_actor())
+            })
+            .or_else(|| Feeds::global(cx).read(cx).mic_actor())
+    }
+
+    fn camera_actor(&self, cx: &gpui::App) -> Option<ActorRef<camera::CameraFeed>> {
+        self.active
+            .as_ref()
+            .and_then(|active| active.owned_camera_actor())
+            .or_else(|| Feeds::global(cx).read(cx).camera_actor())
+    }
+
+    fn spawn_activity_checks(
+        &self,
+        watched: &WatchedInputs,
+        cx: &mut Context<Self>,
+    ) -> Option<Task<anyhow::Result<(bool, bool)>>> {
+        let microphone = watched
+            .microphone
+            .as_ref()
+            .filter(|label| {
+                should_check_microphone_activity(
+                    label,
+                    self.input_watch.disconnected.microphone,
+                    cfg!(target_os = "linux"),
+                )
+            })
+            .and_then(|label| Some((label.clone(), self.microphone_actor(cx)?)));
+        let camera = watched
+            .camera
+            .as_ref()
+            .filter(|_| !self.input_watch.disconnected.camera)
+            .and_then(|_| {
+                let actor = self.camera_actor(cx)?;
+                let cam = Feeds::global(cx).read(cx).camera.clone()?;
+                let settings = crate::store::RecordingDeviceSettings::for_camera(
+                    &cam.device_id,
+                    cam.model_id.as_ref(),
+                );
+                Some((actor, cam.id, settings))
+            });
+        if microphone.is_none() && camera.is_none() {
+            return None;
+        }
+        Some(gpui_tokio::Tokio::spawn_result(cx, async move {
+            let mic_live = match microphone {
+                Some((label, actor)) => actor
+                    .ask(microphone::InputActive(label))
+                    .await
+                    .unwrap_or(false),
+                None => false,
+            };
+            let cam_live = match camera {
+                Some((actor, id, settings)) => actor
+                    .ask(camera::InputActive { id, settings })
+                    .await
+                    .unwrap_or(false),
+                None => false,
+            };
+            Ok((mic_live, cam_live))
+        }))
     }
 
     fn watched_inputs(&self, cx: &gpui::App) -> WatchedInputs {
@@ -220,16 +333,7 @@ impl RecordingSession {
             return;
         };
         let reopened = label.clone();
-        let actor = self
-            .active
-            .as_ref()
-            .and_then(|active| {
-                active
-                    .switched_microphone_actor()
-                    .or_else(|| active.owned_microphone_actor())
-            })
-            .or_else(|| Feeds::global(cx).read(cx).mic_actor());
-        let Some(actor) = actor else {
+        let Some(actor) = self.microphone_actor(cx) else {
             return;
         };
         self.input_watch.reconnecting.microphone = true;
@@ -434,5 +538,41 @@ mod tests {
         let (next, reopen) = presence_update(both, presence(None, None));
         assert_eq!(next, DisconnectedInputs::default());
         assert_eq!(reopen, DisconnectedInputs::default());
+    }
+
+    #[test]
+    fn linux_default_mic_and_disconnected_inputs_skip_activity_check() {
+        assert!(should_check_microphone_activity("USB Mic", false, false));
+        assert!(should_check_microphone_activity("default", false, false));
+        assert!(should_check_microphone_activity("pulse", false, true));
+        assert!(!should_check_microphone_activity("default", false, true));
+        assert!(!should_check_microphone_activity("USB Mic", true, false));
+    }
+
+    #[test]
+    fn live_inputs_skip_device_listing_and_merge_with_listed_presence() {
+        let watched = WatchedInputs {
+            microphone: Some("USB Mic".into()),
+            camera: Some("camera-a".into()),
+        };
+        assert_eq!(
+            unconfirmed_inputs(&watched, true, true),
+            WatchedInputs::default()
+        );
+        assert_eq!(
+            merge_presence(&watched, true, true, Presence::default()),
+            presence(Some(true), Some(true))
+        );
+        assert_eq!(
+            unconfirmed_inputs(&watched, true, false),
+            WatchedInputs {
+                microphone: None,
+                camera: Some("camera-a".into()),
+            }
+        );
+        assert_eq!(
+            merge_presence(&watched, true, false, presence(None, Some(false))),
+            presence(Some(true), Some(false))
+        );
     }
 }
