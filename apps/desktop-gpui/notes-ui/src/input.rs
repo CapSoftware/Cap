@@ -1,10 +1,11 @@
+use std::borrow::Cow;
 use std::ops::Range;
 
 use cap_notes::{Pos, Selection};
 use gpui::{Bounds, Context, EntityInputHandler, Pixels, Point, UTF16Selection, Window, point, px};
 
 use crate::editor::{Composition, NotesEditor};
-use crate::text::{offset_from_utf16, offset_to_utf16};
+use crate::text::{offset_from_utf16, offset_to_utf16, text_for_utf16_range};
 
 impl NotesEditor {
     fn input_block(&self) -> usize {
@@ -16,7 +17,7 @@ impl NotesEditor {
     /// The text the input method sees: the caret's block with any marked
     /// text spliced in, because composition never touches the document
     /// until it is committed.
-    fn input_text(&self) -> String {
+    fn input_text(&self) -> Cow<'_, str> {
         let block = self.input_block();
         let text = self
             .editor
@@ -27,9 +28,9 @@ impl NotesEditor {
         match &self.composition {
             Some(c) => {
                 let at = crate::editor::floor_char_boundary(text, c.at);
-                format!("{}{}{}", &text[..at], c.text, &text[at..])
+                Cow::Owned(format!("{}{}{}", &text[..at], c.text, &text[at..]))
             }
-            None => text.to_string(),
+            None => Cow::Borrowed(text),
         }
     }
 
@@ -50,11 +51,7 @@ impl EntityInputHandler for NotesEditor {
         _: &mut Window,
         _: &mut Context<Self>,
     ) -> Option<String> {
-        let text = self.input_text();
-        let start = offset_from_utf16(&text, range.start);
-        let end = offset_from_utf16(&text, range.end).max(start);
-        adjusted.replace(offset_to_utf16(&text, start)..offset_to_utf16(&text, end));
-        text.get(start..end).map(str::to_string)
+        Some(text_for_utf16_range(&self.input_text(), range, adjusted))
     }
 
     fn selected_text_range(
