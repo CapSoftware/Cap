@@ -105,6 +105,7 @@ let currentTime: number;
 let readyState: number;
 let noOpSeekAtZero: boolean;
 let emptyDraws: number;
+let cornerLogo: boolean;
 let eventLog: string[];
 let revokedUrls: string[];
 let originalCreateUrl: typeof URL.createObjectURL;
@@ -127,6 +128,7 @@ beforeEach(() => {
 	readyState = 0;
 	noOpSeekAtZero = false;
 	emptyDraws = 0;
+	cornerLogo = false;
 	eventLog = [];
 	revokedUrls = [];
 	addedResizeShim = false;
@@ -222,8 +224,15 @@ beforeEach(() => {
 	vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({
 		canvas: { width: 320, height: 180 },
 		fillRect: vi.fn(),
-		clearRect: () => eventLog.push("clear"),
-		getImageData: () => ({ data: new Uint8ClampedArray([0, 0, 0, alpha]) }),
+		getImageData: (_x: number, _y: number, width: number, height: number) => {
+			const data = new Uint8ClampedArray(width * height * 4);
+			data[3] = cornerLogo ? 0 : alpha;
+			if (width > 1) {
+				eventLog.push("full read");
+				if (cornerLogo) data[data.length - 1] = 128;
+			}
+			return { data };
+		},
 		drawImage: vi.fn((source: CanvasImageSource) => {
 			if (!(source instanceof HTMLVideoElement)) return;
 			alpha = emptyDraws-- > 0 ? 0 : 255;
@@ -308,10 +317,17 @@ describe("MediaFormatConverter", () => {
 		expect(beforeDraw).toContain("seeked:0");
 	});
 
-	it.each([0, 1, 2, 3])(
-		"retries only frame zero when the first %i draws are empty",
-		async (empty) => {
+	it.each([
+		{ empty: 0, logo: false, draws: 1, scans: 0 },
+		{ empty: 1, logo: false, draws: 2, scans: 1 },
+		{ empty: 2, logo: false, draws: 3, scans: 2 },
+		{ empty: 3, logo: false, draws: 3, scans: 2 },
+		{ empty: 0, logo: true, draws: 1, scans: 1 },
+	])(
+		"retries only an empty first frame (empty draws: $empty, corner logo: $logo)",
+		async ({ empty, logo, draws, scans }) => {
 			emptyDraws = empty;
+			cornerLogo = logo;
 			videoDuration = 0.2;
 			const finished = Promise.withResolvers<void>();
 			mocks.renderCompleted = () => finished.resolve();
@@ -325,14 +341,11 @@ describe("MediaFormatConverter", () => {
 				await finished.promise;
 			});
 
-			const repeats = Math.min(2, empty);
-			expect(
-				eventLog.filter(
-					(event) => event === "clear" || event.startsWith("draw:"),
-				),
-			).toEqual([
-				"draw:0",
-				...Array(repeats).fill(["clear", "draw:0"]).flat(),
+			expect(eventLog.filter((event) => event === "full read")).toHaveLength(
+				mocks.framesAdded.length + scans,
+			);
+			expect(eventLog.filter((event) => event.startsWith("draw:"))).toEqual([
+				...Array(draws).fill("draw:0"),
 				`draw:${videoDuration / 3}`,
 				`draw:${2 * (videoDuration / 3)}`,
 			]);

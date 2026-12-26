@@ -171,7 +171,6 @@ it.each([
 		vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({
 			canvas: { width: 640, height: 360 },
 			fillRect: vi.fn(),
-			clearRect: vi.fn(),
 			getImageData: () => ({ data: new Uint8ClampedArray(4) }),
 			drawImage: vi.fn(),
 		} as unknown as CanvasRenderingContext2D);
