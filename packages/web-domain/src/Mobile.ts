@@ -156,7 +156,21 @@ export const MobileSessionRequestParams = Schema.Struct({
 	redirectUri: Schema.optional(MobileAuthRedirectUri),
 	provider: Schema.optional(Schema.Literal("apple", "google", "workos")),
 	organizationId: Schema.optional(Schema.String),
+	state: Schema.optional(
+		Schema.String.pipe(Schema.pattern(/^[A-Za-z0-9_-]{16,128}$/)),
+	),
 });
+
+export const createMobileAuthCallbackUrl = (
+	redirectUrl: URL,
+	{ apiKey, userId, state }: { apiKey: string; userId: string; state?: string },
+) => {
+	const callbackUrl = new URL(redirectUrl);
+	callbackUrl.searchParams.set("api_key", apiKey);
+	callbackUrl.searchParams.set("user_id", userId);
+	if (state !== undefined) callbackUrl.searchParams.set("state", state);
+	return callbackUrl;
+};
 
 export const MobileEmailSessionRequestInput = Schema.Struct({
 	email: Schema.String,
