@@ -446,6 +446,278 @@ index 393e517..bb20879 100644
  #[cfg(test)]
  mod tests {
      use crate::{
+diff --git a/crates/gpui_linux/src/linux/x11/client.rs b/crates/gpui_linux/src/linux/x11/client.rs
+index 701ae28..b91b6a4 100644
+--- a/crates/gpui_linux/src/linux/x11/client.rs
++++ b/crates/gpui_linux/src/linux/x11/client.rs
+@@ -59,10 +59,10 @@ use crate::linux::{
+ use crate::linux::{LinuxCommon, LinuxKeyboardLayout, X11Window, modifiers_from_xinput_info};
+ 
+ use gpui::{
+-    AnyWindowHandle, Bounds, ClipboardItem, CursorStyle, DisplayId, FileDropEvent, Keystroke,
+-    Modifiers, ModifiersChangedEvent, MouseButton, Pixels, PlatformDisplay, PlatformInput,
+-    PlatformKeyboardLayout, PlatformWindow, Point, RequestFrameOptions, ScrollDelta, Size,
+-    TouchPhase, WindowButtonLayout, WindowParams, point, px,
++    AnyWindowHandle, Bounds, ClipboardItem, CursorStyle, DisplayId, FileDropEvent, FrameRequests,
++    Keystroke, Modifiers, ModifiersChangedEvent, MouseButton, Pixels, PlatformDisplay,
++    PlatformInput, PlatformKeyboardLayout, PlatformWindow, Point, RequestFrameOptions, ScrollDelta,
++    Size, TouchPhase, WindowButtonLayout, WindowParams, point, px,
+ };
+ use gpui_wgpu::{CompositorGpuHint, GpuContext};
+ 
+@@ -84,12 +84,21 @@ pub(crate) struct WindowRef {
+     expose_event_received: bool,
+     last_visibility: Visibility,
+     is_mapped: bool,
++    frames_stopped: bool,
++    frame_owed: bool,
+ }
+ 
+ impl WindowRef {
+     pub fn handle(&self) -> AnyWindowHandle {
+         self.window.state.borrow().handle
+     }
++
++    fn wants_frame(&self) -> bool {
++        !self.frames_stopped
++            || self.frame_owed
++            || self.expose_event_received
++            || self.window.state.borrow().force_render_after_recovery
++    }
+ }
+ 
+ impl Deref for WindowRef {
+@@ -108,6 +117,9 @@ enum RefreshState {
+         refresh_rate: Duration,
+         event_loop_token: RegistrationToken,
+     },
++    Idle {
++        refresh_rate: Duration,
++    },
+ }
+ 
+ #[derive(Debug)]
+@@ -257,6 +269,32 @@ impl X11ClientStatePtr {
+         state.cursor_styles.remove(&x_window);
+     }
+ 
++    /// Returns false, changing nothing, while the client is borrowed.
++    pub fn request_frames(&self, x_window: xproto::Window, request: FrameRequests) -> bool {
++        let Some(client) = self.get_client() else {
++            return true;
++        };
++        let Ok(mut state) = client.0.try_borrow_mut() else {
++            return false;
++        };
++        let Some(window_ref) = state.windows.get_mut(&x_window) else {
++            return true;
++        };
++        match request {
++            FrameRequests::Stop => {
++                window_ref.frames_stopped = true;
++                window_ref.frame_owed = false;
++            }
++            FrameRequests::Start => {
++                window_ref.frames_stopped = false;
++                window_ref.frame_owed = false;
++            }
++            FrameRequests::Once => window_ref.frame_owed = true,
++        }
++        state.resume_refresh_loop(x_window);
++        true
++    }
++
+     pub fn update_ime_position(&self, bounds: Bounds<Pixels>) {
+         let Some(client) = self.get_client() else {
+             return;
+@@ -659,8 +697,9 @@ impl X11Client {
+ 
+             for window in windows_to_refresh.into_iter() {
+                 let mut state = self.0.borrow_mut();
+-                if let Some(window) = state.windows.get_mut(&window) {
+-                    window.expose_event_received = true;
++                if let Some(window_ref) = state.windows.get_mut(&window) {
++                    window_ref.expose_event_received = true;
++                    state.resume_refresh_loop(window);
+                 }
+             }
+ 
+@@ -1652,6 +1691,8 @@ impl LinuxClient for X11Client {
+             expose_event_received: false,
+             last_visibility: Visibility::UNOBSCURED,
+             is_mapped: false,
++            frames_stopped: false,
++            frame_owed: false,
+         };
+ 
+         state.windows.insert(x_window, window_ref);
+@@ -1924,9 +1965,13 @@ impl X11ClientState {
+         match (is_visible, window_ref.refresh_state.take()) {
+             (false, refresh_state @ Some(RefreshState::Hidden { .. }))
+             | (false, refresh_state @ None)
+-            | (true, refresh_state @ Some(RefreshState::PeriodicRefresh { .. })) => {
++            | (true, refresh_state @ Some(RefreshState::PeriodicRefresh { .. }))
++            | (true, refresh_state @ Some(RefreshState::Idle { .. })) => {
+                 window_ref.refresh_state = refresh_state;
+             }
++            (false, Some(RefreshState::Idle { refresh_rate })) => {
++                window_ref.refresh_state = Some(RefreshState::Hidden { refresh_rate });
++            }
+             (
+                 false,
+                 Some(RefreshState::PeriodicRefresh {
+@@ -1996,6 +2041,68 @@ impl X11ClientState {
+         }
+     }
+ 
++    fn take_frame(
++        &mut self,
++        x_window: xproto::Window,
++    ) -> Option<(X11WindowStatePtr, RequestFrameOptions)> {
++        let window_ref = self.windows.get_mut(&x_window)?;
++        if !window_ref.wants_frame() {
++            return None;
++        }
++        let require_presentation = std::mem::take(&mut window_ref.expose_event_received);
++        let force_render = std::mem::take(
++            &mut window_ref
++                .window
++                .state
++                .borrow_mut()
++                .force_render_after_recovery,
++        );
++        Some((
++            window_ref.window.clone(),
++            RequestFrameOptions {
++                require_presentation,
++                force_render,
++            },
++        ))
++    }
++
++    /// Runs right after the frame, before any further X events are handled, so
++    /// the refresh state still belongs to the timer that is asking. An owed frame
++    /// is only settled by the `Stop` or `Start` GPUI sends once it has drawn it.
++    fn pause_refresh_loop(&mut self, x_window: xproto::Window) -> bool {
++        let Some(window_ref) = self.windows.get_mut(&x_window) else {
++            return false;
++        };
++        if window_ref.wants_frame() {
++            return false;
++        }
++        let Some(RefreshState::PeriodicRefresh { refresh_rate, .. }) = window_ref.refresh_state
++        else {
++            return false;
++        };
++        window_ref.refresh_state = Some(RefreshState::Idle { refresh_rate });
++        true
++    }
++
++    fn resume_refresh_loop(&mut self, x_window: xproto::Window) {
++        let Some(window_ref) = self.windows.get(&x_window) else {
++            return;
++        };
++        let Some(RefreshState::Idle { refresh_rate }) = window_ref.refresh_state else {
++            return;
++        };
++        if !window_ref.wants_frame() {
++            return;
++        }
++        let event_loop_token = self.start_refresh_loop(x_window, refresh_rate);
++        if let Some(window_ref) = self.windows.get_mut(&x_window) {
++            window_ref.refresh_state = Some(RefreshState::PeriodicRefresh {
++                refresh_rate,
++                event_loop_token,
++            });
++        }
++    }
++
+     #[must_use]
+     fn start_refresh_loop(
+         &self,
+@@ -2005,25 +2112,16 @@ impl X11ClientState {
+         self.loop_handle
+             .insert_source(calloop::timer::Timer::immediate(), {
+                 move |mut instant, (), client| {
+-                    let xcb_connection = {
+-                        let mut state = client.0.borrow_mut();
+-                        let xcb_connection = state.xcb_connection.clone();
+-                        if let Some(window) = state.windows.get_mut(&x_window) {
+-                            let expose_event_received = window.expose_event_received;
+-                            window.expose_event_received = false;
+-                            let force_render = std::mem::take(
+-                                &mut window.window.state.borrow_mut().force_render_after_recovery,
+-                            );
+-                            let window = window.window.clone();
+-                            drop(state);
+-                            window.refresh(RequestFrameOptions {
+-                                require_presentation: expose_event_received,
+-                                force_render,
+-                            });
+-                        }
+-                        xcb_connection
+-                    };
++                    let xcb_connection = client.0.borrow().xcb_connection.clone();
++                    let frame = client.0.borrow_mut().take_frame(x_window);
++                    if let Some((window, request_frame_options)) = frame {
++                        window.refresh(request_frame_options);
++                    }
++                    let idle = client.0.borrow_mut().pause_refresh_loop(x_window);
+                     client.process_x11_events(&xcb_connection).log_err();
++                    if idle {
++                        return calloop::timer::TimeoutAction::Drop;
++                    }
+ 
+                     // Take into account that some frames have been skipped
+                     let now = Instant::now();
+diff --git a/crates/gpui_linux/src/linux/x11/window.rs b/crates/gpui_linux/src/linux/x11/window.rs
+index 169a2cd..ba0ca26 100644
+--- a/crates/gpui_linux/src/linux/x11/window.rs
++++ b/crates/gpui_linux/src/linux/x11/window.rs
+@@ -3,11 +3,12 @@ use x11rb::connection::RequestConnection;
+ 
+ use crate::linux::X11ClientStatePtr;
+ use gpui::{
+-    AnyWindowHandle, Bounds, Decorations, DevicePixels, ForegroundExecutor, GpuSpecs, Modifiers,
+-    Pixels, PlatformAtlas, PlatformDisplay, PlatformInput, PlatformInputHandler, PlatformWindow,
+-    Point, PromptButton, PromptLevel, RequestFrameOptions, ResizeEdge, ScaledPixels, Scene, Size,
+-    Tiling, WindowAppearance, WindowBackgroundAppearance, WindowBounds, WindowControlArea,
+-    WindowDecorations, WindowKind, WindowParams, popup::PopupNotSupportedError, px,
++    AnyWindowHandle, Bounds, Decorations, DevicePixels, ForegroundExecutor, FrameRequests,
++    GpuSpecs, Modifiers, Pixels, PlatformAtlas, PlatformDisplay, PlatformInput,
++    PlatformInputHandler, PlatformWindow, Point, PromptButton, PromptLevel, RequestFrameOptions,
++    ResizeEdge, ScaledPixels, Scene, Size, Tiling, WindowAppearance, WindowBackgroundAppearance,
++    WindowBounds, WindowControlArea, WindowDecorations, WindowKind, WindowParams,
++    popup::PopupNotSupportedError, px,
+ };
+ use gpui_wgpu::{CompositorGpuHint, WgpuRenderer, WgpuSurfaceConfig};
+ 
+@@ -1665,6 +1666,25 @@ impl PlatformWindow for X11Window {
+         self.0.callbacks.borrow_mut().request_frame = Some(callback);
+     }
+ 
++    fn frame_request_toggle(&self) -> Option<Box<dyn Fn(FrameRequests)>> {
++        let state = self.0.state.borrow();
++        let client = state.client.clone();
++        let executor = state.executor.clone();
++        let x_window = self.0.x_window;
++        Some(Box::new(move |request| {
++            // Appearance and button layout changes reach GPUI while the client
++            // is borrowed, and a redraw they cause asks for a frame from there.
++            if !client.request_frames(x_window, request) {
++                let client = client.clone();
++                executor
++                    .spawn(async move {
++                        client.request_frames(x_window, request);
++                    })
++                    .detach();
++            }
++        }))
++    }
++
+     fn on_input(&self, callback: Box<dyn FnMut(PlatformInput) -> gpui::DispatchEventResult>) {
+         self.0.callbacks.borrow_mut().input = Some(callback);
+     }
 diff --git a/crates/gpui_macos/src/window.rs b/crates/gpui_macos/src/window.rs
 index f5b2c1a..96f7826 100644
 --- a/crates/gpui_macos/src/window.rs
