@@ -1350,6 +1350,7 @@ fn lock_transcription_worker_slot() -> std::sync::MutexGuard<'static, ()> {
 
 struct CachedWhisperContext {
     model_path: String,
+    use_gpu: bool,
     context: Arc<WhisperContext>,
 }
 
@@ -1373,9 +1374,24 @@ fn invalidate_whisper_cache_for_path(model_path: &Path) {
     drop(removed);
 }
 
-/// `get_whisper_context_blocking` (`captions.rs:691-707`), keyed by model path
-/// so switching small -> medium reloads instead of reusing the stale context.
+fn whisper_uses_gpu(model_path: &str) -> bool {
+    WHISPER_CONTEXT
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .as_ref()
+        .filter(|cached| cached.model_path == model_path)
+        .map_or_else(
+            || WhisperContextParameters::default().use_gpu,
+            |cached| cached.use_gpu,
+        )
+}
+
+#[cfg(test)]
 fn get_whisper_context(model_path: &str) -> Result<Arc<WhisperContext>, String> {
+    load_whisper_context(model_path, WhisperContextParameters::default().use_gpu)
+}
+
+fn load_whisper_context(model_path: &str, use_gpu: bool) -> Result<Arc<WhisperContext>, String> {
     cap_utils::local_captions::ensure_whisper_cpu_support()?;
     let mut guard = WHISPER_CONTEXT
         .lock()
@@ -1383,17 +1399,27 @@ fn get_whisper_context(model_path: &str) -> Result<Arc<WhisperContext>, String> 
 
     if let Some(cached) = guard.as_ref()
         && cached.model_path == model_path
+        && cached.use_gpu == use_gpu
     {
         tracing::info!("Reusing cached Whisper context");
         return Ok(cached.context.clone());
     }
 
-    tracing::info!("Initializing Whisper context with model: {model_path}");
-    let context = WhisperContext::new_with_params(model_path, WhisperContextParameters::default())
+    *guard = None;
+    tracing::info!(
+        use_gpu,
+        "Initializing Whisper context with model: {model_path}"
+    );
+    let params = WhisperContextParameters {
+        use_gpu,
+        ..Default::default()
+    };
+    let context = WhisperContext::new_with_params(model_path, params)
         .map_err(|e| format!("Failed to load Whisper model: {e}"))?;
 
     let context = Arc::new(context);
     *guard = Some(CachedWhisperContext {
+        use_gpu,
         model_path: model_path.to_string(),
         context: context.clone(),
     });
@@ -2731,8 +2757,28 @@ fn decode_first_pass(
         || std::borrow::Cow::Owned(transcription_hints()),
         std::borrow::Cow::Borrowed,
     );
-    let context = get_whisper_context(&path.to_string_lossy())?;
-    process_with_whisper(samples, context, language, &hints, options)
+    let model_path = path.to_string_lossy();
+    whisper_with_cpu_retry(
+        whisper_uses_gpu(&model_path),
+        |use_gpu| load_whisper_context(&model_path, use_gpu),
+        |context| process_with_whisper(samples, context, language, &hints, options),
+    )
+}
+
+fn whisper_with_cpu_retry<C>(
+    use_gpu: bool,
+    mut load: impl FnMut(bool) -> Result<C, String>,
+    mut transcribe: impl FnMut(C) -> Result<Vec<Vec<CaptionWord>>, String>,
+) -> Result<Vec<Vec<CaptionWord>>, String> {
+    match load(use_gpu).and_then(&mut transcribe) {
+        Err(error) if use_gpu => {
+            tracing::warn!(%error, "Whisper failed on Metal, retrying on CPU");
+            load(false).and_then(transcribe).map_err(|cpu_error| {
+                format!("Whisper failed on Metal ({error}) and CPU ({cpu_error})")
+            })
+        }
+        result => result,
+    }
 }
 
 pub(crate) fn transcribe_samples_blocking(
@@ -3992,6 +4038,58 @@ mod tests {
     }
 
     #[test]
+    fn whisper_retries_metal_load_or_transcription_failure_and_returns_one_caption() {
+        for fail_load in [true, false] {
+            let mut loads = Vec::new();
+            let mut runs = Vec::new();
+            let groups = whisper_with_cpu_retry(
+                true,
+                |gpu| {
+                    loads.push(gpu);
+                    if gpu && fail_load {
+                        return Err("load failed".into());
+                    }
+                    Ok(gpu)
+                },
+                |gpu| {
+                    runs.push(gpu);
+                    if gpu {
+                        return Err("transcription failed".into());
+                    }
+                    Ok(vec![vec![heard_word("hello", 0.0, 0.5)]])
+                },
+            )
+            .unwrap();
+            assert_eq!(loads, [true, false]);
+            assert_eq!(runs, &loads[usize::from(fail_load)..]);
+            assert_eq!(groups.len(), 1);
+            assert_eq!(groups[0].len(), 1);
+            assert_eq!(groups[0][0].text, "hello");
+        }
+    }
+
+    #[test]
+    fn whisper_never_retries_cpu_or_successful_metal() {
+        for (gpu, succeeds) in [(false, false), (true, false), (true, true)] {
+            let mut loads = Vec::new();
+            let result = whisper_with_cpu_retry(
+                gpu,
+                |backend| {
+                    loads.push(backend);
+                    Ok(())
+                },
+                |()| succeeds.then(Vec::new).ok_or_else(|| "failed".into()),
+            );
+            assert_eq!(result.is_ok(), succeeds);
+            assert_eq!(loads.len(), if gpu && !succeeds { 2 } else { 1 });
+            assert_eq!(loads[0], gpu);
+            if loads.len() == 2 {
+                assert!(!loads[1]);
+            }
+        }
+    }
+
+    #[test]
     #[ignore = "needs CAP_WHISPER_BENCH_MODEL and CAP_WHISPER_BENCH_WAV"]
     fn benchmark_whisper_transcription() {
         let model = std::env::var("CAP_WHISPER_BENCH_MODEL").expect("CAP_WHISPER_BENCH_MODEL");
@@ -4003,6 +4101,7 @@ mod tests {
         let result = get_whisper_context(&model)
             .and_then(|context| process_with_whisper(&samples, context, "en", &[], &options));
         let seconds = started.elapsed().as_secs_f64();
+        release_whisper_context_after_transcription();
         match result {
             Ok(groups) => {
                 let words: Vec<&CaptionWord> = groups.iter().flatten().collect();
