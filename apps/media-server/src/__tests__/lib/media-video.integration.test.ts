@@ -13,7 +13,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { withTimeout } from "../../lib/media-common";
 import { probeVideo } from "../../lib/media-probe";
-import { readAvcParameterSets } from "../../lib/media-probe-read";
+import {
+	avc3HeaderCoveringStream,
+	readAvcParameterSets,
+} from "../../lib/media-probe-read";
 import {
 	buildStreamingDownloadFfmpegArgs,
 	copyFileToMp4,
@@ -2401,6 +2404,42 @@ describe("browser H.264 captures", () => {
 		expect(hasUsableHeader(headerWithoutParameterSets)).toBe(false);
 		expect(hasUsableHeader(twoSampleDescriptions)).toBe(false);
 		expect(readFrameSizes(twoSampleDescriptions)).toHaveLength(60);
+	});
+
+	test("requires the whole capture to fit both scan limits before relabelling", async () => {
+		const bytes = execFileSync("ffprobe", [
+			"-v",
+			"error",
+			"-select_streams",
+			"v:0",
+			"-show_entries",
+			"packet=size",
+			"-of",
+			"csv=p=0",
+			constantSize,
+		])
+			.toString()
+			.trim()
+			.split("\n")
+			.reduce((total, size) => total + Number(size), 0);
+		expect(
+			await avc3HeaderCoveringStream(constantSize, undefined, {
+				samples: 60,
+				bytes,
+			}),
+		).not.toBeNull();
+		expect(
+			await avc3HeaderCoveringStream(constantSize, undefined, {
+				samples: 59,
+				bytes,
+			}),
+		).toBeNull();
+		expect(
+			await avc3HeaderCoveringStream(constantSize, undefined, {
+				samples: 60,
+				bytes: bytes - 1,
+			}),
+		).toBeNull();
 	});
 
 	test("copies a capture whose header holds every parameter set and labels it avc1", async () => {

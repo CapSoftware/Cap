@@ -599,9 +599,12 @@ export function sampleUsesOnlyKnownParameterSets(
 	return true;
 }
 
+const AVC3_SCAN_LIMITS = { samples: 2 * 60 * 60 * 60, bytes: 8 * 1024 ** 3 };
+
 export async function avc3HeaderCoveringStream(
 	path: string,
 	signal?: AbortSignal,
+	limits = AVC3_SCAN_LIMITS,
 ): Promise<string | null> {
 	const input = createMediaInput(path);
 	try {
@@ -625,8 +628,11 @@ export async function avc3HeaderCoveringStream(
 			{ skipLiveWait: true },
 		);
 		let samples = 0;
+		let bytes = 0;
 		for await (const packet of packets) {
 			signal?.throwIfAborted();
+			bytes += packet.data.byteLength;
+			if (samples >= limits.samples || bytes > limits.bytes) return null;
 			if (!sampleUsesOnlyKnownParameterSets(packet.data, known)) return null;
 			samples += 1;
 		}

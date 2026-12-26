@@ -360,7 +360,6 @@ export async function probeFastestFrameRate(
 
 export async function probeAvc3HeaderCoveringStream(
 	filePath: string,
-	timeoutMs: number,
 	abortSignal?: AbortSignal,
 ): Promise<string | null> {
 	if (!canAcceptNewProbeOperation()) throw new ProbeBusyError();
@@ -368,7 +367,7 @@ export async function probeAvc3HeaderCoveringStream(
 		runProbe(
 			"avc3HeaderCoveringStream",
 			normalizeLocalPath(filePath),
-			timeoutMs,
+			PROBE_TIMEOUT_MS,
 			abortSignal,
 		),
 	);

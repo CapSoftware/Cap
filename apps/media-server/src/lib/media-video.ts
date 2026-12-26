@@ -93,7 +93,6 @@ const MAX_DOWNLOAD_TIMEOUT_MS = 30 * 60 * 1000;
 const THUMBNAIL_TIMEOUT_MS = 60_000;
 const PREVIEW_GIF_TIMEOUT_MS = 30_000;
 const PROBE_H264_LEVEL_TIMEOUT_MS = 10_000;
-const AVC3_HEADER_CHECK_MS_PER_SOURCE_SECOND = 100;
 const FFMPEG_HLS_CAPABILITY_TIMEOUT_MS = 10_000;
 const UPLOAD_MAX_RETRIES = 4;
 const UPLOAD_RETRY_BASE_MS = 250;
@@ -1736,19 +1735,12 @@ async function probeH264PixelFormat(
 
 async function avc3CopiesAsAvc1(
 	inputPath: string,
-	metadata: VideoMetadata,
 	copiedHeaderHash: string | null,
 	abortSignal?: AbortSignal,
 ): Promise<boolean> {
-	const sourceSeconds = Math.max(
-		0,
-		...[metadata.duration, metadata.timestampSpan ?? 0].filter(Number.isFinite),
-	);
 	try {
 		const coveringHeaderHash = await probeAvc3HeaderCoveringStream(
 			inputPath,
-			PROBE_H264_LEVEL_TIMEOUT_MS +
-				sourceSeconds * AVC3_HEADER_CHECK_MS_PER_SOURCE_SECOND,
 			abortSignal,
 		);
 		if (
@@ -1994,12 +1986,7 @@ async function decideProcessVideo(
 	const sourceH264Level = remuxOnly ? null : (h264Stream?.level ?? null);
 	const avc3CopyableAsAvc1 =
 		h264Stream?.sampleEntry === "avc3"
-			? await avc3CopiesAsAvc1(
-					inputPath,
-					metadata,
-					h264Stream.headerHash,
-					abortSignal,
-				)
+			? await avc3CopiesAsAvc1(inputPath, h264Stream.headerHash, abortSignal)
 			: null;
 	const sourceMayChangeSize = avc3CopyableAsAvc1 === false;
 	const copyAsAvc1 = avc3CopyableAsAvc1 === true;
