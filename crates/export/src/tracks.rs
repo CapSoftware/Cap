@@ -18,9 +18,15 @@ use std::{
 };
 
 use cap_editor::{AudioRenderer, SegmentMedia, audio_segment_from_decoded};
-use cap_enc_ffmpeg::{h264::H264Encoder, mp4::MP4File};
+use cap_enc_ffmpeg::{
+    h264::H264Encoder,
+    mp4::MP4File,
+    track_remux::{
+        VideoRemuxClip, VideoTrackRemuxError, VideoTrackRemuxOutcome, remux_video_track_clips,
+    },
+};
 use cap_media_info::VideoInfo;
-use cap_project::{ProjectConfiguration, RecordingMeta};
+use cap_project::{ProjectConfiguration, RecordingMeta, StudioRecordingMeta};
 use cap_rendering::{DecodedFrame, PixelFormat, ProjectRecordingsMeta, cpu_yuv::YuvMatrix};
 use ffmpeg::{format::Pixel, frame, software::scaling};
 
@@ -169,6 +175,18 @@ pub fn progress_total(tracks: &[TrackKind], total_frames: u32) -> u64 {
     (video_pass + audio) * u64::from(total_frames)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VideoTrackMethod {
+    StreamCopy,
+    Reencode,
+}
+
+#[derive(Debug, Clone)]
+pub struct TrackExportReport {
+    pub files: Vec<PathBuf>,
+    pub video_methods: Vec<(TrackKind, VideoTrackMethod)>,
+}
+
 /// Writes the selected tracks into `output_dir` and returns their paths in
 /// [`TrackKind::ALL`] order. Files are written under temporary names and
 /// renamed only once every track has finished, so a cancelled or failed
@@ -179,8 +197,70 @@ pub async fn export_tracks(
     settings: TrackExportSettings,
     output_dir: PathBuf,
     cancel: Arc<AtomicBool>,
-    mut on_progress: impl FnMut(TrackProgress) + Send,
+    on_progress: impl FnMut(TrackProgress) + Send,
 ) -> Result<Vec<PathBuf>, TrackExportError> {
+    export_tracks_with_report(
+        project_path,
+        config,
+        settings,
+        output_dir,
+        cancel,
+        on_progress,
+    )
+    .await
+    .map(|report| report.files)
+}
+
+pub async fn export_tracks_with_report(
+    project_path: PathBuf,
+    config: Option<ProjectConfiguration>,
+    settings: TrackExportSettings,
+    output_dir: PathBuf,
+    cancel: Arc<AtomicBool>,
+    on_progress: impl FnMut(TrackProgress) + Send,
+) -> Result<TrackExportReport, TrackExportError> {
+    export_tracks_inner(
+        project_path,
+        config,
+        settings,
+        output_dir,
+        cancel,
+        on_progress,
+        true,
+    )
+    .await
+}
+
+#[doc(hidden)]
+pub async fn export_tracks_reencode_only(
+    project_path: PathBuf,
+    config: Option<ProjectConfiguration>,
+    settings: TrackExportSettings,
+    output_dir: PathBuf,
+    cancel: Arc<AtomicBool>,
+    on_progress: impl FnMut(TrackProgress) + Send,
+) -> Result<TrackExportReport, TrackExportError> {
+    export_tracks_inner(
+        project_path,
+        config,
+        settings,
+        output_dir,
+        cancel,
+        on_progress,
+        false,
+    )
+    .await
+}
+
+async fn export_tracks_inner(
+    project_path: PathBuf,
+    config: Option<ProjectConfiguration>,
+    settings: TrackExportSettings,
+    output_dir: PathBuf,
+    cancel: Arc<AtomicBool>,
+    mut on_progress: impl FnMut(TrackProgress) + Send,
+    allow_stream_copy: bool,
+) -> Result<TrackExportReport, TrackExportError> {
     let _export_activity = cap_rendering::ExportActivity::begin();
     let mut tracks = settings.tracks.clone();
     tracks.sort();
@@ -193,13 +273,7 @@ pub async fn export_tracks(
             "The frame rate must be greater than zero".into(),
         ));
     }
-    let prepared = prepare(
-        &project_path,
-        config,
-        &tracks,
-        settings.force_ffmpeg_decoder,
-    )
-    .await?;
+    let timeline = prepare_timeline_for_tracks(&project_path, config, &tracks)?;
     if cancel.load(Ordering::Relaxed) {
         return Err(TrackExportError::Cancelled);
     }
@@ -213,7 +287,7 @@ pub async fn export_tracks(
     std::fs::create_dir_all(&output_dir)
         .map_err(|error| format!("Could not create {}: {error}", output_dir.display()))?;
 
-    let total_frames = total_frames(prepared.duration, settings.fps);
+    let total_frames = total_frames(timeline.duration, settings.fps);
     let total = progress_total(&tracks, total_frames);
     let mut reporter = ProgressReporter {
         done: 0,
@@ -234,29 +308,68 @@ pub async fn export_tracks(
         .filter(|(kind, _)| kind.is_video())
         .cloned()
         .collect::<Vec<_>>();
-    if !video.is_empty() {
-        export_video_tracks(
-            &prepared,
+    let audio = staged
+        .iter()
+        .filter(|(kind, _)| !kind.is_video())
+        .cloned()
+        .collect::<Vec<_>>();
+
+    let mut video_methods = Vec::with_capacity(video.len());
+    let fallback_video = if !video.is_empty() && allow_stream_copy {
+        let split = try_stream_copy_video_tracks(
+            &timeline,
             &video,
             settings.fps,
             total_frames,
             &cancel,
             &mut reporter,
-        )
-        .await?;
-    }
+        )?;
+        for kind in split.copied {
+            video_methods.push((kind, VideoTrackMethod::StreamCopy));
+        }
+        split.fallback
+    } else {
+        video.clone()
+    };
 
-    for (kind, path) in staged.iter().filter(|(kind, _)| !kind.is_video()) {
-        export_audio_track(
-            &prepared,
-            *kind,
-            path,
-            settings.fps,
-            total_frames,
-            &cancel,
-            &mut reporter,
-        )
-        .await?;
+    if !fallback_video.is_empty() || !audio.is_empty() {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(TrackExportError::Cancelled);
+        }
+        let prepared =
+            load_prepared_segments(timeline, !audio.is_empty(), settings.force_ffmpeg_decoder)
+                .await?;
+        if cancel.load(Ordering::Relaxed) {
+            return Err(TrackExportError::Cancelled);
+        }
+
+        if !fallback_video.is_empty() {
+            export_video_tracks(
+                &prepared,
+                &fallback_video,
+                settings.fps,
+                total_frames,
+                &cancel,
+                &mut reporter,
+            )
+            .await?;
+            for (kind, _) in &fallback_video {
+                video_methods.push((*kind, VideoTrackMethod::Reencode));
+            }
+        }
+
+        for (kind, path) in &audio {
+            export_audio_track(
+                &prepared,
+                *kind,
+                path,
+                settings.fps,
+                total_frames,
+                &cancel,
+                &mut reporter,
+            )
+            .await?;
+        }
     }
 
     if cancel.load(Ordering::Relaxed) {
@@ -268,10 +381,14 @@ pub async fn export_tracks(
         .collect::<Vec<_>>();
     publish(&files, &token)?;
     cleanup.0.clear();
-    Ok(files
-        .into_iter()
-        .map(|(_, destination)| destination)
-        .collect())
+    video_methods.sort_by_key(|(kind, _)| *kind);
+    Ok(TrackExportReport {
+        files: files
+            .into_iter()
+            .map(|(_, destination)| destination)
+            .collect(),
+        video_methods,
+    })
 }
 
 struct ProgressReporter<'a, F: FnMut(TrackProgress)> {
@@ -284,6 +401,14 @@ impl<F: FnMut(TrackProgress)> ProgressReporter<'_, F> {
     fn advance(&mut self) {
         self.done = (self.done + 1).min(self.total);
         self.report();
+    }
+
+    fn set_done(&mut self, done: u64) {
+        let clamped = done.clamp(self.done, self.total);
+        if clamped != self.done {
+            self.done = clamped;
+            self.report();
+        }
     }
 
     fn report(&mut self) {
@@ -380,7 +505,6 @@ struct Prepared {
     project: ProjectConfiguration,
     recordings: Arc<ProjectRecordingsMeta>,
     segments: Vec<SegmentMedia>,
-    duration: f64,
 }
 
 pub(crate) struct PreparedTimeline {
@@ -464,23 +588,30 @@ impl PreparedTimeline {
     }
 }
 
-async fn prepare(
+fn prepare_timeline_for_tracks(
     project_path: &Path,
     config: Option<ProjectConfiguration>,
     tracks: &[TrackKind],
-    force_ffmpeg_decoder: bool,
-) -> Result<Prepared, TrackExportError> {
+) -> Result<PreparedTimeline, TrackExportError> {
     let timeline = prepare_timeline(project_path, config)?;
     let available = available_tracks(&timeline.recordings, &timeline.project);
     if let Some(missing) = tracks.iter().find(|kind| !available.contains(kind)) {
         return Err(TrackExportError::Unavailable(*missing));
     }
+    timeline.measured()
+}
+
+async fn load_prepared_segments(
+    timeline: PreparedTimeline,
+    needs_audio: bool,
+    force_ffmpeg_decoder: bool,
+) -> Result<Prepared, TrackExportError> {
     let PreparedTimeline {
         recording_meta,
         project,
         recordings,
-        duration,
-    } = timeline.measured()?;
+        duration: _,
+    } = timeline;
     let studio_meta = recording_meta
         .studio_meta()
         .ok_or(TrackExportError::NotStudio)?;
@@ -489,7 +620,6 @@ async fn prepare(
     // read back; the FFmpeg decoders give CPU frames on every platform.
     let force_ffmpeg_decoder = force_ffmpeg_decoder || !cfg!(target_os = "macos");
     cap_editor::release_playback_audio_caches();
-    let needs_audio = tracks.iter().any(|kind| !kind.is_video());
     let segments = if needs_audio {
         cap_editor::create_segments(&recording_meta, studio_meta, force_ffmpeg_decoder).await
     } else {
@@ -511,8 +641,287 @@ async fn prepare(
         project,
         recordings,
         segments,
-        duration,
     })
+}
+
+struct TrackClipSource {
+    path: PathBuf,
+    offset_secs: f64,
+    nominal_fps: Option<u32>,
+}
+
+fn track_source_and_offset(
+    studio_meta: &StudioRecordingMeta,
+    recording_meta: &RecordingMeta,
+    project: &ProjectConfiguration,
+    recording_clip: u32,
+    kind: TrackKind,
+) -> Option<TrackClipSource> {
+    let clip_index = recording_clip as usize;
+    if kind == TrackKind::Screen && studio_meta.segment_hides_display(clip_index) {
+        return None;
+    }
+    let camera_clip_offset = project
+        .clips
+        .iter()
+        .find(|config| config.index == recording_clip)
+        .map_or(0.0, |config| f64::from(config.offsets.camera));
+
+    match studio_meta {
+        StudioRecordingMeta::SingleSegment { segment } => {
+            if clip_index != 0 {
+                return None;
+            }
+            match kind {
+                TrackKind::Screen => Some(TrackClipSource {
+                    path: recording_meta.path(&segment.display.path),
+                    offset_secs: 0.0,
+                    nominal_fps: (segment.display.fps > 0).then_some(segment.display.fps),
+                }),
+                TrackKind::Camera => {
+                    let camera = segment.camera.as_ref()?;
+                    Some(TrackClipSource {
+                        path: recording_meta.path(&camera.path),
+                        offset_secs: camera_clip_offset,
+                        nominal_fps: (camera.fps > 0).then_some(camera.fps),
+                    })
+                }
+                TrackKind::Microphone | TrackKind::SystemAudio => None,
+            }
+        }
+        StudioRecordingMeta::MultipleSegments { inner } => {
+            let segment = inner.segments.get(clip_index)?;
+            let latest_start = segment.latest_start_time();
+            match kind {
+                TrackKind::Screen => {
+                    let offset = latest_start
+                        .zip(segment.display.start_time)
+                        .map(|(latest, display)| latest - display)
+                        .unwrap_or(0.0);
+                    Some(TrackClipSource {
+                        path: recording_meta.path(&segment.display.path),
+                        offset_secs: offset,
+                        nominal_fps: (segment.display.fps > 0).then_some(segment.display.fps),
+                    })
+                }
+                TrackKind::Camera => {
+                    let camera = segment.camera.as_ref()?;
+                    let base_offset = latest_start
+                        .zip(camera.start_time)
+                        .map(|(latest, start)| latest - start)
+                        .unwrap_or(0.0);
+                    Some(TrackClipSource {
+                        path: recording_meta.path(&camera.path),
+                        offset_secs: base_offset + camera_clip_offset,
+                        nominal_fps: (camera.fps > 0).then_some(camera.fps),
+                    })
+                }
+                TrackKind::Microphone | TrackKind::SystemAudio => None,
+            }
+        }
+    }
+}
+
+fn plan_video_stream_copy(
+    timeline: &PreparedTimeline,
+    kind: TrackKind,
+) -> Option<Vec<VideoRemuxClip>> {
+    if !kind.is_video() {
+        return None;
+    }
+    let studio_meta = timeline.recording_meta.studio_meta()?;
+    let project_timeline = timeline.project.timeline.as_ref()?;
+    if project_timeline.segments.is_empty()
+        || !project_timeline.hold_windows().is_empty()
+        || project_timeline.has_invalid_fullscreen_holds()
+    {
+        return None;
+    }
+    let video_duration = project_timeline.video_duration();
+    if !video_duration.is_finite()
+        || video_duration <= 0.0
+        || (project_timeline.duration() - video_duration).abs() > 1e-6
+        || (timeline.duration - video_duration).abs() > 1e-6
+    {
+        return None;
+    }
+
+    let mut clips = Vec::with_capacity(project_timeline.segments.len());
+    let mut output_cursor = 0.0_f64;
+    for (index, segment) in project_timeline.segments.iter().enumerate() {
+        if !segment.timescale.is_finite() || (segment.timescale - 1.0).abs() >= 1e-6 {
+            return None;
+        }
+        if !segment.start.is_finite()
+            || !segment.end.is_finite()
+            || segment.start < 0.0
+            || segment.end <= segment.start
+        {
+            return None;
+        }
+        let outgoing_transition = project_timeline
+            .effective_transition(index + 1)
+            .map_or(0.0, |transition| transition.duration);
+        let effective_end = segment.end - outgoing_transition;
+        if !effective_end.is_finite() || effective_end <= segment.start {
+            return None;
+        }
+
+        let clip_source = track_source_and_offset(
+            studio_meta,
+            &timeline.recording_meta,
+            &timeline.project,
+            segment.recording_clip,
+            kind,
+        )?;
+        let source_start = segment.start + clip_source.offset_secs;
+        let source_end = effective_end + clip_source.offset_secs;
+        if !source_start.is_finite()
+            || !source_end.is_finite()
+            || source_start < -1e-6
+            || source_end <= source_start
+        {
+            return None;
+        }
+        let source_start = source_start.max(0.0);
+        let clip_duration = effective_end - segment.start;
+        let output_start = output_cursor;
+        let output_end = output_cursor + clip_duration;
+        output_cursor = output_end;
+
+        clips.push(VideoRemuxClip {
+            source: clip_source.path,
+            source_start_secs: source_start,
+            source_end_secs: source_end,
+            output_start_secs: output_start,
+            output_end_secs: output_end,
+            source_nominal_fps: clip_source.nominal_fps,
+        });
+    }
+
+    (!clips.is_empty()).then_some(clips)
+}
+
+struct StreamCopySplit {
+    copied: Vec<TrackKind>,
+    fallback: Vec<(TrackKind, PathBuf)>,
+}
+
+fn try_stream_copy_video_tracks<F: FnMut(TrackProgress)>(
+    timeline: &PreparedTimeline,
+    video: &[(TrackKind, PathBuf)],
+    target_fps: u32,
+    total_frames: u32,
+    cancel: &AtomicBool,
+    reporter: &mut ProgressReporter<'_, F>,
+) -> Result<StreamCopySplit, TrackExportError> {
+    let mut eligible = Vec::with_capacity(video.len());
+    let mut fallback = Vec::new();
+    for (kind, path) in video {
+        match plan_video_stream_copy(timeline, *kind) {
+            Some(clips) => eligible.push((*kind, path.clone(), clips)),
+            None => fallback.push((*kind, path.clone())),
+        }
+    }
+    if eligible.is_empty() {
+        return Ok(StreamCopySplit {
+            copied: Vec::new(),
+            fallback,
+        });
+    }
+
+    let video_budget = u64::from(total_frames);
+    let copy_budget = if fallback.is_empty() { video_budget } else { 0 };
+    let total_duration = timeline.duration.max(1e-6);
+
+    let outcomes = run_blocking(|| {
+        if eligible.len() == 1 {
+            let (kind, path, clips) = &eligible[0];
+            let result = remux_video_track_clips(clips, path, Some(target_fps), cancel, |secs| {
+                if copy_budget > 0 {
+                    let fraction = (secs / total_duration).clamp(0.0, 1.0);
+                    reporter.set_done((fraction * copy_budget as f64).floor() as u64);
+                }
+            });
+            return vec![(*kind, path.clone(), result)];
+        }
+
+        let count = eligible.len();
+        let (tx, rx) = mpsc::channel::<(usize, f64)>();
+        let mut results = Vec::with_capacity(count);
+        std::thread::scope(|scope| {
+            let mut handles = Vec::with_capacity(count);
+            for (index, (kind, path, clips)) in eligible.iter().enumerate() {
+                let tx = tx.clone();
+                let handle = scope.spawn(move || {
+                    let outcome =
+                        remux_video_track_clips(clips, path, Some(target_fps), cancel, |secs| {
+                            let _ = tx.send((index, secs));
+                        });
+                    (*kind, path.clone(), outcome)
+                });
+                handles.push(handle);
+            }
+            drop(tx);
+
+            let mut per_track = vec![0.0_f64; count];
+            for (index, secs) in rx {
+                per_track[index] = per_track[index].max(secs.clamp(0.0, total_duration));
+                if copy_budget > 0 {
+                    let sum: f64 = per_track.iter().sum();
+                    let fraction = (sum / (total_duration * count as f64)).clamp(0.0, 1.0);
+                    reporter.set_done((fraction * copy_budget as f64).floor() as u64);
+                }
+            }
+
+            for handle in handles {
+                match handle.join() {
+                    Ok(item) => results.push(item),
+                    Err(_) => results.push((
+                        TrackKind::Screen,
+                        PathBuf::new(),
+                        Err(VideoTrackRemuxError::Failed(
+                            "The track stream-copy worker crashed".into(),
+                        )),
+                    )),
+                }
+            }
+        });
+        results
+    });
+
+    let mut copied = Vec::new();
+    for (kind, path, outcome) in outcomes {
+        match outcome {
+            Ok(VideoTrackRemuxOutcome::Copied(stats)) => {
+                tracing::info!(
+                    ?kind,
+                    packets = stats.packets_written,
+                    clips = stats.clips_copied,
+                    "Exported separate video track via lossless stream-copy"
+                );
+                copied.push(kind);
+            }
+            Ok(VideoTrackRemuxOutcome::Fallback(reason)) => {
+                tracing::info!(
+                    ?kind,
+                    reason,
+                    "Separate video track not eligible for stream-copy, falling back to re-encode"
+                );
+                fallback.push((kind, path));
+            }
+            Err(VideoTrackRemuxError::Cancelled) => return Err(TrackExportError::Cancelled),
+            Err(VideoTrackRemuxError::Failed(error)) => {
+                return Err(TrackExportError::Failed(error));
+            }
+        }
+    }
+
+    if fallback.is_empty() {
+        reporter.set_done(video_budget);
+    }
+
+    Ok(StreamCopySplit { copied, fallback })
 }
 
 /// The clip and source time the rendered export reads for each output frame:
@@ -961,6 +1370,19 @@ async fn run_video_pass<F: FnMut(TrackProgress)>(
     screen: Option<&VideoTrackWriter>,
     camera: Option<&VideoTrackWriter>,
 ) -> Result<(), TrackExportError> {
+    let start_done = reporter.done;
+    let video_budget = u64::from(total_frames);
+    let remaining_budget = video_budget.saturating_sub(start_done);
+    let advance_video = |reporter: &mut ProgressReporter<'_, F>, frame_number: u32| {
+        if start_done == 0 {
+            reporter.advance();
+        } else {
+            let scaled =
+                (u64::from(frame_number) + 1) * remaining_budget / u64::from(total_frames.max(1));
+            reporter.set_done(start_done + scaled);
+        }
+    };
+
     let mut decoded_any = false;
     let mut screen_misses = MissTracker::default();
     let mut camera_misses = MissTracker::default();
@@ -978,7 +1400,7 @@ async fn run_video_pass<F: FnMut(TrackProgress)>(
                     VideoJob::Repeat
                 })?;
             }
-            reporter.advance();
+            advance_video(reporter, frame_number);
             continue;
         };
         let segment = prepared
@@ -1034,7 +1456,7 @@ async fn run_video_pass<F: FnMut(TrackProgress)>(
                 None => VideoJob::Black,
             })?;
         }
-        reporter.advance();
+        advance_video(reporter, frame_number);
     }
     if screen.is_some() && screen_misses.decoded == 0 {
         return Err(TrackExportError::Failed(
@@ -1531,6 +1953,179 @@ mod tests {
         assert!(
             close(y, 63) && close(u, 102) && close(v, 240),
             "{y} {u} {v}"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn lib_suite_verifies_track_stream_copy_and_fallback() {
+        ffmpeg::init().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path().join("demo.cap");
+        let seg_dir = project.join("content/segments/segment-0");
+        std::fs::create_dir_all(&seg_dir).unwrap();
+
+        let display_path = seg_dir.join("display.mp4");
+        let input = VideoInfo::from_raw_ffmpeg(Pixel::NV12, 160, 120, 30);
+        let mut mp4 = MP4File::init(
+            "screen",
+            display_path,
+            false,
+            |output| H264Encoder::builder(input).build(output),
+            |_| None,
+        )
+        .unwrap();
+        for i in 0..30u64 {
+            let mut frame = frame::Video::new(Pixel::NV12, 160, 120);
+            frame.data_mut(0).fill(40 + ((i * 5) % 160) as u8);
+            frame.data_mut(1).fill(128);
+            mp4.queue_video_frame(frame, Duration::from_nanos(i * 1_000_000_000 / 30))
+                .unwrap();
+        }
+        mp4.finish().unwrap().video_finish.unwrap();
+
+        std::fs::write(
+            project.join("recording-meta.json"),
+            serde_json::to_vec_pretty(&serde_json::json!({
+                "pretty_name": "Lib Suite Demo",
+                "segments": [{
+                    "display": {
+                        "path": "content/segments/segment-0/display.mp4",
+                        "fps": 30,
+                        "start_time": 0.0
+                    }
+                }]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        std::fs::write(project.join("project-config.json"), b"{}").unwrap();
+
+        let out_copy = dir.path().join("out-copy");
+        let report = export_tracks_with_report(
+            project.clone(),
+            None,
+            TrackExportSettings {
+                tracks: vec![TrackKind::Screen],
+                fps: 30,
+                force_ffmpeg_decoder: true,
+            },
+            out_copy.clone(),
+            Arc::new(AtomicBool::new(false)),
+            |_| {},
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            report.video_methods,
+            vec![(TrackKind::Screen, VideoTrackMethod::StreamCopy)]
+        );
+        assert!(out_copy.join("Screen.mp4").is_file());
+
+        let config: ProjectConfiguration = serde_json::from_value(serde_json::json!({
+            "timeline": {
+                "segments": [{
+                    "recordingSegment": 0,
+                    "start": 0.0,
+                    "end": 1.0,
+                    "timescale": 2.0
+                }],
+                "zoomSegments": []
+            }
+        }))
+        .unwrap();
+        let out_fallback = dir.path().join("out-fallback");
+        let fallback_report = export_tracks_with_report(
+            project,
+            Some(config),
+            TrackExportSettings {
+                tracks: vec![TrackKind::Screen],
+                fps: 30,
+                force_ffmpeg_decoder: true,
+            },
+            out_fallback.clone(),
+            Arc::new(AtomicBool::new(false)),
+            |_| {},
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            fallback_report.video_methods,
+            vec![(TrackKind::Screen, VideoTrackMethod::Reencode)]
+        );
+        assert!(out_fallback.join("Screen.mp4").is_file());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn lib_suite_falls_back_when_export_fps_differs_from_source() {
+        ffmpeg::init().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path().join("fps-demo.cap");
+        let seg_dir = project.join("content/segments/segment-0");
+        std::fs::create_dir_all(&seg_dir).unwrap();
+
+        let display_path = seg_dir.join("display.mp4");
+        let input = VideoInfo::from_raw_ffmpeg(Pixel::NV12, 160, 120, 30);
+        let mut mp4 = MP4File::init(
+            "screen",
+            display_path,
+            false,
+            |output| H264Encoder::builder(input).build(output),
+            |_| None,
+        )
+        .unwrap();
+        for i in 0..30u64 {
+            let mut frame = frame::Video::new(Pixel::NV12, 160, 120);
+            frame.data_mut(0).fill(40 + ((i * 5) % 160) as u8);
+            frame.data_mut(1).fill(128);
+            mp4.queue_video_frame(frame, Duration::from_nanos(i * 1_000_000_000 / 30))
+                .unwrap();
+        }
+        mp4.finish().unwrap().video_finish.unwrap();
+
+        std::fs::write(
+            project.join("recording-meta.json"),
+            serde_json::to_vec_pretty(&serde_json::json!({
+                "pretty_name": "Lib FPS Demo",
+                "segments": [{
+                    "display": {
+                        "path": "content/segments/segment-0/display.mp4",
+                        "fps": 30,
+                        "start_time": 0.0
+                    }
+                }]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        std::fs::write(project.join("project-config.json"), b"{}").unwrap();
+
+        let out_60 = dir.path().join("out-60");
+        let report = export_tracks_with_report(
+            project,
+            None,
+            TrackExportSettings {
+                tracks: vec![TrackKind::Screen],
+                fps: 60,
+                force_ffmpeg_decoder: true,
+            },
+            out_60.clone(),
+            Arc::new(AtomicBool::new(false)),
+            |_| {},
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            report.video_methods,
+            vec![(TrackKind::Screen, VideoTrackMethod::Reencode)]
+        );
+        let output_path = out_60.join("Screen.mp4");
+        let input = ffmpeg::format::input(&output_path).unwrap();
+        let stream = input.streams().best(ffmpeg::media::Type::Video).unwrap();
+        let rate = stream.avg_frame_rate();
+        let fps = f64::from(rate.numerator()) / f64::from(rate.denominator());
+        assert!(
+            (fps - 60.0).abs() < 0.5,
+            "expected ~60 fps output, got {fps}"
         );
     }
 }

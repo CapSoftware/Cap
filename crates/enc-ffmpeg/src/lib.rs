@@ -18,6 +18,7 @@ pub mod fragment_order;
 pub mod read_progress;
 mod relocatable_source;
 pub mod remux;
+pub mod track_remux;
 pub use relocatable_source::{RelocatableReader, RelocatableSource};
 mod segmented_input;
 pub use segmented_input::SegmentedInput;
