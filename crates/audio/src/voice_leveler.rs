@@ -16,78 +16,42 @@ const FIR_TAPS: usize = 32;
 const FIR_CENTER: usize = 15;
 const FIR_LOOKAHEAD: usize = FIR_TAPS - 1 - FIR_CENTER;
 const FIR_SKIP_THRESHOLD: f32 = 0.35;
+const FIR_OVERSAMPLE: usize = 16;
 const FIR_INTERSAMPLE_HEADROOM: f32 = 1.01;
 const PEAK_HOLD_LEN: usize = FIR_LOOKAHEAD + 1;
 
-const FIR_PHASE_1: [f32; FIR_TAPS] = [
-    -5.280_166e-5,
-    0.000_176_861_7,
-    -0.000_440_451_3,
-    0.000_932_645_3,
-    -0.001_773_241,
-    0.003_116_868,
-    -0.005_158_73,
-    0.008_145_849,
-    -0.012_402_14,
-    0.018_385_89,
-    -0.026_825_18,
-    0.039_060_16,
-    -0.058_034_79,
-    0.091_949_54,
-    -0.175_454_4,
-    0.899_393_3,
-    0.297_319_7,
-    -0.122_235,
-    0.072_143_35,
-    -0.047_398_49,
-    0.032_342_05,
-    -0.022_235_7,
-    0.015_141_38,
-    -0.010_090_89,
-    0.006_516_138,
-    -0.004_036_492,
-    0.002_371_017,
-    -0.001_300_598,
-    0.000_651_251_4,
-    -0.000_286_321_9,
-    0.000_101_867_1,
-    -2.265_393e-5,
-];
+type FirPhases = [f32; FIR_OVERSAMPLE];
+static FIR_COEFFICIENTS: std::sync::LazyLock<[FirPhases; FIR_TAPS]> =
+    std::sync::LazyLock::new(|| {
+        let mut coefficients = [[0.0; FIR_OVERSAMPLE]; FIR_TAPS];
+        coefficients[FIR_CENTER][0] = 1.0;
+        for phase in 1..FIR_OVERSAMPLE {
+            let fraction = phase as f64 / FIR_OVERSAMPLE as f64;
+            let mut sum = 0.0;
+            for (tap, row) in coefficients.iter_mut().enumerate() {
+                let x = tap as f64 - FIR_CENTER as f64 - fraction;
+                let angle = std::f64::consts::PI * x;
+                let radius = x / FIR_LOOKAHEAD as f64;
+                let window = bessel_i0(9.0 * (1.0 - radius * radius).sqrt());
+                row[phase] = (angle.sin() / angle * window) as f32;
+                sum += row[phase];
+            }
+            for row in &mut coefficients {
+                row[phase] /= sum;
+            }
+        }
+        coefficients
+    });
 
-const FIR_PHASE_2: [f32; FIR_TAPS] = [
-    -5.055_211e-5,
-    0.000_191_805_8,
-    -0.000_505_010_8,
-    0.001_106_163,
-    -0.002_153_298,
-    0.003_852_17,
-    -0.006_463_443,
-    0.010_315_87,
-    -0.015_835_2,
-    0.023_610_1,
-    -0.034_546_12,
-    0.050_245_78,
-    -0.074_064_93,
-    0.114_728_5,
-    -0.204_424_6,
-    0.633_992_8,
-    0.633_992_8,
-    -0.204_424_6,
-    0.114_728_5,
-    -0.074_064_93,
-    0.050_245_78,
-    -0.034_546_12,
-    0.023_610_1,
-    -0.015_835_2,
-    0.010_315_87,
-    -0.006_463_443,
-    0.003_852_17,
-    -0.002_153_298,
-    0.001_106_163,
-    -0.000_505_010_8,
-    0.000_191_805_8,
-    -5.055_211e-5,
-];
+fn bessel_i0(x: f64) -> f64 {
+    let mut sum = 1.0;
+    let mut term = 1.0;
+    for k in 1..=24 {
+        term *= (x / (2.0 * f64::from(k))).powi(2);
+        sum += term;
+    }
+    sum
+}
 
 const MAX_ABS_DB: f32 = 120.0;
 const MAX_INPUT_SAMPLE: f32 = 1.0e6;
@@ -279,16 +243,14 @@ impl TruePeakDetector {
         if self.quiet_run < FIR_TAPS {
             for ch in 0..channels {
                 let win = &self.history[ch][start..start + FIR_TAPS];
-                let mut p1 = 0.0_f32;
-                let mut p2 = 0.0_f32;
-                let mut p3 = 0.0_f32;
-                for (k, &x) in win.iter().enumerate() {
-                    p1 += x * FIR_PHASE_1[k];
-                    p2 += x * FIR_PHASE_2[k];
-                    p3 += x * FIR_PHASE_1[FIR_TAPS - 1 - k];
+                let mut phases = [0.0_f32; FIR_OVERSAMPLE];
+                for (&sample, row) in win.iter().zip(FIR_COEFFICIENTS.iter()) {
+                    for (value, &coefficient) in phases.iter_mut().zip(row) {
+                        *value += sample * coefficient;
+                    }
                 }
-                let intersample = p1.abs().max(p2.abs()).max(p3.abs()) * FIR_INTERSAMPLE_HEADROOM;
-                peak = peak.max(intersample);
+                let maximum = phases.into_iter().map(f32::abs).fold(0.0, f32::max);
+                peak = peak.max(maximum * FIR_INTERSAMPLE_HEADROOM);
             }
         }
 
@@ -650,7 +612,7 @@ mod tests {
         for chunk in samples.chunks(4_800 * usize::from(channels)) {
             ff.process(chunk, &mut out).unwrap();
         }
-        ff.flush(&mut out).unwrap();
+        ff.flush_samples(&mut out).unwrap();
         out.into_iter().take(samples.len()).collect()
     }
 
@@ -821,6 +783,46 @@ mod tests {
     }
 
     #[test]
+    fn dry_broadband_mix_stays_below_ceiling_at_32x() {
+        ffmpeg::init().unwrap();
+        let mut seed = 42_u32;
+        let frames = 48_000;
+        let profile = VoiceProfile {
+            gain_db: 18.0,
+            makeup_db: 6.0,
+        };
+        for channels in [1, 2] {
+            let source = crate::VoiceAudio {
+                samples: (0..frames * usize::from(channels))
+                    .map(|_| {
+                        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                        seed as i32 as f32 / i32::MAX as f32
+                    })
+                    .collect(),
+                channels,
+                start: 0,
+                total_samples: frames,
+            };
+            let mut enhancer = crate::VoiceEnhancer::with_settings(channels, 0.0, profile);
+            let output = enhancer.render(&source, 0, frames);
+            let mut meter = VoiceFilter::new(channels, "aresample=1536000,asetrate=48000").unwrap();
+            let mut oversampled = VecDeque::new();
+            meter.process(output.samples(), &mut oversampled).unwrap();
+            meter.flush_samples(&mut oversampled).unwrap();
+            assert_eq!(oversampled.len(), output.samples().len() * 32);
+            let peak = oversampled
+                .into_iter()
+                .map(f32::abs)
+                .fold(0.0_f32, f32::max);
+            let dbtp = 20.0 * peak.log10();
+            assert!(
+                (-1.7..=-1.5).contains(&dbtp),
+                "channels={channels}: {dbtp} dBTP"
+            );
+        }
+    }
+
+    #[test]
     fn limiter_handles_double_transients_release_stereo_link_and_extreme_inputs() {
         let mut mono = vec![0.0_f32; 12_000];
         mono[1_000] = 1.5;
@@ -874,34 +876,21 @@ mod tests {
 
     #[test]
     fn fir_phases_have_unit_dc_gain_fractional_delay_and_valid_skip_bound() {
-        let sum1: f32 = FIR_PHASE_1.iter().sum();
-        let sum2: f32 = FIR_PHASE_2.iter().sum();
-        assert!((sum1 - 1.0).abs() < 1e-5);
-        assert!((sum2 - 1.0).abs() < 1e-5);
-
-        let l1_p1: f32 = FIR_PHASE_1.iter().map(|c| c.abs()).sum();
-        let l1_p2: f32 = FIR_PHASE_2.iter().map(|c| c.abs()).sum();
-        assert!(
-            FIR_SKIP_THRESHOLD * FIR_INTERSAMPLE_HEADROOM * l1_p1.max(l1_p2) < LIMITER_LIMIT_F32
-        );
-
-        for (phase_idx, frac) in [(1, 0.25_f64), (2, 0.50), (3, 0.75)] {
-            let f = 1_000.0 / 48_000.0;
-            let eval: f64 = (0..FIR_TAPS)
-                .map(|k| {
-                    let x = (std::f64::consts::TAU * f * (k as f64 - FIR_CENTER as f64)).cos();
-                    let h = match phase_idx {
-                        1 => f64::from(FIR_PHASE_1[k]),
-                        2 => f64::from(FIR_PHASE_2[k]),
-                        _ => f64::from(FIR_PHASE_1[FIR_TAPS - 1 - k]),
-                    };
-                    x * h
-                })
+        for phase in 0..FIR_OVERSAMPLE {
+            let taps = FIR_COEFFICIENTS.iter().map(|row| row[phase]);
+            let sum = taps.clone().sum::<f32>();
+            let l1 = taps.clone().map(f32::abs).sum::<f32>();
+            assert!((sum - 1.0).abs() < 1e-5);
+            assert!(FIR_SKIP_THRESHOLD * FIR_INTERSAMPLE_HEADROOM * l1 < LIMITER_LIMIT_F32);
+            let omega = std::f64::consts::TAU * 1_000.0 / SAMPLE_RATE;
+            let eval: f64 = taps
+                .enumerate()
+                .map(|(k, h)| (omega * (k as f64 - FIR_CENTER as f64)).cos() * f64::from(h))
                 .sum();
-            let expected = (std::f64::consts::TAU * f * frac).cos();
+            let expected = (omega * phase as f64 / FIR_OVERSAMPLE as f64).cos();
             assert!(
                 (eval - expected).abs() < 1e-4,
-                "phase {phase_idx} fractional delay error: got {eval}, expected {expected}"
+                "phase {phase} fractional delay error: {eval} vs {expected}"
             );
         }
     }

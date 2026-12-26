@@ -272,6 +272,14 @@ impl VoiceFilter {
         output: &mut std::collections::VecDeque<f32>,
     ) -> Result<(), ffmpeg::Error> {
         self.push(samples)?;
+        self.drain_samples(output)
+    }
+
+    #[cfg(test)]
+    fn drain_samples(
+        &mut self,
+        output: &mut std::collections::VecDeque<f32>,
+    ) -> Result<(), ffmpeg::Error> {
         let channels = self.channels;
         self.drain(|frame| {
             let bytes = &frame.data(0)[..frame.samples() * channels * 4];
@@ -290,16 +298,12 @@ impl VoiceFilter {
     }
 
     #[cfg(test)]
-    pub(crate) fn flush(
+    pub(crate) fn flush_samples(
         &mut self,
         output: &mut std::collections::VecDeque<f32>,
     ) -> Result<(), ffmpeg::Error> {
-        self.graph.get("in").unwrap().source().flush()?;
-        let channels = self.channels;
-        self.drain(|frame| {
-            let bytes = &frame.data(0)[..frame.samples() * channels * 4];
-            output.extend(unsafe { cast_bytes_to_f32_slice(bytes) });
-        })
+        self.flush()?;
+        self.drain_samples(output)
     }
 
     #[cfg(test)]
@@ -307,7 +311,7 @@ impl VoiceFilter {
         &mut self,
         visit: impl FnMut(&Audio),
     ) -> Result<(), ffmpeg::Error> {
-        self.graph.get("in").unwrap().source().flush()?;
+        self.flush()?;
         self.drain(visit)
     }
 }
