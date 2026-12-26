@@ -244,17 +244,49 @@ impl Block {
         if len == 0 {
             return Vec::new();
         }
-        let mut cuts = vec![0, len];
+        if self.spans.is_empty() {
+            return vec![Run {
+                range: 0..len,
+                marks: MarkSet::new(),
+            }];
+        }
+        let mut cuts = Vec::with_capacity(2 + self.spans.len() * 2);
+        cuts.extend([0, len]);
         for span in &self.spans {
             cuts.push(span.range.start.min(len));
             cuts.push(span.range.end.min(len));
         }
         cuts.sort_unstable();
         cuts.dedup();
+        if self.spans.len() <= 8 || !self.spans.is_sorted_by_key(|s| s.range.start) {
+            return cuts
+                .windows(2)
+                .map(|pair| Run {
+                    range: pair[0]..pair[1],
+                    marks: marks_covering(&self.spans, pair[0]..pair[1]),
+                })
+                .collect();
+        }
+        let mut remaining = self.spans.as_slice();
+        let mut active: Vec<&Span> = Vec::new();
         cuts.windows(2)
-            .map(|pair| Run {
-                range: pair[0]..pair[1],
-                marks: marks_covering(&self.spans, pair[0]..pair[1]),
+            .map(|pair| {
+                active.retain(|s| s.range.end >= pair[1]);
+                while let Some((next, rest)) = remaining.split_first()
+                    && next.range.start <= pair[0]
+                {
+                    if next.range.end >= pair[1] {
+                        active.push(next);
+                    }
+                    remaining = rest;
+                }
+                let mut marks: Vec<_> = active.iter().map(|s| s.mark.clone()).collect();
+                marks.sort();
+                marks.dedup();
+                Run {
+                    range: pair[0]..pair[1],
+                    marks: MarkSet(marks),
+                }
             })
             .collect()
     }
@@ -382,6 +414,33 @@ impl Block {
 mod tests {
     use super::*;
     use crate::BlockId;
+
+    #[test]
+    fn dense_runs_match_covering_marks_even_for_raw_overlapping_spans() {
+        let mut block = Block::paragraph(BlockId(1), "one two three four five six seven eight");
+        for i in 0..32 {
+            block.spans.push(Span {
+                range: i..i + (i * 17 % 11),
+                mark: match i % 4 {
+                    0 => Mark::Italic,
+                    1 => Mark::Bold,
+                    _ => Mark::Link {
+                        url: format!("https://example.org/{i}"),
+                    },
+                },
+            });
+        }
+        for _ in 0..2 {
+            let runs = block.runs();
+            assert_eq!(runs.first().unwrap().range.start, 0);
+            assert_eq!(runs.last().unwrap().range.end, block.len());
+            assert!(runs.windows(2).all(|w| w[0].range.end == w[1].range.start));
+            for run in runs {
+                assert_eq!(run.marks, marks_covering(&block.spans, run.range));
+            }
+            block.spans.reverse();
+        }
+    }
 
     #[test]
     #[ignore]
