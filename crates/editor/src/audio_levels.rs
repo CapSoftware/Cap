@@ -37,7 +37,15 @@ pub fn compute_audio_levels(
 }
 
 fn track_peaks(path: &Path, cancel: &AtomicBool) -> Result<Vec<f32>, String> {
-    if cancel.load(Ordering::Relaxed) {
+    stream_peaks(path, || cancel.load(Ordering::Relaxed), |_| {})
+}
+
+pub(crate) fn stream_peaks(
+    path: &Path,
+    cancelled: impl Fn() -> bool,
+    mut observe: impl FnMut(&cap_audio::AudioChunk),
+) -> Result<Vec<f32>, String> {
+    if cancelled() {
         return Err("Cancelled".into());
     }
     let mut stream = AudioStream::open(path, Arc::new(AtomicBool::new(false)))
@@ -47,7 +55,7 @@ fn track_peaks(path: &Path, cancel: &AtomicBool) -> Result<Vec<f32>, String> {
     let mut peaks = Vec::new();
     let mut carry = Vec::new();
     loop {
-        if cancel.load(Ordering::Relaxed) {
+        if cancelled() {
             return Err("Cancelled".into());
         }
         match stream
@@ -55,6 +63,7 @@ fn track_peaks(path: &Path, cancel: &AtomicBool) -> Result<Vec<f32>, String> {
             .map_err(|error| format!("Could not read {}: {error}", path.display()))?
         {
             ChunkRead::Chunk(chunk) => {
+                observe(&chunk);
                 if carry.is_empty() && chunk.samples.len().is_multiple_of(block_samples) {
                     peaks.extend(waveform_peaks([chunk.samples.as_slice()], chunk.channels));
                 } else {
@@ -103,6 +112,43 @@ mod tests {
         for &sample in samples {
             file.write_all(&sample.to_le_bytes()).unwrap();
         }
+    }
+
+    #[tokio::test]
+    async fn preview_preserves_resampled_pcm_and_full_peaks_without_loading_the_tail() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("preview.wav");
+        let pcm: Vec<_> = (0..(44_100 * 3 + 123) * 2)
+            .map(|i| (i * 17) as i16)
+            .collect();
+        write_test_wav(&path, &pcm, 2, 44_100);
+
+        let loader = crate::AudioLoader::load(path.clone(), "mic".into(), Some(1));
+        let preview = loader.playback().await.unwrap().unwrap();
+        assert_eq!(preview.sample_count(), 48_000);
+        let peaks = loader.waveform_peaks().await.unwrap();
+        loader.wait_for_readers().await.unwrap();
+        assert_eq!(loader.progress().ready_frames, 0);
+
+        let full = loader.get().await.unwrap().unwrap();
+        assert!(full.sample_count() > 3 * 48_000);
+        assert!(Arc::ptr_eq(&full, &loader.get().await.unwrap().unwrap()));
+        assert!(
+            preview
+                .sample_slices()
+                .flatten()
+                .eq(full.sample_slices().flatten().take(96_000))
+        );
+        assert_eq!(
+            *peaks,
+            waveform_peaks(full.sample_slices(), full.channels())
+        );
+
+        let short = crate::AudioLoader::load(path, "mic".into(), Some(4));
+        assert!(Arc::ptr_eq(
+            &short.playback().await.unwrap().unwrap(),
+            &short.get().await.unwrap().unwrap()
+        ));
     }
 
     #[test]

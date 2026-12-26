@@ -173,8 +173,14 @@ pub fn load_music_tracks_uncached(
 async fn loaded_track(
     loader: &crate::AudioLoader,
     label: &str,
+    preview: bool,
 ) -> Option<Arc<cap_audio::DecodedAudio>> {
-    match loader.get().await {
+    let result = if preview {
+        loader.playback().await
+    } else {
+        loader.get().await
+    };
+    match result {
         Ok(audio) => audio,
         Err(error) => {
             warn!(%error, "Failed to load {label} track; continuing without it");
@@ -184,11 +190,20 @@ async fn loaded_track(
 }
 
 pub async fn get_audio_segments(segments: &[SegmentMedia]) -> Vec<AudioSegment> {
+    load_audio_segments(segments, false).await
+}
+
+pub(crate) async fn load_audio_segments(
+    segments: &[SegmentMedia],
+    preview: bool,
+) -> Vec<AudioSegment> {
     let mut out = Vec::with_capacity(segments.len());
 
     for s in segments {
-        let audio = loaded_track(&s.audio, "mic audio").await;
-        let system_audio = loaded_track(&s.system_audio, "system audio").await;
+        let (audio, system_audio) = tokio::join!(
+            loaded_track(&s.audio, "mic audio", preview),
+            loaded_track(&s.system_audio, "system audio", preview)
+        );
 
         out.push(audio_segment_from_decoded(
             audio,
