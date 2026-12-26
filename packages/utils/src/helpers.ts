@@ -81,6 +81,27 @@ export const getDisplayProgress = (
 	return uploadProgress !== undefined ? uploadProgress : processingProgress;
 };
 
+export const VISITOR_TIME_ZONE_HEADER = "x-vercel-ip-timezone";
+
+export function defaultTitleDate(
+	timeZone: string | null | undefined,
+	date = new Date(),
+): string {
+	const format = (timeZone?: string) =>
+		new Intl.DateTimeFormat("en-GB", {
+			day: "numeric",
+			month: "long",
+			year: "numeric",
+			timeZone,
+		}).format(date);
+
+	try {
+		return format(timeZone?.trim() || undefined);
+	} catch {
+		return format();
+	}
+}
+
 export function isEmailAllowedByRestriction(
 	email: string,
 	restriction: string,

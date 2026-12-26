@@ -7,6 +7,7 @@ import * as Db from "@cap/database/schema";
 import { getNewVideoPublic } from "@cap/database/video-sharing-default";
 import { buildEnv, NODE_ENV, serverEnv } from "@cap/env";
 import { dub, userIsPro } from "@cap/utils";
+import { defaultTitleDate, VISITOR_TIME_ZONE_HEADER } from "@cap/utils/helpers";
 import {
 	CurrentUser,
 	DatabaseError,
@@ -16,6 +17,7 @@ import {
 	Storage as StorageDomain,
 	Video,
 } from "@cap/web-domain";
+import * as HttpServerRequest from "@effect/platform/HttpServerRequest";
 import * as Dz from "drizzle-orm";
 import { Array as Arr, Cause, Effect, Exit, Option } from "effect";
 import type { Schema } from "effect/Schema";
@@ -762,12 +764,13 @@ export class Videos extends Effect.Service<Videos>()("Videos", {
 						Option.fromNullable(input.durationSeconds);
 
 					const now = new Date();
-					const formattedDate = `${now.getDate()} ${now.toLocaleString(
-						"default",
-						{
-							month: "long",
-						},
-					)} ${now.getFullYear()}`;
+					const request = yield* Effect.serviceOption(
+						HttpServerRequest.HttpServerRequest,
+					);
+					const timeZone = Option.isSome(request)
+						? request.value.headers[VISITOR_TIME_ZONE_HEADER]
+						: undefined;
+					const formattedDate = defaultTitleDate(timeZone, now);
 
 					const createData: RepoCreateVideoInput = {
 						ownerId: user.id,
