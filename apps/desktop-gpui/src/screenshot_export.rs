@@ -263,20 +263,16 @@ pub fn composite(raw: &RawFrame, config: &ProjectConfiguration) -> Composited {
     if fits_frame {
         draw_annotations_at(&mut canvas, width, height, &scaled, unit);
     }
-    let mut out = vec![0u8; bounds.width as usize * bounds.height as usize * 4];
-    if !has_no_visible_background(&config.background.source) {
-        out.fill(255);
-    }
     let offset = (
         (-bounds.min_x).round() as i64,
         (-bounds.min_y).round() as i64,
     );
-    pixels::blit_over_offset(
-        &mut out,
-        (bounds.width, bounds.height),
-        &canvas,
+    let mut out = place_canvas(
+        canvas,
         (width, height),
+        (bounds.width, bounds.height),
         offset,
+        !has_no_visible_background(&config.background.source),
     );
     if !fits_frame {
         for annotation in &mut scaled {
@@ -291,6 +287,22 @@ pub fn composite(raw: &RawFrame, config: &ProjectConfiguration) -> Composited {
         width: bounds.width,
         height: bounds.height,
     }
+}
+
+fn place_canvas(
+    canvas: Vec<u8>,
+    size: (u32, u32),
+    output: (u32, u32),
+    offset: (i64, i64),
+    white: bool,
+) -> Vec<u8> {
+    let len = output.0 as usize * output.1 as usize * 4;
+    if size == output && offset == (0, 0) && canvas.len() == len && pixels::is_opaque(&canvas) {
+        return canvas;
+    }
+    let mut out = vec![if white { 255 } else { 0 }; len];
+    pixels::blit_over_offset(&mut out, output, &canvas, size, offset);
+    out
 }
 
 // ---------------------------------------------------------------------------
@@ -1897,6 +1909,74 @@ mod emoji_export_tests {
         }
         for text in ["A", "1", "#", "☺", "✈", "❤", "©", "☺\u{FE0E}"] {
             assert!(!wants_emoji_font(text), "{text}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod speed_tests {
+    use super::*;
+    use std::{hint::black_box, time::Instant};
+
+    fn placed(
+        canvas: &[u8],
+        size: (u32, u32),
+        output: (u32, u32),
+        offset: (i64, i64),
+        white: bool,
+    ) -> Vec<u8> {
+        let mut out = vec![0u8; output.0 as usize * output.1 as usize * 4];
+        if white {
+            out.fill(255);
+        }
+        pixels::blit_over_offset(&mut out, output, canvas, size, offset);
+        out
+    }
+    #[test]
+    fn canvas_placement_matches_blending_for_clipped_and_translucent_frames() {
+        for alpha in [0, 17, 254, 255] {
+            let mut frame = [6, 9, 4, 255].repeat(77);
+            frame[43] = alpha;
+            for white in [true, false] {
+                for (output, offset) in [
+                    ((11, 7), (0, 0)),
+                    ((11, 7), (1, 0)),
+                    ((12, 8), (0, 1)),
+                    ((8, 6), (-2, -1)),
+                ] {
+                    let expected = placed(&frame, (11, 7), output, offset, white);
+                    let owned = frame.clone();
+                    let ptr = owned.as_ptr();
+                    let actual = place_canvas(owned, (11, 7), output, offset, white);
+                    assert_eq!(actual, expected);
+                    if alpha == 255 && output == (11, 7) && offset == (0, 0) {
+                        assert_eq!(actual.as_ptr(), ptr);
+                    }
+                }
+            }
+        }
+    }
+    #[test]
+    #[ignore = "optimized benchmark"]
+    fn bench_canvas_placement() {
+        for size in [(1920, 1080), (3840, 2160)] {
+            let frame = [118, 66, 30, 255].repeat(size.0 as usize * size.1 as usize);
+            for reuse in [false, true] {
+                let mut samples = [std::time::Duration::ZERO; 13];
+                for sample in &mut samples {
+                    let input = black_box(frame.clone());
+                    let start = Instant::now();
+                    let out = if reuse {
+                        place_canvas(input, size, size, (0, 0), true)
+                    } else {
+                        placed(&input, size, size, (0, 0), true)
+                    };
+                    *sample = start.elapsed();
+                    assert_eq!(out, frame);
+                }
+                samples.sort_unstable();
+                eprintln!("{size:?} reuse={reuse} {:?}", samples[6]);
+            }
         }
     }
 }
