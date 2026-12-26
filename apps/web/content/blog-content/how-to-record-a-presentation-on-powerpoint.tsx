@@ -47,7 +47,7 @@ export const howToRecordAPresentationOnPowerpointContent = {
 					title: "Step 1: Install Cap and allow access",
 					content: `
             <p>Download Cap from <a href="/download">cap.so/download</a>. Cap Desktop runs on macOS 12.3 or later, with native builds for Apple silicon and Intel Macs, and on 64-bit Windows 10 version 1903 or later, including Windows 11. Recording system audio on a Mac needs macOS 13 or later.</p>
-            <p>On a Mac, click <strong>Allow screen recording</strong> during setup so Cap can capture displays, windows and system audio, and <strong>Allow accessibility</strong> if prompted. If you skipped or revoked access, turn Cap on under <strong>Screen Recording</strong> (and <strong>Accessibility</strong> if prompted) in macOS System Settings, or System Preferences on macOS 12. Cap asks for microphone access on a Mac the first time you pick a microphone.</p>
+            <p>On a Mac, click <strong>Allow screen recording</strong> during setup so Cap can capture displays, windows and system audio, and <strong>Allow accessibility</strong> if prompted. If you skipped or revoked access, turn Cap back on in macOS System Settings, or System Preferences on macOS 12. Cap asks for microphone access on a Mac the first time you pick a microphone.</p>
             <p>Studio Mode works on your computer without a Cap account. To record in Instant Mode or create a shareable link, sign in to your Cap account.</p>
           `,
 				},
@@ -66,13 +66,13 @@ export const howToRecordAPresentationOnPowerpointContent = {
             <ol>
               <li>In PowerPoint, start your slide show.</li>
               <li>In Cap, under <strong>Choose a capture source</strong>, click <strong>Display</strong> and choose the display your slide show is on. If you use two displays, PowerPoint's Presenter View shows your current slide, the next slide and your speaker notes on the monitor you choose. Pick the other display in Cap, the one with your slides, and your notes stay out of the recording.</li>
-              <li>Click the camera, which reads <strong>No camera</strong> until you pick one, and choose your webcam. Cap can blur your camera background or remove it entirely.</li>
+              <li>Click the camera, which reads <strong>No camera</strong> until you pick one, and choose your webcam. Cap can blur your camera background.</li>
               <li>Click the microphone, which reads <strong>No microphone</strong> until you pick one, and choose the microphone you speak into.</li>
               <li>If your slides play a video or sound, turn on the <strong>System audio</strong> switch. System audio records the sound your computer plays, together with your microphone.</li>
               <li>Click <strong>Start recording</strong>, present as you normally would, and click <strong>Stop recording</strong> after your last slide.</li>
             </ol>
             <p>Because Cap records the whole display, a live demo you switch to in another app on that display ends up in the same recording. Cap records in fragments that can be recovered after a crash or power loss, and this is on by default.</p>
-            <p>To read from a script, click <strong>Open teleprompter</strong>. On a Mac, the teleprompter window stays hidden from your recordings. On macOS, you can also draw on screen while recording with a pen, highlighter, arrows and rectangles to point at part of a slide.</p>
+            <p>To read from a script, click <strong>Open teleprompter</strong> before you click <strong>Start recording</strong>. On a Mac, the teleprompter window stays hidden from your recordings. On macOS, you can also draw on screen while recording with a pen, highlighter, arrows and rectangles to point at part of a slide.</p>
           `,
 				},
 				{
@@ -88,11 +88,11 @@ export const howToRecordAPresentationOnPowerpointContent = {
             </ul>
             <p>Then click <strong>Export</strong>, choose <strong>File</strong>, <strong>Clipboard</strong> or <strong>Shareable link</strong> under <strong>Destination</strong>, make sure <strong>MP4</strong> is selected under <strong>Format</strong> (the editor remembers the last format you used, so it can stay on GIF without audio), and click <strong>Export to file</strong>, <strong>Export to clipboard</strong> or <strong>Create shareable link</strong>.</p>
             <ul>
-              <li>Cap exports MP4 video at 480p, 720p, 1080p or 4K, at 15, 30 or 60 frames per second.</li>
+              <li>Cap exports MP4 video at 720p, 1080p or 4K, at 15, 30 or 60 frames per second.</li>
               <li>A shareable link can be public, private to signed-in viewers with access, or, on Cap Pro, password protected. You can invite specific viewers by email without adding them to your organization or using a Pro seat.</li>
               <li>Viewers can leave timestamped comments, replies and reactions on the recording, so feedback points to the exact moment in the talk.</li>
-              <li>Cap transcribes uploaded recordings automatically, so the share page has captions and a transcript. On Cap Pro, Cap AI writes a title, a summary and clickable chapters, and viewer analytics show views, comments and reactions.</li>
-              <li>Recordings can be embedded on any website with an iframe.</li>
+              <li>Cap can transcribe uploaded recordings for captions and a transcript on the share page. On Cap Pro, Cap AI writes a title, a summary and clickable chapters, and viewer analytics show views, comments and reactions.</li>
+              <li>Public recordings can be embedded on any website with an iframe.</li>
             </ul>
           `,
 				},
@@ -105,7 +105,7 @@ export const howToRecordAPresentationOnPowerpointContent = {
 			steps: [
 				{
 					content: `
-            <p>Inside an organization, recordings can be organized into spaces and folders, so a recorded deck sits next to the project it belongs to. Members join as an owner, an admin or a member. With the Cap Slack app, Cap links open as inline players in Slack.</p>
+            <p>Inside an organization, recordings can be organized into spaces and folders, so a recorded deck sits next to the project it belongs to. Members join as an owner, an admin or a member. With the Cap Slack app, public Cap links open as inline players in Slack.</p>
             <p>An organization can manage storage centrally, so every member's uploads go to the same place. Cap Pro accounts and organizations can store recordings in their own S3-compatible bucket, or store new uploads in a private Cap folder in their own Google Drive.</p>
             <p>Cap Desktop is free for personal use, and commercial use of the official builds needs a Desktop License or Cap Pro. <a href="/pricing#pro">Cap Pro</a> is priced per user, and in a Cap organization its seats are assigned to individual members. It adds unlimited shareable links, custom domains, password protected shares, viewer analytics and Cap AI.</p>
           `,
@@ -133,7 +133,7 @@ export const howToRecordAPresentationOnPowerpointContent = {
 		{
 			question: "How do I record my presentation without showing my notes?",
 			answer:
-				"Present with two displays and use PowerPoint's Presenter View, which shows your current slide, the next slide and your speaker notes on the monitor you choose. In Cap, click Display and pick the other display, the one with your slides. On a Mac, you can also read a script from Cap's teleprompter, which stays hidden from your recordings.",
+				"Present with two displays and use PowerPoint's Presenter View, which shows your current slide, the next slide and your speaker notes on the monitor you choose. In Cap, click Display and pick the other display, the one with your slides. On a Mac, you can also open Cap's teleprompter before you start recording and read your script from it, and it stays hidden from your recordings.",
 		},
 		{
 			question: "Why is my narration missing between slides?",
