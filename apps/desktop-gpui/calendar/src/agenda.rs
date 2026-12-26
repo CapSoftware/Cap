@@ -96,19 +96,29 @@ fn dedup_keys(e: &CalendarEvent) -> Vec<String> {
     keys
 }
 
-pub fn dedupe(events: Vec<CalendarEvent>) -> Vec<CalendarEvent> {
-    let mut unique: Vec<CalendarEvent> = Vec::with_capacity(events.len());
-    let mut ids: HashMap<(SourceKind, String, String), usize> = HashMap::new();
-    for event in events {
-        let id_key = (event.source, event.calendar_id.clone(), event.id.clone());
-        match ids.get(&id_key) {
-            Some(&i) => unique[i] = event,
-            None => {
-                ids.insert(id_key, unique.len());
-                unique.push(event);
-            }
+pub fn dedupe(mut events: Vec<CalendarEvent>) -> Vec<CalendarEvent> {
+    let mut latest = HashMap::with_capacity(events.len());
+    for (index, event) in events.iter().enumerate() {
+        latest.insert(
+            (event.source, event.calendar_id.as_str(), event.id.as_str()),
+            (event.start.timestamp(), index),
+        );
+    }
+    let mut indices: Vec<_> = latest.into_values().collect();
+    indices.sort_unstable_by_key(|&(start, _)| start);
+
+    // Both cross-calendar keys include the start second. Only simultaneous
+    // entries need title normalization, meeting IDs or transitive grouping.
+    let mut out = Vec::with_capacity(indices.len());
+    let mut unique = Vec::new();
+    for group in indices.chunk_by(|a, b| a.0 == b.0) {
+        if let &[(_, i)] = group {
+            out.push(std::mem::take(&mut events[i]));
+        } else {
+            unique.extend(group.iter().map(|&(_, i)| std::mem::take(&mut events[i])));
         }
     }
+    drop(events);
     let mut parent: Vec<usize> = (0..unique.len()).collect();
     let mut owner: HashMap<String, usize> = HashMap::new();
     for (i, event) in unique.iter().enumerate() {
@@ -125,7 +135,7 @@ pub fn dedupe(events: Vec<CalendarEvent>) -> Vec<CalendarEvent> {
     for (i, event) in unique.into_iter().enumerate() {
         groups.entry(root(&mut parent, i)).or_default().push(event);
     }
-    let mut out: Vec<CalendarEvent> = groups.into_values().filter_map(merge_group).collect();
+    out.extend(groups.into_values().filter_map(merge_group));
     out.sort_by(compare_events);
     out
 }
