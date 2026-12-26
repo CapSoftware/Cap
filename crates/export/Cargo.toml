@@ -13,7 +13,6 @@ cap-project = { path = "../project" }
 cap-rendering = { path = "../rendering" }
 cap-editor = { path = "../editor" }
 cap-media = { path = "../media" }
-cap-flags = { path = "../flags" }
 cap-enc-ffmpeg = { path = "../enc-ffmpeg" }
 cap-enc-gif = { path = "../enc-gif" }
 cap-media-info = { path = "../media-info" }
