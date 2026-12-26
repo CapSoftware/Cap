@@ -1350,6 +1350,42 @@ fn the_sweep_finds_speech_no_line_covers() {
 }
 
 #[test]
+fn the_sweep_uses_the_fifth_percentile_of_sounding_frames() {
+    let mut track: Vec<_> = (0..200)
+        .map(|i| {
+            let db = match i {
+                0..38 => -55.0,
+                38..40 => -80.0,
+                _ => -120.0,
+            };
+            ((i * SWEEP_FRAME) as u64, db)
+        })
+        .collect();
+    assert!(sweep_missing(&track, &[], &[], &[]).is_empty());
+    track[37].1 = -80.0;
+    assert_eq!(sweep_missing(&track, &[], &[], &[]).len(), 1);
+}
+
+#[test]
+fn the_sweep_counts_only_loud_frames_inside_the_gap_even_when_parts_overlap() {
+    let heard = [
+        (0, frame_ms(100) - SWEEP_HEARD_SLACK_MS),
+        (frame_ms(127) + SWEEP_HEARD_SLACK_MS, frame_ms(200)),
+    ];
+    let mut track = levels(&[(80, 100), (127, 180)], 300);
+    for frame in track[100..126].iter_mut().step_by(2) {
+        frame.1 = -30.0;
+    }
+    assert!(sweep_missing(&track, &heard, &[], &[]).is_empty());
+    track[126].1 = -30.0;
+    let expected = sweep_missing(&track, &heard, &[], &[]);
+    assert_eq!(expected.len(), 1);
+    track[126].1 = -70.0;
+    track.push(((126 * SWEEP_FRAME) as u64, -30.0));
+    assert_eq!(sweep_missing(&track, &heard, &[], &[]), expected);
+}
+
+#[test]
 fn the_sweep_leaves_the_call_heard_in_the_room_and_waiting_gaps_alone() {
     let track = levels(&[(100, 160)], 300);
     let call = [(frame_ms(90), frame_ms(170))];
