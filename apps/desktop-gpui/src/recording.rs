@@ -3923,12 +3923,12 @@ fn resolve_excluded_window_ids(
         return Vec::new();
     }
 
-    scap_targets::Window::list()
+    scap_targets::WindowImpl::list_macos_snapshots()
         .into_iter()
-        .filter_map(|window| {
-            let owner_name = window.owner_name();
-            let window_title = window.name();
-            let bundle_identifier = window.raw_handle().bundle_identifier();
+        .filter_map(|snapshot| {
+            let owner_name = snapshot.owner_name;
+            let window_title = snapshot.name;
+            let bundle_identifier = snapshot.bundle_identifier;
             let matches = exclusions.iter().any(|entry| {
                 entry.matches(
                     bundle_identifier.as_deref(),
@@ -3939,7 +3939,7 @@ fn resolve_excluded_window_ids(
             if !matches {
                 return None;
             }
-            let window_id = window.id();
+            let window_id = snapshot.window.id();
             tracing::info!(
                 %window_id,
                 ?owner_name,

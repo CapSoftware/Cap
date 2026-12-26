@@ -897,21 +897,7 @@ pub fn microphone_formats(
 #[cfg(target_os = "macos")]
 pub fn topmost_foreign_window_at_cursor() -> Option<Window> {
     let own_pid = std::process::id() as i32;
-    let mut candidates = Window::list_containing_cursor()
-        .into_iter()
-        .filter_map(|window| {
-            let level = window.raw_handle().level()?;
-            if level > 5 {
-                return None;
-            }
-            if window.raw_handle().owner_pid() == Some(own_pid) {
-                return None;
-            }
-            Some((window, level))
-        })
-        .collect::<Vec<_>>();
-    candidates.sort_by_key(|(_, level)| std::cmp::Reverse(*level));
-    candidates.into_iter().next().map(|(window, _)| window)
+    scap_targets::WindowImpl::topmost_window_at_cursor_excluding_pid(own_pid)
 }
 
 #[cfg(target_os = "linux")]
@@ -979,77 +965,118 @@ pub fn list_window_targets() -> Vec<(WindowOption, Window)> {
 pub(crate) fn list_window_targets_inner(
     #[cfg(target_os = "windows")] cache: &mut scap_targets::platform::WindowListCache,
 ) -> Vec<(WindowOption, Window)> {
-    #[cfg(target_os = "linux")]
-    if let Some(targets) = linux_window_targets_from_snapshot() {
-        return targets;
+    #[cfg(target_os = "macos")]
+    {
+        list_macos_window_target_snapshots()
+            .into_iter()
+            .map(|(option, snapshot)| (option, snapshot.window))
+            .collect()
     }
 
-    #[cfg(target_os = "windows")]
-    let windows = cache.list();
-    #[cfg(not(target_os = "windows"))]
-    let windows = Window::list();
+    #[cfg(not(target_os = "macos"))]
+    {
+        #[cfg(target_os = "linux")]
+        if let Some(targets) = linux_window_targets_from_snapshot() {
+            return targets;
+        }
 
-    windows
-        .into_iter()
-        .filter_map(|window| {
-            #[cfg(target_os = "windows")]
-            if !cache.is_valid(&window) || !cache.is_on_screen(&window) {
-                return None;
-            }
+        #[cfg(target_os = "windows")]
+        let windows = cache.list();
+        #[cfg(not(target_os = "windows"))]
+        let windows = Window::list();
 
-            let label = window.name().filter(|name| !name.trim().is_empty())?;
-            #[cfg(target_os = "windows")]
-            let app = cache.owner_name(&window)?;
-            #[cfg(not(target_os = "windows"))]
-            let app = window.owner_name()?;
-
-            if app == "Window Server" {
-                return None;
-            }
-
-            // Our own windows never belong in the picker: the recording flow
-            // excludes them from the capture filter anyway
-            // (`app_windows::begin_recording`), so offering one as a target
-            // records a hole. Matched by owner pid rather than title or
-            // bundle id -- the dev binary is unbundled, and most of our
-            // windows carry no CG title at all.
-            #[cfg(target_os = "macos")]
-            if window.raw_handle().owner_pid() == Some(std::process::id() as i32) {
-                return None;
-            }
-
-            #[cfg(target_os = "macos")]
-            {
-                let level = window.raw_handle().level();
-                let bundle_identifier = window.raw_handle().bundle_identifier();
-                let is_accessory_application = matches!(level, Some(level) if level > 0)
-                    && window.raw_handle().is_accessory_application();
-                if !cap_recording::sources::screen_capture::is_listable_macos_window(
-                    level,
-                    &app,
-                    bundle_identifier.as_deref(),
-                    false,
-                    is_accessory_application,
-                ) {
+        windows
+            .into_iter()
+            .filter_map(|window| {
+                #[cfg(target_os = "windows")]
+                if !cache.is_valid(&window) || !cache.is_on_screen(&window) {
                     return None;
                 }
-            }
 
-            Some((
-                WindowOption {
-                    id: window.id(),
-                    label,
-                    app,
-                    size: window
-                        .logical_size()
-                        .map(|size| (size.width() as u32, size.height() as u32)),
-                    position: window
-                        .display_relative_logical_bounds()
-                        .map(|bounds| (bounds.position().x(), bounds.position().y())),
-                    refresh_rate: window.display().map(|display| display.refresh_rate()),
-                },
-                window,
-            ))
+                let label = window.name().filter(|name| !name.trim().is_empty())?;
+                #[cfg(target_os = "windows")]
+                let app = cache.owner_name(&window)?;
+                #[cfg(not(target_os = "windows"))]
+                let app = window.owner_name()?;
+
+                if app == "Window Server" {
+                    return None;
+                }
+
+                Some((
+                    WindowOption {
+                        id: window.id(),
+                        label,
+                        app,
+                        size: window
+                            .logical_size()
+                            .map(|size| (size.width() as u32, size.height() as u32)),
+                        position: window
+                            .display_relative_logical_bounds()
+                            .map(|bounds| (bounds.position().x(), bounds.position().y())),
+                        refresh_rate: window.display().map(|display| display.refresh_rate()),
+                    },
+                    window,
+                ))
+            })
+            .collect()
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn macos_window_option_from_snapshot(
+    snapshot: &scap_targets::platform::MacosWindowSnapshot,
+    own_pid: i32,
+    fallback_label: Option<&str>,
+) -> Option<WindowOption> {
+    let label = snapshot
+        .name
+        .as_deref()
+        .or(fallback_label)
+        .filter(|name| !name.trim().is_empty())?
+        .to_string();
+    let app = snapshot.owner_name.clone()?;
+
+    if app == "Window Server" || snapshot.owner_pid == Some(own_pid) {
+        return None;
+    }
+
+    let level = snapshot.level;
+    let is_accessory_application =
+        matches!(level, Some(level) if level > 0) && snapshot.is_accessory_application;
+    if !cap_recording::sources::screen_capture::is_listable_macos_window(
+        level,
+        &app,
+        snapshot.bundle_identifier.as_deref(),
+        false,
+        is_accessory_application,
+    ) {
+        return None;
+    }
+
+    Some(WindowOption {
+        id: snapshot.window.id(),
+        label,
+        app,
+        size: snapshot
+            .logical_size()
+            .map(|size| (size.width() as u32, size.height() as u32)),
+        position: snapshot
+            .display_relative_logical_bounds
+            .map(|bounds| (bounds.position().x(), bounds.position().y())),
+        refresh_rate: snapshot.refresh_rate,
+    })
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn list_macos_window_target_snapshots()
+-> Vec<(WindowOption, scap_targets::platform::MacosWindowSnapshot)> {
+    let own_pid = std::process::id() as i32;
+    scap_targets::WindowImpl::list_macos_snapshots()
+        .into_iter()
+        .filter_map(|snapshot| {
+            let option = macos_window_option_from_snapshot(&snapshot, own_pid, None)?;
+            Some((option, snapshot))
         })
         .collect()
 }
@@ -1188,5 +1215,106 @@ mod tests {
             !targets.displays.is_empty(),
             "expected at least one display"
         );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "live macOS desktop parity check"]
+    fn macos_window_targets_and_hover_match_legacy_per_window_ipcs() {
+        let own_pid = std::process::id() as i32;
+        let legacy_option =
+            |window: &Window, fallback_label: Option<&str>| -> Option<WindowOption> {
+                let label = window
+                    .name()
+                    .or_else(|| fallback_label.map(str::to_string))
+                    .filter(|name| !name.trim().is_empty())?;
+                let app = window.owner_name()?;
+                if app == "Window Server" || window.raw_handle().owner_pid() == Some(own_pid) {
+                    return None;
+                }
+                let level = window.raw_handle().level();
+                let bundle_identifier = window.raw_handle().bundle_identifier();
+                let is_accessory_application = matches!(level, Some(level) if level > 0)
+                    && window.raw_handle().is_accessory_application();
+                if !cap_recording::sources::screen_capture::is_listable_macos_window(
+                    level,
+                    &app,
+                    bundle_identifier.as_deref(),
+                    false,
+                    is_accessory_application,
+                ) {
+                    return None;
+                }
+                Some(WindowOption {
+                    id: window.id(),
+                    label,
+                    app,
+                    size: window
+                        .logical_size()
+                        .map(|size| (size.width() as u32, size.height() as u32)),
+                    position: window
+                        .display_relative_logical_bounds()
+                        .map(|bounds| (bounds.position().x(), bounds.position().y())),
+                    refresh_rate: window.display().map(|display| display.refresh_rate()),
+                })
+            };
+
+        let legacy_targets: Vec<WindowOption> = Window::list()
+            .into_iter()
+            .filter_map(|window| legacy_option(&window, None))
+            .collect();
+        let fast_targets: Vec<WindowOption> = list_window_targets_inner()
+            .into_iter()
+            .map(|(option, _)| option)
+            .collect();
+        assert_eq!(fast_targets, legacy_targets);
+
+        let snapshots = scap_targets::WindowImpl::list_macos_snapshots();
+        let mut verified_listable = 0usize;
+        for snapshot in &snapshots {
+            if snapshot.window.raw_handle().logical_bounds().is_none() {
+                continue;
+            }
+            let fast = macos_window_option_from_snapshot(snapshot, own_pid, Some("fallback"));
+            let legacy = legacy_option(&snapshot.window, Some("fallback"));
+            assert_eq!(
+                fast,
+                legacy,
+                "target option mismatch for {}",
+                snapshot.window.id()
+            );
+            if fast.is_some() {
+                verified_listable += 1;
+            }
+        }
+        assert!(verified_listable > 0, "expected listable live windows");
+
+        let cursor_before = crate::capture_overlay::pointer_location();
+        if let Some((cx, cy)) = cursor_before {
+            let cursor = scap_targets::bounds::LogicalPosition::new(cx, cy);
+            let mut legacy_candidates = Window::list()
+                .into_iter()
+                .filter_map(|window| {
+                    let bounds = window.raw_handle().logical_bounds()?;
+                    if !bounds.contains_point(cursor) {
+                        return None;
+                    }
+                    let level = window.raw_handle().level()?;
+                    if level > 5 || window.raw_handle().owner_pid() == Some(own_pid) {
+                        return None;
+                    }
+                    Some((window, level))
+                })
+                .collect::<Vec<_>>();
+            legacy_candidates.sort_by_key(|(_, level)| std::cmp::Reverse(*level));
+            let legacy_hover = legacy_candidates
+                .into_iter()
+                .next()
+                .map(|(window, _)| window.id());
+            let fast_hover = topmost_foreign_window_at_cursor().map(|window| window.id());
+            if crate::capture_overlay::pointer_location() == cursor_before {
+                assert_eq!(fast_hover, legacy_hover);
+            }
+        }
     }
 }

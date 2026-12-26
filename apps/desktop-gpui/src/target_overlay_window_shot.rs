@@ -260,15 +260,14 @@ mod pointer_hits {
     /// normal levels only, never Cap's own windows, higher levels first.
     fn snapshot() -> Vec<Hit> {
         let own = std::process::id() as i32;
-        let mut ranked: Vec<(i32, Hit)> = scap_targets::Window::list()
+        let mut ranked: Vec<(i32, Hit)> = scap_targets::WindowImpl::list_macos_geometry_snapshots()
             .into_iter()
-            .filter_map(|window| {
-                let handle = window.raw_handle();
-                let level = handle.level()?;
-                if level > 5 || handle.owner_pid() == Some(own) {
+            .filter_map(|snapshot| {
+                let level = snapshot.level?;
+                if level > 5 || snapshot.owner_pid == Some(own) {
                     return None;
                 }
-                let bounds = handle.logical_bounds()?;
+                let bounds = snapshot.logical_bounds?;
                 Some((
                     level,
                     Hit {
@@ -276,7 +275,7 @@ mod pointer_hits {
                         y: bounds.position().y(),
                         width: bounds.size().width(),
                         height: bounds.size().height(),
-                        window: HoveredWindow::from_window(&window)?,
+                        window: HoveredWindow::from_macos_geometry_snapshot(&snapshot)?,
                     },
                 ))
             })
