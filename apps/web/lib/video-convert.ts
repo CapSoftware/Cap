@@ -49,30 +49,23 @@ function isMpdUrl(url: string): boolean {
 	return (url.split("?")[0] ?? "").toLowerCase().endsWith(".mpd");
 }
 
-function withQuery(url: string, query: string): string {
-	if (!query || url.includes("?")) {
-		return url;
-	}
-
-	return `${url}${query}`;
-}
-
 function resolveResourceUrl(
 	resource: string,
 	baseUrl: string,
 	query: string,
 ): string {
-	const resolved = new URL(resource, baseUrl);
-	if (resolved.protocol !== "http:" && resolved.protocol !== "https:") {
-		throw new Error(
-			`Unsupported media resource protocol: ${resolved.protocol}`,
-		);
+	const base = new URL(baseUrl);
+	const url = new URL(resource, base);
+	if (url.protocol !== "http:" && url.protocol !== "https:") {
+		throw new Error(`Unsupported media resource protocol: ${url.protocol}`);
 	}
-	if (resource.startsWith("http://") || resource.startsWith("https://")) {
-		return withQuery(resource, query);
+	// CloudFront Policy / Signature values belong to the playlist's host.
+	// An absolute or protocol-relative segment on another origin must not
+	// inherit those credentials, even when it has no query of its own.
+	if (!url.search && url.origin === base.origin) {
+		url.search = query;
 	}
-
-	return withQuery(resolved.toString(), query);
+	return url.toString();
 }
 
 function escapeXmlAttribute(value: string): string {
