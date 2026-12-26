@@ -5092,6 +5092,39 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "timing probe"]
+    fn benchmark_zoom_cluster_build() {
+        use std::{hint::black_box, time::Instant};
+        let cursor = benchmark_cursor(3600.0);
+        println!(
+            "Bytes per completed cluster = {}",
+            size_of::<ClickCluster>()
+        );
+        for seconds in [30, 3600] {
+            for run in 0..17 {
+                let start = Instant::now();
+                let mut count = 0;
+                for from in (0..3600).step_by(seconds) {
+                    let clusters = build_clusters(
+                        black_box(&cursor),
+                        true,
+                        from as f64,
+                        (from + seconds) as f64,
+                        2.0,
+                        None,
+                        FollowRule::TimeWeighted,
+                    );
+                    count += black_box(&clusters).len();
+                }
+                let ms = start.elapsed().as_secs_f64() * 1000.0;
+                if run >= 2 {
+                    println!("zoom_cluster,{seconds},{ms:.6},{count}");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn ordered_cluster_search_matches_full_scan() {
         let moves = vec![
             move_event(f64::NEG_INFINITY, 0.1, 0.1),
