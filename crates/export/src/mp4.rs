@@ -265,7 +265,8 @@ impl Mp4ExportSettings {
         base: ExporterBase,
         on_progress: impl FnMut(u32) -> bool + Send + 'static,
     ) -> Result<PathBuf, String> {
-        let _export_activity = cap_rendering::ExportActivity::begin();
+        let _export_activity =
+            cap_rendering::ExportActivity::begin_video(base.sample_windows.is_some());
         use cap_utils::operation_diagnostics::{Field, observe};
         observe(
             "export_mp4",
