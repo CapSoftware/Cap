@@ -485,24 +485,17 @@ impl CachedFrame {
         }
         match self {
             Self::Raw { frame, .. } => {
-                let height = frame.height() as usize;
-                match frame.format() {
-                    format::Pixel::YUV420P => {
-                        frame.stride(0).saturating_mul(height).saturating_add(
-                            frame
-                                .stride(1)
-                                .saturating_add(frame.stride(2))
-                                .saturating_mul(frame.plane_height(1) as usize),
-                        )
-                    }
-                    format::Pixel::NV12 => frame.stride(0).saturating_mul(height).saturating_add(
-                        frame
-                            .stride(1)
-                            .saturating_mul(frame.plane_height(1) as usize),
-                    ),
-                    _ => (frame.width() as usize)
-                        .saturating_mul(height)
-                        .saturating_mul(4),
+                let plane_bytes = (0..frame.planes()).fold(0usize, |acc, plane| {
+                    let stride =
+                        unsafe { (*frame.as_ptr()).linesize[plane] }.unsigned_abs() as usize;
+                    acc.saturating_add(stride.saturating_mul(frame.plane_height(plane) as usize))
+                });
+                if plane_bytes > 0 {
+                    plane_bytes
+                } else {
+                    (frame.width() as usize)
+                        .saturating_mul(frame.height() as usize)
+                        .saturating_mul(4)
                 }
             }
             Self::Processed(frame) => frame.estimated_bytes(),
@@ -544,18 +537,25 @@ fn insert_cached_frame(
     while !cache.is_empty()
         && (cache.len() >= FRAME_CACHE_SIZE || cache_bytes.saturating_add(frame_bytes) > max_bytes)
     {
-        let Some(last_active_frame) = last_active_frame else {
-            cache.clear();
-            break;
-        };
         let first = *cache.keys().next().unwrap();
         let last = *cache.keys().next_back().unwrap();
-        let evicted = if requested_frame > last_active_frame {
-            first
-        } else if requested_frame < last_active_frame || number <= last {
-            last
-        } else {
-            first
+        let evicted = match last_active_frame {
+            Some(last_active_frame) => {
+                if requested_frame > last_active_frame {
+                    first
+                } else if requested_frame < last_active_frame || number <= last {
+                    last
+                } else {
+                    first
+                }
+            }
+            None => {
+                if requested_frame.abs_diff(first) >= requested_frame.abs_diff(last) {
+                    first
+                } else {
+                    last
+                }
+            }
         };
         if let Some(frame) = cache.remove(&evicted) {
             cache_bytes = cache_bytes.saturating_sub(frame.estimated_bytes());
@@ -1632,8 +1632,6 @@ impl FfmpegDecoder {
                     Ok(message) => message,
                     Err(mpsc::TryRecvError::Disconnected) => break,
                     Err(mpsc::TryRecvError::Empty) => {
-                        // Cache hits don't touch `last_active_frame`; the
-                        // last frame actually sent is the renderer's position.
                         let anchor = last_sent_frame
                             .borrow()
                             .as_ref()
@@ -1792,6 +1790,7 @@ impl FfmpegDecoder {
                         );
                     }
                     *last_sent_frame.borrow_mut() = Some(data);
+                    last_active_frame = Some(requested_frame);
                     continue;
                 }
 
@@ -2074,7 +2073,9 @@ impl FfmpegDecoder {
                     }
 
                     {
-                        cache_frame.produce(&mut converter);
+                        if hardware || current_frame >= requested_frame {
+                            cache_frame.produce(&mut converter);
+                        }
 
                         insert_cached_frame(
                             &mut cache,
@@ -2325,6 +2326,51 @@ mod cache_tests {
 
         assert_eq!(cache.keys().copied().collect::<Vec<_>>(), vec![2]);
         assert_eq!(cache[&2].estimated_bytes(), 12);
+    }
+
+    #[test]
+    fn eviction_without_last_active_frame_keeps_nearest_frames() {
+        let mut cache = BTreeMap::new();
+        for number in [10, 20, 30] {
+            insert_cached_frame(&mut cache, number, frame(number, 4), 25, None, 12);
+        }
+
+        insert_cached_frame(&mut cache, 26, frame(26, 4), 25, None, 12);
+
+        assert_eq!(cache.keys().copied().collect::<Vec<_>>(), vec![20, 26, 30]);
+    }
+
+    #[test]
+    fn raw_frame_estimated_bytes_counts_actual_planes() {
+        for (pixel_format, min_bytes_per_pixel) in [
+            (format::Pixel::YUV444P10LE, 6usize),
+            (format::Pixel::RGBA64LE, 8usize),
+        ] {
+            let source = frame::Video::new(pixel_format, 32, 16);
+            let expected: usize = (0..source.planes())
+                .map(|plane| source.stride(plane) * source.plane_height(plane) as usize)
+                .sum();
+            let cached = CachedFrame::Raw {
+                frame: source,
+                number: 0,
+                presentation_secs: 0.0,
+            };
+            assert_eq!(cached.estimated_bytes(), expected);
+            assert!(cached.estimated_bytes() >= 32 * 16 * min_bytes_per_pixel);
+        }
+
+        for pixel_format in [format::Pixel::YUV420P, format::Pixel::NV12] {
+            let source = frame::Video::new(pixel_format, 32, 16);
+            let expected: usize = (0..source.planes())
+                .map(|plane| source.stride(plane) * source.plane_height(plane) as usize)
+                .sum();
+            let cached = CachedFrame::Raw {
+                frame: source,
+                number: 0,
+                presentation_secs: 0.0,
+            };
+            assert_eq!(cached.estimated_bytes(), expected);
+        }
     }
 
     #[test]
