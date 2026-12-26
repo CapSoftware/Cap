@@ -193,7 +193,9 @@ impl GifEncoderWrapper {
             .as_mut()
             .ok_or(GifEncodingError::EncoderFinished)?;
 
-        let pts = (self.frame_index as f64) / (self.fps as f64);
+        // gifski treats a first timestamp above one centisecond as the last frame duration.
+        let offset = u32::from(self.fps < 100);
+        let pts = (f64::from(self.frame_index) + f64::from(offset)) / f64::from(self.fps);
 
         collector
             .add_frame_rgba(self.frame_index as usize, img, pts)
@@ -508,6 +510,40 @@ mod tests {
         let bytes = std::fs::read(&path).unwrap();
         std::fs::remove_file(&path).unwrap();
         bytes
+    }
+
+    fn frame_delays(fps: u32, colors: impl IntoIterator<Item = [u8; 4]>) -> Vec<u16> {
+        let path =
+            std::env::temp_dir().join(format!("cap-gif-delay-{}-{fps}.gif", std::process::id()));
+        let mut encoder = GifEncoderWrapper::new(&path, 16, 16, fps).unwrap();
+        for color in colors {
+            encoder.add_frame_owned(color.repeat(256), 64).unwrap();
+        }
+        encoder.finish().unwrap();
+        let bytes = std::fs::read(&path).unwrap();
+        std::fs::remove_file(path).unwrap();
+        let mut decoder = gif::DecodeOptions::new()
+            .read_info(bytes.as_slice())
+            .unwrap();
+        let mut delays = Vec::new();
+        while let Some(frame) = decoder.read_next_frame().unwrap() {
+            delays.push(frame.delay);
+        }
+        delays
+    }
+
+    #[test]
+    fn a_single_frame_lasts_one_frame_interval() {
+        assert_eq!(frame_delays(5, [[255; 4]]), [20]);
+    }
+
+    #[test]
+    fn repeated_frames_at_30_fps_keep_the_full_second() {
+        let colors = [[255, 0, 0, 255], [0, 0, 255, 255]];
+        let frames = (0..30).map(|index| colors[index / 5 % 2]);
+        let delays = frame_delays(30, frames);
+        assert_eq!(delays, [17, 16, 17, 17, 16, 17]);
+        assert_eq!(delays.iter().sum::<u16>(), 100);
     }
 
     #[test]
