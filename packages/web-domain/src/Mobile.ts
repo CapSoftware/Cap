@@ -156,7 +156,21 @@ export const MobileSessionRequestParams = Schema.Struct({
 	redirectUri: Schema.optional(MobileAuthRedirectUri),
 	provider: Schema.optional(Schema.Literal("apple", "google", "workos")),
 	organizationId: Schema.optional(Schema.String),
+	state: Schema.optional(
+		Schema.String.pipe(Schema.pattern(/^[A-Za-z0-9_-]{16,128}$/)),
+	),
 });
+
+export const createMobileAuthCallbackUrl = (
+	redirectUrl: URL,
+	{ apiKey, userId, state }: { apiKey: string; userId: string; state?: string },
+) => {
+	const callbackUrl = new URL(redirectUrl);
+	callbackUrl.searchParams.set("api_key", apiKey);
+	callbackUrl.searchParams.set("user_id", userId);
+	if (state !== undefined) callbackUrl.searchParams.set("state", state);
+	return callbackUrl;
+};
 
 export const MobileEmailSessionRequestInput = Schema.Struct({
 	email: Schema.String,
@@ -455,6 +469,11 @@ export const MobileCapSharingInput = Schema.Struct({
 	linkAccess: Schema.optional(MobileLinkAccess),
 });
 
+export const MobileCapSharingAudience = Schema.Struct({
+	hasOrganizationRestriction: Schema.Boolean,
+	canOpenToAnyone: Schema.Boolean,
+});
+
 export const MobileCapTitleInput = Schema.Struct({
 	title: Schema.String,
 });
@@ -582,6 +601,7 @@ export const MobileOrganizationSettings = Schema.Struct({
 	canManage: Schema.Boolean,
 	iconUrl: Schema.NullOr(Schema.String),
 	allowedEmailDomain: Schema.NullOr(Schema.String),
+	allowPublicLinkOverride: Schema.Boolean,
 	customDomain: Schema.NullOr(Schema.String),
 	domainVerified: Schema.Boolean,
 });
@@ -898,6 +918,14 @@ export class MobileHttpApi extends HttpApiGroup.make("mobile")
 		HttpApiEndpoint.get("getCapThumbnail", "/caps/:id/thumbnail")
 			.setPath(MobileVideoPath)
 			.addSuccess(Schema.String)
+			.middleware(HttpAuthMiddleware)
+			.addError(HttpApiError.Forbidden)
+			.addError(HttpApiError.NotFound),
+	)
+	.add(
+		HttpApiEndpoint.get("getCapSharingAudience", "/caps/:id/sharing/audience")
+			.setPath(MobileVideoPath)
+			.addSuccess(MobileCapSharingAudience)
 			.middleware(HttpAuthMiddleware)
 			.addError(HttpApiError.Forbidden)
 			.addError(HttpApiError.NotFound),
