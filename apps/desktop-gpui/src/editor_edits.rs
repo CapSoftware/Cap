@@ -4428,6 +4428,28 @@ mod tests {
     }
 
     #[test]
+    fn over_budget_clips_can_shrink_without_snapping_on_either_handle() {
+        let timeline: TimelineConfiguration = serde_json::from_value(serde_json::json!({
+            "segments": [
+                { "recordingSegment": 0, "start": 2.0, "end": 9.0, "timescale": 2.0 },
+                { "recordingSegment": 0, "start": 0.0, "end": 8.0, "timescale": 1.0 }
+            ],
+            "zoomSegments": []
+        }))
+        .unwrap();
+        for (start, end) in [(2.0, 9.0), (2.01, 8.99), (1.0, 10.0)] {
+            assert_eq!(
+                clip_trim_start(&timeline, 0, start, 0.001, &[10.0], 10.0),
+                Some(start.max(2.0))
+            );
+            assert_eq!(
+                clip_trim_end(&timeline, 0, end, 0.001, &[10.0], 10.0),
+                Some(end.min(9.0))
+            );
+        }
+    }
+
+    #[test]
     fn clip_trim_is_independent_of_other_clips_playback_speeds() {
         for timescale in [0.25, 0.5, 1.0, 2.0, 8.0] {
             let project = config(serde_json::json!({
