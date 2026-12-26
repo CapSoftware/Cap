@@ -10,7 +10,7 @@ use std::{
     io::{BufWriter, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicBool, Ordering},
         mpsc,
     },
@@ -172,7 +172,7 @@ pub fn progress_total(tracks: &[TrackKind], total_frames: u32) -> u64 {
 /// Writes the selected tracks into `output_dir` and returns their paths in
 /// [`TrackKind::ALL`] order. Files are written under temporary names and
 /// renamed only once every track has finished, so a cancelled or failed
-/// export leaves nothing half written and earlier exports untouched.
+/// export never publishes half-written tracks or modifies earlier exports.
 pub async fn export_tracks(
     project_path: PathBuf,
     config: Option<ProjectConfiguration>,
@@ -215,46 +215,111 @@ pub async fn export_tracks(
 
     let total_frames = total_frames(prepared.duration, settings.fps);
     let total = progress_total(&tracks, total_frames);
-    let mut reporter = ProgressReporter {
-        done: 0,
-        total,
-        on_progress: &mut on_progress,
-    };
-    reporter.report();
-
+    let video_total =
+        u64::from(tracks.iter().any(|kind| kind.is_video())) * u64::from(total_frames);
+    on_progress(TrackProgress { done: 0, total });
     let token = export_token();
     let staged = tracks
         .iter()
         .map(|kind| (*kind, staging_path(&output_dir, *kind, &token)))
         .collect::<Vec<_>>();
-    let mut cleanup = StagedFiles(staged.iter().map(|(_, path)| path.clone()).collect());
+    let cleanup = Arc::new(StagedFiles(
+        staged.iter().map(|(_, path)| path.clone()).collect(),
+    ));
 
     let video = staged
         .iter()
         .filter(|(kind, _)| kind.is_video())
         .cloned()
         .collect::<Vec<_>>();
-    if !video.is_empty() {
-        export_video_tracks(
+    let fps = settings.fps;
+    let runtime = tokio::runtime::Handle::try_current().ok();
+    if !video.is_empty()
+        && staged.iter().any(|(kind, _)| !kind.is_video())
+        && std::env::var_os("CAP_PARALLEL_TRACK_EXPORT").is_some_and(|value| value == "1")
+        && let Some(runtime) = runtime
+            .filter(|handle| handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread)
+    {
+        let (tx, mut updates) = tokio::sync::watch::channel(TrackProgress { done: 0, total });
+        let cancel_user = cancel.clone();
+        let stop_on_drop = CancelTrackPassOnDrop(Arc::new(AtomicBool::new(false)));
+        let peer = stop_on_drop.0.clone();
+        let worker_cleanup = cleanup.clone();
+        let worker_staged = staged.clone();
+        let worker = tokio::task::spawn_blocking(move || {
+            let cleanup = worker_cleanup;
+            let cancelled = TrackCancellation {
+                user: &cancel_user,
+                peer: &peer,
+            };
+            let mut callback = move |progress| {
+                tx.send_replace(progress);
+            };
+            let reporter = ProgressReporter::new(video_total, total, &mut callback);
+            let mut video_progress = || reporter.advance(true);
+            let mut audio_progress = || reporter.advance(false);
+            parallel_track_passes(
+                &cancelled,
+                || {
+                    runtime.block_on(export_video_tracks(
+                        &prepared,
+                        &video,
+                        fps,
+                        total_frames,
+                        &cancelled,
+                        &cleanup,
+                        &mut video_progress,
+                    ))
+                },
+                || {
+                    runtime.block_on(export_audio_tracks(
+                        &prepared,
+                        &worker_staged,
+                        fps,
+                        total_frames,
+                        &cancelled,
+                        &mut audio_progress,
+                    ))
+                },
+            )
+        });
+        while updates.changed().await.is_ok() {
+            let progress = *updates.borrow_and_update();
+            on_progress(progress);
+        }
+        worker
+            .await
+            .map_err(|error| format!("The track export worker failed: {error}"))??;
+    } else {
+        let peer = AtomicBool::new(false);
+        let cancelled = TrackCancellation {
+            user: &cancel,
+            peer: &peer,
+        };
+        let mut done = 0;
+        let mut advance = || {
+            done = (done + 1).min(total);
+            on_progress(TrackProgress { done, total });
+        };
+        if !video.is_empty() {
+            export_video_tracks(
+                &prepared,
+                &video,
+                fps,
+                total_frames,
+                &cancelled,
+                &cleanup,
+                &mut advance,
+            )
+            .await?;
+        }
+        export_audio_tracks(
             &prepared,
-            &video,
-            settings.fps,
+            &staged,
+            fps,
             total_frames,
-            &cancel,
-            &mut reporter,
-        )
-        .await?;
-    }
-
-    for (kind, path) in staged.iter().filter(|(kind, _)| !kind.is_video()) {
-        export_audio_track(
-            &prepared,
-            *kind,
-            path,
-            settings.fps,
-            total_frames,
-            &cancel,
-            &mut reporter,
+            &cancelled,
+            &mut advance,
         )
         .await?;
     }
@@ -267,28 +332,108 @@ pub async fn export_tracks(
         .map(|(kind, path)| (path.clone(), output_dir.join(kind.file_name())))
         .collect::<Vec<_>>();
     publish(&files, &token)?;
-    cleanup.0.clear();
     Ok(files
         .into_iter()
         .map(|(_, destination)| destination)
         .collect())
 }
 
-struct ProgressReporter<'a, F: FnMut(TrackProgress)> {
-    done: u64,
-    total: u64,
-    on_progress: &'a mut F,
+struct TrackCancellation<'a> {
+    user: &'a AtomicBool,
+    peer: &'a AtomicBool,
 }
 
-impl<F: FnMut(TrackProgress)> ProgressReporter<'_, F> {
-    fn advance(&mut self) {
-        self.done = (self.done + 1).min(self.total);
-        self.report();
+struct CancelTrackPassOnDrop(Arc<AtomicBool>);
+
+impl Drop for CancelTrackPassOnDrop {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+}
+
+impl TrackCancellation<'_> {
+    fn check(&self) -> Result<(), TrackExportError> {
+        if self.user.load(Ordering::Relaxed) || self.peer.load(Ordering::Relaxed) {
+            Err(TrackExportError::Cancelled)
+        } else {
+            Ok(())
+        }
     }
 
-    fn report(&mut self) {
-        (self.on_progress)(TrackProgress {
-            done: self.done,
+    fn stop_peer_on_error(&self, result: &Result<(), TrackExportError>) {
+        if result.is_err() {
+            self.peer.store(true, Ordering::Relaxed);
+        }
+    }
+}
+
+fn parallel_track_passes(
+    cancellation: &TrackCancellation<'_>,
+    video: impl FnOnce() -> Result<(), TrackExportError>,
+    audio: impl FnOnce() -> Result<(), TrackExportError> + Send,
+) -> Result<(), TrackExportError> {
+    std::thread::scope(|scope| {
+        let wav = std::thread::Builder::new()
+            .name("track-export-wav".into())
+            .spawn_scoped(scope, || {
+                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(audio))
+                    .unwrap_or_else(|_| Err("The audio track writer panicked".to_owned().into()));
+                cancellation.stop_peer_on_error(&result);
+                result
+            })
+            .map_err(|error| format!("Could not start the audio track writer: {error}"))?;
+        let video = std::panic::catch_unwind(std::panic::AssertUnwindSafe(video))
+            .unwrap_or_else(|_| Err("The video track writer panicked".to_owned().into()));
+        cancellation.stop_peer_on_error(&video);
+        let audio = wav
+            .join()
+            .unwrap_or_else(|_| Err("The audio track writer panicked".to_owned().into()));
+
+        match (video, audio) {
+            (Err(TrackExportError::Cancelled), Err(error)) => Err(error),
+            (video, audio) => video.and(audio),
+        }
+    })
+}
+
+struct ProgressState<'a, F> {
+    video_done: u64,
+    audio_done: u64,
+    callback: &'a mut F,
+}
+
+struct ProgressReporter<'a, F> {
+    video_total: u64,
+    total: u64,
+    state: Mutex<ProgressState<'a, F>>,
+}
+
+impl<'a, F: FnMut(TrackProgress)> ProgressReporter<'a, F> {
+    fn new(video_total: u64, total: u64, callback: &'a mut F) -> Self {
+        Self {
+            video_total,
+            total,
+            state: Mutex::new(ProgressState {
+                video_done: 0,
+                audio_done: 0,
+                callback,
+            }),
+        }
+    }
+
+    fn advance(&self, video: bool) {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if video {
+            state.video_done = (state.video_done + 1).min(self.video_total);
+        } else {
+            state.audio_done = (state.audio_done + 1).min(self.total - self.video_total);
+        }
+        let done = state.video_done + state.audio_done;
+        (state.callback)(TrackProgress {
+            done,
             total: self.total,
         });
     }
@@ -539,17 +684,32 @@ enum VideoJob {
 
 struct VideoTrackWriter {
     jobs: mpsc::SyncSender<VideoJob>,
+    exited: tokio::sync::oneshot::Receiver<()>,
     thread: std::thread::JoinHandle<Result<(), String>>,
 }
 
 impl VideoTrackWriter {
-    fn spawn(path: PathBuf, width: u32, height: u32, fps: u32) -> Result<Self, String> {
+    fn spawn(
+        cleanup: Arc<StagedFiles>,
+        encode: impl FnOnce(mpsc::Receiver<VideoJob>) -> Result<(), String> + Send + 'static,
+    ) -> Result<Self, String> {
         let (jobs, rx) = mpsc::sync_channel::<VideoJob>(4);
+        let (exit, exited) = tokio::sync::oneshot::channel();
         let thread = std::thread::Builder::new()
             .name("track-export-video".into())
-            .spawn(move || write_video_track(rx, path, width, height, fps))
+            .spawn(move || {
+                let _exit = exit;
+                let cleanup = cleanup;
+                let result = encode(rx);
+                drop(cleanup);
+                result
+            })
             .map_err(|error| format!("Could not start the track encoder: {error}"))?;
-        Ok(Self { jobs, thread })
+        Ok(Self {
+            jobs,
+            exited,
+            thread,
+        })
     }
 
     fn send(&self, job: VideoJob) -> Result<(), String> {
@@ -558,16 +718,12 @@ impl VideoTrackWriter {
             .map_err(|_| "The track encoder stopped early".to_string())
     }
 
-    fn finish(self) -> Result<(), String> {
+    async fn finish(self) -> Result<(), String> {
         drop(self.jobs);
+        self.exited.await.ok();
         self.thread
             .join()
             .map_err(|_| "The track encoder crashed".to_string())?
-    }
-
-    fn abandon(self) {
-        drop(self.jobs);
-        let _ = self.thread.join();
     }
 }
 
@@ -824,13 +980,14 @@ fn source_frame(decoded: &DecodedFrame) -> Result<frame::Video, String> {
     }
 }
 
-async fn export_video_tracks<F: FnMut(TrackProgress)>(
+async fn export_video_tracks<F: FnMut()>(
     prepared: &Prepared,
     tracks: &[(TrackKind, PathBuf)],
     fps: u32,
     total_frames: u32,
-    cancel: &AtomicBool,
-    reporter: &mut ProgressReporter<'_, F>,
+    cancel: &TrackCancellation<'_>,
+    cleanup: &Arc<StagedFiles>,
+    advance: &mut F,
 ) -> Result<(), TrackExportError> {
     let path_for = |kind| {
         tracks
@@ -875,7 +1032,10 @@ async fn export_video_tracks<F: FnMut(TrackProgress)>(
         let spawned = used_clips(kind)
             .ok_or(TrackExportError::Unavailable(kind))
             .and_then(|(width, height)| {
-                VideoTrackWriter::spawn(path, width, height, fps).map_err(TrackExportError::from)
+                VideoTrackWriter::spawn(Arc::clone(cleanup), move |jobs| {
+                    write_video_track(jobs, path, width, height, fps)
+                })
+                .map_err(TrackExportError::from)
             });
         match spawned {
             Ok(writer) => *slot = Some(writer),
@@ -893,7 +1053,7 @@ async fn export_video_tracks<F: FnMut(TrackProgress)>(
                 fps,
                 total_frames,
                 cancel,
-                reporter,
+                advance,
                 screen.as_ref(),
                 camera.as_ref(),
             )
@@ -901,18 +1061,21 @@ async fn export_video_tracks<F: FnMut(TrackProgress)>(
         }
         Err(error) => Err(error),
     };
+    finish_video_writers(result, [screen, camera]).await
+}
+
+async fn finish_video_writers(
+    result: Result<(), TrackExportError>,
+    writers: [Option<VideoTrackWriter>; 2],
+) -> Result<(), TrackExportError> {
     // Every started encoder is joined before returning, so none still holds
     // its partial file open when the caller removes it.
     let mut finished = Ok(());
-    for writer in [screen, camera].into_iter().flatten() {
-        if result.is_ok() {
-            if let Err(error) = writer.finish()
-                && finished.is_ok()
-            {
-                finished = Err(TrackExportError::from(error));
-            }
-        } else {
-            writer.abandon();
+    for writer in writers.into_iter().flatten() {
+        if let Err(error) = writer.finish().await
+            && finished.is_ok()
+        {
+            finished = Err(TrackExportError::from(error));
         }
     }
     result.and(finished)
@@ -952,12 +1115,12 @@ impl MissTracker {
     }
 }
 
-async fn run_video_pass<F: FnMut(TrackProgress)>(
+async fn run_video_pass<F: FnMut()>(
     prepared: &Prepared,
     fps: u32,
     total_frames: u32,
-    cancel: &AtomicBool,
-    reporter: &mut ProgressReporter<'_, F>,
+    cancel: &TrackCancellation<'_>,
+    advance: &mut F,
     screen: Option<&VideoTrackWriter>,
     camera: Option<&VideoTrackWriter>,
 ) -> Result<(), TrackExportError> {
@@ -965,9 +1128,7 @@ async fn run_video_pass<F: FnMut(TrackProgress)>(
     let mut screen_misses = MissTracker::default();
     let mut camera_misses = MissTracker::default();
     for frame_number in 0..total_frames {
-        if cancel.load(Ordering::Relaxed) {
-            return Err(TrackExportError::Cancelled);
-        }
+        cancel.check()?;
         let Some((clip, remaining)) = remaining_clip(&prepared.project, frame_number, fps) else {
             let time = frame_number as f64 / fps as f64;
             let tail = cap_rendering::timeline_tail_clip(&prepared.project, time).is_some();
@@ -978,7 +1139,7 @@ async fn run_video_pass<F: FnMut(TrackProgress)>(
                     VideoJob::Repeat
                 })?;
             }
-            reporter.advance();
+            advance();
             continue;
         };
         let segment = prepared
@@ -1034,7 +1195,7 @@ async fn run_video_pass<F: FnMut(TrackProgress)>(
                 None => VideoJob::Black,
             })?;
         }
-        reporter.advance();
+        advance();
     }
     if screen.is_some() && screen_misses.decoded == 0 {
         return Err(TrackExportError::Failed(
@@ -1064,17 +1225,32 @@ pub fn track_audio_project(project: &ProjectConfiguration) -> ProjectConfigurati
     project
 }
 
-async fn export_audio_track<F: FnMut(TrackProgress)>(
+async fn export_audio_tracks<F: FnMut()>(
+    prepared: &Prepared,
+    tracks: &[(TrackKind, PathBuf)],
+    fps: u32,
+    total_frames: u32,
+    cancel: &TrackCancellation<'_>,
+    advance: &mut F,
+) -> Result<(), TrackExportError> {
+    for (kind, path) in tracks.iter().filter(|(kind, _)| !kind.is_video()) {
+        export_audio_track(prepared, *kind, path, fps, total_frames, cancel, advance).await?;
+    }
+    Ok(())
+}
+
+async fn export_audio_track<F: FnMut()>(
     prepared: &Prepared,
     kind: TrackKind,
     path: &Path,
     fps: u32,
     total_frames: u32,
-    cancel: &AtomicBool,
-    reporter: &mut ProgressReporter<'_, F>,
+    cancel: &TrackCancellation<'_>,
+    advance: &mut F,
 ) -> Result<(), TrackExportError> {
     let mut audio_segments = Vec::with_capacity(prepared.segments.len());
     for segment in &prepared.segments {
+        cancel.check()?;
         let loader = match kind {
             TrackKind::Microphone => &segment.audio,
             _ => &segment.system_audio,
@@ -1099,14 +1275,13 @@ async fn export_audio_track<F: FnMut(TrackProgress)>(
     renderer.set_playhead(0.0, &project);
 
     run_blocking(|| {
+        cancel.check()?;
         let mut wav = WavWriter::create(path)?;
         let sample_rate = u64::from(AudioRenderer::SAMPLE_RATE);
         let fps = u64::from(fps);
         let mut cursor = 0u64;
         for frame_number in 0..u64::from(total_frames) {
-            if cancel.load(Ordering::Relaxed) {
-                return Err(TrackExportError::Cancelled);
-            }
+            cancel.check()?;
             if let Some((pts, samples)) = audio_frame_budget(frame_number, sample_rate, fps, cursor)
             {
                 cursor = pts as u64 + samples as u64;
@@ -1120,7 +1295,7 @@ async fn export_audio_track<F: FnMut(TrackProgress)>(
                 };
                 wav.write_silence(samples - written)?;
             }
-            reporter.advance();
+            advance();
         }
         wav.finish()?;
         Ok(())
@@ -1388,6 +1563,101 @@ mod tests {
     }
 
     #[test]
+    fn parallel_tracks_overlap_and_report_one_monotonic_total() {
+        let user = AtomicBool::new(false);
+        let peer = AtomicBool::new(false);
+        let cancel = TrackCancellation {
+            user: &user,
+            peer: &peer,
+        };
+        let start = std::sync::Barrier::new(2);
+        let mut seen = Vec::new();
+        let mut callback = |progress| seen.push(progress);
+        let progress = ProgressReporter::new(2, 5, &mut callback);
+        parallel_track_passes(
+            &cancel,
+            || {
+                start.wait();
+                for _ in 0..2 {
+                    progress.advance(true);
+                }
+                Ok(())
+            },
+            || {
+                start.wait();
+                for _ in 0..3 {
+                    progress.advance(false);
+                }
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            seen,
+            (1..=5)
+                .map(|done| TrackProgress { done, total: 5 })
+                .collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn parallel_tracks_join_before_cleanup_and_keep_the_first_real_error() {
+        let user = AtomicBool::new(false);
+        let peer = AtomicBool::new(false);
+        let cancel = TrackCancellation {
+            user: &user,
+            peer: &peer,
+        };
+        let (opened, open_rx) = mpsc::sync_channel(0);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("staged.wav");
+        let cleanup = StagedFiles(vec![path.clone()]);
+        let result = parallel_track_passes(
+            &cancel,
+            || {
+                open_rx.recv().unwrap();
+                Err("video decode failed".to_owned().into())
+            },
+            || {
+                let mut file = File::create(&path).unwrap();
+                opened.send(()).unwrap();
+                while cancel.check().is_ok() {
+                    std::thread::yield_now();
+                }
+                file.write_all(b"closed before cleanup").unwrap();
+                drop(file);
+                cancel.check()
+            },
+        );
+        assert_eq!(result.unwrap_err().to_string(), "video decode failed");
+        assert_eq!(std::fs::read(&path).unwrap(), b"closed before cleanup");
+        assert!(!user.load(Ordering::Relaxed));
+        drop(cleanup);
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn parallel_tracks_preserve_audio_failure_when_video_cancels() {
+        let user = AtomicBool::new(false);
+        let peer = AtomicBool::new(false);
+        let cancel = TrackCancellation {
+            user: &user,
+            peer: &peer,
+        };
+        let result = parallel_track_passes(
+            &cancel,
+            || {
+                while cancel.check().is_ok() {
+                    std::thread::yield_now();
+                }
+                cancel.check()
+            },
+            || Err("WAV output failed".to_owned().into()),
+        );
+        assert_eq!(result.unwrap_err().to_string(), "WAV output failed");
+    }
+
+    #[test]
     fn wav_header_describes_48k_stereo_24_bit() {
         let header = wav_header(48_000, 600);
         assert_eq!(&header[0..4], b"RIFF");
@@ -1439,6 +1709,110 @@ mod tests {
         assert!(!staged.exists());
         assert_ne!(staged, staging_path(dir.path(), TrackKind::Camera, "b"));
         assert_ne!(export_token(), "");
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn dropping_video_writer_does_not_block_runtime_or_remove_open_staging() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = staging_path(dir.path(), TrackKind::Screen, "cancel");
+        let worker_path = path.clone();
+        let (started, ready) = tokio::sync::oneshot::channel();
+        let (release, released) = mpsc::channel();
+        let (closed, done) = tokio::sync::oneshot::channel();
+        let cleanup = Arc::new(StagedFiles(vec![path.clone()]));
+        let writer = VideoTrackWriter::spawn(Arc::clone(&cleanup), move |jobs| {
+            let mut file = File::create(&worker_path).unwrap();
+            started.send(()).unwrap();
+            released.recv_timeout(Duration::from_secs(5)).unwrap();
+            assert!(jobs.recv().is_err());
+            assert!(worker_path.exists());
+            file.write_all(b"closed before cleanup").unwrap();
+            drop(file);
+            closed.send(()).unwrap();
+            Ok(())
+        })
+        .unwrap();
+        ready.await.unwrap();
+
+        drop(cleanup);
+        drop(writer);
+        assert!(path.exists());
+        tokio::spawn(async move { release.send(()) })
+            .await
+            .unwrap()
+            .unwrap();
+        done.await.unwrap();
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn finishing_video_writer_keeps_staging_until_the_export_releases_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = staging_path(dir.path(), TrackKind::Screen, "finish");
+        let worker_path = path.clone();
+        let cleanup = Arc::new(StagedFiles(vec![path.clone()]));
+        let writer = VideoTrackWriter::spawn(Arc::clone(&cleanup), move |jobs| {
+            assert!(jobs.recv().is_err());
+            std::fs::write(&worker_path, b"finished").unwrap();
+            Ok(())
+        })
+        .unwrap();
+
+        writer.finish().await.unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"finished");
+        drop(cleanup);
+        assert!(!path.exists());
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_failed_video_pass_waits_for_every_encoder_without_blocking() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = [TrackKind::Screen, TrackKind::Camera]
+            .map(|kind| staging_path(dir.path(), kind, "failed"));
+        let cleanup = Arc::new(StagedFiles(paths.to_vec()));
+        let mut releases = Vec::new();
+        let writers = paths.clone().map(|path| {
+            let (release, released) = mpsc::channel::<()>();
+            releases.push(release);
+            Some(
+                VideoTrackWriter::spawn(Arc::clone(&cleanup), move |jobs| {
+                    assert!(jobs.recv().is_err());
+                    released.recv_timeout(Duration::from_secs(5)).unwrap();
+                    std::fs::write(&path, b"flushed").unwrap();
+                    Ok(())
+                })
+                .unwrap(),
+            )
+        });
+
+        let finishing = finish_video_writers(Err(TrackExportError::Cancelled), writers);
+        tokio::pin!(finishing);
+        for release in releases {
+            assert!(futures::poll!(&mut finishing).is_pending());
+            release.send(()).unwrap();
+        }
+        assert_eq!(finishing.await, Err(TrackExportError::Cancelled));
+        drop(cleanup);
+        assert!(paths.iter().all(|path| !path.exists()));
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_panicking_encoder_does_not_hang_the_export() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = staging_path(dir.path(), TrackKind::Screen, "panic");
+        let worker_path = path.clone();
+        let cleanup = Arc::new(StagedFiles(vec![path.clone()]));
+        let writer = VideoTrackWriter::spawn(Arc::clone(&cleanup), move |_jobs| {
+            std::fs::write(&worker_path, b"partial").unwrap();
+            panic!("encoder panic");
+        })
+        .unwrap();
+
+        assert_eq!(
+            finish_video_writers(Ok(()), [Some(writer), None]).await,
+            Err(TrackExportError::Failed("The track encoder crashed".into()))
+        );
+        drop(cleanup);
+        assert!(!path.exists());
     }
 
     #[test]
