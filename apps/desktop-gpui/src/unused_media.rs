@@ -167,10 +167,22 @@ fn segment_folder(segment: &MultipleSegment) -> Option<String> {
     folder.map(|name| format!("{SEGMENTS}{name}"))
 }
 
-fn config_mentions(raw_config: &str, folder: &str) -> bool {
+fn config_references(raw_config: &str) -> Vec<&str> {
+    ["segments/", r"segments\\"]
+        .into_iter()
+        .flat_map(|prefix| {
+            raw_config
+                .match_indices(prefix)
+                .map(move |(at, _)| &raw_config[at + prefix.len()..])
+        })
+        .collect()
+}
+
+fn config_mentions(references: &[&str], folder: &str) -> bool {
     let name = &folder[SEGMENTS.len()..];
-    raw_config.contains(&format!("segments/{name}"))
-        || raw_config.contains(&format!("segments\\\\{name}"))
+    references
+        .iter()
+        .any(|reference| reference.starts_with(name))
 }
 
 fn same_first_segment(
@@ -496,6 +508,7 @@ pub(crate) fn plan(snapshot: &Snapshot, probes: &[SegmentProbe]) -> Result<Plan,
     }
 
     let raw_config = String::from_utf8_lossy(&snapshot.config_bytes);
+    let references = std::cell::LazyCell::new(|| config_references(&raw_config));
     let cursor_images: Vec<String> = match &inner.cursors {
         Cursors::Correct(map) => map
             .values()
@@ -529,7 +542,7 @@ pub(crate) fn plan(snapshot: &Snapshot, probes: &[SegmentProbe]) -> Result<Plan,
                 !kept_paths
                     .iter()
                     .any(|path| path.starts_with(&prefix) || path == folder)
-                    && !config_mentions(&raw_config, folder)
+                    && !config_mentions(&references, folder)
             });
             match removable {
                 Some(folder) => {

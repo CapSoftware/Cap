@@ -1438,3 +1438,57 @@ fn trash_labels_are_safe_file_names() {
     assert_eq!(trash_label("My/Recording"), "MyRecording (removed clips)");
     assert_eq!(trash_label("   "), "Cap (removed clips)");
 }
+
+#[test]
+#[ignore = "release benchmark"]
+fn bench_unused_folder_checks() {
+    let mut raw = String::from("{\"captions\":[");
+    for index in 0..20_000 {
+        raw.push_str(&format!(
+            r#"{{"text":"a caption with several words","start":{index},"end":{},"id":"word-{index}"}}, "#,
+            index + 1,
+        ));
+    }
+    raw.push_str(r#"{}],"image":"content/segments/take-0153/still.png"}"#);
+    let folders: Vec<_> = (0..200)
+        .map(|index| format!("{SEGMENTS}take-{index:04}"))
+        .collect();
+    let mut runs = [std::time::Duration::ZERO; 5];
+    for run in &mut runs {
+        let start = std::time::Instant::now();
+        let references = config_references(std::hint::black_box(&raw));
+        let found: Vec<_> = folders
+            .iter()
+            .filter(|folder| config_mentions(&references, folder))
+            .collect();
+        *run = start.elapsed();
+        assert_eq!(found, [&folders[153]]);
+    }
+    runs.sort_unstable();
+    eprintln!("{} bytes, 200 folders, median {:?}", raw.len(), runs[2]);
+}
+
+#[test]
+fn indexed_config_references_keep_every_original_substring_match() {
+    for raw in [
+        "",
+        "segments",
+        "segmentsegments/take",
+        r"content/segments\\take-20\clip.mp4",
+        "segments/📷/segments/nested",
+        "segments/take-a;segments/take-b",
+        r"segments\take",
+    ] {
+        let references = config_references(raw);
+        for name in [
+            "take", "take-a", "take-b", "take-2", "📷", "nested", "other",
+        ] {
+            assert_eq!(
+                config_mentions(&references, &format!("{SEGMENTS}{name}")),
+                raw.contains(&format!("segments/{name}"))
+                    || raw.contains(&format!(r"segments\\{name}")),
+                "{raw} {name}"
+            );
+        }
+    }
+}
