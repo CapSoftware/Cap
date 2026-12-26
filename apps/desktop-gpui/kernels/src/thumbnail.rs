@@ -127,6 +127,21 @@ fn box_downscale<const CHANNELS: usize>(
     height: u32,
     factor: u32,
 ) -> RgbaImage {
+    match factor {
+        2 => reduce_blocks::<CHANNELS>(pixels, width, height, 2),
+        3 => reduce_blocks::<CHANNELS>(pixels, width, height, 3),
+        4 => reduce_blocks::<CHANNELS>(pixels, width, height, 4),
+        _ => reduce_blocks::<CHANNELS>(pixels, width, height, factor),
+    }
+}
+
+#[inline(always)]
+fn reduce_blocks<const CHANNELS: usize>(
+    pixels: &[u8],
+    width: u32,
+    height: u32,
+    factor: u32,
+) -> RgbaImage {
     let (width, height, factor) = (width as usize, height as usize, factor as usize);
     let stride = width * CHANNELS;
     let reduced_width = width.div_ceil(factor);
@@ -870,6 +885,79 @@ mod tests {
                     .all(|(a, b)| a.to_bits() == b.to_bits()),
                 "{width}x{height}"
             );
+        }
+    }
+}
+
+#[cfg(test)]
+mod speed_tests {
+    use super::*;
+    use std::{hint::black_box, time::Instant};
+    #[inline(never)]
+    fn previous<const CHANNELS: usize>(
+        pixels: &[u8],
+        width: u32,
+        height: u32,
+        factor: u32,
+    ) -> RgbaImage {
+        reduce_blocks::<CHANNELS>(pixels, width, height, black_box(factor))
+    }
+    #[test]
+    fn specialized_blocks_match_partial_and_complete_rgb_and_rgba_tiles() {
+        let bytes: Vec<_> = (0..65 * 39 * 4)
+            .map(|i| ((i * 17) ^ (i >> 4)) as u8)
+            .collect();
+        for f in 2..=6 {
+            for w in 1..=65 {
+                for h in [1, 7, 24, 39] {
+                    assert_eq!(
+                        previous::<3>(&bytes, w, h, f),
+                        box_downscale::<3>(&bytes, w, h, f)
+                    );
+                    assert_eq!(
+                        previous::<4>(&bytes, w, h, f),
+                        box_downscale::<4>(&bytes, w, h, f)
+                    );
+                }
+            }
+        }
+    }
+    #[test]
+    #[ignore = "optimized benchmark"]
+    fn bench_picker_prescale() {
+        fn run<const N: usize>(w: u32, h: u32, f: u32) {
+            let bytes: Vec<_> = (0..w as usize * h as usize * N)
+                .map(|i| ((i * 17) ^ (i >> 4)) as u8)
+                .collect();
+            let mut samples = [[std::time::Duration::ZERO; 2]; 11];
+            for (k, pair) in samples.iter_mut().enumerate() {
+                for n in 0..2 {
+                    let idx = (k + n) % 2;
+                    let call = [previous::<N>, box_downscale::<N>][idx];
+                    let t = Instant::now();
+                    let img = call(black_box(&bytes), w, h, black_box(f));
+                    pair[idx] = t.elapsed();
+                    black_box(img);
+                }
+            }
+            let medians = [0, 1].map(|n| {
+                let mut times = samples.map(|pair| pair[n]);
+                times.sort_unstable();
+                times[5]
+            });
+            eprintln!(
+                "{w}x{h} channels {N} factor {f} {:?} {:?}",
+                medians[0], medians[1]
+            );
+        }
+        for (w, h, f) in [
+            (1920, 1080, 2),
+            (2880, 1620, 3),
+            (3840, 2160, 4),
+            (4800, 2700, 5),
+        ] {
+            run::<3>(w, h, f);
+            run::<4>(w, h, f);
         }
     }
 }
