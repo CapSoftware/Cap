@@ -54,7 +54,10 @@ describe("removing videos from a space", () => {
 
 		await expect(
 			removeVideosFromSpace(spaceId, [videoId]),
-		).resolves.toMatchObject({ success: false, error: "No valid videos found" });
+		).resolves.toMatchObject({
+			success: false,
+			error: "No valid videos found",
+		});
 	});
 
 	it("returns the database failure as error", async () => {
