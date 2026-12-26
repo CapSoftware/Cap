@@ -213,6 +213,7 @@ fn large_source_under_the_limit_still_renders() {
 /// FFmpeg allocates decoded frames outside the Rust heap, so these cases run
 /// in a child process and compare its peak RSS with a small control. One
 /// 8192x8192 frame is about 100 MB.
+#[cfg(unix)]
 const FFMPEG_RSS_BUDGET: u64 = 48 << 20;
 const RSS_CASE: &str = "CAP_RENDER_FARM_RSS_CASE";
 
@@ -269,6 +270,7 @@ fn rss_case_child() {
     println!("{RSS_PEAK}{}", own_peak_rss());
 }
 
+#[cfg(unix)]
 const RSS_PEAK: &str = "rss_peak=";
 
 /// This process's own peak RSS, so no earlier child's peak can mask it.

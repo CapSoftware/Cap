@@ -46,8 +46,9 @@ pub use editor::{
 };
 pub use editor_instance::{
     AudioLoader, CursorTimelineMemo, EditorInstance, EditorStartupInputs, EditorState,
-    SegmentAudioTimingRepair, SegmentMedia, create_segments, create_segments_without_audio,
-    initial_clip_configuration, segment_audio_timing_repairs,
+    SegmentAudioTimingRepair, SegmentMedia, create_export_segments, create_segments,
+    create_segments_without_audio, create_video_segments_for_clips, initial_clip_configuration,
+    segment_audio_timing_repairs,
 };
 pub use export_audio::{
     ExportAudioError, ExportAudioPreparation, ExportAudioRenderer, ExportAudioValidation,
