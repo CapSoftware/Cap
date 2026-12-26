@@ -68,14 +68,20 @@ impl Drop for FixtureProcess {
 
 #[test]
 fn window_fixture_process() {
-    if std::env::var_os("CAP_WINDOW_DISCOVERY_FIXTURE").is_none() {
+    let Ok(mode) = std::env::var("CAP_WINDOW_DISCOVERY_FIXTURE") else {
         return;
-    }
+    };
 
     unsafe { SetProcessDpiAwareness(PROCESS_PER_MONITOR_DPI_AWARE) }
         .expect("match CLI per-monitor DPI awareness");
 
     let normal = TestWindow::new(WS_OVERLAPPEDWINDOW | WS_VISIBLE, WINDOW_EX_STYLE(0), None);
+    if mode == "hung" {
+        println!("HUNG_WINDOW {}", normal.id());
+        std::io::stdout().flush().unwrap();
+        std::io::stdin().read_line(&mut String::new()).unwrap();
+        return;
+    }
     let popup = TestWindow::new(WS_POPUP | WS_VISIBLE, WINDOW_EX_STYLE(0), Some(normal.0));
     for (window, resource) in [(&normal, IDI_APPLICATION), (&popup, IDI_WARNING)] {
         let icon = unsafe { LoadIconW(None, resource) }.expect("load fixture icon");
@@ -104,12 +110,19 @@ fn window_fixture_process() {
     );
     std::io::stdout().flush().unwrap();
 
+    if mode == "late" {
+        std::io::stdin().read_line(&mut String::new()).unwrap();
+    }
     let (stop_tx, stop_rx) = mpsc::channel();
     std::thread::spawn(move || {
         let mut line = String::new();
         let _ = std::io::stdin().read_line(&mut line);
         let _ = stop_tx.send(());
     });
+    if mode == "late" {
+        println!("PUMPING");
+        std::io::stdout().flush().unwrap();
+    }
     let started = std::time::Instant::now();
     while started.elapsed() < Duration::from_secs(30) && stop_rx.try_recv().is_err() {
         let mut message = MSG::default();
@@ -224,4 +237,81 @@ fn discovers_foreign_top_level_windows_and_preserves_target_filters() {
         .write_all(b"stop\n")
         .unwrap();
     assert!(fixture.0.wait().unwrap().success());
+}
+
+#[test]
+fn app_icon_returns_promptly_for_an_unresponsive_window() {
+    let mut fixture = FixtureProcess(
+        Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "window_fixture_process", "--nocapture"])
+            .env("CAP_WINDOW_DISCOVERY_FIXTURE", "hung")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .expect("start unresponsive window fixture"),
+    );
+    let output = fixture.0.stdout.take().unwrap();
+    let (ready_tx, ready_rx) = mpsc::channel();
+    let (done_tx, done_rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        for line in BufReader::new(output).lines().map_while(Result::ok) {
+            if let Some((_, id)) = line.split_once("HUNG_WINDOW ") {
+                let window = Window::from_id_direct(&id.trim().parse().unwrap())
+                    .expect("resolve unresponsive window");
+                let mut cache = WindowListCache::default();
+                ready_tx.send(()).unwrap();
+                let (icon, timed_out) = cache.app_icon_with_timeout(&window);
+                assert!(timed_out);
+                assert!(cache.retry_icon(&window).is_none());
+                let _ = done_tx.send(icon);
+                return;
+            }
+        }
+    });
+    ready_rx
+        .recv_timeout(Duration::from_secs(15))
+        .expect("fixture must become ready");
+    let icon = done_rx
+        .recv_timeout(Duration::from_millis(500))
+        .expect("icon lookup must time out even when the window never pumps messages");
+    assert!(icon.is_none());
+}
+
+#[test]
+fn late_small_icon_arrives_after_the_initial_timeout() {
+    let mut fixture = FixtureProcess(
+        Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "window_fixture_process", "--nocapture"])
+            .env("CAP_WINDOW_DISCOVERY_FIXTURE", "late")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+    let output = fixture.0.stdout.take().unwrap();
+    let (ready_tx, ready_rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        for line in BufReader::new(output).lines().map_while(Result::ok) {
+            if let Some((_, ids)) = line.split_once("WINDOW_FIXTURE ") {
+                let _ = ready_tx.send(ids.to_owned());
+            } else if line.contains("PUMPING") {
+                let _ = ready_tx.send(line);
+                break;
+            }
+        }
+    });
+    let ids = ready_rx.recv_timeout(Duration::from_secs(15)).unwrap();
+    let id = ids.split_whitespace().next().unwrap().parse().unwrap();
+    let window = Window::from_id_direct(&id).unwrap();
+    let mut cache = WindowListCache::default();
+    assert_eq!(cache.app_icon_with_timeout(&window), (None, true));
+    writeln!(fixture.0.stdin.as_mut().unwrap(), "resume").unwrap();
+    assert!(
+        ready_rx
+            .recv_timeout(Duration::from_secs(10))
+            .unwrap()
+            .contains("PUMPING")
+    );
+    let icon = cache.retry_icon(&window).expect("small icon");
+    assert_eq!(cache.app_icon_with_timeout(&window), (Some(icon), false));
 }

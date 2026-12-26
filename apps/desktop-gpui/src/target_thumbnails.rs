@@ -806,6 +806,8 @@ async fn capture_windows_inner(
         return;
     };
 
+    #[cfg(target_os = "windows")]
+    let mut delayed_icons = Vec::new();
     for (option, window) in targets {
         if captures_paused() {
             return;
@@ -822,7 +824,11 @@ async fn capture_windows_inner(
         };
         let image = capture.map(crate::library::rgba_to_render_image);
         #[cfg(target_os = "windows")]
-        let app_icon = window_cache.app_icon(&window);
+        let (app_icon, timed_out) = window_cache.app_icon_with_timeout(&window);
+        #[cfg(target_os = "windows")]
+        if timed_out {
+            delayed_icons.push((option.clone(), window));
+        }
         #[cfg(not(target_os = "windows"))]
         let app_icon = window.app_icon();
         let app_icon = app_icon.filter(|bytes| !bytes.is_empty());
@@ -843,6 +849,30 @@ async fn capture_windows_inner(
             .is_err()
         {
             return;
+        }
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let started = std::time::Instant::now();
+        for (option, window) in delayed_icons {
+            if captures_paused()
+                || events.is_disconnected()
+                || started.elapsed() >= Duration::from_millis(300)
+            {
+                break;
+            }
+            if let Some(icon) = window_cache.retry_icon(&window)
+                && events
+                    .send(WindowEvent::Captured {
+                        entry: CapturedWindow::new(&option, std::time::Instant::now()),
+                        id: option.id,
+                        image: None,
+                        app_icon: Some(icon),
+                    })
+                    .is_err()
+            {
+                return;
+            }
         }
     }
     tracing::debug!(captured, total, "window thumbnail sweep finished");
