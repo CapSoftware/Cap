@@ -1220,6 +1220,24 @@ pub struct RenderSegment {
     pub render_display: bool,
 }
 
+impl zoom_spring::ExportZoomTimelines<'_> {
+    fn prepare(
+        &mut self,
+        clip: usize,
+        outgoing: bool,
+        segment: &RenderSegment,
+        options: &RenderOptions,
+        frame: u32,
+        fps: u32,
+    ) -> &ZoomTransformTimeline {
+        let camera_size = options
+            .camera_size
+            .filter(|_| segment.decoders.has_camera());
+        self.for_clip(clip, outgoing, &segment.cursor, camera_size)
+            .prepare_export_frame(frame, fps)
+    }
+}
+
 pub fn timeline_tail_clip(project: &ProjectConfiguration, time: f64) -> Option<usize> {
     let timeline = project.timeline.as_ref()?;
     (time >= timeline.video_duration() && time < timeline.duration()).then(|| {
@@ -1466,46 +1484,12 @@ pub async fn render_video_to_channel(
         })
         .collect();
 
-    let mut zoom_timelines: Vec<ZoomTransformTimeline> = render_segments
-        .iter()
-        .enumerate()
-        .map(|(recording_clip, segment)| {
-            ZoomTransformTimeline::from_project_for_clip(
-                project,
-                &segment.cursor,
-                duration,
-                constants.options.screen_size,
-                constants
-                    .options
-                    .camera_size
-                    .filter(|_| segment.decoders.has_camera()),
-                recording_clip as u32,
-            )
-        })
-        .collect();
-    let mut outgoing_zoom_timelines = project
-        .timeline
-        .as_ref()
-        .is_some_and(|timeline| !timeline.transitions.is_empty())
-        .then(|| {
-            render_segments
-                .iter()
-                .enumerate()
-                .map(|(recording_clip, segment)| {
-                    ZoomTransformTimeline::from_project_for_outgoing_clip(
-                        project,
-                        &segment.cursor,
-                        duration,
-                        constants.options.screen_size,
-                        constants
-                            .options
-                            .camera_size
-                            .filter(|_| segment.decoders.has_camera()),
-                        recording_clip as u32,
-                    )
-                })
-                .collect::<Vec<_>>()
-        });
+    let mut zoom_timelines = zoom_spring::ExportZoomTimelines::new(
+        project,
+        duration,
+        constants.options.screen_size,
+        render_segments.len(),
+    );
 
     let mut next_frame = frame_windows.first();
     let mut frames_rendered = 0u32;
@@ -1587,11 +1571,14 @@ pub async fn render_video_to_channel(
         )?;
         let is_initial_frame = current_frame_number == 0 || last_successful_frame.is_none();
 
-        let zoom_until = (current_frame_number as f32 + 1.0) / fps as f32;
-        zoom_timelines[segment_clip_index].ensure_precomputed_until(zoom_until);
-        if let Some(timelines) = &mut outgoing_zoom_timelines {
-            timelines[segment_clip_index].ensure_precomputed_until(zoom_until);
-        }
+        let zoom_timeline = zoom_timelines.prepare(
+            segment_clip_index,
+            false,
+            render_segment,
+            &constants.options,
+            current_frame_number,
+            fps,
+        );
 
         let incoming_decode = async {
             let Some(segment) = source_range.as_ref() else {
@@ -1657,7 +1644,6 @@ pub async fn render_video_to_channel(
         if let Some(segment_frames) = segment_frames {
             consecutive_failures = 0;
 
-            let zoom_timeline = &zoom_timelines[segment_clip_index];
             let precomputed_cursor = &precomputed_cursor_timelines[segment_clip_index];
 
             let uniforms = ProjectUniforms::new_with_precomputed_cursor(
@@ -1713,9 +1699,7 @@ pub async fn render_video_to_channel(
                         constants,
                         project,
                         render_segments: &render_segments,
-                        outgoing_zoom_timelines: outgoing_zoom_timelines
-                            .as_mut()
-                            .expect("transition zoom timelines are initialized"),
+                        zoom_timelines: &mut zoom_timelines,
                         precomputed_cursor_timelines: &precomputed_cursor_timelines,
                         current_frame_number,
                         fps,
@@ -2075,46 +2059,12 @@ pub async fn render_video_to_channel_nv12(
         .collect();
 
     let zoom_build_start = Instant::now();
-    let mut zoom_timelines: Vec<ZoomTransformTimeline> = render_segments
-        .iter()
-        .enumerate()
-        .map(|(recording_clip, segment)| {
-            ZoomTransformTimeline::from_project_for_clip(
-                project,
-                &segment.cursor,
-                duration,
-                constants.options.screen_size,
-                constants
-                    .options
-                    .camera_size
-                    .filter(|_| segment.decoders.has_camera()),
-                recording_clip as u32,
-            )
-        })
-        .collect();
-    let mut outgoing_zoom_timelines = project
-        .timeline
-        .as_ref()
-        .is_some_and(|timeline| !timeline.transitions.is_empty())
-        .then(|| {
-            render_segments
-                .iter()
-                .enumerate()
-                .map(|(recording_clip, segment)| {
-                    ZoomTransformTimeline::from_project_for_outgoing_clip(
-                        project,
-                        &segment.cursor,
-                        duration,
-                        constants.options.screen_size,
-                        constants
-                            .options
-                            .camera_size
-                            .filter(|_| segment.decoders.has_camera()),
-                        recording_clip as u32,
-                    )
-                })
-                .collect::<Vec<_>>()
-        });
+    let mut zoom_timelines = zoom_spring::ExportZoomTimelines::new(
+        project,
+        duration,
+        constants.options.screen_size,
+        render_segments.len(),
+    );
     let zoom_focus_interpolators_construct_ms = zoom_build_start.elapsed().as_millis() as u64;
 
     let mut next_frame = frame_windows.first();
@@ -2217,11 +2167,14 @@ pub async fn render_video_to_channel_nv12(
         let is_initial_frame = current_frame_number == 0 || last_successful_frame.is_none();
 
         let zoom_pre_start = Instant::now();
-        let zoom_until = (current_frame_number as f32 + 1.0) / fps as f32;
-        zoom_timelines[segment_clip_index].ensure_precomputed_until(zoom_until);
-        if let Some(timelines) = &mut outgoing_zoom_timelines {
-            timelines[segment_clip_index].ensure_precomputed_until(zoom_until);
-        }
+        let zoom_timeline = zoom_timelines.prepare(
+            segment_clip_index,
+            false,
+            render_segment,
+            &constants.options,
+            current_frame_number,
+            fps,
+        );
         let this_zoom_pre_ms = zoom_pre_start.elapsed().as_millis() as u64;
 
         let decode_wall_start = Instant::now();
@@ -2295,7 +2248,6 @@ pub async fn render_video_to_channel_nv12(
         if let Some(segment_frames) = segment_frames {
             consecutive_failures = 0;
 
-            let zoom_timeline = &zoom_timelines[segment_clip_index];
             let precomputed_cursor = &precomputed_cursor_timelines[segment_clip_index];
 
             let uniforms = ProjectUniforms::new_with_precomputed_cursor(
@@ -2359,9 +2311,7 @@ pub async fn render_video_to_channel_nv12(
                         constants,
                         project,
                         render_segments: &render_segments,
-                        outgoing_zoom_timelines: outgoing_zoom_timelines
-                            .as_mut()
-                            .expect("transition zoom timelines are initialized"),
+                        zoom_timelines: &mut zoom_timelines,
                         precomputed_cursor_timelines: &precomputed_cursor_timelines,
                         current_frame_number,
                         fps,
@@ -2818,11 +2768,11 @@ impl InFlightFrame {
     }
 }
 
-struct TransitionExportContext<'a> {
+struct TransitionExportContext<'a, 'project> {
     constants: &'a RenderVideoConstants,
     project: &'a Arc<ProjectConfiguration>,
     render_segments: &'a [RenderSegment],
-    outgoing_zoom_timelines: &'a mut [ZoomTransformTimeline],
+    zoom_timelines: &'a mut zoom_spring::ExportZoomTimelines<'project>,
     precomputed_cursor_timelines: &'a [Arc<PrecomputedCursorTimeline>],
     current_frame_number: u32,
     fps: u32,
@@ -2866,7 +2816,7 @@ async fn decode_transition_outgoing_frames(
 }
 
 async fn render_transition_rgba(
-    context: TransitionExportContext<'_>,
+    context: TransitionExportContext<'_, '_>,
     frame_renderer: &mut FrameRenderer<'_>,
     layers: &mut RendererLayers,
     outgoing: (TimelineSource<'_>, Option<DecodedSegmentFrames>),
@@ -2877,8 +2827,6 @@ async fn render_transition_rgba(
     let (outgoing, outgoing_frames) = outgoing;
     let outgoing_clip_index = outgoing.segment.recording_clip as usize;
     let outgoing_render_segment = &context.render_segments[outgoing_clip_index];
-    context.outgoing_zoom_timelines[outgoing_clip_index]
-        .ensure_precomputed_until((context.current_frame_number as f32 + 1.0) / context.fps as f32);
 
     let Some(outgoing_frames) = outgoing_frames else {
         tracing::warn!(
@@ -2904,7 +2852,14 @@ async fn render_transition_rgba(
         &outgoing_render_segment.cursor,
         &outgoing_frames,
         context.duration,
-        &context.outgoing_zoom_timelines[outgoing_clip_index],
+        context.zoom_timelines.prepare(
+            outgoing_clip_index,
+            true,
+            outgoing_render_segment,
+            &context.constants.options,
+            context.current_frame_number,
+            context.fps,
+        ),
         &context.precomputed_cursor_timelines[outgoing_clip_index],
     )
     .with_quality(RenderQuality::Export);
@@ -2926,7 +2881,7 @@ async fn render_transition_rgba(
 }
 
 async fn render_transition_nv12_export(
-    context: TransitionExportContext<'_>,
+    context: TransitionExportContext<'_, '_>,
     frame_renderer: &mut FrameRenderer<'_>,
     layers: &mut RendererLayers,
     outgoing: (TimelineSource<'_>, Option<DecodedSegmentFrames>),
@@ -2937,8 +2892,6 @@ async fn render_transition_nv12_export(
     let (outgoing, outgoing_frames) = outgoing;
     let outgoing_clip_index = outgoing.segment.recording_clip as usize;
     let outgoing_render_segment = &context.render_segments[outgoing_clip_index];
-    context.outgoing_zoom_timelines[outgoing_clip_index]
-        .ensure_precomputed_until((context.current_frame_number as f32 + 1.0) / context.fps as f32);
 
     let Some(outgoing_frames) = outgoing_frames else {
         tracing::warn!(
@@ -2964,7 +2917,14 @@ async fn render_transition_nv12_export(
         &outgoing_render_segment.cursor,
         &outgoing_frames,
         context.duration,
-        &context.outgoing_zoom_timelines[outgoing_clip_index],
+        context.zoom_timelines.prepare(
+            outgoing_clip_index,
+            true,
+            outgoing_render_segment,
+            &context.constants.options,
+            context.current_frame_number,
+            context.fps,
+        ),
         &context.precomputed_cursor_timelines[outgoing_clip_index],
     )
     .with_quality(RenderQuality::Export);
@@ -4263,6 +4223,13 @@ const DISPLAY_ZOOM_MULTIPLIER: f32 = 1.0;
 const CAMERA_MULTIPLIER: f32 = 1.0;
 const TRANSITION_ZOOM_CAP: f32 = 0.08;
 
+fn zoom_history_times(frame_number: u32, fps: u32, frame_time: f32) -> (f32, f32) {
+    let fps = fps.max(1) as f32;
+    let previous = frame_number.saturating_sub(1) as f32 / fps;
+    let motion_delta = frame_number.min(DISPLAY_MOTION_SAMPLE_FRAMES) as f32 / fps;
+    (previous, (frame_time - motion_delta).max(0.0))
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum MotionBlurMode {
     None,
@@ -5253,11 +5220,8 @@ impl ProjectUniforms {
             source_size,
         );
         let project = styled_project.as_ref();
-        let prev_frame_time = if frame_number == 0 {
-            0.0
-        } else {
-            (frame_number - 1) as f32 / fps_f32
-        };
+        let (prev_frame_time, motion_prev_frame_time) =
+            zoom_history_times(frame_number, fps, frame_time);
         let current_recording_time = segment_frames.recording_time;
         let prev_recording_time = (segment_frames.recording_time - 1.0 / fps_f32).max(0.0);
 
@@ -5332,9 +5296,6 @@ impl ProjectUniforms {
         let zoom = zoom_timeline.sample(frame_time);
         let prev_zoom = zoom_timeline.sample(prev_frame_time);
 
-        let motion_sample_frames = frame_number.min(DISPLAY_MOTION_SAMPLE_FRAMES);
-        let motion_frame_delta = motion_sample_frames as f32 / fps_f32;
-        let motion_prev_frame_time = (frame_time - motion_frame_delta).max(0.0);
         let motion_frame_span = if has_previous {
             ((frame_time - motion_prev_frame_time) * fps_f32).max(1.0)
         } else {
