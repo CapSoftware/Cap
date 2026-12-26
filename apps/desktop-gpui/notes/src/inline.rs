@@ -698,6 +698,7 @@ pub(crate) fn export_inline(text: &str, spans: &[Span]) -> String {
 struct Exporter<'a> {
     text: &'a str,
     spans: &'a [Span],
+    active: Vec<&'a Span>,
     tags: bool,
     lead_end: usize,
     trail_start: usize,
@@ -796,6 +797,7 @@ impl<'a> Exporter<'a> {
         Self {
             text,
             spans,
+            active: Vec::new(),
             tags,
             lead_end,
             trail_start,
@@ -805,12 +807,8 @@ impl<'a> Exporter<'a> {
 
     fn render(mut self) -> String {
         let mut pos = 0;
-        let exclusive: Vec<&Span> = self
-            .spans
-            .iter()
-            .filter(|s| s.mark.is_exclusive())
-            .collect();
-        for span in exclusive {
+        let spans = self.spans;
+        for span in spans.iter().filter(|s| s.mark.is_exclusive()) {
             if span.range.start < pos {
                 continue;
             }
@@ -822,13 +820,24 @@ impl<'a> Exporter<'a> {
         self.out
     }
 
+    // Normalization orders spans by start. A mark can cross several links,
+    // so retain it until the text on the far side has also been written.
+    fn advance_marks(&mut self, range: &Range<usize>) {
+        self.active.retain(|s| s.range.end > range.start);
+        while let Some((span, rest)) = self.spans.split_first()
+            && span.range.start < range.end
+        {
+            if !span.mark.is_exclusive() && span.range.end > range.start {
+                self.active.push(span);
+            }
+            self.spans = rest;
+        }
+    }
+
     fn emit_link(&mut self, span: &Span) {
         let label = &self.text[span.range.clone()];
-        let inner_marks = self.spans.iter().any(|s| {
-            !s.mark.is_exclusive()
-                && s.range.start < span.range.end
-                && s.range.end > span.range.start
-        });
+        self.advance_marks(&span.range);
+        let inner_marks = !self.active.is_empty();
         match &span.mark {
             Mark::Link { url }
                 if !self.tags && !inner_marks && label == url && is_autolinkable(url) =>
@@ -859,11 +868,14 @@ impl<'a> Exporter<'a> {
         if range.is_empty() {
             return;
         }
+        self.advance_marks(&range);
+        if self.active.is_empty() {
+            self.escape(range);
+            return;
+        }
         let inner: Vec<Span> = self
-            .spans
+            .active
             .iter()
-            .filter(|s| !s.mark.is_exclusive())
-            .filter(|s| s.range.start < range.end && s.range.end > range.start)
             .map(|s| Span {
                 range: s.range.start.max(range.start)..s.range.end.min(range.end),
                 mark: s.mark.clone(),
@@ -1051,6 +1063,36 @@ mod tests {
         assert_eq!(spans.len(), 1);
         assert_eq!(spans[0].mark, Mark::Italic);
         assert_eq!(&text[spans[0].range.clone()], "ok");
+    }
+
+    #[test]
+    fn marks_crossing_links_and_mentions_round_trip() {
+        let text = "Read plan and tell Jo today";
+        let spans = exportable_spans(
+            text,
+            &[
+                Span {
+                    range: 0..text.len(),
+                    mark: Mark::Bold,
+                },
+                Span {
+                    range: 5..9,
+                    mark: Mark::Link {
+                        url: "https://example.org/plan".into(),
+                    },
+                },
+                Span {
+                    range: 5..21,
+                    mark: Mark::Italic,
+                },
+                Span {
+                    range: 19..21,
+                    mark: Mark::Mention { id: "jo".into() },
+                },
+            ],
+        );
+        let source = export_inline(text, &spans);
+        assert_eq!(parse_inline(&source), (text.to_string(), spans));
     }
 
     #[test]
