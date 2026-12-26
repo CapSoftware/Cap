@@ -1057,7 +1057,11 @@ fn stream_frame(stream: &gpui::StreamingImage, frame: RenderedFrame) -> bool {
     );
     let stride = frame.padded_bytes_per_row as usize;
     let streamed = match Arc::try_unwrap(frame.data) {
-        Ok(rows) => stream.set_frame(size, stride, rows).map(drop),
+        Ok(rows) => stream.set_frame(size, stride, rows).map(|previous| {
+            if let Some(buffer) = previous {
+                cap_rendering::release_readback_buffer(buffer);
+            }
+        }),
         Err(rows) => stream.copy_frame(size, stride, &rows),
     };
     if let Err(error) = &streamed {
@@ -2771,7 +2775,11 @@ struct OpenTextMenu {
 impl EditorWindow {
     pub fn new(project_path: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> Self {
         crate::theme::bind_window(window, cx);
-        cx.on_release(|this: &mut Self, cx| {
+        #[cfg(not(target_os = "macos"))]
+        let buffers = cap_rendering::retain_readback_buffers();
+        cx.on_release(move |this: &mut Self, cx| {
+            #[cfg(not(target_os = "macos"))]
+            drop(buffers);
             crate::screenshot_card::evict_images(this.camera_pictures_drawn.take(), cx);
         })
         .detach();
