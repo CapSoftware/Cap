@@ -230,6 +230,182 @@ impl Statics {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum CursorTextureKey {
+    Circle,
+    Recorded {
+        cursor_id: String,
+        use_svg: bool,
+        cursor_type: CursorType,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum LayerPixelBounds {
+    Empty,
+    Rect(crate::DirtyRect),
+    FullFrame,
+}
+
+impl LayerPixelBounds {
+    pub(crate) fn union(self, other: Self) -> Self {
+        match (self, other) {
+            (Self::FullFrame, _) | (_, Self::FullFrame) => Self::FullFrame,
+            (Self::Empty, x) | (x, Self::Empty) => x,
+            (Self::Rect(a), Self::Rect(b)) => {
+                let x0 = a.x.min(b.x);
+                let y0 = a.y.min(b.y);
+                let x1 = (a.x + a.width).max(b.x + b.width);
+                let y1 = (a.y + a.height).max(b.y + b.height);
+                Self::Rect(crate::DirtyRect {
+                    x: x0,
+                    y: y0,
+                    width: x1 - x0,
+                    height: y1 - y0,
+                })
+            }
+        }
+    }
+}
+
+pub(crate) struct PreparedCursorDraw {
+    pub(crate) uniforms: CursorUniforms,
+    pub(crate) texture_key: CursorTextureKey,
+    pub(crate) bounds: LayerPixelBounds,
+}
+
+fn cursor_draw_bounds(u: &CursorUniforms) -> LayerPixelBounds {
+    let out_w = u.output_size[0];
+    let out_h = u.output_size[1];
+    if !out_w.is_finite() || !out_h.is_finite() || out_w <= 0.0 || out_h <= 0.0 {
+        return LayerPixelBounds::Empty;
+    }
+    let opacity = u.motion_vector_strength[3];
+    if !opacity.is_finite() {
+        return LayerPixelBounds::FullFrame;
+    }
+    if opacity <= 0.0 {
+        return LayerPixelBounds::Empty;
+    }
+
+    let [sx, sy, cw, ch] = u.position_size;
+    if ![sx, sy, cw, ch].iter().all(|v| v.is_finite()) {
+        return LayerPixelBounds::FullFrame;
+    }
+    if cw <= 0.0 || ch <= 0.0 {
+        return LayerPixelBounds::Empty;
+    }
+
+    const MAX_ROTATION_RADIANS: f32 = 0.34906584;
+    const MAX_CURSOR_BLUR_UV: f32 = 4.0;
+    const PAD: f32 = 4.0;
+
+    let [mvx, mvy, blur_strength, _] = u.motion_vector_strength;
+    let motion_len = (mvx * mvx + mvy * mvy).sqrt();
+    let (blur_u, blur_v) = if motion_len < 0.5 || blur_strength < 0.001 {
+        (0.0f32, 0.0f32)
+    } else {
+        let raw_u = mvx / cw;
+        let raw_v = mvy / ch;
+        let raw_len = (raw_u * raw_u + raw_v * raw_v).sqrt();
+        if raw_len < 0.005 {
+            (0.0, 0.0)
+        } else {
+            let scale = 1.0f32.min(MAX_CURSOR_BLUR_UV / raw_len);
+            (raw_u * scale, raw_v * scale)
+        }
+    };
+
+    let clamped_tilt = u.rotation_params[2].clamp(-MAX_ROTATION_RADIANS, MAX_ROTATION_RADIANS);
+    let rotation_angle = clamped_tilt + u.rotation_params[1];
+    if !rotation_angle.is_finite() {
+        return LayerPixelBounds::FullFrame;
+    }
+    let (sin_a, cos_a) = rotation_angle.sin_cos();
+
+    let (screen_u, screen_v) = if u.screen_blur[0] < 0.5 || u.screen_blur[0] >= 1.5 {
+        (0.0f32, 0.0f32)
+    } else {
+        let ox = u.screen_blur[1];
+        let oy = u.screen_blur[2];
+        let sw = cw.max(1.0);
+        let sh = ch.max(1.0);
+        (
+            cos_a * ox / sw - sin_a * oy / sh,
+            sin_a * ox / sw + cos_a * oy / sh,
+        )
+    };
+
+    let reach_uv = u.screen_reach[0] / cw.min(ch).max(1.0);
+    let uv_min_x = 0.0f32.min(-blur_u) + 0.0f32.min(-screen_u) - reach_uv;
+    let uv_min_y = 0.0f32.min(-blur_v) + 0.0f32.min(-screen_v) - reach_uv;
+    let uv_max_x = 1.0 + 0.0f32.max(-blur_u) + 0.0f32.max(-screen_u) + reach_uv;
+    let uv_max_y = 1.0 + 0.0f32.max(-blur_v) + 0.0f32.max(-screen_v) + reach_uv;
+
+    let corners = [
+        (uv_min_x, uv_min_y),
+        (uv_min_x, uv_max_y),
+        (uv_max_x, uv_min_y),
+        (uv_max_x, uv_max_y),
+    ];
+    let mut min_x = f32::INFINITY;
+    let mut min_y = f32::INFINITY;
+    let mut max_x = f32::NEG_INFINITY;
+    let mut max_y = f32::NEG_INFINITY;
+    for (lu, lv) in corners {
+        let pos_x = lu;
+        let pos_y = -lv;
+        let rot_x = pos_x * cos_a - pos_y * sin_a;
+        let rot_y = pos_x * sin_a + pos_y * cos_a;
+        let px_x = rot_x * cw + sx;
+        let px_y = sy - rot_y * ch;
+        if !px_x.is_finite() || !px_y.is_finite() {
+            return LayerPixelBounds::FullFrame;
+        }
+        min_x = min_x.min(px_x);
+        min_y = min_y.min(px_y);
+        max_x = max_x.max(px_x);
+        max_y = max_y.max(px_y);
+    }
+
+    let mut x0 = min_x.floor() - PAD;
+    let mut y0 = min_y.floor() - PAD;
+    let mut x1 = max_x.ceil() + PAD;
+    let mut y1 = max_y.ceil() + PAD;
+
+    if u.screen_blur[0] < 0.5 && u.screen_bounds.iter().all(|v| v.is_finite()) {
+        x0 = x0.max(u.screen_bounds[0].floor() - PAD);
+        y0 = y0.max(u.screen_bounds[1].floor() - PAD);
+        x1 = x1.min(u.screen_bounds[2].ceil() + PAD);
+        y1 = y1.min(u.screen_bounds[3].ceil() + PAD);
+    }
+
+    x0 = x0.max(0.0);
+    y0 = y0.max(0.0);
+    x1 = x1.min(out_w);
+    y1 = y1.min(out_h);
+    if x1 <= x0 || y1 <= y0 {
+        return LayerPixelBounds::Empty;
+    }
+
+    let out_w_u32 = out_w as u32;
+    let out_h_u32 = out_h as u32;
+    let x = (x0 as u32).min(out_w_u32);
+    let y = (y0 as u32).min(out_h_u32);
+    let right = (x1 as u32).min(out_w_u32);
+    let bottom = (y1 as u32).min(out_h_u32);
+    if right <= x || bottom <= y {
+        return LayerPixelBounds::Empty;
+    }
+
+    LayerPixelBounds::Rect(crate::DirtyRect {
+        x,
+        y,
+        width: right - x,
+        height: bottom - y,
+    })
+}
+
 impl CursorLayer {
     pub fn new(device: &wgpu::Device, software_gl_preview: bool) -> Self {
         let statics = Statics::new(device, software_gl_preview);
@@ -459,25 +635,21 @@ impl CursorLayer {
         self.cursor_assets_preloaded = true;
     }
 
-    pub fn prepare(
+    fn compute_draw_internal(
         &mut self,
         segment_frames: &DecodedSegmentFrames,
         cursor: &CursorEvents,
         uniforms: &ProjectUniforms,
         constants: &RenderVideoConstants,
-    ) {
+    ) -> Option<(CursorUniforms, CursorTextureKey, wgpu::Texture)> {
         let clip_visibility = uniforms.cursor_clip_visibility.clamp(0.0, 1.0);
         if uniforms.project.cursor.hide || clip_visibility <= f32::EPSILON {
-            self.bind_group = None;
-            return;
+            return None;
         }
 
         let time_s = segment_frames.recording_time;
 
-        let Some(interpolated_cursor) = &uniforms.interpolated_cursor else {
-            self.bind_group = None;
-            return;
-        };
+        let interpolated_cursor = uniforms.interpolated_cursor.as_ref()?;
 
         // Out-of-band positions (cursor in a cropped-away region, spring
         // overshoot past a display edge) still render: the shader's
@@ -486,8 +658,7 @@ impl CursorLayer {
         // Only non-finite data hides it outright.
         let cursor_uv = &interpolated_cursor.position.coord;
         if !cursor_uv.x.is_finite() || !cursor_uv.y.is_finite() {
-            self.bind_group = None;
-            return;
+            return None;
         }
 
         let fps = uniforms.frame_rate.max(1) as f32;
@@ -574,11 +745,14 @@ impl CursorLayer {
             self.cursor_assets_preloaded = false;
         }
 
-        let cursor_texture = if cursor_type == CursorType::Circle {
+        let (cursor_texture, texture_key) = if cursor_type == CursorType::Circle {
             if self.circle_cursor.is_none() {
                 self.circle_cursor = Some(Self::create_circle_cursor(constants));
             }
-            self.circle_cursor.as_ref().unwrap()
+            (
+                self.circle_cursor.as_ref().unwrap(),
+                CursorTextureKey::Circle,
+            )
         } else {
             if !self.cursor_assets_preloaded {
                 self.preload_cursor_textures(
@@ -601,10 +775,16 @@ impl CursorLayer {
             }
             let Some(tex) = self.cursors.get(&interpolated_cursor.cursor_id) else {
                 error!("Cursor {:?} not found!", interpolated_cursor.cursor_id);
-                self.bind_group = None;
-                return;
+                return None;
             };
-            tex
+            (
+                tex,
+                CursorTextureKey::Recorded {
+                    cursor_id: interpolated_cursor.cursor_id.clone(),
+                    use_svg: uniforms.project.cursor.use_svg,
+                    cursor_type,
+                },
+            )
         };
 
         let size = {
@@ -662,7 +842,9 @@ impl CursorLayer {
         let (screen_blur, screen_card, screen_reach) =
             screen_blur_over_cursor(&uniforms.display, position_size);
 
-        let cursor_grade = if uniforms.project.color_correction.grade_cursor {
+        let cursor_grade = if uniforms.project.color_correction.grade_cursor
+            && uniforms.screen_color_grade.is_active()
+        {
             uniforms.screen_color_grade
         } else {
             ColorGradeUniformParams::IDENTITY
@@ -708,21 +890,54 @@ impl CursorLayer {
             ],
         };
 
+        Some((cursor_uniforms, texture_key, cursor_texture.texture.clone()))
+    }
+
+    pub(crate) fn inspect_draw(
+        &mut self,
+        segment_frames: &DecodedSegmentFrames,
+        cursor: &CursorEvents,
+        uniforms: &ProjectUniforms,
+        constants: &RenderVideoConstants,
+    ) -> Option<PreparedCursorDraw> {
+        let (cursor_uniforms, texture_key, _) =
+            self.compute_draw_internal(segment_frames, cursor, uniforms, constants)?;
+        let bounds = cursor_draw_bounds(&cursor_uniforms);
+        Some(PreparedCursorDraw {
+            uniforms: cursor_uniforms,
+            texture_key,
+            bounds,
+        })
+    }
+
+    pub fn prepare(
+        &mut self,
+        segment_frames: &DecodedSegmentFrames,
+        cursor: &CursorEvents,
+        uniforms: &ProjectUniforms,
+        constants: &RenderVideoConstants,
+    ) {
+        let Some((cursor_uniforms, _, texture)) =
+            self.compute_draw_internal(segment_frames, cursor, uniforms, constants)
+        else {
+            self.bind_group = None;
+            return;
+        };
+
         constants.queue.write_buffer(
             &self.statics.uniform_buffer,
             0,
             bytemuck::cast_slice(&[cursor_uniforms]),
         );
 
-        let texture = &cursor_texture.texture;
         if self
             .texture_bind_group
             .as_ref()
-            .is_none_or(|(cached, _)| cached != texture)
+            .is_none_or(|(cached, _)| cached != &texture)
         {
             self.texture_bind_group = Some((
                 texture.clone(),
-                self.statics.create_bind_group(&constants.device, texture),
+                self.statics.create_bind_group(&constants.device, &texture),
             ));
         }
         self.bind_group = self

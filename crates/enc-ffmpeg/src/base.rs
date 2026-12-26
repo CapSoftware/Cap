@@ -137,6 +137,22 @@ impl EncoderBase {
         self.packet_stats = Some(stats);
     }
 
+    pub(crate) fn advance_pts(
+        &mut self,
+        timestamp: Duration,
+        encoder: &encoder::encoder::Encoder,
+    ) -> i64 {
+        let time_base = encoder.time_base();
+        let rate = time_base.denominator() as f64 / time_base.numerator() as f64;
+
+        let pts = (timestamp.as_secs_f64() * rate).round() as i64;
+        let first_pts = self.first_pts.get_or_insert(pts);
+
+        let pts = normalize_input_pts(pts - *first_pts, self.last_frame_pts);
+        self.last_frame_pts = Some(pts);
+        pts
+    }
+
     pub fn update_pts(
         &mut self,
         frame: &mut frame::Frame,
@@ -144,14 +160,7 @@ impl EncoderBase {
         encoder: &mut encoder::encoder::Encoder,
     ) {
         if timestamp != Duration::MAX {
-            let time_base = encoder.time_base();
-            let rate = time_base.denominator() as f64 / time_base.numerator() as f64;
-
-            let pts = (timestamp.as_secs_f64() * rate).round() as i64;
-            let first_pts = self.first_pts.get_or_insert(pts);
-
-            let pts = normalize_input_pts(pts - *first_pts, self.last_frame_pts);
-            self.last_frame_pts = Some(pts);
+            let pts = self.advance_pts(timestamp, encoder);
             frame.set_pts(Some(pts));
         } else {
             let Some(pts) = frame.pts() else {
@@ -264,6 +273,101 @@ impl EncoderBase {
         self.leave_packets_in_codec = true;
     }
 
+    pub(crate) fn send_frame_only(
+        &mut self,
+        frame: &frame::Frame,
+        encoder: &mut encoder::encoder::Encoder,
+    ) -> Result<(), ffmpeg::Error> {
+        encoder.send_frame(frame)?;
+        self.frames_sent += 1;
+        Ok(())
+    }
+
+    pub(crate) fn receive_packet_only(
+        &mut self,
+        encoder: &mut encoder::encoder::Encoder,
+    ) -> Result<Option<Packet>, ffmpeg::Error> {
+        if packet_available(encoder.receive_packet(&mut self.packet))? {
+            self.packets_received += 1;
+            return Ok(Some(std::mem::replace(&mut self.packet, Packet::empty())));
+        }
+        Ok(None)
+    }
+
+    pub(crate) fn submit_packet<S: PacketSink + ?Sized>(
+        &mut self,
+        mut packet: Packet,
+        output: &mut S,
+        encoder: &encoder::encoder::Encoder,
+    ) -> Result<(), ffmpeg::Error> {
+        packet.set_stream(self.stream_index);
+        packet.rescale_ts(
+            encoder.time_base(),
+            output.stream_time_base(self.stream_index),
+        );
+
+        match (packet.pts(), packet.dts()) {
+            (Some(pts), None) => packet.set_dts(Some(pts)),
+            (None, Some(dts)) => packet.set_pts(Some(dts)),
+            _ => {}
+        }
+
+        let duration_synthesized = packet.duration() <= 0;
+        if duration_synthesized
+            && let Some(duration) = nominal_packet_duration(
+                output.stream_time_base(self.stream_index),
+                encoder.frame_rate(),
+            )
+        {
+            packet.set_duration(duration);
+        }
+
+        if let (Some(dts), Some(last_dts)) = (packet.dts(), self.last_written_dts)
+            && dts <= last_dts
+        {
+            let fixed_dts = last_dts + 1;
+            packet.set_dts(Some(fixed_dts));
+            if let Some(pts) = packet.pts()
+                && pts < fixed_dts
+            {
+                packet.set_pts(Some(fixed_dts));
+            }
+        }
+
+        if let (Some(pts), Some(dts)) = (packet.pts(), packet.dts())
+            && pts < dts
+        {
+            packet.set_pts(Some(dts));
+        }
+
+        self.last_written_dts = packet.dts();
+        if let Some(stats) = &self.packet_stats {
+            stats.record(&packet);
+        }
+
+        if let Some((mut previous, previous_synthesized)) = self.held_packet.take() {
+            if previous_synthesized
+                && let (Some(prev_dts), Some(cur_dts)) = (previous.dts(), packet.dts())
+                && cur_dts > prev_dts
+            {
+                previous.set_duration(cur_dts - prev_dts);
+            }
+            output.write_packet(previous)?;
+        }
+        self.held_packet = Some((packet, duration_synthesized));
+        Ok(())
+    }
+
+    pub(crate) fn flush_held_packet<S: PacketSink + ?Sized>(
+        &mut self,
+        output: &mut S,
+    ) -> Result<(), ffmpeg::Error> {
+        if let Some((previous, _)) = self.held_packet.take() {
+            output.write_packet(previous)?;
+        }
+        Ok(())
+    }
+
     fn process_packets<S: PacketSink + ?Sized>(
         &mut self,
         output: &mut S,
@@ -275,62 +379,8 @@ impl EncoderBase {
                 continue;
             }
             self.packets_received += 1;
-            self.packet.set_stream(self.stream_index);
-            self.packet.rescale_ts(
-                encoder.time_base(),
-                output.stream_time_base(self.stream_index),
-            );
-
-            match (self.packet.pts(), self.packet.dts()) {
-                (Some(pts), None) => self.packet.set_dts(Some(pts)),
-                (None, Some(dts)) => self.packet.set_pts(Some(dts)),
-                _ => {}
-            }
-
-            let duration_synthesized = self.packet.duration() <= 0;
-            if duration_synthesized
-                && let Some(duration) = nominal_packet_duration(
-                    output.stream_time_base(self.stream_index),
-                    encoder.frame_rate(),
-                )
-            {
-                self.packet.set_duration(duration);
-            }
-
-            if let (Some(dts), Some(last_dts)) = (self.packet.dts(), self.last_written_dts)
-                && dts <= last_dts
-            {
-                let fixed_dts = last_dts + 1;
-                self.packet.set_dts(Some(fixed_dts));
-                if let Some(pts) = self.packet.pts()
-                    && pts < fixed_dts
-                {
-                    self.packet.set_pts(Some(fixed_dts));
-                }
-            }
-
-            if let (Some(pts), Some(dts)) = (self.packet.pts(), self.packet.dts())
-                && pts < dts
-            {
-                self.packet.set_pts(Some(dts));
-            }
-
-            self.last_written_dts = self.packet.dts();
-            if let Some(stats) = &self.packet_stats {
-                stats.record(&self.packet);
-            }
-
             let current = std::mem::replace(&mut self.packet, Packet::empty());
-            if let Some((mut previous, previous_synthesized)) = self.held_packet.take() {
-                if previous_synthesized
-                    && let (Some(prev_dts), Some(cur_dts)) = (previous.dts(), current.dts())
-                    && cur_dts > prev_dts
-                {
-                    previous.set_duration(cur_dts - prev_dts);
-                }
-                output.write_packet(previous)?;
-            }
-            self.held_packet = Some((current, duration_synthesized));
+            self.submit_packet(current, output, encoder)?;
         }
 
         Ok(())
@@ -344,10 +394,7 @@ impl EncoderBase {
         encoder.send_eof()?;
 
         self.process_packets(output, encoder)?;
-
-        if let Some((previous, _)) = self.held_packet.take() {
-            output.write_packet(previous)?;
-        }
+        self.flush_held_packet(output)?;
 
         Ok(())
     }
