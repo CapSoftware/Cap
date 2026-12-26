@@ -8789,7 +8789,7 @@ pub(crate) async fn shared_wgpu_device() -> Option<cap_rendering::SharedWgpuDevi
 static GPU_WORK_REQUESTED: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 fn gpu_work_requested() -> bool {
     GPU_WORK_REQUESTED.load(std::sync::atomic::Ordering::Acquire)
 }
@@ -8827,7 +8827,7 @@ pub(crate) fn schedule_launch_render_warmup(cx: &App) {
     .detach();
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 async fn warm_renderer() -> Option<f64> {
     if gpu_work_requested() {
         return None;
@@ -8858,7 +8858,7 @@ async fn warm_renderer() -> Option<f64> {
     Some(started.elapsed().as_secs_f64() * 1000.0)
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
 async fn warm_renderer() -> Option<f64> {
     None
 }
