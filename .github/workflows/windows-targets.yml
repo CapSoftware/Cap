@@ -11,14 +11,25 @@ on:
       - "Cargo.toml"
       - "Cargo.lock"
       - ".github/workflows/windows-targets.yml"
+  # Pull requests can only restore a cache that main saved.
+  push:
+    branches: [main]
+    paths:
+      - "Cargo.lock"
+      - "Cargo.toml"
+      - "apps/cli/Cargo.toml"
+      - "crates/**/Cargo.toml"
+      - "**/rust-toolchain.toml"
+      - ".github/actions/setup-rust-cache/**"
+      - ".github/workflows/windows-targets.yml"
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: windows-targets-${{ github.head_ref || github.ref_name }}
-  cancel-in-progress: true
+  group: windows-targets-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
   # GitHub ignores paths filters in the merge queue, so the queue run applies
@@ -62,6 +73,8 @@ jobs:
       - uses: ./.github/actions/setup-rust-cache
         with:
           target: x86_64-pc-windows-msvc
+          prefix-key: v1-windows-targets
+          save-cache: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo test --locked -p scap-targets --lib --test windows_targets -- --nocapture
       - name: Compare discovery against the PR base
         if: github.event_name == 'pull_request'
