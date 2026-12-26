@@ -158,6 +158,8 @@ fn measure(samples: &[f32], channels: u16, processing: &str) -> Result<Option<f3
     Ok(level)
 }
 
+const FRESH_SILENCE_SETTLE_FRAMES: usize = 4;
+
 pub(crate) struct VoiceFilter {
     _graph: filter::Graph,
     source_context: filter::Context,
@@ -167,6 +169,9 @@ pub(crate) struct VoiceFilter {
     input_frame: Audio,
     input_frames: Option<usize>,
     output: Audio,
+    seen_nonzero: bool,
+    silent_frames: usize,
+    steady_frames: Option<usize>,
 }
 
 // The cached contexts are owned by the graph and only accessed through &mut self.
@@ -204,6 +209,9 @@ impl VoiceFilter {
             input_frame: Audio::empty(),
             input_frames: None,
             output: Audio::empty(),
+            seen_nonzero: false,
+            silent_frames: 0,
+            steady_frames: None,
         })
     }
 
@@ -267,6 +275,45 @@ impl VoiceFilter {
         samples: &[f32],
         output: &mut std::collections::VecDeque<f32>,
     ) -> Result<(), ffmpeg::Error> {
+        let frames = samples.len() / self.channels;
+        if !self.seen_nonzero {
+            let all_zero = samples.iter().all(|sample| sample.to_bits() == 0);
+            if all_zero {
+                if self.silent_frames >= FRESH_SILENCE_SETTLE_FRAMES
+                    && self.steady_frames == Some(frames)
+                {
+                    output.extend(std::iter::repeat_n(0.0_f32, samples.len()));
+                    return Ok(());
+                }
+                self.push(samples)?;
+                let channels = self.channels;
+                let mut drained_frames = 0_usize;
+                let mut drained_all_zero = true;
+                self.drain(|frame| {
+                    drained_frames += frame.samples();
+                    let bytes = &frame.data(0)[..frame.samples() * channels * 4];
+                    let slice = unsafe { cast_bytes_to_f32_slice(bytes) };
+                    drained_all_zero &= slice.iter().all(|sample| sample.to_bits() == 0);
+                    output.extend(slice);
+                })?;
+                if frames > 0 && drained_frames == frames && drained_all_zero {
+                    if self.steady_frames == Some(frames) {
+                        self.silent_frames =
+                            (self.silent_frames + 1).min(FRESH_SILENCE_SETTLE_FRAMES);
+                    } else {
+                        self.steady_frames = Some(frames);
+                        self.silent_frames = 1;
+                    }
+                } else {
+                    self.steady_frames = None;
+                    self.silent_frames = 0;
+                }
+                return Ok(());
+            }
+            self.seen_nonzero = true;
+            self.silent_frames = 0;
+            self.steady_frames = None;
+        }
         self.push(samples)?;
         let channels = self.channels;
         self.drain(|frame| {
@@ -389,6 +436,123 @@ mod tests {
             assert!(parallel.makeup_db.is_finite());
             assert_ne!(parallel, VoiceProfile::default());
             assert_ne!(serial, VoiceProfile::default());
+        }
+    }
+
+    #[test]
+    fn voice_filter_fresh_silence_fast_path_matches_unskipped_and_never_skips_after_audio() {
+        ffmpeg::init().unwrap();
+        let profile = VoiceProfile {
+            gain_db: 24.0,
+            makeup_db: 6.0,
+        };
+        for channels in [1_u16, 2] {
+            let ch = usize::from(channels);
+            let spec = profile.filter(channels);
+            let mut fast = VoiceFilter::new(channels, &spec).unwrap();
+            let mut slow = VoiceFilter::new(channels, &spec).unwrap();
+            slow.seen_nonzero = true;
+
+            let zeros = vec![0.0_f32; 480 * ch];
+            let tone: Vec<f32> = (0..480 * ch)
+                .map(|index| {
+                    let t = (index / ch) as f32 / 48_000.0;
+                    (std::f32::consts::TAU * 220.0 * t).sin() * 0.5
+                })
+                .collect();
+            let mut out_fast = std::collections::VecDeque::new();
+            let mut out_slow = std::collections::VecDeque::new();
+
+            for _ in 0..200 {
+                fast.process(&zeros, &mut out_fast).unwrap();
+                slow.process(&zeros, &mut out_slow).unwrap();
+            }
+            assert!(!fast.seen_nonzero);
+            assert!(fast.silent_frames >= FRESH_SILENCE_SETTLE_FRAMES);
+            assert!(fast.position < slow.position);
+
+            for _ in 0..20 {
+                fast.process(&tone, &mut out_fast).unwrap();
+                slow.process(&tone, &mut out_slow).unwrap();
+            }
+            assert!(fast.seen_nonzero);
+            assert_eq!(fast.silent_frames, 0);
+
+            let pos_before = fast.position;
+            for _ in 0..20 {
+                fast.process(&zeros, &mut out_fast).unwrap();
+                slow.process(&zeros, &mut out_slow).unwrap();
+            }
+            assert_eq!(fast.position, pos_before + 20 * 480);
+
+            for _ in 0..20 {
+                fast.process(&tone, &mut out_fast).unwrap();
+                slow.process(&tone, &mut out_slow).unwrap();
+            }
+
+            let fast_bits: Vec<u32> = out_fast.iter().map(|v| v.to_bits()).collect();
+            let slow_bits: Vec<u32> = out_slow.iter().map(|v| v.to_bits()).collect();
+            assert_eq!(fast_bits, slow_bits, "mismatch for channels={channels}");
+
+            let mut neg_zero = VoiceFilter::new(channels, &spec).unwrap();
+            let mut neg_out = std::collections::VecDeque::new();
+            let neg = vec![-0.0_f32; 480 * ch];
+            neg_zero.process(&neg, &mut neg_out).unwrap();
+            assert!(neg_zero.seen_nonzero);
+        }
+    }
+
+    #[test]
+    fn voice_enhancer_resume_after_leading_silence_is_bit_exact() {
+        ffmpeg::init().unwrap();
+        let profile = VoiceProfile {
+            gain_db: 18.0,
+            makeup_db: 4.0,
+        };
+        for channels in [1_u16, 2] {
+            let ch = usize::from(channels);
+            let mut data = vec![0.0_f32; 480 * 120 * ch];
+            for (index, sample) in data[480 * 100 * ch..].iter_mut().enumerate() {
+                let t = (index / ch) as f32 / 48_000.0;
+                *sample = (std::f32::consts::TAU * 180.0 * t).sin() * 0.25;
+            }
+            let long_src = Samples {
+                data: data.clone(),
+                channels,
+            };
+            let short_src = Samples {
+                data: data[480 * 80 * ch..].to_vec(),
+                channels,
+            };
+            for with_profile in [false, true] {
+                let mut e_long = if with_profile {
+                    VoiceEnhancer::with_settings(channels, 0.9, profile)
+                } else {
+                    VoiceEnhancer::new(channels)
+                };
+                let mut e_short = if with_profile {
+                    VoiceEnhancer::with_settings(channels, 0.9, profile)
+                } else {
+                    VoiceEnhancer::new(channels)
+                };
+                let out_long = e_long.render(&long_src, 0, 480 * 120);
+                let out_short = e_short.render(&short_src, 0, 480 * 40);
+                let tail_long: Vec<u32> = out_long.samples()[480 * 80 * ch..]
+                    .iter()
+                    .map(|v| v.to_bits())
+                    .collect();
+                let tail_short: Vec<u32> =
+                    out_short.samples().iter().map(|v| v.to_bits()).collect();
+                assert_eq!(
+                    tail_long, tail_short,
+                    "channels={channels} with_profile={with_profile}"
+                );
+                assert!(
+                    out_long.samples()[..480 * 95 * ch]
+                        .iter()
+                        .all(|v| v.to_bits() == 0)
+                );
+            }
         }
     }
 }
