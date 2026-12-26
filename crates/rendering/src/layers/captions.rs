@@ -453,7 +453,6 @@ fn word_highlight_spans(
     spans
 }
 
-#[derive(PartialEq)]
 enum CaptionTextColors {
     Uniform(Color),
     Spans(Vec<(Range<usize>, Color)>),
@@ -466,7 +465,50 @@ struct ShapedCaptionText {
     wrap_width: u32,
     family: Family<'static>,
     weight: Weight,
-    colors: CaptionTextColors,
+}
+
+/// The caption's runs of same-coloured glyphs, left to right, each with the
+/// layout x where it ends: the middle of the gap before the next run, or
+/// `None` for the last. Whitespace belongs to no run, so a run ends inside the
+/// space between two words.
+fn caption_color_runs(
+    buffer: &Buffer,
+    spans: &[(Range<usize>, Color)],
+) -> Vec<(Option<f32>, Color)> {
+    let mut glyphs: Vec<(f32, f32, Color)> = LayoutRunIter::new(buffer)
+        .flat_map(|run| {
+            run.glyphs
+                .iter()
+                .filter(move |glyph| {
+                    !run.text
+                        .get(glyph.start..glyph.end)
+                        .is_some_and(|text| text.chars().all(char::is_whitespace))
+                })
+                .filter_map(|glyph| {
+                    let span = spans.partition_point(|(range, _)| range.end <= glyph.start);
+                    spans
+                        .get(span)
+                        .map(|(_, color)| (glyph.x, glyph.x + glyph.w, *color))
+                })
+        })
+        .collect();
+    glyphs.sort_by(|a, b| a.0.total_cmp(&b.0));
+
+    let mut extents: Vec<(f32, f32, Color)> = Vec::new();
+    for (left, right, color) in glyphs {
+        match extents.last_mut() {
+            Some(extent) if extent.2 == color => extent.1 = extent.1.max(right),
+            _ => extents.push((left, right, color)),
+        }
+    }
+    extents
+        .iter()
+        .enumerate()
+        .map(|(index, &(_, right, color))| {
+            let end = extents.get(index + 1).map(|next| (right + next.0) / 2.0);
+            (end, color)
+        })
+        .collect()
 }
 
 fn caption_text_left(buffer: &Buffer, content_left: f32, render_scale: f32) -> f32 {
@@ -513,24 +555,12 @@ fn shape_caption_text(font_system: &mut FontSystem, shaped: &ShapedCaptionText) 
     let mut buffer = Buffer::new(font_system, Metrics::new(font_size, font_size * 1.2));
     buffer.set_size(font_system, Some(f32::from_bits(shaped.wrap_width)), None);
     buffer.set_wrap(font_system, glyphon::Wrap::None);
-    let attrs = Attrs::new().family(shaped.family).weight(shaped.weight);
-    match &shaped.colors {
-        CaptionTextColors::Uniform(color) => buffer.set_text(
-            font_system,
-            &shaped.text,
-            &attrs.color(*color),
-            Shaping::Advanced,
-        ),
-        CaptionTextColors::Spans(spans) => buffer.set_rich_text(
-            font_system,
-            spans
-                .iter()
-                .map(|(range, color)| (&shaped.text[range.clone()], attrs.clone().color(*color))),
-            &attrs,
-            Shaping::Advanced,
-            None,
-        ),
-    }
+    buffer.set_text(
+        font_system,
+        &shaped.text,
+        &Attrs::new().family(shaped.family).weight(shaped.weight),
+        Shaping::Advanced,
+    );
     buffer
 }
 
@@ -580,6 +610,8 @@ pub struct CaptionsLayer {
     has_caption: bool,
     active_layout: Option<CaptionOverlayLayout>,
     frame_box: Option<CaptionFrameBox>,
+    #[cfg(test)]
+    coloured_reference: bool,
 }
 
 impl CaptionsLayer {
@@ -724,6 +756,8 @@ impl CaptionsLayer {
             has_caption: false,
             active_layout: None,
             frame_box: None,
+            #[cfg(test)]
+            coloured_reference: false,
         }
     }
 
@@ -890,12 +924,6 @@ impl CaptionsLayer {
             parse_color_component(&caption_data.settings.highlight_color, 2),
         ];
 
-        let outline_color_rgb = [
-            parse_color_component(&caption_data.settings.outline_color, 0),
-            parse_color_component(&caption_data.settings.outline_color, 1),
-            parse_color_component(&caption_data.settings.outline_color, 2),
-        ];
-
         let background_color_rgb = [
             parse_color_component(&caption_data.settings.background_color, 0),
             parse_color_component(&caption_data.settings.background_color, 1),
@@ -943,7 +971,6 @@ impl CaptionsLayer {
                 wrap_width: wrap_width.to_bits(),
                 family: font_family,
                 weight,
-                colors,
             },
         );
 
@@ -1045,18 +1072,26 @@ impl CaptionsLayer {
 
         self.viewport.update(queue, Resolution { width, height });
 
-        let mut text_areas = Vec::new();
+        let runs = match &colors {
+            CaptionTextColors::Uniform(color) => vec![(None, *color)],
+            CaptionTextColors::Spans(spans) => caption_color_runs(&self.text.buffer, spans),
+        };
+        #[cfg(test)]
+        let reference = self
+            .coloured_reference
+            .then(|| gpu_tests::coloured_buffer(&mut self.font_system, &self.text, &colors));
+        #[cfg(test)]
+        let (buffer, runs) = match &reference {
+            Some(buffer) => (buffer, vec![(None, runs[0].1)]),
+            None => (&self.text.buffer, runs),
+        };
+        #[cfg(not(test))]
+        let buffer = &self.text.buffer;
 
-        let outline_color = Color::rgba(
-            (outline_color_rgb[0] * 255.0) as u8,
-            (outline_color_rgb[1] * 255.0) as u8,
-            (outline_color_rgb[2] * 255.0) as u8,
-            (fade_opacity * 255.0) as u8,
-        );
-
+        let mut offsets = Vec::with_capacity(13);
         if caption_data.settings.outline {
             let outline_thickness = 1.2 * render_scale;
-            let outline_offsets = [
+            offsets.extend([
                 (-outline_thickness, -outline_thickness),
                 (0.0, -outline_thickness),
                 (outline_thickness, -outline_thickness),
@@ -1069,37 +1104,38 @@ impl CaptionsLayer {
                 (outline_thickness * 0.7, -outline_thickness * 0.7),
                 (-outline_thickness * 0.7, outline_thickness * 0.7),
                 (outline_thickness * 0.7, outline_thickness * 0.7),
-            ];
+            ]);
+        }
+        offsets.push((0.0, 0.0));
 
-            for (offset_x, offset_y) in outline_offsets.iter() {
+        // The outline copies draw in the text's own colours, as they did when
+        // each glyph was shaped with its colour: glyphon draws a glyph's own
+        // colour in preference to `default_color`, so `outline_color` never
+        // reached the screen.
+        let mut text_areas = Vec::with_capacity(offsets.len() * runs.len());
+        for (offset_x, offset_y) in offsets {
+            let left = text_left + offset_x;
+            let mut run_left = bounds.left;
+            for &(end, color) in &runs {
+                let run_right = end.map_or(bounds.right, |end| {
+                    ((left + end * render_scale).round() as i32).clamp(run_left, bounds.right)
+                });
                 text_areas.push(TextArea {
-                    buffer: &self.text.buffer,
-                    left: text_left + offset_x,
+                    buffer,
+                    left,
                     top: text_top + offset_y,
                     scale: render_scale,
-                    bounds,
-                    default_color: outline_color,
+                    bounds: TextBounds {
+                        left: run_left,
+                        right: run_right,
+                        ..bounds
+                    },
+                    default_color: color,
                     custom_glyphs: &[],
                 });
+                run_left = run_right;
             }
         }
-
-        let default_color = Color::rgba(
-            (base_color[0] * 255.0) as u8,
-            (base_color[1] * 255.0) as u8,
-            (base_color[2] * 255.0) as u8,
-            (base_alpha * 255.0) as u8,
-        );
-
-        text_areas.push(TextArea {
-            buffer: &self.text.buffer,
-            left: text_left,
-            top: text_top,
-            scale: render_scale,
-            bounds,
-            default_color,
-            custom_glyphs: &[],
-        });
 
         match self.text_renderer.prepare(
             device,
@@ -1455,8 +1491,8 @@ mod tests {
 
     #[test]
     fn caption_glyphs_fit_the_content_box_in_both_directions() {
-        use super::{CaptionTextColors, ShapedCaptionText, caption_text_left, shape_caption_text};
-        use glyphon::{Color, Family, Weight};
+        use super::{ShapedCaptionText, caption_text_left, shape_caption_text};
+        use glyphon::{Family, Weight};
 
         let mut fonts = super::super::new_font_system();
         for text in [
@@ -1473,44 +1509,38 @@ mod tests {
                 ]
                 .map(|face| (width, face))
             }) {
-                for colors in [
-                    CaptionTextColors::Uniform(Color::rgb(255, 255, 255)),
-                    CaptionTextColors::Spans(vec![(0..text.len(), Color::rgb(255, 200, 0))]),
-                ] {
-                    let buffer = shape_caption_text(
-                        &mut fonts,
-                        &ShapedCaptionText {
-                            text: text.to_string(),
-                            font_size: 48.0_f32.to_bits(),
-                            wrap_width: wrap_width.to_bits(),
-                            family,
-                            weight,
-                            colors,
-                        },
-                    );
-                    let runs = buffer.layout_runs().collect::<Vec<_>>();
-                    assert_eq!(runs.len(), 1);
-                    assert!(!runs[0].glyphs.is_empty());
-                    assert!(runs[0].glyphs.iter().all(|glyph| glyph.glyph_id != 0));
-                    let width = runs[0].line_w;
-                    for scale in [0.35, 0.72, 1.0, 1.08] {
-                        let content_left = 200.0;
-                        let left = caption_text_left(&buffer, content_left, scale);
-                        if text == "Hello world" {
-                            assert_eq!(left, content_left);
-                        }
-                        let mut min_x = f32::INFINITY;
-                        for glyph in runs[0].glyphs {
-                            let x = left + glyph.x * scale;
-                            min_x = min_x.min(x);
-                            assert!(x >= content_left - 0.001, "{text}: {x}");
-                            assert!(
-                                x + glyph.w * scale <= content_left + width * scale + 0.001,
-                                "{text}: {x}"
-                            );
-                        }
-                        assert!((min_x - content_left).abs() < 0.001, "{text}: {min_x}");
+                let buffer = shape_caption_text(
+                    &mut fonts,
+                    &ShapedCaptionText {
+                        text: text.to_string(),
+                        font_size: 48.0_f32.to_bits(),
+                        wrap_width: wrap_width.to_bits(),
+                        family,
+                        weight,
+                    },
+                );
+                let runs = buffer.layout_runs().collect::<Vec<_>>();
+                assert_eq!(runs.len(), 1);
+                assert!(!runs[0].glyphs.is_empty());
+                assert!(runs[0].glyphs.iter().all(|glyph| glyph.glyph_id != 0));
+                let width = runs[0].line_w;
+                for scale in [0.35, 0.72, 1.0, 1.08] {
+                    let content_left = 200.0;
+                    let left = caption_text_left(&buffer, content_left, scale);
+                    if text == "Hello world" {
+                        assert_eq!(left, content_left);
                     }
+                    let mut min_x = f32::INFINITY;
+                    for glyph in runs[0].glyphs {
+                        let x = left + glyph.x * scale;
+                        min_x = min_x.min(x);
+                        assert!(x >= content_left - 0.001, "{text}: {x}");
+                        assert!(
+                            x + glyph.w * scale <= content_left + width * scale + 0.001,
+                            "{text}: {x}"
+                        );
+                    }
+                    assert!((min_x - content_left).abs() < 0.001, "{text}: {min_x}");
                 }
             }
         }
@@ -1802,8 +1832,8 @@ mod shaping_tests {
     use glyphon::{Attrs, Buffer, Color, Family, FontSystem, Metrics, Shaping, Weight};
 
     use super::{
-        BASE_TEXT_OPACITY, CaptionText, CaptionTextColors, ShapedCaptionText, WordHighlight,
-        calculate_caption_fade, calculate_word_highlight, caption_rgba, word_highlight_spans,
+        BASE_TEXT_OPACITY, CaptionText, ShapedCaptionText, WordHighlight, calculate_caption_fade,
+        calculate_word_highlight, caption_color_runs, caption_rgba, word_highlight_spans,
     };
 
     const FPS: f32 = 60.0;
@@ -1841,14 +1871,17 @@ mod shaping_tests {
                 wrap_width: self.wrap_width.to_bits(),
                 family: self.family,
                 weight: self.weight,
-                colors: CaptionTextColors::Spans(word_highlight_spans(
-                    &self.text,
-                    self.words,
-                    self.uppercase,
-                    self.current_time,
-                    &self.highlight,
-                )),
             }
+        }
+
+        fn spans(&self) -> Vec<(std::ops::Range<usize>, Color)> {
+            word_highlight_spans(
+                &self.text,
+                self.words,
+                self.uppercase,
+                self.current_time,
+                &self.highlight,
+            )
         }
 
         fn uncached_buffer(&self, font_system: &mut FontSystem) -> Buffer {
@@ -1960,7 +1993,11 @@ mod shaping_tests {
                     "line {} y {} top {} height {} width {}",
                     run.line_i, run.line_y, run.line_top, run.line_height, run.line_w
                 ))
-                .chain(run.glyphs.iter().map(|glyph| format!("{glyph:?}")))
+                .chain(run.glyphs.iter().map(|glyph| {
+                    let mut glyph = glyph.clone();
+                    glyph.color_opt = None;
+                    format!("{glyph:?}")
+                }))
             })
             .collect()
     }
@@ -2000,7 +2037,8 @@ mod shaping_tests {
                 sentence.to_string()
             };
             let mut cache = CaptionText::new();
-            let (mut reshapes, mut visible_frames) = (0, 0);
+            let (mut reshapes, mut visible_frames, mut width_changes) = (0, 0, 0);
+            let mut last_width = None;
             let mut distinct_layouts = Vec::new();
             for frame in 0..((end + FADE + 0.2) * f64::from(FPS)) as u32 {
                 let current_time = f64::from(frame) / f64::from(FPS);
@@ -2010,6 +2048,7 @@ mod shaping_tests {
                 }
                 visible_frames += 1;
                 let width = [1920.0, 1280.0, 640.0][(frame / 45) as usize % 3];
+                width_changes += usize::from(last_width.replace(width) != Some(width));
                 let font_size = 48.0;
                 let inputs = Frame {
                     text: text.clone(),
@@ -2035,8 +2074,8 @@ mod shaping_tests {
                 }
             }
 
-            assert!(distinct_layouts.len() > 2);
-            assert!(reshapes >= distinct_layouts.len());
+            assert_eq!(distinct_layouts.len(), 1);
+            assert_eq!(reshapes, width_changes);
             assert!(
                 reshapes < visible_frames,
                 "{reshapes} reshapes for {visible_frames} frames"
@@ -2107,6 +2146,27 @@ mod shaping_tests {
                     ..base()
                 },
             ),
+        ];
+
+        for (name, changed) in mutations {
+            let mut cache = CaptionText::new();
+            assert!(cache.update(&mut cached_fonts, base().key()));
+            assert!(
+                !cache.update(&mut cached_fonts, base().key()),
+                "{name}: identical inputs reshaped"
+            );
+            assert!(
+                cache.update(&mut cached_fonts, changed.key()),
+                "{name}: the cached layout was reused"
+            );
+            assert_eq!(
+                glyphs(&cache.buffer),
+                glyphs(&changed.uncached_buffer(&mut uncached_fonts)),
+                "{name}"
+            );
+        }
+
+        let recolorings = [
             (
                 "highlight color",
                 Frame {
@@ -2137,16 +2197,12 @@ mod shaping_tests {
             ),
         ];
 
-        for (name, changed) in mutations {
+        for (name, changed) in recolorings {
             let mut cache = CaptionText::new();
             assert!(cache.update(&mut cached_fonts, base().key()));
             assert!(
-                !cache.update(&mut cached_fonts, base().key()),
-                "{name}: identical inputs reshaped"
-            );
-            assert!(
-                cache.update(&mut cached_fonts, changed.key()),
-                "{name}: the cached layout was reused"
+                !cache.update(&mut cached_fonts, changed.key()),
+                "{name}: a colour change reshaped"
             );
             assert_eq!(
                 glyphs(&cache.buffer),
@@ -2154,18 +2210,62 @@ mod shaping_tests {
                 "{name}"
             );
         }
+    }
 
-        let mut cache = CaptionText::new();
-        let plain = |color: Color| ShapedCaptionText {
-            colors: CaptionTextColors::Uniform(color),
-            ..base().key()
+    #[test]
+    fn color_runs_split_inside_the_spaces_between_words() {
+        let mut fonts = super::super::new_font_system();
+        let sentence = "Ship it today then share";
+        let words = spoken_words(sentence, 0.0);
+        let frame = Frame {
+            text: sentence.to_string(),
+            words: &words,
+            uppercase: false,
+            current_time: words[2].start + 0.1,
+            highlight: highlight([1.0, 0.843, 0.0], 0.25, 1.0),
+            font_size: 48.0,
+            wrap_width: 1728.0,
+            family: Family::SansSerif,
+            weight: Weight::BOLD,
         };
-        let white = caption_rgba([1.0, 1.0, 1.0], 1.0);
-        assert!(cache.update(&mut cached_fonts, plain(white)));
-        assert!(!cache.update(&mut cached_fonts, plain(white)));
-        assert!(cache.update(&mut cached_fonts, base().key()));
-        assert!(cache.update(&mut cached_fonts, plain(white)));
-        assert!(cache.update(&mut cached_fonts, plain(caption_rgba([1.0, 1.0, 1.0], 0.5))));
+        let mut cache = CaptionText::new();
+        cache.update(&mut fonts, frame.key());
+        let spans = frame.spans();
+        let base = spans[0].1;
+        let active = spans
+            .iter()
+            .find(|(range, _)| &sentence[range.clone()] == "today")
+            .unwrap()
+            .1;
+        assert_ne!(base, active);
+
+        let runs = caption_color_runs(&cache.buffer, &spans);
+        let colors: Vec<Color> = runs.iter().map(|run| run.1).collect();
+        assert_eq!(colors, [base, active, base]);
+        let glyphs: Vec<_> = cache
+            .buffer
+            .layout_runs()
+            .flat_map(|run| run.glyphs.to_vec())
+            .collect();
+        let today = sentence.find("today").unwrap();
+        for (run, space_start) in runs.iter().zip([today - 1, today + "today".len()]) {
+            let space = glyphs
+                .iter()
+                .find(|glyph| glyph.start == space_start)
+                .unwrap();
+            let end = run.0.unwrap();
+            assert!(
+                end > space.x && end < space.x + space.w,
+                "{end} outside {space:?}"
+            );
+        }
+        assert_eq!(runs[2].0, None);
+
+        let uniform = caption_rgba([1.0, 1.0, 1.0], 1.0);
+        assert_eq!(
+            caption_color_runs(&cache.buffer, &[(0..sentence.len(), uniform)]),
+            [(None, uniform)]
+        );
     }
 }
 
@@ -2177,13 +2277,45 @@ mod gpu_tests {
         TimelineConfiguration, XY,
     };
 
-    use super::CaptionsLayer;
+    use super::{CaptionText, CaptionTextColors, CaptionsLayer};
     use crate::{
         DecodedSegmentFrames, ProjectUniforms, RenderOptions, RenderVideoConstants,
         ZoomTransformTimeline,
     };
+    use glyphon::{Attrs, Buffer, FontSystem, Metrics, Shaping};
 
     const FPS: u32 = 60;
+
+    pub(super) fn coloured_buffer(
+        font_system: &mut FontSystem,
+        text: &CaptionText,
+        colors: &CaptionTextColors,
+    ) -> Buffer {
+        let shaped = text.shaped.as_ref().unwrap();
+        let font_size = f32::from_bits(shaped.font_size);
+        let mut buffer = Buffer::new(font_system, Metrics::new(font_size, font_size * 1.2));
+        buffer.set_size(font_system, Some(f32::from_bits(shaped.wrap_width)), None);
+        buffer.set_wrap(font_system, glyphon::Wrap::None);
+        let attrs = Attrs::new().family(shaped.family).weight(shaped.weight);
+        match colors {
+            CaptionTextColors::Uniform(color) => buffer.set_text(
+                font_system,
+                &shaped.text,
+                &attrs.clone().color(*color),
+                Shaping::Advanced,
+            ),
+            CaptionTextColors::Spans(spans) => buffer.set_rich_text(
+                font_system,
+                spans.iter().map(|(range, color)| {
+                    (&shaped.text[range.clone()], attrs.clone().color(*color))
+                }),
+                &attrs,
+                Shaping::Advanced,
+                None,
+            ),
+        }
+        buffer
+    }
 
     fn constants(size: XY<u32>) -> RenderVideoConstants {
         let meta: StudioRecordingMeta = serde_json::from_value(serde_json::json!({
@@ -2506,6 +2638,94 @@ mod gpu_tests {
                 drawn_frames += usize::from(pixels.chunks_exact(4).any(|pixel| pixel[3] != 0));
             }
             assert!(drawn_frames > 60);
+        }
+    }
+
+    #[test]
+    #[ignore = "requires a working wgpu adapter"]
+    fn frames_match_shaping_with_each_glyph_coloured() {
+        let size = XY::new(512, 288);
+        let constants = constants(size);
+        let frames = frames(size);
+        let enabled = CaptionSettings {
+            enabled: true,
+            size: 60,
+            active_word_highlight: true,
+            ..Default::default()
+        };
+        let latin = ["Hello there", "Ship it today"];
+        let rtl = ["سلام دنیا", "مرحبا بالعالم", "سلام Cap 123 دنیا"];
+        let fitted = [
+            "Every single word of this rather long caption has to shrink so the whole line fits the frame",
+        ];
+        let variants: [(CaptionSettings, &[&str]); 8] = [
+            (enabled.clone(), &latin),
+            (
+                CaptionSettings {
+                    highlight_color: "#FFD700".to_string(),
+                    outline: true,
+                    uppercase: true,
+                    animation: "pop".to_string(),
+                    ..enabled.clone()
+                },
+                &latin,
+            ),
+            (
+                CaptionSettings {
+                    highlight_color: "#3399FF".to_string(),
+                    word_transition_duration: 0.0,
+                    fade_duration: 0.4,
+                    ..enabled.clone()
+                },
+                &latin,
+            ),
+            (
+                CaptionSettings {
+                    active_word_highlight: false,
+                    outline: true,
+                    ..enabled.clone()
+                },
+                &latin,
+            ),
+            (enabled.clone(), &rtl),
+            (
+                CaptionSettings {
+                    highlight_color: "#FF3366".to_string(),
+                    outline: true,
+                    ..enabled.clone()
+                },
+                &rtl,
+            ),
+            (enabled.clone(), &fitted),
+            (
+                CaptionSettings {
+                    highlight_color: "#33CC66".to_string(),
+                    outline: true,
+                    animation: "pop".to_string(),
+                    ..enabled
+                },
+                &fitted,
+            ),
+        ];
+        for (settings, sentences) in variants {
+            let segments = spoken_segments(sentences);
+            let mut uniforms = uniforms(&constants, settings, &segments, size);
+            let mut layer = CaptionsLayer::new(&constants.device, &constants.queue);
+            let mut reference = CaptionsLayer::new(&constants.device, &constants.queue);
+            reference.coloured_reference = true;
+            let last_frame = (segments.last().unwrap().end + 0.3) * f64::from(FPS);
+            let mut drawn_frames = 0;
+            for frame in 0..last_frame as u32 {
+                uniforms.frame_number = frame;
+                layer.prepare(&uniforms, &frames, size, &constants);
+                reference.prepare(&uniforms, &frames, size, &constants);
+                let pixels = render_pixels(&constants, &layer, size);
+                let expected = render_pixels(&constants, &reference, size);
+                let first_difference = pixels.iter().zip(&expected).position(|(a, b)| a != b);
+                assert_eq!(first_difference, None, "{sentences:?} frame {frame}");
+                drawn_frames += usize::from(pixels.chunks_exact(4).any(|pixel| pixel[3] != 0));
+            }
+            assert!(drawn_frames > 30, "{sentences:?}");
         }
     }
 
