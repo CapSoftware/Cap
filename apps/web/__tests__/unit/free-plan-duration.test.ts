@@ -61,7 +61,7 @@ const video = (overrides: Record<string, unknown> = {}) => ({
 	...overrides,
 });
 
-const stamped = { version: "0.6.4", gpui: true, stopsAtFreeLimit: true };
+const stamped = { version: "0.7.0", gpui: true, stopsAtFreeLimit: true };
 const unstamped = { version: "0.6.3", gpui: true };
 
 describe("desktop limit decision", () => {

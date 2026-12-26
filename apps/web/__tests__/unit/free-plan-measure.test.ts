@@ -128,7 +128,7 @@ describe("free plan measured lock", () => {
 				metadata: stopsAtFreeLimit
 					? {
 							desktopClient: {
-								version: "0.6.4",
+								version: "0.7.0",
 								gpui: true,
 								stopsAtFreeLimit,
 							},
