@@ -11,11 +11,10 @@ use tracing::info;
 
 #[cfg(target_os = "macos")]
 use cidre::{arc::R, cv};
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+use std::sync::atomic::{AtomicBool, Ordering};
 #[cfg(target_os = "macos")]
-use std::sync::{
-    Mutex, OnceLock,
-    atomic::{AtomicBool, Ordering},
-};
+use std::sync::{Mutex, OnceLock};
 
 #[cfg(target_os = "macos")]
 mod avassetreader;
@@ -1157,7 +1156,7 @@ pub struct AsyncVideoDecoderHandle {
     fps: u32,
     #[cfg(target_os = "macos")]
     fallback: Option<Arc<MacOsDecoderFallback>>,
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
     sequential_access: Option<Arc<AtomicBool>>,
 }
 
@@ -1635,7 +1634,7 @@ impl AsyncVideoDecoderHandle {
             fps: 0,
             #[cfg(target_os = "macos")]
             fallback: None,
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
             sequential_access: None,
         }
     }
@@ -1678,7 +1677,7 @@ impl AsyncVideoDecoderHandle {
     /// instead of a playback-sized cache, and returns to the playback cache
     /// if a request ever moves backwards.
     pub fn prefer_sequential_access(&self) {
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
         if let Some(sequential_access) = &self.sequential_access {
             sequential_access.store(true, Ordering::Relaxed);
         }
@@ -1944,7 +1943,7 @@ impl ManagedVideoDecoder {
             fps: self.fps,
             #[cfg(target_os = "macos")]
             fallback: None,
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
             sequential_access: None,
         });
         Ok(status)
@@ -2192,7 +2191,7 @@ async fn spawn_ffmpeg_decoder(
                 fps,
                 #[cfg(target_os = "macos")]
                 fallback: None,
-                #[cfg(target_os = "macos")]
+                #[cfg(any(target_os = "macos", target_os = "windows"))]
                 sequential_access: None,
             })
         }
@@ -2371,7 +2370,6 @@ pub async fn spawn_decoder(
                         fps,
                         #[cfg(target_os = "macos")]
                         fallback: None,
-                        #[cfg(target_os = "macos")]
                         sequential_access: None,
                     })
                 }
@@ -2389,7 +2387,15 @@ pub async fn spawn_decoder(
             let (ready_tx, ready_rx) = oneshot::channel::<Result<DecoderInitResult, String>>();
             let (tx, rx) = mpsc::channel();
 
-            match media_foundation::MFDecoder::spawn(name, path.clone(), fps, rx, ready_tx) {
+            let sequential_access = Arc::new(AtomicBool::new(false));
+            match media_foundation::MFDecoder::spawn(
+                name,
+                path.clone(),
+                fps,
+                rx,
+                ready_tx,
+                sequential_access.clone(),
+            ) {
                 Ok(()) => match tokio::time::timeout(timeout_duration, ready_rx).await {
                     Ok(Ok(Ok(init_result))) => {
                         info!(
@@ -2415,8 +2421,7 @@ pub async fn spawn_decoder(
                             fps,
                             #[cfg(target_os = "macos")]
                             fallback: None,
-                            #[cfg(target_os = "macos")]
-                            sequential_access: None,
+                            sequential_access: Some(sequential_access),
                         })
                     }
                     Ok(Ok(Err(e))) => Err(format!(
@@ -2474,7 +2479,6 @@ pub async fn spawn_decoder(
                             fps,
                             #[cfg(target_os = "macos")]
                             fallback: None,
-                            #[cfg(target_os = "macos")]
                             sequential_access: None,
                         })
                     }
@@ -2522,8 +2526,6 @@ pub async fn spawn_decoder(
                     fps,
                     #[cfg(target_os = "macos")]
                     fallback: None,
-                    #[cfg(target_os = "macos")]
-                    sequential_access: None,
                 })
             }
             Ok(Ok(Err(e))) => Err(format!("'{name}' decoder initialization failed: {e}")),
@@ -3500,7 +3502,7 @@ mod managed_worker_tests {
                 fps,
                 #[cfg(target_os = "macos")]
                 fallback: None,
-                #[cfg(target_os = "macos")]
+                #[cfg(any(target_os = "macos", target_os = "windows"))]
                 sequential_access: None,
             },
             join,
