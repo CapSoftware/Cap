@@ -1152,6 +1152,11 @@ impl TextInputState {
         let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) else {
             return;
         };
+        let text = if self.multi_line && text.contains('\r') {
+            text.replace("\r\n", "\n").replace('\r', "\n")
+        } else {
+            text
+        };
         self.replace(None, &text, UndoGroup::Discrete, cx);
     }
 
@@ -1691,6 +1696,7 @@ pub struct TextInput {
     gap: Pixels,
     text_size: Pixels,
     line_height: Option<Pixels>,
+    baseline: Option<Pixels>,
     weight: FontWeight,
     align: TextAlign,
     bg: Option<Hsla>,
@@ -1720,6 +1726,7 @@ impl TextInput {
             gap: px(2.),
             text_size: px(12.),
             line_height: None,
+            baseline: None,
             weight: FontWeight::NORMAL,
             align: TextAlign::Left,
             bg: None,
@@ -1844,6 +1851,11 @@ impl TextInput {
         self
     }
 
+    pub fn baseline(mut self, offset: Pixels) -> Self {
+        self.baseline = Some(offset);
+        self
+    }
+
     pub fn font_weight(mut self, weight: FontWeight) -> Self {
         self.weight = weight;
         self
@@ -1965,6 +1977,7 @@ impl RenderOnce for TextInput {
             fit_content: self.fit_content,
             text_size: self.text_size,
             line_height,
+            baseline: self.baseline,
             weight: self.weight,
             align: self.align,
             color: self.text,
@@ -2078,6 +2091,7 @@ struct TextBody {
     fit_content: bool,
     text_size: Pixels,
     line_height: Pixels,
+    baseline: Option<Pixels>,
     weight: FontWeight,
     align: TextAlign,
     color: Hsla,
@@ -2337,15 +2351,13 @@ impl TextBody {
                             clip,
                         )
                     {
-                        line.paint(
-                            origin,
-                            self.line_height,
-                            self.align,
-                            Some(bounds),
-                            window,
-                            cx,
-                        )
-                        .ok();
+                        let mut at = origin;
+                        if let Some(baseline) = self.baseline {
+                            at.y +=
+                                baseline - (self.line_height + line.ascent() - line.descent()) / 2.;
+                        }
+                        line.paint(at, self.line_height, self.align, Some(bounds), window, cx)
+                            .ok();
                     }
                     origin.y += height;
                 }
@@ -2435,7 +2447,6 @@ impl Element for TextBody {
         let body = self.clone();
         let key = self.layout_key(window, cx);
         let fit_content = self.fit_content;
-        let line_height = self.line_height;
         let layout_id = window.request_measured_layout(
             style,
             move |known_dimensions, available_space, window, cx| {
@@ -2443,7 +2454,7 @@ impl Element for TextBody {
                     let size = body.ensure_layout(key.clone(), None, window, cx);
                     // One pixel of slack so the caret at the very end is inside
                     // the element rather than on its edge.
-                    return gpui::size(size.width + px(1.), line_height);
+                    return gpui::size(size.width + px(1.), size.height);
                 }
                 let wrap_width = known_dimensions.width.or(match available_space.width {
                     gpui::AvailableSpace::Definite(width) => Some(width),
@@ -3244,6 +3255,7 @@ mod tests {
             fit_content: false,
             text_size: px(30.),
             line_height: px(45.),
+            baseline: None,
             weight: FontWeight::MEDIUM,
             align: TextAlign::Left,
             color: gpui::black(),

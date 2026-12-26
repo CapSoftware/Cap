@@ -2016,6 +2016,38 @@ pub fn text_style_of(annotation: &Annotation) -> Option<TextStyle> {
     annotation.style.as_ref().and_then(|style| style.text_style)
 }
 
+pub fn annotation_text_look(annotation: &Annotation, color: Rgba, unit: f64) -> TextLook {
+    let style = text_style_of(annotation).unwrap_or(TextStyle::Standard);
+    let mut look = text_look(style, color, annotation.height, unit);
+    if annotation.style.is_none() {
+        look.bold = false;
+    }
+    look
+}
+
+pub fn line_height(size: f64) -> f64 {
+    size * 1.2
+}
+
+pub fn text_lines(text: &str, size: f64) -> impl Iterator<Item = (f64, &str)> {
+    text.split('\n')
+        .enumerate()
+        .map(move |(row, line)| (row as f64 * line_height(size), line))
+}
+
+pub fn text_block_box(annotation: &Annotation, width: f64, pad: (f64, f64)) -> Rect {
+    let mut rect = text_box(
+        annotation.x,
+        annotation.y + annotation.height,
+        width.max(annotation.height * 0.5),
+        annotation.height,
+        pad,
+    );
+    let text = annotation.text.as_deref().unwrap_or_default();
+    rect.height += text.matches('\n').count() as f64 * line_height(annotation.height);
+    rect
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct TextLook {
     pub family: &'static str,
