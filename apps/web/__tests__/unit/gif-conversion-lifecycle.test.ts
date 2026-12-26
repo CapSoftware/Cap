@@ -104,6 +104,7 @@ let videoDuration: number;
 let currentTime: number;
 let readyState: number;
 let noOpSeekAtZero: boolean;
+let emptyDraws: number;
 let eventLog: string[];
 let revokedUrls: string[];
 let originalCreateUrl: typeof URL.createObjectURL;
@@ -125,6 +126,7 @@ beforeEach(() => {
 	currentTime = 0;
 	readyState = 0;
 	noOpSeekAtZero = false;
+	emptyDraws = 0;
 	eventLog = [];
 	revokedUrls = [];
 	addedResizeShim = false;
@@ -216,11 +218,14 @@ beforeEach(() => {
 	vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue();
 	vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => {});
 	vi.spyOn(HTMLMediaElement.prototype, "load").mockImplementation(() => {});
+	let alpha = 255;
 	vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({
 		canvas: { width: 320, height: 180 },
 		fillRect: vi.fn(),
-		getImageData: () => ({ data: new Uint8ClampedArray(4) }),
-		drawImage: vi.fn(() => {
+		getImageData: () => ({ data: new Uint8ClampedArray([0, 0, 0, alpha]) }),
+		drawImage: vi.fn((source: CanvasImageSource) => {
+			if (!(source instanceof HTMLVideoElement)) return;
+			alpha = emptyDraws-- > 0 ? 0 : 255;
 			eventLog.push(`draw:${currentTime}`);
 		}),
 	} as unknown as CanvasRenderingContext2D);
@@ -300,6 +305,61 @@ describe("MediaFormatConverter", () => {
 		const beforeDraw = eventLog.slice(0, firstDraw);
 		expect(beforeDraw).toContain("loadeddata");
 		expect(beforeDraw).toContain("seeked:0");
+	});
+
+	it.each([0, 1, 2, 3])(
+		"retries only frame zero when the first %i draws are empty",
+		async (empty) => {
+			emptyDraws = empty;
+			videoDuration = 0.2;
+			const finished = Promise.withResolvers<void>();
+			mocks.renderCompleted = () => finished.resolve();
+			await mountAndSelectFile(
+				"mp4-to-gif",
+				new File(["mp4"], "start.mp4", { type: "video/mp4" }),
+			);
+
+			await act(async () => {
+				findButton("Convert to GIF")?.click();
+				await finished.promise;
+			});
+
+			const attempts = 1 + Math.min(2, empty);
+			expect(eventLog.filter((event) => event.startsWith("draw:"))).toEqual([
+				...Array(attempts).fill("draw:0"),
+				`draw:${videoDuration / 3}`,
+				`draw:${2 * (videoDuration / 3)}`,
+			]);
+			expect(mocks.framesAdded).toHaveLength(3);
+			expect(findButton("Download GIF")).toBeDefined();
+		},
+	);
+
+	it("recovers an empty first draw without AbortSignal.any or timeout", async () => {
+		emptyDraws = 1;
+		videoDuration = 0.2;
+		await mountAndSelectFile(
+			"mp4-to-gif",
+			new File(["mp4"], "empty.mp4", { type: "video/mp4" }),
+		);
+		const released = Promise.withResolvers<void>();
+		vi.mocked(HTMLMediaElement.prototype.load).mockImplementationOnce(() =>
+			released.resolve(),
+		);
+		const methods = Object.getOwnPropertyDescriptors(AbortSignal);
+		try {
+			Reflect.deleteProperty(AbortSignal, "any");
+			Reflect.deleteProperty(AbortSignal, "timeout");
+			await act(async () => {
+				findButton("Convert to GIF")?.click();
+				await released.promise;
+			});
+		} finally {
+			Object.defineProperties(AbortSignal, methods);
+		}
+
+		expect(eventLog.filter((event) => event === "draw:0")).toHaveLength(2);
+		expect(findButton("Download GIF")).toBeDefined();
 	});
 
 	it("releases the file on unmount even when play is pending", async () => {
