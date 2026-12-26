@@ -1,8 +1,8 @@
 use crate::output_pipeline::core::{HealthSender, PipelineHealthEvent, emit_health};
 use anyhow::{Context, Result, anyhow};
 use cap_muxer_protocol::{
-    Frame, InitAudio, InitVideo, PACKET_FLAG_KEYFRAME, Packet, STREAM_INDEX_AUDIO,
-    STREAM_INDEX_VIDEO, StartParams, write_frame, write_packet as write_packet_frame,
+    Frame, InitAudio, InitVideo, PACKET_FLAG_KEYFRAME, Packet, ProtocolError, STREAM_INDEX_AUDIO,
+    STREAM_INDEX_VIDEO, StartParams, read_frame, write_frame, write_packet as write_packet_frame,
 };
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
@@ -10,10 +10,11 @@ use std::{
     collections::VecDeque,
     io::{BufWriter, Write},
     path::{Path, PathBuf},
-    process::{Child, ChildStderr, ChildStdin, Command, ExitStatus, Stdio},
+    process::{Child, ChildStderr, ChildStdin, ChildStdout, Command, ExitStatus, Stdio},
     sync::{
         Arc, OnceLock,
         atomic::{AtomicBool, AtomicU64, Ordering},
+        mpsc::{self, RecvTimeoutError},
     },
     thread::JoinHandle,
     time::{Duration, Instant},
@@ -22,6 +23,8 @@ use tracing::{debug, error, info, warn};
 
 pub const ENV_BIN_PATH: &str = "CAP_MUXER_BIN";
 const STDERR_RING_LIMIT: usize = 128;
+const INIT_READY_TIMEOUT: Duration = Duration::from_secs(10);
+const INIT_EXIT_GRACE: Duration = Duration::from_secs(1);
 const RESPAWN_COOLDOWN: Duration = Duration::from_millis(500);
 const RESPAWN_STABILITY_WINDOW: Duration = Duration::from_secs(5);
 pub const EXIT_DISK_FULL: u8 = 60;
@@ -186,10 +189,19 @@ impl MuxerSubprocess {
         config: MuxerSubprocessConfig,
         health_tx: Option<HealthSender>,
     ) -> Result<Self, MuxerSubprocessError> {
+        Self::spawn_with_ready_timeout(bin_path, config, health_tx, INIT_READY_TIMEOUT)
+    }
+
+    fn spawn_with_ready_timeout(
+        bin_path: PathBuf,
+        config: MuxerSubprocessConfig,
+        health_tx: Option<HealthSender>,
+        ready_timeout: Duration,
+    ) -> Result<Self, MuxerSubprocessError> {
         let mut command = Command::new(&bin_path);
         command
             .stdin(Stdio::piped())
-            .stdout(Stdio::null())
+            .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .env(
                 "CAP_MUXER_LOG",
@@ -201,14 +213,27 @@ impl MuxerSubprocess {
             MuxerSubprocessError::Spawn(anyhow!("failed to spawn {}: {e}", bin_path.display()))
         })?;
 
-        let stdin = child
-            .stdin
-            .take()
-            .ok_or_else(|| MuxerSubprocessError::Spawn(anyhow!("subprocess stdin missing")))?;
-        let stderr = child
-            .stderr
-            .take()
-            .ok_or_else(|| MuxerSubprocessError::Spawn(anyhow!("subprocess stderr missing")))?;
+        let Some(stdin) = child.stdin.take() else {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(MuxerSubprocessError::Spawn(anyhow!(
+                "subprocess stdin missing"
+            )));
+        };
+        let Some(stdout) = child.stdout.take() else {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(MuxerSubprocessError::Spawn(anyhow!(
+                "subprocess stdout missing"
+            )));
+        };
+        let Some(stderr) = child.stderr.take() else {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(MuxerSubprocessError::Spawn(anyhow!(
+                "subprocess stderr missing"
+            )));
+        };
 
         let stderr_lines = Arc::new(parking_lot::Mutex::new(VecDeque::<String>::new()));
         let stderr_thread = match spawn_stderr_reader(stderr, stderr_lines.clone()) {
@@ -233,7 +258,7 @@ impl MuxerSubprocess {
             crash_reported: Arc::new(AtomicBool::new(false)),
         };
 
-        subprocess.send_init_frames()?;
+        subprocess.send_init_frames(stdout, ready_timeout)?;
 
         info!(
             bin_path = %subprocess.bin_path.display(),
@@ -244,11 +269,8 @@ impl MuxerSubprocess {
         Ok(subprocess)
     }
 
-    fn send_init_frames(&mut self) -> Result<(), MuxerSubprocessError> {
-        let stdin = self
-            .stdin
-            .as_mut()
-            .ok_or_else(|| MuxerSubprocessError::Write(anyhow!("stdin closed")))?;
+    fn write_init_frames(&mut self) -> Result<(), anyhow::Error> {
+        let stdin = self.stdin.as_mut().ok_or_else(|| anyhow!("stdin closed"))?;
 
         if let Some(video) = &self.config.video_init {
             let frame = Frame::InitVideo(InitVideo {
@@ -262,8 +284,7 @@ impl MuxerSubprocess {
                 extradata: video.extradata.clone(),
                 segment_duration_ms: video.segment_duration_ms,
             });
-            write_frame(stdin, &frame)
-                .map_err(|e| MuxerSubprocessError::Write(anyhow!("init_video: {e}")))?;
+            write_frame(stdin, &frame).map_err(|e| anyhow!("init_video: {e}"))?;
         }
 
         if let Some(audio) = &self.config.audio_init {
@@ -276,8 +297,7 @@ impl MuxerSubprocess {
                 time_base_den: audio.time_base.1,
                 extradata: audio.extradata.clone(),
             });
-            write_frame(stdin, &frame)
-                .map_err(|e| MuxerSubprocessError::Write(anyhow!("init_audio: {e}")))?;
+            write_frame(stdin, &frame).map_err(|e| anyhow!("init_audio: {e}"))?;
         }
 
         let start = Frame::Start(StartParams {
@@ -285,22 +305,129 @@ impl MuxerSubprocess {
             init_segment_name: self.config.init_segment_name.clone(),
             media_segment_pattern: self.config.media_segment_pattern.clone(),
         });
-        write_frame(stdin, &start)
-            .map_err(|e| MuxerSubprocessError::Write(anyhow!("start: {e}")))?;
+        write_frame(stdin, &start).map_err(|e| anyhow!("start: {e}"))?;
 
         stdin
             .flush()
-            .map_err(|e| MuxerSubprocessError::Write(anyhow!("flush after start: {e}")))?;
-
-        std::thread::sleep(Duration::from_millis(100));
-        if let Some(child) = self.child.as_mut()
-            && let Ok(Some(status)) = child.try_wait()
-        {
-            let reason = self.drain_stderr_reason(status);
-            return Err(MuxerSubprocessError::ExitDuringInit(reason));
-        }
+            .map_err(|e| anyhow!("flush after start: {e}"))?;
 
         Ok(())
+    }
+
+    fn send_init_frames(
+        &mut self,
+        stdout: ChildStdout,
+        ready_timeout: Duration,
+    ) -> Result<(), MuxerSubprocessError> {
+        if let Err(write_err) = self.write_init_frames() {
+            drop(stdout);
+            let (status, stderr) = self.reap_failed_init_child(INIT_EXIT_GRACE);
+            if status.is_some() {
+                return Err(init_exit_error(
+                    status,
+                    &stderr,
+                    Some(&format!("write failed: {write_err}")),
+                ));
+            }
+            return Err(MuxerSubprocessError::Write(write_err));
+        }
+
+        let (ready_tx, ready_rx) = mpsc::sync_channel::<Result<Frame, ProtocolError>>(1);
+        // A dedicated reader thread avoids platform-specific non-blocking pipe
+        // APIs across macOS/Linux/Windows and drops stdout right after reading
+        // the single Ready frame.
+        let ready_thread = std::thread::Builder::new()
+            .name("cap-muxer-ready".into())
+            .spawn(move || {
+                let mut stdout = stdout;
+                let result = read_frame(&mut stdout);
+                drop(stdout);
+                let _ = ready_tx.send(result);
+            })
+            .map_err(|e| {
+                let _ = self.reap_failed_init_child(Duration::ZERO);
+                MuxerSubprocessError::Spawn(anyhow!("failed to spawn cap-muxer-ready thread: {e}"))
+            })?;
+
+        match ready_rx.recv_timeout(ready_timeout) {
+            Ok(Ok(Frame::Ready)) => {
+                let _ = ready_thread.join();
+                Ok(())
+            }
+            Ok(Err(ProtocolError::Io(ref err)))
+                if err.kind() == std::io::ErrorKind::UnexpectedEof =>
+            {
+                let _ = ready_thread.join();
+                let (status, stderr) = self.reap_failed_init_child(INIT_EXIT_GRACE);
+                Err(init_exit_error(status, &stderr, None))
+            }
+            Ok(Ok(frame)) => {
+                let _ = ready_thread.join();
+                let (status, stderr) = self.reap_failed_init_child(Duration::ZERO);
+                Err(init_exit_error(
+                    status,
+                    &stderr,
+                    Some(&format!(
+                        "unexpected frame kind {:#x} during ready handshake",
+                        frame.kind()
+                    )),
+                ))
+            }
+            Ok(Err(err)) => {
+                let _ = ready_thread.join();
+                let (status, stderr) = self.reap_failed_init_child(Duration::ZERO);
+                Err(init_exit_error(
+                    status,
+                    &stderr,
+                    Some(&format!("invalid ready handshake: {err}")),
+                ))
+            }
+            Err(RecvTimeoutError::Timeout) | Err(RecvTimeoutError::Disconnected) => {
+                let (status, stderr) = self.reap_failed_init_child(Duration::ZERO);
+                drop(ready_thread);
+                Err(init_exit_error(
+                    status,
+                    &stderr,
+                    Some(&format!(
+                        "timed out after {}ms waiting for ready handshake",
+                        ready_timeout.as_millis()
+                    )),
+                ))
+            }
+        }
+    }
+
+    fn reap_failed_init_child(
+        &mut self,
+        wait_grace: Duration,
+    ) -> (Option<ExitStatus>, Vec<String>) {
+        drop(self.stdin.take());
+        let mut killed = false;
+        let status = self.child.take().and_then(|mut child| {
+            let deadline = Instant::now() + wait_grace;
+            loop {
+                match child.try_wait() {
+                    Ok(Some(status)) => return Some(status),
+                    Ok(None) if Instant::now() < deadline => {
+                        std::thread::sleep(Duration::from_millis(2));
+                    }
+                    Ok(None) | Err(_) => {
+                        killed = true;
+                        let _ = child.kill();
+                        return child.wait().ok();
+                    }
+                }
+            }
+        });
+        let stderr_tail = if killed {
+            drop(self.stderr_thread.take());
+            self.snapshot_stderr()
+        } else if let Some(handle) = self.stderr_thread.take() {
+            handle.join().unwrap_or_default()
+        } else {
+            self.snapshot_stderr()
+        };
+        (status, stderr_tail)
     }
 
     pub fn write_video_packet(
@@ -423,18 +550,6 @@ impl MuxerSubprocess {
             },
             None => "already_reaped".to_string(),
         }
-    }
-
-    fn drain_stderr_reason(&mut self, status: ExitStatus) -> String {
-        let tail = self.snapshot_stderr();
-        let code = status
-            .code()
-            .map(|c| c.to_string())
-            .unwrap_or_else(|| "signal".to_string());
-        format!(
-            "exit_code={code} stderr={:?}",
-            tail.iter().rev().take(3).rev().cloned().collect::<Vec<_>>()
-        )
     }
 
     fn snapshot_stderr(&self) -> Vec<String> {
@@ -583,6 +698,31 @@ impl Drop for MuxerSubprocess {
                 }
             }
         }
+    }
+}
+
+fn init_exit_error(
+    status: Option<ExitStatus>,
+    stderr: &[String],
+    detail: Option<&str>,
+) -> MuxerSubprocessError {
+    let exit_code = status.as_ref().and_then(ExitStatus::code);
+    let code = exit_code.map(|c| c.to_string()).unwrap_or_else(|| {
+        if status.is_some() {
+            "signal".to_string()
+        } else {
+            "unknown".to_string()
+        }
+    });
+    let tail: Vec<&String> = stderr.iter().rev().take(3).rev().collect();
+    let reason = match detail {
+        Some(detail) => format!("{detail}; exit_code={code} stderr={tail:?}"),
+        None => format!("exit_code={code} stderr={tail:?}"),
+    };
+    if exit_code == Some(EXIT_DISK_FULL as i32) {
+        MuxerSubprocessError::DiskFull(reason)
+    } else {
+        MuxerSubprocessError::ExitDuringInit(reason)
     }
 }
 
@@ -836,16 +976,24 @@ mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
 
+    fn ready_frame_shell_command() -> String {
+        let mut bytes = Vec::with_capacity(16);
+        write_frame(&mut bytes, &Frame::Ready).unwrap();
+        let escaped: String = bytes.iter().map(|b| format!("\\{b:03o}")).collect();
+        format!("printf '{escaped}'")
+    }
+
     fn exited_subprocess(
         exit_code: u8,
         max_failures: u32,
     ) -> (tempfile::TempDir, RespawningMuxerSubprocess) {
         let directory = tempfile::tempdir().unwrap();
         let binary = directory.path().join("muxer");
+        let ready = ready_frame_shell_command();
         std::fs::write(
             &binary,
             format!(
-                "#!/bin/sh\nwhile [ ! -f \"$0.exit\" ]; do sleep 0.01; done\nexit {exit_code}\n"
+                "#!/bin/sh\n{ready}\nwhile [ ! -f \"$0.exit\" ]; do sleep 0.01; done\nexit {exit_code}\n"
             ),
         )
         .unwrap();
@@ -876,7 +1024,8 @@ mod tests {
     fn script_subprocess(script: &str) -> (tempfile::TempDir, MuxerSubprocess, PathBuf) {
         let directory = tempfile::tempdir().unwrap();
         let binary = directory.path().join("muxer");
-        std::fs::write(&binary, format!("#!/bin/sh\n{script}\n")).unwrap();
+        let ready = ready_frame_shell_command();
+        std::fs::write(&binary, format!("#!/bin/sh\n{ready}\n{script}\n")).unwrap();
         std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700)).unwrap();
         let config = MuxerSubprocessConfig {
             output_directory: directory.path().join("video"),
@@ -963,5 +1112,91 @@ mod tests {
         let error = subprocess.finish().unwrap_err();
         assert!(!error.child_reaped());
         assert!(matches!(error, MuxerSubprocessFinishError::Unconfirmed(_)));
+    }
+
+    #[test]
+    fn early_exit_without_ready_fails_immediately_with_stderr() {
+        let directory = tempfile::tempdir().unwrap();
+        let binary = directory.path().join("failing-muxer");
+        std::fs::write(
+            &binary,
+            "#!/bin/sh\necho 'cap-muxer init error: simulated failure' >&2\nexit 30\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let config = MuxerSubprocessConfig {
+            output_directory: directory.path().join("video"),
+            init_segment_name: "init.mp4".into(),
+            media_segment_pattern: "segment_$Number%03d$.m4s".into(),
+            video_init: None,
+            audio_init: None,
+        };
+        let err = MuxerSubprocess::spawn(binary, config, None)
+            .err()
+            .expect("failing muxer must fail spawn");
+        match err {
+            MuxerSubprocessError::ExitDuringInit(reason) => {
+                assert!(reason.contains("exit_code=30"), "{reason}");
+                assert!(reason.contains("simulated failure"), "{reason}");
+            }
+            other => panic!("expected ExitDuringInit, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn stray_stdout_bytes_are_rejected_as_invalid_ready_handshake() {
+        let directory = tempfile::tempdir().unwrap();
+        let binary = directory.path().join("noisy-muxer");
+        std::fs::write(
+            &binary,
+            "#!/bin/sh\necho 'accidental log line on stdout'\nexec sleep 10\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let config = MuxerSubprocessConfig {
+            output_directory: directory.path().join("video"),
+            init_segment_name: "init.mp4".into(),
+            media_segment_pattern: "segment_$Number%03d$.m4s".into(),
+            video_init: None,
+            audio_init: None,
+        };
+        let err = MuxerSubprocess::spawn(binary, config, None)
+            .err()
+            .expect("stray stdout must fail handshake");
+        match err {
+            MuxerSubprocessError::ExitDuringInit(reason) => {
+                assert!(reason.contains("invalid ready handshake"), "{reason}");
+            }
+            other => panic!("expected ExitDuringInit, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn hung_muxer_times_out_waiting_for_ready_handshake() {
+        let directory = tempfile::tempdir().unwrap();
+        let binary = directory.path().join("hung-muxer");
+        std::fs::write(&binary, "#!/bin/sh\nexec sleep 10\n").unwrap();
+        std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let config = MuxerSubprocessConfig {
+            output_directory: directory.path().join("video"),
+            init_segment_name: "init.mp4".into(),
+            media_segment_pattern: "segment_$Number%03d$.m4s".into(),
+            video_init: None,
+            audio_init: None,
+        };
+        let err = MuxerSubprocess::spawn_with_ready_timeout(
+            binary,
+            config,
+            None,
+            Duration::from_millis(80),
+        )
+        .err()
+        .expect("hung muxer must time out");
+        match err {
+            MuxerSubprocessError::ExitDuringInit(reason) => {
+                assert!(reason.contains("timed out"), "{reason}");
+            }
+            other => panic!("expected ExitDuringInit, got {other:?}"),
+        }
     }
 }

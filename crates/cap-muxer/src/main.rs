@@ -1,7 +1,7 @@
 use anyhow::{Context, Result, anyhow};
 use cap_muxer_protocol::{
     Frame, InitAudio, InitVideo, PACKET_FLAG_KEYFRAME, Packet, ProtocolError, STREAM_INDEX_AUDIO,
-    STREAM_INDEX_VIDEO, StartParams, read_frame,
+    STREAM_INDEX_VIDEO, StartParams, read_frame, write_frame,
 };
 use ffmpeg::{codec, format};
 use std::collections::VecDeque;
@@ -228,7 +228,7 @@ fn frame_size_hint(frame: &Frame) -> usize {
                 + p.media_segment_pattern.len()
         }
         Frame::Packet(p) => HEADER_OVERHEAD + p.data.len(),
-        Frame::Finish => HEADER_OVERHEAD,
+        Frame::Ready | Frame::Finish => HEADER_OVERHEAD,
         Frame::Abort(reason) => HEADER_OVERHEAD + reason.len(),
     }
 }
@@ -285,6 +285,9 @@ fn run() -> Result<(), MuxerError> {
         match queue.pop() {
             PopResult::Frame(frame) => match handle_frame(&mut state, frame) {
                 Ok(Control::Continue) => {}
+                Ok(Control::Started) => {
+                    write_ready_ack(&mut io::stdout().lock());
+                }
                 Ok(Control::Finish) => {
                     break;
                 }
@@ -314,8 +317,19 @@ fn run() -> Result<(), MuxerError> {
     Ok(())
 }
 
+// Stdout carries only the single 16-byte Ready handshake frame; errors are
+// ignored so an already-closed parent pipe cannot abort fragment finalization.
+fn write_ready_ack<W: Write>(w: &mut W) {
+    let mut buf = Vec::with_capacity(16);
+    if write_frame(&mut buf, &Frame::Ready).is_ok() {
+        let _ = w.write_all(&buf);
+        let _ = w.flush();
+    }
+}
+
 enum Control {
     Continue,
+    Started,
     Finish,
 }
 
@@ -405,8 +419,11 @@ fn handle_frame(state: &mut State, frame: Frame) -> Result<Control, MuxerError> 
             let output = open_output(state, &params)?;
             state.output = Some(output);
             state.started = true;
-            Ok(Control::Continue)
+            Ok(Control::Started)
         }
+        Frame::Ready => Err(MuxerError::BadState(
+            "unexpected ready frame on stdin".to_string(),
+        )),
         Frame::Packet(packet) => {
             if !state.started {
                 return Err(MuxerError::BadState("packet before start".to_string()));
@@ -1029,5 +1046,22 @@ mod tests {
 
         input_closed_tx.send(()).unwrap();
         shutdown_thread.join().unwrap();
+    }
+
+    #[test]
+    fn write_ready_ack_emits_single_valid_ready_frame() {
+        let mut out = Vec::new();
+        write_ready_ack(&mut out);
+        assert_eq!(out.len(), 16);
+        let mut cursor = std::io::Cursor::new(out.as_slice());
+        assert!(matches!(read_frame(&mut cursor).unwrap(), Frame::Ready));
+        assert_eq!(cursor.position(), 16);
+    }
+
+    #[test]
+    fn ready_frame_on_stdin_is_rejected_as_bad_state() {
+        let mut state = State::default();
+        let err = handle_frame(&mut state, Frame::Ready).err().unwrap();
+        assert!(matches!(err, MuxerError::BadState(_)));
     }
 }
