@@ -57,6 +57,14 @@ async function withImport<T extends { id: string } | undefined>(video: T) {
 	return imported ? { ...video, import: imported } : video;
 }
 
+async function withCaptionsAndImport(appId: string, video: DeveloperVideoRow) {
+	const [[data], imported] = await Promise.all([
+		withCaptions(appId, [video]),
+		developerVideoImportView(video.id),
+	]);
+	return data && imported ? { ...data, import: imported } : data;
+}
+
 const ownedBy = (userId: string | undefined) =>
 	userId === undefined
 		? undefined
@@ -171,8 +179,7 @@ app.post(
 		}
 		const video = await findAppVideo(appId, result.videoId, undefined, "live");
 		if (!video) return c.json(videoNotFound(undefined), 404);
-		const [data] = await withCaptions(appId, [video]);
-		return c.json({ data: await withImport(data) }, 200);
+		return c.json({ data: await withCaptionsAndImport(appId, video) }, 200);
 	},
 );
 
@@ -227,8 +234,7 @@ app.get("/:id", async (c) => {
 		return c.json(videoNotFound(scope.userId), 404);
 	}
 
-	const [data] = await withCaptions(appId, [video]);
-	return c.json({ data: await withImport(data) });
+	return c.json({ data: await withCaptionsAndImport(appId, video) });
 });
 
 app.delete("/:id", async (c) => {
