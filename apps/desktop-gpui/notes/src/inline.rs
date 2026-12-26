@@ -1052,4 +1052,34 @@ mod tests {
         assert_eq!(spans[0].mark, Mark::Italic);
         assert_eq!(&text[spans[0].range.clone()], "ok");
     }
+
+    #[test]
+    #[ignore]
+    fn bench_markdown_links() {
+        for count in [4, 200, 2_000] {
+            let mut text = String::new();
+            let mut spans = Vec::new();
+            for i in 0..count {
+                let start = text.len();
+                text.push_str("issue");
+                spans.push(Span {
+                    range: start..text.len(),
+                    mark: Mark::Link {
+                        url: format!("https://example.org/tickets/{i}"),
+                    },
+                });
+                text.push_str(" and ");
+            }
+            text.truncate(text.len() - 5);
+            let mut times = Vec::new();
+            for _ in 0..11 {
+                let start = std::time::Instant::now();
+                let md = export_inline(&text, &spans);
+                times.push(start.elapsed());
+                assert_eq!(parse_inline(&md), (text.clone(), spans.clone()));
+            }
+            times.sort_unstable();
+            eprintln!("{count} links, median export {:?}", times[5]);
+        }
+    }
 }
