@@ -1,4 +1,6 @@
-use crate::{AudioSampleSource, VoiceEnhancer, cast_bytes_to_f32_slice, cast_f32_slice_to_bytes};
+#[cfg(test)]
+use crate::cast_bytes_to_f32_slice;
+use crate::{AudioSampleSource, VoiceEnhancer, cast_f32_slice_to_bytes};
 use ffmpeg::{ChannelLayout, filter, format, frame::Audio};
 
 pub const VOICE_PROFILE_SAMPLES: usize = 16 * 48_000;
@@ -125,6 +127,7 @@ impl VoiceProfile {
         })
     }
 
+    #[cfg(test)]
     pub(crate) fn filter(self, channels: u16) -> String {
         format!(
             "volume={}dB,{},volume={}dB,aresample=192000,alimiter=limit=0.841395:attack=5:release=80:level=false:latency=true,aresample=48000",
@@ -262,17 +265,54 @@ impl VoiceFilter {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn process(
         &mut self,
         samples: &[f32],
         output: &mut std::collections::VecDeque<f32>,
     ) -> Result<(), ffmpeg::Error> {
         self.push(samples)?;
+        self.drain_samples(output)
+    }
+
+    #[cfg(test)]
+    fn drain_samples(
+        &mut self,
+        output: &mut std::collections::VecDeque<f32>,
+    ) -> Result<(), ffmpeg::Error> {
         let channels = self.channels;
         self.drain(|frame| {
             let bytes = &frame.data(0)[..frame.samples() * channels * 4];
             output.extend(unsafe { cast_bytes_to_f32_slice(bytes) });
         })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn process_with_meta(
+        &mut self,
+        samples: &[f32],
+        visit: impl FnMut(&Audio),
+    ) -> Result<(), ffmpeg::Error> {
+        self.push(samples)?;
+        self.drain(visit)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn flush_samples(
+        &mut self,
+        output: &mut std::collections::VecDeque<f32>,
+    ) -> Result<(), ffmpeg::Error> {
+        self.flush()?;
+        self.drain_samples(output)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn flush_with_meta(
+        &mut self,
+        visit: impl FnMut(&Audio),
+    ) -> Result<(), ffmpeg::Error> {
+        self.flush()?;
+        self.drain(visit)
     }
 }
 
