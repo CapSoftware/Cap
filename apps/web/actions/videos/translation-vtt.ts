@@ -33,6 +33,67 @@ function cueIdentifier(block: string): string {
 	return lines.slice(0, timestampIndex).join("\n");
 }
 
+function cueTextLineIndexes(block: string): number[] {
+	const lines = block.split("\n");
+	const timestampIndex = lines.findIndex((line) => line.includes("-->"));
+	if (timestampIndex < 0) return [];
+	return lines.flatMap((line, index) =>
+		index > timestampIndex && line.trim().length > 0 ? [index] : [],
+	);
+}
+
+export function translationLines(chunk: string): string[] | null {
+	const blocks = splitVtt(chunk);
+	if (!blocks) return null;
+	return blocks.slice(1).flatMap((block) => {
+		const lines = block.split("\n");
+		return cueTextLineIndexes(block).map((index) => lines[index] ?? "");
+	});
+}
+
+export function formatTranslationLines(lines: string[]): string {
+	return lines.map((line, index) => `${index + 1}: ${line}`).join("\n");
+}
+
+export function applyTranslatedLines(
+	chunk: string,
+	response: string,
+): string | null {
+	const blocks = splitVtt(chunk);
+	if (!blocks) return null;
+
+	const translated = new Map<number, string>();
+	for (const line of response.replace(/\r\n?/g, "\n").split("\n")) {
+		if (line.trim().length === 0) continue;
+		const match = /^(\d+):\s?(.*)$/.exec(line.trim());
+		if (match?.[1] === undefined) return null;
+		const number = Number(match[1]);
+		if (translated.has(number)) return null;
+		translated.set(number, (match[2] ?? "").trim());
+	}
+
+	let lineNumber = 0;
+	const result: string[] = [];
+	for (const [blockIndex, block] of blocks.entries()) {
+		if (blockIndex === 0) {
+			result.push(block);
+			continue;
+		}
+		const lines = block.split("\n");
+		for (const index of cueTextLineIndexes(block)) {
+			lineNumber++;
+			const text = translated.get(lineNumber);
+			if (!text) return null;
+			lines[index] = text;
+		}
+		result.push(lines.join("\n"));
+	}
+
+	if (translated.size !== lineNumber) return null;
+	const translation = result.join("\n\n");
+	return isCompleteTranslation(chunk, translation) ? translation : null;
+}
+
 export function isCompleteTranslation(
 	source: string,
 	translation: string,
