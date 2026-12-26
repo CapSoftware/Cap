@@ -399,6 +399,15 @@ impl AudioRenderer {
             if span == 0 {
                 break;
             }
+            match mapping {
+                TimelineFrameMapping::Single { source, .. } => {
+                    sources.release_finished_clips(timeline, source.segment_index)?
+                }
+                TimelineFrameMapping::Transition { outgoing, .. } => {
+                    sources.release_finished_clips(timeline, outgoing.segment_index)?
+                }
+                TimelineFrameMapping::Hold { .. } => {}
+            }
             let mut span_offset = 0;
             while span_offset < span {
                 sources.check_cancelled()?;
