@@ -188,3 +188,35 @@ impl Level {
         self.smoothed
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[ignore]
+    fn bench_clock_drift() {
+        for frames in [80, 320] {
+            let mut times = Vec::new();
+            let callbacks = 3600 * RATE as usize / frames;
+            for _ in 0..7 {
+                let mut aligner = Aligner::default();
+                let start = std::time::Instant::now();
+                for i in 0..callbacks {
+                    let clock = (i * frames) as i64;
+                    let jitter = ((i * 37) % 151) as i64;
+                    let observed = clock + clock / 8_000 + jitter;
+                    std::hint::black_box(aligner.place(observed, frames));
+                }
+                times.push(start.elapsed());
+                assert!(aligner.stats().drift_corrections > 0);
+                assert_eq!(aligner.stats().gaps, 0);
+            }
+            times.sort_unstable();
+            eprintln!(
+                "{frames} samples, {callbacks} callbacks, median {:?}",
+                times[3]
+            );
+        }
+    }
+}
