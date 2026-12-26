@@ -4482,8 +4482,6 @@ async fn create_segment_pipeline(
         #[cfg(windows)]
         let d3d_device = d3d_device;
 
-        let (display, crop) =
-            target_to_display_and_crop(&capture_target).context("target_display_crop")?;
         let compatibility_quality = matches!(quality, crate::StudioQuality::Compatibility);
         let max_capture_size = studio_max_capture_size(quality, camera_active);
         let effective_max_fps = if compatibility_quality && camera_active {
@@ -4492,32 +4490,60 @@ async fn create_segment_pipeline(
             max_fps
         };
 
-        let screen_config = ScreenCaptureConfig::<ScreenCaptureMethod>::init(
-            display,
-            crop,
-            !custom_cursor_capture && base_inputs.cursor_mode != CursorCaptureMode::Hidden,
-            effective_max_fps,
-            max_capture_size,
-            start_time.system_time(),
-            base_inputs.capture_system_audio,
-            #[cfg(any(target_os = "macos", windows))]
-            crate::window_only_target(&capture_target, base_inputs.window_only),
-            #[cfg(target_os = "linux")]
-            sources::screen_capture::LinuxCaptureSource::from_target(&capture_target),
+        let show_cursor =
+            !custom_cursor_capture && base_inputs.cursor_mode != CursorCaptureMode::Hidden;
+        let (display, screen_config) = match &capture_target {
             #[cfg(windows)]
-            d3d_device,
-            #[cfg(target_os = "macos")]
-            base_inputs
-                .shareable_content
-                .clone()
-                .ok_or_else(|| anyhow!("Missing shareable content"))?,
-            #[cfg(target_os = "macos")]
-            base_inputs.excluded_windows.clone(),
-            #[cfg(target_os = "macos")]
-            true,
-        )
-        .await
-        .context("screen capture init")?;
+            screen_capture::ScreenCaptureTarget::DesktopArea { .. } => {
+                let (anchor_display, plan) =
+                    crate::capture_pipeline::target_to_desktop_area_plan(&capture_target)
+                        .context("target_desktop_area_plan")?;
+                let config = ScreenCaptureConfig::<ScreenCaptureMethod>::init_desktop_area(
+                    anchor_display,
+                    plan,
+                    show_cursor,
+                    effective_max_fps,
+                    max_capture_size,
+                    start_time.system_time(),
+                    base_inputs.capture_system_audio,
+                    d3d_device,
+                )
+                .await
+                .context("screen capture init")?;
+                (anchor_display, config)
+            }
+            _ => {
+                let (display, crop) =
+                    target_to_display_and_crop(&capture_target).context("target_display_crop")?;
+                let screen_config = ScreenCaptureConfig::<ScreenCaptureMethod>::init(
+                    display,
+                    crop,
+                    show_cursor,
+                    effective_max_fps,
+                    max_capture_size,
+                    start_time.system_time(),
+                    base_inputs.capture_system_audio,
+                    #[cfg(any(target_os = "macos", windows))]
+                    crate::window_only_target(&capture_target, base_inputs.window_only),
+                    #[cfg(target_os = "linux")]
+                    sources::screen_capture::LinuxCaptureSource::from_target(&capture_target),
+                    #[cfg(windows)]
+                    d3d_device,
+                    #[cfg(target_os = "macos")]
+                    base_inputs
+                        .shareable_content
+                        .clone()
+                        .ok_or_else(|| anyhow!("Missing shareable content"))?,
+                    #[cfg(target_os = "macos")]
+                    base_inputs.excluded_windows.clone(),
+                    #[cfg(target_os = "macos")]
+                    true,
+                )
+                .await
+                .context("screen capture init")?;
+                (display, screen_config)
+            }
+        };
 
         let screen_info = screen_config.info();
         let output_size = calculate_gpu_compatible_size(
