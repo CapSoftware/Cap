@@ -23,8 +23,8 @@ import path from "node:path";
 import { test } from "node:test";
 import {
 	directAppRunWrapper,
+	fallbackLibva,
 	fallbackLibvaDirectory,
-	fallbackLibvaPackages,
 	finalizeLinuxAppImage,
 	findConflictingLibraries,
 	isolateBundledLibva,
@@ -1321,18 +1321,26 @@ test("the pinned fallback libva is checked before it is unpacked", async (t) => 
 		unpacked.push(path.basename(args[1]));
 	};
 	const bytes = new Map(
-		fallbackLibvaPackages.map(({ url }) => [url, Buffer.from(url)]),
+		Object.values(fallbackLibva).flatMap(({ packages }) =>
+			packages.map(({ url }) => [url, Buffer.from(url)]),
+		),
 	);
 	const download = async (url) => ({
 		ok: true,
 		status: 200,
 		arrayBuffer: async () => bytes.get(url),
 	});
-	await assert.rejects(
-		fallbackLibvaDirectory(root, { env: {}, run, download }),
-		/has sha256 [0-9a-f]{64}, expected/,
-	);
+	for (const arch of ["x64", "arm64"]) {
+		await assert.rejects(
+			fallbackLibvaDirectory(root, { env: {}, run, download, arch }),
+			/has sha256 [0-9a-f]{64}, expected/,
+		);
+	}
 	assert.deepEqual(unpacked, []);
+	await assert.rejects(
+		fallbackLibvaDirectory(root, { env: {}, run, download, arch: "riscv64" }),
+		/No pinned fallback libva for riscv64/,
+	);
 	assert.equal(
 		await fallbackLibvaDirectory(root, {
 			env: { CAP_APPIMAGE_LIBVA_DIR: "/given" },
@@ -1341,7 +1349,15 @@ test("the pinned fallback libva is checked before it is unpacked", async (t) => 
 		}),
 		"/given",
 	);
-	for (const { url } of fallbackLibvaPackages) {
-		assert.match(url, /libva(-drm)?2_2\.23\.0-1ubuntu1_amd64\.deb$/);
+	for (const [arch, debArch] of [
+		["x64", "amd64"],
+		["arm64", "arm64"],
+	]) {
+		for (const { url } of fallbackLibva[arch].packages) {
+			assert.match(
+				url,
+				new RegExp(`libva(-drm)?2_2\\.23\\.0-1ubuntu1_${debArch}\\.deb$`),
+			);
+		}
 	}
 });
