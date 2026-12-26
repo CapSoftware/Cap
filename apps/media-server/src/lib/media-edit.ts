@@ -1,4 +1,4 @@
-import { writeFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
 import { file } from "bun";
 import { type EncodeStallWindows, watchEncodeProgress } from "./encode-stall";
 import { collectFfmpegErrorLine, FfmpegExitError } from "./ffmpeg-errors";
@@ -20,6 +20,8 @@ export type EditRange = {
 	start: number;
 	end: number;
 };
+
+type SeekableEditRange = EditRange & { seek?: number };
 
 type ProgressCallback = (progress: number, message: string) => void;
 
@@ -94,6 +96,11 @@ function formatTime(value: number) {
 	return roundTime(value).toFixed(3);
 }
 
+function getFrameCount(range: EditRange, fps: number) {
+	const milliseconds = Math.round(getRangeDuration(range) * 1000);
+	return Math.max(1, Math.round((milliseconds * fps) / 1000));
+}
+
 function getOutputFps(fps: number | undefined) {
 	return Number.isFinite(fps) && fps && fps > 0
 		? Math.min(120, Math.max(1, Math.round(fps * 100) / 100))
@@ -164,7 +171,7 @@ export function buildTranscodeSegmentArgs(
 
 export function buildTranscodeEditArgs(
 	inputPath: string,
-	ranges: EditRange[],
+	ranges: SeekableEditRange[],
 	outputPath: string,
 	hasAudio: boolean,
 	fps = DEFAULT_OUTPUT_FPS,
@@ -176,10 +183,18 @@ export function buildTranscodeEditArgs(
 		);
 	}
 
-	const filters = ranges.flatMap((_, index) => {
-		const videoFilter = `[${index}:v:0]fps=${getOutputFps(fps)},setpts=PTS-STARTPTS[v${index}]`;
+	const outputFps = getOutputFps(fps);
+	// Exact seeking drops the picture already on screen at the cut, so a range
+	// that starts on a still screen would jump ahead of its sound to the next one.
+	// Decoding from the keyframe before the cut lets fps hold that picture.
+	const filters = ranges.flatMap((range, index) => {
+		const duration = formatTime(getRangeDuration(range));
+		const videoFilter = `[${index}:v:0]fps=${outputFps}:start_time=0,trim=end_frame=${getFrameCount(range, outputFps)}[v${index}]`;
 		if (!hasAudio) return [videoFilter];
-		return [videoFilter, `[${index}:a:0]asetpts=PTS-STARTPTS[a${index}]`];
+		return [
+			videoFilter,
+			`[${index}:a:0]atrim=start=0:end=${duration},aresample=async=1:first_pts=0[a${index}]`,
+		];
 	});
 	const inputs = ranges
 		.map((_, index) => `[v${index}]${hasAudio ? `[a${index}]` : ""}`)
@@ -190,11 +205,12 @@ export function buildTranscodeEditArgs(
 		"ffmpeg",
 		"-hide_banner",
 		"-y",
-		...ranges.flatMap((range) => [
+		...ranges.flatMap(({ start, seek = start }) => [
+			"-noaccurate_seek",
 			"-ss",
-			formatTime(range.start),
-			"-t",
-			formatTime(getRangeDuration(range)),
+			formatTime(seek),
+			"-itsoffset",
+			formatTime(seek - start),
 			"-i",
 			inputPath,
 		]),
@@ -208,7 +224,7 @@ export function buildTranscodeEditArgs(
 		"-pix_fmt",
 		"yuv420p",
 		"-enc_time_base:v",
-		`1/${getOutputFps(fps)}`,
+		`1/${outputFps}`,
 		...(hasAudio ? ["-map", "[a]", "-c:a", "aac", "-b:a", "160k"] : ["-an"]),
 		"-movflags",
 		"+faststart",
@@ -420,6 +436,76 @@ export async function runFfmpegCommand(
 	}
 }
 
+async function readFirstPacketTimes(
+	inputPath: string,
+	seek: number,
+	timeoutMs: number,
+	abortSignal?: AbortSignal,
+) {
+	const packetFile = await createTempFile(".txt");
+	try {
+		await runFfmpegCommand(
+			[
+				"ffmpeg",
+				"-hide_banner",
+				"-y",
+				"-noaccurate_seek",
+				"-ss",
+				formatTime(seek),
+				"-i",
+				inputPath,
+				"-map",
+				"0:v:0",
+				"-c",
+				"copy",
+				"-frames:v",
+				"1",
+				"-f",
+				"framecrc",
+				packetFile.path,
+			],
+			timeoutMs,
+			abortSignal,
+		);
+		const packets = await readFile(packetFile.path, "utf8");
+		const timeBase = packets.match(/^#tb 0: (\d+)\/(\d+)/m);
+		const packet = packets.match(/^0,\s*(-?\d+),\s*(-?\d+)/m);
+		if (!timeBase || !packet) return null;
+		const secondsPerTick = Number(timeBase[1]) / Number(timeBase[2]);
+		return {
+			decodedAt: seek + Number(packet[1]) * secondsPerTick,
+			shownAt: seek + Number(packet[2]) * secondsPerTick,
+		};
+	} finally {
+		await packetFile.cleanup();
+	}
+}
+
+// MP4 seeks by decode time. With reordered frames it can stop at a keyframe that
+// is decoded before the cut but shown after it, so step back until the first
+// picture is one that is already on screen at the cut.
+async function findSeekPoint(
+	inputPath: string,
+	start: number,
+	readRemainingTimeoutMs: () => number,
+	abortSignal?: AbortSignal,
+) {
+	let seek = start;
+	while (seek > 0) {
+		const packet = await readFirstPacketTimes(
+			inputPath,
+			seek,
+			readRemainingTimeoutMs(),
+			abortSignal,
+		);
+		if (!packet || packet.shownAt <= start) return seek;
+		const earlier = roundTime(Math.max(0, packet.decodedAt - 0.001));
+		if (earlier >= seek) return seek;
+		seek = earlier;
+	}
+	return seek;
+}
+
 function concatFileLine(path: string) {
 	return `file '${path.replaceAll("'", "'\\''")}'`;
 }
@@ -494,12 +580,23 @@ async function renderTranscodedEdit(
 	try {
 		onProgress?.(5, "Preparing edit...");
 		for (const [index, batch] of batches.entries()) {
+			const ranges = await Promise.all(
+				batch.map(async (range) => ({
+					...range,
+					seek: await findSeekPoint(
+						inputPath,
+						range.start,
+						() => getRemainingTimeoutMs(startedAt, timeoutMs),
+						abortSignal,
+					),
+				})),
+			);
 			const batchFile = await createTempFile(".mp4");
 			batchFiles.push(batchFile);
 			await runFfmpegCommand(
 				buildTranscodeEditArgs(
 					inputPath,
-					batch,
+					ranges,
 					batchFile.path,
 					hasAudio,
 					fps,
