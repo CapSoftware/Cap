@@ -721,8 +721,6 @@ impl ExportAudioTrack {
             .min((self.samples.len() - self.head) / channels)
             * channels;
         self.head += discard;
-        // Keep a contiguous history for the voice filters, moving it only when
-        // the next block would outgrow the allocation or the window budget.
         let incoming = end
             .saturating_sub(self.source.position() as usize)
             .saturating_mul(channels);
