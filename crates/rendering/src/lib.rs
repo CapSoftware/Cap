@@ -11197,22 +11197,22 @@ impl RendererLayers {
         let clear = wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT);
         let load = wgpu::LoadOp::Load;
 
-        let blur_key = (self.background_blur.blur_amount > 0.0)
+        let cache_key = (self.background_blur.blur_amount > 0.0 || self.background.repeated_grain)
             .then(|| self.background.static_generation())
             .flatten()
             .map(|background_generation| {
                 let size = session.current_texture().size();
-                layers::BlurResultKey {
+                layers::BackgroundCacheKey {
                     background_generation,
                     blur_amount_bits: self.background_blur.blur_amount.to_bits(),
                     output_size: uniforms.output_size,
                     texture_size: (size.width, size.height),
                 }
             });
-        if blur_key.is_none() {
+        if cache_key.is_none() {
             self.background_blur.clear_result();
         }
-        if let Some(cached) = blur_key.and_then(|key| self.background_blur.cached_result(key)) {
+        if let Some(cached) = cache_key.and_then(|key| self.background_blur.cached_result(key)) {
             passes.encoder().copy_texture_to_texture(
                 cached.as_image_copy(),
                 session.current_texture().as_image_copy(),
@@ -11238,7 +11238,7 @@ impl RendererLayers {
                 );
             }
 
-            if let Some(key) = blur_key {
+            if let Some(key) = cache_key {
                 self.background_blur.store_result(
                     device,
                     passes.encoder(),

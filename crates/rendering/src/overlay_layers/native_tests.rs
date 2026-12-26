@@ -530,6 +530,44 @@ async fn restricted_late_uniforms_fail_before_prepare_or_direct_render_work() {
 }
 
 #[tokio::test]
+async fn unblurred_gradient_cache_only_reuses_unchanged_grain() {
+    let directory = tempfile::tempdir().unwrap();
+    let constants = constants(directory.path()).await;
+    let mut layers = RendererLayers::new(&constants.device, &constants.queue);
+    let mut project = project();
+    project.background.padding = 20.0;
+    let gradient = |noise| cap_project::BackgroundSource::Gradient {
+        from: [31, 54, 190],
+        to: [237, 116, 194],
+        angle: 45,
+        noise_intensity: Some(noise),
+        noise_scale: Some(3.0),
+        animated: None,
+        animation_speed: None,
+    };
+    project.background.source = gradient(50.0);
+    let first = pixels(&render(&constants, &project, &mut layers, 0).await.0);
+    assert!(!layers.background_blur.has_cached_result());
+    render(&constants, &project, &mut layers, 1).await;
+    assert!(layers.background_blur.has_cached_result());
+    let reused = pixels(&render(&constants, &project, &mut layers, 2).await.0);
+    assert_eq!(reused, first);
+
+    project.background.source = gradient(90.0);
+    let edited = pixels(&render(&constants, &project, &mut layers, 3).await.0);
+    assert_ne!(edited, first);
+    assert!(!layers.background_blur.has_cached_result());
+    render(&constants, &project, &mut layers, 4).await;
+    assert!(layers.background_blur.has_cached_result());
+
+    project.background.source = gradient(0.0);
+    for frame in 5..=6 {
+        render(&constants, &project, &mut layers, frame).await;
+        assert!(!layers.background_blur.has_cached_result());
+    }
+}
+
+#[tokio::test]
 async fn cached_background_blur_matches_a_fresh_blur_and_follows_edits() {
     let directory = tempfile::tempdir().unwrap();
     let constants = constants(directory.path()).await;
