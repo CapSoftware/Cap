@@ -985,8 +985,7 @@ fn recognize_image(
         .suffix(".png")
         .tempfile()
         .map_err(|error| format!("Could not stage the selection: {error}"))?;
-    image
-        .save_with_format(file.path(), image::ImageFormat::Png)
+    cap_gpui_kernels::png::write_staged(std::io::BufWriter::new(file.as_file()), &image)
         .map_err(|error| format!("Could not stage the selection: {error}"))?;
     tracing::info!(
         stage_ms = started.elapsed().as_millis() as u64,

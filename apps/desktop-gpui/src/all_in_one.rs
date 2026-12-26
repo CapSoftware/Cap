@@ -1388,15 +1388,13 @@ pub fn copy_to_clipboard(target: ScreenCaptureTarget, cx: &mut App) {
         let meta = crate::screenshot_output::target_meta(&target);
         let image = crate::screenshot::capture_screen(target).await?;
         tokio::task::spawn_blocking(move || {
-            use std::io::Write as _;
             let chunks = cap_gpui_kernels::image_meta::png_chunks(&meta);
             #[cfg(not(target_os = "linux"))]
             let file = std::io::BufWriter::new(std::fs::File::create(&written)?);
             #[cfg(target_os = "linux")]
             let file = std::io::BufWriter::new(file);
-            let mut out = cap_gpui_kernels::image_meta::PngChunkWriter::new(file, chunks);
-            image.write_with_encoder(image::codecs::png::PngEncoder::new(&mut out))?;
-            out.flush()?;
+            let out = cap_gpui_kernels::image_meta::PngChunkWriter::new(file, chunks);
+            cap_gpui_kernels::png::write_staged(out, &image)?;
             anyhow::Ok(())
         })
         .await??;
