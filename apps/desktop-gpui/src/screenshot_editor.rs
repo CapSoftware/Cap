@@ -5000,15 +5000,29 @@ fn spinning_logo() -> impl IntoElement {
 /// appearances because the Tauri style is hardcoded.
 fn checkerboard_tile() -> Arc<RenderImage> {
     let mut tile = image::RgbaImage::new(CHECKER_TILE, CHECKER_TILE);
-    for (x, y, pixel) in tile.enumerate_pixels_mut() {
-        let dark = ((x / CHECKER_CELL) + (y / CHECKER_CELL)).is_multiple_of(2);
-        *pixel = if dark {
-            image::Rgba([240, 240, 240, 255])
-        } else {
-            image::Rgba([255, 255, 255, 255])
-        };
+    let rows = [0, 1].map(|phase| {
+        std::array::from_fn::<_, { CHECKER_TILE as usize }, _>(|x| {
+            let level = if (x / CHECKER_CELL as usize + phase).is_multiple_of(2) {
+                240
+            } else {
+                255
+            };
+            [level, level, level, 255]
+        })
+    });
+    for (y, line) in tile
+        .as_chunks_mut::<4>()
+        .0
+        .as_chunks_mut::<{ CHECKER_TILE as usize }>()
+        .0
+        .iter_mut()
+        .enumerate()
+    {
+        line.copy_from_slice(&rows[(y / CHECKER_CELL as usize) % 2]);
     }
-    crate::library::rgba_to_render_image(tile)
+    Arc::new(RenderImage::new(smallvec::smallvec![image::Frame::new(
+        tile
+    )]))
 }
 
 /// Tile the cached checkerboard across `bounds`. One `paint_image` per tile,
@@ -5843,6 +5857,41 @@ mod tests {
 
     /// The checkerboard is one 240x240 tile of 10px cells -- an even number of
     /// cells per axis, so tiling it leaves no seam.
+    #[test]
+    fn every_checker_cell_is_opaque_and_alternates_at_the_cell_boundary() {
+        let tile = checkerboard_tile();
+        for (i, px) in tile
+            .as_bytes(0)
+            .unwrap()
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .enumerate()
+        {
+            let (x, y) = (i as u32 % CHECKER_TILE, i as u32 / CHECKER_TILE);
+            let level = if (x / CHECKER_CELL + y / CHECKER_CELL).is_multiple_of(2) {
+                240
+            } else {
+                255
+            };
+            assert_eq!(*px, [level, level, level, 255]);
+        }
+    }
+    #[test]
+    #[ignore = "manual release benchmark"]
+    fn benchmark_checker_tile() {
+        let expected = checkerboard_tile();
+        let mut samples = [0; 51];
+        for sample in &mut samples {
+            let start = std::time::Instant::now();
+            let result = std::hint::black_box(checkerboard_tile());
+            *sample = start.elapsed().as_nanos();
+            assert!(result.as_bytes(0) == expected.as_bytes(0));
+        }
+        samples.sort_unstable();
+        eprintln!("checker_tile {} ns", samples[25]);
+    }
+
     #[test]
     fn the_checkerboard_tile_repeats_without_a_seam() {
         assert_eq!(CHECKER_TILE % (CHECKER_CELL * 2), 0);
