@@ -5400,6 +5400,42 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "timing probe"]
+    fn benchmark_music_blocks() {
+        use std::{hint::black_box, time::Instant};
+        let frames = 48_000 * 60;
+        let project = music_project(vec![music_track_segment("song.wav", 0.0, 60.0, 0.5, 0.5)]);
+        let timeline = project.timeline.as_ref().unwrap();
+        for channels in [1, 2] {
+            let samples = (0..frames * usize::from(channels))
+                .map(|i| (i % 97) as f32 / 60.0 - 0.8)
+                .collect();
+            let data = Arc::new(AudioData::from_raw_f32(samples, channels));
+            let music: MusicTracks = [("song.wav".into(), Arc::from([data]))]
+                .into_iter()
+                .collect();
+            for run in 0..11 {
+                let mut out = vec![0.25; frames * 2];
+                let start = Instant::now();
+                for (index, chunk) in out.chunks_mut(2048).enumerate() {
+                    mix_music(
+                        black_box(&music),
+                        black_box(timeline),
+                        index * 1024,
+                        chunk.len() / 2,
+                        chunk,
+                    );
+                }
+                let ms = start.elapsed().as_secs_f64() * 1000.0;
+                let hash = out.iter().fold(0u32, |a, b| a.rotate_left(3) ^ b.to_bits());
+                if run >= 2 {
+                    println!("music_mix,{channels},{ms:.6},{hash}");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn voiceover_crosses_video_end_and_seeks_into_the_tail() {
         let sample = 1.0 / f64::from(AudioData::SAMPLE_RATE);
         for transition in [false, true] {
