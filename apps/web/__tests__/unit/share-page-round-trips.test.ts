@@ -5,7 +5,11 @@ import { Context, Effect } from "effect";
 import { type ComponentProps, isValidElement, type ReactElement } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const mocks = vi.hoisted(() => ({ query: vi.fn(), userId: "viewer" }));
+const mocks = vi.hoisted(() => ({
+	query: vi.fn(),
+	resolveImageUrl: vi.fn((key: string) => `https://example.com/${key}`),
+	userId: "viewer",
+}));
 
 vi.mock("server-only", () => ({}));
 vi.mock("@cap/database", async () => {
@@ -55,7 +59,8 @@ vi.mock("@/lib/server", async () => {
 						Effect.promise(() => callback(db())),
 				}),
 				Effect.provideService(Context.GenericTag("SharePerfImages"), {
-					resolveImageUrl: (url: string) => Effect.succeed(url),
+					resolveImageUrl: (key: string) =>
+						Effect.sync(() => mocks.resolveImageUrl(key)),
 				}),
 				Effect.provideService(Context.GenericTag("SharePerfAnalytics"), {
 					querySql: () => Effect.succeed({ data: [{ views: 120 }] }),
@@ -106,6 +111,7 @@ import ShareVideoPage from "@/app/s/[videoId]/page";
 import type { Share } from "@/app/s/[videoId]/Share";
 
 const createdAt = "2026-10-20 12:00:00";
+const avatarKeys = ["one.png", "two.png", null, "one.png", "three.png"];
 const organization = {
 	id: "org-1",
 	name: "Team",
@@ -172,7 +178,7 @@ function rowsFor(query: string) {
 				},
 				users: {
 					name: `Reviewer ${index % 5}`,
-					image: "https://example.com/avatar.png",
+					image: avatarKeys[index % 5],
 				},
 			}),
 		);
@@ -305,6 +311,27 @@ describe("share page database round trips", () => {
 			roundTrips: 3,
 			queries: 11,
 		});
+	});
+
+	it("resolves each distinct comment avatar once per page load", async () => {
+		mocks.query.mockImplementation(async (query: string) => ({
+			rows: rowsFor(query),
+		}));
+
+		const { comments } = await loadPage();
+		expect(mocks.resolveImageUrl).toHaveBeenCalledTimes(3);
+		expect(comments).toMatchObject(
+			Array.from({ length: 30 }, (_, index) => {
+				const key = avatarKeys[index % 5];
+				return {
+					id: `comment-${index}`,
+					authorImage: key ? `https://example.com/${key}` : null,
+				};
+			}),
+		);
+
+		await loadPage();
+		expect(mocks.resolveImageUrl).toHaveBeenCalledTimes(6);
 	});
 
 	it("loads the sharing dialog spaces only for the owner", async () => {
