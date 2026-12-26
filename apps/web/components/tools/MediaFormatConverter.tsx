@@ -143,6 +143,27 @@ export const getMimeType = (format: string): string => {
 	}
 };
 
+function hasPaintedPixel(ctx: CanvasRenderingContext2D) {
+	const { width, height } = ctx.canvas;
+	const painted = (x: number, y: number) =>
+		ctx.getImageData(Math.floor(x * width), Math.floor(y * height), 1, 1)
+			.data[3] !== 0;
+	if (
+		painted(0.5, 0.5) ||
+		painted(0.25, 0.25) ||
+		painted(0.75, 0.25) ||
+		painted(0.25, 0.75) ||
+		painted(0.75, 0.75)
+	)
+		return true;
+
+	const { data } = ctx.getImageData(0, 0, width, height);
+	for (let i = 3; i < data.length; i += 4) {
+		if (data[i] !== 0) return true;
+	}
+	return false;
+}
+
 interface MediaFormatConverterProps {
 	initialConversionPath: string;
 }
@@ -639,41 +660,58 @@ export const MediaFormatConverter = ({
 			const pixels = copy.getContext("2d");
 			if (!pixels) throw new Error("Failed to get canvas context");
 
-			const captureFrame = async (index: number, signal: AbortSignal) => {
+			const drawFrame = async (index: number, signal: AbortSignal) => {
 				const time = index * (videoDuration / frameCount);
-				const waitVideo = (
-					event: "loadeddata" | "seeked",
-					trigger: () => void,
-				) => waitForVideoEvent(videoElement, event, trigger, signal);
-				if (index === 0) {
-					if (videoElement.readyState < 2) {
-						await waitVideo("loadeddata", () => {});
+				const seek = (position: number) =>
+					waitForVideoEvent(
+						videoElement,
+						"seeked",
+						() => {
+							videoElement.currentTime = position;
+						},
+						signal,
+					);
+				if (index === 0 && videoElement.readyState < 2) {
+					await waitForVideoEvent(videoElement, "loadeddata", () => {}, signal);
+				}
+				if (run.isStale()) throw abortError();
+				const atTime = Math.abs(videoElement.currentTime - time) <= 1e-6;
+				if (index === 0 && atTime) {
+					const primeTime = Math.min(1e-3, videoDuration * 0.5);
+					if (primeTime > 1e-6) {
+						await seek(primeTime);
+						await seek(0);
 					}
-					if (run.isStale()) throw abortError();
-					// Ensure frame 0 is actually painted instead of skipping a no-op seek at t=0.
-					if (Math.abs(videoElement.currentTime - time) <= 1e-6) {
-						const primeTime = Math.min(1e-3, videoDuration * 0.5);
-						if (primeTime > 1e-6) {
-							await waitVideo("seeked", () => {
-								videoElement.currentTime = primeTime;
-							});
-							if (run.isStale()) throw abortError();
-							await waitVideo("seeked", () => {
-								videoElement.currentTime = time;
-							});
-						}
-					} else {
-						await waitVideo("seeked", () => {
-							videoElement.currentTime = time;
-						});
-					}
-				} else if (Math.abs(videoElement.currentTime - time) > 1e-6) {
-					await waitVideo("seeked", () => {
-						videoElement.currentTime = time;
-					});
+				} else if (!atTime) {
+					await seek(time);
 				}
 				if (run.isStale()) throw abortError();
 				ctx.drawImage(videoElement, 0, 0, targetWidth, targetHeight);
+			};
+
+			const captureFrame = async (index: number, signal: AbortSignal) => {
+				await drawFrame(index, signal);
+				// Safari can finish the seek to zero with no pixels on the canvas.
+				if (index === 0 && !hasPaintedPixel(ctx)) {
+					signal.throwIfAborted();
+					const retry = new AbortController();
+					const cancel = () => retry.abort(signal.reason);
+					const timeout = new DOMException(
+						"GIF frame retry timed out",
+						"TimeoutError",
+					);
+					const timer = setTimeout(() => retry.abort(timeout), 2000);
+					signal.addEventListener("abort", cancel);
+					try {
+						await drawFrame(0, retry.signal);
+						if (!hasPaintedPixel(ctx)) await drawFrame(0, retry.signal);
+					} catch (error) {
+						if (signal.aborted || error !== timeout) throw error;
+					} finally {
+						clearTimeout(timer);
+						signal.removeEventListener("abort", cancel);
+					}
+				}
 				pixels.fillRect(0, 0, targetWidth, targetHeight);
 				pixels.drawImage(canvas, 0, 0);
 			};
