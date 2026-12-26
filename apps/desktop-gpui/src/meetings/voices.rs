@@ -132,6 +132,49 @@ fn in_document_ids(
     (segments, pass)
 }
 
+/// Where a meeting's speech waits for Nemotron. The temp folder is memory on
+/// many Linux systems (tmpfs), so there it goes to the cache folder; None is
+/// the temp folder.
+pub fn spool_dir() -> Option<std::path::PathBuf> {
+    #[cfg(target_os = "linux")]
+    return crate::linux_private_temp::on_disk("speech")
+        .inspect_err(|error| tracing::warn!(%error, "no folder on disk for meeting speech, using the temp folder"))
+        .ok();
+    #[cfg(not(target_os = "linux"))]
+    None
+}
+
+fn spool() -> Option<cap_diarize::nemotron::SpoolDir> {
+    #[cfg(target_os = "linux")]
+    return Some(cap_diarize::nemotron::SpoolDir {
+        path: spool_dir().unwrap_or_else(std::env::temp_dir),
+        has_room,
+    });
+    #[cfg(not(target_os = "linux"))]
+    None
+}
+
+#[cfg(target_os = "linux")]
+fn has_room(path: &std::path::Path) -> bool {
+    use super::persist::{documents_dir, meetings_dir};
+    super::health::free_bytes(path).is_none_or(|free| {
+        leaves_enough(free, || {
+            let audio = [documents_dir(), meetings_dir()];
+            crate::linux_private_temp::temp_tmpfs_size(path, &std::env::temp_dir(), &audio)
+        })
+    })
+}
+
+/// The speech grows some twenty times faster than the meeting's saved audio,
+/// so what a disk low on space has left is kept for the audio. A temp folder
+/// in memory holds none of it and may be smaller than that altogether, so
+/// there the speech takes up to half.
+#[cfg(target_os = "linux")]
+fn leaves_enough(free: u64, tmpfs_size: impl FnOnce() -> Option<u64>) -> bool {
+    free >= super::health::LOW_DISK_BYTES
+        || tmpfs_size().is_some_and(|size| size > 0 && free > size / 2)
+}
+
 enum State {
     Unloaded(LoadEmbedder),
     Ready(Box<MeetingDiarizer>),
@@ -339,11 +382,12 @@ impl Voices {
                             model,
                             cap_diarize::nemotron::Schedule::for_this_machine(),
                             crate::transcription::lower_thread_priority,
+                            spool(),
                         );
                     }
                     #[cfg(test)]
                     if let Some((model, schedule)) = self.test_nemotron.take() {
-                        diarizer.set_nemotron_with(model, schedule, || {});
+                        diarizer.set_nemotron_with(model, schedule, || {}, None);
                     }
                     diarizer.set_echo_stretches(&self.echo_stretches);
                     self.state = State::Ready(Box::new(diarizer));

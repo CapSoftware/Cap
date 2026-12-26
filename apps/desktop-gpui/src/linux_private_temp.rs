@@ -27,18 +27,57 @@ fn root_from(runtime: Option<PathBuf>, cache: Option<PathBuf>) -> io::Result<Pat
         }
     }
     if let Some(cache) = cache.filter(|dir| dir.is_absolute()) {
-        let parent = cache.join("so.cap.desktop");
-        let made = DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(&parent)
-            .and_then(|()| close_to_others(&parent));
-        match made.and_then(|()| private_dir(&parent.join("temp"))) {
+        match cache_subdir(&cache, "temp") {
             Ok(dir) => return Ok(dir),
             Err(error) => last = error,
         }
     }
     Err(last)
+}
+
+/// For large files: the runtime folder `root` prefers is memory (tmpfs).
+pub fn on_disk(name: &str) -> io::Result<PathBuf> {
+    let cache = if cfg!(test) || crate::store::app_data_override().is_some() {
+        crate::store::app_data_dir()
+    } else {
+        dirs::cache_dir()
+            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no cache folder"))?
+    };
+    cache_subdir(&cache, name)
+}
+
+pub fn temp_tmpfs_size(path: &Path, temp: &Path, audio: &[PathBuf]) -> Option<u64> {
+    use std::os::unix::ffi::OsStrExt as _;
+    let device = |path: &Path| {
+        let mut made = path
+            .ancestors()
+            .filter_map(|dir| std::fs::metadata(dir).ok());
+        made.next().map(|meta| meta.dev())
+    };
+    let own = device(path)?;
+    if device(temp)? != own
+        || audio
+            .iter()
+            .any(|dir| device(dir).is_none_or(|dev| dev == own))
+    {
+        return None;
+    }
+    let path = std::ffi::CString::new(path.as_os_str().as_bytes()).ok()?;
+    let mut stat: libc::statfs = unsafe { std::mem::zeroed() };
+    if unsafe { libc::statfs(path.as_ptr(), &mut stat) } != 0 || stat.f_type != libc::TMPFS_MAGIC {
+        return None;
+    }
+    Some((stat.f_blocks as u64).saturating_mul(stat.f_bsize as u64))
+}
+
+fn cache_subdir(cache: &Path, name: &str) -> io::Result<PathBuf> {
+    let parent = cache.join("so.cap.desktop");
+    DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&parent)?;
+    close_to_others(&parent)?;
+    private_dir(&parent.join(name))
 }
 
 pub fn subdir(name: &str) -> io::Result<PathBuf> {
@@ -192,6 +231,20 @@ mod tests {
     }
 
     #[test]
+    fn only_a_temp_tmpfs_without_the_audio_has_a_size() {
+        let (shm, proc) = (Path::new("/dev/shm"), Path::new("/proc"));
+        let mounts = std::fs::read_to_string("/proc/self/mounts").unwrap();
+        if mounts.contains(" /dev/shm tmpfs ") {
+            assert!(temp_tmpfs_size(shm, shm, &[proc.into()]).is_some());
+            assert!(temp_tmpfs_size(shm, shm, &["/proc/not/made".into()]).is_some());
+        }
+        assert_eq!(temp_tmpfs_size(shm, shm, &[proc.into(), shm.into()]), None);
+        assert_eq!(temp_tmpfs_size(shm, shm, &[shm.join("not/made")]), None);
+        assert_eq!(temp_tmpfs_size(shm, proc, &[proc.into()]), None);
+        assert_eq!(temp_tmpfs_size(proc, proc, &[shm.into()]), None);
+    }
+
+    #[test]
     fn the_runtime_folder_comes_first_and_is_made_0700() {
         let (runtime, cache) = (private_tempdir(), private_tempdir());
         let root = root_from(Some(runtime.path().into()), Some(cache.path().into())).unwrap();
@@ -288,6 +341,16 @@ mod tests {
         assert_eq!(root, own.join("temp"));
         assert_eq!(mode(&own), 0o755);
         assert_eq!(mode(&root), 0o700);
+    }
+
+    #[test]
+    fn a_folder_on_disk_is_the_cache_folders_own_and_0700() {
+        let (cache, elsewhere) = (private_tempdir(), private_tempdir());
+        let dir = cache_subdir(cache.path(), "speech").unwrap();
+        assert_eq!(dir, cache.path().join("so.cap.desktop").join("speech"));
+        assert_eq!(mode(&dir), 0o700);
+        std::os::unix::fs::symlink(elsewhere.path(), dir.with_file_name("link")).unwrap();
+        assert!(cache_subdir(cache.path(), "link").is_err());
     }
 
     #[test]
