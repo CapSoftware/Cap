@@ -60,6 +60,7 @@ mod managed_segment;
 mod mask;
 pub mod notch_shape;
 mod overlay_layers;
+mod pipeline_cache;
 mod project_recordings;
 mod readiness;
 mod recorded_cursor_assets;
@@ -103,6 +104,7 @@ pub use managed_segment::{
     ManagedVideoTrackInput,
 };
 use overlay_layers::{OverlayLayers, OverlayPlan};
+pub use pipeline_cache::evict_device_pipelines;
 pub use project_recordings::{ProjectRecordingsMeta, SegmentRecordings, Video};
 pub use recorded_cursor_assets::{FrozenCursorAssetError, FrozenRecordedCursorAssets};
 pub use screen_enhance::{RenderQuality, ScreenEnhanceFrame};
@@ -1991,8 +1993,13 @@ fn take_pooled_layers(device: &wgpu::Device, key: &str) -> Option<RendererLayers
     pool.retain(|(_, pooled_key, _)| pooled_key == key || pooled_key == SPARE_LAYERS);
     let index = pool
         .iter()
-        .position(|(owner, pooled_key, _)| owner == device && pooled_key == key)
-        .or_else(|| pool.iter().position(|(owner, _, _)| owner == device))?;
+        .position(|(owner, pooled_key, _)| {
+            pipeline_cache::same_device(owner, device) && pooled_key == key
+        })
+        .or_else(|| {
+            pool.iter()
+                .position(|(owner, _, _)| pipeline_cache::same_device(owner, device))
+        })?;
     Some(pool.swap_remove(index).2)
 }
 
@@ -2005,8 +2012,9 @@ pub fn prebuild_spare_layers(
     is_software_adapter: bool,
 ) {
     let has_spare = LAYERS_POOL.lock().is_ok_and(|pool| {
-        pool.iter()
-            .any(|(owner, key, _)| owner == device && key == SPARE_LAYERS)
+        pool.iter().any(|(owner, key, _)| {
+            pipeline_cache::same_device(owner, device) && key == SPARE_LAYERS
+        })
     });
     if has_spare {
         return;
@@ -2019,6 +2027,12 @@ pub fn prebuild_spare_layers(
 fn return_pooled_layers(device: wgpu::Device, key: String, layers: RendererLayers) {
     if let Ok(mut pool) = LAYERS_POOL.lock() {
         pool.push((device, key, layers));
+    }
+}
+
+pub(crate) fn evict_pooled_layers(device: &wgpu::Device) {
+    if let Ok(mut pool) = LAYERS_POOL.lock() {
+        pool.retain(|(owner, _, _)| !pipeline_cache::same_device(owner, device));
     }
 }
 
@@ -3357,7 +3371,46 @@ pub struct SharedWgpuDevice {
     pub is_software_adapter: bool,
 }
 
+pub fn is_device_healthy(device: &wgpu::Device) -> bool {
+    let poll_ok = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        device.poll(wgpu::PollType::Poll)
+    }))
+    .ok()
+    .and_then(Result::ok)
+    .is_some();
+    if !poll_ok {
+        return false;
+    }
+    // `Device::poll` still returns `Ok` after `Device::destroy` in wgpu 25;
+    // a tiny scoped buffer allocation catches a destroyed or lost device
+    // without firing the uncaptured error handler.
+    device.push_error_scope(wgpu::ErrorFilter::Validation);
+    let _probe = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("device-health-probe"),
+        size: 4,
+        usage: wgpu::BufferUsages::UNIFORM,
+        mapped_at_creation: false,
+    });
+    let mut future = std::pin::pin!(device.pop_error_scope());
+    let waker = std::task::Waker::noop();
+    let mut context = std::task::Context::from_waker(waker);
+    matches!(
+        future.as_mut().poll(&mut context),
+        std::task::Poll::Ready(None)
+    )
+}
+
 impl RenderVideoConstants {
+    pub fn shared_device(&self) -> SharedWgpuDevice {
+        SharedWgpuDevice {
+            instance: self._instance.clone(),
+            adapter: self._adapter.clone(),
+            device: self.device.clone(),
+            queue: self.queue.clone(),
+            is_software_adapter: self.is_software_adapter,
+        }
+    }
+
     pub fn is_audio_only(&self) -> bool {
         self.meta.is_audio_only()
     }
@@ -3403,6 +3456,22 @@ impl RenderVideoConstants {
         recording_meta: RecordingMeta,
         meta: StudioRecordingMeta,
     ) -> Result<Self, RenderingError> {
+        Self::new_with_device_and_background_cache(
+            shared,
+            Arc::new(BackgroundTextureCache::default()),
+            segments,
+            recording_meta,
+            meta,
+        )
+    }
+
+    pub fn new_with_device_and_background_cache(
+        shared: SharedWgpuDevice,
+        background_textures: Arc<BackgroundTextureCache>,
+        segments: &[SegmentRecordings],
+        recording_meta: RecordingMeta,
+        meta: StudioRecordingMeta,
+    ) -> Result<Self, RenderingError> {
         let first_segment = segments.first().ok_or(RenderingError::NoSegments)?;
 
         let options = RenderOptions {
@@ -3414,30 +3483,13 @@ impl RenderVideoConstants {
             preserve_screen_alpha: false,
         };
 
-        let background_textures = Arc::new(BackgroundTextureCache::default());
-
-        let adapter_name = shared.adapter.get_info().name;
-
-        if shared.is_software_adapter {
-            frame_pipeline::note_software_adapter_in_use();
-        }
-
-        Ok(Self {
-            _instance: shared.instance,
-            _adapter: shared.adapter,
-            device: shared.device,
-            queue: shared.queue,
+        Ok(Self::from_shared_device(
+            shared,
             options,
-            background_textures,
             meta,
             recording_meta,
-            frozen_recorded_cursors: None,
-            project_styles: ProjectStyleCache::default(),
-            camera_picture: Default::default(),
-            audio_levels: Default::default(),
-            is_software_adapter: shared.is_software_adapter,
-            adapter_name,
-        })
+            background_textures,
+        ))
     }
 
     pub fn adapter_name(&self) -> &str {
@@ -10319,7 +10371,7 @@ impl RendererLayers {
                 .spawn(|| readiness::measure("layers.camera3d", || Camera3DLayer::new(device)));
             let shared_yuv_pipelines = scope.spawn(|| {
                 readiness::measure("layers.shared_yuv", || {
-                    Arc::new(yuv_converter::YuvConverterPipelines::new(device))
+                    yuv_converter::YuvConverterPipelines::shared(device)
                 })
             });
             let shared_composite_pipeline = readiness::measure("layers.shared_composite", || {

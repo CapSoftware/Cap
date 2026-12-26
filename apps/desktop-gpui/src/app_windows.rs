@@ -8760,6 +8760,7 @@ pub(crate) async fn shared_wgpu_device() -> Option<cap_rendering::SharedWgpuDevi
         if let Some(shared) = cached.try_reuse() {
             return Some(shared);
         }
+        cap_rendering::evict_device_pipelines(&cached.shared.device);
         tracing::warn!("shared wgpu device was lost; recreating");
         *guard = None;
     }

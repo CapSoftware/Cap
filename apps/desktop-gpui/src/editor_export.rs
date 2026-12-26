@@ -1477,27 +1477,25 @@ impl EditorWindow {
             }
 
             let started = this.update_in(cx, |this, _, cx| {
-                let Some(ui) = this.export.as_mut() else {
-                    return false;
-                };
+                let ui = this.export.as_mut()?;
                 if !Arc::ptr_eq(&ui.cancel, &cancel) {
-                    return false;
+                    return None;
                 }
                 if cancel.load(Ordering::Relaxed) {
                     ui.phase = ExportPhase::Idle;
                     cx.notify();
-                    return false;
+                    return None;
                 }
                 ui.phase = ExportPhase::Starting;
                 cx.notify();
-                true
+                Some(this.instance.clone())
             });
-            if !started.unwrap_or(false) {
+            let Some(editor_instance) = started.ok().flatten() else {
                 let _ = this.update_in(cx, |this, window, cx| {
                     this.finish_requested_export_close(window, cx)
                 });
                 return;
-            }
+            };
 
             let notify_file_save = save_path.is_some();
             let (progress_tx, progress_rx) = flume::unbounded::<(u32, u32)>();
@@ -1521,6 +1519,7 @@ impl EditorWindow {
                     save_path.clone(),
                     progress_tx,
                     export_cancel,
+                    editor_instance,
                 ), || stopped.store(true, Ordering::Release)).await
             });
 
@@ -2228,12 +2227,16 @@ impl EditorWindow {
                 return;
             }
 
-            let _ = this.update(cx, |this, cx| {
-                if let Some(ui) = this.export.as_mut() {
-                    ui.phase = ExportPhase::Rendering;
-                }
-                cx.notify();
-            });
+            let editor_instance = this
+                .update(cx, |this, cx| {
+                    if let Some(ui) = this.export.as_mut() {
+                        ui.phase = ExportPhase::Rendering;
+                    }
+                    cx.notify();
+                    this.instance.clone()
+                })
+                .ok()
+                .flatten();
 
             let (progress_tx, progress_rx) = flume::unbounded::<(u32, u32)>();
             let export_cancel = cancel.clone();
@@ -2259,6 +2262,7 @@ impl EditorWindow {
                             save_path.clone(),
                             progress_tx,
                             export_cancel,
+                            editor_instance,
                         ),
                         || stopped.store(true, Ordering::Release),
                     )
@@ -4962,6 +4966,24 @@ fn matches_compression(current: ExportCompression, expected: ExportCompression) 
     std::mem::discriminant(&current) == std::mem::discriminant(&expected)
 }
 
+struct ActiveFlagGuard<'a> {
+    flag: &'a AtomicBool,
+    previous: bool,
+}
+
+impl<'a> ActiveFlagGuard<'a> {
+    fn new(flag: &'a AtomicBool) -> Self {
+        let previous = flag.swap(true, Ordering::AcqRel);
+        Self { flag, previous }
+    }
+}
+
+impl Drop for ActiveFlagGuard<'_> {
+    fn drop(&mut self) {
+        self.flag.store(self.previous, Ordering::Release);
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn run_export(
     project_path: PathBuf,
@@ -4980,11 +5002,23 @@ pub(crate) async fn run_export(
     save_path: Option<PathBuf>,
     progress_tx: flume::Sender<(u32, u32)>,
     cancel: Arc<AtomicBool>,
+    editor: Option<Arc<cap_editor::EditorInstance>>,
 ) -> Result<PathBuf, String> {
     if cancel.load(Ordering::Relaxed) {
         return Err("Export cancelled".into());
     }
+    let _editor_export_guard = editor
+        .as_ref()
+        .map(|instance| ActiveFlagGuard::new(&instance.export_active));
     let mut builder = ExporterBase::builder(project_path).with_force_ffmpeg_decoder(force);
+    if let Some(editor) = &editor {
+        builder = builder.with_shared_render_context(
+            Arc::clone(&editor.render_constants),
+            Arc::clone(&editor.recordings),
+        );
+    } else if let Some(shared) = crate::app_windows::shared_wgpu_device().await {
+        builder = builder.with_shared_device(shared);
+    }
     if cursor_only {
         builder = builder.with_config(make_cursor_only_project(project));
     } else {
@@ -5207,6 +5241,21 @@ mod tests {
         let mut progress = super::export_progress(300, tx, Arc::new(AtomicBool::new(false)));
         drop(rx);
         assert!(!progress(0));
+    }
+
+    #[test]
+    fn export_active_flag_guard_restores_previous_state_on_drop() {
+        let flag = AtomicBool::new(false);
+        {
+            let _guard = super::ActiveFlagGuard::new(&flag);
+            assert!(flag.load(Ordering::Acquire));
+            {
+                let _nested = super::ActiveFlagGuard::new(&flag);
+                assert!(flag.load(Ordering::Acquire));
+            }
+            assert!(flag.load(Ordering::Acquire));
+        }
+        assert!(!flag.load(Ordering::Acquire));
     }
 
     #[test]
