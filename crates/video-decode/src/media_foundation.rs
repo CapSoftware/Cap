@@ -15,7 +15,7 @@ use windows::{
             },
             Direct3D11::{
                 D3D11_BIND_CONSTANT_BUFFER, D3D11_BIND_SHADER_RESOURCE,
-                D3D11_BIND_UNORDERED_ACCESS, D3D11_BUFFER_DESC, D3D11_CPU_ACCESS_READ,
+                D3D11_BIND_UNORDERED_ACCESS, D3D11_BOX, D3D11_BUFFER_DESC, D3D11_CPU_ACCESS_READ,
                 D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_CREATE_DEVICE_VIDEO_SUPPORT,
                 D3D11_DECODER_PROFILE_H264_VLD_NOFGT, D3D11_DECODER_PROFILE_HEVC_VLD_MAIN,
                 D3D11_MAP_READ, D3D11_MAPPED_SUBRESOURCE, D3D11_SDK_VERSION,
@@ -823,6 +823,29 @@ impl MediaFoundationDecoder {
         &self.capabilities
     }
 
+    fn copy_surface(&self, surface: &DecoderSurface, destination: &ID3D11Texture2D) {
+        // Media Foundation can pad the NV12 surface beyond MF_MT_FRAME_SIZE.
+        // Copying the full subresource into a frame-sized texture is then out of bounds.
+        let region = D3D11_BOX {
+            right: self.width,
+            bottom: self.height,
+            back: 1,
+            ..Default::default()
+        };
+        unsafe {
+            self.d3d11_context.CopySubresourceRegion(
+                destination,
+                0,
+                0,
+                0,
+                0,
+                &surface.texture,
+                surface.subresource,
+                Some(&region),
+            );
+        }
+    }
+
     /// Reads the next sample back to the CPU. The copy of the sample after it is queued
     /// first, so the GPU decodes and copies that one while this one is copied out.
     pub fn read_nv12(&mut self) -> Result<Option<NV12Sample>, String> {
@@ -831,18 +854,7 @@ impl MediaFoundationDecoder {
         {
             match unsafe { self.read_decoder_surface() } {
                 Ok(Some(surface)) => {
-                    unsafe {
-                        self.d3d11_context.CopySubresourceRegion(
-                            &staging,
-                            0,
-                            0,
-                            0,
-                            0,
-                            &surface.texture,
-                            surface.subresource,
-                            None,
-                        );
-                    }
+                    self.copy_surface(&surface, &staging);
                     self.readback_queue
                         .push_back((surface.pts, surface.duration_100ns, staging));
                 }
@@ -957,6 +969,15 @@ impl MediaFoundationDecoder {
             texture.ok_or("GetResource returned null texture")?
         };
 
+        let mut desc = D3D11_TEXTURE2D_DESC::default();
+        unsafe { texture.GetDesc(&mut desc) };
+        if desc.Width < self.width || desc.Height < self.height {
+            return Err(format!(
+                "Decoder surface {}x{} is smaller than the requested frame {}x{}",
+                desc.Width, desc.Height, self.width, self.height
+            ));
+        }
+
         let subresource_index = unsafe {
             dxgi_buffer
                 .GetSubresourceIndex()
@@ -984,26 +1005,14 @@ impl MediaFoundationDecoder {
 
         let plane_start = Instant::now();
 
-        unsafe {
-            self.d3d11_context.CopySubresourceRegion(
+        self.copy_surface(&surface, &frame_textures.nv12.texture);
+        if !frame_textures.y.handle.0.is_null() && !frame_textures.uv.handle.0.is_null() {
+            self.plane_converter.convert(
                 &frame_textures.nv12.texture,
-                0,
-                0,
-                0,
-                0,
-                &surface.texture,
-                surface.subresource,
-                None,
-            );
-
-            if !frame_textures.y.handle.0.is_null() && !frame_textures.uv.handle.0.is_null() {
-                self.plane_converter.convert(
-                    &frame_textures.nv12.texture,
-                    &frame_textures,
-                    self.width,
-                    self.height,
-                )?;
-            }
+                &frame_textures,
+                self.width,
+                self.height,
+            )?;
         }
 
         let plane_time = plane_start.elapsed();
@@ -1406,17 +1415,8 @@ mod tests {
         let mut decoder = MediaFoundationDecoder::new(&path).unwrap();
         let staging = decoder.readback_free[0].clone();
         while let Some(surface) = unsafe { decoder.read_decoder_surface() }.unwrap() {
+            decoder.copy_surface(&surface, &staging);
             unsafe {
-                decoder.d3d11_context.CopySubresourceRegion(
-                    &staging,
-                    0,
-                    0,
-                    0,
-                    0,
-                    &surface.texture,
-                    surface.subresource,
-                    None,
-                );
                 expected.push((
                     surface.pts,
                     surface.duration_100ns,

@@ -3,7 +3,7 @@
 //! workflow puts Media Foundation first with `CAP_DEBUG_H264_ENCODER_ORDER`
 //! and makes its self-test fault with `CAP_H264_SELF_TEST_FAULT`, the way
 //! Intel's transform does (#4016). The export must still finish, with
-//! libx264, at the requested size.
+//! libx264, at the requested size and with the test pattern visible.
 #![cfg(windows)]
 
 use cap_export::{
@@ -83,6 +83,40 @@ fn probe(path: &Path) -> (u32, u32, u32) {
     (fields[0], fields[1], fields[2])
 }
 
+fn assert_screen_visible(path: &Path, frames: u32) {
+    // Sample the middle of the test pattern so the background, border or a
+    // moving cursor cannot make a missing screen look like a valid export.
+    let decoded = Command::new("ffmpeg")
+        .args(["-v", "error", "-xerror", "-i"])
+        .arg(path)
+        .args([
+            "-vf",
+            "crop=iw/2:ih/2,scale=32:18:flags=area",
+            "-pix_fmt",
+            "gray",
+            "-fps_mode",
+            "passthrough",
+            "-f",
+            "rawvideo",
+            "-",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        decoded.status.success(),
+        "{}",
+        String::from_utf8_lossy(&decoded.stderr)
+    );
+    const PIXELS: usize = 32 * 18;
+    let mut pixels = decoded.stdout;
+    assert_eq!(pixels.len(), frames as usize * PIXELS);
+    for (index, frame) in pixels.chunks_exact_mut(PIXELS).enumerate() {
+        frame.sort_unstable();
+        let contrast = frame[PIXELS * 9 / 10] - frame[PIXELS / 10];
+        assert!(contrast > 64, "missing screen at frame {index} in {path:?}");
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn odd_size_export_survives_a_crashing_media_foundation_self_test() {
     cap_enc_ffmpeg::isolated_self_test::register_host(
@@ -95,7 +129,7 @@ async fn odd_size_export_survives_a_crashing_media_foundation_self_test() {
         ],
     );
 
-    for (width, height) in [(1446, 812), (1366, 770), (1914, 1078)] {
+    for (width, height) in [(1446, 812), (1366, 770), (1914, 1078), (1620, 1080)] {
         let directory = tempfile::tempdir().unwrap();
         let project = directory.path().join("project.cap");
         create_project(&project, width, height);
@@ -130,5 +164,6 @@ async fn odd_size_export_survives_a_crashing_media_foundation_self_test() {
         );
         assert!(out_width.abs_diff(width) <= 4 && out_height.abs_diff(height) <= 2);
         assert!(frames >= 29, "{width}x{height}: {frames} frames");
+        assert_screen_visible(&written, frames);
     }
 }
