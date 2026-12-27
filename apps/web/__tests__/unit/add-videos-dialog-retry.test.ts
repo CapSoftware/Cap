@@ -152,6 +152,7 @@ it.each(["addition", "removal"])(
 			open: true,
 			onClose,
 			entityId: "folder",
+			videosSourceId: "space",
 			entityName: "Demo folder",
 			addVideos,
 			removeVideos,
@@ -208,6 +209,7 @@ it.each([false, true])(
 			onClose,
 			onVideosAdded,
 			entityId: "folder",
+			videosSourceId: "space",
 			entityName: "Demo folder",
 			addVideos,
 			removeVideos,
@@ -260,6 +262,7 @@ it("does not show another space's folders while its own videos load", async () =
 		open: true,
 		onClose: vi.fn(),
 		entityId: "space-a",
+		videosSourceId: "space-a",
 		entityName: "Space A",
 		addVideos: vi.fn(async () => ({ success: true })),
 		removeVideos: vi.fn(async () => ({ success: true })),
@@ -275,6 +278,7 @@ it("does not show another space's folders while its own videos load", async () =
 	await renderDialog({
 		...spaceA,
 		entityId: "space-b",
+		videosSourceId: "space-b",
 		entityName: "Space B",
 		getVideos: () => pending.promise,
 	});
@@ -285,4 +289,37 @@ it("does not show another space's folders while its own videos load", async () =
 	await flushUpdates();
 	expect(document.body.textContent).toContain("Beta folder");
 	expect(document.body.textContent).not.toContain("Alpha folder");
+});
+
+it("shares the space's video list with a folder dialog in that space", async () => {
+	const renamed = videoData.map((video) => ({
+		...video,
+		folderName: "Renamed folder",
+	}));
+	const space = {
+		open: true,
+		onClose: vi.fn(),
+		entityId: "space-a",
+		entityName: "Space A",
+		addVideos: vi.fn(async () => ({ success: true })),
+		removeVideos: vi.fn(async () => ({ success: true })),
+		videosSourceId: "space-a",
+		getVideos: async () => ({ success: true, data: renamed }),
+		getEntityVideoIds: async () => ({ success: true, data: [] }),
+	};
+	await renderDialog(space);
+	await flushUpdates();
+	expect(document.body.textContent).toContain("Renamed folder");
+
+	await renderDialog({ ...space, open: false });
+	const pending = Promise.withResolvers<VideosResult>();
+	await renderDialog({
+		...space,
+		entityId: "folder-1",
+		entityName: "Folder 1",
+		getVideos: () => pending.promise,
+	});
+	await flushUpdates();
+	expect(document.body.textContent).toContain("Renamed folder");
+	await act(async () => pending.resolve({ success: true, data: renamed }));
 });
