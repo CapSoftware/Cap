@@ -71,6 +71,7 @@ fn clamp_caption_segment_words(segment: &CaptionSegment) -> CaptionSegment {
 #[derive(Clone)]
 struct SourceToEditedMapping {
     clip_index: usize,
+    recording_offset: f64,
     source_start: f64,
     source_end: f64,
     edited_start: f64,
@@ -78,8 +79,12 @@ struct SourceToEditedMapping {
 }
 
 impl SourceToEditedMapping {
+    fn edited_time(&self, source: f64) -> f64 {
+        self.edited_start + (source - self.source_start) / self.timescale
+    }
+
     fn edited_end(&self) -> f64 {
-        self.edited_start + (self.source_end - self.source_start) / self.timescale
+        self.edited_time(self.source_end)
     }
 }
 
@@ -116,6 +121,7 @@ fn build_source_to_edited_mappings(
                 .unwrap_or(0.0);
             SourceToEditedMapping {
                 clip_index,
+                recording_offset,
                 source_start: recording_offset + segment.start,
                 source_end: recording_offset + segment.end,
                 edited_start,
@@ -141,7 +147,7 @@ fn end_mappings_at_media(
             && let Some(&duration) = recording_durations.get(clip)
             && segment.end > duration
         {
-            let media_end = mapping.source_start - segment.start + duration;
+            let media_end = mapping.recording_offset + duration;
             mapping.source_end = media_end.max(mapping.source_start);
         }
     }
@@ -178,7 +184,7 @@ pub fn transcription_source_ranges(
         .zip(&timeline.segments)
         .filter_map(|(mapping, segment)| {
             let duration = *recording_durations.get(segment.recording_clip as usize)?;
-            let offset = mapping.source_start - segment.start;
+            let offset = mapping.recording_offset;
             let start = segment.start.max(0.0);
             let end = segment.end.min(duration);
             (start < end).then_some(offset + start..offset + end)
@@ -217,8 +223,8 @@ fn map_time_range_within_mapping(
         return None;
     }
     Some((
-        mapping.edited_start + (overlap_start - mapping.source_start) / mapping.timescale,
-        mapping.edited_start + (overlap_end - mapping.source_start) / mapping.timescale,
+        mapping.edited_time(overlap_start),
+        mapping.edited_time(overlap_end),
     ))
 }
 
@@ -545,11 +551,17 @@ fn map_captions_to_edited_timeline(
             if let Some(mut piece) =
                 map_caption(caption, mapping, hold_adjusted, &[], keep_empty_piece)
             {
-                let recording_start =
-                    mapping.source_start - timeline.segments[mapping.clip_index].start;
+                let clip = &timeline.segments[mapping.clip_index];
+                let local = |time: f64, boundary: f64| {
+                    if time == mapping.recording_offset + boundary {
+                        boundary
+                    } else {
+                        time - mapping.recording_offset
+                    }
+                };
                 piece.projected_source = piece
                     .projected_source
-                    .map(|edges| edges.map(|t| t - recording_start));
+                    .map(|[start, end]| [local(start, clip.start), local(end, clip.end)]);
                 result.push(piece);
             }
         }
@@ -661,12 +673,11 @@ impl TimelineConfiguration {
                 }
             }
             if (saved.trim_source.is_some() || (clearing && pieces.len() == 1))
-                && let Some(clip) = self.segments.get(base.clip_index)
                 && let Some(mapping) = mappings.get(base.clip_index)
                 && let Some(bounds) = base.projected_source
             {
                 // A temporary project boundary may hide part of the saved move.
-                let [from, to] = saved.trim_shifts(clip, mapping, &holds, source, previous_words);
+                let [from, to] = saved.trim_shifts(mapping, &holds, source, previous_words);
                 saved.trim_source = Some(bounds);
                 let rebase = |old: f64, new: f64, shift: f64| {
                     if old as f32 == new as f32 {
@@ -1039,7 +1050,6 @@ fn caption_offsets(
 impl crate::CaptionDisplayOffsets {
     fn trim_shifts(
         &self,
-        clip: &crate::TimelineSegment,
         mapping: &SourceToEditedMapping,
         holds: &[(f64, f64)],
         source: &CaptionSegment,
@@ -1049,7 +1059,8 @@ impl crate::CaptionDisplayOffsets {
         let Some([from, to]) = self.trim_source else {
             return outer;
         };
-        let effective = |t: f64| mapping.edited_start + (t - clip.start) / clip.timescale;
+        // Anchors and words must use the same source clock or rounding at a join can select the outer offset.
+        let effective = |t: f64| mapping.edited_time(mapping.recording_offset + t);
         let start = effective_to_output(holds, effective(from));
         let end = effective_to_output_end(holds, effective(to));
         if end <= start {
@@ -1121,7 +1132,6 @@ fn project_caption_edges(
         if head.trim_source.is_some()
             && let Some(mapping) = mappings.get(first.clip_index)
         {
-            let clip = &timeline.segments[first.clip_index];
             let adjusted = |a, b| {
                 (
                     effective_to_output(&holds, a),
@@ -1132,11 +1142,11 @@ fn project_caption_edges(
             let edges = if !times.is_empty()
                 && let Some(mut reference) = map_caption(source, mapping, adjusted, times, false)
             {
-                let shifts = head.trim_shifts(clip, mapping, &holds, source, &[]);
+                let shifts = head.trim_shifts(mapping, &holds, source, &[]);
                 reference.apply_display_offsets(shifts, duration, head.right == 0.);
                 [reference.start - first.start, reference.end - first.end]
             } else {
-                head.trim_shifts(clip, mapping, &holds, source, &source.words)
+                head.trim_shifts(mapping, &holds, source, &source.words)
             };
             head.applied = Some(edges);
             applied.insert(i, head);
@@ -1195,12 +1205,9 @@ fn project_caption_edges(
             {
                 last_clip += 1;
             }
-            let clip = &timeline.segments[first_clip];
-            let recording_start = mappings[first_clip].source_start - clip.start;
-            whole.edited_start =
-                mappings[first_clip].edited_start + (from - clip.start) / whole.timescale;
-            whole.source_start = recording_start + from;
-            whole.source_end = recording_start + to;
+            whole.source_start = whole.recording_offset + from;
+            whole.source_end = whole.recording_offset + to;
+            whole.edited_start = mappings[first_clip].edited_time(whole.source_start);
         }
         let removed_before = |index: usize| {
             let mapping = &mappings[index];
@@ -1688,6 +1695,51 @@ mod tests {
                     );
                 }
             }
+        }
+    }
+
+    #[test]
+    fn retrimming_at_a_join_in_a_later_recording_keeps_the_inner_offset() {
+        let durations = &[100., 10.];
+        let mut project = project(true, 100.25, 101.5);
+        let timeline = project.timeline.as_mut().unwrap();
+        let clip = &mut timeline.segments[0];
+        clip.recording_clip = 1;
+        clip.start = 0.1;
+        clip.end = 1.1;
+        synchronize_captions(&mut project, durations);
+        project.timeline.as_mut().unwrap().caption_segments[0].end += 0.5;
+        assert!(project.save_caption_display_timing(0, durations));
+        let timeline = project.timeline.as_mut().unwrap();
+        let saved = timeline.caption_segments[0]
+            .display_offsets
+            .as_mut()
+            .unwrap();
+        assert_eq!(saved.projected_source, Some([0.25, 1.1]));
+        saved.trim_source = saved.projected_source;
+        saved.trim_offsets = Some([saved.left, saved.right]);
+        saved.right = 0.;
+        timeline.segments[0].end = 2.;
+        synchronize_captions(&mut project, durations);
+        assert_eq!(
+            project.timeline.as_ref().unwrap().caption_segments[0].end as f32,
+            1.4
+        );
+
+        for anchor in [1.1, 101.1 - durations[0]] {
+            project.timeline.as_mut().unwrap().caption_segments[0]
+                .display_offsets
+                .as_mut()
+                .unwrap()
+                .trim_source = Some([0.25, anchor]);
+            let mut reopened: ProjectConfiguration =
+                serde_json::from_str(&serde_json::to_string(&project).unwrap()).unwrap();
+            reopened.timeline.as_mut().unwrap().segments[0].end = 1.1;
+            synchronize_captions(&mut reopened, durations);
+            assert_eq!(
+                reopened.timeline.as_ref().unwrap().caption_segments[0].end,
+                1.5
+            );
         }
     }
 
