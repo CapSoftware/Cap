@@ -459,6 +459,9 @@ fn scanned_recordings_in(dirs: &[PathBuf]) -> impl Iterator<Item = ScannedRecord
         };
         for entry in entries.flatten() {
             let path = entry.path();
+            #[cfg(not(windows))]
+            let metadata = path.metadata();
+            #[cfg(windows)]
             let metadata = match entry.metadata() {
                 Ok(metadata) if !metadata.is_symlink() => Ok(metadata),
                 _ => path.metadata(),
@@ -3093,10 +3096,12 @@ mod tests {
     fn recording_discovery_follows_linked_bundles_and_keeps_ties_in_directory_order() {
         let root = tempfile::tempdir().unwrap();
         let target = write_studio_bundle(root.path(), "target", 1);
+        let file = target.join("recording-meta.json");
         let dirs = [root.path().join("active"), root.path().join("archive")];
         for dir in &dirs {
             std::fs::create_dir(dir).unwrap();
             std::os::unix::fs::symlink(&target, dir.join("alias.cap")).unwrap();
+            std::os::unix::fs::symlink(&file, dir.join("file.cap")).unwrap();
             std::os::unix::fs::symlink(dir.join("gone"), dir.join("broken.cap")).unwrap();
         }
         let actual: Vec<_> = scanned_recordings_in(&dirs)
