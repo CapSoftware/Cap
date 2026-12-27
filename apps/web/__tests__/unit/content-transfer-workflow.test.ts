@@ -212,6 +212,48 @@ describe("content transfer workflow", () => {
 		);
 	});
 
+	it.each([sourceOwnerId, "previous-owner"])(
+		"moves the pending Loom original referenced under %s for first-view conversion",
+		async (owner) => {
+			const rawFileKey = `${sourceOwnerId}/${videoId}/raw-upload.webm`;
+			objects.set(rawFileKey, 42);
+			const metadata = {
+				loomDeferredProcessing: {
+					status: "pending",
+					rawFileKey: `${owner}/${videoId}/raw-upload.webm`,
+				},
+			};
+			const [locked] = selectResults[2] as Array<Record<string, unknown>>;
+			selectResults[2] = [{ ...locked, metadata }];
+
+			await transferOneVideo("operation", payload, item, progress);
+
+			const update = writes.find((write) => write.table === Db.videos)?.set;
+			const destinationKey = `${targetUserId}/${videoId}/raw-upload.webm`;
+			expect(objects.get(destinationKey)).toBe(42);
+			expect(objects.has(rawFileKey)).toBe(false);
+			expect(update).toHaveProperty("metadata");
+			const moved = new MySqlDialect().sqlToQuery(update?.metadata as SQL);
+			expect(moved.params).toEqual([destinationKey]);
+		},
+	);
+
+	it("keeps the original when first-view conversion claims it during the copy", async () => {
+		const rawFileKey = `${sourceOwnerId}/${videoId}/raw-upload.webm`;
+		objects.set(rawFileKey, 42);
+		const metadata = {
+			loomDeferredProcessing: { status: "started", rawFileKey },
+		};
+		const [locked] = selectResults[2] as Array<Record<string, unknown>>;
+		selectResults[2] = [{ ...locked, metadata }];
+
+		await expect(
+			transferOneVideo("operation", payload, item, progress),
+		).rejects.toBeInstanceOf(RetryableError);
+		expect(objects.get(rawFileKey)).toBe(42);
+		expect(writes.some((write) => write.table === Db.videos)).toBe(false);
+	});
+
 	it("retries instead of moving keys when the recording's media changes during the copy", async () => {
 		const { type, outputKey, thumbnailKey, previewKey } = recordingSource;
 		const [copied] = selectResults[0] as Array<Record<string, unknown>>;

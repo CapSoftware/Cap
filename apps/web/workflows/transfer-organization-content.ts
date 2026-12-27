@@ -20,6 +20,7 @@ import {
 	type ContentTransferProgress,
 	type ContentTransferUploadPhase,
 	type ContentTransferVideoPlan,
+	getContentTransferLoomKeys,
 	getContentTransferStorageBlockReason,
 	MAX_CONTENT_TRANSFER_FOLDERS,
 	MAX_CONTENT_TRANSFER_VIDEOS,
@@ -700,6 +701,7 @@ export async function transferOneVideo(
 				storageIntegrationId: Db.videos.storageIntegrationId,
 				uploadPhase: Db.videoUploads.phase,
 				source: Db.videos.source,
+				metadata: Db.videos.metadata,
 			})
 			.from(Db.videos)
 			.leftJoin(Db.videoUploads, eq(Db.videos.id, Db.videoUploads.videoId))
@@ -791,11 +793,35 @@ export async function transferOneVideo(
 
 		const sourcePrefix = `${item.sourceOwnerId}/${item.videoId}/`;
 		const destinationPrefix = `${payload.targetUserId}/${item.videoId}/`;
+		const deferred =
+			lockedVideo.ownerId !== targetUserId
+				? lockedVideo.metadata?.loomDeferredProcessing
+				: undefined;
+		if (deferred?.status === "started") {
+			throw new RetryableError(
+				`Loom conversion started while copying ${item.name}`,
+			);
+		}
+		const original =
+			deferred?.status === "pending"
+				? getContentTransferLoomKeys(deferred.rawFileKey, item, targetUserId)
+				: null;
+		if (
+			original &&
+			!copied?.objects.some(({ key }) => key === original.source)
+		) {
+			throw new RetryableError(`Loom original missing for ${item.name}`);
+		}
 		await tx
 			.update(Db.videos)
 			.set({
 				ownerId: targetUserId,
 				folderId: destinationFolderId,
+				...(original
+					? {
+							metadata: sql`JSON_SET(${Db.videos.metadata}, '$.loomDeferredProcessing.rawFileKey', ${original.destination})`,
+						}
+					: {}),
 				source: moveContentTransferSourceKeys(
 					lockedVideo.source,
 					sourcePrefix,

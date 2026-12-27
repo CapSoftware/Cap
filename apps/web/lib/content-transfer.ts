@@ -1,3 +1,5 @@
+import { getOwnerOriginalKey } from "@/lib/loom-original-key";
+
 export const CONTENT_TRANSFER_KIND = "transfer_org_content" as const;
 export const MAX_CONTENT_TRANSFER_VIDEOS = 10_000;
 export const MAX_CONTENT_TRANSFER_FOLDERS = 2_000;
@@ -301,6 +303,16 @@ export function getContentTransferStorageBlockReason({
 		return "The Cap uses a personal storage bucket owned by another user";
 	}
 	return null;
+}
+
+export function getContentTransferLoomKeys(
+	rawFileKey: string,
+	{ videoId, sourceOwnerId }: ContentTransferVideoPlan,
+	targetUserId: string,
+) {
+	const source = getOwnerOriginalKey(rawFileKey, sourceOwnerId, videoId);
+	const destination = getOwnerOriginalKey(rawFileKey, targetUserId, videoId);
+	return source && destination ? { source, destination } : null;
 }
 
 export function moveContentTransferSourceKeys<T extends object>(
