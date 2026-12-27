@@ -291,5 +291,19 @@ describe("translations still running elsewhere", () => {
 		});
 		expect(translate).toHaveBeenCalledTimes(1);
 		expect(captions.isTranslating).toBe(false);
+		expect(captions.selectedLanguage).toBe("original");
+	});
+
+	it("keeps the newer selection when an earlier translation fails", async () => {
+		const pending = deferred<{ success: boolean }>();
+		translate.mockReturnValueOnce(pending.promise);
+		await act(async () => {
+			captions.setSelectedLanguage("es");
+		});
+		await act(async () => {
+			captions.setSelectedLanguage("off");
+			pending.resolve({ success: false });
+		});
+		expect(captions.selectedLanguage).toBe("off");
 	});
 });

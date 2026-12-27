@@ -191,7 +191,15 @@ function CaptionProviderForVideo({
 				language !== "original" &&
 				!translatedVttContent.has(language)
 			) {
-				await requestTranslation(language);
+				const translated = await requestTranslation(language);
+				if (
+					!translated &&
+					mounted.current &&
+					selectedLanguageRef.current === language
+				) {
+					selectedLanguageRef.current = "original";
+					setSelectedLanguage("original");
+				}
 			}
 		},
 		[translatedVttContent, requestTranslation],

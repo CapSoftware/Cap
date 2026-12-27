@@ -75,7 +75,9 @@ export const Transcript: React.FC<TranscriptProps> = ({ data, onSeek }) => {
 			? "original"
 			: captionContext.selectedLanguage;
 	const isTranslating = captionContext.isTranslating;
-	const _translatedContent = captionContext.translatedVttContent;
+	const canExport =
+		transcriptData.length > 0 &&
+		(selectedLanguage === "original" || !!captionContext.currentVttContent);
 
 	useEffect(() => {
 		const handleClickOutside = (event: MouseEvent) => {
@@ -655,7 +657,7 @@ export const Transcript: React.FC<TranscriptProps> = ({ data, onSeek }) => {
 							aria-label="Copy transcript"
 							title="Copy transcript"
 							onClick={() => setShowCopyMenu((value) => !value)}
-							disabled={isCopying || transcriptData.length === 0}
+							disabled={isCopying || !canExport}
 							className="inline-flex size-7 items-center justify-center rounded-full text-gray-9 transition hover:bg-gray-3 hover:text-gray-12 disabled:pointer-events-none disabled:opacity-40"
 						>
 							{isCopying ? (
@@ -666,7 +668,7 @@ export const Transcript: React.FC<TranscriptProps> = ({ data, onSeek }) => {
 								<Copy className="size-3.5" />
 							)}
 						</button>
-						{showCopyMenu && (
+						{showCopyMenu && canExport && (
 							<div className="absolute right-0 top-full z-50 mt-1 w-52 rounded-xl border border-gray-4 bg-gray-1 py-1 shadow-[0_12px_32px_-12px_rgba(15,23,42,0.25)]">
 								<button
 									type="button"
@@ -707,7 +709,7 @@ export const Transcript: React.FC<TranscriptProps> = ({ data, onSeek }) => {
 							aria-label="Download transcript"
 							title="Download transcript"
 							onClick={() => setShowDownloadMenu((value) => !value)}
-							disabled={transcriptData.length === 0}
+							disabled={!canExport}
 							className="inline-flex size-7 items-center justify-center rounded-full text-gray-9 transition hover:bg-gray-3 hover:text-gray-12 disabled:pointer-events-none disabled:opacity-40"
 						>
 							{downloadPressed ? (
@@ -716,7 +718,7 @@ export const Transcript: React.FC<TranscriptProps> = ({ data, onSeek }) => {
 								<Download className="size-3.5" />
 							)}
 						</button>
-						{showDownloadMenu && (
+						{showDownloadMenu && canExport && (
 							<div className="absolute right-0 top-full z-50 mt-1 w-52 rounded-xl border border-gray-4 bg-gray-1 py-1 shadow-[0_12px_32px_-12px_rgba(15,23,42,0.25)]">
 								<button
 									type="button"

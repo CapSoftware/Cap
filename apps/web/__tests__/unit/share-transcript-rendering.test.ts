@@ -18,6 +18,7 @@ const mocks = vi.hoisted(() => ({
 	rowRenders: 0,
 	userId: "owner",
 	language: "original",
+	translating: false,
 	edit: vi.fn(),
 	invalidate: vi.fn(),
 }));
@@ -39,7 +40,8 @@ vi.mock("@/app/Layout/AuthContext", () => ({
 vi.mock("@/app/s/[videoId]/_components/CaptionContext", () => ({
 	useCaptionContext: () => ({
 		selectedLanguage: mocks.language,
-		currentVttContent: mocks.content,
+		currentVttContent: mocks.translating ? null : mocks.content,
+		isTranslating: mocks.translating,
 		availableTranslations: [],
 	}),
 }));
@@ -113,6 +115,7 @@ beforeEach(() => {
 	mocks.content = transcript(1200);
 	mocks.userId = "owner";
 	mocks.language = "original";
+	mocks.translating = false;
 	mocks.rowRenders = 0;
 	mocks.edit.mockResolvedValue({ success: true });
 	durations = [];
@@ -180,6 +183,30 @@ async function type(text: string) {
 }
 
 describe("share transcript rendering", () => {
+	it("does not offer the previous language for export during translation", async () => {
+		mocks.content = transcript(2);
+		await render();
+		const actions = container.querySelectorAll<HTMLButtonElement>(
+			'button[aria-label="Copy transcript"], button[aria-label="Download transcript"]',
+		);
+		expect(actions).toHaveLength(2);
+		mocks.language = "es";
+		mocks.translating = true;
+		await render();
+		for (const action of actions) expect(action.disabled).toBe(true);
+
+		mocks.language = "original";
+		await render();
+		for (const action of actions) expect(action.disabled).toBe(false);
+
+		mocks.language = "es";
+		mocks.translating = false;
+		mocks.content = transcript(2).replace("Cue 1:", "Buenos días");
+		await render();
+		expect(container.textContent).toContain("Buenos días");
+		for (const action of actions) expect(action.disabled).toBe(false);
+	});
+
 	it.each(["original", "ja"])(
 		"preserves cue timing and text in the %s caption download",
 		async (language) => {
