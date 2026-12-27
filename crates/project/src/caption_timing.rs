@@ -641,7 +641,15 @@ impl TimelineConfiguration {
                 let [from, to] =
                     saved.trim_shifts(clip, starts[base.clip_index], &holds, [start, end]);
                 saved.trim_source = Some([local(base.start), local(base.end)]);
-                saved.trim_offsets = Some([start + from - base.start, end + to - base.end]);
+                let rebase = |old: f64, new: f64, shift: f64| {
+                    if old as f32 == new as f32 {
+                        shift
+                    } else {
+                        old + shift - new
+                    }
+                };
+                saved.trim_offsets =
+                    Some([rebase(start, base.start, from), rebase(end, base.end, to)]);
             } else {
                 saved.left += start - base.start;
                 saved.right += end - base.end;
@@ -785,7 +793,9 @@ impl ProjectConfiguration {
             return false;
         };
         let (start, end) = (base.start, base.end);
-        let previous_right = track.display_offsets.map_or(0., |offset| offset.right);
+        let previous_right = track
+            .display_offsets
+            .map_or(0., |offset| offset.visible().right);
         let keep_end = track.end == end + previous_right;
         let (mut from, mut to) = (track.start, track.end);
         if base.words.is_empty() {
@@ -1017,7 +1027,11 @@ impl crate::CaptionDisplayOffsets {
         // Converting a saved clip-local edge back to timeline time can miss by a few f64 ulps.
         let tolerance = 4. * f64::EPSILON * start.abs().max(end.abs()).max(1.);
         edges.map(|time| {
-            if time < start - tolerance {
+            if time == f64::from(start as f32) {
+                left
+            } else if time == f64::from(end as f32) {
+                right
+            } else if time < start - tolerance {
                 self.left
             } else if time > end + tolerance {
                 self.right
@@ -1202,6 +1216,15 @@ fn project_caption_edges(
                     caption.end - first.end
                 },
             ]);
+            applied.insert(i, head);
+            continue;
+        }
+        if last == i && head.stretch.is_none() && source.words.is_empty() {
+            // Blank edits are saved against the timeline edges. Cached words only constrain the stretch.
+            caption.start = first.start;
+            caption.end = first.end;
+            caption.apply_display_offsets([head.left, head.right], duration, head.right == 0.);
+            head.applied = Some([caption.start - first.start, caption.end - first.end]);
             applied.insert(i, head);
             continue;
         }
@@ -1582,7 +1605,7 @@ mod tests {
             start: 3.,
             end: 4.,
         });
-        for (speed, end, lead) in [(1.5, 2., 0.), (1., 2.22, 10.33)] {
+        for (speed, end, lead) in [(1., 2., 0.), (1.5, 2., 0.), (1., 2.22, 10.33)] {
             let mut trimmed = project.clone();
             let timeline = trimmed.timeline.as_mut().unwrap();
             timeline.segments[0].timescale = speed;
@@ -1605,7 +1628,46 @@ mod tests {
             let track = &trimmed.timeline.as_ref().unwrap().caption_segments[0];
             assert!((track.start - before.0).abs() < 1e-9);
             assert!((track.end - before.1).abs() < 1e-9);
+            if lead == 0. {
+                for timescale in [1.5, 1., 1.25] {
+                    trimmed.timeline.as_mut().unwrap().segments[0].timescale = timescale;
+                    synchronize_captions(&mut trimmed, &[20.]);
+                    let track = &trimmed.timeline.as_ref().unwrap().caption_segments[0];
+                    assert!(
+                        (track.end - (2. / timescale + 0.5)).abs() < 1e-6,
+                        "{}",
+                        track.end
+                    );
+                }
+            }
         }
+    }
+
+    #[test]
+    fn resizing_a_cleared_caption_keeps_the_projected_end() {
+        let mut project = project(true, 1., 4.);
+        let source = &mut project.captions.as_mut().unwrap().segments[0];
+        source.text = "hello world".into();
+        source.words[0].end = 2.;
+        source.words.push(CaptionWord {
+            text: "world".into(),
+            start: 3.,
+            end: 4.,
+        });
+        let timeline = project.timeline.as_mut().unwrap();
+        timeline.segments.truncate(1);
+        timeline.segments[0].end = 10.;
+        timeline.segments[0].timescale = 1.5;
+        synchronize_captions(&mut project, &[10.]);
+        clear_and_reload(&mut project, &[10.]);
+        let track = &mut project.timeline.as_mut().unwrap().caption_segments[0];
+        let end = track.end;
+        track.start = 0.;
+        assert!(project.save_caption_display_timing(0, &[10.]));
+        project = serde_json::from_str(&serde_json::to_string(&project).unwrap()).unwrap();
+        synchronize_captions(&mut project, &[10.]);
+        let track = &project.timeline.as_ref().unwrap().caption_segments[0];
+        assert_eq!((track.start, track.end), (end - 2.5, end));
     }
 
     #[test]

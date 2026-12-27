@@ -515,6 +515,27 @@ pub fn min_split_duration(kind: TrackKind) -> f64 {
     }
 }
 
+pub fn caption_meets_minimum(start: f64, end: f64) -> bool {
+    let min = min_split_duration(TrackKind::Caption);
+    if end - start >= min {
+        return true;
+    }
+    // Word times round independently to f32, so both edges can round into a half-second span.
+    let (a, b) = (start as f32, end as f32);
+    let rounding = (f64::from(a - a.next_down()) + f64::from(b.next_up() - b)) / 2.;
+    start < end && end - start + rounding >= min
+}
+
+pub fn can_split_segment(kind: TrackKind, start: f64, end: f64, at: f64) -> bool {
+    if kind == TrackKind::Caption {
+        let boundary = start + at;
+        caption_meets_minimum(start, boundary) && caption_meets_minimum(boundary, end)
+    } else {
+        let min = min_split_duration(kind);
+        at >= min && end - start - at >= min
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Drag bounds
 // ---------------------------------------------------------------------------
@@ -1044,12 +1065,16 @@ fn delete_indices<T>(segments: &mut Vec<T>, indices: &[usize]) -> bool {
 
 /// `split*Segment(index, time)` for the seven tracks whose split is a plain
 /// splice. `time` is seconds from the segment's own start.
-fn split_at<T: TrackSegmentOps>(segments: &mut Vec<T>, index: usize, at: f64, min: f64) -> bool {
+fn split_at<T: TrackSegmentOps>(
+    segments: &mut Vec<T>,
+    index: usize,
+    at: f64,
+    kind: TrackKind,
+) -> bool {
     let Some(segment) = segments.get(index) else {
         return false;
     };
-    let duration = segment.end() - segment.start();
-    if at < min || duration - at < min {
+    if !can_split_segment(kind, segment.start(), segment.end(), at) {
         return false;
     }
     let tail = segment.split_tail(at);
@@ -2190,11 +2215,17 @@ pub enum TrimSide {
 
 impl TrimSide {
     pub fn can_trim(self, kind: TrackKind, start: f64, end: f64, at: f64) -> bool {
-        let kept = match self {
-            Self::Start => end - at,
-            Self::End => at - start,
+        let (from, to) = match self {
+            Self::Start => (at, end),
+            Self::End => (start, at),
         };
-        start < at && at < end && kept >= min_split_duration(kind)
+        start < at
+            && at < end
+            && if kind == TrackKind::Caption {
+                caption_meets_minimum(from, to)
+            } else {
+                to - from >= min_split_duration(kind)
+            }
     }
 }
 
@@ -2352,13 +2383,11 @@ pub fn split_segment(
     if kind == TrackKind::ThreeD || kind == TrackKind::Clip {
         return false;
     }
-    let min = min_split_duration(kind);
     if kind == TrackKind::Keyboard {
         let Some(segment) = timeline.keyboard_segments.get(index) else {
             return false;
         };
-        let duration = segment.end - segment.start;
-        if at < min || duration - at < min {
+        if !can_split_segment(kind, segment.start, segment.end, at) {
             return false;
         }
         let Some((head, mut tail)) = segment.split_at(segment.start + at) else {
@@ -2375,7 +2404,7 @@ pub fn split_segment(
         return true;
     }
     with_track!(timeline, kind, |segments| split_at(
-        segments, index, at, min
+        segments, index, at, kind
     ))
 }
 
