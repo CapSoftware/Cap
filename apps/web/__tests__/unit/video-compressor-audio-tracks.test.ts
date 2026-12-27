@@ -17,12 +17,14 @@ import {
 	Output,
 } from "mediabunny";
 import {
+	act,
 	type ButtonHTMLAttributes,
 	createElement,
 	type PropsWithChildren,
 } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { trackEvent } from "@/app/utils/analytics";
 import { VideoCompressor } from "@/components/tools/VideoCompressor";
 
 vi.mock("@cap/ui", () => ({
@@ -126,7 +128,7 @@ let originalCreate: typeof URL.createObjectURL;
 let originalRevoke: typeof URL.revokeObjectURL;
 
 beforeEach(() => {
-	vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", false);
+	vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
 	vi.stubGlobal("Blob", Blob);
 	for (const codec of [
 		"VideoDecoder",
@@ -154,7 +156,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-	root.unmount();
+	act(() => root.unmount());
 	container.remove();
 	URL.createObjectURL = originalCreate;
 	URL.revokeObjectURL = originalRevoke;
@@ -164,20 +166,26 @@ afterEach(() => {
 
 const compress = async (audioTracks: AudioTrack[]) => {
 	const file = await createMov(audioTracks);
-	root.render(createElement(VideoCompressor));
-	await vi.waitFor(() =>
-		expect(container.querySelector("input[type=file]")).not.toBeNull(),
-	);
+	await act(async () => root.render(createElement(VideoCompressor)));
 	const input = container.querySelector("input[type=file]") as HTMLInputElement;
+	expect(input).not.toBeNull();
 	Object.defineProperty(input, "files", { value: [file] });
-	input.dispatchEvent(new Event("change", { bubbles: true }));
-	await vi.waitFor(() => expect(container.textContent).toContain(file.name));
-	Array.from(container.querySelectorAll("button"))
-		.find((button) => button.textContent === "Compress video")
-		?.click();
-	await vi.waitFor(() =>
-		expect(container.textContent).toMatch(/Download MP4|Compression failed/),
-	);
+	await act(async () => {
+		input.dispatchEvent(new Event("change", { bubbles: true }));
+	});
+	expect(container.textContent).toContain(file.name);
+
+	const finished = Promise.withResolvers<void>();
+	vi.mocked(trackEvent).mockImplementation((name) => {
+		if (/^video_compressor_(completed|failed)$/.test(name)) finished.resolve();
+	});
+	await act(async () => {
+		Array.from(container.querySelectorAll("button"))
+			.find((button) => button.textContent === "Compress video")
+			?.click();
+		await finished.promise;
+	});
+	expect(container.textContent).toMatch(/Download MP4|Compression failed/);
 };
 
 const compressedAudio = async () => {
