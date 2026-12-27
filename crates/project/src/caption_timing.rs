@@ -558,6 +558,7 @@ impl TimelineConfiguration {
             if base.words.is_empty() {
                 saved.split_padding = None;
                 saved.split_origin = None;
+                saved.edit_padding = None;
                 let (lo, hi) = base.clip_window.unwrap_or((0., duration));
                 // A move wholly outside the project falls back to the audio until the project grows.
                 if saved.trim_source.is_none()
@@ -690,6 +691,7 @@ impl ProjectConfiguration {
             right: track.end - base.end,
             split_padding: None,
             split_origin: None,
+            edit_padding: None,
             trim_source: None,
             trim_offsets: None,
             applied: None,
@@ -709,6 +711,7 @@ fn display_offsets(
         right,
         split_padding: None,
         split_origin: None,
+        edit_padding: None,
         trim_source: None,
         trim_offsets: None,
         applied: None,
@@ -829,13 +832,25 @@ fn project_caption_edges(
     let mut mappings = build_source_to_edited_mappings(timeline, recording_durations);
     end_mappings_at_media(&mut mappings, timeline, recording_durations);
     let holds = timeline.hold_windows();
-    for (i, first) in mapped.iter().enumerate() {
+    let pieces = mapped.iter().enumerate().filter_map(|(i, first)| {
         let id = source_caption_id(&first.id);
-        let Some(saved) = offsets.get(&(id, first.clip_index)) else {
-            continue;
-        };
+        let saved = offsets.get(&(id, first.clip_index))?;
+        Some((i, first, id, saved))
+    });
+    // An edited first piece still anchors the original stretch for its unedited neighbors.
+    let projections = pieces.flat_map(|(i, first, id, saved)| {
+        let edited = saved.offset.split_origin.is_some();
+        let anchors_group = matches!(saved.offset.split_padding, Some([0., after]) if after > 0.);
+        (edited && anchors_group)
+            .then_some(false)
+            .into_iter()
+            .chain(std::iter::once(edited))
+            .map(move |independent| (i, first, id, saved, independent))
+    });
+    for (i, first, id, saved, independent) in projections {
         let mut head = saved.offset;
-        if let Some([from, to]) = head.trim_source
+        if (independent || head.split_origin.is_none())
+            && let Some([from, to]) = head.trim_source
             && let Some(mapping) = mappings.get(first.clip_index)
         {
             let clip = &timeline.segments[first.clip_index];
@@ -859,7 +874,14 @@ fn project_caption_edges(
             continue;
         }
         let times = saved.cleared_word_times;
-        let linked = matches!(head.split_padding, Some([0., after]) if after > 0.);
+        let padding = |offset: crate::CaptionDisplayOffsets| {
+            if independent {
+                offset.edit_padding
+            } else {
+                offset.split_padding
+            }
+        };
+        let linked = matches!(padding(head), Some([0., after]) if after > 0.);
         if !linked && (times.is_empty() || applied.contains_key(&i)) {
             continue;
         }
@@ -884,19 +906,19 @@ fn project_caption_edges(
             let Some(next_saved) = offsets.get(&(id, next.clip_index)) else {
                 break;
             };
-            if !matches!(next_saved.offset.split_padding, Some([before, _]) if before > 0.) {
+            if !matches!(padding(next_saved.offset), Some([before, _]) if before > 0.) {
                 break;
             }
             last += 1;
             tail = next_saved.offset;
-            if matches!(tail.split_padding, Some([_, 0.])) {
+            if matches!(padding(tail), Some([_, 0.])) {
                 break;
             }
         }
         if last == i && times.is_empty() {
             continue;
         }
-        if last != i && !matches!(tail.split_padding, Some([_, 0.])) {
+        if last != i && !matches!(padding(tail), Some([_, 0.])) {
             continue;
         }
         let Some(&source) = sources.get(id) else {
@@ -946,7 +968,7 @@ fn project_caption_edges(
             continue;
         }
         let (mut left, mut right) = (head.left, tail.right);
-        if last != i {
+        if !independent {
             left = head.split_origin.map_or(left, |origin| origin[0]);
             right = tail.split_origin.map_or(right, |origin| origin[1]);
         }
@@ -959,7 +981,7 @@ fn project_caption_edges(
             let to = piece.end + removed;
             if let Some(saved_piece) = offsets.get(&(id, piece.clip_index)) {
                 let mut offset = saved_piece.offset;
-                if last != i && offset.split_origin.is_some() {
+                if !independent && offset.split_origin.is_some() {
                     continue;
                 }
                 let saved = |time: f64| {
@@ -1042,6 +1064,7 @@ pub fn derive_caption_track_segments(
             if let (Some(offset), Some(duration)) = (&mut display_offsets, duration) {
                 if offset.split_padding.is_none() {
                     offset.split_origin = None;
+                    offset.edit_padding = None;
                 }
                 let (start, end) = (segment.start, segment.end);
                 segment.apply_display_offsets(

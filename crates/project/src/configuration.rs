@@ -2619,6 +2619,9 @@ pub struct CaptionDisplayOffsets {
     // Neighbors still need the original stretch when this piece is edited under a temporary clamp.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub split_origin: Option<[f64; 2]>,
+    // When an independently timed piece is split again, its children share a separate word limit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub edit_padding: Option<[f64; 2]>,
     // Recording-local word bounds keep the original stretch recoverable when a trim is undone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trim_source: Option<[f64; 2]>,
@@ -2650,7 +2653,10 @@ impl CaptionDisplayOffsets {
             };
         }
         let width = span + self.right - self.left;
-        let [before, after] = self.split_padding.unwrap_or_default();
+        let padding = |previous: Option<[f64; 2]>| {
+            let [before, after] = previous.unwrap_or_default();
+            [before + width * from, after + width * (1. - to)]
+        };
         let linked = self.left != self.right
             || self.split_padding.is_some()
             || (self.left - visible.left).abs() > 1e-9
@@ -2663,7 +2669,8 @@ impl CaptionDisplayOffsets {
                 let at = |t: f64| left + (right - left) * t;
                 [at(from), at(to)]
             }),
-            split_padding: linked.then_some([before + width * from, after + width * (1. - to)]),
+            split_padding: linked.then(|| padding(self.split_padding)),
+            edit_padding: self.split_origin.map(|_| padding(self.edit_padding)),
             ..self
         }
     }
