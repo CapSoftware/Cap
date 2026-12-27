@@ -339,7 +339,16 @@ fn map_caption(
                     "",
                 )
             }));
-            (start, end, caption.text.clone())
+            // Switching precision at a word boundary can cross a trim or the minimum split duration.
+            let edge = |time: f64, word: Option<f32>| {
+                word.filter(|&value| value == time as f32)
+                    .map_or(time, f64::from)
+            };
+            (
+                edge(start, mapped_words.first().map(|word| word.start)),
+                edge(end, mapped_words.last().map(|word| word.end)),
+                caption.text.clone(),
+            )
         }
     } else {
         (
@@ -1005,13 +1014,15 @@ impl crate::CaptionDisplayOffsets {
             return outer;
         }
         let [left, right] = self.trim_offsets.unwrap_or(outer);
+        // Converting a saved clip-local edge back to timeline time can miss by a few f64 ulps.
+        let tolerance = 4. * f64::EPSILON * start.abs().max(end.abs()).max(1.);
         edges.map(|time| {
-            if time < start {
+            if time < start - tolerance {
                 self.left
-            } else if time > end {
+            } else if time > end + tolerance {
                 self.right
             } else {
-                left + (right - left) * ((time - start) / (end - start))
+                left + (right - left) * ((time - start) / (end - start)).clamp(0., 1.)
             }
         })
     }
@@ -1558,6 +1569,43 @@ mod tests {
         let tracks = &project.timeline.as_ref().unwrap().caption_segments;
         assert_eq!(tracks.len(), 1);
         assert_eq!((tracks[0].start, tracks[0].end), (9.75, 10.5));
+    }
+
+    #[test]
+    fn clearing_a_merged_caption_keeps_the_word_on_the_same_side_of_the_trim() {
+        let mut project = project(true, 0.5, 4.);
+        let source = &mut project.captions.as_mut().unwrap().segments[0];
+        source.text = "hello world".into();
+        source.words[0].end = 2.;
+        source.words.push(CaptionWord {
+            text: "world".into(),
+            start: 3.,
+            end: 4.,
+        });
+        for (speed, end, lead) in [(1.5, 2., 0.), (1., 2.22, 10.33)] {
+            let mut trimmed = project.clone();
+            let timeline = trimmed.timeline.as_mut().unwrap();
+            timeline.segments[0].timescale = speed;
+            timeline.segments[0].end = end;
+            if lead > 0. {
+                let mut intro = timeline.segments[1].clone();
+                intro.end = intro.start + lead;
+                timeline.segments.insert(0, intro);
+            }
+            synchronize_captions(&mut trimmed, &[20.]);
+            let track = &mut trimmed.timeline.as_mut().unwrap().caption_segments[0];
+            let mut merged = display_offsets(track.projected_clip.unwrap(), 0., 0., true).unwrap();
+            merged.trim_source = Some([0.5, 2.]);
+            merged.trim_offsets = Some([0., 0.5]);
+            track.display_offsets = Some(merged);
+            synchronize_captions(&mut trimmed, &[20.]);
+            let track = &trimmed.timeline.as_ref().unwrap().caption_segments[0];
+            let before = (track.start, track.end);
+            clear_and_reload(&mut trimmed, &[20.]);
+            let track = &trimmed.timeline.as_ref().unwrap().caption_segments[0];
+            assert!((track.start - before.0).abs() < 1e-9);
+            assert!((track.end - before.1).abs() < 1e-9);
+        }
     }
 
     #[test]

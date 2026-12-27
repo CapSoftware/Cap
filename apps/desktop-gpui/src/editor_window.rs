@@ -19485,6 +19485,40 @@ mod tests {
     }
 
     #[test]
+    fn clearing_a_sped_up_caption_keeps_the_half_second_split_at_frame_40() {
+        let mut project = project_with_spoken_caption();
+        project.timeline.as_mut().unwrap().segments[0].timescale = 1.5;
+        let source = &mut project.captions.as_mut().unwrap().segments[0];
+        source.words.truncate(1);
+        source.text = "hello".into();
+        source.start = 1.25;
+        source.end = 3.;
+        source.words[0].start = source.start;
+        source.words[0].end = source.end;
+        cap_project::synchronize_captions(&mut project, &[10.]);
+        replace_caption_text(&mut project, "");
+        let mut project = reload_caption_project(&project);
+        let start = project.timeline.as_ref().unwrap().caption_segments[0].start;
+        assert!(!split_caption_segment(
+            &mut project,
+            0,
+            39. / 30. - start,
+            &[10.]
+        ));
+        assert!(split_caption_segment(
+            &mut project,
+            0,
+            40. / 30. - start,
+            &[10.]
+        ));
+        let loaded = reload_caption_project(&project);
+        let tracks = &loaded.timeline.as_ref().unwrap().caption_segments;
+        assert_eq!(tracks.len(), 2);
+        assert_eq!(tracks[0].end as f32, 40. / 30.);
+        assert_eq!(tracks[1].start as f32, 40. / 30.);
+    }
+
+    #[test]
     fn caption_split_and_trim_accept_the_minimum_at_word_precision() {
         let mut project = project_with_spoken_caption();
         let source = &mut project.captions.as_mut().unwrap().segments[0];
