@@ -136,6 +136,46 @@
 	font-weight: 500;
 }
 
+.shortcut-lede,
+.shortcut-help {
+	font-size: 13px;
+	line-height: 1.5;
+	color: var(--ink-soft);
+}
+
+.shortcut-list {
+	margin: 0;
+	padding: 0;
+	list-style: none;
+	display: grid;
+	gap: 8px;
+}
+
+.shortcut-item {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 12px;
+	font-size: 13px;
+	color: var(--ink);
+}
+
+.shortcut-item strong {
+	flex: 0 0 auto;
+	font-size: 12px;
+	font-weight: 500;
+	padding: 4px 8px;
+	border: 1.5px solid var(--track);
+	border-radius: 7px;
+	background: #ffffff;
+}
+
+.shortcut-help code {
+	font-family: inherit;
+	font-weight: 500;
+	color: var(--ink);
+}
+
 .field-grid {
 	display: grid;
 	grid-template-columns: repeat(3, minmax(0, 1fr));

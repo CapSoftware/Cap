@@ -21,6 +21,20 @@
 			"128": "icons/icon-128.png"
 		}
 	},
+	"commands": {
+		"toggle-recording": {
+			"suggested_key": "Alt+Shift+1",
+			"description": "Start or stop recording"
+		},
+		"toggle-pause": {
+			"suggested_key": "Alt+Shift+2",
+			"description": "Pause or resume the current recording"
+		},
+		"toggle-microphone-mute": {
+			"suggested_key": "Alt+Shift+3",
+			"description": "Mute or unmute the microphone while recording"
+		}
+	},
 	"background": {
 		"service_worker": "assets/service-worker.js",
 		"type": "module"
