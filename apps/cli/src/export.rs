@@ -2258,6 +2258,7 @@ mod tests {
         let mut input = ffmpeg::format::input(&output).unwrap();
         let mut packet = ffmpeg::Packet::empty();
         let mut video = Vec::new();
+        let mut sizes = Vec::new();
         for index in 0..30 {
             packet.read(&mut input).unwrap();
             let start = packet.position() as usize;
@@ -2266,16 +2267,34 @@ mod tests {
                 recorded.fill(0);
             }
             video.extend_from_slice(recorded);
+            sizes.push(recorded.len() as u32);
         }
         drop(input);
         std::fs::write(&output, bytes).unwrap();
         assert!(completed_instant_output(path).unwrap().is_none());
 
-        let mut fragment = [&[0, 0, 0, 8][..], b"moof"].concat();
-        fragment.extend((video.len() as u32 + 8).to_be_bytes());
-        fragment.extend(b"mdat");
-        fragment.extend(video);
-        std::fs::write(display.join("init.mp4"), b"init").unwrap();
+        let mp4_box = |kind: &[u8; 4], data: &[u8]| {
+            [&(data.len() as u32 + 8).to_be_bytes()[..], kind, data].concat()
+        };
+        let words = |values: &[u32]| {
+            values
+                .iter()
+                .flat_map(|v| v.to_be_bytes())
+                .collect::<Vec<_>>()
+        };
+        let tkhd = mp4_box(b"tkhd", &words(&[0, 0, 0, 1]));
+        let mdhd = mp4_box(b"mdhd", &words(&[0, 0, 0, 30]));
+        let trak = mp4_box(b"trak", &[tkhd, mp4_box(b"mdia", &mdhd)].concat());
+        let moof = |offset| {
+            let tfhd = mp4_box(b"tfhd", &words(&[0x20008, 1, 1]));
+            let tfdt = mp4_box(b"tfdt", &words(&[0, 0]));
+            let run = [&[0x201, sizes.len() as u32, offset][..], &sizes].concat();
+            let trun = mp4_box(b"trun", &words(&run));
+            mp4_box(b"moof", &mp4_box(b"traf", &[tfhd, tfdt, trun].concat()))
+        };
+        let moof = moof(moof(0).len() as u32 + 8);
+        let fragment = [moof, mp4_box(b"mdat", &video)].concat();
+        std::fs::write(display.join("init.mp4"), mp4_box(b"moov", &trak)).unwrap();
         std::fs::write(display.join("segment_001.m4s"), fragment).unwrap();
         std::fs::write(
             display.join("manifest.json"),

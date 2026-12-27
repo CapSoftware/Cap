@@ -2750,11 +2750,14 @@ impl RecoveryManager {
         required_audio: bool,
     ) -> Result<PathBuf, RecoveryError> {
         let content = project_path.join("content");
-        let video_validation =
-            match video_matches_fragments(&content.join("output.mp4"), &content.join("display")) {
-                Some(true) => VideoValidation::Bounded,
-                _ => VideoValidation::Full,
-            };
+        let video_validation = if validate_recovery_paths(project_path).is_ok()
+            && video_matches_fragments(&content.join("output.mp4"), &content.join("display"))
+                == Some(true)
+        {
+            VideoValidation::Bounded
+        } else {
+            VideoValidation::Full
+        };
         Self::validate_instant_output_with(project_path, required_audio, video_validation)
     }
 
@@ -6596,7 +6599,7 @@ fn finalize_m4a(source: &Path, output: &Path) -> Result<(), RecoveryError> {
 }
 
 /// Finalizing copies the recorded video without re-encoding it, so comparing the
-/// bytes finds a damaged copy without decoding it. Bounded validation alone
+/// samples finds a damaged copy without decoding it. Bounded validation alone
 /// cannot: the muxer writes most of the video ahead of any audio, where neither
 /// the audio decode nor the seek probes would notice a hole.
 fn video_matches_fragments(output: &Path, display: &Path) -> Option<bool> {
@@ -6613,33 +6616,35 @@ fn video_matches_fragments(output: &Path, display: &Path) -> Option<bool> {
             }
         }
     };
-    let mut packet = next_packet()??;
-    let mut compared = 0;
-    for fragment in RecoveryManager::find_complete_fragments_with_init(display).fragments {
-        let bytes = std::fs::read(fragment).ok()?;
+    let recorded = RecoveryManager::find_complete_fragments_with_init(display);
+    let init = recorded.init_segment?;
+    for path in &recorded.fragments {
+        let prefix = read_fragment_prefix(&init, path).ok()?;
+        let bytes = std::fs::read(path).ok()?;
+        if prefix.length != bytes.len() as u64 {
+            return None;
+        }
+        let mut sizes = prefix
+            .samples
+            .into_iter()
+            .flat_map(|(size, count)| std::iter::repeat_n(size as usize, count as usize));
         let mut boxes = bytes.as_slice();
         while !boxes.is_empty() {
             let size = u32::from_be_bytes(*boxes.first_chunk()?) as usize;
-            let mut recorded = boxes.get(8..size)?;
+            let mut media = boxes.get(8..size)?;
             if &boxes[4..8] == b"mdat" {
-                while !recorded.is_empty() {
-                    if compared == packet.size() {
-                        packet = next_packet()??;
-                        compared = 0;
-                    }
-                    let copied = &packet.data()?[compared..];
-                    let length = copied.len().min(recorded.len());
-                    if copied[..length] != recorded[..length] {
+                while !media.is_empty() {
+                    let (sample, rest) = media.split_at_checked(sizes.next()?)?;
+                    if next_packet()?.is_none_or(|packet| packet.data() != Some(sample)) {
                         return Some(false);
                     }
-                    compared += length;
-                    recorded = &recorded[length..];
+                    media = rest;
                 }
             }
             boxes = &boxes[size..];
         }
     }
-    Some(compared > 0 && compared == packet.size() && next_packet()?.is_none())
+    Some(!recorded.fragments.is_empty() && next_packet()?.is_none())
 }
 
 fn validate_recovered_track(path: &Path, kind: ffmpeg::media::Type) -> Result<(), RecoveryError> {
@@ -7396,6 +7401,20 @@ mod instant_cleanup_tests {
         assert!(RecoveryManager::validate_instant_output(project, false).is_err());
         validate().unwrap();
 
+        #[cfg(unix)]
+        {
+            let moved = project.join("moved");
+            for linked in [display.clone(), display.join("manifest.json")] {
+                fs::rename(&linked, &moved).unwrap();
+                std::os::unix::fs::symlink(&moved, &linked).unwrap();
+                assert_eq!(video_matches_fragments(&output, &display), Some(true));
+                assert!(validate().is_err());
+                fs::remove_file(&linked).unwrap();
+                fs::rename(&moved, &linked).unwrap();
+                validate().unwrap();
+            }
+        }
+
         fs::write(&output, &original).unwrap();
         assert_eq!(video_matches_fragments(&output, &display), Some(false));
         validate().unwrap();
@@ -7405,6 +7424,30 @@ mod instant_cleanup_tests {
         fs::remove_dir_all(&display).unwrap();
         assert_ne!(video_matches_fragments(&output, &display), Some(true));
         validate().unwrap();
+    }
+
+    #[test]
+    fn completed_instant_validation_decodes_a_copy_with_shifted_sample_boundaries() {
+        let directory = instant_project_with_frames(200);
+        let project = directory.path();
+        let display = project.join("content/display");
+        let output = project.join("content/output.mp4");
+        RecoveryManager::finalize_instant_output(&display, &project.join("content/audio"), &output)
+            .unwrap();
+        assert_eq!(video_matches_fragments(&output, &display), Some(true));
+
+        let mut bytes = fs::read(&output).unwrap();
+        let sizes = bytes.windows(4).rposition(|kind| kind == b"stsz").unwrap() + 16;
+        for (index, change) in [(44, 1), (45, -1)] {
+            let entry = &mut bytes[sizes + index * 4..][..4];
+            let size = i32::from_be_bytes(entry.try_into().unwrap()) + change;
+            entry.copy_from_slice(&size.to_be_bytes());
+        }
+        fs::write(&output, bytes).unwrap();
+        assert_eq!(video_matches_fragments(&output, &display), Some(false));
+        RecoveryManager::validate_instant_output_with(project, false, VideoValidation::Bounded)
+            .unwrap();
+        assert!(RecoveryManager::validate_completed_instant_output(project, false).is_err());
     }
 
     fn retained_workspace(project: &Path) -> PathBuf {
