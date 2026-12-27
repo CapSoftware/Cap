@@ -1,7 +1,7 @@
 import { faChevronDown } from "@fortawesome/free-solid-svg-icons/faChevronDown";
 import clsx from "clsx";
 import { useRouter } from "next/navigation";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { editDate } from "@/actions/videos/edit-date";
 import { editTitle } from "@/actions/videos/edit-title";
@@ -58,6 +58,15 @@ export const CapCardContent: React.FC<CapContentProps> = ({
 		draftRef.current = value;
 		setTitle(value);
 	};
+
+	// A refresh can bring a title changed elsewhere, such as a generated
+	// title or a rename in another tab. An open edit keeps its draft.
+	useEffect(() => {
+		if (editingRef.current) return;
+		draftRef.current = cap.name;
+		setTitle(cap.name);
+		setSavedTitle(cap.name);
+	}, [cap.name]);
 
 	const handleTitleBlur = async () => {
 		const next = title.trim();
