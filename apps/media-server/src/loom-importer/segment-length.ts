@@ -160,23 +160,45 @@ export async function readClockSeconds(
 	segments: ListedSegment[],
 	signal: AbortSignal,
 ): Promise<number | null> {
-	const clips = new Map<number, { first: number; last: number }>();
+	const clips = new Map<
+		number,
+		{ first: number; last: number; long: boolean }
+	>();
+	const listed = new Map<number, number>();
 	let compared = true;
 	for (const { path, seconds, clip, missing } of segments) {
 		if (missing) continue;
+		listed.set(clip, (listed.get(clip) ?? 0) + seconds);
 		const span = seconds > 0 ? await readSegmentSpan(path, signal) : null;
 		if (!span) {
 			compared = false;
 			continue;
 		}
-		if (span.seconds > seconds + SEGMENT_TOLERANCE_SECONDS)
+		const known = clips.get(clip);
+		const long = span.seconds > seconds + SEGMENT_TOLERANCE_SECONDS;
+		// Loom can swap the lengths it lists for the last two segments, so a long
+		// one is only refused when it goes back over the segments before it or
+		// its clip runs past what the playlist lists in total.
+		if (
+			long &&
+			known &&
+			after(span.first, known.last) < -SEGMENT_TOLERANCE_SECONDS * TICKS
+		)
 			throw new LoomLengthMismatchError();
-		const { first, last } = clips.get(clip) ?? span;
+		const { first, last } = known ?? span;
 		clips.set(clip, {
 			first: after(span.first, first) < 0 ? span.first : first,
 			last: after(span.last, last) > 0 ? span.last : last,
+			long: (known?.long ?? false) || long,
 		});
 	}
+	for (const [clip, { first, last, long }] of clips)
+		if (
+			long &&
+			after(last, first) / TICKS >
+				(listed.get(clip) ?? 0) + SEGMENT_TOLERANCE_SECONDS
+		)
+			throw new LoomLengthMismatchError();
 	return compared
 		? [...clips.values()].reduce(
 				(sum, { first, last }) => sum + after(last, first) / TICKS,
