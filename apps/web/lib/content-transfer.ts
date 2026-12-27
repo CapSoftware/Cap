@@ -81,6 +81,7 @@ export type ContentTransferProgress = {
 };
 
 const normalizeFolderName = (name: string) => name.trim().toLocaleLowerCase();
+const parentKey = (parentId: string | null) => parentId?.toLowerCase() ?? null;
 
 export function matchesReviewedDestination(
 	folder: Pick<ContentTransferFolder, "name" | "parentId">,
@@ -88,7 +89,7 @@ export function matchesReviewedDestination(
 ) {
 	return (
 		plan !== undefined &&
-		folder.parentId === plan.destinationParentId &&
+		parentKey(folder.parentId) === parentKey(plan.destinationParentId) &&
 		normalizeFolderName(folder.name) === normalizeFolderName(plan.name)
 	);
 }
@@ -185,8 +186,7 @@ export function planPersonalFolderDestinations({
 		(a, b) =>
 			(rowsById.get(a.id)?.depth ?? 0) - (rowsById.get(b.id)?.depth ?? 0),
 	);
-	const targetByParent = new Map<string, ContentTransferFolder[]>();
-	const parentKey = (parentId: string | null) => parentId ?? "__root__";
+	const targetByParent = new Map<string | null, ContentTransferFolder[]>();
 	for (const folder of targetFolders) {
 		const key = parentKey(folder.parentId);
 		const siblings = targetByParent.get(key) ?? [];
