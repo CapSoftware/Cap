@@ -78,9 +78,6 @@ pub fn create_capturer(
     build_capturer(host, output_device, data_callback, error_callback)
 }
 
-/// Uses the first output device whose name exactly matches `name`.
-/// If no match is available, returns [`CapturerError::NoDevice`] without
-/// falling back to the default output.
 pub fn create_capturer_for_output_device(
     name: &str,
     data_callback: impl FnMut(&cpal::Data, &InputCallbackInfo, &StreamConfig) + Send + 'static,
@@ -198,7 +195,9 @@ impl Capturer {
     }
 }
 
-#[cfg(test)]
+// On Linux, listing ALSA outputs opens each one and can take the sound card
+// from PipeWire or PulseAudio.
+#[cfg(all(test, not(target_os = "linux")))]
 mod tests {
     use super::*;
 
