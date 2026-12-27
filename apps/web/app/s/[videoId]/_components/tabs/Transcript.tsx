@@ -194,9 +194,17 @@ export const Transcript: React.FC<TranscriptProps> = ({ data, onSeek }) => {
 		() => setRetryTriggered(true),
 	);
 
+	const menuScope = `${data.id}:${selectedLanguage}`;
+	const lastMenuScope = useRef(menuScope);
 	useEffect(() => {
-		setShowCopyMenu(false);
-		setShowDownloadMenu(false);
+		if (lastMenuScope.current !== menuScope || !canExport) {
+			setShowCopyMenu(false);
+			setShowDownloadMenu(false);
+		}
+		lastMenuScope.current = menuScope;
+	}, [menuScope, canExport]);
+
+	useEffect(() => {
 		const vttContent = captionContext.currentVttContent;
 		if (vttContent) {
 			setTranscriptData(parseTranscriptVTT(vttContent));
@@ -552,40 +560,116 @@ export const Transcript: React.FC<TranscriptProps> = ({ data, onSeek }) => {
 			!isQueryLoading &&
 			transcriptError);
 
+	const hasSavedTranslations = captionContext.availableTranslations.length > 0;
+	const languagePicker = (
+		<div className="relative" ref={languageMenuRef}>
+			<button
+				onClick={() => setShowLanguageMenu(!showLanguageMenu)}
+				disabled={
+					isTranslating || (!transcriptData.length && !hasSavedTranslations)
+				}
+				className="inline-flex h-7 items-center gap-1.5 rounded-full border border-gray-4 bg-gray-1 pl-2.5 pr-2 text-[11px] font-medium text-gray-11 transition hover:bg-gray-2 hover:text-gray-12 disabled:cursor-not-allowed disabled:opacity-50"
+				type="button"
+			>
+				{isTranslating ? (
+					<LoaderCircle className="size-3 animate-spin text-gray-9" />
+				) : (
+					<Globe className="size-3 text-gray-9" />
+				)}
+				<span>
+					{isTranslating
+						? "Translating…"
+						: selectedLanguage === "original"
+							? "Original"
+							: SUPPORTED_LANGUAGES[selectedLanguage]}
+				</span>
+				<ChevronDown className="size-3 text-gray-9" />
+			</button>
+			{showLanguageMenu && (
+				<div className="absolute left-0 top-full z-50 mt-1 max-h-64 w-48 overflow-y-auto rounded-xl border border-gray-4 bg-gray-1 py-1 shadow-[0_12px_32px_-12px_rgba(15,23,42,0.25)]">
+					<button
+						onClick={() => handleLanguageChange("original")}
+						className={`w-full px-3 py-1.5 text-left text-xs transition-colors hover:bg-gray-2 ${
+							selectedLanguage === "original"
+								? "font-medium text-blue-500"
+								: "text-gray-12"
+						}`}
+						type="button"
+					>
+						Original
+					</button>
+					<div className="my-1 border-t border-gray-3" />
+					{(Object.entries(SUPPORTED_LANGUAGES) as [LanguageCode, string][])
+						.filter(
+							([code]) =>
+								!showRetryButton ||
+								captionContext.availableTranslations.some(
+									(item) => item.code === code,
+								),
+						)
+						.map(([code, name]) => (
+							<button
+								key={code}
+								onClick={() => handleLanguageChange(code)}
+								className={`w-full px-3 py-1.5 text-left text-xs transition-colors hover:bg-gray-2 ${
+									selectedLanguage === code
+										? "font-medium text-blue-500"
+										: "text-gray-12"
+								}`}
+								type="button"
+							>
+								{name}
+								{captionContext.translatedVttContent.has(code) && (
+									<span className="ml-1.5 text-gray-9">(cached)</span>
+								)}
+							</button>
+						))}
+				</div>
+			)}
+		</div>
+	);
+
 	if (showRetryButton) {
 		return (
-			<div className="flex h-full items-center justify-center p-7">
-				<div className="text-center">
-					<div className="mx-auto mb-4 flex size-10 items-center justify-center rounded-full bg-gray-3 text-gray-9">
-						<MessageSquare className="size-[18px]" />
+			<div className="flex h-full flex-col">
+				{hasSavedTranslations && (
+					<div className="flex flex-none border-b border-gray-3 px-4 py-3">
+						{languagePicker}
 					</div>
-					<p className="mb-4 text-[13px] font-semibold text-gray-12">
-						{data.transcriptionStatus === "ERROR"
-							? "Transcript not available"
-							: "No transcript available"}
-					</p>
-					{canEdit && (
-						<>
-							<Button
-								onClick={() => {
-									retryTranscriptionMutation.mutate();
-								}}
-								disabled={retryTranscriptionMutation.isPending}
-								variant="primary"
-								size="sm"
-								spinner={retryTranscriptionMutation.isPending}
-							>
-								{retryTranscriptionMutation.isPending
-									? "Retrying..."
-									: "Retry Transcription"}
-							</Button>
-							{retryTranscriptionMutation.isError && (
-								<p className="mt-2 text-xs text-red-500">
-									Failed to retry. Please try again.
-								</p>
-							)}
-						</>
-					)}
+				)}
+				<div className="flex flex-1 items-center justify-center p-7">
+					<div className="text-center">
+						<div className="mx-auto mb-4 flex size-10 items-center justify-center rounded-full bg-gray-3 text-gray-9">
+							<MessageSquare className="size-[18px]" />
+						</div>
+						<p className="mb-4 text-[13px] font-semibold text-gray-12">
+							{data.transcriptionStatus === "ERROR"
+								? "Transcript not available"
+								: "No transcript available"}
+						</p>
+						{canEdit && (
+							<>
+								<Button
+									onClick={() => {
+										retryTranscriptionMutation.mutate();
+									}}
+									disabled={retryTranscriptionMutation.isPending}
+									variant="primary"
+									size="sm"
+									spinner={retryTranscriptionMutation.isPending}
+								>
+									{retryTranscriptionMutation.isPending
+										? "Retrying..."
+										: "Retry Transcription"}
+								</Button>
+								{retryTranscriptionMutation.isError && (
+									<p className="mt-2 text-xs text-red-500">
+										Failed to retry. Please try again.
+									</p>
+								)}
+							</>
+						)}
+					</div>
 				</div>
 			</div>
 		);
@@ -594,63 +678,7 @@ export const Transcript: React.FC<TranscriptProps> = ({ data, onSeek }) => {
 	return (
 		<div className="flex flex-col h-full">
 			<div className="flex flex-none items-center justify-between gap-2 border-b border-gray-3 px-4 py-3">
-				<div className="relative" ref={languageMenuRef}>
-					<button
-						onClick={() => setShowLanguageMenu(!showLanguageMenu)}
-						disabled={isTranslating || transcriptData.length === 0}
-						className="inline-flex h-7 items-center gap-1.5 rounded-full border border-gray-4 bg-gray-1 pl-2.5 pr-2 text-[11px] font-medium text-gray-11 transition hover:bg-gray-2 hover:text-gray-12 disabled:cursor-not-allowed disabled:opacity-50"
-						type="button"
-					>
-						{isTranslating ? (
-							<LoaderCircle className="size-3 animate-spin text-gray-9" />
-						) : (
-							<Globe className="size-3 text-gray-9" />
-						)}
-						<span>
-							{isTranslating
-								? "Translating…"
-								: selectedLanguage === "original"
-									? "Original"
-									: SUPPORTED_LANGUAGES[selectedLanguage]}
-						</span>
-						<ChevronDown className="size-3 text-gray-9" />
-					</button>
-					{showLanguageMenu && (
-						<div className="absolute left-0 top-full z-50 mt-1 max-h-64 w-48 overflow-y-auto rounded-xl border border-gray-4 bg-gray-1 py-1 shadow-[0_12px_32px_-12px_rgba(15,23,42,0.25)]">
-							<button
-								onClick={() => handleLanguageChange("original")}
-								className={`w-full px-3 py-1.5 text-left text-xs transition-colors hover:bg-gray-2 ${
-									selectedLanguage === "original"
-										? "font-medium text-blue-500"
-										: "text-gray-12"
-								}`}
-								type="button"
-							>
-								Original
-							</button>
-							<div className="my-1 border-t border-gray-3" />
-							{(
-								Object.entries(SUPPORTED_LANGUAGES) as [LanguageCode, string][]
-							).map(([code, name]) => (
-								<button
-									key={code}
-									onClick={() => handleLanguageChange(code)}
-									className={`w-full px-3 py-1.5 text-left text-xs transition-colors hover:bg-gray-2 ${
-										selectedLanguage === code
-											? "font-medium text-blue-500"
-											: "text-gray-12"
-									}`}
-									type="button"
-								>
-									{name}
-									{captionContext.translatedVttContent.has(code) && (
-										<span className="ml-1.5 text-gray-9">(cached)</span>
-									)}
-								</button>
-							))}
-						</div>
-					)}
-				</div>
+				{languagePicker}
 
 				<div className="flex items-center gap-1">
 					<div className="relative" ref={copyMenuRef}>

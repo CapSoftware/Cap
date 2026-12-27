@@ -19,6 +19,9 @@ const mocks = vi.hoisted(() => ({
 	userId: "owner",
 	language: "original",
 	translating: false,
+	transcriptError: null as Error | null,
+	availableTranslations: [] as { code: string; name: string }[],
+	selectLanguage: vi.fn(),
 	edit: vi.fn(),
 	invalidate: vi.fn(),
 }));
@@ -28,7 +31,11 @@ vi.mock("hooks/use-retry-transcription", () => ({
 	useRetryTranscription: () => ({ isPending: false, isError: false }),
 }));
 vi.mock("hooks/use-transcript", () => ({
-	useTranscript: () => ({ data: mocks.content, isLoading: false }),
+	useTranscript: () => ({
+		data: mocks.content,
+		isLoading: false,
+		error: mocks.transcriptError,
+	}),
 	useInvalidateTranscript: () => mocks.invalidate,
 }));
 vi.mock("hooks/use-live-transcript", () => ({
@@ -40,9 +47,11 @@ vi.mock("@/app/Layout/AuthContext", () => ({
 vi.mock("@/app/s/[videoId]/_components/CaptionContext", () => ({
 	useCaptionContext: () => ({
 		selectedLanguage: mocks.language,
+		setSelectedLanguage: mocks.selectLanguage,
 		currentVttContent: mocks.translating ? null : mocks.content,
 		isTranslating: mocks.translating,
-		availableTranslations: [],
+		availableTranslations: mocks.availableTranslations,
+		translatedVttContent: new Map(),
 	}),
 }));
 vi.mock("@/actions/videos/edit-transcript", () => ({
@@ -116,6 +125,9 @@ beforeEach(() => {
 	mocks.userId = "owner";
 	mocks.language = "original";
 	mocks.translating = false;
+	mocks.transcriptError = null;
+	mocks.availableTranslations = [];
+	mocks.selectLanguage.mockClear();
 	mocks.rowRenders = 0;
 	mocks.edit.mockResolvedValue({ success: true });
 	durations = [];
@@ -183,6 +195,48 @@ async function type(text: string) {
 }
 
 describe("share transcript rendering", () => {
+	it("keeps a focused download option open when cues refresh in the same language", async () => {
+		mocks.content = transcript(2);
+		await render();
+		const download = container.querySelector<HTMLButtonElement>(
+			'button[aria-label="Download transcript"]',
+		);
+		if (!download) throw new Error("Missing download button");
+		await click(download);
+		const captions = Array.from(container.querySelectorAll("button")).find(
+			(option) => option.textContent?.includes("Captions file"),
+		);
+		if (!captions) throw new Error("Missing captions option");
+		captions.focus();
+
+		mocks.content = transcript(2).replace("Cue 1:", "Revised cue:");
+		await render();
+
+		expect(container.textContent).toContain("Revised cue:");
+		expect(document.activeElement).toBe(captions);
+	});
+
+	it("lets a viewer select a saved translation when Original fails", async () => {
+		mocks.userId = "viewer";
+		mocks.language = "es";
+		mocks.availableTranslations = [{ code: "es", name: "Spanish" }];
+		mocks.content = transcript(2).replace("Cue 1:", "Buenos días");
+		await render();
+
+		mocks.language = "original";
+		mocks.content = "";
+		mocks.transcriptError = new Error("Original not available");
+		await render();
+		expect(container.textContent).toContain("No transcript available");
+		expect(container.textContent).not.toContain("Buenos días");
+
+		const original = button("Original");
+		expect(original.disabled).toBe(false);
+		await click(original);
+		await click(button("Spanish"));
+		expect(mocks.selectLanguage).toHaveBeenCalledWith("es");
+	});
+
 	it("does not offer the previous language for export during translation", async () => {
 		mocks.content = transcript(2);
 		await render();
