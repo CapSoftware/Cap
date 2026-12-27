@@ -668,17 +668,23 @@ mod shader_hotpath_tests {
     use super::*;
 
     fn test_device() -> Option<(wgpu::Adapter, wgpu::Device, wgpu::Queue)> {
-        let instance = wgpu::Instance::default();
+        let instance = crate::create_wgpu_instance_sync();
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
             power_preference: wgpu::PowerPreference::HighPerformance,
             ..Default::default()
         }))
         .ok()?;
+        #[cfg(windows)]
+        assert!(
+            !crate::software_adapters_unusable()
+                || !crate::is_software_wgpu_adapter(&adapter.get_info()),
+            "drawing on WARP requires the bundled DXC compiler"
+        );
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("composite-shader-hotpath-test"),
             ..Default::default()
         }))
-        .ok()?;
+        .expect("create composite shader test device");
         Some((adapter, device, queue))
     }
 
