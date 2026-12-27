@@ -1542,6 +1542,7 @@ impl ScreenshotEditorWindow {
             return false;
         }
         annotations::rescale_annotations(&mut self.project.annotations, &previous, &current);
+        self.annotation_state.rescale_text_anchor(&previous, &current);
         true
     }
 

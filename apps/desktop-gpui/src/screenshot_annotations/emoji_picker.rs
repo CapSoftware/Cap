@@ -474,7 +474,17 @@ impl ScreenshotEditorWindow {
     ) -> Option<AnyElement> {
         let picker = self.annotation_state.emoji_picker.as_ref()?;
         self.annotation_state.editing.as_ref()?;
-        let button = self.annotation_state.emoji_button.get()?;
+        let Some(button) = self.annotation_state.emoji_button.get() else {
+            picker.bounds.set(None);
+            cx.defer_in(window, |this, window, cx| {
+                if this.annotation_state.emoji_picker.is_some()
+                    && this.annotation_state.emoji_button.get().is_none()
+                {
+                    this.close_emoji_picker(window, cx);
+                }
+            });
+            return None;
+        };
         let (left, top) = place(button, self.text_editor_bounds(), window.viewport_size());
         let theme = self.theme;
         let query = picker.search.read(cx).text().to_string();
@@ -877,6 +887,35 @@ mod tests {
             cx.simulate_keystrokes("enter");
             cx.run_until_parked();
             assert_eq!(text(&editor, cx), "Hiか👍");
+        }
+
+        #[gpui::test]
+        fn a_hidden_picker_hit_target_closes_without_committing(cx: &mut TestAppContext) {
+            let (editor, cx) = editing(cx);
+            open_picker(&editor, cx);
+            let old = editor
+                .read_with(cx, |editor, _| {
+                    editor
+                        .annotation_state
+                        .emoji_picker
+                        .as_ref()
+                        .and_then(|picker| picker.bounds.get())
+                })
+                .expect("picker visible")
+                .center();
+            editor.update(cx, |editor, cx| {
+                editor.zoom = 8.;
+                editor.pan.0 = -3000.;
+                cx.notify();
+            });
+            draw(cx);
+            cx.run_until_parked();
+            editor.read_with(cx, |editor, _| {
+                assert!(editor.annotation_state.emoji_button.get().is_none());
+                assert!(!editor.emoji_picker_contains(old));
+                assert!(editor.annotation_state.emoji_picker.is_none());
+                assert!(editor.annotation_state.editing.is_some());
+            });
         }
 
         #[gpui::test]

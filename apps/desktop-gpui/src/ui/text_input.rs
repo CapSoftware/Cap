@@ -357,6 +357,39 @@ impl InputLayout {
         }
     }
 
+    fn scroll_y(
+        &self,
+        state: &TextInputState,
+        bounds: Bounds<Pixels>,
+        clip: Bounds<Pixels>,
+    ) -> Pixels {
+        let Some(baseline) = self.key.baseline.filter(|_| self.rows.len() > 1) else {
+            return px(0.);
+        };
+        let visible = bounds.intersect(&clip);
+        let row = self.row_for_offset(state.cursor_offset());
+        let line = self.key.line_height;
+        let descent = self
+            .lines
+            .get(self.rows[row].paragraph)
+            .map_or(px(0.), |line| line.descent());
+        let height = line.max(baseline + descent);
+        if visible.is_empty() || visible.size.height < height {
+            return px(0.);
+        }
+        let previous = state
+            .scroll_y
+            .max(bounds.top() - visible.top())
+            .min(bounds.bottom() - visible.bottom());
+        if state.drag.is_some() {
+            return previous;
+        }
+        let top = bounds.top() + line * row as f32;
+        previous
+            .max(top + height - visible.bottom())
+            .min(top - visible.top())
+    }
+
     /// The x of a caret at `offset`, relative to its row's start.
     fn x_for_offset(&self, offset: usize, line_height: Pixels) -> Pixels {
         let row_index = self.row_for_offset(offset);
@@ -543,6 +576,7 @@ pub struct TextInputState {
     line_height: Pixels,
     /// Single-line fields scroll horizontally to keep the caret visible.
     scroll_x: Pixels,
+    scroll_y: Pixels,
 
     drag: Option<(DragGranularity, Range<usize>)>,
     /// The x an Up/Down run walks along, so a short line does not shorten it.
@@ -583,6 +617,7 @@ impl TextInputState {
             mirror: None,
             line_height: px(16.),
             scroll_x: px(0.),
+            scroll_y: px(0.),
             drag: None,
             goal_x: None,
             align: TextAlign::Left,
@@ -679,6 +714,7 @@ impl TextInputState {
     /// arriving, a project reload. Emits nothing: the owner already knows.
     pub fn set_text(&mut self, text: impl Into<SharedString>, cx: &mut Context<Self>) {
         let text: SharedString = text.into();
+        self.scroll_y = px(0.);
         if text == self.content {
             return;
         }
@@ -734,12 +770,6 @@ impl TextInputState {
         } else {
             self.selected_range.end
         }
-    }
-
-    pub(crate) fn caret_line(&self) -> usize {
-        self.content[..self.clamp_to_boundary(self.cursor_offset())]
-            .matches('\n')
-            .count()
     }
 
     // -- Motion primitives ----------------------------------------------------
@@ -2027,11 +2057,9 @@ impl RenderOnce for TextInput {
             .px(self.padding_x)
             .py(self.padding_y)
             .rounded(self.radius)
-            .when_else(
-                self.fit_content && self.baseline.is_some(),
-                |this| this.overflow_x_hidden(),
-                |this| this.overflow_hidden(),
-            )
+            .when(!(self.fit_content && self.baseline.is_some()), |this| {
+                this.overflow_hidden()
+            })
             .when_some(self.bg, |this, bg| this.bg(bg))
             .when_some(border, |this, border| this.border_1().border_color(border))
             .when(!disabled, |this| this.cursor(gpui::CursorStyle::IBeam))
@@ -2517,7 +2545,18 @@ impl Element for TextBody {
                 .shape_line(placeholder, self.text_size, &[run], None)
         });
 
+        let clip = window.content_mask().bounds;
+        let scroll_y = {
+            let layout = self.layout.borrow();
+            let state = self.state.read(cx);
+            layout
+                .as_ref()
+                .map_or(px(0.), |layout| layout.scroll_y(state, bounds, clip))
+        };
+        let mut bounds = bounds;
+        bounds.origin.y -= scroll_y;
         self.state.update(cx, |state, _| {
+            state.scroll_y = scroll_y;
             state.text_bounds = Some(bounds);
             state.line_height = self.line_height;
             state.align = self.align;
@@ -2622,6 +2661,10 @@ impl Element for TextBody {
         window: &mut Window,
         cx: &mut App,
     ) {
+        let scroll_y = self.state.read(cx).scroll_y;
+        let mask = (scroll_y != px(0.)).then_some(gpui::ContentMask { bounds });
+        let mut bounds = bounds;
+        bounds.origin.y -= scroll_y;
         let focus = self.state.read(cx).focus.clone();
         // The IME seam. Only installed for the focused field --
         // `Window::handle_input` checks that itself (`window.rs:4769`), so every
@@ -2646,7 +2689,9 @@ impl Element for TextBody {
                     self.paint_contents(bounds, prepaint, window, cx);
                 });
         } else {
-            self.paint_contents(bounds, prepaint, window, cx);
+            window.with_content_mask(mask, |window| {
+                self.paint_contents(bounds, prepaint, window, cx);
+            });
         }
 
         // Drag-select keeps tracking outside the field's own bounds, which a
@@ -3277,6 +3322,20 @@ mod tests {
                 layout.as_ref().unwrap().lines.last().unwrap().descent()
             };
             assert!(measured.height >= px(36. + 42.) + descent);
+            {
+                let bounds = Bounds::new(point(px(0.), px(0.)), measured);
+                let mut clip = bounds;
+                clip.size.height = px(60.);
+                let layout = body.layout.borrow();
+                let layout = layout.as_ref().unwrap();
+                let state = body.state.read(cx);
+                assert_eq!(
+                    layout.scroll_y(state, bounds, clip),
+                    measured.height - clip.size.height
+                );
+                clip.size.height = px(20.);
+                assert_eq!(layout.scroll_y(state, bounds, clip), px(0.));
+            }
             body.baseline = None;
             assert_eq!(
                 body.ensure_layout(body.layout_key(window, cx), None, window, cx)
