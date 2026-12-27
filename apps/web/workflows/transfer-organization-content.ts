@@ -819,6 +819,7 @@ async function moveVideo(
 		const [lockedVideo] = await tx
 			.select({
 				ownerId: Db.videos.ownerId,
+				folderId: Db.videos.folderId,
 				bucketId: Db.videos.bucket,
 				storageIntegrationId: Db.videos.storageIntegrationId,
 				uploadPhase: Db.videoUploads.phase,
@@ -922,7 +923,9 @@ async function moveVideo(
 							.limit(1)
 							.for("update")
 					)[0];
-		if (media.mode === "cleanup" && !sourceMembership) {
+		const reassignedWithoutShare =
+			media.mode === "cleanup" && !sourceMembership;
+		if (reassignedWithoutShare) {
 			const [operation] = await tx
 				.select({ result: Db.agentApiOperations.result })
 				.from(Db.agentApiOperations)
@@ -974,7 +977,10 @@ async function moveVideo(
 			.update(Db.videos)
 			.set({
 				ownerId: targetUserId,
-				folderId: destinationFolderId,
+				folderId:
+					reassignedWithoutShare && lockedVideo.folderId
+						? lockedVideo.folderId
+						: destinationFolderId,
 				...(original
 					? {
 							metadata: sql`JSON_SET(JSON_REMOVE(${Db.videos.metadata}, '$.loomReassignClaim'), '$.loomDeferredProcessing.rawFileKey', ${original.destination})`,
