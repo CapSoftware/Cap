@@ -190,6 +190,10 @@ describe("share transcript rendering", () => {
 			'button[aria-label="Copy transcript"], button[aria-label="Download transcript"]',
 		);
 		expect(actions).toHaveLength(2);
+		const download = actions[1];
+		if (!download) throw new Error("Missing download button");
+		await click(download);
+		expect(container.textContent).toContain("Captions file");
 		mocks.language = "es";
 		mocks.translating = true;
 		await render();
@@ -199,12 +203,27 @@ describe("share transcript rendering", () => {
 		await render();
 		for (const action of actions) expect(action.disabled).toBe(false);
 
+		expect(container.textContent).not.toContain("Captions file");
 		mocks.language = "es";
 		mocks.translating = false;
 		mocks.content = transcript(2).replace("Cue 1:", "Buenos días");
 		await render();
 		expect(container.textContent).toContain("Buenos días");
 		for (const action of actions) expect(action.disabled).toBe(false);
+	});
+
+	it("clears translated cues when the original transcript is missing", async () => {
+		mocks.language = "es";
+		mocks.content = transcript(2).replace("Cue 1:", "Buenos días");
+		await render();
+		expect(container.textContent).toContain("Buenos días");
+		mocks.language = "original";
+		mocks.content = "";
+		await render();
+		expect(container.textContent).not.toContain("Buenos días");
+		expect(
+			container.querySelector('button[title="Edit transcript entry"]'),
+		).toBeNull();
 	});
 
 	it.each(["original", "ja"])(

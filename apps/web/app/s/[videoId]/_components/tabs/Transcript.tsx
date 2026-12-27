@@ -195,13 +195,15 @@ export const Transcript: React.FC<TranscriptProps> = ({ data, onSeek }) => {
 	);
 
 	useEffect(() => {
+		setShowCopyMenu(false);
+		setShowDownloadMenu(false);
 		const vttContent = captionContext.currentVttContent;
 		if (vttContent) {
-			const parsed = parseTranscriptVTT(vttContent);
-			setTranscriptData(parsed);
-		} else if (transcriptContent && selectedLanguage === "original") {
-			const parsed = parseTranscriptVTT(transcriptContent);
-			setTranscriptData(parsed);
+			setTranscriptData(parseTranscriptVTT(vttContent));
+		} else if (selectedLanguage === "original") {
+			setTranscriptData(
+				transcriptContent ? parseTranscriptVTT(transcriptContent) : [],
+			);
 		}
 	}, [captionContext.currentVttContent, transcriptContent, selectedLanguage]);
 
