@@ -99,6 +99,12 @@ impl CameraLayer {
         }
     }
 
+    fn write_uniforms(&mut self, queue: &wgpu::Queue, uniforms: CompositeVideoFrameUniforms) {
+        let texture = &self.frame_textures[self.current_texture];
+        self.uniforms_buffer
+            .write(queue, &uniforms.for_bound_texture(texture));
+    }
+
     pub fn prepare(
         &mut self,
         device: &wgpu::Device,
@@ -116,7 +122,7 @@ impl CameraLayer {
         let has_previous_frame = self.last_recording_time.is_some();
         self.hidden = frame_data.is_none() && !has_previous_frame;
 
-        self.uniforms_buffer.write(queue, &uniforms);
+        self.write_uniforms(queue, uniforms);
 
         let Some((frame_size, camera_frame, recording_time)) = frame_data else {
             return;
@@ -206,6 +212,7 @@ impl CameraLayer {
                                         self.last_recording_time = Some(recording_time);
                                         self.last_frame_storage = Some(frame_storage);
                                         self.current_texture = next_texture;
+                                        self.write_uniforms(queue, uniforms);
                                         return;
                                     }
                                 } else {
@@ -297,6 +304,7 @@ impl CameraLayer {
             self.last_recording_time = Some(recording_time);
             self.last_frame_storage = Some(frame_storage);
             self.current_texture = next_texture;
+            self.write_uniforms(queue, uniforms);
         } else {
             self.last_recording_time = Some(recording_time);
         }
@@ -385,7 +393,7 @@ impl CameraLayer {
         let has_previous_frame = self.last_recording_time.is_some();
         self.hidden = frame_data.is_none() && !has_previous_frame;
 
-        self.uniforms_buffer.write(queue, &uniforms);
+        self.write_uniforms(queue, uniforms);
 
         let Some((frame_size, camera_frame, recording_time)) = frame_data else {
             return;
@@ -545,6 +553,7 @@ impl CameraLayer {
             self.last_recording_time = Some(recording_time);
             self.last_frame_storage = Some(frame_storage);
             self.current_texture = next_texture;
+            self.write_uniforms(queue, uniforms);
         } else {
             self.last_recording_time = Some(recording_time);
         }
@@ -738,6 +747,115 @@ mod tests {
             }
         }
         layers
+    }
+
+    fn draw(constants: &RenderVideoConstants, layer: &CameraLayer, size: XY<u32>) -> Vec<[u8; 4]> {
+        let (device, queue) = (&constants.device, &constants.queue);
+        let target = device.create_texture(&wgpu::TextureDescriptor {
+            label: None,
+            size: wgpu::Extent3d {
+                width: size.x,
+                height: size.y,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        let row = (size.x * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
+        let readback = device.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size: u64::from(row * size.y),
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut encoder = device.create_command_encoder(&Default::default());
+        let view = target.create_view(&Default::default());
+        layer.render(&mut encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &view,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            ..Default::default()
+        }));
+        encoder.copy_texture_to_buffer(
+            target.as_image_copy(),
+            wgpu::TexelCopyBufferInfo {
+                buffer: &readback,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(row),
+                    rows_per_image: None,
+                },
+            },
+            target.size(),
+        );
+        queue.submit([encoder.finish()]);
+        readback
+            .slice(..)
+            .map_async(wgpu::MapMode::Read, |result| result.unwrap());
+        device.poll(wgpu::PollType::Wait).unwrap();
+        let mapped = readback.slice(..).get_mapped_range();
+        mapped
+            .chunks_exact(row as usize)
+            .flat_map(|row| row[..size.x as usize * 4].chunks_exact(4))
+            .map(|pixel| [pixel[0], pixel[1], pixel[2], pixel[3]])
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn a_held_cutout_is_drawn_whole_when_the_next_clips_camera_is_another_size() {
+        const RED: [u8; 4] = [255, 0, 0, 255];
+        const GREEN: [u8; 4] = [0, 255, 0, 255];
+        let constants = constants().await;
+        let output = XY::new(80, 45);
+        let held = DecodedFrame::new(
+            [RED.repeat(160), GREEN.repeat(160)].concat().repeat(180),
+            320,
+            180,
+        );
+        let uniforms = |width: f32, height: f32| CompositeVideoFrameUniforms {
+            output_size: [80.0, 45.0],
+            frame_size: [width, height],
+            crop_bounds: [0.0, 0.0, width, height],
+            target_bounds: [0.0, 0.0, 80.0, 45.0],
+            target_size: [80.0, 45.0],
+            rounding_px: 0.0,
+            preserve_source_alpha: 1.0,
+            ..Default::default()
+        };
+
+        for (width, height) in [(640, 360), (80, 45)] {
+            let next = DecodedFrame::new(vec![255; (width * height * 4) as usize], width, height);
+            let next_size = XY::new(width, height);
+            for frame_data in [None, Some((next_size, &next, 1.0))] {
+                let mut layer = CameraLayer::new(&constants.device);
+                layer.prepare(
+                    &constants.device,
+                    &constants.queue,
+                    Some(uniforms(320.0, 180.0)),
+                    Some((XY::new(320, 180), &held, 1.0)),
+                );
+                layer.prepare(
+                    &constants.device,
+                    &constants.queue,
+                    Some(uniforms(width as f32, height as f32)),
+                    frame_data,
+                );
+
+                let pixels = draw(&constants, &layer, output);
+                let case = format!("{width}x{height}, new frame: {}", frame_data.is_some());
+                assert_eq!(pixels[22 * 80 + 20], RED, "{case}");
+                assert_eq!(pixels[22 * 80 + 60], GREEN, "{case}");
+            }
+        }
     }
 
     fn frames(camera: Option<DecodedFrame>, number: u32) -> DecodedSegmentFrames {

@@ -278,6 +278,12 @@ impl DisplayLayer {
         }
     }
 
+    fn write_uniforms(&mut self, queue: &wgpu::Queue, uniforms: CompositeVideoFrameUniforms) {
+        let texture = &self.frame_textures[self.current_texture];
+        self.uniforms_buffer
+            .write(queue, &uniforms.for_bound_texture(texture));
+    }
+
     pub fn prepare(
         &mut self,
         device: &wgpu::Device,
@@ -293,7 +299,7 @@ impl DisplayLayer {
                 "DisplayLayer::prepare - screen_frame is None, skipping display rendering"
             );
             self.pending_enhancement = None;
-            self.uniforms_buffer.write(queue, &uniforms);
+            self.write_uniforms(queue, uniforms);
             return (false, frame_size.x, frame_size.y);
         };
 
@@ -690,7 +696,7 @@ impl DisplayLayer {
         }
 
         let uniforms = self.resolve_enhancement(device, uniforms);
-        self.uniforms_buffer.write(queue, &uniforms);
+        self.write_uniforms(queue, uniforms);
         (
             (skipped && self.has_valid_frame) || frame_uploaded,
             actual_width,
@@ -713,7 +719,7 @@ impl DisplayLayer {
                 "DisplayLayer::prepare_with_encoder - screen_frame is None, skipping display rendering"
             );
             self.pending_enhancement = None;
-            self.uniforms_buffer.write(queue, &uniforms);
+            self.write_uniforms(queue, uniforms);
             return false;
         };
 
@@ -1105,7 +1111,7 @@ impl DisplayLayer {
         }
 
         let uniforms = self.resolve_enhancement(device, uniforms);
-        self.uniforms_buffer.write(queue, &uniforms);
+        self.write_uniforms(queue, uniforms);
         (skipped && self.has_valid_frame) || frame_uploaded
     }
 
