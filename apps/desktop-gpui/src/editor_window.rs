@@ -5136,6 +5136,7 @@ impl EditorWindow {
                 cap_project::CaptionTrackSegment {
                     projected_clip: None,
                     display_offsets: None,
+                    cleared_word_times: Vec::new(),
                     id: format!("bench-caption-{index}"),
                     start,
                     end: start + caption_step * 0.8,
@@ -18255,6 +18256,7 @@ mod tests {
         let track = cap_project::CaptionTrackSegment {
             projected_clip: None,
             display_offsets: None,
+            cleared_word_times: Vec::new(),
             id: "spoken".into(),
             start: 1.0,
             end: 4.0,
@@ -18743,15 +18745,14 @@ mod tests {
                 Some(0)
             ));
             cap_project::synchronize_captions(&mut project, &[10.]);
-            let check_bounds = |project: &ProjectConfiguration, end: f64| {
+            let check_bounds = |project: &ProjectConfiguration, start: f64, end: f64| {
                 let tracks = &project.timeline.as_ref().unwrap().caption_segments;
-                let start = 2. + shift;
                 let middle = (start + end) / 2.;
                 assert_eq!(tracks.len(), 2);
                 assert_eq!((tracks[0].start, tracks[0].end), (start, middle));
                 assert_eq!((tracks[1].start, tracks[1].end), (middle, end));
             };
-            check_bounds(&project, expected_end);
+            check_bounds(&project, 2. + shift, expected_end);
             replace_caption_text(&mut project, "");
             let tracks = &project.timeline.as_ref().unwrap().caption_segments;
             assert!(
@@ -18759,15 +18760,71 @@ mod tests {
                     .iter()
                     .all(|track| track.words.is_empty() && track.text.is_empty())
             );
-            check_bounds(&project, expected_end);
+            check_bounds(&project, 2. + shift, expected_end);
             let mut loaded = reload_caption_project(&project);
-            check_bounds(&loaded, expected_end);
+            check_bounds(&loaded, 2. + shift, expected_end);
             loaded.timeline.as_mut().unwrap().segments[1].end = 10.;
             cap_project::synchronize_captions(&mut loaded, &[10.]);
-            check_bounds(&loaded, 6. + shift);
+            check_bounds(&loaded, 2. + shift, 6. + shift);
+            let mut restored = loaded.clone();
+            for clip in &mut restored.timeline.as_mut().unwrap().segments {
+                clip.timescale = 1.;
+            }
+            cap_project::synchronize_captions(&mut restored, &[10.]);
+            check_bounds(&restored, 1. + shift, 3.5 + shift);
+            replace_caption_text(&mut restored, "hello");
+            check_bounds(&restored, 1. + shift, 3.5 + shift);
+            let tracks = &restored.timeline.as_ref().unwrap().caption_segments;
+            assert!(
+                tracks
+                    .iter()
+                    .all(|track| track.cleared_word_times.is_empty())
+            );
             replace_caption_text(&mut loaded, "hello");
-            check_bounds(&loaded, 6. + shift);
+            check_bounds(&loaded, 2. + shift, 6. + shift);
         }
+    }
+
+    #[test]
+    fn clearing_a_slowed_split_caption_clamps_the_start_before_limiting_the_word() {
+        let mut project = project_with_spoken_caption();
+        let source = &mut project.captions.as_mut().unwrap().segments[0];
+        source.words.truncate(1);
+        source.words[0].start = 4.;
+        source.words[0].end = 6.;
+        source.start = 4.;
+        source.end = 6.;
+        source.text = "hello".into();
+        cap_project::synchronize_captions(&mut project, &[10.]);
+        let track = &mut project.timeline.as_mut().unwrap().caption_segments[0];
+        (track.start, track.end) = (1., 3.5);
+        assert!(project.save_caption_display_timing(0, &[10.]));
+        let clip = &mut project.timeline.as_mut().unwrap().segments[0];
+        clip.start = 3.5;
+        clip.timescale = 0.5;
+        cap_project::synchronize_captions(&mut project, &[10.]);
+        assert!(edits::split_clip_segment(
+            project.timeline.as_mut().unwrap(),
+            3.,
+            Some(0)
+        ));
+        cap_project::synchronize_captions(&mut project, &[10.]);
+        let bounds = |p: &ProjectConfiguration| {
+            let tracks = &p.timeline.as_ref().unwrap().caption_segments;
+            assert_eq!(tracks.len(), 2);
+            [
+                (tracks[0].start, tracks[0].end),
+                (tracks[1].start, tracks[1].end),
+            ]
+        };
+        let expected = [(0., 1.25), (1.25, 2.5)];
+        assert_eq!(bounds(&project), expected);
+        replace_caption_text(&mut project, "");
+        assert_eq!(bounds(&project), expected);
+        let mut loaded = reload_caption_project(&project);
+        assert_eq!(bounds(&loaded), expected);
+        replace_caption_text(&mut loaded, "hello");
+        assert_eq!(bounds(&loaded), expected);
     }
 
     #[test]

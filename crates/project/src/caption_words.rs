@@ -498,6 +498,7 @@ mod tests {
         CaptionTrackSegment {
             projected_clip: None,
             display_offsets: None,
+            cleared_word_times: Vec::new(),
             id: "caption".into(),
             start: f64::from(words.first().map_or(0.0, |w| w.1)),
             end: f64::from(words.last().map_or(1.0, |w| w.2)),

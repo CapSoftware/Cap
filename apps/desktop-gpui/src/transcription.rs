@@ -3418,7 +3418,7 @@ pub fn write_caption_edit_to_source(
             && was_blank != source.words.is_empty()
             && let Some(timeline) = &mut project.timeline
         {
-            timeline.rebase_caption_text_timing(source, previous_words, recording_durations);
+            timeline.rebase_caption_text_timing(source, &previous_words, recording_durations);
         }
     }
 }

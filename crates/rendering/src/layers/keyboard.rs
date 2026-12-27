@@ -3309,6 +3309,7 @@ mod gpu_tests {
                     timeline.caption_segments = vec![cap_project::CaptionTrackSegment {
                         projected_clip: None,
                         display_offsets: None,
+                        cleared_word_times: Vec::new(),
                         id: caption.id.clone(),
                         start: 0.0,
                         end: 3.0,

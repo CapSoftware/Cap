@@ -205,6 +205,7 @@ fn seed_caption_fields(
         .map(|index| cap_project::CaptionTrackSegment {
             projected_clip: None,
             display_offsets: None,
+            cleared_word_times: Vec::new(),
             id: format!("bench-{index}"),
             start: index as f64 * step,
             end: (index as f64 + 0.8) * step,

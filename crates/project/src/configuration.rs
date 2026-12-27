@@ -2674,6 +2674,9 @@ pub struct CaptionTrackSegment {
     pub projected_clip: Option<usize>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub display_offsets: Option<CaptionDisplayOffsets>,
+    // A split can bisect the longest word. Its duration limit depends on playback speed even after clearing the text.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cleared_word_times: Vec<[f32; 2]>,
     pub id: String,
     pub start: f64,
     pub end: f64,

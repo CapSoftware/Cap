@@ -1520,6 +1520,7 @@ mod tests {
         CaptionTrackSegment {
             projected_clip: None,
             display_offsets: None,
+            cleared_word_times: Vec::new(),
             id: "seg".to_string(),
             start,
             end,
@@ -2231,6 +2232,7 @@ mod gpu_tests {
                 let segment = CaptionTrackSegment {
                     projected_clip: None,
                     display_offsets: None,
+                    cleared_word_times: Vec::new(),
                     id: format!("caption-{index}"),
                     start,
                     end,

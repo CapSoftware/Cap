@@ -2907,6 +2907,7 @@ mod tests {
             .push(cap_project::CaptionTrackSegment {
                 projected_clip: None,
                 display_offsets: None,
+                cleared_word_times: Vec::new(),
                 id: "a".into(),
                 start: 0.,
                 end: 2.,
@@ -2959,6 +2960,7 @@ mod tests {
             cap_project::CaptionTrackSegment {
                 projected_clip: None,
                 display_offsets: None,
+                cleared_word_times: Vec::new(),
                 id: "a".into(),
                 start: 0.,
                 end: 2.,
