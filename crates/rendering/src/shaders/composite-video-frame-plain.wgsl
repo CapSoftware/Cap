@@ -77,5 +77,5 @@ fn path_shadow(
 }
 
 fn motion_tap_count(zoom: bool, path_kernel: bool) -> i32 {
-    return select(20, 13, zoom);
+    return select(MAX_MOTION_TAPS, 13, zoom);
 }

@@ -78,11 +78,13 @@ fn interleaved_noise(p: vec2<f32>) -> f32 {
     return fract(sin(dot(p, vec2<f32>(12.9898, 78.233))) * 43758.5453);
 }
 
+const MAX_MOTION_TAPS: i32 = 20;
+
 // Taps for the path kernel: a pan streak and a zoom ray.
 // layer filters: begin path_kernel
 // Positions along the path where the shadow is evaluated.
 const PATH_SHADOW_TAPS: i32 = 8;
-const PATH_MOVE_TAPS: i32 = 20;
+const PATH_MOVE_TAPS: i32 = MAX_MOTION_TAPS;
 const PATH_ZOOM_TAPS: i32 = 16;
 
 fn path_kernel_on(blur_active: bool) -> bool {
@@ -149,7 +151,7 @@ fn motion_tap_count(zoom: bool, path_kernel: bool) -> i32 {
     if path_kernel {
         return select(PATH_MOVE_TAPS, PATH_ZOOM_TAPS, zoom);
     }
-    return select(20, 13, zoom);
+    return select(MAX_MOTION_TAPS, 13, zoom);
 }
 // layer filters: end path_kernel
 
@@ -488,7 +490,10 @@ fn composite_layer(
     var accum = vec3<f32>(0.0);
     var alpha_sum = 0.0;
     var weight_sum = 0.0;
-    for (var i = 0; i < taps; i = i + 1) {
+    for (var i = 0; i < MAX_MOTION_TAPS; i = i + 1) {
+        if i >= taps {
+            continue;
+        }
         let percent = (f32(i) + phase) / f32(taps);
         var weight = 1.0;
         if !path_kernel {
