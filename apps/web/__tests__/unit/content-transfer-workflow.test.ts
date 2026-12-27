@@ -2,15 +2,18 @@ import * as Db from "@cap/database/schema";
 import { resolveRecordingObjectKey } from "@cap/web-backend/src/Storage/recording-output";
 import type { SQL } from "drizzle-orm";
 import { MySqlDialect } from "drizzle-orm/mysql-core";
-import { Effect } from "effect";
+import { Effect, Option } from "effect";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { RetryableError } from "workflow";
 import type {
 	ContentTransferPayload,
 	ContentTransferProgress,
 } from "@/lib/content-transfer";
+import { getEditTranscriptObjectKey } from "@/lib/edit-transcript";
+import { encryptEditTranscriptObject } from "@/lib/edit-transcript-storage";
 
 const objects = new Map<string, number>();
+const contents = new Map<string, string>();
 const selectResults: unknown[][] = [];
 const writes: Array<{ table: unknown; set?: Record<string, unknown> }> = [];
 
@@ -51,6 +54,8 @@ const bucket = {
 				.map(([Key, Size]) => ({ Key, Size })),
 			IsTruncated: false,
 		}),
+	getObject: (key: string) =>
+		Effect.succeed(Option.fromNullable(contents.get(key))),
 	headObject: (key: string) =>
 		Effect.succeed({ ContentLength: objects.get(key) }),
 	copyObject: (source: string, destination: string) =>
@@ -64,6 +69,9 @@ const bucket = {
 };
 
 vi.mock("server-only", () => ({}));
+vi.mock("@cap/env", () => ({
+	serverEnv: () => ({ NEXTAUTH_SECRET: "synthetic-transfer-test-secret" }),
+}));
 vi.mock("@cap/database", () => ({ db: () => fakeDb }));
 vi.mock("@cap/web-backend/src/Storage/index", () => ({
 	Storage: { getAccessForVideo: () => Effect.succeed([bucket]) },
@@ -130,6 +138,7 @@ const progress: ContentTransferProgress = {
 
 beforeEach(() => {
 	objects.clear();
+	contents.clear();
 	writes.length = 0;
 	for (const key of [
 		recordingSource.outputKey,
@@ -170,6 +179,41 @@ beforeEach(() => {
 });
 
 describe("content transfer workflow", () => {
+	it.each(["a deleted source", "an identical legacy copy"])(
+		"reuses the recipient's transcript on replay with %s",
+		async (scenario) => {
+			const source = getEditTranscriptObjectKey(sourceOwnerId, videoId);
+			const destination = getEditTranscriptObjectKey(targetUserId, videoId);
+			const legacy = scenario === "an identical legacy copy";
+			const stored = encryptEditTranscriptObject(
+				'{"words":[]}',
+				legacy ? "earlier-owner" : targetUserId,
+				videoId,
+			);
+			objects.clear();
+			objects.set(source, stored.length);
+			objects.set(destination, stored.length);
+			contents.set(destination, stored);
+			if (legacy) contents.set(source, stored);
+			for (const index of [0, 2]) {
+				const [row] = selectResults[index] as Array<Record<string, unknown>>;
+				selectResults[index] = [{ ...row, ownerId: targetUserId }];
+			}
+			selectResults[4] = [];
+
+			const result = await transferOneVideo(
+				"operation",
+				payload,
+				item,
+				progress,
+			);
+
+			expect(result.copiedObjects).toBe(0);
+			expect(objects.has(source)).toBe(false);
+			expect(objects.has(destination)).toBe(true);
+		},
+	);
+
 	it("keeps a transferred recording's published media and comment media reachable", async () => {
 		await transferOneVideo("operation", payload, item, progress);
 

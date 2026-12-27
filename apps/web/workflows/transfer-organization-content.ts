@@ -543,32 +543,28 @@ async function copyAndVerifyObjects({
 		item.videoId,
 	);
 	async function copyTranscript(destinationKey: string, existing: boolean) {
+		const current = existing
+			? Option.getOrNull(
+					await destination.bucket
+						.getObject(destinationKey)
+						.pipe(runWorkflowPromise),
+				)
+			: null;
+		const saved =
+			current &&
+			decryptEditTranscriptObject(current, payload.targetUserId, item.videoId);
+		if (allowDestinationSuperset && saved) return 0;
+
 		const stored = Option.getOrNull(
 			await listed.bucket.getObject(transcriptKey).pipe(runWorkflowPromise),
 		);
 		if (stored === null) {
 			throw new RetryableError(`Edit transcript missing for ${item.name}`);
 		}
-		if (allowDestinationSuperset && existing) {
-			const current = Option.getOrNull(
-				await destination.bucket
-					.getObject(destinationKey)
-					.pipe(runWorkflowPromise),
+		if (allowDestinationSuperset && current !== null && current !== stored) {
+			throw new FatalError(
+				`Destination transcript conflicts with ${item.name}`,
 			);
-			if (current !== stored) {
-				if (
-					current &&
-					decryptEditTranscriptObject(
-						current,
-						payload.targetUserId,
-						item.videoId,
-					)
-				)
-					return 0;
-				throw new FatalError(
-					`Destination transcript conflicts with ${item.name}`,
-				);
-			}
 		}
 
 		const transcript = decryptEditTranscriptObject(
@@ -577,7 +573,8 @@ async function copyAndVerifyObjects({
 			item.videoId,
 		);
 		// Earlier transfers left some transcripts bound to a previous owner. Preserve those files byte for byte.
-		if (transcript === null) return null;
+		if (transcript === null) return current === stored ? 0 : null;
+		if (saved === transcript) return 0;
 		const encrypted = encryptEditTranscriptObject(
 			transcript,
 			payload.targetUserId,
