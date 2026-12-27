@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { type ButtonHTMLAttributes, createElement } from "react";
+import { act, type ButtonHTMLAttributes, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { trackEvent } from "@/app/utils/analytics";
@@ -200,10 +200,10 @@ it("reports the missing type before creating a recorder", async () => {
 it("releases the completed export when another file is dropped", async () => {
 	vi.mocked(HTMLMediaElement.prototype.play).mockResolvedValue();
 	await startProcessing();
-	endPlayback();
-	await vi.waitFor(() =>
-		expect(container.textContent).toContain("Download 1.5x Video"),
-	);
+	await act(async () => {
+		endPlayback();
+	});
+	expect(container.textContent).toContain("Download 1.5x Video");
 	const preview = container.querySelector("video");
 	const input = container.querySelector("input[type=file]");
 	if (!input || !preview) throw new Error("Missing preview or file input");
@@ -213,8 +213,10 @@ it("releases the completed export when another file is dropped", async () => {
 	Object.defineProperty(drop, "dataTransfer", {
 		value: { files: [new File(["next"], "next.mp4", { type: "video/mp4" })] },
 	});
-	input.dispatchEvent(drop);
-	await vi.waitFor(() => expect(container.textContent).toContain("next.mp4"));
+	await act(async () => {
+		input.dispatchEvent(drop);
+	});
+	expect(container.textContent).toContain("next.mp4");
 	expect(revoked).toContain(url);
 });
 
