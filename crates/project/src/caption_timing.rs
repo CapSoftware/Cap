@@ -498,6 +498,7 @@ impl TimelineConfiguration {
         );
         let holds = self.hold_windows();
         let starts = clip_timeline_offsets(self);
+        let duration = self.duration();
         for track in &mut self.caption_segments {
             if source_caption_id(&track.id) != source.id {
                 continue;
@@ -522,6 +523,19 @@ impl TimelineConfiguration {
             let previous = saved.visible();
             let start_delta = track.start - previous.left - base.start;
             let end_delta = track.end - previous.right - base.end;
+            if base.words.is_empty() {
+                saved.split_padding = None;
+                if saved.trim_source.is_none() {
+                    // A word limit disappears with the text. Only a clip or project edge can later move back.
+                    let (lo, hi) = base.clip_window.unwrap_or((0., duration));
+                    if track.start > lo {
+                        saved.left = previous.left;
+                    }
+                    if track.end < hi {
+                        saved.right = previous.right;
+                    }
+                }
+            }
             if start_delta == 0. && end_delta == 0. {
                 continue;
             }

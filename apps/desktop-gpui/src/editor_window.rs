@@ -18361,6 +18361,94 @@ mod tests {
     }
 
     #[test]
+    fn clearing_a_split_caption_keeps_the_silence_between_pieces() {
+        let mut project = project_with_spoken_caption();
+        let track = &mut project.timeline.as_mut().unwrap().caption_segments[0];
+        (track.start, track.end) = (2., 8.);
+        assert!(project.save_caption_display_timing(0, &[10.]));
+        assert!(edits::split_clip_segment(
+            project.timeline.as_mut().unwrap(),
+            2.5,
+            Some(0)
+        ));
+        cap_project::synchronize_captions(&mut project, &[10.]);
+        let bounds = |project: &ProjectConfiguration| {
+            project
+                .timeline
+                .as_ref()
+                .unwrap()
+                .caption_segments
+                .iter()
+                .map(|track| (track.start, track.end))
+                .collect::<Vec<_>>()
+        };
+        let expected = [(2., 4.), (6., 8.)];
+        assert_eq!(bounds(&project), expected);
+        for text in ["", "new words"] {
+            replace_caption_text(&mut project, text);
+            assert_eq!(bounds(&project), expected);
+            project = reload_caption_project(&project);
+            assert_eq!(bounds(&project), expected);
+        }
+    }
+
+    #[test]
+    fn clearing_a_slowed_caption_keeps_the_word_limited_span() {
+        for start in [1., 3.] {
+            let mut project = project_with_spoken_caption();
+            let source = &mut project.captions.as_mut().unwrap().segments[0];
+            source.start = start;
+            source.words.remove(0);
+            source.text = "world".into();
+            cap_project::synchronize_captions(&mut project, &[10.]);
+            project.timeline.as_mut().unwrap().caption_segments[0].end = 5.5;
+            assert!(project.save_caption_display_timing(0, &[10.]));
+            project.timeline.as_mut().unwrap().segments[0].timescale = 0.5;
+            cap_project::synchronize_captions(&mut project, &[10.]);
+            let track = &project.timeline.as_ref().unwrap().caption_segments[0];
+            assert_eq!((track.start, track.end), (6., 8.5));
+            replace_caption_text(&mut project, "");
+            let loaded = reload_caption_project(&project);
+            for current in [&project, &loaded] {
+                let track = &current.timeline.as_ref().unwrap().caption_segments[0];
+                assert_eq!((track.start, track.end), (6., 8.5));
+            }
+        }
+    }
+
+    #[test]
+    fn replacing_a_caption_word_at_a_rounded_join_stays_in_its_clip() {
+        let mut project = project_with_spoken_caption();
+        let source = &mut project.captions.as_mut().unwrap().segments[0];
+        source.words.truncate(1);
+        source.text = "hello".into();
+        source.end = 2.;
+        let timeline = project.timeline.as_mut().unwrap();
+        let mut lead = timeline.segments[0].clone();
+        lead.recording_clip = 1;
+        lead.end = 100.;
+        let mut after = timeline.segments[0].clone();
+        after.start = 2.;
+        timeline.segments[0].end = 2.;
+        timeline.segments[0].timescale = 1.5;
+        timeline.segments.insert(0, lead);
+        timeline.segments.push(after);
+        let durations = [10., 100.];
+        cap_project::synchronize_captions(&mut project, &durations);
+        let track = &mut project.timeline.as_mut().unwrap().caption_segments[0];
+        assert!(track.end > 100. + 2. / 1.5);
+        track.text = "two words".into();
+        crate::transcription::write_caption_edit_to_source(&mut project, 0, &durations);
+        cap_project::synchronize_captions(&mut project, &durations);
+        let tracks = &project.timeline.as_ref().unwrap().caption_segments;
+        assert_eq!(tracks.len(), 1);
+        assert_eq!(tracks[0].id, "spoken");
+        assert_eq!(tracks[0].text, "two words");
+        let words = &project.captions.as_ref().unwrap().segments[0].words;
+        assert_eq!((words[0].start, words[1].end), (1., 2.));
+    }
+
+    #[test]
     fn trimmed_caption_replacements_fit_the_visible_audio() {
         for text in ["hello world again", "two words"] {
             let mut project = project_with_spoken_caption();

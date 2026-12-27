@@ -3392,7 +3392,7 @@ pub fn write_caption_edit_to_source(
     if !manual {
         let replacement =
             if text_edit && !source.text.trim().is_empty() && track_segment.id == source.id {
-                caption_replacement_range(track_segment, timeline, recording_durations)
+                caption_replacement_range(source, track_segment, timeline, recording_durations)
             } else {
                 None
             };
@@ -3414,22 +3414,45 @@ pub fn write_caption_edit_to_source(
 }
 
 fn caption_replacement_range(
+    source: &CaptionSegment,
     track: &CaptionTrackSegment,
     timeline: &TimelineConfiguration,
     recording_durations: &[f64],
 ) -> Option<(f64, f64)> {
-    let offset = track.display_offsets.map(|saved| saved.visible());
-    let index = offset.map(|o| o.clip_index).or(track.projected_clip)?;
+    let index = track
+        .display_offsets
+        .map(|o| o.clip_index)
+        .or(track.projected_clip)?;
     let mappings = build_source_to_edited_mappings(timeline, recording_durations);
     let mapping = mappings.get(index)?;
-    let holds = timeline.hold_windows();
-    let audio = |time: f64| {
-        let effective = time - held_time_before(&holds, time);
-        mapping.source_start + (effective - mapping.edited_start) * mapping.timescale
+    let mut end = mapping.source_end;
+    if source.recording_clip.is_none()
+        && let Some(media_end) =
+            media_end_before_next_clip(timeline.segments[index].recording_clip, recording_durations)
+    {
+        end = end.min(media_end);
+    }
+
+    // Reversing rounded output times can push a boundary word into a neighbouring clip.
+    let lo = f32_at_or_after(mapping.source_start);
+    let hi = f32_at_or_before(end);
+    let overlap = |start: f32, end: f32| {
+        let start = start.max(lo);
+        let end = end.min(hi);
+        (start < end).then_some((f64::from(start), f64::from(end)))
     };
-    let from = audio(track.start - offset.map_or(0., |o| o.left));
-    let to = audio(track.end - offset.map_or(0., |o| o.right));
-    (to > from).then_some((from, to))
+    if source.words.is_empty() {
+        return overlap(source.start, source.end);
+    }
+    let mut words = source.words.iter().filter_map(|word| {
+        overlap(
+            word.start,
+            word.end.min(word.start + MAX_CAPTION_WORD_DURATION),
+        )
+    });
+    let (start, first_end) = words.next()?;
+    let end = words.next_back().map_or(first_end, |(_, end)| end);
+    (start < end).then_some((start, end))
 }
 
 fn write_caption_timing_to_source(
