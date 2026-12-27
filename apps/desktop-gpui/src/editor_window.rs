@@ -18724,23 +18724,50 @@ mod tests {
         source.end = 3.;
         source.text = "hello".into();
         cap_project::synchronize_captions(&mut project, &[10.]);
-        project.timeline.as_mut().unwrap().caption_segments[0].end = 3.5;
-        assert!(project.save_caption_display_timing(0, &[10.]));
-        project.timeline.as_mut().unwrap().segments[0].timescale = 0.5;
-        cap_project::synchronize_captions(&mut project, &[10.]);
-        assert_eq!(
-            project.timeline.as_ref().unwrap().caption_segments[0].end,
-            6.
-        );
-        assert!(edits::split_clip_segment(
-            project.timeline.as_mut().unwrap(),
-            4.,
-            Some(0)
-        ));
-        cap_project::synchronize_captions(&mut project, &[10.]);
-        let tracks = &project.timeline.as_ref().unwrap().caption_segments;
-        assert_eq!((tracks[0].start, tracks[0].end), (2., 4.));
-        assert_eq!((tracks[1].start, tracks[1].end), (4., 6.));
+        for (shift, clip_end, expected_end) in [(0., 10., 6.), (1., 3.25, 6.5)] {
+            let mut project = project.clone();
+            let track = &mut project.timeline.as_mut().unwrap().caption_segments[0];
+            (track.start, track.end) = (1. + shift, 3.5 + shift);
+            assert!(project.save_caption_display_timing(0, &[10.]));
+            let clip = &mut project.timeline.as_mut().unwrap().segments[0];
+            clip.timescale = 0.5;
+            clip.end = clip_end;
+            cap_project::synchronize_captions(&mut project, &[10.]);
+            assert_eq!(
+                project.timeline.as_ref().unwrap().caption_segments[0].end,
+                expected_end
+            );
+            assert!(edits::split_clip_segment(
+                project.timeline.as_mut().unwrap(),
+                4.,
+                Some(0)
+            ));
+            cap_project::synchronize_captions(&mut project, &[10.]);
+            let check_bounds = |project: &ProjectConfiguration, end: f64| {
+                let tracks = &project.timeline.as_ref().unwrap().caption_segments;
+                let start = 2. + shift;
+                let middle = (start + end) / 2.;
+                assert_eq!(tracks.len(), 2);
+                assert_eq!((tracks[0].start, tracks[0].end), (start, middle));
+                assert_eq!((tracks[1].start, tracks[1].end), (middle, end));
+            };
+            check_bounds(&project, expected_end);
+            replace_caption_text(&mut project, "");
+            let tracks = &project.timeline.as_ref().unwrap().caption_segments;
+            assert!(
+                tracks
+                    .iter()
+                    .all(|track| track.words.is_empty() && track.text.is_empty())
+            );
+            check_bounds(&project, expected_end);
+            let mut loaded = reload_caption_project(&project);
+            check_bounds(&loaded, expected_end);
+            loaded.timeline.as_mut().unwrap().segments[1].end = 10.;
+            cap_project::synchronize_captions(&mut loaded, &[10.]);
+            check_bounds(&loaded, 6. + shift);
+            replace_caption_text(&mut loaded, "hello");
+            check_bounds(&loaded, 6. + shift);
+        }
     }
 
     #[test]

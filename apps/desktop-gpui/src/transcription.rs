@@ -3412,12 +3412,13 @@ pub fn write_caption_edit_to_source(
             } else {
                 &source.words
             };
-        source.words = sync_caption_words_with_text(&source.text, existing, start, end);
+        let words = sync_caption_words_with_text(&source.text, existing, start, end);
+        let previous_words = std::mem::replace(&mut source.words, words);
         if captions.source_timed
             && was_blank != source.words.is_empty()
             && let Some(timeline) = &mut project.timeline
         {
-            timeline.rebase_caption_text_timing(source, recording_durations);
+            timeline.rebase_caption_text_timing(source, previous_words, recording_durations);
         }
     }
 }

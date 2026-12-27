@@ -492,6 +492,7 @@ impl TimelineConfiguration {
     pub fn rebase_caption_text_timing(
         &mut self,
         source: &CaptionSegment,
+        previous_words: Vec<CaptionWord>,
         recording_durations: &[f64],
     ) {
         let pieces = map_captions_to_edited_timeline(
@@ -502,6 +503,29 @@ impl TimelineConfiguration {
         let holds = self.hold_windows();
         let starts = clip_timeline_offsets(self);
         let duration = self.duration();
+        // A split can bisect the longest word. Its limit belongs to the whole caption,
+        // while a temporary project or clip edge must not become part of the saved edit.
+        let unclipped = if source.words.is_empty()
+            && self.caption_segments.iter().any(|track| {
+                source_caption_id(&track.id) == source.id
+                    && track
+                        .display_offsets
+                        .is_some_and(|o| o.split_padding.is_some())
+            }) {
+            project_caption_edges(
+                &caption_offsets(&self.caption_segments),
+                &pieces,
+                &[CaptionSegment {
+                    words: previous_words,
+                    ..source.clone()
+                }],
+                self,
+                recording_durations,
+                None,
+            )
+        } else {
+            HashMap::new()
+        };
         for track in &mut self.caption_segments {
             if source_caption_id(&track.id) != source.id {
                 continue;
@@ -510,7 +534,7 @@ impl TimelineConfiguration {
                 .display_offsets
                 .map(|o| o.clip_index)
                 .or(track.projected_clip);
-            let Some(base) = pieces.iter().find(|piece| match clip {
+            let Some((index, base)) = pieces.iter().enumerate().find(|(_, piece)| match clip {
                 Some(index) => piece.clip_index == index,
                 None => piece.id == track.id,
             }) else {
@@ -529,11 +553,17 @@ impl TimelineConfiguration {
             let start_delta = start - base.start;
             let end_delta = end - base.end;
             if base.words.is_empty() {
-                // Only a split in silence needs independent edges when its words disappear.
                 if saved.split_padding.is_some()
                     && start as f32 == base.start as f32
                     && end as f32 == base.end as f32
                 {
+                    if saved.trim_source.is_none()
+                        && let Some(offset) = unclipped.get(&index)
+                    {
+                        let limited = offset.visible();
+                        saved.left = limited.left;
+                        saved.right = limited.right;
+                    }
                     continue;
                 }
                 saved.split_padding = None;
@@ -618,7 +648,11 @@ impl ProjectConfiguration {
                 to = to.min(from + limit);
             }
         }
-        base.apply_display_offsets([from - start, to - end], timeline.duration(), keep_end);
+        base.apply_display_offsets(
+            [from - start, to - end],
+            Some(timeline.duration()),
+            keep_end,
+        );
         let track = &mut timeline.caption_segments[index];
         track.start = base.start;
         track.end = base.end;
@@ -685,10 +719,19 @@ fn display_offsets(
 }
 
 impl MappedCaption {
-    fn apply_display_offsets(&mut self, [left, right]: [f64; 2], duration: f64, keep_end: bool) {
-        let (lo, hi) = self.clip_window.unwrap_or((0., duration));
-        let mut start = (self.start + left).max(lo);
-        let mut end = (self.end + right).min(hi);
+    fn apply_display_offsets(
+        &mut self,
+        [left, right]: [f64; 2],
+        duration: Option<f64>,
+        keep_end: bool,
+    ) {
+        let mut start = self.start + left;
+        let mut end = self.end + right;
+        if let Some(duration) = duration {
+            let (lo, hi) = self.clip_window.unwrap_or((0., duration));
+            start = start.max(lo);
+            end = end.min(hi);
+        }
         // Blank spans use f64, but an edge coinciding at word precision must still trigger the same fallback.
         if start as f32 >= end as f32 || self.end <= self.start {
             return;
@@ -778,7 +821,7 @@ fn project_caption_edges(
     source_segments: &[CaptionSegment],
     timeline: &TimelineConfiguration,
     recording_durations: &[f64],
-    duration: f64,
+    duration: Option<f64>,
 ) -> HashMap<usize, crate::CaptionDisplayOffsets> {
     let mut applied = HashMap::new();
     let sources: HashMap<_, _> = source_segments.iter().map(|s| (s.id.as_str(), s)).collect();
@@ -896,7 +939,7 @@ fn project_caption_edges(
         }
         caption.apply_display_offsets(
             [head.left, tail.right],
-            duration + removed_total,
+            duration.map(|d| d + removed_total),
             tail.right == 0.,
         );
         let scale = (caption.end - caption.start) / (end - start);
@@ -965,7 +1008,7 @@ pub fn derive_caption_track_segments(
             source_segments,
             timeline,
             recording_durations,
-            duration,
+            Some(duration),
         )
     } else {
         HashMap::new()
@@ -988,7 +1031,7 @@ pub fn derive_caption_track_segments(
                     projected
                         .and_then(|o| o.applied)
                         .unwrap_or([offset.left, offset.right]),
-                    duration,
+                    Some(duration),
                     offset.right == 0.,
                 );
                 offset.applied = Some([segment.start - start, segment.end - end]);
