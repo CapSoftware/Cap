@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { db } from "@cap/database";
 import {
+	agentApiOperations,
 	folders,
 	importedVideos,
 	loomMigrationImports,
@@ -31,6 +32,10 @@ import {
 	onTestFinished,
 	vi,
 } from "vitest";
+import type {
+	ContentTransferPayload,
+	ContentTransferProgress,
+} from "@/lib/content-transfer";
 import {
 	type LoomMigrationResult,
 	unwrapLoomMigrationResult,
@@ -869,7 +874,7 @@ describe.skipIf(!databaseUrl)("Loom concierge migration database", () => {
 		expect(fixture.sendEmail).not.toHaveBeenCalled();
 	});
 
-	async function makeLoomTransfer() {
+	async function makeLoomTransfer(state: "queued" | "running" = "running") {
 		const { Storage } = await import("@cap/web-backend/src/Storage/index");
 		const { runWorkflowPromise } = await import("@/lib/workflow-runtime");
 		const { transferOneVideo } = await import(
@@ -911,13 +916,14 @@ describe.skipIf(!databaseUrl)("Loom concierge migration database", () => {
 					id: sourceFolderId,
 					createdById: ownerId,
 					organizationId,
-					name: "Source",
+					spaceId: organizationId,
+					name: "Projects",
 				},
 				{
 					id: destinationFolderId,
 					createdById: targetUserId,
 					organizationId,
-					name: "Destination",
+					name: "Projects",
 				},
 			]);
 		await db().insert(sharedVideos).values({
@@ -955,35 +961,58 @@ describe.skipIf(!databaseUrl)("Loom concierge migration database", () => {
 			);
 		});
 
+		await db().insert(importedVideos).values({
+			id: videoId,
+			orgId: organizationId,
+			source: "loom",
+			sourceId: loomId(),
+		});
+		const payload: ContentTransferPayload = {
+			version: 1,
+			organizationId,
+			requestedByUserId: ownerId,
+			source: { type: "organization" },
+			sourceRootFolderId: sourceFolderId,
+			sourceFolderIds: [sourceFolderId],
+			targetUserId,
+			targetEmail: "recipient@example.com",
+			folderPlan: [
+				{
+					sourceFolderId,
+					sourceParentId: null,
+					sourcePublic: false,
+					destinationFolderId,
+					destinationParentId: null,
+					name: "Projects",
+					color: "normal",
+					create: false,
+				},
+			],
+			videoPlan: [item],
+			createdAt: new Date().toISOString(),
+		};
+		const progress: ContentTransferProgress = {
+			phase: state === "queued" ? "queued" : "creating_folders",
+			totalVideos: 1,
+			processedVideos: 0,
+			transferredVideos: 0,
+			alreadyOwnedVideos: 0,
+			copiedObjects: 0,
+			currentVideoId: null,
+			removedSourceFolder: false,
+			cleanupWarnings: [],
+		};
+		await db().insert(agentApiOperations).values({
+			id: operationId,
+			userId: ownerId,
+			kind: "transfer_org_content",
+			resourceId: organizationId,
+			state,
+			payload,
+			result: progress,
+		});
 		const transfer = () =>
-			transferOneVideo(
-				operationId,
-				{
-					version: 1,
-					organizationId,
-					requestedByUserId: ownerId,
-					source: { type: "organization" },
-					sourceRootFolderId: sourceFolderId,
-					sourceFolderIds: [sourceFolderId],
-					targetUserId,
-					targetEmail: "recipient@example.com",
-					folderPlan: [],
-					videoPlan: [item],
-					createdAt: new Date().toISOString(),
-				},
-				item,
-				{
-					phase: "transferring",
-					totalVideos: 1,
-					processedVideos: 0,
-					transferredVideos: 0,
-					alreadyOwnedVideos: 0,
-					copiedObjects: 0,
-					currentVideoId: null,
-					removedSourceFolder: false,
-					cleanupWarnings: [],
-				},
-			);
+			transferOneVideo(operationId, payload, item, progress);
 		return {
 			operationId,
 			organizationId,
@@ -1035,16 +1064,66 @@ describe.skipIf(!databaseUrl)("Loom concierge migration database", () => {
 		).toBeNull();
 	});
 
+	it("places a Cap in the planned folder after a separate Loom reassignment removed the share", async () => {
+		const {
+			organizationId,
+			videoId,
+			ownerId,
+			targetUserId,
+			item,
+			operationId,
+		} = await makeLoomTransfer("queued");
+		const { reassignLoomImport } = await import("@/lib/loom-import-reassign");
+		const { transferOrganizationContentWorkflow } = await import(
+			"@/workflows/transfer-organization-content"
+		);
+		await expect(
+			reassignLoomImport({
+				organizationId,
+				videoId,
+				fromUserId: ownerId,
+				toUserId: targetUserId,
+			}),
+		).resolves.toMatchObject({ status: "moved" });
+		const placement = () =>
+			db()
+				.select({
+					ownerId: videos.ownerId,
+					folderId: videos.folderId,
+					shareId: sharedVideos.id,
+				})
+				.from(videos)
+				.leftJoin(sharedVideos, eq(sharedVideos.videoId, videos.id))
+				.where(eq(videos.id, videoId));
+		expect(await placement()).toEqual([
+			{ ownerId: targetUserId, folderId: null, shareId: null },
+		]);
+		await transferOrganizationContentWorkflow({ operationId });
+		expect(await placement()).toEqual([
+			{
+				ownerId: targetUserId,
+				folderId: item.destinationFolderId,
+				shareId: null,
+			},
+		]);
+		const [operation] = await db()
+			.select()
+			.from(agentApiOperations)
+			.where(eq(agentApiOperations.id, operationId));
+		expect(operation).toMatchObject({
+			state: "succeeded",
+			result: {
+				removedSourceFolder: true,
+				copiedObjects: 0,
+				cleanupWarnings: [],
+			},
+		});
+	});
+
 	it("removes the planned share when backfill has already moved the video into the destination folder", async () => {
 		const { organizationId, videoId, targetUserId, item, transfer } =
 			await makeLoomTransfer();
 		const { backfillLoomImport } = await import("@/lib/loom-import-backfill");
-		await db().insert(importedVideos).values({
-			id: videoId,
-			orgId: organizationId,
-			source: "loom",
-			sourceId: loomId(),
-		});
 		const [member] = await db()
 			.select({ email: users.email })
 			.from(users)
@@ -1119,7 +1198,10 @@ describe.skipIf(!databaseUrl)("Loom concierge migration database", () => {
 			}
 
 			await expect(transfer()).resolves.toMatchObject({
-				copiedObjects: 0,
+				processedVideos: 1,
+				transferredVideos: 1,
+				alreadyOwnedVideos: 0,
+				copiedObjects: 2,
 				cleanupWarnings: [],
 			});
 			const [video] = await db()
@@ -1206,7 +1288,10 @@ describe.skipIf(!databaseUrl)("Loom concierge migration database", () => {
 				await put(result, "converted");
 			}
 			await expect(transfer()).resolves.toMatchObject({
-				copiedObjects: 0,
+				processedVideos: 1,
+				transferredVideos: 1,
+				alreadyOwnedVideos: 0,
+				copiedObjects: 2,
 				cleanupWarnings: [],
 			});
 			expect(await list(ownerId)).toEqual([]);

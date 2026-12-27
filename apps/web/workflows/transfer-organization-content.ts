@@ -29,6 +29,7 @@ import {
 	canReclaimLoomOriginal,
 	getContentTransferLoomKeys,
 	getContentTransferStorageBlockReason,
+	isContentTransferProgress,
 	MAX_CONTENT_TRANSFER_FOLDERS,
 	MAX_CONTENT_TRANSFER_VIDEOS,
 	moveContentTransferSourceKeys,
@@ -343,19 +344,22 @@ async function verifySourceSnapshot(payload: ContentTransferPayload) {
 	}
 }
 
+function runningTransfer(operationId: string) {
+	return and(
+		eq(Db.agentApiOperations.id, operationId),
+		eq(Db.agentApiOperations.state, "running"),
+	);
+}
+
 async function setOperationProgress(
 	operationId: string,
 	progress: ContentTransferProgress,
+	database: Pick<ReturnType<typeof db>, "update"> = db(),
 ) {
-	await db()
+	await database
 		.update(Db.agentApiOperations)
 		.set({ result: progress, updatedAt: new Date() })
-		.where(
-			and(
-				eq(Db.agentApiOperations.id, operationId),
-				eq(Db.agentApiOperations.state, "running"),
-			),
-		);
+		.where(runningTransfer(operationId));
 }
 
 async function createDestinationFolders(
@@ -769,7 +773,7 @@ async function moveVideo(
 				})
 			: null;
 
-	await db().transaction(async (tx) => {
+	const placed = await db().transaction(async (tx) => {
 		const accessRows = await tx
 			.select({
 				ownerId: Db.organizations.ownerId,
@@ -918,13 +922,27 @@ async function moveVideo(
 							.limit(1)
 							.for("update")
 					)[0];
-		const alreadyComplete =
-			lockedVideo.ownerId === payload.targetUserId && !sourceMembership;
-		if (media.mode === "cleanup" && alreadyComplete) return;
+		if (media.mode === "cleanup" && !sourceMembership) {
+			const [operation] = await tx
+				.select({ result: Db.agentApiOperations.result })
+				.from(Db.agentApiOperations)
+				.where(runningTransfer(operationId))
+				.limit(1)
+				.for("update");
+			if (!isContentTransferProgress(operation?.result)) {
+				throw new FatalError("Content transfer is no longer running");
+			}
+			if (operation.result.currentVideoId === item.videoId) {
+				return operation.result;
+			}
+			if (operation.result.processedVideos !== progress.processedVideos) {
+				throw new FatalError("Content transfer has advanced past this video");
+			}
+		}
 		if (!destinationFolder) {
 			throw new FatalError(`Destination folder is missing for ${item.name}`);
 		}
-		if (!sourceMembership && !alreadyComplete) {
+		if (!sourceMembership && lockedVideo.ownerId !== targetUserId) {
 			throw new FatalError(`Source placement changed for ${item.name}`);
 		}
 		if (sourceMembership && sourceMembership.folderId !== item.sourceFolderId) {
@@ -1019,10 +1037,22 @@ async function moveVideo(
 					.where(eq(Db.spaceVideos.id, item.sourceMembershipId));
 			}
 		}
+
+		const nextProgress: ContentTransferProgress = {
+			...progress,
+			phase: "transferring",
+			processedVideos: progress.processedVideos + 1,
+			transferredVideos: progress.transferredVideos + (ownerChanged ? 1 : 0),
+			alreadyOwnedVideos: progress.alreadyOwnedVideos + (ownerChanged ? 0 : 1),
+			copiedObjects: progress.copiedObjects + (copied?.copiedObjects ?? 0),
+			currentVideoId: item.videoId,
+		};
+		await setOperationProgress(operationId, nextProgress, tx);
+		return nextProgress;
 	});
 	await enqueueVideoStorageNameSync(videoId);
 
-	const cleanupWarnings: string[] = [];
+	const cleanupWarnings = [...progress.cleanupWarnings];
 	if (copied) {
 		let incomplete = copied.skippedCleanup;
 		try {
@@ -1043,17 +1073,17 @@ async function moveVideo(
 		}
 	}
 
-	const nextProgress: ContentTransferProgress = {
-		...progress,
-		phase: "transferring",
-		processedVideos: progress.processedVideos + 1,
-		transferredVideos: progress.transferredVideos + (ownerChanged ? 1 : 0),
-		alreadyOwnedVideos: progress.alreadyOwnedVideos + (ownerChanged ? 0 : 1),
-		copiedObjects: progress.copiedObjects + (copied?.copiedObjects ?? 0),
-		currentVideoId: item.videoId,
-		cleanupWarnings: [...progress.cleanupWarnings, ...cleanupWarnings],
-	};
-	await setOperationProgress(operationId, nextProgress);
+	if (isDeepStrictEqual(placed.cleanupWarnings, cleanupWarnings)) return placed;
+	const nextProgress = { ...placed, cleanupWarnings };
+	await db()
+		.update(Db.agentApiOperations)
+		.set({ result: nextProgress, updatedAt: new Date() })
+		.where(
+			and(
+				runningTransfer(operationId),
+				sql`JSON_UNQUOTE(JSON_EXTRACT(${Db.agentApiOperations.result}, '$.currentVideoId')) = ${item.videoId}`,
+			),
+		);
 	return nextProgress;
 }
 
