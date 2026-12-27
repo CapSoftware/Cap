@@ -3412,7 +3412,19 @@ pub fn write_caption_edit_to_source(
             } else {
                 &source.words
             };
-        let words = sync_caption_words_with_text(&source.text, existing, start, end);
+        let mut words = sync_caption_words_with_text(&source.text, existing, start, end);
+        let cleared = &track_segment.cleared_word_times;
+        if text_edit
+            && was_blank
+            && words.len() == cleared.len()
+            && cleared
+                .iter()
+                .all(|&[from, to]| start <= f64::from(from) && from < to && f64::from(to) <= end)
+        {
+            for (word, &[from, to]) in words.iter_mut().zip(cleared) {
+                (word.start, word.end) = (from, to);
+            }
+        }
         let previous_words = std::mem::replace(&mut source.words, words);
         if captions.source_timed
             && was_blank != source.words.is_empty()

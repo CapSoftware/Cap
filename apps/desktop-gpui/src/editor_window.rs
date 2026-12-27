@@ -7678,13 +7678,13 @@ fn caption_cut_parts(
         .enumerate()
         .find(|(_, segment)| segment.id == source_id)?;
     let source_range = Some((f64::from(source.start), f64::from(source.end)));
-    let split_output = if let Some(offset) = project.caption_cut_offsets(index, recording_durations)
-    {
-        let fraction = (split_output - track.start) / (track.end - track.start);
-        split_output - offset.at(fraction)
-    } else {
-        split_output
-    };
+    let split_output =
+        if let Some(offset) = project.caption_cut_offsets(index, recording_durations, None) {
+            let fraction = (split_output - track.start) / (track.end - track.start);
+            split_output - offset.at(fraction)
+        } else {
+            split_output
+        };
     let (split_source, _) = crate::transcription::map_edited_time_to_source(
         split_output,
         timeline,
@@ -7810,13 +7810,9 @@ fn prepare_caption_trim(
         source.text = caption_text_from_words(&source.words);
     }
     let mut adjusted;
-    let timeline = if let Some(mut offset) = project.caption_cut_offsets(index, recording_durations)
+    let timeline = if let Some(offset) =
+        project.caption_cut_offsets(index, recording_durations, Some(&source))
     {
-        let boundary = offset.at((playhead - track.start) / (track.end - track.start));
-        match side {
-            edits::TrimSide::Start => offset.left = boundary,
-            edits::TrimSide::End => offset.right = boundary,
-        }
         adjusted = timeline.clone();
         adjusted.caption_segments[index].display_offsets = Some(offset);
         &adjusted
@@ -7885,8 +7881,8 @@ fn split_caption_segment(
     } else {
         "cap-split"
     };
-    let cut_offsets = project.caption_cut_offsets(index, recording_durations);
-    let fraction = at / (track.end - track.start);
+    let head_offsets = project.caption_cut_offsets(index, recording_durations, Some(&head));
+    let tail_offsets = project.caption_cut_offsets(index, recording_durations, Some(&tail));
     let tail_id = fresh_caption_source_id(project, tail_prefix);
     let Some(timeline) = project.timeline.as_mut() else {
         return false;
@@ -7894,19 +7890,8 @@ fn split_caption_segment(
     if !edits::split_segment(timeline, TrackKind::Caption, index, at) {
         return false;
     }
-    if let Some(offset) = cut_offsets {
-        let boundary = offset.at(fraction);
-        timeline.caption_segments[index].display_offsets =
-            Some(cap_project::CaptionDisplayOffsets {
-                right: boundary,
-                ..offset
-            });
-        timeline.caption_segments[index + 1].display_offsets =
-            Some(cap_project::CaptionDisplayOffsets {
-                left: boundary,
-                ..offset
-            });
-    }
+    timeline.caption_segments[index].display_offsets = head_offsets;
+    timeline.caption_segments[index + 1].display_offsets = tail_offsets;
     timeline.caption_segments[index + 1].id.clone_from(&tail_id);
 
     tail.id = tail_id;
@@ -19379,6 +19364,73 @@ mod tests {
                 let track = &project.timeline.as_ref().unwrap().caption_segments[0];
                 assert_eq!((track.start, track.end), (2., 5.));
             }
+        }
+    }
+
+    #[test]
+    fn splitting_a_stretched_caption_in_silence_preserves_both_word_edges() {
+        for playhead in [5., 4., 4.25, 5.75, 6., 3.99999999, 6.00000001] {
+            let mut project = project_with_spoken_caption();
+            let track = &mut project.timeline.as_mut().unwrap().caption_segments[0];
+            (track.start, track.end) = (2., 8.);
+            assert!(project.save_caption_display_timing(0, &[10.]));
+            assert!(split_caption_segment(
+                &mut project,
+                0,
+                playhead - 2.,
+                &[10.]
+            ));
+            let loaded = reload_caption_project(&project);
+            let tracks = &loaded.timeline.as_ref().unwrap().caption_segments;
+            assert_eq!(tracks.len(), 2);
+            assert_eq!((tracks[0].start, tracks[0].end), (2., 4.));
+            assert_eq!((tracks[1].start, tracks[1].end), (6., 8.));
+            assert_eq!((tracks[0].words[0].end, tracks[1].words[0].start), (4., 6.));
+        }
+    }
+
+    #[test]
+    fn trimming_a_stretched_caption_in_silence_keeps_the_retained_word() {
+        for (side, expected) in [
+            (edits::TrimSide::End, (2., 4.)),
+            (edits::TrimSide::Start, (6., 8.)),
+        ] {
+            let mut project = project_with_spoken_caption();
+            let track = &mut project.timeline.as_mut().unwrap().caption_segments[0];
+            (track.start, track.end) = (2., 8.);
+            assert!(project.save_caption_display_timing(0, &[10.]));
+            let trim = prepare_caption_trim(&project, 0, 5., &[10.], side).unwrap();
+            trim.apply(&mut project).unwrap();
+            let loaded = reload_caption_project(&project);
+            let track = &loaded.timeline.as_ref().unwrap().caption_segments[0];
+            assert_eq!((track.start, track.end), expected);
+            assert_eq!(track.words.len(), 1);
+            assert_eq!(
+                (track.words[0].start, track.words[0].end),
+                (expected.0 as f32, expected.1 as f32)
+            );
+        }
+    }
+
+    #[test]
+    fn pasting_back_a_cleared_caption_restores_the_original_pause() {
+        for (start, end, left, right) in [(2., 8., 4., 6.), (1., 4., 2., 3.)] {
+            let mut project = project_with_spoken_caption();
+            if start != 1. {
+                let track = &mut project.timeline.as_mut().unwrap().caption_segments[0];
+                (track.start, track.end) = (start, end);
+                assert!(project.save_caption_display_timing(0, &[10.]));
+            }
+            replace_caption_text(&mut project, "");
+            let mut cleared = reload_caption_project(&project);
+            replace_caption_text(&mut cleared, "hello world");
+            let loaded = reload_caption_project(&cleared);
+            let track = &loaded.timeline.as_ref().unwrap().caption_segments[0];
+            assert_eq!((track.start, track.end), (start, end));
+            assert_eq!((track.words[0].end, track.words[1].start), (left, right));
+            let words = &loaded.captions.as_ref().unwrap().segments[0].words;
+            assert_eq!((words[0].start, words[0].end), (1., 2.));
+            assert_eq!((words[1].start, words[1].end), (3., 4.));
         }
     }
 

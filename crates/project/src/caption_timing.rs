@@ -539,9 +539,11 @@ impl TimelineConfiguration {
             };
             let left = track.start - base.start;
             let right = track.end - base.end;
-            let Some(saved) = &mut track.display_offsets else {
+            if track.display_offsets.is_none() {
                 track.display_offsets =
                     display_offsets(base.clip_index, left, right, base.words.is_empty());
+            }
+            let Some(saved) = &mut track.display_offsets else {
                 continue;
             };
             let previous = saved.visible();
@@ -722,6 +724,7 @@ impl ProjectConfiguration {
         &self,
         index: usize,
         recording_durations: &[f64],
+        retained: Option<&CaptionSegment>,
     ) -> Option<crate::CaptionDisplayOffsets> {
         let timeline = self.timeline.as_ref()?;
         let track = timeline.caption_segments.get(index)?;
@@ -732,14 +735,17 @@ impl ProjectConfiguration {
             .segments
             .iter()
             .find(|segment| segment.id == source_caption_id(&track.id))?;
-        let base = map_captions_to_edited_timeline(
-            std::slice::from_ref(source),
-            timeline,
-            recording_durations,
-        )
-        .into_iter()
-        .find(|piece| piece.clip_index == offset.clip_index)?;
-        Some(crate::CaptionDisplayOffsets {
+        let project = |caption: &CaptionSegment| {
+            map_captions_to_edited_timeline(
+                std::slice::from_ref(caption),
+                timeline,
+                recording_durations,
+            )
+            .into_iter()
+            .find(|piece| piece.clip_index == offset.clip_index)
+        };
+        let base = project(source)?;
+        let mut edges = crate::CaptionDisplayOffsets {
             clip_index: offset.clip_index,
             left: track.start - base.start,
             right: track.end - base.end,
@@ -748,7 +754,17 @@ impl ProjectConfiguration {
             trim_source: None,
             trim_offsets: None,
             applied: None,
-        })
+        };
+        if let Some(part) = retained
+            && base.end > base.start
+        {
+            // A cut in silence has two inner edges, one for each neighboring word.
+            let piece = project(part)?;
+            let shift =
+                |time: f64| edges.at(((time - base.start) / (base.end - base.start)).clamp(0., 1.));
+            (edges.left, edges.right) = (shift(piece.start), shift(piece.end));
+        }
+        Some(edges)
     }
 }
 
