@@ -3364,21 +3364,10 @@ pub fn write_caption_edit_to_source(
     let Some(track_segment) = timeline.caption_segments.get(index) else {
         return;
     };
-    let track_id = track_segment.id.clone();
-    let source_id = source_caption_id(&track_id).to_string();
-    let (track_start, track_end, track_text) = (
-        track_segment.start,
-        track_segment.end,
-        track_segment.text.clone(),
-    );
-
     let Some(captions) = project.captions.as_mut() else {
         return;
     };
-    let timeline = project
-        .timeline
-        .as_ref()
-        .expect("timeline presence was just checked");
+    let source_id = source_caption_id(&track_segment.id);
     let Some(source) = captions
         .segments
         .iter_mut()
@@ -3387,13 +3376,34 @@ pub fn write_caption_edit_to_source(
         return;
     };
 
+    if track_segment.display_offsets.is_none() {
+        write_caption_timing_to_source(source, track_segment, timeline, recording_durations);
+    }
+    source.text.clone_from(&track_segment.text);
+    if !is_manual_caption(source) {
+        source.words = sync_caption_words_with_text(
+            &source.text,
+            &source.words,
+            f64::from(source.start),
+            f64::from(source.end),
+        );
+    }
+}
+
+fn write_caption_timing_to_source(
+    source: &mut CaptionSegment,
+    track: &CaptionTrackSegment,
+    timeline: &TimelineConfiguration,
+    recording_durations: &[f64],
+) {
+    let (track_start, track_end) = (track.start, track.end);
     if source.recording_clip.is_some() {
         // A tied caption stays on the piece of its clip this item is drawn
         // through and keeps its tie, so neither it nor its words ever show
         // over another clip. The editor stops a drag at the piece's edges;
         // anything past them is clamped.
         if let Some(((window_start, window_end), piece)) =
-            tied_caption_piece(timeline, recording_durations, source, &track_id)
+            tied_caption_piece(timeline, recording_durations, source, &track.id)
         {
             let (start, end) = (
                 track_start.clamp(window_start, window_end),
@@ -3450,15 +3460,6 @@ pub fn write_caption_edit_to_source(
                 recording_durations,
             );
         }
-    }
-    source.text = track_text;
-    if !is_manual_caption(source) {
-        source.words = sync_caption_words_with_text(
-            &source.text,
-            &source.words,
-            f64::from(source.start),
-            f64::from(source.end),
-        );
     }
 }
 
@@ -4072,6 +4073,43 @@ mod tests {
             assert_eq!((word.start, word.end), (original.start, original.end));
         }
         assert!(sync_caption_words_with_text(" \n\t", &existing.words, 1.0, 4.0).is_empty());
+    }
+
+    #[test]
+    fn adding_a_word_to_a_moved_caption_keeps_its_audio_timing_on_reload() {
+        let mut project = ProjectConfiguration {
+            timeline: Some(timeline(serde_json::json!({
+                "segments": [{ "timescale": 1.0, "start": 0.0, "end": 10.0 }],
+                "zoomSegments": []
+            }))),
+            captions: Some(CaptionsData {
+                segments: vec![caption("spoken", 1., 3., &[("hello", 1., 3.)])],
+                source_timed: true,
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let durations = [10.];
+        cap_project::synchronize_captions(&mut project, &durations);
+        let track = &mut project.timeline.as_mut().unwrap().caption_segments[0];
+        (track.start, track.end) = (4., 6.);
+        assert!(project.save_caption_display_timing(0, &durations));
+        project.timeline.as_mut().unwrap().caption_segments[0].text = "hello world".into();
+        write_caption_edit_to_source(&mut project, 0, &durations);
+
+        let dir = tempfile::tempdir().unwrap();
+        project.write(dir.path()).unwrap();
+        let mut loaded = ProjectConfiguration::load(dir.path()).unwrap();
+        cap_project::synchronize_captions(&mut loaded, &durations);
+
+        let source = &loaded.captions.as_ref().unwrap().segments[0];
+        assert_eq!((source.start, source.end), (1., 3.));
+        assert_eq!(source.words.len(), 2);
+        assert_eq!((source.words[1].start, source.words[1].end), (2., 3.));
+        let track = &loaded.timeline.as_ref().unwrap().caption_segments[0];
+        assert_eq!(track.text, "hello world");
+        assert_eq!((track.start, track.end), (4., 6.));
+        assert_eq!((track.words[1].start, track.words[1].end), (5., 6.));
     }
 
     #[test]
