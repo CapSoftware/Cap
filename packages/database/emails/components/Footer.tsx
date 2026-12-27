@@ -1,4 +1,5 @@
 import { Hr, Tailwind, Text } from "@react-email/components";
+import { unsubscribeUrl } from "../unsubscribe.ts";
 
 export default function Footer({
 	email,
@@ -27,7 +28,7 @@ export default function Footer({
 					<span className="text-black">{email}</span>. If you were not expecting
 					this email, you can ignore this email. If you don't want to receive
 					emails like this in the future, you can{" "}
-					<a href="{{{RESEND_UNSUBSCRIBE_URL}}}" className="text-gray-600">
+					<a href={unsubscribeUrl(email)} className="text-gray-600">
 						unsubscribe here
 					</a>
 					.

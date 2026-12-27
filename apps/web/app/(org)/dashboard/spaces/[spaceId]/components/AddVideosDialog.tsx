@@ -37,5 +37,3 @@ export const AddVideosDialog: React.FC<AddVideosDialogProps> = ({
 		/>
 	);
 };
-
-export default AddVideosDialog;

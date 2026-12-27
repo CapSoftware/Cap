@@ -34,5 +34,3 @@ export const AddVideosToOrganizationDialog: React.FC<
 		/>
 	);
 };
-
-export default AddVideosToOrganizationDialog;

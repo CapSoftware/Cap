@@ -13,12 +13,12 @@ import type { Video } from "@cap/web-domain";
 import { faLock } from "@fortawesome/free-solid-svg-icons/faLock";
 import { useMutation } from "@tanstack/react-query";
 import { useState } from "react";
-import { toast } from "sonner";
 import {
 	removeVideoPassword,
 	setVideoPassword,
 } from "@/actions/videos/password";
 import { FontAwesomeIcon } from "@/components/FontAwesomeIcon";
+import { toast } from "@/components/lazy-toast";
 import { getClientErrorMessage } from "@/lib/client-error-message";
 
 interface PasswordDialogProps {

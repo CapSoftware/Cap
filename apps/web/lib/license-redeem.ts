@@ -26,8 +26,6 @@ export type PurchasedLicense =
 	| { position: number; licenseKey: string; redeemed: false }
 	| { position: number; licenseKey: null; redeemed: true };
 
-export const LICENSE_KEY_SLOTS = ["k1", "k2", "k3", "k4", "k5", "k6"] as const;
-
 export type PurchaseLookup =
 	| { status: "pending" }
 	| {
@@ -106,8 +104,8 @@ export function readRedeemIntent(source: {
 	}
 }
 
-// People paste the key, the key with spaces from the card, or the whole gift
-// link. All three resolve to the same 30 characters.
+// People paste the key, a key that picked up spaces on the way, or the whole
+// gift link. All three resolve to the same 30 characters.
 export function extractLicenseKey(input: string): string {
 	const trimmed = input.trim();
 	const fromHash = trimmed.includes("#")
@@ -119,9 +117,6 @@ export function extractLicenseKey(input: string): string {
 
 export const giftLink = (origin: string, licenseKey: string) =>
 	`${origin}/redeem#${licenseKey}`;
-
-export const groupLicenseKey = (licenseKey: string) =>
-	licenseKey.match(/.{1,5}/g) ?? [];
 
 const isDuration = (value: unknown): value is LicenseDuration =>
 	value === "yearly" || value === "lifetime";

@@ -21,7 +21,6 @@ import { Option } from "effect";
 import { Folder, FolderPlus, FolderRoot, Search } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { type FormEvent, useEffect, useMemo, useRef, useState } from "react";
-import { toast } from "sonner";
 import {
 	getMoveFolderDestinations,
 	getOwnedVideoMoveDestinations,
@@ -42,6 +41,7 @@ import {
 } from "@/app/(org)/dashboard/_components/library-doodles";
 import { useDashboardContext } from "@/app/(org)/dashboard/DashboardContext";
 import { useCurrentUser } from "@/app/Layout/AuthContext";
+import { toast } from "@/components/lazy-toast";
 import { getClientErrorMessage } from "@/lib/client-error-message";
 import { useEffectMutation, useRpcClient } from "@/lib/EffectRuntime";
 import {

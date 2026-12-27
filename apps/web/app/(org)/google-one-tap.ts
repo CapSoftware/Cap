@@ -1,10 +1,10 @@
 "use client";
 
-import { captureException } from "@sentry/nextjs";
 import { getSession, signIn } from "next-auth/react";
 import { useCallback, useEffect, useRef } from "react";
 import { toast } from "sonner";
 import { trackEvent } from "@/app/utils/analytics";
+import { reportError } from "@/lib/sentry-browser";
 
 const GOOGLE_IDENTITY_SCRIPT_SRC = "https://accounts.google.com/gsi/client";
 const GOOGLE_ONE_TAP_NONCE_PATH = "/api/auth/google-one-tap";
@@ -128,7 +128,7 @@ export async function signInWithGoogleOneTap(input: {
 		{ ...(nextPath ? { callbackUrl: nextPath } : {}) },
 		loginHint ? { login_hint: loginHint } : undefined,
 	).catch((error) => {
-		captureException(error, {
+		reportError(error, {
 			tags: { auth_provider: "google_one_tap", auth_surface: authSurface },
 		});
 		toast.error(

@@ -26,15 +26,35 @@ vi.mock("@/lib/server", () => ({
 				resolveImageUrl: (url: string) => Effect.succeed(url),
 			}),
 			Effect.provideService(Context.GenericTag("EmbedTestPolicy"), {
-				canView: () => Effect.void,
+				canViewLoaded: () => Effect.void,
 			}),
 			Effect.runPromise,
+		),
+	runPromiseExit: <A, E>(effect: Effect.Effect<A, E, unknown>) =>
+		effect.pipe(
+			Effect.provideService(Context.GenericTag("EmbedTestImages"), {
+				resolveImageUrl: (url: string) => Effect.succeed(url),
+			}),
+			Effect.provideService(Context.GenericTag("EmbedTestPolicy"), {
+				canViewLoaded: () => Effect.void,
+			}),
+			Effect.runPromiseExit,
 		),
 }));
 vi.mock("@/lib/shareable-link-quota", () => ({
 	isVideoOverShareableLinkLimit: async () => false,
 }));
 vi.mock("@/lib/transcribe", () => ({ transcribeVideo: vi.fn() }));
+vi.mock("next/headers", () => ({ headers: async () => new Headers() }));
+vi.mock("@/lib/free-plan-measure-probe", () => ({
+	firstViewDecision: async () => "play",
+	measureFreePlanObjectIfNeeded: vi.fn(),
+}));
+vi.mock("@/lib/share-playback", () => ({
+	canStartPlaybackInHtml: () => false,
+	getCustomThumbnailUrl: async () => null,
+	getSharePlaybackSource: async () => null,
+}));
 vi.mock("@/utils/flags", () => ({ isAiGenerationEnabled: async () => false }));
 vi.mock("@/app/embed/[videoId]/_components/PasswordOverlay", () => ({
 	PasswordOverlay: () => null,
@@ -61,6 +81,8 @@ async function renderEmbed(
 		orgSettings:
 			orgSpeed === undefined ? null : { defaultPlaybackSpeed: orgSpeed },
 		transcriptionStatus: "COMPLETE",
+		source: { type: "MediaConvert" },
+		isScreenshot: false,
 		...overrides,
 	};
 	mocks.select.mockImplementation((selection: Record<string, unknown>) => {

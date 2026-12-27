@@ -942,6 +942,57 @@ describe.runIf(Boolean(databaseUrl))(
 			expect(updates).toEqual([newEmail, user.email]);
 		});
 
+		it("keeps a correct code usable when the change fails to commit", async () => {
+			const { finishEmailChange } = await actions();
+			const user = await makeUser(address(), {
+				stripeCustomerId: `cus_${id()}`,
+			});
+			const newEmail = address();
+			await start(user, newEmail);
+			const code = lastCode(newEmail);
+			fixture.failLoops = true;
+			await expect(finishEmailChange(code)).rejects.toThrow(
+				"Loops queue is down",
+			);
+			fixture.failLoops = false;
+			expect((await reload(user.id))?.email).toBe(user.email);
+			expect(await finishEmailChange(code)).toMatchObject({
+				status: "changed",
+			});
+			expect((await reload(user.id))?.email).toBe(newEmail);
+		});
+
+		it("keeps a correct code usable when single sign-on cannot be checked", async () => {
+			const { finishEmailChange } = await actions();
+			const owner = await makeUser();
+			const organizationId = Organisation.OrganisationId.make(id());
+			const workosOrganizationId = `org_${id()}`;
+			await database().insert(organizations).values({
+				id: organizationId,
+				ownerId: owner.id,
+				name: "SSO outage fixture",
+				workosOrganizationId,
+			});
+			createdOrganizations.push(organizationId);
+			const member = await makeUser();
+			await database().insert(organizationMembers).values({
+				id: id(),
+				organizationId,
+				userId: member.id,
+				role: "member",
+			});
+			const newEmail = address();
+			await start(member, newEmail);
+			const code = lastCode(newEmail);
+			fixture.workosDown = true;
+			await expect(finishEmailChange(code)).rejects.toThrow("WorkOS is down");
+			fixture.workosDown = false;
+			expect(await finishEmailChange(code)).toMatchObject({
+				status: "changed",
+			});
+			expect((await reload(member.id))?.email).toBe(newEmail);
+		});
+
 		it("changes the email when the billing customer no longer exists", async () => {
 			const { finishEmailChange } = await actions();
 			const user = await makeUser(address(), {
