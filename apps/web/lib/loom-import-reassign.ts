@@ -1,6 +1,5 @@
 import "server-only";
 
-import { randomUUID } from "node:crypto";
 import { db } from "@cap/database";
 import {
 	importedVideos,
@@ -14,15 +13,16 @@ import { Storage } from "@cap/web-backend";
 import { Folder, Organisation, User, Video } from "@cap/web-domain";
 import { and, eq, sql } from "drizzle-orm";
 import { Option } from "effect";
+import {
+	claimLoomOriginal,
+	releaseLoomOriginal,
+} from "@/lib/claim-loom-original";
 import { getEditTranscriptObjectKey } from "@/lib/edit-transcript";
 import {
 	decryptEditTranscriptObject,
 	encryptEditTranscriptObject,
 } from "@/lib/edit-transcript-storage";
-import {
-	getOwnerOriginalKey,
-	LOOM_REASSIGN_CLAIM_TTL_MS,
-} from "@/lib/loom-original-key";
+import { getOwnerOriginalKey } from "@/lib/loom-original-key";
 import { runPromise } from "@/lib/server";
 
 export type LoomReassignOptions = {
@@ -154,21 +154,8 @@ export async function reassignLoomImport({
 	if (!member)
 		return { videoId, status: "skipped", reason: "new owner not a member" };
 
-	const token = randomUUID();
-	const claimedAt = new Date();
-	const claim = await db()
-		.update(videos)
-		.set({
-			metadata: sql`JSON_SET(COALESCE(${videos.metadata}, JSON_OBJECT()), '$.loomReassignClaim', JSON_OBJECT('token', ${token}, 'at', ${claimedAt.toISOString()}))`,
-		})
-		.where(
-			and(
-				eq(videos.id, id),
-				eq(videos.ownerId, User.UserId.make(fromUserId)),
-				sql`(JSON_EXTRACT(${videos.metadata}, '$.loomReassignClaim') IS NULL OR JSON_UNQUOTE(JSON_EXTRACT(${videos.metadata}, '$.loomReassignClaim.at')) < ${new Date(claimedAt.getTime() - LOOM_REASSIGN_CLAIM_TTL_MS).toISOString()})`,
-			),
-		);
-	if (getAffectedRows(claim) !== 1)
+	const token = await claimLoomOriginal(id, video.ownerId);
+	if (!token)
 		return { videoId, status: "skipped", reason: "another move is running" };
 	try {
 		return await moveClaimedVideo({
@@ -182,17 +169,7 @@ export async function reassignLoomImport({
 			originalKey: video.metadata?.loomDeferredProcessing?.rawFileKey,
 		});
 	} finally {
-		await db()
-			.update(videos)
-			.set({
-				metadata: sql`JSON_REMOVE(${videos.metadata}, '$.loomReassignClaim')`,
-			})
-			.where(
-				and(
-					eq(videos.id, id),
-					sql`JSON_UNQUOTE(JSON_EXTRACT(${videos.metadata}, '$.loomReassignClaim.token')) = ${token}`,
-				),
-			);
+		await releaseLoomOriginal(id, token);
 	}
 }
 

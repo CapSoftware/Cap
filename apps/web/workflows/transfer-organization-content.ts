@@ -15,11 +15,16 @@ import { and, eq, inArray, isNull, like, notInArray, sql } from "drizzle-orm";
 import { Option } from "effect";
 import { FatalError, RetryableError } from "workflow";
 import {
+	claimLoomOriginal,
+	releaseLoomOriginal,
+} from "@/lib/claim-loom-original";
+import {
 	CONTENT_TRANSFER_KIND,
 	type ContentTransferPayload,
 	type ContentTransferProgress,
 	type ContentTransferUploadPhase,
 	type ContentTransferVideoPlan,
+	canReclaimLoomOriginal,
 	getContentTransferLoomKeys,
 	getContentTransferStorageBlockReason,
 	MAX_CONTENT_TRANSFER_FOLDERS,
@@ -580,6 +585,7 @@ async function getCurrentVideo(item: ContentTransferVideoPlan) {
 			storageIntegrationOwnerId: Db.storageIntegrations.ownerId,
 			storageIntegrationOrganizationId: Db.storageIntegrations.organizationId,
 			uploadPhase: Db.videoUploads.phase,
+			metadata: Db.videos.metadata,
 			source: Db.videos.source,
 		})
 		.from(Db.videos)
@@ -601,13 +607,6 @@ export async function transferOneVideo(
 	progress: ContentTransferProgress,
 ) {
 	"use step";
-	const organizationId = Organisation.OrganisationId.make(
-		payload.organizationId,
-	);
-	const targetUserId = User.UserId.make(payload.targetUserId);
-	const videoId = Video.VideoId.make(item.videoId);
-	const destinationFolderId = Folder.FolderId.make(item.destinationFolderId);
-
 	const current = await getCurrentVideo(item);
 	if (!current || current.orgId !== payload.organizationId) {
 		throw new FatalError(`Cap ${item.name} is no longer in this organization`);
@@ -617,6 +616,16 @@ export async function transferOneVideo(
 		current.ownerId !== payload.targetUserId
 	) {
 		throw new FatalError(`Ownership changed for ${item.name}`);
+	}
+	const deferred =
+		current.ownerId !== payload.targetUserId
+			? current.metadata?.loomDeferredProcessing
+			: undefined;
+	if (
+		deferred?.status === "started" &&
+		(current.uploadPhase || !canReclaimLoomOriginal(deferred.startedAt))
+	) {
+		throw new RetryableError(`Loom conversion is running for ${item.name}`);
 	}
 	if (
 		current.bucketId !== item.bucketId ||
@@ -640,6 +649,45 @@ export async function transferOneVideo(
 		storageIntegrationOrganizationId: current.storageIntegrationOrganizationId,
 	});
 	if (storageBlockReason) throw new FatalError(storageBlockReason);
+
+	if (!deferred || deferred.status === "complete") {
+		return moveVideo(operationId, payload, item, progress, current);
+	}
+	const token = await claimLoomOriginal(
+		current.id,
+		current.ownerId,
+		sql`JSON_UNQUOTE(JSON_EXTRACT(${Db.videos.metadata}, '$.loomDeferredProcessing.status')) = ${deferred.status} AND JSON_UNQUOTE(JSON_EXTRACT(${Db.videos.metadata}, '$.loomDeferredProcessing.startedAt')) <=> ${deferred.startedAt ?? null}`,
+	);
+	if (!token)
+		throw new RetryableError(`Loom original is busy for ${item.name}`);
+	try {
+		return await moveVideo(
+			operationId,
+			payload,
+			item,
+			progress,
+			current,
+			token,
+		);
+	} finally {
+		await releaseLoomOriginal(current.id, token);
+	}
+}
+
+async function moveVideo(
+	operationId: string,
+	payload: ContentTransferPayload,
+	item: ContentTransferVideoPlan,
+	progress: ContentTransferProgress,
+	current: NonNullable<Awaited<ReturnType<typeof getCurrentVideo>>>,
+	claimToken?: string,
+) {
+	const organizationId = Organisation.OrganisationId.make(
+		payload.organizationId,
+	);
+	const targetUserId = User.UserId.make(payload.targetUserId);
+	const videoId = Video.VideoId.make(item.videoId);
+	const destinationFolderId = Folder.FolderId.make(item.destinationFolderId);
 
 	const ownerChanged = current.ownerId !== payload.targetUserId;
 	const copied =
@@ -702,6 +750,9 @@ export async function transferOneVideo(
 				uploadPhase: Db.videoUploads.phase,
 				source: Db.videos.source,
 				metadata: Db.videos.metadata,
+				claimToken: sql<
+					string | null
+				>`JSON_UNQUOTE(JSON_EXTRACT(${Db.videos.metadata}, '$.loomReassignClaim.token'))`,
 			})
 			.from(Db.videos)
 			.leftJoin(Db.videoUploads, eq(Db.videos.id, Db.videoUploads.videoId))
@@ -714,6 +765,11 @@ export async function transferOneVideo(
 			lockedVideo.ownerId !== payload.targetUserId
 		) {
 			throw new FatalError(`Ownership changed for ${item.name}`);
+		}
+		if (claimToken && lockedVideo.claimToken !== claimToken) {
+			throw new RetryableError(
+				`Loom original changed while copying ${item.name}`,
+			);
 		}
 		if (
 			lockedVideo.bucketId !== item.bucketId ||
@@ -797,13 +853,13 @@ export async function transferOneVideo(
 			lockedVideo.ownerId !== targetUserId
 				? lockedVideo.metadata?.loomDeferredProcessing
 				: undefined;
-		if (deferred?.status === "started") {
+		if (deferred?.status === "started" && !claimToken) {
 			throw new RetryableError(
 				`Loom conversion started while copying ${item.name}`,
 			);
 		}
 		const original =
-			deferred?.status === "pending"
+			deferred && deferred.status !== "complete"
 				? getContentTransferLoomKeys(deferred.rawFileKey, item, targetUserId)
 				: null;
 		if (

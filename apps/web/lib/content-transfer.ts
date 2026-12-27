@@ -1,4 +1,7 @@
-import { getOwnerOriginalKey } from "@/lib/loom-original-key";
+import {
+	DEFERRED_PROCESSING_RECLAIM_MS,
+	getOwnerOriginalKey,
+} from "@/lib/loom-original-key";
 
 export const CONTENT_TRANSFER_KIND = "transfer_org_content" as const;
 export const MAX_CONTENT_TRANSFER_VIDEOS = 10_000;
@@ -303,6 +306,13 @@ export function getContentTransferStorageBlockReason({
 		return "The Cap uses a personal storage bucket owned by another user";
 	}
 	return null;
+}
+
+export function canReclaimLoomOriginal(
+	startedAt: string | undefined,
+	now = Date.now(),
+) {
+	return now - Date.parse(startedAt ?? "") > DEFERRED_PROCESSING_RECLAIM_MS;
 }
 
 export function getContentTransferLoomKeys(

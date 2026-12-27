@@ -238,21 +238,38 @@ describe("content transfer workflow", () => {
 		},
 	);
 
-	it("keeps the original when first-view conversion claims it during the copy", async () => {
-		const rawFileKey = `${sourceOwnerId}/${videoId}/raw-upload.webm`;
-		objects.set(rawFileKey, 42);
-		const metadata = {
-			loomDeferredProcessing: { status: "started", rawFileKey },
-		};
-		const [locked] = selectResults[2] as Array<Record<string, unknown>>;
-		selectResults[2] = [{ ...locked, metadata }];
+	it.each([null, "processing"])(
+		"does not copy a Loom original already claimed for conversion (upload %s)",
+		async (uploadPhase) => {
+			const rawFileKey = `${sourceOwnerId}/${videoId}/raw-upload.webm`;
+			objects.set(rawFileKey, 42);
+			const metadata = {
+				loomDeferredProcessing: {
+					status: "started",
+					startedAt: new Date().toISOString(),
+					rawFileKey,
+				},
+			};
+			for (const index of [0, 2]) {
+				const [row] = selectResults[index] as Array<Record<string, unknown>>;
+				selectResults[index] = [{ ...row, metadata, uploadPhase }];
+			}
 
-		await expect(
-			transferOneVideo("operation", payload, item, progress),
-		).rejects.toBeInstanceOf(RetryableError);
-		expect(objects.get(rawFileKey)).toBe(42);
-		expect(writes.some((write) => write.table === Db.videos)).toBe(false);
-	});
+			await expect(
+				transferOneVideo(
+					"operation",
+					payload,
+					{ ...item, sourceUploadPhase: null },
+					progress,
+				),
+			).rejects.toBeInstanceOf(RetryableError);
+			expect(objects.get(rawFileKey)).toBe(42);
+			expect(objects.has(`${targetUserId}/${videoId}/raw-upload.webm`)).toBe(
+				false,
+			);
+			expect(writes.some((write) => write.table === Db.videos)).toBe(false);
+		},
+	);
 
 	it("retries instead of moving keys when the recording's media changes during the copy", async () => {
 		const { type, outputKey, thumbnailKey, previewKey } = recordingSource;

@@ -3,10 +3,13 @@ import { videos, videoUploads } from "@cap/database/schema";
 import type { VideoMetadata } from "@cap/database/types";
 import type { Video } from "@cap/web-domain";
 import { and, eq, sql } from "drizzle-orm";
-import { LOOM_REASSIGN_CLAIM_TTL_MS } from "@/lib/loom-original-key";
+import {
+	DEFERRED_PROCESSING_RECLAIM_MS,
+	LOOM_REASSIGN_CLAIM_TTL_MS,
+} from "@/lib/loom-original-key";
 import { startVideoProcessingWorkflow } from "@/lib/video-processing";
 
-export const DEFERRED_PROCESSING_RECLAIM_MS = 30 * 60 * 1000;
+export { DEFERRED_PROCESSING_RECLAIM_MS };
 
 function getAffectedRows(result: unknown) {
 	const header = Array.isArray(result) ? result[0] : result;
