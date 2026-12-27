@@ -1366,6 +1366,7 @@ struct Dragging {
 struct TextEdit {
     id: String,
     original: String,
+    original_y: f64,
     caret_since: std::time::Instant,
 }
 
@@ -2830,9 +2831,9 @@ impl ScreenshotEditorWindow {
     /// The `foreignObject` editor (`:661-722`): transparent, at the
     /// annotation's own font size, focused and fully selected on open.
     fn begin_text_edit(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(original) = self
+        let Some((original, original_y)) = self
             .annotation(&id)
-            .map(|annotation| annotation.text.clone().unwrap_or_default())
+            .map(|annotation| (annotation.text.clone().unwrap_or_default(), annotation.y))
         else {
             return;
         };
@@ -2856,6 +2857,7 @@ impl ScreenshotEditorWindow {
         self.annotation_state.editing = Some(TextEdit {
             id,
             original,
+            original_y,
             caret_since: std::time::Instant::now(),
         });
         self.annotation_state.caret_task = Some(cx.spawn_in(window, async move |this, cx| {
@@ -2925,19 +2927,41 @@ impl ScreenshotEditorWindow {
     }
 
     fn fit_text_width(&mut self, id: &str, window: &Window) {
+        let edit = self
+            .annotation_state
+            .editing
+            .as_ref()
+            .filter(|edit| edit.id == id);
         let Some(annotation) = self.annotation(id) else {
             return;
         };
-        let empty = annotation.text.as_deref().is_none_or(str::is_empty);
-        let width = if empty {
+        let text = annotation.text.as_deref().unwrap_or_default();
+        let extent = self.text_extent(annotation, window);
+        let width = if text.is_empty() {
             crate::screenshot_tools::empty_text_width(annotation.height)
         } else {
-            self.text_extent(annotation, window)
+            extent
                 .map_or(annotation.height * 0.5, |extent| extent.width)
                 .max(annotation.height * 0.5)
         };
+        let font_height = annotation.height;
+        let y = edit.map(|edit| {
+            let mut y = edit.original_y;
+            let rows = text.matches('\n').count();
+            if rows > edit.original.matches('\n').count() {
+                let rect = text_rect(annotation, extent);
+                let height = (tools::line_height(font_height) * (rows + 1) as f64)
+                    .max(font_height + extent.map_or(0., |extent| extent.descent))
+                    .max(rect.y + rect.height - annotation.y);
+                y = y.min((f64::from(self.frame_size.1) - height).max(0.));
+            }
+            y
+        });
         if let Some(annotation) = self.annotation_mut(id) {
             annotation.width = width;
+            if let Some(y) = y {
+                annotation.y = y;
+            }
         }
     }
 
@@ -3195,7 +3219,7 @@ impl ScreenshotEditorWindow {
             Some(Gesture::Create(creating)) if !creating.in_list => Some(creating.temp.clone()),
             _ => None,
         };
-        let paint = LayerPaint {
+        let mut paint = LayerPaint {
             annotations: self.project.annotations.clone(),
             temp,
             masks: self.shown_mask_overlays(),
@@ -3212,6 +3236,10 @@ impl ScreenshotEditorWindow {
             handle_size: HANDLE_SCREEN_SIZE / scale.max(0.001) as f64,
             spotlight_cache: self.annotation_state.spotlight_cache.clone(),
         };
+        let text_editor = paint.editing.as_deref().and_then(|id| {
+            let annotation = paint.annotations.iter_mut().find(|a| a.id == id)?;
+            self.render_text_editor(annotation, scale, cx)
+        });
         let cell = self.annotation_state.layer.clone();
         let drawing = !matches!(self.tool, Tool::Select | Tool::Counter);
         let cursor = self.annotation_state.hover_cursor;
@@ -3253,15 +3281,32 @@ impl ScreenshotEditorWindow {
                     .absolute()
                     .size_full(),
                 )
-                .children(self.render_text_editor(scale, cx))
+                .children(text_editor)
                 .into_any_element(),
         )
     }
 
-    fn render_text_editor(&self, scale: f32, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn render_text_editor(
+        &self,
+        annotation: &mut Annotation,
+        scale: f32,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         let edit = self.annotation_state.editing.as_ref()?;
-        let annotation = self.annotation(&edit.id)?;
         let input = self.annotation_state.text_input.clone()?;
+        if let (Some(layer), Some(area)) =
+            (self.annotation_state.layer.get(), self.preview_area.get())
+            && input.read(cx).text().contains('\n')
+            && layer.intersects(&area)
+        {
+            let visible = layer.intersect(&area);
+            let line = px(tools::line_height(annotation.height) as f32 * scale);
+            let caret = layer.top()
+                + px(annotation.y as f32 * scale)
+                + line * input.read(cx).caret_line() as f32;
+            let target = caret.clamp(visible.top(), (visible.bottom() - line).max(visible.top()));
+            annotation.y += f64::from(f32::from(target - caret) / scale);
+        }
         let font_size = (annotation.height as f32 * scale).max(1.);
         let field = self.annotation_state.text_field.clone();
         let rgba = parse_css_rgba(&annotation.stroke_color, annotation.opacity)
@@ -3287,11 +3332,7 @@ impl ScreenshotEditorWindow {
                 .left(px(center - 11.))
                 .top(px(top - 30.))
                 .size(px(22.))
-                .child(
-                    canvas(move |bounds, _, _| cell.set(Some(bounds)), |_, _, _, _| {})
-                        .absolute()
-                        .size_full(),
-                )
+                .child(visible_bounds(cell))
                 .child(
                     div()
                         .id("screenshot-text-emoji")
@@ -3328,11 +3369,7 @@ impl ScreenshotEditorWindow {
                         .top(px(top))
                         .min_w(px(width))
                         .font_family(look.family)
-                        .child(
-                            canvas(move |bounds, _, _| field.set(Some(bounds)), |_, _, _, _| {})
-                                .absolute()
-                                .size_full(),
-                        )
+                        .child(visible_bounds(field))
                         .child(
                             ui::TextInput::bare(&self.theme, "screenshot-annotation-text", &input)
                                 .fit_content()
@@ -4484,6 +4521,18 @@ fn paint_disc(window: &mut Window, center: Point<Pixels>, radius: f32, color: Hs
     let mut builder = PathBuilder::fill();
     push_circle(&mut builder, center, radius, radius);
     paint_fill(builder, color, window);
+}
+
+fn visible_bounds(cell: BoundsCell) -> impl IntoElement {
+    canvas(
+        move |bounds, window, _| {
+            let visible = bounds.intersect(&window.content_mask().bounds);
+            cell.set((!visible.is_empty()).then_some(visible));
+        },
+        |_, _, _, _| {},
+    )
+    .absolute()
+    .size_full()
 }
 
 fn paint_layer(paint: &LayerPaint, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
@@ -6619,7 +6668,7 @@ mod tests {
 
         const HEADER_HEIGHT_FOR_TESTS: f32 = 52.;
         use crate::editor_edits::ProjectHistory;
-        use gpui::{Render, point, size};
+        use gpui::{EntityInputHandler as _, Render, point, size};
 
         struct HistoryView {
             editor: Entity<ScreenshotEditorWindow>,
@@ -7276,27 +7325,15 @@ mod tests {
 
         #[gpui::test]
         fn annotation_enter_and_paste_keep_blank_lines_at_the_caret(cx: &mut gpui::TestAppContext) {
-            cx.update(ui::bind_text_input_keys);
-            let mut label = shape(AnnotationType::Text, 100., 100., 20., 30.);
-            label.text = Some("AB".into());
-            let (editor, cx) = fixture(cx, vec![label]);
-            editor.update_in(cx, |editor, window, cx| {
-                editor.ready = true;
-                editor.frame = Some(crate::library::rgba_to_render_image(image::RgbaImage::new(
-                    800, 600,
-                )));
-                editor.selected_annotation = Some("a".into());
-                assert!(editor.open_selected_text(window, cx));
+            let (editor, cx) = open_label_at(cx, 100., "AB");
+            cx.update(|_, cx| {
                 cx.write_to_clipboard(gpui::ClipboardItem::new_string("wide label\r\n\n".into()));
             });
-            cx.run_until_parked();
-            for _ in 0..2 {
-                cx.update(|window, cx| {
-                    window.refresh();
-                    window.draw(cx).clear();
-                });
-            }
-            cx.simulate_keystrokes("left enter ctrl-v");
+            cx.simulate_keystrokes(if cfg!(target_os = "macos") {
+                "left enter cmd-v"
+            } else {
+                "left enter ctrl-v"
+            });
             editor.update_in(cx, |editor, window, _| {
                 assert!(editor.annotation_state.editing.is_some());
                 let label = &editor.project.annotations[0];
@@ -7314,6 +7351,121 @@ mod tests {
                     editor.project.annotations[0].text.as_deref(),
                     Some("A\nwide label\n\nB")
                 );
+            });
+        }
+
+        fn redraw(cx: &mut gpui::VisualTestContext) {
+            cx.update(|window, cx| {
+                window.refresh();
+                window.draw(cx).clear();
+            });
+        }
+
+        fn open_label_at(
+            cx: &mut gpui::TestAppContext,
+            y: f64,
+            text: impl Into<String>,
+        ) -> (Entity<ScreenshotEditorWindow>, &mut gpui::VisualTestContext) {
+            cx.update(ui::bind_text_input_keys);
+            let mut label = shape(AnnotationType::Text, 100., y, 20., 30.);
+            label.text = Some(text.into());
+            let (editor, cx) = fixture(cx, vec![label]);
+            editor.update_in(cx, |editor, window, cx| {
+                editor.ready = true;
+                editor.frame = Some(crate::library::rgba_to_render_image(image::RgbaImage::new(
+                    800, 600,
+                )));
+                editor.selected_annotation = Some("a".into());
+                assert!(editor.open_selected_text(window, cx));
+            });
+            cx.run_until_parked();
+            redraw(cx);
+            redraw(cx);
+            (editor, cx)
+        }
+
+        #[gpui::test]
+        fn annotation_edge_multiline_growth_stays_inside_the_frame(cx: &mut gpui::TestAppContext) {
+            for rounded_box in [false, true] {
+                let (editor, cx) = open_label_at(cx, 562., "A");
+                if rounded_box {
+                    editor.update(cx, |editor, _| {
+                        editor.project.annotations[0].style = Some(cap_project::AnnotationStyle {
+                            text_style: Some(cap_project::TextStyle::RoundedBox),
+                            ..Default::default()
+                        });
+                    });
+                }
+                cx.simulate_keystrokes("enter b");
+                redraw(cx);
+                editor.update_in(cx, |editor, window, _| {
+                    let layer = editor.annotation_state.layer.get().unwrap();
+                    let field = editor.annotation_state.text_field.get().unwrap();
+                    assert!(field.bottom() <= layer.bottom() + px(1.));
+                    let label = &editor.project.annotations[0];
+                    let extent = editor.text_extent(label, window).unwrap();
+                    assert!(label.y + label.height + extent.descent <= 600.01);
+                    let rect = text_rect(label, Some(extent));
+                    assert!(rect.y + rect.height <= 600.01);
+                });
+                cx.simulate_keystrokes("backspace backspace");
+                redraw(cx);
+                editor.read_with(cx, |editor, _| {
+                    assert_eq!(editor.project.annotations[0].y, 562.);
+                });
+                cx.simulate_keystrokes("enter b");
+                cx.simulate_keystrokes("escape");
+                editor.read_with(cx, |editor, _| {
+                    assert!(editor.annotation_state.editing.is_none());
+                    assert_eq!(editor.project.annotations[0].text.as_deref(), Some("A\nb"));
+                });
+            }
+        }
+
+        #[gpui::test]
+        fn annotation_edge_oversized_multiline_clips_hits_and_follows_the_caret(
+            cx: &mut gpui::TestAppContext,
+        ) {
+            let (editor, cx) = open_label_at(cx, 100., "A");
+            cx.simulate_keystrokes("enter b ".repeat(20).trim());
+            redraw(cx);
+            let (layer, field) = editor.read_with(cx, |editor, _| {
+                (
+                    editor.annotation_state.layer.get().unwrap(),
+                    editor.annotation_state.text_field.get().unwrap(),
+                )
+            });
+            assert!(field.bottom() <= layer.bottom() + px(1.));
+            let input = editor.read_with(cx, |editor, _| {
+                editor.annotation_state.text_input.clone().unwrap()
+            });
+            let end = input.read_with(cx, |input, _| input.text().len());
+            let caret = input
+                .update_in(cx, |input, window, cx| {
+                    input.bounds_for_range(end - 1..end, Bounds::default(), window, cx)
+                })
+                .unwrap();
+            assert!(
+                caret.bottom() <= layer.bottom() + px(1.) && caret.top() >= layer.top() - px(1.)
+            );
+            cx.simulate_keystrokes("up ".repeat(20).trim());
+            redraw(cx);
+            let first = input
+                .update_in(cx, |input, window, cx| {
+                    input.bounds_for_range(0..1, Bounds::default(), window, cx)
+                })
+                .unwrap();
+            assert!(
+                first.top() >= layer.top() - px(1.) && first.bottom() <= layer.bottom() + px(1.)
+            );
+            cx.simulate_click(
+                point(field.center().x, layer.bottom() + px(4.)),
+                gpui::Modifiers::default(),
+            );
+            editor.read_with(cx, |editor, _| {
+                assert!(editor.annotation_state.editing.is_none());
+                let text = editor.project.annotations[0].text.clone().unwrap();
+                assert_eq!(text, format!("A{}", "\nb".repeat(20)));
             });
         }
 

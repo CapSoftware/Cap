@@ -332,6 +332,7 @@ struct LayoutKey {
     font: Font,
     color: Hsla,
     marked: Option<Range<usize>>,
+    baseline: Option<Pixels>,
 }
 
 impl InputLayout {
@@ -733,6 +734,12 @@ impl TextInputState {
         } else {
             self.selected_range.end
         }
+    }
+
+    pub(crate) fn caret_line(&self) -> usize {
+        self.content[..self.clamp_to_boundary(self.cursor_offset())]
+            .matches('\n')
+            .count()
     }
 
     // -- Motion primitives ----------------------------------------------------
@@ -2020,7 +2027,11 @@ impl RenderOnce for TextInput {
             .px(self.padding_x)
             .py(self.padding_y)
             .rounded(self.radius)
-            .overflow_hidden()
+            .when_else(
+                self.fit_content && self.baseline.is_some(),
+                |this| this.overflow_x_hidden(),
+                |this| this.overflow_hidden(),
+            )
             .when_some(self.bg, |this, bg| this.bg(bg))
             .when_some(border, |this, border| this.border_1().border_color(border))
             .when(!disabled, |this| this.cursor(gpui::CursorStyle::IBeam))
@@ -2132,6 +2143,7 @@ impl TextBody {
             font,
             color: self.color,
             marked: state.marked_range.clone(),
+            baseline: self.baseline.filter(|_| self.fit_content),
         }
     }
 
@@ -2283,7 +2295,13 @@ impl TextBody {
             .iter()
             .map(|row| row.width)
             .fold(px(0.), |a, b| if b > a { b } else { a });
-        let size = size(width, self.line_height * rows.len() as f32);
+        let mut height = self.line_height * rows.len() as f32;
+        if let Some(baseline) = key.baseline {
+            for (index, line) in lines.iter().enumerate() {
+                height = height.max(self.line_height * index as f32 + baseline + line.descent());
+            }
+        }
+        let size = size(width, height);
         let intrinsic_size = intrinsic_text_size(&lines, self.line_height);
         *self.layout.borrow_mut() = Some(InputLayout {
             lines,
@@ -3246,6 +3264,28 @@ mod tests {
         });
     }
 
+    #[gpui::test]
+    fn annotation_descent_extends_a_fit_content_fields_height(cx: &mut gpui::TestAppContext) {
+        cx.add_empty_window().update(|window, cx| {
+            let mut body = measurement_body("A\ng\u{323}", window, cx);
+            body.fit_content = true;
+            body.line_height = px(36.);
+            body.baseline = Some(px(42.));
+            let measured = body.ensure_layout(body.layout_key(window, cx), None, window, cx);
+            let descent = {
+                let layout = body.layout.borrow();
+                layout.as_ref().unwrap().lines.last().unwrap().descent()
+            };
+            assert!(measured.height >= px(36. + 42.) + descent);
+            body.baseline = None;
+            assert_eq!(
+                body.ensure_layout(body.layout_key(window, cx), None, window, cx)
+                    .height,
+                px(72.)
+            );
+        });
+    }
+
     fn measurement_body(text: &str, window: &mut Window, cx: &mut App) -> TextBody {
         let state = cx.new(|cx| TextInputState::multi_line(window, cx));
         state.update(cx, |state, cx| state.set_text(text.to_owned(), cx));
@@ -3530,6 +3570,7 @@ mod tests {
                 font: Font::default(),
                 color: gpui::black(),
                 marked: None,
+                baseline: None,
             },
         }
     }
