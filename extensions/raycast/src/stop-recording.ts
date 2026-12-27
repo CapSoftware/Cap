@@ -9,10 +9,7 @@ import {
 import { buildStopRecordingUrl } from "./lib/deeplink";
 import { isCapShareUrl } from "./lib/macos";
 import { ensureCapInstalled, readPreferences } from "./lib/preferences";
-import {
-	captureRecordingSnapshot,
-	waitForFinishedRecordingLink,
-} from "./lib/recordings";
+import { captureRecordingSnapshot, waitForStopOutcome } from "./lib/recordings";
 import {
 	getKnownRecordingsDirs,
 	readCapStore,
@@ -55,26 +52,31 @@ export default async function command(): Promise<void> {
 	}
 
 	if (!copyVideoUrl || !beforeSnapshot) {
-		await showHUD("Stopped Cap recording");
+		await showHUD("Requested Cap to stop recording");
 		return;
 	}
 
-	const shareLink = await waitForFinishedRecordingLink({
+	const outcome = await waitForStopOutcome({
 		directories: recordingsDirs,
 		before: beforeSnapshot,
 		startedAtMs,
-		timeoutMs: 8000,
+		timeoutMs: 30_000,
 		pollIntervalMs: 400,
 		readClipboard: () => Clipboard.readText(),
 		initialClipboard,
 		isShareUrl: (value) => isCapShareUrl(value, serverUrl),
 	});
 
-	if (shareLink) {
-		await Clipboard.copy(shareLink);
+	if (outcome.status === "copied") {
+		await Clipboard.copy(outcome.shareLink);
 		await showHUD("Stopped recording — copied video URL");
 		return;
 	}
 
-	await showHUD("Stopped Cap recording");
+	if (outcome.status === "stopped") {
+		await showHUD("Stopped Cap recording");
+		return;
+	}
+
+	await showHUD("Requested Cap to stop recording");
 }

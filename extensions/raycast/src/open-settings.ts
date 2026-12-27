@@ -18,5 +18,5 @@ export default async function command(
 
 	await closeMainWindow();
 	await open(buildOpenSettingsUrl(page));
-	await showHUD("Opened Cap Settings");
+	await showHUD("Requested Cap Settings");
 }

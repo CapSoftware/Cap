@@ -31,9 +31,7 @@ export async function isCapInstalled(): Promise<boolean> {
 		if (match) {
 			return true;
 		}
-	} catch {
-		// Fall back to standard macOS application paths below.
-	}
+	} catch {}
 	return findCapAppPath() !== null;
 }
 

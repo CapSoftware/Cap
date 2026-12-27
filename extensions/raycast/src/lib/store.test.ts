@@ -163,5 +163,36 @@ describe("Cap Desktop store parsing", () => {
 				"https://override.example.com/",
 			),
 		).toBe("https://override.example.com");
+		expect(
+			resolveEffectiveServerUrl(
+				"https://cap.selfhosted.io",
+				"cap.typo.without.scheme",
+			),
+		).toBe("https://cap.selfhosted.io");
+	});
+
+	test("preserves trailing spaces in recordings paths and microphone names", () => {
+		const raw = JSON.stringify({
+			general_settings: {
+				recordingsPath: "/Users/alice/Recordings ",
+				previousRecordingsPaths: ["/Users/alice/Archive "],
+			},
+			recording_settings: {
+				micName: "Aggregate Device ",
+				microphoneOff: false,
+			},
+		});
+
+		const snapshot = parseCapStoreJson(raw, "/Users/alice/so.cap.desktop");
+		expect(snapshot.general.recordingsPath).toBe("/Users/alice/Recordings ");
+		expect(snapshot.general.previousRecordingsPaths).toEqual([
+			"/Users/alice/Archive ",
+		]);
+		expect(snapshot.recording.micLabel).toBe("Aggregate Device ");
+		expect(getKnownRecordingsDirs(snapshot)).toEqual([
+			"/Users/alice/Recordings ",
+			join("/Users/alice/so.cap.desktop", "recordings"),
+			"/Users/alice/Archive ",
+		]);
 	});
 });

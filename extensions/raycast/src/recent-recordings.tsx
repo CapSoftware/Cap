@@ -77,7 +77,7 @@ export default function RecentRecordingsCommand() {
 					});
 				}
 				accessories.push({
-					date: new Date(rec.updatedAtMs),
+					date: new Date(rec.createdAtMs),
 				});
 
 				return (
@@ -101,13 +101,26 @@ export default function RecentRecordingsCommand() {
 										/>
 									</>
 								) : null}
-								<Action
-									title="Open in Cap Editor"
-									icon={Icon.Pencil}
-									onAction={() => {
-										void open(buildOpenEditorUrl(rec.projectPath));
-									}}
-								/>
+								{!rec.inProgress && rec.mode === "studio" ? (
+									<Action
+										title="Open in Cap Editor"
+										icon={Icon.Pencil}
+										onAction={() => {
+											void open(buildOpenEditorUrl(rec.projectPath));
+										}}
+									/>
+								) : null}
+								{!rec.inProgress &&
+								rec.mode === "instant" &&
+								rec.hasOutputVideo ? (
+									<Action
+										title="Play Recording"
+										icon={Icon.Play}
+										onAction={() => {
+											void open(buildOpenEditorUrl(rec.projectPath));
+										}}
+									/>
+								) : null}
 								<Action.ShowInFinder path={rec.projectPath} />
 								<Action.OpenInBrowser
 									title="Open Cap Dashboard"

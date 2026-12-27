@@ -6,6 +6,7 @@ import {
 	DEFAULT_CAP_SERVER_URL,
 	normalizeServerUrl,
 	type RecordingMode,
+	tryNormalizeServerUrl,
 } from "./deeplink";
 
 export interface CapGeneralSettings {
@@ -84,7 +85,18 @@ function readOptionalString(
 	return trimmed.length > 0 ? trimmed : null;
 }
 
-function readStringArray(
+function readExactOptionalString(
+	record: Record<string, unknown> | null,
+	key: string,
+): string | null {
+	const value = record?.[key];
+	if (typeof value !== "string" || value.trim().length === 0) {
+		return null;
+	}
+	return value;
+}
+
+function readExactStringArray(
 	record: Record<string, unknown> | null,
 	key: string,
 ): string[] {
@@ -92,10 +104,10 @@ function readStringArray(
 	if (!Array.isArray(value)) {
 		return [];
 	}
-	return value
-		.filter((item): item is string => typeof item === "string")
-		.map((item) => item.trim())
-		.filter((item) => item.length > 0);
+	return value.filter(
+		(item): item is string =>
+			typeof item === "string" && item.trim().length > 0,
+	);
 }
 
 function parseCameraId(value: unknown): CameraDeviceOrModelId | null {
@@ -160,14 +172,14 @@ export function parseCapStoreJson(
 	const recording = asRecord(root.recording_settings);
 
 	const micOff = recording?.microphoneOff === true;
-	const micName = micOff ? null : readOptionalString(recording, "micName");
+	const micName = micOff ? null : readExactOptionalString(recording, "micName");
 
 	return {
 		appDataDir,
 		general: {
 			serverUrl: normalizeServerUrl(readOptionalString(general, "serverUrl")),
-			recordingsPath: readOptionalString(general, "recordingsPath"),
-			previousRecordingsPaths: readStringArray(
+			recordingsPath: readExactOptionalString(general, "recordingsPath"),
+			previousRecordingsPaths: readExactStringArray(
 				general,
 				"previousRecordingsPaths",
 			),
@@ -206,12 +218,11 @@ export function getKnownRecordingsDirs(store: CapStoreSnapshot): string[] {
 	const seen = new Set<string>();
 
 	const push = (dir: string | null | undefined) => {
-		const trimmed = dir?.trim();
-		if (!trimmed || seen.has(trimmed)) {
+		if (!dir || dir.trim().length === 0 || seen.has(dir)) {
 			return;
 		}
-		seen.add(trimmed);
-		dirs.push(trimmed);
+		seen.add(dir);
+		dirs.push(dir);
 	};
 
 	push(store.general.recordingsPath);
@@ -243,9 +254,8 @@ export function resolveEffectiveServerUrl(
 	storeServerUrl: string,
 	preferenceServerUrl?: string | null,
 ): string {
-	const preferred = preferenceServerUrl?.trim();
-	if (preferred) {
-		return normalizeServerUrl(preferred);
-	}
-	return normalizeServerUrl(storeServerUrl);
+	return (
+		tryNormalizeServerUrl(preferenceServerUrl) ??
+		normalizeServerUrl(storeServerUrl)
+	);
 }

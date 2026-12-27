@@ -56,11 +56,11 @@ describe("deeplink URL builders", () => {
 		});
 	});
 
-	test("supports ModelID camera references and trims whitespace", () => {
+	test("supports ModelID camera references and preserves trailing micLabel spaces", () => {
 		const url = buildStartRecordingUrl({
 			captureMode: { screen: "  Studio Display  " },
 			camera: { ModelID: "vendor:product" },
-			micLabel: "   ",
+			micLabel: "Aggregate Mic ",
 		});
 
 		const parsed = new URL(url);
@@ -71,7 +71,16 @@ describe("deeplink URL builders", () => {
 		expect(payload.start_recording.camera).toEqual({
 			ModelID: "vendor:product",
 		});
-		expect(payload.start_recording.mic_label).toBeNull();
+		expect(payload.start_recording.mic_label).toBe("Aggregate Mic ");
+
+		const blankMicUrl = buildStartRecordingUrl({
+			captureMode: { screen: "Studio Display" },
+			micLabel: "   ",
+		});
+		const blankPayload = JSON.parse(
+			new URL(blankMicUrl).searchParams.get("value") as string,
+		);
+		expect(blankPayload.start_recording.mic_label).toBeNull();
 	});
 
 	test("rejects empty capture target names", () => {
@@ -92,11 +101,16 @@ describe("deeplink URL builders", () => {
 		);
 	});
 
-	test("builds exact open_editor URL matching deeplink.rs tests", () => {
+	test("builds exact open_editor URL and preserves trailing spaces in paths", () => {
 		const url = buildOpenEditorUrl("/tmp/x.cap");
 		expect(url).toBe(
 			"cap-desktop://action?value=%7B%22open_editor%22%3A%7B%22project_path%22%3A%22%2Ftmp%2Fx.cap%22%7D%7D",
 		);
+		const spacedUrl = buildOpenEditorUrl("/tmp/Folder /x.cap");
+		const parsed = JSON.parse(
+			new URL(spacedUrl).searchParams.get("value") as string,
+		);
+		expect(parsed.open_editor.project_path).toBe("/tmp/Folder /x.cap");
 	});
 
 	test("rejects empty open_editor project path", () => {
@@ -124,18 +138,27 @@ describe("deeplink URL builders", () => {
 		expect(() => buildOpenSettingsUrl("shortcuts")).toThrow();
 	});
 
-	test("normalizes server URLs and builds dashboard URLs", () => {
+	test("normalizes server URLs stripping query/hash and builds dashboard URLs", () => {
 		expect(normalizeServerUrl()).toBe("https://cap.so");
 		expect(normalizeServerUrl("")).toBe("https://cap.so");
 		expect(normalizeServerUrl("https://cap.example.com///")).toBe(
 			"https://cap.example.com",
 		);
+		expect(normalizeServerUrl("https://cap.example.com/?ref=bookmark")).toBe(
+			"https://cap.example.com",
+		);
+		expect(
+			normalizeServerUrl("https://cap.example.com/sub/?a=1#frag"),
+		).toBe("https://cap.example.com/sub");
 		expect(normalizeServerUrl("javascript:alert(1)")).toBe("https://cap.so");
 		expect(normalizeServerUrl("not a url")).toBe("https://cap.so");
 
 		expect(buildDashboardUrl()).toBe("https://cap.so/dashboard");
 		expect(buildDashboardUrl("https://cap.internal.company/")).toBe(
 			"https://cap.internal.company/dashboard",
+		);
+		expect(buildDashboardUrl("https://cap.example.com/?ref=bookmark#top")).toBe(
+			"https://cap.example.com/dashboard",
 		);
 	});
 });

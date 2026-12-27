@@ -65,10 +65,6 @@ function encodeActionUrl(payload: unknown): string {
 	return `${CAP_DESKTOP_SCHEME}://action?value=${encodeURIComponent(JSON.stringify(payload))}`;
 }
 
-/**
- * Builds a `cap-desktop://action?value=...` URL matching `DeepLinkAction::StartRecording`
- * in `apps/desktop-gpui/src/deeplink.rs`.
- */
 export function buildStartRecordingUrl(
 	input: StartRecordingDeepLinkInput,
 ): string {
@@ -83,11 +79,16 @@ export function buildStartRecordingUrl(
 		throw new Error("A non-empty screen or window name is required.");
 	}
 
+	const micLabel =
+		typeof input.micLabel === "string" && input.micLabel.trim().length > 0
+			? input.micLabel
+			: null;
+
 	const payload = {
 		start_recording: {
 			capture_mode: captureTarget,
 			camera: input.camera ?? null,
-			mic_label: input.micLabel?.trim() || null,
+			mic_label: micLabel,
 			capture_system_audio: Boolean(input.captureSystemAudio),
 			mode: input.mode ?? "instant",
 		},
@@ -96,32 +97,21 @@ export function buildStartRecordingUrl(
 	return encodeActionUrl(payload);
 }
 
-/**
- * Builds the `DeepLinkAction::StopRecording` URL (`cap-desktop://action?value=%22stop_recording%22`).
- */
 export function buildStopRecordingUrl(): string {
 	return encodeActionUrl("stop_recording");
 }
 
-/**
- * Builds the `DeepLinkAction::OpenEditor` URL for a local `.cap` project path.
- */
 export function buildOpenEditorUrl(projectPath: string): string {
-	const trimmed = projectPath.trim();
-	if (!trimmed) {
+	if (projectPath.trim().length === 0) {
 		throw new Error("A non-empty recording project path is required.");
 	}
 	return encodeActionUrl({
 		open_editor: {
-			project_path: trimmed,
+			project_path: projectPath,
 		},
 	});
 }
 
-/**
- * Builds a `cap-desktop://screenshot/<slot>` URL matching `SCREENSHOT_URL_ACTIONS`
- * in `apps/desktop-gpui/src/deeplink.rs`.
- */
 export function buildScreenshotUrl(slot: ScreenshotSlot): string {
 	if (!isScreenshotSlot(slot)) {
 		throw new Error(`Unsupported Cap screenshot slot: ${String(slot)}`);
@@ -129,10 +119,6 @@ export function buildScreenshotUrl(slot: ScreenshotSlot): string {
 	return `${CAP_DESKTOP_SCHEME}://screenshot/${slot}`;
 }
 
-/**
- * Builds a `cap-desktop://settings` or `cap-desktop://settings/<page>` URL matching
- * `url_commands::parse_settings` and `settings_window::Page::slug`.
- */
 export function buildOpenSettingsUrl(page?: SettingsPage | string): string {
 	const trimmed = page?.trim();
 	if (!trimmed) {
@@ -144,24 +130,25 @@ export function buildOpenSettingsUrl(page?: SettingsPage | string): string {
 	return `${CAP_DESKTOP_SCHEME}://settings/${trimmed}`;
 }
 
-/**
- * Normalizes a Cap server base URL and returns its `/dashboard` destination,
- * matching `apps/desktop-gpui/src/menus.rs` (`{serverUrl}/dashboard`).
- */
-export function normalizeServerUrl(rawUrl?: string | null): string {
+export function tryNormalizeServerUrl(rawUrl?: string | null): string | null {
 	const candidate = rawUrl?.trim();
 	if (!candidate) {
-		return DEFAULT_CAP_SERVER_URL;
+		return null;
 	}
 	try {
 		const parsed = new URL(candidate);
 		if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
-			return DEFAULT_CAP_SERVER_URL;
+			return null;
 		}
-		return candidate.replace(/\/+$/, "");
+		const cleanPath = parsed.pathname.replace(/\/+$/, "");
+		return `${parsed.origin}${cleanPath}`;
 	} catch {
-		return DEFAULT_CAP_SERVER_URL;
+		return null;
 	}
+}
+
+export function normalizeServerUrl(rawUrl?: string | null): string {
+	return tryNormalizeServerUrl(rawUrl) ?? DEFAULT_CAP_SERVER_URL;
 }
 
 export function buildDashboardUrl(serverUrl?: string | null): string {

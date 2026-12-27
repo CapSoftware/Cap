@@ -78,10 +78,6 @@ export function parseSystemProfilerPrimaryDisplay(
 	return firstDisplayName;
 }
 
-/**
- * Resolves the primary macOS display name matching `NSScreen.mainScreen.localizedName`
- * (the exact string Cap Desktop matches in `crates/scap-targets/src/platform/macos.rs`).
- */
 export async function detectPrimaryDisplayName(): Promise<string | null> {
 	if (process.platform !== "darwin") {
 		return null;
@@ -104,9 +100,7 @@ export async function detectPrimaryDisplayName(): Promise<string | null> {
 		if (name) {
 			return name;
 		}
-	} catch {
-		// Fall back to system_profiler below.
-	}
+	} catch {}
 
 	try {
 		const { stdout } = await execFileAsync(

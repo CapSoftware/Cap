@@ -8,8 +8,10 @@ export interface CapRecordingSummary {
 	title: string;
 	mode: RecordingMode;
 	shareLink: string | null;
+	createdAtMs: number;
 	updatedAtMs: number;
 	inProgress: boolean;
+	hasOutputVideo: boolean;
 }
 
 interface RawRecordingMeta {
@@ -18,13 +20,11 @@ interface RawRecordingMeta {
 		id?: unknown;
 		link?: unknown;
 	} | null;
-	upload?: {
-		state?: unknown;
-		pre_created_video?: {
-			link?: unknown;
-		} | null;
-	} | null;
 	segments?: unknown;
+	display?: unknown;
+	status?: {
+		status?: unknown;
+	} | null;
 	recording?: unknown;
 }
 
@@ -33,21 +33,30 @@ function extractShareLink(meta: RawRecordingMeta): string | null {
 	if (typeof direct === "string" && /^https?:\/\//i.test(direct.trim())) {
 		return direct.trim();
 	}
-	const preCreated = meta.upload?.pre_created_video?.link;
-	if (
-		typeof preCreated === "string" &&
-		/^https?:\/\//i.test(preCreated.trim())
-	) {
-		return preCreated.trim();
-	}
 	return null;
 }
 
 function inferMode(meta: RawRecordingMeta): RecordingMode {
-	if (Array.isArray(meta.segments)) {
+	if (
+		Array.isArray(meta.segments) ||
+		(meta.display !== null &&
+			typeof meta.display === "object" &&
+			!Array.isArray(meta.display))
+	) {
 		return "studio";
 	}
 	return "instant";
+}
+
+function isRecordingInProgress(meta: RawRecordingMeta): boolean {
+	if (meta.recording === true) {
+		return true;
+	}
+	return (
+		meta.status !== null &&
+		typeof meta.status === "object" &&
+		meta.status.status === "InProgress"
+	);
 }
 
 export function readRecordingSummary(
@@ -64,22 +73,35 @@ export function readRecordingSummary(
 		if (!parsed || typeof parsed !== "object") {
 			return null;
 		}
-		const stats = statSync(metaPath);
+		const metaStats = statSync(metaPath);
+		const dirStats = statSync(projectPath);
+		const createdAtMs =
+			dirStats.birthtimeMs > 0
+				? dirStats.birthtimeMs
+				: metaStats.birthtimeMs > 0
+					? metaStats.birthtimeMs
+					: metaStats.mtimeMs;
 		const fallbackTitle = basename(projectPath, ".cap");
 		const title =
 			typeof parsed.pretty_name === "string" &&
 			parsed.pretty_name.trim().length > 0
 				? parsed.pretty_name.trim()
 				: fallbackTitle;
+		const mode = inferMode(parsed);
+		const inProgress = isRecordingInProgress(parsed);
 
 		return {
 			id: fallbackTitle,
 			projectPath,
 			title,
-			mode: inferMode(parsed),
-			shareLink: extractShareLink(parsed),
-			updatedAtMs: stats.mtimeMs,
-			inProgress: parsed.recording === true,
+			mode,
+			shareLink: inProgress ? null : extractShareLink(parsed),
+			createdAtMs,
+			updatedAtMs: metaStats.mtimeMs,
+			inProgress,
+			hasOutputVideo:
+				mode === "instant" &&
+				existsSync(join(projectPath, "content", "output.mp4")),
 		};
 	} catch {
 		return null;
@@ -119,26 +141,54 @@ export function scanRecordings(
 		}
 	}
 
-	results.sort((a, b) => b.updatedAtMs - a.updatedAtMs);
+	results.sort(
+		(a, b) => b.createdAtMs - a.createdAtMs || b.updatedAtMs - a.updatedAtMs,
+	);
+	if (!Number.isFinite(limit)) {
+		return results;
+	}
 	return results.slice(0, Math.max(0, limit));
 }
 
 export interface RecordingSnapshot {
 	updatedAtByPath: Map<string, number>;
 	shareLinkByPath: Map<string, string | null>;
+	inProgressByPath: Map<string, boolean>;
 }
 
 export function captureRecordingSnapshot(
 	directories: string[],
 ): RecordingSnapshot {
-	const recordings = scanRecordings(directories, 200);
+	const recordings = scanRecordings(directories, Number.POSITIVE_INFINITY);
 	const updatedAtByPath = new Map<string, number>();
 	const shareLinkByPath = new Map<string, string | null>();
+	const inProgressByPath = new Map<string, boolean>();
 	for (const rec of recordings) {
 		updatedAtByPath.set(rec.projectPath, rec.updatedAtMs);
 		shareLinkByPath.set(rec.projectPath, rec.shareLink);
+		inProgressByPath.set(rec.projectPath, rec.inProgress);
 	}
-	return { updatedAtByPath, shareLinkByPath };
+	return { updatedAtByPath, shareLinkByPath, inProgressByPath };
+}
+
+function didRecordingFinish(
+	rec: CapRecordingSummary,
+	before: RecordingSnapshot,
+	startedAtMs: number,
+): boolean {
+	if (rec.inProgress) {
+		return false;
+	}
+	const wasInProgress = before.inProgressByPath.get(rec.projectPath) === true;
+	if (wasInProgress) {
+		return true;
+	}
+	const previousUpdatedAt = before.updatedAtByPath.get(rec.projectPath);
+	return (
+		previousUpdatedAt === undefined &&
+		(rec.createdAtMs >= startedAtMs - 1000 ||
+			rec.updatedAtMs >= startedAtMs - 1000)
+	);
 }
 
 export function findNewShareLinkSince(
@@ -146,27 +196,48 @@ export function findNewShareLinkSince(
 	before: RecordingSnapshot,
 	startedAtMs: number,
 ): string | null {
-	const current = scanRecordings(directories, 30);
+	const current = scanRecordings(directories, Number.POSITIVE_INFINITY);
+	const candidates: CapRecordingSummary[] = [];
+
 	for (const rec of current) {
-		if (!rec.shareLink) {
+		if (!rec.shareLink || rec.inProgress) {
 			continue;
 		}
 		const previousLink = before.shareLinkByPath.get(rec.projectPath);
 		const previousUpdatedAt = before.updatedAtByPath.get(rec.projectPath);
-		const isBrandNewRecording = previousUpdatedAt === undefined;
+		const wasInProgress = before.inProgressByPath.get(rec.projectPath) === true;
+		const isBrandNewRecording =
+			previousUpdatedAt === undefined &&
+			(rec.createdAtMs >= startedAtMs - 1000 ||
+				rec.updatedAtMs >= startedAtMs - 1000);
 		const linkJustAppeared =
-			previousLink !== rec.shareLink && rec.updatedAtMs >= startedAtMs - 1000;
-		const recentlyUpdated =
 			previousUpdatedAt !== undefined &&
+			previousLink !== rec.shareLink &&
 			rec.updatedAtMs > previousUpdatedAt &&
 			rec.updatedAtMs >= startedAtMs - 1000;
 
-		if (isBrandNewRecording || linkJustAppeared || recentlyUpdated) {
-			return rec.shareLink;
+		if (wasInProgress || isBrandNewRecording || linkJustAppeared) {
+			candidates.push(rec);
 		}
 	}
-	return null;
+
+	candidates.sort((a, b) => b.updatedAtMs - a.updatedAtMs);
+	return candidates[0]?.shareLink ?? null;
 }
+
+export function hasRecordingFinishedSince(
+	directories: string[],
+	before: RecordingSnapshot,
+	startedAtMs: number,
+): boolean {
+	const current = scanRecordings(directories, Number.POSITIVE_INFINITY);
+	return current.some((rec) => didRecordingFinish(rec, before, startedAtMs));
+}
+
+export type StopRecordingOutcome =
+	| { status: "copied"; shareLink: string }
+	| { status: "stopped" }
+	| { status: "requested" };
 
 export interface WaitForShareLinkOptions {
 	directories: string[];
@@ -179,12 +250,24 @@ export interface WaitForShareLinkOptions {
 	isShareUrl?: (value: string) => boolean;
 }
 
-export async function waitForFinishedRecordingLink(
+export async function waitForStopOutcome(
 	options: WaitForShareLinkOptions,
-): Promise<string | null> {
-	const timeoutMs = options.timeoutMs ?? 8000;
+): Promise<StopRecordingOutcome> {
+	const timeoutMs = options.timeoutMs ?? 30_000;
 	const pollIntervalMs = options.pollIntervalMs ?? 400;
 	const deadline = Date.now() + timeoutMs;
+	const existingShareLinks = new Set<string>();
+	for (const link of options.before.shareLinkByPath.values()) {
+		if (link) {
+			existingShareLinks.add(link);
+		}
+	}
+	const initialClipboardTrimmed =
+		typeof options.initialClipboard === "string"
+			? options.initialClipboard.trim()
+			: undefined;
+
+	let sawRecordingFinish = false;
 
 	while (Date.now() <= deadline) {
 		const fromDisk = findNewShareLinkSince(
@@ -193,22 +276,37 @@ export async function waitForFinishedRecordingLink(
 			options.startedAtMs,
 		);
 		if (fromDisk) {
-			return fromDisk;
+			return { status: "copied", shareLink: fromDisk };
 		}
 
-		if (options.readClipboard && options.isShareUrl) {
+		if (
+			!sawRecordingFinish &&
+			hasRecordingFinishedSince(
+				options.directories,
+				options.before,
+				options.startedAtMs,
+			)
+		) {
+			sawRecordingFinish = true;
+		}
+
+		if (
+			sawRecordingFinish &&
+			initialClipboardTrimmed !== undefined &&
+			options.readClipboard &&
+			options.isShareUrl
+		) {
 			try {
 				const clip = (await options.readClipboard())?.trim();
 				if (
 					clip &&
-					clip !== options.initialClipboard?.trim() &&
+					clip !== initialClipboardTrimmed &&
+					!existingShareLinks.has(clip) &&
 					options.isShareUrl(clip)
 				) {
-					return clip;
+					return { status: "copied", shareLink: clip };
 				}
-			} catch {
-				// Ignore transient clipboard read errors while polling.
-			}
+			} catch {}
 		}
 
 		if (Date.now() + pollIntervalMs > deadline) {
@@ -217,5 +315,12 @@ export async function waitForFinishedRecordingLink(
 		await new Promise((resolve) => setTimeout(resolve, pollIntervalMs));
 	}
 
-	return null;
+	return sawRecordingFinish ? { status: "stopped" } : { status: "requested" };
+}
+
+export async function waitForFinishedRecordingLink(
+	options: WaitForShareLinkOptions,
+): Promise<string | null> {
+	const outcome = await waitForStopOutcome(options);
+	return outcome.status === "copied" ? outcome.shareLink : null;
 }
