@@ -1052,6 +1052,56 @@ describe.skipIf(!databaseUrl)("Loom concierge migration database", () => {
 		};
 	}
 
+	it("requires another review if the planner now reuses a folder it would have created", async () => {
+		const { ownerId, organizationId } = await makeOrganization();
+		const targetUserId = await addMember(organizationId, "member");
+		const sourceRootFolderId = Folder.FolderId.make(id());
+		await db()
+			.insert(folders)
+			.values([
+				{
+					id: sourceRootFolderId,
+					organizationId,
+					createdById: ownerId,
+					spaceId: organizationId,
+					name: "Projects",
+				},
+				{
+					id: Folder.FolderId.make(id()),
+					organizationId,
+					createdById: targetUserId,
+					name: "Projects",
+				},
+			]);
+		signInAs(ownerId);
+		const { getContentTransferPreview, startContentTransfer } = await import(
+			"@/actions/organization/content-transfer"
+		);
+		const planner = await import("@/lib/content-transfer");
+		const { planPersonalFolderDestinations } = planner;
+		const previousPlanner = vi
+			.spyOn(planner, "planPersonalFolderDestinations")
+			.mockImplementationOnce((input) =>
+				planPersonalFolderDestinations({ ...input, targetFolders: [] }),
+			);
+		onTestFinished(() => previousPlanner.mockRestore());
+		const input = {
+			source: { type: "organization" as const },
+			sourceRootFolderId,
+			targetUserId,
+		};
+		const preview = await getContentTransferPreview(input);
+		expect(preview.foldersToCreate).toBe(1);
+		await expect(
+			startContentTransfer({ ...input, previewToken: preview.previewToken }),
+		).rejects.toThrow("Review the transfer again");
+		const updated = await getContentTransferPreview(input);
+		expect(updated.foldersToReuse).toBe(1);
+		await expect(
+			startContentTransfer({ ...input, previewToken: updated.previewToken }),
+		).resolves.toHaveProperty("operationId");
+	});
+
 	it("stops an old worker before it writes files or releases the retry's reservation", async () => {
 		const {
 			videoId,

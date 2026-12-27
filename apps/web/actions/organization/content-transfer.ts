@@ -125,7 +125,7 @@ async function getSourceFolders(
 		})
 		.from(folders)
 		.where(getSourceFolderScope(user, source))
-		.orderBy(asc(folders.name))
+		.orderBy(asc(folders.name), asc(folders.id))
 		.limit(MAX_CONTENT_TRANSFER_SOURCE_FOLDERS + 1);
 	if (rows.length > MAX_CONTENT_TRANSFER_SOURCE_FOLDERS) {
 		throw new Error(
@@ -406,7 +406,7 @@ async function buildTransferState({
 		source,
 		sourceRootFolderId,
 		targetUserId,
-		sourceFolders: [...subtree].sort((a, b) => a.id.localeCompare(b.id)),
+		previewFolderPlan,
 		targetFolders: [...targetFolders].sort((a, b) => a.id.localeCompare(b.id)),
 		memberships: [...memberships].sort((a, b) =>
 			a.membershipId.localeCompare(b.membershipId),
@@ -559,7 +559,7 @@ export async function startContentTransfer(input: {
 	const user = await requireContentManager();
 	const state = await buildTransferState({ user, ...input });
 	if (state.previewToken !== input.previewToken) {
-		throw new Error("The folder contents changed. Review the transfer again.");
+		throw new Error("The preview is out of date. Review the transfer again.");
 	}
 	if (state.blockedReasons.length > 0) {
 		throw new Error(state.blockedReasons[0]);
