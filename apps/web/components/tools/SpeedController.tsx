@@ -121,6 +121,12 @@ export const SpeedController = () => {
 	const outputUrlRef = useRef<string | null>(null);
 	outputUrlRef.current = outputUrl;
 
+	const clearOutput = () => {
+		if (outputUrl) URL.revokeObjectURL(outputUrl);
+		setOutputUrl(null);
+		recordedChunksRef.current = [];
+	};
+
 	const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
 		const selectedFile = e.target.files?.[0];
 		if (selectedFile) {
@@ -132,7 +138,7 @@ export const SpeedController = () => {
 		if (isProcessing) return;
 
 		setError(null);
-		setOutputUrl(null);
+		clearOutput();
 		setVideoInfo(null);
 
 		const isVideoFile =
@@ -751,10 +757,6 @@ export const SpeedController = () => {
 		durationReadRef.current?.abort();
 		cancelProcessingRef.current?.();
 
-		if (outputUrl) {
-			URL.revokeObjectURL(outputUrl);
-		}
-
 		if (
 			mediaRecorderRef.current &&
 			mediaRecorderRef.current.state !== "inactive"
@@ -772,11 +774,10 @@ export const SpeedController = () => {
 		}
 
 		setFile(null);
-		setOutputUrl(null);
+		clearOutput();
 		setProgress(0);
 		setError(null);
 		setVideoInfo(null);
-		recordedChunksRef.current = [];
 
 		trackEvent("speed_controller_reset");
 
@@ -817,10 +818,7 @@ export const SpeedController = () => {
 							onClick={() => {
 								if (option.value === selectedSpeed) return;
 								setSelectedSpeed(option.value);
-								if (outputUrl) {
-									URL.revokeObjectURL(outputUrl);
-									setOutputUrl(null);
-								}
+								clearOutput();
 							}}
 							className={`px-3 py-2 rounded-md text-sm font-medium transition-colors ${
 								selectedSpeed === option.value
