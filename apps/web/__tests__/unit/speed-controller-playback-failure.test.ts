@@ -669,6 +669,24 @@ it.each([
 	},
 );
 
+it("waits through buffering and discards a stalled partial export", async () => {
+	vi.mocked(HTMLMediaElement.prototype.play).mockResolvedValue();
+	const failure = nextFailure();
+	await selectAndProcess();
+	vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+	processingVideo.dispatchEvent(new Event("canplay"));
+	await started.promise;
+	processingVideo.currentTime = 1;
+	vi.advanceTimersByTime(5_000);
+	processingVideo.currentTime = 2;
+	vi.advanceTimersByTime(5_000);
+	expect(Recorder.instances[0]?.state).toBe("recording");
+	vi.advanceTimersByTime(5_000);
+	expect(Recorder.instances[0]?.state).toBe("inactive");
+	expect(exportsMade).toHaveLength(0);
+	expect(await failure).toMatchObject({ stage: "record" });
+});
+
 it("draws after the last frame until the requested data arrives", async () => {
 	vi.mocked(HTMLMediaElement.prototype.play).mockResolvedValue();
 	const frames = new Map<number, FrameRequestCallback>();

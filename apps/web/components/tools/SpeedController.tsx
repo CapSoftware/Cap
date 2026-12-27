@@ -558,29 +558,17 @@ export const SpeedController = () => {
 						}
 					};
 
-					const totalDuration = (span > 0 ? span : duration) / selectedSpeed;
 					let lastFrameTime: number | undefined;
-					let stalledFrames = 0;
 
 					const renderFrame = () => {
 						if (settled || flushing) return;
 						if (video.readyState >= 2) {
 							const currentTime = video.currentTime;
-							const progress = progressPercent();
 							if (currentTime !== lastFrameTime) {
 								ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
 								lastFrameTime = currentTime;
-								stalledFrames = 0;
-							} else {
-								stalledFrames++;
+								setProgress(Math.min(progressPercent(), 99));
 							}
-
-							if (stalledFrames > (progress > 95 ? 180 : 300)) {
-								finishProcessing();
-								return;
-							}
-
-							setProgress(Math.min(progress, 99));
 						}
 
 						if (video.ended) {
@@ -644,15 +632,23 @@ export const SpeedController = () => {
 							discardRecording(err);
 						});
 
-					safetyTimeout = setTimeout(
-						() => {
-							if (recorder.state === "recording") {
-								console.log("Safety timeout reached, forcing completion");
-								finishProcessing();
-							}
-						},
-						totalDuration * 1000 + 5000,
-					);
+					let lastPlaybackTime: number | undefined;
+					const checkPlayback = () => {
+						if (settled || flushing) return;
+						if (video.ended) {
+							finishProcessing();
+							return;
+						}
+						if (video.currentTime === lastPlaybackTime) {
+							discardRecording(
+								new RecordingFailure(recordingDetails("record")),
+							);
+							return;
+						}
+						lastPlaybackTime = video.currentTime;
+						safetyTimeout = setTimeout(checkPlayback, 5000);
+					};
+					safetyTimeout = setTimeout(checkPlayback, 5000);
 
 					video.onended = () => {
 						if (safetyTimeout !== undefined) {
