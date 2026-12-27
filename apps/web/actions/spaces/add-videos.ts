@@ -5,7 +5,7 @@ import { getCurrentUser } from "@cap/database/auth/session";
 import { nanoId } from "@cap/database/helpers";
 import { sharedVideos, spaceVideos, videos } from "@cap/database/schema";
 import type { Space, Video } from "@cap/web-domain";
-import { and, eq, inArray } from "drizzle-orm";
+import { and, DrizzleQueryError, eq, inArray } from "drizzle-orm";
 import { revalidatePath } from "next/cache";
 import { requireOrganizationSettingsManager } from "@/actions/organization/authorization";
 import { getSpaceAccess } from "@/actions/organization/space-authorization";
@@ -138,7 +138,7 @@ export async function addVideosToSpace(
 		return {
 			success: false,
 			error:
-				error instanceof Error
+				error instanceof Error && !(error instanceof DrizzleQueryError)
 					? error.message
 					: "Failed to add videos to space",
 		};
