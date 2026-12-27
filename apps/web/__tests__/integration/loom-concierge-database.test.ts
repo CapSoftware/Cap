@@ -1188,6 +1188,73 @@ describe.skipIf(!databaseUrl)("Loom concierge migration database", () => {
 		},
 	);
 
+	it.for(["renamed", "moved"] as const)(
+		"rejects a %s destination if a reassigned Cap needs it after folder setup",
+		async (change) => {
+			const {
+				organizationId,
+				videoId,
+				ownerId,
+				targetUserId,
+				personalFolderId,
+				item,
+				operationId,
+			} = await makeLoomTransfer("queued");
+			const { reassignLoomImport } = await import("@/lib/loom-import-reassign");
+			const { placeOwnedVideos } = await import("@/actions/folders/move-items");
+			const { transferOrganizationContentWorkflow } = await import(
+				"@/workflows/transfer-organization-content"
+			);
+			await expect(
+				reassignLoomImport({
+					organizationId,
+					videoId,
+					fromUserId: ownerId,
+					toUserId: targetUserId,
+					options: { folderId: personalFolderId },
+				}),
+			).resolves.toMatchObject({ status: "moved" });
+			await db()
+				.update(folders)
+				.set(
+					change === "renamed"
+						? { name: "Archive" }
+						: { parentId: personalFolderId },
+				)
+				.where(eq(folders.id, item.destinationFolderId));
+
+			const runtime = await import("@/lib/workflow-runtime");
+			const { runWorkflowPromise } = runtime;
+			const storage = vi
+				.spyOn(runtime, "runWorkflowPromise")
+				.mockImplementationOnce(async (effect) => {
+					signInAs(targetUserId);
+					await placeOwnedVideos({
+						organizationId,
+						videoIds: [videoId],
+						folderId: null,
+						location: { type: "personal" },
+					});
+					return runWorkflowPromise(effect);
+				});
+			onTestFinished(() => storage.mockRestore());
+
+			await expect(
+				transferOrganizationContentWorkflow({ operationId }),
+			).rejects.toThrow("destination folder changed after review");
+			const [video] = await db()
+				.select()
+				.from(videos)
+				.where(eq(videos.id, videoId));
+			expect(video?.folderId).toBeNull();
+			const source = await db()
+				.select()
+				.from(folders)
+				.where(eq(folders.id, item.sourceFolderId));
+			expect(source).toHaveLength(1);
+		},
+	);
+
 	it.for(["deleted", "public"] as const)(
 		"rejects a %s destination before copying media that needs placement",
 		async (scenario) => {

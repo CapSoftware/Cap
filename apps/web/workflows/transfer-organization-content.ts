@@ -22,6 +22,7 @@ import {
 } from "@/lib/claim-loom-original";
 import {
 	CONTENT_TRANSFER_KIND,
+	type ContentTransferFolderPlan,
 	type ContentTransferPayload,
 	type ContentTransferProgress,
 	type ContentTransferUploadPhase,
@@ -32,6 +33,7 @@ import {
 	isContentTransferProgress,
 	MAX_CONTENT_TRANSFER_FOLDERS,
 	MAX_CONTENT_TRANSFER_VIDEOS,
+	matchesReviewedDestination,
 	moveContentTransferSourceKeys,
 } from "@/lib/content-transfer";
 import { enqueueVideoStorageNameSync } from "@/lib/sync-video-storage-names";
@@ -373,6 +375,22 @@ function recipientFolders(payload: ContentTransferPayload) {
 	);
 }
 
+function reviewedDestinationPath(
+	plans: ContentTransferFolderPlan[],
+	destinationFolderId: string,
+) {
+	const path = new Map<Folder.FolderId, ContentTransferFolderPlan>();
+	let nextId: string | null = destinationFolderId;
+	for (let i = plans.length - 1; i >= 0 && nextId; i--) {
+		const plan = plans[i];
+		if (plan?.destinationFolderId !== nextId) continue;
+		path.set(Folder.FolderId.make(nextId), plan);
+		nextId = plan.destinationParentId;
+	}
+	if (nextId) throw new FatalError("The destination folder plan is incomplete");
+	return path;
+}
+
 async function requiredDestinations(
 	tx: Pick<ReturnType<typeof db>, "select">,
 	payload: ContentTransferPayload,
@@ -488,9 +506,7 @@ async function createDestinationFolders(
 					existing.createdById === targetUserId &&
 					existing.spaceId === null &&
 					!existing.public &&
-					existing.parentId === destinationParentId &&
-					existing.name.trim().toLocaleLowerCase() ===
-						plan.name.trim().toLocaleLowerCase()
+					matchesReviewedDestination(existing, plan)
 				)
 					continue;
 				required ??= await requiredDestinations(tx, payload);
@@ -1039,21 +1055,33 @@ async function moveVideo(
 						.limit(1)
 				: [];
 		if (!currentFolder) {
+			const path = reviewedDestinationPath(
+				payload.folderPlan,
+				destinationFolderId,
+			);
 			// Folder deletion locks the folder before updating its videos. Never wait for it while holding the video lock.
-			const [plannedFolder] = await tx
-				.select({ id: Db.folders.id })
+			const folders = await tx
+				.select({
+					id: Db.folders.id,
+					name: Db.folders.name,
+					parentId: Db.folders.parentId,
+				})
 				.from(Db.folders)
 				.where(
 					and(
-						eq(Db.folders.id, destinationFolderId),
+						inArray(Db.folders.id, [...path.keys()]),
 						recipientFolders(payload),
 						eq(Db.folders.public, false),
 					),
 				)
-				.limit(1)
 				.for("share", { noWait: true });
-			if (!plannedFolder)
+			if (folders.length !== path.size)
 				throw new FatalError(`Destination folder is missing for ${item.name}`);
+			for (const folder of folders) {
+				if (!matchesReviewedDestination(folder, path.get(folder.id))) {
+					throw new FatalError("A destination folder changed after review");
+				}
+			}
 		}
 
 		const sourcePrefix = `${item.sourceOwnerId}/${item.videoId}/`;

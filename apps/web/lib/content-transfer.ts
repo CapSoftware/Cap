@@ -82,6 +82,17 @@ export type ContentTransferProgress = {
 
 const normalizeFolderName = (name: string) => name.trim().toLocaleLowerCase();
 
+export function matchesReviewedDestination(
+	folder: Pick<ContentTransferFolder, "name" | "parentId">,
+	plan: ContentTransferFolderPlan | undefined,
+) {
+	return (
+		plan !== undefined &&
+		folder.parentId === plan.destinationParentId &&
+		normalizeFolderName(folder.name) === normalizeFolderName(plan.name)
+	);
+}
+
 export function buildContentTransferFolderRows<T extends ContentTransferFolder>(
 	folders: T[],
 ): Array<T & ContentTransferFolderRow> {

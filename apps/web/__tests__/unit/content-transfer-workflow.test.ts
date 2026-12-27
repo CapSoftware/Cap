@@ -124,7 +124,18 @@ const payload: ContentTransferPayload = {
 	sourceFolderIds: ["source-folder"],
 	targetUserId,
 	targetEmail: "target@cap.test",
-	folderPlan: [],
+	folderPlan: [
+		{
+			sourceFolderId: item.sourceFolderId,
+			sourceParentId: null,
+			sourcePublic: false,
+			destinationFolderId: item.destinationFolderId,
+			destinationParentId: null,
+			name: "Projects",
+			color: "normal",
+			create: false,
+		},
+	],
 	videoPlan: [item],
 	createdAt: new Date(0).toISOString(),
 };
@@ -177,7 +188,7 @@ beforeEach(() => {
 		],
 		[{ ownerId: "admin", memberUserId: targetUserId, memberRole: "member" }],
 		[{ ownerId: sourceOwnerId, source: recordingSource, ...storage }],
-		[{ id: item.destinationFolderId }],
+		[{ id: item.destinationFolderId, name: "Projects", parentId: null }],
 		[{ id: item.sourceMembershipId, folderId: item.sourceFolderId }],
 	);
 });
