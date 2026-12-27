@@ -32,6 +32,7 @@ export const AddVideosDialog: React.FC<AddVideosDialogProps> = ({
 			onVideosAdded={onVideosAdded}
 			addVideos={addVideosToSpace}
 			removeVideos={removeVideosFromSpace}
+			videosSourceId={spaceId}
 			getVideos={() => getUserVideos(spaceId)}
 			getEntityVideoIds={() => getSpaceVideoIds(spaceId)}
 		/>
