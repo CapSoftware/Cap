@@ -53,6 +53,7 @@ import {
 	moveLocationKey,
 } from "@/lib/move-items";
 import { chunkIds } from "@/lib/video-archive";
+import { notifyCapsMoved } from "./useCapsMoved";
 
 type MoveItem =
 	| {
@@ -223,6 +224,9 @@ export function MoveItemsDialog({
 					? "Folder moved"
 					: `${count} Cap${count === 1 ? "" : "s"} ${sameLocation ? "moved" : `added to ${selectedGroup?.name}`}`,
 			);
+			if (item.type === "videos" && sameLocation) {
+				notifyCapsMoved(item.videoIds);
+			}
 			onMoved?.();
 			if (item.type === "folder") {
 				queryClient.invalidateQueries({
