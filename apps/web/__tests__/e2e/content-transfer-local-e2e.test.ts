@@ -6,11 +6,19 @@ import {
 	S3Client,
 } from "@aws-sdk/client-s3";
 import mysql, { type Connection, type RowDataPacket } from "mysql2/promise";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type {
 	ContentTransferPayload,
 	ContentTransferProgress,
 } from "@/lib/content-transfer";
+import {
+	createEditTranscript,
+	getEditTranscriptObjectKey,
+	parseEditTranscript,
+	serializeEditTranscript,
+} from "@/lib/edit-transcript";
+
+vi.mock("server-only", () => ({}));
 
 const enabled = process.env.CAP_CONTENT_TRANSFER_E2E === "1";
 const contentTransferE2e = enabled ? describe.sequential : describe.skip;
@@ -155,6 +163,44 @@ const retryPayload: ContentTransferPayload = {
 	],
 	createdAt: "2026-07-21T12:01:00.000Z",
 };
+
+async function putEditTranscript(owner: string, id: string, text: string) {
+	const { encryptEditTranscriptObject } = await import(
+		"@/lib/edit-transcript-storage"
+	);
+	const transcript = createEditTranscript(
+		{ words: [{ text, start: 100, end: 800 }] },
+		1_000,
+	);
+	await s3.send(
+		new PutObjectCommand({
+			Bucket: bucket,
+			Key: getEditTranscriptObjectKey(owner, id),
+			Body: encryptEditTranscriptObject(
+				serializeEditTranscript(transcript),
+				owner,
+				id,
+			),
+			ContentType: "application/octet-stream",
+		}),
+	);
+	return transcript;
+}
+
+async function readEditTranscript(id: string) {
+	const { decryptEditTranscriptObject } = await import(
+		"@/lib/edit-transcript-storage"
+	);
+	const stored = await s3.send(
+		new GetObjectCommand({
+			Bucket: bucket,
+			Key: getEditTranscriptObjectKey(targetUserId, id),
+		}),
+	);
+	const body = await stored.Body?.transformToString();
+	const decoded = body && decryptEditTranscriptObject(body, targetUserId, id);
+	return decoded ? parseEditTranscript(decoded) : null;
+}
 
 async function seedDatabase() {
 	const preferences = JSON.stringify({ notifications: {} });
@@ -523,6 +569,10 @@ contentTransferE2e("organization content transfer local Docker E2E", () => {
 	afterAll(async () => {
 		if (s3) {
 			const keys = [
+				getEditTranscriptObjectKey(sourceOwnerId, videoId),
+				getEditTranscriptObjectKey(targetUserId, videoId),
+				getEditTranscriptObjectKey(sourceOwnerId, retryVideoId),
+				getEditTranscriptObjectKey(targetUserId, retryVideoId),
 				sourceResultKey,
 				sourcePreviewKey,
 				destinationResultKey,
@@ -618,7 +668,13 @@ contentTransferE2e("organization content transfer local Docker E2E", () => {
 		const { transferOrganizationContentWorkflow } = await import(
 			"@/workflows/transfer-organization-content"
 		);
+		const transcript = await putEditTranscript(
+			sourceOwnerId,
+			videoId,
+			"Welcome",
+		);
 		await transferOrganizationContentWorkflow({ operationId });
+		expect(await readEditTranscript(videoId)).toEqual(transcript);
 
 		const [videoRows] = await connection.query<RowDataPacket[]>(
 			"SELECT id, ownerId, folderId, name, public, metadata, settings, source FROM videos WHERE id = ?",
@@ -725,7 +781,7 @@ contentTransferE2e("organization content transfer local Docker E2E", () => {
 		expect(operation.result).toMatchObject({
 			processedVideos: 1,
 			transferredVideos: 1,
-			copiedObjects: 2,
+			copiedObjects: 3,
 			removedSourceFolder: true,
 			cleanupWarnings: [],
 		});
@@ -735,9 +791,16 @@ contentTransferE2e("organization content transfer local Docker E2E", () => {
 		const { transferOrganizationContentWorkflow } = await import(
 			"@/workflows/transfer-organization-content"
 		);
+		await putEditTranscript(sourceOwnerId, retryVideoId, "Old");
+		const current = await putEditTranscript(
+			targetUserId,
+			retryVideoId,
+			"Newer",
+		);
 		await transferOrganizationContentWorkflow({
 			operationId: retryOperationId,
 		});
+		expect(await readEditTranscript(retryVideoId)).toEqual(current);
 
 		const [videoRows] = await connection.query<RowDataPacket[]>(
 			"SELECT ownerId, folderId FROM videos WHERE id = ?",

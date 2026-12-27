@@ -25,6 +25,11 @@ import {
 	MAX_CONTENT_TRANSFER_VIDEOS,
 	moveContentTransferSourceKeys,
 } from "@/lib/content-transfer";
+import { getEditTranscriptObjectKey } from "@/lib/edit-transcript";
+import {
+	decryptEditTranscriptObject,
+	encryptEditTranscriptObject,
+} from "@/lib/edit-transcript-storage";
 import { enqueueVideoStorageNameSync } from "@/lib/sync-video-storage-names";
 import { runWorkflowPromise } from "@/lib/workflow-runtime";
 
@@ -533,6 +538,25 @@ async function copyAndVerifyObjects({
 	) {
 		throw new FatalError(`Destination media conflicts with ${item.name}`);
 	}
+	const transcriptKey = getEditTranscriptObjectKey(
+		item.sourceOwnerId,
+		item.videoId,
+	);
+	async function readTranscript(bucket: typeof listed.bucket, ownerId: string) {
+		const key = getEditTranscriptObjectKey(ownerId, item.videoId);
+		const stored = Option.getOrNull(
+			await bucket.getObject(key).pipe(runWorkflowPromise),
+		);
+		const transcript =
+			stored && decryptEditTranscriptObject(stored, ownerId, item.videoId);
+		if (!transcript) {
+			throw new FatalError(
+				`Could not read the edit transcript for ${item.name}`,
+			);
+		}
+		return transcript;
+	}
+
 	let copiedObjects = 0;
 	for (let index = 0; index < listed.objects.length; index += 4) {
 		const chunk = listed.objects.slice(index, index + 4);
@@ -543,6 +567,35 @@ async function copyAndVerifyObjects({
 					destination.prefix,
 				);
 				const existingSize = destinationSizes.get(destinationKey) ?? null;
+				if (object.key === transcriptKey) {
+					if (allowDestinationSuperset && existingSize !== null) {
+						await readTranscript(destination.bucket, payload.targetUserId);
+						return 0;
+					}
+					const transcript = await readTranscript(
+						listed.bucket,
+						item.sourceOwnerId,
+					);
+					const encrypted = encryptEditTranscriptObject(
+						transcript,
+						payload.targetUserId,
+						item.videoId,
+					);
+					await destination.bucket
+						.putObject(destinationKey, encrypted, {
+							contentType: "application/octet-stream",
+						})
+						.pipe(runWorkflowPromise);
+					const copiedTranscript = await destination.bucket
+						.getObject(destinationKey)
+						.pipe(runWorkflowPromise);
+					if (Option.getOrNull(copiedTranscript) !== encrypted) {
+						throw new RetryableError(
+							`Could not verify the edit transcript for ${item.name}`,
+						);
+					}
+					return 1;
+				}
 				if (existingSize === object.size) return 0;
 
 				await listed.bucket

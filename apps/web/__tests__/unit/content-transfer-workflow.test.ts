@@ -63,6 +63,7 @@ const bucket = {
 		}),
 };
 
+vi.mock("server-only", () => ({}));
 vi.mock("@cap/database", () => ({ db: () => fakeDb }));
 vi.mock("@cap/web-backend/src/Storage/index", () => ({
 	Storage: { getAccessForVideo: () => Effect.succeed([bucket]) },
