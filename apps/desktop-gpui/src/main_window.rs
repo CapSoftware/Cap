@@ -232,10 +232,19 @@ fn skip_disconnected_inputs(
     config: &mut recording::StartConfig,
     devices: &mut DeviceSnapshot,
     fresh_cameras: Option<devices::InputSnapshot>,
+    live_preview: Option<&CameraOption>,
     microphone_connected: Option<bool>,
     confirm_without_microphone: bool,
 ) {
-    if let Some(cameras) = fresh_cameras {
+    if let Some(mut cameras) = fresh_cameras {
+        if let (devices::InputSnapshot::Cameras(list), Some(selected)) =
+            (&mut cameras, live_preview)
+            && let Some(id) = &config.camera
+            && connected_camera(id, list).is_none()
+            && connected_camera(id, std::slice::from_ref(selected)).is_some()
+        {
+            list.push(selected.clone());
+        }
         cameras.install(devices);
     }
     let camera_missing = config
@@ -3684,6 +3693,20 @@ impl MainWindow {
                     (cameras, connected)
                 })
                 .await;
+            let camera_live =
+                if let (Some(devices::InputSnapshot::Cameras(list)), Some(id), Some(feed)) =
+                    (&cameras, &config.camera, &config.camera_feed)
+                    && connected_camera(id, list).is_none()
+                {
+                    feed.ask(cap_recording::feeds::camera::CheckInput {
+                        id: id.clone(),
+                        settings: config.device_settings.camera,
+                    })
+                    .await
+                    .unwrap_or(false)
+                } else {
+                    false
+                };
             this.update(cx, |this, cx| {
                 if !this.recording_start_is_current(&permit, cx) {
                     this.finish_recording_start(&permit);
@@ -3695,6 +3718,7 @@ impl MainWindow {
                     &mut config,
                     &mut this.devices,
                     cameras,
+                    this.camera.as_ref().filter(|_| camera_live),
                     microphone_connected,
                     confirm_without_microphone,
                 );
@@ -11073,6 +11097,47 @@ mod remembered_device_tests {
     }
 
     #[test]
+    fn a_live_preview_survives_a_scan_that_misses_the_selected_camera() {
+        use futures_util::FutureExt as _;
+        let selected = camera("connected-camera", Some("046d:08e5"));
+        let camera = recording::DeviceOrModelID::DeviceID(selected.device_id.clone());
+        for mut devices in [connected_devices(), DeviceSnapshot::default()] {
+            let mut config = start_config(display_target(), camera.clone(), "Missing microphone");
+            config.input_readiness.camera = Some(std::future::pending().boxed().shared());
+
+            skip_disconnected_inputs(
+                &mut config,
+                &mut devices,
+                Some(devices::InputSnapshot::Cameras(Vec::new())),
+                Some(&selected),
+                Some(false),
+                false,
+            );
+            assert_eq!(config.camera.as_ref(), Some(&camera));
+            assert!(config.input_readiness.camera.is_some());
+            assert_eq!(devices.cameras, std::slice::from_ref(&selected));
+            assert!(config.microphone.is_none());
+        }
+    }
+
+    #[test]
+    fn another_live_camera_cannot_replace_the_missing_selection() {
+        let missing = recording::DeviceOrModelID::DeviceID("unplugged-camera".into());
+        let mut config = start_config(display_target(), missing, "Connected microphone");
+        let mut devices = connected_devices();
+        skip_disconnected_inputs(
+            &mut config,
+            &mut devices,
+            Some(devices::InputSnapshot::Cameras(Vec::new())),
+            Some(&camera("other-camera", None)),
+            Some(true),
+            false,
+        );
+        assert!(config.camera.is_none());
+        assert!(devices.cameras.is_empty());
+    }
+
+    #[test]
     fn a_start_checks_a_fresh_scan_rather_than_the_launch_lists() {
         use futures_util::FutureExt as _;
         let camera = recording::DeviceOrModelID::DeviceID("connected-camera".into());
@@ -11085,6 +11150,7 @@ mod remembered_device_tests {
             &mut config,
             &mut unplugged_since_launch,
             Some(devices::InputSnapshot::Cameras(Vec::new())),
+            None,
             Some(false),
             false,
         );
@@ -11100,6 +11166,7 @@ mod remembered_device_tests {
             &mut config,
             &mut plugged_in_since_launch,
             Some(devices::InputSnapshot::Cameras(connected_devices().cameras)),
+            None,
             Some(true),
             false,
         );
@@ -11120,6 +11187,7 @@ mod remembered_device_tests {
                 &mut config,
                 &mut connected_devices(),
                 None,
+                None,
                 Some(false),
                 false,
             );
@@ -11133,7 +11201,7 @@ mod remembered_device_tests {
         let camera = recording::DeviceOrModelID::DeviceID("connected-camera".into());
         let mut config = start_config(display_target(), camera, "Unplugged microphone");
         let mut devices = connected_devices();
-        skip_disconnected_inputs(&mut config, &mut devices, None, Some(false), true);
+        skip_disconnected_inputs(&mut config, &mut devices, None, None, Some(false), true);
         assert_eq!(config.microphone.as_deref(), Some("Unplugged microphone"));
         assert!(should_confirm_microphone(Some(false), true));
     }
@@ -11149,6 +11217,7 @@ mod remembered_device_tests {
             skip_disconnected_inputs(
                 &mut config,
                 &mut connected_devices(),
+                None,
                 None,
                 Some(true),
                 false,
@@ -11169,6 +11238,7 @@ mod remembered_device_tests {
         skip_disconnected_inputs(
             &mut config,
             &mut connected_devices(),
+            None,
             None,
             Some(false),
             false,
@@ -11210,6 +11280,7 @@ mod remembered_device_tests {
             &mut config,
             &mut connected_devices(),
             None,
+            None,
             Some(true),
             false,
         );
@@ -11236,6 +11307,7 @@ mod remembered_device_tests {
                 &mut config,
                 &mut connected_devices(),
                 None,
+                None,
                 Some(true),
                 true,
             );
@@ -11260,6 +11332,7 @@ mod remembered_device_tests {
             skip_disconnected_inputs(
                 &mut config,
                 &mut connected_devices(),
+                None,
                 None,
                 Some(false),
                 confirm,
