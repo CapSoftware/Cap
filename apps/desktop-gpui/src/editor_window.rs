@@ -42,7 +42,7 @@ use std::{
     rc::Rc,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicU32, AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
     },
     time::{Duration, Instant},
 };
@@ -2371,6 +2371,7 @@ pub struct EditorWindow {
     pub(crate) key_prompt: Option<f64>,
     pub(crate) audio_picker_generation: u64,
     pub(crate) audio_import_pending: Option<u64>,
+    detaching_audio: bool,
     audio_picker_request: Option<AudioImportRequest>,
     /// A transient line over the player: the one place an action that cannot
     /// apply says so (the editor has no toast host of its own).
@@ -3126,6 +3127,7 @@ impl EditorWindow {
             key_prompt: None,
             audio_picker_generation: 0,
             audio_import_pending: None,
+            detaching_audio: false,
             audio_picker_request: None,
             notice: None,
             notice_seq: 0,
@@ -11265,10 +11267,10 @@ impl EditorWindow {
         } else {
             lane
         };
-        let path = imported.path.clone();
-        let inserted = self.edit(
+        let mut inserted = 0;
+        let edited = self.edit(
             |timeline| {
-                edits::insert_audio_segment(
+                inserted = edits::insert_audio_segment(
                     timeline,
                     edits::default_audio_segment(
                         start,
@@ -11284,24 +11286,138 @@ impl EditorWindow {
             window,
             cx,
         );
-        if !inserted {
+        if edited {
+            self.audio_segment_added(inserted, "add-audio", window, cx);
+        }
+    }
+
+    fn detach_clip_audio(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if self.detaching_audio || edits::detach_audio_blocker(&self.project, index).is_some() {
             return;
         }
+        let Some(timeline) = self.project.timeline.as_ref() else {
+            return;
+        };
+        let name = tr::editor::window::clip_menu::detached_audio_name(
+            crate::editor_clips::display_name(&timeline.segments, index),
+        );
+        let Some(render) = edits::clip_audio_render_project(&self.project, index) else {
+            return;
+        };
+        let (relative, destination) = new_audio_asset(&self.project_path, "wav");
+        let detach = DetachedAudio {
+            index,
+            render,
+            relative,
+            destination,
+            name,
+        };
+        let project_path = self.project_path.clone();
+        self.detaching_audio = true;
+        self.clip_speed = None;
+        cx.notify();
+        cx.spawn_in(window, async move |this, cx| {
+            let render = detach.render.clone();
+            let output = detach.destination.clone();
+            let task = cx.update(|_, cx| {
+                gpui_tokio::Tokio::spawn(cx, async move {
+                    cap_export::audio::export_audio(
+                        project_path,
+                        Some(render),
+                        cap_export::audio::AudioExportFormat::Wav,
+                        output,
+                        Arc::new(AtomicBool::new(false)),
+                        |_| {},
+                    )
+                    .await
+                    .map_err(|error| error.to_string())
+                })
+            });
+            let result = match task {
+                Ok(task) => task.await.unwrap_or_else(|error| Err(error.to_string())),
+                Err(error) => Err(error.to_string()),
+            };
+            let destination = detach.destination.clone();
+            if this
+                .update_in(cx, |this, window, cx| {
+                    this.finish_detach_clip_audio(detach, result, window, cx);
+                })
+                .is_err()
+            {
+                let _ = std::fs::remove_file(destination);
+            }
+        })
+        .detach();
+    }
+
+    fn finish_detach_clip_audio(
+        &mut self,
+        detach: DetachedAudio,
+        result: Result<std::path::PathBuf, String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.detaching_audio = false;
+        let notice = match result {
+            Err(error) => {
+                tracing::error!("detaching clip audio failed: {error}");
+                Some(tr::editor::window::clip_menu::detach_audio_failed())
+            }
+            Ok(_) => None,
+        };
+        let unchanged = notice.is_none()
+            && edits::clip_audio_render_project(&self.project, detach.index)
+                .is_some_and(|current| edits::serializes_equal(&current, &detach.render));
+        let mut inserted = None;
+        if unchanged {
+            let duration = crate::editor_audio::probe_audio_duration(&detach.destination);
+            let DetachedAudio {
+                index,
+                relative,
+                name,
+                ..
+            } = detach.clone();
+            self.edit_timeline_project(
+                |project| {
+                    inserted =
+                        edits::attach_detached_clip_audio(project, index, relative, name, duration);
+                    inserted.is_some()
+                },
+                window,
+                cx,
+            );
+        }
+        let Some(audio) = inserted else {
+            let _ = std::fs::remove_file(&detach.destination);
+            self.show_notice(
+                notice.unwrap_or(tr::editor::window::audio_segment_changed()),
+                window,
+                cx,
+            );
+            return;
+        };
+        self.audio_segment_added(audio, "detach-audio", window, cx);
+    }
+
+    fn audio_segment_added(
+        &mut self,
+        index: usize,
+        note: &'static str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let segments = self
             .project
             .timeline
             .as_ref()
             .map(|timeline| timeline.audio_segments.as_slice())
             .unwrap_or(&[]);
+        let lane = segments.get(index).map_or(0, |segment| segment.track);
         self.tracks.audio = edits::used_lane_count(segments).max(lane + 1);
-        if let Some(index) = segments.iter().rposition(|segment| {
-            segment.track == lane && segment.start == start && segment.path == path
-        }) {
-            self.set_selection(Some(Selection::single(TrackKind::Audio, index)), cx);
-        }
+        self.set_selection(Some(Selection::single(TrackKind::Audio, index)), cx);
         self.rebuild_timeline();
         self.reveal_audio_lane(lane);
-        self.note_edit("add-audio", Some(TrackKind::Audio));
+        self.note_edit(note, Some(TrackKind::Audio));
         cx.notify();
         window.refresh();
     }
@@ -11996,6 +12112,11 @@ impl EditorWindow {
         let voice_eq_active = segment.active_voice_eq().is_some();
         let voice_eq_summary = crate::editor_voice_eq::voice_eq_summary(segment);
         let has_microphone = self.summary().is_some_and(|summary| summary.has_microphone);
+        let has_audio = self
+            .summary()
+            .is_some_and(|summary| summary.has_microphone || summary.has_system_audio);
+        let detach_blocker = edits::detach_audio_blocker(&self.project, index);
+        let can_detach = detach_blocker.is_none() && !self.detaching_audio;
         let normal_speed = (timescale - 1.0).abs() < f64::EPSILON;
         let title = match self.timeline.clips.get(index).map(|clip| &clip.detail) {
             Some(timeline::SegmentDetail::Clip { name, .. }) => name.clone(),
@@ -12254,6 +12375,26 @@ impl EditorWindow {
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     this.open_clip_voice_eq(index, window, cx);
                                 })),
+                        )
+                    })
+                    .when(has_audio, |section| {
+                        section.child(
+                            clip_menu_row(
+                                &theme,
+                                "clip-menu-detach-audio",
+                                "icons/audio-lines.svg",
+                                tr::editor::window::clip_menu::detach_audio(),
+                                detach_blocker.map_or(ClipMenuTrailing::None, |blocker| {
+                                    ClipMenuTrailing::Hint(blocker.hint())
+                                }),
+                                can_detach,
+                                false,
+                            )
+                            .when(can_detach, |this| {
+                                this.on_click(cx.listener(move |this, _, window, cx| {
+                                    this.detach_clip_audio(index, window, cx);
+                                }))
+                            }),
                         )
                     }),
             )
@@ -16280,6 +16421,28 @@ struct ImportedAudio {
     duration: f64,
 }
 
+fn new_audio_asset(
+    project_path: &std::path::Path,
+    extension: &str,
+) -> (String, std::path::PathBuf) {
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_nanos())
+        .unwrap_or(0);
+    let relative = format!("assets/audio/{stamp}.{extension}");
+    let absolute = project_path.join(&relative);
+    (relative, absolute)
+}
+
+#[derive(Clone)]
+struct DetachedAudio {
+    index: usize,
+    render: ProjectConfiguration,
+    relative: String,
+    destination: std::path::PathBuf,
+    name: String,
+}
+
 fn import_audio_file(
     project_path: &std::path::Path,
     source: &std::path::Path,
@@ -16302,18 +16465,14 @@ fn import_audio_file(
         .and_then(|stem| stem.to_str())
         .unwrap_or("Audio")
         .to_string();
-    let audio_dir = project_path.join("assets").join("audio");
-    std::fs::create_dir_all(&audio_dir)
-        .map_err(tr::editor::window::audio_import::directory_failed)?;
-    let stamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|duration| duration.as_nanos())
-        .unwrap_or(0);
-    let dest_name = format!("{stamp}.{extension}");
-    let dest = audio_dir.join(&dest_name);
+    let (path, dest) = new_audio_asset(project_path, &extension);
+    if let Some(audio_dir) = dest.parent() {
+        std::fs::create_dir_all(audio_dir)
+            .map_err(tr::editor::window::audio_import::directory_failed)?;
+    }
     std::fs::copy(source, &dest).map_err(tr::editor::window::audio_import::copy_failed)?;
     Ok(ImportedAudio {
-        path: format!("assets/audio/{dest_name}"),
+        path,
         name: display_name,
         duration: probe_audio_duration(&dest),
     })

@@ -37,6 +37,7 @@ const FORMATTED: &[&str] = &[
     "editor.transcript.skipped_hold",
     "editor.transcript.skipped_transition",
     "editor.transcript.words",
+    "editor.window.clip_menu.detached_audio_name",
     "editor.window.clip_menu.transition_seconds",
     "editor.markers.default_name",
     "editor.markers.hidden",
@@ -1281,6 +1282,22 @@ fn editor_shell_surfaces_match_the_literals_they_replaced() {
             tr::editor::window::clip_menu::delete_only_clip(),
             "Can't delete the only clip",
         ),
+        (
+            tr::editor::window::clip_menu::detach_audio(),
+            "Detach audio",
+        ),
+        (
+            tr::editor::window::clip_menu::detach_audio_failed(),
+            "Couldn't detach the clip's audio",
+        ),
+        (
+            tr::editor::window::clip_menu::detach_blocker::muted(),
+            "Clip is muted",
+        ),
+        (
+            tr::editor::window::clip_menu::detach_blocker::title(),
+            "A title pauses this clip",
+        ),
         (tr::editor::window::clip_menu::hide_cursor(), "Hide cursor"),
         (
             tr::editor::window::clip_menu::hide_cursor_description(),
@@ -1948,6 +1965,10 @@ fn editor_shell_surfaces_match_the_literals_they_replaced() {
         assert!(KEYS.contains(key), "{key}");
     }
     assert_eq!(tr::editor::timeline::saving(7), "Saving… 7%");
+    assert_eq!(
+        tr::editor::window::clip_menu::detached_audio_name("Clip 2"),
+        "Clip 2 audio"
+    );
     assert_eq!(
         tr::editor::window::frame_image::capture_name("Demo", "1:05"),
         "Demo (1:05)"

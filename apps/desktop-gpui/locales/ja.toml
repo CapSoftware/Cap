@@ -3588,6 +3588,9 @@ prompt = "録画に映画のような3Dショットを追加"
 [editor.window.clip_menu]
 delete = "クリップを削除"
 delete_only_clip = "唯一のクリップは削除できません"
+detach_audio = "音声を切り離す"
+detach_audio_failed = "クリップの音声を切り離せませんでした"
+detached_audio_name = "{name} の音声"
 hide_cursor = "カーソルを非表示"
 hide_cursor_description = "このクリップの再生中はフェードアウトします"
 keep_pitch = "ピッチを保持"
@@ -3611,6 +3614,10 @@ edge = "その側にクリップがありません"
 different_recording = "別の録画です"
 gap = "間の映像がカットされています"
 speed = "先にクリップの速度を揃えてください"
+
+[editor.window.clip_menu.detach_blocker]
+muted = "クリップはミュート中です"
+title = "タイトルがこのクリップを一時停止します"
 
 [editor.window.frame]
 add_tooltip = "フレームを追加"
