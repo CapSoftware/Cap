@@ -592,11 +592,30 @@ impl TimelineConfiguration {
 }
 
 impl TimelineConfiguration {
+    fn caption_join(&self, right: usize) -> bool {
+        let a = &self.segments[right - 1];
+        let b = &self.segments[right];
+        a.recording_clip == b.recording_clip
+            && a.end <= b.start
+            && a.timescale == b.timescale
+            && self.effective_transition(right).is_none()
+    }
+
     pub fn detach_caption_stretches(
         &mut self,
         clips: std::ops::RangeInclusive<usize>,
         source: Option<&str>,
     ) {
+        if !self.caption_segments.iter().any(|track| {
+            track
+                .display_offsets
+                .is_some_and(|o| o.split_padding.is_some() && clips.contains(&o.clip_index))
+        }) {
+            return;
+        }
+        let joins: Vec<_> = (1..self.segments.len())
+            .map(|right| self.caption_join(right))
+            .collect();
         let mut pieces: Vec<_> = self
             .caption_segments
             .iter_mut()
@@ -627,25 +646,19 @@ impl TimelineConfiguration {
             ) else {
                 continue;
             };
-            if head.clip_index == tail.clip_index
-                || first.recording_clip != last.recording_clip
-                || first.start >= last.end
-            {
-                continue;
-            }
-            let mut next = tail.clip_index;
-            let mut removed_after = 0.;
-            for (_, offset) in group.iter_mut().rev() {
-                for pair in self.segments[offset.clip_index..=next].windows(2) {
-                    removed_after += (pair[1].start - pair[0].end).max(0.);
-                }
-                next = offset.clip_index;
+            let stretch = (head.clip_index < tail.clip_index
+                && matches!(head.split_padding, Some([0., _]))
+                && matches!(tail.split_padding, Some([_, 0.]))
+                && joins[head.clip_index..tail.clip_index]
+                    .iter()
+                    .all(|joined| *joined))
+            .then_some(crate::CaptionStretch {
+                source: [first.start, last.end],
+                offsets: [head.left, tail.right],
+            });
+            for (_, offset) in group {
                 offset.split_padding = None;
-                offset.stretch = Some(crate::CaptionStretch {
-                    source: [first.start, last.end],
-                    offsets: [head.left, tail.right],
-                    removed_after,
-                });
+                offset.stretch = stretch;
             }
         }
     }
@@ -942,14 +955,7 @@ fn project_caption_edges(
                 break;
             }
             // A second split in silence can leave clips with no mapped words between the pieces.
-            if !(prev.clip_index + 1..=next.clip_index).all(|index| {
-                let a = &timeline.segments[index - 1];
-                let b = &timeline.segments[index];
-                a.recording_clip == b.recording_clip
-                    && a.end <= b.start
-                    && a.timescale == b.timescale
-                    && timeline.effective_transition(index).is_none()
-            }) {
+            if !(prev.clip_index + 1..=next.clip_index).all(|index| timeline.caption_join(index)) {
                 break;
             }
             let Some(next_saved) = offsets.get(&(id, next.clip_index)) else {
@@ -982,11 +988,26 @@ fn project_caption_edges(
             },
             ..mappings[head.clip_index]
         };
+        let mut first_clip = head.clip_index;
+        let mut last_clip = tail.clip_index;
         if let Some(stretch) = head.stretch {
-            let clip = &timeline.segments[head.clip_index];
-            let recording_start = whole.source_start - clip.start;
             let [from, to] = stretch.source;
-            whole.edited_start += (from - clip.start) / whole.timescale;
+            while first_clip > 0
+                && timeline.segments[first_clip - 1].end > from
+                && timeline.caption_join(first_clip)
+            {
+                first_clip -= 1;
+            }
+            while last_clip + 1 < mappings.len()
+                && timeline.segments[last_clip + 1].start < to
+                && timeline.caption_join(last_clip + 1)
+            {
+                last_clip += 1;
+            }
+            let clip = &timeline.segments[first_clip];
+            let recording_start = mappings[first_clip].source_start - clip.start;
+            whole.edited_start =
+                mappings[first_clip].edited_start + (from - clip.start) / whole.timescale;
             whole.source_start = recording_start + from;
             whole.source_end = recording_start + to;
         }
@@ -996,16 +1017,13 @@ fn project_caption_edges(
                 - mapping.edited_start)
                 .max(0.)
         };
-        let removed_total = head.stretch.map_or_else(
-            || removed_before(tail.clip_index),
-            |stretch| stretch.removed_after / whole.timescale,
-        );
+        let removed_total = removed_before(last_clip);
         let mut restored_holds = std::borrow::Cow::Borrowed(holds.as_slice());
         if removed_total > 0. && !holds.is_empty() {
-            let mut clip = head.clip_index;
+            let mut clip = first_clip;
             let mut held = 0.;
             for (start, end) in restored_holds.to_mut() {
-                while clip < tail.clip_index && mappings[clip + 1].edited_start <= *start - held {
+                while clip < last_clip && mappings[clip + 1].edited_start <= *start - held {
                     clip += 1;
                 }
                 held += *end - *start;
@@ -1030,9 +1048,16 @@ fn project_caption_edges(
         let edges = head
             .stretch
             .map_or([head.left, tail.right], |stretch| stretch.offsets);
+        if head.stretch.is_some() && whole.edited_start < 0. && caption.clip_window.is_none() {
+            // A deleted prefix can put the original caption before zero. Only the surviving piece is visible.
+            caption.clip_window = Some((whole.edited_start, duration + removed_total));
+        }
         caption.apply_display_offsets(edges, duration + removed_total, edges[1] == 0.);
         let scale = (caption.end - caption.start) / (end - start);
-        let shift = |t: f64| caption.start + (t - start) * scale - t;
+        let shift = |t: f64| {
+            let edge = t.clamp(start, end);
+            caption.start + (edge - start) * scale - edge
+        };
         for (index, piece) in mapped[i..=last].iter().enumerate() {
             let removed = removed_before(piece.clip_index);
             let from = piece.start + removed;
@@ -1489,6 +1514,14 @@ mod tests {
         let tracks = &project.timeline.as_ref().unwrap().caption_segments;
         assert_eq!((tracks[0].start, tracks[0].end), (2., 4.));
         assert_eq!((tracks[1].start, tracks[1].end), (5.5, 7.5));
+        let right = &mut project.timeline.as_mut().unwrap().caption_segments[1];
+        right.start += 0.25;
+        right.end += 0.25;
+        assert!(project.save_caption_display_timing(1, &[10.]));
+        synchronize_captions(&mut project, &[10.]);
+        let tracks = &project.timeline.as_ref().unwrap().caption_segments;
+        assert_eq!((tracks[0].start, tracks[0].end), (2., 4.));
+        assert_eq!((tracks[1].start, tracks[1].end), (5.75, 7.75));
     }
 
     #[test]

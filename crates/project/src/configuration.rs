@@ -2612,7 +2612,6 @@ pub enum TimelineFrameMapping<'a> {
 pub struct CaptionStretch {
     pub source: [f64; 2],
     pub offsets: [f64; 2],
-    pub removed_after: f64,
 }
 
 #[derive(Type, Serialize, Deserialize, Clone, Copy, Debug)]

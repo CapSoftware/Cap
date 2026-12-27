@@ -18415,8 +18415,75 @@ mod tests {
         }
     }
 
+    fn stretched_caption_split_at_pause() -> ProjectConfiguration {
+        let mut project = project_with_spoken_caption();
+        let track = &mut project.timeline.as_mut().unwrap().caption_segments[0];
+        (track.start, track.end) = (2., 8.);
+        assert!(project.save_caption_display_timing(0, &[10.]));
+        assert!(edits::split_clip_segment(
+            project.timeline.as_mut().unwrap(),
+            2.5,
+            Some(0)
+        ));
+        cap_project::synchronize_captions(&mut project, &[10.]);
+        project
+    }
+
     #[test]
-    fn merging_an_edited_middle_piece_keeps_its_outer_edge() {
+    fn deleting_the_first_clip_ripples_the_stretched_caption_without_rescaling() {
+        let mut project = stretched_caption_split_at_pause();
+        assert!(edits::delete_clip_segments(
+            project.timeline.as_mut().unwrap(),
+            &[0]
+        ));
+        let loaded = reload_caption_project(&project);
+        let remaining = &loaded.timeline.as_ref().unwrap().caption_segments[0];
+        assert_eq!((remaining.start, remaining.end), (3.5, 5.5));
+    }
+
+    #[test]
+    fn moving_a_caption_does_not_retime_a_slower_neighbor() {
+        let mut project = stretched_caption_split_at_pause();
+        project.timeline.as_mut().unwrap().segments[1].timescale = 0.5;
+        cap_project::synchronize_captions(&mut project, &[10.]);
+        let tracks = &mut project.timeline.as_mut().unwrap().caption_segments;
+        assert_eq!((tracks[1].start, tracks[1].end), (6.5, 9.));
+        (tracks[0].start, tracks[0].end) = (2.25, 4.25);
+        assert!(project.save_caption_display_timing(0, &[10.]));
+        let loaded = reload_caption_project(&project);
+        let right = &loaded.timeline.as_ref().unwrap().caption_segments[1];
+        assert_eq!((right.start, right.end), (6.5, 9.));
+    }
+
+    #[test]
+    fn extending_a_caption_outside_the_saved_stretch_keeps_the_last_offset() {
+        let mut project = stretched_caption_split_at_pause();
+        let source = &mut project.captions.as_mut().unwrap().segments[0];
+        source.words.push(cap_project::CaptionWord {
+            text: "again".into(),
+            start: 5.,
+            end: 6.,
+        });
+        source.end = 6.;
+        source.text.push_str(" again");
+        let timeline = project.timeline.as_mut().unwrap();
+        timeline.segments[1].end = 4.;
+        timeline.segments.push(cap_project::TimelineSegment {
+            start: 7.,
+            end: 17.,
+            ..timeline.segments[1].clone()
+        });
+        cap_project::synchronize_captions(&mut project, &[20.]);
+        let first = &mut project.timeline.as_mut().unwrap().caption_segments[0];
+        (first.start, first.end) = (2.25, 4.25);
+        assert!(project.save_caption_display_timing(0, &[20.]));
+        project.timeline.as_mut().unwrap().segments[1].end = 6.;
+        cap_project::synchronize_captions(&mut project, &[20.]);
+        let last = &project.timeline.as_ref().unwrap().caption_segments[1];
+        assert_eq!((last.start, last.end), (6., 10.));
+    }
+
+    fn stretched_caption_in_three_clips() -> ProjectConfiguration {
         let mut project = project_with_spoken_caption();
         let source = &mut project.captions.as_mut().unwrap().segments[0];
         source.words.insert(
@@ -18440,6 +18507,34 @@ mod tests {
             ));
             cap_project::synchronize_captions(&mut project, &[10.]);
         }
+        project
+    }
+
+    #[test]
+    fn deleting_a_middle_clip_keeps_the_previous_caption_end() {
+        for cut in [false, true] {
+            let mut project = stretched_caption_in_three_clips();
+            project.timeline.as_mut().unwrap().segments[2].end = 8.;
+            cap_project::synchronize_captions(&mut project, &[10.]);
+            let timeline = project.timeline.as_mut().unwrap();
+            if cut {
+                assert_eq!(
+                    edits::cut_clip_range(timeline, 1, 0., 1.),
+                    edits::RangeCut::Applied
+                );
+            } else {
+                assert!(edits::delete_clip_segments(timeline, &[1]));
+            }
+            let loaded = reload_caption_project(&project);
+            let tracks = &loaded.timeline.as_ref().unwrap().caption_segments;
+            assert_eq!((tracks[0].start, tracks[0].end), (2., 4.));
+            assert_eq!((tracks[1].start, tracks[1].end), (5., 7.));
+        }
+    }
+
+    #[test]
+    fn merging_an_edited_middle_piece_keeps_its_outer_edge() {
+        let mut project = stretched_caption_in_three_clips();
         let middle = &mut project.timeline.as_mut().unwrap().caption_segments[1];
         (middle.start, middle.end) = (3., 4.);
         assert!(project.save_caption_display_timing(1, &[10.]));
