@@ -198,11 +198,14 @@ fn chunk_spans(len: usize, weak: impl Fn(usize) -> bool) -> Vec<std::ops::Range<
 
 /// The caption as it should be drawn: with `hide_fillers`, hesitation fillers
 /// leave its words and text, and a filler at either edge no longer holds the
-/// caption on screen. `None` when nothing but fillers is left.
+/// caption on screen. `None` when there is no text to draw.
 pub fn caption_display_segment(
     segment: &CaptionTrackSegment,
     hide_fillers: bool,
 ) -> Option<Cow<'_, CaptionTrackSegment>> {
+    if segment.text.trim().is_empty() {
+        return None;
+    }
     if !hide_fillers
         || (!segment
             .words

@@ -19623,8 +19623,109 @@ mod tests {
     }
 
     #[test]
+    fn an_empty_caption_draft_does_not_hide_a_later_caption() {
+        let mut project = project_with_spoken_caption();
+        let source = &mut project.captions.as_mut().unwrap().segments[0];
+        source.words[1].start = 4.5;
+        source.words[1].end = 5.;
+        source.end = 5.;
+        cap_project::synchronize_captions(&mut project, &[10.]);
+        assert!(edits::split_clip_segment(
+            project.timeline.as_mut().unwrap(),
+            4.,
+            Some(0)
+        ));
+        cap_project::synchronize_captions(&mut project, &[10.]);
+        replace_caption_text(&mut project, "");
+        replace_caption_text(&mut project, "hello");
+        for start in [4.25, 4.75] {
+            let mut overlapping = project.clone();
+            overlapping
+                .captions
+                .as_mut()
+                .unwrap()
+                .segments
+                .push(cap_project::CaptionSegment {
+                    id: "other".into(),
+                    start,
+                    end: 5.,
+                    text: "other".into(),
+                    words: Vec::new(),
+                    recording_clip: None,
+                });
+            let loaded = reload_caption_project(&overlapping);
+            let tracks = &loaded.timeline.as_ref().unwrap().caption_segments;
+            assert!(
+                tracks
+                    .iter()
+                    .any(|t| t.text.is_empty() && t.start <= 4.75 && t.end > 4.75)
+            );
+            assert_eq!(
+                cap_rendering::drawn_caption_id(loaded.captions.as_ref().unwrap(), tracks, 4.75)
+                    .as_deref(),
+                Some("other")
+            );
+        }
+    }
+
+    fn cleared_caption_with_a_trailing_clip(
+        span: (f64, f64),
+        trailing_end: f64,
+    ) -> ProjectConfiguration {
+        let mut project = project_with_spoken_caption();
+        let timeline = project.timeline.as_mut().unwrap();
+        let mut later = timeline.segments[0].clone();
+        later.start = 5.;
+        timeline.segments[0].end = 2.5;
+        timeline.segments.push(later);
+        cap_project::synchronize_captions(&mut project, &[10.]);
+        let track = &mut project.timeline.as_mut().unwrap().caption_segments[0];
+        (track.start, track.end) = span;
+        assert!(project.save_caption_display_timing(0, &[10.]));
+        project.timeline.as_mut().unwrap().segments[1].end = trailing_end;
+        cap_project::synchronize_captions(&mut project, &[10.]);
+        replace_caption_text(&mut project, "");
+        reload_caption_project(&project)
+    }
+
+    #[test]
+    fn clearing_a_trimmed_caption_keeps_its_end_beyond_the_project() {
+        let mut project = cleared_caption_with_a_trailing_clip((6., 7.), 9.);
+        let track = &project.timeline.as_ref().unwrap().caption_segments[0];
+        assert_eq!((track.start, track.end), (6., 6.5));
+        project.timeline.as_mut().unwrap().segments[1].end = 10.;
+        let loaded = reload_caption_project(&project);
+        let track = &loaded.timeline.as_ref().unwrap().caption_segments[0];
+        assert_eq!((track.start, track.end), (6., 7.));
+    }
+
+    #[test]
+    fn slowing_a_trimmed_blank_caption_respects_the_word_limit() {
+        let mut project = cleared_caption_with_a_trailing_clip((3., 5.5), 10.);
+        project.timeline.as_mut().unwrap().segments[0].timescale = 0.25;
+        let loaded = reload_caption_project(&project);
+        let track = &loaded.timeline.as_ref().unwrap().caption_segments[0];
+        assert_eq!((track.start, track.end), (6., 12.));
+    }
+
+    #[test]
+    fn a_single_replacement_word_fills_a_sped_up_caption() {
+        let mut project = project_with_spoken_caption();
+        project.timeline.as_mut().unwrap().segments[0].timescale = 2.;
+        cap_project::synchronize_captions(&mut project, &[10.]);
+        replace_caption_text(&mut project, "");
+        replace_caption_text(&mut project, "hi");
+        let loaded = reload_caption_project(&project);
+        let track = &loaded.timeline.as_ref().unwrap().caption_segments[0];
+        assert_eq!((track.start, track.end), (0.5, 2.));
+        assert_eq!((track.words[0].start, track.words[0].end), (0.5, 2.));
+    }
+
+    #[test]
     fn retyping_a_trimmed_caption_recovers_the_full_stretch() {
-        for (second_end, display_end) in [(4.5, 12.), (4., 12.), (4., 7.)] {
+        for (second_end, display_start, display_end) in
+            [(4.5, 2., 12.), (4., 2., 12.), (4., 2., 7.), (4., 5., 7.)]
+        {
             let mut project = project_with_spoken_caption();
             let source = &mut project.captions.as_mut().unwrap().segments[0];
             source.words[1].start = second_end - 1.;
@@ -19642,7 +19743,7 @@ mod tests {
             timeline.segments.push(later);
             cap_project::synchronize_captions(&mut project, &[10.]);
             let track = &mut project.timeline.as_mut().unwrap().caption_segments[0];
-            (track.start, track.end) = (2., display_end);
+            (track.start, track.end) = (display_start, display_end);
             assert!(project.save_caption_display_timing(0, &[10.]));
             assert_eq!(
                 edits::cut_clip_range(project.timeline.as_mut().unwrap(), 0, 4.5, 10.),
@@ -19653,13 +19754,17 @@ mod tests {
             project.timeline.as_mut().unwrap().segments[0].end = 10.;
             project = reload_caption_project(&project);
             let track = &project.timeline.as_ref().unwrap().caption_segments[0];
-            assert_eq!((track.start, track.end), (2., display_end));
+            assert_eq!((track.start, track.end), (display_start, display_end));
             for text in ["hello", "hello world", "hello world again"] {
                 replace_caption_text(&mut project, text);
                 project = reload_caption_project(&project);
+                if display_end - display_start <= 2.5 {
+                    let track = &project.timeline.as_ref().unwrap().caption_segments[0];
+                    assert_eq!((track.start, track.end), (display_start, display_end));
+                }
             }
             let track = &project.timeline.as_ref().unwrap().caption_segments[0];
-            assert_eq!((track.start, track.end), (2., display_end));
+            assert_eq!((track.start, track.end), (display_start, display_end));
         }
     }
 

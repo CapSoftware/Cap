@@ -309,14 +309,18 @@ fn map_caption(
             end: end as f32,
         })
     };
-    let mut mapped_words: Vec<_> = caption
-        .words
+    let words = if cleared_times.is_empty() {
+        caption.words.as_slice()
+    } else {
+        &[]
+    };
+    let mut mapped_words: Vec<_> = words
         .iter()
         .filter_map(|word| map_word(word.start, word.end, &word.text))
         .collect();
 
     let empty_draft = keep_empty_piece && mapped_words.is_empty();
-    let (start, end, text) = if caption.words.is_empty() || empty_draft {
+    let (start, end, text) = if words.is_empty() || empty_draft {
         let (start, end) = map_time_range_within_mapping(
             f64::from(caption.start),
             f64::from(caption.end),
@@ -628,8 +632,11 @@ impl TimelineConfiguration {
                     let effective = time - crate::held_time_before(&holds, time);
                     clip.start + (effective - starts[base.clip_index]) * clip.timescale
                 };
+                // A temporary project boundary may hide part of the saved move.
+                let [from, to] =
+                    saved.trim_shifts(clip, starts[base.clip_index], &holds, [start, end]);
                 saved.trim_source = Some([local(base.start), local(base.end)]);
-                saved.trim_offsets = Some([left, right]);
+                saved.trim_offsets = Some([start + from - base.start, end + to - base.end]);
             } else {
                 saved.left += start - base.start;
                 saved.right += end - base.end;
@@ -983,6 +990,37 @@ fn caption_offsets(
         .collect()
 }
 
+impl crate::CaptionDisplayOffsets {
+    fn trim_shifts(
+        &self,
+        clip: &crate::TimelineSegment,
+        clip_start: f64,
+        holds: &[(f64, f64)],
+        edges: [f64; 2],
+    ) -> [f64; 2] {
+        let outer = [self.left, self.right];
+        let Some([from, to]) = self.trim_source else {
+            return outer;
+        };
+        let effective = |t: f64| clip_start + (t - clip.start) / clip.timescale;
+        let start = effective_to_output(holds, effective(from));
+        let end = effective_to_output_end(holds, effective(to));
+        if end <= start {
+            return outer;
+        }
+        let [left, right] = self.trim_offsets.unwrap_or(outer);
+        edges.map(|time| {
+            if time < start {
+                self.left
+            } else if time > end {
+                self.right
+            } else {
+                left + (right - left) * ((time - start) / (end - start))
+            }
+        })
+    }
+}
+
 fn project_caption_edges(
     offsets: &HashMap<(&str, usize), SavedCaptionTiming<'_>>,
     mapped: &[MappedCaption],
@@ -1002,30 +1040,34 @@ fn project_caption_edges(
             continue;
         };
         let mut head = saved.offset;
-        if let Some([from, to]) = head.trim_source
+        let times = saved.cleared_word_times;
+        if head.trim_source.is_some()
             && let Some(mapping) = mappings.get(first.clip_index)
         {
             let clip = &timeline.segments[first.clip_index];
-            let effective = |t: f64| mapping.edited_start + (t - clip.start) / clip.timescale;
-            let start = effective_to_output(&holds, effective(from));
-            let end = effective_to_output_end(&holds, effective(to));
-            if end > start {
-                let [left, right] = head.trim_offsets.unwrap_or([head.left, head.right]);
-                let shift = |t: f64| {
-                    if t < start {
-                        head.left
-                    } else if t > end {
-                        head.right
-                    } else {
-                        left + (right - left) * ((t - start) / (end - start))
-                    }
-                };
-                head.applied = Some([shift(first.start), shift(first.end)]);
-                applied.insert(i, head);
-            }
+            let shifts = |piece: &MappedCaption| {
+                head.trim_shifts(clip, mapping.edited_start, &holds, [piece.start, piece.end])
+            };
+            let adjusted = |a, b| {
+                (
+                    effective_to_output(&holds, a),
+                    effective_to_output_end(&holds, b),
+                )
+            };
+            // A partial replacement can be capped earlier than the words that defined the stretch.
+            let edges = if !times.is_empty()
+                && let Some(source) = sources.get(id)
+                && let Some(mut reference) = map_caption(source, mapping, adjusted, times, false)
+            {
+                reference.apply_display_offsets(shifts(&reference), duration, head.right == 0.);
+                [reference.start - first.start, reference.end - first.end]
+            } else {
+                shifts(first)
+            };
+            head.applied = Some(edges);
+            applied.insert(i, head);
             continue;
         }
-        let times = saved.cleared_word_times;
         let linked = matches!(head.split_padding, Some([0., after]) if after > 0.);
         if !linked && head.stretch.is_none() && (times.is_empty() || applied.contains_key(&i)) {
             continue;
@@ -1131,23 +1173,28 @@ fn project_caption_edges(
                 effective_to_output_end(&restored_holds, end),
             )
         };
-        let Some(mut caption) = map_caption(source, &whole, hold_adjusted, times, false) else {
+        let reference_times = if source.words.is_empty() || head.is_unadjusted() {
+            times
+        } else {
+            &[]
+        };
+        let Some(mut caption) = map_caption(source, &whole, hold_adjusted, reference_times, false)
+        else {
             continue;
         };
-        if source.words.is_empty()
-            && head.is_unadjusted()
+        if head.is_unadjusted()
             && let (Some(start), Some(end)) = (caption.words.first(), caption.words.last())
         {
             head.applied = Some([
                 if f64::from(source.start) < whole.source_start {
                     f64::from(start.start) - first.start
                 } else {
-                    0.
+                    caption.start - first.start
                 },
                 if f64::from(source.end) > whole.source_end {
                     f64::from(end.end) - first.end
                 } else {
-                    0.
+                    caption.end - first.end
                 },
             ]);
             applied.insert(i, head);
