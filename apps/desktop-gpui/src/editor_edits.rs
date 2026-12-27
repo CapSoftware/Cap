@@ -1411,8 +1411,7 @@ pub fn reorder_track_lane(
 }
 
 fn remove_caption_clip(timeline: &mut TimelineConfiguration, index: usize, merged: bool) {
-    let first = if merged { index - 1 } else { index };
-    timeline.detach_caption_stretches(first..=index, None);
+    timeline.detach_caption_clip(index, merged);
     let mut edges = std::collections::HashMap::new();
     if merged
         && timeline

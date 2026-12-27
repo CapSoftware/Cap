@@ -2612,6 +2612,8 @@ pub enum TimelineFrameMapping<'a> {
 pub struct CaptionStretch {
     pub source: [f64; 2],
     pub offsets: [f64; 2],
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trailing_cut: Option<[f64; 2]>,
 }
 
 #[derive(Type, Serialize, Deserialize, Clone, Copy, Debug)]
@@ -2638,6 +2640,14 @@ pub struct CaptionDisplayOffsets {
 }
 
 impl CaptionDisplayOffsets {
+    pub(crate) fn is_unadjusted(self) -> bool {
+        self.left == 0.
+            && self.right == 0.
+            && self.stretch.is_none()
+            && self.split_padding.is_none()
+            && self.trim_source.is_none()
+    }
+
     pub fn visible(self) -> Self {
         let [left, right] = self.applied.unwrap_or([self.left, self.right]);
         Self {

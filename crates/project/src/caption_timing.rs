@@ -539,9 +539,19 @@ impl TimelineConfiguration {
             };
             let left = track.start - base.start;
             let right = track.end - base.end;
+            if base.words.is_empty()
+                && track
+                    .display_offsets
+                    .is_none_or(crate::CaptionDisplayOffsets::is_unadjusted)
+            {
+                track.display_offsets = display_offsets(base.clip_index, 0., 0., true);
+                track
+                    .cleared_word_times
+                    .extend(previous_words.iter().map(|word| [word.start, word.end]));
+                continue;
+            }
             if track.display_offsets.is_none() {
-                track.display_offsets =
-                    display_offsets(base.clip_index, left, right, base.words.is_empty());
+                track.display_offsets = display_offsets(base.clip_index, left, right, false);
             }
             let Some(saved) = &mut track.display_offsets else {
                 continue;
@@ -601,7 +611,35 @@ impl TimelineConfiguration {
             && self.effective_transition(right).is_none()
     }
 
-    pub fn detach_caption_stretches(
+    pub fn detach_caption_clip(&mut self, index: usize, merged: bool) {
+        let first = if merged { index - 1 } else { index };
+        self.detach_caption_stretches(first..=index, None);
+        if merged || index == 0 || index >= self.segments.len() || !self.caption_join(index) {
+            return;
+        }
+        let removed = &self.segments[index];
+        let gap_start = self.segments[index - 1].end;
+        if gap_start >= removed.start {
+            return;
+        }
+        let mut first = index - 1;
+        while first > 0 && self.caption_join(first) {
+            first -= 1;
+        }
+        // Once the last fragment is gone, the surviving clips no longer reveal the preceding cut.
+        for track in &mut self.caption_segments {
+            if let Some(offset) = &mut track.display_offsets
+                && (first..index).contains(&offset.clip_index)
+                && let Some(stretch) = &mut offset.stretch
+                && removed.start < stretch.source[1]
+                && removed.end >= stretch.source[1]
+            {
+                stretch.trailing_cut = Some([gap_start, removed.start]);
+            }
+        }
+    }
+
+    fn detach_caption_stretches(
         &mut self,
         clips: std::ops::RangeInclusive<usize>,
         source: Option<&str>,
@@ -655,6 +693,7 @@ impl TimelineConfiguration {
             .then_some(crate::CaptionStretch {
                 source: [first.start, last.end],
                 offsets: [head.left, tail.right],
+                trailing_cut: None,
             });
             for (_, offset) in group {
                 offset.split_padding = None;
@@ -1017,7 +1056,13 @@ fn project_caption_edges(
                 - mapping.edited_start)
                 .max(0.)
         };
-        let removed_total = removed_before(last_clip);
+        let trailing_cut = head
+            .stretch
+            .and_then(|s| s.trailing_cut)
+            .map_or(0., |[start, end]| {
+                (end - start.max(timeline.segments[last_clip].end)).max(0.) / whole.timescale
+            });
+        let removed_total = removed_before(last_clip) + trailing_cut;
         let mut restored_holds = std::borrow::Cow::Borrowed(holds.as_slice());
         if removed_total > 0. && !holds.is_empty() {
             let mut clip = first_clip;
@@ -1026,8 +1071,12 @@ fn project_caption_edges(
                 while clip < last_clip && mappings[clip + 1].edited_start <= *start - held {
                     clip += 1;
                 }
+                let removed = if *start - held >= mappings[last_clip].edited_end() {
+                    removed_total
+                } else {
+                    removed_before(clip)
+                };
                 held += *end - *start;
-                let removed = removed_before(clip);
                 *start += removed;
                 *end += removed;
             }
@@ -1041,6 +1090,25 @@ fn project_caption_edges(
         let Some(mut caption) = map_caption(source, &whole, hold_adjusted, times) else {
             continue;
         };
+        if source.words.is_empty()
+            && head.is_unadjusted()
+            && let (Some(start), Some(end)) = (caption.words.first(), caption.words.last())
+        {
+            head.applied = Some([
+                if f64::from(source.start) < whole.source_start {
+                    f64::from(start.start) - first.start
+                } else {
+                    0.
+                },
+                if f64::from(source.end) > whole.source_end {
+                    f64::from(end.end) - first.end
+                } else {
+                    0.
+                },
+            ]);
+            applied.insert(i, head);
+            continue;
+        }
         let (start, end) = (caption.start, caption.end);
         if end <= start {
             continue;

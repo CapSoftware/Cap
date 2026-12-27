@@ -3390,6 +3390,11 @@ pub fn write_caption_edit_to_source(
     }
     source.text.clone_from(&track_segment.text);
     if !manual {
+        let cleared = &track_segment.cleared_word_times;
+        if text_edit && !cleared.is_empty() && source.text.trim().is_empty() {
+            source.words.clear();
+            return;
+        }
         if text_edit
             && source.text.trim().is_empty()
             && let Some((start, end)) = source.word_bounds()
@@ -3413,20 +3418,34 @@ pub fn write_caption_edit_to_source(
                 &source.words
             };
         let mut words = sync_caption_words_with_text(&source.text, existing, start, end);
-        let cleared = &track_segment.cleared_word_times;
-        if text_edit
-            && was_blank
-            && words.len() == cleared.len()
+        let restoring = text_edit
+            && !cleared.is_empty()
+            && !words.is_empty()
+            && words.len() <= cleared.len()
             && cleared
                 .iter()
-                .all(|&[from, to]| start <= f64::from(from) && from < to && f64::from(to) <= end)
-        {
+                .all(|&[from, to]| start <= f64::from(from) && from < to && f64::from(to) <= end);
+        if restoring && words.len() == cleared.len() {
             for (word, &[from, to]) in words.iter_mut().zip(cleared) {
                 (word.start, word.end) = (from, to);
             }
         }
         let previous_words = std::mem::replace(&mut source.words, words);
-        if captions.source_timed
+        if restoring && source.words.len() < cleared.len() {
+            return;
+        }
+        if !was_blank
+            && !cleared.is_empty()
+            && text_edit
+            && !source.words.is_empty()
+            && let Some(timeline) = &mut project.timeline
+        {
+            for track in &mut timeline.caption_segments {
+                if source_caption_id(&track.id) == source.id {
+                    track.cleared_word_times.clear();
+                }
+            }
+        } else if captions.source_timed
             && was_blank != source.words.is_empty()
             && let Some(timeline) = &mut project.timeline
         {
@@ -3463,7 +3482,7 @@ fn caption_replacement_range(
         let end = end.min(hi);
         (start < end).then_some((f64::from(start), f64::from(end)))
     };
-    if source.words.is_empty() {
+    if source.words.is_empty() || !track.cleared_word_times.is_empty() {
         return overlap(source.start, source.end);
     }
     let mut words = source.words.iter().filter_map(|word| {
