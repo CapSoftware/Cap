@@ -433,6 +433,7 @@ export const agentStatus = ({
 	});
 	const transcript = normalizeTranscriptStatus(transcriptionStatus);
 	const ai =
+		upload.status === "complete" &&
 		aiGenerationStatus == null &&
 		(transcript.status === "no_audio" || transcript.status === "skipped")
 			? processState("unavailable", transcript.reason)

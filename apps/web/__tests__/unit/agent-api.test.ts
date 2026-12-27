@@ -207,6 +207,10 @@ describe("agent API normalization", () => {
 				uploadPhase: "complete",
 				uploadError: null,
 			};
+			expect(agentStatus({ ...cap, uploadPhase: "uploading" })).toMatchObject({
+				overall: "processing",
+				ai: { status: "not_started" },
+			});
 			expect(agentStatus(cap)).toMatchObject({
 				overall: "partial",
 				ai: { status: "unavailable", reason, retryable: false },
