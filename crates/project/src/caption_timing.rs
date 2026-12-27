@@ -339,6 +339,23 @@ fn map_caption(
     })
 }
 
+impl CaptionSegment {
+    pub fn word_bounds(&self) -> Option<(f32, f32)> {
+        if self.words.is_empty() {
+            return None;
+        }
+        self.words
+            .iter()
+            .try_fold((f32::INFINITY, f32::NEG_INFINITY), |(start, end), word| {
+                let word_end = word.end.min(word.start + MAX_CAPTION_WORD_DURATION);
+                if word.start.is_nan() || word_end.is_nan() {
+                    return None;
+                }
+                Some((start.min(word.start), end.max(word_end)))
+            })
+    }
+}
+
 fn map_captions_to_edited_timeline(
     raw_segments: &[CaptionSegment],
     timeline: &TimelineConfiguration,
@@ -404,23 +421,9 @@ fn map_captions_to_edited_timeline(
 
     for caption in raw_segments {
         let first_mapped = result.len();
-        let word_bounds = if caption.words.is_empty() {
-            None
-        } else {
-            caption.words.iter().try_fold(
-                (f64::INFINITY, f64::NEG_INFINITY),
-                |(start, end), word| {
-                    let word_start = f64::from(word.start);
-                    let word_end = f64::from(word.end.min(word.start + MAX_CAPTION_WORD_DURATION));
-                    if word_start.is_nan() || word_end.is_nan() {
-                        None
-                    } else {
-                        Some((start.min(word_start), end.max(word_end)))
-                    }
-                },
-            )
-        };
-
+        let word_bounds = caption
+            .word_bounds()
+            .map(|(start, end)| (f64::from(start), f64::from(end)));
         let bounds = if caption.words.is_empty() {
             Some((f64::from(caption.start), f64::from(caption.end)))
         } else {
@@ -521,13 +524,24 @@ impl TimelineConfiguration {
                 continue;
             };
             let previous = saved.visible();
-            let start_delta = track.start - previous.left - base.start;
-            let end_delta = track.end - previous.right - base.end;
+            let start = track.start - previous.left;
+            let end = track.end - previous.right;
+            let start_delta = start - base.start;
+            let end_delta = end - base.end;
             if base.words.is_empty() {
+                // Only a split in silence needs independent edges when its words disappear.
+                if saved.split_padding.is_some()
+                    && start as f32 == base.start as f32
+                    && end as f32 == base.end as f32
+                {
+                    continue;
+                }
                 saved.split_padding = None;
-                if saved.trim_source.is_none() {
-                    // A word limit disappears with the text. Only a clip or project edge can later move back.
-                    let (lo, hi) = base.clip_window.unwrap_or((0., duration));
+                let (lo, hi) = base.clip_window.unwrap_or((0., duration));
+                // A move wholly outside the project falls back to the audio until the project grows.
+                if saved.trim_source.is_none()
+                    && (start + saved.left).max(lo) < (end + saved.right).min(hi)
+                {
                     if track.start > lo {
                         saved.left = previous.left;
                     }
@@ -675,7 +689,8 @@ impl MappedCaption {
         let (lo, hi) = self.clip_window.unwrap_or((0., duration));
         let mut start = (self.start + left).max(lo);
         let mut end = (self.end + right).min(hi);
-        if start >= end || self.end <= self.start {
+        // Blank spans use f64, but an edge coinciding at word precision must still trigger the same fallback.
+        if start as f32 >= end as f32 || self.end <= self.start {
             return;
         }
         let span = self.end - self.start;

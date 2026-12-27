@@ -3390,6 +3390,15 @@ pub fn write_caption_edit_to_source(
     }
     source.text.clone_from(&track_segment.text);
     if !manual {
+        if text_edit
+            && source.text.trim().is_empty()
+            && let Some((start, end)) = source.word_bounds()
+            && start < end
+        {
+            // Segment bounds can include silence that must not become speech on retyping.
+            source.start = start;
+            source.end = end;
+        }
         let replacement =
             if text_edit && !source.text.trim().is_empty() && track_segment.id == source.id {
                 caption_replacement_range(source, track_segment, timeline, recording_durations)
