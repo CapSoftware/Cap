@@ -628,7 +628,6 @@ async function getCurrentVideo(item: ContentTransferVideoPlan) {
 			id: Db.videos.id,
 			ownerId: Db.videos.ownerId,
 			orgId: Db.videos.orgId,
-			folderId: Db.videos.folderId,
 			bucketId: Db.videos.bucket,
 			bucketOwnerId: Db.s3Buckets.ownerId,
 			bucketOrganizationId: Db.s3Buckets.organizationId,
@@ -816,7 +815,6 @@ async function moveVideo(
 		const [lockedVideo] = await tx
 			.select({
 				ownerId: Db.videos.ownerId,
-				folderId: Db.videos.folderId,
 				bucketId: Db.videos.bucket,
 				storageIntegrationId: Db.videos.storageIntegrationId,
 				uploadPhase: Db.videoUploads.phase,
@@ -881,10 +879,6 @@ async function moveVideo(
 				),
 			)
 			.limit(1);
-		if (!destinationFolder) {
-			throw new FatalError(`Destination folder is missing for ${item.name}`);
-		}
-
 		const sourceMembership =
 			payload.source.type === "organization"
 				? (
@@ -926,11 +920,9 @@ async function moveVideo(
 					)[0];
 		const alreadyComplete =
 			lockedVideo.ownerId === payload.targetUserId && !sourceMembership;
-		if (media.mode === "cleanup" && alreadyComplete) {
-			if (lockedVideo.folderId !== destinationFolderId) {
-				throw new FatalError(`Placement changed for ${item.name}`);
-			}
-			return;
+		if (media.mode === "cleanup" && alreadyComplete) return;
+		if (!destinationFolder) {
+			throw new FatalError(`Destination folder is missing for ${item.name}`);
 		}
 		if (!sourceMembership && !alreadyComplete) {
 			throw new FatalError(`Source placement changed for ${item.name}`);

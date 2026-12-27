@@ -1073,6 +1073,74 @@ describe.skipIf(!databaseUrl)("Loom concierge migration database", () => {
 		expect(await shared()).toHaveLength(0);
 	});
 
+	it.for(["kept", "deleted"] as const)(
+		"preserves a recipient's move during cleanup when the original folder is %s",
+		async (originalFolder) => {
+			const {
+				organizationId,
+				videoId,
+				ownerId,
+				targetUserId,
+				item,
+				transfer,
+				list,
+				destination,
+				poster,
+			} = await makeLoomTransfer();
+			const { placeOwnedVideos } = await import("@/actions/folders/move-items");
+			const interrupted = new Error("Worker stopped before source cleanup");
+			const sync = vi
+				.spyOn(
+					await import("@/lib/sync-video-storage-names"),
+					"enqueueVideoStorageNameSync",
+				)
+				.mockRejectedValueOnce(interrupted);
+			onTestFinished(() => sync.mockRestore());
+			await expect(transfer()).rejects.toBe(interrupted);
+
+			signInAs(targetUserId);
+			const folderId = Folder.FolderId.make(id());
+			await db().insert(folders).values({
+				id: folderId,
+				createdById: targetUserId,
+				organizationId,
+				name: "Personal",
+			});
+			await placeOwnedVideos({
+				organizationId,
+				videoIds: [videoId],
+				folderId,
+				location: { type: "personal" },
+			});
+			if (originalFolder === "deleted") {
+				await db()
+					.delete(folders)
+					.where(eq(folders.id, item.destinationFolderId));
+			}
+
+			await expect(transfer()).resolves.toMatchObject({
+				copiedObjects: 0,
+				cleanupWarnings: [],
+			});
+			const [video] = await db()
+				.select()
+				.from(videos)
+				.where(eq(videos.id, videoId));
+			expect(video).toMatchObject({
+				ownerId: targetUserId,
+				folderId,
+				metadata: {
+					loomDeferredProcessing: {
+						status: "pending",
+						rawFileKey: destination,
+					},
+				},
+			});
+			expect(await list(ownerId)).toEqual([]);
+			expect(await list(targetUserId)).toEqual([destination, poster]);
+		},
+	);
+
 	it.for(["started", "complete"] as const)(
 		"resumes source cleanup after recipient conversion is %s",
 		async (status) => {
