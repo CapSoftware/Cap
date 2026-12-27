@@ -29,13 +29,11 @@ fn sample_texture(uv: vec2<f32>, crop_bounds_uv: vec4<f32>) -> vec4<f32> {
     var accum = vec3<f32>(0.0);
     var alpha_sum = 0.0;
     var weight_sum = 0.0;
-    for (var i = 0; i < MAX_MOTION_TAPS; i = i + 1) {
-        if i >= taps {
-            continue;
-        }
+    let edges = motion_edges(target_uv, ray, phase, taps);
+    for (var i = 0; i < taps; i = i + 1) {
         let percent = (f32(i) + phase) / f32(taps);
         let uv = target_uv + ray * percent;
-        let tap = apply_rounded_corners(sample_layer(uv, crop_bounds_uv, shrink), uv);
+        let tap = apply_rounded_corners(sample_layer(uv, crop_bounds_uv, shrink), uv, edges[i]);
         var weight = 1.0;
         if !path_kernel {
             if zoom {

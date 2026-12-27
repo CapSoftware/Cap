@@ -79,6 +79,7 @@ fn interleaved_noise(p: vec2<f32>) -> f32 {
 }
 
 const MAX_MOTION_TAPS: i32 = 20;
+override PRECOMPUTE_MOTION_EDGES: bool = true;
 
 // Taps for the path kernel: a pan streak and a zoom ray.
 // layer filters: begin path_kernel
@@ -198,8 +199,17 @@ fn rounded_rect_coverage_with_distance(
     rounding_type: f32,
     distance: f32,
 ) -> f32 {
-    let anti_alias_width = max(fwidth(distance), 1.0);
+    return rounded_rect_coverage_at_width(p, b, r, rounding_type, distance, max(fwidth(distance), 1.0));
+}
 
+fn rounded_rect_coverage_at_width(
+    p: vec2<f32>,
+    b: vec2<f32>,
+    r: f32,
+    rounding_type: f32,
+    distance: f32,
+    anti_alias_width: f32,
+) -> f32 {
     if distance <= -anti_alias_width {
         return 1.0;
     }
@@ -490,10 +500,11 @@ fn composite_layer(
     var accum = vec3<f32>(0.0);
     var alpha_sum = 0.0;
     var weight_sum = 0.0;
-    for (var i = 0; i < MAX_MOTION_TAPS; i = i + 1) {
-        if i >= taps {
-            continue;
-        }
+    var edges: array<MotionEdge, MAX_MOTION_TAPS>;
+    if !interior {
+        edges = motion_edges(target_uv, ray, phase, taps);
+    }
+    for (var i = 0; i < taps; i = i + 1) {
         let percent = (f32(i) + phase) / f32(taps);
         var weight = 1.0;
         if !path_kernel {
@@ -511,7 +522,7 @@ fn composite_layer(
             let uv = target_uv + ray * percent;
             var tap = sample_layer(uv, crop_bounds_uv, shrink);
             if !interior {
-                tap = apply_rounded_corners(tap, uv);
+                tap = apply_rounded_corners(tap, uv, edges[i]);
             }
             accum += tap.rgb * tap.a * weight;
             alpha_sum += tap.a * weight;
@@ -983,16 +994,50 @@ fn segment_strictly_inside_card(
         && hi.x <= 1.0 - inset_uv.x && hi.y <= 1.0 - inset_uv.y;
 }
 
-fn apply_rounded_corners(current_color: vec4<f32>, target_uv: vec2<f32>) -> vec4<f32> {
-    let centered_uv = (target_uv - vec2<f32>(0.5)) * uniforms.target_size;
-    let half_size = uniforms.target_size * 0.5;
-    let coverage = rounded_rect_coverage(
-        centered_uv,
-        half_size,
-        corner_radius_for(centered_uv),
-        uniforms.rounding_type
-    );
+struct MotionEdge {
+    distance: f32,
+    width: f32,
+};
 
+fn motion_edge(uv: vec2<f32>) -> MotionEdge {
+    let p = (uv - vec2<f32>(0.5)) * uniforms.target_size;
+    let d = sdf_rounded_rect(p, uniforms.target_size * 0.5, corner_radius_for(p), uniforms.rounding_type);
+    return MotionEdge(d, max(fwidth(d), 1.0));
+}
+
+fn motion_edges(
+    target_uv: vec2<f32>,
+    ray: vec2<f32>,
+    phase: f32,
+    taps: i32,
+) -> array<MotionEdge, MAX_MOTION_TAPS> {
+    var edges: array<MotionEdge, MAX_MOTION_TAPS>;
+    if PRECOMPUTE_MOTION_EDGES {
+        for (var i = 0; i < MAX_MOTION_TAPS; i = i + 1) {
+            if i >= taps {
+                continue;
+            }
+            let percent = (f32(i) + phase) / f32(taps);
+            edges[i] = motion_edge(target_uv + ray * percent);
+        }
+    }
+    return edges;
+}
+
+fn apply_rounded_corners(current_color: vec4<f32>, target_uv: vec2<f32>, cached: MotionEdge) -> vec4<f32> {
+    var edge = cached;
+    if !PRECOMPUTE_MOTION_EDGES {
+        edge = motion_edge(target_uv);
+    }
+    let centered_uv = (target_uv - vec2<f32>(0.5)) * uniforms.target_size;
+    let coverage = rounded_rect_coverage_at_width(
+        centered_uv,
+        uniforms.target_size * 0.5,
+        corner_radius_for(centered_uv),
+        uniforms.rounding_type,
+        edge.distance,
+        edge.width
+    );
     return vec4(current_color.rgb, current_color.a * coverage);
 }
 

@@ -1330,7 +1330,7 @@ fn create_composite_pipeline(
                 write_mask: wgpu::ColorWrites::ALL,
             })],
             compilation_options: wgpu::PipelineCompilationOptions {
-                constants: &[],
+                constants: &[("PRECOMPUTE_MOTION_EDGES", f64::from(cfg!(windows)))],
                 zero_initialize_workgroup_memory: false,
             },
         }),
