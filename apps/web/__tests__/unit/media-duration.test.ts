@@ -528,6 +528,7 @@ describe("tools given a WebM without a duration", () => {
 		await advance();
 		expect(preview.seeking).toBe(false);
 		expect(seeksByVideo.get(preview)).toEqual([PAST_THE_END]);
+		expect(URL.revokeObjectURL).toHaveBeenCalledTimes(1);
 	});
 
 	it("has the trim tool wait for Safari to read the duration", async () => {
@@ -559,28 +560,35 @@ describe("tools given a WebM without a duration", () => {
 		expect(fileInput()).not.toBeNull();
 	});
 
-	it("lets the trim tool start over while it reads another file's duration", async () => {
-		const click = (label: string) =>
-			act(async () =>
-				Array.from(container.querySelectorAll("button"))
-					.find(({ textContent }) => textContent?.includes(label))
-					?.click(),
+	it("keeps the trim tool's file until the trim can be downloaded or redone", async () => {
+		const button = (label: string) =>
+			Array.from(container.querySelectorAll("button")).find(({ textContent }) =>
+				textContent?.includes(label),
 			);
+		const downloads: string[] = [];
+		vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (
+			this: HTMLAnchorElement,
+		) {
+			downloads.push(this.download);
+		});
 		const preview = await openInTrimTool();
 		await fire(preview, "loadedmetadata");
 		await advance();
-		await click("Trim Video");
-		await click("Choose Different Video");
-		await selectFile("another.webm");
-		await advance();
-		withoutDuration(preview, { seekMs: 20_000 });
+		expect(button("Choose Different Video")?.disabled).toBe(false);
+
+		await act(async () => button("Trim Video")?.click());
+		expect(button("Choose Different Video")?.disabled).toBe(true);
+
+		await fire(preview, "ended");
+		await act(async () => button("Download Trimmed Video")?.click());
+		expect(downloads).toEqual(["recording_trimmed.webm"]);
+
+		await act(async () => button("Trim Again")?.click());
+		withoutDuration(preview);
 		await fire(preview, "loadedmetadata");
-		await advance((REAL_DURATION + 10) * 1000);
-		await click("Trim Again");
-		await fire(preview, "emptied");
-		expect(container.textContent).not.toContain("Could not read");
-		expect(preview.getAttribute("src")).toBe("blob:tool-4");
-		expect(URL.revokeObjectURL).not.toHaveBeenCalledWith("blob:tool-4");
+		await advance();
+		expect(container.textContent).toContain("Selected segment: 0:00 to 0:03");
+		expect(button("Choose Different Video")?.disabled).toBe(false);
 	});
 
 	it("shows the speed tool its real duration", async () => {

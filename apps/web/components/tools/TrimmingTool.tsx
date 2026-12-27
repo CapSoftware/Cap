@@ -992,6 +992,7 @@ export const TrimmingTool = () => {
 										file: null,
 									}));
 								}}
+								disabled={processingState.isProcessing}
 								className="w-full"
 							>
 								Choose Different Video
