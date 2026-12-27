@@ -104,7 +104,7 @@ function AddVideosDialogBase<T>({
 	});
 
 	const { data: videosData, isLoading } = useQuery<VideoData[]>({
-		queryKey: ["user-videos"],
+		queryKey: ["user-videos", entityId],
 		queryFn: async () => {
 			const result = await getVideos();
 			if (!result.success || !result.data) {
