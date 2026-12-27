@@ -146,11 +146,13 @@ describe("CapCardContent title edit", () => {
 	const title = () => titleButton()?.textContent;
 	const editor = () => container.querySelector("textarea");
 
-	const mount = () =>
+	const mount = (name = "Demo") =>
 		act(() => {
 			root.render(
 				createElement(CapCardContent, {
-					cap: cap as unknown as Parameters<typeof CapCardContent>[0]["cap"],
+					cap: { ...cap, name } as unknown as Parameters<
+						typeof CapCardContent
+					>[0]["cap"],
 					userId: "owner-1",
 					isOwner: true,
 					hideSharedStatus: true,
@@ -267,5 +269,25 @@ describe("CapCardContent title edit", () => {
 
 		expect(mocks.editTitle.mock.calls).toEqual([["video-1", "Launch demo"]]);
 		expect(title()).toBe("Launch demo");
+	});
+
+	it("shows a title changed elsewhere once the page refreshes", async () => {
+		mount();
+		mount("Generated title");
+
+		expect(title()).toBe("Generated title");
+
+		await editTo("");
+
+		expect(mocks.editTitle).not.toHaveBeenCalled();
+		expect(title()).toBe("Generated title");
+	});
+
+	it("keeps the draft when the title changes elsewhere during an edit", async () => {
+		mount();
+		await type("My draft");
+		mount("Generated title");
+
+		expect(editor()?.value).toBe("My draft");
 	});
 });
