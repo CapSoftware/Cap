@@ -652,7 +652,6 @@ async function convertDashWebmManifestToMp4({
 		const videoSource = new mediabunny.VideoSampleSource({
 			codec: "avc",
 			bitrate: mediabunny.QUALITY_HIGH,
-			hardwareAcceleration: "no-preference",
 			alpha: "discard",
 		});
 		output.addVideoTrack(videoSource);
@@ -879,7 +878,6 @@ export async function saveLoomStreamAsMp4({
 			video: {
 				codec: "avc",
 				bitrate: QUALITY_HIGH,
-				hardwareAcceleration: "no-preference",
 			},
 			audio: {
 				codec: "aac",

@@ -102,7 +102,7 @@ export const onlineClassroomToolsContent: SeoPageContent = {
 		{
 			question: "Can students record their own videos or presentations?",
 			answer:
-				"Yes, students can use Cap to record project presentations, assignments, and peer teaching materials. This is particularly valuable for speech, language, performance, and demonstration-based assessments where text submission doesn't capture the student's full capabilities.",
+				"Yes, students can use Cap to record project presentations, assignments, and peer teaching materials. This is particularly valuable for speech, language, performance, and demonstration-based assessments where text submission doesn't capture the student's full capabilities. For a slide deck, our <a href='/blog/how-to-record-a-presentation-on-powerpoint'>guide to recording a presentation on PowerPoint</a> walks through each step.",
 		},
 		{
 			question: "How many recordings can I store?",

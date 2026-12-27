@@ -3,6 +3,7 @@ import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { holdsHiddenMedia } from "../../lib/hidden-media";
 import { encodeHlsLadder } from "../../lib/hls-ladder-encode";
 import {
 	extractAudio,
@@ -11,6 +12,7 @@ import {
 } from "../../lib/media-audio";
 import { probeVideoFile } from "../../lib/media-probe";
 import { processVideo } from "../../lib/media-video";
+import { trimFilm } from "./trimmed-source";
 
 type Track = { codec: "aac" | "apac"; isDefault: boolean };
 
@@ -155,6 +157,22 @@ describe("iPhone videos with a spatial audio track", () => {
 			expect(audioTracks(audio?.path ?? "")).toEqual(["aac,2"]);
 		} finally {
 			await ladder.cleanup();
+		}
+	});
+
+	test("keeps the stereo track of a trimmed video", async () => {
+		const path = join(directory, "trimmed.mov");
+		const whole = writeMov("untrimmed", [apac(true), aac(false)]);
+		trimFilm(whole, path, [[0.5, 1]]);
+		expect(await holdsHiddenMedia(whole)).toBe(false);
+		expect(await holdsHiddenMedia(path)).toBe(true);
+
+		const output = await processVideo(path, await probeVideoFile(path));
+		try {
+			expect(audioTracks(output.path)).toEqual(["aac,2"]);
+			expect((await probeVideoFile(output.path)).duration).toBeCloseTo(0.5, 1);
+		} finally {
+			await output.cleanup();
 		}
 	});
 
