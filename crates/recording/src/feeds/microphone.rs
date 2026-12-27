@@ -1926,6 +1926,15 @@ pub(crate) fn alsa_capture_present(
 }
 
 #[cfg(target_os = "linux")]
+fn named_alsa_capture_present(root: &std::path::Path, cards: &[(i32, String)], name: &str) -> bool {
+    use crate::sources::screen_capture::AlsaHardwareCard;
+
+    cards.iter().any(|(index, label)| {
+        label == name && alsa_capture_present(root, AlsaHardwareCard::Index(*index))
+    })
+}
+
+#[cfg(target_os = "linux")]
 fn single_owned_alsa_capture(card: &std::path::Path, owner: i32) -> Option<()> {
     let mut found = None;
     for pcm in std::fs::read_dir(card).ok()? {
@@ -2240,9 +2249,18 @@ impl MicrophoneFeed {
 
     pub fn available_for_start(name: &str) -> bool {
         #[cfg(target_os = "linux")]
-        if name == "default" {
-            return crate::sources::screen_capture::default_microphone_available_for_start();
+        {
+            if name == "default" {
+                return crate::sources::screen_capture::default_microphone_available_for_start();
+            }
+            if ALSA_SOFTWARE_INPUTS.contains(&name) {
+                return alsa_device(name)
+                    .supported_input_configs()
+                    .is_ok_and(|mut configs| configs.next().is_some());
+            }
+            named_alsa_capture_present(std::path::Path::new("/proc/asound"), &alsa_cards(), name)
         }
+        #[cfg(not(target_os = "linux"))]
         Self::is_connected(name)
     }
 
@@ -8091,6 +8109,22 @@ mod direct_alsa_reopen_tests {
         assert!(alsa_capture_present(root, Id("USB".into())));
         assert!(!alsa_capture_present(root, Index(0)));
         assert!(!alsa_capture_present(root, Id("Missing".into())));
+    }
+
+    #[test]
+    fn a_named_microphone_requires_capture_on_a_matching_card() {
+        let proc = tempfile::tempdir().unwrap();
+        let root = proc.path();
+        std::fs::create_dir_all(root.join("card0/pcm3p")).unwrap();
+        std::fs::create_dir_all(root.join("card1/pcm0c")).unwrap();
+        let mut cards = vec![(0, "HDMI".into()), (1, "USB".into())];
+        assert!(!named_alsa_capture_present(root, &cards, "HDMI"));
+        assert!(!named_alsa_capture_present(root, &cards, "Missing"));
+        assert!(named_alsa_capture_present(root, &cards, "USB"));
+        cards[0].1 = "USB".into();
+        assert!(named_alsa_capture_present(root, &cards, "USB"));
+        std::fs::remove_dir(root.join("card1/pcm0c")).unwrap();
+        assert!(!named_alsa_capture_present(root, &cards, "USB"));
     }
 
     #[test]

@@ -2865,9 +2865,16 @@ mod alsa_input_backend {
         Pulse,
         /// A sound card opened directly, which a running sound server cannot share.
         Hardware,
-        ExclusiveHardware(AlsaHardwareCard),
+        Card(AlsaHardwareCard),
         /// Any other plugin: PipeWire's own ALSA plugin, JACK, a file, a null device.
         Other,
+    }
+
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    pub(super) enum Lookup {
+        Backend,
+        CaptureCard,
+        ExclusiveCard,
     }
 
     fn nested_pcm(
@@ -2876,7 +2883,7 @@ mod alsa_input_backend {
         key: &CStr,
         side: &CStr,
         depth: usize,
-        allow_shared: bool,
+        lookup: Lookup,
     ) -> anyhow::Result<CaptureBackend> {
         let node = child(node, key).context("ALSA input slave is missing")?;
         let named = string(node)
@@ -2884,7 +2891,7 @@ mod alsa_input_backend {
             .transpose()?;
         let slave = named.as_ref().map_or(node, |config| config.raw);
         let pcm = child(slave, c"pcm").context("ALSA input slave PCM is missing")?;
-        node_capture_backend(root, pcm, side, depth + 1, allow_shared)
+        node_capture_backend(root, pcm, side, depth + 1, lookup)
     }
 
     /// `side` is the `asym` branch to follow: `capture` or `playback`.
@@ -2893,7 +2900,7 @@ mod alsa_input_backend {
         node: *mut c_void,
         side: &CStr,
         depth: usize,
-        allow_shared: bool,
+        lookup: Lookup,
     ) -> anyhow::Result<CaptureBackend> {
         ensure!(
             depth < 32,
@@ -2901,25 +2908,29 @@ mod alsa_input_backend {
         );
         if let Some(name) = string(node) {
             let resolved = definition(root, c"pcm", &name)?;
-            return node_capture_backend(root, resolved.raw, side, depth + 1, allow_shared);
+            return node_capture_backend(root, resolved.raw, side, depth + 1, lookup);
         }
         let kind = child(node, c"type")
             .and_then(string)
             .context("ALSA input plugin type is missing")?;
         match kind.as_bytes() {
             b"pulse" => Ok(CaptureBackend::Pulse),
-            b"hw" if allow_shared => Ok(CaptureBackend::Hardware),
-            b"hw" => Ok(resolved_hardware_card(node)
-                .map_or(CaptureBackend::Other, CaptureBackend::ExclusiveHardware)),
-            b"asym" => nested_pcm(root, node, side, side, depth, allow_shared),
+            b"hw" if lookup == Lookup::Backend => Ok(CaptureBackend::Hardware),
+            b"hw" => Ok(
+                resolved_hardware_card(node).map_or(CaptureBackend::Other, CaptureBackend::Card)
+            ),
+            b"asym" => nested_pcm(root, node, side, side, depth, lookup),
             b"file" if child(node, c"infile").is_some() => Ok(CaptureBackend::Other),
             b"plug" | b"rate" | b"route" | b"linear" | b"lfloat" | b"copy" | b"softvol"
-            | b"mmap_emul" => nested_pcm(root, node, c"slave", side, depth, allow_shared),
-            b"dsnoop" | b"dmix" | b"file" if allow_shared => {
-                nested_pcm(root, node, c"slave", side, depth, allow_shared)
+            | b"mmap_emul" => nested_pcm(root, node, c"slave", side, depth, lookup),
+            b"dsnoop" if lookup != Lookup::ExclusiveCard => {
+                nested_pcm(root, node, c"slave", side, depth, lookup)
             }
-            _ if allow_shared && child(node, c"slave").is_some() => {
-                nested_pcm(root, node, c"slave", side, depth, allow_shared)
+            b"dmix" | b"file" if lookup == Lookup::Backend => {
+                nested_pcm(root, node, c"slave", side, depth, lookup)
+            }
+            _ if lookup == Lookup::Backend && child(node, c"slave").is_some() => {
+                nested_pcm(root, node, c"slave", side, depth, lookup)
             }
             b"multi" => {
                 bail!("ALSA input has multiple backends; cannot identify a single Pulse route")
@@ -2963,25 +2974,21 @@ mod alsa_input_backend {
     }
 
     pub(super) fn capture_backend(device_name: &str) -> anyhow::Result<CaptureBackend> {
-        backend(device_name, c"capture", true)
+        backend(device_name, c"capture", Lookup::Backend)
     }
 
     pub(super) fn playback_backend(device_name: &str) -> anyhow::Result<CaptureBackend> {
-        backend(device_name, c"playback", true)
+        backend(device_name, c"playback", Lookup::Backend)
     }
 
-    pub(super) fn exclusive_hardware_card(device_name: &str) -> Option<AlsaHardwareCard> {
-        match backend(device_name, c"capture", false).ok()? {
-            CaptureBackend::ExclusiveHardware(card) => Some(card),
+    pub(super) fn default_capture_card(lookup: Lookup) -> Option<AlsaHardwareCard> {
+        match backend("default", c"capture", lookup).ok()? {
+            CaptureBackend::Card(card) => Some(card),
             _ => None,
         }
     }
 
-    fn backend(
-        device_name: &str,
-        side: &CStr,
-        allow_shared: bool,
-    ) -> anyhow::Result<CaptureBackend> {
+    fn backend(device_name: &str, side: &CStr, lookup: Lookup) -> anyhow::Result<CaptureBackend> {
         let name = CString::new(device_name).context("Invalid ALSA input name")?;
         let mut raw = std::ptr::null_mut();
         let status = unsafe { snd_config_update_ref(&mut raw) };
@@ -2990,7 +2997,7 @@ mod alsa_input_backend {
         }
         let root = Config { raw, shared: true };
         let input = definition(root.raw, c"pcm", &name)?;
-        node_capture_backend(root.raw, input.raw, side, 0, allow_shared)
+        node_capture_backend(root.raw, input.raw, side, 0, lookup)
     }
 
     pub(super) fn uses_pulse(device_name: &str) -> anyhow::Result<bool> {
@@ -3006,13 +3013,10 @@ mod alsa_input_backend {
         }
 
         fn configured_capture_backend(text: &str) -> anyhow::Result<CaptureBackend> {
-            configured_capture_backend_with_sharing(text, true)
+            configured_lookup(text, Lookup::Backend)
         }
 
-        fn configured_capture_backend_with_sharing(
-            text: &str,
-            allow_shared: bool,
-        ) -> anyhow::Result<CaptureBackend> {
+        fn configured_lookup(text: &str, lookup: Lookup) -> anyhow::Result<CaptureBackend> {
             let text = CString::new(text)?;
             let mut raw = std::ptr::null_mut();
             let status =
@@ -3023,7 +3027,7 @@ mod alsa_input_backend {
             );
             let root = Config { raw, shared: false };
             let input = definition(root.raw, c"pcm", c"default")?;
-            node_capture_backend(root.raw, input.raw, c"capture", 0, allow_shared)
+            node_capture_backend(root.raw, input.raw, c"capture", 0, lookup)
         }
 
         fn configured_playback_backend(text: &str) -> anyhow::Result<CaptureBackend> {
@@ -3037,7 +3041,7 @@ mod alsa_input_backend {
             );
             let root = Config { raw, shared: false };
             let output = definition(root.raw, c"pcm", c"default")?;
-            node_capture_backend(root.raw, output.raw, c"playback", 0, true)
+            node_capture_backend(root.raw, output.raw, c"playback", 0, Lookup::Backend)
         }
 
         #[test]
@@ -3094,25 +3098,57 @@ mod alsa_input_backend {
             ] {
                 assert_eq!(
                     matches!(
-                        configured_capture_backend_with_sharing(config, false),
-                        Ok(CaptureBackend::ExclusiveHardware(_))
+                        configured_lookup(config, Lookup::ExclusiveCard),
+                        Ok(CaptureBackend::Card(_))
                     ),
                     expected,
                     "{config}",
                 );
             }
             assert_eq!(
-                configured_capture_backend_with_sharing(
+                configured_lookup(
                     r#"pcm.default { type hw card "MicA" }"#,
-                    false,
+                    Lookup::ExclusiveCard,
                 )
                 .unwrap(),
-                CaptureBackend::ExclusiveHardware(AlsaHardwareCard::Id("MicA".to_owned())),
+                CaptureBackend::Card(AlsaHardwareCard::Id("MicA".to_owned())),
             );
             assert_eq!(
-                configured_capture_backend_with_sharing("pcm.default { type hw card 10 }", false)
+                configured_lookup("pcm.default { type hw card 10 }", Lookup::ExclusiveCard)
                     .unwrap(),
-                CaptureBackend::ExclusiveHardware(AlsaHardwareCard::Index(10)),
+                CaptureBackend::Card(AlsaHardwareCard::Index(10)),
+            );
+        }
+
+        #[test]
+        fn shared_capture_is_available_for_start_but_never_exclusively_owned() {
+            let config = r#"
+                pcm.shared { type dsnoop ipc_key 1 slave.pcm { type hw card "MicA" } }
+                pcm.default {
+                    type asym
+                    playback.pcm { type hw card 0 }
+                    capture.pcm { type plug slave.pcm shared }
+                }
+            "#;
+            assert_eq!(
+                configured_lookup(config, Lookup::CaptureCard).unwrap(),
+                CaptureBackend::Card(AlsaHardwareCard::Id("MicA".to_owned()))
+            );
+            assert_eq!(
+                configured_lookup(config, Lookup::ExclusiveCard).unwrap(),
+                CaptureBackend::Other
+            );
+            assert_eq!(
+                configured_capture_backend(config).unwrap(),
+                CaptureBackend::Hardware
+            );
+            assert_eq!(
+                configured_lookup(
+                    "pcm.default { type dmix slave.pcm { type hw card 0 } }",
+                    Lookup::CaptureCard
+                )
+                .unwrap(),
+                CaptureBackend::Other
             );
         }
 
@@ -3458,7 +3494,7 @@ pub(crate) enum AlsaHardwareCard {
 }
 
 pub(crate) fn default_microphone_alsa_card() -> Option<AlsaHardwareCard> {
-    alsa_input_backend::exclusive_hardware_card("default")
+    alsa_input_backend::default_capture_card(alsa_input_backend::Lookup::ExclusiveCard)
 }
 
 /// The ALSA output Cap plays its own sounds through when ALSA "default"
@@ -4624,9 +4660,10 @@ pub(crate) fn default_microphone_present() -> bool {
 
 pub(crate) fn default_microphone_available_for_start() -> bool {
     default_input_available(pactl_default_source().as_deref(), || {
-        default_microphone_alsa_card().is_some_and(|card| {
-            microphone::alsa_capture_present(std::path::Path::new("/proc/asound"), card)
-        })
+        alsa_input_backend::default_capture_card(alsa_input_backend::Lookup::CaptureCard)
+            .is_some_and(|card| {
+                microphone::alsa_capture_present(std::path::Path::new("/proc/asound"), card)
+            })
     })
 }
 
