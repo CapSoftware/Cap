@@ -7757,6 +7757,12 @@ impl CaptionTrim {
     }
 }
 
+fn caption_meets_minimum(start: f64, end: f64) -> bool {
+    let min = edits::min_split_duration(TrackKind::Caption);
+    // Projected words round each endpoint to f32 before the editor measures the span.
+    end > start && (end - start >= min || (start + min) as f32 == end as f32)
+}
+
 fn prepare_caption_trim(
     project: &ProjectConfiguration,
     index: usize,
@@ -7845,7 +7851,7 @@ fn prepare_caption_trim(
         edits::TrimSide::Start => piece.start > track.start && piece.end == track.end,
         edits::TrimSide::End => piece.end < track.end && piece.start == track.start,
     };
-    if !trimmed || piece.end - piece.start < edits::min_split_duration(TrackKind::Caption) {
+    if !trimmed || !caption_meets_minimum(piece.start, piece.end) {
         return None;
     }
     Some(CaptionTrim {
@@ -7899,14 +7905,13 @@ fn split_caption_segment(
     let parts = [head, tail];
     let projected =
         cap_project::derive_caption_track_segments(&parts, timeline, recording_durations);
-    let min = edits::min_split_duration(TrackKind::Caption);
     if !parts.iter().all(|part| {
         projected.iter().any(|piece| {
             cap_project::source_caption_id(&piece.id) == part.id
                 && original
                     .projected_clip
                     .is_none_or(|clip| piece.projected_clip == Some(clip))
-                && piece.end - piece.start >= min
+                && caption_meets_minimum(piece.start, piece.end)
         })
     }) {
         timeline
@@ -19477,6 +19482,81 @@ mod tests {
                 assert_eq!((track.start, track.end), (2., 5.));
             }
         }
+    }
+
+    #[test]
+    fn caption_split_and_trim_accept_the_minimum_at_word_precision() {
+        let mut project = project_with_spoken_caption();
+        let source = &mut project.captions.as_mut().unwrap().segments[0];
+        source.start = 1.6;
+        source.words[0].start = source.start;
+        source.words[0].end = 2.5;
+        cap_project::synchronize_captions(&mut project, &[10.]);
+        let start = f64::from(1.6_f32);
+        for (duration, accepted) in [(0.499, false), (0.5, true), (0.501, true)] {
+            let trim =
+                prepare_caption_trim(&project, 0, start + duration, &[10.], edits::TrimSide::End);
+            assert_eq!(trim.is_some(), accepted);
+        }
+        assert!(!split_caption_segment(&mut project, 0, 0.499, &[10.]));
+        assert!(split_caption_segment(&mut project, 0, 0.5, &[10.]));
+        let loaded = reload_caption_project(&project);
+        let tracks = &loaded.timeline.as_ref().unwrap().caption_segments;
+        assert_eq!(tracks.len(), 2);
+        assert_eq!(tracks[0].words[0].end, 2.1);
+        assert_eq!(tracks[1].words[0].start, 2.1);
+    }
+
+    fn compressed_caption_with_one_replacement_word() -> ProjectConfiguration {
+        let mut project = project_with_spoken_caption();
+        let track = &mut project.timeline.as_mut().unwrap().caption_segments[0];
+        (track.start, track.end) = (5., 7.);
+        assert!(project.save_caption_display_timing(0, &[10.]));
+        replace_caption_text(&mut project, "");
+        replace_caption_text(&mut project, "hi");
+        reload_caption_project(&project)
+    }
+
+    #[test]
+    fn a_one_word_caption_replacement_preserves_the_compressed_span() {
+        let mut project = compressed_caption_with_one_replacement_word();
+        let track = &project.timeline.as_ref().unwrap().caption_segments[0];
+        assert_eq!((track.start, track.end), (5., 7.));
+        assert_eq!((track.words[0].start, track.words[0].end), (5., 7.));
+        replace_caption_text(&mut project, "hi there");
+        let loaded = reload_caption_project(&project);
+        let track = &loaded.timeline.as_ref().unwrap().caption_segments[0];
+        assert_eq!((track.start, track.end), (5., 7.));
+        assert!(track.words[0].end < track.words[1].start);
+    }
+
+    #[test]
+    fn clearing_a_retimed_replacement_caption_keeps_the_new_end() {
+        let mut project = compressed_caption_with_one_replacement_word();
+        let track = &mut project.timeline.as_mut().unwrap().caption_segments[0];
+        (track.start, track.end) = (6., 7.5);
+        assert!(project.save_caption_display_timing(0, &[10.]));
+        for text in ["", "hi"] {
+            replace_caption_text(&mut project, text);
+            project = reload_caption_project(&project);
+            let track = &project.timeline.as_ref().unwrap().caption_segments[0];
+            assert_eq!((track.start, track.end), (6., 7.5));
+        }
+    }
+
+    #[test]
+    fn resizing_a_blank_caption_to_the_clip_edge_survives_reload() {
+        let mut project = project_with_spoken_caption();
+        project.timeline.as_mut().unwrap().segments[0].end = 2.5;
+        cap_project::synchronize_captions(&mut project, &[10.]);
+        replace_caption_text(&mut project, "");
+        let track = &mut project.timeline.as_mut().unwrap().caption_segments[0];
+        assert_eq!((track.start, track.end), (1., 2.));
+        track.end = 2.5;
+        assert!(project.save_caption_display_timing(0, &[10.]));
+        let loaded = reload_caption_project(&project);
+        let track = &loaded.timeline.as_ref().unwrap().caption_segments[0];
+        assert_eq!((track.start, track.end), (1., 2.5));
     }
 
     #[test]

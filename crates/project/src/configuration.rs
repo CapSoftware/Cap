@@ -2622,6 +2622,9 @@ pub struct CaptionDisplayOffsets {
     pub clip_index: usize,
     pub left: f64,
     pub right: f64,
+    // Resizing to a clip boundary can intentionally leave both offsets at zero.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub blank_span_edited: bool,
     // Stretched pieces share a scale because reversing rounded display times can misclassify a word at a split.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub split_padding: Option<[f64; 2]>,
@@ -2643,6 +2646,7 @@ impl CaptionDisplayOffsets {
     pub(crate) fn is_unadjusted(self) -> bool {
         self.left == 0.
             && self.right == 0.
+            && !self.blank_span_edited
             && self.stretch.is_none()
             && self.split_padding.is_none()
             && self.trim_source.is_none()

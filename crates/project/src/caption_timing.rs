@@ -512,6 +512,7 @@ impl TimelineConfiguration {
         &mut self,
         source: &CaptionSegment,
         previous_words: &[CaptionWord],
+        keep_word_times: bool,
         recording_durations: &[f64],
     ) {
         let pieces = map_captions_to_edited_timeline(
@@ -526,7 +527,9 @@ impl TimelineConfiguration {
             if source_caption_id(&track.id) != source.id {
                 continue;
             }
-            track.cleared_word_times.clear();
+            if !keep_word_times {
+                track.cleared_word_times.clear();
+            }
             let clip = track
                 .display_offsets
                 .map(|o| o.clip_index)
@@ -539,7 +542,8 @@ impl TimelineConfiguration {
             };
             let left = track.start - base.start;
             let right = track.end - base.end;
-            if base.words.is_empty()
+            let clearing = base.words.is_empty() && !keep_word_times;
+            if clearing
                 && track
                     .display_offsets
                     .is_none_or(crate::CaptionDisplayOffsets::is_unadjusted)
@@ -560,14 +564,14 @@ impl TimelineConfiguration {
             let start = track.start - previous.left;
             let end = track.end - previous.right;
             if start as f32 == base.start as f32 && end as f32 == base.end as f32 {
-                if base.words.is_empty() {
+                if clearing {
                     track
                         .cleared_word_times
                         .extend(previous_words.iter().map(|word| [word.start, word.end]));
                 }
                 continue;
             }
-            if base.words.is_empty() {
+            if clearing {
                 saved.split_padding = None;
                 saved.stretch = None;
                 let (lo, hi) = base.clip_window.unwrap_or((0., duration));
@@ -757,6 +761,17 @@ impl ProjectConfiguration {
         {
             timeline.detach_caption_stretches(base.clip_index..=base.clip_index, Some(&source.id));
         }
+        if !source.words.is_empty()
+            && !timeline.caption_segments[index]
+                .cleared_word_times
+                .is_empty()
+        {
+            for piece in &mut timeline.caption_segments {
+                if source_caption_id(&piece.id) == source.id {
+                    piece.cleared_word_times.clear();
+                }
+            }
+        }
         let track = &mut timeline.caption_segments[index];
         track.start = base.start;
         track.end = base.end;
@@ -767,6 +782,9 @@ impl ProjectConfiguration {
             base.end - end,
             track.words.is_empty(),
         );
+        if let Some(offset) = &mut track.display_offsets {
+            offset.blank_span_edited = track.words.is_empty();
+        }
         true
     }
 }
@@ -799,6 +817,7 @@ impl ProjectConfiguration {
         let base = project(source)?;
         let mut edges = crate::CaptionDisplayOffsets {
             clip_index: offset.clip_index,
+            blank_span_edited: offset.blank_span_edited,
             left: track.start - base.start,
             right: track.end - base.end,
             split_padding: None,
@@ -828,6 +847,7 @@ fn display_offsets(
 ) -> Option<crate::CaptionDisplayOffsets> {
     (blank || left != 0. || right != 0.).then_some(crate::CaptionDisplayOffsets {
         clip_index,
+        blank_span_edited: false,
         left,
         right,
         split_padding: None,
@@ -1492,7 +1512,7 @@ mod tests {
                     .timeline
                     .as_mut()
                     .unwrap()
-                    .rebase_caption_text_timing(source, &words, &[10.]);
+                    .rebase_caption_text_timing(source, &words, false, &[10.]);
                 synchronize_captions(&mut project, &[10.]);
             }
             for (index, moved) in [(0, (4., 5.5)), (1, (6., 7.5)), (0, (1., 2.))] {
