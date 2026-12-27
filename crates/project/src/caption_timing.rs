@@ -280,6 +280,14 @@ fn effective_to_output_end(holds: &[(f64, f64)], effective: f64) -> f64 {
     output
 }
 
+fn map_word_range(from: f32, to: f32, mapping: &SourceToEditedMapping) -> Option<(f64, f64)> {
+    map_time_range_within_mapping(
+        f64::from(from),
+        f64::from(to.min(from + MAX_CAPTION_WORD_DURATION)),
+        mapping,
+    )
+}
+
 struct MappedCaption {
     clip_index: usize,
     clip_window: Option<(f64, f64)>,
@@ -298,11 +306,7 @@ fn map_caption(
     keep_empty_piece: bool,
 ) -> Option<MappedCaption> {
     let map_word = |from: f32, to: f32, text: &str| {
-        let (start, end) = map_time_range_within_mapping(
-            f64::from(from),
-            f64::from(to.min(from + MAX_CAPTION_WORD_DURATION)),
-            mapping,
-        )?;
+        let (start, end) = map_word_range(from, to, mapping)?;
         let (start, end) = hold_adjusted(start, end);
         Some(CaptionWord {
             text: text.to_owned(),
@@ -554,7 +558,13 @@ impl TimelineConfiguration {
             recording_durations,
         );
         let holds = self.hold_windows();
-        let starts = clip_timeline_offsets(self);
+        let (media, clips) =
+            caption_mappings(self, recording_durations, std::slice::from_ref(source));
+        let mappings = if source.recording_clip.is_some() {
+            clips
+        } else {
+            media
+        };
         let duration = self.duration();
         for track in &mut self.caption_segments {
             if source_caption_id(&track.id) != source.id {
@@ -632,14 +642,14 @@ impl TimelineConfiguration {
             }
             if (saved.trim_source.is_some() || (clearing && pieces.len() == 1))
                 && let Some(clip) = self.segments.get(base.clip_index)
+                && let Some(mapping) = mappings.get(base.clip_index)
             {
                 let local = |time: f64| {
                     let effective = time - crate::held_time_before(&holds, time);
-                    clip.start + (effective - starts[base.clip_index]) * clip.timescale
+                    clip.start + (effective - mapping.edited_start) * clip.timescale
                 };
                 // A temporary project boundary may hide part of the saved move.
-                let [from, to] =
-                    saved.trim_shifts(clip, starts[base.clip_index], &holds, [start, end]);
+                let [from, to] = saved.trim_shifts(clip, mapping, &holds, source, previous_words);
                 saved.trim_source = Some([local(base.start), local(base.end)]);
                 let rebase = |old: f64, new: f64, shift: f64| {
                     if old as f32 == new as f32 {
@@ -1009,31 +1019,49 @@ impl crate::CaptionDisplayOffsets {
     fn trim_shifts(
         &self,
         clip: &crate::TimelineSegment,
-        clip_start: f64,
+        mapping: &SourceToEditedMapping,
         holds: &[(f64, f64)],
-        edges: [f64; 2],
+        source: &CaptionSegment,
+        words: &[CaptionWord],
     ) -> [f64; 2] {
         let outer = [self.left, self.right];
         let Some([from, to]) = self.trim_source else {
             return outer;
         };
-        let effective = |t: f64| clip_start + (t - clip.start) / clip.timescale;
+        let effective = |t: f64| mapping.edited_start + (t - clip.start) / clip.timescale;
         let start = effective_to_output(holds, effective(from));
         let end = effective_to_output_end(holds, effective(to));
         if end <= start {
             return outer;
         }
         let [left, right] = self.trim_offsets.unwrap_or(outer);
+        // After a long lead-in, distinct source edges can round to the same f32 word timestamp.
+        let mut ranges = words
+            .iter()
+            .filter_map(|word| map_word_range(word.start, word.end, mapping));
+        let (first, last) = if let Some((a, b)) = ranges.next() {
+            (a, ranges.next_back().map_or(b, |(_, end)| end))
+        } else if let Some(bounds) =
+            map_time_range_within_mapping(f64::from(source.start), f64::from(source.end), mapping)
+        {
+            bounds
+        } else {
+            return outer;
+        };
+        let edges = [
+            effective_to_output(holds, first),
+            effective_to_output_end(holds, last),
+        ];
         // Converting a saved clip-local edge back to timeline time can miss by a few f64 ulps.
         let tolerance = 4. * f64::EPSILON * start.abs().max(end.abs()).max(1.);
         edges.map(|time| {
-            if time == f64::from(start as f32) {
+            if (time - start).abs() <= tolerance {
                 left
-            } else if time == f64::from(end as f32) {
+            } else if (time - end).abs() <= tolerance {
                 right
-            } else if time < start - tolerance {
+            } else if time < start {
                 self.left
-            } else if time > end + tolerance {
+            } else if time > end {
                 self.right
             } else {
                 left + (right - left) * ((time - start) / (end - start)).clamp(0., 1.)
@@ -1073,9 +1101,6 @@ fn project_caption_edges(
             && let Some(mapping) = mappings.get(first.clip_index)
         {
             let clip = &timeline.segments[first.clip_index];
-            let shifts = |piece: &MappedCaption| {
-                head.trim_shifts(clip, mapping.edited_start, &holds, [piece.start, piece.end])
-            };
             let adjusted = |a, b| {
                 (
                     effective_to_output(&holds, a),
@@ -1086,10 +1111,11 @@ fn project_caption_edges(
             let edges = if !times.is_empty()
                 && let Some(mut reference) = map_caption(source, mapping, adjusted, times, false)
             {
-                reference.apply_display_offsets(shifts(&reference), duration, head.right == 0.);
+                let shifts = head.trim_shifts(clip, mapping, &holds, source, &[]);
+                reference.apply_display_offsets(shifts, duration, head.right == 0.);
                 [reference.start - first.start, reference.end - first.end]
             } else {
-                shifts(first)
+                head.trim_shifts(clip, mapping, &holds, source, &source.words)
             };
             head.applied = Some(edges);
             applied.insert(i, head);
@@ -1639,6 +1665,47 @@ mod tests {
                         track.end
                     );
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn restored_words_outside_a_trim_do_not_inherit_its_offsets() {
+        for (start, end, left, right) in [
+            (1., 2., -0.25, 0.5),
+            (1., 2.000004, -0.25, 0.),
+            (0.999996, 2., 0., 0.5),
+        ] {
+            let mut project = project(true, start, end);
+            let timeline = project.timeline.as_mut().unwrap();
+            timeline.segments.swap(0, 1);
+            timeline.segments[0].end = 106.;
+            let clip = &mut timeline.segments[1];
+            clip.start = 1.;
+            clip.end = 2.;
+            clip.timescale = 1.5;
+            synchronize_captions(&mut project, &[106.]);
+            let mut saved = display_offsets(1, 0., 0., true).unwrap();
+            saved.trim_source = Some([1., 2.]);
+            saved.trim_offsets = Some([-0.25, 0.5]);
+            project.timeline.as_mut().unwrap().caption_segments[0].display_offsets = Some(saved);
+            synchronize_captions(&mut project, &[106.]);
+            for clear in [false, true] {
+                let mut restored = project.clone();
+                if clear {
+                    clear_and_reload(&mut restored, &[106.]);
+                }
+                let clip = &mut restored.timeline.as_mut().unwrap().segments[1];
+                clip.start = 0.;
+                clip.end = 5.;
+                synchronize_captions(&mut restored, &[106.]);
+                let track = &restored.timeline.as_ref().unwrap().caption_segments[0];
+                let projected = |time: f32| f64::from((100. + f64::from(time) / 1.5) as f32);
+                assert_eq!(
+                    (track.start, track.end),
+                    (projected(start) + left, projected(end) + right),
+                    "source {start}..{end}, cleared {clear}"
+                );
             }
         }
     }
