@@ -179,7 +179,7 @@ export const SpeedController = () => {
 			videoElement.load();
 			URL.revokeObjectURL(url);
 		};
-		videoElement.preload = "metadata";
+		videoElement.preload = "auto";
 		videoElement.onloadedmetadata = async () => {
 			const dimensions = `${videoElement.videoWidth}x${videoElement.videoHeight}`;
 			setVideoInfo({ dimensions, duration: null });
@@ -331,6 +331,7 @@ export const SpeedController = () => {
 				wasHidden ||= document.hidden;
 			};
 			document.addEventListener("visibilitychange", rememberHidden);
+			video.preload = "auto";
 			video.src = videoUrl;
 			video.muted = false;
 			let settled = false;

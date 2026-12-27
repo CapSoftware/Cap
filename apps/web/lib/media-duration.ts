@@ -13,8 +13,9 @@ const unreadable = () => new Error("Could not read the video's duration");
  * Infinity until playback reaches the end. Seeking past the end makes the
  * browser find the real duration, then this seeks back to the start.
  *
- * Safari can report NaN for those files instead. That is rejected rather than
- * waited on, because with preload="metadata" the duration may never arrive.
+ * Safari reports NaN instead until it has read the whole file, so this waits
+ * for that without seeking. Load the media with preload="auto", because with
+ * "metadata" Safari can stop reading before it finds the duration.
  */
 export function resolveMediaDuration(
 	media: HTMLMediaElement,
@@ -25,13 +26,12 @@ export function resolveMediaDuration(
 ): Promise<number> {
 	if (signal?.aborted) return Promise.reject(signal.reason);
 	if (isUsable(media.duration)) return Promise.resolve(media.duration);
-	if (media.duration !== Number.POSITIVE_INFINITY) {
-		return Promise.reject(unreadable());
-	}
+	if (media.duration <= 0) return Promise.reject(unreadable());
 
 	return new Promise((resolve, reject) => {
 		let rewinding = false;
-		let waitingForRange = false;
+		let waitingForDuration = Number.isNaN(media.duration);
+		let waitingForRange = waitingForDuration;
 		const cleanup = () => {
 			clearTimeout(timeout);
 			media.removeEventListener("durationchange", onProgress);
@@ -53,6 +53,8 @@ export function resolveMediaDuration(
 		};
 		const onProgress = () => {
 			if (!isUsable(media.duration)) {
+				if (waitingForDuration && Number.isNaN(media.duration)) return;
+				waitingForDuration = false;
 				if (media.duration !== Number.POSITIVE_INFINITY || rewinding) {
 					onFailure();
 					return;
@@ -66,9 +68,10 @@ export function resolveMediaDuration(
 				if (!media.seeking) onFailure();
 			} else if (!rewinding) {
 				if (
-					!media.seeking &&
-					media.seekable.length === 0 &&
-					media.currentTime === 0
+					waitingForDuration ||
+					(!media.seeking &&
+						media.seekable.length === 0 &&
+						media.currentTime === 0)
 				) {
 					cleanup();
 					resolve(media.duration);
@@ -93,8 +96,10 @@ export function resolveMediaDuration(
 		media.addEventListener("error", onFailure);
 		media.addEventListener("emptied", onFailure);
 		signal?.addEventListener("abort", onAbort);
-		media.currentTime = Number.MAX_SAFE_INTEGER;
-		waitingForRange = !media.seeking && media.seekable.length === 0;
+		if (!waitingForDuration) {
+			media.currentTime = Number.MAX_SAFE_INTEGER;
+			waitingForRange = !media.seeking && media.seekable.length === 0;
+		}
 		onProgress();
 	});
 }
