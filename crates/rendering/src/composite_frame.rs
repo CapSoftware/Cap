@@ -787,7 +787,8 @@ pub struct CompositeVideoFrameUniforms {
     pub grain_params: [f32; 4],
     /// Output-pixel rect (x, y, width, height) of the enhanced screen texture.
     pub enhance_region: [f32; 4],
-    /// (upscale mix, unused, unused, unused); zero samples the frame as is.
+    /// (upscale mix, detail downscale flag, enhanced texture width, height);
+    /// zero samples the frame as is.
     pub enhance_params: [f32; 4],
 }
 
@@ -1313,7 +1314,7 @@ impl CompositeVideoFramePipeline {
         })
     }
 
-    fn build_with_shader(
+    pub(crate) fn build_with_shader(
         device: &wgpu::Device,
         plain: bool,
         full_in_background: bool,

@@ -63,6 +63,8 @@ mod overlay_layers;
 mod project_recordings;
 mod readiness;
 mod recorded_cursor_assets;
+#[cfg(test)]
+mod reported_texture_size_tests;
 mod scene;
 pub mod screen_enhance;
 #[cfg(test)]

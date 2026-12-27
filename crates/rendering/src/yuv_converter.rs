@@ -125,6 +125,11 @@ const YUV420P_ENTRY_POINT: &str = "main";
 #[cfg(not(target_os = "linux"))]
 const YUV420P_PIXELS_PER_WORKGROUP: u32 = 8;
 
+#[cfg(target_os = "macos")]
+const NV12_ENTRY_POINT: &str = "main_iosurface";
+#[cfg(not(target_os = "macos"))]
+const NV12_ENTRY_POINT: &str = "main";
+
 fn align_dimension(dim: u32) -> u32 {
     dim.div_ceil(TEXTURE_SIZE_PADDING) * TEXTURE_SIZE_PADDING
 }
@@ -340,13 +345,15 @@ pub struct YuvConverterPipelines {
 
 impl YuvConverterPipelines {
     pub fn new(device: &wgpu::Device) -> Self {
+        Self::with_nv12_shader(device, include_str!("shaders/nv12_to_rgba.wgsl"))
+    }
+
+    pub(crate) fn with_nv12_shader(device: &wgpu::Device, nv12_shader: &str) -> Self {
         tracing::info!("Creating shared YUV converter pipelines (shader compilation)");
 
         let nv12_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("NV12 to RGBA Converter"),
-            source: wgpu::ShaderSource::Wgsl(std::borrow::Cow::Borrowed(include_str!(
-                "shaders/nv12_to_rgba.wgsl"
-            ))),
+            source: wgpu::ShaderSource::Wgsl(nv12_shader.into()),
         });
 
         let yuv420p_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -458,7 +465,7 @@ impl YuvConverterPipelines {
             "NV12 Converter Pipeline",
             nv12_pipeline_layout,
             nv12_shader,
-            "main",
+            NV12_ENTRY_POINT,
         );
         let yuv420p = MatrixPipelines::new(
             device,

@@ -203,7 +203,8 @@ impl ScreenEnhanceFrame {
     }
 
     /// `enhance_params` for the composite shader: (upscale mix, detail
-    /// downscale flag, unused, unused).
+    /// downscale flag, enhanced texture width, height). The size is known once
+    /// the upscale pass has run.
     pub fn shader_params(&self, upscale_mix: f32) -> [f32; 4] {
         [upscale_mix, self.detail_flag(), 0.0, 0.0]
     }
@@ -477,7 +478,7 @@ pub struct EnhanceInput<'a> {
 /// to keep the original) and the upscaled region with its output-pixel rect.
 pub struct EnhancedViews<'a> {
     pub source: Option<&'a wgpu::TextureView>,
-    pub upscaled: Option<(&'a wgpu::TextureView, [u32; 4])>,
+    pub upscaled: Option<(&'a wgpu::Texture, &'a wgpu::TextureView, [u32; 4])>,
 }
 
 /// The decoded frame and deband settings a deband result was made from.
@@ -777,7 +778,7 @@ impl ScreenEnhancer {
                 self.upscale_target.as_ref()
             }
             .zip(self.upscale_region)
-            .map(|(target, region)| (&target.view, region)),
+            .map(|(target, region)| (&target.texture, &target.view, region)),
         }
     }
 }
