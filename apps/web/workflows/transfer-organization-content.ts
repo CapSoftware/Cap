@@ -1,6 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 import { db } from "@cap/database";
 import * as Db from "@cap/database/schema";
+import type { VideoMetadata } from "@cap/database/types";
 import { Storage } from "@cap/web-backend/src/Storage/index";
 import {
 	Folder,
@@ -17,6 +18,7 @@ import { FatalError, RetryableError } from "workflow";
 import {
 	claimLoomOriginal,
 	releaseLoomOriginal,
+	withLoomOriginalClaim,
 } from "@/lib/claim-loom-original";
 import {
 	CONTENT_TRANSFER_KIND,
@@ -490,14 +492,22 @@ async function listObjectsForOwner(input: {
 	return { bucket, prefix, objects };
 }
 
+type MediaTransfer =
+	| { mode: "transfer"; claimToken?: string }
+	| { mode: "replay" }
+	| {
+			mode: "cleanup";
+			deferred: NonNullable<VideoMetadata["loomDeferredProcessing"]>;
+	  };
+
 async function copyAndVerifyObjects({
 	payload,
 	item,
-	mode,
+	media,
 }: {
 	payload: ContentTransferPayload;
 	item: ContentTransferVideoPlan;
-	mode: "transfer" | "replay" | "cleanup";
+	media: MediaTransfer;
 }) {
 	const listed = await listObjectsForOwner({
 		videoId: item.videoId,
@@ -513,19 +523,34 @@ async function copyAndVerifyObjects({
 		bucketId: item.bucketId,
 		storageIntegrationId: item.storageIntegrationId,
 	});
-	const allowDestinationSuperset = mode !== "transfer";
+	const allowDestinationSuperset = media.mode !== "transfer";
 	const destinationSizes = new Map(
 		destination.objects.map((object) => [object.key, object.size]),
 	);
-	if (listed.objects.length === 0 || mode === "cleanup") {
+	if (listed.objects.length === 0 || media.mode === "cleanup") {
 		if (!allowDestinationSuperset || destinationSizes.size === 0) {
 			throw new FatalError(`No media objects were found for ${item.name}`);
 		}
-		const objects = listed.objects.filter(
-			({ key, size }) =>
-				destinationSizes.get(key.replace(listed.prefix, destination.prefix)) ===
-				size,
-		);
+		const converted =
+			media.mode === "cleanup" &&
+			media.deferred.status === "complete" &&
+			(destinationSizes.get(`${destination.prefix}result.mp4`) ?? 0) > 0;
+		const objects = listed.objects.filter(({ key, size }) => {
+			const destinationKey = key.replace(listed.prefix, destination.prefix);
+			const destinationSize = destinationSizes.get(destinationKey);
+			if (destinationSize === size) return true;
+			if (!converted) return false;
+			if (destinationKey === media.deferred.rawFileKey) {
+				return (
+					destinationSize === undefined && destinationKey.endsWith(".webm")
+				);
+			}
+			return (
+				destinationKey ===
+					`${destination.prefix}screenshot/screen-capture.jpg` &&
+				(destinationSize ?? 0) > 0
+			);
+		});
 		return {
 			...listed,
 			objects,
@@ -547,9 +572,9 @@ async function copyAndVerifyObjects({
 		throw new FatalError(`Destination media conflicts with ${item.name}`);
 	}
 	let copiedObjects = 0;
-	for (let index = 0; index < listed.objects.length; index += 4) {
-		const chunk = listed.objects.slice(index, index + 4);
-		const copied = await Promise.all(
+	// A retry can take over the claim as soon as the batch releases its lock, even after a failed write.
+	const copyBatch = (chunk: typeof listed.objects) =>
+		Promise.allSettled(
 			chunk.map(async (object) => {
 				const destinationKey = object.key.replace(
 					listed.prefix,
@@ -573,7 +598,26 @@ async function copyAndVerifyObjects({
 				return 1;
 			}),
 		);
-		copiedObjects += copied.reduce<number>((total, count) => total + count, 0);
+	const claimToken = media.mode === "transfer" && media.claimToken;
+	for (let index = 0; index < listed.objects.length; index += 4) {
+		const chunk = listed.objects.slice(index, index + 4);
+		const copied = claimToken
+			? await withLoomOriginalClaim(
+					Video.VideoId.make(item.videoId),
+					User.UserId.make(item.sourceOwnerId),
+					claimToken,
+					() => copyBatch(chunk),
+				)
+			: await copyBatch(chunk);
+		if (!copied) {
+			throw new RetryableError(
+				`Loom original changed while copying ${item.name}`,
+			);
+		}
+		for (const result of copied) {
+			if (result.status === "rejected") throw result.reason;
+			copiedObjects += result.value;
+		}
 	}
 	return { ...listed, copiedObjects, skippedCleanup: false };
 }
@@ -625,17 +669,15 @@ export async function transferOneVideo(
 		throw new FatalError(`Ownership changed for ${item.name}`);
 	}
 	const ownerChanged = current.ownerId !== payload.targetUserId;
-	const deferred = ownerChanged
-		? current.metadata?.loomDeferredProcessing
-		: undefined;
-	const replayingLoom =
+	const deferred = current.metadata?.loomDeferredProcessing;
+	const receivedLoom =
 		!ownerChanged &&
 		item.sourceOwnerId !== payload.targetUserId &&
-		current.folderId === item.destinationFolderId &&
-		current.metadata?.loomDeferredProcessing?.rawFileKey.startsWith(
-			`${payload.targetUserId}/${item.videoId}/`,
-		);
+		deferred?.rawFileKey.startsWith(`${payload.targetUserId}/${item.videoId}/`)
+			? deferred
+			: undefined;
 	if (
+		ownerChanged &&
 		deferred?.status === "started" &&
 		(current.uploadPhase || !canReclaimLoomOriginal(deferred.startedAt))
 	) {
@@ -644,12 +686,12 @@ export async function transferOneVideo(
 	if (
 		current.bucketId !== item.bucketId ||
 		current.storageIntegrationId !== item.storageIntegrationId ||
-		(!replayingLoom && current.uploadPhase !== item.sourceUploadPhase)
+		(!receivedLoom && current.uploadPhase !== item.sourceUploadPhase)
 	) {
 		throw new FatalError(`Storage changed for ${item.name}`);
 	}
 	if (
-		!replayingLoom &&
+		!receivedLoom &&
 		current.uploadPhase &&
 		current.uploadPhase !== "complete"
 	) {
@@ -668,9 +710,21 @@ export async function transferOneVideo(
 	});
 	if (storageBlockReason) throw new FatalError(storageBlockReason);
 
+	if (!ownerChanged) {
+		return moveVideo(
+			operationId,
+			payload,
+			item,
+			progress,
+			current,
+			receivedLoom
+				? { mode: "cleanup", deferred: receivedLoom }
+				: { mode: "replay" },
+		);
+	}
 	if (!deferred || deferred.status === "complete") {
 		return moveVideo(operationId, payload, item, progress, current, {
-			replayingLoom,
+			mode: "transfer",
 		});
 	}
 	const token = await claimLoomOriginal(current.id, current.ownerId, {
@@ -681,6 +735,7 @@ export async function transferOneVideo(
 		throw new RetryableError(`Loom original is busy for ${item.name}`);
 	try {
 		return await moveVideo(operationId, payload, item, progress, current, {
+			mode: "transfer",
 			claimToken: token,
 		});
 	} catch (error) {
@@ -695,10 +750,7 @@ async function moveVideo(
 	item: ContentTransferVideoPlan,
 	progress: ContentTransferProgress,
 	current: NonNullable<Awaited<ReturnType<typeof getCurrentVideo>>>,
-	{
-		claimToken,
-		replayingLoom,
-	}: { claimToken?: string; replayingLoom?: boolean },
+	media: MediaTransfer,
 ) {
 	const organizationId = Organisation.OrganisationId.make(
 		payload.organizationId,
@@ -707,17 +759,14 @@ async function moveVideo(
 	const videoId = Video.VideoId.make(item.videoId);
 	const destinationFolderId = Folder.FolderId.make(item.destinationFolderId);
 
-	const ownerChanged = current.ownerId !== payload.targetUserId;
+	const ownerChanged = media.mode === "transfer";
+	const claimToken = ownerChanged ? media.claimToken : undefined;
 	const copied =
 		item.sourceOwnerId !== payload.targetUserId
 			? await copyAndVerifyObjects({
 					payload,
 					item,
-					mode: ownerChanged
-						? "transfer"
-						: replayingLoom
-							? "cleanup"
-							: "replay",
+					media,
 				})
 			: null;
 
@@ -794,10 +843,24 @@ async function moveVideo(
 				`Loom original changed while copying ${item.name}`,
 			);
 		}
+		if (media.mode === "cleanup") {
+			const deferred = lockedVideo.metadata?.loomDeferredProcessing;
+			if (
+				lockedVideo.ownerId !== targetUserId ||
+				deferred?.rawFileKey !== media.deferred.rawFileKey ||
+				(deferred.status === "complete") !==
+					(media.deferred.status === "complete")
+			) {
+				throw new RetryableError(
+					`Loom media changed before cleanup for ${item.name}`,
+				);
+			}
+		}
 		if (
 			lockedVideo.bucketId !== item.bucketId ||
 			lockedVideo.storageIntegrationId !== item.storageIntegrationId ||
-			(!replayingLoom && lockedVideo.uploadPhase !== item.sourceUploadPhase)
+			(media.mode !== "cleanup" &&
+				lockedVideo.uploadPhase !== item.sourceUploadPhase)
 		) {
 			throw new FatalError(`Storage changed for ${item.name}`);
 		}
@@ -863,8 +926,8 @@ async function moveVideo(
 					)[0];
 		const alreadyComplete =
 			lockedVideo.ownerId === payload.targetUserId && !sourceMembership;
-		if (replayingLoom) {
-			if (!alreadyComplete || lockedVideo.folderId !== destinationFolderId) {
+		if (media.mode === "cleanup" && alreadyComplete) {
+			if (lockedVideo.folderId !== destinationFolderId) {
 				throw new FatalError(`Placement changed for ${item.name}`);
 			}
 			return;

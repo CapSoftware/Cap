@@ -40,16 +40,35 @@ export async function claimLoomOriginal(
 	return result.affectedRows === 1 ? token : null;
 }
 
+function matchingClaim(id: Video.VideoId, token: string) {
+	return and(
+		eq(videos.id, id),
+		sql`JSON_UNQUOTE(JSON_EXTRACT(${videos.metadata}, '$.loomReassignClaim.token')) = ${token}`,
+	);
+}
+
+export async function withLoomOriginalClaim<T>(
+	id: Video.VideoId,
+	ownerId: User.UserId,
+	token: string,
+	copy: () => Promise<T>,
+) {
+	return db().transaction(async (tx) => {
+		const [claim] = await tx
+			.select({ id: videos.id })
+			.from(videos)
+			.where(and(matchingClaim(id, token), eq(videos.ownerId, ownerId)))
+			.for("share");
+		if (!claim) return null;
+		return copy();
+	});
+}
+
 export async function releaseLoomOriginal(id: Video.VideoId, token: string) {
 	await db()
 		.update(videos)
 		.set({
 			metadata: sql`JSON_REMOVE(${videos.metadata}, '$.loomReassignClaim')`,
 		})
-		.where(
-			and(
-				eq(videos.id, id),
-				sql`JSON_UNQUOTE(JSON_EXTRACT(${videos.metadata}, '$.loomReassignClaim.token')) = ${token}`,
-			),
-		);
+		.where(matchingClaim(id, token));
 }
