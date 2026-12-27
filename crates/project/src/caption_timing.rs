@@ -68,6 +68,7 @@ fn clamp_caption_segment_words(segment: &CaptionSegment) -> CaptionSegment {
     }
 }
 
+#[derive(Clone)]
 struct SourceToEditedMapping {
     clip_index: usize,
     source_start: f64,
@@ -329,8 +330,6 @@ fn map_caption(
         let (start, end) = hold_adjusted(start, end);
         if empty_draft {
             (start, end, String::new())
-        } else if cleared_times.is_empty() {
-            (start, end, caption.text.clone())
         } else {
             // A caption cut can land in silence. The old words limit the stretch, but the cut owns the edges.
             mapped_words.extend(cleared_times.iter().filter_map(|&[from, to]| {
@@ -340,11 +339,7 @@ fn map_caption(
                     "",
                 )
             }));
-            (
-                f64::from(start as f32),
-                f64::from(end as f32),
-                caption.text.clone(),
-            )
+            (start, end, caption.text.clone())
         }
     } else {
         (
@@ -383,6 +378,25 @@ impl CaptionSegment {
     }
 }
 
+fn caption_mappings(
+    timeline: &TimelineConfiguration,
+    recording_durations: &[f64],
+    captions: &[CaptionSegment],
+) -> (Vec<SourceToEditedMapping>, Vec<SourceToEditedMapping>) {
+    let mut media = build_source_to_edited_mappings(timeline, recording_durations);
+    // Only captions tied to a recording can occupy its held tail without duplicating the next take.
+    let clips = if captions
+        .iter()
+        .any(|caption| caption.recording_clip.is_some())
+    {
+        media.clone()
+    } else {
+        Vec::new()
+    };
+    end_mappings_at_media(&mut media, timeline, recording_durations);
+    (media, clips)
+}
+
 fn map_captions_to_edited_timeline(
     raw_segments: &[CaptionSegment],
     timeline: &TimelineConfiguration,
@@ -404,22 +418,7 @@ fn map_captions_to_edited_timeline(
             .collect();
     }
 
-    let mut mappings = build_source_to_edited_mappings(timeline, recording_durations);
-    // A caption tied to its clip (one in a held tail) reads that clip's
-    // timeline segments only, past the media end too.
-    let clip_mappings: Vec<(u32, SourceToEditedMapping)> = if raw_segments
-        .iter()
-        .any(|caption| caption.recording_clip.is_some())
-    {
-        build_source_to_edited_mappings(timeline, recording_durations)
-            .into_iter()
-            .zip(&timeline.segments)
-            .map(|(mapping, segment)| (segment.recording_clip, mapping))
-            .collect()
-    } else {
-        Vec::new()
-    };
-    end_mappings_at_media(&mut mappings, timeline, recording_durations);
+    let (mappings, clip_mappings) = caption_mappings(timeline, recording_durations, raw_segments);
     let mappings_ordered = mappings
         .iter()
         .all(|mapping| mapping.source_start.is_finite() && mapping.source_end.is_finite())
@@ -474,12 +473,9 @@ fn map_captions_to_edited_timeline(
             word_bounds
         };
         let caption_mappings = match (caption.recording_clip, bounds, source_index.as_deref()) {
-            (Some(clip), _, _) => Either::Right(
-                clip_mappings
-                    .iter()
-                    .filter(move |(recording_clip, _)| *recording_clip == clip)
-                    .map(|(_, mapping)| mapping),
-            ),
+            (Some(clip), _, _) => Either::Right(clip_mappings.iter().filter(move |mapping| {
+                timeline.segments[mapping.clip_index].recording_clip == clip
+            })),
             (None, bounds, source_index) => Either::Left(match (bounds, source_index) {
                 (Some((start, end)), _)
                     if mappings_ordered && start.is_finite() && end.is_finite() =>
@@ -1031,13 +1027,20 @@ fn project_caption_edges(
 ) -> HashMap<usize, crate::CaptionDisplayOffsets> {
     let mut applied = HashMap::new();
     let sources: HashMap<_, _> = source_segments.iter().map(|s| (s.id.as_str(), s)).collect();
-    let mut mappings = build_source_to_edited_mappings(timeline, recording_durations);
-    end_mappings_at_media(&mut mappings, timeline, recording_durations);
+    let (media, clips) = caption_mappings(timeline, recording_durations, source_segments);
     let holds = timeline.hold_windows();
     for (i, first) in mapped.iter().enumerate() {
         let id = source_caption_id(&first.id);
         let Some(saved) = offsets.get(&(id, first.clip_index)) else {
             continue;
+        };
+        let Some(&source) = sources.get(id) else {
+            continue;
+        };
+        let mappings = if source.recording_clip.is_some() {
+            &clips
+        } else {
+            &media
         };
         let mut head = saved.offset;
         let times = saved.cleared_word_times;
@@ -1056,7 +1059,6 @@ fn project_caption_edges(
             };
             // A partial replacement can be capped earlier than the words that defined the stretch.
             let edges = if !times.is_empty()
-                && let Some(source) = sources.get(id)
                 && let Some(mut reference) = map_caption(source, mapping, adjusted, times, false)
             {
                 reference.apply_display_offsets(shifts(&reference), duration, head.right == 0.);
@@ -1101,16 +1103,8 @@ fn project_caption_edges(
         if last != i && !matches!(tail.split_padding, Some([_, 0.])) {
             continue;
         }
-        let Some(&source) = sources.get(id) else {
-            continue;
-        };
         let mut whole = SourceToEditedMapping {
-            source_end: if source.recording_clip.is_some() {
-                let clip = &timeline.segments[tail.clip_index];
-                mappings[tail.clip_index].source_start + clip.end - clip.start
-            } else {
-                mappings[tail.clip_index].source_end
-            },
+            source_end: mappings[tail.clip_index].source_end,
             ..mappings[head.clip_index]
         };
         let mut first_clip = head.clip_index;
@@ -1523,6 +1517,82 @@ mod tests {
             })).unwrap()),
             captions: Some(CaptionsData { source_timed, segments:vec![CaptionSegment { id:"spoken".into(),start,end,text:"hello".into(),words:vec![CaptionWord { text:"hello".into(),start,end }], recording_clip: None }], ..Default::default() }),
             ..Default::default()
+        }
+    }
+
+    fn clear_and_reload(project: &mut ProjectConfiguration, durations: &[f64]) {
+        let source = &mut project.captions.as_mut().unwrap().segments[0];
+        let words = std::mem::take(&mut source.words);
+        source.text.clear();
+        project
+            .timeline
+            .as_mut()
+            .unwrap()
+            .rebase_caption_text_timing(source, &words, false, durations);
+        *project = serde_json::from_str(&serde_json::to_string(project).unwrap()).unwrap();
+        synchronize_captions(project, durations);
+    }
+
+    #[test]
+    fn clearing_a_trimmed_caption_keeps_the_held_tail_of_its_recording() {
+        let durations = &[10., 10.];
+        let mut project = project(true, 9., 11.);
+        let source = &mut project.captions.as_mut().unwrap().segments[0];
+        source.recording_clip = Some(0);
+        source.text = "hello world".into();
+        source.words[0].end = 9.75;
+        source.words.push(CaptionWord {
+            text: "world".into(),
+            start: 10.75,
+            end: 11.,
+        });
+        let timeline = project.timeline.as_mut().unwrap();
+        timeline.segments[0].end = 10.5;
+        timeline.segments[1].recording_clip = 1;
+        timeline.segments[1].start = 0.;
+        synchronize_captions(&mut project, durations);
+        let track = &mut project.timeline.as_mut().unwrap().caption_segments[0];
+        (track.start, track.end) = (9.75, 10.5);
+        assert!(project.save_caption_display_timing(0, durations));
+        clear_and_reload(&mut project, durations);
+        let tracks = &project.timeline.as_ref().unwrap().caption_segments;
+        assert_eq!(tracks.len(), 1);
+        assert_eq!((tracks[0].start, tracks[0].end), (9.75, 10.5));
+    }
+
+    #[test]
+    fn clearing_a_compressed_caption_keeps_fractional_trim_edges() {
+        let mut project = project(true, 1., 6.);
+        let source = &mut project.captions.as_mut().unwrap().segments[0];
+        source.text = "hello world again".into();
+        source.words[0].end = 2.;
+        for (text, start) in [("world", 3.), ("again", 5.)] {
+            source.words.push(CaptionWord {
+                text: text.into(),
+                start,
+                end: start + 1.,
+            });
+        }
+        project.timeline.as_mut().unwrap().segments[0].end = 6.;
+        synchronize_captions(&mut project, &[10.]);
+        let track = &mut project.timeline.as_mut().unwrap().caption_segments[0];
+        (track.start, track.end) = (5., 7.);
+        assert!(project.save_caption_display_timing(0, &[10.]));
+        let timeline = project.timeline.as_mut().unwrap();
+        timeline.caption_segments[0]
+            .display_offsets
+            .as_mut()
+            .unwrap()
+            .trim_source = Some([1., 6.]);
+        for end in [4.8, 4.7] {
+            let mut trimmed = project.clone();
+            trimmed.timeline.as_mut().unwrap().segments[0].end = end;
+            synchronize_captions(&mut trimmed, &[10.]);
+            let track = &trimmed.timeline.as_ref().unwrap().caption_segments[0];
+            assert_eq!((track.start, track.end), (5., 6.2));
+            clear_and_reload(&mut trimmed, &[10.]);
+            let track = &trimmed.timeline.as_ref().unwrap().caption_segments[0];
+            assert_eq!((track.start, track.end), (5., 6.2));
         }
     }
 
