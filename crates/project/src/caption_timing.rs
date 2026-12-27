@@ -103,12 +103,15 @@ impl SourceToEditedMapping {
             for &(start, end) in holds {
                 // Rounding at a paused frame can put an edge on the wrong side of the entire title.
                 if (time - start).abs() <= self.edge_tolerance(time) {
-                    return if is_start { end } else { start };
-                }
-                if time < start {
+                    if !is_start {
+                        return start;
+                    }
+                    time = end;
+                } else if time < start {
                     break;
+                } else {
+                    time += end - start;
                 }
-                time += end - start;
             }
             time
         };
@@ -598,6 +601,23 @@ fn map_captions_to_edited_timeline(
 }
 
 impl TimelineConfiguration {
+    pub fn tied_caption_piece(
+        &self,
+        recording_durations: &[f64],
+        source: &CaptionSegment,
+        item_id: &str,
+    ) -> Option<((f64, f64), usize)> {
+        source.recording_clip?;
+        let piece = map_captions_to_edited_timeline(
+            std::slice::from_ref(source),
+            self,
+            recording_durations,
+        )
+        .into_iter()
+        .find(|piece| piece.id == item_id)?;
+        Some((piece.clip_window?, piece.clip_index))
+    }
+
     pub fn rebase_caption_text_timing(
         &mut self,
         source: &CaptionSegment,
@@ -1968,6 +1988,33 @@ mod tests {
             synchronize_captions(&mut project, &[10.]);
             let track = &project.timeline.as_ref().unwrap().caption_segments[0];
             assert_eq!((track.start, track.end), expected);
+        }
+    }
+
+    #[test]
+    fn caption_edges_skip_adjacent_titles_but_keep_a_real_gap() {
+        let mut project = project(true, 100.25, 102.);
+        let source = &mut project.captions.as_mut().unwrap().segments[0];
+        source.words[0].end = 101.5;
+        source.words.push(CaptionWord {
+            text: "world".into(),
+            start: 101.5,
+            end: 102.,
+        });
+        let timeline = project.timeline.as_mut().unwrap();
+        timeline.segments[0].recording_clip = 1;
+        timeline.segments[0].start = 0.1;
+        for (next, expected) in [(3.4_f64.next_up(), 5.4), (3.400001, 3.4)] {
+            project.timeline.as_mut().unwrap().text_segments =
+                serde_json::from_value(serde_json::json!([
+                    {"start": 1.4, "end": 3.4, "layout": "fullscreen"},
+                    {"start": next, "end": 5.4, "layout": "fullscreen"}
+                ]))
+                .unwrap();
+            synchronize_captions(&mut project, &[100., 10.]);
+            let words = &project.timeline.as_ref().unwrap().caption_segments[0].words;
+            assert_eq!(words[0].end, 1.4);
+            assert_eq!(words[1].start, expected);
         }
     }
 

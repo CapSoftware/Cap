@@ -3242,21 +3242,6 @@ pub fn sync_caption_words_with_text(
         .collect()
 }
 
-/// `effective_to_output` / `effective_to_output_end` in caption projection:
-/// where gapless time `effective` lands in output time once fullscreen text
-/// holds are put back, as a range's start (`at_end` false) or its end.
-fn effective_to_output(holds: &[(f64, f64)], effective: f64, at_end: bool) -> f64 {
-    let mut output = effective;
-    for (start, end) in holds {
-        if output > *start || (!at_end && output == *start) {
-            output += end - start;
-        } else {
-            break;
-        }
-    }
-    output
-}
-
 /// Shortest output length, in seconds, a tied caption is clamped to; less
 /// and the edit leaves its timing where it was.
 pub const MIN_TIED_CAPTION_SECS: f64 = 1e-3;
@@ -3279,55 +3264,6 @@ fn f32_at_or_before(time: f64) -> f32 {
     }
 }
 
-/// The timeline piece caption track item `item_id` is drawn through, and
-/// that piece's output range, when `caption` is tied to a clip. Projection
-/// draws a tied caption through each piece of its clip its text or words
-/// overlap, in timeline order, and names the n-th item `<id>::edl<n>` (no
-/// suffix when there is one), so the id says which piece it is. A tied caption
-/// reads only its own clip, so it stays inside this piece: a resize or move
-/// stops at its edges instead of reaching another clip.
-fn tied_caption_piece(
-    timeline: &TimelineConfiguration,
-    recording_durations: &[f64],
-    caption: &CaptionSegment,
-    item_id: &str,
-) -> Option<((f64, f64), usize)> {
-    let clip = caption.recording_clip?;
-    let nth = item_id
-        .rsplit_once("::edl")
-        .and_then(|(_, index)| index.parse::<usize>().ok())
-        .unwrap_or(0);
-    let mappings = build_source_to_edited_mappings(timeline, recording_durations);
-    let (piece, mapping) = mappings
-        .iter()
-        .enumerate()
-        .filter(|(piece, mapping)| {
-            let overlaps = |start: f64, end: f64| {
-                start.max(mapping.source_start) < end.min(mapping.source_end)
-            };
-            timeline.segments[*piece].recording_clip == clip
-                && if caption.words.is_empty() {
-                    overlaps(f64::from(caption.start), f64::from(caption.end))
-                } else {
-                    caption.words.iter().any(|word| {
-                        let end = word.end.min(word.start + MAX_CAPTION_WORD_DURATION);
-                        overlaps(f64::from(word.start), f64::from(end))
-                    })
-                }
-        })
-        .nth(nth)?;
-    let holds = timeline.hold_windows();
-    let edited_end =
-        mapping.edited_start + (mapping.source_end - mapping.source_start) / mapping.timescale;
-    Some((
-        (
-            effective_to_output(&holds, mapping.edited_start, false),
-            effective_to_output(&holds, edited_end, true),
-        ),
-        piece,
-    ))
-}
-
 /// The output range caption track item `index` may be dragged within: the
 /// piece of its clip it is drawn through, when its caption is tied to a clip.
 /// `None` for an untied caption, which may go anywhere.
@@ -3345,7 +3281,9 @@ pub fn tied_caption_window(
         .segments
         .iter()
         .find(|segment| segment.id == source_id)?;
-    tied_caption_piece(timeline, recording_durations, caption, &item.id).map(|(window, _)| window)
+    timeline
+        .tied_caption_piece(recording_durations, caption, &item.id)
+        .map(|(window, _)| window)
 }
 
 /// `updateSelectedCaption`'s source write-through (`CaptionsTab.tsx:257-315`):
@@ -3498,7 +3436,7 @@ fn write_caption_timing_to_source(
         // over another clip. The editor stops a drag at the piece's edges;
         // anything past them is clamped.
         if let Some(((window_start, window_end), piece)) =
-            tied_caption_piece(timeline, recording_durations, source, &track.id)
+            timeline.tied_caption_piece(recording_durations, source, &track.id)
         {
             let (start, end) = (
                 track_start.clamp(window_start, window_end),
@@ -4961,6 +4899,38 @@ mod tests {
             }),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn tied_caption_drag_stops_at_the_same_title_edge_as_save() {
+        let durations = [100., 10.];
+        let mut tied = caption("spoken", 100.25, 101.125, &[("hello", 100.25, 101.125)]);
+        tied.recording_clip = Some(1);
+        let mut project = held_tail_project(
+            serde_json::json!({
+                "segments": [{"recordingSegment": 1, "timescale": 1., "start": 0.1, "end": 1.3}],
+                "zoomSegments": [],
+                "textSegments": [{"start": 1.2, "end": 3.2, "layout": "fullscreen"}]
+            }),
+            vec![tied],
+        );
+        cap_project::synchronize_captions(&mut project, &durations);
+        let window = tied_caption_window(&project, 0, &durations).unwrap();
+        let item = &mut project.timeline.as_mut().unwrap().caption_segments[0];
+        let bounds = crate::editor_edits::window_move_bounds(
+            window,
+            (item.start, item.end),
+            crate::editor_edits::DragBounds { min: -3., max: 3. },
+        );
+        let delta = bounds.clamp(2. - item.start);
+        item.start += delta;
+        item.end += delta;
+        let dropped = (item.start, item.end);
+        assert!(project.save_caption_display_timing(0, &durations));
+        cap_project::synchronize_captions(&mut project, &durations);
+        let saved = &project.timeline.as_ref().unwrap().caption_segments[0];
+        assert_eq!(dropped, (saved.start, saved.end));
+        assert_eq!(saved.end, 1.2);
     }
 
     // A typed caption tied to its clip stops at the edge of that clip's piece
