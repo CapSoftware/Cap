@@ -1410,64 +1410,15 @@ pub fn reorder_track_lane(
     }
 }
 
-fn detach_deleted_caption_edges(tracks: &mut [CaptionTrackSegment], index: usize) {
-    if !tracks.iter().any(|track| {
-        track
-            .display_offsets
-            .is_some_and(|offset| offset.clip_index == index && offset.split_padding.is_some())
-    }) {
-        return;
-    }
-    let mut pieces: Vec<_> = tracks
-        .iter_mut()
-        .filter_map(|track| {
-            let offset = track.display_offsets.as_mut()?;
-            offset.split_padding?;
-            Some((cap_project::source_caption_id(&track.id), offset))
-        })
-        .collect();
-    pieces.sort_unstable_by_key(|(source, offset)| (*source, offset.clip_index));
-    for group in pieces.chunk_by_mut(|(a, left), (b, right)| {
-        a == b
-            && matches!(left.split_padding, Some([_, after]) if after > 0.)
-            && matches!(right.split_padding, Some([before, _]) if before > 0.)
-    }) {
-        if !group.iter().any(|(_, offset)| offset.clip_index == index) {
-            continue;
-        }
-        for edit in group.chunk_by_mut(|(_, left), (_, right)| {
-            matches!(left.edit_padding, Some([_, after]) if after > 0.)
-                && matches!(right.edit_padding, Some([before, _]) if before > 0.)
-        }) {
-            let broken = edit.iter().any(|(_, offset)| offset.clip_index == index);
-            for (_, offset) in edit {
-                if offset.split_origin.is_none() || broken {
-                    **offset = offset.visible();
-                }
-                offset.split_padding = if broken { None } else { offset.edit_padding };
-                offset.split_origin = None;
-                offset.edit_padding = None;
-            }
-        }
-    }
-}
-
-#[derive(Clone, Copy, Default)]
-struct CaptionEdge {
-    shift: f64,
-    padding: f64,
-    origin: Option<f64>,
-    edit_padding: f64,
-}
-
 fn remove_caption_clip(timeline: &mut TimelineConfiguration, index: usize, merged: bool) {
+    let first = if merged { index - 1 } else { index };
+    timeline.detach_caption_stretches(first..=index, None);
     let mut edges = std::collections::HashMap::new();
-    if !merged {
-        detach_deleted_caption_edges(&mut timeline.caption_segments, index);
-    } else if timeline
-        .caption_segments
-        .iter()
-        .any(|track| track.display_offsets.is_some())
+    if merged
+        && timeline
+            .caption_segments
+            .iter()
+            .any(|track| track.display_offsets.is_some())
     {
         for track in &timeline.caption_segments {
             let clip = track
@@ -1483,12 +1434,7 @@ fn remove_caption_clip(timeline: &mut TimelineConfiguration, index: usize, merge
             };
             let edge = track
                 .display_offsets
-                .map_or_else(CaptionEdge::default, |o| CaptionEdge {
-                    shift: [o.left, o.right][side],
-                    padding: o.split_padding.unwrap_or_default()[side],
-                    origin: o.split_origin.map(|v| v[side]),
-                    edit_padding: o.edit_padding.unwrap_or_default()[side],
-                });
+                .map_or((0., None), |o| ([o.left, o.right][side], o.stretch));
             let source = cap_project::source_caption_id(&track.id);
             edges.entry(source.to_owned()).or_insert([None; 2])[side] = Some(edge);
         }
@@ -1513,16 +1459,10 @@ fn remove_caption_clip(timeline: &mut TimelineConfiguration, index: usize, merge
         }
         if merged
             && offset.clip_index == index - 1
-            && let Some(&[Some(head), Some(tail)]) =
+            && let Some(&[Some((left, head)), Some((right, tail))]) =
                 edges.get(cap_project::source_caption_id(&track.id))
         {
-            let (left, right) = (head.shift, tail.shift);
-            let padding = |a, b| (a > 0. || b > 0.).then_some([a, b]);
-            offset.split_padding = padding(head.padding, tail.padding);
-            offset.split_origin = (offset.split_padding.is_some()
-                && (head.origin.is_some() || tail.origin.is_some()))
-            .then_some([head.origin.unwrap_or(left), tail.origin.unwrap_or(right)]);
-            offset.edit_padding = padding(head.edit_padding, tail.edit_padding);
+            offset.stretch = if head == tail { head } else { None };
             if offset.trim_source.is_some() && (left, right) != (offset.left, offset.right) {
                 offset
                     .trim_offsets
@@ -1636,6 +1576,7 @@ fn split_caption_clip(
 
         if let Some(source) = &trim
             && saved.trim_source.is_none()
+            && saved.stretch.is_none()
             && saved.left != saved.right
         {
             saved.trim_source = Some([source(start), source(end)]);
@@ -1727,8 +1668,8 @@ pub fn delete_clip_segments(timeline: &mut TimelineConfiguration, indices: &[usi
         let output_cut_end = effective_to_output_end(&holds, cut_end);
         let duration_before = clip_timeline_duration(timeline);
 
-        timeline.segments.remove(index);
         remove_caption_clip(timeline, index, false);
+        timeline.segments.remove(index);
         // `transitionsAfterClipDelete` (`ED/clip-transitions.ts:259-275`): the
         // transitions on both sides of the deleted clip go, and everything
         // after it shifts down one.
@@ -2156,8 +2097,8 @@ pub fn cut_clip_range(
     let source_start = segment.start + local_start * segment.timescale;
     let source_end = segment.start + local_end * segment.timescale;
     if whole {
-        timeline.segments.remove(index);
         remove_caption_clip(timeline, index, false);
+        timeline.segments.remove(index);
         timeline.transitions.retain(|transition| {
             let at = transition.segment_index as usize;
             at != index && at != index + 1
@@ -3764,8 +3705,8 @@ pub fn merge_clip_segments(
     crate::editor_clips::drop_clip_transition(timeline, kept + 1);
 
     let settings = timeline.segments[index].clone();
-    let right = timeline.segments.remove(kept + 1);
     remove_caption_clip(timeline, kept + 1, true);
+    let right = timeline.segments.remove(kept + 1);
     let left = &mut timeline.segments[kept];
     let custom_name = |name: &Option<String>| {
         name.as_deref()

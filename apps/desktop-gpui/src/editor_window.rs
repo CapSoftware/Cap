@@ -18489,9 +18489,43 @@ mod tests {
         let tracks = &loaded.timeline.as_ref().unwrap().caption_segments;
         assert_eq!(tracks.len(), 1);
         assert_eq!((tracks[0].start, tracks[0].end), (4.5, 6.));
+        let mut restored = loaded;
+        for (end, expected) in [(8.5, (4.75, 6.5)), (10., (5., 7.)), (8., (4.5, 6.))] {
+            restored.timeline.as_mut().unwrap().segments[0].end = end;
+            restored = reload_caption_project(&restored);
+            let track = &restored.timeline.as_ref().unwrap().caption_segments[0];
+            assert_eq!((track.start, track.end), expected);
+        }
     }
 
-    fn moved_slowed_piece(blank: bool) -> ProjectConfiguration {
+    #[test]
+    fn merging_different_stretches_keeps_the_last_caption_unchanged() {
+        for blank in [false, true] {
+            let mut project = moved_slowed_piece(blank, 1, (3., 4.5));
+            assert!(edits::split_clip_segment(
+                project.timeline.as_mut().unwrap(),
+                7.,
+                Some(1)
+            ));
+            cap_project::synchronize_captions(&mut project, &[10.]);
+            let last = &project.timeline.as_ref().unwrap().caption_segments[2];
+            assert_eq!((last.start, last.end), (7.25, 8.5));
+            assert_eq!(
+                edits::merge_clip_segments(
+                    project.timeline.as_mut().unwrap(),
+                    0,
+                    edits::ClipMergeDirection::Next
+                ),
+                Some(0)
+            );
+            cap_project::synchronize_captions(&mut project, &[10.]);
+            let loaded = reload_caption_project(&project);
+            let last = &loaded.timeline.as_ref().unwrap().caption_segments[1];
+            assert_eq!((last.start, last.end), (7.25, 8.5));
+        }
+    }
+
+    fn moved_slowed_piece(blank: bool, index: usize, span: (f64, f64)) -> ProjectConfiguration {
         let mut project = project_with_spoken_caption();
         project.captions.as_mut().unwrap().segments[0].words[0].end = 3.;
         cap_project::synchronize_captions(&mut project, &[10.]);
@@ -18506,9 +18540,9 @@ mod tests {
         if blank {
             replace_caption_text(&mut project, "");
         }
-        let first = &mut project.timeline.as_mut().unwrap().caption_segments[0];
-        (first.start, first.end) = (2., 4.5);
-        assert!(project.save_caption_display_timing(0, &[10.]));
+        let track = &mut project.timeline.as_mut().unwrap().caption_segments[index];
+        (track.start, track.end) = span;
+        assert!(project.save_caption_display_timing(index, &[10.]));
         for clip in &mut project.timeline.as_mut().unwrap().segments {
             clip.timescale = 0.5;
         }
@@ -18517,7 +18551,7 @@ mod tests {
 
     #[test]
     fn the_moved_blank_piece_keeps_its_word_limit() {
-        let project = moved_slowed_piece(true);
+        let project = moved_slowed_piece(true, 0, (2., 4.5));
         let first = &project.timeline.as_ref().unwrap().caption_segments[0];
         assert_eq!((first.start, first.end), (3., 7.));
     }
@@ -18525,7 +18559,7 @@ mod tests {
     #[test]
     fn splitting_the_moved_piece_keeps_its_own_stretch() {
         for blank in [false, true] {
-            let mut project = moved_slowed_piece(blank);
+            let mut project = moved_slowed_piece(blank, 0, (2., 4.5));
             assert!(edits::split_clip_segment(
                 project.timeline.as_mut().unwrap(),
                 4.,
@@ -18536,6 +18570,15 @@ mod tests {
             let tracks = &loaded.timeline.as_ref().unwrap().caption_segments;
             assert_eq!((tracks[0].start, tracks[0].end), (3., 5.));
             assert_eq!((tracks[1].start, tracks[1].end), (5., 7.));
+            assert_eq!((tracks[2].start, tracks[2].end), (6., 8.));
+            let mut moved = loaded;
+            let middle = &mut moved.timeline.as_mut().unwrap().caption_segments[1];
+            (middle.start, middle.end) = (5.5, 7.5);
+            assert!(moved.save_caption_display_timing(1, &[10.]));
+            let moved = reload_caption_project(&moved);
+            let tracks = &moved.timeline.as_ref().unwrap().caption_segments;
+            assert_eq!((tracks[0].start, tracks[0].end), (3., 5.));
+            assert_eq!((tracks[1].start, tracks[1].end), (5.5, 7.5));
             assert_eq!((tracks[2].start, tracks[2].end), (6., 8.));
             assert!(edits::delete_clip_segments(
                 project.timeline.as_mut().unwrap(),
@@ -19059,6 +19102,14 @@ mod tests {
             let tracks = &project.timeline.as_ref().unwrap().caption_segments;
             assert_eq!((tracks[0].start, tracks[0].end), (6., head));
             assert_eq!((tracks[1].start, tracks[1].end), tail);
+            let mut moved = project.clone();
+            let right = &mut moved.timeline.as_mut().unwrap().caption_segments[1];
+            right.start -= 0.1;
+            right.end -= 0.1;
+            assert!(moved.save_caption_display_timing(1, &[10.]));
+            let loaded = reload_caption_project(&moved);
+            let first = &loaded.timeline.as_ref().unwrap().caption_segments[0];
+            assert_eq!((first.start, first.end), (6., head));
         }
     }
 
