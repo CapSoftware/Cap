@@ -3380,18 +3380,30 @@ pub fn write_caption_edit_to_source(
     let was_blank = source.words.is_empty();
     let text_edit = captions.source_timed
         && !manual
-        && (was_blank || track_segment.text != caption_text_from_words(&track_segment.words));
+        && if was_blank {
+            track_segment.text != source.text
+        } else {
+            track_segment.text != caption_text_from_words(&track_segment.words)
+        };
     if track_segment.display_offsets.is_none() && !text_edit {
         write_caption_timing_to_source(source, track_segment, timeline, recording_durations);
     }
     source.text.clone_from(&track_segment.text);
     if !manual {
-        source.words = sync_caption_words_with_text(
-            &source.text,
-            &source.words,
-            f64::from(source.start),
-            f64::from(source.end),
-        );
+        let replacement =
+            if text_edit && !source.text.trim().is_empty() && track_segment.id == source.id {
+                caption_replacement_range(track_segment, timeline, recording_durations)
+            } else {
+                None
+            };
+        let (start, end) = replacement.unwrap_or((f64::from(source.start), f64::from(source.end)));
+        let existing: &[CaptionWord] =
+            if replacement.is_some() && track_segment.words.len() != source.words.len() {
+                &[]
+            } else {
+                &source.words
+            };
+        source.words = sync_caption_words_with_text(&source.text, existing, start, end);
         if captions.source_timed
             && was_blank != source.words.is_empty()
             && let Some(timeline) = &mut project.timeline
@@ -3399,6 +3411,25 @@ pub fn write_caption_edit_to_source(
             timeline.rebase_caption_text_timing(source, recording_durations);
         }
     }
+}
+
+fn caption_replacement_range(
+    track: &CaptionTrackSegment,
+    timeline: &TimelineConfiguration,
+    recording_durations: &[f64],
+) -> Option<(f64, f64)> {
+    let offset = track.display_offsets.map(|saved| saved.visible());
+    let index = offset.map(|o| o.clip_index).or(track.projected_clip)?;
+    let mappings = build_source_to_edited_mappings(timeline, recording_durations);
+    let mapping = mappings.get(index)?;
+    let holds = timeline.hold_windows();
+    let audio = |time: f64| {
+        let effective = time - held_time_before(&holds, time);
+        mapping.source_start + (effective - mapping.edited_start) * mapping.timescale
+    };
+    let from = audio(track.start - offset.map_or(0., |o| o.left));
+    let to = audio(track.end - offset.map_or(0., |o| o.right));
+    (to > from).then_some((from, to))
 }
 
 fn write_caption_timing_to_source(

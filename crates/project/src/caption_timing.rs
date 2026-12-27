@@ -496,6 +496,8 @@ impl TimelineConfiguration {
             self,
             recording_durations,
         );
+        let holds = self.hold_windows();
+        let starts = clip_timeline_offsets(self);
         for track in &mut self.caption_segments {
             if source_caption_id(&track.id) != source.id {
                 continue;
@@ -510,20 +512,33 @@ impl TimelineConfiguration {
             }) else {
                 continue;
             };
-            if let Some(saved) = track.display_offsets {
-                let previous = saved.visible();
-                if track.start - previous.left == base.start
-                    && track.end - previous.right == base.end
-                {
-                    continue;
-                }
+            let left = track.start - base.start;
+            let right = track.end - base.end;
+            let Some(saved) = &mut track.display_offsets else {
+                track.display_offsets =
+                    display_offsets(base.clip_index, left, right, base.words.is_empty());
+                continue;
+            };
+            let previous = saved.visible();
+            let start_delta = track.start - previous.left - base.start;
+            let end_delta = track.end - previous.right - base.end;
+            if start_delta == 0. && end_delta == 0. {
+                continue;
             }
-            track.display_offsets = display_offsets(
-                base.clip_index,
-                track.start - base.start,
-                track.end - base.end,
-                base.words.is_empty(),
-            );
+            if saved.trim_source.is_some()
+                && let Some(clip) = self.segments.get(base.clip_index)
+            {
+                let local = |time: f64| {
+                    let effective = time - crate::held_time_before(&holds, time);
+                    clip.start + (effective - starts[base.clip_index]) * clip.timescale
+                };
+                saved.trim_source = Some([local(base.start), local(base.end)]);
+                saved.trim_offsets = Some([left, right]);
+            } else {
+                saved.left += start_delta;
+                saved.right += end_delta;
+            }
+            saved.applied = Some([left, right]);
         }
     }
 }
@@ -564,7 +579,11 @@ impl ProjectConfiguration {
         let keep_end = track.end == end + previous_right;
         let (mut from, mut to) = (track.start, track.end);
         if base.words.is_empty() {
-            let limit = f64::from(MAX_CAPTION_WORD_DURATION);
+            let previous_span = track.display_offsets.map_or(end - start, |saved| {
+                let visible = saved.visible();
+                end + visible.right - (start + visible.left)
+            });
+            let limit = f64::from(MAX_CAPTION_WORD_DURATION).max(previous_span);
             if keep_end {
                 from = from.max(to - limit);
             } else {
