@@ -1085,7 +1085,7 @@ describe.skipIf(!databaseUrl)("Loom concierge migration database", () => {
 	});
 
 	it.for(["unfiled", "operator", "recipient"] as const)(
-		"uses the planned folder only for unfiled Caps after reassignment (%s)",
+		"respects the recipient's folder choice after reassignment (%s)",
 		async (choice) => {
 			const {
 				organizationId,
@@ -1153,37 +1153,95 @@ describe.skipIf(!databaseUrl)("Loom concierge migration database", () => {
 		},
 	);
 
-	it("removes the planned share when backfill has already moved the video into the destination folder", async () => {
-		const { organizationId, videoId, targetUserId, item, transfer } =
-			await makeLoomTransfer();
-		const { backfillLoomImport } = await import("@/lib/loom-import-backfill");
-		const [member] = await db()
-			.select({ email: users.email })
-			.from(users)
-			.where(eq(users.id, targetUserId));
-		if (!member?.email) throw new Error("Missing recipient email");
-		const shared = () =>
-			db()
-				.select()
-				.from(sharedVideos)
-				.where(eq(sharedVideos.id, item.sourceMembershipId));
+	it("keeps a reassigned Cap in its private folder if the unused destination was deleted", async () => {
+		const {
+			organizationId,
+			videoId,
+			ownerId,
+			targetUserId,
+			personalFolderId,
+			item,
+			transfer,
+		} = await makeLoomTransfer();
+		const { reassignLoomImport } = await import("@/lib/loom-import-reassign");
 		await expect(
-			backfillLoomImport(organizationId, {
+			reassignLoomImport({
+				organizationId,
 				videoId,
-				ownerEmail: member.email,
-				folderId: item.destinationFolderId,
+				fromUserId: ownerId,
+				toUserId: targetUserId,
+				options: { folderId: personalFolderId },
 			}),
-		).resolves.toMatchObject({
-			status: "updated",
-			changes: ["owner", "folder"],
-		});
-		expect(await shared()).toHaveLength(1);
+		).resolves.toMatchObject({ status: "moved" });
+		await db().delete(folders).where(eq(folders.id, item.destinationFolderId));
 		await expect(transfer()).resolves.toMatchObject({
+			processedVideos: 1,
 			copiedObjects: 0,
-			cleanupWarnings: [],
 		});
-		expect(await shared()).toHaveLength(0);
+		const [video] = await db()
+			.select()
+			.from(videos)
+			.where(eq(videos.id, videoId));
+		expect(video?.folderId).toBe(personalFolderId);
 	});
+
+	it.for(["shared", "unshared"] as const)(
+		"places the backfilled Cap in the recipient's folder (%s)",
+		async (sharing) => {
+			const { organizationId, videoId, ownerId, targetUserId, item, transfer } =
+				await makeLoomTransfer();
+			const { backfillLoomImport } = await import("@/lib/loom-import-backfill");
+			const ownerFolderId = Folder.FolderId.make(id());
+			await db().insert(folders).values({
+				id: ownerFolderId,
+				organizationId,
+				createdById: ownerId,
+				name: "Owner imports",
+			});
+			const [member] = await db()
+				.select({ email: users.email })
+				.from(users)
+				.where(eq(users.id, targetUserId));
+			if (!member?.email) throw new Error("Missing recipient email");
+			const shared = () =>
+				db()
+					.select()
+					.from(sharedVideos)
+					.where(eq(sharedVideos.id, item.sourceMembershipId));
+			await expect(
+				backfillLoomImport(organizationId, {
+					videoId,
+					ownerEmail: member.email,
+					folderId:
+						sharing === "shared" ? item.destinationFolderId : ownerFolderId,
+				}),
+			).resolves.toMatchObject({
+				status: "updated",
+				changes: ["owner", "folder"],
+			});
+			expect(await shared()).toHaveLength(1);
+			if (sharing === "unshared") {
+				const { removeVideosFromOrganization } = await import(
+					"@/actions/organizations/remove-videos"
+				);
+				signInAs(targetUserId);
+				await expect(
+					removeVideosFromOrganization(organizationId, [videoId]),
+				).resolves.toMatchObject({ success: true });
+				expect(await shared()).toHaveLength(0);
+			}
+			await expect(transfer()).resolves.toMatchObject({
+				copiedObjects: 0,
+				cleanupWarnings: [],
+			});
+			expect(await shared()).toHaveLength(0);
+			const [video] = await db()
+				.select()
+				.from(videos)
+				.where(eq(videos.id, videoId));
+			expect(video?.folderId).toBe(item.destinationFolderId);
+		},
+	);
 
 	it.for(["kept", "deleted"] as const)(
 		"preserves a recipient's move during cleanup when the original folder is %s",

@@ -871,19 +871,23 @@ async function moveVideo(
 			throw new RetryableError(`Media changed while copying ${item.name}`);
 		}
 
-		const [destinationFolder] = await tx
+		const candidateIds = [destinationFolderId];
+		if (media.mode === "cleanup" && lockedVideo.folderId) {
+			candidateIds.push(lockedVideo.folderId);
+		}
+		const eligibleFolders = await tx
 			.select({ id: Db.folders.id })
 			.from(Db.folders)
 			.where(
 				and(
-					eq(Db.folders.id, destinationFolderId),
+					inArray(Db.folders.id, candidateIds),
 					eq(Db.folders.organizationId, organizationId),
 					eq(Db.folders.createdById, targetUserId),
 					isNull(Db.folders.spaceId),
 					eq(Db.folders.public, false),
 				),
 			)
-			.limit(1);
+			.for("share");
 		const sourceMembership =
 			payload.source.type === "organization"
 				? (
@@ -942,6 +946,12 @@ async function moveVideo(
 				throw new FatalError("Content transfer has advanced past this video");
 			}
 		}
+		const currentFolder = reassignedWithoutShare
+			? eligibleFolders.find(({ id }) => id === lockedVideo.folderId)
+			: undefined;
+		const destinationFolder =
+			currentFolder ??
+			eligibleFolders.find(({ id }) => id === destinationFolderId);
 		if (!destinationFolder) {
 			throw new FatalError(`Destination folder is missing for ${item.name}`);
 		}
@@ -977,10 +987,7 @@ async function moveVideo(
 			.update(Db.videos)
 			.set({
 				ownerId: targetUserId,
-				folderId:
-					reassignedWithoutShare && lockedVideo.folderId
-						? lockedVideo.folderId
-						: destinationFolderId,
+				folderId: destinationFolder.id,
 				...(original
 					? {
 							metadata: sql`JSON_SET(JSON_REMOVE(${Db.videos.metadata}, '$.loomReassignClaim'), '$.loomDeferredProcessing.rawFileKey', ${original.destination})`,
