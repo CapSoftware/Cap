@@ -248,10 +248,31 @@ fn inside_cut(start: f64, end: f64, cuts: &[Cut]) -> bool {
 /// back by the removed clips before it, or out with its clip.
 fn remap_captions(
     segments: &[CaptionSegment],
+    tracks: &mut [cap_project::CaptionTrackSegment],
     durations: &[f64],
     removed: &[usize],
 ) -> Vec<CaptionSegment> {
     let cuts = cuts(durations, removed);
+    let mut cleared = std::collections::HashMap::new();
+    for track in tracks {
+        if !track.cleared_word_times.is_empty() {
+            cleared
+                .entry(cap_project::source_caption_id(&track.id))
+                .or_insert_with(Vec::new)
+                .push(&mut track.cleared_word_times);
+        }
+    }
+    let mut remap_cleared = |id: &str, at: &dyn Fn(f32) -> f32| {
+        if let Some(pieces) = cleared.remove(id) {
+            for times in pieces {
+                times.retain_mut(|[start, end]| {
+                    *start = at(*start);
+                    *end = at(*end);
+                    *end > *start
+                });
+            }
+        }
+    };
     segments
         .iter()
         .filter_map(|caption| {
@@ -264,6 +285,7 @@ fn remap_captions(
                     .map(|(_, duration)| duration)
                     .sum();
                 let at = |time: f32| (f64::from(time) - shift) as f32;
+                remap_cleared(&caption.id, &at);
                 return Some(CaptionSegment {
                     id: caption.id.clone(),
                     start: at(caption.start),
@@ -285,6 +307,7 @@ fn remap_captions(
                 return None;
             }
             let at = |time: f32| collapse(f64::from(time), &cuts) as f32;
+            remap_cleared(&caption.id, &at);
             let words: Vec<CaptionWord> = caption
                 .words
                 .iter()
@@ -618,7 +641,12 @@ pub(crate) fn plan(snapshot: &Snapshot, probes: &[SegmentProbe]) -> Result<Plan,
     if let Some(captions) = new_config.captions.as_mut()
         && captions.source_timed
     {
-        captions.segments = remap_captions(&captions.segments, &old_durations, &removed);
+        let tracks = &mut new_config
+            .timeline
+            .as_mut()
+            .ok_or(Skip::Invalid)?
+            .caption_segments;
+        captions.segments = remap_captions(&captions.segments, tracks, &old_durations, &removed);
     }
 
     if new_config.validate().is_err() {

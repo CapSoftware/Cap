@@ -317,6 +317,32 @@ fn the_edit_renders_the_same_before_and_after() {
 }
 
 #[test]
+fn removing_a_take_keeps_cleared_caption_word_limits() {
+    for recording in [None, Some(1)] {
+        let mut config = config_json();
+        config["timeline"]["segments"] = json!([clip(1, 0., 6.)]);
+        config["timeline"]["segments"][0]["timescale"] = json!(0.5);
+        config["captions"]["segments"] = json!([{
+            "id": "spoken", "start": 11., "end": 13., "text": "", "words": [],
+            "recordingSegment": recording
+        }]);
+        config["timeline"]["captionSegments"] = json!([{
+            "id": "spoken", "start": 2., "end": 6., "text": "",
+            "displayOffsets": { "clipIndex": 0, "left": 0., "right": 0.5 },
+            "clearedWordTimes": [[11., 13.]]
+        }]);
+        let fixture = Fixture::with(meta_json(3), config);
+        let plan = fixture.plan().unwrap();
+        assert_eq!(plan.removed, [0, 2]);
+        let mut after = plan.config;
+        cap_project::synchronize_captions(&mut after, &[6.]);
+        let track = &after.timeline.as_ref().unwrap().caption_segments[0];
+        assert_eq!(track.cleared_word_times, [[1., 3.]]);
+        assert_eq!((track.start, track.end), (2., 6.));
+    }
+}
+
+#[test]
 fn removing_several_segments_shifts_by_each_one() {
     let mut config = config_json();
     config["timeline"]["segments"] = json!([clip(1, 0.0, 6.0)]);
