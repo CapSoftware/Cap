@@ -952,7 +952,7 @@ impl AutomationHost for GpuiAutomationHost {
             if needs_render_before_upload(project_path) {
                 render(
                     project_path,
-                    &upload_render_profile(),
+                    &default_export_profile(),
                     &ExportDestination::ProjectFolder,
                 )
                 .await?;
@@ -1256,6 +1256,15 @@ async fn render(
     profile: &ExportProfile,
     destination: &ExportDestination,
 ) -> Result<PathBuf, String> {
+    render_with_progress(project_path, profile, destination, |_, _| true).await
+}
+
+pub(crate) async fn render_with_progress(
+    project_path: &Path,
+    profile: &ExportProfile,
+    destination: &ExportDestination,
+    mut on_progress: impl FnMut(u32, u32) -> bool + Send + 'static,
+) -> Result<PathBuf, String> {
     tracing::info!(project = %project_path.display(), format = ?profile.format, "automation: exporting");
     let mut builder = cap_export::ExporterBase::builder(project_path.to_path_buf());
     if let ExportDestination::CustomPath { dir } = destination {
@@ -1277,6 +1286,8 @@ async fn render(
     let base = Box::pin(builder.build())
         .await
         .map_err(|error| format!("{error}"))?;
+    let total = base.total_frames(profile.fps);
+    let progress = move |frame: u32| on_progress((frame + 1).min(total), total);
     let output = Box::pin(async {
         match profile.format {
             ExportFormat::Mp4 => {
@@ -1288,7 +1299,7 @@ async fn render(
                     force_ffmpeg_decoder: false,
                     optimize_filesize: false,
                 }
-                .export(base, |_| true)
+                .export(base, progress)
                 .await
             }
             ExportFormat::Gif => {
@@ -1297,7 +1308,7 @@ async fn render(
                     resolution_base: profile.resolution_base,
                     quality: None,
                 }
-                .export(base, |_| true)
+                .export(base, progress)
                 .await
             }
             ExportFormat::Mov => {
@@ -1306,7 +1317,7 @@ async fn render(
                     resolution_base: profile.resolution_base,
                     cursor_only: false,
                 }
-                .export(base, |_| true)
+                .export(base, progress)
                 .await
             }
         }
@@ -1336,12 +1347,7 @@ impl Drop for ReservedOutput {
     }
 }
 
-/// 0.6.0 failed an Upload of a Studio recording nobody had exported yet with
-/// "Rendered video not found", so the shipped "Upload and grab the share
-/// link" template never worked. Such a recording is rendered first, at the
-/// Export action's defaults, into its own output file, which is where the
-/// upload reads from.
-fn upload_render_profile() -> ExportProfile {
+pub(crate) fn default_export_profile() -> ExportProfile {
     ExportProfile {
         format: ExportFormat::Mp4,
         fps: 30,
@@ -1351,6 +1357,11 @@ fn upload_render_profile() -> ExportProfile {
     }
 }
 
+/// 0.6.0 failed an Upload of a Studio recording nobody had exported yet with
+/// "Rendered video not found", so the shipped "Upload and grab the share
+/// link" template never worked. Such a recording is rendered first, at the
+/// Export action's defaults, into its own output file, which is where the
+/// upload reads from.
 fn needs_render_before_upload(project_path: &Path) -> bool {
     cap_project::RecordingMeta::load_for_project(project_path)
         .is_ok_and(|meta| meta.studio_meta().is_some() && !meta.output_path().is_file())

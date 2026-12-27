@@ -4917,6 +4917,18 @@ up_next_in = "{minutes} 分钟后"
 value_placeholder = "输入词语或名字"
 yes = "是"
 
+[library.batch_export]
+choose_folder = "导出到此处"
+clear = "清除"
+done = { other = "已导出 {count} 个录制" }
+export = "导出…"
+exporting = "正在导出第 {current} 个，共 {total} 个：{name}"
+failed = { other = "{count} 个失败" }
+finish = "完成"
+selected = { other = "已选择 {count} 个录制" }
+show_folder = "显示文件夹"
+skipped = { other = "已跳过 {count} 个" }
+
 [documents.transcript_toggle]
 hide = "隐藏转写"
 show = "显示转写"

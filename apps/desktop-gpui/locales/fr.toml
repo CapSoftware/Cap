@@ -4917,6 +4917,18 @@ up_next_in = "Dans {minutes} min"
 value_placeholder = "Saisissez un mot ou un nom"
 yes = "oui"
 
+[library.batch_export]
+choose_folder = "Exporter ici"
+clear = "Effacer"
+done = { one = "{count} enregistrement exporté", many = "{count} d'enregistrements exportés", other = "{count} enregistrements exportés" }
+export = "Exporter…"
+exporting = "Export {current} sur {total} : {name}"
+failed = { one = "{count} échec", many = "{count} d'échecs", other = "{count} échecs" }
+finish = "Terminé"
+selected = { one = "{count} enregistrement sélectionné", many = "{count} d'enregistrements sélectionnés", other = "{count} enregistrements sélectionnés" }
+show_folder = "Afficher le dossier"
+skipped = { one = "{count} ignoré", many = "{count} d'ignorés", other = "{count} ignorés" }
+
 [documents.transcript_toggle]
 hide = "Masquer la transcription"
 show = "Afficher la transcription"

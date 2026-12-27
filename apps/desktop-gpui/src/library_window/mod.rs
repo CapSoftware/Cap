@@ -5,6 +5,7 @@
 mod actions;
 #[doc(hidden)]
 pub mod app_icons;
+mod batch;
 pub mod bench;
 pub mod index;
 pub mod items;
@@ -432,6 +433,8 @@ pub struct LibraryWindow {
     /// trigger closes it first, so the trigger's click must not reopen it.
     dismissed: Option<(MenuOwner, Instant)>,
     swallow_click: bool,
+    batch_selection: Vec<PathBuf>,
+    batch: Option<batch::Batch>,
     /// A screen reader is on: items offer their menu as an accessible action.
     a11y: bool,
     up_next: Option<UpNext>,
@@ -1099,6 +1102,8 @@ impl LibraryWindow {
             hovered: None,
             dismissed: None,
             swallow_click: false,
+            batch_selection: Vec::new(),
+            batch: None,
             a11y: false,
             up_next: None,
             opened_at,
@@ -1676,6 +1681,322 @@ impl LibraryWindow {
                 .detach();
             }
         }
+    }
+
+    fn click_item(&mut self, index: u32, secondary: bool, cx: &mut Context<Self>) {
+        if !secondary && self.batch_selection.is_empty() {
+            self.open_item(index, cx);
+            return;
+        }
+        if self.batch.is_some() {
+            return;
+        }
+        let Some(path) = self
+            .scan
+            .items
+            .get(index as usize)
+            .and_then(batch::exportable)
+        else {
+            return;
+        };
+        if self.imports.contains_key(&path) {
+            return;
+        }
+        batch::toggle(&mut self.batch_selection, path);
+        cx.notify();
+    }
+
+    fn batch_exportable(&self, project: &Path) -> bool {
+        !self.imports.contains_key(project)
+            && self
+                .scan
+                .items
+                .iter()
+                .filter_map(batch::exportable)
+                .any(|path| path == project)
+    }
+
+    fn batch_picked(&self, item: &Item) -> bool {
+        !self.batch_selection.is_empty()
+            && matches!(&item.key, ItemKey::Path(path) if self.batch_selection.contains(path))
+    }
+
+    fn batch_title(&self, project: &Path) -> String {
+        self.scan
+            .items
+            .iter()
+            .find(|item| matches!(&item.key, ItemKey::Path(path) if path == project))
+            .map(|item| shown_title(item).to_string())
+            .unwrap_or_else(|| {
+                project
+                    .file_stem()
+                    .map(|stem| stem.to_string_lossy().into_owned())
+                    .unwrap_or_default()
+            })
+    }
+
+    fn choose_batch_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let paths = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some(tr::library::batch_export::choose_folder().into()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(mut folders))) = paths.await else {
+                return;
+            };
+            let Some(folder) = folders.pop() else {
+                return;
+            };
+            this.update_in(cx, |this, window, cx| {
+                let projects = std::mem::take(&mut this.batch_selection)
+                    .into_iter()
+                    .filter(|project| this.batch_exportable(project))
+                    .collect();
+                this.batch = Some(batch::Batch::new(folder, projects));
+                this.run_batch(window, cx);
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn run_batch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        cx.notify();
+        cx.spawn_in(window, async move |this, cx| {
+            loop {
+                let next = this
+                    .update(cx, |this, cx| {
+                        let batch = this.batch.as_mut()?;
+                        let project = batch.start_next()?;
+                        cx.notify();
+                        Some((project, batch.folder.clone(), batch.cancel_flag()))
+                    })
+                    .ok()
+                    .flatten();
+                let Some((project, folder, cancel)) = next else {
+                    break;
+                };
+                let window_gone = cancel.clone();
+                let (progress_tx, progress_rx) = flume::unbounded::<f32>();
+                let task = cx.update(|_, cx| {
+                    gpui_tokio::Tokio::spawn(cx, async move {
+                        let destination = cap_automation::ExportDestination::CustomPath {
+                            dir: folder.to_string_lossy().into_owned(),
+                        };
+                        let mut sent = -1.0_f32;
+                        crate::automation::render_with_progress(
+                            &project,
+                            &crate::automation::default_export_profile(),
+                            &destination,
+                            move |rendered, total| {
+                                if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+                                    return false;
+                                }
+                                let fraction = rendered as f32 / total.max(1) as f32;
+                                if fraction - sent >= 0.01 {
+                                    sent = fraction;
+                                    let _ = progress_tx.send(fraction);
+                                }
+                                true
+                            },
+                        )
+                        .await
+                    })
+                });
+                let Ok(task) = task else {
+                    break;
+                };
+                let progress = async {
+                    while let Ok(fraction) = progress_rx.recv_async().await {
+                        let shown = this.update(cx, |this, cx| {
+                            if let Some(batch) = this.batch.as_mut() {
+                                batch.set_progress(fraction);
+                                cx.notify();
+                            }
+                        });
+                        if shown.is_err() {
+                            window_gone.store(true, std::sync::atomic::Ordering::Relaxed);
+                        }
+                    }
+                };
+                let (result, ()) = futures_util::future::join(task, progress).await;
+                let result = result.unwrap_or_else(|error| Err(error.to_string()));
+                if let Err(error) = &result {
+                    tracing::warn!(%error, "batch export: a recording failed");
+                }
+                if this
+                    .update(cx, |this, cx| {
+                        if let Some(batch) = this.batch.as_mut() {
+                            batch.finish(result.is_ok());
+                        }
+                        cx.notify();
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    fn render_batch_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let p = self.palette;
+        let button = |id: &'static str, label: SharedString, primary: bool| {
+            div()
+                .id(id)
+                .role(gpui::Role::Button)
+                .aria_label(label.clone())
+                .h(px(30.))
+                .px(px(14.))
+                .flex()
+                .flex_shrink_0()
+                .items_center()
+                .rounded_full()
+                .cursor_pointer()
+                .text_size(px(13.))
+                .when(primary, |el| {
+                    el.bg(p.accent)
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(gpui::white())
+                })
+                .when(!primary, |el| el.bg(p.field).text_color(p.text))
+                .child(label)
+        };
+        let status = |text: String| {
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_size(px(13.))
+                .text_color(p.text)
+                .child(text)
+        };
+        let bar = div()
+            .id("batch-export-bar")
+            .flex_shrink_0()
+            .h(px(52.))
+            .px(px(style::CONTENT_PAD))
+            .flex()
+            .items_center()
+            .gap(px(10.))
+            .border_t_1()
+            .border_color(p.hairline);
+        let bar = match &self.batch {
+            None if self.batch_selection.is_empty() => return None,
+            None => bar
+                .child(status(tr::library::batch_export::selected(
+                    self.batch_selection.len(),
+                )))
+                .child(
+                    button(
+                        "batch-clear",
+                        tr::library::batch_export::clear().into(),
+                        false,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.batch_selection.clear();
+                        cx.notify();
+                    })),
+                )
+                .child(
+                    button(
+                        "batch-export",
+                        tr::library::batch_export::export().into(),
+                        true,
+                    )
+                    .on_click(
+                        cx.listener(|this, _, window, cx| this.choose_batch_folder(window, cx)),
+                    ),
+                ),
+            Some(batch) if !batch.finished() => {
+                let total = batch.entries.len();
+                let current = batch.current().map_or(total, |index| index + 1);
+                let title = batch
+                    .current()
+                    .map(|index| self.batch_title(&batch.entries[index].project))
+                    .unwrap_or_default();
+                let progress = batch.progress();
+                bar.child(status(tr::library::batch_export::exporting(
+                    current, total, title,
+                )))
+                .child(
+                    div()
+                        .w(px(160.))
+                        .h(px(4.))
+                        .flex_shrink_0()
+                        .rounded_full()
+                        .bg(p.track)
+                        .child(
+                            div()
+                                .h_full()
+                                .w(px(160. * progress))
+                                .rounded_full()
+                                .bg(p.accent),
+                        ),
+                )
+                .child(
+                    div()
+                        .w(px(36.))
+                        .flex_shrink_0()
+                        .text_size(px(12.))
+                        .text_color(p.muted)
+                        .child(format!("{}%", (progress * 100.).round() as u32)),
+                )
+                .child(
+                    button("batch-cancel", tr::common::cancel().into(), false).on_click(
+                        cx.listener(|this, _, _, cx| {
+                            if let Some(batch) = this.batch.as_mut() {
+                                batch.cancel();
+                            }
+                            cx.notify();
+                        }),
+                    ),
+                )
+            }
+            Some(batch) => {
+                let summary = batch.summary();
+                let mut line = tr::library::batch_export::done(summary.exported);
+                if summary.failed > 0 {
+                    line = format!(
+                        "{line}  ·  {}",
+                        tr::library::batch_export::failed(summary.failed)
+                    );
+                }
+                if summary.skipped > 0 {
+                    line = format!(
+                        "{line}  ·  {}",
+                        tr::library::batch_export::skipped(summary.skipped)
+                    );
+                }
+                let folder = batch.folder.clone();
+                bar.child(status(line))
+                    .when(summary.exported > 0, |el| {
+                        el.child(
+                            button(
+                                "batch-show",
+                                tr::library::batch_export::show_folder().into(),
+                                false,
+                            )
+                            .on_click(move |_, _, cx| crate::library::reveal_path(&folder, cx)),
+                        )
+                    })
+                    .child(
+                        button(
+                            "batch-done",
+                            tr::library::batch_export::finish().into(),
+                            true,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.batch = None;
+                            cx.notify();
+                        })),
+                    )
+            }
+        };
+        Some(bar.into_any_element())
     }
 
     /// Notes get no menu here: the notes window owns their actions.
@@ -3271,6 +3592,7 @@ impl LibraryWindow {
         };
         let has_menu = matches!(item.key, ItemKey::Path(_));
         let menu_open = self.menu_item.as_ref() == Some(&item.key);
+        let picked = self.batch_picked(item);
         div()
             .id(SharedString::from(format!("card-{index}")))
             .relative()
@@ -3282,9 +3604,11 @@ impl LibraryWindow {
             .rounded(px(style::CARD_RADIUS + 4.))
             .cursor_pointer()
             .when(menu_open, |el| el.bg(p.hover))
+            .when(picked, |el| el.bg(p.accent_soft))
             .role(gpui::Role::Button)
             .aria_label(SharedString::from(shown_title(item)))
-            .hover(move |s| s.bg(p.hover))
+            .aria_selected(picked)
+            .when(!picked, |el| el.hover(move |s| s.bg(p.hover)))
             .child(self.thumb(item, thumb_h, style::MEDIA_RADIUS))
             .child(title.mt(px(8.)).px(px(4.)))
             .child(match badge_mode_for_item(item) {
@@ -3350,7 +3674,9 @@ impl LibraryWindow {
                     }),
                 )
             })
-            .on_click(cx.listener(move |this, _, _, cx| this.open_item(index, cx)))
+            .on_click(cx.listener(move |this, event: &gpui::ClickEvent, _, cx| {
+                this.click_item(index, event.modifiers().secondary(), cx)
+            }))
             .into_any_element()
     }
 
@@ -3361,6 +3687,7 @@ impl LibraryWindow {
         let leading = self.lead(item);
         let has_menu = matches!(item.key, ItemKey::Path(_));
         let menu_open = self.menu_item.as_ref() == Some(&item.key);
+        let picked = self.batch_picked(item);
         div()
             .id(SharedString::from(format!("row-{index}")))
             .relative()
@@ -3374,9 +3701,11 @@ impl LibraryWindow {
             .rounded(px(10.))
             .cursor_pointer()
             .when(menu_open, |el| el.bg(p.hover))
+            .when(picked, |el| el.bg(p.accent_soft))
             .role(gpui::Role::Button)
             .aria_label(SharedString::from(shown_title(item)))
-            .hover(move |s| s.bg(p.hover))
+            .aria_selected(picked)
+            .when(!picked, |el| el.hover(move |s| s.bg(p.hover)))
             .child(leading)
             .child(
                 div()
@@ -3487,7 +3816,9 @@ impl LibraryWindow {
                     }),
                 )
             })
-            .on_click(cx.listener(move |this, _, _, cx| this.open_item(index, cx)))
+            .on_click(cx.listener(move |this, event: &gpui::ClickEvent, _, cx| {
+                this.click_item(index, event.modifiers().secondary(), cx)
+            }))
             .into_any_element()
     }
 
@@ -3731,7 +4062,9 @@ impl LibraryWindow {
                                     .unwrap_or_else(|| self.kind_mark(item.kind, 13.)),
                             )
                             .child(self.text(shown_title(item)))
-                            .on_click(cx.listener(move |this, _, _, cx| this.open_item(i, cx)))
+                            .on_click(cx.listener(move |this, event: &gpui::ClickEvent, _, cx| {
+                                this.click_item(i, event.modifiers().secondary(), cx)
+                            }))
                     })),
             );
         }
@@ -4511,7 +4844,8 @@ impl Render for LibraryWindow {
             .when(self.section == Section::Kind(KindView::Recordings), |el| {
                 el.child(self.render_recording_filter(cx))
             })
-            .child(body);
+            .child(body)
+            .children(self.render_batch_bar(cx));
         let main = match self.direction {
             Direction::Gallery => main.bg(p.content).into_any_element(),
             Direction::Calm => div()

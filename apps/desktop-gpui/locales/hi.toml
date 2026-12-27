@@ -4917,6 +4917,18 @@ up_next_in = "{minutes} मिनट में"
 value_placeholder = "कोई शब्द या नाम लिखें"
 yes = "हाँ"
 
+[library.batch_export]
+choose_folder = "यहाँ एक्सपोर्ट करें"
+clear = "हटाएँ"
+done = { one = "{count} रिकॉर्डिंग एक्सपोर्ट हुई", other = "{count} रिकॉर्डिंग एक्सपोर्ट हुईं" }
+export = "एक्सपोर्ट करें…"
+exporting = "{total} में से {current} एक्सपोर्ट हो रही है: {name}"
+failed = { one = "{count} विफल", other = "{count} विफल" }
+finish = "हो गया"
+selected = { one = "{count} रिकॉर्डिंग चुनी गई", other = "{count} रिकॉर्डिंग चुनी गईं" }
+show_folder = "फ़ोल्डर दिखाएँ"
+skipped = { one = "{count} छोड़ी गई", other = "{count} छोड़ी गईं" }
+
 [documents.transcript_toggle]
 hide = "ट्रांसक्रिप्ट छिपाएँ"
 show = "ट्रांसक्रिप्ट दिखाएँ"

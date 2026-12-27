@@ -4919,6 +4919,18 @@ up_next_in = "In {minutes} min"
 value_placeholder = "Type a word or name"
 yes = "yes"
 
+[library.batch_export]
+choose_folder = { text = "Export Here", context = "Button of the folder picker that starts a batch export." }
+clear = "Clear"
+done = { one = "Exported {count} recording", other = "Exported {count} recordings" }
+export = "Export…"
+exporting = { text = "Exporting {current} of {total}: {name}", context = "{name} is the recording's title." }
+failed = { one = "{count} failed", other = "{count} failed" }
+finish = "Done"
+selected = { one = "{count} recording selected", other = "{count} recordings selected", context = "Cmd-click (Ctrl-click on Windows and Linux) Studio recordings in the Library to export several at once." }
+show_folder = "Show folder"
+skipped = { one = "{count} skipped", other = "{count} skipped" }
+
 [documents.transcript_toggle]
 hide = "Hide transcript"
 show = "Show transcript"
