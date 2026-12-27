@@ -493,11 +493,11 @@ async function listObjectsForOwner(input: {
 async function copyAndVerifyObjects({
 	payload,
 	item,
-	allowDestinationSuperset,
+	mode,
 }: {
 	payload: ContentTransferPayload;
 	item: ContentTransferVideoPlan;
-	allowDestinationSuperset: boolean;
+	mode: "transfer" | "replay" | "cleanup";
 }) {
 	const listed = await listObjectsForOwner({
 		videoId: item.videoId,
@@ -513,19 +513,26 @@ async function copyAndVerifyObjects({
 		bucketId: item.bucketId,
 		storageIntegrationId: item.storageIntegrationId,
 	});
-	if (listed.objects.length === 0) {
-		if (allowDestinationSuperset && destination.objects.length > 0) {
-			return {
-				...listed,
-				copiedObjects: 0,
-				destinationPrefix: destination.prefix,
-			};
-		}
-		throw new FatalError(`No media objects were found for ${item.name}`);
-	}
+	const allowDestinationSuperset = mode !== "transfer";
 	const destinationSizes = new Map(
 		destination.objects.map((object) => [object.key, object.size]),
 	);
+	if (listed.objects.length === 0 || mode === "cleanup") {
+		if (!allowDestinationSuperset || destinationSizes.size === 0) {
+			throw new FatalError(`No media objects were found for ${item.name}`);
+		}
+		const objects = listed.objects.filter(
+			({ key, size }) =>
+				destinationSizes.get(key.replace(listed.prefix, destination.prefix)) ===
+				size,
+		);
+		return {
+			...listed,
+			objects,
+			copiedObjects: 0,
+			skippedCleanup: objects.length !== listed.objects.length,
+		};
+	}
 	const expectedDestinationKeys = new Set(
 		listed.objects.map((object) =>
 			object.key.replace(listed.prefix, destination.prefix),
@@ -568,7 +575,7 @@ async function copyAndVerifyObjects({
 		);
 		copiedObjects += copied.reduce<number>((total, count) => total + count, 0);
 	}
-	return { ...listed, copiedObjects, destinationPrefix: destination.prefix };
+	return { ...listed, copiedObjects, skippedCleanup: false };
 }
 
 async function getCurrentVideo(item: ContentTransferVideoPlan) {
@@ -617,10 +624,17 @@ export async function transferOneVideo(
 	) {
 		throw new FatalError(`Ownership changed for ${item.name}`);
 	}
-	const deferred =
-		current.ownerId !== payload.targetUserId
-			? current.metadata?.loomDeferredProcessing
-			: undefined;
+	const ownerChanged = current.ownerId !== payload.targetUserId;
+	const deferred = ownerChanged
+		? current.metadata?.loomDeferredProcessing
+		: undefined;
+	const replayingLoom =
+		!ownerChanged &&
+		item.sourceOwnerId !== payload.targetUserId &&
+		current.folderId === item.destinationFolderId &&
+		current.metadata?.loomDeferredProcessing?.rawFileKey.startsWith(
+			`${payload.targetUserId}/${item.videoId}/`,
+		);
 	if (
 		deferred?.status === "started" &&
 		(current.uploadPhase || !canReclaimLoomOriginal(deferred.startedAt))
@@ -630,11 +644,15 @@ export async function transferOneVideo(
 	if (
 		current.bucketId !== item.bucketId ||
 		current.storageIntegrationId !== item.storageIntegrationId ||
-		current.uploadPhase !== item.sourceUploadPhase
+		(!replayingLoom && current.uploadPhase !== item.sourceUploadPhase)
 	) {
 		throw new FatalError(`Storage changed for ${item.name}`);
 	}
-	if (current.uploadPhase && current.uploadPhase !== "complete") {
+	if (
+		!replayingLoom &&
+		current.uploadPhase &&
+		current.uploadPhase !== "complete"
+	) {
 		throw new FatalError(`Cap ${item.name} is not ready to transfer`);
 	}
 	const storageBlockReason = getContentTransferStorageBlockReason({
@@ -651,26 +669,23 @@ export async function transferOneVideo(
 	if (storageBlockReason) throw new FatalError(storageBlockReason);
 
 	if (!deferred || deferred.status === "complete") {
-		return moveVideo(operationId, payload, item, progress, current);
+		return moveVideo(operationId, payload, item, progress, current, {
+			replayingLoom,
+		});
 	}
-	const token = await claimLoomOriginal(
-		current.id,
-		current.ownerId,
-		sql`JSON_UNQUOTE(JSON_EXTRACT(${Db.videos.metadata}, '$.loomDeferredProcessing.status')) = ${deferred.status} AND JSON_UNQUOTE(JSON_EXTRACT(${Db.videos.metadata}, '$.loomDeferredProcessing.startedAt')) <=> ${deferred.startedAt ?? null}`,
-	);
+	const token = await claimLoomOriginal(current.id, current.ownerId, {
+		operationId,
+		deferred,
+	});
 	if (!token)
 		throw new RetryableError(`Loom original is busy for ${item.name}`);
 	try {
-		return await moveVideo(
-			operationId,
-			payload,
-			item,
-			progress,
-			current,
-			token,
-		);
-	} finally {
+		return await moveVideo(operationId, payload, item, progress, current, {
+			claimToken: token,
+		});
+	} catch (error) {
 		await releaseLoomOriginal(current.id, token);
+		throw error;
 	}
 }
 
@@ -680,7 +695,10 @@ async function moveVideo(
 	item: ContentTransferVideoPlan,
 	progress: ContentTransferProgress,
 	current: NonNullable<Awaited<ReturnType<typeof getCurrentVideo>>>,
-	claimToken?: string,
+	{
+		claimToken,
+		replayingLoom,
+	}: { claimToken?: string; replayingLoom?: boolean },
 ) {
 	const organizationId = Organisation.OrganisationId.make(
 		payload.organizationId,
@@ -695,7 +713,11 @@ async function moveVideo(
 			? await copyAndVerifyObjects({
 					payload,
 					item,
-					allowDestinationSuperset: !ownerChanged,
+					mode: ownerChanged
+						? "transfer"
+						: replayingLoom
+							? "cleanup"
+							: "replay",
 				})
 			: null;
 
@@ -745,6 +767,7 @@ async function moveVideo(
 		const [lockedVideo] = await tx
 			.select({
 				ownerId: Db.videos.ownerId,
+				folderId: Db.videos.folderId,
 				bucketId: Db.videos.bucket,
 				storageIntegrationId: Db.videos.storageIntegrationId,
 				uploadPhase: Db.videoUploads.phase,
@@ -774,7 +797,7 @@ async function moveVideo(
 		if (
 			lockedVideo.bucketId !== item.bucketId ||
 			lockedVideo.storageIntegrationId !== item.storageIntegrationId ||
-			lockedVideo.uploadPhase !== item.sourceUploadPhase
+			(!replayingLoom && lockedVideo.uploadPhase !== item.sourceUploadPhase)
 		) {
 			throw new FatalError(`Storage changed for ${item.name}`);
 		}
@@ -840,6 +863,12 @@ async function moveVideo(
 					)[0];
 		const alreadyComplete =
 			lockedVideo.ownerId === payload.targetUserId && !sourceMembership;
+		if (replayingLoom) {
+			if (!alreadyComplete || lockedVideo.folderId !== destinationFolderId) {
+				throw new FatalError(`Placement changed for ${item.name}`);
+			}
+			return;
+		}
 		if (!sourceMembership && !alreadyComplete) {
 			throw new FatalError(`Source placement changed for ${item.name}`);
 		}
@@ -853,9 +882,9 @@ async function moveVideo(
 			lockedVideo.ownerId !== targetUserId
 				? lockedVideo.metadata?.loomDeferredProcessing
 				: undefined;
-		if (deferred?.status === "started" && !claimToken) {
+		if (deferred && deferred.status !== "complete" && !claimToken) {
 			throw new RetryableError(
-				`Loom conversion started while copying ${item.name}`,
+				`Loom original changed while copying ${item.name}`,
 			);
 		}
 		const original =
@@ -863,8 +892,8 @@ async function moveVideo(
 				? getContentTransferLoomKeys(deferred.rawFileKey, item, targetUserId)
 				: null;
 		if (
-			original &&
-			!copied?.objects.some(({ key }) => key === original.source)
+			claimToken &&
+			(!original || !copied?.objects.some(({ key }) => key === original.source))
 		) {
 			throw new RetryableError(`Loom original missing for ${item.name}`);
 		}
@@ -875,7 +904,7 @@ async function moveVideo(
 				folderId: destinationFolderId,
 				...(original
 					? {
-							metadata: sql`JSON_SET(${Db.videos.metadata}, '$.loomDeferredProcessing.rawFileKey', ${original.destination})`,
+							metadata: sql`JSON_SET(JSON_REMOVE(${Db.videos.metadata}, '$.loomReassignClaim'), '$.loomDeferredProcessing.rawFileKey', ${original.destination})`,
 						}
 					: {}),
 				source: moveContentTransferSourceKeys(
@@ -940,6 +969,7 @@ async function moveVideo(
 
 	const cleanupWarnings: string[] = [];
 	if (copied) {
+		let incomplete = copied.skippedCleanup;
 		try {
 			for (let index = 0; index < copied.objects.length; index += 1_000) {
 				await copied.bucket
@@ -951,6 +981,9 @@ async function moveVideo(
 					.pipe(runWorkflowPromise);
 			}
 		} catch {
+			incomplete = true;
+		}
+		if (incomplete) {
 			cleanupWarnings.push(`Old media copies remain for ${item.name}`);
 		}
 	}

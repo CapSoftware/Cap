@@ -1,16 +1,19 @@
 import { randomUUID } from "node:crypto";
 import { db } from "@cap/database";
 import {
+	folders,
 	importedVideos,
 	loomMigrationImports,
 	loomMigrationRequests,
 	organizationMembers,
 	organizations,
+	sharedVideos,
 	users,
 	videos,
 	videoUploads,
 } from "@cap/database/schema";
 import {
+	Folder,
 	Organisation,
 	type Storage as StorageDomain,
 	User,
@@ -863,6 +866,170 @@ describe.skipIf(!databaseUrl)("Loom concierge migration database", () => {
 		).toHaveLength(1);
 		expect((await getRequest(requestId)).status).not.toBe("completed");
 		expect(fixture.sendEmail).not.toHaveBeenCalled();
+	});
+
+	it("resumes an interrupted transfer and lets the recipient start conversion before cleanup", async ({
+		onTestFinished,
+	}) => {
+		const { Storage } = await import("@cap/web-backend/src/Storage/index");
+		const { runWorkflowPromise } = await import("@/lib/workflow-runtime");
+		const { claimLoomOriginal, releaseLoomOriginal } = await import(
+			"@/lib/claim-loom-original"
+		);
+		const { getPendingLoomProcessing, startDeferredLoomProcessing } =
+			await import("@/lib/loom-deferred-processing");
+		const { transferOneVideo } = await import(
+			"@/workflows/transfer-organization-content"
+		);
+		const { ownerId, organizationId } = await makeOrganization();
+		const targetUserId = await addMember(organizationId, "member");
+		const videoId = Video.VideoId.make(id());
+		const sourceFolderId = Folder.FolderId.make(id());
+		const destinationFolderId = Folder.FolderId.make(id());
+		const operationId = id();
+		const item = {
+			videoId,
+			name: "Loom import",
+			sourceOwnerId: ownerId,
+			sourceMembershipId: id(),
+			sourceFolderId,
+			destinationFolderId,
+			bucketId: null,
+			storageIntegrationId: null,
+			sourceUploadPhase: null,
+		};
+		const deferred = {
+			status: "pending" as const,
+			rawFileKey: `previous-owner/${videoId}/raw-upload.webm`,
+		};
+		await db()
+			.insert(videos)
+			.values({
+				id: videoId,
+				ownerId,
+				orgId: organizationId,
+				metadata: { loomDeferredProcessing: deferred },
+			});
+		await db()
+			.insert(folders)
+			.values([
+				{
+					id: sourceFolderId,
+					createdById: ownerId,
+					organizationId,
+					name: "Source",
+				},
+				{
+					id: destinationFolderId,
+					createdById: targetUserId,
+					organizationId,
+					name: "Destination",
+				},
+			]);
+		await db().insert(sharedVideos).values({
+			id: item.sourceMembershipId,
+			videoId,
+			folderId: sourceFolderId,
+			organizationId,
+			sharedByUserId: ownerId,
+		});
+		const { access } = await runWorkflowPromise(
+			Storage.getS3WritableAccessForUser(ownerId, organizationId),
+		);
+		const source = `${ownerId}/${videoId}/raw-upload.webm`;
+		const destination = `${targetUserId}/${videoId}/raw-upload.webm`;
+		await runWorkflowPromise(
+			access.putObject(source, "original", { contentType: "video/webm" }),
+		);
+		onTestFinished(async () => {
+			await runWorkflowPromise(
+				access.deleteObjects([{ Key: source }, { Key: destination }]),
+			);
+		});
+
+		const transfer = () =>
+			transferOneVideo(
+				operationId,
+				{
+					version: 1,
+					organizationId,
+					requestedByUserId: ownerId,
+					source: { type: "organization" },
+					sourceRootFolderId: sourceFolderId,
+					sourceFolderIds: [sourceFolderId],
+					targetUserId,
+					targetEmail: "recipient@example.com",
+					folderPlan: [],
+					videoPlan: [item],
+					createdAt: new Date().toISOString(),
+				},
+				item,
+				{
+					phase: "transferring",
+					totalVideos: 1,
+					processedVideos: 0,
+					transferredVideos: 0,
+					alreadyOwnedVideos: 0,
+					copiedObjects: 0,
+					currentVideoId: null,
+					removedSourceFolder: false,
+					cleanupWarnings: [],
+				},
+			);
+		const first = await claimLoomOriginal(videoId, ownerId, {
+			operationId,
+			deferred,
+		});
+		if (!first) throw new Error("Failed to reserve the original");
+		const retry = await claimLoomOriginal(videoId, ownerId, {
+			operationId,
+			deferred,
+		});
+		expect(retry).toBeTruthy();
+		await releaseLoomOriginal(videoId, first);
+		expect(await claimLoomOriginal(videoId, ownerId)).toBeNull();
+		expect(
+			await claimLoomOriginal(videoId, ownerId, {
+				operationId: id(),
+				deferred,
+			}),
+		).toBeNull();
+
+		fixture.start.mockClear();
+		const sync = vi.spyOn(
+			await import("@/lib/sync-video-storage-names"),
+			"enqueueVideoStorageNameSync",
+		);
+		onTestFinished(() => sync.mockRestore());
+		const interrupted = new Error("Worker stopped before source cleanup");
+		sync.mockImplementationOnce(async () => {
+			const [moved] = await db()
+				.select()
+				.from(videos)
+				.where(eq(videos.id, videoId));
+			expect(moved?.ownerId).toBe(targetUserId);
+			expect(
+				getPendingLoomProcessing(moved?.metadata, targetUserId, videoId),
+			).toBe(destination);
+			expect(
+				await startDeferredLoomProcessing({
+					videoId,
+					ownerId: targetUserId,
+					bucketId: null,
+					rawFileKey: destination,
+				}),
+			).toBe("started");
+			throw interrupted;
+		});
+		await expect(transfer()).rejects.toBe(interrupted);
+		await expect(transfer()).resolves.toMatchObject({
+			copiedObjects: 0,
+			cleanupWarnings: [],
+		});
+		expect(fixture.start).toHaveBeenCalledTimes(1);
+		expect(fixture.start.mock.calls[0]?.[1]).toMatchObject([
+			{ videoId, userId: targetUserId, rawFileKey: destination },
+		]);
 	});
 
 	it("uploads restricted MP4 files to storage and starts processing", async () => {
