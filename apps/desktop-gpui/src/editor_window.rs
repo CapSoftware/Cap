@@ -19577,6 +19577,93 @@ mod tests {
     }
 
     #[test]
+    fn retyping_a_caption_across_clips_restores_the_pause() {
+        for (split, end) in [(2.25, 3.), (3.5, 4.)] {
+            let mut project = project_with_spoken_caption();
+            let source = &mut project.captions.as_mut().unwrap().segments[0];
+            source.words[1].start = end - 0.5;
+            source.words[1].end = end;
+            source.end = end;
+            cap_project::synchronize_captions(&mut project, &[10.]);
+            assert!(edits::split_clip_segment(
+                project.timeline.as_mut().unwrap(),
+                split,
+                Some(0)
+            ));
+            cap_project::synchronize_captions(&mut project, &[10.]);
+            for text in ["", "hello", "hello world"] {
+                replace_caption_text(&mut project, text);
+                project = reload_caption_project(&project);
+            }
+            let tracks = &project.timeline.as_ref().unwrap().caption_segments;
+            assert_eq!(tracks.len(), 2);
+            assert_eq!((tracks[0].end, tracks[1].start), (2., f64::from(end) - 0.5));
+            assert_eq!(tracks[1].text, "world");
+        }
+    }
+
+    #[test]
+    fn moving_a_caption_mid_replacement_preserves_source_word_times() {
+        let mut project = project_with_spoken_caption();
+        replace_caption_text(&mut project, "");
+        replace_caption_text(&mut project, "hello");
+        let track = &mut project.timeline.as_mut().unwrap().caption_segments[0];
+        track.start += 1.;
+        track.end += 1.;
+        let moved = (track.start, track.end);
+        assert!(project.save_caption_display_timing(0, &[10.]));
+        project = reload_caption_project(&project);
+        replace_caption_text(&mut project, "hello world");
+        let loaded = reload_caption_project(&project);
+        let words = &loaded.captions.as_ref().unwrap().segments[0].words;
+        assert_eq!((words[0].start, words[0].end), (1., 2.));
+        assert_eq!((words[1].start, words[1].end), (3., 4.));
+        let track = &loaded.timeline.as_ref().unwrap().caption_segments[0];
+        assert_eq!((track.start, track.end), moved);
+    }
+
+    #[test]
+    fn retyping_a_trimmed_caption_recovers_the_full_stretch() {
+        for (second_end, display_end) in [(4.5, 12.), (4., 12.), (4., 7.)] {
+            let mut project = project_with_spoken_caption();
+            let source = &mut project.captions.as_mut().unwrap().segments[0];
+            source.words[1].start = second_end - 1.;
+            source.words[1].end = second_end;
+            source.words.push(cap_project::CaptionWord {
+                text: "again".into(),
+                start: 5.,
+                end: 6.,
+            });
+            source.text = "hello world again".into();
+            source.end = 6.;
+            let timeline = project.timeline.as_mut().unwrap();
+            let mut later = timeline.segments[0].clone();
+            later.start = 6.;
+            timeline.segments.push(later);
+            cap_project::synchronize_captions(&mut project, &[10.]);
+            let track = &mut project.timeline.as_mut().unwrap().caption_segments[0];
+            (track.start, track.end) = (2., display_end);
+            assert!(project.save_caption_display_timing(0, &[10.]));
+            assert_eq!(
+                edits::cut_clip_range(project.timeline.as_mut().unwrap(), 0, 4.5, 10.),
+                edits::RangeCut::Applied
+            );
+            cap_project::synchronize_captions(&mut project, &[10.]);
+            replace_caption_text(&mut project, "");
+            project.timeline.as_mut().unwrap().segments[0].end = 10.;
+            project = reload_caption_project(&project);
+            let track = &project.timeline.as_ref().unwrap().caption_segments[0];
+            assert_eq!((track.start, track.end), (2., display_end));
+            for text in ["hello", "hello world", "hello world again"] {
+                replace_caption_text(&mut project, text);
+                project = reload_caption_project(&project);
+            }
+            let track = &project.timeline.as_ref().unwrap().caption_segments[0];
+            assert_eq!((track.start, track.end), (2., display_end));
+        }
+    }
+
+    #[test]
     fn retyping_a_cleared_caption_one_character_at_a_time_restores_the_pause() {
         for (start, end, left, right) in [(2., 8., 4., 6.), (1., 4., 2., 3.)] {
             let mut project = project_with_spoken_caption();

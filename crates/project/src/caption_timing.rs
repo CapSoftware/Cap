@@ -3,7 +3,7 @@ use crate::{
     CaptionSegment, CaptionTrackSegment, CaptionWord, ProjectConfiguration, TimelineConfiguration,
 };
 use either::Either;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 #[cfg(test)]
 mod unordered_projection_tests;
@@ -294,6 +294,7 @@ fn map_caption(
     mapping: &SourceToEditedMapping,
     hold_adjusted: impl Fn(f64, f64) -> (f64, f64),
     cleared_times: &[[f32; 2]],
+    keep_empty_piece: bool,
 ) -> Option<MappedCaption> {
     let map_word = |from: f32, to: f32, text: &str| {
         let (start, end) = map_time_range_within_mapping(
@@ -314,14 +315,17 @@ fn map_caption(
         .filter_map(|word| map_word(word.start, word.end, &word.text))
         .collect();
 
-    let (start, end, text) = if caption.words.is_empty() {
+    let empty_draft = keep_empty_piece && mapped_words.is_empty();
+    let (start, end, text) = if caption.words.is_empty() || empty_draft {
         let (start, end) = map_time_range_within_mapping(
             f64::from(caption.start),
             f64::from(caption.end),
             mapping,
         )?;
         let (start, end) = hold_adjusted(start, end);
-        if cleared_times.is_empty() {
+        if empty_draft {
+            (start, end, String::new())
+        } else if cleared_times.is_empty() {
             (start, end, caption.text.clone())
         } else {
             // A caption cut can land in silence. The old words limit the stretch, but the cut owns the edges.
@@ -436,14 +440,31 @@ fn map_captions_to_edited_timeline(
         }
     };
 
+    let mut cleared_pieces = HashMap::new();
+    for track in &timeline.caption_segments {
+        if !track.cleared_word_times.is_empty()
+            && let Some(offset) = track.display_offsets
+        {
+            let (_, clips) = cleared_pieces
+                .entry(source_caption_id(&track.id))
+                .or_insert_with(|| (track.cleared_word_times.len(), HashSet::new()));
+            clips.insert(offset.clip_index);
+        }
+    }
     let mut result = Vec::new();
 
     for caption in raw_segments {
         let first_mapped = result.len();
+        // The word duration cap can temporarily hide a later piece and its saved timing while typing.
+        let draft = cleared_pieces
+            .get(caption.id.as_str())
+            .and_then(|(count, clips)| {
+                (clips.len() > 1 && (1..*count).contains(&caption.words.len())).then_some(clips)
+            });
         let word_bounds = caption
             .word_bounds()
             .map(|(start, end)| (f64::from(start), f64::from(end)));
-        let bounds = if caption.words.is_empty() {
+        let bounds = if caption.words.is_empty() || draft.is_some() {
             Some((f64::from(caption.start), f64::from(caption.end)))
         } else {
             word_bounds
@@ -487,13 +508,16 @@ fn map_captions_to_edited_timeline(
         };
 
         for mapping in caption_mappings {
-            if let Some((word_start, word_end)) = word_bounds
+            if draft.is_none()
+                && let Some((word_start, word_end)) = word_bounds
                 && (word_end <= mapping.source_start || word_start >= mapping.source_end)
             {
                 continue;
             }
 
-            if let Some(piece) = map_caption(caption, mapping, hold_adjusted, &[]) {
+            let keep_empty_piece = draft.is_some_and(|clips| clips.contains(&mapping.clip_index));
+            if let Some(piece) = map_caption(caption, mapping, hold_adjusted, &[], keep_empty_piece)
+            {
                 result.push(piece);
             }
         }
@@ -527,6 +551,7 @@ impl TimelineConfiguration {
             if source_caption_id(&track.id) != source.id {
                 continue;
             }
+            let retyping = !track.cleared_word_times.is_empty();
             if !keep_word_times {
                 track.cleared_word_times.clear();
             }
@@ -543,15 +568,29 @@ impl TimelineConfiguration {
             let left = track.start - base.start;
             let right = track.end - base.end;
             let clearing = base.words.is_empty() && !keep_word_times;
+            if clearing {
+                track
+                    .cleared_word_times
+                    .extend(previous_words.iter().map(|word| [word.start, word.end]));
+            }
+            // Draft word bounds are temporary. Natural pauses and source-anchored trims already project independently.
+            if retyping && let Some(saved) = track.display_offsets {
+                if saved.is_unadjusted() {
+                    if !keep_word_times {
+                        track.display_offsets = None;
+                    }
+                    continue;
+                }
+                if saved.trim_source.is_some() {
+                    continue;
+                }
+            }
             if clearing
                 && track
                     .display_offsets
                     .is_none_or(crate::CaptionDisplayOffsets::is_unadjusted)
             {
                 track.display_offsets = display_offsets(base.clip_index, 0., 0., true);
-                track
-                    .cleared_word_times
-                    .extend(previous_words.iter().map(|word| [word.start, word.end]));
                 continue;
             }
             if track.display_offsets.is_none() {
@@ -564,11 +603,6 @@ impl TimelineConfiguration {
             let start = track.start - previous.left;
             let end = track.end - previous.right;
             if start as f32 == base.start as f32 && end as f32 == base.end as f32 {
-                if clearing {
-                    track
-                        .cleared_word_times
-                        .extend(previous_words.iter().map(|word| [word.start, word.end]));
-                }
                 continue;
             }
             if clearing {
@@ -587,7 +621,7 @@ impl TimelineConfiguration {
                     }
                 }
             }
-            if saved.trim_source.is_some()
+            if (saved.trim_source.is_some() || (clearing && pieces.len() == 1))
                 && let Some(clip) = self.segments.get(base.clip_index)
             {
                 let local = |time: f64| {
@@ -761,29 +795,19 @@ impl ProjectConfiguration {
         {
             timeline.detach_caption_stretches(base.clip_index..=base.clip_index, Some(&source.id));
         }
-        if !source.words.is_empty()
-            && !timeline.caption_segments[index]
-                .cleared_word_times
-                .is_empty()
-        {
-            for piece in &mut timeline.caption_segments {
-                if source_caption_id(&piece.id) == source.id {
-                    piece.cleared_word_times.clear();
-                }
-            }
-        }
         let track = &mut timeline.caption_segments[index];
         track.start = base.start;
         track.end = base.end;
         track.words = base.words;
+        let editing_cleared_text = track.words.is_empty() || !track.cleared_word_times.is_empty();
         track.display_offsets = display_offsets(
             base.clip_index,
             base.start - start,
             base.end - end,
-            track.words.is_empty(),
+            editing_cleared_text,
         );
         if let Some(offset) = &mut track.display_offsets {
-            offset.blank_span_edited = track.words.is_empty();
+            offset.blank_span_edited = editing_cleared_text;
         }
         true
     }
@@ -1107,7 +1131,7 @@ fn project_caption_edges(
                 effective_to_output_end(&restored_holds, end),
             )
         };
-        let Some(mut caption) = map_caption(source, &whole, hold_adjusted, times) else {
+        let Some(mut caption) = map_caption(source, &whole, hold_adjusted, times, false) else {
             continue;
         };
         if source.words.is_empty()
