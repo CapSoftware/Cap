@@ -1896,15 +1896,41 @@ fn alsa_card_index_by_id(root: &std::path::Path, id: &str) -> Option<i32> {
 }
 
 #[cfg(target_os = "linux")]
+fn is_capture_pcm(name: &str) -> bool {
+    name.strip_prefix("pcm")
+        .and_then(|name| name.strip_suffix('c'))
+        .is_some_and(|index| index.parse::<u32>().is_ok())
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn alsa_capture_present(
+    root: &std::path::Path,
+    card: crate::sources::screen_capture::AlsaHardwareCard,
+) -> bool {
+    use crate::sources::screen_capture::AlsaHardwareCard;
+
+    let index = match card {
+        AlsaHardwareCard::Index(index) => index,
+        AlsaHardwareCard::Id(id) => {
+            let Some(index) = alsa_card_index_by_id(root, &id) else {
+                return false;
+            };
+            index
+        }
+    };
+    std::fs::read_dir(root.join(format!("card{index}"))).is_ok_and(|mut entries| {
+        entries.any(|entry| {
+            entry.is_ok_and(|pcm| pcm.file_name().to_str().is_some_and(is_capture_pcm))
+        })
+    })
+}
+
+#[cfg(target_os = "linux")]
 fn single_owned_alsa_capture(card: &std::path::Path, owner: i32) -> Option<()> {
     let mut found = None;
     for pcm in std::fs::read_dir(card).ok()? {
         let pcm = pcm.ok()?;
-        if !pcm.file_name().to_str().is_some_and(|name| {
-            name.strip_prefix("pcm")
-                .and_then(|name| name.strip_suffix('c'))
-                .is_some_and(|index| index.parse::<u32>().is_ok())
-        }) {
+        if !pcm.file_name().to_str().is_some_and(is_capture_pcm) {
             continue;
         }
         for sub in std::fs::read_dir(pcm.path()).ok()? {
@@ -2210,6 +2236,14 @@ impl MicrophoneFeed {
 
     pub fn list_names() -> Vec<String> {
         list_input_device_names()
+    }
+
+    pub fn available_for_start(name: &str) -> bool {
+        #[cfg(target_os = "linux")]
+        if name == "default" {
+            return crate::sources::screen_capture::default_microphone_available_for_start();
+        }
+        Self::is_connected(name)
     }
 
     /// Whether the input device with this name is still plugged in.
@@ -8040,6 +8074,23 @@ mod direct_alsa_reopen_tests {
             |_| panic!("a missing card must not be opened"),
         );
         assert_eq!(result, None::<()>);
+    }
+
+    #[test]
+    fn direct_input_requires_a_capture_pcm_on_the_configured_card() {
+        use crate::sources::screen_capture::AlsaHardwareCard::{Id, Index};
+
+        let proc = tempfile::tempdir().unwrap();
+        let root = proc.path();
+        let card = root.join("card3");
+        std::fs::create_dir_all(card.join("pcm0p")).unwrap();
+        std::fs::write(card.join("id"), "USB\n").unwrap();
+        assert!(!alsa_capture_present(root, Index(3)));
+        std::fs::create_dir(card.join("pcm1c")).unwrap();
+        assert!(alsa_capture_present(root, Index(3)));
+        assert!(alsa_capture_present(root, Id("USB".into())));
+        assert!(!alsa_capture_present(root, Index(0)));
+        assert!(!alsa_capture_present(root, Id("Missing".into())));
     }
 
     #[test]

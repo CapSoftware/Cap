@@ -4622,6 +4622,19 @@ pub(crate) fn default_microphone_present() -> bool {
     default_source_is_a_microphone(pactl_default_source().as_deref())
 }
 
+pub(crate) fn default_microphone_available_for_start() -> bool {
+    default_input_available(pactl_default_source().as_deref(), || {
+        default_microphone_alsa_card().is_some_and(|card| {
+            microphone::alsa_capture_present(std::path::Path::new("/proc/asound"), card)
+        })
+    })
+}
+
+fn default_input_available(source: Option<&str>, direct_capture: impl FnOnce() -> bool) -> bool {
+    default_source_is_a_microphone(source)
+        || (source.is_some_and(|name| name.ends_with(".monitor")) && direct_capture())
+}
+
 fn default_source_is_a_microphone(source: Option<&str>) -> bool {
     source.is_none_or(|source| {
         !(source.starts_with('@')
@@ -6306,6 +6319,18 @@ mod system_audio_tests {
         ] {
             assert!(!default_source_is_a_microphone(Some(gone)), "{gone}");
         }
+    }
+
+    #[test]
+    fn a_monitor_does_not_rule_out_a_direct_alsa_input_at_start() {
+        use super::default_input_available;
+
+        let monitor = Some("alsa_output.pci-0000_00_1f.3.analog-stereo.monitor");
+        assert!(default_input_available(monitor, || true));
+        assert!(!default_input_available(monitor, || false));
+        assert!(!default_input_available(Some("auto_null"), || true));
+        assert!(default_input_available(Some("alsa_input.usb"), || panic!()));
+        assert!(default_input_available(None, || panic!()));
     }
 
     #[test]

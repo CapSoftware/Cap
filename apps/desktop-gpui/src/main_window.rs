@@ -205,6 +205,12 @@ pub(crate) fn remember_microphone_off(off: bool) {
 
 const LINK_START_DEVICE_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RecordingInputs {
+    Remembered,
+    ExplicitLink,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum LinkStartDevices {
     Ready,
@@ -3549,6 +3555,8 @@ impl MainWindow {
         });
         if self.session.read(cx).editor_recording_target().is_some() {
             cx.defer(app_windows::abort_editor_recording_flow);
+        } else {
+            cx.defer(app_windows::show_main_window);
         }
     }
 
@@ -3658,7 +3666,7 @@ impl MainWindow {
 
     pub(crate) fn start_recording_config(
         &mut self,
-        mut config: recording::StartConfig,
+        config: recording::StartConfig,
         cx: &mut Context<Self>,
     ) {
         if self.enumerating
@@ -3675,9 +3683,17 @@ impl MainWindow {
         let Ok(permit) = self.prepare_deep_link_start(cx) else {
             return;
         };
-        let previous_cameras = config
-            .camera
-            .is_some()
+        self.check_start_inputs(config, permit, RecordingInputs::Remembered, cx);
+    }
+
+    fn check_start_inputs(
+        &mut self,
+        mut config: recording::StartConfig,
+        permit: RecordingStartPermit,
+        inputs: RecordingInputs,
+        cx: &mut Context<Self>,
+    ) {
+        let previous_cameras = (inputs == RecordingInputs::Remembered && config.camera.is_some())
             .then(|| self.devices.cameras.clone());
         let microphone = config.microphone.clone();
         cx.spawn(async move |this, cx| {
@@ -3688,7 +3704,7 @@ impl MainWindow {
                         previous_cameras.map(|previous| devices::InputSnapshot::cameras(&previous));
                     let connected = microphone.as_deref().map(|name| {
                         crate::meetings::pickable_input(name)
-                            && cap_recording::feeds::microphone::MicrophoneFeed::is_connected(name)
+                            && cap_recording::feeds::microphone::MicrophoneFeed::available_for_start(name)
                     });
                     (cameras, connected)
                 })
@@ -3714,20 +3730,21 @@ impl MainWindow {
                 }
                 let confirm_without_microphone =
                     crate::store::GeneralSettings::load().confirm_without_microphone;
-                skip_disconnected_inputs(
-                    &mut config,
-                    &mut this.devices,
-                    cameras,
-                    this.camera.as_ref().filter(|_| camera_live),
-                    microphone_connected,
-                    confirm_without_microphone,
-                );
-                cx.notify();
-                if missing_audio_source(&config, microphone_connected) {
-                    this.finish_recording_start(&permit);
-                    this.show_missing_audio_source(cx);
-                    cx.defer(app_windows::show_main_window);
-                    return;
+                if inputs == RecordingInputs::Remembered {
+                    skip_disconnected_inputs(
+                        &mut config,
+                        &mut this.devices,
+                        cameras,
+                        this.camera.as_ref().filter(|_| camera_live),
+                        microphone_connected,
+                        confirm_without_microphone,
+                    );
+                    cx.notify();
+                    if missing_audio_source(&config, microphone_connected) {
+                        this.finish_recording_start(&permit);
+                        this.show_missing_audio_source(cx);
+                        return;
+                    }
                 }
                 this.start_after_microphone_check(
                     config,
@@ -3830,17 +3847,7 @@ impl MainWindow {
         }
         match link_start_devices(self.enumerating, self.device_format_pending.is_some()) {
             LinkStartDevices::Ready => {
-                let connected = config
-                    .microphone
-                    .as_ref()
-                    .map(|name| self.devices.microphones.iter().any(|mic| mic.name == *name));
-                self.start_after_microphone_check(
-                    config,
-                    permit,
-                    connected,
-                    crate::store::GeneralSettings::load().confirm_without_microphone,
-                    cx,
-                );
+                self.check_start_inputs(config, permit, RecordingInputs::ExplicitLink, cx);
             }
             LinkStartDevices::Wait => self.queue_link_start(config, permit, cx),
             LinkStartDevices::NotReady => self.refuse_link_start(&permit, cx),
@@ -6415,10 +6422,12 @@ impl MainWindow {
 
     fn idle_error(&self, cx: &gpui::App) -> Option<String> {
         let session = self.session.read(cx);
-        session
-            .error
-            .clone()
-            .filter(|_| session.phase == Phase::Idle)
+        visible_idle_error(
+            session.phase,
+            session.error.as_deref(),
+            self.microphone_warning.is_some(),
+        )
+        .map(str::to_owned)
     }
 
     fn dismiss_idle_error(&mut self, cx: &mut Context<Self>) {
@@ -10982,6 +10991,10 @@ fn clean_capture_resume_available(phase: Phase, active: bool, paused_acknowledge
     active && phase == (Phase::Recording { paused: true }) && paused_acknowledged
 }
 
+fn visible_idle_error(phase: Phase, error: Option<&str>, microphone_warning: bool) -> Option<&str> {
+    error.filter(|_| phase == Phase::Idle && !microphone_warning)
+}
+
 fn clear_shown_idle_error(phase: Phase, current: &mut Option<String>, shown: &str) -> bool {
     if phase != Phase::Idle || current.as_deref() != Some(shown) {
         return false;
@@ -11912,6 +11925,14 @@ mod recording_error_panel_tests {
         );
         assert_eq!(style.overflow.x, Some(gpui::Overflow::Scroll));
         assert_eq!(style.overflow.y, Some(gpui::Overflow::Scroll));
+    }
+
+    #[test]
+    fn microphone_warning_takes_priority_over_an_earlier_idle_error() {
+        let error = Some("Previous recording failed");
+        assert_eq!(visible_idle_error(Phase::Idle, error, true), None);
+        assert_eq!(visible_idle_error(Phase::Idle, error, false), error);
+        assert_eq!(visible_idle_error(Phase::Starting, error, false), None);
     }
 
     #[test]
