@@ -2640,6 +2640,9 @@ pub struct CaptionDisplayOffsets {
     // A temporary project or clip boundary can clamp the displayed span without changing the saved edit.
     #[serde(skip)]
     pub applied: Option<[f64; 2]>,
+    // Inverting rounded display times can put a saved trim just inside the word it belongs to.
+    #[serde(skip)]
+    pub projected_source: Option<[f64; 2]>,
 }
 
 impl CaptionDisplayOffsets {
@@ -2679,6 +2682,11 @@ impl CaptionDisplayOffsets {
         Self {
             left: self.at(from),
             right: self.at(to),
+            projected_source: if from == 0. && to == 1. {
+                self.projected_source
+            } else {
+                None
+            },
             applied: Some([visible.at(from), visible.at(to)]),
             split_padding: (linked && self.stretch.is_none())
                 .then_some([before + width * from, after + width * (1. - to)]),

@@ -1603,7 +1603,11 @@ fn split_caption_clip(
             && saved.stretch.is_none()
             && saved.left != saved.right
         {
-            saved.trim_source = Some([source(start), source(end)]);
+            saved.trim_source = Some(
+                saved
+                    .projected_source
+                    .unwrap_or_else(|| [source(start), source(end)]),
+            );
         }
         let scale = (end - start) / (track.end - track.start);
         let audio = |time: f32| start + (f64::from(time) - track.start) * scale;

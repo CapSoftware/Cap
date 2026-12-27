@@ -290,6 +290,7 @@ fn map_word_range(from: f32, to: f32, mapping: &SourceToEditedMapping) -> Option
 
 struct MappedCaption {
     clip_index: usize,
+    projected_source: Option<[f64; 2]>,
     clip_window: Option<(f64, f64)>,
     id: String,
     start: f64,
@@ -305,8 +306,11 @@ fn map_caption(
     cleared_times: &[[f32; 2]],
     keep_empty_piece: bool,
 ) -> Option<MappedCaption> {
-    let map_word = |from: f32, to: f32, text: &str| {
+    let mut word_edges = None;
+    let mut map_word = |from: f32, to: f32, text: &str| {
         let (start, end) = map_word_range(from, to, mapping)?;
+        let edges = word_edges.get_or_insert([f64::from(from).max(mapping.source_start), 0.]);
+        edges[1] = f64::from(to.min(from + MAX_CAPTION_WORD_DURATION)).min(mapping.source_end);
         let (start, end) = hold_adjusted(start, end);
         Some(CaptionWord {
             text: text.to_owned(),
@@ -363,6 +367,14 @@ fn map_caption(
     };
     Some(MappedCaption {
         clip_index: mapping.clip_index,
+        projected_source: if words.is_empty() || empty_draft {
+            Some([
+                f64::from(caption.start).max(mapping.source_start),
+                f64::from(caption.end).min(mapping.source_end),
+            ])
+        } else {
+            word_edges
+        },
         clip_window: caption
             .recording_clip
             .map(|_| hold_adjusted(mapping.edited_start, mapping.edited_end())),
@@ -421,6 +433,7 @@ fn map_captions_to_edited_timeline(
             .map(clamp_caption_segment_words)
             .map(|segment| MappedCaption {
                 clip_index: 0,
+                projected_source: None,
                 clip_window: None,
                 id: segment.id,
                 start: f64::from(segment.start),
@@ -529,8 +542,14 @@ fn map_captions_to_edited_timeline(
             }
 
             let keep_empty_piece = draft.is_some_and(|clips| clips.contains(&mapping.clip_index));
-            if let Some(piece) = map_caption(caption, mapping, hold_adjusted, &[], keep_empty_piece)
+            if let Some(mut piece) =
+                map_caption(caption, mapping, hold_adjusted, &[], keep_empty_piece)
             {
+                let recording_start =
+                    mapping.source_start - timeline.segments[mapping.clip_index].start;
+                piece.projected_source = piece
+                    .projected_source
+                    .map(|edges| edges.map(|t| t - recording_start));
                 result.push(piece);
             }
         }
@@ -618,6 +637,7 @@ impl TimelineConfiguration {
             let Some(saved) = &mut track.display_offsets else {
                 continue;
             };
+            saved.projected_source = base.projected_source;
             let previous = saved.visible();
             let start = track.start - previous.left;
             let end = track.end - previous.right;
@@ -643,14 +663,11 @@ impl TimelineConfiguration {
             if (saved.trim_source.is_some() || (clearing && pieces.len() == 1))
                 && let Some(clip) = self.segments.get(base.clip_index)
                 && let Some(mapping) = mappings.get(base.clip_index)
+                && let Some(bounds) = base.projected_source
             {
-                let local = |time: f64| {
-                    let effective = time - crate::held_time_before(&holds, time);
-                    clip.start + (effective - mapping.edited_start) * clip.timescale
-                };
                 // A temporary project boundary may hide part of the saved move.
                 let [from, to] = saved.trim_shifts(clip, mapping, &holds, source, previous_words);
-                saved.trim_source = Some([local(base.start), local(base.end)]);
+                saved.trim_source = Some(bounds);
                 let rebase = |old: f64, new: f64, shift: f64| {
                     if old as f32 == new as f32 {
                         shift
@@ -840,6 +857,7 @@ impl ProjectConfiguration {
         );
         if let Some(offset) = &mut track.display_offsets {
             offset.blank_span_edited = editing_cleared_text;
+            offset.projected_source = base.projected_source;
         }
         true
     }
@@ -881,6 +899,7 @@ impl ProjectConfiguration {
             trim_source: None,
             trim_offsets: None,
             applied: None,
+            projected_source: base.projected_source,
         };
         if let Some(part) = retained
             && base.end > base.start
@@ -890,6 +909,7 @@ impl ProjectConfiguration {
             let shift =
                 |time: f64| edges.at(((time - base.start) / (base.end - base.start)).clamp(0., 1.));
             (edges.left, edges.right) = (shift(piece.start), shift(piece.end));
+            edges.projected_source = piece.projected_source;
         }
         Some(edges)
     }
@@ -911,6 +931,7 @@ fn display_offsets(
         trim_source: None,
         trim_offsets: None,
         applied: None,
+        projected_source: None,
     })
 }
 
@@ -1367,6 +1388,7 @@ pub fn derive_caption_track_segments(
                     offset.right == 0.,
                 );
                 offset.applied = Some([segment.start - start, segment.end - end]);
+                offset.projected_source = segment.projected_source;
             }
             CaptionTrackSegment {
                 projected_clip: Some(segment.clip_index),

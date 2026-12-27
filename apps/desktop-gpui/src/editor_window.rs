@@ -19210,6 +19210,53 @@ mod tests {
     }
 
     #[test]
+    fn retrimming_a_merged_caption_keeps_the_stretch_at_fractional_speed() {
+        let mut project = project_with_spoken_caption();
+        project.captions.as_mut().unwrap().segments[0].words[0].end = 1.75;
+        let timeline = project.timeline.as_mut().unwrap();
+        timeline.segments[0].timescale = 1.25;
+        assert!(edits::split_clip_segment(timeline, 2., Some(0)));
+        cap_project::synchronize_captions(&mut project, &[10.]);
+        project.timeline.as_mut().unwrap().caption_segments[0].end += 0.5;
+        assert!(project.save_caption_display_timing(0, &[10.]));
+        for reload in [false, true] {
+            let mut edited = if reload {
+                reload_caption_project(&project)
+            } else {
+                project.clone()
+            };
+            let timeline = edited.timeline.as_mut().unwrap();
+            assert_eq!(
+                edits::cut_clip_range(timeline, 0, 1.2, 2.),
+                edits::RangeCut::Applied
+            );
+            cap_project::synchronize_captions(&mut edited, &[10.]);
+            edited.timeline.as_mut().unwrap().segments[0].end = 2.5;
+            cap_project::synchronize_captions(&mut edited, &[10.]);
+            assert_eq!(
+                edits::merge_clip_segments(
+                    edited.timeline.as_mut().unwrap(),
+                    0,
+                    edits::ClipMergeDirection::Next
+                ),
+                Some(0)
+            );
+            let mut merged = reload_caption_project(&edited);
+            let timeline = merged.timeline.as_mut().unwrap();
+            assert_eq!(timeline.caption_segments[0].end as f32, 3.2);
+            assert_eq!(
+                edits::cut_clip_range(timeline, 0, 2., 8.),
+                edits::RangeCut::Applied
+            );
+            let restored = reload_caption_project(&merged);
+            assert_eq!(
+                restored.timeline.as_ref().unwrap().caption_segments[0].end as f32,
+                1.9
+            );
+        }
+    }
+
+    #[test]
     fn merging_a_trimmed_piece_preserves_the_visible_and_saved_end() {
         let mut project = project_with_spoken_caption();
         let timeline = project.timeline.as_mut().unwrap();
