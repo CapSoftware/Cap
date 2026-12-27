@@ -35,11 +35,25 @@ function write(table: unknown) {
 	return chain([{ affectedRows: 1 }], entry);
 }
 
-const fakeDb = {
-	select: () => chain(selectResults.shift() ?? []),
+const transaction = {
+	select: () => ({
+		from(table: unknown) {
+			const [, access, video, folder, membership] = selectResults;
+			if (table === Db.organizations) return chain(access);
+			if (table === Db.videos) return chain(video);
+			if (table === Db.folders) return chain(folder);
+			if (table === Db.sharedVideos) return chain(membership);
+			throw new Error("Unexpected transfer query");
+		},
+	}),
 	update: write,
 	delete: write,
-	transaction: (run: (tx: unknown) => Promise<unknown>) => run(fakeDb),
+};
+
+const fakeDb = {
+	select: () => chain(selectResults[0]),
+	update: write,
+	transaction: (run: (tx: unknown) => Promise<unknown>) => run(transaction),
 };
 
 const bucket = {

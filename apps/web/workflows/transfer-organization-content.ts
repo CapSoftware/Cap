@@ -362,6 +362,88 @@ async function setOperationProgress(
 		.where(runningTransfer(operationId));
 }
 
+function recipientFolders(payload: ContentTransferPayload) {
+	return and(
+		eq(
+			Db.folders.organizationId,
+			Organisation.OrganisationId.make(payload.organizationId),
+		),
+		eq(Db.folders.createdById, User.UserId.make(payload.targetUserId)),
+		isNull(Db.folders.spaceId),
+	);
+}
+
+async function requiredDestinations(
+	tx: Pick<ReturnType<typeof db>, "select">,
+	payload: ContentTransferPayload,
+) {
+	const memberships =
+		payload.source.type === "organization" ? Db.sharedVideos : Db.spaceVideos;
+	const candidates = payload.videoPlan.filter(
+		(item) => item.sourceOwnerId !== payload.targetUserId,
+	);
+	const retained = await tx
+		.select({
+			id: Db.videos.id,
+			rawFileKey: sql<
+				string | null
+			>`JSON_UNQUOTE(JSON_EXTRACT(${Db.videos.metadata}, '$.loomDeferredProcessing.rawFileKey'))`,
+		})
+		.from(Db.videos)
+		.innerJoin(Db.folders, eq(Db.folders.id, Db.videos.folderId))
+		.leftJoin(
+			memberships,
+			and(
+				eq(memberships.videoId, Db.videos.id),
+				inArray(
+					memberships.id,
+					candidates.map((item) => item.sourceMembershipId),
+				),
+			),
+		)
+		.where(
+			and(
+				inArray(
+					Db.videos.id,
+					candidates.map((item) => Video.VideoId.make(item.videoId)),
+				),
+				eq(Db.videos.ownerId, User.UserId.make(payload.targetUserId)),
+				eq(
+					Db.videos.orgId,
+					Organisation.OrganisationId.make(payload.organizationId),
+				),
+				recipientFolders(payload),
+				isNull(memberships.id),
+			),
+		);
+	const placed = new Set<string>(
+		retained
+			.filter(({ id, rawFileKey }) =>
+				rawFileKey?.startsWith(`${payload.targetUserId}/${id}/`),
+			)
+			.map(({ id }) => id),
+	);
+
+	const parents = new Set(
+		payload.folderPlan.map((plan) => plan.destinationParentId),
+	);
+	const withVideos = new Set(
+		payload.videoPlan.map((item) => item.destinationFolderId),
+	);
+	const required = new Set<string>();
+	for (const item of payload.videoPlan) {
+		if (!placed.has(item.videoId)) required.add(item.destinationFolderId);
+	}
+	// The plan is parent-first. Preserve empty folders and every ancestor of a needed destination.
+	for (const plan of payload.folderPlan.toReversed()) {
+		const id = plan.destinationFolderId;
+		if (!parents.has(id) && !withVideos.has(id)) required.add(id);
+		if (required.has(id) && plan.destinationParentId)
+			required.add(plan.destinationParentId);
+	}
+	return required;
+}
+
 async function createDestinationFolders(
 	operationId: string,
 	payload: ContentTransferPayload,
@@ -376,7 +458,9 @@ async function createDestinationFolders(
 			payload.organizationId,
 		);
 		const targetUserId = User.UserId.make(payload.targetUserId);
+		let required: Set<string> | undefined;
 		for (const plan of payload.folderPlan) {
+			if (required && !required.has(plan.destinationFolderId)) continue;
 			const destinationFolderId = Folder.FolderId.make(
 				plan.destinationFolderId,
 			);
@@ -397,22 +481,25 @@ async function createDestinationFolders(
 				.where(eq(Db.folders.id, destinationFolderId))
 				.limit(1)
 				.for("update");
-			if (existing) {
+			if (existing || !plan.create) {
 				if (
-					existing.organizationId !== organizationId ||
-					existing.createdById !== targetUserId ||
-					existing.spaceId !== null ||
-					existing.public ||
-					existing.parentId !== destinationParentId ||
-					existing.name.trim().toLocaleLowerCase() !==
+					existing &&
+					existing.organizationId === organizationId &&
+					existing.createdById === targetUserId &&
+					existing.spaceId === null &&
+					!existing.public &&
+					existing.parentId === destinationParentId &&
+					existing.name.trim().toLocaleLowerCase() ===
 						plan.name.trim().toLocaleLowerCase()
-				) {
-					throw new FatalError("A destination folder changed after review");
-				}
-				continue;
-			}
-			if (!plan.create) {
-				throw new FatalError("A destination folder was removed after review");
+				)
+					continue;
+				required ??= await requiredDestinations(tx, payload);
+				if (!required.has(plan.destinationFolderId)) continue;
+				throw new FatalError(
+					existing
+						? "A destination folder changed after review"
+						: "A destination folder was removed after review",
+				);
 			}
 
 			const parentCondition = destinationParentId
@@ -432,6 +519,8 @@ async function createDestinationFolders(
 				)
 				.limit(1);
 			if (nameConflict) {
+				required ??= await requiredDestinations(tx, payload);
+				if (!required.has(plan.destinationFolderId)) continue;
 				throw new FatalError(
 					"A matching destination folder was created after review",
 				);
@@ -871,23 +960,6 @@ async function moveVideo(
 			throw new RetryableError(`Media changed while copying ${item.name}`);
 		}
 
-		const candidateIds = [destinationFolderId];
-		if (media.mode === "cleanup" && lockedVideo.folderId) {
-			candidateIds.push(lockedVideo.folderId);
-		}
-		const eligibleFolders = await tx
-			.select({ id: Db.folders.id })
-			.from(Db.folders)
-			.where(
-				and(
-					inArray(Db.folders.id, candidateIds),
-					eq(Db.folders.organizationId, organizationId),
-					eq(Db.folders.createdById, targetUserId),
-					isNull(Db.folders.spaceId),
-					eq(Db.folders.public, false),
-				),
-			)
-			.for("share");
 		const sourceMembership =
 			payload.source.type === "organization"
 				? (
@@ -946,20 +1018,42 @@ async function moveVideo(
 				throw new FatalError("Content transfer has advanced past this video");
 			}
 		}
-		const currentFolder = reassignedWithoutShare
-			? eligibleFolders.find(({ id }) => id === lockedVideo.folderId)
-			: undefined;
-		const destinationFolder =
-			currentFolder ??
-			eligibleFolders.find(({ id }) => id === destinationFolderId);
-		if (!destinationFolder) {
-			throw new FatalError(`Destination folder is missing for ${item.name}`);
-		}
 		if (!sourceMembership && lockedVideo.ownerId !== targetUserId) {
 			throw new FatalError(`Source placement changed for ${item.name}`);
 		}
 		if (sourceMembership && sourceMembership.folderId !== item.sourceFolderId) {
 			throw new FatalError(`Source placement changed for ${item.name}`);
+		}
+
+		const [currentFolder] =
+			reassignedWithoutShare && lockedVideo.folderId
+				? await tx
+						.select({ id: Db.folders.id })
+						.from(Db.folders)
+						.where(
+							and(
+								eq(Db.folders.id, lockedVideo.folderId),
+								recipientFolders(payload),
+							),
+						)
+						.limit(1)
+				: [];
+		if (!currentFolder) {
+			// Folder deletion locks the folder before updating its videos. Never wait for it while holding the video lock.
+			const [plannedFolder] = await tx
+				.select({ id: Db.folders.id })
+				.from(Db.folders)
+				.where(
+					and(
+						eq(Db.folders.id, destinationFolderId),
+						recipientFolders(payload),
+						eq(Db.folders.public, false),
+					),
+				)
+				.limit(1)
+				.for("share", { noWait: true });
+			if (!plannedFolder)
+				throw new FatalError(`Destination folder is missing for ${item.name}`);
 		}
 
 		const sourcePrefix = `${item.sourceOwnerId}/${item.videoId}/`;
@@ -987,7 +1081,7 @@ async function moveVideo(
 			.update(Db.videos)
 			.set({
 				ownerId: targetUserId,
-				folderId: destinationFolder.id,
+				folderId: currentFolder?.id ?? destinationFolderId,
 				...(original
 					? {
 							metadata: sql`JSON_SET(JSON_REMOVE(${Db.videos.metadata}, '$.loomReassignClaim'), '$.loomDeferredProcessing.rawFileKey', ${original.destination})`,
