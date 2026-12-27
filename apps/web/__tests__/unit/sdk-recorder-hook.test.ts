@@ -145,8 +145,28 @@ describe("SDK React recorder ownership", () => {
 		});
 		expect(value().phase).toBe("error");
 		expect(capture).toHaveBeenCalledOnce();
+		expect(createUpload).not.toHaveBeenCalled();
 
 		await start();
+		expect(value().phase).toBe("recording");
+		expect(tracks.map((track) => track.kind)).toEqual(["video", "audio"]);
+	});
+
+	it("allows a microphone-only take when the caller explicitly disables the camera", async () => {
+		await render({ createUpload, mode: "camera", camera: { enabled: false } });
+		await start();
+
+		expect(value().phase).toBe("recording");
+		expect(tracks.map((track) => track.kind)).toEqual(["audio"]);
+	});
+
+	it("keeps the screen and microphone when the optional webcam fails", async () => {
+		vi.spyOn(navigator.mediaDevices, "getUserMedia").mockRejectedValueOnce(
+			new DOMException("Camera not found", "NotFoundError"),
+		);
+		await render({ createUpload, mode: "fullscreen" });
+		await start();
+
 		expect(value().phase).toBe("recording");
 		expect(tracks.map((track) => track.kind)).toEqual(["video", "audio"]);
 	});
