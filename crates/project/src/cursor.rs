@@ -334,7 +334,7 @@ impl From<CursorData> for CursorEvents {
     }
 }
 
-const MAX_BUFFERED_CURSOR_FILE_BYTES: u64 = 8 * 1024 * 1024;
+const MAX_BUFFERED_CURSOR_FILE_BYTES: u64 = 64 * 1024 * 1024;
 
 fn deserialize_cursor_file<T: serde::de::DeserializeOwned>(file: File) -> serde_json::Result<T> {
     if let Ok(metadata) = file.metadata()
