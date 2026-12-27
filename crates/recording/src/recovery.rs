@@ -2742,13 +2742,34 @@ impl RecoveryManager {
         project_path: &Path,
         required_audio: bool,
     ) -> Result<PathBuf, RecoveryError> {
+        Self::validate_instant_output_with(project_path, required_audio, VideoValidation::Full)
+    }
+
+    pub fn validate_completed_instant_output(
+        project_path: &Path,
+        required_audio: bool,
+    ) -> Result<PathBuf, RecoveryError> {
+        let content = project_path.join("content");
+        let video_validation =
+            match video_matches_fragments(&content.join("output.mp4"), &content.join("display")) {
+                Some(true) => VideoValidation::Bounded,
+                _ => VideoValidation::Full,
+            };
+        Self::validate_instant_output_with(project_path, required_audio, video_validation)
+    }
+
+    fn validate_instant_output_with(
+        project_path: &Path,
+        required_audio: bool,
+        video_validation: VideoValidation,
+    ) -> Result<PathBuf, RecoveryError> {
         let content = project_path.join("content");
         let output = content.join("output.mp4");
         for path in [project_path, content.as_path(), output.as_path()] {
             reject_recovery_link(&path.symlink_metadata()?)?;
         }
         Self::require_no_track_failure(project_path)?;
-        validate_recovered_track(&output, ffmpeg::media::Type::Video)?;
+        validate_recovery_track(&output, ffmpeg::media::Type::Video, video_validation)?;
         probe_video_seek_points(&output, EXPORT_SEEK_PROBE_SAMPLE_COUNT)
             .map_err(RecoveryError::UnplayableVideo)?;
         let input = ffmpeg::format::input(&output)
@@ -6574,6 +6595,53 @@ fn finalize_m4a(source: &Path, output: &Path) -> Result<(), RecoveryError> {
     Ok(())
 }
 
+/// Finalizing copies the recorded video without re-encoding it, so comparing the
+/// bytes finds a damaged copy without decoding it. Bounded validation alone
+/// cannot: the muxer writes most of the video ahead of any audio, where neither
+/// the audio decode nor the seek probes would notice a hole.
+fn video_matches_fragments(output: &Path, display: &Path) -> Option<bool> {
+    let mut input = cap_enc_ffmpeg::remux::open_input_without_rate_analysis(output).ok()?;
+    let video = input.streams().best(ffmpeg::media::Type::Video)?.index();
+    let mut next_packet = move || {
+        loop {
+            let mut packet = ffmpeg::Packet::empty();
+            match packet.read(&mut input) {
+                Ok(()) if packet.stream() == video => return Some(Some(packet)),
+                Ok(()) => {}
+                Err(ffmpeg::Error::Eof) => return Some(None),
+                Err(_) => return None,
+            }
+        }
+    };
+    let mut packet = next_packet()??;
+    let mut compared = 0;
+    for fragment in RecoveryManager::find_complete_fragments_with_init(display).fragments {
+        let bytes = std::fs::read(fragment).ok()?;
+        let mut boxes = bytes.as_slice();
+        while !boxes.is_empty() {
+            let size = u32::from_be_bytes(*boxes.first_chunk()?) as usize;
+            let mut recorded = boxes.get(8..size)?;
+            if &boxes[4..8] == b"mdat" {
+                while !recorded.is_empty() {
+                    if compared == packet.size() {
+                        packet = next_packet()??;
+                        compared = 0;
+                    }
+                    let copied = &packet.data()?[compared..];
+                    let length = copied.len().min(recorded.len());
+                    if copied[..length] != recorded[..length] {
+                        return Some(false);
+                    }
+                    compared += length;
+                    recorded = &recorded[length..];
+                }
+            }
+            boxes = &boxes[size..];
+        }
+    }
+    Some(compared > 0 && compared == packet.size() && next_packet()?.is_none())
+}
+
 fn validate_recovered_track(path: &Path, kind: ffmpeg::media::Type) -> Result<(), RecoveryError> {
     validate_recovery_track(path, kind, VideoValidation::Full)
 }
@@ -7286,6 +7354,57 @@ mod instant_cleanup_tests {
         let before = recovery_snapshot(project).unwrap();
         assert!(RecoveryManager::validate_instant_output(project, false).is_err());
         assert_eq!(recovery_snapshot(project).unwrap(), before);
+    }
+
+    #[test]
+    fn completed_instant_validation_decodes_only_a_copy_that_differs_from_its_fragments() {
+        let directory = instant_project_with_frames(200);
+        let project = directory.path();
+        let display = project.join("content/display");
+        let output = project.join("content/output.mp4");
+        RecoveryManager::finalize_instant_output(&display, &project.join("content/audio"), &output)
+            .unwrap();
+        let validate = || RecoveryManager::validate_completed_instant_output(project, false);
+        assert_eq!(validate().unwrap(), output);
+        assert!(RecoveryManager::validate_completed_instant_output(project, true).is_err());
+        assert_eq!(video_matches_fragments(&output, &display), Some(true));
+
+        let original = fs::read(&output).unwrap();
+        let mut packet = ffmpeg::Packet::empty();
+        let mut input = ffmpeg::format::input(&output).unwrap();
+        for _ in 0..45 {
+            packet.read(&mut input).unwrap();
+        }
+        drop(input);
+        let recorded = packet.data().unwrap().to_vec();
+        let damage = |path: &Path| {
+            let mut bytes = fs::read(path).unwrap();
+            let start = bytes
+                .windows(recorded.len())
+                .position(|window| window == recorded)?;
+            bytes[start..start + recorded.len()].fill(0);
+            fs::write(path, bytes).unwrap();
+            Some(())
+        };
+        damage(&output).unwrap();
+        assert_eq!(video_matches_fragments(&output, &display), Some(false));
+        assert!(validate().is_err());
+
+        let fragments = RecoveryManager::find_complete_fragments_with_init(&display).fragments;
+        assert!(fragments.len() > 1);
+        assert!(fragments.iter().any(|path| damage(path).is_some()));
+        assert!(RecoveryManager::validate_instant_output(project, false).is_err());
+        validate().unwrap();
+
+        fs::write(&output, &original).unwrap();
+        assert_eq!(video_matches_fragments(&output, &display), Some(false));
+        validate().unwrap();
+        fs::remove_file(fragments.last().unwrap()).unwrap();
+        assert_eq!(video_matches_fragments(&output, &display), Some(false));
+        validate().unwrap();
+        fs::remove_dir_all(&display).unwrap();
+        assert_ne!(video_matches_fragments(&output, &display), Some(true));
+        validate().unwrap();
     }
 
     fn retained_workspace(project: &Path) -> PathBuf {
