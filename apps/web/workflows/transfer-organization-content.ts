@@ -542,19 +542,61 @@ async function copyAndVerifyObjects({
 		item.sourceOwnerId,
 		item.videoId,
 	);
-	async function readTranscript(bucket: typeof listed.bucket, ownerId: string) {
-		const key = getEditTranscriptObjectKey(ownerId, item.videoId);
+	async function copyTranscript(destinationKey: string, existing: boolean) {
 		const stored = Option.getOrNull(
-			await bucket.getObject(key).pipe(runWorkflowPromise),
+			await listed.bucket.getObject(transcriptKey).pipe(runWorkflowPromise),
 		);
-		const transcript =
-			stored && decryptEditTranscriptObject(stored, ownerId, item.videoId);
-		if (!transcript) {
-			throw new FatalError(
-				`Could not read the edit transcript for ${item.name}`,
+		if (stored === null) {
+			throw new RetryableError(`Edit transcript missing for ${item.name}`);
+		}
+		if (allowDestinationSuperset && existing) {
+			const current = Option.getOrNull(
+				await destination.bucket
+					.getObject(destinationKey)
+					.pipe(runWorkflowPromise),
+			);
+			if (current !== stored) {
+				if (
+					current &&
+					decryptEditTranscriptObject(
+						current,
+						payload.targetUserId,
+						item.videoId,
+					)
+				)
+					return 0;
+				throw new FatalError(
+					`Destination transcript conflicts with ${item.name}`,
+				);
+			}
+		}
+
+		const transcript = decryptEditTranscriptObject(
+			stored,
+			item.sourceOwnerId,
+			item.videoId,
+		);
+		// Earlier transfers left some transcripts bound to a previous owner. Preserve those files byte for byte.
+		if (transcript === null) return null;
+		const encrypted = encryptEditTranscriptObject(
+			transcript,
+			payload.targetUserId,
+			item.videoId,
+		);
+		await destination.bucket
+			.putObject(destinationKey, encrypted, {
+				contentType: "application/octet-stream",
+			})
+			.pipe(runWorkflowPromise);
+		const copied = await destination.bucket
+			.getObject(destinationKey)
+			.pipe(runWorkflowPromise);
+		if (Option.getOrNull(copied) !== encrypted) {
+			throw new RetryableError(
+				`Could not verify the edit transcript for ${item.name}`,
 			);
 		}
-		return transcript;
+		return 1;
 	}
 
 	let copiedObjects = 0;
@@ -568,35 +610,12 @@ async function copyAndVerifyObjects({
 				);
 				const existingSize = destinationSizes.get(destinationKey) ?? null;
 				if (object.key === transcriptKey) {
-					if (allowDestinationSuperset && existingSize !== null) {
-						await readTranscript(destination.bucket, payload.targetUserId);
-						return 0;
-					}
-					const transcript = await readTranscript(
-						listed.bucket,
-						item.sourceOwnerId,
+					const count = await copyTranscript(
+						destinationKey,
+						existingSize !== null,
 					);
-					const encrypted = encryptEditTranscriptObject(
-						transcript,
-						payload.targetUserId,
-						item.videoId,
-					);
-					await destination.bucket
-						.putObject(destinationKey, encrypted, {
-							contentType: "application/octet-stream",
-						})
-						.pipe(runWorkflowPromise);
-					const copiedTranscript = await destination.bucket
-						.getObject(destinationKey)
-						.pipe(runWorkflowPromise);
-					if (Option.getOrNull(copiedTranscript) !== encrypted) {
-						throw new RetryableError(
-							`Could not verify the edit transcript for ${item.name}`,
-						);
-					}
-					return 1;
-				}
-				if (existingSize === object.size) return 0;
+					if (count !== null) return count;
+				} else if (existingSize === object.size) return 0;
 
 				await listed.bucket
 					.copyObject(
