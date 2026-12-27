@@ -1182,13 +1182,7 @@ impl WindowsFragmentedM4SCameraMuxer {
                                 }
                                 Err(e) => {
                                     warn!("Failed to convert camera frame: {e:?}");
-                                    duplicated_frames += 1;
-                                    (
-                                        last_ffmpeg_frame
-                                            .as_ref()
-                                            .and_then(reference_video_frame),
-                                        ts,
-                                    )
+                                    (None, ts)
                                 }
                             }
                         }

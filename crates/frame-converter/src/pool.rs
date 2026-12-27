@@ -23,73 +23,12 @@ pub struct InputFrame {
     pub submit_time: Instant,
 }
 
-pub fn estimate_frame_bytes(format: ffmpeg::format::Pixel, width: u32, height: u32) -> usize {
-    use ffmpeg::format::Pixel;
-
-    let pixels = (width as usize).saturating_mul(height as usize);
-    let bytes = match format {
-        Pixel::NV12 | Pixel::NV21 | Pixel::YUV420P | Pixel::YUVJ420P => {
-            pixels.saturating_mul(3) / 2
-        }
-        Pixel::UYVY422
-        | Pixel::YUYV422
-        | Pixel::YUV422P
-        | Pixel::YUVJ422P
-        | Pixel::NV16
-        | Pixel::P010LE
-        | Pixel::P010BE => pixels.saturating_mul(2),
-        Pixel::RGB24 | Pixel::BGR24 => pixels.saturating_mul(3),
-        _ => pixels.saturating_mul(4),
-    };
-    bytes.max(1)
-}
-
 pub struct ConverterPoolConfig {
     pub worker_count: usize,
     pub input_capacity: usize,
     pub output_capacity: usize,
     pub drop_strategy: DropStrategy,
     pub frame_pool_capacity: usize,
-}
-
-impl ConverterPoolConfig {
-    pub fn budgeted(
-        conversion: &ConversionConfig,
-        worker_count: usize,
-        requested_input: usize,
-        requested_output: usize,
-        max_queue_bytes: usize,
-    ) -> Self {
-        let input_bytes = estimate_frame_bytes(
-            conversion.input_format,
-            conversion.input_width,
-            conversion.input_height,
-        );
-        let output_bytes = estimate_frame_bytes(
-            conversion.output_format,
-            conversion.output_width,
-            conversion.output_height,
-        );
-
-        let half_budget = max_queue_bytes / 2;
-        let max_input = (half_budget / input_bytes).max(2);
-        let max_output = (half_budget / output_bytes).max(2);
-
-        let input_capacity = requested_input.clamp(1, max_input);
-        let output_capacity = requested_output.clamp(1, max_output);
-        let frame_pool_capacity = output_capacity
-            .saturating_add(worker_count)
-            .saturating_add(2)
-            .min(32);
-
-        Self {
-            worker_count: worker_count.max(1),
-            input_capacity,
-            output_capacity,
-            drop_strategy: DropStrategy::DropOldest,
-            frame_pool_capacity,
-        }
-    }
 }
 
 impl Default for ConverterPoolConfig {
@@ -119,12 +58,10 @@ pub struct ConverterPoolStats {
 
 pub struct AsyncConverterPool {
     input_tx: Option<flume::Sender<InputFrame>>,
-    input_rx: flume::Receiver<InputFrame>,
     output_rx: flume::Receiver<ConvertedFrame>,
     workers: Vec<JoinHandle<()>>,
     shutdown: Arc<AtomicBool>,
     stats: Arc<PoolStats>,
-    drop_strategy: DropStrategy,
     frame_pool: Option<Arc<VideoFramePool>>,
 }
 
@@ -209,7 +146,6 @@ impl AsyncConverterPool {
             let factory = Arc::clone(&factory);
             let input_rx = input_rx.clone();
             let output_tx = output_tx.clone();
-            let output_rx = output_rx.clone();
             let shutdown = Arc::clone(&shutdown);
             let stats = Arc::clone(&stats);
             let drop_strategy = config.drop_strategy;
@@ -230,7 +166,6 @@ impl AsyncConverterPool {
                         converter,
                         input_rx,
                         output_tx,
-                        output_rx,
                         shutdown,
                         stats,
                         drop_strategy,
@@ -255,13 +190,11 @@ impl AsyncConverterPool {
 
         Ok(Self {
             input_tx: Some(input_tx),
-            input_rx,
             output_rx,
             workers,
             shutdown,
             stats,
-            drop_strategy: config.drop_strategy,
-            frame_pool,
+            frame_pool: frame_pool.clone(),
         })
     }
 
@@ -273,54 +206,25 @@ impl AsyncConverterPool {
         self.stats.frames_received.fetch_add(1, Ordering::Relaxed);
         let submit_time = Instant::now();
 
-        let mut pending = InputFrame {
+        match input_tx.try_send(InputFrame {
             frame,
             sequence,
             submit_time,
-        };
-        let mut drops = 0u64;
-        let mut sent = false;
-
-        for _ in 0..4 {
-            match input_tx.try_send(pending) {
-                Ok(()) => {
-                    sent = true;
-                    break;
+        }) {
+            Ok(()) => Ok(()),
+            Err(flume::TrySendError::Full(_)) => {
+                self.stats.frames_dropped.fetch_add(1, Ordering::Relaxed);
+                let dropped = self.stats.frames_dropped.load(Ordering::Relaxed);
+                if dropped.is_multiple_of(30) {
+                    warn!(
+                        "Converter pool input full, dropped {} frames so far",
+                        dropped
+                    );
                 }
-                Err(flume::TrySendError::Full(input)) => match self.drop_strategy {
-                    DropStrategy::DropOldest => {
-                        if self.input_rx.try_recv().is_ok() {
-                            drops += 1;
-                        }
-                        pending = input;
-                    }
-                    DropStrategy::DropNewest => {
-                        drops += 1;
-                        break;
-                    }
-                },
-                Err(flume::TrySendError::Disconnected(_)) => {
-                    return Err(ConvertError::PoolShutdown);
-                }
+                Ok(())
             }
+            Err(flume::TrySendError::Disconnected(_)) => Err(ConvertError::PoolShutdown),
         }
-
-        if !sent && matches!(self.drop_strategy, DropStrategy::DropOldest) {
-            drops += 1;
-        }
-
-        if drops > 0 {
-            let prev = self
-                .stats
-                .frames_dropped
-                .fetch_add(drops, Ordering::Relaxed);
-            let now = prev + drops;
-            if prev / 30 < now / 30 {
-                warn!("Converter pool input full, dropped {} frames so far", now);
-            }
-        }
-
-        Ok(())
     }
 
     pub fn try_recv(&self) -> Option<ConvertedFrame> {
@@ -429,7 +333,6 @@ struct WorkerContext {
     converter: Arc<dyn FrameConverter>,
     input_rx: flume::Receiver<InputFrame>,
     output_tx: flume::Sender<ConvertedFrame>,
-    output_rx: flume::Receiver<ConvertedFrame>,
     shutdown: Arc<AtomicBool>,
     stats: Arc<PoolStats>,
     drop_strategy: DropStrategy,
@@ -475,62 +378,29 @@ fn worker_loop(ctx: WorkerContext) {
                         local_converted += 1;
                         ctx.stats.frames_converted.fetch_add(1, Ordering::Relaxed);
 
-                        let mut pending = Some(ConvertedFrame {
+                        match ctx.output_tx.try_send(ConvertedFrame {
                             frame: converted,
                             sequence,
                             submit_time,
                             conversion_duration,
-                        });
-                        let mut drops = 0u64;
-                        let mut disconnected = false;
-
-                        for _ in 0..4 {
-                            let Some(frame_to_send) = pending.take() else {
-                                break;
-                            };
-                            match ctx.output_tx.try_send(frame_to_send) {
-                                Ok(()) => break,
-                                Err(flume::TrySendError::Full(unsent)) => match ctx.drop_strategy {
-                                    DropStrategy::DropOldest => {
-                                        if let Ok(oldest) = ctx.output_rx.try_recv() {
-                                            if let Some(ref pool) = ctx.frame_pool {
-                                                pool.put(oldest.frame);
-                                            }
-                                            drops += 1;
-                                        }
-                                        pending = Some(unsent);
+                        }) {
+                            Ok(()) => {}
+                            Err(flume::TrySendError::Full(dropped_frame)) => {
+                                match ctx.drop_strategy {
+                                    DropStrategy::DropOldest | DropStrategy::DropNewest => {
+                                        ctx.stats.frames_dropped.fetch_add(1, Ordering::Relaxed);
                                     }
-                                    DropStrategy::DropNewest => {
-                                        if let Some(ref pool) = ctx.frame_pool {
-                                            pool.put(unsent.frame);
-                                        }
-                                        drops += 1;
-                                        break;
-                                    }
-                                },
-                                Err(flume::TrySendError::Disconnected(unsent)) => {
-                                    if let Some(ref pool) = ctx.frame_pool {
-                                        pool.put(unsent.frame);
-                                    }
-                                    disconnected = true;
-                                    break;
+                                }
+                                if let Some(ref pool) = ctx.frame_pool {
+                                    pool.put(dropped_frame.frame);
                                 }
                             }
-                        }
-
-                        if let Some(unsent) = pending {
-                            if let Some(ref pool) = ctx.frame_pool {
-                                pool.put(unsent.frame);
+                            Err(flume::TrySendError::Disconnected(dropped_frame)) => {
+                                if let Some(ref pool) = ctx.frame_pool {
+                                    pool.put(dropped_frame.frame);
+                                }
+                                break;
                             }
-                            drops += 1;
-                        }
-
-                        if drops > 0 {
-                            ctx.stats.frames_dropped.fetch_add(drops, Ordering::Relaxed);
-                        }
-
-                        if disconnected {
-                            break;
                         }
                     }
                     Err(e) => {
@@ -562,114 +432,5 @@ fn worker_loop(ctx: WorkerContext) {
 impl Drop for AsyncConverterPool {
     fn drop(&mut self) {
         self.do_shutdown();
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::SwscaleConverter;
-    use ffmpeg::format::Pixel;
-
-    #[test]
-    fn budgeted_config_caps_memory_for_1080p_and_4k() {
-        let budget = 128 * 1024 * 1024;
-        let hd = ConversionConfig::new(Pixel::BGRA, 1920, 1080, Pixel::NV12, 1920, 1080);
-        let hd_cfg = ConverterPoolConfig::budgeted(&hd, 4, 120, 90, budget);
-        let hd_bytes = hd_cfg.input_capacity * estimate_frame_bytes(Pixel::BGRA, 1920, 1080)
-            + hd_cfg.output_capacity * estimate_frame_bytes(Pixel::NV12, 1920, 1080);
-        assert!(
-            hd_bytes <= budget,
-            "1080p queue bytes {hd_bytes} exceeded budget {budget}"
-        );
-        assert!(hd_cfg.input_capacity >= 2 && hd_cfg.output_capacity >= 2);
-
-        let uhd = ConversionConfig::new(Pixel::BGRA, 3840, 2160, Pixel::NV12, 3840, 2160);
-        let uhd_cfg = ConverterPoolConfig::budgeted(&uhd, 4, 120, 90, budget);
-        let uhd_bytes = uhd_cfg.input_capacity * estimate_frame_bytes(Pixel::BGRA, 3840, 2160)
-            + uhd_cfg.output_capacity * estimate_frame_bytes(Pixel::NV12, 3840, 2160);
-        assert!(
-            uhd_bytes <= budget + estimate_frame_bytes(Pixel::BGRA, 3840, 2160),
-            "4K queue bytes {uhd_bytes} grew unbounded"
-        );
-        assert_eq!(uhd_cfg.input_capacity, 2);
-        assert_eq!(uhd_cfg.output_capacity, 5);
-    }
-
-    #[test]
-    fn drop_oldest_evicts_stale_frames_and_recycles_pool_buffers() {
-        let config = ConversionConfig::new(Pixel::BGRA, 64, 48, Pixel::NV12, 64, 48);
-        let converter = Arc::new(SwscaleConverter::new(config.clone()).unwrap());
-        let frame_pool = VideoFramePool::new(4, Pixel::NV12, 64, 48);
-
-        let pool = AsyncConverterPool::new_with_factory(
-            move |_| Ok(Arc::clone(&converter) as Arc<dyn FrameConverter>),
-            "swscale-test",
-            ConverterPoolConfig {
-                worker_count: 1,
-                input_capacity: 2,
-                output_capacity: 2,
-                drop_strategy: DropStrategy::DropOldest,
-                frame_pool_capacity: 4,
-            },
-            Some(Arc::clone(&frame_pool)),
-        )
-        .unwrap();
-
-        for seq in 0..12u64 {
-            let mut f = frame::Video::new(Pixel::BGRA, 64, 48);
-            f.set_pts(Some(seq as i64));
-            pool.submit(f, seq).unwrap();
-        }
-
-        let deadline = Instant::now() + Duration::from_secs(2);
-        let mut received = Vec::new();
-        while Instant::now() < deadline {
-            let stats = pool.stats();
-            if stats.current_queue_depth == 0
-                && stats.frames_converted + stats.frames_dropped >= 12
-                && stats.frames_converted > 0
-            {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(5));
-        }
-
-        while let Some(converted) = pool.try_recv() {
-            received.push(converted.sequence);
-            pool.return_frame(converted.frame);
-        }
-
-        assert!(
-            !received.is_empty(),
-            "expected converted frames in output queue"
-        );
-        assert!(
-            received.contains(&11),
-            "expected DropOldest to preserve latest frame (11), got {received:?}"
-        );
-        assert!(
-            pool.stats().frames_dropped > 0,
-            "expected overflow drops to be counted"
-        );
-
-        let mut follow_up = frame::Video::new(Pixel::BGRA, 64, 48);
-        follow_up.set_pts(Some(12));
-        pool.submit(follow_up, 12).unwrap();
-        let reused = pool
-            .recv_timeout(Duration::from_secs(2))
-            .expect("expected converted follow-up frame");
-        assert_eq!(reused.sequence, 12);
-        pool.return_frame(reused.frame);
-
-        let pool_stats = frame_pool.stats();
-        assert!(
-            pool_stats.reuses > 0,
-            "expected pool buffer reuse during overflow/return, stats={pool_stats:?}"
-        );
-        assert!(
-            pool_stats.allocations <= 4,
-            "expected bounded pool allocations, stats={pool_stats:?}"
-        );
     }
 }

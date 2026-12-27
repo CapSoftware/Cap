@@ -38,18 +38,26 @@ fn get_muxer_buffer_size() -> usize {
 }
 
 pub(super) fn camera_queue_capacity(info: &VideoInfo, requested: usize) -> usize {
-    const MAX_BYTES: usize = 128 * 1024 * 1024;
+    const MAX_BYTES: u64 = 128 * 1024 * 1024;
     if requested == 0 {
         return 0;
     }
-    // Native camera tracks can switch to a higher-resolution feed without
-    // rebuilding the muxer, so size the budget for at least 4K BGRA frames.
-    let uhd_bgra_bytes =
-        cap_frame_converter::estimate_frame_bytes(ffmpeg::format::Pixel::BGRA, 3840, 2160);
-    let frame_bytes =
-        cap_frame_converter::estimate_frame_bytes(info.pixel_format, info.width, info.height)
-            .max(uhd_bgra_bytes);
-    let by_bytes = (MAX_BYTES / frame_bytes).max(1);
+    let pixels = u64::from(info.width).saturating_mul(u64::from(info.height));
+    let frame_bytes = match info.pixel_format {
+        ffmpeg::format::Pixel::NV12
+        | ffmpeg::format::Pixel::NV21
+        | ffmpeg::format::Pixel::YUV420P
+        | ffmpeg::format::Pixel::YUVJ420P => pixels.saturating_mul(3) / 2,
+        ffmpeg::format::Pixel::UYVY422
+        | ffmpeg::format::Pixel::YUYV422
+        | ffmpeg::format::Pixel::YUV422P
+        | ffmpeg::format::Pixel::YUVJ422P
+        | ffmpeg::format::Pixel::NV16 => pixels.saturating_mul(2),
+        ffmpeg::format::Pixel::RGB24 | ffmpeg::format::Pixel::BGR24 => pixels.saturating_mul(3),
+        _ => pixels.saturating_mul(4),
+    }
+    .max(1);
+    let by_bytes = (MAX_BYTES / frame_bytes).max(1) as usize;
     requested.min(32).min(by_bytes)
 }
 
@@ -636,8 +644,8 @@ mod tests {
             1080,
             60,
         );
-        assert_eq!(super::camera_queue_capacity(&hd_bgra, 240), 4);
-        assert_eq!(super::camera_queue_capacity(&hd_bgra, 2), 2);
+        assert_eq!(super::camera_queue_capacity(&hd_bgra, 240), 16);
+        assert_eq!(super::camera_queue_capacity(&hd_bgra, 4), 4);
         assert_eq!(super::camera_queue_capacity(&hd_bgra, 1), 1);
         assert_eq!(super::camera_queue_capacity(&hd_bgra, 0), 0);
 
@@ -648,6 +656,14 @@ mod tests {
             60,
         );
         assert_eq!(super::camera_queue_capacity(&uhd_bgra, 240), 4);
+
+        let uhd_nv12 = cap_media_info::VideoInfo::from_raw(
+            cap_media_info::RawVideoFormat::Nv12,
+            3840,
+            2160,
+            30,
+        );
+        assert_eq!(super::camera_queue_capacity(&uhd_nv12, 240), 10);
 
         let uhd8k_bgra = cap_media_info::VideoInfo::from_raw(
             cap_media_info::RawVideoFormat::Bgra,
@@ -663,7 +679,7 @@ mod tests {
             1080,
             30,
         );
-        assert_eq!(super::camera_queue_capacity(&hd_nv12, 240), 4);
+        assert_eq!(super::camera_queue_capacity(&hd_nv12, 240), 32);
     }
 
     #[test]
@@ -883,7 +899,13 @@ impl Muxer for WindowsCameraMuxer {
         let fragmented = config.fragmented;
         let frag_duration_us = config.frag_duration_us;
 
-        let buffer_size = camera_queue_capacity(&video_config, get_muxer_buffer_size());
+        let queue_video_info = VideoInfo {
+            pixel_format: config
+                .expected_pixel_format
+                .unwrap_or(video_config.pixel_format),
+            ..video_config
+        };
+        let buffer_size = camera_queue_capacity(&queue_video_info, get_muxer_buffer_size());
         debug!(
             buffer_size = buffer_size,
             "Windows MP4 camera muxer encoder channel buffer size"
@@ -1162,12 +1184,7 @@ impl Muxer for WindowsCameraMuxer {
                                         }
                                         Err(e) => {
                                             error!("Failed to convert camera frame: {e}");
-                                            (
-                                                last_ffmpeg_frame
-                                                    .as_ref()
-                                                    .and_then(reference_video_frame),
-                                                timestamp,
-                                            )
+                                            (None, timestamp)
                                         }
                                     }
                                 }

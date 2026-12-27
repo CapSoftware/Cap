@@ -1644,15 +1644,6 @@ impl H264Encoder {
         timestamp: Duration,
         output: &mut format::context::Output,
     ) -> Result<(), QueueFrameError> {
-        self.queue_preconverted_frame_ref(&mut frame, timestamp, output)
-    }
-
-    pub fn queue_preconverted_frame_ref(
-        &mut self,
-        frame: &mut frame::Video,
-        timestamp: Duration,
-        output: &mut format::context::Output,
-    ) -> Result<(), QueueFrameError> {
         trace!(
             "Encoding pre-converted frame: format={:?}, size={}x{}, expected={:?} {}x{}",
             frame.format(),
@@ -1663,10 +1654,11 @@ impl H264Encoder {
             self.output_height
         );
 
-        self.base.update_pts(frame, timestamp, &mut self.encoder);
+        self.base
+            .update_pts(&mut frame, timestamp, &mut self.encoder);
         let frame = self
             .hw_upload
-            .frame(frame)
+            .frame(&frame)
             .map_err(QueueFrameError::Encode)?;
 
         self.base
