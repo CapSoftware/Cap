@@ -1,7 +1,6 @@
 use std::{
     path::PathBuf,
-    sync::{Arc, OnceLock},
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 use cap_editor::{EditorFrameOutput, EditorInstance, PlaybackEvent};
@@ -32,16 +31,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .map(PathBuf::from)
         .ok_or("usage: play-during-decode-benchmark <project.cap>")?;
 
-    let seeking = Arc::new(OnceLock::<Instant>::new());
-    let state_seek = Arc::clone(&seeking);
-    let video_seek = Arc::clone(&seeking);
     let (playhead, mut playhead_rx) = tokio::sync::watch::channel(None);
     let (video, mut video_rx) = tokio::sync::watch::channel(None);
     let opened = Instant::now();
     let editor = EditorInstance::new(
         project,
         move |state| {
-            if state.playhead_position >= SEEK_FRAME && state_seek.get().is_some() {
+            if state.playhead_position >= SEEK_FRAME {
                 playhead.send_if_modified(|time| record_first(time, Instant::now()));
             }
         },
@@ -52,7 +48,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 #[cfg(target_os = "macos")]
                 EditorFrameOutput::Surface(frame) => frame.frame_number,
             };
-            if number > SEEK_FRAME && video_seek.get().is_some() {
+            if number >= SEEK_FRAME {
                 video.send_if_modified(|time| record_first(time, Instant::now()));
             }
         }),
@@ -60,25 +56,27 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     )
     .await?;
     let open_ms = millis(opened);
-    let mut active = editor.playback_watch();
     let pressed = Instant::now();
     let mut handle = editor
         .start_playback_with_handle(30, XY::new(640, 360), Some(0))
         .await
         .map_err(|error| format!("{error:?}"))?;
     let press_returned_ms = millis(pressed);
-    let seek_start = *seeking.get_or_init(Instant::now);
-    if !editor.seek_playback(SEEK_FRAME).await {
+    let seek_start = Instant::now();
+    if !handle.seek(SEEK_FRAME) {
         return Err("the seek found no playback".into());
     }
     let seek_call_returns_ms = millis(seek_start);
-    let (playhead_at, video_at) = tokio::select! {
-        result = async { tokio::try_join!(playhead_rx.changed(), video_rx.changed()) } => {
-            result?;
-            (playhead_rx.borrow().unwrap(), video_rx.borrow().unwrap())
-        }
-        _ = active.wait_for(|playing| !*playing) => return Err("playback stopped before video resumed".into()),
-    };
+    tokio::time::timeout(Duration::from_secs(30), async {
+        tokio::try_join!(playhead_rx.changed(), video_rx.changed())
+    })
+    .await
+    .map_err(|_| "timed out waiting for the seek playhead and rendered frame")??;
+    let playhead_at = playhead_rx.borrow().unwrap();
+    let video_at = video_rx.borrow().unwrap();
+    if playhead_at < seek_start || video_at < seek_start {
+        return Err("playback reached the target before the seek was issued".into());
+    }
     let seek_playhead_ms = playhead_at
         .saturating_duration_since(seek_start)
         .as_secs_f64()

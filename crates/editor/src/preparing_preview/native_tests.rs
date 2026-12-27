@@ -1623,6 +1623,7 @@ async fn native_rejected_audio_handoff_installation_joins_and_releases_the_candi
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn native_studio_sound_releases_preparing_audio_and_preserves_transport() {
+    const HANDOFF_FRAME: u32 = 15;
     for initially_enabled in [false, true] {
         let mut fixture = handoff_fixture();
         let cap_project::RecordingMetaInner::Studio(studio) = &mut fixture.metadata.inner else {
@@ -1723,7 +1724,11 @@ async fn native_studio_sound_releases_preparing_audio_and_preserves_transport() 
         })
         .await
         .unwrap();
-        session.controller().seek(0.5).await.unwrap();
+        session
+            .controller()
+            .seek(f64::from(HANDOFF_FRAME) / 30.0)
+            .await
+            .unwrap();
         session.controller().set_playing(true).await.unwrap();
         candidate.install_preparing_handoff(&handoff).await.unwrap();
         assert!(
@@ -1772,14 +1777,17 @@ async fn native_studio_sound_releases_preparing_audio_and_preserves_transport() 
                 _ = active.wait_for(|playing| !*playing) => panic!("Playback stopped during Studio Sound handoff"),
                 result = playhead.wait_for(|_| candidate.preparing_adoption().is_none()) => { drop(result.unwrap()); }
             }
-            assert!(external_handle.seek(90), "Playback rejected the seek after handoff");
-            phase = "presenting video after the seek";
+            phase = "reaching the handoff position before seeking back";
+            drop(playhead.wait_for(|frame| *frame >= HANDOFF_FRAME).await.unwrap());
+            drop(received.wait_for(|frame| frame.is_some_and(|frame| frame >= HANDOFF_FRAME)).await.unwrap());
+            assert!(external_handle.seek(0), "Playback rejected the seek after handoff");
+            phase = "presenting video after the backward seek";
             tokio::select! {
                 _ = active.wait_for(|playing| !*playing) => panic!("Playback stopped after the seek"),
-                result = received.wait_for(|frame| frame.is_some_and(|frame| frame >= 90)) => { drop(result.unwrap()); }
+                result = received.wait_for(|frame| frame.is_some_and(|frame| frame < HANDOFF_FRAME)) => { drop(result.unwrap()); }
             }
-            phase = "updating the playhead after the seek";
-            drop(playhead.wait_for(|frame| *frame >= 90).await.unwrap());
+            phase = "moving the playhead back after the seek";
+            drop(playhead.wait_for(|frame| *frame < HANDOFF_FRAME).await.unwrap());
         }).await;
         assert!(
             result.is_ok(),
