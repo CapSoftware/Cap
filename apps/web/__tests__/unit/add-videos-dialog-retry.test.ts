@@ -244,3 +244,45 @@ it.each([false, true])(
 		expect(onVideosAdded).toHaveBeenCalledTimes(success ? 2 : 1);
 	},
 );
+
+type VideosResult = { success: boolean; data: VideoData[] };
+
+it("does not show another space's folders while its own videos load", async () => {
+	const alpha = videoData.map((video) => ({
+		...video,
+		folderName: "Alpha folder",
+	}));
+	const beta = videoData.map((video) => ({
+		...video,
+		folderName: "Beta folder",
+	}));
+	const spaceA = {
+		open: true,
+		onClose: vi.fn(),
+		entityId: "space-a",
+		entityName: "Space A",
+		addVideos: vi.fn(async () => ({ success: true })),
+		removeVideos: vi.fn(async () => ({ success: true })),
+		getVideos: async () => ({ success: true, data: alpha }),
+		getEntityVideoIds: async () => ({ success: true, data: [] }),
+	};
+	await renderDialog(spaceA);
+	await flushUpdates();
+	expect(document.body.textContent).toContain("Alpha folder");
+
+	await renderDialog({ ...spaceA, open: false });
+	const pending = Promise.withResolvers<VideosResult>();
+	await renderDialog({
+		...spaceA,
+		entityId: "space-b",
+		entityName: "Space B",
+		getVideos: () => pending.promise,
+	});
+	await flushUpdates();
+	expect(document.body.textContent).not.toContain("Alpha folder");
+
+	await act(async () => pending.resolve({ success: true, data: beta }));
+	await flushUpdates();
+	expect(document.body.textContent).toContain("Beta folder");
+	expect(document.body.textContent).not.toContain("Alpha folder");
+});
