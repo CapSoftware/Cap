@@ -2616,6 +2616,9 @@ pub struct CaptionDisplayOffsets {
     // Stretched pieces share a scale because reversing rounded display times can misclassify a word at a split.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub split_padding: Option<[f64; 2]>,
+    // Neighbors still need the original stretch when this piece is edited under a temporary clamp.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub split_origin: Option<[f64; 2]>,
     // Recording-local word bounds keep the original stretch recoverable when a trim is undone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trim_source: Option<[f64; 2]>,
@@ -2656,6 +2659,10 @@ impl CaptionDisplayOffsets {
             left: self.at(from),
             right: self.at(to),
             applied: Some([visible.at(from), visible.at(to)]),
+            split_origin: self.split_origin.map(|[left, right]| {
+                let at = |t: f64| left + (right - left) * t;
+                [at(from), at(to)]
+            }),
             split_padding: linked.then_some([before + width * from, after + width * (1. - to)]),
             ..self
         }
