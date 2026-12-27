@@ -1624,6 +1624,26 @@ async fn native_rejected_audio_handoff_installation_joins_and_releases_the_candi
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn native_studio_sound_releases_preparing_audio_and_preserves_transport() {
     const HANDOFF_FRAME: u32 = 15;
+
+    #[derive(Default)]
+    struct FrameProgress {
+        latest: Option<u32>,
+        frames_before_handoff: u32,
+    }
+
+    impl FrameProgress {
+        fn record(&mut self, frame: u32) {
+            self.latest = Some(frame);
+            if frame < HANDOFF_FRAME {
+                self.frames_before_handoff += 1;
+            }
+        }
+
+        fn reached_handoff(&self) -> bool {
+            self.latest.is_some_and(|frame| frame >= HANDOFF_FRAME)
+        }
+    }
+
     for initially_enabled in [false, true] {
         let mut fixture = handoff_fixture();
         let cap_project::RecordingMetaInner::Studio(studio) = &mut fixture.metadata.inner else {
@@ -1675,12 +1695,12 @@ async fn native_studio_sound_releases_preparing_audio_and_preserves_transport() 
             .await
             .unwrap()
             .unwrap();
-        let (frames, mut received) = tokio::sync::watch::channel(None);
-        let (positions, mut playhead) = tokio::sync::watch::channel(0);
+        let (frames, mut received) = tokio::sync::watch::channel(FrameProgress::default());
+        let (positions, mut playhead) = tokio::sync::watch::channel(FrameProgress::default());
         let candidate = crate::EditorInstance::new_with_startup_inputs(
             fixture.metadata.project_path.clone(),
             move |state| {
-                positions.send_replace(state.playhead_position);
+                positions.send_modify(|progress| progress.record(state.playhead_position));
             },
             Box::new(move |output, _| {
                 let frame = match output {
@@ -1689,7 +1709,7 @@ async fn native_studio_sound_releases_preparing_audio_and_preserves_transport() 
                     #[cfg(target_os = "macos")]
                     crate::EditorFrameOutput::Surface(frame) => frame.frame_number,
                 };
-                frames.send_replace(Some(frame));
+                frames.send_modify(|progress| progress.record(frame));
             }),
             None,
             crate::EditorFrameFormat::Rgba,
@@ -1718,7 +1738,7 @@ async fn native_studio_sound_releases_preparing_audio_and_preserves_transport() 
             .send(Some((0, 30, XY::new(320, 240))))
             .unwrap();
         tokio::time::timeout(Duration::from_secs(30), async {
-            while received.borrow_and_update().is_none() {
+            while received.borrow_and_update().latest.is_none() {
                 received.changed().await.unwrap();
             }
         })
@@ -1741,6 +1761,7 @@ async fn native_studio_sound_releases_preparing_audio_and_preserves_transport() 
             loop {
                 if received
                     .borrow_and_update()
+                    .latest
                     .is_some_and(|frame| candidate.commit_preparing_frame(frame, 30))
                 {
                     break;
@@ -1754,7 +1775,7 @@ async fn native_studio_sound_releases_preparing_audio_and_preserves_transport() 
         let mut active = candidate.playback_watch();
         assert!(*active.borrow_and_update());
         let mut phase = "pausing the audio callback";
-        let result = tokio::time::timeout(Duration::from_secs(10), async {
+        let verify_transport = async {
             if !initially_enabled {
                 hold.send(()).unwrap();
                 blocked.recv_async().await.unwrap();
@@ -1768,27 +1789,54 @@ async fn native_studio_sound_releases_preparing_audio_and_preserves_transport() 
                 let stopped = tokio::time::timeout(
                     Duration::from_millis(2300),
                     active.wait_for(|playing| !*playing),
-                ).await;
+                )
+                .await;
                 release.send(()).unwrap();
-                assert!(stopped.is_err(), "Playback stopped before audio output acknowledged removal");
+                assert!(
+                    stopped.is_err(),
+                    "Playback stopped before audio output acknowledged removal"
+                );
             }
             phase = "releasing the preparing audio";
+            let released = playhead.wait_for(|_| candidate.preparing_adoption().is_none());
             tokio::select! {
-                _ = active.wait_for(|playing| !*playing) => panic!("Playback stopped during Studio Sound handoff"),
-                result = playhead.wait_for(|_| candidate.preparing_adoption().is_none()) => { drop(result.unwrap()); }
+                _ = active.wait_for(|playing| !*playing) => {
+                    panic!("Playback stopped during Studio Sound handoff")
+                }
+                result = released => drop(result.unwrap()),
             }
             phase = "reaching the handoff position before seeking back";
-            drop(playhead.wait_for(|frame| *frame >= HANDOFF_FRAME).await.unwrap());
-            drop(received.wait_for(|frame| frame.is_some_and(|frame| frame >= HANDOFF_FRAME)).await.unwrap());
-            assert!(external_handle.seek(0), "Playback rejected the seek after handoff");
+            let prior_positions = playhead
+                .wait_for(FrameProgress::reached_handoff)
+                .await
+                .unwrap()
+                .frames_before_handoff;
+            let prior_frames = received
+                .wait_for(FrameProgress::reached_handoff)
+                .await
+                .unwrap()
+                .frames_before_handoff;
+            assert!(
+                external_handle.seek(0),
+                "Playback rejected the seek after handoff"
+            );
             phase = "presenting video after the backward seek";
+            let video_rewound = received.wait_for(|p| p.frames_before_handoff > prior_frames);
             tokio::select! {
-                _ = active.wait_for(|playing| !*playing) => panic!("Playback stopped after the seek"),
-                result = received.wait_for(|frame| frame.is_some_and(|frame| frame < HANDOFF_FRAME)) => { drop(result.unwrap()); }
+                _ = active.wait_for(|playing| !*playing) => {
+                    panic!("Playback stopped after the seek")
+                }
+                result = video_rewound => drop(result.unwrap()),
             }
             phase = "moving the playhead back after the seek";
-            drop(playhead.wait_for(|frame| *frame < HANDOFF_FRAME).await.unwrap());
-        }).await;
+            drop(
+                playhead
+                    .wait_for(|p| p.frames_before_handoff > prior_positions)
+                    .await
+                    .unwrap(),
+            );
+        };
+        let result = tokio::time::timeout(Duration::from_secs(10), verify_transport).await;
         assert!(
             result.is_ok(),
             "Timed out {phase} (initially enabled: {initially_enabled})"
