@@ -511,7 +511,7 @@ impl ProjectConfiguration {
         else {
             return false;
         };
-        if source.words.is_empty() || !captions.source_timed {
+        if !captions.source_timed || (source.words.is_empty() && track.display_offsets.is_none()) {
             return false;
         }
         let Some(mut base) = map_captions_to_edited_timeline(
@@ -588,7 +588,7 @@ impl MappedCaption {
         let (lo, hi) = self.clip_window.unwrap_or((0., duration));
         let mut start = (self.start + left).max(lo);
         let mut end = (self.end + right).min(hi);
-        if start >= end || self.end <= self.start || self.words.is_empty() {
+        if start >= end || self.end <= self.start {
             return;
         }
         let span = self.end - self.start;
@@ -760,10 +760,32 @@ fn project_caption_edges(
             },
             ..mappings[head.clip_index]
         };
+        // Scale on the uncut clock, then ripple each piece by the silence removed before it.
+        let removed_before = |index: usize| {
+            let mapping = &mappings[index];
+            (whole.edited_start + (mapping.source_start - whole.source_start) / whole.timescale
+                - mapping.edited_start)
+                .max(0.)
+        };
+        let removed_total = removed_before(tail.clip_index);
+        let mut restored_holds = std::borrow::Cow::Borrowed(holds.as_slice());
+        if removed_total > 0. && !holds.is_empty() {
+            let mut clip = head.clip_index;
+            let mut held = 0.;
+            for (start, end) in restored_holds.to_mut() {
+                while clip < tail.clip_index && mappings[clip + 1].edited_start <= *start - held {
+                    clip += 1;
+                }
+                held += *end - *start;
+                let removed = removed_before(clip);
+                *start += removed;
+                *end += removed;
+            }
+        }
         let Some(mut caption) = map_spoken_caption(source, &whole, |start, end| {
             (
-                effective_to_output(&holds, start),
-                effective_to_output_end(&holds, end),
+                effective_to_output(&restored_holds, start),
+                effective_to_output_end(&restored_holds, end),
             )
         }) else {
             continue;
@@ -772,16 +794,9 @@ fn project_caption_edges(
         if end <= start {
             continue;
         }
-        // Scale on the uncut clock, then ripple each piece by the silence removed before it.
-        let removed_before = |index: usize| {
-            let mapping = &mappings[index];
-            (whole.edited_start + (mapping.source_start - whole.source_start) / whole.timescale
-                - mapping.edited_start)
-                .max(0.)
-        };
         caption.apply_display_offsets(
             [head.left, tail.right],
-            duration + removed_before(tail.clip_index),
+            duration + removed_total,
             tail.right == 0.,
         );
         let scale = (caption.end - caption.start) / (end - start);
@@ -1087,6 +1102,61 @@ mod tests {
             captions: Some(CaptionsData { source_timed, segments:vec![CaptionSegment { id:"spoken".into(),start,end,text:"hello".into(),words:vec![CaptionWord { text:"hello".into(),start,end }], recording_clip: None }], ..Default::default() }),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn cleared_caption_keeps_its_new_display_times_after_retyping() {
+        let mut project = project(true, 1., 2.);
+        synchronize_captions(&mut project, &[10.]);
+        let track = &mut project.timeline.as_mut().unwrap().caption_segments[0];
+        (track.start, track.end) = (2., 3.);
+        assert!(project.save_caption_display_timing(0, &[10.]));
+        let source = &mut project.captions.as_mut().unwrap().segments[0];
+        let original = source.clone();
+        source.text.clear();
+        source.words.clear();
+        synchronize_captions(&mut project, &[10.]);
+        let track = &mut project.timeline.as_mut().unwrap().caption_segments[0];
+        assert_eq!((track.start, track.end), (2., 3.));
+        (track.start, track.end) = (3., 4.);
+        assert!(project.save_caption_display_timing(0, &[10.]));
+        project.captions.as_mut().unwrap().segments[0] = original;
+        synchronize_captions(&mut project, &[10.]);
+        let track = &project.timeline.as_ref().unwrap().caption_segments[0];
+        assert_eq!((track.start, track.end), (3., 4.));
+        assert_eq!((track.words[0].start, track.words[0].end), (3., 4.));
+    }
+
+    #[test]
+    fn a_title_after_a_silence_cut_stays_outside_the_stretched_words() {
+        let mut project = project(true, 1., 4.);
+        let timeline = project.timeline.as_mut().unwrap();
+        timeline.segments[0].end = 2.25;
+        timeline.segments[1].start = 2.75;
+        timeline.text_segments = serde_json::from_value(serde_json::json!([
+            {"start": 3.75, "end": 5.75, "layout": "fullscreen"}
+        ]))
+        .unwrap();
+        let source = &mut project.captions.as_mut().unwrap().segments[0];
+        source.text = "hello world".into();
+        source.words[0].end = 2.;
+        source.words.push(CaptionWord {
+            text: "world".into(),
+            start: 3.,
+            end: 4.,
+        });
+        synchronize_captions(&mut project, &[10.]);
+        for (index, start, end, padding) in [(0, 2., 4., [0., 2.]), (1, 5.5, 7.5, [2., 0.])] {
+            let track = &mut project.timeline.as_mut().unwrap().caption_segments[index];
+            (track.start, track.end) = (start, end);
+            assert!(project.save_caption_display_timing(index, &[10.]));
+            let track = &mut project.timeline.as_mut().unwrap().caption_segments[index];
+            track.display_offsets.as_mut().unwrap().split_padding = Some(padding);
+        }
+        synchronize_captions(&mut project, &[10.]);
+        let tracks = &project.timeline.as_ref().unwrap().caption_segments;
+        assert_eq!((tracks[0].start, tracks[0].end), (2., 4.));
+        assert_eq!((tracks[1].start, tracks[1].end), (5.5, 7.5));
     }
 
     #[test]
