@@ -37,17 +37,20 @@ fn get_muxer_buffer_size() -> usize {
         .unwrap_or(DEFAULT_MUXER_BUFFER_SIZE)
 }
 
-/// Byte-budgeted frame queue capacity for Windows camera muxers, capping
-/// buffered uncompressed camera frames to 128 MB (matching screen_conversion).
 pub(super) fn camera_queue_capacity(info: &VideoInfo, requested: usize) -> usize {
     const MAX_BYTES: usize = 128 * 1024 * 1024;
     if requested == 0 {
         return 0;
     }
+    // Native camera tracks can switch to a higher-resolution feed without
+    // rebuilding the muxer, so size the budget for at least 4K BGRA frames.
+    let uhd_bgra_bytes =
+        cap_frame_converter::estimate_frame_bytes(ffmpeg::format::Pixel::BGRA, 3840, 2160);
     let frame_bytes =
-        cap_frame_converter::estimate_frame_bytes(info.pixel_format, info.width, info.height);
-    let by_bytes = (MAX_BYTES / frame_bytes).max(2);
-    requested.min(32).min(by_bytes).max(requested.min(2))
+        cap_frame_converter::estimate_frame_bytes(info.pixel_format, info.width, info.height)
+            .max(uhd_bgra_bytes);
+    let by_bytes = (MAX_BYTES / frame_bytes).max(1);
+    requested.min(32).min(by_bytes)
 }
 
 fn try_reference_video_frame(
@@ -161,7 +164,7 @@ use windows::{
 };
 
 pub struct WindowsMuxer {
-    video_tx: SyncSender<Option<(screen_capture::ScreenFrame, Duration)>>,
+    video_tx: super::screen_conversion::ScreenSender<screen_capture::ScreenFrame>,
     output: Arc<Mutex<ffmpeg::format::context::Output>>,
     audio_encoder: Option<AACEncoder>,
     frame_drops: FrameDropTracker,
@@ -202,18 +205,17 @@ impl Muxer for WindowsMuxer {
         let output_size = config.output_size.unwrap_or(input_size);
         let fragmented = config.fragmented;
         let frag_duration_us = config.frag_duration_us;
-        let buffer_size = super::screen_conversion::queue_capacity(
+        let buffer_size = super::screen_conversion::raw_screen_frame_queue_capacity(
             video_config.width,
             video_config.height,
             get_muxer_buffer_size(),
-        )
-        .max(2);
+        );
         debug!(
             buffer_size = buffer_size,
             "Windows MP4 muxer encoder channel buffer size"
         );
         let (video_tx, video_rx) =
-            sync_channel::<Option<(screen_capture::ScreenFrame, Duration)>>(buffer_size);
+            super::screen_conversion::screen_queue::<screen_capture::ScreenFrame>(buffer_size);
 
         let mut output = ffmpeg::format::output(&output_path)?;
 
@@ -415,7 +417,9 @@ impl Muxer for WindowsMuxer {
                         let result = encoder.run(
                             Arc::new(AtomicBool::default()),
                             || loop {
-                                let (texture, timestamp) = match pacer.next(&video_rx, &pause_flag) {
+                                let (texture, timestamp) = match pacer
+                                    .next_with(|timeout| video_rx.recv_timeout(timeout), &pause_flag)
+                                {
                                     Paced::Frame(frame, timestamp) => {
                                         let texture = frame.texture().clone();
                                         last_texture = Some(texture.clone());
@@ -485,7 +489,9 @@ impl Muxer for WindowsMuxer {
                         let mut first_timestamp: Option<Duration> = None;
 
                         loop {
-                            let (ffmpeg_frame, ts) = match pacer.next(&video_rx, &pause_flag) {
+                            let (ffmpeg_frame, ts) = match pacer
+                                .next_with(|timeout| video_rx.recv_timeout(timeout), &pause_flag)
+                            {
                                 Paced::Frame(frame, timestamp) => match frame.as_ffmpeg() {
                                     Ok(f) => {
                                         last_ffmpeg_frame = reference_video_frame(&f);
@@ -630,8 +636,9 @@ mod tests {
             1080,
             60,
         );
-        assert_eq!(super::camera_queue_capacity(&hd_bgra, 240), 16);
-        assert_eq!(super::camera_queue_capacity(&hd_bgra, 4), 4);
+        assert_eq!(super::camera_queue_capacity(&hd_bgra, 240), 4);
+        assert_eq!(super::camera_queue_capacity(&hd_bgra, 2), 2);
+        assert_eq!(super::camera_queue_capacity(&hd_bgra, 1), 1);
         assert_eq!(super::camera_queue_capacity(&hd_bgra, 0), 0);
 
         let uhd_bgra = cap_media_info::VideoInfo::from_raw(
@@ -642,26 +649,31 @@ mod tests {
         );
         assert_eq!(super::camera_queue_capacity(&uhd_bgra, 240), 4);
 
+        let uhd8k_bgra = cap_media_info::VideoInfo::from_raw(
+            cap_media_info::RawVideoFormat::Bgra,
+            7680,
+            4320,
+            30,
+        );
+        assert_eq!(super::camera_queue_capacity(&uhd8k_bgra, 240), 1);
+
         let hd_nv12 = cap_media_info::VideoInfo::from_raw(
             cap_media_info::RawVideoFormat::Nv12,
             1920,
             1080,
             30,
         );
-        assert_eq!(super::camera_queue_capacity(&hd_nv12, 240), 32);
+        assert_eq!(super::camera_queue_capacity(&hd_nv12, 240), 4);
     }
 
     #[test]
     fn direct_uyvy_to_yuyv_handles_strided_destination_and_vertical_flip() {
-        // 4x2 UYVY422 -> row_bytes = 8, src_stride = 12, dst_stride = 16
         let width = 4u32;
         let height = 2u32;
         let src_stride = 12usize;
         let dst_stride = 16usize;
         let mut src = vec![0u8; src_stride * height as usize];
-        // Row 0: [U0, Y0, V0, Y1, U2, Y2, V2, Y3]
         src[..8].copy_from_slice(&[10, 20, 30, 40, 50, 60, 70, 80]);
-        // Row 1: [U0, Y0, V0, Y1, U2, Y2, V2, Y3]
         src[src_stride..src_stride + 8].copy_from_slice(&[11, 21, 31, 41, 51, 61, 71, 81]);
 
         let mut dst_normal = vec![0u8; dst_stride * height as usize];
@@ -719,14 +731,14 @@ impl VideoMuxer for WindowsMuxer {
         frame: Self::VideoFrame,
         timestamp: Duration,
     ) -> anyhow::Result<()> {
-        match self.video_tx.try_send(Some((frame.frame, timestamp))) {
-            Ok(()) => {
-                self.frame_drops.record_frame();
-            }
-            Err(TrySendError::Full(_)) => {
+        match self.video_tx.send(Some((frame.frame, timestamp))) {
+            Ok(true) => {
                 self.frame_drops.record_drop();
             }
-            Err(TrySendError::Disconnected(_)) => {
+            Ok(false) => {
+                self.frame_drops.record_frame();
+            }
+            Err(_) => {
                 trace!("Windows MP4 encoder channel disconnected");
             }
         }
@@ -1054,7 +1066,8 @@ impl Muxer for WindowsCameraMuxer {
                         let result = encoder.run(
                             Arc::new(AtomicBool::default()),
                             || loop {
-                                let (texture, timestamp) = match pacer.next(&video_rx, &pause_flag) {
+                                let (texture, timestamp) = match pacer.next(&video_rx, &pause_flag)
+                                {
                                     Paced::Frame(frame, timestamp) => {
                                         let texture = upload_mf_buffer_to_texture(
                                             &d3d_device,

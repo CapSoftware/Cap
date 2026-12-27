@@ -537,6 +537,26 @@ impl D3D11Converter {
                 })?
         };
 
+        struct SharedHandleGuard(Option<HANDLE>);
+
+        impl SharedHandleGuard {
+            fn take(&mut self) -> Option<HANDLE> {
+                self.0.take()
+            }
+        }
+
+        impl Drop for SharedHandleGuard {
+            fn drop(&mut self) {
+                if let Some(handle) = self.0.take()
+                    && !handle.is_invalid()
+                {
+                    unsafe {
+                        let _ = CloseHandle(handle);
+                    }
+                }
+            }
+        }
+
         let (input_texture, input_shared_handle) = create_shared_texture(
             &device,
             config.input_width,
@@ -544,6 +564,7 @@ impl D3D11Converter {
             input_dxgi,
             D3D11_BIND_RENDER_TARGET.0 as u32,
         )?;
+        let mut input_shared_handle = SharedHandleGuard(input_shared_handle);
 
         let (output_texture, output_shared_handle) = create_shared_texture(
             &device,
@@ -552,6 +573,7 @@ impl D3D11Converter {
             output_dxgi,
             D3D11_BIND_RENDER_TARGET.0 as u32,
         )?;
+        let mut output_shared_handle = SharedHandleGuard(output_shared_handle);
 
         let staging_input = create_texture(
             &device,
@@ -573,13 +595,13 @@ impl D3D11Converter {
             D3D11_CPU_ACCESS_READ.0 as u32,
         )?;
 
-        if input_shared_handle.is_some() && output_shared_handle.is_some() {
+        if input_shared_handle.0.is_some() && output_shared_handle.0.is_some() {
             tracing::info!("D3D11 converter created with shared texture handles enabled");
         } else {
             tracing::warn!(
                 "D3D11 converter created without shared handles (input: {}, output: {})",
-                input_shared_handle.is_some(),
-                output_shared_handle.is_some()
+                input_shared_handle.0.is_some(),
+                output_shared_handle.0.is_some()
             );
         }
 
@@ -658,8 +680,8 @@ impl D3D11Converter {
             output_texture,
             input_view,
             output_view,
-            input_shared_handle,
-            output_shared_handle,
+            input_shared_handle: input_shared_handle.take(),
+            output_shared_handle: output_shared_handle.take(),
             staging_input,
             staging_output,
         };

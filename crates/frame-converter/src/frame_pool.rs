@@ -138,12 +138,10 @@ mod tests {
         let rc = unsafe { ffmpeg::ffi::av_frame_ref(shared_ref.as_mut_ptr(), original.as_ptr()) };
         assert!(rc >= 0);
 
-        // Buffer refcount is 2 -> not writable -> must not be recycled.
         pool.put(original);
         assert_eq!(pool.available(), 0);
         assert_eq!(pool.stats().discards, 2);
 
-        // After original is dropped, shared_ref is sole owner -> writable -> recyclable.
         pool.put(shared_ref);
         assert_eq!(pool.available(), 1);
         assert_eq!(pool.stats().returns, 1);
