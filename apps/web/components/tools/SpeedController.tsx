@@ -558,44 +558,32 @@ export const SpeedController = () => {
 						}
 					};
 
-					const totalDuration = duration / selectedSpeed;
-					let lastProgress = 0;
-					let stuckCounter = 0;
-					let isFrameStuck = false;
-					let lastFrameTime = 0;
+					const totalDuration = (span > 0 ? span : duration) / selectedSpeed;
+					let lastFrameTime: number | undefined;
+					let stalledFrames = 0;
 
 					const renderFrame = () => {
 						if (settled || flushing) return;
 						if (video.readyState >= 2) {
 							const currentTime = video.currentTime;
-							const currentProgress = (currentTime / duration) * 100;
-
+							const progress = progressPercent();
 							if (currentTime !== lastFrameTime) {
 								ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
 								lastFrameTime = currentTime;
-								isFrameStuck = false;
+								stalledFrames = 0;
 							} else {
-								isFrameStuck = true;
+								stalledFrames++;
 							}
 
-							if (Math.abs(currentProgress - lastProgress) < 0.1) {
-								stuckCounter++;
-								if (stuckCounter > 180 && currentProgress > 95) {
-									console.log(
-										"Progress appears to be stuck, forcing completion",
-									);
-									finishProcessing();
-									return;
-								}
-							} else {
-								stuckCounter = 0;
-								lastProgress = currentProgress;
+							if (stalledFrames > (progress > 95 ? 180 : 300)) {
+								finishProcessing();
+								return;
 							}
 
-							setProgress(Math.min(Math.round(currentProgress), 99));
+							setProgress(Math.min(progress, 99));
 						}
 
-						if (video.ended || (isFrameStuck && stuckCounter > 300)) {
+						if (video.ended) {
 							finishProcessing();
 						} else {
 							animationFrameId = requestAnimationFrame(renderFrame);

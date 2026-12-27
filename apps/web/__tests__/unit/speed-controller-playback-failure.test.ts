@@ -638,6 +638,37 @@ it("accepts an empty requestData event before a good stop", async () => {
 	expect(exportsMade[0]?.size).toBe(7);
 });
 
+it.each([
+	{ start: 5500, duration: 5508, position: 5500 },
+	{ start: 0, duration: 7200, position: 7000 },
+])(
+	"keeps recording while playback advances at $position seconds",
+	async ({ start, duration, position }) => {
+		vi.mocked(HTMLMediaElement.prototype.play).mockResolvedValue();
+		const firstFrame = Promise.withResolvers<void>();
+		const frames: FrameRequestCallback[] = [];
+		vi.stubGlobal("requestAnimationFrame", (draw: FrameRequestCallback) => {
+			firstFrame.resolve();
+			return frames.push(draw);
+		});
+		await selectAndProcess();
+		Object.defineProperties(processingVideo, {
+			duration: { value: duration },
+			readyState: { value: 2 },
+		});
+		processingVideo.currentTime = start;
+		processingVideo.dispatchEvent(new Event("canplay"));
+		await firstFrame.promise;
+		for (let i = 0; i < 200; i++) {
+			processingVideo.currentTime = position + i / 40;
+			frames[i]?.((i * 1000) / 60);
+		}
+		expect(Recorder.instances[0]?.state).toBe("recording");
+		endPlayback();
+		expect(exportsMade).toHaveLength(1);
+	},
+);
+
 it("draws after the last frame until the requested data arrives", async () => {
 	vi.mocked(HTMLMediaElement.prototype.play).mockResolvedValue();
 	const frames = new Map<number, FrameRequestCallback>();
