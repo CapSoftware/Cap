@@ -83,6 +83,38 @@ impl SourceToEditedMapping {
         self.edited_start + (source - self.source_start) / self.timescale
     }
 
+    fn edge_tolerance(&self, time: f64) -> f64 {
+        let scale = (self.source_start.abs() / self.timescale)
+            .max(self.edited_start.abs())
+            .max(time.abs())
+            .max(1.);
+        if scale.is_finite() {
+            4. * f64::EPSILON * scale
+        } else {
+            0.
+        }
+    }
+
+    fn output_range(&self, holds: &[(f64, f64)], from: f64, to: f64) -> (f64, f64) {
+        if holds.is_empty() {
+            return (from, to);
+        }
+        let edge = |mut time: f64, is_start: bool| {
+            for &(start, end) in holds {
+                // Rounding at a paused frame can put an edge on the wrong side of the entire title.
+                if (time - start).abs() <= self.edge_tolerance(time) {
+                    return if is_start { end } else { start };
+                }
+                if time < start {
+                    break;
+                }
+                time += end - start;
+            }
+            time
+        };
+        (edge(from, true), edge(to, false))
+    }
+
     fn edited_end(&self) -> f64 {
         self.edited_time(self.source_end)
     }
@@ -262,6 +294,7 @@ fn index_source_mappings(mappings: &[SourceToEditedMapping]) -> Option<Vec<Index
     Some(index)
 }
 
+#[cfg(test)]
 fn effective_to_output(holds: &[(f64, f64)], effective: f64) -> f64 {
     let mut output = effective;
     for (start, end) in holds {
@@ -274,6 +307,7 @@ fn effective_to_output(holds: &[(f64, f64)], effective: f64) -> f64 {
     output
 }
 
+#[cfg(test)]
 fn effective_to_output_end(holds: &[(f64, f64)], effective: f64) -> f64 {
     let mut output = effective;
     for (start, end) in holds {
@@ -308,10 +342,11 @@ struct MappedCaption {
 fn map_caption(
     caption: &CaptionSegment,
     mapping: &SourceToEditedMapping,
-    hold_adjusted: impl Fn(f64, f64) -> (f64, f64),
+    holds: &[(f64, f64)],
     cleared_times: &[[f32; 2]],
     keep_empty_piece: bool,
 ) -> Option<MappedCaption> {
+    let hold_adjusted = |a, b| mapping.output_range(holds, a, b);
     let mut word_edges = None;
     let mut map_word = |from: f32, to: f32, text: &str| {
         let (start, end) = map_word_range(from, to, mapping)?;
@@ -464,17 +499,6 @@ fn map_captions_to_edited_timeline(
     };
     let mut candidates = Vec::new();
     let holds = timeline.hold_windows();
-    let hold_adjusted = |start: f64, end: f64| {
-        if holds.is_empty() {
-            (start, end)
-        } else {
-            (
-                effective_to_output(&holds, start),
-                effective_to_output_end(&holds, end),
-            )
-        }
-    };
-
     let mut cleared_pieces = HashMap::new();
     for track in &timeline.caption_segments {
         if !track.cleared_word_times.is_empty()
@@ -548,9 +572,7 @@ fn map_captions_to_edited_timeline(
             }
 
             let keep_empty_piece = draft.is_some_and(|clips| clips.contains(&mapping.clip_index));
-            if let Some(mut piece) =
-                map_caption(caption, mapping, hold_adjusted, &[], keep_empty_piece)
-            {
+            if let Some(mut piece) = map_caption(caption, mapping, &holds, &[], keep_empty_piece) {
                 let clip = &timeline.segments[mapping.clip_index];
                 let local = |time: f64, boundary: f64| {
                     if time == mapping.recording_offset + boundary {
@@ -1061,8 +1083,7 @@ impl crate::CaptionDisplayOffsets {
         };
         // Anchors and words must use the same source clock or rounding at a join can select the outer offset.
         let effective = |t: f64| mapping.edited_time(mapping.recording_offset + t);
-        let start = effective_to_output(holds, effective(from));
-        let end = effective_to_output_end(holds, effective(to));
+        let (start, end) = mapping.output_range(holds, effective(from), effective(to));
         if end <= start {
             return outer;
         }
@@ -1080,13 +1101,10 @@ impl crate::CaptionDisplayOffsets {
         } else {
             return outer;
         };
-        let edges = [
-            effective_to_output(holds, first),
-            effective_to_output_end(holds, last),
-        ];
+        let (first, last) = mapping.output_range(holds, first, last);
         // Converting a saved clip-local edge back to timeline time can miss by a few f64 ulps.
-        let tolerance = 4. * f64::EPSILON * start.abs().max(end.abs()).max(1.);
-        edges.map(|time| {
+        let tolerance = mapping.edge_tolerance(start.abs().max(end.abs()));
+        [first, last].map(|time| {
             if (time - start).abs() <= tolerance {
                 left
             } else if (time - end).abs() <= tolerance {
@@ -1132,15 +1150,9 @@ fn project_caption_edges(
         if head.trim_source.is_some()
             && let Some(mapping) = mappings.get(first.clip_index)
         {
-            let adjusted = |a, b| {
-                (
-                    effective_to_output(&holds, a),
-                    effective_to_output_end(&holds, b),
-                )
-            };
             // A partial replacement can be capped earlier than the words that defined the stretch.
             let edges = if !times.is_empty()
-                && let Some(mut reference) = map_caption(source, mapping, adjusted, times, false)
+                && let Some(mut reference) = map_caption(source, mapping, &holds, times, false)
             {
                 let shifts = head.trim_shifts(mapping, &holds, source, &[]);
                 reference.apply_display_offsets(shifts, duration, head.right == 0.);
@@ -1240,18 +1252,13 @@ fn project_caption_edges(
                 *end += removed;
             }
         }
-        let hold_adjusted = |start, end| {
-            (
-                effective_to_output(&restored_holds, start),
-                effective_to_output_end(&restored_holds, end),
-            )
-        };
         let reference_times = if source.words.is_empty() || head.is_unadjusted() {
             times
         } else {
             &[]
         };
-        let Some(mut caption) = map_caption(source, &whole, hold_adjusted, reference_times, false)
+        let Some(mut caption) =
+            map_caption(source, &whole, &restored_holds, reference_times, false)
         else {
             continue;
         };
@@ -1962,6 +1969,78 @@ mod tests {
             let track = &project.timeline.as_ref().unwrap().caption_segments[0];
             assert_eq!((track.start, track.end), expected);
         }
+    }
+
+    #[test]
+    fn a_title_at_the_surviving_word_keeps_the_detached_stretch() {
+        let mut project = project(true, 0.25, 2.5);
+        let source = &mut project.captions.as_mut().unwrap().segments[0];
+        source.words[0].end = 0.5;
+        source.words.push(CaptionWord {
+            text: "world".into(),
+            start: 1.5,
+            end: 2.5,
+        });
+        let timeline = project.timeline.as_mut().unwrap();
+        timeline.segments[0].start = 0.1;
+        timeline.segments[0].end = 0.6;
+        timeline.segments[1].start = 0.6;
+        synchronize_captions(&mut project, &[10.]);
+        let timeline = project.timeline.as_mut().unwrap();
+        for (index, padding) in [[0., 1.], [1., 0.]].into_iter().enumerate() {
+            let mut saved = display_offsets(index, 1., 2., false).unwrap();
+            saved.split_padding = Some(padding);
+            timeline.caption_segments[index].display_offsets = Some(saved);
+        }
+        timeline.detach_caption_clip(0, false);
+        timeline.segments.remove(0);
+        timeline.caption_segments.remove(0);
+        timeline.caption_segments[0]
+            .display_offsets
+            .as_mut()
+            .unwrap()
+            .clip_index = 0;
+        for (title, expected) in [(0.9, 5.9), (0.900001, 4.9)] {
+            project.timeline.as_mut().unwrap().text_segments =
+                serde_json::from_value(serde_json::json!([
+                    {"start": title, "end": title + 2., "layout": "fullscreen"}
+                ]))
+                .unwrap();
+            synchronize_captions(&mut project, &[10.]);
+            let track = &project.timeline.as_ref().unwrap().caption_segments[0];
+            assert_eq!(track.end as f32, expected);
+        }
+    }
+
+    #[test]
+    fn retrimming_before_a_title_keeps_the_anchor_before_the_hold() {
+        let durations = &[100., 10.];
+        let mut project = project(true, 100.25, 101.5);
+        let timeline = project.timeline.as_mut().unwrap();
+        timeline.segments[0].recording_clip = 1;
+        timeline.segments[0].start = 0.1;
+        timeline.segments[0].end = 1.3;
+        timeline.text_segments = serde_json::from_value(serde_json::json!([
+            {"start": 1.2, "end": 3.2, "layout": "fullscreen"}
+        ]))
+        .unwrap();
+        synchronize_captions(&mut project, durations);
+        let timeline = project.timeline.as_mut().unwrap();
+        assert_eq!(timeline.caption_segments[0].end as f32, 1.2);
+        timeline.caption_segments[0].end += 0.25;
+        assert!(project.save_caption_display_timing(0, durations));
+        let saved = project.timeline.as_mut().unwrap().caption_segments[0]
+            .display_offsets
+            .as_mut()
+            .unwrap();
+        saved.trim_source = saved.projected_source;
+        saved.trim_offsets = Some([saved.left, saved.right]);
+        saved.right = 0.;
+        project = serde_json::from_str(&serde_json::to_string(&project).unwrap()).unwrap();
+        project.timeline.as_mut().unwrap().segments[0].end = 1.;
+        synchronize_captions(&mut project, durations);
+        let track = &project.timeline.as_ref().unwrap().caption_segments[0];
+        assert_eq!(track.end as f32, 0.9 + 0.25 * (0.75 / 1.05));
     }
 
     #[test]
