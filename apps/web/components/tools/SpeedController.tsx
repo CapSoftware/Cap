@@ -632,23 +632,36 @@ export const SpeedController = () => {
 							discardRecording(err);
 						});
 
+					const playbackPollMs = 5_000;
+					const bufferingStallMs = 30_000;
 					let lastPlaybackTime: number | undefined;
+					let stalledPolls = 0;
+					let wasBuffering = false;
 					const checkPlayback = () => {
 						if (settled || flushing) return;
 						if (video.ended) {
 							finishProcessing();
 							return;
 						}
-						if (video.currentTime === lastPlaybackTime) {
+						const currentTime = video.currentTime;
+						const isBuffering =
+							video.readyState < HTMLMediaElement.HAVE_FUTURE_DATA;
+						stalledPolls =
+							currentTime === lastPlaybackTime ? stalledPolls + 1 : 0;
+						if (
+							stalledPolls * playbackPollMs >= bufferingStallMs ||
+							(stalledPolls > 0 && !isBuffering && !wasBuffering)
+						) {
 							discardRecording(
 								new RecordingFailure(recordingDetails("record")),
 							);
 							return;
 						}
-						lastPlaybackTime = video.currentTime;
-						safetyTimeout = setTimeout(checkPlayback, 5000);
+						lastPlaybackTime = currentTime;
+						wasBuffering = isBuffering;
+						safetyTimeout = setTimeout(checkPlayback, playbackPollMs);
 					};
-					safetyTimeout = setTimeout(checkPlayback, 5000);
+					safetyTimeout = setTimeout(checkPlayback, playbackPollMs);
 
 					video.onended = () => {
 						if (safetyTimeout !== undefined) {

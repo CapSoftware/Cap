@@ -669,10 +669,11 @@ it.each([
 	},
 );
 
-it("waits through buffering and discards a stalled partial export", async () => {
+it("discards a stalled partial export when playback has data", async () => {
 	vi.mocked(HTMLMediaElement.prototype.play).mockResolvedValue();
 	const failure = nextFailure();
 	await selectAndProcess();
+	Object.defineProperty(processingVideo, "readyState", { value: 3 });
 	vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
 	processingVideo.dispatchEvent(new Event("canplay"));
 	await started.promise;
@@ -680,6 +681,46 @@ it("waits through buffering and discards a stalled partial export", async () => 
 	vi.advanceTimersByTime(5_000);
 	processingVideo.currentTime = 2;
 	vi.advanceTimersByTime(5_000);
+	expect(Recorder.instances[0]?.state).toBe("recording");
+	vi.advanceTimersByTime(5_000);
+	expect(Recorder.instances[0]?.state).toBe("inactive");
+	expect(exportsMade).toHaveLength(0);
+	expect(await failure).toMatchObject({ stage: "record" });
+});
+
+it("keeps recorded chunks while buffering across several checks", async () => {
+	vi.mocked(HTMLMediaElement.prototype.play).mockResolvedValue();
+	await selectAndProcess();
+	let readyState = 2;
+	Object.defineProperty(processingVideo, "readyState", {
+		get: () => readyState,
+	});
+	vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+	processingVideo.dispatchEvent(new Event("canplay"));
+	await started.promise;
+
+	processingVideo.currentTime = 1;
+	vi.advanceTimersByTime(15_000);
+	readyState = 3;
+	vi.advanceTimersByTime(5_000);
+	expect(Recorder.instances[0]?.state).toBe("recording");
+	processingVideo.currentTime = 2;
+	vi.advanceTimersByTime(5_000);
+
+	endPlayback();
+	expect(exportsMade).toHaveLength(1);
+});
+
+it("discards a partial export that never recovers from buffering", async () => {
+	vi.mocked(HTMLMediaElement.prototype.play).mockResolvedValue();
+	const failure = nextFailure();
+	await selectAndProcess();
+	Object.defineProperty(processingVideo, "readyState", { value: 2 });
+	vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+	processingVideo.dispatchEvent(new Event("canplay"));
+	await started.promise;
+
+	vi.advanceTimersByTime(30_000);
 	expect(Recorder.instances[0]?.state).toBe("recording");
 	vi.advanceTimersByTime(5_000);
 	expect(Recorder.instances[0]?.state).toBe("inactive");
