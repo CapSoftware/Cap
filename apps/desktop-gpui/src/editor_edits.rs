@@ -1580,18 +1580,26 @@ fn split_caption_clip(
         }
         let scale = (end - start) / (track.end - track.start);
         let audio = |time: f32| start + (f64::from(time) - track.start) * scale;
-        let head_end = track
-            .words
-            .iter()
-            .filter(|w| f64::from(audio(w.start) as f32) < left_end)
-            .map(|w| audio(w.end).min(left_end))
-            .max_by(f64::total_cmp);
-        let tail_start = track
-            .words
-            .iter()
-            .filter(|w| f64::from(audio(w.end) as f32) > right_start)
-            .map(|w| audio(w.start).max(right_start))
-            .min_by(f64::total_cmp);
+        let (head_end, tail_start) = if track.words.is_empty() {
+            (
+                (start < left_end).then_some(end.min(left_end)),
+                (end > right_start).then_some(start.max(right_start)),
+            )
+        } else {
+            let head_end = track
+                .words
+                .iter()
+                .filter(|w| f64::from(audio(w.start) as f32) < left_end)
+                .map(|w| audio(w.end).min(left_end))
+                .max_by(f64::total_cmp);
+            let tail_start = track
+                .words
+                .iter()
+                .filter(|w| f64::from(audio(w.end) as f32) > right_start)
+                .map(|w| audio(w.start).max(right_start))
+                .min_by(f64::total_cmp);
+            (head_end, tail_start)
+        };
         let fraction = |time: f64| ((time - start) / (end - start)).clamp(0., 1.);
         if let Some(first) = tail_start {
             let mut right = saved.piece(end - start, fraction(first), 1.);

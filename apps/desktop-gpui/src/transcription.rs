@@ -3376,17 +3376,28 @@ pub fn write_caption_edit_to_source(
         return;
     };
 
-    if track_segment.display_offsets.is_none() {
+    let manual = is_manual_caption(source);
+    let was_blank = source.words.is_empty();
+    let text_edit = captions.source_timed
+        && !manual
+        && (was_blank || track_segment.text != caption_text_from_words(&track_segment.words));
+    if track_segment.display_offsets.is_none() && !text_edit {
         write_caption_timing_to_source(source, track_segment, timeline, recording_durations);
     }
     source.text.clone_from(&track_segment.text);
-    if !is_manual_caption(source) {
+    if !manual {
         source.words = sync_caption_words_with_text(
             &source.text,
             &source.words,
             f64::from(source.start),
             f64::from(source.end),
         );
+        if captions.source_timed
+            && was_blank != source.words.is_empty()
+            && let Some(timeline) = &mut project.timeline
+        {
+            timeline.rebase_caption_text_timing(source, recording_durations);
+        }
     }
 }
 
