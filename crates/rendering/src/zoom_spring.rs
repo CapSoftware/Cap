@@ -1465,15 +1465,12 @@ impl<'a> ExportZoomTimelines<'a> {
         if let Some(timeline) = project.timeline.as_ref() {
             for transition in &timeline.transitions {
                 let index = transition.segment_index as usize;
-                let Some((outgoing, incoming)) = index
-                    .checked_sub(1)
-                    .and_then(|outgoing| {
-                        timeline
-                            .segments
-                            .get(outgoing)
-                            .zip(timeline.segments.get(index))
-                    })
-                else {
+                let Some((outgoing, incoming)) = index.checked_sub(1).and_then(|outgoing| {
+                    timeline
+                        .segments
+                        .get(outgoing)
+                        .zip(timeline.segments.get(index))
+                }) else {
                     continue;
                 };
                 if timeline.effective_transition(index).is_some()
@@ -1500,7 +1497,10 @@ impl<'a> ExportZoomTimelines<'a> {
     }
 
     pub(super) fn needs_outgoing_timeline(&self, clip: usize) -> bool {
-        self.self_transition_clips.get(clip).copied().unwrap_or(false)
+        self.self_transition_clips
+            .get(clip)
+            .copied()
+            .unwrap_or(false)
     }
 
     pub(super) fn for_clip(
@@ -3126,12 +3126,7 @@ mod tests {
         assert!(!separate_clips.needs_outgoing_timeline(0));
         assert!(!separate_clips.needs_outgoing_timeline(1));
 
-        project
-            .timeline
-            .as_mut()
-            .unwrap()
-            .segments[1]
-            .recording_clip = 0;
+        project.timeline.as_mut().unwrap().segments[1].recording_clip = 0;
         let self_transition = ExportZoomTimelines::new(&project, duration, CAMERA_SCREEN, 2);
         assert!(self_transition.needs_outgoing_timeline(0));
         assert!(!self_transition.needs_outgoing_timeline(1));
