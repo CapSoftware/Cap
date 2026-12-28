@@ -6,7 +6,7 @@ import type { SpaceRuleSource, ViewerSettingKey } from "@cap/web-backend";
 import type { ImageUpload, Video } from "@cap/web-domain";
 import { faBoxArchive } from "@fortawesome/free-solid-svg-icons/faBoxArchive";
 import clsx from "clsx";
-import { Effect, Exit } from "effect";
+import { Cause, Effect, Exit } from "effect";
 import { AnimatePresence } from "framer-motion";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
@@ -230,9 +230,10 @@ export const Caps = ({
 			_ids: Video.VideoId[],
 			toastId: string | number | undefined,
 		) => {
+			const failure = Cause.isCause(error) ? Cause.squash(error) : error;
 			const message =
-				error instanceof Error
-					? error.message
+				failure instanceof Error
+					? failure.message
 					: "An error occurred while deleting caps";
 			toast.error(message, { id: toastId });
 		},
