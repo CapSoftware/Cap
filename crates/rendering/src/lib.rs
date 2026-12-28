@@ -1571,6 +1571,16 @@ pub async fn render_video_to_channel(
         )?;
         let is_initial_frame = current_frame_number == 0 || last_successful_frame.is_none();
 
+        if zoom_timelines.needs_outgoing_timeline(segment_clip_index) {
+            zoom_timelines.prepare(
+                segment_clip_index,
+                true,
+                render_segment,
+                &constants.options,
+                current_frame_number,
+                fps,
+            );
+        }
         let zoom_timeline = zoom_timelines.prepare(
             segment_clip_index,
             false,
@@ -1701,6 +1711,7 @@ pub async fn render_video_to_channel(
                         render_segments: &render_segments,
                         zoom_timelines: &mut zoom_timelines,
                         precomputed_cursor_timelines: &precomputed_cursor_timelines,
+                        incoming_clip_index: segment_clip_index,
                         current_frame_number,
                         fps,
                         resolution_base,
@@ -2167,6 +2178,16 @@ pub async fn render_video_to_channel_nv12(
         let is_initial_frame = current_frame_number == 0 || last_successful_frame.is_none();
 
         let zoom_pre_start = Instant::now();
+        if zoom_timelines.needs_outgoing_timeline(segment_clip_index) {
+            zoom_timelines.prepare(
+                segment_clip_index,
+                true,
+                render_segment,
+                &constants.options,
+                current_frame_number,
+                fps,
+            );
+        }
         let zoom_timeline = zoom_timelines.prepare(
             segment_clip_index,
             false,
@@ -2313,6 +2334,7 @@ pub async fn render_video_to_channel_nv12(
                         render_segments: &render_segments,
                         zoom_timelines: &mut zoom_timelines,
                         precomputed_cursor_timelines: &precomputed_cursor_timelines,
+                        incoming_clip_index: segment_clip_index,
                         current_frame_number,
                         fps,
                         resolution_base,
@@ -2774,6 +2796,7 @@ struct TransitionExportContext<'a, 'project> {
     render_segments: &'a [RenderSegment],
     zoom_timelines: &'a mut zoom_spring::ExportZoomTimelines<'project>,
     precomputed_cursor_timelines: &'a [Arc<PrecomputedCursorTimeline>],
+    incoming_clip_index: usize,
     current_frame_number: u32,
     fps: u32,
     resolution_base: XY<u32>,
@@ -2827,6 +2850,14 @@ async fn render_transition_rgba(
     let (outgoing, outgoing_frames) = outgoing;
     let outgoing_clip_index = outgoing.segment.recording_clip as usize;
     let outgoing_render_segment = &context.render_segments[outgoing_clip_index];
+    let outgoing_timeline = context.zoom_timelines.prepare(
+        outgoing_clip_index,
+        outgoing_clip_index == context.incoming_clip_index,
+        outgoing_render_segment,
+        &context.constants.options,
+        context.current_frame_number,
+        context.fps,
+    );
 
     let Some(outgoing_frames) = outgoing_frames else {
         tracing::warn!(
@@ -2852,14 +2883,7 @@ async fn render_transition_rgba(
         &outgoing_render_segment.cursor,
         &outgoing_frames,
         context.duration,
-        context.zoom_timelines.prepare(
-            outgoing_clip_index,
-            true,
-            outgoing_render_segment,
-            &context.constants.options,
-            context.current_frame_number,
-            context.fps,
-        ),
+        outgoing_timeline,
         &context.precomputed_cursor_timelines[outgoing_clip_index],
     )
     .with_quality(RenderQuality::Export);
@@ -2892,6 +2916,14 @@ async fn render_transition_nv12_export(
     let (outgoing, outgoing_frames) = outgoing;
     let outgoing_clip_index = outgoing.segment.recording_clip as usize;
     let outgoing_render_segment = &context.render_segments[outgoing_clip_index];
+    let outgoing_timeline = context.zoom_timelines.prepare(
+        outgoing_clip_index,
+        outgoing_clip_index == context.incoming_clip_index,
+        outgoing_render_segment,
+        &context.constants.options,
+        context.current_frame_number,
+        context.fps,
+    );
 
     let Some(outgoing_frames) = outgoing_frames else {
         tracing::warn!(
@@ -2917,14 +2949,7 @@ async fn render_transition_nv12_export(
         &outgoing_render_segment.cursor,
         &outgoing_frames,
         context.duration,
-        context.zoom_timelines.prepare(
-            outgoing_clip_index,
-            true,
-            outgoing_render_segment,
-            &context.constants.options,
-            context.current_frame_number,
-            context.fps,
-        ),
+        outgoing_timeline,
         &context.precomputed_cursor_timelines[outgoing_clip_index],
     )
     .with_quality(RenderQuality::Export);

@@ -1442,6 +1442,7 @@ pub(super) struct ExportZoomTimelines<'a> {
     duration: f64,
     screen_size: XY<u32>,
     shared: bool,
+    self_transition_clips: Vec<bool>,
     clips: Vec<[Option<Box<ZoomTransformTimeline>>; 2]>,
 }
 
@@ -1460,6 +1461,32 @@ impl<'a> ExportZoomTimelines<'a> {
                 .iter()
                 .all(|zoom| matches!(zoom.mode, ZoomMode::Manual { .. }) && !requests_pacing(zoom))
         });
+        let mut self_transition_clips = vec![false; clip_count];
+        if let Some(timeline) = project.timeline.as_ref() {
+            for transition in &timeline.transitions {
+                let index = transition.segment_index as usize;
+                let Some((outgoing, incoming)) = index
+                    .checked_sub(1)
+                    .and_then(|outgoing| {
+                        timeline
+                            .segments
+                            .get(outgoing)
+                            .zip(timeline.segments.get(index))
+                    })
+                else {
+                    continue;
+                };
+                if timeline.effective_transition(index).is_some()
+                    && outgoing.recording_clip == incoming.recording_clip
+                {
+                    if let Some(needs_outgoing) =
+                        self_transition_clips.get_mut(outgoing.recording_clip as usize)
+                    {
+                        *needs_outgoing = true;
+                    }
+                }
+            }
+        }
         let mut clips = Vec::new();
         clips.resize_with(if shared { 1 } else { clip_count }, || [None, None]);
         Self {
@@ -1467,8 +1494,13 @@ impl<'a> ExportZoomTimelines<'a> {
             duration,
             screen_size,
             shared,
+            self_transition_clips,
             clips,
         }
+    }
+
+    pub(super) fn needs_outgoing_timeline(&self, clip: usize) -> bool {
+        self.self_transition_clips.get(clip).copied().unwrap_or(false)
     }
 
     pub(super) fn for_clip(
@@ -3084,6 +3116,25 @@ mod tests {
                 assert_eq!(initialized, if shared { 1 } else { 3 });
             }
         }
+    }
+
+    #[test]
+    fn export_timelines_mark_only_self_transitions_for_outgoing_prewarm() {
+        let mut project = project_for_zoom_reuse();
+        let duration = project.timeline.as_ref().unwrap().duration();
+        let separate_clips = ExportZoomTimelines::new(&project, duration, CAMERA_SCREEN, 2);
+        assert!(!separate_clips.needs_outgoing_timeline(0));
+        assert!(!separate_clips.needs_outgoing_timeline(1));
+
+        project
+            .timeline
+            .as_mut()
+            .unwrap()
+            .segments[1]
+            .recording_clip = 0;
+        let self_transition = ExportZoomTimelines::new(&project, duration, CAMERA_SCREEN, 2);
+        assert!(self_transition.needs_outgoing_timeline(0));
+        assert!(!self_transition.needs_outgoing_timeline(1));
     }
 
     #[test]
