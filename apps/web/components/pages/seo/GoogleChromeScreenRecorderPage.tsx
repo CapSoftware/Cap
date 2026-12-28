@@ -84,7 +84,7 @@ export const googleChromeScreenRecorderContent: SeoPageContent = {
 		{
 			title: "Tutorials and demos",
 			description:
-				"Show your product, design, or web app in action. For more polished <a href='/screen-recorder'>screen recordings</a>, Studio Mode in Cap Desktop opens the editor when you stop, with backgrounds, zooms that follow your cursor and captions.",
+				"Show your product, design, or web app in action. For more polished <a href='/screen-recorder'>screen recordings</a>, Studio Mode in Cap Desktop includes an editor with backgrounds, zooms that follow your cursor and captions.",
 		},
 	],
 
