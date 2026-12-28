@@ -201,6 +201,9 @@ export function MoveItemsDialog({
 							: moveVideos(placement));
 					} catch (error) {
 						if (moved === 0) throw error;
+						if (sameLocation) {
+							notifyCapsMoved(item.videoIds.slice(0, moved));
+						}
 						router.refresh();
 						throw new Error(
 							`Moved ${moved.toLocaleString("en-US")} of ${item.videoIds.length.toLocaleString("en-US")} Caps. Try again to move the rest.`,
