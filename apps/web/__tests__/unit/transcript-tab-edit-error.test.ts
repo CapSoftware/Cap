@@ -1,0 +1,146 @@
+// @vitest-environment jsdom
+
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { act, type ButtonHTMLAttributes, createElement } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { Transcript } from "@/app/s/[videoId]/_components/tabs/Transcript";
+import type { VideoData } from "@/app/s/[videoId]/types";
+
+const mocks = vi.hoisted(() => ({
+	getTranscript: vi.fn(),
+	editTranscriptEntry: vi.fn(),
+	toastError: vi.fn(),
+}));
+
+vi.mock("@/actions/videos/get-status", () => ({
+	getVideoStatus: vi.fn(),
+}));
+vi.mock("@/actions/videos/get-transcript", () => ({
+	getTranscript: mocks.getTranscript,
+}));
+vi.mock("@/actions/videos/edit-transcript", () => ({
+	editTranscriptEntry: mocks.editTranscriptEntry,
+}));
+vi.mock("@/components/lazy-toast", () => ({
+	toast: { error: mocks.toastError },
+}));
+vi.mock("@cap/ui", () => ({
+	Button: ({
+		children,
+		onClick,
+		disabled,
+	}: ButtonHTMLAttributes<HTMLButtonElement>) =>
+		createElement("button", { type: "button", onClick, disabled }, children),
+}));
+vi.mock("hooks/use-live-transcript", () => ({
+	useLiveTranscript: () => ({ data: null }),
+}));
+vi.mock("@/app/Layout/AuthContext", () => ({
+	useCurrentUser: () => ({ id: "owner" }),
+}));
+vi.mock("@/app/s/[videoId]/_components/CaptionContext", () => ({
+	useCaptionContext: () => ({
+		selectedLanguage: "original",
+		currentVttContent: null,
+		availableTranslations: [],
+	}),
+}));
+
+const vtt = "WEBVTT\n\n1\n00:00:00.000 --> 00:00:03.000\nTyped by the owner\n";
+
+const video = {
+	id: "video-1",
+	owner: { id: "owner", isPro: true },
+	name: "Recording",
+	source: { type: "desktopMP4" },
+	createdAt: new Date("2026-01-01"),
+	metadata: null,
+	transcriptionStatus: "COMPLETE",
+} as unknown as VideoData;
+
+let queryClient: QueryClient;
+let container: HTMLDivElement;
+let root: Root;
+
+async function settle() {
+	await act(async () => {
+		for (let i = 0; i < 20; i++) await new Promise((r) => setTimeout(r, 0));
+	});
+}
+
+async function saveAnEdit() {
+	await act(async () => {
+		root.render(
+			createElement(
+				QueryClientProvider,
+				{ client: queryClient },
+				createElement(Transcript, { data: video }),
+			),
+		);
+	});
+	await settle();
+	const edit = container.querySelector<HTMLButtonElement>(
+		'button[aria-label="Edit transcript entry"]',
+	);
+	if (!edit) throw new Error(`No edit button: ${container.textContent}`);
+	await act(async () => edit.click());
+	const save = Array.from(container.querySelectorAll("button")).find(
+		(button) => button.textContent === "Save",
+	);
+	if (!save) throw new Error(`No save button: ${container.textContent}`);
+	await act(async () => save.click());
+	await settle();
+}
+
+beforeEach(() => {
+	vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+	mocks.getTranscript.mockResolvedValue({
+		success: true,
+		content: vtt,
+		message: "ok",
+	});
+	mocks.editTranscriptEntry.mockReset();
+	mocks.toastError.mockReset();
+	queryClient = new QueryClient();
+	container = document.createElement("div");
+	document.body.append(container);
+	root = createRoot(container);
+});
+
+afterEach(async () => {
+	await act(async () => root.unmount());
+	queryClient.clear();
+	container.remove();
+	vi.unstubAllGlobals();
+});
+
+describe("saving a transcript edit on the share page", () => {
+	it("says why when the server refuses the edit", async () => {
+		mocks.editTranscriptEntry.mockResolvedValue({
+			success: false,
+			message: "Transcript entry not found",
+		});
+		await saveAnEdit();
+		expect(mocks.editTranscriptEntry).toHaveBeenCalledTimes(1);
+		expect(mocks.toastError).toHaveBeenCalledWith("Transcript entry not found");
+	});
+
+	it("says the edit failed when the request throws", async () => {
+		mocks.editTranscriptEntry.mockRejectedValue(new Error("network"));
+		await saveAnEdit();
+		expect(mocks.toastError).toHaveBeenCalledWith(
+			"Failed to update transcript entry",
+		);
+	});
+
+	it("shows no error when the edit is saved", async () => {
+		mocks.editTranscriptEntry.mockResolvedValue({
+			success: true,
+			message: "Transcript entry updated successfully",
+		});
+		await saveAnEdit();
+		expect(mocks.editTranscriptEntry).toHaveBeenCalledTimes(1);
+		expect(mocks.toastError).not.toHaveBeenCalled();
+	});
+});
