@@ -5,6 +5,7 @@ mod rule;
 mod time;
 mod vtimezone;
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
 use chrono::{DateTime, Duration, NaiveDate, NaiveDateTime, NaiveTime, Utc};
@@ -351,6 +352,31 @@ fn first_time(prop: &Property) -> Option<IcsTime> {
     parse_property(prop).into_iter().next()
 }
 
+fn decode_common_name(value: &str) -> Cow<'_, str> {
+    if !value.contains('^') {
+        return Cow::Borrowed(value);
+    }
+    let mut output = String::with_capacity(value.len());
+    let mut chars = value.chars();
+    while let Some(c) = chars.next() {
+        if c != '^' {
+            output.push(c);
+            continue;
+        }
+        match chars.next() {
+            Some('n') => output.push('\n'),
+            Some('^') => output.push('^'),
+            Some('\'') => output.push('"'),
+            Some(other) => {
+                output.push('^');
+                output.push(other);
+            }
+            None => output.push('^'),
+        }
+    }
+    Cow::Owned(output)
+}
+
 fn parse_person(prop: &Property) -> RawPerson {
     let value = prop.value.trim();
     let email = prop
@@ -368,7 +394,7 @@ fn parse_person(prop: &Property) -> RawPerson {
         .map(|e| e.trim().to_string())
         .filter(|e| e.contains('@'));
     RawPerson {
-        name: non_empty(prop.param("CN")),
+        name: non_empty(prop.param("CN").map(decode_common_name).as_deref()),
         email,
         response: prop
             .param("PARTSTAT")

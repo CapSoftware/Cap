@@ -978,3 +978,56 @@ fn attendee_and_organizer_names_decode_calendar_parameter_escapes() {
     );
     assert_eq!(entry.attendees[0].name.as_deref(), Some("Lee Kim^n^x^"));
 }
+
+#[test]
+fn literal_carets_in_custom_zone_ids_match_the_declared_offset() {
+    let src = wrap(
+        "BEGIN:VTIMEZONE\r\n\
+         TZID:Partner^^West\r\n\
+         BEGIN:STANDARD\r\n\
+         DTSTART:19700101T000000\r\n\
+         TZOFFSETFROM:-0700\r\n\
+         TZOFFSETTO:-0700\r\n\
+         END:STANDARD\r\n\
+         END:VTIMEZONE\r\n\
+         BEGIN:VEVENT\r\n\
+         UID:west\r\n\
+         SUMMARY:West\r\n\
+         DTSTART;TZID=Partner^^West:20260302T090000\r\n\
+         DTEND;TZID=\"Partner^^West\":20260302T102000\r\n\
+         END:VEVENT\r\n",
+    );
+    let (_, events) = run(
+        &src,
+        Tz::UTC,
+        window("2026-03-02T00:00:00Z", "2026-03-03T00:00:00Z"),
+        "me@example.com",
+    );
+    let entry = one(&events, "West");
+    assert_eq!(entry.start, utc("2026-03-02T16:00:00Z"));
+    assert_eq!(entry.end, utc("2026-03-02T17:20:00Z"));
+}
+
+#[test]
+fn literal_carets_in_attendee_email_preserve_rsvp_and_deduplication() {
+    let src = event(
+        "UID:pat\r\n\
+         SUMMARY:Planning\r\n\
+         DTSTART:20260302T090000Z\r\n\
+         ATTENDEE;CN=Pat^^Lee;EMAIL=pat^ng@example.com;PARTSTAT=TENTATIVE:mailto:pat^ng@example.com\r\n\
+         ATTENDEE:mailto:pat^ng@example.com\r\n",
+    );
+    let (_, events) = run(
+        &src,
+        Tz::UTC,
+        window("2026-03-02T00:00:00Z", "2026-03-03T00:00:00Z"),
+        "pat^ng@example.com",
+    );
+    let entry = one(&events, "Planning");
+    assert_eq!(entry.self_response, Response::Tentative);
+    assert_eq!(entry.attendees.len(), 1);
+    let attendee = &entry.attendees[0];
+    assert!(attendee.is_self);
+    assert_eq!(attendee.email.as_deref(), Some("pat^ng@example.com"));
+    assert_eq!(attendee.name.as_deref(), Some("Pat^Lee"));
+}
