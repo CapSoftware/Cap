@@ -333,17 +333,26 @@ pub fn token_ranges(text: &str, token: &str) -> Vec<Range<usize>> {
         return out;
     }
     let word = |c: char| c.is_alphanumeric() || c == '_';
+    let last_token_char = token[crate::prev_grapheme(token, token.len())..]
+        .chars()
+        .next();
     let mut from = 0;
     while let Some(found) = text[from..].find(token) {
         let start = from + found;
         let end = start + token.len();
-        let before = text[..start].chars().next_back();
+        let before = text[crate::prev_grapheme(text, start)..start]
+            .chars()
+            .next();
         let after = text[end..].chars().next();
         let edge_ok = |edge: Option<char>, inner: Option<char>| match (edge, inner) {
             (Some(e), Some(i)) => !(word(e) && word(i)),
             _ => true,
         };
-        if edge_ok(before, token.chars().next()) && edge_ok(after, token.chars().next_back()) {
+        if is_grapheme_boundary(text, start)
+            && is_grapheme_boundary(text, end)
+            && edge_ok(before, token.chars().next())
+            && edge_ok(after, last_token_char)
+        {
             out.push(start..end);
             from = end;
         } else {
@@ -419,6 +428,25 @@ mod rename_tests {
         );
         let same = editor.document().clone();
         assert!(!editor.restore_blocks(&same).changed());
+    }
+
+    #[test]
+    fn speaker_renames_leave_combining_marks_with_their_names() {
+        let mut editor = crate::Editor::new(crate::Document::from_markdown(
+            "Jose\u{301} and Jose met Rene\u{301}Jose.",
+        ));
+        editor.rename_token("Jose", "Jo");
+        assert_eq!(
+            editor.document().blocks[0].text,
+            "Jose\u{301} and Jo met Rene\u{301}Jose."
+        );
+        editor.undo();
+        assert_eq!(
+            editor.document().blocks[0].text,
+            "Jose\u{301} and Jose met Rene\u{301}Jose."
+        );
+        assert!(crate::token_ranges("Jose\u{301}ph", "Jose\u{301}").is_empty());
+        assert!(crate::token_ranges("👩‍💻", "👩").is_empty());
     }
 
     #[test]
