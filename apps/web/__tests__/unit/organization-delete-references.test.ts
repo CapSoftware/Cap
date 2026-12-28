@@ -11,12 +11,15 @@ import { S3Buckets } from "../../../../packages/web-backend/src/S3Buckets";
 import { Tinybird } from "../../../../packages/web-backend/src/Tinybird";
 
 const mocks = vi.hoisted(() => ({
+	begin: vi.fn(),
+	listObjects: vi.fn(),
 	selectRows: [] as unknown[][],
 	updates: [] as { values: Record<string, unknown>; condition: SQL }[],
 }));
 
 vi.mock("../../../../packages/web-backend/src/Database", async () => {
 	const { Effect } = await import("effect");
+	const { DatabaseError } = await import("@cap/web-domain");
 	function select() {
 		const query = Object.assign(
 			Promise.resolve(mocks.selectRows.shift() ?? []),
@@ -44,13 +47,18 @@ vi.mock("../../../../packages/web-backend/src/Database", async () => {
 	};
 	const client = {
 		...database,
-		transaction: async <T>(callback: (tx: typeof database) => Promise<T>) =>
-			callback(database),
+		transaction: async <T>(callback: (tx: typeof database) => Promise<T>) => {
+			mocks.begin();
+			return callback(database);
+		},
 	};
 	class Database extends Effect.Service<Database>()("Database", {
 		succeed: {
 			use: <T>(callback: (db: typeof client) => Promise<T>) =>
-				Effect.promise(() => callback(client)),
+				Effect.tryPromise({
+					try: () => callback(client),
+					catch: (cause) => new DatabaseError({ cause }),
+				}),
 		},
 	}) {}
 	return { Database };
@@ -82,7 +90,12 @@ vi.mock("../../../../packages/web-backend/src/S3Buckets", async () => {
 		succeed: {
 			getBucketAccess: () =>
 				Effect.succeed([
-					{ listObjects: () => Effect.succeed({ Contents: [] }) },
+					{
+						listObjects: () => {
+							mocks.listObjects();
+							return Effect.succeed({ Contents: [] });
+						},
+					},
 				]),
 		},
 	}) {}
@@ -138,7 +151,44 @@ async function deleteOrganization(fallback: string | null = "remaining") {
 
 describe("organization deletion references", () => {
 	beforeEach(() => {
+		mocks.begin.mockReset();
+		mocks.listObjects.mockClear();
 		mocks.updates = [];
+	});
+
+	it.each(["ER_LOCK_DEADLOCK", "ER_LOCK_WAIT_TIMEOUT"])(
+		"retries only the transaction after %s",
+		async (code) => {
+			mocks.begin.mockImplementationOnce(() => {
+				throw new Error("Query failed", {
+					cause: Object.assign(new Error("Lock conflict"), { code }),
+				});
+			});
+
+			await deleteOrganization();
+
+			expect(mocks.begin).toHaveBeenCalledTimes(2);
+			expect(mocks.listObjects).toHaveBeenCalledTimes(1);
+		},
+	);
+
+	it("stops after three retries when the lock conflict persists", async () => {
+		mocks.begin.mockImplementation(() => {
+			throw Object.assign(new Error("Deadlock"), { code: "ER_LOCK_DEADLOCK" });
+		});
+
+		await expect(deleteOrganization()).rejects.toThrow();
+		expect(mocks.begin).toHaveBeenCalledTimes(4);
+		expect(mocks.listObjects).toHaveBeenCalledTimes(1);
+	});
+
+	it("does not retry an uncertain commit", async () => {
+		mocks.begin.mockImplementationOnce(() => {
+			throw Object.assign(new Error("Connection lost"), { code: "ECONNRESET" });
+		});
+
+		await expect(deleteOrganization()).rejects.toThrow();
+		expect(mocks.begin).toHaveBeenCalledTimes(1);
 	});
 
 	it.each(["activeOrganizationId", "defaultOrgId"])(
