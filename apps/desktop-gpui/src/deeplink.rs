@@ -428,6 +428,10 @@ fn channel() -> &'static (flume::Sender<Submission>, flume::Receiver<Submission>
     CHANNEL.get_or_init(flume::unbounded)
 }
 
+pub(crate) fn action_queued() -> bool {
+    !channel().1.is_empty()
+}
+
 fn enqueue(action: QueuedAction) -> bool {
     channel()
         .0
@@ -623,13 +627,14 @@ pub fn init(cx: &mut App) {
     let (gate, gated) = flume::unbounded();
     cx.spawn(async move |cx| {
         while let Ok((action, revision)) = rx.recv_async().await {
+            let activity = cx.update(crate::screenshot::CaptureActivity::begin);
             if action.needs_screenshot_entries()
                 && !SCREENSHOT_ENTRIES_READY.load(Ordering::Acquire)
             {
                 let _ = screenshot_entries_ready_signal().1.recv_async().await;
             }
             if let Some(command) = action.gated_command() {
-                if gate.send((action, command, revision)).is_err() {
+                if gate.send((action, command, revision, activity)).is_err() {
                     tracing::error!("failed to queue a Cap URL command");
                 }
             } else {
@@ -639,7 +644,7 @@ pub fn init(cx: &mut App) {
     })
     .detach();
     cx.spawn(async move |cx| {
-        while let Ok((action, command, submitted_revision)) = gated.recv_async().await {
+        while let Ok((action, command, submitted_revision, _activity)) = gated.recv_async().await {
             if submitted_revision != crate::url_api::switch_revision() {
                 continue;
             }
@@ -1564,6 +1569,7 @@ mod tests {
         #[cfg(any(target_os = "macos", target_os = "windows"))]
         assert!(submit_reopen());
         for action in expected {
+            assert!(action_queued());
             assert_eq!(
                 channel().1.try_recv().unwrap().0,
                 QueuedAction::DeepLink(action)
@@ -1571,7 +1577,7 @@ mod tests {
         }
         #[cfg(any(target_os = "macos", target_os = "windows"))]
         assert_eq!(channel().1.try_recv().unwrap().0, QueuedAction::Reopen);
-        assert!(channel().1.is_empty());
+        assert!(!action_queued());
     }
 
     #[test]

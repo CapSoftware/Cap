@@ -492,25 +492,26 @@ pub fn relaunch(cx: &mut gpui::App) {
         return;
     };
 
-    if let Err(error) = relaunch_executable(&exe, cx) {
+    if let Err(error) = relaunch_executable(&exe, false, cx) {
         tracing::error!("relaunch failed to spawn: {error}");
     }
 }
 
 pub(crate) fn relaunch_executable(
     exe: &std::path::Path,
+    background: bool,
     cx: &mut gpui::App,
 ) -> std::io::Result<()> {
     static REQUESTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-    let mut command = relaunch_command(exe, std::process::id());
+    let mut command = relaunch_command(exe, std::process::id(), background);
     spawn_relaunch(&mut command, &REQUESTED, || {
         crate::menus::quit(crate::menus::QuitSource::Relaunch, cx)
     })
     .map(drop)
 }
 
-fn relaunch_command(exe: &std::path::Path, pid: u32) -> std::process::Command {
+fn relaunch_command(exe: &std::path::Path, pid: u32, background: bool) -> std::process::Command {
     #[cfg(target_os = "macos")]
     let bundle = exe
         .ancestors()
@@ -518,21 +519,29 @@ fn relaunch_command(exe: &std::path::Path, pid: u32) -> std::process::Command {
     #[cfg(not(target_os = "macos"))]
     let bundle: Option<&std::path::Path> = None;
 
-    let (script, target) = match bundle {
-        Some(bundle) => (
-            r#"while kill -0 "$1" 2>/dev/null; do sleep 0.1; done; exec /usr/bin/open -n "$2""#,
-            bundle,
-        ),
-        None => (
-            r#"while kill -0 "$1" 2>/dev/null; do sleep 0.1; done; exec "$2""#,
-            exe,
-        ),
-    };
     let mut command = std::process::Command::new("/bin/sh");
     command
-        .args(["-c", script, "cap-relaunch"])
-        .arg(pid.to_string())
-        .arg(target);
+        .args([
+            "-c",
+            r#"while kill -0 "$1" 2>/dev/null; do sleep 0.1; done; shift; exec "$@""#,
+            "cap-relaunch",
+        ])
+        .arg(pid.to_string());
+    if let Some(bundle) = bundle {
+        command.args(["/usr/bin/open", "-n"]);
+        if background {
+            command.arg("-g");
+        }
+        command.arg(bundle);
+        if background {
+            command.arg("--args");
+        }
+    } else {
+        command.arg(exe);
+    }
+    if background {
+        command.arg(crate::updates::BACKGROUND_ARG);
+    }
     command
 }
 
@@ -881,16 +890,26 @@ mod tests {
     #[test]
     fn bundled_relaunch_passes_the_bundle_as_a_literal_argument() {
         let bundle = std::path::Path::new("/Applications/Cap ' \" $ app.app");
-        let command = relaunch_command(&bundle.join("Contents/MacOS/cap-gpui"), 123);
+        let executable = bundle.join("Contents/MacOS/cap-gpui");
+        let command = relaunch_command(&executable, 123, false);
         let args = command.get_args().collect::<Vec<_>>();
         assert_eq!(command.get_program(), "/bin/sh");
         assert_eq!(args[3], "123");
-        assert_eq!(args[4], bundle.as_os_str());
-        assert!(
-            args[1]
-                .to_str()
-                .unwrap()
-                .ends_with(r#"exec /usr/bin/open -n "$2""#)
+        assert_eq!(
+            &args[4..],
+            &["/usr/bin/open", "-n", bundle.to_str().unwrap()]
+        );
+        let quiet = relaunch_command(&executable, 123, true);
+        assert_eq!(
+            quiet.get_args().skip(4).collect::<Vec<_>>(),
+            [
+                "/usr/bin/open",
+                "-n",
+                "-g",
+                bundle.to_str().unwrap(),
+                "--args",
+                crate::updates::BACKGROUND_ARG
+            ]
         );
     }
 
@@ -920,7 +939,7 @@ mod tests {
             .stdin(std::process::Stdio::piped())
             .spawn()
             .unwrap();
-        let mut replacement = relaunch_command(&executable, previous.id())
+        let mut replacement = relaunch_command(&executable, previous.id(), false)
             .env("CAP_GPUI_RELAUNCH_TEST_OUTPUT", &output)
             .spawn()
             .unwrap();

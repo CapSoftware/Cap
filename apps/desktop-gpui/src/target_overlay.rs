@@ -714,6 +714,11 @@ impl TargetSelect {
         cx.global::<TargetSelectGlobal>().0.clone()
     }
 
+    pub(crate) fn armed(cx: &App) -> bool {
+        cx.try_global::<TargetSelectGlobal>()
+            .is_some_and(|select| select.0.read(cx).mode.is_some())
+    }
+
     /// Arm (or disarm) a target mode. Starts and stops the cursor probe.
     pub fn arm(
         &mut self,

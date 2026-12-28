@@ -257,10 +257,10 @@ const LOGIN_DEADLINE: Duration = Duration::from_secs(8);
 /// whether it should start hidden: not when the tray is switched off, since
 /// then nothing would bring Cap back. The tray shows the window again when
 /// no host shows its icon, or when it has not said so by the deadline.
-pub fn start_hidden_at_login(cx: &mut App) -> bool {
+pub fn start_hidden_at_login(after_update: bool, cx: &mut App) -> bool {
     // X11: gpui maps every window as it opens, so hiding it now would flash
     // it at login. A Wayland window hidden before its first frame never shows.
-    if !crate::app_windows::uses_wayland()
+    if (!after_update && !crate::app_windows::uses_wayland())
         || crate::store::GeneralSettings::load().hide_menu_bar_icon
     {
         return false;

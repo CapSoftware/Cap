@@ -945,6 +945,10 @@ fn editor_or_delete() -> std::sync::MutexGuard<'static, ()> {
 pub struct RecordingInProgress(u64);
 
 impl RecordingInProgress {
+    pub(crate) fn any() -> bool {
+        !IN_PROGRESS_PROJECTS.projects().is_empty()
+    }
+
     pub fn begin(project_dir: &Path) -> Self {
         Self(IN_PROGRESS_PROJECTS.hold(project_dir))
     }

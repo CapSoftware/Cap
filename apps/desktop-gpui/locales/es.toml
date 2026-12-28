@@ -1678,6 +1678,10 @@ checking = "Buscando actualizaciones…"
 downloading = "Descargando actualización…"
 restart = "Reiniciar para actualizar…"
 
+[settings.general.updates.auto_install]
+description = "Cap descarga las actualizaciones y se reinicia en segundo plano cuando se cierran todas las ventanas y terminan todas las tareas."
+label = "Instalar actualizaciones automáticamente"
+
 [settings.general.updates.download_policy]
 auto = "Automático"
 description = "Elige si Cap descarga las actualizaciones automáticamente."

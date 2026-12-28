@@ -750,6 +750,10 @@ impl Sharing {
         script
     }
 
+    pub(crate) fn work_in_flight(&self) -> bool {
+        !self.queue.slots.is_empty()
+    }
+
     pub fn running(&self, id: &str) -> Option<ShareOp> {
         self.queue.running(id)
     }

@@ -173,7 +173,6 @@ pub(crate) fn picker_placed() {
     }
 }
 
-#[cfg(target_os = "linux")]
 pub(crate) fn capture_pending(cx: &App) -> bool {
     picker_armed() || cx.has_global::<SessionWindows>()
 }

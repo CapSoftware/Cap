@@ -232,6 +232,10 @@ fn running_events() -> &'static RunningEvents {
     RUNNING.get_or_init(RunningEvents::new)
 }
 
+pub(crate) fn work_in_flight() -> bool {
+    !running_events().lock().is_empty()
+}
+
 fn event_key(path: &Path) -> String {
     path.to_string_lossy().into_owned()
 }
