@@ -135,6 +135,14 @@ function makeDatabase() {
 				});
 			},
 		}),
+		delete: (table: MySqlTable) => ({
+			where: async (condition: SQL) => {
+				tables.set(
+					table,
+					rowsFor(table).filter((row) => !matches(condition, row)),
+				);
+			},
+		}),
 		update: (table: MySqlTable) => ({
 			set: (patch: Row) => ({
 				where: async (condition: SQL | undefined) => {
@@ -218,6 +226,29 @@ describe("agent library creation idempotency", () => {
 				expect(mocks.restart).not.toHaveBeenCalled();
 			},
 		);
+		it.each([
+			"This Loom import is already restarting.",
+			"We're confirming whether your Loom import started. Please contact support before retrying.",
+		])("keeps the retry message: %s", async (message) => {
+			mocks.restart.mockResolvedValueOnce({ success: false, error: message });
+			const res = await submit();
+			expect(res.status).toBe(409);
+			expect(await res.json()).toMatchObject({ code: "CONFLICT", message });
+		});
+
+		it("uses the same conflict as a changed request after a saved response", async () => {
+			mocks.restart.mockResolvedValueOnce({
+				success: false,
+				errorCode: "idempotency_conflict",
+			});
+			const res = await submit();
+			expect(res.status).toBe(409);
+			expect(await res.json()).toMatchObject({
+				code: "IDEMPOTENCY_CONFLICT",
+				message: "Idempotency key was already used for a different request",
+			});
+		});
+
 		it("replays the operation, including its current state, without another start", async () => {
 			const now = new Date();
 			mocks.restart.mockImplementation(

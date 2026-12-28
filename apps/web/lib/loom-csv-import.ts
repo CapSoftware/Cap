@@ -73,7 +73,8 @@ export interface LoomDownloadResult {
 
 export type LoomImportErrorCode =
 	| "loom_temporarily_unavailable"
-	| "loom_import_start_failed";
+	| "loom_import_start_failed"
+	| "idempotency_conflict";
 
 export interface LoomImportResult {
 	success: boolean;
@@ -307,6 +308,34 @@ export async function recordConciergeImport(
 		.where(eq(loomMigrationRequests.id, requestId));
 }
 
+async function matchesLoomRequest(
+	payload: unknown,
+	orgId: Organisation.OrganisationId,
+	loomVideoId: string,
+	ownerId: User.UserId,
+	agent: { requestHash: string; spaceName?: string },
+) {
+	if (!payload || typeof payload !== "object") return false;
+	if ("requestHash" in payload)
+		return payload.requestHash === agent.requestHash;
+	if ("loomVideoId" in payload && payload.loomVideoId !== loomVideoId)
+		return false;
+	if ("ownerId" in payload && payload.ownerId !== ownerId) return false;
+	const spaceId = "spaceId" in payload ? payload.spaceId : null;
+	if (!agent.spaceName || !spaceId) return !agent.spaceName && !spaceId;
+	const [space] = await db()
+		.select({ id: spaces.id })
+		.from(spaces)
+		.where(
+			and(
+				eq(spaces.organizationId, orgId),
+				sql`LOWER(${spaces.name}) = ${agent.spaceName.toLowerCase()}`,
+			),
+		)
+		.limit(1);
+	return space?.id === spaceId;
+}
+
 export async function restartExistingLoomImport({
 	loomVideoId,
 	orgId,
@@ -322,6 +351,7 @@ export async function restartExistingLoomImport({
 	agent?: {
 		operationId: string;
 		initialVideoId: Video.VideoId;
+		requestHash: string;
 		ownerEmail?: string;
 		spaceName?: string;
 	};
@@ -357,29 +387,50 @@ export async function restartExistingLoomImport({
 		);
 
 	const existingVideo = existing.find((row) => row.videoId !== null);
+	const ownerId =
+		agent?.ownerEmail && existingVideo?.videoId
+			? (await getOrganizationMemberByEmail(orgId, agent.ownerEmail))?.userId
+			: requestedOwnerId;
+	if (agent) {
+		// The queue can take the job even when the pending key and its request hash are lost.
+		const [operation] = await db()
+			.select({
+				orgId: agentApiOperations.resourceId,
+				videoId: agentApiOperations.resultResourceId,
+				payload: agentApiOperations.payload,
+			})
+			.from(agentApiOperations)
+			.where(
+				and(
+					eq(agentApiOperations.id, agent.operationId),
+					eq(agentApiOperations.userId, requestedOwnerId),
+					eq(agentApiOperations.kind, "import_loom"),
+				),
+			)
+			.limit(1);
+		if (operation) {
+			if (
+				operation.orgId !== orgId ||
+				!existingVideo?.videoId ||
+				operation.videoId !== existingVideo.videoId ||
+				!ownerId ||
+				existingVideo.ownerId !== ownerId ||
+				!(await matchesLoomRequest(
+					operation.payload,
+					orgId,
+					loomVideoId,
+					ownerId,
+					agent,
+				))
+			)
+				return { success: false, errorCode: "idempotency_conflict" };
+			if (operation.videoId !== agent.initialVideoId)
+				return { success: true, videoId: existingVideo.videoId };
+		}
+	}
 	if (existingVideo?.videoId) {
 		if (existingVideo.videoId === agent?.initialVideoId) return null;
 
-		const ownerId = agent?.ownerEmail
-			? (await getOrganizationMemberByEmail(orgId, agent.ownerEmail))?.userId
-			: requestedOwnerId;
-		if (agent && existingVideo.ownerId === ownerId) {
-			// A queue timeout drops the pending key even if the worker already ran.
-			const [operation] = await db()
-				.select({ id: agentApiOperations.id })
-				.from(agentApiOperations)
-				.where(
-					and(
-						eq(agentApiOperations.id, agent.operationId),
-						eq(agentApiOperations.userId, requestedOwnerId),
-						eq(agentApiOperations.kind, "import_loom"),
-						eq(agentApiOperations.resourceId, orgId),
-						eq(agentApiOperations.resultResourceId, existingVideo.videoId),
-					),
-				)
-				.limit(1);
-			if (operation) return { success: true, videoId: existingVideo.videoId };
-		}
 		if (
 			ownerId &&
 			existingVideo.phase === "error" &&
@@ -447,7 +498,7 @@ export async function restartExistingLoomImport({
 								),
 							)
 							.limit(1);
-						if (!space) return "busy" as const;
+						if (!space) return "wrong_space" as const;
 						spaceId = space.id;
 					}
 				}
@@ -504,6 +555,7 @@ export async function restartExistingLoomImport({
 							videoId: failedVideoId,
 							ownerId,
 							loomVideoId,
+							requestHash: agent.requestHash,
 							spaceId,
 						},
 					});
@@ -514,6 +566,12 @@ export async function restartExistingLoomImport({
 				return {
 					success: false,
 					error: "This Loom import belongs to another migration request.",
+				};
+			}
+			if (claimOutcome === "wrong_space") {
+				return {
+					success: false,
+					error: "This Loom video isn't in that space.",
 				};
 			}
 			if (claimOutcome === "busy") {

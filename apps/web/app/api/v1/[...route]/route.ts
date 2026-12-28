@@ -121,6 +121,7 @@ import {
 import {
 	createAgentFeedback,
 	deleteAgentFeedback,
+	idempotencyConflict,
 	isAgentIdempotencyKey,
 	runAgentExternalMutation,
 	runAgentMutation,
@@ -2611,7 +2612,7 @@ const queueAgentLoomImport = Effect.fn("Agent.queueLoomImport")(
 			},
 			requestId: input.requestId,
 			decodeReplay: Schema.decodeUnknownSync(AgentOperationMutationState),
-			execute: (providerIdempotencyKey) =>
+			execute: (providerIdempotencyKey, requestHash) =>
 				Effect.gen(function* () {
 					if (
 						yield* Effect.promise(() =>
@@ -2646,6 +2647,7 @@ const queueAgentLoomImport = Effect.fn("Agent.queueLoomImport")(
 									agent: {
 										operationId,
 										initialVideoId: videoId,
+										requestHash,
 										ownerEmail,
 										spaceName,
 									},
@@ -2656,6 +2658,8 @@ const queueAgentLoomImport = Effect.fn("Agent.queueLoomImport")(
 									"The Loom import could not be checked",
 								),
 						});
+						if (retry?.errorCode === "idempotency_conflict")
+							return yield* idempotencyConflict(input.requestId);
 						if (retry?.videoId)
 							return { operationId, requestId: input.requestId };
 						if (retry?.errorCode === "loom_import_start_failed") {
@@ -2668,7 +2672,7 @@ const queueAgentLoomImport = Effect.fn("Agent.queueLoomImport")(
 							return yield* new Agent.AgentConflictError({
 								...commonError(
 									input.requestId,
-									"This Loom video has already been imported",
+									retry.error ?? "This Loom video has already been imported",
 								),
 								code: "CONFLICT",
 							});
@@ -2849,6 +2853,7 @@ const queueAgentLoomImport = Effect.fn("Agent.queueLoomImport")(
 										videoId,
 										ownerId,
 										loomVideoId,
+										requestHash,
 										spaceId,
 									},
 								});
