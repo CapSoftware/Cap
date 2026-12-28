@@ -104,6 +104,9 @@ describe("formatTranscriptAsParagraphs", () => {
 		"Fin.",
 		"We finished the report....",
 		"“We finished the report....”",
+		"“We finished the report….”",
+		"We finished the report.…",
+		"「終わり…．」",
 		"「終わり．．．．」",
 		"সমাপ্ত।",
 	])("keeps a pause after %s across empty cues", (sentence) => {
@@ -122,6 +125,7 @@ describe("formatTranscriptAsParagraphs", () => {
 		"I thought.....",
 		"I thought......",
 		"I thought……",
+		"I thought…..",
 		"I thought…...",
 		"“I thought.......”",
 		"“I thought...”",

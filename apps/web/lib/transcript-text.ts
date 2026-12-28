@@ -16,8 +16,8 @@ const TRAILING_DOTS =
 function endsSentence(text: string) {
 	const match = TRAILING_DOTS.exec(text);
 	if (!match) return SENTENCE_END.test(text);
-	const dots = match[0];
-	const ellipsis = dots.includes("…") || dots.length === 3 || dots.length >= 5;
+	const dotCount = match[0].replaceAll("…", "...").length;
+	const ellipsis = dotCount === 3 || dotCount >= 5;
 	return !ellipsis || SENTENCE_END.test(text.slice(0, match.index));
 }
 
