@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 
+import { Cause } from "effect";
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -312,6 +313,18 @@ describe("bulk delete toast", () => {
 			"Successfully deleted 1 cap, but failed to delete 1 cap",
 			{ id: "bulk-delete-toast" },
 		);
+	});
+
+	it("shows the failure from the Effect cause the mutation throws", () => {
+		const { onMutate, onError } = bulkDelete();
+		onError(
+			Cause.fail(new Error("Failed to delete 2 caps")),
+			ids,
+			onMutate(ids),
+		);
+		expect(mocks.toast.error).toHaveBeenCalledWith("Failed to delete 2 caps", {
+			id: "bulk-delete-toast",
+		});
 	});
 
 	it("replaces the loading toast with the error", () => {
