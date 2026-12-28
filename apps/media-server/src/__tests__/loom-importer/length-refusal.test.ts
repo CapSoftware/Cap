@@ -548,3 +548,45 @@ test("a step back reports only what was seen through the refusal", () => {
 	lengths.part(sound(0, 5), 5, true, 0, false);
 	expect(line().scan).toBe("all");
 });
+
+test("a refusal keeps the sound playlist with an unreadable last part", () => {
+	const piece = { clip: 0, missing: false };
+	for (const rule of ["clip", "backwards"] as const) {
+		const lengths = new PartLengths([[piece], [piece, piece, piece]]);
+		lengths.part(picture(5), 5, true, 0, false);
+		lengths.finishPlaylist(5);
+		lengths.part(sound(0, 7), 5, false, 0, false);
+		lengths.part(sound(630000, 5.5), 5, true, 0, true);
+		lengths.unreadablePart(true);
+		expect(
+			JSON.parse(lengthRefusalLine({ rule, lengths, seconds: 2 })),
+		).toMatchObject({
+			playlist: "sound",
+			unreadable: "one",
+			onlyLast: "yes",
+			longParts: "one",
+			where: "elsewhere",
+			longer: "sound",
+			smallParts: "one",
+		});
+	}
+});
+
+test("the separate sound clock takes precedence over sound in the picture playlist", () => {
+	const piece = { clip: 0, missing: false };
+	const list = [piece, piece];
+	const lengths = new PartLengths([list, list]);
+	const combined = { ...picture(6), sound: sound(0, 6).sound };
+	lengths.part(combined, 6, true, 0, false);
+	lengths.part(combined, 6, true, 3, true);
+	lengths.finishPlaylist(15);
+	lengths.part(sound(0, 8), 6, true, 0, false);
+	lengths.part(sound(720000, 8), 6, true, 0, true);
+	lengths.finishPlaylist(16);
+	expect(recording(lengths, 16)).toMatchObject({
+		pictureGaps: "2_to_3",
+		pictureFitsWithoutGaps: "yes",
+		soundGaps: "none",
+		soundFitsWithoutGaps: "no",
+	});
+});

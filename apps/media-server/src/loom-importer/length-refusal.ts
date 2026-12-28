@@ -73,11 +73,10 @@ function playlist() {
 	};
 }
 
-// Keep only running totals from the existing pass over the timestamps.
 export class PartLengths {
 	private remaining: number;
 	private current = playlist();
-	private complete: ReturnType<typeof playlist>[] = [];
+	private finished: (ReturnType<typeof playlist> | undefined)[] = [];
 	private unreadable = 0;
 	private onlyLast = true;
 	private picture = false;
@@ -147,19 +146,17 @@ export class PartLengths {
 	finishPlaylist(clock: number | null) {
 		if (clock !== null && !this.current.unreadable) {
 			this.current.clock = clock;
-			this.complete.push(this.current);
-		}
+			this.finished.push(this.current);
+		} else this.finished.push(undefined);
 		this.current = playlist();
 		this.previousSoundEnd = undefined;
 	}
 
 	summary() {
-		const lists = this.complete.slice();
-		if (
-			!this.current.unreadable &&
-			(this.current.picture || this.current.sound)
-		)
-			lists.push(this.current);
+		const lists =
+			this.current.picture || this.current.sound
+				? [this.current]
+				: this.finished.filter((list) => list !== undefined);
 		const long = Math.max(...lists.map((list) => list.long));
 		const small = Math.max(...lists.map((list) => list.small));
 		const extra = Math.max(...lists.map((list) => list.extra));
@@ -198,8 +195,7 @@ export class PartLengths {
 			clockFitsBoth: flag(clock === null ? undefined : clock <= limit),
 		};
 		if (this.separate) {
-			const picture = this.complete.find((list) => list.picture);
-			const sound = this.complete.find((list) => list.sound);
+			const [picture, sound] = this.finished;
 			return {
 				...shared,
 				pictureGaps: picture ? gaps(picture.gap) : UNKNOWN,
@@ -210,7 +206,7 @@ export class PartLengths {
 				soundFitsWithoutGaps: flag(sound && sound.clock - sound.gap <= limit),
 			};
 		}
-		const list = clock === null ? undefined : this.complete[0];
+		const list = clock === null ? undefined : this.finished[0];
 		return {
 			...shared,
 			gaps: list ? gaps(list.gap) : UNKNOWN,
