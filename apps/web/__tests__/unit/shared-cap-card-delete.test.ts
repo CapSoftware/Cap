@@ -323,6 +323,16 @@ describe("CapCardContent title edit", () => {
 		]);
 	});
 
+	it("keeps a title changed elsewhere when an edit only added spaces", async () => {
+		mount();
+		await type("Demo ");
+		mount("Generated title");
+		await editTo("Demo ");
+
+		expect(mocks.editTitle).not.toHaveBeenCalled();
+		expect(title()).toBe("Generated title");
+	});
+
 	it("saves a padded title trimmed", async () => {
 		mount(" Demo ");
 		await editTo("Demo");
