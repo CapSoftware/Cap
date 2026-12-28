@@ -1,4 +1,6 @@
-use crate::audio_data::ResamplerOutput;
+use crate::audio_data::{
+    RESAMPLER_CUTOFF_DEN, RESAMPLER_CUTOFF_NUM, RESAMPLER_FILTER_SIZE, ResamplerOutput,
+};
 use ffmpeg::{ChannelLayout, Error, codec, format, frame::Audio, software::resampling};
 use std::{
     ffi::{CString, c_int, c_void},
@@ -12,6 +14,8 @@ use std::{
 };
 
 const MAX_CHUNK_FRAMES: usize = 48_000;
+const MAX_SKIP_SAMPLE_RATE: u64 = 1_000_000;
+const SILENCE_CHUNK_FRAMES: u64 = 65_536;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AudioStreamError {
@@ -370,8 +374,263 @@ impl AudioStream {
 
     pub fn validate_to_end(&mut self) -> Result<u64, AudioStreamError> {
         let max_samples = MAX_CHUNK_FRAMES * usize::from(self.channels);
+        self.drain_pending_for_validation(max_samples)?;
+        if self.failure.is_some() || matches!(self.phase, Phase::Flushing | Phase::Complete) {
+            while self.read_chunk_samples(max_samples, |_| {})? != 0 {}
+            return Ok(self.position);
+        }
+
+        let channels = usize::from(self.channels);
+        let dst_rate = u64::from(self.resampler.output().rate);
+        let mut verified: Option<VerifiedFrameFormat> = None;
+        let mut silence: Option<SilenceFrame> = None;
+        let mut skipped_input = 0_u64;
+        let mut failure: Option<Failure> = None;
+
+        loop {
+            if self.cancellation.is_cancelled() {
+                failure = Some(Failure {
+                    stage: "cancelled",
+                    detail: "Audio decoding cancelled".to_string(),
+                });
+                break;
+            }
+            match self.phase {
+                Phase::NeedPacket => {
+                    let mut packet = ffmpeg::Packet::empty();
+                    match self.input.read_packet(&mut packet) {
+                        Ok(()) => {
+                            if packet.stream() != self.stream_index {
+                                continue;
+                            }
+                            if let Err(error) = self.decoder.send_packet(&packet) {
+                                failure = Some(Failure {
+                                    stage: "send-packet",
+                                    detail: error.to_string(),
+                                });
+                                break;
+                            }
+                            self.phase = Phase::Receiving;
+                        }
+                        Err(Error::Eof) => {
+                            if let Err(error) = self.decoder.send_eof() {
+                                failure = Some(Failure {
+                                    stage: "send-eof",
+                                    detail: error.to_string(),
+                                });
+                                break;
+                            }
+                            self.phase = Phase::Draining;
+                        }
+                        Err(_) => {
+                            if self.cancellation.is_cancelled() {
+                                failure = Some(Failure {
+                                    stage: "cancelled",
+                                    detail: "Audio decoding cancelled".into(),
+                                });
+                                break;
+                            }
+                            if let Some(error) = self.input.io_error() {
+                                failure = Some(Failure {
+                                    stage: "input-read",
+                                    detail: error.to_string(),
+                                });
+                                break;
+                            }
+                        }
+                    }
+                }
+                Phase::Receiving | Phase::Draining => {
+                    match self.decoder.receive_frame(&mut self.decoded_frame) {
+                        Ok(()) => {
+                            if let Some(format) = verified.as_ref()
+                                && format.matches(&self.decoded_frame)
+                                && let Some(next) =
+                                    skipped_input.checked_add(self.decoded_frame.samples() as u64)
+                            {
+                                skipped_input = next;
+                                continue;
+                            }
+                            if let Some(format) = verified.take() {
+                                if let Err(error) = self.materialize_skipped(
+                                    &format,
+                                    &mut silence,
+                                    &mut skipped_input,
+                                    dst_rate,
+                                ) {
+                                    failure = Some(error);
+                                    break;
+                                }
+                                silence = None;
+                            }
+                            if let Err(detail) = self
+                                .resampler_output
+                                .run(&mut self.resampler, &self.decoded_frame)
+                                .and_then(|()| {
+                                    let samples = self.resampler_output.samples()?.len();
+                                    self.position += (samples / channels) as u64;
+                                    Ok(())
+                                })
+                            {
+                                failure = Some(Failure {
+                                    stage: "resample",
+                                    detail,
+                                });
+                                break;
+                            }
+                            if (1..=MAX_SKIP_SAMPLE_RATE).contains(&dst_rate) {
+                                verified = VerifiedFrameFormat::from_frame(&self.decoded_frame);
+                            }
+                        }
+                        Err(_) => {
+                            if self.phase == Phase::Draining {
+                                if let Some(format) = verified.as_ref()
+                                    && let Err(error) = self.materialize_skipped(
+                                        format,
+                                        &mut silence,
+                                        &mut skipped_input,
+                                        dst_rate,
+                                    )
+                                {
+                                    failure = Some(error);
+                                    break;
+                                }
+                                self.phase = Phase::Flushing;
+                                break;
+                            }
+                            self.phase = Phase::NeedPacket;
+                        }
+                    }
+                }
+                Phase::Flushing | Phase::Complete => break,
+            }
+        }
+
+        if let Some(error) = failure {
+            let materialize_error = verified.as_ref().and_then(|format| {
+                self.materialize_skipped(format, &mut silence, &mut skipped_input, dst_rate)
+                    .err()
+            });
+            let recorded = if error.stage == "cancelled" {
+                error
+            } else {
+                materialize_error.unwrap_or(error)
+            };
+            let returned = AudioStreamError {
+                stage: recorded.stage,
+                detail: recorded.detail.clone(),
+                next_sample: self.position,
+            };
+            self.failure = Some(recorded);
+            return Err(returned);
+        }
+
         while self.read_chunk_samples(max_samples, |_| {})? != 0 {}
         Ok(self.position)
+    }
+
+    fn drain_pending_for_validation(&mut self, max_samples: usize) -> Result<(), AudioStreamError> {
+        let channels = usize::from(self.channels);
+        loop {
+            if self.failure.is_none() && self.cancellation.is_cancelled() {
+                self.failure = Some(Failure {
+                    stage: "cancelled",
+                    detail: "Audio decoding cancelled".to_string(),
+                });
+            }
+            if let Some(error) = self.failure.as_ref().filter(|e| e.stage == "cancelled") {
+                return Err(AudioStreamError {
+                    stage: error.stage,
+                    detail: error.detail.clone(),
+                    next_sample: self.position,
+                });
+            }
+            let pending_len = self
+                .pending_samples()
+                .map_err(|detail| AudioStreamError {
+                    stage: "resample",
+                    detail,
+                    next_sample: self.position,
+                })?
+                .len();
+            if self.pending_offset < pending_len {
+                let count = max_samples.min(pending_len - self.pending_offset);
+                self.pending_offset += count;
+                self.position += (count / channels) as u64;
+                continue;
+            }
+            self.pending.clear();
+            self.pending_offset = 0;
+            self.pending_frame = false;
+            return Ok(());
+        }
+    }
+
+    fn materialize_skipped(
+        &mut self,
+        format: &VerifiedFrameFormat,
+        silence: &mut Option<SilenceFrame>,
+        skipped_input: &mut u64,
+        dst_rate: u64,
+    ) -> Result<(), Failure> {
+        let total = std::mem::take(skipped_input);
+        if total == 0 {
+            return Ok(());
+        }
+        let src_rate = format.sample_rate as u64;
+        let divisor = gcd(src_rate, dst_rate);
+        let in_period = src_rate / divisor;
+        let out_period = dst_rate / divisor;
+        let filter_length = (RESAMPLER_FILTER_SIZE * RESAMPLER_CUTOFF_DEN * src_rate.max(dst_rate))
+            .div_ceil(RESAMPLER_CUTOFF_NUM * dst_rate);
+        let tail = (filter_length + 256).max(512);
+        let full_periods = total.saturating_sub(tail) / in_period;
+        let mut remainder = total - full_periods * in_period;
+        let skipped_output = full_periods
+            .checked_mul(out_period)
+            .ok_or_else(|| Failure {
+                stage: "resample",
+                detail: "Resampled frame count overflow".to_string(),
+            })?;
+        let mut produced = skipped_output;
+        let channels = usize::from(self.channels);
+        while remainder > 0 {
+            let chunk = remainder.min(SILENCE_CHUNK_FRAMES) as c_int;
+            let frame = match &mut *silence {
+                Some(existing) if existing.capacity >= chunk => existing,
+                slot => slot.insert(SilenceFrame::new(format, chunk).ok_or_else(|| Failure {
+                    stage: "resample",
+                    detail: "Failed to allocate silence frame".to_string(),
+                })?),
+            };
+            frame.set_samples(chunk);
+            self.resampler_output
+                .run(&mut self.resampler, &frame.frame)
+                .map_err(|detail| Failure {
+                    stage: "resample",
+                    detail,
+                })?;
+            let samples = self
+                .resampler_output
+                .samples()
+                .map_err(|detail| Failure {
+                    stage: "resample",
+                    detail,
+                })?
+                .len();
+            produced = produced
+                .checked_add((samples / channels) as u64)
+                .ok_or_else(|| Failure {
+                    stage: "resample",
+                    detail: "Resampled frame count overflow".to_string(),
+                })?;
+            remainder -= chunk as u64;
+        }
+        self.position = self.position.checked_add(produced).ok_or_else(|| Failure {
+            stage: "resample",
+            detail: "Resampled frame count overflow".to_string(),
+        })?;
+        Ok(())
     }
 
     fn produce_pcm(&mut self) -> Result<(), Failure> {
@@ -481,6 +740,113 @@ impl AudioStream {
                 Phase::Complete => return Ok(()),
             }
         }
+    }
+}
+
+fn gcd(mut a: u64, mut b: u64) -> u64 {
+    while b != 0 {
+        let remainder = a % b;
+        a = b;
+        b = remainder;
+    }
+    a
+}
+
+struct VerifiedFrameFormat {
+    raw_format: c_int,
+    sample: format::Sample,
+    sample_rate: c_int,
+    ch_layout: ffmpeg::ffi::AVChannelLayout,
+}
+
+impl VerifiedFrameFormat {
+    fn from_frame(frame: &Audio) -> Option<Self> {
+        let sample = frame.format();
+        if sample == format::Sample::None {
+            return None;
+        }
+        unsafe {
+            let raw = frame.as_ptr();
+            let raw_format = (*raw).format;
+            let sample_rate = (*raw).sample_rate;
+            if raw_format < 0
+                || sample_rate <= 0
+                || (sample_rate as u64) > MAX_SKIP_SAMPLE_RATE
+                || (*raw).ch_layout.nb_channels <= 0
+            {
+                return None;
+            }
+            let mut ch_layout: ffmpeg::ffi::AVChannelLayout = std::mem::zeroed();
+            if ffmpeg::ffi::av_channel_layout_copy(&mut ch_layout, &(*raw).ch_layout) < 0 {
+                return None;
+            }
+            Some(Self {
+                raw_format,
+                sample,
+                sample_rate,
+                ch_layout,
+            })
+        }
+    }
+
+    fn matches(&self, frame: &Audio) -> bool {
+        unsafe {
+            let raw = frame.as_ptr();
+            (*raw).format == self.raw_format
+                && (*raw).sample_rate == self.sample_rate
+                && (*raw).ch_layout.nb_channels == self.ch_layout.nb_channels
+                && ffmpeg::ffi::av_channel_layout_compare(&(*raw).ch_layout, &self.ch_layout) == 0
+        }
+    }
+}
+
+impl Drop for VerifiedFrameFormat {
+    fn drop(&mut self) {
+        unsafe { ffmpeg::ffi::av_channel_layout_uninit(&mut self.ch_layout) };
+    }
+}
+
+struct SilenceFrame {
+    frame: Audio,
+    capacity: c_int,
+}
+
+impl SilenceFrame {
+    fn new(format: &VerifiedFrameFormat, capacity: c_int) -> Option<Self> {
+        unsafe {
+            let mut raw = ffmpeg::ffi::av_frame_alloc();
+            if raw.is_null() {
+                return None;
+            }
+            (*raw).format = format.raw_format;
+            (*raw).sample_rate = format.sample_rate;
+            (*raw).nb_samples = capacity;
+            if ffmpeg::ffi::av_channel_layout_copy(&mut (*raw).ch_layout, &format.ch_layout) < 0
+                || ffmpeg::ffi::av_frame_get_buffer(raw, 0) < 0
+            {
+                ffmpeg::ffi::av_frame_free(&mut raw);
+                return None;
+            }
+            let status = ffmpeg::ffi::av_samples_set_silence(
+                (*raw).extended_data.cast_const(),
+                0,
+                capacity,
+                format.ch_layout.nb_channels,
+                ffmpeg::ffi::AVSampleFormat::from(format.sample),
+            );
+            if status < 0 {
+                ffmpeg::ffi::av_frame_free(&mut raw);
+                return None;
+            }
+            Some(Self {
+                frame: Audio::wrap(raw),
+                capacity,
+            })
+        }
+    }
+
+    fn set_samples(&mut self, samples: c_int) {
+        unsafe { (*self.frame.as_mut_ptr()).nb_samples = samples };
     }
 }
 
@@ -1010,5 +1376,165 @@ mod tests {
         assert!(error.next_sample >= 7);
         assert_eq!(stream.validate_to_end().unwrap_err(), error);
         assert_eq!(stream.read_chunk(1).unwrap_err(), error);
+    }
+
+    #[test]
+    fn validation_matches_chunk_drain_for_odd_rates_and_multichannel() {
+        for (rate, channels, frames) in [
+            (11_127, 1, 15_003),
+            (44_056, 2, 120_007),
+            (44_100, 6, 96_011),
+            (96_000, 2, 120_005),
+            (44_100, 2, 0),
+        ] {
+            let file = pcm_wav(rate, channels, frames);
+            let expected = crate::AudioData::from_file(file.path())
+                .unwrap()
+                .sample_count() as u64;
+            for prefix in [0, 1, 7, 997] {
+                if frames == 0 && prefix > 0 {
+                    continue;
+                }
+                let mut stream =
+                    AudioStream::open(file.path(), Arc::new(AtomicBool::new(false))).unwrap();
+                if prefix > 0 {
+                    stream.read_chunk(prefix).unwrap();
+                }
+                assert_eq!(
+                    stream.validate_to_end().unwrap(),
+                    expected,
+                    "rate={rate} channels={channels} frames={frames} prefix={prefix}"
+                );
+                assert_eq!(stream.position(), expected);
+            }
+        }
+    }
+
+    #[test]
+    fn validation_preserves_resample_failure_on_mid_stream_rate_change() {
+        let dir = tempfile::tempdir().unwrap();
+        let part1 = dir.path().join("part1.aac");
+        let part2 = dir.path().join("part2.aac");
+        let combined = dir.path().join("combined.aac");
+        let make = |rate: &str, out: &Path| {
+            std::process::Command::new("ffmpeg")
+                .args([
+                    "-y",
+                    "-v",
+                    "error",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    &format!("sine=frequency=440:sample_rate={rate}:duration=0.4"),
+                    "-ac",
+                    "2",
+                    "-c:a",
+                    "aac",
+                    "-f",
+                    "adts",
+                ])
+                .arg(out)
+                .status()
+                .is_ok_and(|s| s.success())
+        };
+        if !make("44100", &part1) || !make("24000", &part2) {
+            return;
+        }
+        let mut bytes = std::fs::read(&part1).unwrap();
+        bytes.extend_from_slice(&std::fs::read(&part2).unwrap());
+        std::fs::write(&combined, bytes).unwrap();
+
+        let mut reference = AudioStream::open(&combined, Arc::new(AtomicBool::new(false))).unwrap();
+        let expected_err = loop {
+            match reference.read_chunk(48_000) {
+                Ok(ChunkRead::Chunk(_)) => {}
+                Ok(ChunkRead::Eof { .. }) => panic!("expected resample error on rate change"),
+                Err(error) => break error,
+            }
+        };
+        assert_eq!(expected_err.stage, "resample");
+
+        let mut actual = AudioStream::open(&combined, Arc::new(AtomicBool::new(false))).unwrap();
+        let actual_err = actual.validate_to_end().unwrap_err();
+        assert_eq!(actual_err.stage, "resample");
+        assert_eq!(actual_err.next_sample, expected_err.next_sample);
+        assert_eq!(actual.position(), expected_err.next_sample);
+        assert_eq!(actual.read_chunk(1).unwrap_err(), actual_err);
+    }
+
+    #[test]
+    fn validation_materializes_position_when_cancelled_mid_skip() {
+        let file = pcm_wav(44_100, 2, 441_000);
+
+        type ReadFn = unsafe extern "C" fn(*mut c_void, *mut u8, c_int) -> c_int;
+        struct WrapIo {
+            orig_read: ReadFn,
+            orig_opaque: *mut c_void,
+            remaining: std::sync::atomic::AtomicUsize,
+            flag: Arc<AtomicBool>,
+        }
+        struct IoGuard {
+            pb: *mut ffmpeg::ffi::AVIOContext,
+            state: Box<WrapIo>,
+        }
+        impl Drop for IoGuard {
+            fn drop(&mut self) {
+                unsafe {
+                    (*self.pb).read_packet = Some(self.state.orig_read);
+                    (*self.pb).opaque = self.state.orig_opaque;
+                }
+            }
+        }
+        unsafe extern "C" fn wrapped_read(opaque: *mut c_void, buf: *mut u8, size: c_int) -> c_int {
+            let state = unsafe { &*opaque.cast::<WrapIo>() };
+            if state.remaining.fetch_sub(1, Ordering::Relaxed) <= 1 {
+                state.flag.store(true, Ordering::Relaxed);
+                return ffmpeg::ffi::AVERROR_EXIT;
+            }
+            unsafe { (state.orig_read)(state.orig_opaque, buf, size) }
+        }
+        let hook = |stream: &mut AudioStream, flag: Arc<AtomicBool>, calls: usize| {
+            let pb = unsafe { (*stream.input.input().as_ptr()).pb };
+            let orig_read = unsafe { (*pb).read_packet.unwrap() };
+            let orig_opaque = unsafe { (*pb).opaque };
+            let state = Box::new(WrapIo {
+                orig_read,
+                orig_opaque,
+                remaining: std::sync::atomic::AtomicUsize::new(calls),
+                flag,
+            });
+            unsafe {
+                (*pb).opaque = ptr::from_ref(state.as_ref()).cast_mut().cast();
+                (*pb).read_packet = Some(wrapped_read);
+            }
+            IoGuard { pb, state }
+        };
+
+        let cancel = Arc::new(AtomicBool::new(false));
+        let mut stream = AudioStream::open(file.path(), cancel.clone()).unwrap();
+        let ref_cancel = Arc::new(AtomicBool::new(false));
+        let mut reference = AudioStream::open(file.path(), ref_cancel.clone()).unwrap();
+
+        let err = {
+            let _guard = hook(&mut stream, cancel, 5);
+            stream.validate_to_end().unwrap_err()
+        };
+        assert!(err.is_cancelled());
+        assert!(err.next_sample > 10_000, "next_sample={}", err.next_sample);
+        assert_eq!(err.next_sample, stream.position());
+        assert_eq!(stream.read_chunk(1).unwrap_err(), err);
+
+        let ref_err = {
+            let _guard = hook(&mut reference, ref_cancel, 5);
+            loop {
+                match reference.read_chunk(1) {
+                    Ok(ChunkRead::Chunk(_)) => {}
+                    Ok(ChunkRead::Eof { .. }) => panic!("expected cancellation"),
+                    Err(error) => break error,
+                }
+            }
+        };
+        assert!(ref_err.is_cancelled());
+        assert_eq!(err.next_sample, ref_err.next_sample);
     }
 }
