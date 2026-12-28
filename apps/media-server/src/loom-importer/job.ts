@@ -31,6 +31,11 @@ import {
 	type Semaphore,
 } from "./fetch";
 import {
+	logLengthRefusal,
+	type PartLengths,
+	RECORDING_TOLERANCE_SECONDS,
+} from "./length-refusal";
+import {
 	type AudioHandling,
 	buildAudioOnlyArgs,
 	buildRemuxArgs,
@@ -43,10 +48,7 @@ import {
 	runCommand,
 } from "./media";
 import { isMissingHlsPlaylist, rebuildLoomHlsFromSegments } from "./rebuild";
-import {
-	LoomLengthMismatchError,
-	RECORDING_TOLERANCE_SECONDS,
-} from "./segment-length";
+import { LoomLengthMismatchError } from "./segment-length";
 import { prefetchMaterializedHls, UnsupportedStreamError } from "./streaming";
 
 const storageUploadSchema = z.discriminatedUnion("type", [
@@ -194,6 +196,7 @@ interface PreparedSource {
 	playlists: {
 		listedSeconds: number | null;
 		clockSeconds: number | null;
+		lengths: PartLengths;
 	} | null;
 }
 
@@ -292,6 +295,7 @@ async function prepareSource(
 		playlists: {
 			listedSeconds: prefetched.listedSeconds,
 			clockSeconds: prefetched.clockSeconds,
+			lengths: prefetched.lengths,
 		},
 	};
 }
@@ -302,7 +306,8 @@ async function assertRecordingLength(
 	path: string,
 	signal: AbortSignal,
 ) {
-	const { picture, sound, last } = await probeEnds(path, signal);
+	const ends = await probeEnds(path, signal);
+	const { picture, sound, last } = ends;
 	const isOver = (end: number, seconds: number) =>
 		end > seconds + RECORDING_TOLERANCE_SECONDS;
 	if (!playlists) {
@@ -311,8 +316,10 @@ async function assertRecordingLength(
 			sound !== null &&
 			isOver(sound, picture) &&
 			(reported === undefined || isOver(sound, reported))
-		)
+		) {
+			logLengthRefusal({ rule: "recording", ends, reported, playlists });
 			throw new LoomLengthMismatchError();
+		}
 		return;
 	}
 	// Either length alone can be too short for a recording that is complete.
@@ -322,8 +329,10 @@ async function assertRecordingLength(
 		return;
 	}
 	const end = clockSeconds === null ? last : Math.min(clockSeconds, last);
-	if (isOver(end, reported) && isOver(end, listedSeconds))
+	if (isOver(end, reported) && isOver(end, listedSeconds)) {
+		logLengthRefusal({ rule: "recording", ends, reported, playlists });
 		throw new LoomLengthMismatchError();
+	}
 }
 
 async function uploadPreviews(
