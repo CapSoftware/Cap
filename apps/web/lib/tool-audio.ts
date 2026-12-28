@@ -1,4 +1,4 @@
-export async function needsAudioTrack(file: File): Promise<boolean> {
+async function toolTrackTypes(file: File) {
 	try {
 		const { ALL_FORMATS, BlobSource, Input } = await import("mediabunny");
 		const input = new Input({
@@ -6,14 +6,23 @@ export async function needsAudioTrack(file: File): Promise<boolean> {
 			formats: ALL_FORMATS,
 		});
 		try {
-			return (await input.getAudioTracks()).length > 0;
+			return (await input.getTracks()).map((track) => track.type);
 		} finally {
 			input.dispose();
 		}
 	} catch {
-		// If the browser supports a format the parser cannot read, keep the audio path.
-		return true;
+		return null;
 	}
+}
+
+export async function needsAudioTrack(file: File) {
+	// If the browser supports a format the parser cannot read, keep the audio path.
+	return (await toolTrackTypes(file))?.includes("audio") ?? true;
+}
+
+export async function isAudioOnly(file: File) {
+	const tracks = await toolTrackTypes(file);
+	return !!tracks?.includes("audio") && !tracks.includes("video");
 }
 
 export const audioCaptureError =
