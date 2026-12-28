@@ -45,9 +45,13 @@ function* scanCues<T>(
 	lines: string[],
 	parseTiming: (line: string) => T | null,
 ) {
+	let previousEnd = 0;
 	for (let index = 0; index < lines.length; index++) {
 		const timing = parseTiming(lines[index]?.trim() ?? "");
 		if (!timing) continue;
+		const label = index > previousEnd ? lines[index - 1]?.trim() : undefined;
+		const numeric = label && /^\d+$/.test(label) ? Number(label) : Number.NaN;
+		const cueId = Number.isSafeInteger(numeric) ? numeric : undefined;
 		const start = index + 1;
 		let end = start;
 		while (end < lines.length) {
@@ -55,14 +59,16 @@ function* scanCues<T>(
 			if (
 				!line ||
 				parseTiming(line) ||
-				(end > start &&
-					/^\d+$/.test(line) &&
+				(/^\d+$/.test(line) &&
+					(end > start ||
+						(cueId !== undefined && Number(line) === cueId + 1)) &&
 					parseTiming(lines[end + 1]?.trim() ?? ""))
 			)
 				break;
 			end++;
 		}
-		if (end > start) yield { index, timing, start, end };
+		if (end > start) yield { index, cueId, timing, start, end };
+		previousEnd = end;
 		index = end - 1;
 	}
 }
@@ -80,15 +86,11 @@ export function transcriptCues(lines: string[]) {
 		end: number;
 	}[] = [];
 	const used = new Set<number>();
-	for (const { index, timing, start, end } of scanCues(lines, (line) =>
+	for (const { cueId, timing, start, end } of scanCues(lines, (line) =>
 		cueTiming.exec(line),
 	)) {
 		if (!timing[1] || !timing[2]) continue;
-		const label =
-			cues.at(-1)?.end === index ? "" : (lines[index - 1]?.trim() ?? "");
-		const numeric = /^\d+$/.test(label) ? Number(label) : Number.NaN;
-		const id =
-			Number.isSafeInteger(numeric) && !used.has(numeric) ? numeric : -1;
+		const id = cueId !== undefined && !used.has(cueId) ? cueId : -1;
 		if (id >= 0) used.add(id);
 		cues.push({ id, startTime: timing[1], endTime: timing[2], start, end });
 	}

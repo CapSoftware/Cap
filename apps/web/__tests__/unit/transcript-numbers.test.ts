@@ -48,6 +48,25 @@ describe("transcript numeric captions", () => {
 		);
 	});
 
+	it("skips consecutive empty cues without shifting the next edit", () => {
+		const input =
+			"WEBVTT\n\n0\n00:00.000 --> 00:01.000\n1\n00:01.000 --> 00:02.000\n2\n00:02.000 --> 00:03.000\nNext\n";
+		expect(parse(input)).toMatchObject([{ id: 2, text: "Next", startTime: 2 }]);
+		expect(updateVttEntryText(input, 2, "Edited").content).toBe(
+			input.replace("Next", "Edited"),
+		);
+	});
+
+	it("keeps spoken numbers separate from the numbering of adjacent cues", () => {
+		const input =
+			"WEBVTT\n\n1\n00:01.000 --> 00:02.000\n2026\n00:03.000 --> 00:04.000\n2027\n00:05.000 --> 00:06.000\nNext\n";
+		expect(parse(input)).toMatchObject([
+			{ id: 1, text: "2026" },
+			{ id: 2, text: "2027" },
+			{ id: 3, text: "Next" },
+		]);
+	});
+
 	it("keeps the next caption's ID when an earlier cue has no text", () => {
 		const vtt =
 			"WEBVTT\n\n1\n00:00:00.000 --> 00:00:01.000\n\n2\n00:00:01.000 --> 00:00:02.000\nHello\n";
