@@ -7,6 +7,7 @@ import {
 	type Semaphore,
 } from "./fetch";
 import { joinClips } from "./join-clips";
+import { PartLengths } from "./length-refusal";
 import { readClockSeconds } from "./segment-length";
 import { keepTrackIds } from "./transport-stream";
 
@@ -219,6 +220,7 @@ export interface PrefetchResult {
 	listedSeconds: number | null;
 	// How long the segments run, or null when one could not be compared.
 	clockSeconds: number | null;
+	lengths: PartLengths;
 }
 
 const MISSING_SEGMENT_FRACTION = 0.01;
@@ -510,9 +512,10 @@ export async function prefetchMaterializedHls(
 		options.listedDurationsKnown !== false &&
 		clipSegments.flat().every(({ seconds }) => seconds > 0);
 	const clocks: (number | null)[] = [];
+	const lengths = new PartLengths(clipSegments);
 	if (options.listedDurationsKnown !== false)
 		for (const segments of clipSegments)
-			clocks.push(await readClockSeconds(segments, options.signal));
+			clocks.push(await readClockSeconds(segments, options.signal, lengths));
 	for (const playlist of playlists)
 		await keepTrackIds(
 			downloads
@@ -584,6 +587,7 @@ export async function prefetchMaterializedHls(
 		bytes: progress.bytes,
 		segments: downloads.length,
 		skippedSeconds,
+		lengths,
 		listedSeconds: listedKnown
 			? Math.max(
 					...clipSegments.map((segments) =>

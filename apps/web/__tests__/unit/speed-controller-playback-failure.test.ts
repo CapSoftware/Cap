@@ -5,9 +5,12 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { trackEvent } from "@/app/utils/analytics";
 import { SpeedController } from "@/components/tools/SpeedController";
+import { canRecordAudioOnly, needsAudioTrack } from "@/lib/tool-audio";
 
 vi.mock("@/lib/tool-audio", () => ({
+	startToolAudio: vi.fn(async () => {}),
 	needsAudioTrack: vi.fn(async () => false),
+	canRecordAudioOnly: vi.fn(async () => false),
 }));
 vi.mock("@cap/ui", () => ({
 	Button: (props: ButtonHTMLAttributes<HTMLButtonElement>) =>
@@ -15,6 +18,7 @@ vi.mock("@cap/ui", () => ({
 }));
 vi.mock("@/app/utils/analytics", () => ({ trackEvent: vi.fn() }));
 
+let nextVideo: ReturnType<typeof Promise.withResolvers<HTMLVideoElement>>;
 let started: ReturnType<typeof Promise.withResolvers<void>>;
 class Recorder {
 	requestData() {
@@ -30,10 +34,15 @@ class Recorder {
 		return type === "video/webm";
 	}
 	state = "inactive";
+	mimeType = "";
+	onstart: (() => void) | null = null;
 	ondataavailable: ((event: BlobEvent) => void) | null = null;
 	onstop: (() => void) | null = null;
 	onerror: ((event: Event) => void) | null = null;
-	constructor() {
+	constructor(
+		_stream: MediaStream,
+		readonly options: MediaRecorderOptions,
+	) {
 		Recorder.instances.push(this);
 	}
 	start() {
@@ -61,6 +70,8 @@ let captureStream: PropertyDescriptor | undefined;
 let stopTrack: ReturnType<typeof vi.fn>;
 
 beforeEach(() => {
+	vi.mocked(needsAudioTrack).mockResolvedValue(false);
+	vi.mocked(canRecordAudioOnly).mockResolvedValue(false);
 	vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", false);
 	vi.spyOn(document, "hidden", "get").mockReturnValue(false);
 	vi.stubGlobal("MediaRecorder", Recorder);
@@ -83,10 +94,11 @@ beforeEach(() => {
 		if (element instanceof HTMLVideoElement) {
 			Object.defineProperties(element, {
 				duration: { value: 3, configurable: true },
-				videoWidth: { value: 320 },
-				videoHeight: { value: 180 },
+				videoWidth: { value: 320, configurable: true },
+				videoHeight: { value: 180, configurable: true },
 			});
 			createdVideos.push(element);
+			nextVideo?.resolve(element);
 		}
 		return element;
 	});
@@ -156,6 +168,7 @@ const startProcessing = async () => {
 	await selectAndProcess();
 	processingVideo.dispatchEvent(new Event("canplay"));
 	await started.promise;
+	nextVideo = Promise.withResolvers<HTMLVideoElement>();
 };
 
 const endPlayback = (delay = 500) => {
@@ -438,7 +451,6 @@ it("keeps the completed recording downloadable after a video error", async () =>
 
 it("releases the video before a pending track check returns on unmount", async () => {
 	const pending = Promise.withResolvers<boolean>();
-	const { needsAudioTrack } = await import("@/lib/tool-audio");
 	const checking = Promise.withResolvers<void>();
 	vi.mocked(needsAudioTrack)
 		.mockClear()
@@ -493,6 +505,16 @@ function useSafari() {
 		"Version/27.0 Safari/605.1.15",
 	);
 }
+const startSecondRecording = async () => {
+	processingVideo = await nextVideo.promise;
+	expect(container.textContent).not.toContain("Download 1.5x Video");
+	expect(stopTrack).toHaveBeenCalledOnce();
+	expect(Recorder.instances[0]?.ondataavailable).toBeNull();
+	started = Promise.withResolvers<void>();
+	processingVideo.dispatchEvent(new Event("canplay"));
+	await started.promise;
+};
+
 const startRetry = async (flush: "empty" | "timeout" = "empty") => {
 	useSafari();
 	vi.mocked(HTMLMediaElement.prototype.play).mockResolvedValue();
@@ -505,17 +527,247 @@ const startRetry = async (flush: "empty" | "timeout" = "empty") => {
 	await startProcessing();
 	Recorder.instances[0]?.emit("first attempt");
 	endPlayback(flush === "timeout" ? 1500 : 500);
-	await vi.waitFor(() =>
-		expect(createdVideos.at(-1)).not.toBe(processingVideo),
-	);
-	expect(container.textContent).not.toContain("Download 1.5x Video");
-	expect(stopTrack).toHaveBeenCalledOnce();
-	expect(Recorder.instances[0]?.ondataavailable).toBeNull();
-	processingVideo = createdVideos.at(-1) as HTMLVideoElement;
-	started = Promise.withResolvers<void>();
-	processingVideo.dispatchEvent(new Event("canplay"));
-	await started.promise;
+	await startSecondRecording();
 };
+
+const avc = "video/mp4;codecs=avc1.42E01E,mp4a.40.2";
+
+function prepareAvc(...alternatives: string[]) {
+	vi.stubGlobal(
+		"AudioContext",
+		class {
+			state = "running";
+			createMediaElementSource() {
+				return { connect: vi.fn() };
+			}
+			createMediaStreamDestination() {
+				return { stream: { getAudioTracks: () => [{ readyState: "live" }] } };
+			}
+			close() {
+				return Promise.resolve();
+			}
+		},
+	);
+	vi.spyOn(Recorder, "isTypeSupported").mockImplementation(
+		(type) => type === avc || alternatives.includes(type),
+	);
+	vi.mocked(HTMLMediaElement.prototype.play).mockResolvedValue();
+}
+
+async function recordAvc(...alternatives: string[]) {
+	prepareAvc(...alternatives);
+	vi.mocked(needsAudioTrack).mockResolvedValue(true);
+	await startProcessing();
+}
+
+function failEncoding(recorder: Recorder | undefined) {
+	if (!recorder) throw new Error("Recorder missing");
+	recorder.onerror?.(
+		new ErrorEvent("error", {
+			error: new DOMException("private", "EncodingError"),
+		}),
+	);
+}
+
+it.each([
+	["video/mp4;codecs=vp9,opus", "video/webm;codecs=vp9,opus"],
+	["video/webm;codecs=vp9,opus", "video/webm;codecs=vp8,opus"],
+	["video/webm;codecs=vp8,opus", "video/webm;codecs=vp9"],
+])(
+	"restarts from zero with %s and only exports the new chunks",
+	async (...types) => {
+		await recordAvc(...types);
+		const first = Recorder.instances[0];
+		first?.emit("not for download");
+		processingVideo.currentTime = 1;
+		failEncoding(first);
+		await startSecondRecording();
+		const second = Recorder.instances[1];
+		expect(processingVideo.currentTime).toBe(0);
+		expect(second?.options.mimeType).toBe(types[0]);
+		expect(trackEvent).not.toHaveBeenCalledWith(
+			"speed_controller_action_failed",
+			expect.anything(),
+		);
+		endPlayback();
+		expect(exportsMade.map((blob) => blob.size)).toEqual([12]);
+		expect(trackEvent).toHaveBeenCalledWith(
+			"speed_controller_action_completed",
+			expect.objectContaining({ retried: true, recorderType: types[0] }),
+		);
+	},
+);
+
+it("retries silent MP4 when the recorder chose H.264 and keeps the requested type in events", async () => {
+	const failure = nextFailure();
+	prepareAvc("video/mp4", "video/webm;codecs=vp9");
+	await startProcessing();
+	const first = Recorder.instances[0];
+	if (!first) throw new Error("Recorder missing");
+	expect(first.options.mimeType).toBe("video/mp4");
+	first.mimeType = "video/mp4; codecs=avc1.42000a";
+	first.onstart?.();
+	first.mimeType = "";
+	failEncoding(first);
+	await startSecondRecording();
+	expect(Recorder.instances[1]?.options.mimeType).toBe("video/webm;codecs=vp9");
+	failEncoding(Recorder.instances[1]);
+	expect(await failure).toMatchObject({
+		firstRecorderType: "video/mp4",
+		firstChunkCount: 0,
+		recorderType: "video/webm;codecs=vp9",
+		hasAudio: false,
+	});
+});
+
+it("uses the codec of a silent MP4 when it stops without data", async () => {
+	prepareAvc("video/mp4", "video/mp4;codecs=vp9");
+	vi.spyOn(Recorder.prototype, "requestData").mockImplementationOnce(() => {});
+	vi.spyOn(Recorder.prototype, "stop").mockImplementationOnce(emptyTail);
+	await startProcessing();
+	const first = Recorder.instances[0];
+	if (!first) throw new Error("Recorder missing");
+	first.mimeType = 'video/mp4; codecs="avc1.42000a"';
+	endPlayback(1500);
+	await startSecondRecording();
+	expect(Recorder.instances[1]?.options.mimeType).toBe("video/mp4;codecs=vp9");
+	endPlayback();
+	expect(exportsMade).toHaveLength(1);
+});
+
+it("does not retry a silent MP4 when the browser chose VP9", async () => {
+	const failure = nextFailure();
+	prepareAvc("video/mp4", "video/mp4;codecs=vp9");
+	await startProcessing();
+	const first = Recorder.instances[0];
+	if (!first) throw new Error("Recorder missing");
+	first.mimeType = "video/mp4;codecs=vp9";
+	first.onstart?.();
+	failEncoding(first);
+	expect(await failure).toMatchObject({
+		retried: false,
+		recorderType: "video/mp4",
+	});
+	expect(Recorder.instances).toHaveLength(1);
+});
+
+it("uses the reported codec before an explicit AVC request", async () => {
+	const failure = nextFailure();
+	await recordAvc("video/webm;codecs=vp9,opus");
+	const first = Recorder.instances[0];
+	if (!first) throw new Error("Recorder missing");
+	first.mimeType = "video/mp4;codecs=vp9,opus";
+	failEncoding(first);
+	expect(await failure).toMatchObject({ retried: false, recorderType: avc });
+	expect(Recorder.instances).toHaveLength(1);
+});
+
+it("reports both recorder failures once and never exports partial data", async () => {
+	const failure = nextFailure();
+	await recordAvc("video/mp4;codecs=vp9,opus", "video/webm;codecs=vp8,opus");
+	const first = Recorder.instances[0];
+	first?.emit("partial");
+	processingVideo.currentTime = 2;
+	failEncoding(first);
+	await startSecondRecording();
+	failEncoding(Recorder.instances[1]);
+	const event = await failure;
+	expect(event).toMatchObject({
+		retried: true,
+		firstStage: "record",
+		firstRecorderType: avc,
+		firstRecorderErrorName: "EncodingError",
+		firstChunkCount: 1,
+		firstProgressPercent: 66,
+		stage: "record",
+		recorderType: "video/mp4;codecs=vp9,opus",
+		recorderErrorName: "EncodingError",
+		chunkCount: 0,
+		progressPercent: 0,
+	});
+	expect(JSON.stringify(event)).not.toContain("private");
+	expect(Recorder.instances).toHaveLength(2);
+	expect(exportsMade).toHaveLength(0);
+	expect(stopTrack).toHaveBeenCalledTimes(2);
+});
+
+it("retries a stop with no data using the other codec", async () => {
+	vi.spyOn(Recorder.prototype, "requestData").mockImplementationOnce(() => {});
+	vi.spyOn(Recorder.prototype, "stop").mockImplementationOnce(emptyTail);
+	await recordAvc("video/webm;codecs=vp9,opus");
+	endPlayback(1500);
+	await startSecondRecording();
+	expect(Recorder.instances[1]?.options.mimeType).toBe(
+		"video/webm;codecs=vp9,opus",
+	);
+	endPlayback();
+	expect(exportsMade).toHaveLength(1);
+});
+
+it("keeps the first failure when there is no supported replacement with sound", async () => {
+	const failure = nextFailure();
+	await recordAvc("video/webm;codecs=vp9");
+	failEncoding(Recorder.instances[0]);
+	expect(await failure).toMatchObject({
+		retried: false,
+		stage: "record",
+		recorderType: avc,
+	});
+	expect(Recorder.instances).toHaveLength(1);
+	expect(exportsMade).toHaveLength(0);
+});
+
+it("does not restart an H.264 recording after the tab was hidden", async () => {
+	const failure = nextFailure();
+	await recordAvc("video/webm;codecs=vp9,opus");
+	const hidden = vi.spyOn(document, "hidden", "get");
+	hidden.mockReturnValue(true);
+	document.dispatchEvent(new Event("visibilitychange"));
+	hidden.mockReturnValue(false);
+	failEncoding(Recorder.instances[0]);
+	expect(await failure).toMatchObject({ retried: false, stage: "record" });
+	expect(Recorder.instances).toHaveLength(1);
+});
+
+it("does not retry a media error even with a second codec", async () => {
+	const failure = nextFailure();
+	await recordAvc("video/webm;codecs=vp9,opus");
+	processingVideo.dispatchEvent(new Event("error"));
+	expect(await failure).toMatchObject({
+		retried: false,
+		error: "Error loading video",
+	});
+	expect(Recorder.instances).toHaveLength(1);
+});
+
+async function openWithoutPicture() {
+	await selectAndProcess();
+	Object.defineProperties(processingVideo, {
+		videoWidth: { value: 0 },
+		videoHeight: { value: 0 },
+	});
+	processingVideo.dispatchEvent(new Event("canplay"));
+}
+
+it("keeps sound-only MP4s working without a picture", async () => {
+	prepareAvc();
+	vi.mocked(canRecordAudioOnly).mockResolvedValueOnce(true);
+	await openWithoutPicture();
+	await started.promise;
+	endPlayback();
+	expect(exportsMade).toHaveLength(1);
+});
+
+it("refuses missing pictures before it records", async () => {
+	const failure = nextFailure();
+	await openWithoutPicture();
+	expect(await failure).toMatchObject({
+		stage: "no_picture",
+		error: "Error loading video",
+		retried: false,
+	});
+	expect(Recorder.instances).toHaveLength(0);
+});
 
 it("keeps a complete Safari flush when stop adds no more bytes", async () => {
 	useSafari();
