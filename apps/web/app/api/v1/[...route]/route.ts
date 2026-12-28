@@ -198,7 +198,11 @@ import {
 	TOP_UP_RANGE_TEXT,
 } from "@/lib/infra-top-up";
 import { COMPLETION_IN_PROGRESS } from "@/lib/infra-upload";
-import { resolveLoomDownload } from "@/lib/loom-csv-import";
+import {
+	extractLoomVideoId,
+	resolveLoomDownload,
+	restartExistingLoomImport,
+} from "@/lib/loom-csv-import";
 import { probeVideoViaMediaServer } from "@/lib/media-client";
 import { deleteOrganizationMembership } from "@/lib/organization-member-removal";
 import {
@@ -2619,6 +2623,56 @@ const queueAgentLoomImport = Effect.fn("Agent.queueLoomImport")(
 					) {
 						return yield* rateLimited(input.requestId);
 					}
+					const operationId = deterministicAgentId(
+						"loom_operation",
+						principal.id,
+						providerIdempotencyKey,
+					);
+					const videoId = Video.VideoId.make(
+						deterministicAgentId(
+							"loom_video",
+							principal.id,
+							providerIdempotencyKey,
+						),
+					);
+					const sourceId = extractLoomVideoId(loomUrl);
+					if (sourceId) {
+						const retry = yield* Effect.tryPromise({
+							try: () =>
+								restartExistingLoomImport({
+									loomVideoId: sourceId,
+									orgId: input.organizationId,
+									ownerId: principal.id,
+									agent: {
+										operationId,
+										initialVideoId: videoId,
+										ownerEmail,
+										spaceName,
+									},
+								}),
+							catch: () =>
+								temporarilyUnavailable(
+									input.requestId,
+									"The Loom import could not be checked",
+								),
+						});
+						if (retry?.videoId)
+							return { operationId, requestId: input.requestId };
+						if (retry?.errorCode === "loom_import_start_failed") {
+							return yield* temporarilyUnavailable(
+								input.requestId,
+								"The Loom import could not restart",
+							);
+						}
+						if (retry)
+							return yield* new Agent.AgentConflictError({
+								...commonError(
+									input.requestId,
+									"This Loom video has already been imported",
+								),
+								code: "CONFLICT",
+							});
+					}
 					const download = yield* Effect.tryPromise({
 						try: () => resolveLoomDownload(loomUrl),
 						catch: () =>
@@ -2664,18 +2718,6 @@ const queueAgentLoomImport = Effect.fn("Agent.queueLoomImport")(
 						ownerId = provisioned.userId;
 					}
 					const loomVideoId = download.videoId;
-					const operationId = deterministicAgentId(
-						"loom_operation",
-						principal.id,
-						providerIdempotencyKey,
-					);
-					const videoId = Video.VideoId.make(
-						deterministicAgentId(
-							"loom_video",
-							principal.id,
-							providerIdempotencyKey,
-						),
-					);
 					const writable = yield* Storage.getWritableAccessForUser(
 						ownerId,
 						input.organizationId,

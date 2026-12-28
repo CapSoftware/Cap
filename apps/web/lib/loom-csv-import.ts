@@ -4,6 +4,7 @@ import { db } from "@cap/database";
 import { isEmailShape } from "@cap/database/auth/domain-utils";
 import { nanoId } from "@cap/database/helpers";
 import {
+	agentApiOperations,
 	folders,
 	importedVideos,
 	loomMigrationImports,
@@ -306,32 +307,28 @@ export async function recordConciergeImport(
 		.where(eq(loomMigrationRequests.id, requestId));
 }
 
-export async function importLoomVideoForOwner({
-	loomUrl,
+export async function restartExistingLoomImport({
+	loomVideoId,
 	orgId,
-	ownerId,
-	destination = {},
+	ownerId: requestedOwnerId,
+	agent,
 	migrationRequestId,
 	migrationLeaseToken,
 	importPriority,
 }: {
-	loomUrl: string;
+	loomVideoId: string;
 	orgId: Organisation.OrganisationId;
 	ownerId: User.UserId;
-	destination?: LoomImportDestination;
+	agent?: {
+		operationId: string;
+		initialVideoId: Video.VideoId;
+		ownerEmail?: string;
+		spaceName?: string;
+	};
 	migrationRequestId?: string;
 	migrationLeaseToken?: string;
 	importPriority?: "customer" | "bulk";
-}): Promise<LoomImportResult> {
-	const loomVideoId = extractLoomVideoId(loomUrl.trim());
-	if (!loomVideoId) {
-		return {
-			success: false,
-			error:
-				"Invalid Loom URL. Please paste a valid Loom video link (e.g. https://www.loom.com/share/abc123).",
-		};
-	}
-
+}): Promise<LoomImportResult | null> {
 	const existing = await db()
 		.select({
 			videoId: videos.id,
@@ -361,7 +358,30 @@ export async function importLoomVideoForOwner({
 
 	const existingVideo = existing.find((row) => row.videoId !== null);
 	if (existingVideo?.videoId) {
+		if (existingVideo.videoId === agent?.initialVideoId) return null;
+
+		const ownerId = agent?.ownerEmail
+			? (await getOrganizationMemberByEmail(orgId, agent.ownerEmail))?.userId
+			: requestedOwnerId;
+		if (agent && existingVideo.ownerId === ownerId) {
+			// A queue timeout drops the pending key even if the worker already ran.
+			const [operation] = await db()
+				.select({ id: agentApiOperations.id })
+				.from(agentApiOperations)
+				.where(
+					and(
+						eq(agentApiOperations.id, agent.operationId),
+						eq(agentApiOperations.userId, requestedOwnerId),
+						eq(agentApiOperations.kind, "import_loom"),
+						eq(agentApiOperations.resourceId, orgId),
+						eq(agentApiOperations.resultResourceId, existingVideo.videoId),
+					),
+				)
+				.limit(1);
+			if (operation) return { success: true, videoId: existingVideo.videoId };
+		}
 		if (
+			ownerId &&
 			existingVideo.phase === "error" &&
 			existingVideo.ownerId === ownerId &&
 			existingVideo.uploadUpdatedAt
@@ -385,6 +405,52 @@ export async function importLoomVideoForOwner({
 			const failedUpdatedAt = existingVideo.uploadUpdatedAt;
 			const claimedAt = new Date(Math.floor(Date.now() / 1000) * 1000);
 			const claimOutcome = await db().transaction(async (tx) => {
+				let spaceId: Space.SpaceIdOrOrganisationId | null = null;
+				if (agent) {
+					const [video] = await tx
+						.select({ metadata: videos.metadata })
+						.from(videos)
+						.innerJoin(importedVideos, eq(importedVideos.id, videos.id))
+						.leftJoin(
+							agentApiOperations,
+							eq(agentApiOperations.id, agent.operationId),
+						)
+						.where(
+							and(
+								isNull(agentApiOperations.id),
+								eq(videos.id, failedVideoId),
+								eq(videos.ownerId, ownerId),
+								eq(videos.orgId, orgId),
+								eq(importedVideos.orgId, orgId),
+								eq(importedVideos.source, "loom"),
+								eq(importedVideos.sourceId, loomVideoId),
+							),
+						)
+						.limit(1)
+						.for("update");
+					if (
+						!video ||
+						video.metadata?.loomImportRun?.runId !==
+							existingVideo.metadata?.loomImportRun?.runId
+					)
+						return "busy" as const;
+					if (agent.spaceName) {
+						const [space] = await tx
+							.select({ id: spaces.id })
+							.from(spaceVideos)
+							.innerJoin(spaces, eq(spaces.id, spaceVideos.spaceId))
+							.where(
+								and(
+									eq(spaceVideos.videoId, failedVideoId),
+									eq(spaces.organizationId, orgId),
+									sql`LOWER(${spaces.name}) = ${agent.spaceName.toLowerCase()}`,
+								),
+							)
+							.limit(1);
+						if (!space) return "busy" as const;
+						spaceId = space.id;
+					}
+				}
 				let mappedRequestId: string | undefined;
 				if (migrationRequestId) {
 					await assertConciergeLease(
@@ -426,6 +492,22 @@ export async function importLoomVideoForOwner({
 				if (migrationRequestId && !mappedRequestId) {
 					await recordConciergeImport(tx, failedVideoId, migrationRequestId);
 				}
+				if (agent) {
+					await tx.insert(agentApiOperations).values({
+						id: agent.operationId,
+						userId: requestedOwnerId,
+						kind: "import_loom",
+						resourceId: orgId,
+						resultResourceId: failedVideoId,
+						payload: {
+							organizationId: orgId,
+							videoId: failedVideoId,
+							ownerId,
+							loomVideoId,
+							spaceId,
+						},
+					});
+				}
 				return "claimed" as const;
 			});
 			if (claimOutcome === "foreign") {
@@ -448,16 +530,34 @@ export async function importLoomVideoForOwner({
 					bucketId: existingVideo.bucketId,
 					loomVideoId,
 					reuseExistingRawUpload: true,
+					...(agent && { agentOperationId: agent.operationId }),
 					importPriority,
 				});
 			} catch (error) {
 				if (error instanceof LoomImportStartError && error.canRetry) {
+					if (agent) {
+						await db()
+							.update(agentApiOperations)
+							.set({
+								state: "failed",
+								errorCode: "LOOM_IMPORT_FAILED",
+								errorMessage: error.message,
+								completedAt: new Date(),
+							})
+							.where(
+								and(
+									eq(agentApiOperations.id, agent.operationId),
+									eq(agentApiOperations.state, "queued"),
+								),
+							);
+					}
 					await restoreLoomImportStartError(
 						existingVideo.videoId,
 						"processing",
 						claimedAt,
 						error.message,
 					);
+					if (agent) return { success: false, videoId: failedVideoId };
 				}
 				return {
 					success: false,
@@ -468,7 +568,7 @@ export async function importLoomVideoForOwner({
 					errorCode: "loom_import_start_failed",
 				};
 			}
-			revalidatePath("/dashboard/caps");
+			if (!agent) revalidatePath("/dashboard/caps");
 			return { success: true, videoId: existingVideo.videoId };
 		}
 		return {
@@ -478,6 +578,7 @@ export async function importLoomVideoForOwner({
 	}
 
 	if (existing.length > 0) {
+		if (agent) return { success: false };
 		await db()
 			.delete(importedVideos)
 			.where(
@@ -488,6 +589,45 @@ export async function importLoomVideoForOwner({
 				),
 			);
 	}
+
+	return null;
+}
+
+export async function importLoomVideoForOwner({
+	loomUrl,
+	orgId,
+	ownerId,
+	destination = {},
+	migrationRequestId,
+	migrationLeaseToken,
+	importPriority,
+}: {
+	loomUrl: string;
+	orgId: Organisation.OrganisationId;
+	ownerId: User.UserId;
+	destination?: LoomImportDestination;
+	migrationRequestId?: string;
+	migrationLeaseToken?: string;
+	importPriority?: "customer" | "bulk";
+}): Promise<LoomImportResult> {
+	const loomVideoId = extractLoomVideoId(loomUrl.trim());
+	if (!loomVideoId) {
+		return {
+			success: false,
+			error:
+				"Invalid Loom URL. Please paste a valid Loom video link (e.g. https://www.loom.com/share/abc123).",
+		};
+	}
+
+	const retry = await restartExistingLoomImport({
+		loomVideoId,
+		orgId,
+		ownerId,
+		migrationRequestId,
+		migrationLeaseToken,
+		importPriority,
+	});
+	if (retry) return retry;
 
 	let downloadUrl: string | null;
 	try {
