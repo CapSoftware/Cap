@@ -417,6 +417,7 @@ const refreshPersistedGoogleDriveAccessToken = (
 	tokenStore: GoogleDriveTokenStore,
 	cacheKey: string,
 	invalidAccessToken?: string,
+	mayWaitForPeer = true,
 ): Effect.Effect<GoogleDriveAccessTokenCache, Storage.StorageError> =>
 	Effect.gen(function* () {
 		const leaseId = randomUUID();
@@ -429,6 +430,13 @@ const refreshPersistedGoogleDriveAccessToken = (
 		);
 
 		if (!claimed) {
+			if (!mayWaitForPeer) {
+				return yield* readFreshPersistedGoogleDriveAccessToken(
+					tokenStore,
+					cacheKey,
+					invalidAccessToken,
+				);
+			}
 			return yield* readFreshPersistedGoogleDriveAccessToken(
 				tokenStore,
 				cacheKey,
@@ -444,6 +452,7 @@ const refreshPersistedGoogleDriveAccessToken = (
 						tokenStore,
 						cacheKey,
 						invalidAccessToken,
+						false,
 					),
 				),
 			);
