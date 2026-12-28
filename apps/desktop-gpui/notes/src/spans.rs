@@ -284,8 +284,23 @@ impl Block {
         set
     }
 
-    fn invalidate_speaker_join(&mut self, at: usize) {
+    pub(crate) fn invalidate_speaker_join(&mut self, at: usize) {
         if at == 0 || at == self.text.len() {
+            return;
+        }
+        let mut left = false;
+        let mut right = false;
+        for span in &self.spans {
+            if matches!(span.mark, Mark::Speaker { .. }) {
+                left |= span.range.end == at;
+                right |= span.range.start == at;
+            }
+        }
+        if !left && !right {
+            return;
+        }
+        let boundary = is_grapheme_boundary(&self.text, at);
+        if left && right && boundary {
             return;
         }
         let word = |c: char| c.is_alphanumeric() || c == '_';
@@ -294,12 +309,12 @@ impl Block {
                 return true;
             }
             if span.range.end == at {
-                is_grapheme_boundary(&self.text, at)
+                boundary
                     && !self.text[at..next_grapheme(&self.text, at)]
                         .chars()
                         .any(word)
             } else if span.range.start == at {
-                is_grapheme_boundary(&self.text, at)
+                boundary
                     && !self.text[prev_grapheme(&self.text, at)..at]
                         .chars()
                         .any(word)
@@ -338,9 +353,16 @@ impl Block {
             return;
         }
         let offset = floor_char(&self.text, offset);
-        self.replace_marked_text(offset..offset, text, marks);
-        self.invalidate_speaker_join(offset);
-        self.invalidate_speaker_join(offset + text.len());
+        self.replace_text(offset..offset, text, marks);
+    }
+
+    pub(crate) fn replace_text(&mut self, range: Range<usize>, text: &str, marks: &MarkSet) {
+        let start = range.start;
+        self.replace_marked_text(range, text, marks);
+        self.invalidate_speaker_join(start);
+        if !text.is_empty() {
+            self.invalidate_speaker_join(start + text.len());
+        }
     }
 
     pub(crate) fn delete_text(&mut self, range: Range<usize>) {
@@ -378,7 +400,6 @@ impl Block {
                 range: span.range.start + shift..span.range.end + shift,
                 mark: span.mark.clone(),
             }));
-            self.invalidate_speaker_join(shift);
             normalize_spans(&self.text, &mut self.spans);
         }
     }

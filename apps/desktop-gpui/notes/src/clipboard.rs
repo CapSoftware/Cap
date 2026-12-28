@@ -137,7 +137,7 @@ impl Editor {
         }
         self.pending = None;
         self.begin();
-        let at = self.delete_between(start, end);
+        let at = self.remove_for_insert(start, end);
         let caret = self.insert_fragment(at, blocks, true);
         self.selection = Selection::caret(caret);
         self.commit(false, false)
@@ -155,7 +155,7 @@ impl Editor {
         }
         let (start, end) = self.ordered();
         self.begin();
-        let at = self.delete_between(start, end);
+        let at = self.remove_for_insert(start, end);
         let pending = self.pending.take();
         let marks = pending.unwrap_or_else(|| self.block(at.block).insertion_marks(at.offset));
         let caret = self.insert_lines(at, &text, &marks);
@@ -225,9 +225,7 @@ impl Editor {
 
     fn replace_in_block(block: &mut Block, range: Range<usize>, replacement: &str) {
         let marks = block.marks_at(range.start);
-        let start = range.start;
-        block.delete_text(range);
-        block.insert_text_at(start, replacement, &marks);
+        block.replace_text(range, replacement, &marks);
         block.origin = Origin::Author;
     }
 
@@ -614,6 +612,42 @@ mod rename_tests {
         assert!(editor.rename_token("Person 2", "Pat").changed());
         assert!(editor.rename_token("Pat", "Bo").changed());
         assert_eq!(editor.document().blocks[0].text, "Person 1Bo attended.");
+    }
+
+    #[test]
+    fn replacing_a_separator_checks_the_final_speaker_boundary() {
+        for edit in 0..5 {
+            let mut editor =
+                crate::Editor::new(crate::Document::from_markdown("Lee (Ana)が話す。"));
+            assert!(editor.rename_token("(Ana)", "Jo").changed());
+            editor.set_selection(crate::Selection::new(
+                crate::Pos::new(0, 3),
+                crate::Pos::new(0, 4),
+            ));
+            let change = match edit {
+                0 => editor.replace_all(" ", true, ", "),
+                1 => editor.replace_match(&editor.find(" ", true)[0], ", "),
+                2 => editor.insert_text(", "),
+                3 => editor.paste_plain(", "),
+                _ => editor.paste_markdown("**x**,"),
+            };
+            assert!(change.changed());
+            assert!(editor.rename_token("Jo", "Pat").changed(), "edit {edit}");
+            assert!(editor.document().blocks[0].text.ends_with("Patが話す。"));
+        }
+    }
+
+    #[test]
+    fn deleting_a_separator_keeps_both_marked_speakers() {
+        let mut editor = crate::Editor::new(crate::Document::from_markdown("話者は(Ana) (Bo)です"));
+        assert!(editor.rename_token("(Ana)", "Jo").changed());
+        assert!(editor.rename_token("(Bo)", "Lee").changed());
+        let at = "話者はJo".len();
+        editor.delete_range(crate::Pos::new(0, at), crate::Pos::new(0, at + 1));
+        assert!(!editor.rename_token("JoLee", "Other").changed());
+        assert!(editor.rename_token("Jo", "Pat").changed());
+        assert!(editor.rename_token("Lee", "Sam").changed());
+        assert_eq!(editor.document().blocks[0].text, "話者はPatSamです");
     }
 
     #[test]
