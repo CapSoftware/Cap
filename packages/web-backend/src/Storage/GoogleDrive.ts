@@ -417,7 +417,7 @@ const refreshPersistedGoogleDriveAccessToken = (
 	tokenStore: GoogleDriveTokenStore,
 	cacheKey: string,
 	invalidAccessToken?: string,
-	mayWaitForPeer = true,
+	mayRetryClaim = true,
 ): Effect.Effect<GoogleDriveAccessTokenCache, Storage.StorageError> =>
 	Effect.gen(function* () {
 		const leaseId = randomUUID();
@@ -430,14 +430,7 @@ const refreshPersistedGoogleDriveAccessToken = (
 		);
 
 		if (!claimed) {
-			if (!mayWaitForPeer) {
-				return yield* readFreshPersistedGoogleDriveAccessToken(
-					tokenStore,
-					cacheKey,
-					invalidAccessToken,
-				);
-			}
-			return yield* readFreshPersistedGoogleDriveAccessToken(
+			const peerToken = readFreshPersistedGoogleDriveAccessToken(
 				tokenStore,
 				cacheKey,
 				invalidAccessToken,
@@ -446,6 +439,9 @@ const refreshPersistedGoogleDriveAccessToken = (
 					times: 8,
 					schedule: Schedule.exponential("100 millis"),
 				}),
+			);
+			if (!mayRetryClaim) return yield* peerToken;
+			return yield* peerToken.pipe(
 				Effect.catchAll(() =>
 					refreshPersistedGoogleDriveAccessToken(
 						config,
