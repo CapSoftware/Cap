@@ -96,9 +96,7 @@ const flush = () =>
 	});
 const editField = (name: string, value: string) =>
 	act(async () => {
-		const input = host.querySelector<HTMLInputElement>(
-			`input[name="${name}"]`,
-		);
+		const input = host.querySelector<HTMLInputElement>(`input[name="${name}"]`);
 		if (!input) throw new Error(`Expected ${name} input`);
 		Object.getOwnPropertyDescriptor(
 			HTMLInputElement.prototype,
