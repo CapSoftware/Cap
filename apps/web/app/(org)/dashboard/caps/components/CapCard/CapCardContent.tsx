@@ -72,7 +72,8 @@ export const CapCardContent: React.FC<CapContentProps> = ({
 
 	const handleTitleBlur = async () => {
 		const next = title.trim();
-		if (!next || next === savedTitle || next === editStartRef.current.trim()) {
+		const untouched = title === editStartRef.current && title !== savedTitle;
+		if (!next || next === savedTitle || untouched) {
 			setDraft(savedTitle);
 			setEditing(false);
 			return;

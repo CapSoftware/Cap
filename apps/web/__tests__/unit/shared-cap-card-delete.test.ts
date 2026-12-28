@@ -323,6 +323,14 @@ describe("CapCardContent title edit", () => {
 		]);
 	});
 
+	it("saves a padded title trimmed", async () => {
+		mount(" Demo ");
+		await editTo("Demo");
+
+		expect(mocks.editTitle).toHaveBeenCalledWith("video-1", "Demo");
+		expect(title()).toBe("Demo");
+	});
+
 	it("restores a title changed elsewhere when an edit is cleared", async () => {
 		mount();
 		await type("My draft");
