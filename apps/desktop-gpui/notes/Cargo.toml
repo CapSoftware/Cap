@@ -9,4 +9,5 @@ publish = false
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 unicode-properties = { version = "0.1", default-features = false, features = ["general-category"] }
+unicode-script = "0.5"
 unicode-segmentation = "1"

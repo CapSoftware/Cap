@@ -1,6 +1,7 @@
 use std::ops::Range;
 
 use unicode_properties::{GeneralCategory, UnicodeGeneralCategory};
+use unicode_script::{Script, UnicodeScript};
 
 use crate::edit::normalize_newlines;
 use crate::editor::{Change, Editor};
@@ -327,6 +328,34 @@ impl Editor {
     }
 }
 
+fn name_boundary(neighbor: &str, edge: &str) -> bool {
+    neighbor.chars().all(|c| {
+        if c == '_' || c.is_numeric() {
+            return false;
+        }
+        if !c.is_alphabetic() {
+            return true;
+        }
+        if !matches!(
+            c.script(),
+            Script::Hiragana | Script::Katakana | Script::Han
+        ) {
+            return false;
+        }
+        edge.chars().any(|ch| {
+            matches!(
+                ch.general_category(),
+                GeneralCategory::OpenPunctuation
+                    | GeneralCategory::ClosePunctuation
+                    | GeneralCategory::InitialPunctuation
+                    | GeneralCategory::FinalPunctuation
+            ) || (c.script() == Script::Hiragana
+                && ch.is_alphanumeric()
+                && ch.script() != Script::Hiragana)
+        })
+    })
+}
+
 /// Where `token` stands as a whole word in `text`: not inside a longer word
 /// or number on either side.
 pub fn token_ranges(text: &str, token: &str) -> Vec<Range<usize>> {
@@ -334,27 +363,16 @@ pub fn token_ranges(text: &str, token: &str) -> Vec<Range<usize>> {
     if token.is_empty() {
         return out;
     }
-    let word = |cluster: &str| cluster.chars().any(|c| c.is_alphanumeric() || c == '_');
-    let opens = token.starts_with(|c: char| {
-        matches!(
-            c.general_category(),
-            GeneralCategory::OpenPunctuation | GeneralCategory::InitialPunctuation
-        )
-    });
-    let closes = token.ends_with(|c: char| {
-        matches!(
-            c.general_category(),
-            GeneralCategory::ClosePunctuation | GeneralCategory::FinalPunctuation
-        )
-    });
+    let first = &token[..next_grapheme(token, 0)];
+    let last = &token[prev_grapheme(token, token.len())..];
     let mut from = 0;
     while let Some(found) = text[from..].find(token) {
         let start = from + found;
         let end = start + token.len();
         if is_grapheme_boundary(text, start)
             && is_grapheme_boundary(text, end)
-            && (opens || !word(&text[prev_grapheme(text, start)..start]))
-            && (closes || !word(&text[end..next_grapheme(text, end)]))
+            && name_boundary(&text[prev_grapheme(text, start)..start], first)
+            && name_boundary(&text[end..next_grapheme(text, end)], last)
         {
             out.push(start..end);
             from = end;
@@ -479,9 +497,35 @@ mod rename_tests {
                 editor.document().blocks[0].text,
                 "花子が担当します。担当は花子です。"
             );
+            assert!(editor.rename_token("花子", "Jo").changed());
+            assert_eq!(
+                editor.document().blocks[0].text,
+                "Joが担当します。担当はJoです。"
+            );
+            editor.undo();
+            assert_eq!(
+                editor.document().blocks[0].text,
+                "花子が担当します。担当は花子です。"
+            );
             editor.undo();
             assert_eq!(editor.document().blocks[0].text, summary);
         }
+    }
+
+    #[test]
+    fn bracketed_speakers_do_not_match_longer_labels() {
+        let summary = "(Ana)2 approved it, ３(Ana) and (Ana)_ agreed with (Ana).";
+        let mut editor = crate::Editor::new(crate::Document::from_markdown(summary));
+        assert!(editor.rename_token("(Ana)", "Jo").changed());
+        assert_eq!(
+            editor.document().blocks[0].text,
+            "(Ana)2 approved it, ３(Ana) and (Ana)_ agreed with Jo."
+        );
+        assert!(crate::token_ranges("花子郎", "花子").is_empty());
+        assert!(crate::token_ranges("はなこ", "はな").is_empty());
+        assert!(crate::token_ranges("花子タロウ", "花子").is_empty());
+        assert!(crate::token_ranges("チーム@Ana.com", "@Ana").is_empty());
+        assert!(crate::token_ranges("あい@Ana.com", "@Ana").is_empty());
     }
 
     #[test]

@@ -1987,6 +1987,7 @@ dependencies = [
  "serde",
  "serde_json",
  "unicode-properties",
+ "unicode-script",
  "unicode-segmentation",
 ]
 
