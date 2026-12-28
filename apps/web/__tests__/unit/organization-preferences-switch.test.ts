@@ -199,4 +199,28 @@ describe("organization preferences while a save is in flight", () => {
 			"org-a",
 		);
 	});
+
+	it("keeps the speed being saved when a refresh still shows the old one", async () => {
+		let finish = (_value: { success: boolean }) => {};
+		mocks.updateSettings.mockReturnValueOnce(
+			new Promise((resolve) => {
+				finish = resolve;
+			}),
+		);
+		await render();
+		await pickSpeed("2×");
+		await waitForDebounce();
+
+		mocks.organizationSettings = {};
+		await render();
+		expect(speedPressed("2×")).toBe("true");
+
+		await act(async () => finish({ success: true }));
+		mocks.organizationSettings = { defaultPlaybackSpeed: 2 };
+		await render();
+		await waitForDebounce();
+
+		expect(speedPressed("2×")).toBe("true");
+		expect(mocks.updateSettings).toHaveBeenCalledTimes(1);
+	});
 });
