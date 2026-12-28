@@ -135,6 +135,7 @@ const OrganizationCapSettings = ({
 	const [showLanguageMenu, setShowLanguageMenu] = useState(false);
 
 	const lastSavedSettings = useRef<OrganizationSettings>(initialSettings);
+	const sentSettings = useRef<OrganizationSettings | null>(null);
 	const languageMenuRef = useRef<HTMLDivElement>(null);
 
 	const debouncedUpdateSettings = useDebounce(settings, 1000);
@@ -143,7 +144,7 @@ const OrganizationCapSettings = ({
 
 	useEffect(() => {
 		const next = mergeSettings(organizationSettings);
-		const saved = lastSavedSettings.current;
+		const saved = sentSettings.current ?? lastSavedSettings.current;
 		lastSavedSettings.current = next;
 		setSettings((current) => {
 			const merged = { ...next };
@@ -193,6 +194,7 @@ const OrganizationCapSettings = ({
 					return;
 				}
 
+				sentSettings.current = debouncedUpdateSettings;
 				try {
 					await updateOrganizationSettings(
 						debouncedUpdateSettings,
@@ -241,7 +243,20 @@ const OrganizationCapSettings = ({
 				} catch (error) {
 					console.error("Error updating organization settings:", error);
 					toast.error("Failed to update settings");
-					setSettings(mergeSettings(organizationSettings));
+					const server = mergeSettings(organizationSettings);
+					setSettings((current) => {
+						const reverted = { ...current };
+						for (const key of changedKeys) {
+							if (current[key] === debouncedUpdateSettings[key]) {
+								Object.assign(reverted, { [key]: server[key] });
+							}
+						}
+						return reverted;
+					});
+				} finally {
+					if (sentSettings.current === debouncedUpdateSettings) {
+						sentSettings.current = null;
+					}
 				}
 			};
 

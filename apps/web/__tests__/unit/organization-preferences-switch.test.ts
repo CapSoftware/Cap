@@ -118,6 +118,11 @@ describe("organization preferences after switching organizations", () => {
 	});
 });
 
+const speedPressed = (label: string) =>
+	Array.from(host.querySelectorAll("button"))
+		.find((element) => element.textContent === label)
+		?.getAttribute("aria-pressed");
+
 describe("organization preferences while a save is in flight", () => {
 	it("keeps and saves an edit made before the page refreshes", async () => {
 		let finish = (_value: { success: boolean }) => {};
@@ -143,6 +148,52 @@ describe("organization preferences while a save is in flight", () => {
 				?.getAttribute("aria-pressed"),
 		).toBe("true");
 		expect(mocks.updateSettings).toHaveBeenCalledTimes(2);
+		expect(mocks.updateSettings).toHaveBeenLastCalledWith(
+			expect.objectContaining({ defaultPlaybackSpeed: 1.5 }),
+			"org-a",
+		);
+	});
+
+	it("keeps a return to the saved speed when the refresh shows the pending one", async () => {
+		let finish = (_value: { success: boolean }) => {};
+		mocks.updateSettings.mockReturnValueOnce(
+			new Promise((resolve) => {
+				finish = resolve;
+			}),
+		);
+		await render();
+		await pickSpeed("2×");
+		await waitForDebounce();
+
+		await pickSpeed("1.2×");
+		mocks.organizationSettings = { defaultPlaybackSpeed: 2 };
+		await render();
+		await act(async () => finish({ success: true }));
+		await waitForDebounce();
+
+		expect(speedPressed("1.2×")).toBe("true");
+		expect(mocks.updateSettings).toHaveBeenLastCalledWith(
+			expect.objectContaining({ defaultPlaybackSpeed: 1.2 }),
+			"org-a",
+		);
+	});
+
+	it("keeps a newer choice when an older save fails", async () => {
+		let fail = (_error: Error) => {};
+		mocks.updateSettings.mockReturnValueOnce(
+			new Promise((_resolve, reject) => {
+				fail = reject;
+			}),
+		);
+		await render();
+		await pickSpeed("2×");
+		await waitForDebounce();
+
+		await pickSpeed("1.5×");
+		await act(async () => fail(new Error("Network down")));
+		expect(speedPressed("1.5×")).toBe("true");
+
+		await waitForDebounce();
 		expect(mocks.updateSettings).toHaveBeenLastCalledWith(
 			expect.objectContaining({ defaultPlaybackSpeed: 1.5 }),
 			"org-a",
