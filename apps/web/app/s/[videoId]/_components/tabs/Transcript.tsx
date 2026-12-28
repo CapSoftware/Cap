@@ -45,10 +45,11 @@ const lastLiveTranscript = new Map<
 export const Transcript: React.FC<TranscriptProps> = ({ data, onSeek }) => {
 	const user = useCurrentUser();
 	const captionContext = useCaptionContext();
-	const [transcriptData, setTranscriptData] = useState<TranscriptEntry[]>([]);
+	const [originalEntries, setOriginalEntries] = useState<TranscriptEntry[]>([]);
 	const [selectedEntry, setSelectedEntry] = useState<number | null>(null);
 	const [retryTriggered, setRetryTriggered] = useState(false);
 	const [editingEntry, setEditingEntry] = useState<number | null>(null);
+	const editDraft = useRef("");
 	const [isSaving, setIsSaving] = useState(false);
 	const [isCopying, setIsCopying] = useState(false);
 	const [copyPressed, setCopyPressed] = useState(false);
@@ -75,9 +76,16 @@ export const Transcript: React.FC<TranscriptProps> = ({ data, onSeek }) => {
 			? "original"
 			: captionContext.selectedLanguage;
 	const isTranslating = captionContext.isTranslating;
-	const canExport =
-		transcriptData.length > 0 &&
-		(selectedLanguage === "original" || !!captionContext.currentVttContent);
+	const canEdit = user?.id === data.owner.id && selectedLanguage === "original";
+	const translatedVtt =
+		selectedLanguage === "original" ? null : captionContext.currentVttContent;
+	const translatedEntries = useMemo(
+		() => (translatedVtt ? parseTranscriptVTT(translatedVtt) : []),
+		[translatedVtt],
+	);
+	const transcriptData =
+		selectedLanguage === "original" ? originalEntries : translatedEntries;
+	const canExport = transcriptData.length > 0;
 
 	useEffect(() => {
 		const handleClickOutside = (event: MouseEvent) => {
@@ -205,15 +213,10 @@ export const Transcript: React.FC<TranscriptProps> = ({ data, onSeek }) => {
 	}, [menuScope, canExport]);
 
 	useEffect(() => {
-		const vttContent = captionContext.currentVttContent;
-		if (vttContent) {
-			setTranscriptData(parseTranscriptVTT(vttContent));
-		} else if (selectedLanguage === "original") {
-			setTranscriptData(
-				transcriptContent ? parseTranscriptVTT(transcriptContent) : [],
-			);
-		}
-	}, [captionContext.currentVttContent, transcriptContent, selectedLanguage]);
+		setOriginalEntries(
+			transcriptContent ? parseTranscriptVTT(transcriptContent) : [],
+		);
+	}, [transcriptContent]);
 
 	const handleLanguageChange = async (language: CaptionLanguage) => {
 		setShowLanguageMenu(false);
@@ -252,17 +255,18 @@ export const Transcript: React.FC<TranscriptProps> = ({ data, onSeek }) => {
 
 	const handleTranscriptClick = useCallback(
 		(entry: TranscriptEntry) => {
-			if (editingEntry === entry.id) {
+			if (canEdit && editingEntry === entry.id) {
 				return;
 			}
 
 			setSelectedEntry(entry.id);
 			onSeek?.(entry.startTime);
 		},
-		[editingEntry, onSeek],
+		[canEdit, editingEntry, onSeek],
 	);
 
 	const startEditing = useCallback((entry: TranscriptEntry) => {
+		editDraft.current = entry.text;
 		setEditingEntry(entry.id);
 	}, []);
 
@@ -286,7 +290,7 @@ export const Transcript: React.FC<TranscriptProps> = ({ data, onSeek }) => {
 			);
 
 			if (result.success) {
-				setTranscriptData((prev) =>
+				setOriginalEntries((prev) =>
 					prev.map((entry) =>
 						entry.id === editingEntry
 							? { ...entry, text: normalizedEditText }
@@ -403,8 +407,6 @@ export const Transcript: React.FC<TranscriptProps> = ({ data, onSeek }) => {
 		if (!content) return;
 		triggerTranscriptDownload("txt", `${content}\n`, "text/plain");
 	};
-
-	const canEdit = user?.id === data.owner.id && selectedLanguage === "original";
 
 	const liveTranscriptView = showLiveTranscript ? (
 		<div className="flex flex-col h-full">
@@ -799,13 +801,13 @@ export const Transcript: React.FC<TranscriptProps> = ({ data, onSeek }) => {
 				)}
 				<div className="px-3 py-3">
 					{transcriptData.map((entry) =>
-						editingEntry === entry.id ? (
+						canEdit && editingEntry === entry.id ? (
 							<div
 								key={entry.id}
 								className="group flex items-start gap-1 rounded-lg bg-gray-2 px-2 transition-colors"
 							>
 								<TranscriptEditor
-									entry={entry}
+									draft={editDraft}
 									isSaving={isSaving}
 									onSave={saveEdit}
 									onCancel={cancelEditing}

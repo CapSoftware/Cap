@@ -15,6 +15,7 @@ import type { VideoData } from "@/app/s/[videoId]/types";
 
 const mocks = vi.hoisted(() => ({
 	content: "",
+	original: undefined as string | undefined,
 	rowRenders: 0,
 	userId: "owner",
 	language: "original",
@@ -32,7 +33,7 @@ vi.mock("hooks/use-retry-transcription", () => ({
 }));
 vi.mock("hooks/use-transcript", () => ({
 	useTranscript: () => ({
-		data: mocks.content,
+		data: mocks.original ?? mocks.content,
 		isLoading: false,
 		error: mocks.transcriptError,
 	}),
@@ -122,6 +123,7 @@ const onRender: ProfilerOnRenderCallback = (_id, phase, actualDuration) => {
 beforeEach(() => {
 	vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
 	mocks.content = transcript(1200);
+	mocks.original = undefined;
 	mocks.userId = "owner";
 	mocks.language = "original";
 	mocks.translating = false;
@@ -411,6 +413,43 @@ describe("share transcript rendering", () => {
 		expect(cue(3).textContent).toContain("We reviewed the recording");
 		expect(mocks.invalidate).not.toHaveBeenCalled();
 	});
+
+	it.each([true, false])(
+		"keeps a pending original edit out of a selected translation, success: %s",
+		async (success) => {
+			const save = Promise.withResolvers<{ success: boolean }>();
+			mocks.edit.mockReturnValueOnce(save.promise);
+			vi.spyOn(console, "error").mockImplementation(() => {});
+			mocks.content = transcript(1);
+			mocks.original = mocks.content;
+			await render();
+			await editCue(1);
+			await type("Revised morning.");
+			await click(button("Save"));
+
+			mocks.language = "es";
+			mocks.content =
+				"WEBVTT\n\n1\n00:00:00.000 --> 00:00:03.000\nBuenos días.\n";
+			await render();
+			expect(container.querySelector("textarea")).toBeNull();
+			expect(container.textContent).toContain("Buenos días.");
+
+			await act(async () => save.resolve({ success }));
+			expect(container.textContent).toContain("Buenos días.");
+			expect(container.textContent).not.toContain("Revised morning.");
+
+			mocks.language = "original";
+			mocks.content = transcript(1);
+			await render();
+			if (success) {
+				expect(container.textContent).toContain("Revised morning.");
+			} else {
+				expect(container.querySelector("textarea")?.value).toBe(
+					"Revised morning.",
+				);
+			}
+		},
+	);
 
 	it("refreshes cue content, language, permissions and seek callbacks", async () => {
 		mocks.content = transcript(3);
