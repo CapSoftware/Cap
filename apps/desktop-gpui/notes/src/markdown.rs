@@ -435,7 +435,7 @@ impl Document {
                             escape_html(language)
                         ));
                     }
-                    out.push_str(&escape_html(&block.text));
+                    push_escaped_html(&mut out, &block.text);
                     out.push_str("</code></pre>");
                 }
                 BlockKind::Rule => out.push_str("<hr>"),
@@ -568,19 +568,32 @@ fn write_block(out: &mut String, block: &Block, ordinal: Option<u32>) {
 
 pub(crate) fn escape_html(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
-    for c in text.chars() {
-        match c {
-            '&' => out.push_str("&amp;"),
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            '"' => out.push_str("&quot;"),
-            _ => out.push(c),
-        }
-    }
+    push_escaped_html(&mut out, text);
     out
 }
 
+fn push_escaped_html(out: &mut String, text: &str) {
+    let mut from = 0;
+    for (i, c) in text.char_indices() {
+        let escaped = match c {
+            '&' => "&amp;",
+            '<' => "&lt;",
+            '>' => "&gt;",
+            '"' => "&quot;",
+            _ => continue,
+        };
+        out.push_str(&text[from..i]);
+        out.push_str(escaped);
+        from = i + 1;
+    }
+    out.push_str(&text[from..]);
+}
+
 fn inline_html(out: &mut String, block: &Block) {
+    if block.spans.is_empty() {
+        push_escaped_html(out, &block.text);
+        return;
+    }
     let spans: Vec<Span> = exportable_spans(&block.text, &block.spans);
     let tidy = Block {
         text: block.text.clone(),
@@ -608,7 +621,7 @@ fn inline_html(out: &mut String, block: &Block) {
             out.push_str(&open);
             close.push(end);
         }
-        out.push_str(&escape_html(piece));
+        push_escaped_html(out, piece);
         for end in close.iter().rev() {
             out.push_str(end);
         }

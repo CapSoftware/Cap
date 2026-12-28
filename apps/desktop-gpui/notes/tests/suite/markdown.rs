@@ -356,3 +356,12 @@ fn entities_decode() {
     let doc = Document::from_markdown("&#x1F600; &#65; &lt;b&gt; &bogus;");
     assert_eq!(doc.blocks[0].text, "\u{1F600} A <b> &bogus;");
 }
+
+#[test]
+fn html_copy_escapes_plain_and_marked_runs_in_the_same_document() {
+    let doc = Document::from_markdown("café &amp; &lt;x&gt; \"β\"\n\n**tea &amp; cake**");
+    assert_eq!(
+        doc.to_html(),
+        "<p>café &amp; &lt;x&gt; &quot;β&quot;</p><p><strong>tea &amp; cake</strong></p>"
+    );
+}
