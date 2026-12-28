@@ -185,7 +185,7 @@ describe("share transcript rendering", () => {
 		async (language) => {
 			mocks.language = language;
 			mocks.content =
-				"WEBVTT\n\n1\n00:00:01.001 --> 00:00:02.125\n日本語 café مرحبا\n\n2\n01:00:05.009 --> 01:00:10.250\nSecond cue\n\n3\n01:00:06.500 --> 01:00:07.750\nOverlapping final cue\n";
+				"WEBVTT\n\n1\n00:00:01.001 --> 00:00:02.125\n日本語 café مرحبا\n\n2\n01:00:05.009 --> 01:00:10.250\n00:03.000 --&gt; 00:04.000\n\n3\n01:00:06.500 --> 01:00:07.750\nOverlapping final cue\n";
 			const createObjectURL = vi
 				.fn<(blob: Blob) => string>()
 				.mockReturnValue("blob:transcript");

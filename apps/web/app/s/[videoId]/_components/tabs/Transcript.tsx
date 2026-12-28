@@ -20,6 +20,7 @@ import {
 	SUPPORTED_LANGUAGES,
 } from "@/actions/videos/translation-languages";
 import { useCurrentUser } from "@/app/Layout/AuthContext";
+import { escapeVttText } from "@/lib/developer-transcript-vtt";
 import { formatTranscriptAsParagraphs } from "@/lib/transcript-text";
 import { normalizeTranscriptCueText } from "@/lib/transcript-vtt";
 import type { VideoData } from "../../types";
@@ -261,7 +262,7 @@ export const Transcript: React.FC<TranscriptProps> = ({ data, onSeek }) => {
 	const saveEdit = async (editText: string) => {
 		const normalizedEditText = normalizeTranscriptCueText(editText);
 
-		if (!editingEntry || !normalizedEditText) {
+		if (editingEntry === null || !normalizedEditText) {
 			return;
 		}
 
@@ -315,7 +316,7 @@ export const Transcript: React.FC<TranscriptProps> = ({ data, onSeek }) => {
 		const vttEntries = entries.map((entry) => {
 			return `${entry.id}\n${formatTime(entry.startTime)} --> ${formatTime(
 				entry.endTime,
-			)}\n${entry.text}\n`;
+			)}\n${escapeVttText(entry.text)}\n`;
 		});
 
 		return vttHeader + vttEntries.join("\n");
