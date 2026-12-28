@@ -225,4 +225,33 @@ describe("organization preferences while a save is in flight", () => {
 		expect(speedPressed("2×")).toBe("true");
 		expect(mocks.updateSettings).toHaveBeenCalledTimes(1);
 	});
+
+	it("keeps a pending speed when a refresh shows one older than the last save", async () => {
+		await render();
+		await pickSpeed("1.5×");
+		await waitForDebounce();
+		mocks.organizationSettings = { defaultPlaybackSpeed: 1.5 };
+		await render();
+
+		let finish = (_value: { success: boolean }) => {};
+		mocks.updateSettings.mockReturnValueOnce(
+			new Promise((resolve) => {
+				finish = resolve;
+			}),
+		);
+		await pickSpeed("2×");
+		await waitForDebounce();
+		mocks.organizationSettings = { defaultPlaybackSpeed: 1.2 };
+		await render();
+		await waitForDebounce();
+		await act(async () => finish({ success: true }));
+		await waitForDebounce();
+
+		expect(speedPressed("2×")).toBe("true");
+		expect(
+			mocks.updateSettings.mock.calls.map(
+				([settings]) => settings.defaultPlaybackSpeed,
+			),
+		).toEqual([1.5, 2]);
+	});
 });
