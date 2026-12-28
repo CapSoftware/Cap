@@ -1,3 +1,6 @@
+export const cueTiming =
+	/^(\d+:\d+:\d+(?:[.,]\d+)?|\d{2}:\d{2}[.,]\d{3})\s*-->\s*(\d+:\d+:\d+(?:[.,]\d+)?|\d{2}:\d{2}[.,]\d{3})(?:\s+.*)?$/;
+
 export function normalizeTranscriptCueText(text: string): string {
 	return text.replace(/\s+/g, " ").trim();
 }
@@ -9,61 +12,28 @@ export function updateVttEntryText(
 ): { content: string; updated: boolean } {
 	const normalizedText = normalizeTranscriptCueText(newText);
 	const lines = vttContent.split(/\r?\n/);
-	const updatedLines: string[] = [];
-	let index = 0;
-	let updated = false;
-
-	while (index < lines.length) {
-		const line = lines[index] ?? "";
-		const trimmedLine = line.trim();
-
-		if (!/^\d+$/.test(trimmedLine)) {
-			updatedLines.push(line);
-			index++;
+	for (let index = 0; index < lines.length - 1; index++) {
+		const id = lines[index]?.trim() ?? "";
+		if (
+			!/^\d+$/.test(id) ||
+			Number(id) !== entryId ||
+			!cueTiming.test(lines[index + 1]?.trim() ?? "")
+		)
 			continue;
+		const start = index + 2;
+		let end = start;
+		while (end < lines.length) {
+			const line = lines[end]?.trim();
+			if (
+				!line ||
+				cueTiming.test(line) ||
+				(/^\d+$/.test(line) && cueTiming.test(lines[end + 1]?.trim() ?? ""))
+			)
+				break;
+			end++;
 		}
-
-		const cueId = parseInt(trimmedLine, 10);
-		const cueStart = index;
-		let cueEnd = cueStart + 1;
-
-		while (cueEnd < lines.length && (lines[cueEnd] ?? "").trim() !== "") {
-			cueEnd++;
-		}
-
-		if (cueId !== entryId) {
-			updatedLines.push(...lines.slice(cueStart, cueEnd));
-			if (cueEnd < lines.length) {
-				updatedLines.push(lines[cueEnd] ?? "");
-			}
-			index = cueEnd + 1;
-			continue;
-		}
-
-		const cueLines = lines.slice(cueStart, cueEnd);
-		const timingIndex = cueLines.findIndex((cueLine) =>
-			cueLine.includes("-->"),
-		);
-
-		if (timingIndex === -1) {
-			updatedLines.push(...cueLines);
-			if (cueEnd < lines.length) {
-				updatedLines.push(lines[cueEnd] ?? "");
-			}
-			index = cueEnd + 1;
-			continue;
-		}
-
-		updatedLines.push(...cueLines.slice(0, timingIndex + 1), normalizedText);
-		if (cueEnd < lines.length) {
-			updatedLines.push(lines[cueEnd] ?? "");
-		}
-		updated = true;
-		index = cueEnd + 1;
+		lines.splice(start, end - start, normalizedText);
+		return { content: lines.join("\n"), updated: true };
 	}
-
-	return {
-		content: updatedLines.join("\n"),
-		updated,
-	};
+	return { content: vttContent, updated: false };
 }
