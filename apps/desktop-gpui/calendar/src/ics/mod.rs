@@ -387,12 +387,19 @@ fn mailbox(value: &str) -> Option<&str> {
 }
 
 fn same_calendar_address(left: &str, right: &str) -> bool {
-    match (left.split_once(':'), right.split_once(':')) {
-        (Some((scheme, rest)), Some((other_scheme, other_rest))) => {
-            scheme.eq_ignore_ascii_case(other_scheme) && rest == other_rest
-        }
-        _ => left == right,
+    if left == right {
+        return true;
     }
+    let (Some((scheme, rest)), Some((other_scheme, other_rest))) =
+        (left.split_once(':'), right.split_once(':'))
+    else {
+        return false;
+    };
+    let mut bytes = scheme.bytes();
+    bytes.next().is_some_and(|b| b.is_ascii_alphabetic())
+        && bytes.all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.'))
+        && scheme.eq_ignore_ascii_case(other_scheme)
+        && rest == other_rest
 }
 
 fn parse_person(prop: &Property) -> RawPerson {

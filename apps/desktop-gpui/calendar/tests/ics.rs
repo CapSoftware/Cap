@@ -1089,6 +1089,8 @@ fn duplicate_attendees_ignore_calendar_address_scheme_case() {
     for (first, second) in [
         ("mailto:alias@example.com", "MAILTO:alias@example.com"),
         ("URN:uuid:one", "urn:uuid:one"),
+        ("X-Cal+1.0:Pat", "x-cal+1.0:Pat"),
+        ("/principals/Pat:calendar", "/principals/Pat:calendar"),
     ] {
         let entry = team_invite(&format!(
             "ATTENDEE;EMAIL=team@example.com:{first}\r\n\
@@ -1103,13 +1105,20 @@ fn duplicate_attendees_ignore_calendar_address_scheme_case() {
 
 #[test]
 fn calendar_address_paths_remain_case_sensitive() {
-    let entry = team_invite(
-        "ATTENDEE;EMAIL=team@example.com:https://example.com/Pat\r\n\
-         ATTENDEE;EMAIL=team@example.com;CN=Other;PARTSTAT=DECLINED:HTTPS://example.com/pat\r\n",
-    );
-    assert_eq!(entry.self_response, Response::Unknown);
-    assert_eq!(entry.attendees[0].name, None);
-    assert!(Filter::default().allows(&entry));
+    for (first, second) in [
+        ("https://example.com/Pat", "HTTPS://example.com/pat"),
+        ("/principals/Pat:calendar", "/principals/pat:calendar"),
+        ("principals/Pat:calendar", "principals/pat:calendar"),
+        ("1Pat:calendar", "1pat:calendar"),
+    ] {
+        let entry = team_invite(&format!(
+            "ATTENDEE;EMAIL=team@example.com:{first}\r\n\
+             ATTENDEE;EMAIL=team@example.com;CN=Other;PARTSTAT=DECLINED:{second}\r\n"
+        ));
+        assert_eq!(entry.self_response, Response::Unknown, "{first}");
+        assert_eq!(entry.attendees[0].name, None);
+        assert!(Filter::default().allows(&entry));
+    }
 }
 
 #[test]
