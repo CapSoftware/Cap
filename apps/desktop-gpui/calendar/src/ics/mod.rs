@@ -352,9 +352,10 @@ fn first_time(prop: &Property) -> Option<IcsTime> {
     parse_property(prop).into_iter().next()
 }
 
-fn decode_common_name(value: &str) -> Cow<'_, str> {
+fn person_parameter<'a>(prop: &'a Property, key: &str) -> Option<Cow<'a, str>> {
+    let value = prop.param(key)?;
     if !value.contains('^') {
-        return Cow::Borrowed(value);
+        return Some(Cow::Borrowed(value));
     }
     let mut output = String::with_capacity(value.len());
     let mut chars = value.chars();
@@ -364,7 +365,7 @@ fn decode_common_name(value: &str) -> Cow<'_, str> {
             continue;
         }
         match chars.next() {
-            Some('n') => output.push('\n'),
+            Some('n') if key == "CN" => output.push('\n'),
             Some('^') => output.push('^'),
             Some('\'') => output.push('"'),
             Some(other) => {
@@ -374,14 +375,13 @@ fn decode_common_name(value: &str) -> Cow<'_, str> {
             None => output.push('^'),
         }
     }
-    Cow::Owned(output)
+    Some(Cow::Owned(output))
 }
 
 fn parse_person(prop: &Property) -> RawPerson {
     let value = prop.value.trim();
-    let email = prop
-        .param("EMAIL")
-        .map(str::to_string)
+    let email = person_parameter(prop, "EMAIL")
+        .map(Cow::into_owned)
         .or_else(|| {
             let lower = value.to_ascii_lowercase();
             lower
@@ -394,7 +394,7 @@ fn parse_person(prop: &Property) -> RawPerson {
         .map(|e| e.trim().to_string())
         .filter(|e| e.contains('@'));
     RawPerson {
-        name: non_empty(prop.param("CN").map(decode_common_name).as_deref()),
+        name: non_empty(person_parameter(prop, "CN").as_deref()),
         email,
         response: prop
             .param("PARTSTAT")

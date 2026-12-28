@@ -1031,3 +1031,41 @@ fn literal_carets_in_attendee_email_preserve_rsvp_and_deduplication() {
     assert_eq!(attendee.email.as_deref(), Some("pat^ng@example.com"));
     assert_eq!(attendee.name.as_deref(), Some("Pat^Lee"));
 }
+
+#[test]
+fn escaped_carets_in_person_emails_match_literal_calendar_addresses() {
+    let src = event(
+        "UID:escapes\r\n\
+         SUMMARY:Planning\r\n\
+         DTSTART:20260302T090000Z\r\n\
+         ORGANIZER;EMAIL=host^^team@example.com:urn:uuid:host\r\n\
+         ATTENDEE;EMAIL=\"pat^^ng@example.com\";PARTSTAT=ACCEPTED:mailto:pat^ng@example.com\r\n\
+         ATTENDEE:mailto:pat^ng@example.com\r\n\
+         ATTENDEE;EMAIL=lee^^^^kim@example.com:mailto:opaque@example.com\r\n",
+    );
+    let (_, events) = run(
+        &src,
+        Tz::UTC,
+        window("2026-03-02T00:00:00Z", "2026-03-03T00:00:00Z"),
+        "pat^ng@example.com",
+    );
+    let entry = one(&events, "Planning");
+    assert_eq!(entry.self_response, Response::Accepted);
+    assert_eq!(entry.attendees.len(), 2);
+    assert!(
+        entry
+            .attendees
+            .iter()
+            .any(|a| a.is_self && a.email.as_deref() == Some("pat^ng@example.com"))
+    );
+    assert!(
+        entry
+            .attendees
+            .iter()
+            .any(|a| a.email.as_deref() == Some("lee^^kim@example.com"))
+    );
+    assert_eq!(
+        entry.organizer.as_ref().unwrap().email.as_deref(),
+        Some("host^team@example.com")
+    );
+}
