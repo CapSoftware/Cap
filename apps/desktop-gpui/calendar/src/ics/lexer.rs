@@ -67,6 +67,31 @@ pub(crate) fn unfold(text: &str) -> Vec<String> {
     lines
 }
 
+fn decode_parameter(value: &str) -> String {
+    if !value.contains('^') {
+        return value.to_owned();
+    }
+    let mut output = String::with_capacity(value.len());
+    let mut chars = value.chars();
+    while let Some(c) = chars.next() {
+        if c != '^' {
+            output.push(c);
+            continue;
+        }
+        match chars.next() {
+            Some('n') => output.push('\n'),
+            Some('^') => output.push('^'),
+            Some('\'') => output.push('"'),
+            Some(other) => {
+                output.push('^');
+                output.push(other);
+            }
+            None => output.push('^'),
+        }
+    }
+    output
+}
+
 pub(crate) fn parse_content_line(line: &str) -> Option<Property> {
     let mut name_end = None;
     for (i, c) in line.char_indices() {
@@ -94,11 +119,11 @@ pub(crate) fn parse_content_line(line: &str) -> Option<Property> {
         loop {
             if let Some(quoted) = cursor.strip_prefix('"') {
                 let close = quoted.find('"').unwrap_or(quoted.len());
-                values.push(quoted[..close].to_string());
+                values.push(decode_parameter(&quoted[..close]));
                 cursor = quoted.get(close + 1..).unwrap_or("");
             } else {
                 let end = cursor.find([',', ';', ':']).unwrap_or(cursor.len());
-                values.push(cursor[..end].to_string());
+                values.push(decode_parameter(&cursor[..end]));
                 cursor = &cursor[end..];
             }
             match cursor.strip_prefix(',') {

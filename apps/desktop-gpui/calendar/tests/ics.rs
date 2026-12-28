@@ -959,3 +959,22 @@ fn durations_follow_rfc_5545_across_dst() {
         assert_eq!(e.end - e.start, Duration::days(2), "{}", e.id);
     }
 }
+
+#[test]
+fn attendee_and_organizer_names_decode_calendar_parameter_escapes() {
+    let src = event(
+        "UID:caret\r\nDTSTART:20260302T090000Z\r\nSUMMARY:Plan ^^n\r\nORGANIZER;CN=\"Ana ^'AJ^' Doe, R^^D\":mailto:ana@example.com\r\nATTENDEE;CN=Lee^nKim^^n^x^:mailto:lee@example.com\r\n",
+    );
+    let (_, events) = run(
+        &src,
+        Tz::UTC,
+        window("2026-03-01T00:00:00Z", "2026-03-03T00:00:00Z"),
+        "me@example.com",
+    );
+    let entry = one(&events, "Plan ^^n");
+    assert_eq!(
+        entry.organizer.as_ref().unwrap().name.as_deref(),
+        Some("Ana \"AJ\" Doe, R^D")
+    );
+    assert_eq!(entry.attendees[0].name.as_deref(), Some("Lee Kim^n^x^"));
+}
