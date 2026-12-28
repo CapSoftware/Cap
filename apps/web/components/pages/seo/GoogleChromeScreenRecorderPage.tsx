@@ -22,7 +22,7 @@ export const googleChromeScreenRecorderContent: SeoPageContent = {
 		{
 			title: "Instant share links",
 			description:
-				"Share your recording with a link. Viewers can leave timestamped comments, replies and emoji reactions on it.",
+				"Share your recording with a link, or invite specific viewers by email without adding them to your organization.",
 		},
 		{
 			title: "Record a tab, a window or the full screen",
@@ -57,7 +57,7 @@ export const googleChromeScreenRecorderContent: SeoPageContent = {
 		{
 			title: "Own your recordings",
 			description:
-				"Recordings can live in Cap Cloud, your own S3-compatible bucket, your Google Drive, or stay on your computer.",
+				"Recordings can live in Cap Cloud, or with Cap Pro, in your own S3-compatible bucket or Google Drive. Studio Mode in Cap Desktop records to your computer.",
 		},
 	],
 
@@ -69,17 +69,17 @@ export const googleChromeScreenRecorderContent: SeoPageContent = {
 		{
 			title: "Bug reports and QA",
 			description:
-				"Reproduce a bug on screen and share the link instead of writing paragraphs. Engineers see exactly what happened.",
+				"Record the bug in a Chrome tab, a window or the full screen, and share the recording with a link.",
 		},
 		{
 			title: "Async standups and updates",
 			description:
-				"Skip the meeting. Record a two-minute update of your screen and drop the link in your team channel. With the Cap Slack app, Cap links open as inline players in Slack.",
+				"Record an update of your screen in Chrome and share it with your team as a link.",
 		},
 		{
 			title: "Customer support and onboarding",
 			description:
-				"Walk a customer through a workflow with a short recording they can rewatch anytime, instead of a wall of text.",
+				"Walk a customer through a workflow in a recording and send them the link.",
 		},
 		{
 			title: "Tutorials and demos",
@@ -113,7 +113,7 @@ export const googleChromeScreenRecorderContent: SeoPageContent = {
 		{
 			question: "Who can watch my recording?",
 			answer:
-				"You decide. Each shared recording can be public, private to signed-in viewers with access, or password protected. You can also invite specific viewers by email without adding them to your organization.",
+				"Share the link with the people you want to watch it, or invite specific viewers by email without adding them to your organization. Cap Pro adds password protected shares.",
 		},
 		{
 			question: "Can I record my webcam and screen at the same time?",
