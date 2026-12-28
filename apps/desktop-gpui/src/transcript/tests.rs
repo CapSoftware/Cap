@@ -522,7 +522,7 @@ async fn transcript_energy_keeps_no_pcm_after_a_playback_trim() {
     drop(playback);
     let missing = ProgressiveAudio::deferred(dir.path().join("missing.wav"), "system".into());
     let energy = super::energy::stream_clip_envelope(
-        [(&loader, 0.25), (&missing, 0.0)],
+        [(loader.source_path(), 0.25), (missing.source_path(), 0.0)],
         2.0,
         &Arc::new(AtomicBool::new(false)),
     )
@@ -544,7 +544,7 @@ async fn transcript_energy_keeps_no_pcm_after_a_playback_trim() {
     )
     .unwrap();
     let recovered = super::energy::stream_clip_envelope(
-        [(&loader, 0.25), (&missing, 0.25)],
+        [(loader.source_path(), 0.25), (missing.source_path(), 0.25)],
         2.0,
         &Arc::new(AtomicBool::new(false)),
     )
@@ -555,19 +555,61 @@ async fn transcript_energy_keeps_no_pcm_after_a_playback_trim() {
 }
 
 #[test]
-fn a_trackless_clip_is_silent_next_to_an_audible_clip() {
-    use cap_audio::ProgressiveAudio;
-    let silent = super::energy::stream_clip_envelope(
-        [
-            (&ProgressiveAudio::none(), 0.0),
-            (&ProgressiveAudio::none(), 0.0),
-        ],
-        1.0,
-        &Default::default(),
-    )
+fn transcript_keeps_system_audio_without_a_matching_display_timestamp() {
+    let meta: cap_project::RecordingMeta = serde_json::from_value(serde_json::json!({
+        "pretty_name": "System audio",
+        "segments": [{
+            "display": {"path": "display.mp4", "fps": 30, "start_time": 1.0},
+            "system_audio": {"path": "system.wav"}
+        }],
+        "cursors": {}
+    }))
     .unwrap();
+    let cap_project::StudioRecordingMeta::MultipleSegments { inner } = meta.studio_meta().unwrap()
+    else {
+        panic!("expected a multi-segment recording");
+    };
+    assert!(inner.segments[0].usable_system_audio().is_none());
+    assert_eq!(
+        super::energy::recorded_system_audio(&meta, 0),
+        Some("system.wav".into())
+    );
+}
+
+#[test]
+fn retry_reuses_only_complete_clip_measurements() {
+    use super::energy::ClipMeasurement;
+    let samples: std::sync::Arc<[f32]> = vec![0.5; 200].into();
+    let energy = EnergyEnvelope::from_measurements(
+        vec![
+            ClipMeasurement {
+                samples: samples.clone(),
+                complete: true,
+            },
+            ClipMeasurement {
+                samples: samples.clone(),
+                complete: false,
+            },
+        ],
+        &[1.0, 1.0],
+    );
+    assert!(energy.needs_retry());
+    assert!(std::sync::Arc::ptr_eq(
+        &energy.complete_clip(0).unwrap().samples,
+        &samples
+    ));
+    assert!(energy.complete_clip(1).is_none());
+    assert_eq!(energy.energy_at(0.5), Some(0.5));
+    assert_eq!(energy.energy_at(1.5), None);
+}
+
+#[test]
+fn a_trackless_clip_is_silent_next_to_an_audible_clip() {
+    let silent =
+        super::energy::stream_clip_envelope([(None, 0.0), (None, 0.0)], 1.0, &Default::default())
+            .unwrap();
     let audible = super::energy::ClipMeasurement {
-        samples: vec![0.5; 200],
+        samples: vec![0.5; 200].into(),
         complete: true,
     };
     let energy = EnergyEnvelope::from_measurements(vec![silent, audible], &[1.0, 1.0]);

@@ -94,19 +94,30 @@ impl ClipEnergy {
 }
 
 pub struct ClipMeasurement {
-    pub samples: Vec<f32>,
+    pub samples: Arc<[f32]>,
     pub complete: bool,
 }
 
+pub fn recorded_system_audio(
+    meta: &cap_project::RecordingMeta,
+    index: usize,
+) -> Option<std::path::PathBuf> {
+    let cap_project::StudioRecordingMeta::MultipleSegments { inner } = meta.studio_meta()? else {
+        return None;
+    };
+    let audio = inner.segments.get(index)?.system_audio.as_ref()?;
+    Some(meta.path(&audio.path))
+}
+
 pub fn stream_clip_envelope(
-    tracks: [(&cap_audio::ProgressiveAudio, f64); 2],
+    tracks: [(Option<std::path::PathBuf>, f64); 2],
     duration: f64,
     cancel: &Arc<std::sync::atomic::AtomicBool>,
 ) -> Result<ClipMeasurement, cap_audio::AudioStreamError> {
     let mut complete = true;
     let mut combined: Option<ClipEnergy> = None;
-    for (loader, offset) in tracks {
-        let Some(path) = loader.source_path() else {
+    for (path, offset) in tracks {
+        let Some(path) = path else {
             continue;
         };
         let track = match read_track_energy(&path, duration, offset, cancel) {
@@ -135,7 +146,10 @@ pub fn stream_clip_envelope(
         None if complete => vec![0.0; ClipEnergy::hop_count(duration)],
         None => Vec::new(),
     };
-    Ok(ClipMeasurement { samples, complete })
+    Ok(ClipMeasurement {
+        samples: samples.into(),
+        complete,
+    })
 }
 
 fn read_track_energy(
@@ -186,13 +200,21 @@ impl EnergyEnvelope {
         self.thresholds.contains(&None)
     }
 
+    pub fn complete_clip(&self, index: usize) -> Option<ClipMeasurement> {
+        self.thresholds.get(index).copied().flatten()?;
+        Some(ClipMeasurement {
+            samples: Arc::clone(&self.clips[index]),
+            complete: true,
+        })
+    }
+
     #[cfg(test)]
     pub fn new(clips: Vec<Vec<f32>>, recording_durations: &[f64]) -> Self {
         Self::from_measurements(
             clips
                 .into_iter()
                 .map(|samples| ClipMeasurement {
-                    samples,
+                    samples: samples.into(),
                     complete: true,
                 })
                 .collect(),
@@ -218,10 +240,7 @@ impl EnergyEnvelope {
         }
         Self {
             clip_offsets,
-            clips: clips
-                .into_iter()
-                .map(|clip| Arc::from(clip.samples))
-                .collect(),
+            clips: clips.into_iter().map(|clip| clip.samples).collect(),
             thresholds,
             silences: super::model::merge_ranges(silences),
         }

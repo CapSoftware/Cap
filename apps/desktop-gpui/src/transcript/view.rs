@@ -704,14 +704,7 @@ impl EditorWindow {
     /// Arriving on the Transcript tab. Only [`EditorWindow::set_panel_tab`]
     /// calls this, after closing whichever tab was open.
     pub(crate) fn open_transcript_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self
-            .transcript
-            .energy
-            .as_ref()
-            .is_some_and(|energy| energy.needs_retry())
-        {
-            self.transcript.clear_energy();
-        }
+        self.transcript.energy_retry_requested = true;
         self.transcript.open = true;
         self.transcript.dirty = true;
         let started = Instant::now();
@@ -2752,6 +2745,9 @@ impl EditorWindow {
             self.transcript.energy_offsets = loaded_with;
             self.transcript.install_energy(envelope);
         }
+        if self.transcript.energy_retry_requested {
+            self.transcript_load_energy(cx);
+        }
         self.invalidate_transcript(cx);
         true
     }
@@ -2767,12 +2763,17 @@ impl EditorWindow {
         let Some(offsets) = self.transcript_energy_offsets() else {
             return;
         };
-        if self.transcript.energy.is_some() && self.transcript.energy_offsets == offsets {
-            return;
-        }
-        if self.transcript.energy.is_some() {
+        let retry = std::mem::take(&mut self.transcript.energy_retry_requested);
+        if let Some(energy) = &self.transcript.energy
+            && self.transcript.energy_offsets == offsets
+        {
+            if !retry || !energy.needs_retry() {
+                return;
+            }
+        } else if self.transcript.energy.is_some() {
             self.transcript.clear_energy();
         }
+        let previous = self.transcript.energy.clone();
         self.transcript.energy_loading = true;
         let loaded_with = offsets.clone();
         cx.spawn(async move |this, cx| {
@@ -2787,9 +2788,19 @@ impl EditorWindow {
                         .iter()
                         .zip(offsets)
                         .zip(&durations)
-                        .map(|((media, (mic, system)), duration)| {
+                        .enumerate()
+                        .map(|(index, ((media, (mic, system)), duration))| {
+                            if let Some(clip) = previous
+                                .as_ref()
+                                .and_then(|energy| energy.complete_clip(index))
+                            {
+                                return Ok(clip);
+                            }
+                            let system_path = media.system_audio.source_path().or_else(|| {
+                                super::energy::recorded_system_audio(instance.meta(), index)
+                            });
                             super::energy::stream_clip_envelope(
-                                [(&media.audio, mic), (&media.system_audio, system)],
+                                [(media.audio.source_path(), mic), (system_path, system)],
                                 *duration,
                                 &worker_cancel,
                             )

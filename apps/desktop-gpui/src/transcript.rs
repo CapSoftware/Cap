@@ -331,6 +331,7 @@ pub(crate) struct TranscriptState {
     pub cleanup_cache: RefCell<CleanupCache>,
     pub energy: Option<Arc<EnergyEnvelope>>,
     pub energy_loading: bool,
+    pub energy_retry_requested: bool,
     pub energy_offsets: Vec<(f64, f64)>,
     pub voiced_for: usize,
     /// A transcript just landed with captions off: ask once whether to
@@ -369,6 +370,7 @@ impl TranscriptState {
             cleanup_cache: RefCell::new(CleanupCache::new()),
             energy: None,
             energy_loading: false,
+            energy_retry_requested: false,
             energy_offsets: Vec::new(),
             voiced_for: 0,
             offer_captions: false,
