@@ -1,11 +1,10 @@
 use std::ops::Range;
 
 use unicode_properties::{GeneralCategory, UnicodeGeneralCategory};
-use unicode_script::{Script, UnicodeScript};
 
 use crate::edit::normalize_newlines;
 use crate::editor::{Change, Editor};
-use crate::model::{Block, BlockKind, Document, Origin, Pos, Selection};
+use crate::model::{Block, BlockKind, Document, Mark, Origin, Pos, Selection, Span};
 use crate::unicode::{is_grapheme_boundary, next_grapheme, prev_grapheme};
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -264,7 +263,7 @@ impl Editor {
             .iter()
             .enumerate()
             .filter(|(_, b)| !b.kind.is_rule())
-            .map(|(i, b)| (i, token_ranges(&b.text, from)))
+            .map(|(i, b)| (i, b.speaker_ranges(from)))
             .filter(|(_, ranges)| !ranges.is_empty())
             .collect();
         if hits.is_empty() {
@@ -274,8 +273,11 @@ impl Editor {
         for (index, ranges) in hits {
             let mut block = self.block(index).clone();
             for range in ranges.into_iter().rev() {
-                let marks = block.marks_at(range.start);
+                let mut marks = block.marks_at(range.start);
                 let start = range.start;
+                if !to.is_empty() && touches_prose(&block.text, &range) {
+                    marks.insert(Mark::Speaker { name: to.clone() });
+                }
                 block.delete_text(range);
                 block.insert_text_at(start, &to, &marks);
             }
@@ -328,51 +330,69 @@ impl Editor {
     }
 }
 
-fn name_boundary(neighbor: &str, edge: &str) -> bool {
-    neighbor.chars().all(|c| {
-        if c == '_' || c.is_numeric() {
-            return false;
-        }
-        if !c.is_alphabetic() {
-            return true;
-        }
-        if !matches!(
-            c.script(),
-            Script::Hiragana | Script::Katakana | Script::Han
-        ) {
-            return false;
-        }
-        edge.chars().any(|ch| {
-            matches!(
-                ch.general_category(),
-                GeneralCategory::OpenPunctuation
-                    | GeneralCategory::ClosePunctuation
-                    | GeneralCategory::InitialPunctuation
-                    | GeneralCategory::FinalPunctuation
-            ) || (c.script() == Script::Hiragana
-                && ch.is_alphanumeric()
-                && ch.script() != Script::Hiragana)
-        })
-    })
+fn is_name_delimiter(c: char) -> bool {
+    matches!(
+        c.general_category(),
+        GeneralCategory::OpenPunctuation
+            | GeneralCategory::ClosePunctuation
+            | GeneralCategory::InitialPunctuation
+            | GeneralCategory::FinalPunctuation
+    )
 }
 
-/// Where `token` stands as a whole word in `text`: not inside a longer word
-/// or number on either side.
+fn touches_prose(text: &str, range: &Range<usize>) -> bool {
+    text[prev_grapheme(text, range.start)..range.start]
+        .chars()
+        .chain(text[range.end..next_grapheme(text, range.end)].chars())
+        .any(|c| c.is_alphabetic() || is_name_delimiter(c))
+}
+
+fn name_boundary(neighbor: &str, delimited: bool) -> bool {
+    neighbor
+        .chars()
+        .all(|c| c != '_' && !c.is_numeric() && (delimited || !c.is_alphabetic()))
+}
+
+impl Block {
+    pub fn speaker_ranges(&self, name: &str) -> Vec<Range<usize>> {
+        if name.trim().is_empty() {
+            return Vec::new();
+        }
+        matching_ranges(&self.text, name, &self.spans)
+    }
+}
+
 pub fn token_ranges(text: &str, token: &str) -> Vec<Range<usize>> {
+    matching_ranges(text, token, &[])
+}
+
+fn matching_ranges(text: &str, token: &str, spans: &[Span]) -> Vec<Range<usize>> {
     let mut out = Vec::new();
     if token.is_empty() {
         return out;
     }
-    let first = &token[..next_grapheme(token, 0)];
-    let last = &token[prev_grapheme(token, token.len())..];
+    let first = token[..next_grapheme(token, 0)]
+        .chars()
+        .any(is_name_delimiter);
+    let last = token[prev_grapheme(token, token.len())..]
+        .chars()
+        .any(is_name_delimiter);
     let mut from = 0;
     while let Some(found) = text[from..].find(token) {
         let start = from + found;
         let end = start + token.len();
+        let index = spans.partition_point(|span| span.range.start < start);
+        let marked = spans[index..]
+            .iter()
+            .take_while(|span| span.range.start == start)
+            .any(|span| {
+                span.range.end == end
+                    && matches!(&span.mark, Mark::Speaker { name } if name == token)
+            });
         if is_grapheme_boundary(text, start)
             && is_grapheme_boundary(text, end)
-            && name_boundary(&text[prev_grapheme(text, start)..start], first)
-            && name_boundary(&text[end..next_grapheme(text, end)], last)
+            && name_boundary(&text[prev_grapheme(text, start)..start], first || marked)
+            && name_boundary(&text[end..next_grapheme(text, end)], last || marked)
         {
             out.push(start..end);
             from = end;
@@ -510,6 +530,57 @@ mod rename_tests {
             editor.undo();
             assert_eq!(editor.document().blocks[0].text, summary);
         }
+    }
+
+    #[test]
+    fn bracketed_speakers_survive_renames_in_korean_prose() {
+        let mut editor = crate::Editor::new(crate::Document::from_markdown("담당자는(Ana)입니다."));
+        assert!(editor.rename_token("(Ana)", "Jo").changed());
+        let saved = editor.document().to_json();
+        let mut reopened = crate::Editor::new(crate::Document::from_json(&saved).unwrap());
+        assert_eq!(reopened.document().blocks[0].text, "담당자는Jo입니다.");
+        assert!(reopened.rename_token("Jo", "이슬").changed());
+        assert_eq!(reopened.document().blocks[0].text, "담당자는이슬입니다.");
+    }
+
+    #[test]
+    fn a_script_change_inside_a_name_is_not_a_speaker_boundary() {
+        let summary = "あや香が担当します。香 and (Ana)が話します。";
+        let mut editor = crate::Editor::new(crate::Document::from_markdown(summary));
+        assert!(crate::token_ranges("あや香が担当します。", "香").is_empty());
+        assert!(editor.rename_token("(Ana)", "香").changed());
+        assert!(editor.rename_token("香", "Jo").changed());
+        assert_eq!(
+            editor.document().blocks[0].text,
+            "あや香が担当します。Jo and Joが話します。"
+        );
+    }
+
+    #[test]
+    fn speaker_boundaries_follow_only_the_renamed_text() {
+        let mut editor =
+            crate::Editor::new(crate::Document::from_markdown("（Ana）（Ana）が話す。"));
+        assert!(editor.rename_token("（Ana）", "Jo").changed());
+        let doc = editor.document();
+        assert_eq!(doc.blocks[0].speaker_ranges("Jo"), vec![0..2, 2..4]);
+        assert_eq!(doc.to_markdown().trim(), "JoJoが話す。");
+        assert_eq!(doc.to_html().trim(), "<p>JoJoが話す。</p>");
+
+        editor.set_selection(crate::Selection::caret(crate::Pos::new(0, 1)));
+        editor.insert_text("a");
+        assert!(editor.rename_token("Jo", "Lee").changed());
+        assert_eq!(editor.document().blocks[0].text, "JaoLeeが話す。");
+        assert!(!editor.rename_token("Jao", "Jane").changed());
+    }
+
+    #[test]
+    fn extending_a_renamed_speaker_by_hand_removes_the_boundary() {
+        let mut editor = crate::Editor::new(crate::Document::from_markdown("(Ana)が話す。"));
+        assert!(editor.rename_token("(Ana)", "Jo").changed());
+        editor.set_selection(crate::Selection::caret(crate::Pos::new(0, 2)));
+        editor.insert_text("anne");
+        assert!(!editor.rename_token("Jo", "Lee").changed());
+        assert_eq!(editor.document().blocks[0].text, "Joanneが話す。");
     }
 
     #[test]

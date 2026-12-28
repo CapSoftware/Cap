@@ -616,7 +616,7 @@ fn run_for(
                 })
             }
             Mark::Code => code = true,
-            Mark::Highlight | Mark::Unknown { .. } => {}
+            Mark::Highlight | Mark::Speaker { .. } | Mark::Unknown { .. } => {}
             Mark::Link { .. } => {
                 color = theme.accent;
                 let alpha = if hovered {

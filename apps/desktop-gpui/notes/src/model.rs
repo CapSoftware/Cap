@@ -94,6 +94,9 @@ pub enum Mark {
     Mention {
         id: String,
     },
+    Speaker {
+        name: String,
+    },
     Unknown {
         kind: String,
         data: Value,
@@ -246,7 +249,8 @@ impl Mark {
             Mark::Highlight => 5,
             Mark::Link { .. } => 6,
             Mark::Mention { .. } => 7,
-            Mark::Unknown { .. } => 8,
+            Mark::Speaker { .. } => 8,
+            Mark::Unknown { .. } => 9,
         }
     }
 
@@ -260,6 +264,7 @@ impl Mark {
             Mark::Highlight => "highlight",
             Mark::Link { .. } => "link",
             Mark::Mention { .. } => "mention",
+            Mark::Speaker { .. } => "speaker",
             Mark::Unknown { kind, .. } => kind,
         }
     }
@@ -272,6 +277,7 @@ impl Ord for Mark {
             .then_with(|| match (self, other) {
                 (Mark::Link { url: a }, Mark::Link { url: b }) => a.cmp(b),
                 (Mark::Mention { id: a }, Mark::Mention { id: b }) => a.cmp(b),
+                (Mark::Speaker { name: a }, Mark::Speaker { name: b }) => a.cmp(b),
                 (Mark::Unknown { kind: a, data: x }, Mark::Unknown { kind: b, data: y }) => {
                     a.cmp(b).then_with(|| x.to_string().cmp(&y.to_string()))
                 }
@@ -423,6 +429,11 @@ impl Serialize for Mark {
             Mark::Mention { id } => {
                 serialize_tagged(serializer, self.tag(), &[("id", Value::from(id.as_str()))])
             }
+            Mark::Speaker { name } => serialize_tagged(
+                serializer,
+                self.tag(),
+                &[("name", Value::from(name.as_str()))],
+            ),
             Mark::Unknown { kind, data } => serialize_unknown(serializer, kind, data),
             _ => serialize_tagged(serializer, self.tag(), &[]),
         }
@@ -444,6 +455,9 @@ impl<'de> Deserialize<'de> for Mark {
             },
             "mention" => Mark::Mention {
                 id: str_field(&fields, "id"),
+            },
+            "speaker" => Mark::Speaker {
+                name: str_field(&fields, "name"),
             },
             _ => Mark::Unknown {
                 data: unknown_data(&tag, fields, original),

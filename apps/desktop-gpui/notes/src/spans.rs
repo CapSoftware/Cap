@@ -90,12 +90,16 @@ pub(crate) fn normalize_spans(text: &str, spans: &mut Vec<Span>) {
         let end = floor_char(text, span.range.end);
         span.range = start..end.max(start);
     }
-    spans.retain(|span| !span.range.is_empty());
+    spans.retain(|span| {
+        !span.range.is_empty()
+            && !matches!(&span.mark, Mark::Speaker { name } if *name != text[span.range.clone()])
+    });
     spans.sort_by(|a, b| a.mark.cmp(&b.mark).then(a.range.start.cmp(&b.range.start)));
     let mut merged: Vec<Span> = Vec::with_capacity(spans.len());
     for span in spans.drain(..) {
         if let Some(last) = merged.last_mut()
             && last.mark == span.mark
+            && !matches!(span.mark, Mark::Speaker { .. })
             && span.range.start <= last.range.end
         {
             last.range.end = last.range.end.max(span.range.end);

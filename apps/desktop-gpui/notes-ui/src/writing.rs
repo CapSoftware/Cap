@@ -309,18 +309,17 @@ fn ink_lines(place: &Place, t: f32, shown: f32, ink: Hsla, out: &mut Scene) {
     }
 }
 
-/// Where `name` appears in `text` as whole words (not inside a longer
-/// word), byte ranges.
-pub(crate) fn name_ranges(text: &str, name: &str) -> Vec<std::ops::Range<usize>> {
-    if name.trim().is_empty() {
-        return Vec::new();
-    }
-    cap_notes::token_ranges(text, name)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn name_ranges(text: &str, name: &str) -> Vec<std::ops::Range<usize>> {
+        cap_notes::Block {
+            text: text.to_owned(),
+            ..Default::default()
+        }
+        .speaker_ranges(name)
+    }
 
     fn place() -> Place {
         Place {
