@@ -90,11 +90,16 @@ describe("formatTranscriptAsParagraphs", () => {
 		]);
 		expect(result).toBe('He said "stop."\n\nThen we did.');
 	});
-});
 
-it.each(["「終わり。」", "انتهى؟", "“Done!”", "Fin.", "সমাপ্ত।"])(
-	"keeps a pause after %s across empty cues",
-	(sentence) => {
+	it.each([
+		"「終わり。」",
+		"（終わり！）",
+		"「（終わり！）」",
+		"انتهى؟",
+		"“Done!”",
+		"Fin.",
+		"সমাপ্ত।",
+	])("keeps a pause after %s across empty cues", (sentence) => {
 		expect(
 			formatTranscriptAsParagraphs([
 				entry(sentence, 0, 1),
@@ -102,5 +107,31 @@ it.each(["「終わり。」", "انتهى؟", "“Done!”", "Fin.", "সমা
 				entry("Next", 3, 4),
 			]),
 		).toBe(`${sentence}\n\nNext`);
-	},
-);
+	});
+
+	it.each([
+		"I thought…",
+		"I thought...",
+		"“I thought...”",
+		"“I thought…”",
+		"（ええと…）",
+	])("keeps a thought together after %s and a long pause", (fragment) => {
+		expect(
+			formatTranscriptAsParagraphs([
+				entry(fragment, 0, 1),
+				entry("maybe we could wait.", 3, 4),
+			]),
+		).toBe(`${fragment} maybe we could wait.`);
+	});
+
+	it("keeps an ellipsis past the soft limit until a sentence ends", () => {
+		const fragment = `${"word ".repeat(100)}wait…`;
+		expect(
+			formatTranscriptAsParagraphs([
+				entry(fragment, 0, 1),
+				entry("maybe.", 1, 2),
+				entry("Next", 2, 3),
+			]),
+		).toBe(`${fragment} maybe.\n\nNext`);
+	});
+});

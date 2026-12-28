@@ -8,8 +8,12 @@ const PARAGRAPH_GAP_SECONDS = 1.75;
 const SOFT_PARAGRAPH_CHAR_LIMIT = 500;
 const HARD_PARAGRAPH_CHAR_LIMIT = 1200;
 
+const SENTENCE_END =
+	/\p{Sentence_Terminal}["'\p{Close_Punctuation}\p{Final_Punctuation}]*$/u;
+
 function endsSentence(text: string) {
-	return /[.!?。！？؟।…]["'”’»)\]」』】]*$/.test(text);
+	const ending = SENTENCE_END.exec(text);
+	return ending !== null && !text.endsWith("...", ending.index + 1);
 }
 
 /**
@@ -35,9 +39,9 @@ export function formatTranscriptAsParagraphs(
 					: 0;
 			if (
 				current.length >= HARD_PARAGRAPH_CHAR_LIMIT ||
-				(endsSentence(current) &&
-					(gapSeconds >= PARAGRAPH_GAP_SECONDS ||
-						current.length >= SOFT_PARAGRAPH_CHAR_LIMIT))
+				((gapSeconds >= PARAGRAPH_GAP_SECONDS ||
+					current.length >= SOFT_PARAGRAPH_CHAR_LIMIT) &&
+					endsSentence(current))
 			) {
 				paragraphs.push(current);
 				current = "";
