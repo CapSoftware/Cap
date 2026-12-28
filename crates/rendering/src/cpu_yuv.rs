@@ -237,27 +237,34 @@ fn rgba_to_nv12_rect(
         let src0 = row * 2 * src_stride;
         let src1 = src0 + src_stride;
         let uv_off = uv_offset + row * width;
-        let uv_row = &mut dst[uv_off..uv_off + width];
-        for col in col_start..col_end {
-            let r = (i32::from(src[src0 + col * 8])
-                + i32::from(src[src0 + col * 8 + 4])
-                + i32::from(src[src1 + col * 8])
-                + i32::from(src[src1 + col * 8 + 4])
+        let top = &src[src0 + col_start * 8..src0 + col_end * 8];
+        let bottom = &src[src1 + col_start * 8..src1 + col_end * 8];
+        let uv_row = &mut dst[uv_off + col_start * 2..uv_off + col_end * 2];
+        for (pair, uv) in top
+            .chunks_exact(8)
+            .zip(bottom.chunks_exact(8))
+            .zip(uv_row.chunks_exact_mut(2))
+        {
+            let (top, bottom) = pair;
+            let r = (i32::from(top[0])
+                + i32::from(top[4])
+                + i32::from(bottom[0])
+                + i32::from(bottom[4])
                 + 2)
-                / 4;
-            let g = (i32::from(src[src0 + col * 8 + 1])
-                + i32::from(src[src0 + col * 8 + 5])
-                + i32::from(src[src1 + col * 8 + 1])
-                + i32::from(src[src1 + col * 8 + 5])
+                >> 2;
+            let g = (i32::from(top[1])
+                + i32::from(top[5])
+                + i32::from(bottom[1])
+                + i32::from(bottom[5])
                 + 2)
-                / 4;
-            let b = (i32::from(src[src0 + col * 8 + 2])
-                + i32::from(src[src0 + col * 8 + 6])
-                + i32::from(src[src1 + col * 8 + 2])
-                + i32::from(src[src1 + col * 8 + 6])
+                >> 2;
+            let b = (i32::from(top[2])
+                + i32::from(top[6])
+                + i32::from(bottom[2])
+                + i32::from(bottom[6])
                 + 2)
-                / 4;
-            [uv_row[col * 2], uv_row[col * 2 + 1]] = bt709_chroma(r, g, b);
+                >> 2;
+            uv.copy_from_slice(&bt709_chroma(r, g, b));
         }
     }
 }
