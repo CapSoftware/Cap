@@ -76,6 +76,13 @@ pub fn next_word(text: &str, offset: usize) -> usize {
 
 pub fn prev_word(text: &str, offset: usize) -> usize {
     let offset = clamp_to_grapheme(text, offset);
+    if offset > text.len() / 2 {
+        return text
+            .split_word_bound_indices()
+            .rev()
+            .find(|(start, segment)| *start < offset && is_wordlike(segment))
+            .map_or(0, |(start, _)| start);
+    }
     let mut result = 0;
     for (start, segment) in text.split_word_bound_indices() {
         if start >= offset {
