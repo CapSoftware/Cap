@@ -1033,6 +1033,31 @@ fn literal_carets_in_attendee_email_preserve_rsvp_and_deduplication() {
 }
 
 #[test]
+fn duplicate_attendees_keep_the_first_explicit_response_and_name() {
+    let src = event(
+        "UID:duplicate\r\n\
+         SUMMARY:Planning\r\n\
+         DTSTART:20260302T090000Z\r\n\
+         ATTENDEE;EMAIL=pat^^ng@example.com:urn:uuid:pat\r\n\
+         ATTENDEE;CN=Pat;PARTSTAT=ACCEPTED:mailto:PAT^ng@example.com\r\n\
+         ATTENDEE;CN=Other;PARTSTAT=DECLINED:mailto:pat^ng@example.com\r\n",
+    );
+    let (_, events) = run(
+        &src,
+        Tz::UTC,
+        window("2026-03-02T00:00:00Z", "2026-03-03T00:00:00Z"),
+        "pat^ng@example.com",
+    );
+    let entry = one(&events, "Planning");
+    assert_eq!(entry.self_response, Response::Accepted);
+    assert_eq!(entry.attendees.len(), 1);
+    let person = &entry.attendees[0];
+    assert_eq!(person.name.as_deref(), Some("Pat"));
+    assert_eq!(person.email.as_deref(), Some("pat^ng@example.com"));
+    assert_eq!(person.response, Response::Accepted);
+}
+
+#[test]
 fn escaped_carets_in_person_emails_match_literal_calendar_addresses() {
     let src = event(
         "UID:escapes\r\n\
