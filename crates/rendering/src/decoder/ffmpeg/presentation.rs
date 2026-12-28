@@ -219,18 +219,34 @@ impl ClipSamples {
                 break;
             };
             let frame = next.map_err(|error| error.to_string())?;
+            // A corrupt sample must not be selected: `read` rejects damaged
+            // frames with "Invalid sample in clip". Drop it and keep decoding
+            // with the neighbouring frames instead of aborting the export.
+            // Recorders can emit isolated bad packets even when the rest of
+            // the recording is fine.
+            if frame.is_corrupt() {
+                tracing::warn!("Skipping corrupt video sample");
+                continue;
+            }
             let pts = frame.pts().ok_or("Missing video sample timestamp")?;
             let mut secs = pts_secs(pts, time_base);
-            if frame.is_corrupt() || !secs.is_finite() {
-                return Err("Corrupt or out-of-order video sample".to_string());
+            if !secs.is_finite() {
+                tracing::warn!("Skipping video sample with non-finite timestamp");
+                continue;
             }
             if let Some(prev) = self.frames.back().map(|sample| sample.secs)
                 && prev > secs
             {
                 if !is_tick_reorder(prev - secs, time_base, request.fps) {
-                    return Err("Corrupt or out-of-order video sample".to_string());
+                    // Tolerate a larger out-of-order step instead of aborting
+                    // mid-export: pin it to the previous timestamp so the cache
+                    // stays sorted for the partition_point lookup in `read`.
+                    tracing::warn!(
+                        prev,
+                        secs,
+                        "Out-of-order video sample timestamp; pinning to previous sample"
+                    );
                 }
-                // Keep `frames` sorted for the partition_point lookup in `read`.
                 secs = prev;
             }
             self.frames.push_back(ClipSample {
