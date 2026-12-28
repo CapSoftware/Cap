@@ -117,3 +117,35 @@ describe("organization preferences after switching organizations", () => {
 		expect(mocks.updateSettings).not.toHaveBeenCalled();
 	});
 });
+
+describe("organization preferences while a save is in flight", () => {
+	it("keeps and saves an edit made before the page refreshes", async () => {
+		let finish = (_value: { success: boolean }) => {};
+		mocks.updateSettings.mockReturnValueOnce(
+			new Promise((resolve) => {
+				finish = resolve;
+			}),
+		);
+		await render();
+		await pickSpeed("2×");
+		await waitForDebounce();
+		expect(mocks.updateSettings).toHaveBeenCalledTimes(1);
+
+		await pickSpeed("1.5×");
+		await act(async () => finish({ success: true }));
+		mocks.organizationSettings = { defaultPlaybackSpeed: 2 };
+		await render();
+		await waitForDebounce();
+
+		expect(
+			Array.from(host.querySelectorAll("button"))
+				.find((element) => element.textContent === "1.5×")
+				?.getAttribute("aria-pressed"),
+		).toBe("true");
+		expect(mocks.updateSettings).toHaveBeenCalledTimes(2);
+		expect(mocks.updateSettings).toHaveBeenLastCalledWith(
+			expect.objectContaining({ defaultPlaybackSpeed: 1.5 }),
+			"org-a",
+		);
+	});
+});
