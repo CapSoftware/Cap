@@ -386,6 +386,15 @@ fn mailbox(value: &str) -> Option<&str> {
     }
 }
 
+fn same_calendar_address(left: &str, right: &str) -> bool {
+    match (left.split_once(':'), right.split_once(':')) {
+        (Some((scheme, rest)), Some((other_scheme, other_rest))) => {
+            scheme.eq_ignore_ascii_case(other_scheme) && rest == other_rest
+        }
+        _ => left == right,
+    }
+}
+
 fn parse_person(prop: &Property) -> RawPerson {
     let email = person_parameter(prop, "EMAIL")
         .as_deref()
@@ -418,7 +427,7 @@ fn parse_attendees(comp: &Component) -> Vec<RawPerson> {
             .or_insert((attendees.len(), identity));
         if let Some(existing) = attendees.get_mut(*index) {
             if let Some(id) = identity
-                && *known_identity.get_or_insert(id) != id
+                && !same_calendar_address(known_identity.get_or_insert(id), id)
             {
                 continue;
             }

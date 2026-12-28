@@ -1085,6 +1085,34 @@ fn duplicate_declines_do_not_override_delegation() {
 }
 
 #[test]
+fn duplicate_attendees_ignore_calendar_address_scheme_case() {
+    for (first, second) in [
+        ("mailto:alias@example.com", "MAILTO:alias@example.com"),
+        ("URN:uuid:one", "urn:uuid:one"),
+    ] {
+        let entry = team_invite(&format!(
+            "ATTENDEE;EMAIL=team@example.com:{first}\r\n\
+             ATTENDEE;EMAIL=team@example.com;CN=Pat;PARTSTAT=ACCEPTED:{second}\r\n"
+        ));
+        assert_eq!(entry.self_response, Response::Accepted);
+        assert_eq!(entry.attendees.len(), 1);
+        assert_eq!(entry.attendees[0].name.as_deref(), Some("Pat"));
+        assert_eq!(entry.attendees[0].response, Response::Accepted);
+    }
+}
+
+#[test]
+fn calendar_address_paths_remain_case_sensitive() {
+    let entry = team_invite(
+        "ATTENDEE;EMAIL=team@example.com:https://example.com/Pat\r\n\
+         ATTENDEE;EMAIL=team@example.com;CN=Other;PARTSTAT=DECLINED:HTTPS://example.com/pat\r\n",
+    );
+    assert_eq!(entry.self_response, Response::Unknown);
+    assert_eq!(entry.attendees[0].name, None);
+    assert!(Filter::default().allows(&entry));
+}
+
+#[test]
 fn duplicate_declines_stay_with_their_calendar_address() {
     let first = "ATTENDEE;EMAIL=team@example.com:urn:uuid:one\r\n";
     let other = "ATTENDEE;CN=Other;EMAIL=team@example.com;PARTSTAT=DECLINED:urn:uuid:two\r\n";
