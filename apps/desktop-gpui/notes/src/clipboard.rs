@@ -3,7 +3,7 @@ use std::ops::Range;
 use crate::edit::normalize_newlines;
 use crate::editor::{Change, Editor};
 use crate::model::{Block, BlockKind, Document, Origin, Pos, Selection};
-use crate::unicode::is_grapheme_boundary;
+use crate::unicode::{is_grapheme_boundary, next_grapheme, prev_grapheme};
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Match {
@@ -332,26 +332,17 @@ pub fn token_ranges(text: &str, token: &str) -> Vec<Range<usize>> {
     if token.is_empty() {
         return out;
     }
-    let word = |c: char| c.is_alphanumeric() || c == '_';
-    let last_token_char = token[crate::prev_grapheme(token, token.len())..]
-        .chars()
-        .next();
+    let word = |cluster: &str| cluster.chars().any(|c| c.is_alphanumeric() || c == '_');
+    let starts_word = word(&token[..next_grapheme(token, 0)]);
+    let ends_word = word(&token[prev_grapheme(token, token.len())..]);
     let mut from = 0;
     while let Some(found) = text[from..].find(token) {
         let start = from + found;
         let end = start + token.len();
-        let before = text[crate::prev_grapheme(text, start)..start]
-            .chars()
-            .next();
-        let after = text[end..].chars().next();
-        let edge_ok = |edge: Option<char>, inner: Option<char>| match (edge, inner) {
-            (Some(e), Some(i)) => !(word(e) && word(i)),
-            _ => true,
-        };
         if is_grapheme_boundary(text, start)
             && is_grapheme_boundary(text, end)
-            && edge_ok(before, token.chars().next())
-            && edge_ok(after, last_token_char)
+            && !(starts_word && word(&text[prev_grapheme(text, start)..start]))
+            && !(ends_word && word(&text[end..next_grapheme(text, end)]))
         {
             out.push(start..end);
             from = end;
@@ -447,6 +438,23 @@ mod rename_tests {
         );
         assert!(crate::token_ranges("Jose\u{301}ph", "Jose\u{301}").is_empty());
         assert!(crate::token_ranges("👩‍💻", "👩").is_empty());
+    }
+
+    #[test]
+    fn speaker_renames_check_the_entire_grapheme_on_both_sides() {
+        let number = "\u{600}١";
+        for text in [format!("{number}Jose"), format!("Jose{number}")] {
+            assert!(crate::token_ranges(&text, "Jose").is_empty());
+            assert!(crate::token_ranges(&text, number).is_empty());
+        }
+        let mut editor = crate::Editor::new(crate::Document::from_markdown(
+            "\u{600}١Jose and Jose met Jose\u{600}١.",
+        ));
+        editor.rename_token("Jose", "Jo");
+        assert_eq!(
+            editor.document().blocks[0].text,
+            "\u{600}١Jose and Jo met Jose\u{600}١."
+        );
     }
 
     #[test]
