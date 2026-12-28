@@ -243,7 +243,7 @@ const OrganizationCapSettings = ({
 				} catch (error) {
 					console.error("Error updating organization settings:", error);
 					toast.error("Failed to update settings");
-					const server = mergeSettings(organizationSettings);
+					const server = lastSavedSettings.current;
 					setSettings((current) => {
 						const reverted = { ...current };
 						for (const key of changedKeys) {

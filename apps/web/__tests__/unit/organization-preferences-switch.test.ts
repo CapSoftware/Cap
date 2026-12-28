@@ -254,4 +254,24 @@ describe("organization preferences while a save is in flight", () => {
 			),
 		).toEqual([1.5, 2]);
 	});
+
+	it("reverts a failed save to the newest refresh without saving it again", async () => {
+		let fail = (_error: Error) => {};
+		mocks.updateSettings.mockReturnValueOnce(
+			new Promise((_resolve, reject) => {
+				fail = reject;
+			}),
+		);
+		mocks.organizationSettings = { defaultPlaybackSpeed: 1.5 };
+		await render();
+		await pickSpeed("2×");
+		await waitForDebounce();
+		mocks.organizationSettings = { defaultPlaybackSpeed: 1.75 };
+		await render();
+		await act(async () => fail(new Error("Network down")));
+		await waitForDebounce();
+
+		expect(speedPressed("1.75×")).toBe("true");
+		expect(mocks.updateSettings).toHaveBeenCalledTimes(1);
+	});
 });
