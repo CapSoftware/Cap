@@ -9086,11 +9086,11 @@ fn license_expiry_label(expiry_ms: Option<f64>) -> Option<String> {
 fn s3_body(provider: &str, drafts: &[String; 5]) -> Value {
     json!({
         "provider": provider,
-        "accessKeyId": drafts[S3_ACCESS_KEY],
-        "secretAccessKey": drafts[S3_SECRET_KEY],
-        "endpoint": drafts[S3_ENDPOINT],
-        "bucketName": drafts[S3_BUCKET],
-        "region": drafts[S3_REGION],
+        "accessKeyId": drafts[S3_ACCESS_KEY].trim(),
+        "secretAccessKey": drafts[S3_SECRET_KEY].trim(),
+        "endpoint": drafts[S3_ENDPOINT].trim(),
+        "bucketName": drafts[S3_BUCKET].trim(),
+        "region": drafts[S3_REGION].trim(),
     })
 }
 
