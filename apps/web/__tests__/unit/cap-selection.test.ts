@@ -77,3 +77,14 @@ describe("page selection", () => {
 		expect(deselectPage(["a", "b"], ["x", "a", "b"])).toEqual(["x"]);
 	});
 });
+
+it("retains off-page order when deselecting a range in a large selection", () => {
+	const others = Array.from({ length: 4994 }, (_, i) => String(i));
+	const selected = ["f", ...others, "b", "d", "c", "e", "a"];
+	expect(toggle(selected, "e", "b", true).selected).toEqual([
+		...others,
+		"a",
+		"f",
+	]);
+	expect(selected[0]).toBe("f");
+});

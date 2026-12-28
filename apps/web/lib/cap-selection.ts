@@ -39,9 +39,8 @@ export function toggleSelection<T>({
 	}
 
 	const ordered = orderedIds.filter((id) => current.has(id));
-	const offPage = selected.filter(
-		(id) => current.has(id) && !orderedIds.includes(id),
-	);
+	for (const id of ordered) current.delete(id);
+	const offPage = selected.filter((id) => current.has(id));
 
 	return {
 		selected: [...offPage, ...ordered],
