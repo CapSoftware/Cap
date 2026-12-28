@@ -91,3 +91,16 @@ describe("formatTranscriptAsParagraphs", () => {
 		expect(result).toBe('He said "stop."\n\nThen we did.');
 	});
 });
+
+it.each(["「終わり。」", "انتهى؟", "“Done!”", "Fin.", "সমাপ্ত।"])(
+	"keeps a pause after %s across empty cues",
+	(sentence) => {
+		expect(
+			formatTranscriptAsParagraphs([
+				entry(sentence, 0, 1),
+				entry(" ", 1, 2),
+				entry("Next", 3, 4),
+			]),
+		).toBe(`${sentence}\n\nNext`);
+	},
+);
