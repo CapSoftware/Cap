@@ -9083,14 +9083,23 @@ fn license_expiry_label(expiry_ms: Option<f64>) -> Option<String> {
     )
 }
 
+/// Drops the spaces a pasted line break leaves around a value. A value of
+/// only spaces is sent as typed, so the server still refuses it.
+fn pasted_value(value: &str) -> &str {
+    match value.trim() {
+        "" => value,
+        trimmed => trimmed,
+    }
+}
+
 fn s3_body(provider: &str, drafts: &[String; 5]) -> Value {
     json!({
         "provider": provider,
-        "accessKeyId": drafts[S3_ACCESS_KEY].trim(),
-        "secretAccessKey": drafts[S3_SECRET_KEY].trim(),
-        "endpoint": drafts[S3_ENDPOINT].trim(),
-        "bucketName": drafts[S3_BUCKET].trim(),
-        "region": drafts[S3_REGION].trim(),
+        "accessKeyId": pasted_value(&drafts[S3_ACCESS_KEY]),
+        "secretAccessKey": pasted_value(&drafts[S3_SECRET_KEY]),
+        "endpoint": pasted_value(&drafts[S3_ENDPOINT]),
+        "bucketName": pasted_value(&drafts[S3_BUCKET]),
+        "region": pasted_value(&drafts[S3_REGION]),
     })
 }
 
@@ -9117,6 +9126,17 @@ mod tests {
         assert_eq!(body["bucketName"], "bucket");
         assert_eq!(body["region"], "us-east-1");
         assert_eq!(body["provider"], "aws");
+    }
+
+    #[test]
+    fn s3_body_sends_a_value_of_only_spaces_as_typed() {
+        let mut drafts: [String; 5] = Default::default();
+        drafts[S3_ACCESS_KEY] = "   ".into();
+        drafts[S3_ENDPOINT] = " ".into();
+        let body = s3_body("aws", &drafts);
+        assert_eq!(body["accessKeyId"], "   ");
+        assert_eq!(body["endpoint"], " ");
+        assert_eq!(body["bucketName"], "");
     }
 
     #[test]
