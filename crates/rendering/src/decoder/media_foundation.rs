@@ -509,40 +509,65 @@ impl<T: Clone, R> FrameRequests<T, R> {
         pending: Option<(f64, &T, bool)>,
         ended: bool,
     ) -> ClipAnswer<T> {
+        let mut previous = None;
         let mut current = None;
         let mut next = pending;
         for (&(_, sequence), cached) in &self.cache {
+            let opening = Some(sequence) == self.opening;
             if clip.includes(cached.secs) {
-                current = Some(cached);
+                previous = current.replace((cached, opening));
             } else {
-                next = Some((cached.secs, &cached.sample, Some(sequence) == self.opening));
+                next = Some((cached.secs, &cached.sample, opening));
                 break;
             }
         }
-        let Some((secs, sample, opening)) = next else {
-            return match current {
-                Some(current) if ended => ClipAnswer::Verified(current.sample.clone()),
-                Some(_) => ClipAnswer::NotYet,
-                None if ended => ClipAnswer::Unproven,
-                None => ClipAnswer::NotYet,
-            };
-        };
+        if next.is_none() && !ended {
+            return ClipAnswer::NotYet;
+        }
         // A cell boundary or the clip end inside a sample's tick leaves the pick unproven when
         // it depends on which side the sample really is.
         let in_cell = |secs| within_tick(secs, |secs| in_requested_cell(secs, clip.time, clip.fps));
-        let next_in_clip = within_tick(secs, |secs| secs < clip.end);
-        let current_in_earlier_cell = match current {
-            Some(current) => in_cell(current.secs).map(|in_cell| !in_cell),
-            None => Some(false),
+        let in_earlier_cell = |secs| in_cell(secs).map(|in_cell| !in_cell);
+        let before_end = |secs| within_tick(secs, |secs| secs < clip.end);
+        let Some((current, current_opening)) = current else {
+            // An opening sample outside the requested cell is a substitute that exact previews
+            // only take with `verified_start`, which the FFmpeg reader alone can prove.
+            return match next {
+                Some((secs, sample, true))
+                    if all(before_end(secs), in_cell(secs)) == Some(true) =>
+                {
+                    ClipAnswer::Verified(sample.clone())
+                }
+                _ => ClipAnswer::Unproven,
+            };
         };
-        let takes_next = all(
-            next_in_clip,
-            any(Some(opening), all(in_cell(secs), current_in_earlier_cell)),
+        let takes_next = next.map_or(Some(false), |(secs, _, _)| {
+            all(
+                all(before_end(secs), in_cell(secs)),
+                in_earlier_cell(current.secs),
+            )
+        });
+        // When the tick can put `current` past the request, it is still the pick as the first
+        // sample of the requested cell. Samples on a whole frame near the start of a recording
+        // depend on this, where the request's slack is shorter than a tick.
+        let current_holds = any(
+            within_tick(current.secs, |secs| clip.includes(secs)),
+            all(
+                all(before_end(current.secs), in_cell(current.secs)),
+                any(
+                    Some(current_opening),
+                    previous.map_or(Some(false), |(previous, _)| in_earlier_cell(previous.secs)),
+                ),
+            ),
         );
-        match (takes_next, current) {
-            (Some(true), _) => ClipAnswer::Verified(sample.clone()),
-            (Some(false), Some(current)) => ClipAnswer::Verified(current.sample.clone()),
-            (Some(false), None) | (None, _) => ClipAnswer::Unproven,
+        match (takes_next, current_holds, next) {
+            (Some(false), Some(true), _) => ClipAnswer::Verified(current.sample.clone()),
+            (Some(true), _, Some((_, sample, _)))
+                if within_tick(current.secs, |secs| clip.includes(secs)) == Some(true) =>
+            {
+                ClipAnswer::Verified(sample.clone())
+            }
+            _ => ClipAnswer::Unproven,
         }
     }
 
@@ -572,6 +597,10 @@ impl<T: Clone, R> FrameRequests<T, R> {
                 return Some((reply, Some((self.mark_clip_answer)(sample))));
             }
             ClipAnswer::NotYet => frame.max(self.newest().unwrap_or(frame)),
+            // Seeking back cannot settle a pick that a tick leaves open.
+            ClipAnswer::Unproven if self.holds_sample_for(clip) => {
+                return self.request(frame, reply);
+            }
             ClipAnswer::Unproven => frame,
         };
         self.waiting.push(Waiting {
@@ -581,6 +610,12 @@ impl<T: Clone, R> FrameRequests<T, R> {
             reply,
         });
         None
+    }
+
+    fn holds_sample_for(&self, clip: ClipTime) -> bool {
+        self.cache
+            .first_key_value()
+            .is_some_and(|(_, cached)| clip.includes(cached.secs))
     }
 
     // The lowest waiting frame goes first, so each request gets its own sample instead of
@@ -1039,19 +1074,29 @@ mod tests {
     }
 
     #[test]
-    fn a_clip_request_before_the_stream_starts_gets_its_opening_sample() {
+    fn a_clip_request_before_a_late_opening_sample_gets_it_unverified() {
         let secs = [3.0, 4.0, 5.0].map(|cell| cell / 60.0);
         let (frame, clip) = clip_at(0.0, 60);
         let mut requests = clip_requests(0);
         let mut stream = FakeStream::timed(&secs, 60);
         assert!(requests.request_clip(frame, clip, 0).is_none());
-        assert_eq!(stream.run(&mut requests), [(0, Some(VERIFIED))]);
+        assert_eq!(stream.run(&mut requests), [(0, Some(0))]);
 
         let (frame, clip) = clip_at(1.0, 60);
         let mut requests = clip_requests(0);
         let mut stream = FakeStream::timed(&secs, 60);
         assert!(requests.request_clip(frame, clip, 0).is_none());
         assert_eq!(stream.run(&mut requests), [(0, Some(0))]);
+    }
+
+    #[test]
+    fn a_clip_request_verifies_an_opening_sample_in_its_cell() {
+        let secs = [0.3, 1.3, 2.3].map(|cell| cell / 60.0);
+        let (frame, clip) = clip_at(0.0, 60);
+        let mut requests = clip_requests(0);
+        let mut stream = FakeStream::timed(&secs, 60);
+        assert!(requests.request_clip(frame, clip, 0).is_none());
+        assert_eq!(stream.run(&mut requests), [(0, Some(VERIFIED))]);
     }
 
     #[test]
@@ -1107,6 +1152,72 @@ mod tests {
         let mut stream = FakeStream::timed(&secs, 60);
         assert!(requests.request_clip(frame, clip, 0).is_none());
         assert_eq!(stream.run(&mut requests), [(0, Some(0))]);
+    }
+
+    #[test]
+    fn a_clip_request_leaves_a_held_sample_truncated_below_the_clip_end_unverified() {
+        let (frame, mut clip) = clip_at(3.4, 60);
+        clip.end = 3.2 / 60.0;
+        let secs = [2.0 / 60.0, truncated_to_tick(clip.end), 4.0 / 60.0];
+        for samples in [&secs[..], &secs[..2]] {
+            let mut requests = clip_requests(0);
+            let mut stream = FakeStream::timed(samples, 60);
+            assert!(requests.request_clip(frame, clip, 0).is_none());
+            assert_eq!(stream.run(&mut requests), [(0, Some(1))]);
+        }
+    }
+
+    #[test]
+    fn a_clip_request_leaves_a_held_sample_truncated_to_the_request_time_unverified() {
+        let (frame, clip) = clip_at(3.2, 60);
+        let shown_by = f64::from(clip.time)
+            + crate::decoder::request_slack_frames(clip.time, clip.fps) / f64::from(clip.fps);
+        let held = truncated_to_tick(shown_by);
+        assert!(clip.includes(held) && !clip.includes(held + SAMPLE_TICK_SECS));
+        let secs = [2.6 / 60.0, held, 4.0 / 60.0];
+        for samples in [&secs[..], &secs[..2]] {
+            let mut requests = clip_requests(0);
+            let mut stream = FakeStream::timed(samples, 60);
+            assert!(requests.request_clip(frame, clip, 0).is_none());
+            assert_eq!(stream.run(&mut requests), [(0, Some(1))]);
+        }
+    }
+
+    #[test]
+    fn clip_requests_on_whole_frames_stay_verified_after_truncation() {
+        for fps in [24, 30, 60] {
+            let secs: Vec<f64> = (0..200)
+                .map(|index| truncated_to_tick(f64::from(index) / f64::from(fps)))
+                .collect();
+            let mut requests = clip_requests(0);
+            let mut stream = FakeStream::timed(&secs, fps);
+            for index in 0..200_usize {
+                let (frame, clip) = clip_at(index as f64, fps);
+                let mut answers = Vec::from_iter(requests.request_clip(frame, clip, index));
+                answers.extend(stream.run(&mut requests));
+                assert_eq!(answers, [(index, Some(VERIFIED + index))], "{fps} fps");
+            }
+            assert_eq!(stream.seeks, 1);
+        }
+    }
+
+    #[test]
+    fn clip_requests_a_tick_leaves_unverified_do_not_seek_back() {
+        let secs: Vec<f64> = (0..60)
+            .map(|index| truncated_to_tick(f64::from(2 * index + 1) / 120.0))
+            .collect();
+        let mut requests = clip_requests(8);
+        let mut stream = FakeStream::timed(&secs, 60);
+        let mut unverified = 0;
+        for index in 1..40_usize {
+            let (frame, clip) = clip_at(index as f64, 60);
+            let mut answers = Vec::from_iter(requests.request_clip(frame, clip, index));
+            answers.extend(stream.run(&mut requests));
+            assert_eq!(answers.len(), 1);
+            unverified += usize::from(answers[0].1.is_some_and(|sample| sample < VERIFIED));
+        }
+        assert!(unverified > 10);
+        assert_eq!(stream.seeks, 1);
     }
 
     #[test]
