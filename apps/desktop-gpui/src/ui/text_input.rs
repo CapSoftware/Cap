@@ -362,6 +362,7 @@ impl InputLayout {
         state: &TextInputState,
         bounds: Bounds<Pixels>,
         clip: Bounds<Pixels>,
+        pointer_y: Pixels,
     ) -> Pixels {
         let Some(baseline) = self.key.baseline.filter(|_| self.rows.len() > 1) else {
             return px(0.);
@@ -377,8 +378,13 @@ impl InputLayout {
         if visible.is_empty() || visible.size.height < height {
             return px(0.);
         }
-        let previous = state
-            .scroll_y
+        let mut scroll = state.scroll_y;
+        if state.drag.is_some() {
+            let outside = pointer_y - pointer_y.clamp(visible.top(), visible.bottom());
+            let limit = line.max(px(0.)) * 0.2;
+            scroll += (outside * 0.25).clamp(-limit, limit);
+        }
+        let previous = scroll
             .max(bounds.top() - visible.top())
             .min(bounds.bottom() - visible.bottom());
         if state.drag.is_some() {
@@ -1316,16 +1322,11 @@ impl TextInputState {
         }
     }
 
-    fn on_mouse_move(
-        &mut self,
-        event: &MouseMoveEvent,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn drag_to(&mut self, position: Point<Pixels>) {
         let Some((granularity, anchor)) = self.drag.clone() else {
             return;
         };
-        let offset = self.offset_for_position(event.position);
+        let offset = self.offset_for_position(position);
         let extent = match granularity {
             DragGranularity::Character => offset..offset,
             DragGranularity::Word => word_at(&self.content, offset),
@@ -1337,7 +1338,18 @@ impl TextInputState {
         let end = anchor.end.max(extent.end);
         self.selection_reversed = extent.start < anchor.start;
         self.selected_range = start..end;
-        self.changed(cx);
+    }
+
+    fn on_mouse_move(
+        &mut self,
+        event: &MouseMoveEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.drag.is_some() {
+            self.drag_to(event.position);
+            self.changed(cx);
+        }
     }
 
     fn on_mouse_up(&mut self, _: &MouseUpEvent, _window: &mut Window, _cx: &mut Context<Self>) {
@@ -2546,20 +2558,42 @@ impl Element for TextBody {
         });
 
         let clip = window.content_mask().bounds;
+        let pointer_y = window.mouse_position().y;
         let scroll_y = {
             let layout = self.layout.borrow();
             let state = self.state.read(cx);
-            layout
-                .as_ref()
-                .map_or(px(0.), |layout| layout.scroll_y(state, bounds, clip))
+            layout.as_ref().map_or(px(0.), |layout| {
+                layout.scroll_y(state, bounds, clip, pointer_y)
+            })
         };
+        let visible = bounds.intersect(&clip);
         let mut bounds = bounds;
         bounds.origin.y -= scroll_y;
         self.state.update(cx, |state, _| {
+            let scrolled = state.scroll_y != scroll_y;
             state.scroll_y = scroll_y;
             state.text_bounds = Some(bounds);
             state.line_height = self.line_height;
             state.align = self.align;
+            if state.drag.is_some()
+                && self.fit_content
+                && self.baseline.is_some()
+                && self.multi_line
+                && !visible.is_empty()
+                && visible.size.height >= self.line_height
+            {
+                let mut pointer = window.mouse_position();
+                if pointer.y < visible.top() || pointer.y > visible.bottom() {
+                    pointer.y = pointer.y.clamp(
+                        visible.top(),
+                        (visible.bottom() - px(0.5)).max(visible.top()),
+                    );
+                    state.drag_to(pointer);
+                    if scrolled {
+                        window.request_animation_frame();
+                    }
+                }
+            }
         });
 
         let layout = self.layout.borrow();
@@ -3330,11 +3364,14 @@ mod tests {
                 let layout = layout.as_ref().unwrap();
                 let state = body.state.read(cx);
                 assert_eq!(
-                    layout.scroll_y(state, bounds, clip),
+                    layout.scroll_y(state, bounds, clip, clip.center().y),
                     measured.height - clip.size.height
                 );
                 clip.size.height = px(20.);
-                assert_eq!(layout.scroll_y(state, bounds, clip), px(0.));
+                assert_eq!(
+                    layout.scroll_y(state, bounds, clip, clip.center().y),
+                    px(0.)
+                );
             }
             body.baseline = None;
             assert_eq!(

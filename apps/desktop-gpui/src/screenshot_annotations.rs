@@ -7521,6 +7521,25 @@ mod tests {
             );
             cx.simulate_mouse_up(line_down, MouseButton::Left, gpui::Modifiers::default());
             assert_eq!(input.read_with(cx, |input, _| input.selection().len()), 2);
+            cx.simulate_mouse_down(press, MouseButton::Left, gpui::Modifiers::default());
+            redraw(cx);
+            let above = point(press.x, field.top() - caret.size.height);
+            let below = point(press.x, field.bottom() + caret.size.height);
+            for edge in [above, below] {
+                cx.simulate_mouse_move(edge, Some(MouseButton::Left), gpui::Modifiers::default());
+                for _ in 0..48 {
+                    redraw(cx);
+                }
+                let selection = input.read_with(cx, |input, _| input.selection());
+                if edge == above {
+                    assert_eq!(selection.start, 0);
+                    assert!(range_bounds(0..1, cx).top() >= field.top() - px(1.));
+                } else {
+                    assert!(selection.end >= end - 1);
+                    assert!(range_bounds(end - 1..end, cx).bottom() <= field.bottom() + px(1.));
+                }
+            }
+            cx.simulate_mouse_up(below, MouseButton::Left, gpui::Modifiers::default());
             cx.simulate_keystrokes("up ".repeat(20).trim());
             redraw(cx);
             let first = range_bounds(0..1, cx);
