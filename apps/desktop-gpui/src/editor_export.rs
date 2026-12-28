@@ -859,9 +859,7 @@ fn format_duration(seconds: f64) -> String {
 }
 
 fn link_organization(saved: Option<&str>, organizations: &[String]) -> Option<String> {
-    saved
-        .map(str::to_string)
-        .or_else(|| organizations.first().cloned())
+    crate::recordings_overlay::share_organization(saved, organizations)
 }
 
 pub(crate) fn export_file_name(pretty_name: &str, extension: &str) -> String {
