@@ -175,6 +175,41 @@ describe("segment lengths", () => {
 		expect(await readClockSeconds(lostTail, signal)).not.toBeNull();
 	});
 
+	test("refuses a long segment that a lost one would hide", async () => {
+		for (const [name, rows, missing] of [
+			[
+				"hidden-middle",
+				[
+					[0, 5, 5],
+					[5, 1, 3],
+					[5, 5, 5],
+					[10, 4, 1],
+				],
+				1,
+			],
+			[
+				"hidden-tail",
+				[
+					[0, 5, 5],
+					[5, 4, 1],
+					[9, 5, 5],
+					[14, 1, 3],
+				],
+				3,
+			],
+		] as const)
+			await expect(
+				readClockSeconds(
+					listedSegments(
+						name,
+						rows.map((row) => [...row]),
+						missing,
+					),
+					signal,
+				),
+			).rejects.toThrow(LoomLengthMismatchError);
+	});
+
 	test("refuses a long segment after many ordinary ones", async () => {
 		const segments = listedSegments(
 			"many",
