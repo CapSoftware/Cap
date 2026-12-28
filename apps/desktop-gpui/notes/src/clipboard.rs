@@ -638,6 +638,43 @@ mod rename_tests {
     }
 
     #[test]
+    fn replacing_a_space_keeps_the_insertion_point_between_joinable_emoji() {
+        let prefix = "👩\u{200d}";
+        for action in ["paste", "type", "markdown", "multiline"] {
+            let mut editor =
+                crate::Editor::new(crate::Document::from_markdown(&format!("{prefix} (Ana))")));
+            assert!(editor.rename_token("(Ana)", "💻").changed());
+            editor.set_selection(crate::Selection::new(
+                crate::Pos::new(0, prefix.len()),
+                crate::Pos::new(0, prefix.len() + 1),
+            ));
+            let (change, separator) = match action {
+                "paste" => (editor.paste_plain(", "), ", "),
+                "type" => (editor.insert_text(", "), ", "),
+                "markdown" => (editor.paste_markdown("**,**"), ","),
+                _ => (editor.paste_plain(",\n"), ",\n"),
+            };
+            assert!(change.changed());
+            assert_eq!(
+                editor.document().to_plain_text(),
+                format!("{prefix}{separator}💻)"),
+                "{action}"
+            );
+            assert!(editor.rename_token("💻", "Jo").changed());
+            assert_eq!(
+                editor.document().to_plain_text(),
+                format!("{prefix}{separator}Jo)")
+            );
+            editor.undo();
+            editor.undo();
+            assert_eq!(editor.document().to_plain_text(), format!("{prefix} 💻)"));
+            editor.delete_selection();
+            assert!(editor.rename_token("👩‍💻", "Sam").changed());
+            assert_eq!(editor.document().to_plain_text(), "Sam)");
+        }
+    }
+
+    #[test]
     fn deleting_a_separator_keeps_both_marked_speakers() {
         let mut editor = crate::Editor::new(crate::Document::from_markdown("話者は(Ana) (Bo)です"));
         assert!(editor.rename_token("(Ana)", "Jo").changed());

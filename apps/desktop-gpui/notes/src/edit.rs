@@ -101,7 +101,6 @@ impl Editor {
     }
 
     pub(crate) fn insert_inline(&mut self, at: Pos, text: &str, marks: &MarkSet) -> Pos {
-        let at = self.clamp_pos(at);
         let mut block = self.block(at.block).clone();
         if block.kind.is_rule() {
             let mut paragraph = self.empty_paragraph();
@@ -116,7 +115,6 @@ impl Editor {
     }
 
     pub(crate) fn insert_lines(&mut self, at: Pos, text: &str, marks: &MarkSet) -> Pos {
-        let at = self.clamp_pos(at);
         let target = self.block(at.block).clone();
         if target.kind.is_code() || !text.contains('\n') {
             return self.insert_inline(at, text, marks);
@@ -158,7 +156,6 @@ impl Editor {
         mut fragment: Vec<Block>,
         shift_lists: bool,
     ) -> Pos {
-        let at = self.clamp_pos(at);
         if fragment.is_empty() {
             return at;
         }
