@@ -327,6 +327,15 @@ describe("bulk delete toast", () => {
 		});
 	});
 
+	it("keeps the general message for a defect", () => {
+		const { onMutate, onError } = bulkDelete();
+		onError(Cause.die(new Error("internal")), ids, onMutate(ids));
+		expect(mocks.toast.error).toHaveBeenCalledWith(
+			"An error occurred while deleting caps",
+			{ id: "bulk-delete-toast" },
+		);
+	});
+
 	it("replaces the loading toast with the error", () => {
 		const { onMutate, onError } = bulkDelete();
 		onError(new Error("Failed to delete 2 caps"), ids, onMutate(ids));
