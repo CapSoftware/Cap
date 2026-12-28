@@ -858,7 +858,11 @@ fn format_duration(seconds: f64) -> String {
     }
 }
 
+/// An empty list means it has not loaded yet, so the saved choice stands.
 fn link_organization(saved: Option<&str>, organizations: &[String]) -> Option<String> {
+    if organizations.is_empty() {
+        return saved.map(str::to_string);
+    }
     crate::recordings_overlay::share_organization(saved, organizations)
 }
 
@@ -5182,6 +5186,10 @@ mod tests {
             Some("first")
         );
         assert_eq!(super::link_organization(None, &[]), None);
+        assert_eq!(
+            super::link_organization(Some("saved"), &[]).as_deref(),
+            Some("saved")
+        );
     }
 
     #[test]
