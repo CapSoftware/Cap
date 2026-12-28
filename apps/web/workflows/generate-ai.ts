@@ -17,7 +17,7 @@ import { isAiConfigured } from "@/lib/ai/provider";
 import { AiUnavailableError, runWithAiProviders } from "@/lib/ai/run";
 import { setGeneratedAiContent } from "@/lib/ai-content-metadata";
 import { enqueueVideoStorageNameSync } from "@/lib/sync-video-storage-names";
-import { decodeVttText } from "@/lib/transcript-vtt";
+import { decodeVttText, timedVttCues } from "@/lib/transcript-vtt";
 import { decodeStorageVideo } from "@/lib/video-storage";
 import { runWorkflowPromise } from "@/lib/workflow-runtime";
 
@@ -441,32 +441,14 @@ async function getCurrentVideo(
 }
 
 function parseVttWithTimestamps(vttContent: string): VttSegment[] {
-	const lines = vttContent.split("\n");
+	const lines = vttContent.split(/\r\n?|\n/);
 	const segments: VttSegment[] = [];
-	let currentStart = 0;
-
-	for (let i = 0; i < lines.length; i++) {
-		const line = lines[i]?.trim() ?? "";
-		if (line.includes("-->")) {
-			const timeMatch = line.match(
-				/^(?:(\d+):)?(\d{2}):(\d{2})[.,]\d{3}\s*-->/,
-			);
-			if (timeMatch) {
-				currentStart =
-					parseInt(timeMatch[1] ?? "0", 10) * 3600 +
-					parseInt(timeMatch[2] ?? "0", 10) * 60 +
-					parseInt(timeMatch[3] ?? "0", 10);
-			}
-		} else if (
-			line &&
-			line !== "WEBVTT" &&
-			!/^\d+$/.test(line) &&
-			!line.includes("-->")
-		) {
-			segments.push({ start: currentStart, text: decodeVttText(line) });
+	for (const { timing, start, end } of timedVttCues(lines)) {
+		const seconds = Math.floor(timing.startMs / 1000);
+		for (const line of lines.slice(start, end)) {
+			segments.push({ start: seconds, text: decodeVttText(line.trim()) });
 		}
 	}
-
 	return segments;
 }
 

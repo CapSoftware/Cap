@@ -228,6 +228,7 @@ import {
 	TOR_EXIT_REFUSAL_MESSAGE,
 } from "@/lib/tor-exit-gate";
 import { transcribeVideo } from "@/lib/transcribe";
+import { normalizeTranscriptCueText } from "@/lib/transcript-vtt";
 import { currentVideoDownloadAccess } from "@/lib/video-download-access";
 import { startVideoProcessingWorkflow } from "@/lib/video-processing";
 import { isVideoStorageKey } from "@/lib/video-storage-key";
@@ -2849,7 +2850,7 @@ const normalizeTranscriptCues = (
 	let previousStartMs = -1;
 	const normalized: (typeof Agent.AgentTranscriptCue)["Type"][] = [];
 	for (const cue of cues) {
-		const text = cue.text.replace(/\s+/g, " ").trim();
+		const text = normalizeTranscriptCueText(cue.text);
 		if (
 			!Number.isSafeInteger(cue.startMs) ||
 			!Number.isSafeInteger(cue.endMs) ||

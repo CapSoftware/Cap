@@ -87,6 +87,29 @@ describe("agent API normalization", () => {
 		expect(parseAgentVtt(renderAgentVtt(cues))).toEqual(cues);
 	});
 
+	it("keeps adjacent cue IDs out of speech when editing through the agent", () => {
+		const cues = parseAgentVtt(
+			"WEBVTT\n\n1\n00:01.000 --> 00:02.000\nFirst\n2\n00:03.000 --> 00:04.000 align:start\n2026\n",
+		);
+		expect(cues).toEqual([
+			{ startMs: 1000, endMs: 2000, text: "First" },
+			{ startMs: 3000, endMs: 4000, text: "2026" },
+		]);
+		expect(parseAgentVtt(renderAgentVtt(cues))).toEqual(cues);
+	});
+
+	it("keeps nonbreaking spaces in untouched cues during an agent edit", () => {
+		const cues = parseAgentVtt(
+			"WEBVTT\n\n00:01.000 --> 00:02.000\nJean&nbsp;Luc\n\n00:03.000 --> 00:04.000\nOriginal\n",
+		);
+		const edited = cues.map((cue, index) =>
+			index === 1 ? { ...cue, text: "New\ncaption" } : cue,
+		);
+		expect(
+			parseAgentVtt(renderAgentVtt(edited)).map((cue) => cue.text),
+		).toEqual(["Jean\u00a0Luc", "New caption"]);
+	});
+
 	it("preserves spoken arrows inside cue text and stops only at actual time boundaries", () => {
 		const cues = parseAgentVtt(
 			"WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nThe message says --> continue\nA -> B, not a timing cue\n00:00:02.000 --> 00:00:03.500\nNext sentence\n",

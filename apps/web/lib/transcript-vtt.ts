@@ -4,7 +4,8 @@ const cueTiming =
 	/^(\d+:\d+:\d+(?:[.,]\d+)?|\d{2}:\d{2}[.,]\d{3})\s*-->\s*(\d+:\d+:\d+(?:[.,]\d+)?|\d{2}:\d{2}[.,]\d{3})(?:\s+.*)?$/;
 
 export function normalizeTranscriptCueText(text: string): string {
-	return text.replace(/\s+/g, " ").trim();
+	if (!text.trim()) return "";
+	return text.replace(/[^\S\u00a0]+/g, " ").replace(/^ | $/g, "");
 }
 
 export function decodeVttText(text: string): string {
@@ -17,6 +18,57 @@ export function decodeVttText(text: string): string {
 		.replaceAll("&amp;", "&");
 }
 
+const parseVttTimestamp = (value: string) => {
+	const match = value
+		.trim()
+		.match(/^(?:(\d{1,3}):)?(\d{2}):(\d{2})[.,](\d{3})$/);
+	if (!match) return null;
+	const hours = Number(match[1] ?? 0);
+	const minutes = Number(match[2]);
+	const seconds = Number(match[3]);
+	const milliseconds = Number(match[4]);
+	if (minutes > 59 || seconds > 59) return null;
+	return ((hours * 60 + minutes) * 60 + seconds) * 1000 + milliseconds;
+};
+
+const parseVttTimingLine = (line: string) => {
+	const match = cueTiming.exec(line);
+	if (!match) return null;
+	const startMs = parseVttTimestamp(match[1] ?? "");
+	const endMs = parseVttTimestamp(match[2] ?? "");
+	return startMs !== null && endMs !== null && endMs >= startMs
+		? { startMs, endMs }
+		: null;
+};
+
+function* scanCues<T>(
+	lines: string[],
+	parseTiming: (line: string) => T | null,
+) {
+	for (let index = 0; index < lines.length; index++) {
+		const timing = parseTiming(lines[index]?.trim() ?? "");
+		if (!timing) continue;
+		const start = index + 1;
+		let end = start;
+		while (end < lines.length) {
+			const line = lines[end]?.trim();
+			if (
+				!line ||
+				parseTiming(line) ||
+				(/^\d+$/.test(line) && parseTiming(lines[end + 1]?.trim() ?? ""))
+			)
+				break;
+			end++;
+		}
+		if (end > start) yield { index, timing, start, end };
+		index = end - 1;
+	}
+}
+
+export function timedVttCues(lines: string[]) {
+	return scanCues(lines, parseVttTimingLine);
+}
+
 export function transcriptCues(lines: string[]) {
 	const cues: {
 		id: number;
@@ -26,29 +78,16 @@ export function transcriptCues(lines: string[]) {
 		end: number;
 	}[] = [];
 	const used = new Set<number>();
-	for (let index = 0; index < lines.length; index++) {
-		const timing = cueTiming.exec(lines[index]?.trim() ?? "");
-		if (!timing?.[1] || !timing[2]) continue;
-		const start = index + 1;
-		let end = start;
-		while (end < lines.length) {
-			const line = lines[end]?.trim();
-			if (
-				!line ||
-				cueTiming.test(line) ||
-				(/^\d+$/.test(line) && cueTiming.test(lines[end + 1]?.trim() ?? ""))
-			)
-				break;
-			end++;
-		}
-		if (end === start) continue;
+	for (const { index, timing, start, end } of scanCues(lines, (line) =>
+		cueTiming.exec(line),
+	)) {
+		if (!timing[1] || !timing[2]) continue;
 		const label = lines[index - 1]?.trim() ?? "";
 		const numeric = /^\d+$/.test(label) ? Number(label) : Number.NaN;
 		const id =
 			Number.isSafeInteger(numeric) && !used.has(numeric) ? numeric : -1;
 		if (id >= 0) used.add(id);
 		cues.push({ id, startTime: timing[1], endTime: timing[2], start, end });
-		index = end - 1;
 	}
 
 	let next = 1;

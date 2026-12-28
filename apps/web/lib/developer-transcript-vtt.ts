@@ -167,7 +167,11 @@ export function formatVttTimestamp(totalMilliseconds: number) {
 }
 
 export const escapeVttText = (text: string) =>
-	text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+	text
+		.replaceAll("&", "&amp;")
+		.replaceAll("<", "&lt;")
+		.replaceAll(">", "&gt;")
+		.replaceAll("\u00a0", "&nbsp;");
 
 export function buildWebVtt(
 	words: readonly CaptionWord[] | null | undefined,
