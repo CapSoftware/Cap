@@ -98,6 +98,9 @@ describe("formatTranscriptAsParagraphs", () => {
 		"انتهى؟",
 		"“Done!”",
 		"Fin.",
+		"We finished the report....",
+		"“We finished the report....”",
+		"「終わり．．．．」",
 		"সমাপ্ত।",
 	])("keeps a pause after %s across empty cues", (sentence) => {
 		expect(
@@ -115,6 +118,8 @@ describe("formatTranscriptAsParagraphs", () => {
 		"“I thought...”",
 		"“I thought…”",
 		"（ええと…）",
+		"ええと．．．",
+		"「（ええと．．．）」",
 	])("keeps a thought together after %s and a long pause", (fragment) => {
 		expect(
 			formatTranscriptAsParagraphs([
