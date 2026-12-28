@@ -205,7 +205,7 @@ fn render_chunk<F: FnMut(u32) -> bool + Send + 'static>(
     segments: Vec<RenderSegment>,
     frames: cap_rendering::FrameWindows,
     preroll: u32,
-    sender: mpsc::SyncSender<ExportFrame>,
+    sender: tokio::sync::mpsc::Sender<ExportFrame>,
     progress: Arc<Progress<F>>,
     screenshot_project_path: Option<PathBuf>,
 ) -> std::io::Result<std::thread::JoinHandle<Result<(), String>>> {
@@ -390,7 +390,7 @@ fn read_spooled_packets(
 }
 
 fn encode_chunk<F: FnMut(u32) -> bool>(
-    frames: mpsc::Receiver<ExportFrame>,
+    mut frames: tokio::sync::mpsc::Receiver<ExportFrame>,
     settings: EncoderSettings,
     progress: &Progress<F>,
     preroll: u32,
@@ -407,7 +407,7 @@ fn encode_chunk<F: FnMut(u32) -> bool>(
         settings.video_info.height,
     );
     let mut converted = None;
-    for input in frames.iter() {
+    while let Some(input) = frames.blocking_recv() {
         if progress.stopped() {
             return Err(STOPPED.to_string());
         }
@@ -561,7 +561,7 @@ struct StitchInput {
     path: PathBuf,
     settings: EncoderSettings,
     total_frames: u32,
-    first_chunk: mpsc::Receiver<ExportFrame>,
+    first_chunk: tokio::sync::mpsc::Receiver<ExportFrame>,
     later_chunks: Vec<(u32, mpsc::Receiver<Result<SpooledChunk, String>>)>,
     audio: Option<(ExportAudioSource, ProjectConfiguration)>,
     streaming_audio: Option<ExportAudioRenderer>,
@@ -576,7 +576,7 @@ fn stitch<F: FnMut(u32) -> bool>(
         path,
         settings,
         total_frames,
-        first_chunk,
+        mut first_chunk,
         later_chunks,
         audio,
         mut streaming_audio,
@@ -592,7 +592,7 @@ fn stitch<F: FnMut(u32) -> bool>(
     };
     let failure = |error: String| Mp4PipelineError::Failure(error);
 
-    let first_frame = first_chunk.recv().ok();
+    let first_frame = first_chunk.blocking_recv();
     stopped()?;
     let mut path = path;
     path.set_extension("mp4");
@@ -666,7 +666,7 @@ fn stitch<F: FnMut(u32) -> bool>(
     let mut written = 0u32;
     for input in first_frame
         .into_iter()
-        .chain(std::iter::from_fn(|| first_chunk.recv().ok()))
+        .chain(std::iter::from_fn(|| first_chunk.blocking_recv()))
     {
         stopped()?;
         if sample_timing
@@ -930,7 +930,7 @@ pub(crate) async fn export<F: FnMut(u32) -> bool + Send + 'static>(
     let mut renders = Vec::with_capacity(plan.chunks.len());
     let mut encoders = Vec::with_capacity(plan.chunks.len().saturating_sub(1));
     let mut later_chunks = Vec::with_capacity(plan.chunks.len().saturating_sub(1));
-    let (first_tx, first_chunk) = mpsc::sync_channel::<ExportFrame>(4);
+    let (first_tx, first_chunk) = tokio::sync::mpsc::channel::<ExportFrame>(4);
     let spawn_failure = |error: std::io::Error| {
         stop.store(true, Ordering::Relaxed);
         TurboError::Failed(format!("Could not start a turbo export thread: {error}"))
@@ -959,7 +959,7 @@ pub(crate) async fn export<F: FnMut(u32) -> bool + Send + 'static>(
         };
         let preroll = preroll_frames(fps, frames.start);
         let rendered = frames.start - preroll..frames.end;
-        let (frame_tx, frame_rx) = mpsc::sync_channel::<ExportFrame>(4);
+        let (frame_tx, frame_rx) = tokio::sync::mpsc::channel::<ExportFrame>(4);
         let (result_tx, result_rx) = mpsc::sync_channel(1);
         let worker_progress = progress.clone();
         encoders.push(
