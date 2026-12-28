@@ -3316,103 +3316,99 @@ impl ScreenshotEditorWindow {
         let width = (annotation.width.abs() as f32 * scale).max(font_size * 0.5) + 2.;
         let top = baseline - font_size;
 
+        let line = px(tools::line_height(annotation.height) as f32 * scale);
+        let multiline = input.read(cx).text().contains('\n');
+        let mut editor = div()
+            .min_w(px(width))
+            .font_family(look.family)
+            .child(
+                ui::TextInput::bare(&self.theme, "screenshot-annotation-text", &input)
+                    .fit_content()
+                    .text_size(px(font_size))
+                    .line_height(line)
+                    .baseline(px(font_size))
+                    .font_weight(if look.bold {
+                        FontWeight::BOLD
+                    } else {
+                        FontWeight::NORMAL
+                    })
+                    .text_color(glyphs)
+                    .caret_color(caret),
+            )
+            .into_any_element();
+        let button = self.annotation_state.emoji_button.clone();
         let emoji = cfg!(any(target_os = "macos", target_os = "linux")).then(|| {
-            let cell = self.annotation_state.emoji_button.clone();
             let theme = self.theme;
-            let center = left + (annotation.width.abs() as f32 * scale) / 2.;
-            let mut x = center - 11.;
-            let mut y = top - 30.;
-            if let (Some(area), Some(geometry)) = (self.preview_area.get(), self.preview_geometry())
-            {
-                let x0 = (geometry.size.0 - f32::from(area.size.width)) * 0.5 - geometry.content.0;
-                let y0 = (geometry.size.1 - f32::from(area.size.height)) * 0.5 - geometry.content.1;
-                let right = geometry.scaled.0.min(x0 + f32::from(area.size.width));
-                let bottom = geometry.scaled.1.min(y0 + f32::from(area.size.height));
-                let first = y0.max(0.);
-                let clip_left = x0.max(0.);
-                let height = tools::line_height(annotation.height) as f32
-                    * scale
-                    * (input.read(cx).text().matches('\n').count() + 1) as f32;
-                if top + height > first
-                    && top < bottom
-                    && left < right
-                    && left + width > clip_left
-                    && bottom - first >= 22.
-                    && right - clip_left >= 22.
-                {
-                    if y < first {
-                        y = top.max(first).min(bottom - 22.);
-                        x = if left + width + 30. <= right {
-                            left + width + 8.
-                        } else {
-                            left - 30.
-                        };
-                    }
-                    x = x.clamp(clip_left, right - 22.);
-                }
-            }
             div()
-                .absolute()
-                .left(px(x))
-                .top(px(y))
+                .id("screenshot-text-emoji")
                 .size(px(22.))
-                .child(visible_bounds(cell))
+                .rounded_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .bg(gpui::rgb(SELECTION_BLUE))
+                .hover(|style| style.bg(theme.blue_10))
                 .child(
-                    div()
-                        .id("screenshot-text-emoji")
-                        .size(px(22.))
-                        .rounded_full()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .cursor_pointer()
-                        .bg(gpui::rgb(SELECTION_BLUE))
-                        .hover(|style| style.bg(theme.blue_10))
-                        .child(svg().path("icons/smile.svg").size(px(14.)).text_color(gpui::white()))
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(|this, _: &MouseDownEvent, window, cx| {
-                                cx.stop_propagation();
-                                window.prevent_default();
-                                this.open_emoji_picker(window, cx);
-                            }),
-                        ),
+                    svg()
+                        .path("icons/smile.svg")
+                        .size(px(14.))
+                        .text_color(gpui::white()),
                 )
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _: &MouseDownEvent, window, cx| {
+                        cx.stop_propagation();
+                        window.prevent_default();
+                        this.open_emoji_picker(window, cx);
+                    }),
+                )
+                .into_any_element()
         });
-
         Some(
-            div()
-                .absolute()
-                .top_0()
-                .left_0()
-                .size_full()
-                .child(
-                    div()
-                        .absolute()
-                        .left(px(left))
-                        .top(px(top))
-                        .min_w(px(width))
-                        .font_family(look.family)
-                        .child(visible_bounds(field))
-                        .child(
-                            ui::TextInput::bare(&self.theme, "screenshot-annotation-text", &input)
-                                .fit_content()
-                                .text_size(px(font_size))
-                                .line_height(px(
-                                    tools::line_height(annotation.height) as f32 * scale
-                                ))
-                                .baseline(px(font_size))
-                                .font_weight(if look.bold {
-                                    FontWeight::BOLD
-                                } else {
-                                    FontWeight::NORMAL
-                                })
-                                .text_color(glyphs)
-                                .caret_color(caret),
+            canvas(
+                move |layer, window, cx| {
+                    let clip = layer.intersect(&window.content_mask().bounds);
+                    let size = editor.layout_as_root(
+                        gpui::size(
+                            gpui::AvailableSpace::MaxContent,
+                            gpui::AvailableSpace::MaxContent,
                         ),
-                )
-                .children(emoji)
-                .into_any_element(),
+                        window,
+                        cx,
+                    );
+                    let mut bounds =
+                        Bounds::new(layer.origin + gpui::point(px(left), px(top)), size);
+                    if multiline && bounds.intersects(&clip) && line <= clip.size.height {
+                        let needed = (line * 2.).min(size.height).min(clip.size.height);
+                        bounds.origin.y = bounds
+                            .top()
+                            .max(clip.top() + needed - size.height)
+                            .min(clip.bottom() - needed);
+                    }
+                    editor.prepaint_at(bounds.origin, window, cx);
+                    let visible = bounds.intersect(&clip);
+                    field.set((!visible.is_empty()).then_some(visible));
+                    button.set(None);
+                    let emoji = emoji.and_then(|mut emoji| {
+                        let at = emoji_position(visible, clip)?;
+                        let size = gpui::size(px(22.), px(22.));
+                        emoji.prepaint_as_root(at, size.into(), window, cx);
+                        button.set(Some(Bounds::new(at, size)));
+                        Some(emoji)
+                    });
+                    (editor, emoji)
+                },
+                |_, (mut editor, emoji), window, cx| {
+                    editor.paint(window, cx);
+                    if let Some(mut emoji) = emoji {
+                        emoji.paint(window, cx);
+                    }
+                },
+            )
+            .absolute()
+            .size_full()
+            .into_any_element(),
         )
     }
 
@@ -4557,16 +4553,25 @@ fn paint_disc(window: &mut Window, center: Point<Pixels>, radius: f32, color: Hs
     paint_fill(builder, color, window);
 }
 
-fn visible_bounds(cell: BoundsCell) -> impl IntoElement {
-    canvas(
-        move |bounds, window, _| {
-            let visible = bounds.intersect(&window.content_mask().bounds);
-            cell.set((!visible.is_empty()).then_some(visible));
-        },
-        |_, _, _, _| {},
-    )
-    .absolute()
-    .size_full()
+fn emoji_position(field: Bounds<Pixels>, clip: Bounds<Pixels>) -> Option<Point<Pixels>> {
+    let side = px(22.);
+    let gap = px(8.);
+    if field.is_empty() || clip.size.width < side || clip.size.height < side {
+        return None;
+    }
+    let x = (field.center().x - side / 2.).clamp(clip.left(), clip.right() - side);
+    let y = field.top().min(clip.bottom() - side);
+    if field.top() - gap - side >= clip.top() {
+        Some(gpui::point(x, field.top() - gap - side))
+    } else if field.right() + gap + side <= clip.right() {
+        Some(gpui::point(field.right() + gap, y))
+    } else if field.left() - gap - side >= clip.left() {
+        Some(gpui::point(field.left() - gap - side, y))
+    } else if field.bottom() + gap + side <= clip.bottom() {
+        Some(gpui::point(x, field.bottom() + gap))
+    } else {
+        None
+    }
 }
 
 fn paint_layer(paint: &LayerPaint, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
@@ -7531,6 +7536,68 @@ mod tests {
                 let text = editor.project.annotations[0].text.clone().unwrap();
                 assert_eq!(text, format!("A{}", "\nb".repeat(20)));
             });
+        }
+
+        #[gpui::test]
+        fn annotation_edge_reopens_a_partially_clipped_label(cx: &mut gpui::TestAppContext) {
+            let (editor, cx) = open_label_at(cx, 582., "A\nB");
+            let (input, layer) = editor.read_with(cx, |e, _| {
+                (
+                    e.annotation_state.text_input.clone().unwrap(),
+                    e.annotation_state.layer.get().unwrap(),
+                )
+            });
+            for (key, range) in [("", 2..3), ("up", 0..1), ("down", 2..3)] {
+                if !key.is_empty() {
+                    cx.simulate_keystrokes(key);
+                    redraw(cx);
+                }
+                let row = input
+                    .update_in(cx, |input, window, cx| {
+                        input.bounds_for_range(range, Bounds::default(), window, cx)
+                    })
+                    .unwrap();
+                assert!(
+                    row.top() >= layer.top() - px(1.) && row.bottom() <= layer.bottom() + px(1.)
+                );
+                assert!(editor.read_with(cx, |e, _| {
+                    e.text_editor_bounds().unwrap().contains(&row.center())
+                }));
+            }
+            cx.simulate_keystrokes("c escape");
+            editor.read_with(cx, |e, _| {
+                let a = &e.project.annotations[0];
+                assert_eq!(a.y, 582.);
+                assert_eq!(a.text.as_deref(), Some("A\nBc"));
+            });
+        }
+
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        #[gpui::test]
+        fn annotation_edge_wide_label_keeps_the_first_character_clickable(
+            cx: &mut gpui::TestAppContext,
+        ) {
+            let (editor, cx) = open_label_at(cx, 0., "ABC");
+            editor.update(cx, |e, cx| {
+                let label = &mut e.project.annotations[0];
+                label.x = 0.;
+                label.width = 798.;
+                cx.notify();
+            });
+            redraw(cx);
+            let (field, button, input) = editor.read_with(cx, |e, _| {
+                (
+                    e.text_editor_bounds().unwrap(),
+                    e.annotation_state.emoji_button.get().unwrap(),
+                    e.annotation_state.text_input.clone().unwrap(),
+                )
+            });
+            assert!(!field.intersects(&button));
+            cx.simulate_click(
+                field.origin + point(px(1.), px(8.)),
+                gpui::Modifiers::default(),
+            );
+            assert_eq!(input.read_with(cx, |input, _| input.selection()), 0..0);
         }
 
         #[gpui::test]
