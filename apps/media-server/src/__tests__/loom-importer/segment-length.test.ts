@@ -103,10 +103,15 @@ describe("segment lengths", () => {
 		await expect(clock(4.5)).rejects.toThrow(LoomLengthMismatchError);
 	});
 
-	const listedSegments = (name: string, rows: number[][], missing = -1) =>
+	const listedSegments = (
+		name: string,
+		rows: number[][],
+		missing = -1,
+		source = SOUND,
+	) =>
 		rows.map(([offset, held, seconds], index) => ({
 			path: make(`${name}-${index}`, [
-				...SOUND,
+				...source,
 				"-t",
 				String(held),
 				"-output_ts_offset",
@@ -158,6 +163,31 @@ describe("segment lengths", () => {
 			[307, 0.1, 5],
 		]);
 		expect(await readClockSeconds(afterJump, signal)).not.toBeNull();
+		const lostTail = listedSegments(
+			"lost-tail",
+			[
+				[0, 5, 5],
+				[5, 5, 0.1],
+				[10, 0.1, 5],
+			],
+			2,
+		);
+		expect(await readClockSeconds(lostTail, signal)).not.toBeNull();
+	});
+
+	test("refuses a long segment after many ordinary ones", async () => {
+		const segments = listedSegments(
+			"many",
+			[
+				...Array.from({ length: 40 }, (_, index) => [index, 1, 1]),
+				[40, 2.5, 1],
+			],
+			-1,
+			PICTURE,
+		);
+		await expect(readClockSeconds(segments, signal)).rejects.toThrow(
+			LoomLengthMismatchError,
+		);
 	});
 
 	test("refuses segments that go back over the ones before them", async () => {
