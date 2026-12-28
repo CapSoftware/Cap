@@ -17,7 +17,7 @@ interface Box {
 	end: number;
 }
 
-function readBoxHeader(bytes: Uint8Array, offset: number) {
+export function readBoxHeader(bytes: Uint8Array, offset: number) {
 	if (offset + 8 > bytes.byteLength)
 		throw new FragmentedMp4Error("Truncated MP4 box header");
 	const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
@@ -45,7 +45,10 @@ function readBox(bytes: Uint8Array, offset: number, limit: number): Box {
 	};
 }
 
-function children(bytes: Uint8Array, box: Pick<Box, "contentStart" | "end">) {
+export function children(
+	bytes: Uint8Array,
+	box: Pick<Box, "contentStart" | "end">,
+) {
 	const result: Box[] = [];
 	for (let offset = box.contentStart; offset < box.end; ) {
 		const child = readBox(bytes, offset, box.end);

@@ -858,6 +858,14 @@ fn format_duration(seconds: f64) -> String {
     }
 }
 
+/// An empty list means it has not loaded yet, so the saved choice stands.
+fn link_organization(saved: Option<&str>, organizations: &[String]) -> Option<String> {
+    if organizations.is_empty() {
+        return saved.map(str::to_string);
+    }
+    crate::recordings_overlay::share_organization(saved, organizations)
+}
+
 pub(crate) fn export_file_name(pretty_name: &str, extension: &str) -> String {
     format!(
         "{}.{extension}",
@@ -2187,12 +2195,12 @@ impl EditorWindow {
         let project_path = self.project_path.clone();
         let mut project = self.project.clone();
         project.screen_enhancement = screen_enhancement(ui.enhance_quality);
-        let organization_id = ui.organization_id.clone().or_else(|| {
-            store::auth_snapshot()
-                .organizations
-                .first()
-                .map(|org| org.id.clone())
-        });
+        let organizations: Vec<String> = store::auth_snapshot()
+            .organizations
+            .into_iter()
+            .map(|org| org.id)
+            .collect();
+        let organization_id = link_organization(ui.organization_id.as_deref(), &organizations);
         ui.cancel = Arc::new(AtomicBool::new(false));
         let cancel = ui.cancel.clone();
         ui.phase = ExportPhase::Starting;
@@ -5160,6 +5168,28 @@ mod tests {
                 stat.size.width
             );
         }
+    }
+
+    #[test]
+    fn a_link_goes_to_the_saved_organization_only_while_it_is_still_yours() {
+        let orgs = vec!["first".to_string(), "second".to_string()];
+        assert_eq!(
+            super::link_organization(Some("second"), &orgs).as_deref(),
+            Some("second")
+        );
+        assert_eq!(
+            super::link_organization(Some("gone"), &orgs).as_deref(),
+            Some("first")
+        );
+        assert_eq!(
+            super::link_organization(None, &orgs).as_deref(),
+            Some("first")
+        );
+        assert_eq!(super::link_organization(None, &[]), None);
+        assert_eq!(
+            super::link_organization(Some("saved"), &[]).as_deref(),
+            Some("saved")
+        );
     }
 
     #[test]

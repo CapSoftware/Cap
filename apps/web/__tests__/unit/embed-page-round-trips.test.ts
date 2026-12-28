@@ -11,6 +11,14 @@ const mocks = vi.hoisted(() => ({
 	transcribe: vi.fn(),
 	resolveImage: vi.fn(),
 	getCurrentUser: vi.fn(),
+	preconnect: vi.fn(),
+	preload: vi.fn(),
+	canStartPlaybackInHtml: vi.fn(),
+	getSharePlaybackSource: vi.fn(),
+	getCustomThumbnailUrl: vi.fn(),
+	firstViewDecision: vi.fn(),
+	measureFreePlanObjectIfNeeded: vi.fn(),
+	after: vi.fn(),
 }));
 
 vi.mock("server-only", () => ({}));
@@ -23,7 +31,10 @@ vi.mock("@cap/database/auth/session", () => ({
 	getCurrentUser: mocks.getCurrentUser,
 }));
 vi.mock("@cap/env", () => ({
-	buildEnv: { NEXT_PUBLIC_WEB_URL: "https://cap.so" },
+	buildEnv: {
+		NEXT_PUBLIC_WEB_URL: "https://cap.so",
+		NEXT_PUBLIC_IS_CAP: "true",
+	},
 	serverEnv: () => ({}),
 }));
 vi.mock("@cap/ui", () => ({ Logo: () => null }));
@@ -47,7 +58,7 @@ vi.mock("@/lib/server", () => ({
 	runPromise: <A, E>(effect: Effect.Effect<A, E, unknown>) =>
 		effect.pipe(
 			Effect.provideService(Context.GenericTag("EmbedPerfPolicy"), {
-				canView: mocks.canView,
+				canViewLoaded: mocks.canView,
 			}),
 			Effect.provideService(Context.GenericTag("EmbedPerfImages"), {
 				resolveImageUrl: (url: string) =>
@@ -55,8 +66,28 @@ vi.mock("@/lib/server", () => ({
 			}),
 			Effect.runPromise,
 		),
+	runPromiseExit: <A, E>(effect: Effect.Effect<A, E, unknown>) =>
+		effect.pipe(
+			Effect.provideService(Context.GenericTag("EmbedPerfPolicy"), {
+				canViewLoaded: mocks.canView,
+			}),
+			Effect.provideService(Context.GenericTag("EmbedPerfImages"), {
+				resolveImageUrl: (url: string) =>
+					Effect.promise(() => mocks.resolveImage(url)),
+			}),
+			Effect.runPromiseExit,
+		),
 }));
-vi.mock("next/server", () => ({ after: vi.fn() }));
+vi.mock("next/server", () => ({ after: mocks.after }));
+vi.mock("next/headers", () => ({
+	headers: async () =>
+		new Headers({ "user-agent": "Mozilla/5.0 Chrome/130.0" }),
+}));
+vi.mock("react-dom", async (importOriginal) => ({
+	...(await importOriginal<typeof import("react-dom")>()),
+	preconnect: mocks.preconnect,
+	preload: mocks.preload,
+}));
 vi.mock("next/navigation", () => ({
 	notFound: () => {
 		throw new Error("NOT_FOUND");
@@ -66,6 +97,15 @@ vi.mock("@/lib/loom-deferred-processing", () => ({
 	getPendingLoomProcessing: () => null,
 }));
 vi.mock("@/lib/transcribe", () => ({ transcribeVideo: mocks.transcribe }));
+vi.mock("@/lib/free-plan-measure-probe", () => ({
+	firstViewDecision: mocks.firstViewDecision,
+	measureFreePlanObjectIfNeeded: mocks.measureFreePlanObjectIfNeeded,
+}));
+vi.mock("@/lib/share-playback", () => ({
+	canStartPlaybackInHtml: mocks.canStartPlaybackInHtml,
+	getCustomThumbnailUrl: mocks.getCustomThumbnailUrl,
+	getSharePlaybackSource: mocks.getSharePlaybackSource,
+}));
 vi.mock("@/utils/flags", () => ({ isAiGenerationEnabled: async () => true }));
 vi.mock("@/app/embed/[videoId]/_components/EmbedVideo", () => ({
 	EmbedVideo: () => null,
@@ -86,7 +126,12 @@ const recording = {
 	createdAt,
 	updatedAt: createdAt,
 	effectiveCreatedAt: createdAt,
-	source: { type: "desktopMP4" },
+	source: {
+		type: "desktopMP4",
+		outputKey: "owner/video-1/.recording/outputs/edit-1/attempt.mp4",
+		thumbnailKey:
+			"owner/video-1/.recording/outputs/edit-1/attempt/screenshot.jpg",
+	},
 	metadata: { chapters: [{ title: "Introduction", start: 0 }] },
 	settings: { defaultPlaybackSpeed: 1.5 },
 	duration: 600,
@@ -101,6 +146,7 @@ const owner = {
 	name: "Owner",
 	image: "avatars/owner.png",
 };
+let hasActiveUpload: boolean;
 let videoData: Record<string, unknown>;
 let ownerData: Record<string, unknown> | null;
 let earlierVideos: number;
@@ -114,6 +160,7 @@ function project(
 		.slice(7, query.indexOf(" from "))
 		.split(", ")
 		.map((column) => {
+			if (column.includes("video_uploads")) return Number(hasActiveUpload);
 			if (column.includes(" IS NOT NULL")) return 0;
 			const match = /^`(?:(\w+)`\.)?`?(\w+)`$/.exec(column);
 			if (!match) throw new Error(`Unexpected projection: ${column}`);
@@ -160,6 +207,7 @@ async function loadContent(searchParams: Record<string, string> = {}) {
 }
 
 beforeEach(() => {
+	hasActiveUpload = false;
 	videoData = { ...recording };
 	ownerData = { ...owner };
 	earlierVideos = 0;
@@ -170,9 +218,46 @@ beforeEach(() => {
 	mocks.canView.mockReturnValue(Effect.void);
 	mocks.resolveImage.mockReset().mockImplementation(async (key: string) => key);
 	mocks.getCurrentUser.mockReset().mockResolvedValue({ id: "viewer" });
+	mocks.preconnect.mockReset();
+	mocks.preload.mockReset();
+	mocks.canStartPlaybackInHtml.mockReset().mockReturnValue(true);
+	mocks.getSharePlaybackSource.mockReset().mockResolvedValue({
+		url: "https://cdn.example.com/owner/video-1/.recording/outputs/edit-1/attempt.mp4?signature=abc",
+		key: "owner/video-1/.recording/outputs/edit-1/attempt.mp4",
+		defaultStorage: true,
+	});
+	mocks.getCustomThumbnailUrl
+		.mockReset()
+		.mockImplementation(
+			async (_video: unknown, key: string) => `https://cdn.example.com/${key}`,
+		);
+	mocks.firstViewDecision.mockReset().mockResolvedValue("play");
+	mocks.measureFreePlanObjectIfNeeded.mockReset();
+	mocks.after.mockReset();
 });
 
 describe("embed page server load", () => {
+	it.each([
+		[
+			{},
+			"https://cdn.example.com/owner/video-1/.recording/outputs/edit-1/attempt.mp4?signature=abc",
+		],
+		[
+			{ t: "83" },
+			"https://cdn.example.com/owner/video-1/.recording/outputs/edit-1/attempt.mp4?signature=abc",
+		],
+		[{ autoplay: "true", muted: "true" }, null],
+	])("puts the film of %o into the HTML: %s", async (options, url) => {
+		const { props } = await loadContent(options);
+		expect(props.serverPlaybackUrl).toBe(url);
+		expect(mocks.preconnect.mock.calls).toEqual(
+			url ? [["https://cdn.example.com", { crossOrigin: "anonymous" }]] : [],
+		);
+		await expect(props.initialPlaybackUrl).resolves.toBe(
+			"https://cdn.example.com/owner/video-1/.recording/outputs/edit-1/attempt.mp4?signature=abc",
+		);
+	});
+
 	it("keeps player props, settings and owner branding", async () => {
 		const { props } = await loadContent({ autoplay: "true", t: "83" });
 		expect(props).toMatchObject({
@@ -192,7 +277,87 @@ describe("embed page server load", () => {
 			minimal: false,
 			showPlaybackStatusBadge: false,
 		});
+		expect(props).not.toHaveProperty("comments");
+		await expect(props.initialPlaybackUrl).resolves.toBe(
+			"https://cdn.example.com/owner/video-1/.recording/outputs/edit-1/attempt.mp4?signature=abc",
+		);
+		expect(props.posterUrl).toBeNull();
+		expect(mocks.preload).not.toHaveBeenCalled();
+		expect(mocks.getCustomThumbnailUrl).not.toHaveBeenCalled();
+		expect(props.data).not.toHaveProperty("password");
+		expect(props.data).not.toHaveProperty("archivedAt");
+		expect(
+			mocks.query.mock.calls.some(([query]) =>
+				String(query).includes("from `comments`"),
+			),
+		).toBe(false);
 		expect(mocks.transcribe).not.toHaveBeenCalled();
+	});
+
+	it("keeps the server source out of incompatible browsers while preserving it for hydration", async () => {
+		mocks.canStartPlaybackInHtml.mockReturnValue(false);
+		const { props } = await loadContent();
+		expect(props.serverPlaybackUrl).toBeNull();
+		await expect(props.initialPlaybackUrl).resolves.toBe(
+			"https://cdn.example.com/owner/video-1/.recording/outputs/edit-1/attempt.mp4?signature=abc",
+		);
+	});
+
+	it.each([{ bucket: "custom" }, { storageIntegrationId: "drive" }])(
+		"does not wait for remote storage %o before sending the player",
+		async (storage) => {
+			videoData = { ...recording, ...storage };
+			mocks.getSharePlaybackSource.mockReturnValue(new Promise(() => {}));
+			const { props } = await loadContent();
+			expect(props.serverPlaybackUrl).toBeNull();
+			expect(mocks.preconnect).not.toHaveBeenCalled();
+		},
+	);
+	it("checks the published audio-level output before signing it", async () => {
+		ownerData = { ...owner, stripeSubscriptionStatus: null };
+		const key = "owner/video-1/.recording/outputs/audio-quality-v3/output.mp4";
+		videoData = {
+			...recording,
+			source: {
+				...recording.source,
+				audioLevelSourceKey: recording.source.outputKey,
+				audioLevelOutputKey: key,
+			},
+		};
+		mocks.firstViewDecision.mockResolvedValue("held");
+		const markup = renderToStaticMarkup(await loadContent());
+		expect(markup).toContain("over its free limit");
+		expect(mocks.firstViewDecision).toHaveBeenCalledWith(
+			expect.objectContaining({ id: recording.id }),
+			key,
+		);
+		expect(mocks.getSharePlaybackSource).not.toHaveBeenCalled();
+	});
+	it("keeps the moving preview for web uploads without a custom poster", async () => {
+		videoData = { ...recording, source: { type: "webMP4" } };
+		const { props } = await loadContent();
+		expect(props.posterUrl).toBeNull();
+		expect(mocks.getCustomThumbnailUrl).not.toHaveBeenCalled();
+	});
+
+	it("leaves playback resolution to the player during an upload", async () => {
+		hasActiveUpload = true;
+		const { props } = await loadContent();
+		expect(props.serverPlaybackUrl).toBeNull();
+		expect(props.initialPlaybackUrl).toBeUndefined();
+		expect(mocks.getSharePlaybackSource).not.toHaveBeenCalled();
+	});
+
+	it("starts transcription after the response instead of before playback resolution", async () => {
+		videoData = { ...recording, transcriptionStatus: null };
+		await loadContent();
+		expect(mocks.after).toHaveBeenCalled();
+		const callback = mocks.after.mock.calls[0]?.[0] as
+			| (() => Promise<unknown>)
+			| undefined;
+		expect(callback).toBeDefined();
+		await callback?.();
+		expect(mocks.transcribe).toHaveBeenCalledWith("video-1", "owner", true);
 	});
 
 	it("serves a regular Cap video from Cap tables only, with or without the old sdk flag", async () => {
@@ -246,6 +411,7 @@ describe("embed page server load", () => {
 			ownerImageUrl: null,
 			branding: { type: "cap" },
 		});
+		expect(props).not.toHaveProperty("comments");
 		expect(mocks.resolveImage).not.toHaveBeenCalled();
 	});
 
@@ -257,7 +423,7 @@ describe("embed page server load", () => {
 			if (query.startsWith("select count(")) throw error;
 			return { rows: rowsFor(query) };
 		});
-		expect((await loadContent()).props.data.id).toBe("video-1");
+		expect((await loadContent()).props.data).toMatchObject({ id: "video-1" });
 		expect(log).toHaveBeenCalledWith(
 			"[EmbedVideoPage] Shareable link quota check failed for video-1:",
 			expect.any(Error),
@@ -270,7 +436,7 @@ describe("embed page server load", () => {
 	});
 
 	it.each([false, true])(
-		"does not load images for blocked content, screenshot=%s",
+		"does not load comments or images for blocked content, screenshot=%s",
 		async (screenshot) => {
 			ownerData = { ...owner, stripeSubscriptionStatus: null };
 			videoData = { ...recording, isScreenshot: Number(screenshot) };
@@ -279,9 +445,35 @@ describe("embed page server load", () => {
 			expect(renderToStaticMarkup(result)).toContain(
 				screenshot ? "Screenshots cannot be embedded" : "over its free limit",
 			);
+			expect(
+				mocks.query.mock.calls.some(([query]) =>
+					query.includes("from `comments`"),
+				),
+			).toBe(false);
 			expect(mocks.resolveImage).not.toHaveBeenCalled();
 		},
 	);
+
+	it("shows the limit message instead of preparing when a limit is already known", async () => {
+		ownerData = { ...owner, stripeSubscriptionStatus: null };
+		earlierVideos = 25;
+		mocks.firstViewDecision.mockResolvedValue("pending");
+		const markup = renderToStaticMarkup(await loadContent());
+		expect(mocks.firstViewDecision).not.toHaveBeenCalled();
+		expect(markup).toContain("over its free limit");
+		expect(markup).not.toContain("Preparing video");
+		expect(markup).not.toContain('http-equiv="refresh"');
+		expect(mocks.getSharePlaybackSource).not.toHaveBeenCalled();
+	});
+
+	it("shows preparing for an unmeasured free video within its limits", async () => {
+		ownerData = { ...owner, stripeSubscriptionStatus: null };
+		mocks.firstViewDecision.mockResolvedValue("pending");
+		const markup = renderToStaticMarkup(await loadContent());
+		expect(markup).toContain("Preparing video");
+		expect(markup).not.toContain("over its free limit");
+		expect(mocks.getSharePlaybackSource).not.toHaveBeenCalled();
+	});
 
 	it.each([
 		new Policy.PolicyDeniedError(),
@@ -295,8 +487,12 @@ describe("embed page server load", () => {
 			params: Promise.resolve({ videoId: recording.id }),
 			searchParams: Promise.resolve({}),
 		});
-		expect(mocks.query).not.toHaveBeenCalled();
+		const queries = mocks.query.mock.calls.map(([query]) => String(query));
+		expect(queries).toHaveLength(1);
+		expect(queries[0]).toContain("from `videos`");
 		expect(mocks.getCurrentUser).not.toHaveBeenCalled();
+		expect(mocks.getSharePlaybackSource).not.toHaveBeenCalled();
+		expect(mocks.getCustomThumbnailUrl).not.toHaveBeenCalled();
 	});
 
 	it.each([
@@ -332,7 +528,7 @@ describe("embed page server load", () => {
 				for (const release of pending.splice(0)) release();
 			}
 			expect(settled).toBe(true);
-			expect((await page).props.data.id).toBe("video-1");
+			expect((await page).props.data).toMatchObject({ id: "video-1" });
 			expect({ roundTrips, queries: mocks.query.mock.calls.length }).toEqual({
 				roundTrips: expectedRounds,
 				queries: expectedQueries,

@@ -70,11 +70,12 @@ export const Settings = ({
 	}, [initialProfileImage, profileImageOverride]);
 
 	// Track if form has unsaved changes
+	const savedFirstName = user?.name || "";
 	const savedLastName = user?.lastName || "";
 	const hasChanges =
-		firstName !== (user?.name || "") ||
+		(firstName !== savedFirstName && firstName.trim() !== savedFirstName) ||
 		(lastName !== savedLastName && lastName.trim() !== savedLastName) ||
-		defaultOrgId !== user?.defaultOrgId;
+		defaultOrgId !== (user?.defaultOrgId || undefined);
 
 	const { mutate: updateName, isPending: updateNamePending } = useMutation({
 		mutationFn: async () => {

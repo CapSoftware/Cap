@@ -5,6 +5,8 @@ export const MESSENGER_ANON_COOKIE = "cap-messenger-anon-id";
 export const MESSENGER_DEFAULT_KNOWLEDGE_TAG = "cap-support-knowledge";
 export const MESSENGER_RATE_LIMITED_MESSAGE =
 	"You're sending messages too quickly. Please wait a minute and try again.";
+export const MESSENGER_SEND_UNCONFIRMED_MESSAGE =
+	"We couldn't confirm that your message was sent. Check the chat before you try again.";
 
 export const MESSENGER_SUGGESTED_PROMPTS = [
 	"How do I record my screen?",

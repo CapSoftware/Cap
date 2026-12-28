@@ -26,6 +26,7 @@ import {
 	prepareLoomMultipartUploads,
 } from "@/lib/loom-import-upload";
 import {
+	endLoomMediaAttempt,
 	isLoomMediaJobFailed,
 	recordLoomMediaDispatch,
 } from "@/lib/loom-media-dispatch";
@@ -309,6 +310,7 @@ export async function importLoomVideoWorkflow(
 							mediaJob.jobId,
 							payload.videoId,
 							mediaJob.worker,
+							`${workflowRunId}:${processingAttempt}`,
 						))
 					) {
 						throw new FatalError(
@@ -362,10 +364,14 @@ async function confirmLoomMediaJobFailure(
 	jobId: string,
 	videoId: string,
 	worker: LoomWorker,
+	attemptId: string,
 ) {
 	"use step";
 
-	return isLoomMediaJobFailed(jobId, videoId, getLoomWorkerUrl(worker));
+	if (!(await isLoomMediaJobFailed(jobId, videoId, getLoomWorkerUrl(worker))))
+		return false;
+	await endLoomMediaAttempt(db(), videoId, attemptId);
+	return true;
 }
 
 async function hasExistingLoomUpload(

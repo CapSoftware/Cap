@@ -29,6 +29,7 @@ export const AddVideosToOrganizationDialog: React.FC<
 			onVideosAdded={onVideosAdded}
 			removeVideos={removeVideosFromOrganization}
 			addVideos={addVideosToOrganization}
+			videosSourceId={organizationId}
 			getVideos={() => getUserVideos(organizationId)}
 			getEntityVideoIds={() => getOrganizationVideoIds(organizationId)}
 		/>
