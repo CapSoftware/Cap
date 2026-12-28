@@ -1,5 +1,7 @@
 use std::ops::Range;
 
+use unicode_properties::{GeneralCategory, UnicodeGeneralCategory};
+
 use crate::edit::normalize_newlines;
 use crate::editor::{Change, Editor};
 use crate::model::{Block, BlockKind, Document, Origin, Pos, Selection};
@@ -333,14 +335,26 @@ pub fn token_ranges(text: &str, token: &str) -> Vec<Range<usize>> {
         return out;
     }
     let word = |cluster: &str| cluster.chars().any(|c| c.is_alphanumeric() || c == '_');
+    let opens = token.starts_with(|c: char| {
+        matches!(
+            c.general_category(),
+            GeneralCategory::OpenPunctuation | GeneralCategory::InitialPunctuation
+        )
+    });
+    let closes = token.ends_with(|c: char| {
+        matches!(
+            c.general_category(),
+            GeneralCategory::ClosePunctuation | GeneralCategory::FinalPunctuation
+        )
+    });
     let mut from = 0;
     while let Some(found) = text[from..].find(token) {
         let start = from + found;
         let end = start + token.len();
         if is_grapheme_boundary(text, start)
             && is_grapheme_boundary(text, end)
-            && !word(&text[prev_grapheme(text, start)..start])
-            && !word(&text[end..next_grapheme(text, end)])
+            && (opens || !word(&text[prev_grapheme(text, start)..start]))
+            && (closes || !word(&text[end..next_grapheme(text, end)]))
         {
             out.push(start..end);
             from = end;
@@ -453,6 +467,21 @@ mod rename_tests {
             editor.document().blocks[0].text,
             "\u{600}١Jose and Jo met Jose\u{600}١."
         );
+    }
+
+    #[test]
+    fn bracketed_speakers_can_touch_surrounding_prose() {
+        for name in ["（Ana）", "「Ana」", "(Ana)", "“Ana”"] {
+            let summary = format!("{name}が担当します。担当は{name}です。");
+            let mut editor = crate::Editor::new(crate::Document::from_markdown(&summary));
+            assert!(editor.rename_token(name, "花子").changed());
+            assert_eq!(
+                editor.document().blocks[0].text,
+                "花子が担当します。担当は花子です。"
+            );
+            editor.undo();
+            assert_eq!(editor.document().blocks[0].text, summary);
+        }
     }
 
     #[test]
