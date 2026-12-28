@@ -143,8 +143,19 @@ const OrganizationCapSettings = ({
 
 	useEffect(() => {
 		const next = mergeSettings(organizationSettings);
-		setSettings(next);
+		const saved = lastSavedSettings.current;
 		lastSavedSettings.current = next;
+		setSettings((current) => {
+			const merged = { ...next };
+			for (const key of Object.keys(current) as Array<
+				keyof OrganizationSettings
+			>) {
+				if (current[key] !== saved[key]) {
+					Object.assign(merged, { [key]: current[key] });
+				}
+			}
+			return merged;
+		});
 	}, [organizationSettings]);
 
 	useEffect(() => {
