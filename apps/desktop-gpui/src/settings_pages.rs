@@ -5230,14 +5230,7 @@ impl SettingsWindow {
     }
 
     fn s3_config_body(&self) -> Value {
-        json!({
-            "provider": self.pages.s3.provider,
-            "accessKeyId": self.pages.s3.drafts[S3_ACCESS_KEY],
-            "secretAccessKey": self.pages.s3.drafts[S3_SECRET_KEY],
-            "endpoint": self.pages.s3.drafts[S3_ENDPOINT],
-            "bucketName": self.pages.s3.drafts[S3_BUCKET],
-            "region": self.pages.s3.drafts[S3_REGION],
-        })
+        s3_body(&self.pages.s3.provider, &self.pages.s3.drafts)
     }
 
     fn s3_save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -9090,9 +9083,41 @@ fn license_expiry_label(expiry_ms: Option<f64>) -> Option<String> {
     )
 }
 
+fn s3_body(provider: &str, drafts: &[String; 5]) -> Value {
+    json!({
+        "provider": provider,
+        "accessKeyId": drafts[S3_ACCESS_KEY],
+        "secretAccessKey": drafts[S3_SECRET_KEY],
+        "endpoint": drafts[S3_ENDPOINT],
+        "bucketName": drafts[S3_BUCKET],
+        "region": drafts[S3_REGION],
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn s3_body_drops_a_pasted_line_break() {
+        let mut drafts: [String; 5] = Default::default();
+        for (index, value) in [
+            (S3_ACCESS_KEY, "AKIAEXAMPLE\n"),
+            (S3_SECRET_KEY, "secret\r\n"),
+            (S3_ENDPOINT, " https://s3.example.com\n"),
+            (S3_BUCKET, "bucket\n"),
+            (S3_REGION, "us-east-1\n"),
+        ] {
+            drafts[index] = crate::ui::text_input::flatten_single_line(value);
+        }
+        let body = s3_body("aws", &drafts);
+        assert_eq!(body["accessKeyId"], "AKIAEXAMPLE");
+        assert_eq!(body["secretAccessKey"], "secret");
+        assert_eq!(body["endpoint"], "https://s3.example.com");
+        assert_eq!(body["bucketName"], "bucket");
+        assert_eq!(body["region"], "us-east-1");
+        assert_eq!(body["provider"], "aws");
+    }
 
     #[test]
     fn agent_access_requires_a_fresh_status_before_changing_permissions() {
