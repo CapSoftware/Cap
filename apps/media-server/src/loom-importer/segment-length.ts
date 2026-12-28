@@ -162,7 +162,13 @@ export async function readClockSeconds(
 ): Promise<number | null> {
 	const clips = new Map<
 		number,
-		{ first: number; last: number; held: number; long: boolean }
+		{
+			first: number;
+			last: number;
+			held: number;
+			longs: number;
+			endsLong: boolean;
+		}
 	>();
 	const listed = new Map<number, number>();
 	const lost = new Map<number, number>();
@@ -170,14 +176,11 @@ export async function readClockSeconds(
 		into.set(clip, (into.get(clip) ?? 0) + seconds);
 	let compared = true;
 	for (const { path, seconds, clip, missing } of segments) {
-		if (missing) {
-			add(lost, clip, seconds);
-			continue;
-		}
-		add(listed, clip, seconds);
-		const span = seconds > 0 ? await readSegmentSpan(path, signal) : null;
+		const span =
+			!missing && seconds > 0 ? await readSegmentSpan(path, signal) : null;
 		if (!span) {
-			compared = false;
+			if (!missing) compared = false;
+			add(lost, clip, seconds);
 			continue;
 		}
 		const known = clips.get(clip);
@@ -186,36 +189,39 @@ export async function readClockSeconds(
 		// segment holds more than it lists, refuse only a segment that goes back
 		// over the ones before it, or a clip whose segments hold more than the
 		// playlist lists. A segment's span ends where its last frame starts, so
-		// short gaps count as held; longer ones are holes or clock jumps.
+		// short gaps count as held; longer ones are holes or clock jumps. A lost or
+		// unreadable segment only lends its listed length when it ends the clip
+		// right after its one long segment, the way a swap leaves it.
 		if (
-			(long || known?.long) &&
+			(long || (known?.longs ?? 0) > 0) &&
 			known &&
 			after(span.first, known.last) < -SEGMENT_TOLERANCE_SECONDS * TICKS
 		)
 			throw new LoomLengthMismatchError();
-		const joined =
-			known !== undefined &&
-			after(span.first, known.last) <= SEGMENT_TOLERANCE_SECONDS * TICKS;
-		if (joined) add(listed, clip, lost.get(clip) ?? 0);
+		const start =
+			known &&
+			after(span.first, known.last) <= SEGMENT_TOLERANCE_SECONDS * TICKS
+				? known.last
+				: span.first;
+		add(listed, clip, seconds);
 		lost.delete(clip);
-		const start = known && joined ? known.last : span.first;
 		const { first, last } = known ?? span;
 		clips.set(clip, {
 			first: after(span.first, first) < 0 ? span.first : first,
 			last: after(span.last, last) > 0 ? span.last : last,
 			held: (known?.held ?? 0) + Math.max(0, after(span.last, start)) / TICKS,
-			long: (known?.long ?? false) || long,
+			longs: (known?.longs ?? 0) + (long ? 1 : 0),
+			endsLong: long,
 		});
 	}
-	for (const [clip, { held, long }] of clips)
+	for (const [clip, { held, longs, endsLong }] of clips) {
+		const lent = longs === 1 && endsLong ? (lost.get(clip) ?? 0) : 0;
 		if (
-			long &&
-			held >
-				(listed.get(clip) ?? 0) +
-					(lost.get(clip) ?? 0) +
-					SEGMENT_TOLERANCE_SECONDS
+			longs > 0 &&
+			held > (listed.get(clip) ?? 0) + lent + SEGMENT_TOLERANCE_SECONDS
 		)
 			throw new LoomLengthMismatchError();
+	}
 	return compared
 		? [...clips.values()].reduce(
 				(sum, { first, last }) => sum + after(last, first) / TICKS,
