@@ -41,6 +41,20 @@ const parseVttTimingLine = (line: string) => {
 		: null;
 };
 
+function followsEmptyCue(
+	line: string,
+	label: string | undefined,
+	cueId: number | undefined,
+) {
+	return (
+		label !== undefined &&
+		cueId !== undefined &&
+		cueId < Number.MAX_SAFE_INTEGER &&
+		(!line.startsWith("0") || line.length <= label.length) &&
+		Number(line) === cueId + 1
+	);
+}
+
 function* scanCues<T>(
 	lines: string[],
 	parseTiming: (line: string) => T | null,
@@ -52,10 +66,6 @@ function* scanCues<T>(
 		const label = index > previousEnd ? lines[index - 1]?.trim() : undefined;
 		const numeric = label && /^\d+$/.test(label) ? Number(label) : Number.NaN;
 		const cueId = Number.isSafeInteger(numeric) ? numeric : undefined;
-		const nextLabel =
-			cueId !== undefined && label
-				? String(cueId + 1).padStart(label.length, "0")
-				: undefined;
 		const start = index + 1;
 		let end = start;
 		while (end < lines.length) {
@@ -63,7 +73,8 @@ function* scanCues<T>(
 			if (
 				!line ||
 				parseTiming(line) ||
-				((line === nextLabel || (end > start && /^\d+$/.test(line))) &&
+				(/^\d+$/.test(line) &&
+					(end > start || followsEmptyCue(line, label, cueId)) &&
 					parseTiming(lines[end + 1]?.trim() ?? ""))
 			)
 				break;

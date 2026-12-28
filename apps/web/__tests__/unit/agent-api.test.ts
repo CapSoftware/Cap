@@ -98,9 +98,12 @@ describe("agent API normalization", () => {
 		expect(parseAgentVtt(renderAgentVtt(cues))).toEqual(cues);
 	});
 
-	it("keeps an empty cue's successor ID out of an agent edit", () => {
+	it.each([
+		["1", "2"],
+		["006", "7"],
+	])("skips empty cue %s before ID %s in an agent edit", (id, next) => {
 		const cues = parseAgentVtt(
-			"WEBVTT\n\n1\n00:01.000 --> 00:02.000\n2\n00:03.000 --> 00:04.000\nNext\n",
+			`WEBVTT\n\n${id}\n00:01.000 --> 00:02.000\n${next}\n00:03.000 --> 00:04.000\nNext\n`,
 		);
 		const edited = cues.map((cue) =>
 			cue.text === "Next" ? { ...cue, text: "Edited" } : cue,
