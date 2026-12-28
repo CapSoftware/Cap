@@ -55,6 +55,7 @@ const env = vi.hoisted(() => ({
 	OIDC_ISSUER: undefined as string | undefined,
 	OIDC_CLIENT_ID: undefined as string | undefined,
 	OIDC_CLIENT_SECRET: undefined as string | undefined,
+	OIDC_ALLOW_UNKNOWN_EMAIL_VERIFICATION: false,
 	RESEND_API_KEY: undefined,
 	WORKOS_API_KEY: "workos-secret",
 	WORKOS_CLIENT_ID: "workos-client",
@@ -151,6 +152,7 @@ describe("authOptions", () => {
 		env.OIDC_ISSUER = undefined;
 		env.OIDC_CLIENT_ID = undefined;
 		env.OIDC_CLIENT_SECRET = undefined;
+		env.OIDC_ALLOW_UNKNOWN_EMAIL_VERIFICATION = false;
 		env.CAP_ALLOWED_SIGNUP_DOMAINS = undefined;
 		env.CAP_BLOCKED_SIGNUP_DOMAINS = undefined;
 		env.TRUSTED_PROXY_AUTH_HEADER = undefined;
@@ -311,6 +313,44 @@ describe("authOptions", () => {
 			}
 		},
 	);
+
+	it("accepts string email_verified and, only when opted in, a missing claim", async () => {
+		env.OIDC_ISSUER = "https://idp.example";
+		env.OIDC_CLIENT_ID = "oidc-client";
+		env.OIDC_CLIENT_SECRET = "oidc-secret";
+		const { signIn } = callbacksFor(authOptions());
+		const account: Account = {
+			provider: "oidc",
+			providerAccountId: "oidc-user",
+			type: "oauth",
+		};
+		const attempt = (email_verified: unknown) =>
+			signIn({
+				user: AUTHENTICATED_USER,
+				account,
+				profile: { email: PROFILE.email, email_verified },
+			});
+		await expect(attempt("true")).resolves.toBe(true);
+		await expect(attempt("false")).resolves.toBe(
+			"/login?error=OidcEmailUnverified",
+		);
+		await expect(attempt(undefined)).resolves.toBe(
+			"/login?error=OidcEmailUnverified",
+		);
+		env.OIDC_ALLOW_UNKNOWN_EMAIL_VERIFICATION = true;
+		await expect(attempt(undefined)).resolves.toBe(true);
+		await expect(attempt(false)).resolves.toBe(
+			"/login?error=OidcEmailUnverified",
+		);
+		await expect(attempt("false")).resolves.toBe(
+			"/login?error=OidcEmailUnverified",
+		);
+		for (const malformed of ["FALSE", "0", 0, null, "unknown"]) {
+			await expect(attempt(malformed)).resolves.toBe(
+				"/login?error=OidcEmailUnverified",
+			);
+		}
+	});
 
 	describe("trusted-proxy authorize", () => {
 		type Authorize = (

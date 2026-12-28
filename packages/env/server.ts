@@ -113,6 +113,9 @@ function createServerEnv() {
 			OIDC_CLIENT_ID: z.string().optional(),
 			OIDC_CLIENT_SECRET: z.string().optional(),
 			OIDC_NAME: z.string().optional(),
+			OIDC_ALLOW_UNKNOWN_EMAIL_VERIFICATION: boolString(false).describe(
+				"Allow generic OIDC sign-in when the IdP omits the email_verified claim (e.g. Microsoft Entra ID). Only enable for a trusted, preferably single-tenant IdP: the email is then trusted for account linking. An explicit email_verified=false is still rejected.",
+			),
 
 			/// Reverse-proxy (trusted header) auth
 			// Sign in via an authenticating reverse proxy (e.g. OpenHost). Set all
