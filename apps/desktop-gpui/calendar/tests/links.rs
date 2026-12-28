@@ -774,3 +774,21 @@ fn provider_slugs_are_stable_and_serde_compatible() {
     let unknown: Provider = serde_json::from_str("\"some-future-provider\"").unwrap();
     assert_eq!(unknown, Provider::Other);
 }
+
+#[test]
+fn tracking_cleanup_preserves_join_parameters_and_untracked_encoding() {
+    let url = "https://zoom.us/j/1234567890?pwd=abc%2bdef&name=Alex%20Smith&name=&flag";
+    assert_eq!(classify_url(url).unwrap().url, url);
+    assert_eq!(
+        classify_url(&format!("{url}&%75TM_source=feed&utm_campaign=abc"))
+            .unwrap()
+            .url,
+        "https://zoom.us/j/1234567890?pwd=abc%2Bdef&name=Alex+Smith&name=&flag="
+    );
+    assert_eq!(
+        classify_url("https://zoom.us/j/1234567890?UTM_id=123")
+            .unwrap()
+            .url,
+        "https://zoom.us/j/1234567890"
+    );
+}

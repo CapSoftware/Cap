@@ -414,18 +414,24 @@ fn strip_tracking(url: &mut Url) {
     if url.query().is_none() {
         return;
     }
-    let kept: Vec<(String, String)> = url
+    let mut removed = false;
+    let kept: Vec<_> = url
         .query_pairs()
-        .filter(|(k, _)| !k.to_ascii_lowercase().starts_with("utm_"))
-        .map(|(k, v)| (k.into_owned(), v.into_owned()))
+        .filter(|(key, _)| {
+            let tracking = key
+                .get(..4)
+                .is_some_and(|prefix| prefix.eq_ignore_ascii_case("utm_"));
+            removed |= tracking;
+            !tracking
+        })
         .collect();
     if kept.is_empty() {
         url.set_query(None);
-        return;
-    }
-    let original = url.query_pairs().count();
-    if kept.len() != original {
-        url.query_pairs_mut().clear().extend_pairs(kept);
+    } else if removed {
+        let query = url::form_urlencoded::Serializer::new(String::new())
+            .extend_pairs(kept)
+            .finish();
+        url.set_query(Some(&query));
     }
 }
 
