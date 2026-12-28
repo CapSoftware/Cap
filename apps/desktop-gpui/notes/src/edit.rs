@@ -95,11 +95,6 @@ impl Editor {
             self.splice(at.block + 1..at.block + 1, vec![paragraph]);
             return Pos::new(at.block + 1, text.len());
         }
-        block.spans.retain(|span| {
-            !matches!(span.mark, Mark::Speaker { .. })
-                || !(span.range.end == at.offset && text.starts_with(char::is_alphanumeric)
-                    || span.range.start == at.offset && text.ends_with(char::is_alphanumeric))
-        });
         block.insert_text_at(at.offset, text, marks);
         block.origin = Origin::Author;
         self.replace_block(at.block, block);

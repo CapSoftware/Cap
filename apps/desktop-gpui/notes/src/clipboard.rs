@@ -273,13 +273,15 @@ impl Editor {
         for (index, ranges) in hits {
             let mut block = self.block(index).clone();
             for range in ranges.into_iter().rev() {
+                if to.is_empty() {
+                    block.delete_text(range);
+                    continue;
+                }
                 let mut marks = block.marks_at(range.start);
-                let start = range.start;
-                if !to.is_empty() && touches_prose(&block.text, &range) {
+                if touches_prose(&block.text, &range) {
                     marks.insert(Mark::Speaker { name: to.clone() });
                 }
-                block.delete_text(range);
-                block.insert_text_at(start, &to, &marks);
+                block.replace_marked_text(range, &to, &marks);
             }
             self.replace_block(index, block);
         }
@@ -344,7 +346,7 @@ fn touches_prose(text: &str, range: &Range<usize>) -> bool {
     text[prev_grapheme(text, range.start)..range.start]
         .chars()
         .chain(text[range.end..next_grapheme(text, range.end)].chars())
-        .any(|c| c.is_alphabetic() || is_name_delimiter(c))
+        .any(|c| c.is_alphanumeric() || c == '_' || is_name_delimiter(c))
 }
 
 fn name_boundary(neighbor: &str, delimited: bool) -> bool {
@@ -377,23 +379,23 @@ fn matching_ranges(text: &str, token: &str, spans: &[Span]) -> Vec<Range<usize>>
     let last = token[prev_grapheme(token, token.len())..]
         .chars()
         .any(is_name_delimiter);
+    let mut speakers = spans
+        .iter()
+        .filter(|span| matches!(span.mark, Mark::Speaker { .. }))
+        .peekable();
     let mut from = 0;
     while let Some(found) = text[from..].find(token) {
         let start = from + found;
         let end = start + token.len();
-        let index = spans.partition_point(|span| span.range.start < start);
-        let marked = spans[index..]
-            .iter()
-            .take_while(|span| span.range.start == start)
-            .any(|span| {
-                span.range.end == end
-                    && matches!(&span.mark, Mark::Speaker { name } if name == token)
-            });
-        if is_grapheme_boundary(text, start)
-            && is_grapheme_boundary(text, end)
-            && name_boundary(&text[prev_grapheme(text, start)..start], first || marked)
-            && name_boundary(&text[end..next_grapheme(text, end)], last || marked)
-        {
+        while speakers.next_if(|span| span.range.end <= start).is_some() {}
+        let whole_name = match speakers.peek() {
+            Some(span) if span.range.start < end => span.range == (start..end),
+            _ => {
+                name_boundary(&text[prev_grapheme(text, start)..start], first)
+                    && name_boundary(&text[end..next_grapheme(text, end)], last)
+            }
+        };
+        if whole_name && is_grapheme_boundary(text, start) && is_grapheme_boundary(text, end) {
             out.push(start..end);
             from = end;
         } else {
@@ -581,6 +583,73 @@ mod rename_tests {
         editor.insert_text("anne");
         assert!(!editor.rename_token("Jo", "Lee").changed());
         assert_eq!(editor.document().blocks[0].text, "Joanneが話す。");
+    }
+
+    #[test]
+    fn adjacent_speakers_do_not_form_one_longer_name() {
+        let mut editor =
+            crate::Editor::new(crate::Document::from_markdown("（Ana）（Ana） attended."));
+        assert!(editor.rename_token("（Ana）", "Jo").changed());
+        assert!(
+            editor.document().blocks[0]
+                .speaker_ranges("JoJo")
+                .is_empty()
+        );
+        assert!(!editor.rename_token("JoJo", "Other").changed());
+        assert!(editor.rename_token("Jo", "Lee").changed());
+        assert_eq!(editor.document().blocks[0].text, "LeeLee attended.");
+        assert_eq!(
+            editor.document().blocks[0].speaker_ranges("Lee"),
+            vec![0..3, 3..6]
+        );
+    }
+
+    #[test]
+    fn neighboring_speaker_names_remain_independently_editable() {
+        let mut editor = crate::Editor::new(crate::Document::from_markdown("(Ana)(Bo) attended."));
+        assert!(editor.rename_token("(Ana)", "Jo Lee").changed());
+        assert!(editor.rename_token("(Bo)", "Person 2").changed());
+        assert!(!editor.rename_token("Jo", "Other").changed());
+        assert!(editor.rename_token("Jo Lee", "Person 1").changed());
+        assert!(editor.rename_token("Person 2", "Pat").changed());
+        assert!(editor.rename_token("Pat", "Bo").changed());
+        assert_eq!(editor.document().blocks[0].text, "Person 1Bo attended.");
+    }
+
+    #[test]
+    fn pasting_or_deleting_into_a_word_clears_the_speaker_boundary() {
+        for paste in [true, false] {
+            let mut editor = crate::Editor::new(crate::Document::from_markdown("(Ana)が anne"));
+            assert!(editor.rename_token("(Ana)", "Jo").changed());
+            let at = crate::Pos::new(0, 2);
+            if paste {
+                editor.set_selection(crate::Selection::caret(at));
+                editor.paste_markdown("**anne**");
+            } else {
+                editor.delete_range(at, crate::Pos::new(0, "Joが ".len()));
+            }
+            assert!(editor.document().blocks[0].text.starts_with("Joanne"));
+            assert!(!editor.rename_token("Jo", "Lee").changed());
+            editor.undo();
+            assert!(editor.rename_token("Jo", "Lee").changed());
+            assert_eq!(editor.document().blocks[0].text, "Leeが anne");
+        }
+    }
+
+    #[test]
+    fn accented_prefixes_clear_speaker_boundaries_on_insert_and_paste() {
+        for paste in [true, false] {
+            let mut editor = crate::Editor::new(crate::Document::from_markdown("(Ana)가"));
+            assert!(editor.rename_token("(Ana)", "Jo").changed());
+            editor.set_selection(crate::Selection::caret(crate::Pos::new(0, 0)));
+            if paste {
+                editor.paste_markdown("e\u{301}");
+            } else {
+                editor.insert_text("e\u{301}");
+            }
+            assert_eq!(editor.document().blocks[0].text, "e\u{301}Jo가");
+            assert!(!editor.rename_token("Jo", "Lee").changed());
+        }
     }
 
     #[test]

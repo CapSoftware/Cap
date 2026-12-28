@@ -1,7 +1,7 @@
 use std::ops::Range;
 
 use crate::model::{Block, Mark, Span};
-use crate::unicode::floor_char;
+use crate::unicode::{floor_char, is_grapheme_boundary, next_grapheme, prev_grapheme};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct MarkSet(Vec<Mark>);
@@ -284,26 +284,63 @@ impl Block {
         set
     }
 
-    pub(crate) fn insert_text_at(&mut self, offset: usize, text: &str, marks: &MarkSet) {
-        let offset = floor_char(&self.text, offset);
-        if text.is_empty() {
+    fn invalidate_speaker_join(&mut self, at: usize) {
+        if at == 0 || at == self.text.len() {
             return;
         }
-        self.text.insert_str(offset, text);
+        let word = |c: char| c.is_alphanumeric() || c == '_';
+        self.spans.retain(|span| {
+            if !matches!(span.mark, Mark::Speaker { .. }) {
+                return true;
+            }
+            if span.range.end == at {
+                is_grapheme_boundary(&self.text, at)
+                    && !self.text[at..next_grapheme(&self.text, at)]
+                        .chars()
+                        .any(word)
+            } else if span.range.start == at {
+                is_grapheme_boundary(&self.text, at)
+                    && !self.text[prev_grapheme(&self.text, at)..at]
+                        .chars()
+                        .any(word)
+            } else {
+                true
+            }
+        });
+    }
+
+    pub(crate) fn replace_marked_text(&mut self, range: Range<usize>, text: &str, marks: &MarkSet) {
+        let offset = range.start;
+        self.text.replace_range(range.clone(), text);
         if !self.kind.takes_marks() {
             self.spans.clear();
             return;
         }
-        let range = offset..offset + text.len();
-        shift_for_insert(&mut self.spans, offset, text.len());
-        carve(&mut self.spans, range.clone(), |mark| !marks.contains(mark));
-        for mark in marks.iter() {
-            self.spans.push(Span {
-                range: range.clone(),
-                mark: mark.clone(),
+        delete_spans(&mut self.spans, range);
+        if !text.is_empty() {
+            let inserted = offset..offset + text.len();
+            shift_for_insert(&mut self.spans, offset, text.len());
+            carve(&mut self.spans, inserted.clone(), |mark| {
+                !marks.contains(mark)
             });
+            for mark in marks.iter() {
+                self.spans.push(Span {
+                    range: inserted.clone(),
+                    mark: mark.clone(),
+                });
+            }
         }
         normalize_spans(&self.text, &mut self.spans);
+    }
+
+    pub(crate) fn insert_text_at(&mut self, offset: usize, text: &str, marks: &MarkSet) {
+        if text.is_empty() {
+            return;
+        }
+        let offset = floor_char(&self.text, offset);
+        self.replace_marked_text(offset..offset, text, marks);
+        self.invalidate_speaker_join(offset);
+        self.invalidate_speaker_join(offset + text.len());
     }
 
     pub(crate) fn delete_text(&mut self, range: Range<usize>) {
@@ -312,9 +349,8 @@ impl Block {
         if start == end {
             return;
         }
-        self.text.replace_range(start..end, "");
-        delete_spans(&mut self.spans, start..end);
-        normalize_spans(&self.text, &mut self.spans);
+        self.replace_marked_text(start..end, "", &MarkSet::new());
+        self.invalidate_speaker_join(start);
     }
 
     pub(crate) fn split_off_at(&mut self, offset: usize) -> (String, Vec<Span>) {
@@ -342,6 +378,7 @@ impl Block {
                 range: span.range.start + shift..span.range.end + shift,
                 mark: span.mark.clone(),
             }));
+            self.invalidate_speaker_join(shift);
             normalize_spans(&self.text, &mut self.spans);
         }
     }
