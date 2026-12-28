@@ -578,6 +578,7 @@ pub struct TextInputState {
     layout: Rc<RefCell<Option<InputLayout>>>,
     /// Bounds of the *text* (inside the field's padding), in window space.
     text_bounds: Option<Bounds<Pixels>>,
+    drag_clip: Option<Bounds<Pixels>>,
     mirror: Option<Rc<RefCell<gpui::MirroredText>>>,
     line_height: Pixels,
     /// Single-line fields scroll horizontally to keep the caret visible.
@@ -620,6 +621,7 @@ impl TextInputState {
             disabled: false,
             layout: Rc::new(RefCell::new(None)),
             text_bounds: None,
+            drag_clip: None,
             mirror: None,
             line_height: px(16.),
             scroll_x: px(0.),
@@ -1322,10 +1324,15 @@ impl TextInputState {
         }
     }
 
-    fn drag_to(&mut self, position: Point<Pixels>) {
+    fn drag_to(&mut self, mut position: Point<Pixels>) {
         let Some((granularity, anchor)) = self.drag.clone() else {
             return;
         };
+        if let Some(clip) = self.drag_clip {
+            position.y = position
+                .y
+                .clamp(clip.top(), (clip.bottom() - px(0.5)).max(clip.top()));
+        }
         let offset = self.offset_for_position(position);
         let extent = match granularity {
             DragGranularity::Character => offset..offset,
@@ -2575,23 +2582,19 @@ impl Element for TextBody {
             state.text_bounds = Some(bounds);
             state.line_height = self.line_height;
             state.align = self.align;
-            if state.drag.is_some()
-                && self.fit_content
+            state.drag_clip = (self.fit_content
                 && self.baseline.is_some()
                 && self.multi_line
                 && !visible.is_empty()
-                && visible.size.height >= self.line_height
+                && visible.size.height >= self.line_height)
+                .then_some(visible);
+            if state.drag.is_some()
+                && state.drag_clip.is_some()
+                && (pointer_y < visible.top() || pointer_y >= visible.bottom())
             {
-                let mut pointer = window.mouse_position();
-                if pointer.y < visible.top() || pointer.y > visible.bottom() {
-                    pointer.y = pointer.y.clamp(
-                        visible.top(),
-                        (visible.bottom() - px(0.5)).max(visible.top()),
-                    );
-                    state.drag_to(pointer);
-                    if scrolled {
-                        window.request_animation_frame();
-                    }
+                state.drag_to(window.mouse_position());
+                if scrolled {
+                    window.request_animation_frame();
                 }
             }
         });

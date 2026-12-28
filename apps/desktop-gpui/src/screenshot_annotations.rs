@@ -7551,11 +7551,57 @@ mod tests {
             );
             cx.simulate_mouse_up(line_down, MouseButton::Left, gpui::Modifiers::default());
             assert_eq!(input.read_with(cx, |input, _| input.selection().len()), 2);
-            cx.simulate_mouse_down(press, MouseButton::Left, gpui::Modifiers::default());
-            redraw(cx);
             let above = point(press.x, field.top() - caret.size.height);
             let below = point(press.x, field.bottom() + caret.size.height);
             for edge in [above, below] {
+                let far = point(press.x, edge.y + (edge.y - field.center().y) * 2.);
+                cx.simulate_mouse_down(press, MouseButton::Left, gpui::Modifiers::default());
+                redraw(cx);
+                let edge_y = if edge == above {
+                    field.top()
+                } else {
+                    field.bottom() - px(0.5)
+                };
+                let expected = input
+                    .update_in(cx, |input, window, cx| {
+                        input.character_index_for_point(point(press.x, edge_y), window, cx)
+                    })
+                    .unwrap();
+                // The simulate_mouse_* helpers redraw between events, hiding the quick-release bug.
+                cx.update(|window, cx| {
+                    window.dispatch_event(
+                        gpui::PlatformInput::MouseMove(MouseMoveEvent {
+                            position: far,
+                            modifiers: gpui::Modifiers::default(),
+                            pressed_button: Some(MouseButton::Left),
+                        }),
+                        cx,
+                    );
+                    window.dispatch_event(
+                        gpui::PlatformInput::MouseUp(MouseUpEvent {
+                            position: far,
+                            modifiers: gpui::Modifiers::default(),
+                            button: MouseButton::Left,
+                            click_count: 1,
+                        }),
+                        cx,
+                    );
+                });
+                redraw(cx);
+                let selection = input.read_with(cx, |input, _| input.selection());
+                let tip = if edge == above {
+                    selection.start
+                } else {
+                    selection.end
+                };
+                let row = range_bounds(tip..tip, cx);
+                assert!(
+                    row.bottom() > field.top() && row.top() < field.bottom(),
+                    "{row:?} outside {field:?}"
+                );
+                assert_eq!(tip, expected, "quick release missed the visible edge");
+                cx.simulate_mouse_down(press, MouseButton::Left, gpui::Modifiers::default());
+                redraw(cx);
                 cx.simulate_mouse_move(edge, Some(MouseButton::Left), gpui::Modifiers::default());
                 for _ in 0..48 {
                     redraw(cx);
@@ -7568,8 +7614,8 @@ mod tests {
                     assert!(selection.end >= end - 1);
                     assert!(range_bounds(end - 1..end, cx).bottom() <= field.bottom() + px(1.));
                 }
+                cx.simulate_mouse_up(edge, MouseButton::Left, gpui::Modifiers::default());
             }
-            cx.simulate_mouse_up(below, MouseButton::Left, gpui::Modifiers::default());
             cx.simulate_keystrokes("up ".repeat(20).trim());
             redraw(cx);
             let first = range_bounds(0..1, cx);
