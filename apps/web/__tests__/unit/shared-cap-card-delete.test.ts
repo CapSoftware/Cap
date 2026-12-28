@@ -290,4 +290,46 @@ describe("CapCardContent title edit", () => {
 
 		expect(editor()?.value).toBe("My draft");
 	});
+
+	it("closes an unchanged edit on a title changed elsewhere meanwhile", async () => {
+		mount();
+		act(() => {
+			titleButton()?.click();
+		});
+		mount("Generated title");
+		await editTo("Demo");
+
+		expect(mocks.editTitle).not.toHaveBeenCalled();
+		expect(editor()).toBeNull();
+		expect(title()).toBe("Generated title");
+	});
+
+	it("saves the old title again when typed after a save in flight", async () => {
+		let finish = () => {};
+		mocks.editTitle.mockReturnValueOnce(
+			new Promise((resolve) => {
+				finish = () => resolve({ success: true });
+			}),
+		);
+		mount();
+		await editTo("Launch demo");
+		await type("Demo");
+		await act(async () => finish());
+		await editTo("Demo");
+
+		expect(mocks.editTitle.mock.calls).toEqual([
+			["video-1", "Launch demo"],
+			["video-1", "Demo"],
+		]);
+	});
+
+	it("restores a title changed elsewhere when an edit is cleared", async () => {
+		mount();
+		await type("My draft");
+		mount("Generated title");
+		await editTo("");
+
+		expect(mocks.editTitle).not.toHaveBeenCalled();
+		expect(title()).toBe("Generated title");
+	});
 });

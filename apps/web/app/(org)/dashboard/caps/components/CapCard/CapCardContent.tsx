@@ -48,8 +48,12 @@ export const CapCardContent: React.FC<CapContentProps> = ({
 	// after the blur.
 	const draftRef = useRef(cap.name);
 	const editingRef = useRef(false);
+	const editStartRef = useRef(cap.name);
 
 	const setEditing = (value: boolean) => {
+		if (value && !editingRef.current) {
+			editStartRef.current = draftRef.current;
+		}
 		editingRef.current = value;
 		setIsEditing(value);
 	};
@@ -59,18 +63,20 @@ export const CapCardContent: React.FC<CapContentProps> = ({
 		setTitle(value);
 	};
 
-	// A refresh can bring a title changed elsewhere, such as a generated
-	// title or a rename in another tab. An open edit keeps its draft.
 	useEffect(() => {
+		setSavedTitle(cap.name);
 		if (editingRef.current) return;
 		draftRef.current = cap.name;
 		setTitle(cap.name);
-		setSavedTitle(cap.name);
 	}, [cap.name]);
 
 	const handleTitleBlur = async () => {
 		const next = title.trim();
-		if (!next || next === savedTitle) {
+		if (
+			!next ||
+			next === savedTitle ||
+			next === editStartRef.current.trim()
+		) {
 			setDraft(savedTitle);
 			setEditing(false);
 			return;
@@ -79,6 +85,7 @@ export const CapCardContent: React.FC<CapContentProps> = ({
 		try {
 			await editTitle(cap.id, next);
 			setSavedTitle(next);
+			editStartRef.current = next;
 			toast.success("Video title updated");
 			if (!editingRef.current || draftRef.current.trim() === next) {
 				setDraft(next);
