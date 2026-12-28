@@ -126,3 +126,15 @@ describe("space order helpers", () => {
 		expect(nextInOrder(ids, "zz")).toBeNull();
 	});
 });
+
+it("keeps the original order if a missing target is also in the selection", () => {
+	expect(
+		reorderIds(ids, ["d", "missing", "b"], {
+			type: "after",
+			targetId: "missing",
+		}),
+	).toEqual(ids);
+	expect(
+		reorderIds(ids, ["d", "d", "b"], { type: "before", targetId: "d" }),
+	).toEqual(["a", "b", "d", "c", "e"]);
+});

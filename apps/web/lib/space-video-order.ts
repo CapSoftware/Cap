@@ -41,16 +41,17 @@ export function reorderIds(
 	movedIds: readonly string[],
 	placement: ReorderPlacement,
 ): string[] {
-	const moving = new Set(movedIds.filter((id) => orderedIds.includes(id)));
-	if (moving.size === 0) return [...orderedIds];
-
-	const block = orderedIds.filter((id) => moving.has(id));
-	const rest = orderedIds.filter((id) => !moving.has(id));
-
-	const firstMoved = orderedIds.findIndex((id) => moving.has(id));
-	const blockStart = orderedIds
-		.slice(0, firstMoved)
-		.filter((id) => !moving.has(id)).length;
+	const moving = new Set(movedIds);
+	const block: string[] = [];
+	const rest: string[] = [];
+	let blockStart = 0;
+	for (const id of orderedIds) {
+		if (moving.has(id)) {
+			if (block.length === 0) blockStart = rest.length;
+			block.push(id);
+		} else rest.push(id);
+	}
+	if (block.length === 0) return rest;
 
 	let insertAt: number;
 	if (placement.type === "earlier") insertAt = Math.max(0, blockStart - 1);
@@ -58,8 +59,10 @@ export function reorderIds(
 		insertAt = Math.min(rest.length, blockStart + 1);
 	else if (placement.type === "start") insertAt = 0;
 	else if (placement.type === "end") insertAt = rest.length;
-	else if (moving.has(placement.targetId)) insertAt = blockStart;
-	else {
+	else if (moving.has(placement.targetId)) {
+		if (!block.includes(placement.targetId)) return [...orderedIds];
+		insertAt = blockStart;
+	} else {
 		const targetIndex = rest.indexOf(placement.targetId);
 		if (targetIndex === -1) return [...orderedIds];
 		insertAt = placement.type === "before" ? targetIndex : targetIndex + 1;
