@@ -389,11 +389,12 @@ impl InputLayout {
             .lines
             .get(self.rows[row].paragraph)
             .map_or(px(0.), |line| line.descent());
-        let height = line.max(baseline + descent).min(visible.size.height);
+        let height = line.max(baseline + descent);
         let top = bounds.top() + line * row as f32;
-        previous
-            .max(top + height - visible.bottom())
-            .min(top - visible.top())
+        let align_top = top - visible.top();
+        let align_bottom = top + height - visible.bottom();
+        // If the row is taller than the viewport, keep the visible slice instead of snapping to its top.
+        previous.clamp(align_top.min(align_bottom), align_top.max(align_bottom))
     }
 
     /// The x of a caret at `offset`, relative to its row's start.
@@ -1329,9 +1330,8 @@ impl TextInputState {
             return;
         };
         if let Some(clip) = self.drag_clip {
-            position.y = position
-                .y
-                .clamp(clip.top(), (clip.bottom() - px(0.5)).max(clip.top()));
+            let last_y = px(f32::from(clip.bottom()).next_down());
+            position.y = position.y.clamp(clip.top(), last_y.max(clip.top()));
         }
         let offset = self.offset_for_position(position);
         let extent = match granularity {
@@ -3390,6 +3390,16 @@ mod tests {
                         layout.scroll_y(state, bounds, clip, clip.center().y),
                         px(36.)
                     );
+                    state.selected_range = 0..0;
+                    state.scroll_y = px(0.);
+                    let first_bottom = baseline + layout.lines[0].descent();
+                    clip.origin.y = first_bottom - body.line_height + px(6.);
+                    assert!(first_bottom > body.line_height && first_bottom <= clip.bottom());
+                    let scroll = layout.scroll_y(state, bounds, clip, clip.center().y);
+                    assert!(
+                        first_bottom - scroll <= clip.bottom() + px(0.001),
+                        "panning hid the bottom of the row"
+                    );
                 });
             }
             body.baseline = None;
@@ -3398,6 +3408,44 @@ mod tests {
                     .height,
                 px(72.)
             );
+        });
+    }
+
+    #[gpui::test]
+    fn annotation_drag_hits_the_same_fractional_row_as_a_click(cx: &mut gpui::TestAppContext) {
+        cx.add_empty_window().update(|window, cx| {
+            let mut body = measurement_body("A\nB\nC", window, cx);
+            body.fit_content = true;
+            body.baseline = Some(px(30.));
+            body.line_height = px(36.);
+            let measured = body.ensure_layout(body.layout_key(window, cx), None, window, cx);
+            let bounds = Bounds::new(point(px(0.), px(0.)), measured);
+            let mut clip = bounds;
+            clip.size.height = px(36.25);
+            body.state.update(cx, |state, cx| {
+                state.text_bounds = Some(bounds);
+                state.line_height = body.line_height;
+                state.drag_clip = Some(clip);
+                let y = px(36.125);
+                state.on_mouse_down(
+                    &MouseDownEvent {
+                        position: point(px(0.), y),
+                        ..Default::default()
+                    },
+                    window,
+                    cx,
+                );
+                assert_eq!(state.cursor_offset(), 2);
+                let target = point(bounds.right(), y);
+                state.drag_to(target);
+                assert_eq!(state.cursor_offset(), state.offset_for_position(target));
+                state.drag_to(point(target.x, clip.bottom() + px(100.)));
+                assert_eq!(state.cursor_offset(), 3);
+                clip.size.height = px(36.);
+                state.drag_clip = Some(clip);
+                state.drag_to(point(target.x, clip.bottom()));
+                assert_eq!(state.cursor_offset(), 1);
+            });
         });
     }
 

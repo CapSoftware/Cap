@@ -7563,7 +7563,7 @@ mod tests {
                 let edge_y = if edge == above {
                     field.top()
                 } else {
-                    field.bottom() - px(0.5)
+                    px(f32::from(field.bottom()).next_down())
                 };
                 let expected = input
                     .update_in(cx, |input, window, cx| {
