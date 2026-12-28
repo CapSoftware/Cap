@@ -165,10 +165,16 @@ export async function readClockSeconds(
 		{ first: number; last: number; held: number; long: boolean }
 	>();
 	const listed = new Map<number, number>();
+	const lost = new Map<number, number>();
+	const add = (into: Map<number, number>, clip: number, seconds: number) =>
+		into.set(clip, (into.get(clip) ?? 0) + seconds);
 	let compared = true;
 	for (const { path, seconds, clip, missing } of segments) {
-		if (missing) continue;
-		listed.set(clip, (listed.get(clip) ?? 0) + seconds);
+		if (missing) {
+			add(lost, clip, seconds);
+			continue;
+		}
+		add(listed, clip, seconds);
 		const span = seconds > 0 ? await readSegmentSpan(path, signal) : null;
 		if (!span) {
 			compared = false;
@@ -179,15 +185,20 @@ export async function readClockSeconds(
 		// Loom can swap the lengths it lists for the last two segments. So once a
 		// segment holds more than it lists, refuse only a segment that goes back
 		// over the ones before it, or a clip whose segments hold more than the
-		// playlist lists. Gaps and forward jumps of the clock are not counted.
+		// playlist lists. A segment's span ends where its last frame starts, so
+		// short gaps count as held; longer ones are holes or clock jumps.
 		if (
 			(long || known?.long) &&
 			known &&
 			after(span.first, known.last) < -SEGMENT_TOLERANCE_SECONDS * TICKS
 		)
 			throw new LoomLengthMismatchError();
-		const start =
-			known && after(known.last, span.first) > 0 ? known.last : span.first;
+		const joined =
+			known !== undefined &&
+			after(span.first, known.last) <= SEGMENT_TOLERANCE_SECONDS * TICKS;
+		if (joined) add(listed, clip, lost.get(clip) ?? 0);
+		lost.delete(clip);
+		const start = known && joined ? known.last : span.first;
 		const { first, last } = known ?? span;
 		clips.set(clip, {
 			first: after(span.first, first) < 0 ? span.first : first,
@@ -197,7 +208,13 @@ export async function readClockSeconds(
 		});
 	}
 	for (const [clip, { held, long }] of clips)
-		if (long && held > (listed.get(clip) ?? 0) + SEGMENT_TOLERANCE_SECONDS)
+		if (
+			long &&
+			held >
+				(listed.get(clip) ?? 0) +
+					(lost.get(clip) ?? 0) +
+					SEGMENT_TOLERANCE_SECONDS
+		)
 			throw new LoomLengthMismatchError();
 	return compared
 		? [...clips.values()].reduce(
