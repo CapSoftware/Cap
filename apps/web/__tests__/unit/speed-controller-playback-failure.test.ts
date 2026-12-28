@@ -716,13 +716,36 @@ it("discards a partial export that never recovers from buffering", async () => {
 	const failure = nextFailure();
 	await selectAndProcess();
 	Object.defineProperty(processingVideo, "readyState", { value: 2 });
-	vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+	vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
 	processingVideo.dispatchEvent(new Event("canplay"));
 	await started.promise;
 
 	vi.advanceTimersByTime(30_000);
 	expect(Recorder.instances[0]?.state).toBe("recording");
 	vi.advanceTimersByTime(5_000);
+	expect(Recorder.instances[0]?.state).toBe("inactive");
+	expect(exportsMade).toHaveLength(0);
+	expect(await failure).toMatchObject({ stage: "record" });
+});
+
+it("times out stalled buffering on the first delayed check without progress", async () => {
+	vi.mocked(HTMLMediaElement.prototype.play).mockResolvedValue();
+	const failure = nextFailure();
+	await selectAndProcess();
+	Object.defineProperty(processingVideo, "readyState", { value: 2 });
+	vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+	const clock = vi.spyOn(performance, "now").mockReturnValue(5_000);
+	processingVideo.dispatchEvent(new Event("canplay"));
+	await started.promise;
+	vi.advanceTimersToNextTimer();
+
+	clock.mockReturnValue(65_000);
+	processingVideo.currentTime = 1;
+	vi.advanceTimersToNextTimer();
+	expect(Recorder.instances[0]?.state).toBe("recording");
+
+	clock.mockReturnValue(125_000);
+	vi.advanceTimersToNextTimer();
 	expect(Recorder.instances[0]?.state).toBe("inactive");
 	expect(exportsMade).toHaveLength(0);
 	expect(await failure).toMatchObject({ stage: "record" });

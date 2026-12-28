@@ -635,7 +635,7 @@ export const SpeedController = () => {
 					const playbackPollMs = 5_000;
 					const bufferingStallMs = 30_000;
 					let lastPlaybackTime: number | undefined;
-					let stalledPolls = 0;
+					let lastProgressAt = 0;
 					let wasBuffering = false;
 					const checkPlayback = () => {
 						if (settled || flushing) return;
@@ -646,18 +646,19 @@ export const SpeedController = () => {
 						const currentTime = video.currentTime;
 						const isBuffering =
 							video.readyState < HTMLMediaElement.HAVE_FUTURE_DATA;
-						stalledPolls =
-							currentTime === lastPlaybackTime ? stalledPolls + 1 : 0;
-						if (
-							stalledPolls * playbackPollMs >= bufferingStallMs ||
-							(stalledPolls > 0 && !isBuffering && !wasBuffering)
+						const now = performance.now();
+						if (currentTime !== lastPlaybackTime) {
+							lastPlaybackTime = currentTime;
+							lastProgressAt = now;
+						} else if (
+							now - lastProgressAt >= bufferingStallMs ||
+							(!isBuffering && !wasBuffering)
 						) {
 							discardRecording(
 								new RecordingFailure(recordingDetails("record")),
 							);
 							return;
 						}
-						lastPlaybackTime = currentTime;
 						wasBuffering = isBuffering;
 						safetyTimeout = setTimeout(checkPlayback, playbackPollMs);
 					};
