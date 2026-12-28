@@ -333,16 +333,14 @@ pub fn token_ranges(text: &str, token: &str) -> Vec<Range<usize>> {
         return out;
     }
     let word = |cluster: &str| cluster.chars().any(|c| c.is_alphanumeric() || c == '_');
-    let starts_word = word(&token[..next_grapheme(token, 0)]);
-    let ends_word = word(&token[prev_grapheme(token, token.len())..]);
     let mut from = 0;
     while let Some(found) = text[from..].find(token) {
         let start = from + found;
         let end = start + token.len();
         if is_grapheme_boundary(text, start)
             && is_grapheme_boundary(text, end)
-            && !(starts_word && word(&text[prev_grapheme(text, start)..start]))
-            && !(ends_word && word(&text[end..next_grapheme(text, end)]))
+            && !word(&text[prev_grapheme(text, start)..start])
+            && !word(&text[end..next_grapheme(text, end)])
         {
             out.push(start..end);
             from = end;
@@ -455,6 +453,21 @@ mod rename_tests {
             editor.document().blocks[0].text,
             "\u{600}١Jose and Jo met Jose\u{600}١."
         );
+    }
+
+    #[test]
+    fn speaker_renames_leave_punctuated_labels_inside_words_alone() {
+        let original = "Email team@Ana.com about C++17. Ask @Ana and C++.";
+        let mut editor = crate::Editor::new(crate::Document::from_markdown(original));
+        editor.rename_token("@Ana", "Ana");
+        editor.rename_token("C++", "Chris");
+        assert_eq!(
+            editor.document().blocks[0].text,
+            "Email team@Ana.com about C++17. Ask Ana and Chris."
+        );
+        editor.undo();
+        editor.undo();
+        assert_eq!(editor.document().blocks[0].text, original);
     }
 
     #[test]

@@ -351,6 +351,8 @@ mod tests {
             ("Jose\u{301} and Jose", "Jose"),
             ("👩‍💻 and 👩", "👩"),
             ("\u{600}١Jose and Jose", "Jose"),
+            ("team@Ana.com and @Ana", "@Ana"),
+            ("C++17 and C++", "C++"),
         ] {
             let start = text.len() - name.len();
             assert_eq!(name_ranges(text, name), vec![start..text.len()]);
