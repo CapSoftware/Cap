@@ -51,6 +51,19 @@ fn decode_entity(name: &str) -> Option<char> {
     })
 }
 
+fn tag_end(tag: &str) -> usize {
+    let mut quote = None;
+    for (i, b) in tag.bytes().enumerate() {
+        match quote {
+            Some(q) if q == b => quote = None,
+            None if matches!(b, b'\'' | b'"') => quote = Some(b),
+            None if b == b'>' => return i + 1,
+            _ => {}
+        }
+    }
+    tag.len()
+}
+
 pub(crate) fn html_to_text(html: &str) -> String {
     let lower = html.to_ascii_lowercase();
     let mut out = String::with_capacity(html.len() / 2);
@@ -58,6 +71,20 @@ pub(crate) fn html_to_text(html: &str) -> String {
     let bytes = html.as_bytes();
     while i < bytes.len() {
         if bytes[i] == b'<' {
+            if lower[i..].starts_with("<!--") {
+                i = lower[i + 4..]
+                    .find("-->")
+                    .map_or(bytes.len(), |n| i + 4 + n + 3);
+                continue;
+            }
+            if !bytes
+                .get(i + 1)
+                .is_some_and(|b| b.is_ascii_alphabetic() || matches!(b, b'/' | b'!' | b'?'))
+            {
+                out.push('<');
+                i += 1;
+                continue;
+            }
             let skip_block = ["style", "script", "head"].into_iter().find(|tag| {
                 lower[i + 1..].starts_with(tag)
                     && lower[i + 1 + tag.len()..]
@@ -76,7 +103,7 @@ pub(crate) fn html_to_text(html: &str) -> String {
                 }
                 continue;
             }
-            let end = lower[i..].find('>').map_or(bytes.len(), |p| i + p + 1);
+            let end = i + tag_end(&html[i..]);
             let tag = &lower[i..end];
             if tag.starts_with("<br")
                 || tag.starts_with("<p")
@@ -140,4 +167,22 @@ pub(crate) fn non_empty(value: Option<&str>) -> Option<String> {
         .map(str::trim)
         .filter(|v| !v.is_empty())
         .map(str::to_string)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::html_to_text;
+    #[test]
+    fn keeps_comparisons_and_skips_quoted_attributes_and_outlook_comments() {
+        assert_eq!(
+            html_to_text(
+                r#"<p title="a > b" data-label='私 > you'>Join &amp; discuss 2 < 3</p><!-- <b>hidden</b> --><div>Next</div>"#
+            ),
+            "Join & discuss 2 < 3\n\nNext"
+        );
+        assert_eq!(
+            html_to_text("<b>Budget</b> < 500 &amp; tax"),
+            "Budget < 500 & tax"
+        );
+    }
 }
