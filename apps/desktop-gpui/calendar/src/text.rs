@@ -52,16 +52,43 @@ fn decode_entity(name: &str) -> Option<char> {
 }
 
 fn tag_end(tag: &str) -> usize {
-    let mut quote = None;
+    enum State {
+        TagName,
+        BeforeAttribute,
+        AttributeName,
+        BeforeValue,
+        Unquoted,
+        Quoted(u8),
+    }
+    use State::*;
+
+    let mut state = TagName;
     for (i, b) in tag.bytes().enumerate() {
-        match quote {
-            Some(q) if q == b => quote = None,
-            None if matches!(b, b'\'' | b'"') => quote = Some(b),
-            None if b == b'>' => return i + 1,
-            _ => {}
-        }
+        state = match (state, b) {
+            (Quoted(q), _) if b == q => BeforeAttribute,
+            (Quoted(q), _) => Quoted(q),
+            (_, b'>') => return i + 1,
+            (BeforeValue, b'\'' | b'"') => Quoted(b),
+            (AttributeName, b'=') => BeforeValue,
+            (pending @ (AttributeName | BeforeValue), _) if b.is_ascii_whitespace() => pending,
+            (_, _) if b.is_ascii_whitespace() => BeforeAttribute,
+            (BeforeValue | Unquoted, _) => Unquoted,
+            (_, b'/') => BeforeAttribute,
+            (TagName, _) => TagName,
+            _ => AttributeName,
+        };
     }
     tag.len()
+}
+
+fn comment_end(body: &str) -> usize {
+    for (i, _) in body.match_indices('>') {
+        let prefix = &body[..i];
+        if matches!(prefix, "" | "-") || prefix.ends_with("--") || prefix.ends_with("--!") {
+            return i + 1;
+        }
+    }
+    body.len()
 }
 
 pub(crate) fn html_to_text(html: &str) -> String {
@@ -71,10 +98,8 @@ pub(crate) fn html_to_text(html: &str) -> String {
     let bytes = html.as_bytes();
     while i < bytes.len() {
         if bytes[i] == b'<' {
-            if lower[i..].starts_with("<!--") {
-                i = lower[i + 4..]
-                    .find("-->")
-                    .map_or(bytes.len(), |n| i + 4 + n + 3);
+            if let Some(body) = html[i..].strip_prefix("<!--") {
+                i += 4 + comment_end(body);
                 continue;
             }
             if !bytes
@@ -172,6 +197,7 @@ pub(crate) fn non_empty(value: Option<&str>) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::html_to_text;
+
     #[test]
     fn keeps_comparisons_and_skips_quoted_attributes_and_outlook_comments() {
         assert_eq!(
@@ -183,6 +209,34 @@ mod tests {
         assert_eq!(
             html_to_text("<b>Budget</b> < 500 &amp; tax"),
             "Budget < 500 & tax"
+        );
+    }
+
+    #[test]
+    fn only_quotes_at_the_start_of_an_attribute_value_protect_angle_brackets() {
+        for tag in [
+            "<p title=O'Reilly>",
+            r#"<p title=6"wide>"#,
+            r#"<p title=O'Reilly data-info = 'x > y'>"#,
+            r#"<p data-url=example.com/?q='abc title = "a > b">"#,
+        ] {
+            assert_eq!(
+                html_to_text(&format!("{tag}Join here</p>")),
+                "Join here",
+                "{tag}"
+            );
+        }
+    }
+
+    #[test]
+    fn invitation_text_resumes_after_the_first_comment_terminator() {
+        for comment in ["<!-- note --!>", "<!-->", "<!--->", "<!-- <b>私</b> -->"] {
+            let body = format!("{comment}<p>Join here</p><!-- later -->");
+            assert_eq!(html_to_text(&body), "Join here", "{comment}");
+        }
+        assert_eq!(
+            html_to_text("Visible<!-- a > b <p>still hidden</p>"),
+            "Visible"
         );
     }
 }
