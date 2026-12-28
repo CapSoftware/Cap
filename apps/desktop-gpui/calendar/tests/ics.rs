@@ -1057,6 +1057,49 @@ fn duplicate_attendees_keep_the_first_explicit_response_and_name() {
     assert_eq!(person.response, Response::Accepted);
 }
 
+fn team_invite(attendees: &str) -> CalendarEvent {
+    let src = event(&format!(
+        "UID:team\r\nSUMMARY:Planning\r\nDTSTART:20260302T090000Z\r\n{attendees}"
+    ));
+    let (_, events) = run(
+        &src,
+        Tz::UTC,
+        window("2026-03-02T00:00:00Z", "2026-03-03T00:00:00Z"),
+        "team@example.com",
+    );
+    assert_eq!(events.len(), 1);
+    events.into_iter().next().unwrap()
+}
+
+#[test]
+fn duplicate_declines_do_not_override_delegation() {
+    for prefix in ["", "ATTENDEE:mailto:team@example.com\r\n"] {
+        let entry = team_invite(&format!(
+            "{prefix}ATTENDEE;PARTSTAT=DELEGATED:mailto:team@example.com\r\n\
+             ATTENDEE;PARTSTAT=DECLINED:mailto:team@example.com\r\n"
+        ));
+        assert_eq!(entry.self_response, Response::Unknown);
+        assert_eq!(entry.attendees.len(), 1);
+        assert!(Filter::default().allows(&entry));
+    }
+}
+
+#[test]
+fn duplicate_declines_stay_with_their_calendar_address() {
+    let first = "ATTENDEE;EMAIL=team@example.com:urn:uuid:one\r\n";
+    let other = "ATTENDEE;CN=Other;EMAIL=team@example.com;PARTSTAT=DECLINED:urn:uuid:two\r\n";
+    let entry = team_invite(&format!("{first}{other}"));
+    assert_eq!(entry.self_response, Response::Unknown);
+    assert_eq!(entry.attendees.len(), 1);
+    assert_eq!(entry.attendees[0].name, None);
+    assert!(Filter::default().allows(&entry));
+
+    let same = "ATTENDEE;EMAIL=team@example.com;PARTSTAT=DECLINED:urn:uuid:one\r\n";
+    let entry = team_invite(&format!("{first}{other}{same}"));
+    assert_eq!(entry.self_response, Response::Declined);
+    assert!(!Filter::default().allows(&entry));
+}
+
 #[test]
 fn escaped_carets_in_person_emails_match_literal_calendar_addresses() {
     let src = event(
