@@ -32,7 +32,7 @@ export const googleChromeScreenRecorderContent: SeoPageContent = {
 		{
 			title: "Camera on its own or with your screen",
 			description:
-				"The Chrome extension can record the camera on its own. In Cap Desktop, scenes switch the layout between your screen and camera, including camera only, split screen and hidden camera.",
+				"The Chrome extension can show a webcam overlay on the recorded tab on pages where Chrome allows extension overlays, or record the camera on its own. In Cap Desktop, Studio Mode lets you switch scenes in the editor, including camera only, split screen and hidden camera.",
 		},
 		{
 			title: "Free and open source",
@@ -118,7 +118,7 @@ export const googleChromeScreenRecorderContent: SeoPageContent = {
 		{
 			question: "Can I record my webcam and screen at the same time?",
 			answer:
-				"Yes. The Cap Chrome extension can record the camera on its own, and Cap Desktop records your screen with your camera on. In the editor, scenes switch the layout between screen and camera, including camera only, split screen and hidden camera.",
+				"Yes. When recording a Chrome tab on a page where Chrome allows extension overlays, the Cap Chrome extension can show a webcam overlay on the recorded tab, and it can also record the camera on its own. For editable screen-and-camera layouts across any app or display, Cap Desktop Studio Mode records both and lets you switch scenes in the editor, including camera only, split screen and hidden camera.",
 		},
 		{
 			question: "Can I record in other Chromium-based browsers?",
