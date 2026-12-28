@@ -7,7 +7,7 @@ import { resolveMediaDuration } from "@/lib/media-duration";
 import { formatClock } from "@/lib/player-time";
 import {
 	audioCaptureError,
-	isAudioOnly,
+	canRecordAudioOnly,
 	needsAudioTrack,
 	startToolAudio,
 } from "@/lib/tool-audio";
@@ -68,17 +68,18 @@ class RecordingFailure extends Error {
 			progressPercent: number;
 		},
 		readonly wasHidden = false,
+		readonly mimeType = details.recorderType,
 	) {
 		super(recordingError);
 	}
 }
 
-function recordingRetry({ details, wasHidden }: RecordingFailure) {
+function recordingRetry({ details, wasHidden, mimeType }: RecordingFailure) {
 	if (wasHidden || document.hidden) return;
 	let { recorderType } = details;
 	if (details.stage !== "empty_tail") {
 		if (
-			!recorderType.includes("avc1") ||
+			!mimeType.includes("avc1") ||
 			(!details.recorderErrorName && details.stage !== "no_chunks")
 		)
 			return;
@@ -419,7 +420,7 @@ export const SpeedController = () => {
 					const hasPicture = video.videoWidth > 0 && video.videoHeight > 0;
 					const hasAudio = hasPicture
 						? await needsAudioTrack(inputFile)
-						: await isAudioOnly(inputFile);
+						: await canRecordAudioOnly(inputFile);
 					if (settled) return;
 					if (!hasPicture && !hasAudio)
 						throw new VideoLoadError(video, "no_picture");
@@ -494,6 +495,17 @@ export const SpeedController = () => {
 					});
 					mediaRecorderRef.current = recorder;
 
+					let activeMimeType = "";
+					recorder.onstart = () => {
+						activeMimeType = recorder.mimeType;
+					};
+					const recordingFailure = (stage: RecordingStage, event?: Event) =>
+						new RecordingFailure(
+							recordingDetails(stage, event),
+							wasHidden,
+							activeMimeType || recorder.mimeType || selectedMimeType,
+						);
+
 					let animationFrameId: number | undefined;
 					let endDelayTimeout: ReturnType<typeof setTimeout> | undefined;
 					let safetyTimeout: ReturnType<typeof setTimeout> | undefined;
@@ -536,9 +548,7 @@ export const SpeedController = () => {
 							return;
 						}
 						if (recordedChunksRef.current.length === 0) {
-							discardRecording(
-								new RecordingFailure(recordingDetails("no_chunks"), wasHidden),
-							);
+							discardRecording(recordingFailure("no_chunks"));
 							return;
 						}
 						if (safetyTimeout !== undefined) {
@@ -688,9 +698,7 @@ export const SpeedController = () => {
 								: video.ended
 									? "ended"
 									: "record";
-						discardRecording(
-							new RecordingFailure(recordingDetails(stage, event), wasHidden),
-						);
+						discardRecording(recordingFailure(stage, event));
 					};
 					video.onerror = () => discardRecording(new VideoLoadError(video));
 

@@ -5,12 +5,12 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { trackEvent } from "@/app/utils/analytics";
 import { SpeedController } from "@/components/tools/SpeedController";
-import { isAudioOnly, needsAudioTrack } from "@/lib/tool-audio";
+import { canRecordAudioOnly, needsAudioTrack } from "@/lib/tool-audio";
 
 vi.mock("@/lib/tool-audio", () => ({
 	startToolAudio: vi.fn(async () => {}),
 	needsAudioTrack: vi.fn(async () => false),
-	isAudioOnly: vi.fn(async () => false),
+	canRecordAudioOnly: vi.fn(async () => false),
 }));
 vi.mock("@cap/ui", () => ({
 	Button: (props: ButtonHTMLAttributes<HTMLButtonElement>) =>
@@ -34,6 +34,8 @@ class Recorder {
 		return type === "video/webm";
 	}
 	state = "inactive";
+	mimeType = "";
+	onstart: (() => void) | null = null;
 	ondataavailable: ((event: BlobEvent) => void) | null = null;
 	onstop: (() => void) | null = null;
 	onerror: ((event: Event) => void) | null = null;
@@ -69,7 +71,7 @@ let stopTrack: ReturnType<typeof vi.fn>;
 
 beforeEach(() => {
 	vi.mocked(needsAudioTrack).mockResolvedValue(false);
-	vi.mocked(isAudioOnly).mockResolvedValue(false);
+	vi.mocked(canRecordAudioOnly).mockResolvedValue(false);
 	vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", false);
 	vi.spyOn(document, "hidden", "get").mockReturnValue(false);
 	vi.stubGlobal("MediaRecorder", Recorder);
@@ -596,6 +598,70 @@ it.each([
 	},
 );
 
+it("retries silent MP4 when the recorder chose H.264 and keeps the requested type in events", async () => {
+	const failure = nextFailure();
+	prepareAvc("video/mp4", "video/webm;codecs=vp9");
+	await startProcessing();
+	const first = Recorder.instances[0];
+	if (!first) throw new Error("Recorder missing");
+	expect(first.options.mimeType).toBe("video/mp4");
+	first.mimeType = "video/mp4; codecs=avc1.42000a";
+	first.onstart?.();
+	first.mimeType = "";
+	failEncoding(first);
+	await startSecondRecording();
+	expect(Recorder.instances[1]?.options.mimeType).toBe("video/webm;codecs=vp9");
+	failEncoding(Recorder.instances[1]);
+	expect(await failure).toMatchObject({
+		firstRecorderType: "video/mp4",
+		firstChunkCount: 0,
+		recorderType: "video/webm;codecs=vp9",
+		hasAudio: false,
+	});
+});
+
+it("uses the codec of a silent MP4 when it stops without data", async () => {
+	prepareAvc("video/mp4", "video/mp4;codecs=vp9");
+	vi.spyOn(Recorder.prototype, "requestData").mockImplementationOnce(() => {});
+	vi.spyOn(Recorder.prototype, "stop").mockImplementationOnce(emptyTail);
+	await startProcessing();
+	const first = Recorder.instances[0];
+	if (!first) throw new Error("Recorder missing");
+	first.mimeType = 'video/mp4; codecs="avc1.42000a"';
+	endPlayback(1500);
+	await startSecondRecording();
+	expect(Recorder.instances[1]?.options.mimeType).toBe("video/mp4;codecs=vp9");
+	endPlayback();
+	expect(exportsMade).toHaveLength(1);
+});
+
+it("does not retry a silent MP4 when the browser chose VP9", async () => {
+	const failure = nextFailure();
+	prepareAvc("video/mp4", "video/mp4;codecs=vp9");
+	await startProcessing();
+	const first = Recorder.instances[0];
+	if (!first) throw new Error("Recorder missing");
+	first.mimeType = "video/mp4;codecs=vp9";
+	first.onstart?.();
+	failEncoding(first);
+	expect(await failure).toMatchObject({
+		retried: false,
+		recorderType: "video/mp4",
+	});
+	expect(Recorder.instances).toHaveLength(1);
+});
+
+it("uses the reported codec before an explicit AVC request", async () => {
+	const failure = nextFailure();
+	await recordAvc("video/webm;codecs=vp9,opus");
+	const first = Recorder.instances[0];
+	if (!first) throw new Error("Recorder missing");
+	first.mimeType = "video/mp4;codecs=vp9,opus";
+	failEncoding(first);
+	expect(await failure).toMatchObject({ retried: false, recorderType: avc });
+	expect(Recorder.instances).toHaveLength(1);
+});
+
 it("reports both recorder failures once and never exports partial data", async () => {
 	const failure = nextFailure();
 	await recordAvc("video/mp4;codecs=vp9,opus", "video/webm;codecs=vp8,opus");
@@ -685,7 +751,7 @@ async function openWithoutPicture() {
 
 it("keeps sound-only MP4s working without a picture", async () => {
 	prepareAvc();
-	vi.mocked(isAudioOnly).mockResolvedValueOnce(true);
+	vi.mocked(canRecordAudioOnly).mockResolvedValueOnce(true);
 	await openWithoutPicture();
 	await started.promise;
 	endPlayback();
