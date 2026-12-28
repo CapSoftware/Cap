@@ -1216,16 +1216,8 @@ pub fn reorder_move(len: usize, dragged_reversed: usize, target: usize) -> Optio
 }
 
 fn resized_font_size(rect: Rect, size: f64, handle: Handle, dx: f64, dy: f64) -> f64 {
-    let vx = if handle.west() {
-        -rect.width
-    } else {
-        rect.width
-    };
-    let vy = if handle.north() {
-        -rect.height
-    } else {
-        rect.height
-    };
+    let vx = rect.width * if handle.west() { -1. } else { 1. };
+    let vy = rect.height * if handle.north() { -1. } else { 1. };
     let scale = 1. + (dx * vx + dy * vy) / (vx * vx + vy * vy).max(1.);
     (size * scale).clamp(size.clamp(1., 6.), size.max(400.))
 }
@@ -2946,36 +2938,34 @@ impl ScreenshotEditorWindow {
     }
 
     fn fit_text_width(&mut self, id: &str, window: &Window) {
-        let edit = self
-            .annotation_state
-            .editing
-            .as_ref()
-            .filter(|edit| edit.id == id);
         let Some(annotation) = self.annotation(id) else {
             return;
         };
         let text = annotation.text.as_deref().unwrap_or_default();
         let extent = measure_text(annotation, 1., window);
+        let min_width = annotation.height * 0.5;
         let width = if text.is_empty() {
-            crate::screenshot_tools::empty_text_width(annotation.height)
+            tools::empty_text_width(annotation.height)
         } else {
-            extent
-                .map_or(annotation.height * 0.5, |extent| extent.width)
-                .max(annotation.height * 0.5)
+            extent.map_or(min_width, |e| e.width).max(min_width)
         };
-        let font_height = annotation.height;
-        let y = edit.map(|edit| {
-            let mut y = edit.original_y;
-            let rows = text.matches('\n').count();
-            if rows > edit.original.matches('\n').count() {
+        let y = self
+            .annotation_state
+            .editing
+            .as_ref()
+            .filter(|edit| edit.id == id)
+            .map(|edit| {
+                let rows = text.matches('\n').count();
+                if rows <= edit.original.matches('\n').count() {
+                    return edit.original_y;
+                }
                 let rect = text_rect(annotation, extent);
-                let height = (tools::line_height(font_height) * (rows + 1) as f64)
-                    .max(font_height + extent.map_or(0., |extent| extent.descent))
+                let height = (tools::line_height(annotation.height) * (rows + 1) as f64)
+                    .max(annotation.height + extent.map_or(0., |e| e.descent))
                     .max(rect.y + rect.height - annotation.y);
-                y = y.min((f64::from(self.frame_size.1) - height).max(0.));
-            }
-            y
-        });
+                edit.original_y
+                    .min((f64::from(self.frame_size.1) - height).max(0.))
+            });
         if let Some(annotation) = self.annotation_mut(id) {
             annotation.width = width;
             if let Some(y) = y {
@@ -3318,15 +3308,14 @@ impl ScreenshotEditorWindow {
             .unwrap_or(([0, 0, 0], 1.));
         let look = tools::annotation_text_look(annotation, rgba, 1.);
         let glyphs = op_color(look.color);
-        let caret: Hsla = if crate::screenshot_tools::caret_visible(edit.caret_since.elapsed()) {
+        let caret: Hsla = if tools::caret_visible(edit.caret_since.elapsed()) {
             gpui::rgb(SELECTION_BLUE).into()
         } else {
             gpui::transparent_black()
         };
-        let baseline = (annotation.y + annotation.height) as f32 * scale;
         let left = annotation.x as f32 * scale;
         let width = (annotation.width.abs() as f32 * scale).max(font_size * 0.5) + 2.;
-        let top = baseline - font_size;
+        let top = (annotation.y + annotation.height) as f32 * scale - font_size;
 
         let line = px(tools::line_height(annotation.height) as f32 * scale);
         let multiline = input.read(cx).text().contains('\n');
@@ -3385,14 +3374,8 @@ impl ScreenshotEditorWindow {
                     let layer = layer_bounds.get().unwrap_or_default();
                     let preview = window.content_mask().bounds;
                     let clip = layer.intersect(&preview);
-                    let size = editor.layout_as_root(
-                        gpui::size(
-                            gpui::AvailableSpace::MaxContent,
-                            gpui::AvailableSpace::MaxContent,
-                        ),
-                        window,
-                        cx,
-                    );
+                    let max = gpui::AvailableSpace::MaxContent;
+                    let size = editor.layout_as_root(gpui::size(max, max), window, cx);
                     let mut bounds =
                         Bounds::new(layer.origin + gpui::point(px(left), px(top)), size);
                     let original_top = bounds.top();
@@ -6128,26 +6111,15 @@ mod tests {
     #[test]
     fn a_grip_is_hit_within_its_own_radius() {
         let rectangle = shape(AnnotationType::Rectangle, 0., 0., 100., 50.);
-        assert_eq!(
-            hit_handle(&rectangle, (100., 50.), 10., None),
-            Some(Handle::Se)
-        );
-        assert_eq!(
-            hit_handle(&rectangle, (52., 0.), 10., None),
-            Some(Handle::N)
-        );
-        assert_eq!(hit_handle(&rectangle, (50., 25.), 10., None), None);
+        let hit = |at| hit_handle(&rectangle, at, 10., None);
+        assert_eq!(hit((100., 50.)), Some(Handle::Se));
+        assert_eq!(hit((52., 0.)), Some(Handle::N));
+        assert_eq!(hit((50., 25.)), None);
         // The whole painted grip (8 px radius with its ring) and a margin past it.
-        assert_eq!(
-            hit_handle(&rectangle, (108., 57.), 10., None),
-            Some(Handle::Se)
-        );
-        assert_eq!(hit_handle(&rectangle, (112., 58.), 10., None), None);
+        assert_eq!(hit((108., 57.)), Some(Handle::Se));
+        assert_eq!(hit((112., 58.)), None);
         // The nearest grip wins where two overlap.
-        assert_eq!(
-            hit_handle(&rectangle, (96., 2.), 10., None),
-            Some(Handle::Ne)
-        );
+        assert_eq!(hit((96., 2.)), Some(Handle::Ne));
     }
 
     #[test]
@@ -7338,99 +7310,27 @@ mod tests {
             });
         }
 
-        #[gpui::test]
-        fn text_drag_anchors_the_opposite_corner_and_undoes_once(cx: &mut gpui::TestAppContext) {
-            for styled in [false, true] {
-                let mut label = shape(AnnotationType::Text, 100., 100., 1., 30.);
-                label.text = Some(if styled { "A\n\nwide label" } else { "Label" }.into());
-                label.style = styled.then(|| cap_project::AnnotationStyle {
-                    text_style: Some(cap_project::TextStyle::Box),
-                    ..Default::default()
-                });
-                let (editor, cx) = fixture(cx, vec![label]);
-                editor.update_in(cx, |editor, window, cx| {
-                    editor.annotation_state.layer.set(Some(Bounds::new(
-                        point(px(0.), px(0.)),
-                        size(px(1600.), px(1200.)),
-                    )));
-                    editor.selected_annotation = Some("a".into());
-                    let corners = |editor: &ScreenshotEditorWindow, window: &Window| {
-                        let label = &editor.project.annotations[0];
-                        handles(
-                            label,
-                            selection_rect(
-                                label,
-                                editor.handle_size(),
-                                editor.text_extent(label, window),
-                            ),
-                        )
-                    };
-                    let before = corners(editor, window);
-                    let start = before[0].1;
-                    assert!(editor.begin_select_gesture(start, 1, false, window, cx));
-                    for d in [10., 20., 30.] {
-                        assert!(editor.annotation_mouse_move(
-                            point(px((start.0 as f32 - d) * 2.), px((start.1 as f32 - d) * 2.)),
-                            window,
-                            cx,
-                        ));
-                        let fixed = corners(editor, window)[3].1;
-                        assert!((fixed.0 - before[3].1.0).abs() < 1e-6);
-                        assert!((fixed.1 - before[3].1.1).abs() < 1e-6);
-                    }
-                    assert!(editor.annotation_mouse_up(window, cx));
-                    let label = &editor.project.annotations[0];
-                    assert!(label.height > 30.);
-                    assert_eq!(
-                        label.width,
-                        editor.text_extent(label, window).unwrap().width
-                    );
-                });
-                cx.simulate_keystrokes("ctrl-z");
-                editor.read_with(cx, |editor, _| {
-                    assert_eq!(geometry(editor), (100., 1.));
-                    assert_eq!(editor.project.annotations[0].height, 30.);
-                    assert!(!editor.history.can_undo());
-                });
-            }
-        }
-
-        #[gpui::test]
-        fn annotation_enter_and_paste_keep_blank_lines_at_the_caret(cx: &mut gpui::TestAppContext) {
-            let (editor, cx) = open_label_at(cx, 100., "AB");
-            cx.update(|_, cx| {
-                cx.write_to_clipboard(gpui::ClipboardItem::new_string("wide label\r\n\n".into()));
-            });
-            cx.simulate_keystrokes(if cfg!(target_os = "macos") {
-                "left enter cmd-v"
-            } else {
-                "left enter ctrl-v"
-            });
-            editor.update_in(cx, |editor, window, _| {
-                assert!(editor.annotation_state.editing.is_some());
-                let label = &editor.project.annotations[0];
-                assert_eq!(label.text.as_deref(), Some("A\nwide label\n\nB"));
-                let mut widest = label.clone();
-                widest.text = Some("wide label".into());
-                let extent = measure_text(&widest, 1., window).unwrap();
-                assert_eq!(label.width, extent.width);
-                assert!(editor.hit_annotation_measured(label, (110., 221.), 10., window));
-            });
-            cx.simulate_keystrokes("escape");
-            editor.read_with(cx, |editor, _| {
-                assert!(editor.annotation_state.editing.is_none());
-                assert_eq!(
-                    editor.project.annotations[0].text.as_deref(),
-                    Some("A\nwide label\n\nB")
-                );
-            });
-        }
-
         fn redraw(cx: &mut gpui::VisualTestContext) {
             cx.update(|window, cx| {
                 window.refresh();
                 window.draw(cx).clear();
             });
+        }
+
+        fn range_bounds(
+            input: &Entity<ui::TextInputState>,
+            range: std::ops::Range<usize>,
+            cx: &mut gpui::VisualTestContext,
+        ) -> Bounds<Pixels> {
+            input
+                .update_in(cx, |i, w, cx| {
+                    i.bounds_for_range(range, Bounds::default(), w, cx)
+                })
+                .unwrap()
+        }
+
+        fn assert_row_in_bounds(row: Bounds<Pixels>, clip: Bounds<Pixels>) {
+            assert!(row.top() >= clip.top() - px(1.) && row.bottom() <= clip.bottom() + px(1.));
         }
 
         fn open_label_at(
@@ -7442,13 +7342,12 @@ mod tests {
             let mut label = shape(AnnotationType::Text, 100., y, 20., 30.);
             label.text = Some(text.into());
             let (editor, cx) = fixture(cx, vec![label]);
-            editor.update_in(cx, |editor, window, cx| {
-                editor.ready = true;
-                editor.frame = Some(crate::library::rgba_to_render_image(image::RgbaImage::new(
-                    800, 600,
-                )));
-                editor.selected_annotation = Some("a".into());
-                assert!(editor.open_selected_text(window, cx));
+            editor.update_in(cx, |e, w, cx| {
+                e.ready = true;
+                let frame = image::RgbaImage::new(800, 600);
+                e.frame = Some(crate::library::rgba_to_render_image(frame));
+                e.selected_annotation = Some("a".into());
+                assert!(e.open_selected_text(w, cx));
             });
             cx.run_until_parked();
             redraw(cx);
@@ -7457,12 +7356,84 @@ mod tests {
         }
 
         #[gpui::test]
+        fn text_drag_anchors_the_opposite_corner_and_undoes_once(cx: &mut gpui::TestAppContext) {
+            for styled in [false, true] {
+                let mut label = shape(AnnotationType::Text, 100., 100., 1., 30.);
+                label.text = Some(if styled { "A\n\nwide label" } else { "Label" }.into());
+                label.style = styled.then(|| cap_project::AnnotationStyle {
+                    text_style: Some(cap_project::TextStyle::Box),
+                    ..Default::default()
+                });
+                let (editor, cx) = fixture(cx, vec![label]);
+                editor.update_in(cx, |e, w, cx| {
+                    let layer = Bounds::new(point(px(0.), px(0.)), size(px(1600.), px(1200.)));
+                    e.annotation_state.layer.set(Some(layer));
+                    e.selected_annotation = Some("a".into());
+                    let corners = |e: &ScreenshotEditorWindow, w: &Window| {
+                        let l = &e.project.annotations[0];
+                        handles(l, selection_rect(l, e.handle_size(), e.text_extent(l, w)))
+                    };
+                    let before = corners(e, w);
+                    let start = before[0].1;
+                    assert!(e.begin_select_gesture(start, 1, false, w, cx));
+                    for d in [10., 20., 30.] {
+                        let to =
+                            point(px((start.0 as f32 - d) * 2.), px((start.1 as f32 - d) * 2.));
+                        assert!(e.annotation_mouse_move(to, w, cx));
+                        let fixed = corners(e, w)[3].1;
+                        assert!((fixed.0 - before[3].1.0).abs() < 1e-6);
+                        assert!((fixed.1 - before[3].1.1).abs() < 1e-6);
+                    }
+                    assert!(e.annotation_mouse_up(w, cx));
+                    let l = &e.project.annotations[0];
+                    assert!(l.height > 30.);
+                    assert_eq!(l.width, e.text_extent(l, w).unwrap().width);
+                });
+                cx.simulate_keystrokes("ctrl-z");
+                editor.read_with(cx, |e, _| {
+                    assert_eq!(geometry(e), (100., 1.));
+                    assert_eq!(e.project.annotations[0].height, 30.);
+                    assert!(!e.history.can_undo());
+                });
+            }
+        }
+
+        #[gpui::test]
+        fn annotation_enter_and_paste_keep_blank_lines_at_the_caret(cx: &mut gpui::TestAppContext) {
+            let (editor, cx) = open_label_at(cx, 100., "AB");
+            let clip = gpui::ClipboardItem::new_string("wide label\r\n\n".into());
+            cx.update(|_, cx| cx.write_to_clipboard(clip));
+            cx.simulate_keystrokes(if cfg!(target_os = "macos") {
+                "left enter cmd-v"
+            } else {
+                "left enter ctrl-v"
+            });
+            editor.update_in(cx, |e, w, _| {
+                assert!(e.annotation_state.editing.is_some());
+                let l = &e.project.annotations[0];
+                assert_eq!(l.text.as_deref(), Some("A\nwide label\n\nB"));
+                let mut widest = l.clone();
+                widest.text = Some("wide label".into());
+                assert_eq!(l.width, measure_text(&widest, 1., w).unwrap().width);
+                assert!(e.hit_annotation_measured(l, (110., 221.), 10., w));
+            });
+            cx.simulate_keystrokes("escape");
+            editor.read_with(cx, |e, _| {
+                assert!(e.annotation_state.editing.is_none());
+                assert_eq!(
+                    e.project.annotations[0].text.as_deref(),
+                    Some("A\nwide label\n\nB")
+                );
+            });
+        }
+
+        #[gpui::test]
         fn annotation_edge_multiline_growth_stays_inside_the_frame(cx: &mut gpui::TestAppContext) {
             for rounded_box in [false, true] {
                 let (editor, cx) = open_label_at(cx, 562., "A");
                 if rounded_box {
-                    editor.update(cx, |editor, _| {
-                        editor.project.annotations[0].style = Some(cap_project::AnnotationStyle {
+                    editor.update(cx, |e, _| {
+                        e.project.annotations[0].style = Some(cap_project::AnnotationStyle {
                             text_style: Some(cap_project::TextStyle::RoundedBox),
                             ..Default::default()
                         });
@@ -7470,38 +7441,34 @@ mod tests {
                 }
                 cx.simulate_keystrokes("enter b");
                 redraw(cx);
-                editor.update_in(cx, |editor, window, _| {
-                    let layer = editor.annotation_state.layer.get().unwrap();
-                    let field = editor.annotation_state.text_field.get().unwrap();
+                editor.update_in(cx, |e, w, _| {
+                    let layer = e.annotation_state.layer.get().unwrap();
+                    let field = e.annotation_state.text_field.get().unwrap();
                     assert!(field.bottom() <= layer.bottom() + px(1.));
-                    let label = &editor.project.annotations[0];
-                    let extent = editor.text_extent(label, window).unwrap();
-                    assert!(label.y + label.height + extent.descent <= 600.01);
-                    let rect = text_rect(label, Some(extent));
+                    let l = &e.project.annotations[0];
+                    let ext = e.text_extent(l, w).unwrap();
+                    assert!(l.y + l.height + ext.descent <= 600.01);
+                    let rect = text_rect(l, Some(ext));
                     assert!(rect.y + rect.height <= 600.01);
                 });
                 cx.simulate_keystrokes("backspace backspace");
                 redraw(cx);
-                editor.read_with(cx, |editor, _| {
-                    assert_eq!(editor.project.annotations[0].y, 562.);
-                });
+                editor.read_with(cx, |e, _| assert_eq!(e.project.annotations[0].y, 562.));
                 cx.simulate_keystrokes("enter b");
                 if !rounded_box {
-                    editor.update_in(cx, |editor, window, cx| {
-                        let slider = AnnotationSlider::TextSize;
-                        let track = editor.annotation_state.slider_tracks[&slider]
-                            .get()
-                            .unwrap();
-                        editor.begin_annotation_slider(slider, track.origin, window, cx);
-                        editor.end_annotation_slider(cx);
-                        let label = &editor.project.annotations[0];
-                        assert_eq!((label.height, label.y), (12., 562.));
+                    editor.update_in(cx, |e, w, cx| {
+                        let s = AnnotationSlider::TextSize;
+                        let track = e.annotation_state.slider_tracks[&s].get().unwrap();
+                        e.begin_annotation_slider(s, track.origin, w, cx);
+                        e.end_annotation_slider(cx);
+                        let l = &e.project.annotations[0];
+                        assert_eq!((l.height, l.y), (12., 562.));
                     });
                 }
                 cx.simulate_keystrokes("escape");
-                editor.read_with(cx, |editor, _| {
-                    assert!(editor.annotation_state.editing.is_none());
-                    assert_eq!(editor.project.annotations[0].text.as_deref(), Some("A\nb"));
+                editor.read_with(cx, |e, _| {
+                    assert!(e.annotation_state.editing.is_none());
+                    assert_eq!(e.project.annotations[0].text.as_deref(), Some("A\nb"));
                 });
             }
         }
@@ -7510,55 +7477,41 @@ mod tests {
         fn annotation_edge_oversized_multiline_clips_hits_and_follows_the_caret(
             cx: &mut gpui::TestAppContext,
         ) {
+            let mods = gpui::Modifiers::default();
             let (editor, cx) = open_label_at(cx, 100., "A");
             cx.simulate_keystrokes("enter b ".repeat(20).trim());
             redraw(cx);
-            let (layer, field) = editor.read_with(cx, |editor, _| {
+            let (layer, field, input) = editor.read_with(cx, |e, _| {
                 (
-                    editor.annotation_state.layer.get().unwrap(),
-                    editor.annotation_state.text_field.get().unwrap(),
+                    e.annotation_state.layer.get().unwrap(),
+                    e.annotation_state.text_field.get().unwrap(),
+                    e.annotation_state.text_input.clone().unwrap(),
                 )
             });
             assert!(field.bottom() <= layer.bottom() + px(1.));
-            let input = editor.read_with(cx, |editor, _| {
-                editor.annotation_state.text_input.clone().unwrap()
-            });
-            let end = input.read_with(cx, |input, _| input.text().len());
-            let range_bounds = |range: std::ops::Range<usize>, cx: &mut gpui::VisualTestContext| {
-                input
-                    .update_in(cx, |input, window, cx| {
-                        input.bounds_for_range(range, Bounds::default(), window, cx)
-                    })
-                    .unwrap()
-            };
-            let caret = range_bounds(end - 1..end, cx);
-            assert!(
-                caret.bottom() <= layer.bottom() + px(1.) && caret.top() >= layer.top() - px(1.)
-            );
+            let end = input.read_with(cx, |i, _| i.text().len());
+            let caret = range_bounds(&input, end - 1..end, cx);
+            assert_row_in_bounds(caret, layer);
             if cfg!(any(target_os = "macos", target_os = "linux")) {
-                assert!(editor.read_with(cx, |editor, _| {
-                    editor.annotation_state.emoji_button.get().is_some()
-                }));
+                let has_emoji =
+                    editor.read_with(cx, |e, _| e.annotation_state.emoji_button.get().is_some());
+                assert!(has_emoji);
             }
-            let row_before = range_bounds(end - 7..end - 6, cx);
+            let row_before = range_bounds(&input, end - 7..end - 6, cx);
             let press = point(row_before.left() + px(0.2), row_before.center().y);
-            cx.simulate_mouse_down(press, MouseButton::Left, gpui::Modifiers::default());
+            cx.simulate_mouse_down(press, MouseButton::Left, mods);
             redraw(cx);
-            let row_after = range_bounds(end - 7..end - 6, cx);
+            let row_after = range_bounds(&input, end - 7..end - 6, cx);
             assert!((row_after.top() - row_before.top()).abs() <= px(1.));
             let line_down = point(press.x, press.y + caret.size.height);
-            cx.simulate_mouse_move(
-                line_down,
-                Some(MouseButton::Left),
-                gpui::Modifiers::default(),
-            );
-            cx.simulate_mouse_up(line_down, MouseButton::Left, gpui::Modifiers::default());
-            assert_eq!(input.read_with(cx, |input, _| input.selection().len()), 2);
+            cx.simulate_mouse_move(line_down, Some(MouseButton::Left), mods);
+            cx.simulate_mouse_up(line_down, MouseButton::Left, mods);
+            assert_eq!(input.read_with(cx, |i, _| i.selection().len()), 2);
             let above = point(press.x, field.top() - caret.size.height);
             let below = point(press.x, field.bottom() + caret.size.height);
             for edge in [above, below] {
                 let far = point(press.x, edge.y + (edge.y - field.center().y) * 2.);
-                cx.simulate_mouse_down(press, MouseButton::Left, gpui::Modifiers::default());
+                cx.simulate_mouse_down(press, MouseButton::Left, mods);
                 redraw(cx);
                 let edge_y = if edge == above {
                     field.top()
@@ -7566,78 +7519,68 @@ mod tests {
                     px(f32::from(field.bottom()).next_down())
                 };
                 let expected = input
-                    .update_in(cx, |input, window, cx| {
-                        input.character_index_for_point(point(press.x, edge_y), window, cx)
+                    .update_in(cx, |i, w, cx| {
+                        i.character_index_for_point(point(press.x, edge_y), w, cx)
                     })
                     .unwrap();
                 // The simulate_mouse_* helpers redraw between events, hiding the quick-release bug.
-                cx.update(|window, cx| {
-                    window.dispatch_event(
-                        gpui::PlatformInput::MouseMove(MouseMoveEvent {
-                            position: far,
-                            modifiers: gpui::Modifiers::default(),
-                            pressed_button: Some(MouseButton::Left),
-                        }),
-                        cx,
-                    );
-                    window.dispatch_event(
-                        gpui::PlatformInput::MouseUp(MouseUpEvent {
-                            position: far,
-                            modifiers: gpui::Modifiers::default(),
-                            button: MouseButton::Left,
-                            click_count: 1,
-                        }),
-                        cx,
-                    );
+                cx.update(|w, cx| {
+                    let mv = MouseMoveEvent {
+                        position: far,
+                        pressed_button: Some(MouseButton::Left),
+                        ..Default::default()
+                    };
+                    let up = MouseUpEvent {
+                        position: far,
+                        button: MouseButton::Left,
+                        click_count: 1,
+                        ..Default::default()
+                    };
+                    w.dispatch_event(gpui::PlatformInput::MouseMove(mv), cx);
+                    w.dispatch_event(gpui::PlatformInput::MouseUp(up), cx);
                 });
                 redraw(cx);
-                let selection = input.read_with(cx, |input, _| input.selection());
-                let tip = if edge == above {
-                    selection.start
-                } else {
-                    selection.end
-                };
-                let row = range_bounds(tip..tip, cx);
+                let sel = input.read_with(cx, |i, _| i.selection());
+                let tip = if edge == above { sel.start } else { sel.end };
+                let row = range_bounds(&input, tip..tip, cx);
                 assert!(
                     row.bottom() > field.top() && row.top() < field.bottom(),
                     "{row:?} outside {field:?}"
                 );
                 assert_eq!(tip, expected, "quick release missed the visible edge");
-                cx.simulate_mouse_down(press, MouseButton::Left, gpui::Modifiers::default());
+                cx.simulate_mouse_down(press, MouseButton::Left, mods);
                 redraw(cx);
-                cx.simulate_mouse_move(edge, Some(MouseButton::Left), gpui::Modifiers::default());
+                cx.simulate_mouse_move(edge, Some(MouseButton::Left), mods);
                 for _ in 0..48 {
                     redraw(cx);
                 }
-                let selection = input.read_with(cx, |input, _| input.selection());
+                let sel = input.read_with(cx, |i, _| i.selection());
                 if edge == above {
-                    assert_eq!(selection.start, 0);
-                    assert!(range_bounds(0..1, cx).top() >= field.top() - px(1.));
+                    assert_eq!(sel.start, 0);
+                    assert!(range_bounds(&input, 0..1, cx).top() >= field.top() - px(1.));
                 } else {
-                    assert!(selection.end >= end - 1);
-                    assert!(range_bounds(end - 1..end, cx).bottom() <= field.bottom() + px(1.));
+                    assert!(sel.end >= end - 1);
+                    let last = range_bounds(&input, end - 1..end, cx);
+                    assert!(last.bottom() <= field.bottom() + px(1.));
                 }
-                cx.simulate_mouse_up(edge, MouseButton::Left, gpui::Modifiers::default());
+                cx.simulate_mouse_up(edge, MouseButton::Left, mods);
             }
             cx.simulate_keystrokes("up ".repeat(20).trim());
             redraw(cx);
-            let first = range_bounds(0..1, cx);
-            assert!(
-                first.top() >= layer.top() - px(1.) && first.bottom() <= layer.bottom() + px(1.)
-            );
-            cx.simulate_click(
-                point(field.center().x, layer.bottom() + px(4.)),
-                gpui::Modifiers::default(),
-            );
-            editor.read_with(cx, |editor, _| {
-                assert!(editor.annotation_state.editing.is_none());
-                let text = editor.project.annotations[0].text.clone().unwrap();
-                assert_eq!(text, format!("A{}", "\nb".repeat(20)));
+            assert_row_in_bounds(range_bounds(&input, 0..1, cx), layer);
+            cx.simulate_click(point(field.center().x, layer.bottom() + px(4.)), mods);
+            editor.read_with(cx, |e, _| {
+                assert!(e.annotation_state.editing.is_none());
+                assert_eq!(
+                    e.project.annotations[0].text.as_deref(),
+                    Some(format!("A{}", "\nb".repeat(20)).as_str())
+                );
             });
         }
 
         #[gpui::test]
         fn annotation_edge_reopens_a_partially_clipped_label(cx: &mut gpui::TestAppContext) {
+            let mods = gpui::Modifiers::default();
             let (editor, cx) = open_label_at(cx, 582., "A\nB");
             editor.update(cx, |e, cx| {
                 e.project.annotations[0].style = Some(cap_project::AnnotationStyle {
@@ -7659,32 +7602,23 @@ mod tests {
                     cx.simulate_keystrokes(key);
                     redraw(cx);
                 }
-                let row = input
-                    .update_in(cx, |input, window, cx| {
-                        input.bounds_for_range(range, Bounds::default(), window, cx)
-                    })
-                    .unwrap();
-                assert!(
-                    row.top() >= layer.top() - px(1.) && row.bottom() <= layer.bottom() + px(1.)
-                );
-                assert!(editor.read_with(cx, |e, _| {
-                    e.text_editor_bounds().unwrap().contains(&row.center())
-                }));
-                editor.update_in(cx, |e, window, _| {
-                    let label = &e.project.annotations[0];
-                    let scale = e.annotation_scale().unwrap();
+                let row = range_bounds(&input, range, cx);
+                assert_row_in_bounds(row, layer);
+                editor.update_in(cx, |e, w, _| {
+                    assert!(e.text_editor_bounds().unwrap().contains(&row.center()));
+                    let l = &e.project.annotations[0];
                     let shift = e.annotation_state.text_shift.get();
                     let origin = point(layer.origin.x, layer.origin.y + shift);
-                    let rect = text_rect(label, e.text_extent(label, window));
-                    assert!(screen_rect(origin, scale, rect).contains(&row.center()));
+                    let rect = text_rect(l, e.text_extent(l, w));
+                    let painted = screen_rect(origin, e.annotation_scale().unwrap(), rect);
+                    assert!(painted.contains(&row.center()));
                 });
             }
             cx.simulate_keystrokes("c");
             redraw(cx);
-            let grip = editor.update_in(cx, |e, window, _| {
-                let label = &e.project.annotations[0];
-                let rect = selection_rect(label, e.handle_size(), e.text_extent(label, window));
-                let layer = e.annotation_state.layer.get().unwrap();
+            let grip = editor.update_in(cx, |e, w, _| {
+                let l = &e.project.annotations[0];
+                let rect = selection_rect(l, e.handle_size(), e.text_extent(l, w));
                 let grip = map_point(layer.origin, e.annotation_scale().unwrap(), rect.x, rect.y)
                     + point(px(1.), px(1.));
                 assert!(layer.contains(&grip));
@@ -7692,7 +7626,7 @@ mod tests {
                 assert_ne!(e.annotation_state.text_shift.get(), px(0.));
                 grip
             });
-            cx.simulate_mouse_down(grip, MouseButton::Left, gpui::Modifiers::default());
+            cx.simulate_mouse_down(grip, MouseButton::Left, mods);
             editor.read_with(cx, |e, _| {
                 assert!(e.annotation_state.editing.is_none());
                 assert!(!matches!(
@@ -7700,18 +7634,13 @@ mod tests {
                     Some(Gesture::Resize(_))
                 ));
             });
-            cx.simulate_mouse_up(grip, MouseButton::Left, gpui::Modifiers::default());
+            cx.simulate_mouse_up(grip, MouseButton::Left, mods);
             redraw(cx);
-            editor.update_in(cx, |e, window, _| {
-                assert_eq!(
-                    e.selected_handle(e.frame_point(grip).unwrap(), window),
-                    Some(Handle::Nw)
-                );
-            });
-            editor.read_with(cx, |e, _| {
+            editor.update_in(cx, |e, w, _| {
+                let hit = e.selected_handle(e.frame_point(grip).unwrap(), w);
+                assert_eq!(hit, Some(Handle::Nw));
                 let a = &e.project.annotations[0];
-                assert_eq!(a.y, 582.);
-                assert_eq!(a.text.as_deref(), Some("A\nBc"));
+                assert_eq!((a.y, a.text.as_deref()), (582., Some("A\nBc")));
             });
         }
 
@@ -7720,11 +7649,11 @@ mod tests {
         fn annotation_edge_wide_label_keeps_the_first_character_clickable(
             cx: &mut gpui::TestAppContext,
         ) {
+            let mods = gpui::Modifiers::default();
             let (editor, cx) = open_label_at(cx, 0., "ABC");
             editor.update(cx, |e, cx| {
-                let label = &mut e.project.annotations[0];
-                label.x = 0.;
-                label.width = 798.;
+                let l = &mut e.project.annotations[0];
+                (l.x, l.width) = (0., 798.);
                 cx.notify();
             });
             redraw(cx);
@@ -7736,39 +7665,30 @@ mod tests {
                 )
             });
             assert!(!field.intersects(&button));
-            cx.simulate_click(
-                field.origin + point(px(1.), px(8.)),
-                gpui::Modifiers::default(),
-            );
-            assert_eq!(input.read_with(cx, |input, _| input.selection()), 0..0);
-            editor.update(cx, |editor, cx| {
-                editor.frame_size = (800., 40.);
-                editor.image_size = Some((800, 40));
+            cx.simulate_click(field.origin + point(px(1.), px(8.)), mods);
+            assert_eq!(input.read_with(cx, |i, _| i.selection()), 0..0);
+            editor.update(cx, |e, cx| {
+                e.frame_size = (800., 40.);
+                e.image_size = Some((800, 40));
                 cx.notify();
             });
             redraw(cx);
-            let at = editor.read_with(cx, |editor, _| {
-                let button = editor
+            let at = editor.read_with(cx, |e, _| {
+                let button = e
                     .annotation_state
                     .emoji_button
                     .get()
                     .expect("button in preview margin");
-                assert!(!button.intersects(&editor.text_editor_bounds().unwrap()));
-                assert!(
-                    editor
-                        .preview_area
-                        .get()
-                        .unwrap()
-                        .contains(&button.center())
-                );
+                assert!(!button.intersects(&e.text_editor_bounds().unwrap()));
+                assert!(e.preview_area.get().unwrap().contains(&button.center()));
                 button.center()
             });
             #[cfg(target_os = "linux")]
             {
-                cx.simulate_click(at, gpui::Modifiers::default());
+                cx.simulate_click(at, mods);
                 redraw(cx);
-                editor.read_with(cx, |editor, _| {
-                    assert!(editor.annotation_state.emoji_picker.is_some())
+                editor.read_with(cx, |e, _| {
+                    assert!(e.annotation_state.emoji_picker.is_some())
                 });
             }
             #[cfg(not(target_os = "linux"))]
@@ -7778,24 +7698,17 @@ mod tests {
         #[gpui::test]
         fn annotation_edge_padding_rescales_the_edit_anchor(cx: &mut gpui::TestAppContext) {
             let (editor, cx) = open_label_at(cx, 100., "A");
-            let y = editor.update_in(cx, |editor, window, cx| {
-                editor.previous_transform = Some(crate::screenshot_editor::laid_out(
-                    (800, 600),
-                    &editor.project,
-                ));
-                editor.set_style_value(
-                    crate::screenshot_editor::StyleSlider::Padding,
-                    20.,
-                    window,
-                    cx,
-                );
-                editor.project.annotations[0].y
+            let y = editor.update_in(cx, |e, w, cx| {
+                let transform = crate::screenshot_editor::laid_out((800, 600), &e.project);
+                e.previous_transform = Some(transform);
+                e.set_style_value(crate::screenshot_editor::StyleSlider::Padding, 20., w, cx);
+                e.project.annotations[0].y
             });
             assert_ne!(y, 100.);
             cx.simulate_keystrokes("b");
-            editor.read_with(cx, |editor, _| {
-                assert_eq!(editor.project.annotations[0].y, y);
-                assert_eq!(editor.project.annotations[0].text.as_deref(), Some("Ab"));
+            editor.read_with(cx, |e, _| {
+                let a = &e.project.annotations[0];
+                assert_eq!((a.y, a.text.as_deref()), (y, Some("Ab")));
             });
         }
 

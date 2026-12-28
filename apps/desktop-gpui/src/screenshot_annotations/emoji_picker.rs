@@ -894,27 +894,22 @@ mod tests {
             let (editor, cx) = editing(cx);
             open_picker(&editor, cx);
             let old = editor
-                .read_with(cx, |editor, _| {
-                    editor
-                        .annotation_state
-                        .emoji_picker
-                        .as_ref()
-                        .and_then(|picker| picker.bounds.get())
+                .read_with(cx, |e, _| {
+                    e.annotation_state.emoji_picker.as_ref()?.bounds.get()
                 })
                 .expect("picker visible")
                 .center();
-            editor.update(cx, |editor, cx| {
-                editor.zoom = 8.;
-                editor.pan.0 = -3000.;
+            editor.update(cx, |e, cx| {
+                (e.zoom, e.pan.0) = (8., -3000.);
                 cx.notify();
             });
             draw(cx);
             cx.run_until_parked();
-            editor.read_with(cx, |editor, _| {
-                assert!(editor.annotation_state.emoji_button.get().is_none());
-                assert!(!editor.emoji_picker_contains(old));
-                assert!(editor.annotation_state.emoji_picker.is_none());
-                assert!(editor.annotation_state.editing.is_some());
+            editor.read_with(cx, |e, _| {
+                assert!(e.annotation_state.emoji_button.get().is_none());
+                assert!(!e.emoji_picker_contains(old));
+                assert!(e.annotation_state.emoji_picker.is_none());
+                assert!(e.annotation_state.editing.is_some());
             });
         }
 

@@ -372,29 +372,28 @@ impl InputLayout {
         if visible.is_empty() || visible.size.height < line {
             return px(0.);
         }
-        let mut scroll = state.scroll_y;
+        let (min, max) = (
+            bounds.top() - visible.top(),
+            bounds.bottom() - visible.bottom(),
+        );
         if state.drag.is_some() {
             let outside = pointer_y - pointer_y.clamp(visible.top(), visible.bottom());
             let limit = line.max(px(0.)) * 0.2;
-            scroll += (outside * 0.25).clamp(-limit, limit);
-        }
-        let previous = scroll
-            .max(bounds.top() - visible.top())
-            .min(bounds.bottom() - visible.bottom());
-        if state.drag.is_some() {
-            return previous;
+            return (state.scroll_y + (outside * 0.25).clamp(-limit, limit)).clamp(min, max);
         }
         let row = self.row_for_offset(state.cursor_offset());
         let descent = self
             .lines
             .get(self.rows[row].paragraph)
             .map_or(px(0.), |line| line.descent());
-        let height = line.max(baseline + descent);
         let top = bounds.top() + line * row as f32;
         let align_top = top - visible.top();
-        let align_bottom = top + height - visible.bottom();
+        let align_bottom = top + line.max(baseline + descent) - visible.bottom();
         // If the row is taller than the viewport, keep the visible slice instead of snapping to its top.
-        previous.clamp(align_top.min(align_bottom), align_top.max(align_bottom))
+        state
+            .scroll_y
+            .clamp(min, max)
+            .clamp(align_top.min(align_bottom), align_top.max(align_bottom))
     }
 
     /// The x of a caret at `offset`, relative to its row's start.
@@ -2562,14 +2561,10 @@ impl Element for TextBody {
         });
 
         let clip = window.content_mask().bounds;
-        let pointer_y = window.mouse_position().y;
-        let scroll_y = {
-            let layout = self.layout.borrow();
-            let state = self.state.read(cx);
-            layout.as_ref().map_or(px(0.), |layout| {
-                layout.scroll_y(state, bounds, clip, pointer_y)
-            })
-        };
+        let pointer = window.mouse_position();
+        let scroll_y = self.layout.borrow().as_ref().map_or(px(0.), |layout| {
+            layout.scroll_y(self.state.read(cx), bounds, clip, pointer.y)
+        });
         let visible = bounds.intersect(&clip);
         let mut bounds = bounds;
         bounds.origin.y -= scroll_y;
@@ -2587,9 +2582,9 @@ impl Element for TextBody {
                 .then_some(visible);
             if state.drag.is_some()
                 && state.drag_clip.is_some()
-                && (pointer_y < visible.top() || pointer_y >= visible.bottom())
+                && (pointer.y < visible.top() || pointer.y >= visible.bottom())
             {
-                state.drag_to(window.mouse_position());
+                state.drag_to(pointer);
                 if scrolled {
                     window.request_animation_frame();
                 }
@@ -3347,64 +3342,50 @@ mod tests {
     fn annotation_descent_extends_a_fit_content_fields_height(cx: &mut gpui::TestAppContext) {
         cx.add_empty_window().update(|window, cx| {
             let mut body = measurement_body("A\ng\u{323}", window, cx);
+            let baseline = px(48.);
             body.fit_content = true;
             body.line_height = px(36.);
-            let baseline = px(48.);
             body.baseline = Some(baseline);
             let measured = body.ensure_layout(body.layout_key(window, cx), None, window, cx);
-            let descent = {
-                let layout = body.layout.borrow();
-                layout.as_ref().unwrap().lines.last().unwrap().descent()
-            };
-            assert!(baseline + descent > body.line_height);
-            assert!(measured.height >= body.line_height + baseline + descent);
             {
-                let bounds = Bounds::new(point(px(0.), px(0.)), measured);
-                let mut clip = bounds;
-                clip.size.height = baseline + descent + px(4.);
                 let layout = body.layout.borrow();
                 let layout = layout.as_ref().unwrap();
+                let descent = layout.lines.last().unwrap().descent();
+                assert!(baseline + descent > body.line_height);
+                assert!(measured.height >= body.line_height + baseline + descent);
+                let bounds = Bounds::new(point(px(0.), px(0.)), measured);
+                let mut clip = bounds;
+                let scroll = |s: &TextInputState, clip, y| layout.scroll_y(s, bounds, clip, y);
+                clip.size.height = baseline + descent + px(4.);
                 let state = body.state.read(cx);
                 assert_eq!(
-                    layout.scroll_y(state, bounds, clip, clip.center().y),
+                    scroll(state, clip, clip.center().y),
                     measured.height - clip.size.height
                 );
                 clip.size.height = px(20.);
-                assert_eq!(
-                    layout.scroll_y(state, bounds, clip, clip.center().y),
-                    px(0.)
-                );
+                assert_eq!(scroll(state, clip, clip.center().y), px(0.));
                 clip.size.height = px(36.);
                 body.state.update(cx, |state, _| {
                     state.scroll_y = px(12.);
                     state.drag = Some((DragGranularity::Character, 0..0));
-                    assert!(
-                        layout.scroll_y(state, bounds, clip, clip.bottom() + px(20.))
-                            > state.scroll_y
-                    );
+                    assert!(scroll(state, clip, clip.bottom() + px(20.)) > state.scroll_y);
                     state.drag = None;
-                    assert_eq!(
-                        layout.scroll_y(state, bounds, clip, clip.center().y),
-                        px(36.)
-                    );
+                    assert_eq!(scroll(state, clip, clip.center().y), px(36.));
                     state.selected_range = 0..0;
                     state.scroll_y = px(0.);
                     let first_bottom = baseline + layout.lines[0].descent();
                     clip.origin.y = first_bottom - body.line_height + px(6.);
                     assert!(first_bottom > body.line_height && first_bottom <= clip.bottom());
-                    let scroll = layout.scroll_y(state, bounds, clip, clip.center().y);
                     assert!(
-                        first_bottom - scroll <= clip.bottom() + px(0.001),
+                        first_bottom - scroll(state, clip, clip.center().y)
+                            <= clip.bottom() + px(0.001),
                         "panning hid the bottom of the row"
                     );
                 });
             }
             body.baseline = None;
-            assert_eq!(
-                body.ensure_layout(body.layout_key(window, cx), None, window, cx)
-                    .height,
-                px(72.)
-            );
+            let plain = body.ensure_layout(body.layout_key(window, cx), None, window, cx);
+            assert_eq!(plain.height, px(72.));
         });
     }
 
@@ -3424,36 +3405,35 @@ mod tests {
                 state.line_height = body.line_height;
                 state.drag_clip = Some(clip);
                 let y = px(36.125);
-                state.on_mouse_down(
-                    &MouseDownEvent {
-                        position: point(px(0.), y),
-                        ..Default::default()
-                    },
-                    window,
-                    cx,
-                );
+                let down = MouseDownEvent {
+                    position: point(px(0.), y),
+                    ..Default::default()
+                };
+                state.on_mouse_down(&down, window, cx);
                 assert_eq!(state.cursor_offset(), 2);
-                let target = point(bounds.right(), y);
-                state.drag_to(target);
-                assert_eq!(state.cursor_offset(), state.offset_for_position(target));
-                state.drag_to(point(target.x, clip.bottom() + px(100.)));
-                assert_eq!(state.cursor_offset(), 3);
-                clip.size.height = px(36.);
-                state.drag_clip = Some(clip);
-                state.drag_to(point(target.x, clip.bottom()));
-                assert_eq!(state.cursor_offset(), 1);
+                let mut drag = |s: &mut TextInputState, height, y| {
+                    clip.size.height = height;
+                    s.drag_clip = Some(clip);
+                    s.drag_to(point(bounds.right(), y));
+                    s.cursor_offset()
+                };
+                let right = point(bounds.right(), y);
+                assert_eq!(drag(state, px(36.25), y), state.offset_for_position(right));
+                assert_eq!(drag(state, px(36.25), px(136.25)), 3);
+                assert_eq!(drag(state, px(36.), px(36.)), 1);
                 let mut scrolled = bounds;
                 scrolled.origin.y = px(-220.);
                 state.text_bounds = Some(scrolled);
-                clip.size.height = px(500.);
-                state.drag_clip = Some(clip);
-                let below = point(target.x, px(600.));
-                state.drag_to(below);
-                assert_eq!(state.cursor_offset(), 39, "row 20 is entirely hidden");
-                clip.size.height += px(0.25);
-                state.drag_clip = Some(clip);
-                state.drag_to(below);
-                assert_eq!(state.cursor_offset(), 41, "row 20 is partially visible");
+                assert_eq!(
+                    drag(state, px(500.), px(600.)),
+                    39,
+                    "row 20 is entirely hidden"
+                );
+                assert_eq!(
+                    drag(state, px(500.25), px(600.)),
+                    41,
+                    "row 20 is partially visible"
+                );
             });
         });
     }
