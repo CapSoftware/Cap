@@ -416,24 +416,30 @@ impl InputLayout {
             .unwrap_or(px(0.))
     }
 
-    /// The offset closest to a point given in *text-local* coordinates: x is
-    /// already un-aligned and un-scrolled, y is measured from the first row's
-    /// top.
-    fn offset_for_point(&self, position: Point<Pixels>, line_height: Pixels) -> usize {
-        if self.rows.is_empty() {
-            return 0;
+    fn row_at_y(&self, y: Pixels, origin: Pixels, line_height: Pixels) -> usize {
+        // Subtracting a scrolled origin can round a point just inside the clip onto the next row.
+        let mut row = 0;
+        let mut end = self.row_count();
+        while row + 1 < end {
+            let mid = row.midpoint(end);
+            if origin + line_height * mid as f32 <= y {
+                row = mid;
+            } else {
+                end = mid;
+            }
         }
-        let row_index = if position.y < px(0.) {
-            0
-        } else {
-            ((f32::from(position.y) / f32::from(line_height)) as usize).min(self.rows.len() - 1)
+        row
+    }
+
+    fn offset_for_row(&self, row_index: usize, x: Pixels, line_height: Pixels) -> usize {
+        let Some(row) = self.rows.get(row_index) else {
+            return 0;
         };
-        let row = &self.rows[row_index];
         let Some(line) = self.lines.get(row.paragraph) else {
             return row.range.start;
         };
         let local_row = row_index - self.paragraph_rows[row.paragraph];
-        let local_point = point(position.x, line_height * local_row as f32);
+        let local_point = point(x, line_height * local_row as f32);
         let local = match line.closest_index_for_position(local_point, line_height) {
             Ok(index) => index,
             Err(index) => index,
@@ -855,8 +861,7 @@ impl TextInputState {
         let goal = self
             .goal_x
             .unwrap_or_else(|| layout.x_for_offset(offset, self.line_height));
-        let position = point(goal, self.line_height * target as f32);
-        let next = layout.offset_for_point(position, self.line_height);
+        let next = layout.offset_for_row(target as usize, goal, self.line_height);
         self.goal_x = Some(goal);
         Some(next)
     }
@@ -1249,23 +1254,15 @@ impl TextInputState {
         let Some(bounds) = self.text_bounds else {
             return 0;
         };
-        let position = point(self.reflect_x(position.x, bounds), position.y);
+        let x = self.reflect_x(position.x, bounds);
         let layout = self.layout.borrow();
         let Some(layout) = layout.as_ref() else {
             return 0;
         };
-        let row_index = if position.y <= bounds.top() {
-            0
-        } else {
-            ((f32::from(position.y - bounds.top()) / f32::from(self.line_height)) as usize)
-                .min(layout.row_count().saturating_sub(1))
-        };
+        let row_index = layout.row_at_y(position.y, bounds.top(), self.line_height);
         let align_offset = self.align_offset(layout, row_index, bounds.size.width);
-        let local = point(
-            position.x - bounds.left() - align_offset + self.scroll_x,
-            self.line_height * row_index as f32,
-        );
-        layout.offset_for_point(local, self.line_height)
+        let local_x = x - bounds.left() - align_offset + self.scroll_x;
+        layout.offset_for_row(row_index, local_x, self.line_height)
     }
 
     fn align_offset(&self, layout: &InputLayout, row: usize, width: Pixels) -> Pixels {
@@ -3414,7 +3411,7 @@ mod tests {
     #[gpui::test]
     fn annotation_drag_hits_the_same_fractional_row_as_a_click(cx: &mut gpui::TestAppContext) {
         cx.add_empty_window().update(|window, cx| {
-            let mut body = measurement_body("A\nB\nC", window, cx);
+            let mut body = measurement_body(&"A\n".repeat(21), window, cx);
             body.fit_content = true;
             body.baseline = Some(px(30.));
             body.line_height = px(36.);
@@ -3445,6 +3442,18 @@ mod tests {
                 state.drag_clip = Some(clip);
                 state.drag_to(point(target.x, clip.bottom()));
                 assert_eq!(state.cursor_offset(), 1);
+                let mut scrolled = bounds;
+                scrolled.origin.y = px(-220.);
+                state.text_bounds = Some(scrolled);
+                clip.size.height = px(500.);
+                state.drag_clip = Some(clip);
+                let below = point(target.x, px(600.));
+                state.drag_to(below);
+                assert_eq!(state.cursor_offset(), 39, "row 20 is entirely hidden");
+                clip.size.height += px(0.25);
+                state.drag_clip = Some(clip);
+                state.drag_to(below);
+                assert_eq!(state.cursor_offset(), 41, "row 20 is partially visible");
             });
         });
     }
