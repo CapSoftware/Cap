@@ -160,22 +160,69 @@ export async function readClockSeconds(
 	segments: ListedSegment[],
 	signal: AbortSignal,
 ): Promise<number | null> {
-	const clips = new Map<number, { first: number; last: number }>();
+	const clips = new Map<
+		number,
+		{
+			first: number;
+			last: number;
+			held: number;
+			longs: number;
+			endsLong: boolean;
+		}
+	>();
+	const listed = new Map<number, number>();
+	const lost = new Map<number, number>();
+	const add = (into: Map<number, number>, clip: number, seconds: number) =>
+		into.set(clip, (into.get(clip) ?? 0) + seconds);
 	let compared = true;
 	for (const { path, seconds, clip, missing } of segments) {
-		if (missing) continue;
-		const span = seconds > 0 ? await readSegmentSpan(path, signal) : null;
+		const span =
+			!missing && seconds > 0 ? await readSegmentSpan(path, signal) : null;
 		if (!span) {
-			compared = false;
+			if (!missing) compared = false;
+			add(lost, clip, seconds);
 			continue;
 		}
-		if (span.seconds > seconds + SEGMENT_TOLERANCE_SECONDS)
+		const known = clips.get(clip);
+		const long = span.seconds > seconds + SEGMENT_TOLERANCE_SECONDS;
+		// Loom can swap the lengths it lists for the last two segments. So once a
+		// segment holds more than it lists, refuse only a segment that goes back
+		// over the ones before it, or a clip whose segments hold more than the
+		// playlist lists. A segment's span ends where its last frame starts, so
+		// a short gap, less what lost segments in it list, counts as held; a longer
+		// one is a clock jump. A lost or unreadable segment only lends its
+		// listed length when it ends the clip right after its one long segment,
+		// the way a swap leaves it.
+		if (
+			(long || (known?.longs ?? 0) > 0) &&
+			known &&
+			after(span.first, known.last) < -SEGMENT_TOLERANCE_SECONDS * TICKS
+		)
 			throw new LoomLengthMismatchError();
-		const { first, last } = clips.get(clip) ?? span;
+		const gap = known ? after(span.first, known.last) / TICKS : 0;
+		const bridged = gap - (lost.get(clip) ?? 0);
+		const start = known && gap < 0 ? known.last : span.first;
+		add(listed, clip, seconds);
+		lost.delete(clip);
+		const { first, last } = known ?? span;
 		clips.set(clip, {
 			first: after(span.first, first) < 0 ? span.first : first,
 			last: after(span.last, last) > 0 ? span.last : last,
+			held:
+				(known?.held ?? 0) +
+				Math.max(0, after(span.last, start)) / TICKS +
+				(bridged > 0 && bridged <= SEGMENT_TOLERANCE_SECONDS ? bridged : 0),
+			longs: (known?.longs ?? 0) + (long ? 1 : 0),
+			endsLong: long,
 		});
+	}
+	for (const [clip, { held, longs, endsLong }] of clips) {
+		const lent = longs === 1 && endsLong ? (lost.get(clip) ?? 0) : 0;
+		if (
+			longs > 0 &&
+			held > (listed.get(clip) ?? 0) + lent + SEGMENT_TOLERANCE_SECONDS
+		)
+			throw new LoomLengthMismatchError();
 	}
 	return compared
 		? [...clips.values()].reduce(
