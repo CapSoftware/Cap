@@ -55,7 +55,9 @@ function* scanCues<T>(
 			if (
 				!line ||
 				parseTiming(line) ||
-				(/^\d+$/.test(line) && parseTiming(lines[end + 1]?.trim() ?? ""))
+				(end > start &&
+					/^\d+$/.test(line) &&
+					parseTiming(lines[end + 1]?.trim() ?? ""))
 			)
 				break;
 			end++;
@@ -82,7 +84,8 @@ export function transcriptCues(lines: string[]) {
 		cueTiming.exec(line),
 	)) {
 		if (!timing[1] || !timing[2]) continue;
-		const label = lines[index - 1]?.trim() ?? "";
+		const label =
+			cues.at(-1)?.end === index ? "" : (lines[index - 1]?.trim() ?? "");
 		const numeric = /^\d+$/.test(label) ? Number(label) : Number.NaN;
 		const id =
 			Number.isSafeInteger(numeric) && !used.has(numeric) ? numeric : -1;

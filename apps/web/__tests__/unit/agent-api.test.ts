@@ -98,6 +98,19 @@ describe("agent API normalization", () => {
 		expect(parseAgentVtt(renderAgentVtt(cues))).toEqual(cues);
 	});
 
+	it("preserves numeric speech before an adjacent unnumbered cue on edit", () => {
+		const cues = parseAgentVtt(
+			"WEBVTT\n\n00:01.000 --> 00:02.000\n2026\n00:03.000 --> 00:04.000\nNext\n",
+		);
+		const edited = cues.map((cue) =>
+			cue.startMs === 3000 ? { ...cue, text: "Edited" } : cue,
+		);
+		expect(parseAgentVtt(renderAgentVtt(edited))).toEqual([
+			{ startMs: 1000, endMs: 2000, text: "2026" },
+			{ startMs: 3000, endMs: 4000, text: "Edited" },
+		]);
+	});
+
 	it("keeps nonbreaking spaces in untouched cues during an agent edit", () => {
 		const cues = parseAgentVtt(
 			"WEBVTT\n\n00:01.000 --> 00:02.000\nJean&nbsp;Luc\n\n00:03.000 --> 00:04.000\nOriginal\n",
