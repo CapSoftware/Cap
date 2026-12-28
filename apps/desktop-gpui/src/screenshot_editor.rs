@@ -4536,6 +4536,10 @@ impl ScreenshotEditorWindow {
                                             cx,
                                         )),
                                 )
+                                .children(self.render_text_editor(
+                                    geometry.scaled.0 / self.frame_size.0,
+                                    cx,
+                                ))
                                 .into_any_element(),
                         ),
                         // `fallback={<div class="text-gray-11">Loading

@@ -1511,6 +1511,7 @@ pub struct AnnotationState {
     clipboard: Option<Annotation>,
     editing: Option<TextEdit>,
     text_field: BoundsCell,
+    text_shift: Rc<Cell<Pixels>>,
     text_input: Option<Entity<ui::TextInputState>>,
     /// The open swatch, and the annotation it was opened for: a selection
     /// change closes it rather than repointing it.
@@ -1608,6 +1609,7 @@ struct LayerPaint {
     scale: f32,
     handle_size: f64,
     spotlight_cache: SpotlightCache,
+    text_shift: Rc<Cell<Pixels>>,
 }
 
 // ---------------------------------------------------------------------------
@@ -1679,6 +1681,11 @@ impl ScreenshotEditorWindow {
     }
 
     fn selected_handle(&self, point: (f64, f64), window: &Window) -> Option<Handle> {
+        if self.annotation_state.editing.is_some()
+            && self.annotation_state.text_shift.get() != px(0.)
+        {
+            return None;
+        }
         let annotation = self.selected()?;
         let handle_size = self.handle_size();
         if annotation.annotation_type == AnnotationType::Text
@@ -3249,6 +3256,7 @@ impl ScreenshotEditorWindow {
             scale,
             handle_size: HANDLE_SCREEN_SIZE / scale.max(0.001) as f64,
             spotlight_cache: self.annotation_state.spotlight_cache.clone(),
+            text_shift: self.annotation_state.text_shift.clone(),
         };
         let cell = self.annotation_state.layer.clone();
         let drawing = !matches!(self.tool, Tool::Select | Tool::Counter);
@@ -3291,12 +3299,18 @@ impl ScreenshotEditorWindow {
                     .absolute()
                     .size_full(),
                 )
-                .children(self.render_text_editor(scale, cx))
                 .into_any_element(),
         )
     }
 
-    fn render_text_editor(&self, scale: f32, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(crate) fn render_text_editor(
+        &self,
+        scale: f32,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        if !scale.is_finite() || scale <= 0. {
+            return None;
+        }
         let edit = self.annotation_state.editing.as_ref()?;
         let input = self.annotation_state.text_input.clone()?;
         let annotation = self.annotation(&edit.id)?;
@@ -3365,10 +3379,14 @@ impl ScreenshotEditorWindow {
                 )
                 .into_any_element()
         });
+        let shift = self.annotation_state.text_shift.clone();
+        let layer_bounds = self.annotation_state.layer.clone();
         Some(
             canvas(
-                move |layer, window, cx| {
-                    let clip = layer.intersect(&window.content_mask().bounds);
+                move |_, window, cx| {
+                    let layer = layer_bounds.get().unwrap_or_default();
+                    let preview = window.content_mask().bounds;
+                    let clip = layer.intersect(&preview);
                     let size = editor.layout_as_root(
                         gpui::size(
                             gpui::AvailableSpace::MaxContent,
@@ -3379,6 +3397,7 @@ impl ScreenshotEditorWindow {
                     );
                     let mut bounds =
                         Bounds::new(layer.origin + gpui::point(px(left), px(top)), size);
+                    let original_top = bounds.top();
                     if multiline && bounds.intersects(&clip) && line <= clip.size.height {
                         let needed = (line * 2.).min(size.height).min(clip.size.height);
                         bounds.origin.y = bounds
@@ -3386,21 +3405,27 @@ impl ScreenshotEditorWindow {
                             .max(clip.top() + needed - size.height)
                             .min(clip.bottom() - needed);
                     }
-                    editor.prepaint_at(bounds.origin, window, cx);
+                    shift.set(bounds.top() - original_top);
+                    window.with_content_mask(Some(gpui::ContentMask { bounds: clip }), |window| {
+                        editor.prepaint_at(bounds.origin, window, cx);
+                    });
                     let visible = bounds.intersect(&clip);
                     field.set((!visible.is_empty()).then_some(visible));
                     button.set(None);
                     let emoji = emoji.and_then(|mut emoji| {
-                        let at = emoji_position(visible, clip)?;
+                        let at = emoji_position(visible, clip)
+                            .or_else(|| emoji_position(visible, preview))?;
                         let size = gpui::size(px(22.), px(22.));
                         emoji.prepaint_as_root(at, size.into(), window, cx);
                         button.set(Some(Bounds::new(at, size)));
                         Some(emoji)
                     });
-                    (editor, emoji)
+                    (editor, emoji, clip)
                 },
-                |_, (mut editor, emoji), window, cx| {
-                    editor.paint(window, cx);
+                |_, (mut editor, emoji, clip), window, cx| {
+                    window.with_content_mask(Some(gpui::ContentMask { bounds: clip }), |window| {
+                        editor.paint(window, cx);
+                    });
                     if let Some(mut emoji) = emoji {
                         emoji.paint(window, cx);
                     }
@@ -4631,11 +4656,15 @@ fn paint_layer(paint: &LayerPaint, bounds: Bounds<Pixels>, window: &mut Window, 
                     paint_selection_halo(annotation, origin, scale, SELECTION_ALPHA, window);
                 }
                 if annotation.style.is_some() {
+                    let mut at = origin;
+                    if editing {
+                        at.y += paint.text_shift.get();
+                    }
                     paint_styled(
                         annotation,
                         labels.get(&annotation.id).map(String::as_str),
                         editing,
-                        origin,
+                        at,
                         scale,
                         window,
                         cx,
@@ -4685,7 +4714,8 @@ fn paint_layer(paint: &LayerPaint, bounds: Bounds<Pixels>, window: &mut Window, 
                 .iter()
                 .find(|annotation| annotation.id == id)
         })
-        && (paint.editing.is_none() || selected.style.is_some())
+        && (paint.editing.is_none()
+            || (selected.style.is_some() && paint.text_shift.get() == px(0.)))
     {
         let editing = paint.editing.as_deref() == Some(selected.id.as_str());
         paint_selection(selected, origin, scale, paint.handle_size, editing, window);
@@ -7560,6 +7590,15 @@ mod tests {
         #[gpui::test]
         fn annotation_edge_reopens_a_partially_clipped_label(cx: &mut gpui::TestAppContext) {
             let (editor, cx) = open_label_at(cx, 582., "A\nB");
+            editor.update(cx, |e, cx| {
+                e.project.annotations[0].style = Some(cap_project::AnnotationStyle {
+                    text_style: Some(cap_project::TextStyle::RoundedBox),
+                    shadow: Some(true),
+                    ..Default::default()
+                });
+                cx.notify();
+            });
+            redraw(cx);
             let (input, layer) = editor.read_with(cx, |e, _| {
                 (
                     e.annotation_state.text_input.clone().unwrap(),
@@ -7582,6 +7621,14 @@ mod tests {
                 assert!(editor.read_with(cx, |e, _| {
                     e.text_editor_bounds().unwrap().contains(&row.center())
                 }));
+                editor.update_in(cx, |e, window, _| {
+                    let label = &e.project.annotations[0];
+                    let scale = e.annotation_scale().unwrap();
+                    let shift = e.annotation_state.text_shift.get();
+                    let origin = point(layer.origin.x, layer.origin.y + shift);
+                    let rect = text_rect(label, e.text_extent(label, window));
+                    assert!(screen_rect(origin, scale, rect).contains(&row.center()));
+                });
             }
             cx.simulate_keystrokes("c escape");
             editor.read_with(cx, |e, _| {
@@ -7617,6 +7664,38 @@ mod tests {
                 gpui::Modifiers::default(),
             );
             assert_eq!(input.read_with(cx, |input, _| input.selection()), 0..0);
+            editor.update(cx, |editor, cx| {
+                editor.frame_size = (800., 40.);
+                editor.image_size = Some((800, 40));
+                cx.notify();
+            });
+            redraw(cx);
+            let at = editor.read_with(cx, |editor, _| {
+                let button = editor
+                    .annotation_state
+                    .emoji_button
+                    .get()
+                    .expect("button in preview margin");
+                assert!(!button.intersects(&editor.text_editor_bounds().unwrap()));
+                assert!(
+                    editor
+                        .preview_area
+                        .get()
+                        .unwrap()
+                        .contains(&button.center())
+                );
+                button.center()
+            });
+            #[cfg(target_os = "linux")]
+            {
+                cx.simulate_click(at, gpui::Modifiers::default());
+                redraw(cx);
+                editor.read_with(cx, |editor, _| {
+                    assert!(editor.annotation_state.emoji_picker.is_some())
+                });
+            }
+            #[cfg(not(target_os = "linux"))]
+            let _ = at;
         }
 
         #[gpui::test]
