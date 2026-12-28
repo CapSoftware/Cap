@@ -16,6 +16,8 @@ function harness(
 		presignGate?: Promise<void>;
 		probeStalls?: boolean;
 		stashFails?: boolean;
+		coordinator?: string;
+		render?: (frames: [number, number], nearEnd: () => void) => Promise<void>;
 	} = {},
 ) {
 	const spawned: string[] = [];
@@ -66,13 +68,40 @@ function harness(
 				return "etag";
 			}
 		},
+		Engine: class {
+			pid = 1;
+			alive = true;
+			onEvent = null;
+			onProgress: ((frames: number) => void) | null = null;
+			async request(kind: string, params: { frames: [number, number] }) {
+				if (kind !== "video") return {};
+				await options.render?.(params.frames, () =>
+					this.onProgress?.(params.frames[1] - params.frames[0]),
+				);
+				return {
+					width: 2,
+					height: 2,
+					sizes: [],
+					keyframes: [],
+					extradata: "",
+					bytes: 0,
+					timings: {},
+				};
+			}
+			kill() {}
+		},
 		process: {
-			env: { RF_SLOTS: "0", RF_AUDIO_SLOTS: "0" },
+			env: {
+				RF_SLOTS: options.coordinator ? "1" : "0",
+				RF_AUDIO_SLOTS: "0",
+				RF_COORDINATOR_URL: options.coordinator,
+			},
 			on: () => {},
 		},
 		setInterval: (callback: () => void) => intervals.push(callback),
 		console: { log() {}, warn() {}, error() {} },
 		Bun: {
+			sleep: () => new Promise<void>(() => {}),
 			spawn: ([command]: string[]) => {
 				const name = command ?? "";
 				spawned.push(name);
@@ -288,4 +317,86 @@ test("a failed video render removes its temporary output", async () => {
 	expect(worker.removed).toHaveLength(1);
 	expect(worker.removed[0]).toStartWith("/work/job/v0-");
 	expect(worker.removed[0]).toEndWith(".h264");
+});
+
+describe("cancelling a prefetched chunk", () => {
+	const chunk = (index: number): VideoTask => ({
+		kind: "video",
+		taskId: `job:v${index}`,
+		jobId: "job",
+		chunk: index,
+		fps: 30,
+		resolution: [1920, 1080],
+		bpp: 0.1,
+		frames: [index * 30, (index + 1) * 30],
+		threads: 1,
+		files: [],
+		upload: {
+			key: "out/job.mp4",
+			uploadId: "upload",
+			firstPart: 2,
+			partLimit: 3,
+			partTarget: MIN_PART,
+			stashKey: `stash/job/${index}`,
+		},
+		audio: null,
+		hls: null,
+	});
+
+	async function run(cancelWhen: "reserved" | "in flight") {
+		const rendered: number[] = [];
+		const firstRender = Promise.withResolvers<() => void>();
+		const finishFirst = Promise.withResolvers<void>();
+		const prefetchAsked = Promise.withResolvers<void>();
+		const answerPrefetch = Promise.withResolvers<void>();
+		const thirdStarted = Promise.withResolvers<void>();
+		const queue = [chunk(0), chunk(1), chunk(2)];
+		const server = Bun.serve({
+			port: 0,
+			async fetch(request) {
+				const { pathname } = new URL(request.url);
+				if (pathname === "/work") {
+					const { prefetch } = (await request.json()) as { prefetch: boolean };
+					const task = queue.shift();
+					if (!task) return new Promise<Response>(() => {});
+					if (prefetch && task.chunk === 1) {
+						prefetchAsked.resolve();
+						await answerPrefetch.promise;
+					}
+					return Response.json({ task, finished: [] });
+				}
+				return Response.json({});
+			},
+		});
+		try {
+			const worker = harness({
+				coordinator: server.url.href,
+				render: async ([start], nearEnd) => {
+					rendered.push(start / 30);
+					if (start === 60) thirdStarted.resolve();
+					if (start !== 0) return;
+					firstRender.resolve(nearEnd);
+					await finishFirst.promise;
+				},
+			});
+			(await firstRender.promise)();
+			await prefetchAsked.promise;
+			if (cancelWhen === "in flight") worker.cancel(["job:v1"]);
+			answerPrefetch.resolve();
+			if (cancelWhen === "reserved") worker.cancel(["job:v1"]);
+			finishFirst.resolve();
+			await thirdStarted.promise;
+			return rendered;
+		} finally {
+			server.stop(true);
+		}
+	}
+
+	test("skips a chunk cancelled after it was reserved", async () => {
+		expect(await run("reserved")).toEqual([0, 2]);
+	});
+
+	test("skips a chunk cancelled while its prefetch was in flight", async () => {
+		expect(await run("in flight")).toEqual([0, 2]);
+	});
 });
