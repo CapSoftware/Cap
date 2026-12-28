@@ -189,8 +189,8 @@ export async function readClockSeconds(
 		// segment holds more than it lists, refuse only a segment that goes back
 		// over the ones before it, or a clip whose segments hold more than the
 		// playlist lists. A segment's span ends where its last frame starts, so
-		// short gaps count as held; longer ones, and any gap a lost segment leaves,
-		// are holes or clock jumps. A lost or unreadable segment only lends its
+		// a short gap, less what lost segments in it list, counts as held; a longer
+		// one is a clock jump. A lost or unreadable segment only lends its
 		// listed length when it ends the clip right after its one long segment,
 		// the way a swap leaves it.
 		if (
@@ -199,19 +199,19 @@ export async function readClockSeconds(
 			after(span.first, known.last) < -SEGMENT_TOLERANCE_SECONDS * TICKS
 		)
 			throw new LoomLengthMismatchError();
-		const start =
-			known &&
-			!lost.has(clip) &&
-			after(span.first, known.last) <= SEGMENT_TOLERANCE_SECONDS * TICKS
-				? known.last
-				: span.first;
+		const gap = known ? after(span.first, known.last) / TICKS : 0;
+		const bridged = gap - (lost.get(clip) ?? 0);
+		const start = known && gap < 0 ? known.last : span.first;
 		add(listed, clip, seconds);
 		lost.delete(clip);
 		const { first, last } = known ?? span;
 		clips.set(clip, {
 			first: after(span.first, first) < 0 ? span.first : first,
 			last: after(span.last, last) > 0 ? span.last : last,
-			held: (known?.held ?? 0) + Math.max(0, after(span.last, start)) / TICKS,
+			held:
+				(known?.held ?? 0) +
+				Math.max(0, after(span.last, start)) / TICKS +
+				(bridged > 0 && bridged <= SEGMENT_TOLERANCE_SECONDS ? bridged : 0),
 			longs: (known?.longs ?? 0) + (long ? 1 : 0),
 			endsLong: long,
 		});
