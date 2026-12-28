@@ -185,6 +185,19 @@ describe("segment lengths", () => {
 			missing: index === 1 || index === 3,
 		}));
 		expect(await readClockSeconds(twoHoles, signal)).not.toBeNull();
+		const overlapsAfterHoles = listedSegments("overlap-holes", [
+			[0, 2, 2],
+			[2, 1, 0.1],
+			[1.25, 2, 1.25],
+			[3.25, 1, 0.1],
+			[2.5, 2, 1.25],
+			[4.5, 5, 0.1],
+			[9.5, 0.1, 5],
+		]).map((segment, index) => ({
+			...segment,
+			missing: index === 1 || index === 3,
+		}));
+		expect(await readClockSeconds(overlapsAfterHoles, signal)).not.toBeNull();
 	});
 
 	test("refuses a long segment that a lost one would hide", async () => {
@@ -220,6 +233,22 @@ describe("segment lengths", () => {
 					signal,
 				),
 			).rejects.toThrow(LoomLengthMismatchError);
+	});
+
+	test("refuses a long segment behind a lost one at a low frame rate", async () => {
+		const segments = listedSegments(
+			"slow",
+			[
+				[0, 5, 5],
+				[5, 1, 0.1],
+				[5, 3, 1.25],
+			],
+			1,
+			["-f", "lavfi", "-i", "testsrc2=size=160x120:rate=2"],
+		);
+		await expect(readClockSeconds(segments, signal)).rejects.toThrow(
+			LoomLengthMismatchError,
+		);
 	});
 
 	test("refuses a long segment after many ordinary ones", async () => {
