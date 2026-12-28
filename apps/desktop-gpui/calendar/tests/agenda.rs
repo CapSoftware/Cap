@@ -426,3 +426,28 @@ fn dedupe_is_the_same_for_every_input_order() {
         assert_eq!(merged[0].description.as_deref(), Some("From the feed"));
     }
 }
+
+#[test]
+fn agenda_window_skips_all_day_entries_and_keeps_in_progress_calls() {
+    let now = utc("2026-03-01T10:00:00Z");
+    let mut all_day = ev("day", "Holiday", "2026-03-01T10:01:00Z", 1440);
+    all_day.all_day = true;
+    let agenda = Agenda::new(
+        vec![
+            ev("later", "Later", "2026-03-01T10:30:00Z", 30),
+            all_day,
+            ev("live", "Live", "2026-03-01T09:00:00Z", 120),
+            ev("now", "Now", "2026-03-01T10:00:00Z", 5),
+        ],
+        &Filter {
+            hide_all_day: false,
+            ..Default::default()
+        },
+    );
+    assert_eq!(agenda.next(now).unwrap().id, "later");
+    assert_eq!(
+        ids(&agenda.upcoming(now, Duration::minutes(30))),
+        ["live", "now"]
+    );
+    assert!(agenda.next(now + Duration::minutes(30)).is_none());
+}
