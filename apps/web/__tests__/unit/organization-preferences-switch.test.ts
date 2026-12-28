@@ -213,7 +213,9 @@ describe("organization preferences while a save is in flight", () => {
 
 		mocks.organizationSettings = {};
 		await render();
+		await waitForDebounce();
 		expect(speedPressed("2×")).toBe("true");
+		expect(mocks.updateSettings).toHaveBeenCalledTimes(1);
 
 		await act(async () => finish({ success: true }));
 		mocks.organizationSettings = { defaultPlaybackSpeed: 2 };

@@ -178,17 +178,15 @@ const OrganizationCapSettings = ({
 	useEffect(() => {
 		if (
 			debouncedUpdateSettings &&
-			debouncedUpdateSettings !== lastSavedSettings.current &&
-			debouncedUpdateSettings !== sentSettings.current
+			debouncedUpdateSettings !== lastSavedSettings.current
 		) {
 			const handleUpdate = async () => {
+				const baseline = sentSettings.current ?? lastSavedSettings.current;
 				const changedKeys: Array<keyof OrganizationSettings> = [];
 				for (const key of Object.keys(debouncedUpdateSettings) as Array<
 					keyof OrganizationSettings
 				>) {
-					if (
-						debouncedUpdateSettings[key] !== lastSavedSettings.current?.[key]
-					) {
+					if (debouncedUpdateSettings[key] !== baseline[key]) {
 						changedKeys.push(key);
 					}
 				}
