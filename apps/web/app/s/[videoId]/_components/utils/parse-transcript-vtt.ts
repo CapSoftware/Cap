@@ -1,9 +1,10 @@
-import { transcriptCues } from "@/lib/transcript-vtt";
+import { decodeVttText, transcriptCues } from "@/lib/transcript-vtt";
 
 export interface TranscriptEntry {
 	id: number;
 	timestamp: string;
 	text: string;
+	vttPayload?: string;
 	startTime: number;
 	endTime: number;
 }
@@ -28,10 +29,8 @@ export const parseTranscriptVTT = (vttContent: string): TranscriptEntry[] => {
 	};
 
 	for (const cue of transcriptCues(lines)) {
-		const joined = lines
-			.slice(cue.start, cue.end)
-			.map((line) => line.trim())
-			.join(" ");
+		const payload = lines.slice(cue.start, cue.end).map((line) => line.trim());
+		const joined = payload.join(" ");
 		const text =
 			joined.startsWith('"') && joined.endsWith('"')
 				? joined.slice(1, -1)
@@ -40,10 +39,10 @@ export const parseTranscriptVTT = (vttContent: string): TranscriptEntry[] => {
 		const start = parseTimestamp(cue.startTime);
 		entries.push({
 			id: cue.id,
-			text: text
-				.replaceAll("&lt;", "<")
-				.replaceAll("&gt;", ">")
-				.replaceAll("&amp;", "&"),
+			text: decodeVttText(text),
+			...(/[<&]/.test(joined) && {
+				vttPayload: payload.join("\n").replaceAll("-->", "--&gt;"),
+			}),
 			timestamp: start.timestamp,
 			startTime: start.totalSeconds,
 			endTime: parseTimestamp(cue.endTime).totalSeconds,

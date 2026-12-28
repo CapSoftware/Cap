@@ -35,6 +35,7 @@ vi.mock("@/lib/ai/provider", () => ({
 		})),
 }));
 
+import { updateVttEntryText } from "@/lib/transcript-vtt";
 import { generateAiWorkflow } from "@/workflows/generate-ai";
 
 const section = {
@@ -81,6 +82,21 @@ describe("long-video AI generation", () => {
 			Option.some(
 				`WEBVTT\n\n00:00:00.000 --> 00:05:00.000\n${"a".repeat(24000)}\n\n00:05:00.000 --> 00:10:00.000\nI explain the release checklist.\n`,
 			),
+		);
+	});
+
+	it("uses edited caption text in prompts without double decoding", async () => {
+		const vtt = "WEBVTT\n\n1\n00:01.000 --> 00:02.000\nOriginal\n";
+		const text = "R&D <example> &amp; A --> B";
+		mocks.runWorkflowPromise.mockResolvedValue(
+			Option.some(updateVttEntryText(vtt, 1, text).content),
+		);
+		mocks.generateText.mockResolvedValue({
+			text: JSON.stringify({ ...final, chapters: section.chapters }),
+		});
+		await generateAiWorkflow({ videoId: "video-1", userId: "user-1" });
+		expect(mocks.generateText.mock.calls[0]?.[0].prompt).toContain(
+			`[0:01] ${text}`,
 		);
 	});
 

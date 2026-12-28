@@ -1,6 +1,8 @@
 import { createHash } from "node:crypto";
 import type { VideoMetadata } from "@cap/database/types";
 import type { Agent, Comment, User, Video } from "@cap/web-domain";
+import { escapeVttText } from "./developer-transcript-vtt";
+import { decodeVttText } from "./transcript-vtt";
 
 export type AgentCursor = {
 	updatedAt: string;
@@ -100,9 +102,11 @@ export const decodeAgentCursor = (value: string | undefined) => {
 };
 
 const parseVttTimestamp = (value: string) => {
-	const match = value.trim().match(/^(\d{1,3}):(\d{2}):(\d{2})[.,](\d{3})$/);
+	const match = value
+		.trim()
+		.match(/^(?:(\d{1,3}):)?(\d{2}):(\d{2})[.,](\d{3})$/);
 	if (!match) return null;
-	const hours = Number(match[1]);
+	const hours = Number(match[1] ?? 0);
 	const minutes = Number(match[2]);
 	const seconds = Number(match[3]);
 	const milliseconds = Number(match[4]);
@@ -140,7 +144,7 @@ const parseVttTimingLine = (line: string) => {
 };
 
 const normalizeCueText = (lines: string[]) =>
-	stripVttCueTags(lines.join("\n")).trim();
+	decodeVttText(stripVttCueTags(lines.join("\n")).trim());
 
 export const parseAgentVtt = (
 	vtt: string,
@@ -196,7 +200,7 @@ export const renderAgentVtt = (
 		...cues.flatMap((cue, index) => [
 			String(index + 1),
 			`${formatVttTimestamp(cue.startMs)} --> ${formatVttTimestamp(cue.endMs)}`,
-			cue.text.replace(/\s+/g, " ").trim(),
+			escapeVttText(cue.text.replace(/\s+/g, " ").trim()),
 			"",
 		]),
 	].join("\n");

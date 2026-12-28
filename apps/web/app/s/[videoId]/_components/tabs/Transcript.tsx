@@ -278,7 +278,7 @@ export const Transcript: React.FC<TranscriptProps> = ({ data, onSeek }) => {
 				setTranscriptData((prev) =>
 					prev.map((entry) =>
 						entry.id === editingEntry
-							? { ...entry, text: normalizedEditText }
+							? { ...entry, text: normalizedEditText, vttPayload: undefined }
 							: entry,
 					),
 				);
@@ -316,7 +316,7 @@ export const Transcript: React.FC<TranscriptProps> = ({ data, onSeek }) => {
 		const vttEntries = entries.map((entry) => {
 			return `${entry.id}\n${formatTime(entry.startTime)} --> ${formatTime(
 				entry.endTime,
-			)}\n${escapeVttText(entry.text)}\n`;
+			)}\n${entry.vttPayload ?? escapeVttText(entry.text)}\n`;
 		});
 
 		return vttHeader + vttEntries.join("\n");

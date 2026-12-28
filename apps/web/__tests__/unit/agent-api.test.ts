@@ -16,6 +16,7 @@ import {
 	safeDownloadFileName,
 	transcriptTextFromCues,
 } from "@/lib/agent-api";
+import { updateVttEntryText } from "@/lib/transcript-vtt";
 import { makeSyntheticVtt, syntheticAgentCaps } from "../fixtures/agent-caps";
 
 describe("agent API normalization", () => {
@@ -75,6 +76,15 @@ describe("agent API normalization", () => {
 		const rendered = renderAgentVtt(cues);
 		expect(parseAgentVtt(rendered)).toEqual(cues);
 		expect(agentTranscriptRevision(rendered)).toMatch(/^[a-f0-9]{64}$/);
+	});
+
+	it("keeps edited text searchable without treating literal tags as markup", () => {
+		const vtt = "WEBVTT\n\n1\n00:01.000 --> 00:02.000\nOriginal\n";
+		const text = "R&D <b>literal</b> &amp; A --> B";
+		const saved = updateVttEntryText(vtt, 1, text);
+		const cues = parseAgentVtt(saved.content);
+		expect(transcriptTextFromCues(cues)).toBe(text);
+		expect(parseAgentVtt(renderAgentVtt(cues))).toEqual(cues);
 	});
 
 	it("preserves spoken arrows inside cue text and stops only at actual time boundaries", () => {

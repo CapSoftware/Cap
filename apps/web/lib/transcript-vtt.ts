@@ -7,6 +7,16 @@ export function normalizeTranscriptCueText(text: string): string {
 	return text.replace(/\s+/g, " ").trim();
 }
 
+export function decodeVttText(text: string): string {
+	return text
+		.replaceAll("&lt;", "<")
+		.replaceAll("&gt;", ">")
+		.replaceAll("&nbsp;", "\u00a0")
+		.replaceAll("&lrm;", "\u200e")
+		.replaceAll("&rlm;", "\u200f")
+		.replaceAll("&amp;", "&");
+}
+
 export function transcriptCues(lines: string[]) {
 	const cues: {
 		id: number;

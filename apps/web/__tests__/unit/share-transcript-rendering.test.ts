@@ -185,7 +185,7 @@ describe("share transcript rendering", () => {
 		async (language) => {
 			mocks.language = language;
 			mocks.content =
-				"WEBVTT\n\n1\n00:00:01.001 --> 00:00:02.125\n日本語 café مرحبا\n\n2\n01:00:05.009 --> 01:00:10.250\n00:03.000 --&gt; 00:04.000\n\n3\n01:00:06.500 --> 01:00:07.750\nOverlapping final cue\n";
+				"WEBVTT\n\n1\n00:00:01.001 --> 00:00:02.125\n日本語 café مرحبا <i>hello</i>&nbsp;world\n\n2\n01:00:05.009 --> 01:00:10.250\n00:03.000 --&gt; 00:04.000\n\n3\n01:00:06.500 --> 01:00:07.750\nCue 3: &lt;i&gt;literal&lt;/i&gt;\n";
 			const createObjectURL = vi
 				.fn<(blob: Blob) => string>()
 				.mockReturnValue("blob:transcript");
@@ -198,6 +198,16 @@ describe("share transcript rendering", () => {
 					filenames.push(this.download);
 				});
 			await render();
+			let expected = mocks.content;
+			if (language === "original") {
+				await editCue(3);
+				await type("R&D <new>");
+				await click(button("Save"));
+				expected = expected.replace(
+					"Cue 3: &lt;i&gt;literal&lt;/i&gt;",
+					"R&amp;D &lt;new&gt;",
+				);
+			}
 			const menu = container.querySelector<HTMLButtonElement>(
 				'button[aria-label="Download transcript"]',
 			);
@@ -213,7 +223,7 @@ describe("share transcript rendering", () => {
 			if (!(blob instanceof Blob)) throw new Error("Missing caption blob");
 			expect(blob.type).toBe("text/vtt");
 			const content = await blob.text();
-			expect(content).toBe(mocks.content);
+			expect(content).toBe(expected);
 			expect(filenames).toEqual([
 				`transcript-${video.id}${language === "original" ? "" : `.${language}`}.vtt`,
 			]);

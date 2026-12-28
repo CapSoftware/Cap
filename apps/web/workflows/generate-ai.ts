@@ -17,6 +17,7 @@ import { isAiConfigured } from "@/lib/ai/provider";
 import { AiUnavailableError, runWithAiProviders } from "@/lib/ai/run";
 import { setGeneratedAiContent } from "@/lib/ai-content-metadata";
 import { enqueueVideoStorageNameSync } from "@/lib/sync-video-storage-names";
+import { decodeVttText } from "@/lib/transcript-vtt";
 import { decodeStorageVideo } from "@/lib/video-storage";
 import { runWorkflowPromise } from "@/lib/workflow-runtime";
 
@@ -447,7 +448,9 @@ function parseVttWithTimestamps(vttContent: string): VttSegment[] {
 	for (let i = 0; i < lines.length; i++) {
 		const line = lines[i]?.trim() ?? "";
 		if (line.includes("-->")) {
-			const timeMatch = line.match(/(\d{2}):(\d{2}):(\d{2})[.,](\d{3})/);
+			const timeMatch = line.match(
+				/^(?:(\d+):)?(\d{2}):(\d{2})[.,]\d{3}\s*-->/,
+			);
 			if (timeMatch) {
 				currentStart =
 					parseInt(timeMatch[1] ?? "0", 10) * 3600 +
@@ -460,7 +463,7 @@ function parseVttWithTimestamps(vttContent: string): VttSegment[] {
 			!/^\d+$/.test(line) &&
 			!line.includes("-->")
 		) {
-			segments.push({ start: currentStart, text: line });
+			segments.push({ start: currentStart, text: decodeVttText(line) });
 		}
 	}
 
