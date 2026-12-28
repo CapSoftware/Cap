@@ -19,7 +19,8 @@ function excess(seconds?: number) {
 	return "over_60";
 }
 
-function gaps(seconds: number) {
+function gaps(sum: number) {
+	const seconds = Math.round(sum * 1e6) / 1e6;
 	if (!Number.isFinite(seconds)) return UNKNOWN;
 	if (!seconds) return "none";
 	if (seconds <= 1) return "up_to_1";
@@ -57,44 +58,68 @@ function smallSum(sum: number) {
 	return "more";
 }
 
+function playlist() {
+	return {
+		long: 0,
+		tail: false,
+		elsewhere: false,
+		small: 0,
+		extra: 0,
+		picture: false,
+		sound: false,
+		unreadable: 0,
+		clock: 0,
+		gap: 0,
+	};
+}
+
 // Keep only running totals from the existing pass over the timestamps.
 export class PartLengths {
-	private long = 0;
-	private tail = false;
-	private elsewhere = false;
+	private remaining: number;
+	private current = playlist();
+	private complete: ReturnType<typeof playlist>[] = [];
+	private unreadable = 0;
+	private onlyLast = true;
 	private picture = false;
 	private sound = false;
-	private small = 0;
-	private extra = 0;
 	private previousSoundEnd: number | undefined;
 	private overlap = false;
 	private neighbours = false;
-	private gap = 0;
-	private largestGapSum = 0;
-	private withoutGaps = 0;
-	private unreadable = false;
+	private separate: boolean;
 	private missing: boolean;
 	private several: boolean;
 
 	constructor(parts: { missing: boolean; clip: number }[][]) {
+		this.separate = parts.length > 1;
+		this.remaining = parts.reduce((sum, list) => sum + list.length, 0);
 		this.missing = parts.some((list) => list.some((part) => part.missing));
 		this.several = parts.some((list) => (list.at(-1)?.clip ?? 0) > 0);
 	}
 
+	missingPart() {
+		this.remaining--;
+		this.previousSoundEnd = undefined;
+	}
+
+	unreadablePart(last: boolean) {
+		this.missingPart();
+		this.current.unreadable++;
+		this.unreadable++;
+		this.onlyLast &&= last;
+	}
+
 	part(
-		span: SegmentSpan | null,
+		span: SegmentSpan,
 		listed: number,
 		tail: boolean,
 		gap: number,
 		sameClip: boolean,
 	) {
 		try {
-			if (!span || !(listed > 0)) {
-				this.unreadable = true;
-				this.previousSoundEnd = undefined;
-				return;
-			}
-			if (gap > 0.2) this.gap += gap;
+			const list = this.current;
+			list.picture ||= span.picture !== null;
+			list.sound ||= span.sound !== null;
+			if (gap > 0.2) list.gap += gap;
 			if (span.sound && sameClip && this.previousSoundEnd !== undefined) {
 				this.neighbours = true;
 				if (after(span.sound.first, this.previousSoundEnd) < -1)
@@ -102,44 +127,67 @@ export class PartLengths {
 			}
 			this.previousSoundEnd = span.sound?.end;
 			if (span.seconds > listed + SEGMENT_TOLERANCE_SECONDS) {
-				this.long++;
-				this.tail ||= tail;
-				this.elsewhere ||= !tail;
+				list.long++;
+				list.tail ||= tail;
+				list.elsewhere ||= !tail;
 				this.picture ||=
 					(span.picture ?? 0) > listed + SEGMENT_TOLERANCE_SECONDS;
 				this.sound ||=
 					(span.sound?.seconds ?? 0) > listed + SEGMENT_TOLERANCE_SECONDS;
 			} else if (span.seconds >= listed + 0.2) {
-				this.small++;
-				this.extra += span.seconds - listed;
+				list.small++;
+				list.extra += span.seconds - listed;
 			}
+			this.remaining--;
 		} catch {
-			this.unreadable = true;
+			this.unreadablePart(false);
 		}
 	}
 
 	finishPlaylist(clock: number | null) {
-		this.largestGapSum = Math.max(this.largestGapSum, this.gap);
-		if (clock !== null)
-			this.withoutGaps = Math.max(this.withoutGaps, clock - this.gap);
-		this.gap = 0;
+		if (clock !== null && !this.current.unreadable) {
+			this.current.clock = clock;
+			this.complete.push(this.current);
+		}
+		this.current = playlist();
 		this.previousSoundEnd = undefined;
 	}
 
 	summary() {
+		const lists = this.complete.slice();
+		if (
+			!this.current.unreadable &&
+			(this.current.picture || this.current.sound)
+		)
+			lists.push(this.current);
+		const long = Math.max(...lists.map((list) => list.long));
+		const small = Math.max(...lists.map((list) => list.small));
+		const extra = Math.max(...lists.map((list) => list.extra));
+		const leading = lists.filter((list) => Math.abs(list.extra - extra) < 1e-6);
 		return {
-			longParts: this.unreadable ? UNKNOWN : numberOf(this.long),
-			where: this.unreadable ? UNKNOWN : positions(this.tail, this.elsewhere),
+			scan: this.remaining > 0 ? "through_refusal" : "all",
+			longParts: lists.length ? numberOf(long) : UNKNOWN,
+			where: positions(
+				lists.some((list) => list.tail),
+				lists.some((list) => list.elsewhere),
+			),
 			missing: flag(this.missing),
 			severalClips: flag(this.several),
 			longer: tracks(this.picture, this.sound),
-			smallParts: this.unreadable ? UNKNOWN : numberOf(this.small, true),
-			smallExcess: this.unreadable ? UNKNOWN : smallSum(this.extra),
+			smallParts: lists.length ? numberOf(small, true) : UNKNOWN,
+			smallExcess: lists.length ? smallSum(extra) : UNKNOWN,
+			playlist: tracks(
+				leading.some((list) => list.picture),
+				leading.some((list) => list.sound),
+			),
+			unreadable:
+				this.unreadable === 0 ? "none" : this.unreadable === 1 ? "one" : "more",
+			onlyLast: flag(this.unreadable > 0 ? this.onlyLast : undefined),
 		};
 	}
 
 	clock(limit: number, clock: number | null) {
-		return {
+		const shared = {
 			soundOverlap: flag(
 				this.overlap
 					? true
@@ -148,10 +196,25 @@ export class PartLengths {
 						: undefined,
 			),
 			clockFitsBoth: flag(clock === null ? undefined : clock <= limit),
-			gaps: clock === null ? UNKNOWN : gaps(this.largestGapSum),
-			fitsWithoutGaps: flag(
-				clock === null ? undefined : this.withoutGaps <= limit,
-			),
+		};
+		if (this.separate) {
+			const picture = this.complete.find((list) => list.picture);
+			const sound = this.complete.find((list) => list.sound);
+			return {
+				...shared,
+				pictureGaps: picture ? gaps(picture.gap) : UNKNOWN,
+				pictureFitsWithoutGaps: flag(
+					picture && picture.clock - picture.gap <= limit,
+				),
+				soundGaps: sound ? gaps(sound.gap) : UNKNOWN,
+				soundFitsWithoutGaps: flag(sound && sound.clock - sound.gap <= limit),
+			};
+		}
+		const list = clock === null ? undefined : this.complete[0];
+		return {
+			...shared,
+			gaps: list ? gaps(list.gap) : UNKNOWN,
+			fitsWithoutGaps: flag(list && list.clock - list.gap <= limit),
 		};
 	}
 }
@@ -175,9 +238,10 @@ function recordingFields({
 	playlists,
 }: Extract<Refusal, { rule: "recording" }>) {
 	const listed = playlists?.listedSeconds;
-	const limit =
-		Math.max(reported ?? 0, listed ?? 0) + RECORDING_TOLERANCE_SECONDS;
 	const end = playlists ? last : sound;
+	const checked = Math.min(playlists?.clockSeconds ?? last, last);
+	const reference = Math.max(reported ?? 0, listed ?? picture ?? 0);
+	const limit = reference + RECORDING_TOLERANCE_SECONDS;
 	const clock =
 		playlists && reported !== undefined && listed != null
 			? playlists.lengths.clock(
@@ -192,13 +256,16 @@ function recordingFields({
 					sound !== null && sound > limit,
 				)
 			: "sound",
+		checkedExcess: excess(checked - reference),
 		overLoom:
 			reported === undefined || end === null ? UNKNOWN : excess(end - reported),
 		overList: listed == null || end === null ? UNKNOWN : excess(end - listed),
-		soundOverlap: clock?.soundOverlap ?? UNKNOWN,
-		clockFitsBoth: clock?.clockFitsBoth ?? UNKNOWN,
-		gaps: clock?.gaps ?? UNKNOWN,
-		fitsWithoutGaps: clock?.fitsWithoutGaps ?? UNKNOWN,
+		...(clock ?? {
+			soundOverlap: UNKNOWN,
+			clockFitsBoth: UNKNOWN,
+			gaps: UNKNOWN,
+			fitsWithoutGaps: UNKNOWN,
+		}),
 	};
 }
 
@@ -212,6 +279,10 @@ export function lengthRefusalLine(reason: Refusal) {
 		return JSON.stringify({
 			event,
 			rule,
+			scan: parts?.scan ?? UNKNOWN,
+			playlist: parts?.playlist ?? UNKNOWN,
+			unreadable: parts?.unreadable ?? UNKNOWN,
+			onlyLast: parts?.onlyLast ?? UNKNOWN,
 			longParts: parts?.longParts ?? UNKNOWN,
 			where: parts?.where ?? UNKNOWN,
 			missing: parts?.missing ?? UNKNOWN,

@@ -194,9 +194,10 @@ export async function readClockSeconds(
 		const span =
 			!missing && seconds > 0 ? await readSegmentSpan(path, signal) : null;
 		if (!span) {
-			if (!missing) {
+			if (missing) lengths.missingPart();
+			else {
 				compared = false;
-				lengths.part(null, seconds, false, 0, false);
+				lengths.unreadablePart(index === segments.length - 1);
 			}
 			add(lost, clip, seconds);
 			continue;

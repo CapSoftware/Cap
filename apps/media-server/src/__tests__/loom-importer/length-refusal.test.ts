@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -62,6 +62,10 @@ test("only the named categories leave a refusal", () => {
 	expect(JSON.parse(lengthRefusalLine(reason))).toEqual({
 		event,
 		rule: "clip",
+		scan: "through_refusal",
+		playlist: "picture",
+		unreadable: "none",
+		onlyLast: "unknown",
 		longParts: "one",
 		where: "last_two",
 		missing: "yes",
@@ -130,10 +134,15 @@ test("small overruns count both endpoints and exclude large or negligible differ
 
 test("checks both finished tracks against each limit without printing either length", () => {
 	const lengths = parts();
+	lengths.part(picture(16), 16, false, 0, false);
 	lengths.finishPlaylist(16);
 	expect(recording(lengths)).toEqual({
 		event,
 		rule: "recording",
+		scan: "all",
+		playlist: "picture",
+		unreadable: "none",
+		onlyLast: "unknown",
 		longParts: "none",
 		where: "unknown",
 		missing: "no",
@@ -143,6 +152,7 @@ test("checks both finished tracks against each limit without printing either len
 		smallExcess: "under_1",
 		overLoom: "3_to_10",
 		overList: "2_to_3",
+		checkedExcess: "2_to_3",
 		soundOverlap: "unknown",
 		clockFitsBoth: "no",
 		gaps: "none",
@@ -206,21 +216,48 @@ test("only positive gaps contribute and each playlist must fit on its own", () =
 		[11, "over_10"],
 	] as const) {
 		const lengths = parts();
-		for (const clock of [16, 15]) {
-			lengths.part(picture(2), 2, false, gap / 2, true);
-			lengths.part(picture(2), 2, false, gap / 2, true);
-			lengths.finishPlaylist(clock);
-		}
+		lengths.part(picture(2), 2, false, gap / 2, true);
+		lengths.part(picture(2), 2, false, gap / 2, true);
+		lengths.finishPlaylist(16);
 		expect(recording(lengths)).toMatchObject({
 			gaps: want,
 			fitsWithoutGaps: gap >= 2 ? "yes" : "no",
 		});
 	}
+});
+
+test("two pictures a second leave frame steps in the picture playlist alone", () => {
+	const list = Array.from({ length: 6 }, () => ({ clip: 0, missing: false }));
+	const lengths = new PartLengths([list, list]);
+	for (let i = 0; i < 6; i++)
+		lengths.part(picture(2), 2, false, i ? 0.5 : 0, i > 0);
+	lengths.finishPlaylist(14.5);
+	for (let i = 0; i < 6; i++)
+		lengths.part(sound(i * 225000, 2.48), 2, false, i ? 0.02 : 0, i > 0);
+	lengths.finishPlaylist(14.98);
+	const result = recording(lengths, 14.98);
+	expect(result).toMatchObject({
+		pictureGaps: "2_to_3",
+		pictureFitsWithoutGaps: "yes",
+		soundGaps: "none",
+		soundFitsWithoutGaps: "no",
+	});
+	expect(result).not.toHaveProperty("gaps");
+	expect(result).not.toHaveProperty("fitsWithoutGaps");
+});
+
+test("one combined playlist has just one clock", () => {
 	const lengths = parts();
-	lengths.part(picture(2), 2, true, 5, true);
+	lengths.part({ ...picture(5), sound: sound(0, 5).sound }, 5, false, 3, true);
 	lengths.finishPlaylist(16);
-	lengths.finishPlaylist(15);
-	expect(recording(lengths).fitsWithoutGaps).toBe("no");
+	const result = recording(lengths, 16);
+	expect(result).toMatchObject({
+		playlist: "both",
+		gaps: "2_to_3",
+		fitsWithoutGaps: "yes",
+	});
+	expect(result).not.toHaveProperty("pictureGaps");
+	expect(result).not.toHaveProperty("soundGaps");
 });
 
 test("subtracts listed missing time and ignores jumps between clips", async () => {
@@ -273,7 +310,7 @@ test("subtracts listed missing time and ignores jumps between clips", async () =
 
 test("a failed measurement is unknown and an exception cannot supply log text", () => {
 	const lengths = parts();
-	lengths.part(null, 0, false, 0, false);
+	lengths.unreadablePart(false);
 	expect(recording(lengths, null)).toMatchObject({
 		longParts: "unknown",
 		smallParts: "unknown",
@@ -323,4 +360,191 @@ test("a single three-second jump counts in full among ordinary frame steps", () 
 		clockFitsBoth: "no",
 		fitsWithoutGaps: "yes",
 	});
+});
+
+test("an empty last sound part leaves the complete picture playlist comparable", async () => {
+	const dir = await mkdtemp(join(tmpdir(), "loom-tail-"));
+	const signal = new AbortController().signal;
+	try {
+		const make = (source: string, name: string) => {
+			const path = join(dir, name);
+			const result = Bun.spawnSync([
+				"ffmpeg",
+				"-v",
+				"error",
+				"-f",
+				"lavfi",
+				"-i",
+				source,
+				"-t",
+				"2",
+				"-c:v",
+				"libx264",
+				"-c:a",
+				"aac",
+				"-f",
+				"mpegts",
+				path,
+			]);
+			expect(result.exitCode).toBe(0);
+			return { path, seconds: 1.6, clip: 0, missing: false };
+		};
+		const first = make("testsrc2=size=64x64:rate=20", "picture.ts");
+		const video = [first];
+		const empty = join(dir, "empty.ts");
+		const audio = [
+			make("sine=frequency=440:sample_rate=48000", "sound.ts"),
+			{ ...first, path: empty },
+		];
+		await writeFile(empty, new Uint8Array());
+		const lengths = new PartLengths([video, audio]);
+		expect(await readClockSeconds(video, signal, lengths)).toBeCloseTo(1.95);
+		expect(await readClockSeconds(audio, signal, lengths)).toBeNull();
+		expect(recording(lengths, null)).toMatchObject({
+			playlist: "picture",
+			unreadable: "one",
+			onlyLast: "yes",
+			longParts: "none",
+			smallParts: "one",
+			smallExcess: "under_1",
+			pictureGaps: "none",
+			soundGaps: "unknown",
+			pictureFitsWithoutGaps: "yes",
+			soundFitsWithoutGaps: "unknown",
+			clockFitsBoth: "unknown",
+		});
+	} finally {
+		await rm(dir, { recursive: true, force: true });
+	}
+});
+
+test("an unreadable picture playlist cannot erase the sound measurements", () => {
+	const lengths = parts();
+	lengths.unreadablePart(false);
+	lengths.finishPlaylist(null);
+	lengths.part(sound(0, 7), 5, true, 0, false);
+	lengths.finishPlaylist(7);
+	expect(recording(lengths, null)).toMatchObject({
+		playlist: "sound",
+		unreadable: "one",
+		onlyLast: "no",
+		longParts: "one",
+		where: "last_two",
+	});
+	lengths.unreadablePart(true);
+	lengths.finishPlaylist(null);
+	expect(recording(lengths, null)).toMatchObject({
+		playlist: "sound",
+		unreadable: "more",
+		onlyLast: "no",
+	});
+});
+
+test("no complete playlist leaves no measured totals", () => {
+	const lengths = parts();
+	lengths.unreadablePart(true);
+	lengths.unreadablePart(false);
+	lengths.finishPlaylist(null);
+	expect(recording(lengths, null)).toMatchObject({
+		playlist: "unknown",
+		unreadable: "more",
+		onlyLast: "no",
+		longParts: "unknown",
+		smallExcess: "unknown",
+		gaps: "unknown",
+	});
+});
+
+test("parallel picture and sound lists do not count the same overrun twice", () => {
+	const lengths = parts();
+	for (const list of [picture(5.3), sound(0, 5.3)]) {
+		for (let i = 0; i < 4; i++) lengths.part(list, 5, false, 0, true);
+		lengths.finishPlaylist(21.2);
+	}
+	expect(recording(lengths)).toMatchObject({
+		playlist: "both",
+		unreadable: "none",
+		onlyLast: "unknown",
+		smallParts: "two_to_five",
+		smallExcess: "1_to_2",
+	});
+});
+
+test("the count and the total each take the larger list, in either order", () => {
+	for (const order of [true, false]) {
+		const lengths = parts();
+		for (const video of [order, !order]) {
+			for (let i = 0; i < (video ? 1 : 6); i++)
+				lengths.part(video ? picture(6) : sound(0, 5.4), 5, false, 0, true);
+			lengths.finishPlaylist(16);
+		}
+		expect(recording(lengths)).toMatchObject({
+			smallParts: "more",
+			smallExcess: "2_to_3",
+			playlist: "sound",
+		});
+	}
+});
+
+test("a playlist with picture and sound is labelled both", () => {
+	const lengths = parts();
+	lengths.part(
+		{ ...picture(5.4), sound: sound(0, 5.4).sound },
+		5,
+		false,
+		0,
+		false,
+	);
+	lengths.finishPlaylist(5.4);
+	expect(recording(lengths).playlist).toBe("both");
+});
+
+test("keeps the finished end separate from the excess that triggered the rule", () => {
+	const lengths = parts();
+	for (const [clockSeconds, checkedExcess] of [
+		[103, "2_to_3"],
+		[null, "over_60"],
+		[180, "over_60"],
+	] as const) {
+		const line = lengthRefusalLine({
+			rule: "recording",
+			ends: { picture: 165, sound: null, last: 165 },
+			reported: 99,
+			playlists: { lengths, listedSeconds: 100, clockSeconds },
+		});
+		expect(JSON.parse(line)).toMatchObject({
+			overLoom: "over_60",
+			overList: "over_60",
+			checkedExcess,
+		});
+	}
+});
+
+test("a sum on the three-second boundary stays in its band", () => {
+	const lengths = parts();
+	for (const gap of [0.21, 1.86, 0.93])
+		lengths.part(picture(5), 5, false, gap, true);
+	lengths.finishPlaylist(18);
+	expect(recording(lengths, 18).gaps).toBe("2_to_3");
+});
+
+test("a listed missing part separates the sound packets on either side", () => {
+	const lengths = parts();
+	lengths.part(sound(0, 3), 3, false, 0, false);
+	lengths.missingPart();
+	lengths.part(sound(200000, 3), 3, true, 0, true);
+	expect(recording(lengths).soundOverlap).toBe("unknown");
+});
+
+test("a step back reports only what was seen through the refusal", () => {
+	const piece = { clip: 0, missing: false };
+	const lengths = new PartLengths([[piece, piece], [piece]]);
+	lengths.part(picture(7), 5, false, 0, false);
+	lengths.part(picture(5), 5, true, -2, true);
+	const line = () =>
+		JSON.parse(lengthRefusalLine({ rule: "backwards", lengths, seconds: 2 }));
+	expect(line()).toMatchObject({ scan: "through_refusal", longParts: "one" });
+	lengths.finishPlaylist(10);
+	lengths.part(sound(0, 5), 5, true, 0, false);
+	expect(line().scan).toBe("all");
 });
