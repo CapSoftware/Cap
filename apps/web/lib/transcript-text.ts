@@ -10,11 +10,15 @@ const HARD_PARAGRAPH_CHAR_LIMIT = 1200;
 
 const SENTENCE_END =
 	/\p{Sentence_Terminal}["'\p{Close_Punctuation}\p{Final_Punctuation}]*$/u;
-const DOT_ELLIPSIS = /(?:^|[^.．])[.．]{3}$|[.．]{5}$/u;
+const TRAILING_DOTS =
+	/(?<![.．…])[.．…]+(?=["'\p{Close_Punctuation}\p{Final_Punctuation}]*$)/u;
 
 function endsSentence(text: string) {
-	const ending = SENTENCE_END.exec(text);
-	return ending !== null && !DOT_ELLIPSIS.test(text.slice(0, ending.index + 1));
+	const match = TRAILING_DOTS.exec(text);
+	if (!match) return SENTENCE_END.test(text);
+	const dots = match[0];
+	const ellipsis = dots.includes("…") || dots.length === 3 || dots.length >= 5;
+	return !ellipsis || SENTENCE_END.test(text.slice(0, match.index));
 }
 
 /**
