@@ -1681,9 +1681,7 @@ impl ScreenshotEditorWindow {
     }
 
     fn selected_handle(&self, point: (f64, f64), window: &Window) -> Option<Handle> {
-        if self.annotation_state.editing.is_some()
-            && self.annotation_state.text_shift.get() != px(0.)
-        {
+        if self.annotation_state.text_shift.get() != px(0.) {
             return None;
         }
         let annotation = self.selected()?;
@@ -4602,6 +4600,11 @@ fn emoji_position(field: Bounds<Pixels>, clip: Bounds<Pixels>) -> Option<Point<P
 fn paint_layer(paint: &LayerPaint, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
     let origin = bounds.origin;
     let scale = paint.scale;
+
+    // A click can commit the edit before hit testing the grips from the last painted frame.
+    if paint.editing.is_none() {
+        paint.text_shift.set(px(0.));
+    }
 
     // The blur/pixelate regions sit between the frame and the annotations, the
     // way the second canvas does over there.
@@ -7676,7 +7679,35 @@ mod tests {
                     assert!(screen_rect(origin, scale, rect).contains(&row.center()));
                 });
             }
-            cx.simulate_keystrokes("c escape");
+            cx.simulate_keystrokes("c");
+            redraw(cx);
+            let grip = editor.update_in(cx, |e, window, _| {
+                let label = &e.project.annotations[0];
+                let rect = selection_rect(label, e.handle_size(), e.text_extent(label, window));
+                let layer = e.annotation_state.layer.get().unwrap();
+                let grip = map_point(layer.origin, e.annotation_scale().unwrap(), rect.x, rect.y)
+                    + point(px(1.), px(1.));
+                assert!(layer.contains(&grip));
+                assert!(!e.text_editor_bounds().unwrap().contains(&grip));
+                assert_ne!(e.annotation_state.text_shift.get(), px(0.));
+                grip
+            });
+            cx.simulate_mouse_down(grip, MouseButton::Left, gpui::Modifiers::default());
+            editor.read_with(cx, |e, _| {
+                assert!(e.annotation_state.editing.is_none());
+                assert!(!matches!(
+                    e.annotation_state.gesture,
+                    Some(Gesture::Resize(_))
+                ));
+            });
+            cx.simulate_mouse_up(grip, MouseButton::Left, gpui::Modifiers::default());
+            redraw(cx);
+            editor.update_in(cx, |e, window, _| {
+                assert_eq!(
+                    e.selected_handle(e.frame_point(grip).unwrap(), window),
+                    Some(Handle::Nw)
+                );
+            });
             editor.read_with(cx, |e, _| {
                 let a = &e.project.annotations[0];
                 assert_eq!(a.y, 582.);

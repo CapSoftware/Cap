@@ -368,14 +368,8 @@ impl InputLayout {
             return px(0.);
         };
         let visible = bounds.intersect(&clip);
-        let row = self.row_for_offset(state.cursor_offset());
         let line = self.key.line_height;
-        let descent = self
-            .lines
-            .get(self.rows[row].paragraph)
-            .map_or(px(0.), |line| line.descent());
-        let height = line.max(baseline + descent);
-        if visible.is_empty() || visible.size.height < height {
+        if visible.is_empty() || visible.size.height < line {
             return px(0.);
         }
         let mut scroll = state.scroll_y;
@@ -390,6 +384,12 @@ impl InputLayout {
         if state.drag.is_some() {
             return previous;
         }
+        let row = self.row_for_offset(state.cursor_offset());
+        let descent = self
+            .lines
+            .get(self.rows[row].paragraph)
+            .map_or(px(0.), |line| line.descent());
+        let height = line.max(baseline + descent).min(visible.size.height);
         let top = bounds.top() + line * row as f32;
         previous
             .max(top + height - visible.bottom())
@@ -3352,17 +3352,19 @@ mod tests {
             let mut body = measurement_body("A\ng\u{323}", window, cx);
             body.fit_content = true;
             body.line_height = px(36.);
-            body.baseline = Some(px(42.));
+            let baseline = px(48.);
+            body.baseline = Some(baseline);
             let measured = body.ensure_layout(body.layout_key(window, cx), None, window, cx);
             let descent = {
                 let layout = body.layout.borrow();
                 layout.as_ref().unwrap().lines.last().unwrap().descent()
             };
-            assert!(measured.height >= px(36. + 42.) + descent);
+            assert!(baseline + descent > body.line_height);
+            assert!(measured.height >= body.line_height + baseline + descent);
             {
                 let bounds = Bounds::new(point(px(0.), px(0.)), measured);
                 let mut clip = bounds;
-                clip.size.height = px(60.);
+                clip.size.height = baseline + descent + px(4.);
                 let layout = body.layout.borrow();
                 let layout = layout.as_ref().unwrap();
                 let state = body.state.read(cx);
@@ -3375,6 +3377,20 @@ mod tests {
                     layout.scroll_y(state, bounds, clip, clip.center().y),
                     px(0.)
                 );
+                clip.size.height = px(36.);
+                body.state.update(cx, |state, _| {
+                    state.scroll_y = px(12.);
+                    state.drag = Some((DragGranularity::Character, 0..0));
+                    assert!(
+                        layout.scroll_y(state, bounds, clip, clip.bottom() + px(20.))
+                            > state.scroll_y
+                    );
+                    state.drag = None;
+                    assert_eq!(
+                        layout.scroll_y(state, bounds, clip, clip.center().y),
+                        px(36.)
+                    );
+                });
             }
             body.baseline = None;
             assert_eq!(
