@@ -10,7 +10,7 @@ const HARD_PARAGRAPH_CHAR_LIMIT = 1200;
 
 const SENTENCE_END =
 	/\p{Sentence_Terminal}["'\p{Close_Punctuation}\p{Final_Punctuation}]*$/u;
-const DOT_ELLIPSIS = /(?:^|[^.．])[.．]{3}$/u;
+const DOT_ELLIPSIS = /(?:^|[^.．])[.．]{3}$|[.．]{5}$/u;
 
 function endsSentence(text: string) {
 	const ending = SENTENCE_END.exec(text);

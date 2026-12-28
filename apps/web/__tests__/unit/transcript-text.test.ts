@@ -115,11 +115,15 @@ describe("formatTranscriptAsParagraphs", () => {
 	it.each([
 		"I thought…",
 		"I thought...",
+		"I thought.....",
+		"I thought......",
+		"“I thought.......”",
 		"“I thought...”",
 		"“I thought…”",
 		"（ええと…）",
 		"ええと．．．",
 		"「（ええと．．．）」",
+		"「（ええと．．．．．．）」",
 	])("keeps a thought together after %s and a long pause", (fragment) => {
 		expect(
 			formatTranscriptAsParagraphs([
