@@ -52,6 +52,10 @@ function* scanCues<T>(
 		const label = index > previousEnd ? lines[index - 1]?.trim() : undefined;
 		const numeric = label && /^\d+$/.test(label) ? Number(label) : Number.NaN;
 		const cueId = Number.isSafeInteger(numeric) ? numeric : undefined;
+		const nextLabel =
+			cueId !== undefined && label
+				? String(cueId + 1).padStart(label.length, "0")
+				: undefined;
 		const start = index + 1;
 		let end = start;
 		while (end < lines.length) {
@@ -59,9 +63,7 @@ function* scanCues<T>(
 			if (
 				!line ||
 				parseTiming(line) ||
-				(/^\d+$/.test(line) &&
-					(end > start ||
-						(cueId !== undefined && Number(line) === cueId + 1)) &&
+				((line === nextLabel || (end > start && /^\d+$/.test(line))) &&
 					parseTiming(lines[end + 1]?.trim() ?? ""))
 			)
 				break;

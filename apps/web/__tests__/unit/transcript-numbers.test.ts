@@ -48,6 +48,24 @@ describe("transcript numeric captions", () => {
 		);
 	});
 
+	it("keeps 007 as speech after cue 6 when editing the next cue", () => {
+		const input =
+			"WEBVTT\n\n6\n00:01.000 --> 00:02.000\n007\n00:03.000 --> 00:04.000\nNext\n";
+		expect(parse(input)).toMatchObject([
+			{ id: 6, text: "007" },
+			{ id: 1, text: "Next" },
+		]);
+		expect(updateVttEntryText(input, 1, "Edited").content).toBe(
+			input.replace("Next", "Edited"),
+		);
+	});
+
+	it("recognizes the next ID when the sequence uses zero padding", () => {
+		const input =
+			"WEBVTT\n\n006\n00:01.000 --> 00:02.000\n007\n00:03.000 --> 00:04.000\nNext\n";
+		expect(parse(input)).toMatchObject([{ id: 7, text: "Next" }]);
+	});
+
 	it("skips consecutive empty cues without shifting the next edit", () => {
 		const input =
 			"WEBVTT\n\n0\n00:00.000 --> 00:01.000\n1\n00:01.000 --> 00:02.000\n2\n00:02.000 --> 00:03.000\nNext\n";
