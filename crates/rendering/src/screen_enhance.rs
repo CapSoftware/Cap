@@ -481,7 +481,7 @@ pub struct EnhancedViews<'a> {
 }
 
 /// The decoded frame and deband settings a deband result was made from.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct DebandKey {
     frame: u64,
     threshold: u32,
@@ -491,12 +491,26 @@ struct DebandKey {
 /// The input and source rect a network result was made from. A paused
 /// preview, or an export at a higher frame rate than the recording, renders
 /// the same decoded frame more than once; those renders reuse the result.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct NetKey {
     frame: u64,
     deband: Option<DebandKey>,
     rect: [u32; 4],
     deep: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum UpscaleSourceKey {
+    Network(NetKey),
+    Deband(DebandKey),
+    Frame(u64),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct UpscaleKey {
+    source: UpscaleSourceKey,
+    size: [u32; 2],
+    uniforms: [u8; std::mem::size_of::<EnhanceUniforms>()],
 }
 
 /// The display layer's enhancement passes. Textures are allocated the first
@@ -511,9 +525,15 @@ pub struct ScreenEnhancer {
     net_target: Option<EnhanceTarget>,
     deband_key: Option<DebandKey>,
     net_key: Option<NetKey>,
+    upscale_key: Option<UpscaleKey>,
+    sharpen_key: Option<UpscaleKey>,
     upscale_region: Option<[u32; 4]>,
     sharpened: bool,
     debanded: bool,
+    #[cfg(test)]
+    upscale_passes: usize,
+    #[cfg(test)]
+    sharpen_passes: usize,
 }
 
 impl ScreenEnhancer {
@@ -527,9 +547,15 @@ impl ScreenEnhancer {
             net_target: None,
             deband_key: None,
             net_key: None,
+            upscale_key: None,
+            sharpen_key: None,
             upscale_region: None,
             sharpened: false,
             debanded: false,
+            #[cfg(test)]
+            upscale_passes: 0,
+            #[cfg(test)]
+            sharpen_passes: 0,
         }
     }
 
@@ -648,7 +674,7 @@ impl ScreenEnhancer {
             .flatten();
         if let Some(region) = region {
             let size = [region[2] - region[0], region[3] - region[1]];
-            EnhanceTarget::ensure(
+            if EnhanceTarget::ensure(
                 &mut self.upscale_target,
                 device,
                 size[0],
@@ -656,7 +682,10 @@ impl ScreenEnhancer {
                 false,
                 PASS_TARGET_USAGE,
                 "Screen upscale texture",
-            );
+            ) {
+                self.upscale_key = None;
+                self.sharpen_key = None;
+            }
             let upscale_source = match (&self.deband_target, self.debanded) {
                 (Some(target), true) => &target.view,
                 _ => source,
@@ -668,6 +697,7 @@ impl ScreenEnhancer {
             let max_dimension = device.limits().max_texture_dimension_2d;
             let net_rect = network_rect(uniforms, region, source_size)
                 .filter(|rect| 2 * (rect[2] - rect[0]).max(rect[3] - rect[1]) <= max_dimension);
+            let mut active_net_key = None;
             if let Some(rect) = net_rect {
                 let net_size = [2 * (rect[2] - rect[0]), 2 * (rect[3] - rect[1])];
                 let reallocated = EnhanceTarget::ensure(
@@ -715,6 +745,7 @@ impl ScreenEnhancer {
                         2.0 * (upscale_uniforms.crop_max[1] - origin[1]),
                     ];
                     upscale_uniforms.deband[3] = 1.0;
+                    active_net_key = Some(key);
                 }
             }
             let network = upscale_uniforms.deband[3] != 0.0;
@@ -722,23 +753,44 @@ impl ScreenEnhancer {
                 (Some(target), true) => &target.view,
                 _ => upscale_source,
             };
+            let upscale_source_key = match active_net_key {
+                Some(key) => UpscaleSourceKey::Network(key),
+                None => match deband_key.filter(|_| self.debanded) {
+                    Some(key) => UpscaleSourceKey::Deband(key),
+                    None => UpscaleSourceKey::Frame(frame_id),
+                },
+            };
+            let upscale_key = UpscaleKey {
+                source: upscale_source_key,
+                size,
+                uniforms: bytemuck::cast(upscale_uniforms),
+            };
             if let Some(upscaled) = &self.upscale_target {
-                self.pass(
-                    device,
-                    encoder,
-                    &self.pipelines.upscale,
-                    &upscale_uniforms,
-                    upscale_input,
-                    (&upscaled.view, size),
-                );
+                if self.upscale_key != Some(upscale_key) {
+                    self.pass(
+                        device,
+                        encoder,
+                        &self.pipelines.upscale,
+                        &upscale_uniforms,
+                        upscale_input,
+                        (&upscaled.view, size),
+                    );
+                    self.upscale_key = Some(upscale_key);
+                    self.sharpen_key = None;
+                    #[cfg(test)]
+                    {
+                        self.upscale_passes += 1;
+                    }
+                }
                 self.upscale_region = Some(region);
                 if network {
                     // The network's output is final; the sharpen target is
                     // only for the plain fallback.
                     self.sharpen_target = None;
+                    self.sharpen_key = None;
                     return true;
                 }
-                EnhanceTarget::ensure(
+                if EnhanceTarget::ensure(
                     &mut self.sharpen_target,
                     device,
                     size[0],
@@ -746,17 +798,26 @@ impl ScreenEnhancer {
                     false,
                     PASS_TARGET_USAGE,
                     "Screen sharpen texture",
-                );
+                ) {
+                    self.sharpen_key = None;
+                }
                 if let Some(sharpened) = &self.sharpen_target {
                     self.sharpened = true;
-                    self.pass(
-                        device,
-                        encoder,
-                        &self.pipelines.rcas,
-                        &upscale_uniforms,
-                        &upscaled.view,
-                        (&sharpened.view, size),
-                    );
+                    if self.sharpen_key != Some(upscale_key) {
+                        self.pass(
+                            device,
+                            encoder,
+                            &self.pipelines.rcas,
+                            &upscale_uniforms,
+                            &upscaled.view,
+                            (&sharpened.view, size),
+                        );
+                        self.sharpen_key = Some(upscale_key);
+                        #[cfg(test)]
+                        {
+                            self.sharpen_passes += 1;
+                        }
+                    }
                 }
             }
         }
@@ -933,5 +994,177 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(upscale_region(&offscreen, 16384), None);
+    }
+
+    fn test_device() -> Option<(wgpu::Device, wgpu::Queue)> {
+        let instance = crate::create_wgpu_instance_sync();
+        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+            force_fallback_adapter: crate::force_software_wgpu_adapter(),
+            ..Default::default()
+        }))
+        .ok()?;
+        pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).ok()
+    }
+
+    #[test]
+    fn upscale_pass_reuses_cached_output_and_invalidates_on_change() {
+        let Some((device, queue)) = test_device() else {
+            return;
+        };
+        let src = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("enhance cache test src"),
+            size: wgpu::Extent3d {
+                width: 64,
+                height: 48,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        let src_view = src.create_view(&Default::default());
+        let mut enhancer = ScreenEnhancer::new(&device);
+        let mut uniforms = CompositeVideoFrameUniforms {
+            output_size: [192.0, 144.0],
+            frame_size: [64.0, 48.0],
+            crop_bounds: [0.0, 0.0, 64.0, 48.0],
+            target_bounds: [0.0, 0.0, 192.0, 144.0],
+            target_size: [192.0, 144.0],
+            ..Default::default()
+        };
+        let mut frame = ScreenEnhanceFrame::resolve(0.5, 0.0, 0.0, 3.0);
+        let run = |enhancer: &mut ScreenEnhancer,
+                   frame_id: u64,
+                   uniforms: &CompositeVideoFrameUniforms,
+                   frame: &ScreenEnhanceFrame| {
+            let mut encoder = device.create_command_encoder(&Default::default());
+            let produced = enhancer.encode(
+                &device,
+                &mut encoder,
+                EnhanceInput {
+                    view: &src_view,
+                    size: [64, 48],
+                    frame_id,
+                },
+                uniforms,
+                frame,
+            );
+            queue.submit([encoder.finish()]);
+            produced
+        };
+
+        assert!(run(&mut enhancer, 1, &uniforms, &frame));
+        assert_eq!(enhancer.upscale_passes, 1);
+        assert_eq!(enhancer.sharpen_passes, 0);
+        assert!(enhancer.sharpen_key.is_none());
+        assert_eq!(
+            enhancer.views().upscaled.map(|(_, r)| r),
+            Some([0, 0, 192, 144])
+        );
+
+        assert!(run(&mut enhancer, 1, &uniforms, &frame));
+        assert_eq!(enhancer.upscale_passes, 1);
+        assert_eq!(
+            enhancer.views().upscaled.map(|(_, r)| r),
+            Some([0, 0, 192, 144])
+        );
+
+        let mut stronger = frame;
+        stronger.upscale_strength = 0.75;
+        assert!(run(&mut enhancer, 1, &uniforms, &stronger));
+        assert_eq!(enhancer.upscale_passes, 1);
+
+        assert!(!run(&mut enhancer, 1, &uniforms, &ScreenEnhanceFrame::NONE));
+        assert!(enhancer.views().upscaled.is_none());
+        assert!(run(&mut enhancer, 1, &uniforms, &frame));
+        assert_eq!(enhancer.upscale_passes, 1);
+
+        assert!(run(&mut enhancer, 2, &uniforms, &frame));
+        assert_eq!(enhancer.upscale_passes, 2);
+
+        frame.deband_threshold = 0.0;
+        frame.deband_iterations = 0;
+        assert!(run(&mut enhancer, 2, &uniforms, &frame));
+        assert_eq!(enhancer.upscale_passes, 3);
+        assert!(run(&mut enhancer, 2, &uniforms, &frame));
+        assert_eq!(enhancer.upscale_passes, 3);
+
+        uniforms.mirror_x = 1.0;
+        assert!(run(&mut enhancer, 2, &uniforms, &frame));
+        assert_eq!(enhancer.upscale_passes, 4);
+
+        uniforms.crop_bounds[0] = 4.0;
+        assert!(run(&mut enhancer, 2, &uniforms, &frame));
+        assert_eq!(enhancer.upscale_passes, 5);
+
+        uniforms.target_bounds = [0.0, 0.0, 256.0, 192.0];
+        uniforms.target_size = [256.0, 192.0];
+        uniforms.output_size = [256.0, 192.0];
+        assert!(run(&mut enhancer, 2, &uniforms, &frame));
+        assert_eq!(enhancer.upscale_passes, 6);
+        assert_eq!(
+            enhancer.views().upscaled.map(|(_, r)| r),
+            Some([0, 0, 256, 192])
+        );
+
+        let max_dim = device.limits().max_texture_dimension_2d;
+        let wide = max_dim / 2 + 1;
+        if max_dim >= 4 && wide <= max_dim {
+            let wide_src = device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("enhance cache test wide src"),
+                size: wgpu::Extent3d {
+                    width: wide,
+                    height: 4,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgba8Unorm,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                view_formats: &[],
+            });
+            let wide_view = wide_src.create_view(&Default::default());
+            let mut wide_enhancer = ScreenEnhancer::new(&device);
+            let wide_uniforms = CompositeVideoFrameUniforms {
+                output_size: [max_dim as f32, 8.0],
+                frame_size: [wide as f32, 4.0],
+                crop_bounds: [0.0, 0.0, wide as f32, 4.0],
+                target_bounds: [0.0, 0.0, max_dim as f32, 8.0],
+                target_size: [max_dim as f32, 8.0],
+                ..Default::default()
+            };
+            let run_wide = |enhancer: &mut ScreenEnhancer, frame_id: u64| {
+                let mut encoder = device.create_command_encoder(&Default::default());
+                let produced = enhancer.encode(
+                    &device,
+                    &mut encoder,
+                    EnhanceInput {
+                        view: &wide_view,
+                        size: [wide, 4],
+                        frame_id,
+                    },
+                    &wide_uniforms,
+                    &frame,
+                );
+                queue.submit([encoder.finish()]);
+                produced
+            };
+            assert!(run_wide(&mut wide_enhancer, 10));
+            assert_eq!(wide_enhancer.upscale_passes, 1);
+            assert_eq!(wide_enhancer.sharpen_passes, 1);
+            assert!(wide_enhancer.views().upscaled.is_some());
+            assert!(run_wide(&mut wide_enhancer, 10));
+            assert_eq!(wide_enhancer.upscale_passes, 1);
+            assert_eq!(wide_enhancer.sharpen_passes, 1);
+            assert!(run_wide(&mut wide_enhancer, 11));
+            assert_eq!(wide_enhancer.upscale_passes, 2);
+            assert_eq!(wide_enhancer.sharpen_passes, 2);
+        }
+
+        let _ = device.poll(wgpu::PollType::Wait);
     }
 }
