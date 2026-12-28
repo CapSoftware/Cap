@@ -1,5 +1,5 @@
 import { moveRecordingSpoolToInMemoryBackup } from "@cap/recorder-core/recording-spool-fallback";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 
 const blobToText = async (blob: Blob) =>
 	new TextDecoder().decode(await blob.arrayBuffer());
@@ -9,9 +9,7 @@ describe("moveRecordingSpoolToInMemoryBackup", () => {
 		let retainedChunks = [new Blob(["older"], { type: "video/webm" })];
 		let releaseRecovery = null as (() => void) | null;
 
-		const replaceLocalRecording = vi.fn((chunks: Blob[]) => {
-			retainedChunks = chunks;
-		});
+		let replaceCalls = 0;
 
 		const transitionPromise = moveRecordingSpoolToInMemoryBackup({
 			spool: {
@@ -25,7 +23,10 @@ describe("moveRecordingSpoolToInMemoryBackup", () => {
 				retainedChunks = [];
 			},
 			getRetainedChunks: () => [...retainedChunks],
-			replaceLocalRecording,
+			replaceLocalRecording: (chunks) => {
+				replaceCalls += 1;
+				retainedChunks = chunks;
+			},
 		});
 
 		retainedChunks = [
@@ -36,7 +37,7 @@ describe("moveRecordingSpoolToInMemoryBackup", () => {
 		releaseRecovery?.();
 		await transitionPromise;
 
-		expect(replaceLocalRecording).toHaveBeenCalledTimes(1);
+		expect(replaceCalls).toBe(1);
 		expect(retainedChunks).toHaveLength(2);
 		expect(await blobToText(new Blob(retainedChunks))).toBe("persistedlater");
 	});

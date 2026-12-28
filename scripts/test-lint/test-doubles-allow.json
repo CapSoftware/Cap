@@ -26,7 +26,6 @@
 	"packages/recorder-core/__tests__/capture-streams.test.ts": 19,
 	"packages/recorder-core/__tests__/instant-recording-uploader.test.ts": 69,
 	"packages/recorder-core/__tests__/recorder-utils.test.ts": 4,
-	"packages/recorder-core/__tests__/recording-spool-fallback.test.ts": 1,
 	"packages/sdk-recorder/__tests__/capture-release.test.ts": 3,
 	"packages/sdk-recorder/__tests__/multipart-cleanup.test.ts": 4,
 	"packages/sdk-recorder/__tests__/multipart-pool.test.ts": 4,
