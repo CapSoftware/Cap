@@ -173,6 +173,18 @@ describe("segment lengths", () => {
 			2,
 		);
 		expect(await readClockSeconds(lostTail, signal)).not.toBeNull();
+		const twoHoles = listedSegments("two-holes", [
+			[0, 1, 1],
+			[1, 0.75, 0.75],
+			[1.75, 1, 1],
+			[2.75, 0.75, 0.75],
+			[3.5, 5, 0.1],
+			[8.5, 0.1, 5],
+		]).map((segment, index) => ({
+			...segment,
+			missing: index === 1 || index === 3,
+		}));
+		expect(await readClockSeconds(twoHoles, signal)).not.toBeNull();
 	});
 
 	test("refuses a long segment that a lost one would hide", async () => {
