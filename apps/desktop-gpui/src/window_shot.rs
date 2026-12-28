@@ -381,8 +381,7 @@ pub fn compose(
 
     let mut canvas = match (settings.background, wallpaper) {
         (Background::Wallpaper, Some(wallpaper)) => {
-            let filled = cover(wallpaper, layout.width, layout.height);
-            image::buffer::ConvertBuffer::convert(&filled)
+            cover_rgba(wallpaper, layout.width, layout.height)
         }
         _ => RgbaImage::new(layout.width, layout.height),
     };
@@ -431,20 +430,165 @@ pub fn compose_desktop(
     ))
 }
 
-pub fn cover(image: &RgbImage, width: u32, height: u32) -> RgbImage {
-    let (source_w, source_h) = image.dimensions();
-    if source_w == 0 || source_h == 0 || width == 0 || height == 0 {
-        return RgbImage::new(width, height);
+#[cfg(target_os = "macos")]
+mod vimage {
+    use std::ffi::c_void;
+
+    use image::{RgbImage, RgbaImage};
+
+    const KV_IMAGE_NO_ERROR: isize = 0;
+    const KV_IMAGE_NO_FLAGS: u32 = 0;
+
+    #[repr(C)]
+    struct VImageBuffer {
+        data: *mut c_void,
+        height: usize,
+        width: usize,
+        row_bytes: usize,
     }
-    if (source_w, source_h) == (1, 1) {
-        return RgbImage::from_pixel(width, height, *image.get_pixel(0, 0));
+
+    #[link(name = "Accelerate", kind = "framework")]
+    unsafe extern "C" {
+        fn vImageConvert_RGB888toRGBA8888(
+            rgb_src: *const VImageBuffer,
+            a_src: *const VImageBuffer,
+            alpha: u8,
+            rgba_dest: *const VImageBuffer,
+            premultiply: bool,
+            flags: u32,
+        ) -> isize;
+        fn vImageScale_ARGB8888(
+            src: *const VImageBuffer,
+            dest: *const VImageBuffer,
+            temp_buffer: *mut c_void,
+            flags: u32,
+        ) -> isize;
     }
+
+    pub(super) fn scale_rgb_to_rgba(src: &RgbImage, dst_w: u32, dst_h: u32) -> Option<RgbaImage> {
+        let (src_w, src_h) = src.dimensions();
+        if src_w == 0 || src_h == 0 || dst_w == 0 || dst_h == 0 {
+            return None;
+        }
+        let src_w_usize = usize::try_from(src_w).ok()?;
+        let src_h_usize = usize::try_from(src_h).ok()?;
+        let dst_w_usize = usize::try_from(dst_w).ok()?;
+        let dst_h_usize = usize::try_from(dst_h).ok()?;
+
+        let src_rgb_row = src_w_usize.checked_mul(3)?;
+        let src_rgba_row = src_w_usize.checked_mul(4)?;
+        let src_rgba_bytes = src_rgba_row.checked_mul(src_h_usize)?;
+        let mut src_rgba = vec![0u8; src_rgba_bytes];
+
+        let rgb_buf = VImageBuffer {
+            data: src.as_raw().as_ptr() as *mut c_void,
+            height: src_h_usize,
+            width: src_w_usize,
+            row_bytes: src_rgb_row,
+        };
+        let src_rgba_buf = VImageBuffer {
+            data: src_rgba.as_mut_ptr().cast(),
+            height: src_h_usize,
+            width: src_w_usize,
+            row_bytes: src_rgba_row,
+        };
+        let convert_err = unsafe {
+            vImageConvert_RGB888toRGBA8888(
+                &rgb_buf,
+                std::ptr::null(),
+                255,
+                &src_rgba_buf,
+                false,
+                KV_IMAGE_NO_FLAGS,
+            )
+        };
+        if convert_err != KV_IMAGE_NO_ERROR {
+            return None;
+        }
+        if (src_w, src_h) == (dst_w, dst_h) {
+            return RgbaImage::from_raw(dst_w, dst_h, src_rgba);
+        }
+
+        let dst_row = dst_w_usize.checked_mul(4)?;
+        let dst_bytes = dst_row.checked_mul(dst_h_usize)?;
+        let mut dst_rgba = vec![0u8; dst_bytes];
+        let dst_buf = VImageBuffer {
+            data: dst_rgba.as_mut_ptr().cast(),
+            height: dst_h_usize,
+            width: dst_w_usize,
+            row_bytes: dst_row,
+        };
+        let scale_err = unsafe {
+            vImageScale_ARGB8888(
+                &src_rgba_buf,
+                &dst_buf,
+                std::ptr::null_mut(),
+                KV_IMAGE_NO_FLAGS,
+            )
+        };
+        if scale_err != KV_IMAGE_NO_ERROR {
+            return None;
+        }
+        RgbaImage::from_raw(dst_w, dst_h, dst_rgba)
+    }
+}
+
+fn crop_rgba_rows(src: &RgbaImage, x: u32, y: u32, width: u32, height: u32) -> RgbaImage {
+    let src_w = src.width() as usize;
+    let dst_w = width as usize;
+    let dst_h = height as usize;
+    let src_stride = src_w * 4;
+    let dst_stride = dst_w * 4;
+    let x_offset = x as usize * 4;
+    let src_raw = src.as_raw();
+    let mut dst_raw = vec![0u8; dst_stride * dst_h];
+    for (row, dst_row) in dst_raw.chunks_exact_mut(dst_stride).enumerate() {
+        let start = (y as usize + row) * src_stride + x_offset;
+        dst_row.copy_from_slice(&src_raw[start..start + dst_stride]);
+    }
+    RgbaImage::from_raw(width, height, dst_raw)
+        .expect("cropped rgba buffer matches target dimensions")
+}
+
+fn cover_dimensions(source_w: u32, source_h: u32, width: u32, height: u32) -> (u32, u32, u32, u32) {
     let scale = f64::max(
         f64::from(width) / f64::from(source_w),
         f64::from(height) / f64::from(source_h),
     );
     let scaled_w = ((f64::from(source_w) * scale).ceil() as u32).max(width);
     let scaled_h = ((f64::from(source_h) * scale).ceil() as u32).max(height);
+    let x = (scaled_w - width) / 2;
+    let y = (scaled_h - height) / 2;
+    (scaled_w, scaled_h, x, y)
+}
+
+fn cover_rgba(image: &RgbImage, width: u32, height: u32) -> RgbaImage {
+    let (source_w, source_h) = image.dimensions();
+    if source_w == 0 || source_h == 0 || width == 0 || height == 0 {
+        return RgbaImage::new(width, height);
+    }
+    if (source_w, source_h) == (1, 1) {
+        let [r, g, b] = image.get_pixel(0, 0).0;
+        return RgbaImage::from_pixel(width, height, image::Rgba([r, g, b, 255]));
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let (scaled_w, scaled_h, x, y) = cover_dimensions(source_w, source_h, width, height);
+        if let Some(scaled) = vimage::scale_rgb_to_rgba(image, scaled_w, scaled_h) {
+            return if (scaled_w, scaled_h) == (width, height) {
+                scaled
+            } else {
+                crop_rgba_rows(&scaled, x, y, width, height)
+            };
+        }
+    }
+    let filled = cover_portable(image, width, height);
+    image::buffer::ConvertBuffer::convert(&filled)
+}
+
+fn cover_portable(image: &RgbImage, width: u32, height: u32) -> RgbImage {
+    let (source_w, source_h) = image.dimensions();
+    let (scaled_w, scaled_h, x, y) = cover_dimensions(source_w, source_h, width, height);
     let scaled = if (scaled_w, scaled_h) == (source_w, source_h) {
         image.clone()
     } else {
@@ -455,9 +599,32 @@ pub fn cover(image: &RgbImage, width: u32, height: u32) -> RgbImage {
             image::imageops::FilterType::Triangle,
         )
     };
-    let x = (scaled_w - width) / 2;
-    let y = (scaled_h - height) / 2;
     image::imageops::crop_imm(&scaled, x, y, width, height).to_image()
+}
+
+pub fn cover(image: &RgbImage, width: u32, height: u32) -> RgbImage {
+    let (source_w, source_h) = image.dimensions();
+    if source_w == 0 || source_h == 0 || width == 0 || height == 0 {
+        return RgbImage::new(width, height);
+    }
+    if (source_w, source_h) == (1, 1) {
+        return RgbImage::from_pixel(width, height, *image.get_pixel(0, 0));
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let rgba = cover_rgba(image, width, height);
+        let rgb = cap_gpui_kernels::codec::rgba_to_rgb(rgba.as_raw());
+        if let Some(out) = RgbImage::from_raw(width, height, rgb) {
+            return out;
+        }
+    }
+    cover_portable(image, width, height)
+}
+
+#[inline]
+fn div255(value: u32) -> u8 {
+    let t = value + 128;
+    ((t + (t >> 8)) >> 8) as u8
 }
 
 pub fn blend_pixel(dst: &mut [u8; 4], src: [u8; 4]) {
@@ -470,12 +637,19 @@ pub fn blend_pixel(dst: &mut [u8; 4], src: [u8; 4]) {
         return;
     }
     let dst_a = u32::from(dst[3]);
-    let under = dst_a * (255 - src_a);
-    let out_a = src_a * 255 + under;
-    if out_a == 0 {
-        *dst = [0; 4];
+    if dst_a == 0 {
+        *dst = src;
         return;
     }
+    if dst_a == 255 {
+        let inv_a = 255 - src_a;
+        dst[0] = div255(u32::from(src[0]) * src_a + u32::from(dst[0]) * inv_a);
+        dst[1] = div255(u32::from(src[1]) * src_a + u32::from(dst[1]) * inv_a);
+        dst[2] = div255(u32::from(src[2]) * src_a + u32::from(dst[2]) * inv_a);
+        return;
+    }
+    let under = dst_a * (255 - src_a);
+    let out_a = src_a * 255 + under;
     for channel in 0..3 {
         let value =
             (u32::from(src[channel]) * src_a * 255 + u32::from(dst[channel]) * under + out_a / 2)
@@ -487,13 +661,37 @@ pub fn blend_pixel(dst: &mut [u8; 4], src: [u8; 4]) {
 
 fn blend_image(canvas: &mut RgbaImage, top: &RgbaImage, x: u32, y: u32) {
     let (canvas_w, canvas_h) = canvas.dimensions();
-    for (top_x, top_y, pixel) in top.enumerate_pixels() {
-        let (cx, cy) = (x + top_x, y + top_y);
-        if cx >= canvas_w || cy >= canvas_h {
-            continue;
+    let (top_w, top_h) = top.dimensions();
+    let vis_w = top_w.min(canvas_w.saturating_sub(x)) as usize;
+    let vis_h = top_h.min(canvas_h.saturating_sub(y)) as usize;
+    if vis_w == 0 || vis_h == 0 {
+        return;
+    }
+    let canvas_stride = canvas_w as usize * 4;
+    let top_stride = top_w as usize * 4;
+    let x_offset = x as usize * 4;
+    let row_bytes = vis_w * 4;
+    let canvas_raw = canvas.as_mut();
+    let top_raw = top.as_raw();
+
+    for row in 0..vis_h {
+        let dst_start = (y as usize + row) * canvas_stride + x_offset;
+        let src_start = row * top_stride;
+        let dst_row = &mut canvas_raw[dst_start..dst_start + row_bytes];
+        let src_row = &top_raw[src_start..src_start + row_bytes];
+        for (dst_px, src_px) in dst_row.chunks_exact_mut(4).zip(src_row.chunks_exact(4)) {
+            let src_a = src_px[3];
+            if src_a == 0 {
+                continue;
+            }
+            if src_a == 255 {
+                dst_px.copy_from_slice(src_px);
+                continue;
+            }
+            let mut dst_arr = [dst_px[0], dst_px[1], dst_px[2], dst_px[3]];
+            blend_pixel(&mut dst_arr, [src_px[0], src_px[1], src_px[2], src_a]);
+            dst_px.copy_from_slice(&dst_arr);
         }
-        let dst = canvas.get_pixel_mut(cx, cy);
-        blend_pixel(&mut dst.0, pixel.0);
     }
 }
 
@@ -514,17 +712,42 @@ fn draw_shadow(canvas: &mut RgbaImage, at: (u32, u32), size: (u32, u32), style: 
     let top = at.1 as f32 + style.offset_y;
     let columns = blurred_span(width, left, left + size.0 as f32, style.sigma);
     let rows = blurred_span(height, top, top + size.1 as f32, style.sigma);
-    for (y, row) in rows.iter().enumerate() {
-        if *row <= 0. {
+    let row_bytes = width as usize * 4;
+    let canvas_raw = canvas.as_mut();
+
+    for (dst_row, &row) in canvas_raw.chunks_exact_mut(row_bytes).zip(&rows) {
+        if row <= 0. {
             continue;
         }
-        for (x, column) in columns.iter().enumerate() {
-            let alpha = style.opacity * row * column;
-            if alpha < 0.5 / 255. {
+        let row_scale = style.opacity * row * 255.;
+        if row_scale < 0.5 {
+            continue;
+        }
+        for (dst_px, &column) in dst_row.chunks_exact_mut(4).zip(&columns) {
+            let scaled = row_scale * column;
+            if scaled < 0.5 {
                 continue;
             }
-            let dst = canvas.get_pixel_mut(x as u32, y as u32);
-            blend_pixel(&mut dst.0, [0, 0, 0, (alpha * 255.).round() as u8]);
+            let alpha = scaled.round() as u8;
+            if alpha == 0 {
+                continue;
+            }
+            let dst_a = dst_px[3];
+            if dst_a == 255 {
+                let inv_a = 255 - u32::from(alpha);
+                dst_px[0] = div255(u32::from(dst_px[0]) * inv_a);
+                dst_px[1] = div255(u32::from(dst_px[1]) * inv_a);
+                dst_px[2] = div255(u32::from(dst_px[2]) * inv_a);
+            } else if dst_a == 0 {
+                dst_px[0] = 0;
+                dst_px[1] = 0;
+                dst_px[2] = 0;
+                dst_px[3] = alpha;
+            } else {
+                let mut dst_arr = [dst_px[0], dst_px[1], dst_px[2], dst_a];
+                blend_pixel(&mut dst_arr, [0, 0, 0, alpha]);
+                dst_px.copy_from_slice(&dst_arr);
+            }
         }
     }
 }
@@ -1288,5 +1511,50 @@ mod tests {
 
         let small = RgbImage::from_pixel(2, 2, image::Rgb([7, 7, 7]));
         assert_eq!(cover(&small, 30, 20).get_pixel(29, 19).0, [7, 7, 7]);
+    }
+
+    #[test]
+    fn fast_opaque_blend_matches_exact_division_for_every_pair() {
+        for dst_c in [0u8, 1, 64, 127, 128, 200, 254, 255] {
+            for src_c in [0u8, 37, 128, 220, 255] {
+                for src_a in 1u8..=254 {
+                    let expected = ((u32::from(src_c) * u32::from(src_a) * 255
+                        + u32::from(dst_c) * 255 * (255 - u32::from(src_a))
+                        + (255 * 255) / 2)
+                        / (255 * 255)) as u8;
+                    let mut actual = [dst_c, dst_c, dst_c, 255];
+                    blend_pixel(&mut actual, [src_c, src_c, src_c, src_a]);
+                    assert_eq!(actual[0], expected, "dst={dst_c} src={src_c} a={src_a}");
+                }
+            }
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn vimage_scale_rgb_to_rgba_succeeds_and_matches_triangle() {
+        let src = RgbImage::from_fn(120, 80, |x, y| {
+            image::Rgb([(x * 2) as u8, (y * 3) as u8, (x + y) as u8])
+        });
+        let scaled =
+            vimage::scale_rgb_to_rgba(&src, 96, 64).expect("vImage RGB->RGBA scale should succeed");
+        let reference =
+            image::imageops::resize(&src, 96, 64, image::imageops::FilterType::Triangle);
+        assert_eq!(scaled.dimensions(), (96, 64));
+        for y in 0..64 {
+            for x in 0..96 {
+                let got = scaled.get_pixel(x, y).0;
+                let exp = reference.get_pixel(x, y).0;
+                assert_eq!(got[3], 255);
+                for c in 0..3 {
+                    assert!(
+                        got[c].abs_diff(exp[c]) <= 2,
+                        "mismatch at ({x},{y}) ch {c}: got {} exp {}",
+                        got[c],
+                        exp[c]
+                    );
+                }
+            }
+        }
     }
 }
