@@ -17,6 +17,7 @@ function harness(
 		probeStalls?: boolean;
 		stashFails?: boolean;
 		coordinator?: string;
+		download?: (paths: string[]) => void;
 		render?: (frames: [number, number], nearEnd: () => void) => Promise<void>;
 	} = {},
 ) {
@@ -45,7 +46,8 @@ function harness(
 		MIN_PART,
 		ProjectCache: class {
 			root = "/work/job";
-			async materialize() {
+			async materialize(files: { path: string }[]) {
+				options.download?.(files.map((file) => file.path));
 				return { bytes: 0, ms: 0, requests: 0 };
 			}
 			close() {}
@@ -81,10 +83,10 @@ function harness(
 				return {
 					width: 2,
 					height: 2,
-					sizes: [],
-					keyframes: [],
+					sizes: [16],
+					keyframes: [0],
 					extradata: "",
-					bytes: 0,
+					bytes: 16,
 					timings: {},
 				};
 			}
@@ -102,6 +104,7 @@ function harness(
 		console: { log() {}, warn() {}, error() {} },
 		Bun: {
 			sleep: () => new Promise<void>(() => {}),
+			file: () => new Blob([new Uint8Array(16)]),
 			spawn: ([command]: string[]) => {
 				const name = command ?? "";
 				spawned.push(name);
@@ -330,7 +333,14 @@ describe("cancelling a prefetched chunk", () => {
 		bpp: 0.1,
 		frames: [index * 30, (index + 1) * 30],
 		threads: 1,
-		files: [],
+		files: [
+			{
+				path: `source-${index}`,
+				key: `source-${index}`,
+				size: 1,
+				ranges: "all",
+			},
+		],
 		upload: {
 			key: "out/job.mp4",
 			uploadId: "upload",
@@ -345,6 +355,9 @@ describe("cancelling a prefetched chunk", () => {
 
 	async function run(cancelWhen: "reserved" | "in flight") {
 		const rendered: number[] = [];
+		const downloaded: string[] = [];
+		const reported: string[] = [];
+		const secondReserved = Promise.withResolvers<void>();
 		const firstRender = Promise.withResolvers<() => void>();
 		const finishFirst = Promise.withResolvers<void>();
 		const prefetchAsked = Promise.withResolvers<void>();
@@ -365,12 +378,17 @@ describe("cancelling a prefetched chunk", () => {
 					}
 					return Response.json({ task, finished: [] });
 				}
+				reported.push(decodeURIComponent(pathname));
 				return Response.json({});
 			},
 		});
 		try {
 			const worker = harness({
 				coordinator: server.url.href,
+				download: (paths) => {
+					downloaded.push(...paths);
+					if (paths.includes("source-1")) secondReserved.resolve();
+				},
 				render: async ([start], nearEnd) => {
 					rendered.push(start / 30);
 					if (start === 60) thirdStarted.resolve();
@@ -381,22 +399,34 @@ describe("cancelling a prefetched chunk", () => {
 			});
 			(await firstRender.promise)();
 			await prefetchAsked.promise;
-			if (cancelWhen === "in flight") worker.cancel(["job:v1"]);
+			if (cancelWhen === "reserved") {
+				answerPrefetch.resolve();
+				await secondReserved.promise;
+			}
+			worker.cancel(["job:v1"]);
+			worker.cancel([]);
 			answerPrefetch.resolve();
-			if (cancelWhen === "reserved") worker.cancel(["job:v1"]);
 			finishFirst.resolve();
 			await thirdStarted.promise;
-			return rendered;
+			return { rendered, downloaded, reported };
 		} finally {
 			server.stop(true);
 		}
 	}
 
 	test("skips a chunk cancelled after it was reserved", async () => {
-		expect(await run("reserved")).toEqual([0, 2]);
+		expect(await run("reserved")).toEqual({
+			rendered: [0, 2],
+			downloaded: ["source-0", "source-1", "source-2"],
+			reported: ["/tasks/job:v0/done"],
+		});
 	});
 
 	test("skips a chunk cancelled while its prefetch was in flight", async () => {
-		expect(await run("in flight")).toEqual([0, 2]);
+		expect(await run("in flight")).toEqual({
+			rendered: [0, 2],
+			downloaded: ["source-0", "source-2"],
+			reported: ["/tasks/job:v0/done"],
+		});
 	});
 });

@@ -833,9 +833,9 @@ let draining = false;
 // Slots holding a prefetched (already reserved) next task, once it is known.
 const reserved = new Map<number, WorkItem | null>();
 const busySince = new Map<number, number>();
-// The coordinator repeats a cancellation for as long as it counts the task as
-// ours, so the latest list also covers a prefetch that has not arrived yet.
-let cancelled = new Set<string>();
+// Tasks cancelled since each slot began prefetching. The coordinator stops
+// repeating a cancellation after a while, so it is kept until the slot moves on.
+const prefetchCancelled = new Map<number, Set<string>>();
 
 function exitWhenIdle() {
 	if (draining && busy.size === 0 && reserved.size === 0) {
@@ -867,7 +867,7 @@ async function slotLoop(slot: number) {
 			continue;
 		}
 		let task: WorkItem | null = null;
-		const prefetched = next !== null;
+		const cancelled = prefetchCancelled.get(slot);
 		try {
 			task = next ? await next : await poll(kinds);
 		} catch (error) {
@@ -877,12 +877,15 @@ async function slotLoop(slot: number) {
 		} finally {
 			next = null;
 			reserved.delete(slot);
+			prefetchCancelled.delete(slot);
 		}
-		if (!task || (prefetched && cancelled.has(task.taskId))) continue;
+		if (!task || cancelled?.has(task.taskId)) continue;
 		// Reserve the following task near the end of this one and start its
 		// source download (queued work only; never a hedge).
 		const prefetchNext = () => {
 			if (next || draining || PREFETCH_LEAD_MS <= 0) return;
+			const cancelled = new Set<string>();
+			prefetchCancelled.set(slot, cancelled);
 			reserved.set(slot, null);
 			next = poll(kinds, true)
 				.then((upcoming) => {
@@ -1028,7 +1031,9 @@ async function usage() {
 }
 
 function cancel(taskIds: string[]) {
-	cancelled = new Set(taskIds);
+	for (const cancelled of prefetchCancelled.values()) {
+		for (const taskId of taskIds) cancelled.add(taskId);
+	}
 	for (const [slot, task] of busy) {
 		if (!taskIds.includes(task.taskId)) continue;
 		console.log(`cancelling ${task.taskId}`);
