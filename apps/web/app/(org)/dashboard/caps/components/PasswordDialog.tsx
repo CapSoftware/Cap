@@ -12,7 +12,7 @@ import {
 import type { Video } from "@cap/web-domain";
 import { faLock } from "@fortawesome/free-solid-svg-icons/faLock";
 import { useMutation } from "@tanstack/react-query";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
 	removeVideoPassword,
 	setVideoPassword,
@@ -37,6 +37,10 @@ export const PasswordDialog: React.FC<PasswordDialogProps> = ({
 	onPasswordUpdated,
 }) => {
 	const [password, setPassword] = useState("");
+
+	useEffect(() => {
+		if (isOpen) setPassword("");
+	}, [isOpen]);
 
 	const updatePassword = useMutation({
 		mutationFn: () =>
