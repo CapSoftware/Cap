@@ -349,7 +349,8 @@ try {
 		.evaluate(
 			({ title, tag }) => {
 				if (document.title.includes(tag)) {
-					document.title = document.title.replace(` ${tag}`, "").replace(tag, "") || title;
+					document.title =
+						document.title.replace(` ${tag}`, "").replace(tag, "") || title;
 				}
 			},
 			{ title: originalTitle, tag: runTag },
