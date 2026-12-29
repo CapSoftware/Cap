@@ -393,6 +393,15 @@ impl Transcript {
         &self.utterances
     }
 
+    pub fn into_utterances_with_exclusions(mut self) -> impl Iterator<Item = (Utterance, bool)> {
+        std::mem::take(&mut self.utterances)
+            .into_iter()
+            .map(move |u| {
+                let left_out = self.is_left_out(u.source, u.speaker.as_deref(), u.speaker_id);
+                (u, left_out)
+            })
+    }
+
     pub fn len(&self) -> usize {
         self.utterances.len()
     }

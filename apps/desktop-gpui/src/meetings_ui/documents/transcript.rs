@@ -844,12 +844,6 @@ impl TranscriptView {
                     return;
                 }
                 let rows = build_rows(&transcript, started_at, self_name.as_deref(), &this.hidden);
-                let passages = evidence::passages(&transcript, &this.hidden);
-                if *this.passages != passages {
-                    this.passages = Arc::new(passages);
-                    this.changed(cx);
-                }
-                this.loaded = true;
                 let suggestions: HashMap<u32, String> = this
                     .meta
                     .as_ref()
@@ -860,6 +854,12 @@ impl TranscriptView {
                             .collect()
                     })
                     .unwrap_or_default();
+                let passages = evidence::passages(transcript, &this.hidden);
+                if *this.passages != passages {
+                    this.passages = Arc::new(passages);
+                    this.changed(cx);
+                }
+                this.loaded = true;
                 if *this.suggestions != suggestions {
                     this.suggestions = Rc::new(suggestions);
                     this.changed(cx);
