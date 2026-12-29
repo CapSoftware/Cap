@@ -860,6 +860,12 @@ impl TargetSelect {
         false
     }
 
+    fn pin_menu_window(&mut self, cx: &mut Context<Self>) {
+        if self.mode == Some(TargetType::Window) && self.pinned_window.is_none() {
+            self.pin_hovered(cx);
+        }
+    }
+
     fn start_polling(&mut self, cx: &mut Context<Self>) {
         self._poll = Some(cx.spawn(async move |this, cx| {
             let mut icon_retry = None;
@@ -899,11 +905,8 @@ impl TargetSelect {
                 let Ok((icon_wanted, active, changed, microphone_changed)) =
                     this.update(cx, |this: &mut Self, cx| {
                         let (display, window, pinned) = probe;
-                        let keep_hover =
-                            window_shot_picker::pointer_led(this.mode, this.recording_mode)
-                                || (want_window
-                                    && this.recording_mode != Mode::Screenshot
-                                    && recording_options_overlays(cx).next().is_some());
+                        let pointer_led =
+                            window_shot_picker::pointer_led(this.mode, this.recording_mode);
                         let pinned_moved = pinned.as_ref().is_some_and(|pinned| {
                             this.pinned_window
                                 .as_ref()
@@ -921,11 +924,11 @@ impl TargetSelect {
                         let changed = pinned_moved
                             || first_probe
                             || this.cursor_display != display
-                            || (!keep_hover && this.hovered_window != window);
+                            || (!pointer_led && this.hovered_window != window);
                         let microphone_changed = this.microphone_fill != microphone_fill;
                         this.microphone_fill = microphone_fill;
                         this.cursor_display = display;
-                        if !keep_hover {
+                        if !pointer_led {
                             this.hovered_window = window;
                         }
                         if want_window {
@@ -1966,17 +1969,15 @@ fn repaint(window: &mut Window, cx: &mut Context<OverlayWindow>) {
     window.refresh();
 }
 
-fn recording_options_overlays(
-    cx: &App,
-) -> impl Iterator<Item = gpui::WindowHandle<OverlayWindow>> + '_ {
-    cx.try_global::<app_windows::AppWindows>()
-        .into_iter()
-        .flat_map(|windows| &windows.overlays)
-        .filter_map(|(_, handle)| handle.read(cx).ok()?.recording_options.map(|_| *handle))
-}
-
 pub(crate) fn refresh_recording_options(cx: &mut App) {
-    let open = recording_options_overlays(cx).collect::<Vec<_>>();
+    let Some(windows) = cx.try_global::<app_windows::AppWindows>() else {
+        return;
+    };
+    let open = windows
+        .overlays
+        .iter()
+        .filter_map(|(_, handle)| handle.read(cx).ok()?.recording_options.map(|_| *handle))
+        .collect::<Vec<_>>();
     for handle in open {
         handle.update(cx, |_, window, cx| repaint(window, cx)).ok();
     }
@@ -4018,12 +4019,7 @@ impl OverlayWindow {
         let Some(window) = self.active_window_logical(cx) else {
             return;
         };
-        // The menu acts on this window until it closes, whatever the
-        // pointer passes over on the way to a row.
-        if let Some(active) = self.select.read(cx).active_window().cloned() {
-            self.select
-                .update(cx, |select, cx| select.set_pinned(active, cx));
-        }
+        self.select.update(cx, TargetSelect::pin_menu_window);
         let items: Vec<crate::ui::MenuItem> = self
             .window_menu_entries(window)
             .into_iter()
@@ -4666,7 +4662,10 @@ impl OverlayWindow {
         self.window_menu = None;
         self.recording_options = match self.recording_options {
             Some(_) => None,
-            None => Some(crate::recording_options::Options::load()),
+            None => {
+                self.select.update(cx, TargetSelect::pin_menu_window);
+                Some(crate::recording_options::Options::load())
+            }
         };
         cx.notify();
     }
@@ -7572,6 +7571,42 @@ fn request_media_access(permission: crate::permissions::OSPermission, cx: &mut A
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[gpui::test]
+    fn a_menu_holds_its_target_but_a_click_pins_the_latest_hover(cx: &mut gpui::TestAppContext) {
+        let original = HoveredWindow {
+            id: "42".parse().unwrap(),
+            app_name: "Browser".into(),
+            display_id: "1".parse().unwrap(),
+            bounds: rect(100., 20., 600., 300.),
+        };
+        let other = HoveredWindow {
+            id: "43".parse().unwrap(),
+            ..original.clone()
+        };
+        let select = cx.new(|_| TargetSelect {
+            mode: Some(TargetType::Window),
+            recording_mode: Mode::Studio,
+            cursor_display: None,
+            hovered_window: Some(original.clone()),
+            window_probed: true,
+            pinned_window: None,
+            microphone_fill: 0.,
+            icons: HashMap::new(),
+            arranged: HashMap::new(),
+            focus_window: false,
+            focus_center: false,
+            _poll: None,
+        });
+        select.update(cx, |select, cx| {
+            select.pin_menu_window(cx);
+            select.hovered_window = Some(other.clone());
+            select.pin_menu_window(cx);
+            assert_eq!(select.active_window(), Some(&original));
+            assert!(select.pin_hovered(cx));
+            assert_eq!(select.active_window(), Some(&other));
+        });
+    }
 
     #[test]
     fn pinned_probe_uses_only_a_current_matching_hover() {

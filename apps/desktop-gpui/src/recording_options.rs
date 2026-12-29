@@ -27,7 +27,7 @@ const MORE_HEIGHT: f32 = 32.;
 const COG_GAP: f32 = 6.;
 const WINDOW_MARGIN: f32 = 8.;
 const POPOVER_INSETS: f32 = 2. * (4. + 1.);
-const MIN_MENU_WIDTH: f32 = 180.;
+const INLINE_SWITCH_WIDTH: f32 = 180.;
 
 pub struct PickerLayout {
     pub area: crate::target_overlay::AreaRect,
@@ -68,31 +68,14 @@ fn popover_bounds(
     let right_edge = right + COG_GAP + width;
     let left_margin = area.x + WINDOW_MARGIN;
     let right_margin = area.x + area.width - WINDOW_MARGIN;
-    let clear_side = camera.map(|camera| {
-        let left = f32::from(camera.left()) - left_margin - COG_GAP;
-        let right = right_margin - f32::from(camera.right()) - COG_GAP;
-        (left >= right, left.max(right))
-    });
-    let far_edge = clear_side.filter(|_| allow_side).map(|(left, _)| {
-        if left {
-            left_margin + width
-        } else {
-            right_margin
-        }
-    });
     let candidates = [
         Some((right, below.max(top), bottom, below)),
         Some((right, top, above.min(bottom), above - height)),
         (allow_side && right_edge <= right_margin).then_some((right_edge, top, bottom, side_y)),
         (allow_side && left_edge - width >= left_margin)
             .then_some((left_edge, top, bottom, side_y)),
-        far_edge
-            .filter(|&x| x <= left_edge || x >= right_edge)
-            .map(|x| (x, top, bottom, side_y)),
-        far_edge.map(|x| (x, below.max(top), bottom, below)),
-        far_edge.map(|x| (x, top, above.min(bottom), above - height)),
     ];
-    let mut best = (right, below, 0.);
+    let mut best = (right, below, 0., width);
     for (x, start, end, preferred) in candidates.into_iter().flatten() {
         let mut fit = |low: f32, high: f32| {
             let available = height.min(high - low);
@@ -101,6 +84,7 @@ fn popover_bounds(
                     x,
                     preferred.clamp(low, (high - available).max(low)),
                     available,
+                    width,
                 );
             }
         };
@@ -121,25 +105,51 @@ fn popover_bounds(
             fit(start, end);
         }
     }
-    let Some((left, space)) = clear_side.filter(|_| best.2 < ROW_HEIGHT + POPOVER_INSETS) else {
-        return (best.0, best.1, best.2, width);
+    let Some(camera) = camera else {
+        return best;
     };
-    let width = width.min(space.max(MIN_MENU_WIDTH));
-    let x = if left {
-        left_margin + width
-    } else {
-        right_margin
+    let min_height = COUNTDOWN_HEIGHT + POPOVER_INSETS;
+    if best.2 >= height || (!allow_side && best.2 >= min_height) {
+        return best;
+    }
+
+    let left_limit = f32::from(camera.left()) - COG_GAP;
+    let right_limit = f32::from(camera.right()) + COG_GAP;
+    let rank = |h: f32, w: f32| {
+        (
+            h >= min_height && w >= INLINE_SWITCH_WIDTH,
+            h.min(min_height).min(w),
+            h,
+            w,
+        )
     };
-    if allow_side && (x <= left_edge || x - width >= right + COG_GAP) {
-        let h = height.min((bottom - top).max(0.));
-        return (x, side_y.clamp(top, (bottom - h).max(top)), h, width);
+    let left_width = (left_limit - left_margin).min(width);
+    let right_width = (right_margin - right_limit).min(width);
+    for (x, space) in [
+        (left_margin + left_width, left_width),
+        (right_margin, right_width),
+    ] {
+        if space <= 0. {
+            continue;
+        }
+        let beside = allow_side && (x <= left_edge || x - space >= right + COG_GAP);
+        let (start, end, preferred) = if beside {
+            (top, bottom, side_y)
+        } else if bottom - below >= above - top {
+            (below.max(top), bottom, below)
+        } else {
+            (top, above.min(bottom), above - height)
+        };
+        let h = if space < INLINE_SWITCH_WIDTH {
+            end - start
+        } else {
+            height.min(end - start)
+        };
+        if rank(h, space) > rank(best.2, best.3) {
+            best = (x, preferred.clamp(start, (end - h).max(start)), h, space);
+        }
     }
-    if bottom - below >= above - top {
-        (x, below, height.min((bottom - below).max(0.)), width)
-    } else {
-        let h = height.min((above - top).max(0.));
-        (x, above - h, h, width)
-    }
+    best
 }
 
 /// The countdown choices, the same four the Settings select offers.
@@ -326,28 +336,31 @@ pub fn popover(
     let (right, top, height, width) =
         popover_bounds(anchor, width, picker, crate::desktop_icons::SUPPORTED);
 
+    let compact = width < INLINE_SWITCH_WIDTH;
     let toggle_row =
         |key: &'static str, label: &'static str, checked: bool, change: fn(bool) -> Change| {
             let on_change = on_change.clone();
             let on_switch = on_change.clone();
             div()
                 .id(SharedString::from(format!("{id}-{key}")))
-                .h(px(ROW_HEIGHT))
-                .min_h(px(26.))
-                .px(px(10.))
+                .min_h(px(ROW_HEIGHT))
+                .flex_shrink_0()
+                .px(px(if compact { 4. } else { 10. }))
                 .flex()
-                .flex_row()
+                .when(compact, |row| row.flex_col().py(px(4.)))
+                .when(!compact, |row| row.flex_row())
                 .items_center()
                 .justify_between()
-                .gap(px(12.))
+                .gap(px(if compact { 4. } else { 12. }))
                 .rounded(px(8.))
                 .cursor_pointer()
                 .hover(move |style| style.bg(Theme::with_alpha(theme.gray_12, 0.05)))
                 .child(
                     div()
-                        .flex_1()
+                        .when(!compact, |text| text.flex_1())
                         .min_w_0()
-                        .truncate()
+                        .whitespace_normal()
+                        .line_height(px(16.))
                         .text_size(px(13.))
                         .text_color(theme.gray(12))
                         .child(label),
@@ -365,16 +378,37 @@ pub fn popover(
                         on_switch(&change(!checked), window, cx);
                     }),
                 )
+                .tooltip(move |_, cx| {
+                    if key == "hide-desktop-icons" {
+                        use tr::settings::general::recording::hide_desktop_icons;
+                        let description = if cfg!(windows) {
+                            hide_desktop_icons::description_windows()
+                        } else {
+                            hide_desktop_icons::description()
+                        };
+                        ui::Tooltip::new(&theme, format!("{label}\n{description}")).view(cx)
+                    } else {
+                        ui::Tooltip::new(&theme, label).view(cx)
+                    }
+                })
                 .on_click(move |_, window, cx| on_change(&change(!checked), window, cx))
         };
 
     let countdown = {
         let on_change = on_change.clone();
-        // The four choices take the full width under their label, so the
-        // longer locales still fit.
+        let numeric = width < 360.;
+        let label = tr::settings::general::recording::countdown::label();
+        let title = if numeric {
+            format!(
+                "{label} ({})",
+                tr::editor::window::transition::seconds_unit()
+            )
+        } else {
+            label.to_owned()
+        };
         div()
-            .px(px(10.))
-            .h(px(COUNTDOWN_HEIGHT))
+            .px(px(if compact { 2. } else { 10. }))
+            .min_h(px(COUNTDOWN_HEIGHT))
             .flex_shrink_0()
             .pt(px(8.))
             .pb(px(6.))
@@ -383,11 +417,11 @@ pub fn popover(
             .gap(px(6.))
             .child(
                 div()
-                    .truncate()
+                    .whitespace_normal()
                     .text_size(px(13.))
                     .text_color(theme.gray(12))
                     .line_height(px(18.))
-                    .child(tr::settings::general::recording::countdown::label()),
+                    .child(title),
             )
             .child(
                 ui::SegmentedControl::settings(
@@ -396,11 +430,17 @@ pub fn popover(
                     COUNTDOWNS
                         .iter()
                         .map(|(seconds, label)| {
-                            ui::SegmentOption::new(label(), *seconds == options.countdown)
+                            let selected = *seconds == options.countdown;
+                            if numeric {
+                                ui::SegmentOption::new(seconds.to_string(), selected)
+                                    .tooltip(label(), &[])
+                            } else {
+                                ui::SegmentOption::new(label(), selected)
+                            }
                         })
                         .collect(),
                 )
-                .item_padding(px(6.), px(0.))
+                .item_padding(px(if compact { 1. } else { 6. }), px(0.))
                 .fill()
                 .tab_stops()
                 .on_select(move |index, window, cx| {
@@ -416,7 +456,7 @@ pub fn popover(
         .map(ui::keyboard_nav::stop)
         .role(gpui::Role::Button)
         .aria_label(tr::recording_options::more())
-        .h(px(MORE_HEIGHT))
+        .min_h(px(MORE_HEIGHT))
         .flex_shrink_0()
         .px(px(10.))
         .flex()
@@ -432,7 +472,13 @@ pub fn popover(
                 .bg(Theme::with_alpha(theme.gray_12, 0.05))
                 .text_color(theme.gray(12))
         })
-        .child(tr::recording_options::more())
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .whitespace_normal()
+                .child(tr::recording_options::more()),
+        )
         .child(
             svg()
                 .path("icons/chevron-right.svg")
@@ -459,23 +505,12 @@ pub fn popover(
                         .gap(px(ROW_GAP))
                         .child(countdown)
                         .when(crate::desktop_icons::SUPPORTED, |popover| {
-                            use tr::settings::general::recording::hide_desktop_icons;
-                            let description = if cfg!(windows) {
-                                hide_desktop_icons::description_windows()
-                            } else {
-                                hide_desktop_icons::description()
-                            };
-                            popover.child(
-                                toggle_row(
-                                    "hide-desktop-icons",
-                                    tr::shot_entry::menu::hide_desktop_icons(),
-                                    options.hide_desktop_icons,
-                                    Change::HideDesktopIcons,
-                                )
-                                .tooltip(move |_, cx| {
-                                    ui::Tooltip::new(&theme, description).view(cx)
-                                }),
-                            )
+                            popover.child(toggle_row(
+                                "hide-desktop-icons",
+                                tr::shot_entry::menu::hide_desktop_icons(),
+                                options.hide_desktop_icons,
+                                Change::HideDesktopIcons,
+                            ))
                         })
                         .child(toggle_row(
                             "studio-sound",
@@ -654,7 +689,10 @@ mod tests {
             (850., 121.5, 269., 392.)
         );
         assert_eq!(place(600., 420., 0., 160., 500.), (400., 121.5, 269., 392.));
-        assert_eq!(place(600., 330., 175., 290., 155.), (642., 46., 123., 392.));
+        assert_eq!(
+            place(600., 330., 175., 290., 155.),
+            (324., 121.5, 269., 316.)
+        );
     }
 
     #[test]
@@ -709,6 +747,39 @@ mod tests {
                 (592., 8., 221., 186.)
             );
         }
+    }
+
+    #[test]
+    fn camera_columns_prioritise_visible_controls_and_never_expand_into_the_preview() {
+        let place = |width, height, x, y, (left, top, right, bottom), allow_side| {
+            let cog = Bounds::new(gpui::point(px(x), px(y)), gpui::size(px(42.), px(42.)));
+            let picker = PickerLayout {
+                area: crate::target_overlay::AreaRect {
+                    x: 0.,
+                    y: 0.,
+                    width,
+                    height,
+                },
+                allow_side,
+                camera: Some(Bounds::from_corners(
+                    gpui::point(px(left), px(top)),
+                    gpui::point(px(right), px(bottom)),
+                )),
+            };
+            popover_bounds(cog, 392., Some(picker), true)
+        };
+        assert_eq!(
+            place(900., 414., 300., 235., (330., 19., 580., 406.), true),
+            (892., 121.5, 269., 306.)
+        );
+        assert_eq!(
+            place(600., 414., 500., 235., (120., 19., 490., 406.), true),
+            (114., 8., 398., 106.)
+        );
+        assert_eq!(
+            place(700., 650., 128., 46., (224., 149., 664., 326.), false),
+            (218., 94., 269., 210.)
+        );
     }
 
     #[test]
