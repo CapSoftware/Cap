@@ -210,6 +210,14 @@ export function DrawingOverlay({ active, onClose }: DrawingOverlayProps) {
 
 		scheduleRenderRef.current = scheduleRender;
 
+		const refreshFadingInk = () => {
+			if (document.hidden || !autoFadeRef.current || !strokesRef.current.length)
+				return;
+			// A background tab's hold timer can run after the first visible paint.
+			if (frameId !== null) window.cancelAnimationFrame(frameId);
+			renderFrame(window.performance.now());
+		};
+
 		const resize = () => {
 			const dpr = window.devicePixelRatio || 1;
 			dprRef.current = dpr;
@@ -223,10 +231,12 @@ export function DrawingOverlay({ active, onClose }: DrawingOverlayProps) {
 		};
 		resize();
 		window.addEventListener("resize", resize);
+		document.addEventListener("visibilitychange", refreshFadingInk);
 		canvas.addEventListener("contextrestored", scheduleRender);
 
 		return () => {
 			window.removeEventListener("resize", resize);
+			document.removeEventListener("visibilitychange", refreshFadingInk);
 			canvas.removeEventListener("contextrestored", scheduleRender);
 			if (frameId !== null) {
 				window.cancelAnimationFrame(frameId);

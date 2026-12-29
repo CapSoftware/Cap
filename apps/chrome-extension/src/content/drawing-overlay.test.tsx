@@ -151,7 +151,14 @@ describe("DrawingOverlay demand-driven rendering", () => {
 		});
 	};
 
+	const setHidden = (hidden: boolean) => {
+		vi.spyOn(document, "hidden", "get").mockReturnValue(hidden);
+		document.dispatchEvent(new Event("visibilitychange"));
+	};
+
 	it("stays idle with zero animation frames when active without strokes", () => {
+		setHidden(true);
+		setHidden(false);
 		expect(rafQueue.size).toBe(0);
 		expect(clearRectCalls).toBe(0);
 
@@ -180,6 +187,8 @@ describe("DrawingOverlay demand-driven rendering", () => {
 		expect(strokeCalls[0]?.path).toBeInstanceOf(FakePath2D);
 		expect(quadraticCurveCalls).toBe(0);
 
+		setHidden(true);
+		setHidden(false);
 		expect(rafQueue.size).toBe(0);
 		for (let i = 0; i < 20; i += 1) {
 			expect(flushRaf(100)).toBe(0);
@@ -214,6 +223,31 @@ describe("DrawingOverlay demand-driven rendering", () => {
 		expect(rafQueue.size).toBe(0);
 		expect(quadraticCurveCalls).toBe(0);
 		expect(flushRaf(100)).toBe(0);
+	});
+
+	it("clears expired ink on return before a throttled hold timer runs", () => {
+		drawMultiPointStroke(getCanvas());
+		flushRaf(2400);
+		setHidden(true);
+		nowMs += 1100;
+		expect(clearRectCalls).toBe(1);
+		setHidden(false);
+		expect(clearRectCalls).toBe(2);
+		expect(strokeCalls).toHaveLength(1);
+		expect(flushRaf(200)).toBe(0);
+	});
+
+	it("resumes at the current opacity with only one fade frame pending", () => {
+		drawMultiPointStroke(getCanvas());
+		flushRaf(100);
+		setHidden(true);
+		nowMs += 2850;
+		vi.advanceTimersByTime(2850);
+		expect(rafQueue.size).toBe(1);
+		setHidden(false);
+		expect(strokeCalls[1]?.alpha).toBeCloseTo(0.5);
+		expect(flushRaf(500)).toBe(1);
+		expect(rafQueue.size).toBe(0);
 	});
 
 	it("repaints restored contexts and cancels pending work on close", () => {
