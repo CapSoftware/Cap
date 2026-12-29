@@ -567,14 +567,12 @@ fn dismiss_outside(
         let on_dismiss = on_dismiss.clone();
         let outside_press = outside_press.clone();
         move |event, window, cx| {
-            if anchor.contains(&event.position) {
-                return;
-            }
+            let on_cog = anchor.contains(&event.position);
             if event.button == MouseButton::Left
                 && let Some(pressed) = &outside_press
             {
-                pressed.set(true);
-            } else {
+                pressed.set(!on_cog);
+            } else if !on_cog {
                 on_dismiss(&(), window, cx);
             }
         }
@@ -582,6 +580,31 @@ fn dismiss_outside(
     let Some(pressed) = outside_press else {
         return menu;
     };
+    let menu = menu
+        .capture_any_mouse_down({
+            let pressed = pressed.clone();
+            move |_, _, _| pressed.set(false)
+        })
+        .child(
+            gpui::canvas(|_, _, _| {}, {
+                let pressed = pressed.clone();
+                let on_dismiss = on_dismiss.clone();
+                move |_, _, window, _| {
+                    window.on_mouse_event(
+                        move |event: &gpui::MouseMoveEvent, phase, window, cx| {
+                            if phase == gpui::DispatchPhase::Capture
+                                && event.pressed_button.is_none()
+                                && pressed.replace(false)
+                            {
+                                on_dismiss(&(), window, cx);
+                            }
+                        },
+                    );
+                }
+            })
+            .absolute()
+            .inset_0(),
+        );
     // GPUI fires clicks during mouse-up bubbling. Keep the highlighted window
     // until Start or the size chip has resolved its target.
     let finish = move |event: &gpui::MouseUpEvent, window: &mut Window, cx: &mut App| {
@@ -598,46 +621,87 @@ fn dismiss_outside(
 mod tests {
     use super::*;
 
+    struct Picker {
+        pressed: Rc<Cell<bool>>,
+        held: bool,
+        clicked: Option<bool>,
+    }
+
+    impl gpui::Render for Picker {
+        fn render(&mut self, _: &mut Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
+            let cog = Bounds::new(gpui::point(px(150.), px(0.)), gpui::size(px(40.), px(40.)));
+            div()
+                .size_full()
+                .child(
+                    div()
+                        .id("start")
+                        .size(px(100.))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.clicked = Some(this.held);
+                            cx.stop_propagation();
+                        })),
+                )
+                .child(dismiss_outside(
+                    div()
+                        .id("menu")
+                        .absolute()
+                        .left(px(200.))
+                        .top_0()
+                        .size(px(100.)),
+                    cog,
+                    Some(self.pressed.clone()),
+                    cx.listener(|this, _, _, _| this.held = false),
+                ))
+        }
+    }
+
+    fn picker(
+        cx: &mut gpui::TestAppContext,
+    ) -> (gpui::Entity<Picker>, &mut gpui::VisualTestContext) {
+        cx.add_window_view(|_, _| Picker {
+            pressed: Default::default(),
+            held: true,
+            clicked: None,
+        })
+    }
+
+    #[gpui::test]
+    fn a_missed_release_ends_on_unpressed_motion_anywhere_in_the_picker(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        for x in [40., 240.] {
+            let (view, cx) = picker(cx);
+            let point = gpui::point(px(40.), px(40.));
+            let modifiers = gpui::Modifiers::default();
+            cx.simulate_mouse_down(point, MouseButton::Left, modifiers);
+            cx.simulate_mouse_move(point, MouseButton::Left, modifiers);
+            cx.update(|_, cx| assert!(view.read(cx).held));
+            cx.simulate_mouse_move(gpui::point(px(x), px(45.)), None, modifiers);
+            cx.update(|_, cx| {
+                assert!(!view.read(cx).held);
+                assert!(!view.read(cx).pressed.get());
+                assert_eq!(view.read(cx).clicked, None);
+            });
+        }
+    }
+
+    #[gpui::test]
+    fn a_later_menu_press_does_not_inherit_a_missed_release(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = picker(cx);
+        let modifiers = gpui::Modifiers::default();
+        cx.simulate_mouse_down(gpui::point(px(40.), px(40.)), MouseButton::Left, modifiers);
+        cx.simulate_click(gpui::point(px(240.), px(40.)), modifiers);
+        cx.update(|_, cx| {
+            assert!(view.read(cx).held);
+            assert!(!view.read(cx).pressed.get());
+        });
+    }
+
     #[gpui::test]
     fn outside_click_uses_the_highlighted_window_before_releasing_it(
         cx: &mut gpui::TestAppContext,
     ) {
-        struct Picker {
-            pressed: Rc<Cell<bool>>,
-            held: bool,
-            clicked: Option<bool>,
-        }
-
-        impl gpui::Render for Picker {
-            fn render(&mut self, _: &mut Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
-                let cog = Bounds::new(gpui::point(px(150.), px(0.)), gpui::size(px(40.), px(40.)));
-                div()
-                    .size_full()
-                    .child(div().id("start").size(px(100.)).on_click(cx.listener(
-                        |this, _, _, cx| {
-                            this.clicked = Some(this.held);
-                            cx.stop_propagation();
-                        },
-                    )))
-                    .child(dismiss_outside(
-                        div()
-                            .id("menu")
-                            .absolute()
-                            .left(px(200.))
-                            .top_0()
-                            .size(px(100.)),
-                        cog,
-                        Some(self.pressed.clone()),
-                        cx.listener(|this, _, _, _| this.held = false),
-                    ))
-            }
-        }
-
-        let (view, cx) = cx.add_window_view(|_, _| Picker {
-            pressed: Default::default(),
-            held: true,
-            clicked: None,
-        });
+        let (view, cx) = picker(cx);
         let start = gpui::point(px(40.), px(40.));
         cx.simulate_mouse_down(start, MouseButton::Left, gpui::Modifiers::default());
         cx.update(|window, cx| {

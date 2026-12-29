@@ -2049,10 +2049,13 @@ impl OverlayWindow {
         cx.on_release(Self::close_recording_options).detach();
         // Activating an overlay (a click, or the focus hand-off when it opens)
         // lifts it to the top of its band on Windows and X11, over the camera.
-        cx.observe_window_activation(window, |_, window, cx| {
+        cx.observe_window_activation(window, |this, window, cx| {
             if window.is_window_active() {
                 cx.spawn(async move |_, cx| app_windows::raise_camera_above_overlays(cx))
                     .detach();
+            } else if this.recording_options_press.get() {
+                this.close_recording_options(cx);
+                cx.notify();
             }
         })
         .detach();
@@ -4707,6 +4710,7 @@ impl OverlayWindow {
     }
 
     fn close_recording_options(&mut self, cx: &mut App) {
+        self.recording_options_press.set(false);
         if self.recording_options.take().is_some() {
             self.select.update(cx, |select, cx| {
                 select.release_recording_window(&self.display_id, cx);
@@ -4726,7 +4730,6 @@ impl OverlayWindow {
             self.select.update(cx, |select, _| {
                 select.hold_recording_window(&self.display_id)
             });
-            self.recording_options_press.set(false);
             self.recording_options = Some(crate::recording_options::Options::load());
         }
         cx.notify();
