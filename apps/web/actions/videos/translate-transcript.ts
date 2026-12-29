@@ -101,15 +101,34 @@ export async function translateTranscript(
 					transcriptionStatus: videos.transcriptionStatus,
 					source: videos.source,
 				},
+				...(video.source.type === "desktopSegments" && {
+					metadata: videos.metadata,
+				}),
 			})
 			.from(videos)
 			.where(eq(videos.id, videoId));
 		const current = row?.video;
+		if (
+			!current ||
+			current.ownerId !== video.ownerId ||
+			current.bucket !== video.bucket ||
+			current.storageIntegrationId !== video.storageIntegrationId ||
+			current.transcriptionStatus !== "COMPLETE"
+		)
+			return false;
+
+		if (
+			video.source.type === "desktopSegments" &&
+			current.source.type === "desktopMP4"
+		) {
+			const receipt = row.metadata?.desktopRecordingUpload;
+			return (
+				receipt?.artifact.kind === "segments" &&
+				receipt.outputKey === current.source.outputKey
+			);
+		}
+
 		return (
-			current?.ownerId === video.ownerId &&
-			current.bucket === video.bucket &&
-			current.storageIntegrationId === video.storageIntegrationId &&
-			current.transcriptionStatus === "COMPLETE" &&
 			current.source.type === video.source.type &&
 			("outputKey" in current.source ? current.source.outputKey : undefined) ===
 				storedVideo.source.outputKey
@@ -157,7 +176,12 @@ export async function translateTranscript(
 	const digest = sourceDigest(
 		reuploadKey ? `${reuploadKey}\n${source}` : source,
 	);
-	const pairKey = `${videoId}:${targetLanguage}:${digest}`;
+	const pairKey = JSON.stringify([
+		translatedKey,
+		video.bucket,
+		video.storageIntegrationId,
+		digest,
+	]);
 	const running = translationsInFlight.get(pairKey);
 	if (running) return waitForRunningTranslation(running);
 

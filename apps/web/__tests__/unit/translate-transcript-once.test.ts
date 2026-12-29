@@ -23,6 +23,10 @@ const mocks = vi.hoisted(() => ({
 	beforeSourceRead: vi.fn<() => void>(),
 	claimWrites: 0,
 	storageReads: 0,
+	ownerId: "owner",
+	receipt: undefined as
+		| { artifact: { kind: "segments" }; outputKey?: string }
+		| undefined,
 	transcriptionStatus: "COMPLETE",
 	source: { type: "webMP4" } as { type: string; outputKey?: string },
 	uploadedAt: new Date("2026-12-01T10:00:00Z"),
@@ -72,11 +76,12 @@ vi.mock("@cap/database", () => ({
 							{
 								video: {
 									id: videoId,
-									ownerId,
+									ownerId: mocks.ownerId,
 									transcriptionStatus: mocks.transcriptionStatus,
 									bucketId: null,
 									source: mocks.source,
 								},
+								metadata: { desktopRecordingUpload: mocks.receipt },
 							},
 						]),
 						{ limit: async () => [{ updatedAt: mocks.uploadedAt }] },
@@ -190,6 +195,7 @@ const makeSource = (prefix: string) =>
 	].join("\n\n");
 
 const source = makeSource("Original");
+const publishedKey = `${ownerId}/${videoId}/.recording/outputs/generation/attempt.mp4`;
 const reuploadSource = {
 	type: "desktopMP4",
 	outputKey: `${ownerId}/${videoId}/.recording/outputs/reupload-1/result.mp4`,
@@ -263,6 +269,8 @@ beforeEach(() => {
 	mocks.beforeSourceRead.mockReset();
 	store(sourceKey, source);
 	mocks.provider = "s3";
+	mocks.ownerId = ownerId;
+	mocks.receipt = undefined;
 	mocks.transcriptionStatus = "COMPLETE";
 	mocks.source = { type: "webMP4" };
 	mocks.conditionalWritesSupported = true;
@@ -502,6 +510,67 @@ describe("translateTranscript runs one translation pass per video and language",
 			expect(mocks.generateText).not.toHaveBeenCalled();
 		},
 	);
+
+	it.each([
+		["default output", undefined, undefined, true],
+		["published output", publishedKey, publishedKey, true],
+		["replaced output", reuploadSource.outputKey, publishedKey, false],
+	] as const)(
+		"only keeps early captions for the MP4 published from those segments (%s)",
+		async (_, outputKey, receiptKey, available) => {
+			const spanish = makeSource("Hola");
+			const saved = withSourceFingerprint(source, spanish);
+			if (!saved) throw new Error("Missing saved translation");
+			store(`${ownerId}/${videoId}/transcription.es.vtt`, saved);
+			mocks.source = { type: "desktopSegments" };
+			mocks.beforeSourceRead.mockImplementationOnce(() => {
+				mocks.source = { type: "desktopMP4", outputKey };
+				mocks.receipt = {
+					artifact: { kind: "segments" },
+					outputKey: receiptKey,
+				};
+			});
+			const translateTranscript = await loadAction();
+
+			const result = await translateTranscript(videoId, "es");
+			expect(result.success).toBe(available);
+			expect(result.translatedVtt).toBe(available ? spanish : undefined);
+			expect(mocks.generateText).not.toHaveBeenCalled();
+		},
+	);
+
+	it("opens the recipient's saved captions while the previous owner's translation is pending", async () => {
+		vi.useFakeTimers({ toFake: ["setTimeout", "Date"] });
+		succeed();
+		const finish = Promise.withResolvers<void>();
+		mocks.generateText.mockImplementationOnce(
+			async ({ prompt }: { prompt: string }) => {
+				await finish.promise;
+				return { text: translatedChunk(prompt), finishReason: "stop" };
+			},
+		);
+		const translateTranscript = await loadAction();
+		const previous = translateTranscript(videoId, "ja");
+		await vi.runAllTimersAsync();
+		expect(mocks.generateText).toHaveBeenCalledTimes(1);
+
+		mocks.ownerId = "recipient";
+		const japanese = makeSource("こんにちは");
+		const saved = withSourceFingerprint(source, japanese);
+		if (!saved) throw new Error("Missing saved translation");
+		store(`recipient/${videoId}/transcription.vtt`, source);
+		store(`recipient/${videoId}/transcription.ja.vtt`, saved);
+		const recipient = translateTranscript(videoId, "ja");
+		await vi.runAllTimersAsync();
+		finish.resolve();
+		await vi.runAllTimersAsync();
+
+		await expect(previous).resolves.toMatchObject({ success: false });
+		await expect(recipient).resolves.toMatchObject({
+			success: true,
+			translatedVtt: japanese,
+		});
+	});
 
 	it.each(["with", "without"])(
 		"rejects saved captions after a replacement during a read %s Original",
