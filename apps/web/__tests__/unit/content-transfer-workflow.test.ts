@@ -521,6 +521,23 @@ describe("content transfer workflow", () => {
 			expect(release.sql).toContain("JSON_REMOVE");
 		});
 
+		it("gives up on a Drive upload that stalls before sending the transcript", async () => {
+			bucket.provider = "googleDrive";
+			const source = getEditTranscriptObjectKey(sourceOwnerId, videoId);
+			const stored = encryptEditTranscriptObject("Hi", sourceOwnerId, videoId);
+			objects.set(source, stored.length);
+			contents.set(source, stored);
+			vi.spyOn(bucket, "putObject").mockImplementation(() => {
+				setTimeout(() => deadline.abort());
+				return Effect.promise(() => new Promise<never>(() => {}));
+			});
+			await expect(
+				transferOneVideo("operation", payload, item, progress),
+			).rejects.toBeDefined();
+			expect(ownershipUpdate()).toBeUndefined();
+			expect(objects.has(source)).toBe(true);
+		});
+
 		it("still finishes a move that commits after the deadline", async () => {
 			const commit = fakeDb.transaction;
 			vi.spyOn(fakeDb, "transaction").mockImplementation(async (run) => {

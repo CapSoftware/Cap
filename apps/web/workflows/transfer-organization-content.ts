@@ -682,7 +682,7 @@ async function copyAndVerifyObjects({
 						),
 					() => Effect.succeed(false),
 				),
-				runWorkflowPromise,
+				(upload) => runWorkflowPromise(upload, { signal }),
 			);
 		if (!uploaded) return copyClaimedTranscript(destinationKey);
 		const copied = await runWorkflowPromise(bucket.getObject(destinationKey), {
