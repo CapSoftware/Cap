@@ -133,7 +133,7 @@ export async function translateTranscript(
 	}
 	const manifestSha256 = initialManifest.value;
 
-	const readRecording = Effect.promise(async () => {
+	const readRecording = Effect.tryPromise(async () => {
 		const [row] = await db()
 			.select({
 				video: {
@@ -166,33 +166,52 @@ export async function translateTranscript(
 		return row;
 	});
 
+	const waitForManifest =
+		readLiveManifest &&
+		Effect.gen(function* () {
+			const pending = yield* Effect.fork(readLiveManifest);
+			// A failed poll tells us nothing about publication. The final lookup
+			// still has to succeed before we can return captions.
+			const wait = Fiber.await(pending).pipe(Effect.timeoutOption("2 seconds"));
+			for (;;) {
+				const result = yield* wait;
+				if (Option.isSome(result)) return result.value;
+				const poll = yield* readRecording.pipe(
+					Effect.tapError((error) =>
+						Effect.logWarning("Failed to check recording publication", error),
+					),
+					Effect.option,
+				);
+				if (Option.isNone(poll)) continue;
+				if (!poll.value) return "changed" as const;
+				if (poll.value.video.source.type !== "desktopSegments") {
+					yield* Fiber.interrupt(pending);
+					return null;
+				}
+			}
+		});
+
 	const prefix = `${video.ownerId}/${videoId}/transcription`;
 	const isCurrentRecording = () =>
 		Effect.gen(function* () {
 			let liveManifest = null;
-			if (readLiveManifest) {
-				const pending = yield* Effect.fork(readLiveManifest);
-				// Only time out the wait. A live recording still needs the original GET,
-				// but a published MP4 can be verified from its receipt.
-				const wait = Fiber.await(pending).pipe(
-					Effect.timeoutOption("2 seconds"),
-				);
-				let result = yield* wait;
-				while (Option.isNone(result)) {
-					const snapshot = yield* readRecording;
-					if (!snapshot) return false;
-					if (snapshot.video.source.type !== "desktopSegments") {
-						yield* Fiber.interrupt(pending);
-						break;
-					}
-					result = yield* wait;
-				}
-				liveManifest = Option.getOrNull(result);
+			if (waitForManifest) {
+				// Both objects can change independently. Check the manifest on either
+				// side of an uncached read of Original, including direct edits in Drive.
+				const before = yield* waitForManifest;
+				if (before === "changed") return false;
 				const latest = yield* bucket
-					.getObject(`${prefix}.vtt`, { allowCachedText: true })
+					.getObject(`${prefix}.vtt`)
 					.pipe(Effect.disconnect);
 				if (Option.getOrNull(latest) !== Option.getOrNull(originalVtt))
 					return false;
+				liveManifest = before;
+				if (before && Exit.isSuccess(before)) {
+					if (before.value !== null && before.value !== manifestSha256)
+						return false;
+					liveManifest = yield* waitForManifest;
+					if (liveManifest === "changed") return false;
+				}
 			}
 			const row = yield* readRecording;
 			if (!row) return false;
@@ -278,6 +297,7 @@ export async function translateTranscript(
 		source,
 		reuploadKey,
 		canWrite: async () => {
+			if (waitForManifest) return isCurrentRecording();
 			const current = await bucket.getObject(`${prefix}.vtt`).pipe(runPromise);
 			return Option.contains(current, source) && isCurrentRecording();
 		},
