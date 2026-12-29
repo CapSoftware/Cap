@@ -35,7 +35,7 @@ function Consumer() {
 	captions = useCaptionContext();
 	return null;
 }
-function tree(id: string) {
+function tree(id: string, transcriptionStatus = "COMPLETE") {
 	return createElement(
 		StrictMode,
 		null,
@@ -46,7 +46,7 @@ function tree(id: string) {
 				CaptionProvider,
 				{
 					videoId: id as Video.VideoId,
-					transcriptionStatus: "COMPLETE",
+					transcriptionStatus,
 				} as Parameters<typeof CaptionProvider>[0],
 				createElement(Consumer),
 			),
@@ -136,6 +136,53 @@ it("does not reuse or apply a previous video's translation after a video switch"
 		expect(await captions.requestTranslation("es")).toBe("New video");
 	});
 	expect(translate).toHaveBeenCalledWith("video-b", "es");
+});
+it("hides saved languages on failure and reloads translated captions after recovery", async () => {
+	client.setQueryData(["availableTranslations", "video-a"], {
+		hasOriginal: true,
+		translations: [{ code: "es", name: "Spanish" }],
+	});
+	translate
+		.mockResolvedValueOnce({ success: true, translatedVtt: "Bonjour" })
+		.mockResolvedValueOnce({ success: true, translatedVtt: "Bonsoir" });
+	await act(async () => {
+		captions.setOriginalVttContent("Good morning");
+		captions.setSelectedLanguage("fr");
+	});
+	expect(captions.availableTranslations.map(({ code }) => code)).toEqual([
+		"es",
+		"fr",
+	]);
+
+	await act(async () => root.render(tree("video-a", "ERROR")));
+	expect(captions.availableTranslations).toEqual([]);
+	expect(captions.selectedLanguage).toBe("original");
+	expect(captions.currentVttContent).toBeNull();
+
+	await act(async () => root.render(tree("video-a")));
+	await act(async () => captions.setSelectedLanguage("fr"));
+	expect(captions.currentVttContent).toBe("Bonsoir");
+	expect(captions.availableTranslations.map(({ code }) => code)).toEqual([
+		"fr",
+	]);
+});
+it("ignores a late translation when the same language is selected after reprocessing", async () => {
+	const old = deferred<{ success: boolean; translatedVtt: string }>();
+	translate
+		.mockReturnValueOnce(old.promise)
+		.mockResolvedValueOnce({ success: true, translatedVtt: "Buenas noches" });
+	await act(async () => {
+		captions.setSelectedLanguage("es");
+	});
+	await act(async () => root.render(tree("video-a", "PROCESSING")));
+	await act(async () => root.render(tree("video-a")));
+	await act(async () => {
+		captions.setSelectedLanguage("es");
+	});
+	await act(async () => {
+		old.resolve({ success: true, translatedVtt: "Buenos días" });
+	});
+	expect(captions.currentVttContent).toBe("Buenas noches");
 });
 it("settles a rejected request and allows a retry", async () => {
 	translate

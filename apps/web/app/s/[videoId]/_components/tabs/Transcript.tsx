@@ -85,9 +85,15 @@ export const Transcript: React.FC<TranscriptProps> = ({ data, onSeek }) => {
 	);
 	const transcriptData =
 		selectedLanguage === "original" ? originalEntries : translatedEntries;
-	const canExport = transcriptData.length > 0;
+	const isComplete = data.transcriptionStatus === "COMPLETE";
+	const transcriptReady = isComplete && transcriptData.length > 0;
 
 	useEffect(() => {
+		if (!isComplete) {
+			setShowLanguageMenu(false);
+			return;
+		}
+
 		const handleClickOutside = (event: MouseEvent) => {
 			if (
 				languageMenuRef.current &&
@@ -104,7 +110,7 @@ export const Transcript: React.FC<TranscriptProps> = ({ data, onSeek }) => {
 		return () => {
 			document.removeEventListener("mousedown", handleClickOutside);
 		};
-	}, [showLanguageMenu]);
+	}, [showLanguageMenu, isComplete]);
 
 	useEffect(() => {
 		const handleClickOutside = (event: MouseEvent) => {
@@ -186,13 +192,11 @@ export const Transcript: React.FC<TranscriptProps> = ({ data, onSeek }) => {
 
 	const showLiveTranscript = liveTranscriptData.length > 0;
 
-	const canonicalTranscriptReady =
-		data.transcriptionStatus === "COMPLETE" && transcriptData.length > 0;
 	useEffect(() => {
-		if (canonicalTranscriptReady) {
+		if (transcriptReady) {
 			lastLiveTranscript.delete(data.id);
 		}
-	}, [canonicalTranscriptReady, data.id]);
+	}, [transcriptReady, data.id]);
 
 	const invalidateTranscript = useInvalidateTranscript();
 
@@ -205,12 +209,12 @@ export const Transcript: React.FC<TranscriptProps> = ({ data, onSeek }) => {
 	const menuScope = `${data.id}:${selectedLanguage}`;
 	const lastMenuScope = useRef(menuScope);
 	useEffect(() => {
-		if (lastMenuScope.current !== menuScope || !canExport) {
+		if (lastMenuScope.current !== menuScope || !transcriptReady) {
 			setShowCopyMenu(false);
 			setShowDownloadMenu(false);
 		}
 		lastMenuScope.current = menuScope;
-	}, [menuScope, canExport]);
+	}, [menuScope, transcriptReady]);
 
 	useEffect(() => {
 		setOriginalEntries(
@@ -230,16 +234,15 @@ export const Transcript: React.FC<TranscriptProps> = ({ data, onSeek }) => {
 		) {
 			return false;
 		}
-		if (retryTriggered && data.transcriptionStatus !== "COMPLETE") {
+		if (retryTriggered && !isComplete) {
 			return true;
 		}
 		return (
 			data.transcriptionStatus === "PROCESSING" || !data.transcriptionStatus
 		);
-	}, [data.transcriptionStatus, retryTriggered]);
+	}, [data.transcriptionStatus, isComplete, retryTriggered]);
 
-	const isQueryLoading =
-		isTranscriptLoading && data.transcriptionStatus === "COMPLETE";
+	const isQueryLoading = isTranscriptLoading && isComplete;
 
 	const hasTimedOut = useMemo(() => {
 		const videoCreationTime = new Date(data.createdAt).getTime();
@@ -557,7 +560,7 @@ export const Transcript: React.FC<TranscriptProps> = ({ data, onSeek }) => {
 	const showRetryButton =
 		data.transcriptionStatus === "ERROR" ||
 		hasTimedOut ||
-		(data.transcriptionStatus === "COMPLETE" &&
+		(isComplete &&
 			!transcriptData.length &&
 			!isQueryLoading &&
 			transcriptError);
@@ -689,7 +692,7 @@ export const Transcript: React.FC<TranscriptProps> = ({ data, onSeek }) => {
 							aria-label="Copy transcript"
 							title="Copy transcript"
 							onClick={() => setShowCopyMenu((value) => !value)}
-							disabled={isCopying || !canExport}
+							disabled={isCopying || !transcriptReady}
 							className="inline-flex size-7 items-center justify-center rounded-full text-gray-9 transition hover:bg-gray-3 hover:text-gray-12 disabled:pointer-events-none disabled:opacity-40"
 						>
 							{isCopying ? (
@@ -700,7 +703,7 @@ export const Transcript: React.FC<TranscriptProps> = ({ data, onSeek }) => {
 								<Copy className="size-3.5" />
 							)}
 						</button>
-						{showCopyMenu && canExport && (
+						{showCopyMenu && transcriptReady && (
 							<div className="absolute right-0 top-full z-50 mt-1 w-52 rounded-xl border border-gray-4 bg-gray-1 py-1 shadow-[0_12px_32px_-12px_rgba(15,23,42,0.25)]">
 								<button
 									type="button"
@@ -741,7 +744,7 @@ export const Transcript: React.FC<TranscriptProps> = ({ data, onSeek }) => {
 							aria-label="Download transcript"
 							title="Download transcript"
 							onClick={() => setShowDownloadMenu((value) => !value)}
-							disabled={!canExport}
+							disabled={!transcriptReady}
 							className="inline-flex size-7 items-center justify-center rounded-full text-gray-9 transition hover:bg-gray-3 hover:text-gray-12 disabled:pointer-events-none disabled:opacity-40"
 						>
 							{downloadPressed ? (
@@ -750,7 +753,7 @@ export const Transcript: React.FC<TranscriptProps> = ({ data, onSeek }) => {
 								<Download className="size-3.5" />
 							)}
 						</button>
-						{showDownloadMenu && canExport && (
+						{showDownloadMenu && transcriptReady && (
 							<div className="absolute right-0 top-full z-50 mt-1 w-52 rounded-xl border border-gray-4 bg-gray-1 py-1 shadow-[0_12px_32px_-12px_rgba(15,23,42,0.25)]">
 								<button
 									type="button"

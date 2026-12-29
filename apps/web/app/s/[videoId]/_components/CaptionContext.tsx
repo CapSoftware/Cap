@@ -1,7 +1,7 @@
 "use client";
 
 import type { Video } from "@cap/web-domain";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
 	createContext,
 	type ReactNode,
@@ -93,14 +93,36 @@ function CaptionProviderForVideo({
 		};
 	}, []);
 
+	const isComplete = transcriptionStatus === "COMPLETE";
+	const queryClient = useQueryClient();
 	const { data: availableData, isLoading: isLoadingAvailable } = useQuery({
 		queryKey: ["availableTranslations", videoId],
 		queryFn: () => getAvailableTranslations(videoId),
-		enabled: transcriptionStatus === "COMPLETE",
+		enabled: isComplete,
 		staleTime: 5 * 60 * 1000,
 	});
 
+	useEffect(() => {
+		if (isComplete) return;
+		void queryClient.resetQueries({ queryKey: ["transcript", videoId] });
+		void queryClient.resetQueries({
+			queryKey: ["availableTranslations", videoId],
+		});
+		setOriginalVttContent(null);
+		pending.current.clear();
+		setIsTranslating(false);
+		if (translations.current.size) {
+			translations.current.clear();
+			setTranslatedVttContent(new Map());
+		}
+		if (selectedLanguageRef.current !== "off") {
+			selectedLanguageRef.current = "original";
+			setSelectedLanguage("original");
+		}
+	}, [isComplete, queryClient, videoId]);
+
 	const availableTranslations = useMemo(() => {
+		if (!isComplete) return [];
 		const savedTranslations = availableData?.translations ?? [];
 		const savedCodes = new Set(savedTranslations.map(({ code }) => code));
 		return [
@@ -109,14 +131,14 @@ function CaptionProviderForVideo({
 				.filter((code) => !savedCodes.has(code))
 				.map((code) => ({ code, name: SUPPORTED_LANGUAGES[code] })),
 		];
-	}, [availableData, translatedVttContent]);
+	}, [isComplete, availableData, translatedVttContent]);
 
-	const hasOriginal = availableData?.hasOriginal ?? false;
+	const hasOriginal = isComplete && (availableData?.hasOriginal ?? false);
 
 	const translateWhileInProgress = useCallback(
-		async (language: LanguageCode) => {
+		async (language: LanguageCode, isCurrent: () => boolean) => {
 			const isStillWanted = () =>
-				mounted.current && selectedLanguageRef.current === language;
+				isCurrent() && selectedLanguageRef.current === language;
 			const startedAt = Date.now();
 			for (;;) {
 				const result = await translateTranscript(videoId, language);
@@ -143,32 +165,37 @@ function CaptionProviderForVideo({
 
 	const requestTranslation = useCallback(
 		(language: LanguageCode): Promise<string | null> => {
+			if (!isComplete) return Promise.resolve(null);
 			const cached = translations.current.get(language);
 			if (cached) return Promise.resolve(cached);
 			const existing = pending.current.get(language);
 			if (existing) return existing;
 
+			const isCurrent = (): boolean =>
+				mounted.current && pending.current.get(language) === request;
 			const request = Promise.resolve()
-				.then(() => translateWhileInProgress(language))
+				.then(() => translateWhileInProgress(language, isCurrent))
+				.catch(() => null)
 				.then((result) => {
-					if (!result.success || !result.translatedVtt) return null;
-					if (mounted.current) {
+					if (!isCurrent()) return null;
+					pending.current.delete(language);
+					setIsTranslating(pending.current.size > 0);
+					if (result?.success && result.translatedVtt) {
 						translations.current.set(language, result.translatedVtt);
 						setTranslatedVttContent(new Map(translations.current));
+						return result.translatedVtt;
 					}
-					return result.translatedVtt;
-				})
-				.catch(() => null)
-				.finally(() => {
-					if (pending.current.get(language) === request)
-						pending.current.delete(language);
-					if (mounted.current) setIsTranslating(pending.current.size > 0);
+					if (selectedLanguageRef.current === language) {
+						selectedLanguageRef.current = "original";
+						setSelectedLanguage("original");
+					}
+					return null;
 				});
 			pending.current.set(language, request);
 			if (mounted.current) setIsTranslating(true);
 			return request;
 		},
-		[translateWhileInProgress],
+		[isComplete, translateWhileInProgress],
 	);
 
 	const currentVttContent = useMemo(() => {
@@ -182,27 +209,15 @@ function CaptionProviderForVideo({
 	}, [selectedLanguage, originalVttContent, translatedVttContent]);
 
 	const handleSetSelectedLanguage = useCallback(
-		async (language: CaptionLanguage) => {
+		(language: CaptionLanguage) => {
+			const needsTranslation = language !== "off" && language !== "original";
+			if (needsTranslation && !isComplete) return;
 			selectedLanguageRef.current = language;
 			setSelectedLanguage(language);
 
-			if (
-				language !== "off" &&
-				language !== "original" &&
-				!translatedVttContent.has(language)
-			) {
-				const translated = await requestTranslation(language);
-				if (
-					!translated &&
-					mounted.current &&
-					selectedLanguageRef.current === language
-				) {
-					selectedLanguageRef.current = "original";
-					setSelectedLanguage("original");
-				}
-			}
+			if (needsTranslation) void requestTranslation(language);
 		},
-		[translatedVttContent, requestTranslation],
+		[isComplete, requestTranslation],
 	);
 
 	const value: CaptionContextValue = useMemo(
