@@ -1586,9 +1586,7 @@ impl output_pipeline::VideoSource for VideoSource {
                                 output_pipeline::PipelineHealthEvent::SourceRestarting,
                             );
 
-                            tokio::time::sleep(RESTART_DELAY).await;
-
-                            if monitor_cancel.is_cancelled() {
+                            if cancelled_during_restart(&monitor_cancel, RESTART_DELAY).await {
                                 break Ok(());
                             }
 
@@ -1773,6 +1771,12 @@ impl output_pipeline::VideoSource for VideoSource {
     fn video_info(&self) -> VideoInfo {
         self.inner.video_info()
     }
+}
+
+async fn cancelled_during_restart(cancel: &CancellationToken, delay: Duration) -> bool {
+    tokio::time::timeout(delay, cancel.cancelled())
+        .await
+        .is_ok()
 }
 
 fn is_system_stop_error(err: &ns::Error) -> bool {
@@ -2335,7 +2339,9 @@ impl output_pipeline::AudioSource for SystemAudioSource {
                                             system_stop_count,
                                             "Screen capture audio stream stopped by system, waiting for restart"
                                         );
-                                        tokio::time::sleep(RESTART_DELAY + Duration::from_secs(1)).await;
+                                        if cancelled_during_restart(&cancel, RESTART_DELAY + Duration::from_secs(1)).await {
+                                            break;
+                                        }
                                         continue;
                                     }
                                     capturer_for_monitor.mark_stopped();
@@ -2420,6 +2426,26 @@ impl output_pipeline::AudioSource for SystemAudioSource {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn stop_interrupts_the_restart_delay() {
+        let cancel = CancellationToken::new();
+        let wait = cancelled_during_restart(&cancel, RESTART_DELAY);
+        tokio::pin!(wait);
+        assert!(futures::poll!(wait.as_mut()).is_pending());
+        let stop = tokio::time::Instant::now();
+        cancel.cancel();
+        assert!(wait.await);
+        assert_eq!(stop.elapsed(), Duration::ZERO);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn restart_keeps_its_delay_while_recording() {
+        let cancel = CancellationToken::new();
+        let start = tokio::time::Instant::now();
+        assert!(!cancelled_during_restart(&cancel, RESTART_DELAY).await);
+        assert!(start.elapsed() >= RESTART_DELAY);
+    }
 
     #[test]
     fn display_mode_queries_require_a_gap_consumer() {
