@@ -34,6 +34,32 @@ import {
 } from "@/lib/video-edits";
 
 describe("video edit specs", () => {
+	it("composes multiple cuts in one clip and carries edits across joins", () => {
+		const source = normalizeKeepRanges(
+			[
+				{ start: 1, end: 2 },
+				{ start: 5, end: 6 },
+				{ start: 7, end: 9 },
+			],
+			10,
+		);
+		const output = normalizeKeepRanges(
+			[
+				{ start: 0.1, end: 0.2 },
+				{ start: 0.4, end: 2.05 },
+				{ start: 2.5, end: 3 },
+			],
+			4,
+		);
+		expect(composeEditSpecs(source, output).keepRanges).toEqual([
+			{ start: 1.1, end: 1.2 },
+			{ start: 1.4, end: 2 },
+			{ start: 5, end: 6 },
+			{ start: 7, end: 7.05 },
+			{ start: 7.5, end: 8 },
+		]);
+	});
+
 	it("normalizes keep ranges", () => {
 		const spec = normalizeKeepRanges(
 			[
