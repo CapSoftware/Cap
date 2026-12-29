@@ -311,35 +311,34 @@ await page
 		{ title: originalTitle, tag: runTag },
 	)
 	.catch(() => {});
-await sleep(150);
 
 let win;
 try {
-	const windows = JSON.parse(
-		execFileSync(CAP, ["record", "windows", "--json"], { encoding: "utf8" }),
-	);
-	const chromeWins = windows.filter(
-		(w) =>
-			/Chrome for Testing/i.test(w.ownerName ?? "") ||
-			/Chrome for Testing/i.test(w.name ?? ""),
-	);
-	const taggedMatches = chromeWins.filter((w) =>
-		(w.name ?? "").includes(runTag),
-	);
-	if (taggedMatches.length === 1) {
-		win = taggedMatches[0];
-	} else if (taggedMatches.length > 1) {
-		throw new Error(
-			`ambiguous cap-demo window match (${taggedMatches.length} windows contain "${runTag}")`,
+	let chromeWins = [];
+	for (let attempt = 0; attempt < 4; attempt++) {
+		await sleep(150);
+		const windows = JSON.parse(
+			execFileSync(CAP, ["record", "windows", "--json"], { encoding: "utf8" }),
 		);
-	} else {
-		const titleMatches = chromeWins.filter(
-			(w) => (w.name ?? "").trim() === originalTitle.trim(),
+		chromeWins = windows.filter(
+			(w) =>
+				/Chrome for Testing/i.test(w.ownerName ?? "") ||
+				/Chrome for Testing/i.test(w.name ?? ""),
 		);
-		if (titleMatches.length === 1) win = titleMatches[0];
-		else if (titleMatches.length === 0 && chromeWins.length === 1)
-			win = chromeWins[0];
+		const taggedMatches = chromeWins.filter((w) =>
+			(w.name ?? "").includes(runTag),
+		);
+		if (taggedMatches.length === 1) {
+			win = taggedMatches[0];
+			break;
+		}
+		if (taggedMatches.length > 1) {
+			throw new Error(
+				`ambiguous cap-demo window match (${taggedMatches.length} windows contain "${runTag}")`,
+			);
+		}
 	}
+	if (!win && chromeWins.length === 1) win = chromeWins[0];
 	if (!win) {
 		throw new Error(
 			`window not found (title="${originalTitle}", tag="${runTag}", ${chromeWins.length} chrome windows: ${chromeWins.map((w) => w.name).join(" | ")})`,
@@ -347,9 +346,14 @@ try {
 	}
 } finally {
 	await page
-		.evaluate((title) => {
-			document.title = title;
-		}, originalTitle)
+		.evaluate(
+			({ title, tag }) => {
+				if (document.title.includes(tag)) {
+					document.title = document.title.replace(` ${tag}`, "").replace(tag, "") || title;
+				}
+			},
+			{ title: originalTitle, tag: runTag },
+		)
 		.catch(() => {});
 }
 
