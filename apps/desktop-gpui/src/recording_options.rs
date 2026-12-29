@@ -27,12 +27,32 @@ const MORE_HEIGHT: f32 = 32.;
 const COG_GAP: f32 = 6.;
 const WINDOW_MARGIN: f32 = 8.;
 
-fn opens_upward(above: f32, below: Option<f32>, show_icons: bool) -> bool {
+fn popover_top(
+    cog_top: f32,
+    cog_bottom: f32,
+    work_area: Option<std::ops::Range<f32>>,
+    show_icons: bool,
+) -> f32 {
     let toggles = if show_icons { 4. } else { 3. };
     let rows = COUNTDOWN_HEIGHT + toggles * ROW_HEIGHT + MORE_HEIGHT;
     let padding_and_divider = 2. * (4. + 1.) + 5.;
-    let room = rows + padding_and_divider + (toggles + 2.) * ROW_GAP + COG_GAP + WINDOW_MARGIN;
-    above >= room && below.is_none_or(|space| space < room)
+    let height = rows + padding_and_divider + (toggles + 2.) * ROW_GAP;
+    let above = cog_top - COG_GAP - height;
+    let below = cog_bottom + COG_GAP;
+    let Some(area) = work_area else {
+        return if above >= WINDOW_MARGIN { above } else { below };
+    };
+    let first = area.start + WINDOW_MARGIN;
+    let last = (area.end - WINDOW_MARGIN - height).max(first);
+    if below <= last {
+        below
+    } else if above >= first {
+        above
+    } else if first - above < below - last {
+        first
+    } else {
+        last
+    }
 }
 
 /// The countdown choices, the same four the Settings select offers.
@@ -201,10 +221,6 @@ pub fn cog_button(
         })
 }
 
-/// The popover, right-aligned to `cog` and `width` wide, so it lines up with
-/// the row and button it belongs to. With `room_below` (the window height) it
-/// opens below the cog when it fits there; otherwise above it when there is
-/// room, else below.
 #[allow(clippy::too_many_arguments)]
 pub fn popover(
     theme: &Theme,
@@ -212,7 +228,7 @@ pub fn popover(
     options: Options,
     cog: &CogBounds,
     width: f32,
-    room_below: Option<f32>,
+    work_area: Option<std::ops::Range<f32>>,
     on_change: impl Fn(&Change, &mut Window, &mut App) + 'static,
     on_more: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     on_dismiss: impl Fn(&(), &mut Window, &mut App) + 'static,
@@ -220,22 +236,12 @@ pub fn popover(
     let anchor = cog.get()?;
     let theme = *theme;
     let on_change = Rc::new(on_change);
-    let upward = opens_upward(
+    let top = popover_top(
         f32::from(anchor.top()),
-        room_below.map(|height| height - f32::from(anchor.bottom())),
+        f32::from(anchor.bottom()),
+        work_area,
         crate::desktop_icons::SUPPORTED,
     );
-    let (corner, at) = if upward {
-        (
-            Anchor::BottomRight,
-            anchor.top_right() - gpui::point(px(0.), px(COG_GAP)),
-        )
-    } else {
-        (
-            Anchor::TopRight,
-            anchor.bottom_right() + gpui::point(px(0.), px(COG_GAP)),
-        )
-    };
 
     let toggle_row =
         |key: &'static str, label: &'static str, checked: bool, change: fn(bool) -> Change| {
@@ -352,8 +358,8 @@ pub fn popover(
     Some(
         gpui::deferred(
             gpui::anchored()
-                .anchor(corner)
-                .position(at)
+                .anchor(Anchor::TopRight)
+                .position(gpui::point(anchor.right(), px(top)))
                 .snap_to_window_with_margin(px(WINDOW_MARGIN))
                 .child(
                     ui::Popover::plain(&theme)
@@ -458,12 +464,13 @@ mod tests {
     }
 
     #[test]
-    fn the_picker_prefers_below_unless_only_the_top_fits() {
-        assert!(!opens_upward(320., Some(290.), true));
-        assert!(opens_upward(290., Some(260.), true));
-        assert!(!opens_upward(290., Some(260.), false));
-        assert!(!opens_upward(260., Some(260.), true));
-        assert!(opens_upward(290., None, true));
+    fn the_picker_respects_both_edges_of_the_work_area() {
+        assert_eq!(popover_top(320., 360., Some(0.0..650.), true), 366.);
+        assert_eq!(popover_top(290., 330., Some(0.0..590.), true), 15.);
+        assert_eq!(popover_top(290., 330., Some(0.0..590.), false), 336.);
+        assert_eq!(popover_top(283., 323., Some(38.0..540.), true), 46.);
+        assert_eq!(popover_top(240., 280., Some(38.0..540.), true), 263.);
+        assert_eq!(popover_top(290., 330., None, true), 15.);
     }
 
     #[test]

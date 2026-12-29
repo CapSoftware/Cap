@@ -4606,6 +4606,7 @@ impl OverlayWindow {
         if self.recording_mode(cx) == Mode::Screenshot {
             return None;
         }
+        let area = self.controls_work_area.clamped(self.display_size);
         crate::recording_options::popover(
             &self.theme,
             "overlay-recording-options",
@@ -4614,7 +4615,7 @@ impl OverlayWindow {
             // As wide as the panel's rows, and over the desktop below the
             // cluster when it fits there.
             CLUSTER_WIDTH - 24.,
-            Some(self.controls_work_area.clamped(self.display_size).bottom()),
+            Some(area.y..area.bottom()),
             cx.listener(|this, change: &crate::recording_options::Change, _, cx| {
                 if let Some(options) = this.recording_options.as_mut() {
                     options.apply(*change, cx);
