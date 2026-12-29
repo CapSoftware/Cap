@@ -724,6 +724,70 @@ mod tests {
             assert_eq!(unsafe { ffmpeg::ffi::av_buffer_get_ref_count(buffer) }, 2);
         }
     }
+
+    #[test]
+    fn nv12_zero_copy_respects_alignment_padding_orientation_and_ref_lifetime() {
+        use cap_mediafoundation_utils::IMFMediaBufferExt;
+        use windows::Win32::Media::MediaFoundation::MFCreateMemoryBuffer;
+
+        let make_frame = |width: u32, height: u32, extra_max: usize, is_bottom_up: bool| {
+            let len = (width * height * 3 / 2) as usize;
+            let bytes: Vec<u8> = (0..len).map(|i| (i % 251) as u8).collect();
+            let buf = unsafe { MFCreateMemoryBuffer((len + extra_max) as u32) }.unwrap();
+            {
+                let mut lock = buf.lock_for_write().unwrap();
+                lock[..len].copy_from_slice(&bytes);
+            }
+            unsafe { buf.SetCurrentLength(len as u32) }.unwrap();
+            let frame = super::NativeCameraFrame::from_mf_buffer(
+                buf,
+                cap_camera_windows::PixelFormat::NV12,
+                width,
+                height,
+                is_bottom_up,
+                cap_timestamp::Timestamp::Instant(std::time::Instant::now()),
+            );
+            (frame, bytes)
+        };
+
+        let (aligned, expected) = make_frame(64, 64, 0, false);
+        let wrapped = super::try_wrap_nv12_zero_copy(&aligned).expect("aligned NV12 wraps");
+        assert_eq!(wrapped.format(), ffmpeg::format::Pixel::NV12);
+        assert_eq!(wrapped.stride(0), 64);
+        assert_eq!(wrapped.stride(1), 64);
+        assert!(super::try_wrap_nv12_zero_copy(&aligned).is_none());
+        let replay = reference_video_frame(&wrapped).expect("av_frame_ref succeeds");
+        drop(wrapped);
+        assert!(super::try_wrap_nv12_zero_copy(&aligned).is_none());
+        assert_eq!(&replay.data(0)[..64 * 64], &expected[..64 * 64]);
+        assert_eq!(
+            &replay.data(1)[..64 * 32],
+            &expected[64 * 64..64 * 64 + 64 * 32]
+        );
+        drop(replay);
+        assert!(super::try_wrap_nv12_zero_copy(&aligned).is_some());
+
+        let (unaligned_no_pad, _) = make_frame(34, 32, 0, false);
+        assert!(super::try_wrap_nv12_zero_copy(&unaligned_no_pad).is_none());
+
+        let (unaligned_padded, _) = make_frame(
+            34,
+            32,
+            ffmpeg::ffi::AV_INPUT_BUFFER_PADDING_SIZE as usize,
+            false,
+        );
+        assert!(super::try_wrap_nv12_zero_copy(&unaligned_padded).is_some());
+
+        let (bottom_up, _) = make_frame(64, 64, 0, true);
+        assert!(super::try_wrap_nv12_zero_copy(&bottom_up).is_none());
+
+        let (odd_width, _) = make_frame(63, 64, 0, false);
+        assert!(super::try_wrap_nv12_zero_copy(&odd_width).is_none());
+
+        let (shared, _) = make_frame(64, 64, 0, false);
+        let _shared_clone = shared.clone();
+        assert!(super::try_wrap_nv12_zero_copy(&shared).is_none());
+    }
 }
 
 impl VideoMuxer for WindowsMuxer {
@@ -798,6 +862,26 @@ impl VideoFrame for NativeCameraFrame {
 }
 
 impl NativeCameraFrame {
+    pub(crate) fn from_mf_buffer(
+        buffer: windows::Win32::Media::MediaFoundation::IMFMediaBuffer,
+        pixel_format: cap_camera_windows::PixelFormat,
+        width: u32,
+        height: u32,
+        is_bottom_up: bool,
+        timestamp: Timestamp,
+    ) -> Self {
+        #[allow(clippy::arc_with_non_send_sync)]
+        let buffer = Arc::new(Mutex::new(buffer));
+        Self {
+            buffer,
+            pixel_format,
+            width,
+            height,
+            is_bottom_up,
+            timestamp,
+        }
+    }
+
     pub fn dxgi_format(&self) -> DXGI_FORMAT {
         match self.pixel_format {
             cap_camera_windows::PixelFormat::NV12 => DXGI_FORMAT_NV12,
@@ -1551,6 +1635,142 @@ fn convert_uyvy_to_yuyv(
     dst
 }
 
+struct Nv12ZeroCopyBacking {
+    buffer: windows::Win32::Media::MediaFoundation::IMFMediaBuffer,
+    _frame_buffer: Arc<Mutex<windows::Win32::Media::MediaFoundation::IMFMediaBuffer>>,
+}
+
+impl Drop for Nv12ZeroCopyBacking {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = self.buffer.Unlock();
+        }
+    }
+}
+
+unsafe extern "C" fn free_nv12_backing(opaque: *mut std::ffi::c_void, _data: *mut u8) {
+    if !opaque.is_null() {
+        // SAFETY: `opaque` came from `Box::into_raw` for `Nv12ZeroCopyBacking`
+        // and FFmpeg invokes the free callback once when the last AVBufferRef drops.
+        drop(unsafe { Box::from_raw(opaque.cast::<Nv12ZeroCopyBacking>()) });
+    }
+}
+
+/// `feeds/camera.rs` runs preview `as_ffmpeg()` before handing the frame off,
+/// and `Arc::strong_count == 1` plus retaining `_frame_buffer` prevents
+/// concurrent `Lock()`s. DXGI buffers are rejected; `CAP_CAMERA_ZERO_COPY=0` opts out.
+fn try_wrap_nv12_zero_copy(frame: &NativeCameraFrame) -> Option<ffmpeg::frame::Video> {
+    use std::ffi::c_void;
+    use windows::Win32::Media::MediaFoundation::{IMFDXGIBuffer, IMFMediaBuffer};
+    use windows::core::Interface;
+
+    if frame.pixel_format != cap_camera_windows::PixelFormat::NV12 || frame.is_bottom_up {
+        return None;
+    }
+
+    if Arc::strong_count(&frame.buffer) != 1 {
+        return None;
+    }
+
+    let width = frame.width as usize;
+    let height = frame.height as usize;
+    if width == 0 || height == 0 || !width.is_multiple_of(2) || !height.is_multiple_of(2) {
+        return None;
+    }
+
+    let frame_buffer = Arc::clone(&frame.buffer);
+    let buffer: IMFMediaBuffer = frame.buffer.lock().ok()?.clone();
+    if buffer.cast::<IMFDXGIBuffer>().is_ok() {
+        return None;
+    }
+
+    // Lock once; the pointer is valid until the matching Unlock performed by the
+    // backing's Drop. From this point `backing` owns the unlock obligation, so
+    // every early return below drops it and balances the lock.
+    let mut base_ptr: *mut u8 = std::ptr::null_mut();
+    let mut max_len: u32 = 0;
+    let mut current_len: u32 = 0;
+    unsafe { buffer.Lock(&mut base_ptr, Some(&mut max_len), Some(&mut current_len)) }.ok()?;
+    let backing = Box::new(Nv12ZeroCopyBacking {
+        buffer,
+        _frame_buffer: frame_buffer,
+    });
+
+    if base_ptr.is_null() || !(base_ptr as usize).is_multiple_of(16) {
+        return None;
+    }
+
+    let data_len = current_len as usize;
+    let max_bytes = max_len as usize;
+    let layout = infer_camera_buffer_layout(
+        cap_camera_windows::PixelFormat::NV12,
+        width,
+        height,
+        data_len,
+    )?;
+    let y_size = layout.primary_stride.checked_mul(height)?;
+    let uv_size = layout.secondary_stride.checked_mul(height / 2)?;
+    let total = y_size.checked_add(uv_size)?;
+    if data_len < total || max_bytes < total {
+        return None;
+    }
+    let stride_aligned =
+        layout.primary_stride.is_multiple_of(32) && layout.secondary_stride.is_multiple_of(32);
+    let has_tail_padding =
+        max_bytes >= total.saturating_add(ffmpeg::ffi::AV_INPUT_BUFFER_PADDING_SIZE as usize);
+    if !stride_aligned && !has_tail_padding {
+        return None;
+    }
+    let primary_linesize = i32::try_from(layout.primary_stride).ok()?;
+    let secondary_linesize = i32::try_from(layout.secondary_stride).ok()?;
+
+    // Allocate the wrapper frame before handing the backing to av_buffer_create,
+    // so the only step after ownership transfer is infallible field assignment —
+    // otherwise a late failure would leak the lock.
+    let mut wrapped = cap_media_info::try_empty_video_frame().ok()?;
+
+    let opaque = Box::into_raw(backing).cast::<c_void>();
+    let buf = unsafe {
+        ffmpeg::ffi::av_buffer_create(
+            base_ptr,
+            max_bytes,
+            Some(free_nv12_backing),
+            opaque,
+            ffmpeg::ffi::AV_BUFFER_FLAG_READONLY,
+        )
+    };
+    if buf.is_null() {
+        // Reclaim the backing (its Drop Unlocks) since ownership did not transfer.
+        drop(unsafe { Box::from_raw(opaque.cast::<Nv12ZeroCopyBacking>()) });
+        return None;
+    }
+
+    unsafe {
+        let f = wrapped.as_mut_ptr();
+        (*f).buf[0] = buf;
+        (*f).data[0] = base_ptr;
+        (*f).data[1] = base_ptr.add(y_size);
+        (*f).linesize[0] = primary_linesize;
+        (*f).linesize[1] = secondary_linesize;
+        (*f).extended_data = (*f).data.as_mut_ptr();
+    }
+    wrapped.set_format(ffmpeg::format::Pixel::NV12);
+    wrapped.set_width(frame.width);
+    wrapped.set_height(frame.height);
+
+    Some(wrapped)
+}
+
+fn camera_zero_copy_enabled() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| {
+        !matches!(
+            std::env::var("CAP_CAMERA_ZERO_COPY").ok().as_deref(),
+            Some("0") | Some("false")
+        )
+    })
+}
+
 pub(crate) fn camera_frame_to_ffmpeg(
     frame: &NativeCameraFrame,
     mjpeg_decoder: &mut MjpegDecoder,
@@ -1559,6 +1779,12 @@ pub(crate) fn camera_frame_to_ffmpeg(
 
     if frame.pixel_format == cap_camera_windows::PixelFormat::MJPEG {
         return decode_mjpeg_frame(frame, mjpeg_decoder);
+    }
+
+    if camera_zero_copy_enabled()
+        && let Some(zero_copy) = try_wrap_nv12_zero_copy(frame)
+    {
+        return Ok(zero_copy);
     }
 
     let ffmpeg_format = match frame.pixel_format {
