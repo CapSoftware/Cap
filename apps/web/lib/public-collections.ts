@@ -554,7 +554,7 @@ async function getPublicSpaceFolderVideos(
 			.leftJoin(videoUploads, eq(videos.id, videoUploads.videoId))
 			.where(where)
 			.groupBy(...videoGroupBy)
-			.orderBy(desc(videos.effectiveCreatedAt))
+			.orderBy(desc(videos.effectiveCreatedAt), desc(videos.id))
 			.limit(PUBLIC_COLLECTION_PAGE_SIZE)
 			.offset(offset),
 		db()
@@ -599,7 +599,7 @@ async function getPublicOrgFolderVideos(
 			.leftJoin(videoUploads, eq(videos.id, videoUploads.videoId))
 			.where(where)
 			.groupBy(...videoGroupBy)
-			.orderBy(desc(videos.effectiveCreatedAt))
+			.orderBy(desc(videos.effectiveCreatedAt), desc(videos.id))
 			.limit(PUBLIC_COLLECTION_PAGE_SIZE)
 			.offset(offset),
 		db()
@@ -643,7 +643,7 @@ async function getPublicUserFolderVideos(
 			.leftJoin(videoUploads, eq(videos.id, videoUploads.videoId))
 			.where(where)
 			.groupBy(...videoGroupBy)
-			.orderBy(desc(videos.effectiveCreatedAt))
+			.orderBy(desc(videos.effectiveCreatedAt), desc(videos.id))
 			.limit(PUBLIC_COLLECTION_PAGE_SIZE)
 			.offset(offset),
 		db()
