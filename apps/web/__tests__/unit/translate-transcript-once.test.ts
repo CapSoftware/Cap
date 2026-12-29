@@ -25,6 +25,7 @@ const mocks = vi.hoisted(() => ({
 	objects: new Map<string, { body: string; eTag: string }>(),
 	nextETag: 0,
 	driveChecksums: true,
+	beforeManifestMetadata: vi.fn<() => void>(),
 	provider: "s3" as "s3" | "googleDrive",
 	conditionalWritesSupported: true,
 	heldMarkerReads: 0,
@@ -128,6 +129,16 @@ vi.mock("@cap/web-backend", () => ({
 			Effect.succeed([
 				{
 					provider: mocks.provider,
+					getObjectChecksums: (keys: readonly string[]) =>
+						Effect.sync(() => {
+							mocks.beforeManifestMetadata();
+							return keys.map((key) => {
+								const object = mocks.objects.get(key);
+								return mocks.driveChecksums && object
+									? sourceDigest(object.body)
+									: undefined;
+							});
+						}),
 					headObject: (key: string) =>
 						Effect.sync(() => {
 							const object = mocks.objects.get(key);
@@ -331,6 +342,7 @@ beforeEach(() => {
 	mocks.objects = new Map();
 	mocks.nextETag = 0;
 	mocks.driveChecksums = true;
+	mocks.beforeManifestMetadata.mockReset();
 	mocks.claimWrites = 0;
 	mocks.storageReads = 0;
 	mocks.heldMarkerReads = 0;
@@ -795,6 +807,53 @@ describe("translateTranscript runs one translation pass per video and language",
 				success: false,
 				message: "Transcript changed during translation",
 			});
+		},
+	);
+
+	it.each(["edit", "delete"])(
+		"discards saved captions after an Original %s during a Drive metadata retry",
+		async (change) => {
+			prepareDriveCaptions();
+			mocks.readManifest = null;
+			mocks.beforeManifestMetadata.mockImplementationOnce(() => {
+				if (change === "edit") store(sourceKey, makeSource("Edited"));
+				else mocks.objects.delete(sourceKey);
+			});
+			const translateTranscript = await loadAction();
+			await expect(translateTranscript(videoId, "es")).resolves.toMatchObject({
+				success: false,
+				message: "Transcript changed during translation",
+			});
+		},
+	);
+
+	it.each(["cached", "generated"])(
+		"discards %s captions edited before a matching MP4 interrupts a manifest read",
+		async (kind) => {
+			vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+			prepareDriveCaptions();
+			mocks.readManifest = () => Effect.never;
+			const language = kind === "cached" ? "es" : "ja";
+			succeed();
+			const translateTranscript = await loadAction();
+			const result = translateTranscript(videoId, language);
+			await vi.advanceTimersByTimeAsync(1_000);
+			store(sourceKey, makeSource("Edited"));
+			mocks.source = { type: "desktopMP4", outputKey: publishedKey };
+			mocks.receipt = {
+				artifact: { kind: "segments", manifestSha256: originalHash },
+				outputKey: publishedKey,
+			};
+			await vi.advanceTimersByTimeAsync(2_000);
+			expect(await Promise.race([result, Promise.resolve(null)])).toMatchObject(
+				{
+					success: false,
+					message: "Transcript changed during translation",
+				},
+			);
+			expect(
+				mocks.objects.has(`${ownerId}/${videoId}/transcription.ja.vtt`),
+			).toBe(false);
 		},
 	);
 

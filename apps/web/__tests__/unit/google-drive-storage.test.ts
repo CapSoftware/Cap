@@ -1971,6 +1971,51 @@ describe("Google Drive transcript text cache", () => {
 		vi.useRealTimers();
 	});
 
+	it("retries both checksums together and ignores older copies of the same Drive object", async () => {
+		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+		const manifestKey = `${videoOwnerId}/${videoId}/segments/manifest.json`;
+		const harness = makeRepoHarness();
+		harness.putObject(storedObjectInput(manifestKey, "manifest"));
+		harness.putObject(storedObjectInput(transcriptKey, "original"));
+		const access = await getStorageAccess(harness);
+		if (access.provider !== "googleDrive") throw new Error("Expected Drive");
+		const queries: string[] = [];
+		vi.stubGlobal("fetch", async (input: string | URL | Request) => {
+			const params = new URL(String(input)).searchParams;
+			queries.push(params.get("q") ?? "");
+			if (queries.length === 1) return response(429, { "Retry-After": "1" });
+			return jsonResponse({
+				files: [
+					{
+						id: "previous",
+						appProperties: { capObjectKey: transcriptKey },
+						sha256Checksum: "a".repeat(64),
+					},
+					{
+						id: "original",
+						appProperties: { capObjectKey: transcriptKey },
+						sha256Checksum: "b".repeat(64),
+					},
+					{
+						id: "manifest",
+						appProperties: { capObjectKey: manifestKey },
+						sha256Checksum: "c".repeat(64),
+					},
+				],
+			});
+		});
+		const reading = Effect.runPromise(
+			access.getObjectChecksums([manifestKey, transcriptKey]),
+		);
+		await vi.advanceTimersByTimeAsync(1_000);
+		expect(queries).toHaveLength(2);
+		for (const query of queries) {
+			expect(query).toContain(manifestKey);
+			expect(query).toContain(transcriptKey);
+		}
+		expect(await reading).toEqual(["c".repeat(64), "b".repeat(64)]);
+	});
+
 	it("reports when Drive last modified a translation independently of its storage row", async () => {
 		const key = `${videoOwnerId}/${videoId}/transcription.es.vtt`;
 		const harness = makeRepoHarness();

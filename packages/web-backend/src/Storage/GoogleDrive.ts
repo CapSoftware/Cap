@@ -1468,44 +1468,61 @@ export const getGoogleDriveFileMetadata = (
 		),
 	);
 
-export const findGoogleDriveFileByObjectKey = (
-	config: GoogleDriveIntegrationConfig,
-	key: string,
-	tokenStore?: GoogleDriveTokenStore,
-) => {
+const googleDriveObjectKeyQuery = (key: string) => {
 	const property = getGoogleDriveObjectKeyProperty(key);
 	const legacyQuery = `appProperties has { key='capObjectKey' and value='${escapeDriveQueryValue(key)}' }`;
-	const query = [
-		property.name === "capObjectKey"
-			? legacyQuery
-			: `(${legacyQuery} or appProperties has { key='capObjectKeySha256' and value='${property.value}' })`,
-		"trashed=false",
-	].join(" and ");
+	return property.name === "capObjectKey"
+		? legacyQuery
+		: `(${legacyQuery} or appProperties has { key='capObjectKeySha256' and value='${property.value}' })`;
+};
+
+const listGoogleDriveFilesByObjectKeys = (
+	config: GoogleDriveIntegrationConfig,
+	keys: readonly string[],
+	fields: string,
+	tokenStore?: GoogleDriveTokenStore,
+) => {
 	const params = new URLSearchParams({
-		q: query,
-		fields: "files(id,name,mimeType,size,modifiedTime,appProperties)",
+		q: `(${keys.map(googleDriveObjectKeyQuery).join(" or ")}) and trashed=false`,
+		fields: `files(id,appProperties,${fields})`,
 		orderBy: "modifiedTime desc",
 		pageSize: "10",
 		spaces: "drive",
 	});
-
-	return driveFetch(
-		config,
-		appendSharedDriveListParams(
-			`${DRIVE_API_BASE}/files?${params.toString()}`,
+	return interruptibleDriveRead((signal) =>
+		driveFetch(
 			config,
+			appendSharedDriveListParams(
+				`${DRIVE_API_BASE}/files?${params.toString()}`,
+				config,
+			),
+			{ signal },
+			tokenStore,
+		).pipe(
+			Effect.flatMap((response) =>
+				Effect.tryPromise({
+					try: () => parseDriveJson<GoogleDriveListResponse>(response),
+					catch: (cause) => new Storage.StorageError({ cause }),
+				}),
+			),
+			Effect.map((body) => body.files ?? []),
 		),
-		undefined,
+	);
+};
+
+export const findGoogleDriveFileByObjectKey = (
+	config: GoogleDriveIntegrationConfig,
+	key: string,
+	tokenStore?: GoogleDriveTokenStore,
+) =>
+	listGoogleDriveFilesByObjectKeys(
+		config,
+		[key],
+		"name,mimeType,size,modifiedTime",
 		tokenStore,
 	).pipe(
-		Effect.flatMap((response) =>
-			Effect.tryPromise({
-				try: () => parseDriveJson<GoogleDriveListResponse>(response),
-				catch: (cause) => new Storage.StorageError({ cause }),
-			}),
-		),
-		Effect.map((body) => {
-			const files = (body.files ?? []).filter((file) =>
+		Effect.map((results) => {
+			const files = results.filter((file) =>
 				googleDriveFileMatchesObjectKey(file, key),
 			);
 			return Option.fromNullable(
@@ -1513,7 +1530,32 @@ export const findGoogleDriveFileByObjectKey = (
 			);
 		}),
 	);
-};
+
+export const getGoogleDriveObjectChecksums = (
+	config: GoogleDriveIntegrationConfig,
+	objects: ReadonlyArray<{ objectKey: string; providerObjectId: string }>,
+	tokenStore?: GoogleDriveTokenStore,
+) =>
+	listGoogleDriveFilesByObjectKeys(
+		config,
+		objects.map((object) => object.objectKey),
+		"sha256Checksum",
+		tokenStore,
+	).pipe(
+		Effect.map((files) =>
+			objects.map(({ objectKey, providerObjectId }) => {
+				const file = files.find(
+					(file) =>
+						file.id === providerObjectId &&
+						googleDriveFileMatchesObjectKey(file, objectKey),
+				);
+				const checksum = file?.sha256Checksum;
+				return checksum && /^[a-f0-9]{64}$/i.test(checksum)
+					? checksum.toLowerCase()
+					: undefined;
+			}),
+		),
+	);
 
 export const getGoogleDriveObjectText = (
 	config: GoogleDriveIntegrationConfig,

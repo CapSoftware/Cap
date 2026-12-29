@@ -33,6 +33,7 @@ import {
 	GoogleDriveRequestError,
 	type GoogleDriveTokenStore,
 	getGoogleDriveFileMetadata,
+	getGoogleDriveObjectChecksums,
 	getGoogleDriveObjectResponse,
 	getGoogleDriveObjectText,
 	getGoogleDriveRecordingDownload,
@@ -1054,6 +1055,12 @@ const makeGoogleDriveAccess = ({
 					};
 				}),
 			),
+		getObjectChecksums: (keys: readonly [string, string]) =>
+			Effect.forEach(keys, getObjectRecord, { concurrency: 2 }).pipe(
+				Effect.flatMap((objects) =>
+					getGoogleDriveObjectChecksums(config, objects, tokenStore),
+				),
+			),
 		headObject: (key: string) =>
 			getObjectRecord(key).pipe(
 				Effect.flatMap((object) =>
@@ -1252,6 +1259,8 @@ function withPublishedRecordingOutput<
 	};
 	if (access.provider === "googleDrive") {
 		return Object.assign({}, access, shared, {
+			getObjectChecksums: ([first, second]: readonly [string, string]) =>
+				access.getObjectChecksums([resolve(first), resolve(second)]),
 			getInternalDownload: (
 				key: string,
 				verification: { objectIdentity?: string; signal?: AbortSignal },

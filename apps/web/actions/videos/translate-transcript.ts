@@ -208,6 +208,27 @@ export async function translateTranscript(
 			(latest) => Option.getOrNull(latest) === Option.getOrNull(originalVtt),
 		),
 	);
+	const originalDigest = () =>
+		Option.getOrNull(Option.map(originalVtt, sourceDigest));
+	const confirmPublishedOriginal = Effect.gen(function* () {
+		if (bucket.provider === "googleDrive") {
+			const checksum = yield* bucket.headObject(originalKey).pipe(
+				Effect.map((head) => head.RecordingContentSHA256),
+				Effect.disconnect,
+				withRecordingReadTimeout,
+				Effect.catchAll((error) =>
+					isStorageObjectNotFound(error)
+						? Effect.succeed(null)
+						: Effect.logWarning("Failed to read Drive checksum", error).pipe(
+								Effect.as(undefined),
+							),
+				),
+			);
+			if (checksum !== undefined) return checksum === originalDigest();
+		}
+		return yield* originalMatches;
+	});
+
 	const verifyLiveFiles = Effect.gen(function* () {
 		if (!readLiveManifest || !liveSegments) return null;
 		const manifest = yield* Effect.exit(
@@ -217,68 +238,70 @@ export async function translateTranscript(
 		if (manifest.value !== null && manifest.value !== manifestSha256)
 			return "changed" as const;
 
-		// Check both versions together. Alternating media downloads leaves
-		// the other file unchecked while Drive honors Retry-After.
+		// A retry must refresh both checksums. Two independent requests can
+		// return the pre-edit transcript and the post-edit manifest.
 		if (bucket.provider === "googleDrive") {
-			const checksum = (key: string) =>
-				bucket.headObject(key).pipe(
-					Effect.map((head) => head.RecordingContentSHA256),
+			const manifestKey = liveSegments.getManifestKey();
+			const checksums = yield* bucket
+				.getObjectChecksums([manifestKey, originalKey])
+				.pipe(
 					Effect.disconnect,
 					withRecordingReadTimeout,
 					Effect.catchAll((error) =>
-						isStorageObjectNotFound(error)
-							? Effect.succeed(null)
-							: Effect.logWarning("Failed to read Drive checksum", error).pipe(
-									Effect.as(undefined),
-								),
+						Effect.logWarning("Failed to read Drive checksums", error).pipe(
+							Effect.as(undefined),
+						),
 					),
 				);
-			const [recording, original] = yield* Effect.all(
-				[checksum(liveSegments.getManifestKey()), checksum(originalKey)],
-				{ concurrency: 2 },
-			);
-			if (
-				original !== undefined &&
-				original !== Option.getOrNull(Option.map(originalVtt, sourceDigest))
-			)
-				return "changed" as const;
+			const [recording, original] = checksums ?? [];
+			if (original && original !== originalDigest()) return "changed" as const;
 			if (recording && recording !== manifestSha256) return "changed" as const;
-			if (recording && original !== undefined) return Exit.succeed(recording);
+			if (recording && original) return Exit.succeed(recording);
 		}
 		if (!(yield* originalMatches)) return "changed" as const;
 		return yield* Effect.exit(readLiveManifest.pipe(withRecordingReadTimeout));
 	});
 
+	const verifySegments = Effect.gen(function* () {
+		const original = yield* Effect.raceFirst(
+			originalMatches,
+			pollRecording("original"),
+		);
+		if (original !== true) return "changed" as const;
+		const verified = yield* Effect.raceFirst(
+			verifyLiveFiles,
+			pollRecording("segments"),
+		);
+		if (verified === "changed" || !verified) return verified;
+		if (
+			verified !== "published" &&
+			Exit.isSuccess(verified) &&
+			verified.value !== null
+		)
+			return verified.value === manifestSha256
+				? verified
+				: ("changed" as const);
+
+		// Publication proves which segments produced the MP4. It does not
+		// cover transcript edits made while the manifest was in flight.
+		const matches = yield* Effect.raceFirst(
+			confirmPublishedOriginal,
+			pollRecording("original"),
+		);
+		return matches === true ? verified : ("changed" as const);
+	});
+
 	const isCurrentRecording = () =>
 		Effect.gen(function* () {
-			let liveManifest = null;
-			if (readLiveManifest) {
-				const original = yield* Effect.raceFirst(
-					originalMatches,
-					pollRecording("original"),
-				);
-				if (original !== true) return false;
-				const verified = yield* Effect.raceFirst(
-					verifyLiveFiles,
-					pollRecording("segments"),
-				);
-				if (verified === "changed") return false;
-				if (verified !== "published") liveManifest = verified;
-				if (
-					liveManifest &&
-					Exit.isSuccess(liveManifest) &&
-					liveManifest.value !== null &&
-					liveManifest.value !== manifestSha256
-				)
-					return false;
-			}
+			const liveManifest = liveSegments ? yield* verifySegments : null;
+			if (liveManifest === "changed") return false;
 			const row = yield* readRecording.pipe(withRecordingReadTimeout);
 			if (!row) return false;
 			const current = row.video;
 
 			if (liveSegments) {
 				if (current.source.type === "desktopMP4") return true;
-				if (!liveManifest) return false;
+				if (!liveManifest || liveManifest === "published") return false;
 				if (Exit.isFailure(liveManifest))
 					return yield* Effect.failCause(liveManifest.cause);
 				return (liveManifest.value ?? row.manifestSha256) === manifestSha256;
