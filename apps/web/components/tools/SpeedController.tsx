@@ -651,8 +651,9 @@ export const SpeedController = () => {
 							lastPlaybackTime = currentTime;
 							lastProgressAt = now;
 						} else if (
-							now - lastProgressAt >= bufferingStallMs ||
-							(!isBuffering && !wasBuffering)
+							isBuffering
+								? now - lastProgressAt >= bufferingStallMs
+								: !wasBuffering
 						) {
 							discardRecording(
 								new RecordingFailure(recordingDetails("record")),

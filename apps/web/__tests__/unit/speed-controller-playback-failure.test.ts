@@ -711,6 +711,32 @@ it("keeps recorded chunks while buffering across several checks", async () => {
 	expect(exportsMade).toHaveLength(1);
 });
 
+it("lets playback resume when data arrives before the first check after sleep", async () => {
+	vi.mocked(HTMLMediaElement.prototype.play).mockResolvedValue();
+	await selectAndProcess();
+	let readyState = 2;
+	Object.defineProperty(processingVideo, "readyState", {
+		get: () => readyState,
+	});
+	vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+	const clock = vi.spyOn(performance, "now").mockReturnValue(5_000);
+	processingVideo.dispatchEvent(new Event("canplay"));
+	await started.promise;
+
+	processingVideo.currentTime = 1;
+	vi.advanceTimersToNextTimer();
+	clock.mockReturnValue(65_000);
+	readyState = 3;
+	vi.advanceTimersToNextTimer();
+	expect(Recorder.instances[0]?.state).toBe("recording");
+
+	clock.mockReturnValue(70_000);
+	processingVideo.currentTime = 2;
+	vi.advanceTimersToNextTimer();
+	endPlayback();
+	expect(exportsMade).toHaveLength(1);
+});
+
 it("discards a partial export that never recovers from buffering", async () => {
 	vi.mocked(HTMLMediaElement.prototype.play).mockResolvedValue();
 	const failure = nextFailure();
