@@ -6,7 +6,22 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 static NEXT_COPY: AtomicU64 = AtomicU64::new(1);
-static LATEST_COPY: AtomicU64 = AtomicU64::new(0);
+
+fn with_latest_copy<T>(action: impl FnOnce(&AtomicU64) -> T) -> T {
+    #[cfg(test)]
+    {
+        // Each GPUI test thread owns a separate clipboard. File IDs still share NEXT_COPY.
+        thread_local! {
+            static LATEST_COPY: AtomicU64 = const { AtomicU64::new(0) };
+        }
+        LATEST_COPY.with(action)
+    }
+    #[cfg(not(test))]
+    {
+        static LATEST_COPY: AtomicU64 = AtomicU64::new(0);
+        action(&LATEST_COPY)
+    }
+}
 
 /// Copies kept on disk, so a paste of a recent copy still finds its file.
 const KEEP_COPIES: usize = 4;
@@ -34,7 +49,7 @@ pub(crate) fn copy_reserved_text(copy: u64, text: String, cx: &gpui::App) -> boo
 }
 
 fn write_reserved_text(copy: u64, write: impl FnOnce() -> anyhow::Result<()>) -> bool {
-    if LATEST_COPY.load(Ordering::SeqCst) >= copy {
+    if with_latest_copy(|latest| latest.load(Ordering::SeqCst) >= copy) {
         return false;
     }
     if let Err(error) = write() {
@@ -57,11 +72,11 @@ pub(crate) fn reserve_copy() -> u64 {
 }
 
 pub(crate) fn activate_copy(copy: u64) -> bool {
-    LATEST_COPY.fetch_max(copy, Ordering::SeqCst) < copy
+    with_latest_copy(|latest| latest.fetch_max(copy, Ordering::SeqCst) < copy)
 }
 
 pub fn is_latest(copy: u64) -> bool {
-    LATEST_COPY.load(Ordering::SeqCst) == copy
+    with_latest_copy(|latest| latest.load(Ordering::SeqCst) == copy)
 }
 
 #[cfg(target_os = "linux")]
@@ -491,7 +506,15 @@ mod tests {
         let newer = begin_copy();
         assert!(newer > older);
         assert!(!is_latest(older));
-        // Other tests copy too: the newest is this one or a later one.
-        assert!(is_latest(newer) || LATEST_COPY.load(Ordering::SeqCst) > newer);
+        assert!(is_latest(newer));
+    }
+
+    #[test]
+    fn another_test_thread_cannot_supersede_a_pending_copy() {
+        let pending = reserve_copy();
+        let other = std::thread::spawn(begin_copy).join().unwrap();
+        assert!(other > pending);
+        assert!(activate_copy(pending));
+        assert!(is_latest(pending));
     }
 }
