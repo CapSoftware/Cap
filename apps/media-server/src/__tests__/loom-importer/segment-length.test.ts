@@ -103,6 +103,198 @@ describe("segment lengths", () => {
 		await expect(clock(4.5)).rejects.toThrow(LoomLengthMismatchError);
 	});
 
+	const listedSegments = (
+		name: string,
+		rows: number[][],
+		missing = -1,
+		source = SOUND,
+	) =>
+		rows.map(([offset, held, seconds], index) => ({
+			path: make(`${name}-${index}`, [
+				...source,
+				"-t",
+				String(held),
+				"-output_ts_offset",
+				String(offset),
+			]),
+			seconds: seconds ?? 0,
+			clip: 0,
+			missing: index === missing,
+		}));
+
+	test("accepts neighbouring segments whose listed lengths are swapped", async () => {
+		const segments = listedSegments("swapped", [
+			[0, 5, 5],
+			[5, 5, 0.1],
+			[10, 0.1, 5],
+		]);
+		const seconds = (await readClockSeconds(segments, signal)) ?? 0;
+		expect(Math.abs(seconds - 10.1)).toBeLessThan(0.1);
+		const empty = join(root, "swapped-empty.ts");
+		await writeFile(empty, "");
+		expect(
+			await readClockSeconds(
+				[
+					...segments.slice(0, 2),
+					{ path: empty, seconds: 5, clip: 0, missing: false },
+				],
+				signal,
+			),
+		).toBeNull();
+	});
+
+	test("accepts swapped lengths after a missing segment or a clock jump", async () => {
+		const afterHole = listedSegments(
+			"hole",
+			[
+				[0, 2, 2],
+				[2, 2, 2],
+				[4, 2, 2],
+				[6, 5, 0.1],
+				[11, 0.1, 5],
+			],
+			1,
+		);
+		expect(await readClockSeconds(afterHole, signal)).not.toBeNull();
+		const afterJump = listedSegments("jump", [
+			[0, 2, 2],
+			[300, 2, 2],
+			[302, 5, 0.1],
+			[307, 0.1, 5],
+		]);
+		expect(await readClockSeconds(afterJump, signal)).not.toBeNull();
+		const lostTail = listedSegments(
+			"lost-tail",
+			[
+				[0, 5, 5],
+				[5, 5, 0.1],
+				[10, 0.1, 5],
+			],
+			2,
+		);
+		expect(await readClockSeconds(lostTail, signal)).not.toBeNull();
+		const twoHoles = listedSegments("two-holes", [
+			[0, 1, 1],
+			[1, 0.75, 0.75],
+			[1.75, 1, 1],
+			[2.75, 0.75, 0.75],
+			[3.5, 5, 0.1],
+			[8.5, 0.1, 5],
+		]).map((segment, index) => ({
+			...segment,
+			missing: index === 1 || index === 3,
+		}));
+		expect(await readClockSeconds(twoHoles, signal)).not.toBeNull();
+		const overlapsAfterHoles = listedSegments("overlap-holes", [
+			[0, 2, 2],
+			[2, 1, 0.1],
+			[1.25, 2, 1.25],
+			[3.25, 1, 0.1],
+			[2.5, 2, 1.25],
+			[4.5, 5, 0.1],
+			[9.5, 0.1, 5],
+		]).map((segment, index) => ({
+			...segment,
+			missing: index === 1 || index === 3,
+		}));
+		expect(await readClockSeconds(overlapsAfterHoles, signal)).not.toBeNull();
+	});
+
+	test("refuses a long segment that a lost one would hide", async () => {
+		for (const [name, rows, missing] of [
+			[
+				"hidden-middle",
+				[
+					[0, 5, 5],
+					[5, 1, 3],
+					[5, 5, 5],
+					[10, 4, 1],
+				],
+				1,
+			],
+			[
+				"hidden-tail",
+				[
+					[0, 5, 5],
+					[5, 4, 1],
+					[9, 5, 5],
+					[14, 1, 3],
+				],
+				3,
+			],
+		] as const)
+			await expect(
+				readClockSeconds(
+					listedSegments(
+						name,
+						rows.map((row) => [...row]),
+						missing,
+					),
+					signal,
+				),
+			).rejects.toThrow(LoomLengthMismatchError);
+	});
+
+	test("refuses a long segment behind a lost one at a low frame rate", async () => {
+		const segments = listedSegments(
+			"slow",
+			[
+				[0, 5, 5],
+				[5, 1, 0.1],
+				[5, 3, 1.25],
+			],
+			1,
+			["-f", "lavfi", "-i", "testsrc2=size=160x120:rate=2"],
+		);
+		await expect(readClockSeconds(segments, signal)).rejects.toThrow(
+			LoomLengthMismatchError,
+		);
+	});
+
+	test("refuses a long segment after many ordinary ones", async () => {
+		const segments = listedSegments(
+			"many",
+			[
+				...Array.from({ length: 40 }, (_, index) => [index, 1, 1]),
+				[40, 2.5, 1],
+			],
+			-1,
+			PICTURE,
+		);
+		await expect(readClockSeconds(segments, signal)).rejects.toThrow(
+			LoomLengthMismatchError,
+		);
+	});
+
+	test("refuses segments that go back over the ones before them", async () => {
+		for (const [name, rows] of [
+			[
+				"back",
+				[
+					[0, 6, 6],
+					[0, 6, 1],
+				],
+			],
+			[
+				"back-after-long",
+				[
+					[0, 5, 5],
+					[5, 5, 0.1],
+					[5, 0.1, 5],
+				],
+			],
+		] as const)
+			await expect(
+				readClockSeconds(
+					listedSegments(
+						name,
+						rows.map((row) => [...row]),
+					),
+					signal,
+				),
+			).rejects.toThrow(LoomLengthMismatchError);
+	});
+
 	test("goes by the clock when segments overlap", async () => {
 		const segments = Array.from({ length: 20 }, (_, index) => ({
 			path: make(`overlap-${index}`, [

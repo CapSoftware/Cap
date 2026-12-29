@@ -7,6 +7,7 @@ import { resolveMediaDuration } from "@/lib/media-duration";
 import { formatClock } from "@/lib/player-time";
 import {
 	audioCaptureError,
+	canRecordAudioOnly,
 	needsAudioTrack,
 	startToolAudio,
 } from "@/lib/tool-audio";
@@ -66,25 +67,57 @@ class RecordingFailure extends Error {
 			videoHeight: number;
 			progressPercent: number;
 		},
+		readonly wasHidden = false,
+		readonly mimeType = details.recorderType,
 	) {
 		super(recordingError);
 	}
 }
 
-class EmptyFinalChunk extends RecordingFailure {}
+function recordingRetry({ details, wasHidden, mimeType }: RecordingFailure) {
+	if (wasHidden || document.hidden) return;
+	let { recorderType } = details;
+	if (details.stage !== "empty_tail") {
+		if (
+			!mimeType.includes("avc1") ||
+			(!details.recorderErrorName && details.stage !== "no_chunks")
+		)
+			return;
+		const audio = details.hasAudio ? ",opus" : "";
+		const alternative = [
+			`video/mp4;codecs=vp9${audio}`,
+			`video/webm;codecs=vp9${audio}`,
+			`video/webm;codecs=vp8${audio}`,
+		].find((type) => MediaRecorder.isTypeSupported(type));
+		if (!alternative) return;
+		recorderType = alternative;
+	}
+	return {
+		firstStage: details.stage,
+		firstRecorderType: details.recorderType,
+		firstRecorderErrorName: details.recorderErrorName,
+		firstChunkCount: details.chunkCount,
+		firstProgressPercent: details.progressPercent,
+		recorderType,
+	};
+}
 
 class VideoLoadError extends Error {
 	readonly details;
-	constructor(video: HTMLVideoElement) {
+	constructor(video: HTMLVideoElement, stage?: "no_picture") {
 		super("Error loading video");
 		this.details = {
 			mediaErrorCode: video.error?.code,
-			mediaErrorMessage: video.error?.message?.slice(0, 120),
+			stage,
+			mediaErrorMessage: stage
+				? undefined
+				: video.error?.message?.slice(0, 120),
 		};
 	}
 
 	get displayMessage() {
-		switch (this.details.mediaErrorCode) {
+		switch (this.details.stage ?? this.details.mediaErrorCode) {
+			case "no_picture":
 			case 4:
 				return "This browser can't open this video's format. Try the latest Chrome or Edge on a computer.";
 			case 3:
@@ -249,6 +282,7 @@ export const SpeedController = () => {
 			speedFactor: selectedSpeed,
 		});
 
+		let retry: ReturnType<typeof recordingRetry>;
 		try {
 			console.log(`Starting video speed adjustment: ${selectedSpeed}x`);
 			console.log(`Input file: ${file.name}, size: ${file.size} bytes`);
@@ -271,10 +305,18 @@ export const SpeedController = () => {
 					try {
 						await adjustVideoSpeed(fileUrl, signal, file, ready);
 					} catch (error) {
-						if (!(error instanceof EmptyFinalChunk) || signal.aborted)
+						if (!(error instanceof RecordingFailure) || signal.aborted)
 							throw error;
+						retry = recordingRetry(error);
+						if (!retry) throw error;
 						setProgress(0);
-						await adjustVideoSpeed(fileUrl, signal, file, ready);
+						await adjustVideoSpeed(
+							fileUrl,
+							signal,
+							file,
+							ready,
+							retry.recorderType,
+						);
 					}
 				} finally {
 					controller.abort();
@@ -307,6 +349,8 @@ export const SpeedController = () => {
 				action,
 				fileSize: file.size,
 				error: err instanceof Error ? err.message : "Unknown error",
+				retried: !!retry,
+				...retry,
 				...(err instanceof VideoLoadError || err instanceof RecordingFailure
 					? err.details
 					: {}),
@@ -322,6 +366,7 @@ export const SpeedController = () => {
 		signal: AbortSignal,
 		inputFile: File,
 		audioReady: Promise<AudioContext | null>,
+		retryType?: string,
 	): Promise<void> => {
 		return new Promise((resolve, reject) => {
 			const video = document.createElement("video");
@@ -372,7 +417,13 @@ export const SpeedController = () => {
 					const start = video.currentTime;
 					const span = duration - start;
 					recordedChunksRef.current = [];
-					const hasAudio = await needsAudioTrack(inputFile);
+					const hasPicture = video.videoWidth > 0 && video.videoHeight > 0;
+					const hasAudio = hasPicture
+						? await needsAudioTrack(inputFile)
+						: await canRecordAudioOnly(inputFile);
+					if (settled) return;
+					if (!hasPicture && !hasAudio)
+						throw new VideoLoadError(video, "no_picture");
 					const audioContext = hasAudio ? await audioReady : null;
 					if (settled) return;
 					const canvas = document.createElement("canvas");
@@ -385,10 +436,9 @@ export const SpeedController = () => {
 					}
 
 					const inputFormat = detectVideoInputMimeType(file);
-					const { selectedMimeType, includeAudio } = selectToolRecorderConfig(
-						inputFormat,
-						hasAudio,
-					);
+					const { selectedMimeType, includeAudio } = retryType
+						? { selectedMimeType: retryType, includeAudio: hasAudio }
+						: selectToolRecorderConfig(inputFormat, hasAudio);
 
 					const progressPercent = () => {
 						if (!Number.isFinite(span) || span <= 0) return 0;
@@ -445,6 +495,17 @@ export const SpeedController = () => {
 					});
 					mediaRecorderRef.current = recorder;
 
+					let activeMimeType = "";
+					recorder.onstart = () => {
+						activeMimeType = recorder.mimeType;
+					};
+					const recordingFailure = (stage: RecordingStage, event?: Event) =>
+						new RecordingFailure(
+							recordingDetails(stage, event),
+							wasHidden,
+							activeMimeType || recorder.mimeType || selectedMimeType,
+						);
+
 					let animationFrameId: number | undefined;
 					let endDelayTimeout: ReturnType<typeof setTimeout> | undefined;
 					let safetyTimeout: ReturnType<typeof setTimeout> | undefined;
@@ -482,14 +543,12 @@ export const SpeedController = () => {
 							!document.hidden
 						) {
 							discardRecording(
-								new EmptyFinalChunk(recordingDetails("empty_tail")),
+								new RecordingFailure(recordingDetails("empty_tail")),
 							);
 							return;
 						}
 						if (recordedChunksRef.current.length === 0) {
-							discardRecording(
-								new RecordingFailure(recordingDetails("no_chunks")),
-							);
+							discardRecording(recordingFailure("no_chunks"));
 							return;
 						}
 						if (safetyTimeout !== undefined) {
@@ -523,6 +582,8 @@ export const SpeedController = () => {
 							action: selectedSpeed < 1 ? "slowing_down" : "speeding_up",
 							fileSize: file?.size,
 							outputSize: blob.size,
+							retried: !!retryType,
+							recorderType: selectedMimeType,
 							speedFactor: selectedSpeed,
 						});
 
@@ -637,9 +698,7 @@ export const SpeedController = () => {
 								: video.ended
 									? "ended"
 									: "record";
-						discardRecording(
-							new RecordingFailure(recordingDetails(stage, event)),
-						);
+						discardRecording(recordingFailure(stage, event));
 					};
 					video.onerror = () => discardRecording(new VideoLoadError(video));
 

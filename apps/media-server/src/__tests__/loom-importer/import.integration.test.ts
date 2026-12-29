@@ -450,6 +450,25 @@ describe("runLoomImport", () => {
 					],
 					join(root, "hls-clock-jump"),
 				);
+		await cp(hls, join(root, "hls-swapped-lengths"), { recursive: true });
+		for (const variant of [0, 1, 2]) {
+			const playlist = join(
+				root,
+				"hls-swapped-lengths",
+				`stream${variant}.m3u8`,
+			);
+			const lines = (await readFile(playlist, "utf8")).split("\n");
+			const listed = lines.flatMap((line, index) =>
+				line.startsWith("#EXTINF:") ? [index] : [],
+			);
+			const [last, previous] = [listed.at(-1) ?? 0, listed.at(-2) ?? 0];
+			const seconds = (index: number) =>
+				Number(lines[index]?.slice("#EXTINF:".length).split(",")[0]);
+			const total = seconds(previous) + seconds(last);
+			lines[previous] = "#EXTINF:0.100000,";
+			lines[last] = `#EXTINF:${(total - 0.1).toFixed(6)},`;
+			await writeFile(playlist, lines.join("\n"));
+		}
 		await cp(hls, join(root, "hls-holes"), { recursive: true });
 		await rm(join(root, "hls-holes", "stream2-001.ts"));
 		await rm(join(root, "hls-holes", "stream2-003.ts"));
@@ -1143,6 +1162,19 @@ describe("runLoomImport", () => {
 		expect(job?.phase).toBe("complete");
 		expect(job?.metadata?.duration).toBeGreaterThan(8.9);
 		expect(job?.metadata?.duration).toBeLessThan(9.2);
+	});
+
+	test("imports a recording whose last two segments list swapped lengths", async () => {
+		const job = await run(
+			request(
+				"swapped-lengths",
+				`${base}/media/hls-swapped-lengths/master.m3u8?${SIGNATURE}`,
+				{ expectedDurationSeconds: 9 },
+			),
+		);
+		expect(job?.error).toBeUndefined();
+		expect(job?.phase).toBe("complete");
+		expect(job?.metadata?.duration).toBeCloseTo(9, 0);
 	});
 
 	test("does not refuse a recording because of one length alone", async () => {
