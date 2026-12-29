@@ -388,3 +388,24 @@ fn near_tied_model_output_never_moves_an_established_speaker() {
     assert_eq!(stats.relabelled_ms, 0);
     assert_eq!(p.segments[2].spans, spans);
 }
+
+#[test]
+fn overlapping_call_windows_count_once_for_out_of_order_mic_spans() {
+    let p = pass(
+        vec![
+            seg(
+                Track::System,
+                0,
+                vec![
+                    span(1000, 8000, 2),
+                    span(2000, 3000, 2),
+                    span(11000, 12000, 2),
+                ],
+            ),
+            seg(Track::Mic, 1, vec![span(11000, 14000, 1), span(0, 9000, 1)]),
+        ],
+        Some(1),
+    );
+    let expected = (8000 + 3 * CALL_SLACK_MS) as f64 / 12000.0;
+    assert_eq!(heard_with_call(&p, SpeakerId(1)), expected);
+}
