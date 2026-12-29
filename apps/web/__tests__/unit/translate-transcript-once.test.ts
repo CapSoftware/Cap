@@ -19,6 +19,8 @@ const manifestKey = `${ownerId}/${videoId}/segments/manifest.json`;
 
 type StoredObject = { body: string; eTag: string };
 
+type ReadText = () => Effect.Effect<Option.Option<string>, unknown>;
+
 const mocks = vi.hoisted(() => ({
 	objects: new Map<string, { body: string; eTag: string }>(),
 	nextETag: 0,
@@ -34,9 +36,8 @@ const mocks = vi.hoisted(() => ({
 	ownerId: "owner",
 	manifestSha256: null as string | null,
 	manifestReadFailures: 0,
-	readManifest: null as
-		| (() => Effect.Effect<Option.Option<string>, unknown>)
-		| null,
+	readManifest: null as ReadText | null,
+	readSource: null as ReadText | null,
 	receipt: undefined as
 		| {
 				artifact: { kind: "segments"; manifestSha256: string };
@@ -135,6 +136,8 @@ vi.mock("@cap/web-backend", () => ({
 								mocks.cachedDriveOriginal !== undefined
 							)
 								return Effect.succeedSome(mocks.cachedDriveOriginal);
+							if (key === sourceKey && mocks.readSource)
+								return mocks.readSource();
 							if (key === manifestKey && mocks.readManifest) {
 								return mocks.readManifest();
 							}
@@ -329,6 +332,7 @@ beforeEach(() => {
 	mocks.manifestSha256 = null;
 	mocks.manifestReadFailures = 0;
 	mocks.readManifest = null;
+	mocks.readSource = null;
 	mocks.receipt = undefined;
 	mocks.transcriptionStatus = "COMPLETE";
 	mocks.source = { type: "webMP4" };
@@ -685,6 +689,24 @@ describe("translateTranscript runs one translation pass per video and language",
 		},
 	);
 
+	const readDriveText = (fileId: string, tokenStore?: GoogleDriveTokenStore) =>
+		getGoogleDriveObjectText(
+			{ folderId: "folder", refreshToken: "unused" },
+			fileId,
+			tokenStore ?? {
+				cacheKey: "translation-retry",
+				getInitialAccessTokenCache: () =>
+					Effect.succeedSome({
+						accessToken: "test",
+						expiresAt: new Date(Date.now() + 3_600_000),
+					}),
+				getAccessTokenCache: () => Effect.die("Unexpected token lookup"),
+				claimRefreshLease: () => Effect.die("Unexpected token refresh"),
+				saveAccessTokenCache: () => Effect.die("Unexpected token write"),
+				releaseRefreshLease: () => Effect.die("Unexpected lease release"),
+			},
+		).pipe(Effect.asSome);
+
 	const prepareDriveCaptions = (tokenStore?: GoogleDriveTokenStore) => {
 		mocks.provider = "googleDrive";
 		mocks.source = { type: "desktopSegments" };
@@ -693,23 +715,7 @@ describe("translateTranscript runs one translation pass per video and language",
 		const saved = withSourceFingerprint(source, spanish);
 		if (!saved) throw new Error("Missing saved translation");
 		store(`${ownerId}/${videoId}/transcription.es.vtt`, saved);
-		mocks.readManifest = () =>
-			getGoogleDriveObjectText(
-				{ folderId: "folder", refreshToken: "unused" },
-				"manifest",
-				tokenStore ?? {
-					cacheKey: "translation-retry",
-					getInitialAccessTokenCache: () =>
-						Effect.succeedSome({
-							accessToken: "test",
-							expiresAt: new Date(Date.now() + 3_600_000),
-						}),
-					getAccessTokenCache: () => Effect.die("Unexpected token lookup"),
-					claimRefreshLease: () => Effect.die("Unexpected token refresh"),
-					saveAccessTokenCache: () => Effect.die("Unexpected token write"),
-					releaseRefreshLease: () => Effect.die("Unexpected lease release"),
-				},
-			).pipe(Effect.asSome);
+		mocks.readManifest = () => readDriveText("manifest", tokenStore);
 		return spanish;
 	};
 
@@ -719,8 +725,10 @@ describe("translateTranscript runs one translation pass per video and language",
 			prepareDriveCaptions();
 			mocks.cachedDriveOriginal = source;
 			mocks.readManifest = () => {
-				if (change === "edited") store(sourceKey, makeSource("Edited"));
-				else mocks.objects.delete(sourceKey);
+				if (mocks.beforeSourceRead.mock.calls.length > 1) {
+					if (change === "edited") store(sourceKey, makeSource("Edited"));
+					else mocks.objects.delete(sourceKey);
+				}
 				return Effect.succeedSome(manifest);
 			};
 			const translateTranscript = await loadAction();
@@ -822,28 +830,45 @@ describe("translateTranscript runs one translation pass per video and language",
 		},
 	);
 
-	it("honors Drive Retry-After on a live recording before serving saved captions", async () => {
-		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
-		const spanish = prepareDriveCaptions();
-		const request = vi
-			.fn()
-			.mockResolvedValueOnce(
-				new Response(null, { status: 429, headers: { "Retry-After": "3" } }),
-			)
-			.mockImplementation(async () => new Response(manifest));
-		vi.stubGlobal("fetch", request);
-		const translateTranscript = await loadAction();
-		const result = translateTranscript(videoId, "es");
-		await vi.advanceTimersByTimeAsync(2_999);
-		expect(request).toHaveBeenCalledTimes(1);
-		await vi.advanceTimersByTimeAsync(1_000);
-		await expect(result).resolves.toMatchObject({
-			success: true,
-			translatedVtt: spanish,
-		});
-		expect(request).toHaveBeenCalledTimes(3);
-		expect(mocks.generateText).not.toHaveBeenCalled();
-	});
+	it.each(["manifest", "Original"])(
+		"honors repeated Drive Retry-After responses for %s without losing saved captions",
+		async (file) => {
+			vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+			const spanish = prepareDriveCaptions();
+			if (file === "Original") {
+				mocks.readManifest = () => Effect.succeedSome(manifest);
+				mocks.beforeSourceRead.mockImplementationOnce(() => {
+					mocks.readSource = () => readDriveText("original");
+				});
+			}
+			let attempts = 0;
+			const request = vi.fn(async () => {
+				attempts++;
+				return attempts % 3 === 0
+					? new Response(file === "manifest" ? manifest : source)
+					: new Response(null, {
+							status: 429,
+							headers: { "Retry-After": "11" },
+						});
+			});
+			vi.stubGlobal("fetch", request);
+			const translateTranscript = await loadAction();
+			const result = translateTranscript(videoId, "es");
+			await vi.advanceTimersByTimeAsync(10_999);
+			expect(request).toHaveBeenCalledTimes(1);
+			await vi.advanceTimersByTimeAsync(11_000);
+			expect(request).toHaveBeenCalledTimes(2);
+			await vi.advanceTimersByTimeAsync(file === "manifest" ? 1_000 : 23_000);
+			expect(await Promise.race([result, Promise.resolve(null)])).toMatchObject(
+				{
+					success: true,
+					translatedVtt: spanish,
+				},
+			);
+			expect(request).toHaveBeenCalledTimes(file === "manifest" ? 3 : 6);
+			expect(mocks.generateText).not.toHaveBeenCalled();
+		},
+	);
 
 	it.each(["published", "replaced", "still live"])(
 		"stops a stalled Drive read when the recording changes or times out (%s)",

@@ -41,7 +41,8 @@ interface TranslateResult {
 	rateLimited?: boolean;
 }
 
-const RECORDING_CHECK_TIMEOUT = "40 seconds";
+// Drive can spend 30 seconds honoring Retry-After on each object.
+const withRecordingReadTimeout = Effect.timeout("40 seconds");
 
 export async function translateTranscript(
 	videoId: Video.VideoId,
@@ -121,7 +122,7 @@ export async function translateTranscript(
 	const initialManifest =
 		!jobManifest && readLiveManifest
 			? await EffectRuntime.runPromiseExit(
-					readLiveManifest.pipe(Effect.timeout(RECORDING_CHECK_TIMEOUT)),
+					readLiveManifest.pipe(withRecordingReadTimeout),
 				)
 			: Exit.succeed(jobManifest);
 	if (Exit.isFailure(initialManifest)) {
@@ -196,24 +197,29 @@ export async function translateTranscript(
 		Effect.gen(function* () {
 			let liveManifest = null;
 			if (waitForManifest) {
-				// Both objects can change independently. Check the manifest on either
-				// side of an uncached read of Original, including direct edits in Drive.
-				const before = yield* waitForManifest;
-				if (before === "changed") return false;
-				const latest = yield* bucket
-					.getObject(`${prefix}.vtt`)
-					.pipe(Effect.disconnect);
-				if (Option.getOrNull(latest) !== Option.getOrNull(originalVtt))
+				// Use one live manifest as the snapshot. Both uncached reads of
+				// Original must match, even if Drive retries the manifest request.
+				const originalMatches = bucket.getObject(`${prefix}.vtt`).pipe(
+					Effect.disconnect,
+					withRecordingReadTimeout,
+					Effect.map(
+						(latest) =>
+							Option.getOrNull(latest) === Option.getOrNull(originalVtt),
+					),
+				);
+				if (!(yield* originalMatches)) return false;
+				liveManifest = yield* waitForManifest.pipe(withRecordingReadTimeout);
+				if (liveManifest === "changed") return false;
+				if (
+					liveManifest &&
+					Exit.isSuccess(liveManifest) &&
+					liveManifest.value !== null &&
+					liveManifest.value !== manifestSha256
+				)
 					return false;
-				liveManifest = before;
-				if (before && Exit.isSuccess(before)) {
-					if (before.value !== null && before.value !== manifestSha256)
-						return false;
-					liveManifest = yield* waitForManifest;
-					if (liveManifest === "changed") return false;
-				}
+				if (!(yield* originalMatches)) return false;
 			}
-			const row = yield* readRecording;
+			const row = yield* readRecording.pipe(withRecordingReadTimeout);
 			if (!row) return false;
 			const current = row.video;
 
@@ -240,7 +246,7 @@ export async function translateTranscript(
 					? current.source.outputKey
 					: undefined) === storedVideo.source.outputKey
 			);
-		}).pipe(Effect.timeout(RECORDING_CHECK_TIMEOUT), runPromise);
+		}).pipe(runPromise);
 
 	const confirmRecording = async (
 		result: TranslateResult,
