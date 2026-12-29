@@ -150,8 +150,10 @@ and `path`. Stop in the cleanup path even if the demo fails. Use `studio_record_
 Verify `recordingMetaExists` and `valid`. MCP defaults to a 600-second safety stop. Set
 `duration_seconds` for longer work.
 
-- Isolated windows omit global keyboard and cursor events. On macOS Cap trims the rounded edges.
-  Use the dimensions returned by `studio_inspect` for framing. On Wayland, `studio_record_start`
+- Isolated windows omit global keyboard and cursor events. On macOS, isolated windows are captured
+  at full size so pixels outside rounded corners are recorded black; set `background.rounding`
+  (with `background.padding`) to hide them. Use the dimensions returned by `studio_inspect` for
+  framing. On Wayland, `studio_record_start`
   and `--window-only` cannot capture a window by ID. Stop if `supportsWindowOnly` is false.
 - For a region, use `--screen "$SCREEN_ID" --area 80,100,1280,720`. Coordinates are logical units
   from that screen's top left. For camera-only video, use `--camera-only --camera "$DEVICE_ID"`.
@@ -226,3 +228,4 @@ To generate a short, cinematic 3D product-demo video from a URL, use the install
 `cap-demo` skill (installed alongside this one). It scouts the page, records it with
 virtual input, and treats it with Cap's 3D camera, a brand-matched background, and
 music. Currently macOS-only.
+
