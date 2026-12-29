@@ -2028,7 +2028,7 @@ describe("Google Drive transcript text cache", () => {
 			expect(query).toContain(transcriptKey);
 		}
 		expect(await reading).toEqual([
-			{ sha256: "c".repeat(64), settled: false },
+			{ sha256: "c".repeat(64), settled: true },
 			{ sha256: "b".repeat(64), settled: true },
 		]);
 	});
@@ -2059,13 +2059,18 @@ describe("Google Drive transcript text cache", () => {
 		expect(Exit.isFailure(await reading)).toBe(true);
 	});
 
-	it.each(["is pending", "finishes", "starts and finishes"])(
-		"does not vouch for a manifest checksum when an upload %s during the listing",
-		async (upload) => {
+	it.each([
+		["stays pending", true],
+		["finishes", false],
+		["starts", false],
+		["starts and finishes", false],
+	])(
+		"when a manifest upload %s during the listing, its checksum is settled: %s",
+		async (upload, settled) => {
 			const harness = makeRepoHarness();
 			harness.putObject(
 				storedObjectInput(manifestKey, "manifest", {
-					status: upload === "starts and finishes" ? "complete" : "pending",
+					status: upload.startsWith("starts") ? "complete" : "pending",
 					uploadSessionUrl: "first-session",
 				}),
 			);
@@ -2078,14 +2083,14 @@ describe("Google Drive transcript text cache", () => {
 					if (init?.method === "PATCH")
 						return response(200, { Location: "https://upload.test/second" });
 					listings++;
-					if (upload === "starts and finishes")
+					if (upload.startsWith("starts"))
 						await Effect.runPromise(
 							access.createUploadTarget(manifestKey, {
 								contentType: "application/json",
 								method: "put",
 							}),
 						);
-					if (upload !== "is pending")
+					if (upload.endsWith("finishes"))
 						await Effect.runPromise(
 							harness.repo.markObjectComplete(integrationId, manifestKey),
 						);
@@ -2096,7 +2101,7 @@ describe("Google Drive transcript text cache", () => {
 				await Effect.runPromise(
 					access.getObjectChecksums([manifestKey, transcriptKey]),
 				),
-			).toStrictEqual([{ sha256: "a".repeat(64), settled: false }, null]);
+			).toStrictEqual([{ sha256: "a".repeat(64), settled }, null]);
 			expect(listings).toBe(1);
 		},
 	);

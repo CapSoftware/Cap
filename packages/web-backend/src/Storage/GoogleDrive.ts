@@ -1574,10 +1574,9 @@ export const getGoogleDriveObjectChecksums = ({
 				?.sha256Checksum?.toLowerCase();
 			if (!sha256 || !/^[a-f0-9]{64}$/.test(sha256)) return undefined;
 			const previous = before[index];
-			// A signed PUT replaces bytes without touching a pending row, so only a
-			// completed upload that kept its version can still have this checksum.
+			// Files uploaded straight to Drive stay pending in Cap, so a pending row
+			// is normal. A row that moved means a write overlapped the listing.
 			const settled =
-				object.uploadStatus === "complete" &&
 				!!previous &&
 				driveObjectVersion(previous) === driveObjectVersion(object);
 			return { sha256, settled };

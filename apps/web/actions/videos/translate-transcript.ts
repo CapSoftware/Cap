@@ -267,8 +267,8 @@ export async function translateTranscript(
 				return "changed" as const;
 			if (recording && recording.sha256 !== manifestSha256)
 				return "changed" as const;
-			// A mismatch always proves a change. A match during an upload proves
-			// nothing, so unsettled files are read again below.
+			// A mismatch always proves a change. A match proves both files were
+			// current when Drive listed them, unless a write overlapped the listing.
 			if (recording?.settled && (original === null || original?.settled))
 				return Exit.succeed(recording.sha256);
 		}
