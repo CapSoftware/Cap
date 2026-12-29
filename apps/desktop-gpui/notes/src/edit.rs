@@ -5,7 +5,7 @@ use unicode_segmentation::UnicodeSegmentation;
 use crate::editor::{Change, Editor};
 use crate::model::{Block, BlockKind, Mark, Origin, Pos, Selection};
 use crate::rules::{self, RuleEdit};
-use crate::spans::MarkSet;
+use crate::spans::{MarkSet, marks_covering};
 use crate::unicode::{next_grapheme, prev_grapheme};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -595,14 +595,19 @@ impl Editor {
             if range.is_empty() || !block.kind.takes_marks() {
                 continue;
             }
-            let runs = block.runs();
-            for run in runs {
-                if run.range.end <= range.start || run.range.start >= range.end {
-                    continue;
-                }
-                match &mut result {
-                    None => result = Some(run.marks.clone()),
-                    Some(set) => set.intersect(&run.marks),
+            // Normalization coalesces touching spans with the same mark, so a
+            // mark shared by every run must cover the entire selected range.
+            let marks = marks_covering(&block.spans, range);
+            if marks.is_empty() {
+                return marks;
+            }
+            match &mut result {
+                None => result = Some(marks),
+                Some(set) => {
+                    set.intersect(&marks);
+                    if set.is_empty() {
+                        break;
+                    }
                 }
             }
         }
