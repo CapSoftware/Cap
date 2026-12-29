@@ -63,11 +63,14 @@ let queryClient: QueryClient;
 let container: HTMLDivElement;
 let root: Root;
 
-async function settle() {
-	await act(async () => {
-		for (let i = 0; i < 20; i++) await new Promise((r) => setTimeout(r, 0));
-	});
-}
+const editButton = () =>
+	container.querySelector<HTMLButtonElement>(
+		'button[aria-label="Edit transcript entry"]',
+	);
+const saveButton = () =>
+	Array.from(container.querySelectorAll("button")).find(
+		(button) => button.textContent === "Save",
+	);
 
 async function saveAnEdit() {
 	await act(async () => {
@@ -79,18 +82,19 @@ async function saveAnEdit() {
 			),
 		);
 	});
-	await settle();
-	const edit = container.querySelector<HTMLButtonElement>(
-		'button[aria-label="Edit transcript entry"]',
-	);
-	if (!edit) throw new Error(`No edit button: ${container.textContent}`);
+	const edit = await vi.waitFor(() => {
+		const button = editButton();
+		if (!button) throw new Error(`No edit button: ${container.textContent}`);
+		return button;
+	});
 	await act(async () => edit.click());
-	const save = Array.from(container.querySelectorAll("button")).find(
-		(button) => button.textContent === "Save",
-	);
+	const save = saveButton();
 	if (!save) throw new Error(`No save button: ${container.textContent}`);
 	await act(async () => save.click());
-	await settle();
+	await vi.waitFor(() =>
+		expect(mocks.editTranscriptEntry).toHaveBeenCalledTimes(1),
+	);
+	await vi.waitFor(() => expect(saveButton()?.disabled).not.toBe(true));
 }
 
 beforeEach(() => {
@@ -122,8 +126,8 @@ describe("saving a transcript edit on the share page", () => {
 			message: "Transcript entry not found",
 		});
 		await saveAnEdit();
-		expect(mocks.editTranscriptEntry).toHaveBeenCalledTimes(1);
 		expect(mocks.toastError).toHaveBeenCalledWith("Transcript entry not found");
+		expect(saveButton()).toBeDefined();
 	});
 
 	it("says the edit failed when the request throws", async () => {
@@ -140,7 +144,7 @@ describe("saving a transcript edit on the share page", () => {
 			message: "Transcript entry updated successfully",
 		});
 		await saveAnEdit();
-		expect(mocks.editTranscriptEntry).toHaveBeenCalledTimes(1);
+		expect(saveButton()).toBeUndefined();
 		expect(mocks.toastError).not.toHaveBeenCalled();
 	});
 });
