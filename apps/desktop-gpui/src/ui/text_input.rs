@@ -372,10 +372,8 @@ impl InputLayout {
         if visible.is_empty() || visible.size.height < line {
             return px(0.);
         }
-        let (min, max) = (
-            bounds.top() - visible.top(),
-            bounds.bottom() - visible.bottom(),
-        );
+        let min = (bounds.top() - visible.top()).min(px(0.));
+        let max = (bounds.bottom() - visible.bottom()).max(px(0.));
         if state.drag.is_some() {
             let outside = pointer_y - pointer_y.clamp(visible.top(), visible.bottom());
             let limit = line.max(px(0.)) * 0.2;

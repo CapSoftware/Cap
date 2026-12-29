@@ -4565,7 +4565,8 @@ fn emoji_position(field: Bounds<Pixels>, clip: Bounds<Pixels>) -> Option<Point<P
     if field.is_empty() || clip.size.width < side || clip.size.height < side {
         return None;
     }
-    let x = (field.center().x - side / 2.).clamp(clip.left(), clip.right() - side);
+    let x =
+        (field.center().x - side / 2.).clamp(clip.left(), (clip.right() - side).max(clip.left()));
     let y = field.top().min(clip.bottom() - side);
     if field.top() - gap - side >= clip.top() {
         Some(gpui::point(x, field.top() - gap - side))
