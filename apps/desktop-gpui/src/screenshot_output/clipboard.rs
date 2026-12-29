@@ -20,7 +20,10 @@ pub(crate) fn copy_reserved_text(copy: u64, text: String, cx: &gpui::App) -> boo
         let item = gpui::ClipboardItem::new_string(text);
         #[cfg(all(target_os = "linux", not(test)))]
         {
-            crate::wayland_clipboard::write(item, cx)
+            if cap_recording::screenshot::uses_wayland_portal() && cx.active_window().is_none() {
+                anyhow::bail!("Cap lost keyboard focus before copying text");
+            }
+            cx.try_write_to_clipboard(item)
         }
         #[cfg(any(not(target_os = "linux"), test))]
         {

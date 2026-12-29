@@ -1629,6 +1629,7 @@ impl ScreenshotEditorWindow {
             || self.canvas.output.busy
             || self.exporting
             || self.annotation_state.gesture_active()
+            || self.annotation_state.editing_text()
         {
             return;
         }
@@ -1686,7 +1687,7 @@ impl ScreenshotEditorWindow {
         }
     }
 
-    pub(super) fn cancel_copy_close(&mut self, window: &mut Window) {
+    pub(crate) fn cancel_copy_close(&mut self, window: &mut Window) {
         if self.canvas.output.close_after_copy {
             self.canvas.output.close_after_copy = false;
             self.canvas.output.fade_task = None;
@@ -3771,6 +3772,37 @@ mod tests {
             assert!(editor.canvas.output.queued_copy.is_none());
             assert_eq!(editor.project.annotations.len(), 1);
         });
+        crate::store::set_test_tauri_store_path(None);
+    }
+
+    #[gpui::test]
+    fn a_queued_copy_waits_for_the_new_text_to_be_committed(cx: &mut gpui::TestAppContext) {
+        use crate::screenshot_annotations::Tool;
+
+        cx.update(crate::ui::bind_text_input_keys);
+        let (fixture, cx) = save_fixture_answering(cx, false, Some(1));
+        frame_in(&fixture, cx);
+        fixture.editor.update_in(cx, |editor, window, cx| {
+            editor.exporting = true;
+            editor.copy_output(window, cx);
+            editor.begin_test_stroke(Tool::Text, (20., 50.), (120., 70.), cx);
+            editor.exporting = false;
+            editor.canvas_export_settled(window, cx);
+            assert!(editor.annotation_mouse_up(window, cx));
+        });
+        cx.run_until_parked();
+        fixture.editor.read_with(cx, |editor, _| {
+            assert!(editor.annotation_state.editing_text());
+            assert!(editor.canvas.output.queued_copy.is_some());
+            assert!(!editor.canvas.output.close_after_copy);
+        });
+        assert_eq!(fixture.renders(), 0);
+        cx.simulate_input("hi");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert_eq!(fixture.renders(), 1);
+        let drawn = fixture.drawn.lock().unwrap();
+        assert_eq!(drawn[0].annotations[0].text.as_deref(), Some("hi"));
         crate::store::set_test_tauri_store_path(None);
     }
 
