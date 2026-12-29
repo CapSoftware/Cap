@@ -539,6 +539,27 @@ impl CaptureLossTracker {
         }
     }
 
+    fn record_video_send(
+        &self,
+        outcome: output_pipeline::StallSendOutcome,
+        sent: &AtomicU32,
+        dropped: &AtomicU64,
+        carry: FrameLossCarry,
+    ) {
+        match outcome {
+            output_pipeline::StallSendOutcome::Sent => {
+                sent.fetch_add(1, atomic::Ordering::Relaxed);
+            }
+            output_pipeline::StallSendOutcome::StalledAndDropped { .. } => {
+                dropped.fetch_add(1, atomic::Ordering::Relaxed);
+                self.dropped(carry);
+            }
+            output_pipeline::StallSendOutcome::Disconnected => {
+                dropped.fetch_add(1, atomic::Ordering::Relaxed);
+            }
+        }
+    }
+
     fn dropped(&self, carry: FrameLossCarry) {
         self.accounting.record_callback_dropped(carry);
     }
@@ -770,9 +791,7 @@ impl ScreenCaptureConfig<CMSampleBufferCapture> {
 
                             cap_fail::fail_ret!("screen_capture video frame skip");
 
-                            video_frame_count.fetch_add(1, atomic::Ordering::Relaxed);
-
-                            match output_pipeline::send_with_stall_budget_flume(
+                            let outcome = output_pipeline::send_with_stall_budget_flume(
                                 &video_tx,
                                 VideoFrame {
                                     sample_buf: final_sample_buf,
@@ -781,16 +800,8 @@ impl ScreenCaptureConfig<CMSampleBufferCapture> {
                                 },
                                 "screen-video",
                                 &stall_health_tx,
-                            ) {
-                                output_pipeline::StallSendOutcome::Sent => {}
-                                output_pipeline::StallSendOutcome::StalledAndDropped { .. } => {
-                                    drop_counter.fetch_add(1, atomic::Ordering::Relaxed);
-                                    loss.dropped(carry);
-                                }
-                                output_pipeline::StallSendOutcome::Disconnected => {
-                                    drop_counter.fetch_add(1, atomic::Ordering::Relaxed);
-                                }
-                            }
+                            );
+                            loss.record_video_send(outcome, &video_frame_count, &drop_counter, carry);
                         }
                         scap_screencapturekit::Frame::Audio(_) => {
                             use ffmpeg::ChannelLayout;
@@ -1283,6 +1294,11 @@ pub struct VideoSource {
     active_capturer: Arc<Mutex<Option<Capturer>>>,
 }
 
+fn screen_drop_rate(sent: u32, dropped: u64) -> Option<f64> {
+    let total = sent as f64 + dropped as f64;
+    (total > 0.0).then(|| 100.0 * dropped as f64 / total)
+}
+
 impl output_pipeline::VideoSource for VideoSource {
     type Config = VideoSourceConfig;
     type Frame = VideoFrame;
@@ -1694,9 +1710,7 @@ impl output_pipeline::VideoSource for VideoSource {
                         let frame_delta = current_frames.saturating_sub(prev_frames);
                         let drop_delta = current_drops.saturating_sub(prev_drops);
 
-                        if frame_delta > 0 {
-                            let drop_rate = 100.0 * drop_delta as f64
-                                / (frame_delta as f64 + drop_delta as f64);
+                        if let Some(drop_rate) = screen_drop_rate(frame_delta, drop_delta) {
                             if drop_rate > 5.0 {
                                 warn!(
                                     frames = frame_delta,
@@ -2146,9 +2160,7 @@ async fn rebuild_capturer(
 
                         cap_fail::fail_ret!("screen_capture video frame skip");
 
-                        video_frame_count.fetch_add(1, atomic::Ordering::Relaxed);
-
-                        match output_pipeline::send_with_stall_budget_flume(
+                        let outcome = output_pipeline::send_with_stall_budget_flume(
                             &video_tx,
                             VideoFrame {
                                 sample_buf: final_sample_buf,
@@ -2157,16 +2169,8 @@ async fn rebuild_capturer(
                             },
                             "screen-video",
                             &stall_health_tx,
-                        ) {
-                            output_pipeline::StallSendOutcome::Sent => {}
-                            output_pipeline::StallSendOutcome::StalledAndDropped { .. } => {
-                                drop_counter.fetch_add(1, atomic::Ordering::Relaxed);
-                                loss.dropped(carry);
-                            }
-                            output_pipeline::StallSendOutcome::Disconnected => {
-                                drop_counter.fetch_add(1, atomic::Ordering::Relaxed);
-                            }
-                        }
+                        );
+                        loss.record_video_send(outcome, &video_frame_count, &drop_counter, carry);
                     }
                     scap_screencapturekit::Frame::Audio(_) => {
                         use ffmpeg::ChannelLayout;
@@ -2420,6 +2424,43 @@ impl output_pipeline::AudioSource for SystemAudioSource {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn each_screen_send_counts_once() {
+        use output_pipeline::StallSendOutcome::{Disconnected, Sent, StalledAndDropped};
+
+        let loss = CaptureLossTracker::new(60, Display::primary(), Arc::default());
+        loss.accounting
+            .record_accepted(FrameLossCarry::default(), true);
+        let sent = AtomicU32::new(0);
+        let dropped = AtomicU64::new(0);
+        let carry = FrameLossCarry { capture_skipped: 2 };
+
+        let record = |outcome| {
+            loss.record_video_send(outcome, &sent, &dropped, carry);
+            (
+                sent.load(atomic::Ordering::Relaxed),
+                dropped.load(atomic::Ordering::Relaxed),
+            )
+        };
+
+        assert_eq!(record(Sent), (1, 0));
+        assert_eq!(record(StalledAndDropped { waited_ms: 50 }), (1, 1));
+        assert_eq!(record(Disconnected), (1, 2));
+        let totals = loss.accounting.totals();
+        assert_eq!(totals.lost_before_encoder, 1);
+        assert_eq!(totals.lost_in_capture, 2);
+    }
+
+    #[test]
+    fn screen_drop_rate_distinguishes_idle_from_all_dropped() {
+        assert_eq!(screen_drop_rate(0, 0), None);
+        assert_eq!(screen_drop_rate(3, 0), Some(0.0));
+        assert_eq!(screen_drop_rate(0, 3), Some(100.0));
+        assert_eq!(screen_drop_rate(5, 5), Some(50.0));
+        assert_eq!(screen_drop_rate(19, 1), Some(5.0));
+        assert!(screen_drop_rate(18, 1).unwrap() > 5.0);
+    }
 
     #[test]
     fn display_mode_queries_require_a_gap_consumer() {
