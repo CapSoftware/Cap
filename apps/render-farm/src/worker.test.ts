@@ -143,7 +143,7 @@ function harness(
 	const compiled = new Bun.Transpiler({ loader: "ts" }).transformSync(source);
 	const worker = new Function(
 		...Object.keys(deps),
-		`${compiled}\nreturn {runVideo, runTranscode, cancel, busy, progress, transcoders, engineEnv, uploadLayout};`,
+		`${compiled}\nreturn {runVideo, runTranscode, cancel, busy, progress, transcoders, engineEnv, uploadLayout, prefetches};`,
 	)(...Object.values(deps)) as {
 		runVideo: (
 			task: VideoTask,
@@ -157,6 +157,7 @@ function harness(
 		) => Promise<unknown>;
 		runTranscode: (task: TranscodeTask, slot: number) => Promise<number>;
 		cancel: (taskIds: string[]) => void;
+		prefetches: Map<number, { cancelled: Set<string> }>;
 		busy: Map<number, WorkItem>;
 		progress: Map<number, { lastProgressAt: number }>;
 		transcoders: Map<number, unknown>;
@@ -403,12 +404,13 @@ describe("cancelling a prefetched chunk", () => {
 				answerPrefetch.resolve();
 				await secondReserved.promise;
 			}
-			worker.cancel(["job:v1"]);
+			worker.cancel(["job:v1", "other:v0"]);
 			worker.cancel([]);
+			const recorded = [...(worker.prefetches.get(0)?.cancelled ?? [])];
 			answerPrefetch.resolve();
 			finishFirst.resolve();
 			await thirdStarted.promise;
-			return { rendered, downloaded, reported };
+			return { rendered, downloaded, reported, recorded };
 		} finally {
 			server.stop(true);
 		}
@@ -419,6 +421,7 @@ describe("cancelling a prefetched chunk", () => {
 			rendered: [0, 2],
 			downloaded: ["source-0", "source-1", "source-2"],
 			reported: ["/tasks/job:v0/done"],
+			recorded: ["job:v1"],
 		});
 	});
 
@@ -427,6 +430,7 @@ describe("cancelling a prefetched chunk", () => {
 			rendered: [0, 2],
 			downloaded: ["source-0", "source-2"],
 			reported: ["/tasks/job:v0/done"],
+			recorded: ["job:v1", "other:v0"],
 		});
 	});
 });
