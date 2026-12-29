@@ -424,6 +424,40 @@ describe("translateTranscript runs one translation pass per video and language",
 		expect(mocks.generateText).not.toHaveBeenCalled();
 	});
 
+	it.each([
+		["the first upload", undefined],
+		["a previous reupload", ".recording/outputs/reupload-0/result.mp4"],
+	] as const)(
+		"keeps matching captions from %s available after Original disappears",
+		async (_, previousKey) => {
+			mocks.provider = "googleDrive";
+			mocks.source = reuploadSource;
+			mocks.writtenAt = new Date("2026-12-01T10:01:00Z");
+			mocks.aiConfigured = false;
+			const spanish = makeSource("Hola");
+			const key = `${ownerId}/${videoId}/transcription.es.vtt`;
+			const saved = withSourceFingerprint(source, spanish, previousKey);
+			if (!saved) throw new Error("Missing saved translation");
+			store(key, saved);
+			const translateTranscript = await loadAction();
+			const expected = { success: true, translatedVtt: spanish };
+
+			await expect(translateTranscript(videoId, "es")).resolves.toMatchObject(
+				expected,
+			);
+			const stored = mocks.objects.get(key);
+			await expect(translateTranscript(videoId, "es")).resolves.toMatchObject(
+				expected,
+			);
+			expect(mocks.objects.get(key)).toBe(stored);
+
+			mocks.objects.delete(sourceKey);
+			const reopen = await loadAction();
+			await expect(reopen(videoId, "es")).resolves.toMatchObject(expected);
+			expect(mocks.generateText).not.toHaveBeenCalled();
+		},
+	);
+
 	it("releases the claim if a new recording has the same transcript", async () => {
 		succeed();
 		mocks.generateText.mockImplementationOnce(

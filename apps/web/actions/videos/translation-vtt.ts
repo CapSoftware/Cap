@@ -136,6 +136,12 @@ function reuploadFingerprint(key: string): string {
 	return `cap-reupload-sha256 ${sourceDigest(key)}`;
 }
 
+function matchesRecording(note: string, reuploadKey?: string) {
+	return (
+		!reuploadKey || note.split("\n")[1] === reuploadFingerprint(reuploadKey)
+	);
+}
+
 export function withSourceFingerprint(
 	source: string,
 	translation: string,
@@ -162,8 +168,7 @@ export function readStandaloneTranslation(
 	if (note?.startsWith(SOURCE_FINGERPRINT_PREFIX)) {
 		// An older translation can finish after a reupload, so its write time
 		// alone can't identify the recording when the source cues are missing.
-		if (reuploadKey && note.split("\n")[1] !== reuploadFingerprint(reuploadKey))
-			return null;
+		if (!matchesRecording(note, reuploadKey)) return null;
 		blocks.splice(1, 1);
 	}
 	return blocks.some(hasCueText) ? blocks.join("\n\n") : null;
@@ -172,10 +177,14 @@ export function readStandaloneTranslation(
 export function readCachedTranslation(
 	source: string,
 	cached: string,
-): string | null {
+	reuploadKey?: string,
+) {
 	const blocks = splitVtt(cached);
-	if (!blocks || blocks[1]?.split("\n", 1)[0] !== sourceFingerprint(source))
+	if (!blocks) return null;
+	const [header, note, ...cues] = blocks;
+	if (!note || note.split("\n", 1)[0] !== sourceFingerprint(source))
 		return null;
-	const translation = [blocks[0], ...blocks.slice(2)].join("\n\n");
-	return isCompleteTranslation(source, translation) ? translation : null;
+	const translatedVtt = [header, ...cues].join("\n\n");
+	if (!isCompleteTranslation(source, translatedVtt)) return null;
+	return { translatedVtt, needsWrite: !matchesRecording(note, reuploadKey) };
 }

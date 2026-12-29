@@ -223,7 +223,11 @@ async function readStoredTranslation(translation: PairTranslation) {
 			.getObject(translation.translatedKey)
 			.pipe(runPromise);
 		return Option.isSome(existing)
-			? readCachedTranslation(translation.source, existing.value)
+			? readCachedTranslation(
+					translation.source,
+					existing.value,
+					translation.reuploadKey,
+				)
 			: null;
 	} catch (e) {
 		console.debug("[translateTranscript] No cached translation found:", e);
@@ -385,13 +389,7 @@ async function translateOnce(
 		if (round > 0) await sleep(TRANSLATION_WAIT_POLL_MS);
 
 		const stored = await readStoredTranslation(translation);
-		if (stored) {
-			return {
-				success: true,
-				translatedVtt: stored,
-				message: "Retrieved cached translation",
-			};
-		}
+		if (stored) return finishTranslation(translation, stored);
 
 		if (!isAiConfigured()) {
 			return { success: false, message: "Translation service not configured" };
@@ -407,11 +405,7 @@ async function translateOnce(
 			const storedAfterClaim = await readStoredTranslation(translation);
 			if (storedAfterClaim) {
 				await releaseClaim(translation, claim);
-				return {
-					success: true,
-					translatedVtt: storedAfterClaim,
-					message: "Retrieved cached translation",
-				};
+				return finishTranslation(translation, storedAfterClaim);
 			}
 		}
 		if (claim.kind === "owned" || claim.kind === "untracked") {
@@ -439,33 +433,46 @@ async function runTranslation(
 		return TRANSLATION_FAILED;
 	}
 
-	try {
-		if (!(await translation.isCurrent())) {
-			return {
-				success: false,
-				message: "Transcript changed during translation",
-			};
-		}
-		const cacheBody = withSourceFingerprint(
-			translation.source,
+	return finishTranslation(translation, {
+		translatedVtt,
+		needsWrite: true,
+	}).finally(() => releaseClaim(translation, claim));
+}
+
+async function finishTranslation(
+	translation: PairTranslation,
+	{ translatedVtt, needsWrite }: { translatedVtt: string; needsWrite: boolean },
+): Promise<TranslateResult> {
+	if (!needsWrite) {
+		return {
+			success: true,
 			translatedVtt,
-			translation.reuploadKey,
-		);
-		if (cacheBody) {
-			await translation.bucket
-				.putObject(translation.translatedKey, cacheBody, {
-					contentType: "text/vtt",
-				})
-				.pipe(runPromise)
-				.catch((error) => {
-					console.error(
-						"[translateTranscript] Failed to cache translation:",
-						error,
-					);
-				});
-		}
-	} finally {
-		await releaseClaim(translation, claim);
+			message: "Retrieved cached translation",
+		};
+	}
+	if (!(await translation.isCurrent())) {
+		return {
+			success: false,
+			message: "Transcript changed during translation",
+		};
+	}
+	const cacheBody = withSourceFingerprint(
+		translation.source,
+		translatedVtt,
+		translation.reuploadKey,
+	);
+	if (cacheBody) {
+		await translation.bucket
+			.putObject(translation.translatedKey, cacheBody, {
+				contentType: "text/vtt",
+			})
+			.pipe(runPromise)
+			.catch((error) => {
+				console.error(
+					"[translateTranscript] Failed to cache translation:",
+					error,
+				);
+			});
 	}
 
 	return {
