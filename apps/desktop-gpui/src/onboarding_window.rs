@@ -324,6 +324,7 @@ pub struct OnboardingWindow {
     demo_cycle: usize,
     mode_choice: ModeChoice,
     mode_focus: [FocusHandle; 3],
+    continue_focus: FocusHandle,
     mode_save_failed: bool,
     step_revision: usize,
     transition_direction: f32,
@@ -383,6 +384,7 @@ impl OnboardingWindow {
             demo_phase: 0,
             demo_cycle: 0,
             mode_focus: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
+            continue_focus: cx.focus_handle().tab_stop(true),
             mode_save_failed: false,
             mode_choice: ModeChoice {
                 selected: ModeChoice::saved(cx),
@@ -683,13 +685,13 @@ impl OnboardingWindow {
         }
         if self.step == Step::Toggle {
             if key.key == "tab" {
-                if key.modifiers.shift {
-                    window.focus_prev(cx);
-                } else if self.focus.is_focused(window) {
-                    window.focus(&self.mode_focus[0], cx);
-                } else {
-                    window.focus_next(cx);
-                }
+                move_mode_focus(
+                    &self.mode_focus,
+                    &self.continue_focus,
+                    key.modifiers.shift,
+                    window,
+                    cx,
+                );
                 window.prevent_default();
                 cx.stop_propagation();
                 return;
@@ -999,6 +1001,24 @@ impl ScreenshotToolCache {
     fn cached(&self) -> Option<ScreenshotToolStatus> {
         self.status
     }
+}
+
+fn move_mode_focus(
+    modes: &[FocusHandle; 3],
+    continue_button: &FocusHandle,
+    reverse: bool,
+    window: &mut Window,
+    cx: &mut gpui::App,
+) {
+    let stops = [&modes[0], &modes[1], &modes[2], continue_button];
+    let current = stops.iter().position(|focus| focus.is_focused(window));
+    let next = match (current, reverse) {
+        (None, true) | (Some(0), true) => stops.len() - 1,
+        (Some(index), true) => index - 1,
+        (None, false) => 0,
+        (Some(index), false) => (index + 1) % stops.len(),
+    };
+    window.focus(stops[next], cx);
 }
 
 struct ModeChoice {
@@ -2241,7 +2261,8 @@ impl OnboardingWindow {
                             div().flex().flex_col().items_end().gap(px(8.)).child(
                                 div()
                                     .id("onboarding-continue")
-                                    .tab_index(0)
+                                    .track_focus(&self.continue_focus)
+                                    .map(crate::ui::keyboard_nav::ring)
                                     .h(px(46.))
                                     .px(px(26.))
                                     .rounded_full()
@@ -3742,6 +3763,31 @@ mod tests {
                 locale.code()
             );
         }
+    }
+
+    #[gpui::test]
+    fn mode_step_tabs_wrap_between_instant_and_continue(cx: &mut gpui::TestAppContext) {
+        cx.add_empty_window().update(|window, cx| {
+            let modes = std::array::from_fn(|_| cx.focus_handle().tab_stop(true));
+            let next = cx.focus_handle().tab_stop(true);
+            let root = cx.focus_handle();
+            window.focus(&root, cx);
+            for (reverse, expected) in [
+                (false, &modes[0]),
+                (true, &next),
+                (false, &modes[0]),
+                (false, &modes[1]),
+                (false, &modes[2]),
+                (false, &next),
+                (true, &modes[2]),
+            ] {
+                move_mode_focus(&modes, &next, reverse, window, cx);
+                assert!(expected.is_focused(window));
+            }
+            window.focus(&root, cx);
+            move_mode_focus(&modes, &next, true, window, cx);
+            assert!(next.is_focused(window));
+        });
     }
 
     #[test]
