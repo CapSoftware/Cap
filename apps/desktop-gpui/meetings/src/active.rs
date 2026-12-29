@@ -137,11 +137,11 @@ fn clean_name(raw: &str) -> Option<String> {
 }
 
 /// Lit intervals per name, from the samples.
-fn intervals(
-    samples: &[ActiveSample],
+fn intervals<'a>(
+    samples: &'a [ActiveSample],
     gates: &Gates,
     skip: Option<&str>,
-) -> Vec<(u64, u64, String)> {
+) -> Vec<LitInterval<'a>> {
     let mut out = Vec::new();
     for (i, sample) in samples.iter().enumerate() {
         let next = samples.get(i + 1).map_or(sample.at_ms + 500, |n| n.at_ms);
@@ -151,7 +151,7 @@ fn intervals(
             if name.is_empty() || skip.is_some_and(|s| s.eq_ignore_ascii_case(name)) {
                 continue;
             }
-            out.push((sample.at_ms, end, name.to_string()));
+            out.push((sample.at_ms, end, name));
         }
     }
     out
@@ -171,12 +171,12 @@ pub fn align(
     self_name: Option<&str>,
     gates: &Gates,
 ) -> Vec<ActiveMatch> {
+    let (lit, sorted) = alignment_inputs(samples, spans, self_name, gates);
     let mut best: Option<(u64, u64)> = None;
     for lag in [200, 400, 600, 900, 1200, 1600, 2000] {
         let score = agreement(
-            samples,
-            spans,
-            self_name,
+            &lit,
+            &sorted,
             &Gates {
                 lag_ms: lag,
                 ..*gates
@@ -187,10 +187,9 @@ pub fn align(
         }
     }
     let lag = best.map_or(gates.lag_ms, |(lag, _)| lag);
-    align_at(
-        samples,
-        spans,
-        self_name,
+    align_sorted(
+        &lit,
+        &sorted,
         &Gates {
             lag_ms: lag,
             ..*gates
@@ -198,18 +197,23 @@ pub fn align(
     )
 }
 
-/// How much of the voices' speech lines up with the name each voice is lit
-/// with most: higher when the lag is right.
-fn agreement(
-    samples: &[ActiveSample],
-    spans: &[VoiceSpan],
+type LitInterval<'a> = (u64, u64, &'a str);
+fn alignment_inputs<'a, 'b>(
+    samples: &'a [ActiveSample],
+    spans: &'b [VoiceSpan],
     self_name: Option<&str>,
     gates: &Gates,
-) -> u64 {
+) -> (Vec<LitInterval<'a>>, Vec<&'b VoiceSpan>) {
     let mut lit = intervals(samples, gates, self_name);
     lit.sort_by_key(|l| l.0);
     let mut sorted: Vec<&VoiceSpan> = spans.iter().collect();
     sorted.sort_by_key(|s| s.start_ms);
+    (lit, sorted)
+}
+
+/// How much of the voices' speech lines up with the name each voice is lit
+/// with most: higher when the lag is right.
+fn agreement(lit: &[LitInterval<'_>], sorted: &[&VoiceSpan], gates: &Gates) -> u64 {
     let mut by: HashMap<(u32, &str), u64> = HashMap::new();
     let mut cursor = 0;
     for span in sorted {
@@ -223,7 +227,7 @@ fn agreement(
             }
             let ms = overlap(window, (*start, *end));
             if ms > 0 {
-                *by.entry((span.speaker, name.as_str())).or_default() += ms;
+                *by.entry((span.speaker, *name)).or_default() += ms;
             }
         }
     }
@@ -248,7 +252,11 @@ pub fn align_at(
     self_name: Option<&str>,
     gates: &Gates,
 ) -> Vec<ActiveMatch> {
-    let lit = intervals(samples, gates, self_name);
+    let (lit, sorted) = alignment_inputs(samples, spans, self_name, gates);
+    align_sorted(&lit, &sorted, gates)
+}
+
+fn align_sorted(lit: &[LitInterval<'_>], sorted: &[&VoiceSpan], gates: &Gates) -> Vec<ActiveMatch> {
     if lit.is_empty() {
         return Vec::new();
     }
@@ -262,27 +270,23 @@ pub fn align_at(
     }
     let mut tallies: HashMap<u32, Tally> = HashMap::new();
     let mut cursor = 0usize;
-    let mut sorted: Vec<VoiceSpan> = spans.to_vec();
-    sorted.sort_by_key(|s| s.start_ms);
-    let mut lit_sorted = lit;
-    lit_sorted.sort_by_key(|l| l.0);
-    for span in &sorted {
+    for span in sorted {
         // Compare the voice with what the app showed a moment later.
         let window = (span.start_ms + gates.lag_ms, span.end_ms + gates.lag_ms);
-        while cursor < lit_sorted.len() && lit_sorted[cursor].1 + gates.max_sample_ms < window.0 {
+        while cursor < lit.len() && lit[cursor].1 + gates.max_sample_ms < window.0 {
             cursor += 1;
         }
         let tally = tallies.entry(span.speaker).or_default();
         tally.speech += span.end_ms.saturating_sub(span.start_ms);
         let mut here: HashMap<&str, u64> = HashMap::new();
         let mut any: Vec<(u64, u64)> = Vec::new();
-        for (start, end, name) in lit_sorted[cursor..].iter() {
+        for (start, end, name) in lit[cursor..].iter() {
             if *start >= window.1 {
                 break;
             }
             let ms = overlap(window, (*start, *end));
             if ms > 0 {
-                *here.entry(name.as_str()).or_default() += ms;
+                *here.entry(*name).or_default() += ms;
                 any.push((
                     start.max(&window.0).to_owned(),
                     end.min(&window.1).to_owned(),
@@ -391,6 +395,22 @@ mod tests {
             start_ms: start,
             end_ms: end,
         }
+    }
+
+    #[test]
+    fn lag_search_orders_voice_spans_and_excludes_the_local_tile() {
+        let samples = samples(&[(0, 12000, "  Jo "), (12000, 24000, "Me")], 500);
+        let mut voices = vec![
+            span(1, 0, 4000),
+            span(1, 4000, 8000),
+            span(1, 8000, 11500),
+            span(2, 12000, 24000),
+        ];
+        voices.reverse();
+        let got = align(&samples, &voices, Some("me"), &Gates::default());
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].name, "Jo");
+        assert_eq!(got[0].speaker, 1);
     }
 
     #[test]
