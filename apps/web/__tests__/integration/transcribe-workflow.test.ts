@@ -56,9 +56,6 @@ vi.mock("@cap/database/schema", () => schemaMocks);
 
 vi.mock("@cap/database", () => ({
 	db: () => ({
-		transaction<T>(run: (tx: unknown) => Promise<T>) {
-			return run(this);
-		},
 		select: () => {
 			const query = {
 				from: (table: unknown) => {
@@ -74,10 +71,7 @@ vi.mock("@cap/database", () => ({
 						leftJoin: () => ({
 							where: async () => [{ video: videoRow, orgSettings: null }],
 						}),
-						where: () =>
-							Object.assign(Promise.resolve([{ ...videoRow }]), {
-								for: async () => [videoRow],
-							}),
+						where: async () => [{ ...videoRow }],
 					};
 				},
 			};

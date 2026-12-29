@@ -35,6 +35,11 @@ import {
 	decryptEditTranscriptObject,
 	encryptEditTranscriptObject,
 } from "@/lib/edit-transcript-storage";
+import {
+	editTranscriptBusyError,
+	editTranscriptWriteActive,
+	withEditTranscriptWrite,
+} from "@/lib/edit-transcript-write";
 import { enqueueVideoStorageNameSync } from "@/lib/sync-video-storage-names";
 import { runWorkflowPromise } from "@/lib/workflow-runtime";
 
@@ -576,36 +581,32 @@ async function copyAndVerifyObjects({
 
 	async function copyTranscript(
 		destinationKey: string,
-		destinationState: "missing" | "listed" | "locked",
+		existing: boolean,
+		signal?: AbortSignal,
 	): Promise<number> {
 		const bucket = destination.bucket;
 		let current: string | null = null;
 		let condition: { ifMatch: string } | { ifNoneMatch: "*" } | undefined;
-		if (
-			destinationState !== "locked" &&
-			bucket.provider === "s3" &&
-			!item.bucketId
-		) {
-			const snapshot =
-				destinationState === "listed"
-					? Option.getOrNull(
-							await bucket
-								.getObjectWithETag(destinationKey)
-								.pipe(runWorkflowPromise),
-						)
-					: null;
+		if (signal) {
+			current = Option.getOrNull(
+				await bucket.getObject(destinationKey).pipe(runWorkflowPromise),
+			);
+		} else if (bucket.provider === "s3" && !item.bucketId) {
+			const snapshot = existing
+				? Option.getOrNull(
+						await bucket
+							.getObjectWithETag(destinationKey)
+							.pipe(runWorkflowPromise),
+					)
+				: null;
 			if (snapshot && !snapshot.eTag)
-				return copyTranscriptWithLock(destinationKey);
+				return copyClaimedTranscript(destinationKey);
 			current = snapshot?.body ?? null;
 			condition = snapshot?.eTag
 				? { ifMatch: snapshot.eTag }
 				: { ifNoneMatch: "*" };
-		} else if (destinationState !== "locked" && allowDestinationSuperset) {
-			return copyTranscriptWithLock(destinationKey);
-		} else if (destinationState !== "missing") {
-			current = Option.getOrNull(
-				await bucket.getObject(destinationKey).pipe(runWorkflowPromise),
-			);
+		} else {
+			return copyClaimedTranscript(destinationKey);
 		}
 		const saved =
 			current &&
@@ -645,10 +646,12 @@ async function copyAndVerifyObjects({
 						payload.targetUserId,
 						item.videoId,
 					);
+		signal?.throwIfAborted();
 		const uploaded = await bucket
 			.putObject(destinationKey, encrypted, {
 				contentType: "application/octet-stream",
 				...condition,
+				signal,
 			})
 			.pipe(
 				Effect.as(true),
@@ -663,7 +666,7 @@ async function copyAndVerifyObjects({
 				),
 				runWorkflowPromise,
 			);
-		if (!uploaded) return copyTranscriptWithLock(destinationKey);
+		if (!uploaded) return copyClaimedTranscript(destinationKey);
 		const copied = await bucket
 			.getObject(destinationKey)
 			.pipe(runWorkflowPromise);
@@ -675,17 +678,16 @@ async function copyAndVerifyObjects({
 		return 1;
 	}
 
-	async function copyTranscriptWithLock(destinationKey: string) {
-		// Without a conditional PUT, re-read under the same lock the editor takes to claim a backfill.
-		return db().transaction(async (tx) => {
-			const [video] = await tx
+	async function copyClaimedTranscript(destinationKey: string) {
+		const videoId = Video.VideoId.make(item.videoId);
+		return withEditTranscriptWrite(videoId, async (signal) => {
+			const [video] = await db()
 				.select({
 					ownerId: Db.videos.ownerId,
 					metadata: Db.videos.metadata,
 				})
 				.from(Db.videos)
-				.where(eq(Db.videos.id, Video.VideoId.make(item.videoId)))
-				.for(allowDestinationSuperset ? "update" : "share");
+				.where(eq(Db.videos.id, videoId));
 			const expectedOwner = allowDestinationSuperset
 				? payload.targetUserId
 				: item.sourceOwnerId;
@@ -702,7 +704,7 @@ async function copyAndVerifyObjects({
 			) {
 				throw new RetryableError(`Edit transcript is busy for ${item.name}`);
 			}
-			return copyTranscript(destinationKey, "locked");
+			return copyTranscript(destinationKey, true, signal);
 		});
 	}
 
@@ -717,10 +719,7 @@ async function copyAndVerifyObjects({
 				);
 				const existingSize = destinationSizes.get(destinationKey) ?? null;
 				if (object.key === transcriptKey) {
-					return copyTranscript(
-						destinationKey,
-						existingSize === null ? "missing" : "listed",
-					);
+					return copyTranscript(destinationKey, existingSize !== null);
 				}
 				if (existingSize === object.size) return 0;
 
@@ -757,6 +756,7 @@ async function getCurrentVideo(item: ContentTransferVideoPlan) {
 			storageIntegrationId: Db.videos.storageIntegrationId,
 			storageIntegrationOwnerId: Db.storageIntegrations.ownerId,
 			storageIntegrationOrganizationId: Db.storageIntegrations.organizationId,
+			transcriptWriteActive: editTranscriptWriteActive,
 			uploadPhase: Db.videoUploads.phase,
 			source: Db.videos.source,
 		})
@@ -806,6 +806,8 @@ export async function transferOneVideo(
 	if (current.uploadPhase && current.uploadPhase !== "complete") {
 		throw new FatalError(`Cap ${item.name} is not ready to transfer`);
 	}
+	if (current.ownerId !== payload.targetUserId && current.transcriptWriteActive)
+		throw editTranscriptBusyError();
 	const storageBlockReason = getContentTransferStorageBlockReason({
 		sourceOwnerId: current.ownerId,
 		targetUserId: payload.targetUserId,
@@ -874,6 +876,7 @@ export async function transferOneVideo(
 
 		const [lockedVideo] = await tx
 			.select({
+				transcriptWriteActive: editTranscriptWriteActive,
 				ownerId: Db.videos.ownerId,
 				bucketId: Db.videos.bucket,
 				storageIntegrationId: Db.videos.storageIntegrationId,
@@ -886,6 +889,11 @@ export async function transferOneVideo(
 			.limit(1)
 			.for("update");
 		if (!lockedVideo) throw new FatalError(`Cap ${item.name} no longer exists`);
+		if (
+			lockedVideo.ownerId !== targetUserId &&
+			lockedVideo.transcriptWriteActive
+		)
+			throw editTranscriptBusyError();
 		if (
 			lockedVideo.ownerId !== item.sourceOwnerId &&
 			lockedVideo.ownerId !== payload.targetUserId
@@ -980,7 +988,6 @@ export async function transferOneVideo(
 					sourcePrefix,
 					destinationPrefix,
 				),
-				updatedAt: new Date(),
 			})
 			.where(eq(Db.videos.id, videoId));
 

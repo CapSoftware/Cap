@@ -337,6 +337,7 @@ export const createS3BucketAccess = Effect.gen(function* () {
 				contentLength?: number;
 				ifMatch?: string;
 				ifNoneMatch?: string;
+				signal?: AbortSignal;
 			},
 		) =>
 			wrapS3Promise(
@@ -367,6 +368,7 @@ export const createS3BucketAccess = Effect.gen(function* () {
 									IfMatch: fields?.ifMatch,
 									IfNoneMatch: fields?.ifNoneMatch,
 								}),
+								{ abortSignal: fields?.signal },
 							);
 						}),
 					),

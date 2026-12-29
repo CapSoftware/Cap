@@ -164,6 +164,18 @@ const retryPayload: ContentTransferPayload = {
 	createdAt: "2026-07-21T12:01:00.000Z",
 };
 
+const progress: ContentTransferProgress = {
+	phase: "queued",
+	totalVideos: 1,
+	processedVideos: 0,
+	transferredVideos: 0,
+	alreadyOwnedVideos: 0,
+	copiedObjects: 0,
+	currentVideoId: null,
+	removedSourceFolder: false,
+	cleanupWarnings: [],
+};
+
 async function putEditTranscript(owner: string, id: string, text: string) {
 	const { encryptEditTranscriptObject } = await import(
 		"@/lib/edit-transcript-storage"
@@ -430,17 +442,6 @@ async function seedDatabase() {
 		 VALUES (?, ?, ?, ?, ?, ?)`,
 		["cmt_xfer_one", "text", "Preserve this comment", 0.5, actorId, videoId],
 	);
-	const progress: ContentTransferProgress = {
-		phase: "queued",
-		totalVideos: 1,
-		processedVideos: 0,
-		transferredVideos: 0,
-		alreadyOwnedVideos: 0,
-		copiedObjects: 0,
-		currentVideoId: null,
-		removedSourceFolder: false,
-		cleanupWarnings: [],
-	};
 	await connection.execute(
 		`INSERT INTO agent_api_operations
 			(id, userId, kind, resourceId, state, payload, result)
@@ -664,6 +665,37 @@ contentTransferE2e("organization content transfer local Docker E2E", () => {
 		);
 	}, 60_000);
 
+	it("allows editor claims but defers ownership changes during a transcript upload", async () => {
+		const { Video } = await import("@cap/web-domain");
+		const { RetryableError } = await import("workflow");
+		const { withEditTranscriptWrite } = await import(
+			"@/lib/edit-transcript-write"
+		);
+		const { transferOneVideo } = await import(
+			"@/workflows/transfer-organization-content"
+		);
+		const item = payload.videoPlan[0];
+		if (!item) throw new Error("Missing transfer plan");
+		const id = Video.VideoId.make(videoId);
+		const anotherWrite = () => withEditTranscriptWrite(id, async () => "saved");
+		await withEditTranscriptWrite(id, async () => {
+			await connection.beginTransaction();
+			try {
+				await connection.execute(
+					"SELECT id FROM videos WHERE id = ? FOR UPDATE NOWAIT",
+					[id],
+				);
+			} finally {
+				await connection.rollback();
+			}
+			await expect(
+				transferOneVideo(operationId, payload, item, progress),
+			).rejects.toThrow(RetryableError);
+			await expect(anotherWrite()).rejects.toThrow(RetryableError);
+		});
+		await expect(anotherWrite()).resolves.toBe("saved");
+	});
+
 	it("transfers ownership, hierarchy, and media without changing Cap identity", async () => {
 		const { transferOrganizationContentWorkflow } = await import(
 			"@/workflows/transfer-organization-content"
@@ -797,18 +829,23 @@ contentTransferE2e("organization content transfer local Docker E2E", () => {
 			retryVideoId,
 			"Newer",
 		);
+		await connection.execute(
+			"UPDATE videos SET updatedAt = '2026-06-01 00:00:00' WHERE id = ?",
+			[retryVideoId],
+		);
 		await transferOrganizationContentWorkflow({
 			operationId: retryOperationId,
 		});
 		expect(await readEditTranscript(retryVideoId)).toEqual(current);
 
 		const [videoRows] = await connection.query<RowDataPacket[]>(
-			"SELECT ownerId, folderId FROM videos WHERE id = ?",
+			"SELECT ownerId, folderId, updatedAt = '2026-06-01 00:00:00' AS unchanged FROM videos WHERE id = ?",
 			[retryVideoId],
 		);
 		expect(requireRow(videoRows, "Replay Cap")).toMatchObject({
 			ownerId: targetUserId,
 			folderId: retryDestinationFolderId,
+			unchanged: 1,
 		});
 		const [sourceFolderRows] = await connection.query<RowDataPacket[]>(
 			"SELECT COUNT(*) AS count FROM folders WHERE id = ?",

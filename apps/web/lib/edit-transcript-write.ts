@@ -1,0 +1,57 @@
+import { randomUUID } from "node:crypto";
+import { db } from "@cap/database";
+import { videos } from "@cap/database/schema";
+import type { Video } from "@cap/web-domain";
+import { and, eq, sql } from "drizzle-orm";
+import { RetryableError } from "workflow";
+
+const UPLOAD_TIMEOUT_MS = 60_000;
+const CLAIM_MS = 2 * UPLOAD_TIMEOUT_MS;
+
+export const editTranscriptWriteActive = sql<number>`COALESCE(JSON_EXTRACT(${videos.metadata}, '$.editTranscriptWrite.expiresAt'), 0) > UNIX_TIMESTAMP()`;
+
+export function editTranscriptBusyError() {
+	return new RetryableError("Edit transcript is being written", {
+		retryAfter: CLAIM_MS,
+	});
+}
+
+// Drive needs the database pool during a PUT. Reserve the transcript across
+// storage calls without keeping a transaction open, and abort before expiry.
+export async function withEditTranscriptWrite<T>(
+	videoId: Video.VideoId,
+	write: (signal: AbortSignal) => Promise<T>,
+) {
+	const token = randomUUID();
+	const signal = AbortSignal.timeout(UPLOAD_TIMEOUT_MS);
+	const [claim] = await db()
+		.update(videos)
+		.set({
+			metadata: sql`JSON_SET(COALESCE(${videos.metadata}, JSON_OBJECT()), '$.editTranscriptWrite', JSON_OBJECT('token', ${token}, 'expiresAt', UNIX_TIMESTAMP() + ${CLAIM_MS / 1000}))`,
+			updatedAt: sql`${videos.updatedAt}`,
+		})
+		.where(
+			and(eq(videos.id, videoId), sql`NOT (${editTranscriptWriteActive})`),
+		);
+	if (!claim.affectedRows) throw editTranscriptBusyError();
+
+	try {
+		signal.throwIfAborted();
+		const result = await write(signal);
+		signal.throwIfAborted();
+		return result;
+	} finally {
+		await db()
+			.update(videos)
+			.set({
+				metadata: sql`JSON_REMOVE(${videos.metadata}, '$.editTranscriptWrite')`,
+				updatedAt: sql`${videos.updatedAt}`,
+			})
+			.where(
+				and(
+					eq(videos.id, videoId),
+					sql`JSON_UNQUOTE(JSON_EXTRACT(${videos.metadata}, '$.editTranscriptWrite.token')) = ${token}`,
+				),
+			);
+	}
+}
