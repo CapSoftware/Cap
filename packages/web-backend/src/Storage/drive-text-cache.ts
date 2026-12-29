@@ -14,7 +14,10 @@ let totalLength = 0;
 
 // Only read-only callers opt in. Reads that feed a write always go to Drive, so a
 // revision check or an edit never works from cached text.
-export type ObjectReadOptions = { allowCachedText?: boolean };
+export type ObjectReadOptions = {
+	allowCachedText?: boolean;
+	driveRequestTimeoutMs?: number;
+};
 
 export const isCacheableDriveTextKey = (key: string) => key.endsWith(".vtt");
 

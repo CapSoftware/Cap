@@ -25,6 +25,7 @@ import {
 	GOOGLE_DRIVE_FOLDER_MIME_TYPE,
 	GoogleDriveRequestError,
 	type GoogleDriveTokenStore,
+	getGoogleDriveObjectText,
 	getGoogleDriveRateLimitDelayMs,
 	getGoogleDriveRecordingDownload,
 	getGoogleDriveRecordingResponse,
@@ -343,6 +344,74 @@ const storedObjectInput = (
 afterEach(() => {
 	vi.unstubAllGlobals();
 	vi.restoreAllMocks();
+});
+
+describe("Google Drive text reads", () => {
+	it.each(["headers", "body"])(
+		"aborts a stalled %s read on interruption",
+		async (stage) => {
+			const started = Promise.withResolvers<AbortSignal | null | undefined>();
+			vi.stubGlobal("fetch", (_url: string, init?: RequestInit) => {
+				if (stage === "headers") {
+					started.resolve(init?.signal);
+					return new Promise<Response>(() => {});
+				}
+				return Promise.resolve(
+					new Response(
+						new ReadableStream(
+							{
+								pull() {
+									started.resolve(init?.signal);
+								},
+							},
+							{ highWaterMark: 0 },
+						),
+					),
+				);
+			});
+			const controller = new AbortController();
+			const read = Effect.runPromiseExit(
+				getGoogleDriveObjectText(makeConfig(), "manifest", makeTokenStore()),
+				{ signal: controller.signal },
+			);
+			const signal = await started.promise;
+			controller.abort();
+			expect(Exit.isInterrupted(await read)).toBe(true);
+			expect(signal?.aborted).toBe(true);
+		},
+	);
+
+	it("releases the refresh lease when a reader cancels during OAuth", async () => {
+		const started = Promise.withResolvers<AbortSignal | null | undefined>();
+		const store = makeTokenStore();
+		let lease: string | null = null;
+		store.getInitialAccessTokenCache = () => Effect.succeedNone;
+		store.claimRefreshLease = (id) =>
+			Effect.sync(() => {
+				if (lease) return false;
+				lease = id;
+				return true;
+			});
+		store.releaseRefreshLease = (id) =>
+			Effect.sync(() => {
+				if (lease === id) lease = null;
+			});
+		vi.stubGlobal("fetch", (_url: string, init?: RequestInit) => {
+			started.resolve(init?.signal);
+			return new Promise<Response>(() => {});
+		});
+		const controller = new AbortController();
+		const read = Effect.runPromiseExit(
+			getGoogleDriveObjectText(makeConfig(), "manifest", store),
+			{ signal: controller.signal },
+		);
+		const signal = await started.promise;
+		expect(lease).toBeTruthy();
+		controller.abort();
+		expect(Exit.isInterrupted(await read)).toBe(true);
+		expect(lease).toBeNull();
+		expect(signal?.aborted).toBe(true);
+	});
 });
 
 describe("Google Drive recording content identity", () => {
@@ -1890,6 +1959,29 @@ describe("Google Drive transcript text cache", () => {
 	afterEach(() => {
 		clearDriveTextCache();
 		vi.useRealTimers();
+	});
+
+	it("cancels the manifest download when the Drive request deadline expires", async () => {
+		const key = `${videoOwnerId}/${videoId}/segments/manifest.json`;
+		const harness = makeRepoHarness();
+		harness.putObject(storedObjectInput(key, "manifest"));
+		const access = await getStorageAccess(harness);
+		const request = vi.fn(
+			(_url: string, init?: RequestInit) =>
+				new Promise<Response>((_resolve, reject) => {
+					const signal = init?.signal;
+					if (!signal) throw new Error("Missing request deadline");
+					signal.addEventListener("abort", () => reject(signal.reason), {
+						once: true,
+					});
+				}),
+		);
+		vi.stubGlobal("fetch", request);
+		const result = await Effect.runPromiseExit(
+			access.getObject(key, { driveRequestTimeoutMs: 20 }),
+		);
+		expect(Exit.isFailure(result)).toBe(true);
+		expect(request.mock.calls[0]?.[1]?.signal?.aborted).toBe(true);
 	});
 
 	it("reports when Drive last modified a translation independently of its storage row", async () => {

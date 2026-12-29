@@ -108,14 +108,29 @@ export async function translateTranscript(
 			: null;
 	const readLiveManifest = async () => {
 		if (!liveSegments) return Exit.succeed(null);
-		return bucket.getObject(liveSegments.getManifestKey()).pipe(
-			Effect.retry({ times: 1 }),
-			Effect.timeout("2 seconds"),
-			Effect.map((manifest) =>
-				Option.isSome(manifest) ? sourceDigest(manifest.value) : null,
-			),
-			EffectRuntime.runPromiseExit,
-		);
+		const requestTimeoutMs = 2_000;
+		return bucket
+			.getObject(liveSegments.getManifestKey(), {
+				driveRequestTimeoutMs: requestTimeoutMs,
+			})
+			.pipe(
+				Effect.retry({
+					times: 1,
+					while: ({ cause }) =>
+						!(
+							cause instanceof Error &&
+							(cause.name === "TimeoutError" || cause.name === "AbortError")
+						),
+				}),
+				// Drive can spend 30 seconds in Retry-After delays between individually bounded requests.
+				Effect.timeout(
+					bucket.provider === "googleDrive" ? 40_000 : requestTimeoutMs,
+				),
+				Effect.map((manifest) =>
+					Option.isSome(manifest) ? sourceDigest(manifest.value) : null,
+				),
+				EffectRuntime.runPromiseExit,
+			);
 	};
 	const initialManifest = jobManifest
 		? Exit.succeed(jobManifest)

@@ -1003,7 +1003,12 @@ const makeGoogleDriveAccess = ({
 					if (cached !== null) return Option.some(cached);
 				}
 				return yield* withRecoveredDriveFile(key, object.value, (fileId) =>
-					getGoogleDriveObjectText(config, fileId, tokenStore),
+					getGoogleDriveObjectText(
+						config,
+						fileId,
+						tokenStore,
+						options?.driveRequestTimeoutMs,
+					),
 				).pipe(
 					Effect.tap((text) =>
 						Effect.sync(() => {

@@ -7,6 +7,8 @@ import {
 	withSourceFingerprint,
 } from "@/actions/videos/translation-vtt";
 import { readCompletedRecordingManifest } from "@/lib/desktop-recording-verification";
+import type { ObjectReadOptions } from "../../../../packages/web-backend/src/Storage/drive-text-cache";
+import { getGoogleDriveObjectText } from "../../../../packages/web-backend/src/Storage/GoogleDrive";
 
 const ownerId = "owner";
 const videoId = "public-video" as Video.VideoId;
@@ -28,7 +30,9 @@ const mocks = vi.hoisted(() => ({
 	ownerId: "owner",
 	manifestSha256: null as string | null,
 	manifestReadFailures: 0,
-	onManifestStall: null as (() => void) | null,
+	readManifest: null as
+		| ((timeoutMs?: number) => Effect.Effect<Option.Option<string>, unknown>)
+		| null,
 	receipt: undefined as
 		| {
 				artifact: { kind: "segments"; manifestSha256: string };
@@ -111,11 +115,10 @@ vi.mock("@cap/web-backend", () => ({
 				{
 					provider: mocks.provider,
 					headObject: () => Effect.succeed({ LastModified: mocks.writtenAt }),
-					getObject: (key: string) =>
+					getObject: (key: string, options?: ObjectReadOptions) =>
 						Effect.suspend(() => {
-							if (key === manifestKey && mocks.onManifestStall) {
-								mocks.onManifestStall();
-								return Effect.never;
+							if (key === manifestKey && mocks.readManifest) {
+								return mocks.readManifest(options?.driveRequestTimeoutMs);
 							}
 							if (key === manifestKey && mocks.manifestReadFailures > 0) {
 								mocks.manifestReadFailures -= 1;
@@ -305,7 +308,7 @@ beforeEach(() => {
 	mocks.ownerId = ownerId;
 	mocks.manifestSha256 = null;
 	mocks.manifestReadFailures = 0;
-	mocks.onManifestStall = null;
+	mocks.readManifest = null;
 	mocks.receipt = undefined;
 	mocks.transcriptionStatus = "COMPLETE";
 	mocks.source = { type: "webMP4" };
@@ -316,6 +319,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+	vi.unstubAllGlobals();
 	vi.useRealTimers();
 });
 
@@ -604,34 +608,86 @@ describe("translateTranscript runs one translation pass per video and language",
 		});
 	});
 
+	const prepareDriveCaptions = () => {
+		mocks.provider = "googleDrive";
+		mocks.source = { type: "desktopSegments" };
+		mocks.manifestSha256 = originalHash;
+		const spanish = makeSource("Hola");
+		const saved = withSourceFingerprint(source, spanish);
+		if (!saved) throw new Error("Missing saved translation");
+		store(`${ownerId}/${videoId}/transcription.es.vtt`, saved);
+		mocks.readManifest = (timeoutMs) =>
+			getGoogleDriveObjectText(
+				{ folderId: "folder", refreshToken: "unused" },
+				"manifest",
+				{
+					cacheKey: "translation-retry",
+					getInitialAccessTokenCache: () =>
+						Effect.succeedSome({
+							accessToken: "test",
+							expiresAt: new Date(Date.now() + 3_600_000),
+						}),
+					getAccessTokenCache: () => Effect.die("Unexpected token lookup"),
+					claimRefreshLease: () => Effect.die("Unexpected token refresh"),
+					saveAccessTokenCache: () => Effect.die("Unexpected token write"),
+					releaseRefreshLease: () => Effect.die("Unexpected lease release"),
+				},
+				timeoutMs,
+			).pipe(Effect.asSome);
+		return spanish;
+	};
+
+	it("honors Drive Retry-After on a live recording before serving saved captions", async () => {
+		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+		const spanish = prepareDriveCaptions();
+		const request = vi
+			.fn()
+			.mockResolvedValueOnce(
+				new Response(null, { status: 429, headers: { "Retry-After": "3" } }),
+			)
+			.mockResolvedValueOnce(new Response(manifest));
+		vi.stubGlobal("fetch", request);
+		const translateTranscript = await loadAction();
+		const result = translateTranscript(videoId, "es");
+		await vi.advanceTimersByTimeAsync(2_999);
+		expect(request).toHaveBeenCalledTimes(1);
+		await vi.advanceTimersByTimeAsync(1_000);
+		await expect(result).resolves.toMatchObject({
+			success: true,
+			translatedVtt: spanish,
+		});
+		expect(request).toHaveBeenCalledTimes(2);
+		expect(mocks.generateText).not.toHaveBeenCalled();
+	});
+
 	it.each([true, false])(
 		"bounds a stalled Drive read and checks for publication while waiting (published: %s)",
 		async (published) => {
-			vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
-			mocks.provider = "googleDrive";
-			mocks.source = { type: "desktopSegments" };
-			mocks.manifestSha256 = originalHash;
-			const spanish = makeSource("Hola");
-			const saved = withSourceFingerprint(source, spanish);
-			if (!saved) throw new Error("Missing saved translation");
-			store(`${ownerId}/${videoId}/transcription.es.vtt`, saved);
-			mocks.onManifestStall = () => {
-				if (!published) return;
-				mocks.source = { type: "desktopMP4", outputKey: publishedKey };
-				mocks.receipt = {
-					artifact: { kind: "segments", manifestSha256: originalHash },
-					outputKey: publishedKey,
-				};
-			};
+			const spanish = prepareDriveCaptions();
+			const request = vi.fn(
+				(_url: string, init?: RequestInit) =>
+					new Promise<Response>((_resolve, reject) => {
+						if (published) {
+							mocks.source = { type: "desktopMP4", outputKey: publishedKey };
+							mocks.receipt = {
+								artifact: { kind: "segments", manifestSha256: originalHash },
+								outputKey: publishedKey,
+							};
+						}
+						const signal = init?.signal;
+						signal?.addEventListener("abort", () => reject(signal.reason), {
+							once: true,
+						});
+					}),
+			);
+			vi.stubGlobal("fetch", request);
 			const translateTranscript = await loadAction();
-			let result: Awaited<ReturnType<typeof translateTranscript>> | undefined;
-			void translateTranscript(videoId, "es").then((value) => {
-				result = value;
-			});
-			await vi.advanceTimersByTimeAsync(3_000);
+			const result = await translateTranscript(videoId, "es");
 
-			expect(result?.success).toBe(published);
-			expect(result?.translatedVtt).toBe(published ? spanish : undefined);
+			expect(request).toHaveBeenCalledTimes(1);
+			expect(request.mock.calls[0]?.[1]?.signal?.aborted).toBe(true);
+			expect(result.success).toBe(published);
+			expect(result.translatedVtt).toBe(published ? spanish : undefined);
 			expect(mocks.generateText).not.toHaveBeenCalled();
 		},
 	);

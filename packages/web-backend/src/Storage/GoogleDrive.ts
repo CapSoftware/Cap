@@ -328,6 +328,7 @@ export const exchangeGoogleDriveCode = (code: string) =>
 
 const fetchGoogleDriveAccessToken = async (
 	config: GoogleDriveIntegrationConfig,
+	signal?: AbortSignal,
 ): Promise<GoogleDriveAccessTokenCache> => {
 	const env = serverEnv();
 	if (!env.GOOGLE_CLIENT_ID || !env.GOOGLE_CLIENT_SECRET) {
@@ -336,6 +337,7 @@ const fetchGoogleDriveAccessToken = async (
 
 	const response = await fetch("https://oauth2.googleapis.com/token", {
 		method: "POST",
+		signal,
 		headers: { "Content-Type": "application/x-www-form-urlencoded" },
 		body: new URLSearchParams({
 			client_id: env.GOOGLE_CLIENT_ID,
@@ -423,46 +425,51 @@ const refreshPersistedGoogleDriveAccessToken = (
 		const leaseExpiresAt = new Date(
 			Date.now() + GOOGLE_DRIVE_TOKEN_REFRESH_LEASE_MS,
 		);
-		const claimed = yield* tokenStore.claimRefreshLease(
-			leaseId,
-			leaseExpiresAt,
+		const refreshed = yield* Effect.acquireUseRelease(
+			tokenStore.claimRefreshLease(leaseId, leaseExpiresAt),
+			(claimed) =>
+				Effect.gen(function* () {
+					if (!claimed) return null;
+					const token = yield* Effect.tryPromise({
+						try: (signal) => fetchGoogleDriveAccessToken(config, signal),
+						catch: (cause) => new Storage.StorageError({ cause }),
+					});
+					const saved = yield* tokenStore.saveAccessTokenCache(leaseId, token);
+					if (!saved) {
+						return yield* readFreshPersistedGoogleDriveAccessToken(
+							tokenStore,
+							cacheKey,
+							invalidAccessToken,
+						);
+					}
+					googleDriveAccessTokenCache.set(cacheKey, token);
+					return token;
+				}),
+			(claimed, exit) =>
+				claimed && Exit.isFailure(exit)
+					? tokenStore.releaseRefreshLease(leaseId).pipe(Effect.ignoreLogged)
+					: Effect.void,
 		);
 
-		if (!claimed) {
-			return yield* readFreshPersistedGoogleDriveAccessToken(
-				tokenStore,
-				cacheKey,
-				invalidAccessToken,
-			).pipe(
-				Effect.retry({
-					times: 8,
-					schedule: Schedule.exponential("100 millis"),
-				}),
-				Effect.catchAll(() =>
-					refreshPersistedGoogleDriveAccessToken(
-						config,
-						tokenStore,
-						cacheKey,
-						invalidAccessToken,
-					),
+		if (refreshed) return refreshed;
+		return yield* readFreshPersistedGoogleDriveAccessToken(
+			tokenStore,
+			cacheKey,
+			invalidAccessToken,
+		).pipe(
+			Effect.retry({
+				times: 8,
+				schedule: Schedule.exponential("100 millis"),
+			}),
+			Effect.catchAll(() =>
+				refreshPersistedGoogleDriveAccessToken(
+					config,
+					tokenStore,
+					cacheKey,
+					invalidAccessToken,
 				),
-			);
-		}
-
-		const token = yield* Effect.tryPromise({
-			try: () => fetchGoogleDriveAccessToken(config),
-			catch: (cause) => new Storage.StorageError({ cause }),
-		}).pipe(Effect.tapError(() => tokenStore.releaseRefreshLease(leaseId)));
-		const saved = yield* tokenStore.saveAccessTokenCache(leaseId, token);
-		if (!saved) {
-			return yield* readFreshPersistedGoogleDriveAccessToken(
-				tokenStore,
-				cacheKey,
-				invalidAccessToken,
-			);
-		}
-		googleDriveAccessTokenCache.set(cacheKey, token);
-		return token;
+			),
+		);
 	});
 
 const loadGoogleDriveAccessToken = (
@@ -538,16 +545,25 @@ const clearCachedGoogleDriveAccessToken = (
 		);
 	});
 
+type DriveRequestInit = RequestInit & { requestTimeoutMs?: number };
+
 const sendDriveRequest = (
 	accessToken: string,
 	url: string,
-	init?: RequestInit,
+	init?: DriveRequestInit,
 ) =>
 	Effect.tryPromise({
 		try: () => {
-			const headers = new Headers(init?.headers);
+			const { requestTimeoutMs, ...request } = init ?? {};
+			if (requestTimeoutMs !== undefined) {
+				const deadline = AbortSignal.timeout(requestTimeoutMs);
+				request.signal = request.signal
+					? AbortSignal.any([request.signal, deadline])
+					: deadline;
+			}
+			const headers = new Headers(request.headers);
 			headers.set("Authorization", `Bearer ${accessToken}`);
-			return fetch(url, { ...init, headers });
+			return fetch(url, { ...request, headers });
 		},
 		catch: (cause) => new Storage.StorageError({ cause }),
 	});
@@ -606,7 +622,7 @@ export const getGoogleDriveRateLimitDelayMs = (
 const driveFetch = (
 	config: GoogleDriveIntegrationConfig,
 	url: string,
-	init?: RequestInit,
+	init?: DriveRequestInit,
 	tokenStore?: GoogleDriveTokenStore,
 ) =>
 	Effect.gen(function* () {
@@ -645,7 +661,7 @@ const driveFetch = (
 const authorizedDriveFetch = (
 	config: GoogleDriveIntegrationConfig,
 	url: string,
-	init: RequestInit | undefined,
+	init: DriveRequestInit | undefined,
 	tokenStore: GoogleDriveTokenStore | undefined,
 ) =>
 	Effect.gen(function* () {
@@ -1500,22 +1516,27 @@ export const getGoogleDriveObjectText = (
 	config: GoogleDriveIntegrationConfig,
 	fileId: string,
 	tokenStore?: GoogleDriveTokenStore,
+	requestTimeoutMs?: number,
 ) =>
-	driveFetch(
-		config,
-		appendSharedDriveCreateParams(
-			`${DRIVE_API_BASE}/files/${encodeURIComponent(fileId)}?alt=media`,
-		),
-		undefined,
-		tokenStore,
-	).pipe(
-		Effect.flatMap((response) =>
-			Effect.tryPromise({
-				try: () => response.text(),
-				catch: (cause) => new Storage.StorageError({ cause }),
-			}),
-		),
-	);
+	Effect.suspend(() => {
+		const controller = new AbortController();
+		return driveFetch(
+			config,
+			appendSharedDriveCreateParams(
+				`${DRIVE_API_BASE}/files/${encodeURIComponent(fileId)}?alt=media`,
+			),
+			{ signal: controller.signal, requestTimeoutMs },
+			tokenStore,
+		).pipe(
+			Effect.flatMap((response) =>
+				Effect.tryPromise({
+					try: () => response.text(),
+					catch: (cause) => new Storage.StorageError({ cause }),
+				}),
+			),
+			Effect.onInterrupt(() => Effect.sync(() => controller.abort())),
+		);
+	});
 
 export const getGoogleDriveObjectResponse = (
 	config: GoogleDriveIntegrationConfig,
