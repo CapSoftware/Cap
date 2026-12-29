@@ -1118,6 +1118,7 @@ pub fn overlay_on(
 }
 
 fn reopen(cx: &mut App) {
+    let mode = TargetSelect::global(cx).read(cx).recording_mode;
     let owner = selection_display(cx);
     let carried = owner.and_then(|owner| {
         overlay_on(&owner, cx)?
@@ -1129,7 +1130,7 @@ fn reopen(cx: &mut App) {
     crate::app_windows::close_target_overlays(cx);
     crate::capture_overlay::settle_next_freeze(cx);
     cx.global_mut::<Session>().carried = Some(carried);
-    start(false, cx);
+    start(Some(mode), cx);
 }
 
 /// The picker's global Escape reaches the HUD first: it closes an open device
@@ -1256,12 +1257,11 @@ pub fn open(cx: &mut App) {
         crate::overlay_backdrop::set_disabled(true);
     }
     cx.global_mut::<Session>().carried = None;
-    start(true, cx);
+    start(None, cx);
 }
 
-/// `fresh` is a new open, which counts towards the help line's first opens;
-/// a reopen after a display change keeps the line as it was.
-fn start(fresh: bool, cx: &mut App) {
+fn start(resume_mode: Option<Mode>, cx: &mut App) {
+    let fresh = resume_mode.is_none();
     let session = cx.global_mut::<Session>();
     session.window_pending = None;
     session.window_reveal_at = None;
@@ -1275,7 +1275,7 @@ fn start(fresh: bool, cx: &mut App) {
         cx.global_mut::<Session>().help = help;
     }
     cx.global_mut::<Session>().phase = Phase::Opening(Instant::now());
-    let mode = saved_mode(cx);
+    let mode = opening_mode(resume_mode, cx);
     tracing::info!(fresh, mode = mode.panel_title(), "All-In-One opened");
     crate::app_windows::arm_picker(TargetType::Area, mode, cx);
     #[cfg(target_os = "macos")]
@@ -1283,7 +1283,10 @@ fn start(fresh: bool, cx: &mut App) {
     watch_displays(cx);
 }
 
-fn saved_mode(cx: &App) -> Mode {
+fn opening_mode(resume_mode: Option<Mode>, cx: &App) -> Mode {
+    if let Some(mode) = resume_mode {
+        return mode;
+    }
     cx.try_global::<crate::app_windows::AppWindows>()
         .and_then(|windows| windows.main.read(cx).ok())
         .map_or_else(Mode::from_store, |main| main.mode())
@@ -1989,6 +1992,22 @@ mod tests {
         assert_eq!(ratio_in(&section), None);
         section.insert(RATIO_KEY.into(), serde_json::json!([7, 3]));
         assert_eq!(ratio_in(&section), None);
+    }
+
+    #[gpui::test]
+    fn a_display_change_keeps_the_picker_mode_until_a_fresh_open(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        crate::store::set_test_tauri_store_path(Some(dir.path().join("store")));
+        cx.update(|cx| {
+            for preferred in CAPTURE_MODES {
+                assert!(preferred.save_for_onboarding());
+                for active in CAPTURE_MODES {
+                    assert_eq!(opening_mode(Some(active), cx), active);
+                }
+                assert_eq!(opening_mode(None, cx), preferred);
+            }
+        });
+        crate::store::set_test_tauri_store_path(None);
     }
 
     #[test]

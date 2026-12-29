@@ -673,6 +673,9 @@ impl OnboardingWindow {
         if key.modifiers.platform || key.modifiers.control || key.modifiers.alt {
             return;
         }
+        if ignore_held_key(event, window, cx) {
+            return;
+        }
         if self.welcome {
             if key.key == "enter" {
                 cx.stop_propagation();
@@ -982,6 +985,20 @@ impl ScreenshotToolCache {
     }
 }
 
+fn ignore_held_key(event: &KeyDownEvent, window: &mut Window, cx: &mut gpui::App) -> bool {
+    if event.is_held
+        && matches!(
+            event.keystroke.key.as_str(),
+            "enter" | "space" | "left" | "right"
+        )
+    {
+        window.prevent_default();
+        cx.stop_propagation();
+        return true;
+    }
+    false
+}
+
 struct OnboardingFocus {
     root: FocusHandle,
     modes: [FocusHandle; 3],
@@ -1001,6 +1018,18 @@ impl OnboardingFocus {
             modes: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
             next: cx.focus_handle().tab_stop(true),
         }
+    }
+
+    fn step_ring(&self, window: &Window) -> Option<Div> {
+        (self.root.is_focused(window) && window.last_input_was_keyboard()).then(|| {
+            div()
+                .debug_selector(|| "onboarding-step-ring".into())
+                .absolute()
+                .inset_0()
+                .rounded(px(16.))
+                .border_2()
+                .border_color(rgb(Theme::SETTINGS_ACCENT))
+        })
     }
 
     fn mode_key(
@@ -3423,7 +3452,6 @@ impl Render for OnboardingWindow {
         let root = div()
             .id("onboarding")
             .track_focus(&self.focus.root.clone().tab_stop(choosing_mode))
-            .when(choosing_mode, crate::ui::keyboard_nav::ring)
             .key_context("OnboardingWindow")
             .capture_key_down(cx.listener(Self::on_key))
             .relative()
@@ -3449,7 +3477,13 @@ impl Render for OnboardingWindow {
             .child(self.render_welcome(width, full_height, cx))
             .child(header.absolute().top_0().left_0().right_0())
         } else {
-            root.flex().flex_col().child(header).child(body)
+            root.flex()
+                .flex_col()
+                .child(header)
+                .child(body)
+                .when(choosing_mode, |root| {
+                    root.children(self.focus.step_ring(window))
+                })
         }
     }
 }
@@ -3810,11 +3844,15 @@ mod tests {
         }
 
         impl Render for ModeStep {
-            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
                 div()
+                    .relative()
+                    .size_full()
                     .track_focus(&self.focus.root.clone().tab_stop(true))
                     .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-                        if let Some(action) = this.focus.mode_key(&event.keystroke, window, cx) {
+                        if !ignore_held_key(event, window, cx)
+                            && let Some(action) = this.focus.mode_key(&event.keystroke, window, cx)
+                        {
                             this.actions.push(action);
                         }
                     }))
@@ -3829,6 +3867,7 @@ mod tests {
                     .child(div().id("continue").track_focus(&self.focus.next).on_click(
                         cx.listener(|this, _, _, _| this.actions.push(ModeAction::Continue)),
                     ))
+                    .children(self.focus.step_ring(window))
             }
         }
 
@@ -3849,11 +3888,23 @@ mod tests {
         draw(visual);
         let mut press = |key: &str| {
             visual.simulate_keystrokes(key);
+            if matches!(key, "enter" | "space") {
+                visual.simulate_event(KeyDownEvent {
+                    keystroke: gpui::Keystroke::parse(key).unwrap(),
+                    is_held: true,
+                    prefer_character_input: false,
+                });
+            }
             visual.simulate_event(gpui::KeyUpEvent {
                 keystroke: gpui::Keystroke::parse(key).unwrap(),
             });
             draw(visual);
-            visual.update(|window, cx| window.focused(cx).unwrap())
+            let ring = visual.debug_bounds("onboarding-step-ring");
+            visual.update(|window, cx| {
+                let root = &step.read(cx).focus.root;
+                assert_eq!(ring.is_some(), root.is_focused(window));
+                window.focused(cx).unwrap()
+            })
         };
         let instant = press("tab");
         let root = press("shift-tab");
