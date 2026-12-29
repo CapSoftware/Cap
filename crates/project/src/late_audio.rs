@@ -250,6 +250,60 @@ fn shift_markers(
     }
 }
 
+struct SourceClips {
+    edges: Vec<f64>,
+    ordered: bool,
+}
+
+impl SourceClips {
+    fn new(durations: &[f64]) -> Self {
+        let mut edges = Vec::with_capacity(durations.len() + 1);
+        let mut end = 0.0;
+        edges.push(end);
+        for &duration in durations {
+            end += duration;
+            edges.push(end);
+        }
+        let ordered = edges.is_sorted();
+        Self { edges, ordered }
+    }
+
+    fn starts(&self) -> &[f64] {
+        &self.edges[..self.edges.len() - 1]
+    }
+
+    fn clip_at(&self, time: f32) -> Option<usize> {
+        let time = f64::from(time);
+        if !self.ordered {
+            return self
+                .edges
+                .windows(2)
+                .position(|w| (w[0]..w[1]).contains(&time));
+        }
+        let index = self
+            .edges
+            .partition_point(|&edge| edge <= time)
+            .checked_sub(1)?;
+        (index < self.starts().len()).then_some(index)
+    }
+
+    fn crossings(&self, start: f64, end: f64) -> impl Iterator<Item = (usize, f64)> + '_ {
+        let starts = self.starts();
+        let first = if self.ordered {
+            starts.partition_point(|&edge| edge <= start).max(1)
+        } else {
+            1
+        };
+        starts
+            .iter()
+            .copied()
+            .enumerate()
+            .skip(first)
+            .take_while(move |&(_, edge)| !self.ordered || edge < end)
+            .filter(move |&(_, edge)| start < edge && edge < end)
+    }
+}
+
 fn shift_captions(
     project: &mut ProjectConfiguration,
     shifts: &[(usize, f64)],
@@ -265,28 +319,18 @@ fn shift_captions(
     let Some(captions) = project.captions.as_mut().filter(|c| c.source_timed) else {
         return;
     };
-    let mut clip_start = Vec::with_capacity(durations.len());
-    let mut cumulative = 0.0;
-    for duration in durations {
-        clip_start.push(cumulative);
-        cumulative += duration;
+    let clips = SourceClips::new(durations);
+    let mut shifts_by_clip = vec![None; durations.len()];
+    for (&(index, shift), &edited) in shifts.iter().zip(edited) {
+        if let Some(slot) = shifts_by_clip.get_mut(index) {
+            *slot = Some((shift, edited));
+        }
     }
     // Every time is moved with the clip its original start falls in, once, so
     // a caption spanning a pause moves each word with its own clip and a
     // moved time never re-enters the next clip's moves.
-    let clip_of = |time: f32| {
-        let time = f64::from(time);
-        (0..durations.len())
-            .find(|&i| (clip_start[i]..clip_start[i] + durations[i]).contains(&time))
-    };
-    let late = |clip: usize| {
-        shifts
-            .iter()
-            .zip(edited)
-            .find(|((index, _), _)| *index == clip)
-            .map(|(&(_, shift), &edited)| (shift, edited))
-    };
-    let media_end = |clip: usize| clip_start[clip] + durations[clip];
+    let late = |clip: usize| shifts_by_clip[clip];
+    let media_end = |clip: usize| clips.edges[clip + 1];
     // An untouched clip plays its media from the start and ends at its media
     // end, so a time moved past it is held there. An edited clip's trims move
     // by the same shift and may run past its media end (its held tail), so
@@ -321,22 +365,22 @@ fn shift_captions(
     let mut segments = Vec::with_capacity(captions.segments.len());
     for segment in std::mem::take(&mut captions.segments) {
         let words = segment.words.len();
-        let segment = split_words_at_clips(segment, &clip_start, |clip| late(clip).is_some());
+        let segment = split_words_at_clips(segment, &clips, |clip| late(clip).is_some());
         // A word cut in two is cut with its caption, so no caption holds two
         // pieces of one word (an edit to its text would merge them).
         let word_cut = segment.words.len() > words;
         let cut_for = |clip: Option<usize>| {
             edited_late(clip) || (segment.words.is_empty() && clip.and_then(late).is_some())
         };
-        let parts = split_at_clips(&segment, &clip_of, &clip_start);
+        let parts = split_at_clips(&segment, &clips);
         if parts.len() < 2 || !(word_cut || parts.iter().any(|(clip, _)| cut_for(*clip))) {
             segments.push((None, segment));
             continue;
         }
         // Each part is tied to its clip, so a word running out of it into a
         // clip that is not late is cut at that clip's start too.
-        let segment = split_words_at_clips(segment, &clip_start, |_| true);
-        let parts = split_at_clips(&segment, &clip_of, &clip_start);
+        let segment = split_words_at_clips(segment, &clips, |_| true);
+        let parts = split_at_clips(&segment, &clips);
         for (index, (clip, mut part)) in parts.into_iter().enumerate() {
             if index > 0 {
                 let mut suffix = index;
@@ -355,11 +399,11 @@ fn shift_captions(
     let mut moved = !split_ids.is_empty();
     captions.segments = Vec::with_capacity(segments.len());
     for (clip, mut segment) in segments {
-        let start_clip = clip.or_else(|| clip_of(segment.start));
+        let start_clip = clip.or_else(|| clips.clip_at(segment.start));
         let mut end_clip = start_clip;
         let mut segment_moved = false;
         for word in &mut segment.words {
-            let clip = clip_of(word.start);
+            let clip = clips.clip_at(word.start);
             end_clip = clip;
             if let (Some(start), Some(end)) = (move_in(word.start, clip), move_in(word.end, clip)) {
                 word.start = start;
@@ -420,7 +464,7 @@ fn shift_captions(
 /// toward the boundary so each piece's start reads back as its own clip.
 fn split_words_at_clips(
     mut segment: crate::CaptionSegment,
-    clip_start: &[f64],
+    clips: &SourceClips,
     cut: impl Fn(usize) -> bool,
 ) -> crate::CaptionSegment {
     let drawn_end = |word: &crate::CaptionWord| {
@@ -430,13 +474,10 @@ fn split_words_at_clips(
     let cuts = |word: &crate::CaptionWord| {
         let start = f64::from(word.start);
         let end = f64::from(drawn_end(word));
-        clip_start
-            .iter()
-            .enumerate()
-            .skip(1)
-            .filter(move |&(_, &time)| start < time && time < end)
+        clips
+            .crossings(start, end)
             .filter(|&(clip, _)| cut(clip - 1) || cut(clip))
-            .map(|(_, &time)| time)
+            .map(|(_, time)| time)
     };
     if segment.words.iter().all(|word| cuts(word).next().is_none()) {
         return segment;
@@ -483,8 +524,7 @@ fn split_words_at_clips(
 /// without words is cut at the clip boundaries it crosses.
 fn split_at_clips(
     segment: &crate::CaptionSegment,
-    clip_of: &impl Fn(f32) -> Option<usize>,
-    clip_start: &[f64],
+    clips: &SourceClips,
 ) -> Vec<(Option<usize>, crate::CaptionSegment)> {
     let part = |start: f32, end: f32, words: Vec<crate::CaptionWord>| crate::CaptionSegment {
         id: segment.id.clone(),
@@ -499,8 +539,9 @@ fn split_at_clips(
         recording_clip: segment.recording_clip,
     };
     if segment.words.is_empty() {
-        let first = clip_of(segment.start);
-        let last = clip_of(segment.end).or(first);
+        let clip_start = clips.starts();
+        let first = clips.clip_at(segment.start);
+        let last = clips.clip_at(segment.end).or(first);
         let (Some(first), Some(last)) = (first, last) else {
             return vec![(first, segment.clone())];
         };
@@ -528,7 +569,7 @@ fn split_at_clips(
     }
     let mut runs: Vec<(Option<usize>, Vec<crate::CaptionWord>)> = Vec::new();
     for word in &segment.words {
-        let clip = clip_of(word.start);
+        let clip = clips.clip_at(word.start);
         match runs.last_mut() {
             Some((run_clip, words)) if clip.is_none() || *run_clip == clip => {
                 words.push(word.clone())
@@ -1352,10 +1393,35 @@ mod tests {
     }
 
     #[test]
+    fn source_clips_skip_empty_ranges_and_exclude_word_endpoints() {
+        let clips = SourceClips::new(&[0.0, 1.0, 0.0, 2.0, 1.0]);
+        assert_eq!(clips.clip_at(-0.5), None);
+        assert_eq!(clips.clip_at(0.0), Some(1));
+        assert_eq!(clips.clip_at(1.0), Some(3));
+        assert_eq!(clips.clip_at(4.0), None);
+        assert_eq!(clips.crossings(1.0, 3.0).next(), None);
+        assert_eq!(
+            clips.crossings(0.0, 3.0).collect::<Vec<_>>(),
+            [(2, 1.0), (3, 1.0)]
+        );
+    }
+
+    #[test]
+    fn unordered_source_times_keep_the_first_match_and_original_cut_order() {
+        let clips = SourceClips::new(&[3.0, -2.0, 4.0]);
+        assert_eq!(clips.clip_at(2.0), Some(0));
+        assert_eq!(clips.clip_at(3.0), Some(2));
+        assert_eq!(
+            clips.crossings(0.0, 4.0).collect::<Vec<_>>(),
+            [(1, 3.0), (2, 1.0)]
+        );
+    }
+
+    #[test]
     fn only_check_clips_whose_boundary_crosses_the_drawn_word() {
         let segment = words_caption("a", &[("spoken", 2.0, 9.0)]);
-        let starts = [0.0, 1.0, 2.0, 3.25, 4.5, 5.0];
-        let split = split_words_at_clips(segment, &starts, |clip| {
+        let clips = SourceClips::new(&[1.0, 1.0, 1.25, 1.25, 0.5, 1.0]);
+        let split = split_words_at_clips(segment, &clips, |clip| {
             assert!(matches!(clip, 2 | 3));
             clip == 3
         });
