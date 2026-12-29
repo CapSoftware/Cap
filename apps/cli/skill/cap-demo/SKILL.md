@@ -75,6 +75,8 @@ this skill; the orchestrator just chains them.
 node <skilldir>/lib/scout-shoot.mjs <url> <outDir> <slug> [--story click|scroll]
 ```
 
+- The shoot disables keyboard capture and Studio recording-finished automations
+  for this recording. It does not change your Cap settings.
 - Writes the recording to `<outDir>/<slug>.cap` and the beat log to
   `<outDir>/<slug>.timeline.json`.
 - Prints a final JSON line: `{"slug","story","scout":{title,hero,accent,pageBg,ctaText}}`.
