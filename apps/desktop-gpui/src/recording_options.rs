@@ -32,6 +32,7 @@ const INLINE_SWITCH_WIDTH: f32 = 180.;
 pub struct PickerLayout {
     pub area: crate::target_overlay::AreaRect,
     pub allow_side: bool,
+    pub outside_press: Option<Rc<Cell<bool>>>,
     pub camera: Option<Bounds<Pixels>>,
 }
 
@@ -52,6 +53,7 @@ fn popover_bounds(
         area,
         allow_side,
         camera,
+        ..
     }) = picker
     else {
         let top = if above - height >= WINDOW_MARGIN {
@@ -116,11 +118,16 @@ fn popover_bounds(
     let left_limit = f32::from(camera.left()) - COG_GAP;
     let right_limit = f32::from(camera.right()) + COG_GAP;
     let rank = |h: f32, w: f32| {
+        let usable_height = if w < INLINE_SWITCH_WIDTH {
+            h
+        } else {
+            h.min(height)
+        };
         (
             h >= min_height && w >= INLINE_SWITCH_WIDTH,
             h.min(min_height).min(w),
             h.min(height),
-            w,
+            usable_height * w,
         )
     };
     let left_width = (left_limit - left_margin).min(width);
@@ -333,6 +340,9 @@ pub fn popover(
     let anchor = cog.get()?;
     let theme = *theme;
     let on_change = Rc::new(on_change);
+    let outside_press = picker
+        .as_ref()
+        .and_then(|layout| layout.outside_press.clone());
     let (right, top, height, width) =
         popover_bounds(anchor, width, picker, crate::desktop_icons::SUPPORTED);
 
@@ -539,22 +549,108 @@ pub fn popover(
                         ))
                         .child(div().mx(px(10.)).my(px(2.)).h(px(1.)).bg(theme.gray(4)))
                         .child(more)
-                        .on_mouse_down_out(move |event, window, cx| {
-                            // A press on the cog closes the popover through the
-                            // cog's own click, so it is not reopened here.
-                            if !anchor.contains(&event.position) {
-                                on_dismiss(&(), window, cx);
-                            }
-                        }),
+                        .map(|menu| dismiss_outside(menu, anchor, outside_press, on_dismiss)),
                 ),
         )
         .with_priority(1),
     )
 }
 
+fn dismiss_outside(
+    menu: gpui::Stateful<gpui::Div>,
+    anchor: Bounds<Pixels>,
+    outside_press: Option<Rc<Cell<bool>>>,
+    on_dismiss: impl Fn(&(), &mut Window, &mut App) + 'static,
+) -> gpui::Stateful<gpui::Div> {
+    let on_dismiss = Rc::new(on_dismiss);
+    let menu = menu.on_mouse_down_out({
+        let on_dismiss = on_dismiss.clone();
+        let outside_press = outside_press.clone();
+        move |event, window, cx| {
+            if anchor.contains(&event.position) {
+                return;
+            }
+            if event.button == MouseButton::Left
+                && let Some(pressed) = &outside_press
+            {
+                pressed.set(true);
+            } else {
+                on_dismiss(&(), window, cx);
+            }
+        }
+    });
+    let Some(pressed) = outside_press else {
+        return menu;
+    };
+    // GPUI fires clicks during mouse-up bubbling. Keep the highlighted window
+    // until Start or the size chip has resolved its target.
+    let finish = move |event: &gpui::MouseUpEvent, window: &mut Window, cx: &mut App| {
+        if event.button == MouseButton::Left && pressed.replace(false) {
+            let on_dismiss = on_dismiss.clone();
+            window.defer(cx, move |window, cx| on_dismiss(&(), window, cx));
+        }
+    };
+    menu.capture_any_mouse_up(finish.clone())
+        .on_mouse_up_out(MouseButton::Left, finish)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[gpui::test]
+    fn outside_click_uses_the_highlighted_window_before_releasing_it(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        struct Picker {
+            pressed: Rc<Cell<bool>>,
+            held: bool,
+            clicked: Option<bool>,
+        }
+
+        impl gpui::Render for Picker {
+            fn render(&mut self, _: &mut Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
+                let cog = Bounds::new(gpui::point(px(150.), px(0.)), gpui::size(px(40.), px(40.)));
+                div()
+                    .size_full()
+                    .child(div().id("start").size(px(100.)).on_click(cx.listener(
+                        |this, _, _, cx| {
+                            this.clicked = Some(this.held);
+                            cx.stop_propagation();
+                        },
+                    )))
+                    .child(dismiss_outside(
+                        div()
+                            .id("menu")
+                            .absolute()
+                            .left(px(200.))
+                            .top_0()
+                            .size(px(100.)),
+                        cog,
+                        Some(self.pressed.clone()),
+                        cx.listener(|this, _, _, _| this.held = false),
+                    ))
+            }
+        }
+
+        let (view, cx) = cx.add_window_view(|_, _| Picker {
+            pressed: Default::default(),
+            held: true,
+            clicked: None,
+        });
+        let start = gpui::point(px(40.), px(40.));
+        cx.simulate_mouse_down(start, MouseButton::Left, gpui::Modifiers::default());
+        cx.update(|window, cx| {
+            assert!(view.read(cx).held);
+            window.refresh();
+            window.draw(cx).clear();
+        });
+        cx.simulate_mouse_up(start, MouseButton::Left, gpui::Modifiers::default());
+        cx.update(|_, cx| {
+            assert_eq!(view.read(cx).clicked, Some(true));
+            assert!(!view.read(cx).held);
+        });
+    }
 
     #[test]
     fn a_change_moves_only_its_own_field() {
@@ -617,6 +713,7 @@ mod tests {
                 cog,
                 392.,
                 area.map(|area| PickerLayout {
+                    outside_press: None,
                     area,
                     allow_side: true,
                     camera: None,
@@ -647,6 +744,7 @@ mod tests {
                     cog,
                     392.,
                     Some(PickerLayout {
+                        outside_press: None,
                         area,
                         allow_side,
                         camera: None,
@@ -676,6 +774,7 @@ mod tests {
             );
             let camera = Bounds::new(gpui::point(px(x), px(y)), gpui::size(px(width), px(height)));
             let picker = PickerLayout {
+                outside_press: None,
                 area,
                 allow_side: true,
                 camera: Some(camera),
@@ -707,6 +806,7 @@ mod tests {
         );
         let place = |height, y, h, allow_side| {
             let picker = PickerLayout {
+                outside_press: None,
                 area: crate::target_overlay::AreaRect {
                     x: 0.,
                     y: 0.,
@@ -734,6 +834,7 @@ mod tests {
         );
         for allow_side in [true, false] {
             let picker = PickerLayout {
+                outside_press: None,
                 area: crate::target_overlay::AreaRect {
                     x: 0.,
                     y: 0.,
@@ -758,6 +859,7 @@ mod tests {
         let place = |width, height, x, y, (left, top, right, bottom), allow_side| {
             let cog = Bounds::new(gpui::point(px(x), px(y)), gpui::size(px(42.), px(42.)));
             let picker = PickerLayout {
+                outside_press: None,
                 area: crate::target_overlay::AreaRect {
                     x: 0.,
                     y: 0.,
@@ -772,6 +874,10 @@ mod tests {
             };
             popover_bounds(cog, 392., Some(picker), true)
         };
+        assert_eq!(
+            place(600., 500., 100., 285., (124., 70., 480., 426.), true),
+            (592., 8., 484., 106.)
+        );
         assert_eq!(
             place(600., 650., 500., 235., (90., 19., 400., 630.), false),
             (592., 283., 359., 186.)

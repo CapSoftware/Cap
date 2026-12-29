@@ -21,6 +21,7 @@
 
 use std::cell::Cell;
 use std::collections::HashMap;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -1905,6 +1906,7 @@ pub struct OverlayWindow {
     /// shows, while open.
     recording_options: Option<crate::recording_options::Options>,
     recording_options_cog: crate::recording_options::CogBounds,
+    recording_options_press: Rc<Cell<bool>>,
     aspect_menu: Option<crate::ui::MenuState>,
     /// The selection drawn mid-reshape: where it started and when. `crop`
     /// already holds where it is going.
@@ -2196,6 +2198,7 @@ impl OverlayWindow {
             countdown_menu: None,
             recording_options: None,
             recording_options_cog: Default::default(),
+            recording_options_press: Default::default(),
             aspect_menu: None,
             reshape: None,
             window_menu: None,
@@ -4723,6 +4726,7 @@ impl OverlayWindow {
             self.select.update(cx, |select, _| {
                 select.hold_recording_window(&self.display_id)
             });
+            self.recording_options_press.set(false);
             self.recording_options = Some(crate::recording_options::Options::load());
         }
         cx.notify();
@@ -4738,6 +4742,10 @@ impl OverlayWindow {
             return None;
         }
         let select = self.select.read(cx);
+        let outside_press = select
+            .recording_menu_window
+            .as_ref()
+            .map(|_| self.recording_options_press.clone());
         let follows_pointer = select.held_window().is_none()
             && (select.mode == Some(TargetType::Window)
                 || crate::all_in_one::wants_window_hover(select.mode, cx));
@@ -4760,6 +4768,7 @@ impl OverlayWindow {
         };
         let picker = crate::recording_options::PickerLayout {
             area: self.controls_work_area.clamped(self.display_size),
+            outside_press,
             allow_side: !follows_pointer && (!floating || camera.is_some()),
             camera,
         };
