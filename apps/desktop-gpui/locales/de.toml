@@ -156,6 +156,13 @@ screenshots = "Bildschirmfotos"
 shortcuts = "Tastenkürzel"
 transcription = "Wörterbuch"
 
+[settings.nav.group]
+account_support = "Konto & Support"
+advanced = "Erweitert"
+library = "Bibliothek"
+preferences = "Präferenzen"
+workflows = "Workflows"
+
 [settings.general.language]
 description = "Wählen Sie die Sprache, in der Cap angezeigt wird."
 label = "App-Sprache"

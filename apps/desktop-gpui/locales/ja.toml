@@ -156,6 +156,13 @@ screenshots = "スクリーンショット"
 shortcuts = "ショートカット"
 transcription = "辞書"
 
+[settings.nav.group]
+account_support = "アカウントとサポート"
+advanced = "詳細設定"
+library = "ライブラリ"
+preferences = "環境設定"
+workflows = "ワークフロー"
+
 [settings.general.language]
 description = "Capの表示言語を選択します。"
 label = "アプリの言語"

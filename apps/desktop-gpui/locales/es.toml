@@ -156,6 +156,13 @@ screenshots = "Capturas de pantalla"
 shortcuts = "Atajos"
 transcription = "Diccionario"
 
+[settings.nav.group]
+account_support = "Cuenta y soporte"
+advanced = "Avanzado"
+library = "Biblioteca"
+preferences = "Preferencias"
+workflows = "Flujos de trabajo"
+
 [settings.general.language]
 description = "Elige el idioma en el que se muestra Cap."
 label = "Idioma de la app"

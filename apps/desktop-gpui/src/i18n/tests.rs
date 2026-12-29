@@ -141,6 +141,17 @@ fn english_matches_the_literals_it_replaced() {
         (tr::settings::nav::shortcuts(), "Shortcuts".into()),
         (tr::settings::nav::transcription(), "Dictionary".into()),
         (
+            tr::settings::nav::group::account_support(),
+            "Account & support".into(),
+        ),
+        (tr::settings::nav::group::advanced(), "Advanced".into()),
+        (tr::settings::nav::group::library(), "Library".into()),
+        (
+            tr::settings::nav::group::preferences(),
+            "Preferences".into(),
+        ),
+        (tr::settings::nav::group::workflows(), "Workflows".into()),
+        (
             tr::settings::general::appearance::description(),
             "Match Cap to your system theme or pick a fixed look.".into(),
         ),
