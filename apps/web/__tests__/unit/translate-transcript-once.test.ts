@@ -6,6 +6,7 @@ import {
 	splitTranslationChunks,
 	withSourceFingerprint,
 } from "@/actions/videos/translation-vtt";
+import { readCompletedRecordingManifest } from "@/lib/desktop-recording-verification";
 
 const ownerId = "owner";
 const videoId = "public-video" as Video.VideoId;
@@ -24,8 +25,12 @@ const mocks = vi.hoisted(() => ({
 	claimWrites: 0,
 	storageReads: 0,
 	ownerId: "owner",
+	manifestSha256: null as string | null,
 	receipt: undefined as
-		| { artifact: { kind: "segments" }; outputKey?: string }
+		| {
+				artifact: { kind: "segments"; manifestSha256: string };
+				outputKey?: string;
+		  }
 		| undefined,
 	transcriptionStatus: "COMPLETE",
 	source: { type: "webMP4" } as { type: string; outputKey?: string },
@@ -70,6 +75,9 @@ vi.mock("@cap/database", () => ({
 	db: () => ({
 		select: () => ({
 			from: () => ({
+				leftJoin() {
+					return this;
+				},
 				where: () =>
 					Object.assign(
 						Promise.resolve([
@@ -82,6 +90,7 @@ vi.mock("@cap/database", () => ({
 									source: mocks.source,
 								},
 								metadata: { desktopRecordingUpload: mocks.receipt },
+								manifestSha256: mocks.manifestSha256,
 							},
 						]),
 						{ limit: async () => [{ updatedAt: mocks.uploadedAt }] },
@@ -89,9 +98,6 @@ vi.mock("@cap/database", () => ({
 			}),
 		}),
 	}),
-}));
-vi.mock("@cap/web-domain", () => ({
-	Policy: { withPublicPolicy: () => (effect: unknown) => effect },
 }));
 vi.mock("@cap/web-backend", () => ({
 	provideOptionalAuth: (effect: unknown) => effect,
@@ -195,6 +201,8 @@ const makeSource = (prefix: string) =>
 	].join("\n\n");
 
 const source = makeSource("Original");
+const originalManifest = "a".repeat(64);
+const replacementManifest = "b".repeat(64);
 const publishedKey = `${ownerId}/${videoId}/.recording/outputs/generation/attempt.mp4`;
 const reuploadSource = {
 	type: "desktopMP4",
@@ -270,6 +278,7 @@ beforeEach(() => {
 	store(sourceKey, source);
 	mocks.provider = "s3";
 	mocks.ownerId = ownerId;
+	mocks.manifestSha256 = null;
 	mocks.receipt = undefined;
 	mocks.transcriptionStatus = "COMPLETE";
 	mocks.source = { type: "webMP4" };
@@ -512,21 +521,30 @@ describe("translateTranscript runs one translation pass per video and language",
 	);
 
 	it.each([
-		["default output", undefined, undefined, true],
-		["published output", publishedKey, publishedKey, true],
-		["replaced output", reuploadSource.outputKey, publishedKey, false],
+		["default output", undefined, undefined, originalManifest, true],
+		["published output", publishedKey, publishedKey, originalManifest, true],
+		[
+			"replaced output",
+			reuploadSource.outputKey,
+			publishedKey,
+			originalManifest,
+			false,
+		],
+		["new manifest", publishedKey, publishedKey, replacementManifest, false],
 	] as const)(
 		"only keeps early captions for the MP4 published from those segments (%s)",
-		async (_, outputKey, receiptKey, available) => {
+		async (_, outputKey, receiptKey, manifestSha256, available) => {
 			const spanish = makeSource("Hola");
 			const saved = withSourceFingerprint(source, spanish);
 			if (!saved) throw new Error("Missing saved translation");
 			store(`${ownerId}/${videoId}/transcription.es.vtt`, saved);
 			mocks.source = { type: "desktopSegments" };
+			mocks.manifestSha256 = originalManifest;
 			mocks.beforeSourceRead.mockImplementationOnce(() => {
 				mocks.source = { type: "desktopMP4", outputKey };
+				mocks.manifestSha256 = manifestSha256;
 				mocks.receipt = {
-					artifact: { kind: "segments" },
+					artifact: { kind: "segments", manifestSha256 },
 					outputKey: receiptKey,
 				};
 			});
@@ -538,6 +556,52 @@ describe("translateTranscript runs one translation pass per video and language",
 			expect(mocks.generateText).not.toHaveBeenCalled();
 		},
 	);
+
+	it("recognizes a live transcript published before the job recorded its manifest", async () => {
+		const manifest = JSON.stringify({
+			version: 2,
+			video_init_uploaded: true,
+			audio_init_uploaded: true,
+			video_segments: [1],
+			audio_segments: [1],
+			is_complete: true,
+		});
+		store(`${ownerId}/${videoId}/segments/manifest.json`, manifest);
+		mocks.source = { type: "desktopSegments" };
+		mocks.beforeSourceRead.mockImplementationOnce(() => {
+			const { manifestSha256 } = readCompletedRecordingManifest(manifest);
+			mocks.manifestSha256 = manifestSha256;
+			mocks.source = { type: "desktopMP4", outputKey: publishedKey };
+			mocks.receipt = {
+				artifact: { kind: "segments", manifestSha256 },
+				outputKey: publishedKey,
+			};
+		});
+		succeed();
+		const translateTranscript = await loadAction();
+
+		await expect(translateTranscript(videoId, "ja")).resolves.toMatchObject({
+			success: true,
+		});
+	});
+
+	it("discards a translation when a new manifest starts processing before publication", async () => {
+		mocks.source = { type: "desktopSegments" };
+		mocks.manifestSha256 = originalManifest;
+		succeed();
+		mocks.beforeSourceRead
+			.mockReturnValueOnce(undefined)
+			.mockImplementationOnce(() => {
+				mocks.manifestSha256 = replacementManifest;
+			});
+		const translateTranscript = await loadAction();
+
+		await expect(translateTranscript(videoId, "ja")).resolves.toMatchObject({
+			success: false,
+			message: "Transcript changed during translation",
+		});
+		expect([...mocks.objects.keys()]).toEqual([sourceKey]);
+	});
 
 	it("opens the recipient's saved captions while the previous owner's translation is pending", async () => {
 		vi.useFakeTimers({ toFake: ["setTimeout", "Date"] });

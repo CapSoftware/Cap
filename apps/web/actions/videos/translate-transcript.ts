@@ -1,9 +1,9 @@
 "use server";
 
 import { db } from "@cap/database";
-import { videos } from "@cap/database/schema";
+import { videoProcessingJobs, videos } from "@cap/database/schema";
 import { provideOptionalAuth, Storage, VideosPolicy } from "@cap/web-backend";
-import { Policy, type Video } from "@cap/web-domain";
+import { Policy, Video } from "@cap/web-domain";
 import { generateText } from "ai";
 import { eq } from "drizzle-orm";
 import { Effect, Exit, Option } from "effect";
@@ -67,7 +67,17 @@ export async function translateTranscript(
 		const videosPolicy = yield* VideosPolicy;
 
 		return yield* Effect.promise(() =>
-			db().select({ video: videos }).from(videos).where(eq(videos.id, videoId)),
+			db()
+				.select({
+					video: videos,
+					manifestSha256: videoProcessingJobs.manifestSha256,
+				})
+				.from(videos)
+				.leftJoin(
+					videoProcessingJobs,
+					eq(videoProcessingJobs.videoId, videos.id),
+				)
+				.where(eq(videos.id, videoId)),
 		).pipe(Policy.withPublicPolicy(videosPolicy.canView(videoId)));
 	}).pipe(provideOptionalAuth, EffectRuntime.runPromiseExit);
 
@@ -81,7 +91,7 @@ export async function translateTranscript(
 		return { success: false, message: "Video not found" };
 	}
 
-	const { video } = query[0];
+	const { video, manifestSha256: jobManifest } = query[0];
 
 	if (video.transcriptionStatus !== "COMPLETE") {
 		return { success: false, message: "Transcript is not ready yet" };
@@ -91,7 +101,29 @@ export async function translateTranscript(
 	const [bucket] =
 		await Storage.getAccessForVideo(storedVideo).pipe(runPromise);
 
+	// A live transcript can finish before finalization records the manifest.
+	const liveSegments =
+		video.source.type === "desktopSegments" && !jobManifest
+			? new Video.SegmentsSource({ videoId, ownerId: video.ownerId })
+			: null;
+	const readLiveManifest = async () => {
+		if (!liveSegments) return null;
+		const manifest = await bucket
+			.getObject(liveSegments.getManifestKey())
+			.pipe(runPromise)
+			.catch((error) => {
+				console.warn(
+					"[translateTranscript] Failed to read the live manifest:",
+					error,
+				);
+				return Option.none<string>();
+			});
+		return Option.isSome(manifest) ? sourceDigest(manifest.value) : null;
+	};
+	const manifestSha256 = jobManifest ?? (await readLiveManifest());
+
 	const isCurrentRecording = async () => {
+		const liveManifest = await readLiveManifest();
 		const [row] = await db()
 			.select({
 				video: {
@@ -103,9 +135,11 @@ export async function translateTranscript(
 				},
 				...(video.source.type === "desktopSegments" && {
 					metadata: videos.metadata,
+					manifestSha256: videoProcessingJobs.manifestSha256,
 				}),
 			})
 			.from(videos)
+			.leftJoin(videoProcessingJobs, eq(videoProcessingJobs.videoId, videos.id))
 			.where(eq(videos.id, videoId));
 		const current = row?.video;
 		if (
@@ -117,13 +151,18 @@ export async function translateTranscript(
 		)
 			return false;
 
-		if (
-			video.source.type === "desktopSegments" &&
-			current.source.type === "desktopMP4"
-		) {
+		if (video.source.type === "desktopSegments") {
+			if (row.manifestSha256 && row.manifestSha256 !== manifestSha256)
+				return false;
+			if (current.source.type === "desktopSegments") {
+				return (row.manifestSha256 ?? liveManifest) === manifestSha256;
+			}
 			const receipt = row.metadata?.desktopRecordingUpload;
 			return (
+				current.source.type === "desktopMP4" &&
+				manifestSha256 !== null &&
 				receipt?.artifact.kind === "segments" &&
+				receipt.artifact.manifestSha256 === manifestSha256 &&
 				receipt.outputKey === current.source.outputKey
 			);
 		}
@@ -173,8 +212,9 @@ export async function translateTranscript(
 	}
 
 	const source = originalVtt.value;
+	const recordingKey = reuploadKey ?? manifestSha256;
 	const digest = sourceDigest(
-		reuploadKey ? `${reuploadKey}\n${source}` : source,
+		recordingKey ? `${recordingKey}\n${source}` : source,
 	);
 	const pairKey = JSON.stringify([
 		translatedKey,
