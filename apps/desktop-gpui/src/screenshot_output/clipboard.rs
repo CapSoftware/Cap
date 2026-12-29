@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
+static NEXT_COPY: AtomicU64 = AtomicU64::new(1);
 static LATEST_COPY: AtomicU64 = AtomicU64::new(0);
 
 /// Copies kept on disk, so a paste of a recent copy still finds its file.
@@ -13,7 +14,17 @@ const KEEP_COPIES: u64 = 4;
 /// Starts a copy. Copies finish in completion order, not click order, so a
 /// copy may only reach the clipboard while it is still the newest.
 pub fn begin_copy() -> u64 {
-    LATEST_COPY.fetch_add(1, Ordering::SeqCst) + 1
+    let copy = reserve_copy();
+    activate_copy(copy);
+    copy
+}
+
+pub(crate) fn reserve_copy() -> u64 {
+    NEXT_COPY.fetch_add(1, Ordering::SeqCst)
+}
+
+pub(crate) fn activate_copy(copy: u64) -> bool {
+    LATEST_COPY.fetch_max(copy, Ordering::SeqCst) < copy
 }
 
 pub fn is_latest(copy: u64) -> bool {

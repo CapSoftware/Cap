@@ -540,7 +540,7 @@ impl ScreenshotEditorWindow {
                     }
                     Err(error) => {
                         this.canvas.reloading = false;
-                        this.canvas.output.copy_after_reload = None;
+                        this.canvas.output.queued_copy = None;
                         this.canvas.pending_preset = None;
                         // No renderer restart follows a failed reload.
                         this.canvas.flatten_after_restart = false;
@@ -624,7 +624,7 @@ impl ScreenshotEditorWindow {
         self.canvas.renderer_generation += 1;
         let Some(handle) = window.window_handle().downcast::<ScreenshotEditorWindow>() else {
             self.canvas.reloading = false;
-            self.canvas.output.copy_after_reload = None;
+            self.canvas.output.queued_copy = None;
             return;
         };
         cx.spawn(async move |_, cx| {

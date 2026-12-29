@@ -1136,6 +1136,7 @@ impl TextInputState {
             return;
         }
         let text = self.content[self.selected_range.clone()].to_string();
+        crate::screenshot_output::clipboard::begin_copy();
         cx.write_to_clipboard(ClipboardItem::new_string(text));
     }
 
@@ -1144,6 +1145,7 @@ impl TextInputState {
             return;
         }
         let text = self.content[self.selected_range.clone()].to_string();
+        crate::screenshot_output::clipboard::begin_copy();
         cx.write_to_clipboard(ClipboardItem::new_string(text));
         self.replace(None, "", UndoGroup::Discrete, cx);
     }
@@ -2852,7 +2854,9 @@ mod tests {
         );
 
         cx.update(|_, cx| cx.write_to_clipboard(ClipboardItem::new_string(String::new())));
+        let pending = crate::screenshot_output::clipboard::reserve_copy();
         cx.simulate_keystrokes(&format!("{select_all} {copy}"));
+        assert!(!crate::screenshot_output::clipboard::activate_copy(pending));
         assert_eq!(
             cx.update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text())),
             Some("pasted from the clipboard".to_string())

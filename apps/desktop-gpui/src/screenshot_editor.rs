@@ -1422,7 +1422,6 @@ impl ScreenshotEditorWindow {
         self.published_layouts = vec![(0, laid_out(image_size, &self.project))];
         self.canvas.reloading = false;
         self.schedule_save(window, cx);
-        self.resume_image_copy(window, cx);
         if std::mem::take(&mut self.canvas.flatten_after_restart) {
             self.flatten_annotations(window, cx);
         }
@@ -2549,7 +2548,13 @@ impl ScreenshotEditorWindow {
             return;
         };
         let copy = match destination {
-            ExportDestination::Clipboard(copy) => Some(copy),
+            ExportDestination::Clipboard(copy) => {
+                if !crate::screenshot_output::clipboard::activate_copy(copy) {
+                    self.canvas_export_settled(window, cx);
+                    return;
+                }
+                Some(copy)
+            }
             _ => None,
         };
         self.exporting = true;
