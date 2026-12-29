@@ -7,7 +7,10 @@ import {
 	withSourceFingerprint,
 } from "@/actions/videos/translation-vtt";
 import { readCompletedRecordingManifest } from "@/lib/desktop-recording-verification";
-import { getGoogleDriveObjectText } from "../../../../packages/web-backend/src/Storage/GoogleDrive";
+import {
+	type GoogleDriveTokenStore,
+	getGoogleDriveObjectText,
+} from "../../../../packages/web-backend/src/Storage/GoogleDrive";
 
 const ownerId = "owner";
 const videoId = "public-video" as Video.VideoId;
@@ -77,6 +80,12 @@ const afterStorageRoundTrip = <A>(key: string, read: () => A) =>
 			}),
 	).pipe(Effect.map(read));
 
+vi.mock("@cap/env", () => ({
+	serverEnv: () => ({
+		GOOGLE_CLIENT_ID: "client-id",
+		GOOGLE_CLIENT_SECRET: "client-secret",
+	}),
+}));
 vi.mock("@cap/database", () => ({
 	db: () => ({
 		select: () => ({
@@ -633,7 +642,38 @@ describe("translateTranscript runs one translation pass per video and language",
 		expect(mocks.generateText).toHaveBeenCalledTimes(chunkCount);
 	});
 
-	const prepareDriveCaptions = () => {
+	it.each(["generated", "cached"])(
+		"rejects %s translations when a cue is edited during manifest verification",
+		async (kind) => {
+			mocks.source = { type: "desktopSegments" };
+			mocks.manifestSha256 = originalHash;
+			const started = Promise.withResolvers<void>();
+			const pending = Promise.withResolvers<string>();
+			mocks.readManifest = () => {
+				started.resolve();
+				return Effect.promise(() => pending.promise).pipe(Effect.asSome);
+			};
+			const key = `${ownerId}/${videoId}/transcription.ja.vtt`;
+			if (kind === "cached") {
+				const saved = withSourceFingerprint(source, makeSource("こんにちは"));
+				if (!saved) throw new Error("Missing saved translation");
+				store(key, saved);
+			}
+			succeed();
+			const translateTranscript = await loadAction();
+			const reading = translateTranscript(videoId, "ja");
+			await started.promise;
+			store(sourceKey, makeSource("Edited"));
+			pending.resolve(manifest);
+			await expect(reading).resolves.toMatchObject({
+				success: false,
+				message: "Transcript changed during translation",
+			});
+			if (kind === "generated") expect(mocks.objects.has(key)).toBe(false);
+		},
+	);
+
+	const prepareDriveCaptions = (tokenStore?: GoogleDriveTokenStore) => {
 		mocks.provider = "googleDrive";
 		mocks.source = { type: "desktopSegments" };
 		mocks.manifestSha256 = originalHash;
@@ -645,7 +685,7 @@ describe("translateTranscript runs one translation pass per video and language",
 			getGoogleDriveObjectText(
 				{ folderId: "folder", refreshToken: "unused" },
 				"manifest",
-				{
+				tokenStore ?? {
 					cacheKey: "translation-retry",
 					getInitialAccessTokenCache: () =>
 						Effect.succeedSome({
@@ -660,6 +700,53 @@ describe("translateTranscript runs one translation pass per video and language",
 			).pipe(Effect.asSome);
 		return spanish;
 	};
+
+	it.each(["claim", "release"])(
+		"finishes the manifest check while a Drive lease %s is blocked",
+		async (stage) => {
+			vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+			const write = Promise.withResolvers<void>();
+			const released = Promise.withResolvers<string>();
+			let lease: string | undefined;
+			const spanish = prepareDriveCaptions({
+				cacheKey: `blocked-${stage}`,
+				getInitialAccessTokenCache: () => Effect.succeedNone,
+				getAccessTokenCache: () => Effect.die("Unexpected token lookup"),
+				claimRefreshLease: (id) =>
+					Effect.promise(async () => {
+						lease = id;
+						if (stage === "claim") await write.promise;
+						return true;
+					}),
+				saveAccessTokenCache: () => Effect.die("Unexpected token write"),
+				releaseRefreshLease: (id) =>
+					Effect.promise(async () => {
+						if (stage === "release") await write.promise;
+						released.resolve(id);
+					}),
+			});
+			vi.stubGlobal("fetch", () => new Promise<Response>(() => {}));
+			const translateTranscript = await loadAction();
+			const reading = translateTranscript(videoId, "es");
+			await vi.advanceTimersByTimeAsync(3_000);
+			expect(lease).toBeTruthy();
+			if (stage === "claim") {
+				mocks.source = { type: "desktopMP4", outputKey: publishedKey };
+				mocks.receipt = {
+					artifact: { kind: "segments", manifestSha256: originalHash },
+					outputKey: publishedKey,
+				};
+			}
+			await vi.advanceTimersByTimeAsync(stage === "claim" ? 2_000 : 38_000);
+			const result = await Promise.race([reading, Promise.resolve(null)]);
+			write.resolve();
+			await expect(released.promise).resolves.toBe(lease);
+			expect(result?.success).toBe(stage === "claim");
+			expect(result?.translatedVtt).toBe(
+				stage === "claim" ? spanish : undefined,
+			);
+		},
+	);
 
 	it("honors Drive Retry-After on a live recording before serving saved captions", async () => {
 		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });

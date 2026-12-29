@@ -41,6 +41,8 @@ interface TranslateResult {
 	rateLimited?: boolean;
 }
 
+const RECORDING_CHECK_TIMEOUT = "40 seconds";
+
 export async function translateTranscript(
 	videoId: Video.VideoId,
 	targetLanguage: LanguageCode,
@@ -109,7 +111,8 @@ export async function translateTranscript(
 	const readLiveManifest = liveSegments
 		? bucket.getObject(liveSegments.getManifestKey()).pipe(
 				Effect.retry({ times: 1 }),
-				Effect.timeout("40 seconds"),
+				// Drive must finish releasing a refresh lease even if the caller stops waiting.
+				Effect.disconnect,
 				Effect.map((manifest) =>
 					Option.isSome(manifest) ? sourceDigest(manifest.value) : null,
 				),
@@ -117,7 +120,9 @@ export async function translateTranscript(
 		: null;
 	const initialManifest =
 		!jobManifest && readLiveManifest
-			? await EffectRuntime.runPromiseExit(readLiveManifest)
+			? await EffectRuntime.runPromiseExit(
+					readLiveManifest.pipe(Effect.timeout(RECORDING_CHECK_TIMEOUT)),
+				)
 			: Exit.succeed(jobManifest);
 	if (Exit.isFailure(initialManifest)) {
 		console.warn(
@@ -161,31 +166,40 @@ export async function translateTranscript(
 		return row;
 	});
 
+	const prefix = `${video.ownerId}/${videoId}/transcription`;
 	const isCurrentRecording = () =>
 		Effect.gen(function* () {
-			const pending = readLiveManifest
-				? yield* Effect.fork(readLiveManifest)
-				: null;
-			// Only time out the wait. A live recording still needs the original GET,
-			// but a published MP4 can be verified from its receipt.
-			const waitForManifest = pending
-				? Fiber.await(pending).pipe(Effect.timeoutOption("2 seconds"))
-				: Effect.succeedNone;
-			const [manifest, row] = yield* waitForManifest.pipe(
-				Effect.zip(readRecording),
-				Effect.repeat({
-					while: ([result, current]) =>
-						pending !== null &&
-						Option.isNone(result) &&
-						current?.video.source.type === "desktopSegments",
-				}),
-			);
+			let liveManifest = null;
+			if (readLiveManifest) {
+				const pending = yield* Effect.fork(readLiveManifest);
+				// Only time out the wait. A live recording still needs the original GET,
+				// but a published MP4 can be verified from its receipt.
+				const wait = Fiber.await(pending).pipe(
+					Effect.timeoutOption("2 seconds"),
+				);
+				let result = yield* wait;
+				while (Option.isNone(result)) {
+					const snapshot = yield* readRecording;
+					if (!snapshot) return false;
+					if (snapshot.video.source.type !== "desktopSegments") {
+						yield* Fiber.interrupt(pending);
+						break;
+					}
+					result = yield* wait;
+				}
+				liveManifest = Option.getOrNull(result);
+				const latest = yield* bucket
+					.getObject(`${prefix}.vtt`, { allowCachedText: true })
+					.pipe(Effect.disconnect);
+				if (Option.getOrNull(latest) !== Option.getOrNull(originalVtt))
+					return false;
+			}
+			const row = yield* readRecording;
 			if (!row) return false;
 			const current = row.video;
 
 			if (video.source.type === "desktopSegments") {
 				if (current.source.type === "desktopSegments") {
-					const liveManifest = Option.getOrNull(manifest);
 					if (!liveManifest) return false;
 					if (Exit.isFailure(liveManifest))
 						return yield* Effect.failCause(liveManifest.cause);
@@ -207,7 +221,7 @@ export async function translateTranscript(
 					? current.source.outputKey
 					: undefined) === storedVideo.source.outputKey
 			);
-		}).pipe(runPromise);
+		}).pipe(Effect.timeout(RECORDING_CHECK_TIMEOUT), runPromise);
 
 	const confirmRecording = async (
 		result: TranslateResult,
@@ -228,7 +242,6 @@ export async function translateTranscript(
 			),
 			runPromise,
 		);
-	const prefix = `${video.ownerId}/${videoId}/transcription`;
 	const reuploadKey = getCaptionReuploadKey(storedVideo);
 	const translatedKey = `${prefix}.${targetLanguage}.vtt`;
 	const originalVtt = await readCurrentVtt(`${prefix}.vtt`);
