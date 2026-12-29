@@ -1,7 +1,7 @@
 import type { InputTrack } from "mediabunny";
 import { describe, expect, it, vi } from "vitest";
 import { getMp4Trim, readMp4Presentation } from "@/lib/mp4-presentation";
-import { box } from "../fixtures/fmp4";
+import { box, mdat } from "../fixtures/fmp4";
 
 const words = (...values: number[]) => {
 	const data = new Uint8Array(values.length * 4);
@@ -356,4 +356,55 @@ describe("MP4 presentation", () => {
 	it("rejects separate parts of a track", async () => {
 		await expect(read(movie([1000, 0], [1000, 48000]))).rejects.toThrow();
 	});
+});
+
+it("batches adjacent top-level headers and skips large payloads", async () => {
+	class CountedBlob extends Blob {
+		reads: [number, number][] = [];
+		override slice(start = 0, end = this.size, type?: string) {
+			this.reads.push([start, end]);
+			return super.slice(start, end, type);
+		}
+	}
+	const prefix = Array.from(
+		{ length: 200 },
+		() => new Uint8Array(box("free", words(0))),
+	);
+	const payload = new Uint8Array(box("mdat", new Uint8Array(500000)));
+	const moov = new Uint8Array(movie([1000, 0]));
+	const file = new CountedBlob([...prefix, payload, moov]);
+	expect(await readMp4Presentation(file)).toEqual(await read(moov));
+	expect(file.reads.map(([start]) => start)).toEqual([
+		0,
+		file.size - moov.length,
+	]);
+	expect(file.reads.every(([a, b]) => b - a <= 4096)).toBe(true);
+});
+
+it("reads a movie inside the first window at a nonzero offset", async () => {
+	const moov = movie([1000, 0]);
+	expect(await read(box("ftyp", words(0)), moov)).toEqual(await read(moov));
+});
+
+it("checks cancellation after the header read even when the movie is in the window", async () => {
+	const controller = new AbortController();
+	const reading = readMp4Presentation(
+		new Blob([new Uint8Array(movie([1000, 0]))]),
+		controller.signal,
+	);
+	controller.abort();
+	await expect(reading).rejects.toMatchObject({ name: "AbortError" });
+});
+
+it("refills a split extended header and reads a movie larger than the window", async () => {
+	const prefix = box("free", new Uint8Array(4096 - 8 - 12));
+	const moov = box(
+		"moov",
+		movieHeader,
+		box("free", new Uint8Array(5000)),
+		movieTrack(7, "vide", [1000, 0]),
+	);
+	expect(await read(prefix, mdat(128, { large: true }), moov)).toEqual(
+		await read(movie([1000, 0])),
+	);
 });
