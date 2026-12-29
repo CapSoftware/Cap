@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use cap_export::audio::AudioExportFormat;
 use cap_export::estimates::{ExportEstimates, estimate_export, estimate_turbo_export};
@@ -414,6 +414,7 @@ pub struct ExportUi {
     close_requested: bool,
     pub rendered: u32,
     pub total_frames: u32,
+    remaining_seconds: Option<f64>,
     pub output_path: Option<PathBuf>,
     pub error: Option<String>,
     pub cancel: Arc<AtomicBool>,
@@ -574,6 +575,7 @@ impl ExportUi {
             close_requested: false,
             rendered: 0,
             total_frames: 0,
+            remaining_seconds: None,
             output_path: None,
             error: None,
             cancel: Arc::new(AtomicBool::new(false)),
@@ -890,6 +892,15 @@ fn export_name_stem(pretty_name: &str, reserved: usize) -> String {
         name = "Cap Recording".into();
     }
     name
+}
+
+fn frame_progress_label(rendered: u32, total: u32, remaining_seconds: Option<f64>) -> String {
+    let frames = tr::editor::export::frames(total as usize, rendered);
+    let Some(seconds) = remaining_seconds else {
+        return frames;
+    };
+    let remaining = tr::editor::export::remaining(format_estimate_range([seconds; 2], true));
+    format!("{frames} · {remaining}")
 }
 
 fn format_estimate_range(range: [f64; 2], time: bool) -> String {
@@ -1422,6 +1433,7 @@ impl EditorWindow {
         ui.error = None;
         ui.rendered = 0;
         ui.total_frames = 0;
+        ui.remaining_seconds = None;
         ui.output_path = None;
         cx.notify();
 
@@ -1532,28 +1544,7 @@ impl EditorWindow {
                 ), || stopped.store(true, Ordering::Release)).await
             });
 
-            loop {
-                let mut latest: Option<(u32, u32)> = None;
-                while let Ok((rendered, total)) = progress_rx.try_recv() {
-                    latest = Some((rendered, total));
-                }
-                if let Some((rendered, total)) = latest {
-                    let _ = this.update(cx, |this, cx| {
-                        if let Some(ui) = this.export.as_mut() {
-                            ui.rendered = rendered;
-                            ui.total_frames = total;
-                            ui.phase = ExportPhase::Rendering;
-                        }
-                        cx.notify();
-                    });
-                }
-                if progress_rx.is_disconnected() {
-                    break;
-                }
-                cx.background_executor()
-                    .timer(Duration::from_millis(50))
-                    .await;
-            }
+            track_video_progress(&this, cx, progress_rx).await;
 
             match export.await {
                 Ok(Ok(path)) => {
@@ -2210,6 +2201,7 @@ impl EditorWindow {
         ui.upload_progress = 0.0;
         ui.rendered = 0;
         ui.total_frames = 0;
+        ui.remaining_seconds = None;
         cx.notify();
 
         ui.export_task = Some(cx.spawn_in(window, async move |this, cx| {
@@ -2273,28 +2265,7 @@ impl EditorWindow {
                     .await
             });
 
-            loop {
-                let mut latest: Option<(u32, u32)> = None;
-                while let Ok((rendered, total)) = progress_rx.try_recv() {
-                    latest = Some((rendered, total));
-                }
-                if let Some((rendered, total)) = latest {
-                    let _ = this.update(cx, |this, cx| {
-                        if let Some(ui) = this.export.as_mut() {
-                            ui.rendered = rendered;
-                            ui.total_frames = total;
-                            ui.phase = ExportPhase::Rendering;
-                        }
-                        cx.notify();
-                    });
-                }
-                if progress_rx.is_disconnected() {
-                    break;
-                }
-                cx.background_executor()
-                    .timer(Duration::from_millis(50))
-                    .await;
-            }
+            track_video_progress(&this, cx, progress_rx).await;
 
             match export.await {
                 Ok(Ok(path)) => {
@@ -4370,9 +4341,11 @@ impl EditorWindow {
                             .text_size(px(12.))
                             .font_features(crate::editor_timeline::tabular_numerals())
                             .text_color(Hsla::from(editor.text_2))
-                            .child(tr::editor::export::frames(
-                                ui.total_frames as usize,
+                            .text_center()
+                            .child(frame_progress_label(
                                 ui.rendered,
+                                ui.total_frames,
+                                ui.remaining_seconds,
                             )),
                     )
                 },
@@ -4611,6 +4584,76 @@ fn preview_fit(avail_w: f32, avail_h: f32, image: Option<(f32, f32)>) -> (f32, f
     };
     let scale = (avail_w / iw).min(avail_h / ih);
     ((iw * scale).floor(), (ih * scale).floor())
+}
+
+#[derive(Default)]
+struct RenderTiming {
+    first: Option<(u32, Instant)>,
+    last: Option<(u32, Instant)>,
+}
+
+impl RenderTiming {
+    fn reset_if_stalled(&mut self, now: Instant) -> bool {
+        if self
+            .last
+            .is_some_and(|(_, last)| now.saturating_duration_since(last) >= Duration::from_secs(5))
+        {
+            *self = Self::default();
+            return true;
+        }
+        false
+    }
+
+    fn remaining_seconds(&mut self, rendered: u32, total: u32, now: Instant) -> Option<f64> {
+        let previous = self.last.replace((rendered, now));
+        if rendered == 0
+            || rendered >= total
+            || previous.is_some_and(|(frame, _)| rendered <= frame)
+        {
+            self.first = None;
+            return None;
+        }
+        let (frame, started) = *self.first.get_or_insert((rendered, now));
+        let elapsed = now.saturating_duration_since(started);
+        if elapsed < Duration::from_secs(1) {
+            return None;
+        }
+        Some(elapsed.as_secs_f64() * f64::from(total - rendered) / f64::from(rendered - frame))
+    }
+}
+
+async fn track_video_progress(
+    this: &gpui::WeakEntity<EditorWindow>,
+    cx: &mut gpui::AsyncWindowContext,
+    progress: flume::Receiver<(u32, u32)>,
+) {
+    let mut timing = RenderTiming::default();
+    loop {
+        let latest = progress.try_iter().last();
+        let now = Instant::now();
+        let stalled = timing.reset_if_stalled(now);
+        if latest.is_some() || stalled {
+            let _ = this.update(cx, |this, cx| {
+                if let Some(ui) = this.export.as_mut() {
+                    if let Some((rendered, total)) = latest {
+                        ui.rendered = rendered;
+                        ui.total_frames = total;
+                        ui.phase = ExportPhase::Rendering;
+                    }
+                    ui.remaining_seconds = latest.and_then(|(rendered, total)| {
+                        timing.remaining_seconds(rendered, total, now)
+                    });
+                    cx.notify();
+                }
+            });
+        }
+        if progress.is_disconnected() {
+            break;
+        }
+        cx.background_executor()
+            .timer(Duration::from_millis(50))
+            .await;
+    }
 }
 
 async fn confirm_export_resources(
@@ -5202,6 +5245,86 @@ mod tests {
             None
         };
         assert_eq!(super::force_ffmpeg_description(), expected);
+    }
+
+    #[test]
+    fn render_estimate_uses_frame_deltas_after_startup() {
+        use std::time::{Duration, Instant};
+
+        let mut timing = super::RenderTiming::default();
+        let start = Instant::now();
+        assert_eq!(timing.remaining_seconds(0, 300, start), None);
+        let first = start + Duration::from_secs(8);
+        assert_eq!(timing.remaining_seconds(30, 300, first), None);
+        assert_eq!(
+            timing.remaining_seconds(45, 300, first + Duration::from_millis(500)),
+            None
+        );
+        assert_eq!(
+            timing.remaining_seconds(90, 300, first + Duration::from_secs(2)),
+            Some(7.0)
+        );
+        assert_eq!(
+            timing.remaining_seconds(300, 300, first + Duration::from_secs(9)),
+            None
+        );
+    }
+
+    #[test]
+    fn render_estimate_restarts_when_turbo_repeats_a_frame() {
+        use std::time::{Duration, Instant};
+
+        let mut timing = super::RenderTiming::default();
+        let start = Instant::now();
+        let mut sample = |frame, seconds| {
+            timing.remaining_seconds(frame, 300, start + Duration::from_secs(seconds))
+        };
+        assert_eq!(sample(30, 0), None);
+        assert_eq!(sample(150, 2), Some(2.5));
+        assert_eq!(sample(150, 3), None);
+        assert_eq!(sample(150, 4), None);
+        assert_eq!(sample(160, 5), None);
+        assert_eq!(sample(180, 7), Some(12.0));
+    }
+
+    #[test]
+    fn render_estimate_expires_once_and_resumes_with_fresh_samples() {
+        use std::time::{Duration, Instant};
+
+        let mut timing = super::RenderTiming::default();
+        let start = Instant::now();
+        assert_eq!(timing.remaining_seconds(10, 100, start), None);
+        assert_eq!(
+            timing.remaining_seconds(20, 100, start + Duration::from_secs(1)),
+            Some(8.0)
+        );
+        assert!(!timing.reset_if_stalled(start + Duration::from_secs(5)));
+        assert!(timing.reset_if_stalled(start + Duration::from_secs(6)));
+        assert!(!timing.reset_if_stalled(start + Duration::from_secs(7)));
+        assert_eq!(
+            timing.remaining_seconds(25, 100, start + Duration::from_secs(8)),
+            None
+        );
+        assert_eq!(
+            timing.remaining_seconds(50, 100, start + Duration::from_secs(9)),
+            Some(2.0)
+        );
+    }
+
+    #[test]
+    fn render_estimate_keeps_the_frame_count_and_uses_export_time_units() {
+        use super::frame_progress_label;
+
+        assert_eq!(frame_progress_label(0, 1, None), "0 / 1 frame");
+        assert_eq!(
+            frame_progress_label(10, 40, Some(90.0)),
+            "10 / 40 frames · ~1.5 min remaining"
+        );
+        assert_eq!(
+            frame_progress_label(39, 40, Some(0.5)),
+            "39 / 40 frames · < 1s remaining"
+        );
+        assert_eq!(frame_progress_label(40, 40, None), "40 / 40 frames");
     }
 
     #[test]
