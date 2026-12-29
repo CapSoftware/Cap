@@ -22,6 +22,29 @@ How are you?
 See you soon`;
 
 describe("translation VTT completeness", () => {
+	it("checks the complete timing line and all following arrows", () => {
+		const cue = "WEBVTT\n\nID\n00:00.000 --> 00:02.000\nhello";
+		expect(
+			isCompleteTranslation(cue, cue.replace("hello", "hola\nmundo")),
+		).toBe(true);
+		expect(isCompleteTranslation(cue, cue.replace("02.000", "02.0000"))).toBe(
+			false,
+		);
+		expect(isCompleteTranslation(cue, `${cue}\nextra --> line`)).toBe(false);
+		expect(isCompleteTranslation(`${cue}\nx --> y`, `${cue}\nx --> z`)).toBe(
+			false,
+		);
+	});
+
+	it("rejects reordered valid chunks and changed metadata", () => {
+		const a = "WEBVTT\n\n1\n00:01.000 --> 00:02.000\na";
+		const b = "WEBVTT\n\n2\n00:02.000 --> 00:03.000\nb";
+		expect(joinTranslationChunks(a + b.slice(6), [b, a], [b, a])).toBeNull();
+		expect(isCompleteTranslation(`${a}\n\nNOTE x`, `${a}\n\nNOTE y`)).toBe(
+			false,
+		);
+	});
+
 	it("rejects a translated file that stops before the original", () => {
 		const truncated = source.replace(/\n\n3\n[\s\S]*$/, "");
 		expect(isCompleteTranslation(source, truncated)).toBe(false);
