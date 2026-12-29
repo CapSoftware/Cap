@@ -173,3 +173,32 @@ fn indent_never_exceeds_max_depth() {
     }
     assert_eq!(editor.document().blocks[last].indent, MAX_INDENT);
 }
+
+#[test]
+fn normalized_spans_require_sorted_boundaries_and_merged_marks() {
+    let link = Mark::Link {
+        url: "https://cap.so".into(),
+    };
+    let mention = Mark::Mention { id: "1".into() };
+    let check = |marks: &[(std::ops::Range<usize>, Mark)]| {
+        let spans = marks
+            .iter()
+            .map(|(range, mark)| Span {
+                range: range.clone(),
+                mark: mark.clone(),
+            })
+            .collect::<Vec<_>>();
+        cap_notes::spans_are_normalized("éabcd", &spans)
+    };
+    assert!(!check(&[(0..1, Mark::Italic)]));
+    assert!(!check(&[(0..7, Mark::Italic)]));
+    assert!(!check(&[(2..2, Mark::Italic)]));
+    assert!(!check(&[(0..2, Mark::Italic), (0..2, Mark::Bold)]));
+    assert!(!check(&[
+        (0..3, Mark::Bold),
+        (2..5, Mark::Italic),
+        (3..6, Mark::Bold)
+    ]));
+    assert!(!check(&[(0..3, link.clone()), (2..5, mention.clone())]));
+    assert!(check(&[(0..3, link), (2..6, Mark::Bold), (3..5, mention)]));
+}
