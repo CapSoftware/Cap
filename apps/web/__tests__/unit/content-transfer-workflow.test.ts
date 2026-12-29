@@ -497,9 +497,13 @@ describe("content transfer workflow", () => {
 
 	describe("when the transcript reservation reaches its deadline", () => {
 		let deadline: AbortController;
+		let expiring: AbortController;
 		beforeEach(() => {
 			deadline = new AbortController();
-			vi.spyOn(AbortSignal, "timeout").mockReturnValue(deadline.signal);
+			expiring = new AbortController();
+			vi.spyOn(AbortSignal, "timeout").mockImplementation((ms) =>
+				ms > 60_000 ? expiring.signal : deadline.signal,
+			);
 		});
 		afterEach(() => {
 			vi.restoreAllMocks();
@@ -521,14 +525,14 @@ describe("content transfer workflow", () => {
 			expect(release.sql).toContain("JSON_REMOVE");
 		});
 
-		it("gives up on a Drive upload that stalls before sending the transcript", async () => {
+		it("gives up on a stalled Drive upload before the reservation expires", async () => {
 			bucket.provider = "googleDrive";
 			const source = getEditTranscriptObjectKey(sourceOwnerId, videoId);
 			const stored = encryptEditTranscriptObject("Hi", sourceOwnerId, videoId);
 			objects.set(source, stored.length);
 			contents.set(source, stored);
 			vi.spyOn(bucket, "putObject").mockImplementation(() => {
-				setTimeout(() => deadline.abort());
+				setTimeout(() => expiring.abort());
 				return Effect.promise(() => new Promise<never>(() => {}));
 			});
 			await expect(
@@ -544,23 +548,22 @@ describe("content transfer workflow", () => {
 			const stored = encryptEditTranscriptObject("Hi", sourceOwnerId, videoId);
 			objects.set(source, stored.length);
 			contents.set(source, stored);
-			const drive = Promise.withResolvers<void>();
-			const released = Promise.withResolvers<void>();
 			const events: string[] = [];
 			vi.spyOn(fakeDb, "update").mockImplementation((table) => {
 				const builder = write(table);
 				const set = builder.set;
 				builder.set = (values) => {
 					const { sql } = new MySqlDialect().sqlToQuery(values.metadata as SQL);
-					if (sql.includes("JSON_REMOVE")) {
-						events.push("released");
-						released.resolve();
-					}
+					if (sql.includes("JSON_REMOVE")) events.push("released");
 					return set(values);
 				};
 				return builder;
 			});
 			vi.spyOn(bucket, "putObject").mockImplementation(() => {
+				const drive = Promise.withResolvers<void>();
+				deadline.signal.addEventListener("abort", () =>
+					setTimeout(drive.resolve),
+				);
 				setTimeout(() => deadline.abort());
 				return Effect.promise(() => drive.promise).pipe(
 					Effect.andThen(() => {
@@ -571,9 +574,6 @@ describe("content transfer workflow", () => {
 			await expect(
 				transferOneVideo("operation", payload, item, progress),
 			).rejects.toBeDefined();
-			expect(events).toEqual([]);
-			drive.resolve();
-			await released.promise;
 			expect(events).toEqual(["records updated", "released"]);
 			expect(ownershipUpdate()).toBeUndefined();
 		});

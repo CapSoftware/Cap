@@ -8,6 +8,7 @@ import { LOOM_REASSIGN_CLAIM_TTL_MS } from "@/lib/loom-original-key";
 
 const UPLOAD_TIMEOUT_MS = 60_000;
 const CLAIM_MS = 2 * UPLOAD_TIMEOUT_MS;
+const EXPIRING_MS = CLAIM_MS - 10_000;
 
 export const editTranscriptWriteActive = sql<number>`COALESCE(JSON_EXTRACT(${videos.metadata}, '$.editTranscriptWrite.expiresAt'), 0) > UNIX_TIMESTAMP()`;
 
@@ -40,22 +41,25 @@ export function waitUntilAborted<T>(work: Promise<T>, signal?: AbortSignal) {
 }
 
 export type TranscriptReservation = {
+	// Aborts at the deadline. Pass it to requests, and stop waiting for reads.
 	signal: AbortSignal;
-	waitForUpload: <T>(upload: Promise<T>) => Promise<T>;
+	// Aborts just before the reservation expires. Wait for uploads until then: a
+	// Drive upload past the deadline still updates its records, and a retry must
+	// not change the same ones.
+	expiring: AbortSignal;
 };
 
 // Drive needs the database pool during a PUT. Reserve the transcript across
 // storage calls without keeping a transaction open, and abort before expiry.
-// A finished write is never reported as late, so reads inside it must use
-// waitUntilAborted and uploads waitForUpload. An upload still running at the
-// deadline keeps the reservation until it ends or the reservation expires, so a
-// retry can't touch the same Drive records at the same time.
+// A finished write is never reported as late, so each storage call inside it must
+// use waitUntilAborted.
 export async function withEditTranscriptWrite<T>(
 	videoId: Video.VideoId,
 	write: (reservation: TranscriptReservation) => Promise<T>,
 ) {
 	const token = randomUUID();
 	const signal = AbortSignal.timeout(UPLOAD_TIMEOUT_MS);
+	const expiring = AbortSignal.timeout(EXPIRING_MS);
 	const [claim] = await db()
 		.update(videos)
 		.set({
@@ -65,8 +69,11 @@ export async function withEditTranscriptWrite<T>(
 		.where(and(eq(videos.id, videoId), canClaimTranscriptWrite(new Date())));
 	if (!claim.affectedRows) throw editTranscriptBusyError();
 
-	const release = () =>
-		db()
+	try {
+		signal.throwIfAborted();
+		return await write({ signal, expiring });
+	} finally {
+		await db()
 			.update(videos)
 			.set({
 				metadata: sql`JSON_REMOVE(${videos.metadata}, '$.editTranscriptWrite')`,
@@ -78,30 +85,5 @@ export async function withEditTranscriptWrite<T>(
 					sql`JSON_UNQUOTE(JSON_EXTRACT(${videos.metadata}, '$.editTranscriptWrite.token')) = ${token}`,
 				),
 			);
-
-	const running = new Set<Promise<void>>();
-	const waitForUpload = <U>(upload: Promise<U>) => {
-		const ended = () => {
-			running.delete(settled);
-		};
-		const settled = upload.then(ended, ended);
-		running.add(settled);
-		return waitUntilAborted(upload, signal);
-	};
-
-	try {
-		signal.throwIfAborted();
-		return await write({ signal, waitForUpload });
-	} finally {
-		if (running.size === 0) await release();
-		else
-			void Promise.all(running)
-				.then(release)
-				.catch((error) =>
-					console.warn(
-						`Failed to release the edit transcript reservation for ${videoId}`,
-						error,
-					),
-				);
 	}
 }

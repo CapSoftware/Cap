@@ -689,8 +689,8 @@ async function copyAndVerifyObjects({
 						),
 					() => Effect.succeed(false),
 				),
-				runWorkflowPromise,
-				(upload) => reservation?.waitForUpload(upload) ?? upload,
+				(upload) =>
+					waitUntilAborted(runWorkflowPromise(upload), reservation?.expiring),
 			);
 		if (!uploaded) return copyClaimedTranscript(destinationKey);
 		const copied = await waitUntilAborted(
