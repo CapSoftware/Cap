@@ -54,6 +54,7 @@ const { AudioClient } = await import(
 const transcript = (
 	id: string,
 	status: AudioTranscriptRow["status"],
+	createdAt = "2026-11-12T10:00:00.000Z",
 ): AudioTranscriptRow => ({
 	id,
 	name: id,
@@ -62,7 +63,7 @@ const transcript = (
 	costMicroCredits: status === "complete" ? 330 : 0,
 	noSpeech: false,
 	errorMessage: null,
-	createdAt: "2026-11-12T10:00:00.000Z",
+	createdAt,
 });
 
 let stage: Stage;
@@ -130,11 +131,39 @@ describe("audio page credit balance", () => {
 		await show([transcript("t1", "complete")]);
 
 		await listAfterShowMore([
-			transcript("t2", "complete"),
+			transcript("t2", "complete", "2026-11-12T10:05:00.000Z"),
 			transcript("t1", "complete"),
 		]);
 
 		expect(mocks.refresh).toHaveBeenCalledTimes(1);
+	});
+
+	it("does not refresh when older finished transcripts load", async () => {
+		await show([transcript("t2", "complete", "2026-11-12T10:05:00.000Z")]);
+
+		await listAfterShowMore([
+			transcript("t2", "complete", "2026-11-12T10:05:00.000Z"),
+			transcript("t1", "complete"),
+			transcript("t0", "error", "2026-11-12T09:00:00.000Z"),
+		]);
+
+		expect(mocks.refresh).not.toHaveBeenCalled();
+	});
+
+	it("does not refresh when an upload moves on to the queue", async () => {
+		await show([transcript("t1", "uploading")]);
+
+		await listAfterShowMore([transcript("t1", "queued")]);
+
+		expect(mocks.refresh).not.toHaveBeenCalled();
+	});
+
+	it("does not refresh when a finished transcript leaves the list", async () => {
+		await show([transcript("t2", "complete"), transcript("t1", "complete")]);
+
+		await listAfterShowMore([transcript("t2", "complete")]);
+
+		expect(mocks.refresh).not.toHaveBeenCalled();
 	});
 
 	it("does not refresh while a transcript is still in progress", async () => {

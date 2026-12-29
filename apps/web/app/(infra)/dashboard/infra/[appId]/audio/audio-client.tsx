@@ -152,6 +152,33 @@ function putFile(
 const isPending = (row: AudioTranscriptRow) =>
 	row.status === "queued" || row.status === "processing";
 
+const isSettled = (status: AudioTranscriptRow["status"]) =>
+	status === "complete" || status === "error";
+
+type SeenTranscripts = {
+	statuses: Map<string, AudioTranscriptRow["status"]>;
+	newest: string;
+};
+
+const seenTranscripts = (
+	rows: AudioTranscriptRow[],
+	previous?: SeenTranscripts,
+): SeenTranscripts => ({
+	statuses: new Map(rows.map((row) => [row.id, row.status])),
+	newest: rows.reduce(
+		(newest, row) => (row.createdAt > newest ? row.createdAt : newest),
+		previous?.newest ?? "",
+	),
+});
+
+const justSettled = (row: AudioTranscriptRow, previous: SeenTranscripts) => {
+	if (!isSettled(row.status)) return false;
+	const before = previous.statuses.get(row.id);
+	return before === undefined
+		? row.createdAt > previous.newest
+		: !isSettled(before);
+};
+
 export function AudioClient({
 	appId,
 	initialTranscripts,
@@ -217,16 +244,12 @@ export function AudioClient({
 
 	const hasPending = transcripts.some(isPending);
 	const router = useRouter();
-	const settled = transcripts
-		.filter((row) => !isPending(row))
-		.map((row) => `${row.id}:${row.status}`)
-		.join(",");
-	const seenSettled = useRef(settled);
+	const seen = useRef(seenTranscripts(initialTranscripts));
 	useEffect(() => {
-		if (seenSettled.current === settled) return;
-		seenSettled.current = settled;
-		router.refresh();
-	}, [settled, router]);
+		const previous = seen.current;
+		seen.current = seenTranscripts(transcripts, previous);
+		if (transcripts.some((row) => justSettled(row, previous))) router.refresh();
+	}, [transcripts, router]);
 	useEffect(() => {
 		if (!hasPending) return;
 		const timer = setInterval(() => {
