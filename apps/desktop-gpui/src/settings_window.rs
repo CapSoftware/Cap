@@ -84,24 +84,21 @@ const CONTENT_PADDING_X: f32 = 16.;
 /// repositioned traffic lights sit in.
 const SIDEBAR_SPACER: f32 = 44.;
 
-/// The sidebar list, top to bottom, each page under its [`NavGroup`]. `href`
-/// is the route segment, which is also what `showWindow({ Settings: { page }
-/// })` takes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Page {
     General,
     Quality,
     Shortcuts,
-    Annotate,
+    Cli,
     Recordings,
     Screenshots,
+    Annotate,
     Meetings,
     Automations,
     Transcription,
     Integrations,
-    Cli,
-    Experimental,
     License,
+    Experimental,
     Feedback,
     Changelog,
 }
@@ -164,20 +161,21 @@ fn nav_entries() -> impl Iterator<Item = NavEntry> {
 }
 
 impl Page {
+    // CAP_PICKER_PROBE_HOLD=settings:<n> addresses pages by this index.
     pub const ALL: &'static [Page] = &[
         Page::General,
         Page::Quality,
         Page::Shortcuts,
-        Page::Annotate,
+        Page::Cli,
         Page::Recordings,
         Page::Screenshots,
+        Page::Annotate,
         Page::Meetings,
         Page::Automations,
         Page::Transcription,
         Page::Integrations,
-        Page::Cli,
-        Page::Experimental,
         Page::License,
+        Page::Experimental,
         Page::Feedback,
         Page::Changelog,
     ];
@@ -985,6 +983,10 @@ pub struct SettingsWindow {
     pub(crate) settings: GeneralSettings,
     menu: Option<OpenMenu>,
     pub(crate) page_scroll: ScrollHandle,
+    nav_scroll: ScrollHandle,
+    nav_height: Option<gpui::Pixels>,
+    nav_focused: Option<Page>,
+    nav_focus: [FocusHandle; Page::ALL.len()],
     instant_quality_anchor: ScrollAnchor,
     studio_quality_anchor: ScrollAnchor,
     quality_scroll_request: Option<Mode>,
@@ -1195,6 +1197,10 @@ impl SettingsWindow {
             screenshots_anchor: ScrollAnchor::for_handle(page_scroll.clone()),
             screenshots_scroll_request: false,
             page_scroll,
+            nav_scroll: ScrollHandle::new(),
+            nav_height: None,
+            nav_focused: None,
+            nav_focus: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
             quality_scroll_request: None,
             has_cap_pro: store::auth_snapshot().is_upgraded(),
             open_at_login: crate::login_item::supported() && crate::login_item::enabled(),
@@ -1259,9 +1265,16 @@ impl SettingsWindow {
         window.focus(&self.focus, cx);
     }
 
+    fn reveal_nav_page(&self, page: Page) {
+        if let Some(index) = nav_entries().position(|entry| entry == NavEntry::Page(page)) {
+            self.nav_scroll.scroll_to_item(index);
+        }
+    }
+
     /// Re-target an already-open window, the way `showWindow({ Settings: {
     /// page } })` navigates a live one.
     pub fn set_page(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
+        self.reveal_nav_page(page);
         if self.page != page {
             self.page_scroll = ScrollHandle::new();
             self.instant_quality_anchor = ScrollAnchor::for_handle(self.page_scroll.clone());
@@ -2179,6 +2192,23 @@ impl Render for SettingsWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sync_appearance(window, cx);
         self.keyboard_nav = ui::keyboard_nav::active(window, cx);
+        let focused = Page::ALL
+            .iter()
+            .copied()
+            .find(|page| self.keyboard_nav && self.nav_focus[*page as usize].is_focused(window));
+        if self.nav_focused != focused {
+            self.nav_focused = focused;
+            if let Some(page) = focused {
+                self.reveal_nav_page(page);
+            }
+        }
+        let height = window.viewport_size().height;
+        if self.nav_height.replace(height) != Some(height) {
+            cx.on_next_frame(window, |this, _, cx| {
+                this.reveal_nav_page(this.nav_focused.unwrap_or(this.page));
+                cx.notify();
+            });
+        }
         let theme = self.theme;
         if self.page == Page::Quality
             && let Some(mode) = self.quality_scroll_request.take()
@@ -2507,6 +2537,7 @@ impl SettingsWindow {
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
+            .track_scroll(&self.nav_scroll)
             .children(nav_entries().map(|entry| {
                 let page = match entry {
                     NavEntry::Group(group) => {
@@ -2518,9 +2549,12 @@ impl SettingsWindow {
                 div()
                     .id(SharedString::from(page.slug()))
                     .debug_selector(move || format!("settings-nav-item-{}", page.slug()))
-                    .when(self.keyboard_nav, ui::keyboard_nav::stop)
+                    .when(self.keyboard_nav, |row| {
+                        ui::keyboard_nav::ring(row.track_focus(&self.nav_focus[page as usize]))
+                    })
                     .role(gpui::Role::Tab)
                     .aria_label(page.label())
+                    .aria_description(page.group().label())
                     .aria_selected(selected)
                     .flex()
                     .flex_row()

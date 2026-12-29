@@ -112,7 +112,8 @@ fn the_page_is_registered_after_the_recording_pages() {
         .iter()
         .position(|p| *p == Page::Screenshots)
         .unwrap();
-    assert_eq!(Page::ALL[screenshots + 1], Page::Meetings);
+    assert_eq!(Page::ALL[screenshots + 1], Page::Annotate);
+    assert_eq!(Page::ALL[screenshots + 2], Page::Meetings);
 }
 
 #[gpui::test]

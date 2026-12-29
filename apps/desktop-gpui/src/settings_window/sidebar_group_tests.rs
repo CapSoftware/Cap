@@ -216,7 +216,9 @@ fn every_page_is_listed_once_under_its_group() {
             NavEntry::Group(_) => None,
         })
         .collect();
-    assert_eq!(pages, Page::ALL);
+    for page in Page::ALL {
+        assert!(pages.contains(page));
+    }
     assert_eq!(pages.len(), 15);
 
     let groups: Vec<NavGroup> = nav_entries()
@@ -230,9 +232,11 @@ fn every_page_is_listed_once_under_its_group() {
 
 #[test]
 fn grouping_keeps_every_route_and_label() {
-    let rows: Vec<(&str, &str)> = Page::ALL
-        .iter()
-        .map(|page| (page.slug(), page.label()))
+    let rows: Vec<(&str, &str)> = nav_entries()
+        .filter_map(|entry| match entry {
+            NavEntry::Group(_) => None,
+            NavEntry::Page(page) => Some((page.slug(), page.label())),
+        })
         .collect();
     assert_eq!(
         rows,
@@ -254,6 +258,8 @@ fn grouping_keeps_every_route_and_label() {
             ("changelog", "Changelog"),
         ]
     );
+    assert_eq!(Page::ALL[3], Page::Cli);
+    assert_eq!(Page::ALL[11], Page::License);
     for page in Page::ALL {
         assert_eq!(Page::from_slug(page.slug()), Some(*page));
     }
@@ -369,7 +375,7 @@ fn clicking_a_row_opens_its_page(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn tab_walks_the_pages_in_sidebar_order_and_skips_group_labels(cx: &mut TestAppContext) {
-    let (settings, mut visual) = open(Page::General, SETTINGS_HEIGHT, cx);
+    let (settings, mut visual) = open(Page::General, SETTINGS_MIN_HEIGHT, cx);
     visual.update(|window, cx| settings.update(cx, |settings, cx| settings.focus_root(window, cx)));
     draw(&mut visual);
 
@@ -382,17 +388,66 @@ fn tab_walks_the_pages_in_sidebar_order_and_skips_group_labels(cx: &mut TestAppC
     }
     assert!(visual.update(|window, cx| ui::keyboard_nav::active(window, cx)));
 
-    let position = |page: Page| Page::ALL.iter().position(|p| *p == page).unwrap();
+    let position = |page: Page| {
+        nav_entries()
+            .filter(|entry| matches!(entry, NavEntry::Page(_)))
+            .position(|entry| entry == NavEntry::Page(page))
+            .unwrap()
+    };
     let mut focused = position(Page::General);
-    for page in [Page::Annotate, Page::Experimental] {
+    for page in [Page::Annotate, Page::Experimental, Page::Changelog] {
         for _ in focused..position(page) {
             press(&mut visual, "tab");
         }
         focused = position(page);
-        press(&mut visual, "enter");
-        assert_eq!(
-            settings.read_with(&visual, |settings, _| settings.page),
-            page
+        let nav = bounds(&mut visual, "settings-nav");
+        let row = bounds(
+            &mut visual,
+            SIDEBAR
+                .iter()
+                .find(|(item, _)| *item == NavEntry::Page(page))
+                .unwrap()
+                .1,
+        );
+        assert!(
+            row.top() >= nav.top() && row.bottom() <= nav.bottom(),
+            "{page:?} {row:?} outside {nav:?}"
+        );
+        if page != Page::Changelog {
+            press(&mut visual, "enter");
+            assert_eq!(
+                settings.read_with(&visual, |settings, _| settings.page),
+                page
+            );
+        }
+    }
+    for _ in 0..focused {
+        press(&mut visual, "shift-tab");
+    }
+    let row = bounds(&mut visual, "settings-nav-item-general");
+    assert!(row.top() >= bounds(&mut visual, "settings-nav").top());
+}
+
+#[gpui::test]
+fn opening_a_page_reveals_its_row_in_a_short_window(cx: &mut TestAppContext) {
+    let (settings, mut visual) = open(Page::Changelog, SETTINGS_MIN_HEIGHT, cx);
+    visual.update(|window, cx| window.simulate_next_frame(cx));
+    draw(&mut visual);
+    let nav = bounds(&mut visual, "settings-nav");
+    let last = bounds(&mut visual, "settings-nav-item-changelog");
+    assert!(last.bottom() <= nav.bottom());
+    for (page, selector) in [
+        (Page::General, "settings-nav-item-general"),
+        (Page::Experimental, "settings-nav-item-experimental"),
+    ] {
+        visual.update(|window, cx| {
+            settings.update(cx, |settings, cx| settings.set_page(page, window, cx))
+        });
+        draw(&mut visual);
+        let row = bounds(&mut visual, selector);
+        assert!(
+            row.top() >= nav.top() && row.bottom() <= nav.bottom(),
+            "{page:?} {row:?} outside {nav:?}"
         );
     }
 }
