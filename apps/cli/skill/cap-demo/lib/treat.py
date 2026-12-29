@@ -337,7 +337,7 @@ def source_fps(path):
         return 60
 
 
-fps = str(source_fps(video))
+fps = "60" if args.quality in ("4k", "hd") else str(source_fps(video))
 cmd = [CAP, "export", proj, "-o", out_mp4, "--fps", fps]
 if args.quality == "4k":
     cmd += ["--resolution", "3840x2160", "--quality", "maximum", "--optimize-filesize"]
@@ -352,3 +352,4 @@ if res.returncode != 0:
     raise SystemExit(f"cap export failed (exit {res.returncode})")
 print(f"exported {slug}-demo.mp4")
 print(out_mp4)
+
