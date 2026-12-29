@@ -44,10 +44,6 @@ export const videoBelongsToOrganization = (orgId: string) => {
 	);
 };
 
-/**
- * The cap the user may see analytics for, or null. Owners may open their own
- * cap from any organization; its views are recorded under the cap's own one.
- */
 export const canViewCapAnalytics = async (
 	userId: User.UserId,
 	orgId: string,
