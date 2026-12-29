@@ -1274,6 +1274,9 @@ impl SettingsWindow {
     /// Re-target an already-open window, the way `showWindow({ Settings: {
     /// page } })` navigates a live one.
     pub fn set_page(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
+        if self.keyboard_nav && self.nav_focus.iter().any(|focus| focus.is_focused(window)) {
+            window.focus(&self.nav_focus[page as usize], cx);
+        }
         self.reveal_nav_page(page);
         if self.page != page {
             self.page_scroll = ScrollHandle::new();

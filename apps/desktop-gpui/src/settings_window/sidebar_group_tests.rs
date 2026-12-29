@@ -426,6 +426,16 @@ fn tab_walks_the_pages_in_sidebar_order_and_skips_group_labels(cx: &mut TestAppC
     }
     let row = bounds(&mut visual, "settings-nav-item-general");
     assert!(row.top() >= bounds(&mut visual, "settings-nav").top());
+    visual.update(|window, cx| {
+        settings.update(cx, |settings, cx| {
+            assert!(settings.nav_focus[Page::General as usize].is_focused(window));
+            settings.set_page(Page::Experimental, window, cx);
+            assert!(settings.nav_focus[Page::Experimental as usize].is_focused(window));
+        });
+    });
+    draw(&mut visual);
+    let row = bounds(&mut visual, "settings-nav-item-experimental");
+    assert!(row.bottom() <= bounds(&mut visual, "settings-nav").bottom());
 }
 
 #[gpui::test]
