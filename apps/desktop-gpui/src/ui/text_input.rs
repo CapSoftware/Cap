@@ -1144,8 +1144,9 @@ impl TextInputState {
             return;
         }
         let text = self.content[self.selected_range.clone()].to_string();
-        crate::screenshot_output::clipboard::copy_text(text, cx);
-        self.replace(None, "", UndoGroup::Discrete, cx);
+        if crate::screenshot_output::clipboard::copy_text(text, cx) {
+            self.replace(None, "", UndoGroup::Discrete, cx);
+        }
     }
 
     fn on_paste(&mut self, _: &Paste, _window: &mut Window, cx: &mut Context<Self>) {

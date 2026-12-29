@@ -2469,6 +2469,9 @@ impl ScreenshotEditorWindow {
         let Some(gesture) = self.annotation_state.gesture.take() else {
             return false;
         };
+        cx.defer_in(window, |this, window, cx| {
+            this.resume_image_copy(window, cx)
+        });
         match gesture {
             Gesture::Create(creating) => self.finish_create(creating, edit_text, window, cx),
             Gesture::Move(dragging) | Gesture::Resize(dragging) => {

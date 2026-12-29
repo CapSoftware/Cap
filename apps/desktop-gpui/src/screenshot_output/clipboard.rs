@@ -11,9 +11,34 @@ static LATEST_COPY: AtomicU64 = AtomicU64::new(0);
 /// Copies kept on disk, so a paste of a recent copy still finds its file.
 const KEEP_COPIES: usize = 4;
 
-pub(crate) fn copy_text(text: String, cx: &gpui::App) {
-    begin_copy();
-    cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+pub(crate) fn copy_text(text: String, cx: &gpui::App) -> bool {
+    copy_reserved_text(reserve_copy(), text, cx)
+}
+
+pub(crate) fn copy_reserved_text(copy: u64, text: String, cx: &gpui::App) -> bool {
+    write_reserved_text(copy, || {
+        let item = gpui::ClipboardItem::new_string(text);
+        #[cfg(all(target_os = "linux", not(test)))]
+        {
+            crate::wayland_clipboard::write(item, cx)
+        }
+        #[cfg(any(not(target_os = "linux"), test))]
+        {
+            cx.write_to_clipboard(item);
+            Ok(())
+        }
+    })
+}
+
+fn write_reserved_text(copy: u64, write: impl FnOnce() -> anyhow::Result<()>) -> bool {
+    if LATEST_COPY.load(Ordering::SeqCst) >= copy {
+        return false;
+    }
+    if let Err(error) = write() {
+        tracing::warn!("copying text failed: {error}");
+        return false;
+    }
+    activate_copy(copy)
 }
 
 /// Starts a copy. Copies finish in completion order, not click order, so a
@@ -122,9 +147,7 @@ fn remove_old_copies(root: &Path, copy: u64) {
         let name = entry.file_name().to_string_lossy().into_owned();
         match name.split_once('-') {
             Some((owner, number)) if owner == pid => {
-                if let Ok(id) = number.parse::<u64>()
-                    && id <= copy
-                {
+                if let Some(id) = number.parse::<u64>().ok().filter(|id| *id <= copy) {
                     recent.push((id, entry.path()));
                 }
             }
@@ -450,6 +473,13 @@ mod tests {
             assert!(path.exists());
             let _ = std::fs::remove_dir_all(path.parent().unwrap());
         }
+    }
+
+    #[test]
+    fn a_failed_text_write_does_not_claim_the_clipboard() {
+        let text = reserve_copy();
+        assert!(!write_reserved_text(text, || anyhow::bail!("no focus")));
+        assert!(!is_latest(text));
     }
 
     #[test]

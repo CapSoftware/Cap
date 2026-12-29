@@ -3296,6 +3296,16 @@ fn copy_notes_has_the_edits_whose_save_is_still_queued(cx: &mut TestAppContext) 
         Some("Typed just before copying"),
         "the copy waits for the save made just before it"
     );
+
+    super::writer::hold();
+    cx.update(|_, cx| {
+        super::commands::copy_notes(&store, &first, gpui::WeakEntity::new_invalid(), cx);
+        crate::screenshot_output::clipboard::copy_text("Newer selection".into(), cx);
+    });
+    super::writer::release();
+    cx.run_until_parked();
+    let copied = cx.read_from_clipboard().and_then(|item| item.text());
+    assert_eq!(copied.as_deref(), Some("Newer selection"));
 }
 
 #[gpui::test]

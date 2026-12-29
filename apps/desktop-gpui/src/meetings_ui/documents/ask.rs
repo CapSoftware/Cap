@@ -831,7 +831,9 @@ impl AskPanel {
 
     fn copy_selection(&mut self, _: &AskCopy, _: &mut Window, cx: &mut Context<Self>) {
         match self.selected_text() {
-            Some(text) => crate::screenshot_output::clipboard::copy_text(text, cx),
+            Some(text) => {
+                crate::screenshot_output::clipboard::copy_text(text, cx);
+            }
             None => cx.propagate(),
         }
     }
@@ -859,7 +861,9 @@ impl AskPanel {
         let Some(text) = self.answer(index).map(|a| answer_doc(a, None).plain()) else {
             return;
         };
-        crate::screenshot_output::clipboard::copy_text(text, cx);
+        if !crate::screenshot_output::clipboard::copy_text(text, cx) {
+            return;
+        }
         self.copied = Some(index);
         self._copied_task = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(COPIED_FOR).await;

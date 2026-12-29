@@ -1624,14 +1624,18 @@ impl ScreenshotEditorWindow {
         self.resume_image_copy(window, cx);
     }
 
-    fn resume_image_copy(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.canvas.reloading || self.canvas.output.busy || self.exporting {
+    pub(crate) fn resume_image_copy(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.canvas.reloading
+            || self.canvas.output.busy
+            || self.exporting
+            || self.annotation_state.gesture_active()
+        {
             return;
         }
         let Some((copy, close)) = self.canvas.output.queued_copy.take() else {
             return;
         };
-        if self.export_tx.is_none() || self.annotation_state.gesture_active() {
+        if self.export_tx.is_none() {
             return;
         }
         self.canvas.output.copy_succeeded = false;
@@ -3748,7 +3752,7 @@ mod tests {
     fn a_queued_copy_leaves_a_new_stroke_alone(cx: &mut gpui::TestAppContext) {
         use crate::screenshot_annotations::Tool;
 
-        let (fixture, cx) = save_fixture(cx, false);
+        let (fixture, cx) = save_fixture_answering(cx, false, Some(1));
         fixture.editor.update_in(cx, |editor, window, cx| {
             editor.exporting = true;
             editor.copy_output(window, cx);
@@ -3758,7 +3762,14 @@ mod tests {
             assert!(editor.annotation_state.gesture_active());
             assert!(!editor.exporting);
             assert!(!editor.canvas.output.close_after_copy);
+            assert!(editor.canvas.output.queued_copy.is_some());
+            assert!(editor.annotation_mouse_up(window, cx));
+        });
+        cx.run_until_parked();
+        assert_eq!(fixture.renders(), 1);
+        fixture.editor.read_with(cx, |editor, _| {
             assert!(editor.canvas.output.queued_copy.is_none());
+            assert_eq!(editor.project.annotations.len(), 1);
         });
         crate::store::set_test_tauri_store_path(None);
     }
