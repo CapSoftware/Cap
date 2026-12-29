@@ -261,10 +261,10 @@ export async function translateTranscript(
 					),
 				);
 			const [recording, original] = checksums ?? [];
-			if (original && !matchesDriveOriginal(original))
+			if (original !== undefined && !matchesDriveOriginal(original))
 				return "changed" as const;
 			if (recording && recording !== manifestSha256) return "changed" as const;
-			if (recording && original) return Exit.succeed(recording);
+			if (recording && original !== undefined) return Exit.succeed(recording);
 		}
 		if (!(yield* originalMatches)) return "changed" as const;
 		return yield* Effect.exit(readLiveManifest.pipe(withRecordingReadTimeout));

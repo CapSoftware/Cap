@@ -134,7 +134,8 @@ vi.mock("@cap/web-backend", () => ({
 							mocks.beforeManifestMetadata();
 							return keys.map((key) => {
 								const object = mocks.objects.get(key);
-								return mocks.driveChecksums && object
+								if (!object) return null;
+								return mocks.driveChecksums
 									? sourceDigest(object.body)
 									: undefined;
 							});
@@ -743,6 +744,20 @@ describe("translateTranscript runs one translation pass per video and language",
 		mocks.readManifest = () => readDriveText("manifest", tokenStore);
 		return spanish;
 	};
+
+	it("opens saved Drive captions without downloading the manifest again when Original is missing", async () => {
+		const spanish = prepareDriveCaptions();
+		mocks.objects.delete(sourceKey);
+		mocks.readManifest = () => {
+			mocks.readManifest = () => Effect.fail(storageFailure(503));
+			return Effect.succeedSome(manifest);
+		};
+		const translateTranscript = await loadAction();
+		await expect(translateTranscript(videoId, "es")).resolves.toMatchObject({
+			success: true,
+			translatedVtt: spanish,
+		});
+	});
 
 	it("opens saved translations and saves new ones for Drive WebVTT with a UTF-8 BOM", async () => {
 		const spanish = prepareDriveCaptions();

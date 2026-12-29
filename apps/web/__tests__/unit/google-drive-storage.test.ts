@@ -2016,6 +2016,35 @@ describe("Google Drive transcript text cache", () => {
 		expect(await reading).toEqual(["c".repeat(64), "b".repeat(64)]);
 	});
 
+	it("distinguishes a missing transcript from one added during the Drive lookup", async () => {
+		const manifestKey = `${videoOwnerId}/${videoId}/segments/manifest.json`;
+		const harness = makeRepoHarness();
+		harness.putObject(storedObjectInput(manifestKey, "manifest"));
+		const access = await getStorageAccess(harness);
+		if (access.provider !== "googleDrive") throw new Error("Expected Drive");
+		let restore = false;
+		vi.stubGlobal("fetch", async () => {
+			if (restore)
+				harness.putObject(storedObjectInput(transcriptKey, "restored"));
+			return jsonResponse({
+				files: [
+					{
+						id: "manifest",
+						appProperties: { capObjectKey: manifestKey },
+						sha256Checksum: "c".repeat(64),
+					},
+				],
+			});
+		});
+		const read = access.getObjectChecksums([manifestKey, transcriptKey]);
+		expect(await Effect.runPromise(read)).toStrictEqual(["c".repeat(64), null]);
+		restore = true;
+		expect(await Effect.runPromise(read)).toStrictEqual([
+			"c".repeat(64),
+			undefined,
+		]);
+	});
+
 	it("reports when Drive last modified a translation independently of its storage row", async () => {
 		const key = `${videoOwnerId}/${videoId}/transcription.es.vtt`;
 		const harness = makeRepoHarness();

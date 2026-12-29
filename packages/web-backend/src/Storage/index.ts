@@ -1056,10 +1056,14 @@ const makeGoogleDriveAccess = ({
 				}),
 			),
 		getObjectChecksums: (keys: readonly [string, string]) =>
-			Effect.forEach(keys, getObjectRecord, { concurrency: 2 }).pipe(
-				Effect.flatMap((objects) =>
-					getGoogleDriveObjectChecksums(config, objects, tokenStore),
-				),
+			mapStorageError(
+				getGoogleDriveObjectChecksums({
+					repo,
+					integrationId,
+					config,
+					keys,
+					tokenStore,
+				}),
 			),
 		headObject: (key: string) =>
 			getObjectRecord(key).pipe(

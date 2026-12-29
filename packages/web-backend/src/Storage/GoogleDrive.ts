@@ -1531,31 +1531,47 @@ export const findGoogleDriveFileByObjectKey = (
 		}),
 	);
 
-export const getGoogleDriveObjectChecksums = (
-	config: GoogleDriveIntegrationConfig,
-	objects: ReadonlyArray<{ objectKey: string; providerObjectId: string }>,
-	tokenStore?: GoogleDriveTokenStore,
-) =>
-	listGoogleDriveFilesByObjectKeys(
-		config,
-		objects.map((object) => object.objectKey),
-		"sha256Checksum",
-		tokenStore,
-	).pipe(
-		Effect.map((files) =>
-			objects.map(({ objectKey, providerObjectId }) => {
-				const file = files.find(
-					(file) =>
-						file.id === providerObjectId &&
-						googleDriveFileMatchesObjectKey(file, objectKey),
-				);
-				const checksum = file?.sha256Checksum;
-				return checksum && /^[a-f0-9]{64}$/i.test(checksum)
-					? checksum.toLowerCase()
-					: undefined;
-			}),
-		),
-	);
+export const getGoogleDriveObjectChecksums = ({
+	repo,
+	integrationId,
+	config,
+	keys,
+	tokenStore,
+}: {
+	repo: StorageRepo;
+	integrationId: Storage.StorageIntegrationId;
+	config: GoogleDriveIntegrationConfig;
+	keys: readonly string[];
+	tokenStore?: GoogleDriveTokenStore;
+}) =>
+	Effect.gen(function* () {
+		const files = yield* listGoogleDriveFilesByObjectKeys(
+			config,
+			keys,
+			"sha256Checksum",
+			tokenStore,
+		);
+		// A missing object can appear while Drive retries. Only a missing row
+		// after the request confirms absence; a missing checksum is inconclusive.
+		const objects = yield* Effect.forEach(
+			keys,
+			(key) => repo.getObjectByKey(integrationId, key),
+			{ concurrency: 2 },
+		);
+		return objects.map((object) => {
+			if (Option.isNone(object)) return null;
+			const { objectKey, providerObjectId } = object.value;
+			const file = files.find(
+				(file) =>
+					file.id === providerObjectId &&
+					googleDriveFileMatchesObjectKey(file, objectKey),
+			);
+			const checksum = file?.sha256Checksum;
+			return checksum && /^[a-f0-9]{64}$/i.test(checksum)
+				? checksum.toLowerCase()
+				: undefined;
+		});
+	});
 
 export const getGoogleDriveObjectText = (
 	config: GoogleDriveIntegrationConfig,
