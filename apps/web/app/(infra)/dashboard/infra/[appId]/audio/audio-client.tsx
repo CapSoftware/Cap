@@ -165,7 +165,9 @@ const seenTranscripts = (
 	previous?: SeenTranscripts,
 ): SeenTranscripts => ({
 	statuses: new Map([
-		...(previous?.statuses ?? []),
+		...[...(previous?.statuses ?? [])].filter(
+			([, status]) => !isSettled(status),
+		),
 		...rows.map((row) => [row.id, row.status] as const),
 	]),
 	newest: rows.reduce(
