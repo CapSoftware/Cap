@@ -202,3 +202,20 @@ fn normalized_spans_require_sorted_boundaries_and_merged_marks() {
     assert!(!check(&[(0..3, link.clone()), (2..5, mention.clone())]));
     assert!(check(&[(0..3, link), (2..6, Mark::Bold), (3..5, mention)]));
 }
+
+#[test]
+fn unknown_marks_follow_the_repair_order_for_signed_zero() {
+    let mark = |range, value: f64| Span {
+        range,
+        mark: Mark::Unknown {
+            kind: "custom".into(),
+            data: serde_json::json!(value),
+        },
+    };
+    let spans = [mark(0..1, -0.0), mark(1..2, -1.0), mark(1..3, 0.0)];
+    assert!(cap_notes::spans_are_normalized("abc", &spans));
+    assert!(!cap_notes::spans_are_normalized(
+        "abc",
+        &[mark(0..1, -0.0), mark(1..3, 0.0)]
+    ));
+}

@@ -86,9 +86,13 @@ impl FromIterator<Mark> for MarkSet {
 }
 
 pub(crate) fn normalize_spans(text: &str, spans: &mut Vec<Span>) {
-    if is_normalized(text, spans) {
+    if !has_unknown_marks(spans) && known_spans_are_normalized(text, spans) {
         return;
     }
+    repair_spans(text, spans);
+}
+
+fn repair_spans(text: &str, spans: &mut Vec<Span>) {
     for span in spans.iter_mut() {
         let start = floor_char(text, span.range.start);
         let end = floor_char(text, span.range.end);
@@ -137,6 +141,22 @@ pub(crate) fn normalize_spans(text: &str, spans: &mut Vec<Span>) {
 }
 
 pub(crate) fn is_normalized(text: &str, spans: &[Span]) -> bool {
+    if !has_unknown_marks(spans) {
+        return known_spans_are_normalized(text, spans);
+    }
+    // Unknown marks sort by serialized JSON but merge by value. Signed zeros can compare equal across distinct sort groups.
+    let mut repaired = spans.to_vec();
+    repair_spans(text, &mut repaired);
+    repaired == spans
+}
+
+fn has_unknown_marks(spans: &[Span]) -> bool {
+    spans
+        .iter()
+        .any(|span| matches!(span.mark, Mark::Unknown { .. }))
+}
+
+fn known_spans_are_normalized(text: &str, spans: &[Span]) -> bool {
     let mut ends = HashMap::new();
     let mut previous = None;
     let mut exclusive_end = 0;
