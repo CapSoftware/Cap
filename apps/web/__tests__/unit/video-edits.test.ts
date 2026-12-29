@@ -29,6 +29,7 @@ import {
 	removeTimelineDisplaySplitPoint,
 	selectTimelineSegment,
 	splitTimelineAt,
+	subtractRanges,
 	trimTimelineClipEdge,
 	undoTimelineHistory,
 } from "@/lib/video-edits";
@@ -686,3 +687,52 @@ function mergeTouchingRanges(ranges: { start: number; end: number }[]) {
 	}
 	return merged;
 }
+
+it("carries a cut across disjoint ranges and keeps only playable gaps", () => {
+	expect(
+		subtractRanges(
+			[
+				{ start: 8, end: 12 },
+				{ start: 0, end: 2 },
+				{ start: 3, end: 5 },
+			],
+			[
+				{ start: 9.05, end: 10 },
+				{ start: 1, end: 8.5 },
+				{ start: 8.54, end: 9 },
+			],
+			12,
+		),
+	).toEqual([
+		{ start: 0, end: 1 },
+		{ start: 9, end: 9.05 },
+		{ start: 10, end: 12 },
+	]);
+});
+
+it("keeps split handles on both sides of unsorted, overlapping cuts", () => {
+	const segments = getTimelineDisplaySegments({
+		...createTimelineState(9),
+		splitPoints: [7, 1, 2, 3, 4, 5, 6, 8],
+		deletedRanges: [
+			{ start: 6, end: 7 },
+			{ start: 3, end: 4 },
+			{ start: 2, end: 3.5 },
+		],
+		selectedSegmentId: "4:5",
+	});
+	expect(
+		segments.map(({ id, displayStart, selected }) => [
+			id,
+			displayStart,
+			selected,
+		]),
+	).toEqual([
+		["0:1", 0, false],
+		["1:2", 1, false],
+		["4:5", 2, true],
+		["5:6", 3, false],
+		["7:8", 4, false],
+		["8:9", 5, false],
+	]);
+});
