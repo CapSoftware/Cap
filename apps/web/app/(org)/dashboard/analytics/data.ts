@@ -13,6 +13,7 @@ import { Effect } from "effect";
 import { videoBelongsToOrganization } from "@/lib/cap-analytics-access";
 import { runPromise } from "@/lib/server";
 
+import { buildChart } from "./chart";
 import type {
 	AnalyticsRange,
 	BreakdownRow,
@@ -26,7 +27,6 @@ type SpaceVideoRow = typeof spaceVideos.$inferSelect;
 type SpaceOrOrgId = SpaceVideoRow["spaceId"];
 
 type CountSeriesRow = { bucket: string; count: number };
-type ViewSeriesRow = { bucket: string; views: number };
 type TopCapRow = { videoId: string; views: number };
 
 type RollingAnalyticsRange = Exclude<AnalyticsRange, "lifetime">;
@@ -281,39 +281,14 @@ export const getOrgAnalyticsData = async (
 			),
 		]);
 
-	const totalViews = tinybirdData.viewSeries.reduce(
-		(sum: number, row: ViewSeriesRow) => sum + row.views,
-		0,
+	const { counts, chart } = buildChart(
+		buckets,
+		capsSeries,
+		tinybirdData.viewSeries,
+		commentSeries,
+		reactionSeries,
 	);
-	const totalCaps = capsSeries.reduce(
-		(sum: number, row: CountSeriesRow) => sum + row.count,
-		0,
-	);
-	const totalComments = commentSeries.reduce(
-		(sum: number, row: CountSeriesRow) => sum + row.count,
-		0,
-	);
-	const totalReactions = reactionSeries.reduce(
-		(sum: number, row: CountSeriesRow) => sum + row.count,
-		0,
-	);
-
-	const chartData = buckets.map((bucket) => ({
-		bucket,
-		caps:
-			capsSeries.find((row: CountSeriesRow) => row.bucket === bucket)?.count ??
-			0,
-		views:
-			tinybirdData.viewSeries.find(
-				(row: ViewSeriesRow) => row.bucket === bucket,
-			)?.views ?? 0,
-		comments:
-			commentSeries.find((row: CountSeriesRow) => row.bucket === bucket)
-				?.count ?? 0,
-		reactions:
-			reactionSeries.find((row: CountSeriesRow) => row.bucket === bucket)
-				?.count ?? 0,
-	}));
+	const totalViews = counts.views;
 
 	const videoNames = await loadVideoNames(
 		tinybirdData.topCapsRaw
@@ -329,13 +304,8 @@ export const getOrgAnalyticsData = async (
 	}
 
 	return {
-		counts: {
-			caps: totalCaps,
-			views: totalViews,
-			comments: totalComments,
-			reactions: totalReactions,
-		},
-		chart: chartData,
+		counts,
+		chart,
 		breakdowns: {
 			countries: formatBreakdown(
 				tinybirdData.countries,
