@@ -194,6 +194,10 @@ const reuploadSource = {
 	type: "desktopMP4",
 	outputKey: `${ownerId}/${videoId}/.recording/outputs/reupload-1/result.mp4`,
 };
+const nextReuploadSource = {
+	type: "desktopMP4",
+	outputKey: `${ownerId}/${videoId}/.recording/outputs/reupload-2/result.mp4`,
+};
 const chunkCount = splitTranslationChunks(source)?.length ?? 0;
 
 const markerKey = (vtt: string, language = "ja") =>
@@ -234,10 +238,11 @@ const fail = () =>
 		finishReason: "stop",
 	}));
 
-const failSourceRecheck = () => {
+const failSourceRecheck = (beforeFailure?: () => void) => {
 	mocks.beforeSourceRead
 		.mockReturnValueOnce(undefined)
 		.mockImplementationOnce(() => {
+			beforeFailure?.();
 			throw new Error("Storage unavailable");
 		});
 };
@@ -469,25 +474,52 @@ describe("translateTranscript runs one translation pass per video and language",
 		},
 	);
 
-	it("opens verified captions without updating the file when the recheck fails", async () => {
-		mocks.provider = "googleDrive";
-		mocks.source = reuploadSource;
-		mocks.writtenAt = new Date("2026-12-01T10:01:00Z");
-		const spanish = makeSource("Hola");
-		const key = `${ownerId}/${videoId}/transcription.es.vtt`;
-		const saved = withSourceFingerprint(source, spanish);
-		if (!saved) throw new Error("Missing saved translation");
-		const previous = store(key, saved);
-		failSourceRecheck();
-		const translateTranscript = await loadAction();
+	it.each([
+		["unchanged", "COMPLETE", reuploadSource, true],
+		["processing", "PROCESSING", reuploadSource, false],
+		["replaced", "COMPLETE", nextReuploadSource, false],
+	] as const)(
+		"only serves verified captions for the same recording when Drive fails (%s)",
+		async (_, status, recording, available) => {
+			mocks.provider = "googleDrive";
+			mocks.source = reuploadSource;
+			mocks.writtenAt = new Date("2026-12-01T10:01:00Z");
+			const spanish = makeSource("Hola");
+			const key = `${ownerId}/${videoId}/transcription.es.vtt`;
+			const saved = withSourceFingerprint(source, spanish);
+			if (!saved) throw new Error("Missing saved translation");
+			const previous = store(key, saved);
+			failSourceRecheck(() => {
+				mocks.transcriptionStatus = status;
+				mocks.source = recording;
+			});
+			const translateTranscript = await loadAction();
 
-		await expect(translateTranscript(videoId, "es")).resolves.toMatchObject({
-			success: true,
-			translatedVtt: spanish,
-		});
-		expect(mocks.objects.get(key)).toBe(previous);
-		expect(mocks.generateText).not.toHaveBeenCalled();
-	});
+			const result = await translateTranscript(videoId, "es");
+			expect(result.success).toBe(available);
+			expect(result.translatedVtt).toBe(available ? spanish : undefined);
+			expect(mocks.objects.get(key)).toBe(previous);
+			expect(mocks.generateText).not.toHaveBeenCalled();
+		},
+	);
+
+	it.each(["with", "without"])(
+		"rejects saved captions after a replacement during a read %s Original",
+		async (original) => {
+			if (original === "without") mocks.objects.delete(sourceKey);
+			const saved = withSourceFingerprint(source, makeSource("Hola"));
+			if (!saved) throw new Error("Missing saved translation");
+			store(`${ownerId}/${videoId}/transcription.es.vtt`, saved);
+			mocks.beforeSourceRead.mockImplementationOnce(() => {
+				mocks.source = reuploadSource;
+			});
+			const translateTranscript = await loadAction();
+
+			await expect(translateTranscript(videoId, "es")).resolves.toMatchObject({
+				success: false,
+			});
+		},
+	);
 
 	it("discards new captions and releases the claim if the recheck fails", async () => {
 		succeed();
@@ -546,10 +578,7 @@ describe("translateTranscript runs one translation pass per video and language",
 			success: true,
 			translatedVtt: replacement.translatedVtt,
 		});
-		mocks.source = {
-			...reuploadSource,
-			outputKey: reuploadSource.outputKey.replace("reupload-1", "reupload-2"),
-		};
+		mocks.source = nextReuploadSource;
 		await expect(translateTranscript(videoId, "ja")).resolves.toMatchObject({
 			success: false,
 		});

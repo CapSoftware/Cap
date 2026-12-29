@@ -63,14 +63,12 @@ export async function translateTranscript(
 		return { success: false, rateLimited: true, message: "Too many requests" };
 	}
 
-	const loadVideo = () =>
-		db().select({ video: videos }).from(videos).where(eq(videos.id, videoId));
 	const exit = await Effect.gen(function* () {
 		const videosPolicy = yield* VideosPolicy;
 
-		return yield* Effect.promise(loadVideo).pipe(
-			Policy.withPublicPolicy(videosPolicy.canView(videoId)),
-		);
+		return yield* Effect.promise(() =>
+			db().select({ video: videos }).from(videos).where(eq(videos.id, videoId)),
+		).pipe(Policy.withPublicPolicy(videosPolicy.canView(videoId)));
 	}).pipe(provideOptionalAuth, EffectRuntime.runPromiseExit);
 
 	if (Exit.isFailure(exit)) {
@@ -93,6 +91,43 @@ export async function translateTranscript(
 	const [bucket] =
 		await Storage.getAccessForVideo(storedVideo).pipe(runPromise);
 
+	const isCurrentRecording = async () => {
+		const [row] = await db()
+			.select({
+				video: {
+					ownerId: videos.ownerId,
+					bucket: videos.bucket,
+					storageIntegrationId: videos.storageIntegrationId,
+					transcriptionStatus: videos.transcriptionStatus,
+					source: videos.source,
+				},
+			})
+			.from(videos)
+			.where(eq(videos.id, videoId));
+		const current = row?.video;
+		return (
+			current?.ownerId === video.ownerId &&
+			current.bucket === video.bucket &&
+			current.storageIntegrationId === video.storageIntegrationId &&
+			current.transcriptionStatus === "COMPLETE" &&
+			current.source.type === video.source.type &&
+			("outputKey" in current.source ? current.source.outputKey : undefined) ===
+				storedVideo.source.outputKey
+		);
+	};
+
+	const confirmRecording = async (
+		result: TranslateResult,
+	): Promise<TranslateResult> => {
+		if (!result.success) return result;
+		try {
+			return (await isCurrentRecording()) ? result : TRANSCRIPT_CHANGED;
+		} catch (error) {
+			console.warn("[translateTranscript] Failed to confirm recording:", error);
+			return TRANSLATION_FAILED;
+		}
+	};
+
 	const readCurrentVtt = (key: string) =>
 		hasCurrentCaptions(storedVideo, key, bucket.headObject).pipe(
 			Effect.flatMap((current) =>
@@ -110,7 +145,11 @@ export async function translateTranscript(
 			? readStandaloneTranslation(saved.value, reuploadKey)
 			: null;
 		return translatedVtt
-			? { success: true, translatedVtt, message: "Retrieved saved translation" }
+			? confirmRecording({
+					success: true,
+					translatedVtt,
+					message: "Retrieved saved translation",
+				})
 			: { success: false, message: "Original transcript not found" };
 	}
 
@@ -128,23 +167,16 @@ export async function translateTranscript(
 		digest,
 		source,
 		reuploadKey,
-		isCurrent: async () => {
+		canWrite: async () => {
 			const current = await bucket.getObject(`${prefix}.vtt`).pipe(runPromise);
-			if (!Option.contains(current, source)) return false;
-			const [latest] = await loadVideo();
-			return (
-				latest?.video.ownerId === video.ownerId &&
-				latest.video.bucket === video.bucket &&
-				latest.video.storageIntegrationId === video.storageIntegrationId &&
-				latest.video.transcriptionStatus === "COMPLETE" &&
-				decodeStorageVideo(latest.video).source.outputKey ===
-					storedVideo.source.outputKey
-			);
+			return Option.contains(current, source) && isCurrentRecording();
 		},
 		targetLanguage,
 		translatedKey,
 		attemptKey: `${video.ownerId}/${videoId}/translation-status/${targetLanguage}.${digest.slice(0, 16)}.json`,
-	}).finally(() => translationsInFlight.delete(pairKey));
+	})
+		.then(confirmRecording)
+		.finally(() => translationsInFlight.delete(pairKey));
 	translationsInFlight.set(pairKey, translation);
 	return translation;
 }
@@ -159,7 +191,7 @@ interface PairTranslation {
 	digest: string;
 	source: string;
 	reuploadKey?: string;
-	isCurrent: () => Promise<boolean>;
+	canWrite: () => Promise<boolean>;
 	targetLanguage: LanguageCode;
 	translatedKey: string;
 	attemptKey: string;
@@ -189,6 +221,11 @@ const TRANSLATION_WAIT_POLL_MS = 5 * 1000;
 const TRANSLATION_FAILED: TranslateResult = {
 	success: false,
 	message: "Translation failed",
+};
+
+const TRANSCRIPT_CHANGED: TranslateResult = {
+	success: false,
+	message: "Transcript changed during translation",
 };
 
 const TRANSLATION_IN_PROGRESS: TranslateResult = {
@@ -458,12 +495,7 @@ async function finishTranslation(
 	if (kind === "cached") return result;
 
 	try {
-		if (!(await translation.isCurrent())) {
-			return {
-				success: false,
-				message: "Transcript changed during translation",
-			};
-		}
+		if (!(await translation.canWrite())) return TRANSCRIPT_CHANGED;
 	} catch (error) {
 		console.warn("[translateTranscript] Failed to recheck transcript:", error);
 		return kind === "backfill" ? result : TRANSLATION_FAILED;
