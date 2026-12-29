@@ -1,8 +1,8 @@
 diff --git a/crates/gpui/src/bounds_tree.rs b/crates/gpui/src/bounds_tree.rs
-index e95e324..990df26 100644
+index e95e324..1582484 100644
 --- a/crates/gpui/src/bounds_tree.rs
 +++ b/crates/gpui/src/bounds_tree.rs
-@@ -1,96 +1,63 @@
+@@ -1,96 +1,67 @@
  use crate::{Bounds, Half};
  use std::{
 -    cmp,
@@ -33,7 +33,6 @@ index e95e324..990df26 100644
      U: Clone + Debug + Default + PartialEq,
  {
 -    /// All nodes stored contiguously for cache efficiency.
-+    entries: Vec<Entry<U>>,
      nodes: Vec<Node<U>>,
 -    /// Index of the root node, if any.
 -    root: Option<usize>,
@@ -44,15 +43,22 @@ index e95e324..990df26 100644
 -    /// Reusable stack for search operations.
 -    search_stack: Vec<NonNull<Node<U>>>,
 +    root: Option<u32>,
-+    max_entry: Option<u32>,
-+    insert_path: Vec<u32>,
-+    search_stack: Vec<u32>,
++    max_entry: Option<Child<U>>,
++    /// Each internal node an insert passed through, with the position of the
++    /// child it went down.
++    insert_path: Vec<(u32, usize)>,
++    /// Nodes still to search, with the highest ordering beneath each.
++    search_stack: Vec<(u32, u32)>,
  }
  
 -/// A node in the bounds tree.
- #[derive(Debug, Clone)]
+-#[derive(Debug, Clone)]
 -struct Node<U>
-+struct Entry<U>
++/// An entry in a leaf, or a node's summary in its parent: the parent keeps
++/// each child's bounds and highest ordering, so searching and choosing a
++/// child never read the child nodes they skip.
++#[derive(Debug, Clone, Default)]
++struct Child<U>
  where
      U: Clone + Debug + Default + PartialEq,
  {
@@ -62,10 +68,9 @@ index e95e324..990df26 100644
 -    max_order: u32,
 -    /// Node-specific data.
 -    kind: NodeKind,
-+    order: u32,
- }
- 
- #[derive(Debug, Clone)]
+-}
+-
+-#[derive(Debug, Clone)]
 -enum NodeKind {
 -    /// Leaf node containing actual bounds data.
 -    Leaf {
@@ -77,10 +82,12 @@ index e95e324..990df26 100644
 -        /// Indices of child nodes (2 to MAX_CHILDREN).
 -        children: NodeChildren,
 -    },
--}
--
++    order: u32,
++    node: u32,
+ }
+ 
 -/// Fixed-size array for child indices, avoiding heap allocation.
--#[derive(Debug, Clone)]
+ #[derive(Debug, Clone)]
 -struct NodeChildren {
 -    // Keeps an invariant where the max order child is always at the end
 -    indices: [usize; MAX_CHILDREN],
@@ -88,11 +95,9 @@ index e95e324..990df26 100644
 +where
 +    U: Clone + Debug + Default + PartialEq,
 +{
-+    bounds: Bounds<U>,
-+    max_order: u32,
 +    leaf: bool,
      len: u8,
-+    children: [u32; MAX_CHILDREN + 1],
++    children: [Child<U>; MAX_CHILDREN + 1],
  }
  
 -impl NodeChildren {
@@ -105,14 +110,14 @@ index e95e324..990df26 100644
 +where
 +    U: Clone + Debug + Default + PartialEq,
 +{
-+    fn children(&self) -> &[u32] {
++    fn children(&self) -> &[Child<U>] {
 +        &self.children[..self.len as usize]
      }
  
 -    fn push(&mut self, index: usize) {
 -        debug_assert!((self.len as usize) < MAX_CHILDREN);
 -        self.indices[self.len as usize] = index;
-+    fn push(&mut self, child: u32) {
++    fn push(&mut self, child: Child<U>) {
 +        debug_assert!((self.len as usize) <= MAX_CHILDREN);
 +        self.children[self.len as usize] = child;
          self.len += 1;
@@ -128,13 +133,12 @@ index e95e324..990df26 100644
  }
  
  impl<U> BoundsTree<U>
-@@ -104,11 +71,11 @@ where
+@@ -104,11 +75,10 @@ where
          + Half
          + Default,
  {
 -    /// Clears all nodes from the tree.
      pub fn clear(&mut self) {
-+        self.entries.clear();
          self.nodes.clear();
          self.root = None;
 -        self.max_leaf = None;
@@ -142,7 +146,7 @@ index e95e324..990df26 100644
          self.insert_path.clear();
          self.search_stack.clear();
      }
-@@ -118,253 +85,233 @@ where
+@@ -118,244 +88,191 @@ where
      /// The ordering is one greater than the maximum ordering of any
      /// existing bounds that intersect with the new bounds.
      pub fn insert(&mut self, new_bounds: Bounds<U>) -> u32 {
@@ -159,21 +163,22 @@ index e95e324..990df26 100644
 -            Some(old_idx) if self.nodes[old_idx].max_order < ordering => Some(new_leaf_idx),
 -            some => some,
 +        let ordering = self.find_max_ordering(&new_bounds) + 1;
-+
-+        let entry = self.entries.len() as u32;
-+        let indexed = !has_nan(&new_bounds);
-+        self.entries.push(Entry {
++        let entry = Child {
 +            bounds: new_bounds,
 +            order: ordering,
-+        });
-+        self.max_entry = match self.max_entry {
-+            Some(max) if self.entries[max as usize].order >= ordering => Some(max),
-+            _ => Some(entry),
++            node: 0,
          };
++        if self
++            .max_entry
++            .as_ref()
++            .is_none_or(|max| max.order < ordering)
++        {
++            self.max_entry = Some(entry.clone());
++        }
 +        // Bounds with a NaN coordinate intersect nothing, so no query can
 +        // ever return them; leaving them out keeps NaN out of node bounds,
 +        // where it would hide the entries around it.
-+        if indexed {
++        if !has_nan(&entry.bounds) {
 +            self.index_entry(entry);
 +        }
  
@@ -183,59 +188,55 @@ index e95e324..990df26 100644
 -    /// Finds the maximum ordering among all bounds that intersect with the query.
      fn find_max_ordering(&mut self, query: &Bounds<U>) -> u32 {
 -        let Some(root_idx) = self.root else {
--            return 0;
--        };
--
++        if let Some(max) = &self.max_entry
++            && query.intersects(&max.bounds)
++        {
++            return max.order;
++        }
++        let Some(root) = self.root else {
+             return 0;
+         };
+ 
 -        // Fast path: check if the max-ordering leaf intersects
 -        if let Some(max_idx) = self.max_leaf {
 -            let max_node = &self.nodes[max_idx];
 -            if query.intersects(&max_node.bounds) {
 -                return max_node.max_order;
-+        if let Some(max) = self.max_entry {
-+            let max = &self.entries[max as usize];
-+            if query.intersects(&max.bounds) {
-+                return max.order;
-             }
-         }
-+        let Some(root) = self.root else {
-+            return 0;
-+        };
- 
+-            }
+-        }
+-
 -        // Slow path: search the tree
-+        let mut max_found = 0;
-         self.search_stack.clear();
+-        self.search_stack.clear();
 -        self.search_stack.push(NonNull::from(&self.nodes[root_idx]));
 -
 -        let mut max_found = 0u32;
 -
-+        self.search_stack.push(root);
-         while let Some(node) = self.search_stack.pop() {
+-        while let Some(node) = self.search_stack.pop() {
 -            // SAFETY: `node` is guaranteed to be valid as the `nodes` stack is unmodified in this function
 -            // and the `search_stack` only contains pointers from this function call.
 -            let node = unsafe { node.as_ref() };
 -
 -            // Pruning: skip if this subtree can't improve our result
 -            if node.max_order <= max_found {
--                continue;
--            }
++        let mut max_found = 0;
++        let nodes = &self.nodes;
++        let stack = &mut self.search_stack;
++        stack.clear();
++        stack.push((root, u32::MAX));
++        while let Some((node, max_order)) = stack.pop() {
++            if max_order <= max_found {
+                 continue;
+             }
 -
 -            // Spatial pruning: skip if bounds don't intersect
 -            if !query.intersects(&node.bounds) {
-+            let node = &self.nodes[node as usize];
-+            if node.max_order <= max_found || !query.intersects(&node.bounds) {
-                 continue;
-             }
+-                continue;
+-            }
 -
 -            match &node.kind {
 -                NodeKind::Leaf { order } => {
 -                    max_found = cmp::max(max_found, *order);
-+            if node.leaf {
-+                for &entry in node.children() {
-+                    let entry = &self.entries[entry as usize];
-+                    if entry.order > max_found && query.intersects(&entry.bounds) {
-+                        max_found = entry.order;
-+                    }
-                 }
+-                }
 -                NodeKind::Internal { children } => {
 -                    // Children are maintained with highest max_order at the end.
 -                    // Push in forward order to highest (last) is popped first.
@@ -247,10 +248,13 @@ index e95e324..990df26 100644
 -                            .filter(|node| node.max_order > max_found)
 -                            .map(NonNull::from),
 -                    );
-+            } else {
-+                for &child in node.children() {
-+                    if self.nodes[child as usize].max_order > max_found {
-+                        self.search_stack.push(child);
++            let node = &nodes[node as usize];
++            for child in node.children() {
++                if child.order > max_found && query.intersects(&child.bounds) {
++                    if node.leaf {
++                        max_found = child.order;
++                    } else {
++                        stack.push((child.node, child.order));
 +                    }
                  }
              }
@@ -268,16 +272,14 @@ index e95e324..990df26 100644
 -            max_order: order,
 -            kind: NodeKind::Leaf { order },
 -        });
-+    fn index_entry(&mut self, entry: u32) {
-+        let bounds = self.entries[entry as usize].bounds.clone();
-+        let order = self.entries[entry as usize].order;
- 
+-
 -        let Some(root_idx) = self.root else {
 -            // Tree is empty, new leaf becomes root
 -            self.root = Some(new_leaf_idx);
 -            return new_leaf_idx;
++    fn index_entry(&mut self, entry: Child<U>) {
 +        let Some(root) = self.root else {
-+            let leaf = self.push_node(true, bounds, order);
++            let leaf = self.push_node(true);
 +            self.nodes[leaf as usize].push(entry);
 +            self.root = Some(leaf);
 +            return;
@@ -293,46 +295,10 @@ index e95e324..990df26 100644
 -            if order > root_order {
 -                children.push(root_idx);
 -                children.push(new_leaf_idx);
-+        self.insert_path.clear();
-+        let mut node = root;
-+        loop {
-+            self.insert_path.push(node);
-+            let current = &mut self.nodes[node as usize];
-+            current.bounds = current.bounds.union(&bounds);
-+            current.max_order = cmp::max(current.max_order, order);
-+            if current.leaf {
-+                break;
-+            }
-+            node = self.choose_child(node, &bounds);
-+        }
-+        self.nodes[node as usize].push(entry);
-+
-+        // Bounds and orderings along the path already cover the new entry,
-+        // and a split only redistributes a node's children, so splitting
-+        // never changes an ancestor's bounds or maximum ordering.
-+        for depth in (0..self.insert_path.len()).rev() {
-+            let node = self.insert_path[depth];
-+            if (self.nodes[node as usize].len as usize) <= MAX_CHILDREN {
-+                break;
-+            }
-+            let sibling = self.split(node);
-+            if depth == 0 {
-+                let node_bounds = self.nodes[node as usize].bounds.clone();
-+                let sibling_bounds = self.nodes[sibling as usize].bounds.clone();
-+                let max_order = cmp::max(
-+                    self.nodes[node as usize].max_order,
-+                    self.nodes[sibling as usize].max_order,
-+                );
-+                let new_root = self.push_node(false, node_bounds.union(&sibling_bounds), max_order);
-+                self.nodes[new_root as usize].push(node);
-+                self.nodes[new_root as usize].push(sibling);
-+                self.root = Some(new_root);
-             } else {
+-            } else {
 -                children.push(new_leaf_idx);
 -                children.push(root_idx);
-+                let parent = self.insert_path[depth - 1];
-+                self.nodes[parent as usize].push(sibling);
-             }
+-            }
 -
 -            let new_root_idx = self.nodes.len();
 -            self.nodes.push(Node {
@@ -342,11 +308,10 @@ index e95e324..990df26 100644
 -            });
 -            self.root = Some(new_root_idx);
 -            return new_leaf_idx;
-         }
-+    }
- 
+-        }
+-
 -        // Descend to find the best internal node to insert into
--        self.insert_path.clear();
+         self.insert_path.clear();
 -        let mut current_idx = root_idx;
 -
 -        loop {
@@ -370,25 +335,33 @@ index e95e324..990df26 100644
 -                    best_cost = cost;
 -                    best_child_idx = child_idx;
 -                    best_child_pos = pos;
-+    fn choose_child(&self, node: u32, bounds: &Bounds<U>) -> u32 {
-+        let mut best = None::<(u32, U, U)>;
-+        for &child in self.nodes[node as usize].children() {
-+            let child_bounds = &self.nodes[child as usize].bounds;
-+            let size = child_bounds.half_perimeter();
-+            let growth = child_bounds.union(bounds).half_perimeter() - size.clone();
-+            let better = match &best {
-+                None => true,
-+                Some((_, best_growth, best_size)) => {
-+                    growth < *best_growth || (growth == *best_growth && size < *best_size)
-                 }
-+            };
-+            if better {
-+                best = Some((child, growth, size));
-             }
++        let mut node = root;
++        while !self.nodes[node as usize].leaf {
++            let position = self.choose_child(node, &entry.bounds);
++            let child = &mut self.nodes[node as usize].children[position];
++            child.bounds = child.bounds.union(&entry.bounds);
++            child.order = cmp::max(child.order, entry.order);
++            self.insert_path.push((node, position));
++            node = child.node;
 +        }
-+        best.expect("internal nodes have children").0
-+    }
- 
++        self.nodes[node as usize].push(entry);
++
++        // A split only redistributes a node's children, so it never changes
++        // what an ancestor covers; only the parent's summaries of the two
++        // halves change.
++        while (self.nodes[node as usize].len as usize) > MAX_CHILDREN {
++            let sibling = self.split(node);
++            let summary = self.summary(node);
++            let sibling_summary = self.summary(sibling);
++            match self.insert_path.pop() {
++                Some((parent, position)) => {
++                    let parent_node = &mut self.nodes[parent as usize];
++                    parent_node.children[position] = summary;
++                    parent_node.push(sibling_summary);
++                    node = parent;
+                 }
+-            }
+-
 -            // Check if best child is a leaf or internal
 -            if matches!(self.nodes[best_child_idx].kind, NodeKind::Leaf { .. }) {
 -                // Best child is a leaf. Check if current node has room for another child.
@@ -404,25 +377,7 @@ index e95e324..990df26 100644
 -                            children.indices.swap(last - 1, last);
 -                        }
 -                    }
-+    fn split(&mut self, node: u32) -> u32 {
-+        let leaf = self.nodes[node as usize].leaf;
-+        let mut children = self.nodes[node as usize].children;
-+        let len = self.nodes[node as usize].len as usize;
-+        let by_x = {
-+            let bounds = &self.nodes[node as usize].bounds;
-+            bounds.size.width >= bounds.size.height
-+        };
-+        children[..len].sort_by(|&a, &b| {
-+            let a = self.child_bounds(leaf, a);
-+            let b = self.child_bounds(leaf, b);
-+            let (a, b) = if by_x {
-+                (&a.origin.x, &b.origin.x)
-+            } else {
-+                (&a.origin.y, &b.origin.y)
-+            };
-+            a.partial_cmp(b).unwrap_or(Ordering::Equal)
-+        });
- 
+-
 -                    node.bounds = node.bounds.union(&bounds);
 -                    node.max_order = cmp::max(node.max_order, order);
 -                    break;
@@ -440,18 +395,7 @@ index e95e324..990df26 100644
 -                        new_children.push(new_leaf_idx);
 -                        new_children.push(best_child_idx);
 -                    }
-+        let keep = len.div_ceil(2);
-+        let sibling = self.push_node(leaf, Bounds::default(), 0);
-+        self.nodes[node as usize].len = 0;
-+        for (position, &child) in children[..len].iter().enumerate() {
-+            let target = if position < keep { node } else { sibling };
-+            self.nodes[target as usize].push(child);
-+        }
-+        self.recompute(node);
-+        self.recompute(sibling);
-+        sibling
-+    }
- 
+-
 -                    let new_internal_idx = self.nodes.len();
 -                    let new_internal_max = cmp::max(sibling_order, order);
 -                    self.nodes.push(Node {
@@ -475,17 +419,17 @@ index e95e324..990df26 100644
 -                            children.indices.swap(best_child_pos, children_len - 1);
 -                        }
 -                    }
--                    break;
--                }
++                None => {
++                    let new_root = self.push_node(false);
++                    self.nodes[new_root as usize].push(summary);
++                    self.nodes[new_root as usize].push(sibling_summary);
++                    self.root = Some(new_root);
+                     break;
+                 }
 -            } else {
 -                // Best child is internal, continue descent
 -                current_idx = best_child_idx;
--            }
-+    fn child_bounds(&self, leaf: bool, child: u32) -> &Bounds<U> {
-+        if leaf {
-+            &self.entries[child as usize].bounds
-+        } else {
-+            &self.nodes[child as usize].bounds
+             }
          }
 +    }
  
@@ -509,46 +453,80 @@ index e95e324..990df26 100644
 -                            }
 -                        }
 -                    }
--                }
--            }
-+    fn recompute(&mut self, node: u32) {
++    fn choose_child(&self, node: u32, bounds: &Bounds<U>) -> usize {
++        let mut best = None::<(usize, U, U)>;
++        for (position, child) in self.nodes[node as usize].children().iter().enumerate() {
++            let size = child.bounds.half_perimeter();
++            let growth = child.bounds.union(bounds).half_perimeter() - size.clone();
++            let better = match &best {
++                None => true,
++                Some((_, best_growth, best_size)) => {
++                    growth < *best_growth || (growth == *best_growth && size < *best_size)
+                 }
++            };
++            if better {
++                best = Some((position, growth, size));
+             }
++        }
++        best.expect("internal nodes have children").0
++    }
++
++    fn split(&mut self, node: u32) -> u32 {
 +        let current = &self.nodes[node as usize];
 +        let leaf = current.leaf;
-+        let mut children = current.children().iter();
-+        let first = *children
-+            .next()
-+            .expect("a split leaves both halves non-empty");
-+        let (mut bounds, mut max_order) = self.child_bounds_and_order(leaf, first);
-+        for &child in children {
-+            let (child_bounds, child_order) = self.child_bounds_and_order(leaf, child);
-+            bounds = bounds.union(&child_bounds);
-+            max_order = cmp::max(max_order, child_order);
++        let len = current.len as usize;
++        let mut children = current.children.clone();
++        let by_x = {
++            let bounds = self.summary(node).bounds;
++            bounds.size.width >= bounds.size.height
++        };
++        children[..len].sort_by(|a, b| {
++            let (a, b) = if by_x {
++                (&a.bounds.origin.x, &b.bounds.origin.x)
++            } else {
++                (&a.bounds.origin.y, &b.bounds.origin.y)
++            };
++            a.partial_cmp(b).unwrap_or(Ordering::Equal)
++        });
++
++        let keep = len.div_ceil(2);
++        let sibling = self.push_node(leaf);
++        self.nodes[node as usize].len = 0;
++        for (position, child) in children[..len].iter().enumerate() {
++            let target = if position < keep { node } else { sibling };
++            self.nodes[target as usize].push(child.clone());
 +        }
-+        let current = &mut self.nodes[node as usize];
-+        current.bounds = bounds;
-+        current.max_order = max_order;
++        sibling
 +    }
  
 -            updated_child_idx = Some(node_idx);
-+    fn child_bounds_and_order(&self, leaf: bool, child: u32) -> (Bounds<U>, u32) {
-+        if leaf {
-+            let entry = &self.entries[child as usize];
-+            (entry.bounds.clone(), entry.order)
-+        } else {
-+            let node = &self.nodes[child as usize];
-+            (node.bounds.clone(), node.max_order)
++    /// The node as its parent keeps it: the union of its children's bounds and
++    /// their highest ordering.
++    fn summary(&self, node: u32) -> Child<U> {
++        let mut children = self.nodes[node as usize].children().iter();
++        let first = children
++            .next()
++            .expect("a split leaves both halves non-empty");
++        let mut bounds = first.bounds.clone();
++        let mut order = first.order;
++        for child in children {
++            bounds = bounds.union(&child.bounds);
++            order = cmp::max(order, child.order);
++        }
++        Child {
++            bounds,
++            order,
++            node,
          }
 +    }
  
 -        new_leaf_idx
-+    fn push_node(&mut self, leaf: bool, bounds: Bounds<U>, max_order: u32) -> u32 {
++    fn push_node(&mut self, leaf: bool) -> u32 {
 +        let index = self.nodes.len() as u32;
 +        self.nodes.push(Node {
-+            bounds,
-+            max_order,
 +            leaf,
 +            len: 0,
-+            children: [0; MAX_CHILDREN + 1],
++            children: std::array::from_fn(|_| Child::default()),
 +        });
 +        index
      }
@@ -564,10 +542,8 @@ index e95e324..990df26 100644
  impl<U> Default for BoundsTree<U>
  where
      U: Clone + Debug + Default + PartialEq,
- {
-     fn default() -> Self {
+@@ -364,7 +281,7 @@ where
          BoundsTree {
-+            entries: Vec::new(),
              nodes: Vec::new(),
              root: None,
 -            max_leaf: None,
@@ -575,7 +551,7 @@ index e95e324..990df26 100644
              insert_path: Vec::new(),
              search_stack: Vec::new(),
          }
-@@ -469,4 +416,106 @@ mod tests {
+@@ -469,4 +386,177 @@ mod tests {
              }
          }
      }
@@ -664,6 +640,77 @@ index e95e324..990df26 100644
 +                    )
 +                })
 +                .collect();
++            check_against_brute_force(&mut tree, &all);
++        }
++    }
++
++    #[test]
++    fn matches_brute_force_on_randomized_mixed_frames() {
++        let mut tree = BoundsTree::default();
++        for seed in 0..200u64 {
++            let mut rng = rand::rngs::StdRng::seed_from_u64(seed);
++            let mut all = Vec::new();
++            for _ in 0..rng.random_range(1..12) {
++                match rng.random_range(0..6) {
++                    0 => {
++                        let (x, y) = (rng.random_range(0.0..500.0), rng.random_range(0.0..500.0));
++                        for _ in 0..rng.random_range(1..60) {
++                            all.push(bounds(
++                                x + rng.random_range(-20.0..20.0),
++                                y + rng.random_range(-20.0..20.0),
++                                rng.random_range(0.0..40.0),
++                                rng.random_range(0.0..40.0),
++                            ));
++                        }
++                    }
++                    1 => {
++                        let (columns, rows) = (rng.random_range(1..30), rng.random_range(1..30));
++                        let cell = rng.random_range(2.0..20.0);
++                        let gap = rng.random_range(0.0..2.0);
++                        for row in 0..rows {
++                            for column in 0..columns {
++                                all.push(bounds(
++                                    column as f32 * (cell + gap),
++                                    row as f32 * (cell + gap),
++                                    cell,
++                                    cell,
++                                ));
++                            }
++                        }
++                    }
++                    2 => {
++                        let (x, y) = (rng.random_range(0.0..500.0), rng.random_range(0.0..500.0));
++                        let mut size = rng.random_range(100.0..400.0);
++                        while size > 1.0 {
++                            let inset = rng.random_range(0.0..size / 4.0);
++                            all.push(bounds(x + inset, y + inset, size - 2.0 * inset, size));
++                            size *= rng.random_range(0.5..0.95);
++                        }
++                    }
++                    3 => {
++                        let nan_bounds = match rng.random_range(0..4) {
++                            0 => bounds(f32::NAN, 0.0, 10.0, 10.0),
++                            1 => bounds(0.0, f32::NAN, 10.0, 10.0),
++                            2 => bounds(0.0, 0.0, f32::NAN, 10.0),
++                            _ => bounds(0.0, 0.0, 10.0, f32::NAN),
++                        };
++                        all.push(nan_bounds);
++                    }
++                    4 => {
++                        if let Some(&previous) = all.last() {
++                            for _ in 0..rng.random_range(1..10) {
++                                all.push(previous);
++                            }
++                        }
++                    }
++                    _ => {
++                        for _ in 0..rng.random_range(1..40) {
++                            let x = rng.random_range(-1000.0..3000.0);
++                            all.push(bounds(x, x * 0.5, 1.0, 1.0));
++                        }
++                    }
++                }
++            }
 +            check_against_brute_force(&mut tree, &all);
 +        }
 +    }
