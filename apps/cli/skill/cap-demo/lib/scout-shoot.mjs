@@ -79,11 +79,13 @@ const TIMELINE = join(outDir, `${slug}.timeline.json`);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const jitter = (b, s) => b + (Math.random() - 0.5) * s;
 
-// Stale/closing test-chrome windows stay enumerable in `cap record windows` and
-// the first-match can grab the WRONG one. Also close Finder/preview windows so
-// they never composite into the bottom of the window capture.
+// Only terminate stale Chrome for Testing instances spawned by previous
+// `cap-demo` runs (identified by the dedicated marker flag), leaving any
+// unrelated user/Playwright/Puppeteer browsers untouched. Also close
+// Finder/preview windows so they never composite into the bottom of the capture.
+const CAP_DEMO_MARKER = "--cap-demo-managed";
 try {
-	execSync(`pkill -f "Google Chrome for Testing" || true`);
+	execSync(`pkill -f -- "${CAP_DEMO_MARKER}" || true`);
 } catch {}
 try {
 	execSync(
@@ -97,6 +99,7 @@ const browser = await chromium.launch({
 	headless: false,
 	ignoreDefaultArgs: ["--enable-automation"],
 	args: [
+		CAP_DEMO_MARKER,
 		"--window-size=1560,1000",
 		"--window-position=120,60",
 		"--disable-blink-features=AutomationControlled",
@@ -295,21 +298,60 @@ const vclick = async () => {
 };
 const center = (b) => ({ x: b.x + b.width / 2, y: b.y + b.height / 2 });
 
-const pageTitle = await page.title();
-const windows = JSON.parse(
-	execFileSync(CAP, ["record", "windows", "--json"], { encoding: "utf8" }),
-);
-const chromeWins = windows.filter(
-	(w) =>
-		/Chrome for Testing/i.test(w.ownerName ?? "") ||
-		/Chrome for Testing/i.test(w.name ?? ""),
-);
-let win = chromeWins.find((w) => (w.name ?? "").trim() === pageTitle.trim());
-if (!win && chromeWins.length === 1) win = chromeWins[0];
-if (!win)
-	throw new Error(
-		`window not found (title="${pageTitle}", ${chromeWins.length} chrome windows: ${chromeWins.map((w) => w.name).join(" | ")})`,
+// Tag the page title briefly with a per-run token so window enumeration
+// uniquely identifies the browser opened by this `cap-demo` run even when
+// another Chrome for Testing window is showing the same URL/title.
+const originalTitle = await page.title();
+const runTag = `[cap-demo-${process.pid}]`;
+await page
+	.evaluate(
+		({ title, tag }) => {
+			document.title = title ? `${title} ${tag}` : tag;
+		},
+		{ title: originalTitle, tag: runTag },
+	)
+	.catch(() => {});
+await sleep(150);
+
+let win;
+try {
+	const windows = JSON.parse(
+		execFileSync(CAP, ["record", "windows", "--json"], { encoding: "utf8" }),
 	);
+	const chromeWins = windows.filter(
+		(w) =>
+			/Chrome for Testing/i.test(w.ownerName ?? "") ||
+			/Chrome for Testing/i.test(w.name ?? ""),
+	);
+	const taggedMatches = chromeWins.filter((w) =>
+		(w.name ?? "").includes(runTag),
+	);
+	if (taggedMatches.length === 1) {
+		win = taggedMatches[0];
+	} else if (taggedMatches.length > 1) {
+		throw new Error(
+			`ambiguous cap-demo window match (${taggedMatches.length} windows contain "${runTag}")`,
+		);
+	} else {
+		const titleMatches = chromeWins.filter(
+			(w) => (w.name ?? "").trim() === originalTitle.trim(),
+		);
+		if (titleMatches.length === 1) win = titleMatches[0];
+		else if (titleMatches.length === 0 && chromeWins.length === 1)
+			win = chromeWins[0];
+	}
+	if (!win) {
+		throw new Error(
+			`window not found (title="${originalTitle}", tag="${runTag}", ${chromeWins.length} chrome windows: ${chromeWins.map((w) => w.name).join(" | ")})`,
+		);
+	}
+} finally {
+	await page
+		.evaluate((title) => {
+			document.title = title;
+		}, originalTitle)
+		.catch(() => {});
+}
 
 execFileSync(
 	CAP,
