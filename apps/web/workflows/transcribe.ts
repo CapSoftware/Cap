@@ -1137,10 +1137,7 @@ async function finishEditTranscriptBackfill(
 	await db()
 		.update(videos)
 		.set({
-			metadata:
-				result === "error"
-					? sql`JSON_SET(COALESCE(${videos.metadata}, JSON_OBJECT()), '$.editTranscriptBackfill.status', 'error')`
-					: sql`JSON_REMOVE(COALESCE(${videos.metadata}, JSON_OBJECT()), '$.editTranscriptBackfill')`,
+			metadata: sql`JSON_SET(COALESCE(${videos.metadata}, JSON_OBJECT()), '$.editTranscriptBackfill.status', ${result})`,
 			updatedAt: sql`${videos.updatedAt}`,
 		})
 		.where(

@@ -86,6 +86,7 @@ async function listObjects(videoId: string, ownerId: string, orgId: string) {
 }
 
 const metadataWithoutClaim = sql`JSON_REMOVE(${videos.metadata}, '$.loomReassignClaim')`;
+const movedMetadata = sql`JSON_REMOVE(${videos.metadata}, '$.loomReassignClaim', '$.editTranscriptBackfill')`;
 
 export async function reassignLoomImport({
 	organizationId,
@@ -289,8 +290,8 @@ async function moveClaimedVideo({
 			.update(videos)
 			.set({
 				metadata: movedOriginalKey
-					? sql`JSON_SET(${metadataWithoutClaim}, '$.loomDeferredProcessing.rawFileKey', ${movedOriginalKey})`
-					: metadataWithoutClaim,
+					? sql`JSON_SET(${movedMetadata}, '$.loomDeferredProcessing.rawFileKey', ${movedOriginalKey})`
+					: movedMetadata,
 				ownerId: User.UserId.make(toUserId),
 				folderId: options.folderId
 					? Folder.FolderId.make(options.folderId)

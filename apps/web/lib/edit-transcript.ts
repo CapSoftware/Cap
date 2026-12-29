@@ -19,7 +19,7 @@ export const EDIT_TRANSCRIPT_STATUS_KEY_SUFFIX =
 	"transcription.edit.v3.status.json";
 
 export type EditTranscriptBackfillStatus = {
-	status: "processing" | "error";
+	status: "processing" | "error" | "saved";
 	requestId: string;
 	requestedAt: string;
 };
@@ -420,7 +420,9 @@ export function getEditTranscriptBackfillStatus(
 	const status = metadata.editTranscriptBackfill;
 	if (
 		!isRecord(status) ||
-		(status.status !== "processing" && status.status !== "error") ||
+		(status.status !== "processing" &&
+			status.status !== "error" &&
+			status.status !== "saved") ||
 		typeof status.requestId !== "string" ||
 		status.requestId.length === 0 ||
 		typeof status.requestedAt !== "string" ||

@@ -383,7 +383,7 @@ describe("reassignLoomImport", () => {
 			mocks.updates[0]?.metadata as SQL,
 		);
 		expect(query.sql).toContain(
-			"JSON_REMOVE(`metadata`, '$.loomReassignClaim')",
+			"JSON_REMOVE(`metadata`, '$.loomReassignClaim', '$.editTranscriptBackfill')",
 		);
 		expect(query.sql).toContain("'$.loomDeferredProcessing.rawFileKey', ?)");
 		expect(query.params).toEqual([`${ids.to}/${ids.video}/raw-upload.webm`]);
@@ -396,7 +396,9 @@ describe("reassignLoomImport", () => {
 		const query = new MySqlDialect().sqlToQuery(
 			mocks.updates[0]?.metadata as SQL,
 		);
-		expect(query.sql).toBe("JSON_REMOVE(`metadata`, '$.loomReassignClaim')");
+		expect(query.sql).toBe(
+			"JSON_REMOVE(`metadata`, '$.loomReassignClaim', '$.editTranscriptBackfill')",
+		);
 	});
 
 	it("keeps sharing and visibility when asked", async () => {

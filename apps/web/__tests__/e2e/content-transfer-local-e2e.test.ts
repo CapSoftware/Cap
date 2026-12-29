@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import {
+	CopyObjectCommand,
 	DeleteObjectsCommand,
 	GetObjectCommand,
 	PutObjectCommand,
@@ -18,7 +19,48 @@ import {
 	serializeEditTranscript,
 } from "@/lib/edit-transcript";
 
+const session = vi.hoisted(() => ({
+	userId: "",
+	backfills: [] as Array<{
+		videoId: string;
+		userId: string;
+		requestId: string;
+	}>,
+}));
+
 vi.mock("server-only", () => ({}));
+vi.mock("@cap/database/auth/session", () => ({
+	getCurrentUser: async () => ({
+		id: session.userId,
+		stripeSubscriptionStatus: "active",
+	}),
+}));
+vi.mock("workflow/api", () => ({
+	start: async (
+		_workflow: unknown,
+		[backfill]: [(typeof session.backfills)[number]],
+	) => {
+		session.backfills.push(backfill);
+	},
+}));
+vi.mock("assemblyai", () => ({
+	AssemblyAI: class {
+		transcripts = {
+			transcribe: async () => ({
+				id: "transcript",
+				status: "completed",
+				audio_duration: 1,
+				words: [{ text: "Hello", start: 100, end: 800, confidence: 1 }],
+			}),
+		};
+	},
+}));
+vi.mock("@/lib/media-client", () => ({
+	isMediaServerConfigured: () => true,
+	probeVideoViaMediaServer: async () => ({ audioCodec: "aac", duration: 1 }),
+	extractAudioViaMediaServer: async () => Buffer.from("audio"),
+	checkHasAudioTrackViaMediaServer: async () => true,
+}));
 vi.mock("next/headers", () => ({
 	cookies: async () => ({ get: () => undefined }),
 }));
@@ -494,6 +536,7 @@ contentTransferE2e("organization content transfer local Docker E2E", () => {
 			CAP_AWS_ENDPOINT: "http://127.0.0.1:9000",
 			CAP_AWS_BUCKET_URL: "http://127.0.0.1:9000/capso",
 			S3_PATH_STYLE: "true",
+			ASSEMBLY_API_KEY: "synthetic-assembly-key",
 		});
 		connection = await mysql.createConnection({
 			host: "127.0.0.1",
@@ -825,6 +868,117 @@ contentTransferE2e("organization content transfer local Docker E2E", () => {
 		} finally {
 			commit.mockRestore();
 		}
+	});
+
+	describe("when the source owner has asked for an editable transcript", () => {
+		const prepareVideo = async (id: string) => {
+			const { Video } = await import("@cap/web-domain");
+			await connection.execute(
+				`INSERT INTO videos (id, ownerId, orgId, transcriptionStatus, source, duration, createdAt, metadata)
+				 VALUES (?, ?, ?, 'COMPLETE', JSON_OBJECT('type', 'webMP4'), 1, NOW(), JSON_OBJECT())`,
+				[id, sourceOwnerId, organizationId],
+			);
+			await connection.execute(
+				`INSERT INTO shared_videos (id, videoId, folderId, organizationId, sharedByUserId)
+				 VALUES (?, ?, ?, ?, ?)`,
+				[`s${id}`, id, retrySourceFolderId, organizationId, actorId],
+			);
+			await s3.send(
+				new PutObjectCommand({
+					Bucket: bucket,
+					Key: `${sourceOwnerId}/${id}/result.mp4`,
+					Body: Buffer.alloc(1_024),
+				}),
+			);
+			const { transferOneVideo } = await import(
+				"@/workflows/transfer-organization-content"
+			);
+			const { getEditTranscript, requestEditTranscript } = await import(
+				"@/actions/videos/get-edit-transcript"
+			);
+			const { backfillEditTranscriptWorkflow } = await import(
+				"@/workflows/transcribe"
+			);
+			const transferId = Video.VideoId.make(id);
+			const as =
+				<A>(userId: string, action: (id: typeof transferId) => Promise<A>) =>
+				() => {
+					session.userId = userId;
+					return action(transferId);
+				};
+			return {
+				transfer: () =>
+					transferOneVideo(
+						operationId,
+						retryPayload,
+						{
+							videoId: id,
+							name: "Editable transcript",
+							sourceOwnerId,
+							sourceMembershipId: `s${id}`,
+							sourceFolderId: retrySourceFolderId,
+							destinationFolderId: retryDestinationFolderId,
+							bucketId: null,
+							storageIntegrationId: null,
+							sourceUploadPhase: null,
+						},
+						progress,
+					),
+				requestAsSource: as(sourceOwnerId, requestEditTranscript),
+				requestAsTarget: as(targetUserId, requestEditTranscript),
+				openAsTarget: as(targetUserId, getEditTranscript),
+				finishBackfill: async () => {
+					const backfill = session.backfills.shift();
+					if (!backfill) throw new Error("No transcript backfill was started");
+					return backfillEditTranscriptWorkflow(backfill);
+				},
+			};
+		};
+
+		it("lets the new owner open a transcript saved while the media copy is paused", async () => {
+			const { RetryableError } = await import("workflow");
+			const video = await prepareVideo("cap_mid_copy");
+			const copying = Promise.withResolvers<void>();
+			const resume = Promise.withResolvers<void>();
+			const send = S3Client.prototype.send;
+			const pause = vi
+				.spyOn(S3Client.prototype, "send")
+				.mockImplementation(async function (this: S3Client, ...args) {
+					if (args[0] instanceof CopyObjectCommand) {
+						copying.resolve();
+						await resume.promise;
+					}
+					return Reflect.apply(send, this, args);
+				});
+			try {
+				const transfer = video.transfer().catch((error: unknown) => error);
+				await copying.promise;
+				expect(await video.requestAsSource()).toEqual({ status: "processing" });
+				expect(await video.finishBackfill()).toEqual({ success: true });
+				resume.resolve();
+				if ((await transfer) instanceof RetryableError) await video.transfer();
+			} finally {
+				resume.resolve();
+				pause.mockRestore();
+			}
+			expect(await video.openAsTarget()).toMatchObject({
+				status: "ready",
+				transcript: { words: [{ text: "Hello" }] },
+			});
+		});
+
+		it("lets the new owner retry right away when the backfill is still pending", async () => {
+			const video = await prepareVideo("cap_pending");
+			expect(await video.requestAsSource()).toEqual({ status: "processing" });
+			await video.transfer();
+
+			expect(await video.openAsTarget()).toEqual({ status: "missing" });
+			expect(await video.requestAsTarget()).toEqual({ status: "processing" });
+			expect(await video.finishBackfill()).toEqual({ success: false });
+			expect(await video.openAsTarget()).toEqual({ status: "processing" });
+			expect(await video.finishBackfill()).toEqual({ success: true });
+			expect(await video.openAsTarget()).toMatchObject({ status: "ready" });
+		});
 	});
 
 	it("transfers ownership, hierarchy, and media without changing Cap identity", async () => {

@@ -757,6 +757,7 @@ async function getCurrentVideo(item: ContentTransferVideoPlan) {
 			storageIntegrationOwnerId: Db.storageIntegrations.ownerId,
 			storageIntegrationOrganizationId: Db.storageIntegrations.organizationId,
 			transcriptWriteActive: editTranscriptWriteActive,
+			metadata: Db.videos.metadata,
 			uploadPhase: Db.videoUploads.phase,
 			source: Db.videos.source,
 		})
@@ -877,6 +878,7 @@ export async function transferOneVideo(
 		const [lockedVideo] = await tx
 			.select({
 				transcriptWriteActive: editTranscriptWriteActive,
+				metadata: Db.videos.metadata,
 				ownerId: Db.videos.ownerId,
 				bucketId: Db.videos.bucket,
 				storageIntegrationId: Db.videos.storageIntegrationId,
@@ -909,6 +911,19 @@ export async function transferOneVideo(
 		}
 		if (!isDeepStrictEqual(lockedVideo.source, current.source)) {
 			throw new RetryableError(`Media changed while copying ${item.name}`);
+		}
+		const backfill = getEditTranscriptBackfillStatus(lockedVideo.metadata);
+		if (
+			lockedVideo.ownerId !== targetUserId &&
+			backfill?.status === "saved" &&
+			!isDeepStrictEqual(
+				backfill,
+				getEditTranscriptBackfillStatus(current.metadata),
+			)
+		) {
+			throw new RetryableError(
+				`Edit transcript was saved while copying ${item.name}`,
+			);
 		}
 
 		const [destinationFolder] = await tx
@@ -983,6 +998,11 @@ export async function transferOneVideo(
 			.set({
 				ownerId: targetUserId,
 				folderId: destinationFolderId,
+				// The previous owner's backfill can no longer save here, so clear it
+				// to let the new owner start one right away.
+				...(lockedVideo.ownerId !== targetUserId && {
+					metadata: sql`JSON_REMOVE(${Db.videos.metadata}, '$.editTranscriptBackfill')`,
+				}),
 				source: moveContentTransferSourceKeys(
 					lockedVideo.source,
 					sourcePrefix,
