@@ -45,7 +45,10 @@ beforeEach(() => {
 	mocks.canViewSpaceAnalytics.mockReset();
 	mocks.canViewSpaceAnalytics.mockResolvedValue(true);
 	mocks.canViewCapAnalytics.mockReset();
-	mocks.canViewCapAnalytics.mockResolvedValue(true);
+	mocks.canViewCapAnalytics.mockResolvedValue({
+		orgId: "org-1",
+		ownedByUser: false,
+	});
 });
 
 describe("dashboard analytics organization membership", () => {

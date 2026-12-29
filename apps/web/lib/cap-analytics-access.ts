@@ -44,13 +44,17 @@ export const videoBelongsToOrganization = (orgId: string) => {
 	);
 };
 
+/**
+ * The cap the user may see analytics for, or null. Owners may open their own
+ * cap from any organization; its views are recorded under the cap's own one.
+ */
 export const canViewCapAnalytics = async (
 	userId: User.UserId,
 	orgId: string,
 	capId: string,
 ) => {
 	const [video] = await db()
-		.select({ id: videos.id })
+		.select({ id: videos.id, orgId: videos.orgId, ownerId: videos.ownerId })
 		.from(videos)
 		.where(
 			and(
@@ -60,5 +64,6 @@ export const canViewCapAnalytics = async (
 		)
 		.limit(1);
 
-	return Boolean(video);
+	if (!video) return null;
+	return { orgId: video.orgId, ownedByUser: video.ownerId === userId };
 };
