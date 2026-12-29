@@ -1294,7 +1294,9 @@ pub fn switch_mode(mode: Mode, cx: &mut App) {
     if before == mode || !active(cx) {
         return;
     }
-    crate::app_windows::set_recording_mode(mode, cx);
+    if !crate::app_windows::try_set_recording_mode(mode, cx) {
+        return;
+    }
     if mode == Mode::Screenshot && crate::capture_overlay::needs_screenshot_reopen(cx) {
         reopen(cx);
         return;

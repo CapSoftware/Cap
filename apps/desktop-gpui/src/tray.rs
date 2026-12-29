@@ -941,12 +941,11 @@ fn take_display_screenshot(cx: &mut App) {
     );
 }
 
-/// `handle_mode_selection`: persist, swap the icon, rebuild the menu. All three
-/// live in `MainWindow::set_mode` here, which every mode affordance funnels
-/// through, so this is `app_windows::set_recording_mode` and nothing else.
 fn set_mode(mode: Mode, cx: &mut App) {
-    app_windows::set_recording_mode(mode, cx);
-    // `MainWindow::set_mode` short-circuits when the mode is unchanged, so
+    if !app_windows::try_set_recording_mode(mode, cx) {
+        return;
+    }
+    // `MainWindow::try_set_mode` short-circuits when the mode is unchanged, so
     // refresh here too: the tray must end up consistent whichever way it got
     // there.
     mode_changed(mode, cx);

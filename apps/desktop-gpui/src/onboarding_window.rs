@@ -385,7 +385,7 @@ impl OnboardingWindow {
             mode_focus: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
             mode_save_failed: false,
             mode_choice: ModeChoice {
-                selected: Mode::from_store(),
+                selected: ModeChoice::saved(cx),
             },
             step_revision: 0,
             transition_direction: 1.,
@@ -400,9 +400,10 @@ impl OnboardingWindow {
         };
         cx.observe_window_activation(window, |this: &mut Self, window, cx| {
             this.animated = window.is_window_active();
-            this.screenshot_tool_status.on_window_activation(this.animated);
+            this.screenshot_tool_status
+                .on_window_activation(this.animated);
             this.mode_choice
-                .on_window_activation(this.animated, this.step, Mode::from_store);
+                .on_window_activation(this.animated, this.step, || ModeChoice::saved(cx));
             if this.animated {
                 if this.permissions_visible() {
                     this.refresh_permissions(window, cx);
@@ -621,7 +622,8 @@ impl OnboardingWindow {
         self.demo_task = None;
         self.demo_phase = 0;
         self.demo_cycle = 0;
-        self.mode_choice.on_step_entered(step, Mode::from_store);
+        self.mode_choice
+            .on_step_entered(step, || ModeChoice::saved(cx));
         self.mode_save_failed = false;
         self.screenshot_tool_status.on_step_entered(step);
         self.focus_root(window, cx);
@@ -999,6 +1001,16 @@ struct ModeChoice {
 }
 
 impl ModeChoice {
+    fn saved(cx: &gpui::App) -> Mode {
+        if let Some(slug) = store::recording_mode_slug() {
+            return Mode::from_slug(&slug).unwrap_or(Mode::Instant);
+        }
+        cx.try_global::<crate::app_windows::AppWindows>()
+            .and_then(|windows| windows.main.read(cx).ok())
+            .map(|main| main.mode())
+            .unwrap_or(Mode::Instant)
+    }
+
     fn on_step_entered(&mut self, step: Step, saved: impl FnOnce() -> Mode) {
         if step == Step::Toggle {
             self.selected = saved();
@@ -1011,9 +1023,10 @@ impl ModeChoice {
         }
     }
 
-    fn sync(&mut self, requested: Mode, applied: Option<Mode>, saved: Mode) -> bool {
-        self.selected = saved;
-        applied == Some(requested) && saved == requested
+    fn sync(&mut self, requested: Mode, applied: bool) {
+        if applied {
+            self.selected = requested;
+        }
     }
 }
 
@@ -1778,16 +1791,10 @@ impl OnboardingWindow {
         cx.defer(move |cx| crate::app_windows::set_recording_mode(mode, cx));
     }
 
-    pub(crate) fn mode_changed(
-        &mut self,
-        requested: Mode,
-        applied: Option<Mode>,
-        cx: &mut Context<Self>,
-    ) {
+    pub(crate) fn mode_changed(&mut self, requested: Mode, applied: bool, cx: &mut Context<Self>) {
         if self.step == Step::Toggle {
-            self.mode_save_failed = !self
-                .mode_choice
-                .sync(requested, applied, Mode::from_store());
+            self.mode_choice.sync(requested, applied);
+            self.mode_save_failed = !applied;
             cx.notify();
         }
     }
@@ -1883,8 +1890,8 @@ impl OnboardingWindow {
                                             theme.gray_9
                                         },
                                     )
+                                    .w_full()
                                     .text_center()
-                                    .whitespace_nowrap()
                                     .font_weight(FontWeight::MEDIUM),
                                 )
                                 .child(
@@ -3734,7 +3741,7 @@ mod tests {
 
     #[test]
     fn mode_choice_columns_fit_a_scaled_display() {
-        for width in [508., 540., ONBOARDING_WIDTH] {
+        for width in [328., 508., 540., ONBOARDING_WIDTH] {
             let (column, circle, gap) = toggle_dimensions(width);
             assert_eq!(circle + gap, column + TOGGLE_LABEL_GAP);
             assert!(3. * column + 2. * TOGGLE_LABEL_GAP <= width - 2. * TOGGLE_HORIZONTAL_PADDING);
@@ -3747,42 +3754,53 @@ mod tests {
         let mut choice = ModeChoice {
             selected: Mode::Instant,
         };
-        assert!(!choice.sync(Mode::Studio, Some(Mode::Instant), Mode::Instant));
-        assert!(!choice.sync(Mode::Studio, Some(Mode::Studio), Mode::Instant));
+        choice.sync(Mode::Studio, false);
         assert_eq!(choice.selected, Mode::Instant);
-        assert!(choice.sync(Mode::Studio, Some(Mode::Studio), Mode::Studio));
+        choice.sync(Mode::Studio, true);
+        assert_eq!(choice.selected, Mode::Studio);
+        choice.sync(Mode::Screenshot, false);
         assert_eq!(choice.selected, Mode::Studio);
     }
 
-    #[test]
-    fn mode_choice_shows_the_saved_mode_on_entry_and_after_back_and_forward() {
+    #[gpui::test]
+    fn mode_choice_shows_the_saved_mode_on_entry_and_after_back_and_forward(
+        cx: &mut gpui::TestAppContext,
+    ) {
         let dir = tempfile::tempdir().unwrap();
         store::set_test_tauri_store_path(Some(dir.path().join("store")));
 
-        let mut choice = ModeChoice {
-            selected: Mode::from_store(),
-        };
+        let saved = || cx.update(|cx| ModeChoice::saved(cx));
+        let mut choice = ModeChoice { selected: saved() };
         assert_eq!(choice.selected, Mode::Instant);
 
         assert!(store::set_recording_mode_slug(Mode::Studio.slug()));
-        choice.on_step_entered(Step::Toggle, Mode::from_store);
+        choice.on_step_entered(Step::Toggle, saved);
         assert_eq!(choice.selected, Mode::Studio);
 
-        assert!(choice.sync(Mode::Screenshot, Some(Mode::Screenshot), Mode::Screenshot));
+        store::set_test_tauri_store_path(Some(dir.path().to_path_buf()));
+        choice.sync(
+            Mode::Screenshot,
+            store::set_recording_mode_slug(Mode::Screenshot.slug()),
+        );
+        assert_eq!(choice.selected, Mode::Studio);
+        store::set_test_tauri_store_path(Some(dir.path().join("store")));
+        choice.sync(
+            Mode::Screenshot,
+            store::set_recording_mode_slug(Mode::Screenshot.slug()),
+        );
         assert_eq!(choice.selected, Mode::Screenshot);
-        assert!(store::set_recording_mode_slug(Mode::Screenshot.slug()));
         for step in [
             Step::Screenshot,
             Step::Toggle,
             Step::Shortcuts,
             Step::Toggle,
         ] {
-            choice.on_step_entered(step, Mode::from_store);
+            choice.on_step_entered(step, saved);
             assert_eq!(choice.selected, Mode::Screenshot);
         }
 
         assert!(store::set_recording_mode_slug("unknown"));
-        choice.on_step_entered(Step::Toggle, Mode::from_store);
+        choice.on_step_entered(Step::Toggle, saved);
         assert_eq!(choice.selected, Mode::Instant);
 
         store::set_test_tauri_store_path(None);
@@ -3795,7 +3813,7 @@ mod tests {
             selected: Mode::Instant,
         };
 
-        assert!(choice.sync(Mode::Screenshot, Some(Mode::Screenshot), Mode::Screenshot));
+        choice.sync(Mode::Screenshot, true);
         for step in Step::ALL {
             if step == Step::Toggle {
                 continue;
@@ -3821,7 +3839,7 @@ mod tests {
         });
         assert_eq!((choice.selected, reads), (Mode::Studio, 1));
 
-        assert!(choice.sync(Mode::Screenshot, Some(Mode::Screenshot), Mode::Screenshot));
+        choice.sync(Mode::Screenshot, true);
         choice.on_window_activation(true, Step::Toggle, || {
             reads += 1;
             Mode::Instant

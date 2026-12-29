@@ -2437,18 +2437,19 @@ pub fn choose_mode_in_mode_select(mode: Mode, cx: &mut App) {
 /// mode affordance -- the main window's pill, its info panel, and the mode
 /// select window -- lands here.
 pub fn set_recording_mode(mode: Mode, cx: &mut App) {
+    try_set_recording_mode(mode, cx);
+}
+
+pub(crate) fn try_set_recording_mode(mode: Mode, cx: &mut App) -> bool {
     let main = cx.global::<AppWindows>().main;
-    let applied = main.update(cx, |view, _window, cx| {
-        view.set_mode(mode, cx);
-        view.mode()
-    });
+    let applied = main
+        .update(cx, |view, _, cx| view.try_set_mode(mode, cx))
+        .unwrap_or(false);
     if let Some(onboarding) = cx.global::<AppWindows>().onboarding {
-        let _ = onboarding.update(cx, |view, _, cx| {
-            view.mode_changed(mode, applied.ok(), cx);
-        });
+        let _ = onboarding.update(cx, |view, _, cx| view.mode_changed(mode, applied, cx));
     }
-    // Open overlays label their start button with the mode.
     refresh_target_overlays(cx);
+    applied
 }
 
 /// Quick Capture switched its area picker from `before` in place: the

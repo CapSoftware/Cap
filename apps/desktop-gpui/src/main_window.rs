@@ -2940,19 +2940,23 @@ impl MainWindow {
     /// select window all land here, so there is one place a mode change
     /// happens.
     pub fn set_mode(&mut self, mode: Mode, cx: &mut Context<Self>) {
+        self.try_set_mode(mode, cx);
+    }
+
+    pub(crate) fn try_set_mode(&mut self, mode: Mode, cx: &mut Context<Self>) -> bool {
         self.recording_options = None;
         self.clear_mode_hover();
         cx.notify();
         if self.is_preparing_recording()
             || self.session.read(cx).editor_recording_target().is_some()
         {
-            return;
+            return false;
         }
         let onboarding = crate::app_windows::onboarding_is_open(cx);
-        if self.mode != mode || (onboarding && Mode::from_store() != mode) {
+        if self.mode != mode || onboarding {
             let saved = crate::store::set_recording_mode_slug(mode.slug());
             if onboarding && !saved {
-                return;
+                return false;
             }
         }
         // A pick ends the capture command's mode, so a picker it opened
@@ -2966,7 +2970,7 @@ impl MainWindow {
             select.update(cx, |select, cx| select.set_recording_mode(mode, cx));
         }
         if self.mode == mode {
-            return;
+            return true;
         }
         self.mode = mode;
         self.fit_target_to_mode(cx);
@@ -2979,6 +2983,7 @@ impl MainWindow {
         );
         cx.defer(move |cx: &mut gpui::App| crate::tray::mode_changed(mode, cx));
         cx.notify();
+        true
     }
 
     /// The concrete capture target the current UI state describes, or `None`
