@@ -1,6 +1,17 @@
 name: cap
 
 services:
+  validate-secrets:
+    image: &minio-client pgsty/mc:RELEASE.2026-09-16T00-00-00Z@sha256:cfc83108c3abb371f8fb84d99c1fdc88f8c237e022409b0081fb7c0a3be634dd
+    network_mode: none
+    entrypoint: ["/bin/sh", "/validate-secrets.sh"]
+    volumes:
+      - ./scripts/validate-self-hosting-secrets.sh:/validate-secrets.sh:ro
+    environment:
+      NEXTAUTH_SECRET: &auth-secret ${NEXTAUTH_SECRET:?Run scripts/setup-self-hosting.sh or set NEXTAUTH_SECRET}
+      MEDIA_SERVER_WEBHOOK_SECRET: &media-secret ${MEDIA_SERVER_WEBHOOK_SECRET:?Run scripts/setup-self-hosting.sh or set MEDIA_SERVER_WEBHOOK_SECRET}
+      MINIO_ROOT_PASSWORD: &minio-password ${MINIO_ROOT_PASSWORD:?Run scripts/setup-self-hosting.sh or set MINIO_ROOT_PASSWORD}
+
   cap-web:
     container_name: cap-web
     image: ghcr.io/capsoftware/cap-web:latest
@@ -8,18 +19,18 @@ services:
     depends_on:
       mysql:
         condition: service_healthy
-      minio:
-        condition: service_healthy
+      minio-setup:
+        condition: service_completed_successfully
     environment:
       CAP_CHROME_EXTENSION_ID: ${CAP_CHROME_EXTENSION_ID:-}
-      DATABASE_URL: mysql://cap:${MYSQL_PASSWORD:-cap-local-pwd-123}@mysql:3306/cap
+      DATABASE_URL: mysql://cap:${MYSQL_PASSWORD:?Run scripts/setup-self-hosting.sh or set MYSQL_PASSWORD}@mysql:3306/cap
       WEB_URL: ${CAP_URL:-http://localhost:3000}
       NEXTAUTH_URL: ${CAP_URL:-http://localhost:3000}
-      DATABASE_ENCRYPTION_KEY: ${DATABASE_ENCRYPTION_KEY:-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef}
-      NEXTAUTH_SECRET: ${NEXTAUTH_SECRET:-abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789}
-      MEDIA_SERVER_WEBHOOK_SECRET: ${MEDIA_SERVER_WEBHOOK_SECRET:-fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210}
+      DATABASE_ENCRYPTION_KEY: ${DATABASE_ENCRYPTION_KEY:?Run scripts/setup-self-hosting.sh or set DATABASE_ENCRYPTION_KEY}
+      NEXTAUTH_SECRET: *auth-secret
+      MEDIA_SERVER_WEBHOOK_SECRET: *media-secret
       CAP_AWS_ACCESS_KEY: ${MINIO_ROOT_USER:-cap-admin}
-      CAP_AWS_SECRET_KEY: ${MINIO_ROOT_PASSWORD:-cap-minio-pwd-456}
+      CAP_AWS_SECRET_KEY: *minio-password
       CAP_AWS_BUCKET: cap
       CAP_AWS_REGION: us-east-1
       S3_PUBLIC_ENDPOINT: ${S3_PUBLIC_URL:-http://localhost:9000}
@@ -36,7 +47,7 @@ services:
       MEDIA_SERVER_URL: http://media-server:3456
       MEDIA_SERVER_WEBHOOK_URL: http://cap-web:3000
     ports:
-      - "${CAP_PORT:-3000}:3000"
+      - "${CAP_BIND_ADDRESS:-127.0.0.1}:${CAP_PORT:-3000}:3000"
     healthcheck:
       test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:3000/"]
       interval: 30s
@@ -52,9 +63,12 @@ services:
       context: ./apps/media-server
       dockerfile: Dockerfile.standalone
     restart: unless-stopped
+    depends_on:
+      validate-secrets:
+        condition: service_completed_successfully
     environment:
       PORT: 3456
-      MEDIA_SERVER_WEBHOOK_SECRET: ${MEDIA_SERVER_WEBHOOK_SECRET:-fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210}
+      MEDIA_SERVER_WEBHOOK_SECRET: *media-secret
     healthcheck:
       test: ["CMD", "bun", "-e", "fetch('http://127.0.0.1:3456/health').then((response) => process.exit(response.ok ? 0 : 1)).catch(() => process.exit(1))"]
       interval: 30s
@@ -68,11 +82,14 @@ services:
     container_name: cap-mysql
     image: mysql:8.0
     restart: unless-stopped
+    depends_on:
+      validate-secrets:
+        condition: service_completed_successfully
     environment:
       MYSQL_DATABASE: cap
       MYSQL_USER: cap
-      MYSQL_PASSWORD: ${MYSQL_PASSWORD:-cap-local-pwd-123}
-      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-cap-root-pwd-789}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:?Run scripts/setup-self-hosting.sh or set MYSQL_PASSWORD}
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?Run scripts/setup-self-hosting.sh or set MYSQL_ROOT_PASSWORD}
     command:
       - --max_connections=1000
       - --default-authentication-plugin=mysql_native_password
@@ -81,7 +98,7 @@ services:
     volumes:
       - cap-mysql-data:/var/lib/mysql
     healthcheck:
-      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-u", "cap", "-p${MYSQL_PASSWORD:-cap-local-pwd-123}"]
+      test: ["CMD-SHELL", "MYSQL_PWD=\"$$MYSQL_PASSWORD\" mysql --protocol=TCP -h 127.0.0.1 -u cap -D cap -N -e 'SELECT 1'"]
       interval: 10s
       timeout: 5s
       retries: 10
@@ -94,12 +111,15 @@ services:
     image: pgsty/minio:RELEASE.2026-08-04T00-00-00Z@sha256:b6bfe7239bfc83fb90d31612d9704d86039dd714f7904b3f1ad68f211e602372
     restart: unless-stopped
     command: server /data --console-address ":9001"
+    depends_on:
+      validate-secrets:
+        condition: service_completed_successfully
     environment:
       MINIO_ROOT_USER: ${MINIO_ROOT_USER:-cap-admin}
-      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-cap-minio-pwd-456}
+      MINIO_ROOT_PASSWORD: *minio-password
     ports:
-      - "${MINIO_PORT:-9000}:9000"
-      - "${MINIO_CONSOLE_PORT:-9001}:9001"
+      - "${MINIO_BIND_ADDRESS:-127.0.0.1}:${MINIO_PORT:-9000}:9000"
+      - "127.0.0.1:${MINIO_CONSOLE_PORT:-9001}:9001"
     volumes:
       - cap-minio-data:/data
     healthcheck:
@@ -113,19 +133,19 @@ services:
 
   minio-setup:
     container_name: cap-minio-setup
-    image: pgsty/mc:RELEASE.2026-09-16T00-00-00Z@sha256:cfc83108c3abb371f8fb84d99c1fdc88f8c237e022409b0081fb7c0a3be634dd
+    image: *minio-client
     depends_on:
       minio:
         condition: service_healthy
-    entrypoint: >
-      /bin/sh -c "
-      mc alias set capminio http://minio:9000 $${MINIO_ROOT_USER:-cap-admin} $${MINIO_ROOT_PASSWORD:-cap-minio-pwd-456};
-      mc mb capminio/cap --ignore-existing;
-      exit 0;
-      "
+    entrypoint:
+      - /bin/sh
+      - -ec
+      - |
+        mc alias set capminio http://minio:9000 "$$MINIO_ROOT_USER" "$$MINIO_ROOT_PASSWORD"
+        mc mb capminio/cap --ignore-existing
     environment:
       MINIO_ROOT_USER: ${MINIO_ROOT_USER:-cap-admin}
-      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-cap-minio-pwd-456}
+      MINIO_ROOT_PASSWORD: *minio-password
     networks:
       - cap-network
 
