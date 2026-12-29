@@ -28,32 +28,51 @@ const COG_GAP: f32 = 6.;
 const WINDOW_MARGIN: f32 = 8.;
 
 fn popover_bounds(
-    cog_top: f32,
-    cog_bottom: f32,
-    work_area: Option<std::ops::Range<f32>>,
+    cog: Bounds<Pixels>,
+    width: f32,
+    work_area: Option<crate::target_overlay::AreaRect>,
     show_icons: bool,
-) -> (f32, f32) {
+) -> (f32, f32, f32) {
     let toggles = if show_icons { 4. } else { 3. };
     let rows = COUNTDOWN_HEIGHT + toggles * ROW_HEIGHT + MORE_HEIGHT;
     let padding_and_divider = 2. * (4. + 1.) + 5.;
     let height = rows + padding_and_divider + (toggles + 2.) * ROW_GAP;
-    let above = cog_top - COG_GAP;
-    let below = cog_bottom + COG_GAP;
+    let right = f32::from(cog.right());
+    let above = f32::from(cog.top()) - COG_GAP;
+    let below = f32::from(cog.bottom()) + COG_GAP;
     let Some(area) = work_area else {
         let top = if above - height >= WINDOW_MARGIN {
             above - height
         } else {
             below
         };
-        return (top, height);
+        return (right, top, height);
     };
-    let space_above = (above - area.start - WINDOW_MARGIN).max(0.);
-    let space_below = (area.end - WINDOW_MARGIN - below).max(0.);
+    let top = area.y + WINDOW_MARGIN;
+    let bottom = area.y + area.height - WINDOW_MARGIN;
+    let space_above = (above - top).max(0.);
+    let space_below = (bottom - below).max(0.);
+    if space_above.max(space_below) < height {
+        let left_edge = f32::from(cog.left()) - COG_GAP;
+        let right_edge = right + COG_GAP + width;
+        let side = if right_edge <= area.x + area.width - WINDOW_MARGIN {
+            Some(right_edge)
+        } else if left_edge - width >= area.x + WINDOW_MARGIN {
+            Some(left_edge)
+        } else {
+            None
+        };
+        if let Some(x) = side {
+            let height = height.min((bottom - top).max(0.));
+            let y = ((above + below - height) / 2.).clamp(top, (bottom - height).max(top));
+            return (x, y, height);
+        }
+    }
     if space_below >= height || space_below >= space_above {
-        (below, height.min(space_below))
+        (right, below, height.min(space_below))
     } else {
         let height = height.min(space_above);
-        (above - height, height)
+        (right, above - height, height)
     }
 }
 
@@ -230,7 +249,7 @@ pub fn popover(
     options: Options,
     cog: &CogBounds,
     width: f32,
-    work_area: Option<std::ops::Range<f32>>,
+    work_area: Option<crate::target_overlay::AreaRect>,
     on_change: impl Fn(&Change, &mut Window, &mut App) + 'static,
     on_more: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     on_dismiss: impl Fn(&(), &mut Window, &mut App) + 'static,
@@ -238,12 +257,8 @@ pub fn popover(
     let anchor = cog.get()?;
     let theme = *theme;
     let on_change = Rc::new(on_change);
-    let (top, height) = popover_bounds(
-        f32::from(anchor.top()),
-        f32::from(anchor.bottom()),
-        work_area,
-        crate::desktop_icons::SUPPORTED,
-    );
+    let (right, top, height) =
+        popover_bounds(anchor, width, work_area, crate::desktop_icons::SUPPORTED);
 
     let toggle_row =
         |key: &'static str, label: &'static str, checked: bool, change: fn(bool) -> Change| {
@@ -364,7 +379,7 @@ pub fn popover(
         gpui::deferred(
             gpui::anchored()
                 .anchor(Anchor::TopRight)
-                .position(gpui::point(anchor.right(), px(top)))
+                .position(gpui::point(px(right), px(top)))
                 .snap_to_window_with_margin(px(WINDOW_MARGIN))
                 .child(
                     ui::Popover::plain(&theme)
@@ -480,9 +495,39 @@ mod tests {
             (240., 280., Some(38.0..540.), true, (286., 246.)),
             (290., 330., None, true, (15., 269.)),
         ] {
-            let (y, height) = popover_bounds(top, bottom, area, icons);
+            let cog = Bounds::from_corners(
+                gpui::point(px(360.), px(top)),
+                gpui::point(px(400.), px(bottom)),
+            );
+            let area = area.map(|range| crate::target_overlay::AreaRect {
+                x: 0.,
+                y: range.start,
+                width: 480.,
+                height: range.end - range.start,
+            });
+            let (right, y, height) = popover_bounds(cog, 392., area, icons);
+            assert_eq!(right, 400.);
             assert_eq!((y, height), expected);
             assert!(y + height <= top - COG_GAP || y >= bottom + COG_GAP);
+        }
+    }
+
+    #[test]
+    fn a_short_display_uses_space_beside_the_cog_before_scrolling() {
+        let area = crate::target_overlay::AreaRect {
+            x: 0.,
+            y: 38.,
+            width: 900.,
+            height: 414.,
+        };
+        for (left, expected_right) in [(300., 740.), (600., 594.)] {
+            let cog = Bounds::from_corners(
+                gpui::point(px(left), px(235.)),
+                gpui::point(px(left + 42.), px(277.)),
+            );
+            let (right, y, height) = popover_bounds(cog, 392., Some(area), true);
+            assert_eq!((right, height), (expected_right, 269.));
+            assert!(y >= 46. && y + height <= 444.);
         }
     }
 

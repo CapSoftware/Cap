@@ -4615,7 +4615,7 @@ impl OverlayWindow {
             // As wide as the panel's rows, and over the desktop below the
             // cluster when it fits there.
             CLUSTER_WIDTH - 24.,
-            Some(area.y..area.bottom()),
+            Some(area),
             cx.listener(|this, change: &crate::recording_options::Change, _, cx| {
                 if let Some(options) = this.recording_options.as_mut() {
                     options.apply(*change, cx);
