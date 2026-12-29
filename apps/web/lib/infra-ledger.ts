@@ -239,7 +239,7 @@ function chainNewestFirst<Row extends LedgerRow>(group: Row[]) {
 	if (group.length < 2) return group;
 	const unmoved = new Map<number, Row[]>();
 	const byOpeningBalance = new Map<number, number[]>();
-	const closingBalances = new Set<number>();
+	const closingBalances = new Map<number, Row | null>();
 	const moving: Row[] = [];
 	for (const row of group) {
 		const balance = row.balanceAfterMicroCredits;
@@ -248,7 +248,11 @@ function chainNewestFirst<Row extends LedgerRow>(group: Row[]) {
 			if (bucket) bucket.push(row);
 			else unmoved.set(balance, [row]);
 		} else {
-			closingBalances.add(balance);
+			const previous = closingBalances.get(balance);
+			closingBalances.set(
+				balance,
+				previous === undefined || previous === row ? row : null,
+			);
 			moving.push(row);
 		}
 	}
@@ -272,9 +276,10 @@ function chainNewestFirst<Row extends LedgerRow>(group: Row[]) {
 	};
 	const used = new Set<number>();
 	let last = moving.length - 1;
-	let next = moving.findIndex(
-		(row) => !closingBalances.has(balanceBefore(row)),
-	);
+	let next = moving.findIndex((row) => {
+		const predecessor = closingBalances.get(balanceBefore(row));
+		return predecessor === undefined || predecessor === row;
+	});
 	while (used.size < moving.length) {
 		while (used.has(last)) last--;
 		const index = next < 0 ? last : next;

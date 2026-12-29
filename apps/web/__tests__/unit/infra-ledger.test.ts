@@ -443,6 +443,14 @@ describe("rows written in the same second", () => {
 		}
 	});
 
+	it("excludes a debit from its own predecessors when balances round together", () => {
+		const debit = (balanceAfterMicroCredits: number) =>
+			row({ amountMicroCredits: -1, balanceAfterMicroCredits });
+		const first = debit(2 ** 53);
+		const next = debit(2 ** 53 - 1);
+		expect(orderLedgerRows([first, next])).toEqual([next, first]);
+	});
+
 	it("preserves input tie breaks and falls back to the last unused transaction", () => {
 		const tx = (before: number, after: number) =>
 			row({
