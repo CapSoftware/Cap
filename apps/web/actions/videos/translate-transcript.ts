@@ -208,8 +208,15 @@ export async function translateTranscript(
 			(latest) => Option.getOrNull(latest) === Option.getOrNull(originalVtt),
 		),
 	);
-	const originalDigest = () =>
-		Option.getOrNull(Option.map(originalVtt, sourceDigest));
+	const matchesDriveOriginal = (checksum: string | null) => {
+		if (checksum === null) return Option.isNone(originalVtt);
+		if (Option.isNone(originalVtt)) return false;
+		// Response.text() strips the optional WebVTT BOM, but Drive hashes the raw bytes.
+		return (
+			checksum === sourceDigest(originalVtt.value) ||
+			checksum === sourceDigest(`\uFEFF${originalVtt.value}`)
+		);
+	};
 	const confirmPublishedOriginal = Effect.gen(function* () {
 		if (bucket.provider === "googleDrive") {
 			const checksum = yield* bucket.headObject(originalKey).pipe(
@@ -224,7 +231,7 @@ export async function translateTranscript(
 							),
 				),
 			);
-			if (checksum !== undefined) return checksum === originalDigest();
+			if (checksum !== undefined) return matchesDriveOriginal(checksum);
 		}
 		return yield* originalMatches;
 	});
@@ -254,7 +261,8 @@ export async function translateTranscript(
 					),
 				);
 			const [recording, original] = checksums ?? [];
-			if (original && original !== originalDigest()) return "changed" as const;
+			if (original && !matchesDriveOriginal(original))
+				return "changed" as const;
 			if (recording && recording !== manifestSha256) return "changed" as const;
 			if (recording && original) return Exit.succeed(recording);
 		}

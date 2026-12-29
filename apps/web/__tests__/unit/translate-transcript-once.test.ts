@@ -744,6 +744,27 @@ describe("translateTranscript runs one translation pass per video and language",
 		return spanish;
 	};
 
+	it("opens saved translations and saves new ones for Drive WebVTT with a UTF-8 BOM", async () => {
+		const spanish = prepareDriveCaptions();
+		const original = store(sourceKey, `\uFEFF${source}`);
+		mocks.readSource = () => readDriveText("original");
+		mocks.readManifest = null;
+		vi.stubGlobal("fetch", async () => new Response(original.body));
+		const translateTranscript = await loadAction();
+		await expect(translateTranscript(videoId, "es")).resolves.toMatchObject({
+			success: true,
+			translatedVtt: spanish,
+		});
+		expect(mocks.generateText).not.toHaveBeenCalled();
+
+		succeed();
+		const japanese = await translateTranscript(videoId, "ja");
+		expect(japanese.success).toBe(true);
+		expect(
+			mocks.objects.get(`${ownerId}/${videoId}/transcription.ja.vtt`)?.body,
+		).toContain("ja Original line 0");
+	});
+
 	it.each(["edited", "deleted"])(
 		"rejects saved captions when Original is %s directly in Drive",
 		async (change) => {
