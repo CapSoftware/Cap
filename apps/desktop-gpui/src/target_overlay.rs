@@ -677,6 +677,21 @@ fn resize_needs_app_choice(arrangement: &Arrangement) -> bool {
 /// (`foreign_window::can_arrange`).
 const FOCUS_SUPPORTED: bool = cfg!(any(target_os = "macos", windows, target_os = "linux"));
 
+fn focus_description(mode: Mode, camera: bool, focus: bool) -> (&'static str, &'static str) {
+    if mode == Mode::Instant && camera {
+        return (
+            tr::overlay::window::focus_instant_camera(),
+            tr::overlay::window::focus_body_instant_camera(),
+        );
+    }
+    let subtitle = if focus {
+        tr::overlay::window::focus_on()
+    } else {
+        tr::overlay::window::focus_off()
+    };
+    (subtitle, tr::overlay::window::focus_body())
+}
+
 fn saved_focus() -> bool {
     FOCUS_SUPPORTED
         && crate::store::GeneralSettings::load().window_capture_style
@@ -3728,11 +3743,7 @@ impl OverlayWindow {
         } else {
             tr::overlay::window::focus_enable()
         };
-        let explanation = if select.recording_mode == Mode::Instant && camera {
-            tr::overlay::window::focus_body_instant_camera()
-        } else {
-            tr::overlay::window::focus_body()
-        };
+        let (subtitle, explanation) = focus_description(select.recording_mode, camera, focus);
         let card = self.glass_surface().id("window-focus");
         let hint = Hint::new(title)
             .body(explanation)
@@ -3805,11 +3816,7 @@ impl OverlayWindow {
                             .line_height(px(15.))
                             .font_weight(FontWeight::NORMAL)
                             .text_color(theme.gray_11)
-                            .child(if focus {
-                                tr::overlay::window::focus_on()
-                            } else {
-                                tr::overlay::window::focus_off()
-                            }),
+                            .child(subtitle),
                     ),
             )
             .child(
@@ -7513,6 +7520,36 @@ mod tests {
         assert!(!icon_lookup_due(&id, Some(&retry), now + POLL_INTERVAL));
         assert!(icon_lookup_due(&other, Some(&retry), now));
         assert!(icon_lookup_due(&id, Some(&retry), retry.1));
+    }
+
+    #[test]
+    fn focus_description_matches_window_capture_with_and_without_a_camera() {
+        use tr::overlay::window;
+
+        for focus in [false, true] {
+            assert_eq!(
+                focus_description(Mode::Instant, true, focus),
+                (
+                    window::focus_instant_camera(),
+                    window::focus_body_instant_camera()
+                )
+            );
+            for (mode, camera) in [
+                (Mode::Instant, false),
+                (Mode::Studio, false),
+                (Mode::Studio, true),
+            ] {
+                let subtitle = if focus {
+                    window::focus_on()
+                } else {
+                    window::focus_off()
+                };
+                assert_eq!(
+                    focus_description(mode, camera, focus),
+                    (subtitle, window::focus_body())
+                );
+            }
+        }
     }
 
     #[test]
