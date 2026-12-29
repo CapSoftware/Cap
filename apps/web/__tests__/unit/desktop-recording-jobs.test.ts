@@ -34,7 +34,7 @@ vi.mock("@cap/database/schema", () => {
 			...fields.map((field) => [field, `${name}.${field}`]),
 		]);
 	return {
-		videos: table("videos", ["id", "ownerId", "source"]),
+		videos: table("videos", ["id", "ownerId", "source", "transcriptionStatus"]),
 		videoUploads: table("uploads", ["videoId"]),
 		mediaProcessingBudgets: table("budgets", ["id"]),
 		videoProcessingJobs: table("jobs", [
@@ -693,6 +693,25 @@ describe("late verification and source commitment", () => {
 		});
 		expect(result.job.verification?.requiredAudio).toBe(true);
 		expect(result.job.generation).toBe(attempt.generation);
+	});
+
+	it("keeps completed captions on retries and retires them with a replaced manifest", async () => {
+		const video = rows.videos?.[0];
+		if (!video) throw new Error("Missing video fixture");
+		video.transcriptionStatus = "COMPLETE";
+		await ensureSegmentProcessingJob({ videoId, userId, verification });
+		await ensureSegmentProcessingJob({ videoId, userId, verification });
+		expect(video.transcriptionStatus).toBe("COMPLETE");
+
+		await ensureSegmentProcessingJob({
+			videoId,
+			userId,
+			verification: {
+				...verification,
+				artifact: { kind: "segments", manifestSha256: "f".repeat(64) },
+			},
+		});
+		expect(video.transcriptionStatus).toBeNull();
 	});
 
 	it("fences an old attempt when an authenticated completion identifies a new artifact", async () => {

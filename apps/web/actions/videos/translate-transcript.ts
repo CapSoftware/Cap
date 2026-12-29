@@ -219,14 +219,12 @@ export async function translateTranscript(
 	}
 
 	const source = originalVtt.value;
-	const recordingKey = reuploadKey ?? manifestSha256;
-	const digest = sourceDigest(
-		recordingKey ? `${recordingKey}\n${source}` : source,
-	);
+	const digest = sourceDigest(source);
 	const pairKey = JSON.stringify([
 		translatedKey,
 		video.bucket,
 		video.storageIntegrationId,
+		reuploadKey ?? manifestSha256,
 		digest,
 	]);
 	const running = translationsInFlight.get(pairKey);

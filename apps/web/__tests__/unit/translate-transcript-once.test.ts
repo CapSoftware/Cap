@@ -908,8 +908,11 @@ describe("translateTranscript runs one translation pass per video and language",
 		});
 	});
 
-	it("bounds the storage reads of a request waiting on another instance", async () => {
+	it("waits on a deployed worker's source-only claim even with a desktop manifest", async () => {
 		vi.useFakeTimers({ toFake: ["setTimeout", "Date"] });
+		mocks.source = { type: "desktopSegments" };
+		mocks.manifestSha256 = originalHash;
+		store(manifestKey, manifest);
 		store(
 			markerKey(source),
 			JSON.stringify({
