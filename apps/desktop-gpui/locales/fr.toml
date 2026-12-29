@@ -5125,6 +5125,8 @@ with_colon = "{label} :"
 year = "Année"
 
 [screenshot_output.clipboard]
+close_editor = "Fermer l’éditeur après la copie"
+close_editor_description = "S’applique au raccourci clavier qui copie toute la capture."
 description = "Modifiez ce réglage si le collage dans certaines apps ou gestionnaires de presse-papiers pose problème."
 file = "Fichier seul"
 file_and_image = "Image et fichier (par défaut)"

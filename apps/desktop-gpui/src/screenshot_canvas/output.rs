@@ -1595,6 +1595,18 @@ impl ScreenshotEditorWindow {
         );
     }
 
+    pub(crate) fn keyboard_copy(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.copy_selected_annotation(cx) {
+            return;
+        }
+        if crate::screenshot_output::settings::OutputSettings::load().close_editor_after_copy {
+            self.copy_output(window, cx);
+        } else {
+            self.commit_open_edits(window, cx);
+            self.export_image(ExportDestination::Clipboard, window, cx);
+        }
+    }
+
     /// Copy, then close with the reference's fade (motion row 54). The fade
     /// starts once the clipboard holds the image, so the export never stalls it.
     pub(crate) fn copy_output(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -3565,6 +3577,43 @@ mod tests {
         });
         let written = image::open(edited_path(&fixture.bundle)).unwrap().to_rgba8();
         assert_eq!(written.as_raw(), &fixture.expected(&project));
+        crate::store::set_test_tauri_store_path(None);
+    }
+
+    #[gpui::test]
+    fn keyboard_copy_keeps_selections_and_failed_exports_open(cx: &mut gpui::TestAppContext) {
+        use crate::screenshot_output::settings;
+
+        let (fixture, cx) = save_fixture_answering(cx, false, Some(1));
+        fixture.editor.update_in(cx, |editor, window, cx| {
+            editor.keyboard_copy(window, cx);
+            assert!(!editor.canvas.output.close_after_copy);
+        });
+        cx.run_until_parked();
+        assert_eq!(fixture.renders(), 1);
+
+        assert!(settings::set(
+            settings::CLOSE_EDITOR_AFTER_COPY,
+            true.into()
+        ));
+        fixture.editor.update_in(cx, |editor, window, cx| {
+            editor.project.annotations.push(redaction("selected", 40.));
+            editor.selected_annotation = Some("selected".into());
+            editor.keyboard_copy(window, cx);
+            assert!(!editor.exporting);
+            assert!(!editor.canvas.output.close_after_copy);
+
+            editor.selected_annotation = None;
+            editor.keyboard_copy(window, cx);
+            assert!(editor.canvas.output.close_after_copy);
+        });
+        cx.run_until_parked();
+        assert_eq!(fixture.renders(), 2);
+        assert!(!cx.windows().is_empty());
+        fixture.editor.read_with(cx, |editor, _| {
+            assert!(!editor.exporting);
+            assert!(!editor.canvas.output.close_after_copy);
+        });
         crate::store::set_test_tauri_store_path(None);
     }
 

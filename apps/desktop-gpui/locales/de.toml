@@ -5125,6 +5125,8 @@ with_colon = "{label}:"
 year = "Jahr"
 
 [screenshot_output.clipboard]
+close_editor = "Editor nach dem Kopieren schließen"
+close_editor_description = "Gilt für das Kopieren des gesamten Screenshots per Tastenkürzel."
 description = "Ändern Sie dies, wenn das Einfügen in manche Apps oder Zwischenablage-Manager nicht klappt."
 file = "Nur Datei"
 file_and_image = "Bild und Datei (Standard)"

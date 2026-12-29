@@ -5127,6 +5127,8 @@ with_colon = "{label}:"
 year = "Year"
 
 [screenshot_output.clipboard]
+close_editor = "Close the editor after copying"
+close_editor_description = "Applies when you use the keyboard shortcut to copy the whole screenshot."
 description = "Change this if pasting into some apps or clipboard managers goes wrong."
 file = "File only"
 file_and_image = "Image and file (default)"

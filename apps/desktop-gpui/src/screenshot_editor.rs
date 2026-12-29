@@ -3088,10 +3088,7 @@ impl ScreenshotEditorWindow {
                 }
                 "c" => {
                     cx.stop_propagation();
-                    if !self.copy_selected_annotation(cx) {
-                        self.commit_open_edits(window, cx);
-                        self.export_image(ExportDestination::Clipboard, window, cx);
-                    }
+                    self.keyboard_copy(window, cx);
                 }
                 "v" => {
                     cx.stop_propagation();

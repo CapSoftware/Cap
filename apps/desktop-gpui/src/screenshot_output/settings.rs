@@ -26,6 +26,7 @@ pub const INCREMENT_NEXT: &str = "autoIncrementNext";
 pub const ASK_FOR_NAME: &str = "askForName";
 pub const RETINA_SUFFIX: &str = "retinaSuffix";
 pub const CLIPBOARD_FORMAT: &str = "clipboardFormat";
+pub const CLOSE_EDITOR_AFTER_COPY: &str = "closeEditorAfterCopy";
 pub const PLAY_SOUNDS: &str = "playSounds";
 pub const SHUTTER_SOUND: &str = "shutterSound";
 pub const MIGRATED: &str = "migrated";
@@ -172,6 +173,7 @@ pub struct OutputSettings {
     pub ask_for_name: bool,
     pub retina_suffix: bool,
     pub clipboard_format: ClipboardFormat,
+    pub close_editor_after_copy: bool,
     pub play_sounds: bool,
     pub shutter_sound: ShutterSound,
 }
@@ -198,6 +200,7 @@ impl Default for OutputSettings {
             } else {
                 ClipboardFormat::Image
             },
+            close_editor_after_copy: false,
             play_sounds: true,
             shutter_sound: ShutterSound::SystemDefault,
         }
@@ -263,6 +266,11 @@ impl OutputSettings {
             } else {
                 ClipboardFormat::Image
             },
+            close_editor_after_copy: bool_at(
+                map,
+                CLOSE_EDITOR_AFTER_COPY,
+                defaults.close_editor_after_copy,
+            ),
             play_sounds: bool_at(map, PLAY_SOUNDS, defaults.play_sounds),
             shutter_sound: str_at(map, SHUTTER_SOUND)
                 .and_then(ShutterSound::from_json)
@@ -372,6 +380,7 @@ mod tests {
         assert!(!settings.convert_to_srgb);
         assert!(!settings.add_border);
         assert_eq!(settings.background_preset, None);
+        assert!(!settings.close_editor_after_copy);
         assert!(settings.play_sounds);
         assert_eq!(settings.shutter_sound, ShutterSound::SystemDefault);
         assert_eq!(settings.increment_next, 1);
@@ -398,6 +407,7 @@ mod tests {
             "autoIncrementNext": 9,
             "askForName": true,
             "retinaSuffix": true,
+            "closeEditorAfterCopy": true,
             "playSounds": false,
             "shutterSound": "8bit",
         })));
@@ -414,6 +424,7 @@ mod tests {
         assert_eq!(settings.increment_next, 9);
         assert!(settings.ask_for_name);
         assert!(settings.retina_suffix);
+        assert!(settings.close_editor_after_copy);
         assert!(!settings.play_sounds);
         assert_eq!(settings.shutter_sound, ShutterSound::EightBit);
     }
