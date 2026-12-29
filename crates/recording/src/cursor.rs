@@ -22,6 +22,8 @@ mod keyboard_privacy;
 pub use keyboard_privacy::{HiddenKeyboardInput, hide_keyboard_input};
 #[cfg(target_os = "linux")]
 pub mod wayland;
+#[cfg(windows)]
+mod windows_raw_input;
 
 #[derive(Clone)]
 pub struct Cursor {
@@ -42,11 +44,114 @@ pub struct CursorActorResponse {
     pub keyboard_presses: Vec<KeyPressEvent>,
 }
 
+#[cfg(windows)]
+struct StopSignal(Option<Arc<windows_raw_input::WinStopEvent>>);
+
+#[cfg(windows)]
+impl StopSignal {
+    fn new() -> (Self, Option<Arc<windows_raw_input::WinStopEvent>>) {
+        let event = windows_raw_input::WinStopEvent::new().map(Arc::new);
+        let thread_event = event.clone();
+        (Self(event), thread_event)
+    }
+
+    fn signal(self) {
+        if let Some(event) = self.0 {
+            event.signal();
+        }
+    }
+}
+
+#[cfg(not(windows))]
+struct StopSignal(std::sync::mpsc::Sender<()>);
+
+#[cfg(not(windows))]
+impl StopSignal {
+    fn new() -> (Self, std::sync::mpsc::Receiver<()>) {
+        let (tx, rx) = std::sync::mpsc::channel();
+        (Self(tx), rx)
+    }
+
+    fn signal(self) {
+        let _ = self.0.send(());
+    }
+}
+
 pub struct CursorActor {
     stop: Option<DropGuard>,
-    stop_wakeup: Option<std::sync::mpsc::Sender<()>>,
+    stop_signal: Option<StopSignal>,
     thread: Option<std::thread::JoinHandle<()>>,
     pub rx: Shared<oneshot::Receiver<CursorActorResponse>>,
+}
+
+#[cfg(windows)]
+struct CursorInput {
+    backend: windows_raw_input::WindowsInputBackend,
+    stop_event: Option<Arc<windows_raw_input::WinStopEvent>>,
+}
+
+#[cfg(windows)]
+impl CursorInput {
+    fn new(
+        keyboard_capture: bool,
+        stop_event: Option<Arc<windows_raw_input::WinStopEvent>>,
+    ) -> Self {
+        Self {
+            backend: windows_raw_input::WindowsInputBackend::new(keyboard_capture),
+            stop_event,
+        }
+    }
+
+    fn is_event_driven(&self) -> bool {
+        self.backend.is_raw_input()
+    }
+
+    fn wait(&mut self, wait_ms: u32) -> std::ops::ControlFlow<()> {
+        self.backend
+            .wait_and_drain(self.stop_event.as_deref(), wait_ms)
+    }
+
+    fn read_mouse(&mut self) -> device_query::MouseState {
+        self.backend.read_mouse()
+    }
+
+    fn held_keys(&mut self) -> Option<Vec<device_query::Keycode>> {
+        Some(self.backend.held_keys())
+    }
+}
+
+#[cfg(not(windows))]
+struct CursorInput<'a> {
+    stop_rx: std::sync::mpsc::Receiver<()>,
+    read_mouse: &'a mut dyn FnMut() -> device_query::MouseState,
+    held_keys: &'a mut dyn FnMut() -> Option<Vec<device_query::Keycode>>,
+}
+
+#[cfg(not(windows))]
+impl CursorInput<'_> {
+    fn is_event_driven(&self) -> bool {
+        false
+    }
+
+    fn wait(&mut self, wait_ms: u32) -> std::ops::ControlFlow<()> {
+        if self
+            .stop_rx
+            .recv_timeout(std::time::Duration::from_millis(u64::from(wait_ms)))
+            .is_ok()
+        {
+            std::ops::ControlFlow::Break(())
+        } else {
+            std::ops::ControlFlow::Continue(())
+        }
+    }
+
+    fn read_mouse(&mut self) -> device_query::MouseState {
+        (self.read_mouse)()
+    }
+
+    fn held_keys(&mut self) -> Option<Vec<device_query::Keycode>> {
+        (self.held_keys)()
+    }
 }
 
 #[derive(Clone)]
@@ -289,8 +394,8 @@ mod window_cursor_tests {
 impl CursorActor {
     pub fn stop(&mut self) {
         drop(self.stop.take());
-        if let Some(stop_wakeup) = self.stop_wakeup.take() {
-            let _ = stop_wakeup.send(());
+        if let Some(stop_signal) = self.stop_signal.take() {
+            stop_signal.signal();
         }
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
@@ -792,19 +897,20 @@ pub fn spawn_cursor_recorder(
         });
         return CursorActor {
             stop: None,
-            stop_wakeup: None,
+            stop_signal: None,
             thread: None,
             rx: rx.shared(),
         };
     }
 
+    #[cfg(not(windows))]
     use device_query::{DeviceQuery, DeviceState};
     use std::time::Duration;
     use tracing::{error, info};
 
     let stop_token = CancellationToken::new();
     let (tx, rx) = oneshot::channel();
-    let (stop_wakeup_tx, stop_wakeup_rx) = std::sync::mpsc::channel();
+    let (stop_signal, stop_waiter) = StopSignal::new();
 
     let scope = crate::output_pipeline::PipelineBuildScope::current();
     if let Some(scope) = &scope {
@@ -839,11 +945,15 @@ pub fn spawn_cursor_recorder(
         // held keys of other apps just read as released (issue #4410).
         #[cfg(target_os = "macos")]
         let device_state = DeviceState;
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(target_os = "linux")]
         let device_state = DeviceState::new();
+        #[cfg(windows)]
+        let mut cursor_input = CursorInput::new(keyboard_capture, stop_waiter);
         // Reading the held keys asks the OS about every key it knows (two
-        // CoreGraphics queries per key on macOS, 256 GetAsyncKeyState calls
-        // on Windows), so skip it when the keys are not being recorded.
+        // CoreGraphics queries per key on macOS), so skip it when the keys are
+        // not being recorded. On Windows, Raw Input tracks key transitions
+        // directly with zero GetAsyncKeyState syscalls.
+        #[cfg(not(windows))]
         let held_keys = || {
             if keyboard_capture {
                 device_state.get_keys()
@@ -861,14 +971,20 @@ pub fn spawn_cursor_recorder(
                 Some(Vec::new())
             }
         };
-        #[cfg(not(target_os = "linux"))]
-        let held_keys = || Some(held_keys());
+        #[cfg(target_os = "macos")]
+        let mut held_keys = || Some(held_keys());
         #[cfg(target_os = "linux")]
         let mut read_mouse = crate::screen_capture::xfwm::mouse_reader(&device_state);
-        #[cfg(not(target_os = "linux"))]
-        let read_mouse = || device_state.get_mouse();
-        let mut last_mouse_state = read_mouse();
-        let mut last_keys = held_keys().unwrap_or_default();
+        #[cfg(target_os = "macos")]
+        let mut read_mouse = || device_state.get_mouse();
+        #[cfg(not(windows))]
+        let mut cursor_input = CursorInput {
+            stop_rx: stop_waiter,
+            read_mouse: &mut read_mouse,
+            held_keys: &mut held_keys,
+        };
+        let mut last_mouse_state = cursor_input.read_mouse();
+        let mut last_keys = cursor_input.held_keys().unwrap_or_default();
 
         let mut last_position =
             cap_cursor_capture::RawCursorPosition::from_coords(last_mouse_state.coords);
@@ -905,10 +1021,27 @@ pub fn spawn_cursor_recorder(
                 break;
             }
 
-            if stop_wakeup_rx
-                .recv_timeout(Duration::from_millis(16))
-                .is_ok()
+            let wait_ms = if !cursor_input.is_event_driven()
+                || target.window.is_some()
+                || last_cursor_id.is_none()
+                || awaiting_start
             {
+                16
+            } else {
+                let shape_interval =
+                    stationary_shape_check_interval(last_cursor_activity.elapsed());
+                let shape_remaining = shape_interval.saturating_sub(last_shape_check.elapsed());
+                let flush_remaining = if has_incremental_outputs {
+                    flush_interval.saturating_sub(last_flush.elapsed())
+                } else {
+                    Duration::from_secs(5)
+                };
+                shape_remaining
+                    .min(flush_remaining)
+                    .as_millis()
+                    .clamp(1, 5000) as u32
+            };
+            if cursor_input.wait(wait_ms).is_break() {
                 break;
             }
 
@@ -926,17 +1059,17 @@ pub fn spawn_cursor_recorder(
             }
 
             let Some(epoch) = input_epoch(start_gate.as_ref(), start_time) else {
-                last_mouse_state = read_mouse();
+                last_mouse_state = cursor_input.read_mouse();
                 last_position =
                     cap_cursor_capture::RawCursorPosition::from_coords(last_mouse_state.coords);
-                last_keys = held_keys().unwrap_or_default();
+                last_keys = cursor_input.held_keys().unwrap_or_default();
                 continue;
             };
             #[cfg(windows)]
             let elapsed = tick.saturating_duration_since(epoch).as_secs_f64() * 1000.0;
             #[cfg(not(windows))]
             let elapsed = epoch.elapsed().as_secs_f64() * 1000.0;
-            let mouse_state = read_mouse();
+            let mouse_state = cursor_input.read_mouse();
 
             let position = cap_cursor_capture::RawCursorPosition::from_coords(mouse_state.coords);
             // The first sample after the gate opens is always recorded so the
@@ -1107,7 +1240,7 @@ pub fn spawn_cursor_recorder(
                 last_mouse_state = mouse_state;
             }
 
-            if let Some(current_keys) = held_keys() {
+            if let Some(current_keys) = cursor_input.held_keys() {
                 push_key_changes(
                     &last_keys,
                     &current_keys,
@@ -1166,7 +1299,7 @@ pub fn spawn_cursor_recorder(
 
     CursorActor {
         stop: Some(stop_token.drop_guard()),
-        stop_wakeup: Some(stop_wakeup_tx),
+        stop_signal: Some(stop_signal),
         thread: Some(thread),
         rx: rx.shared(),
     }

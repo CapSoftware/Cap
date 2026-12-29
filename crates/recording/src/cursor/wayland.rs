@@ -8,8 +8,8 @@
 
 use super::{
     CURSOR_FLUSH_INTERVAL_SECS, CursorActor, CursorActorResponse, CursorData, CursorFileWriter,
-    Cursors, FlushedEvents, IncrementalCaptureOutputs, IncrementalFiles, cursor_id_for_image,
-    input_epoch, still_shape_confirmation,
+    Cursors, FlushedEvents, IncrementalCaptureOutputs, IncrementalFiles, StopSignal,
+    cursor_id_for_image, input_epoch, still_shape_confirmation,
 };
 use crate::RecordingStartGate;
 use cap_project::{CursorMoveEvent, XY};
@@ -250,7 +250,7 @@ pub fn spawn_wayland_cursor_recorder(
 ) -> CursorActor {
     let stop_token = CancellationToken::new();
     let (tx, rx) = oneshot::channel();
-    let (stop_wakeup_tx, stop_wakeup_rx) = std::sync::mpsc::channel::<()>();
+    let (stop_signal, stop_wakeup_rx) = StopSignal::new();
 
     let scope = crate::output_pipeline::PipelineBuildScope::current();
     if let Some(scope) = &scope {
@@ -363,7 +363,7 @@ pub fn spawn_wayland_cursor_recorder(
 
     CursorActor {
         stop: Some(stop_token.drop_guard()),
-        stop_wakeup: Some(stop_wakeup_tx),
+        stop_signal: Some(stop_signal),
         thread: Some(thread),
         rx: rx.shared(),
     }
