@@ -1158,7 +1158,9 @@ pub fn set_segment_start(
             return false;
         }
         segment.trim_start_to(start);
-        if !matches!(kind, TrackKind::Style | TrackKind::Image) {
+        // Lane reorders keep these lists in their own order, so a sort here
+        // would move the segment a running drag still writes by index.
+        if !matches!(kind, TrackKind::Style | TrackKind::Image | TrackKind::Audio) {
             sort_track(segments);
         }
         true
@@ -1180,7 +1182,9 @@ pub fn set_segment_end(
             return false;
         }
         segment.set_end(end);
-        if !matches!(kind, TrackKind::Style | TrackKind::Image) {
+        // Lane reorders keep these lists in their own order, so a sort here
+        // would move the segment a running drag still writes by index.
+        if !matches!(kind, TrackKind::Style | TrackKind::Image | TrackKind::Audio) {
             sort_track(segments);
         }
         true
@@ -6625,6 +6629,26 @@ mod style_image_tests {
                 .collect::<Vec<_>>(),
             names
         );
+    }
+
+    #[test]
+    fn trimming_audio_after_a_lane_reorder_keeps_the_dragged_segment_at_its_index() {
+        let mut project = project();
+        let timeline = project.timeline.as_mut().unwrap();
+        timeline.audio_segments = vec![
+            default_audio_segment(0., 4., 0, "a.wav".into(), "A".into(), Some(10.)),
+            default_audio_segment(0., 4., 1, "b.wav".into(), "B".into(), Some(10.)),
+        ];
+
+        assert!(reorder_track_lane(timeline, TrackKind::Audio, 1, 0));
+        assert!(set_segment_end(timeline, TrackKind::Audio, 0, 3.));
+        assert!(set_segment_end(timeline, TrackKind::Audio, 0, 2.));
+        assert!(set_segment_start(timeline, TrackKind::Audio, 0, 1.));
+
+        let a = &timeline.audio_segments[0];
+        assert_eq!((a.path.as_str(), a.start, a.end), ("a.wav", 1., 2.));
+        let b = &timeline.audio_segments[1];
+        assert_eq!((b.path.as_str(), b.start, b.end), ("b.wav", 0., 4.));
     }
 
     #[test]
