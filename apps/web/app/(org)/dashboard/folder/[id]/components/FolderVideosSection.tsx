@@ -73,15 +73,12 @@ export default function FolderVideosSection({
 	// Personal folders hold the viewer's own Caps, the only ones they can archive.
 	const canArchive = allowBulkDelete && location.type === "personal";
 	const archiveCaps = useArchiveCaps({
-		onDone: (ids) =>
-			setSelectedCaps((current) => current.filter((id) => !ids.includes(id))),
+		onDone: selection.removeSelected,
 		onLeave: leavingCaps.leave,
 		onReturn: leavingCaps.restore,
 	});
 
-	useCapsMoved((ids) =>
-		setSelectedCaps((current) => current.filter((id) => !ids.includes(id))),
-	);
+	useCapsMoved(selection.removeSelected);
 
 	const rpc = useRpcClient();
 
@@ -212,7 +209,7 @@ export default function FolderVideosSection({
 										analytics={analytics[video.id] || 0}
 										userId={user?.id}
 										isLoadingAnalytics={analyticsQuery.isLoading}
-										isSelected={selectedCaps.includes(video.id)}
+										isSelected={selection.selectedIds.has(video.id)}
 										anyCapSelected={selectedCaps.length > 0}
 										isDeleting={isDeletingCaps || isDeletingCap}
 										onSelectToggle={

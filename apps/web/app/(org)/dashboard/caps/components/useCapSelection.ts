@@ -70,6 +70,14 @@ export function useCapSelection({
 		[pageIds],
 	);
 
+	const selectedIds = useMemo(() => new Set(selected), [selected]);
+	const removeSelected = useCallback(
+		(ids: readonly Video.VideoId[]) => {
+			setSelected((current) => deselectPage(ids, current));
+		},
+		[setSelected],
+	);
+
 	const pageState: PageSelectionState = useMemo(
 		() => pageSelectionState(pageIds, selected),
 		[pageIds, selected],
@@ -150,6 +158,8 @@ export function useCapSelection({
 
 	return {
 		selected,
+		selectedIds,
+		removeSelected,
 		setSelected,
 		toggle,
 		togglePage,

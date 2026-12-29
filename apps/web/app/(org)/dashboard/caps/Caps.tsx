@@ -143,13 +143,10 @@ export const Caps = ({
 	const selectedCaps = selection.selected;
 	const setSelectedCaps = selection.setSelected;
 
-	useCapsMoved((ids) =>
-		setSelectedCaps((current) => current.filter((id) => !ids.includes(id))),
-	);
+	useCapsMoved(selection.removeSelected);
 
 	const archiveCaps = useArchiveCaps({
-		onDone: (ids) =>
-			setSelectedCaps((current) => current.filter((id) => !ids.includes(id))),
+		onDone: selection.removeSelected,
 		onLeave: leavingCaps.leave,
 		onReturn: leavingCaps.restore,
 	});
@@ -425,7 +422,7 @@ export const Caps = ({
 												onDelete={() => deleteCap(video.id)}
 												userId={user?.id}
 												isLoadingAnalytics={isLoadingAnalytics}
-												isSelected={selectedCaps.includes(video.id)}
+												isSelected={selection.selectedIds.has(video.id)}
 												anyCapSelected={anyCapSelected}
 												onSelectToggle={(options) =>
 													selection.toggle(video.id, options)
