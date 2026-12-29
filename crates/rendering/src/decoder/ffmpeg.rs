@@ -32,7 +32,7 @@ use super::{
 };
 
 mod presentation;
-use presentation::{ClipRequest, ClipSamples};
+use presentation::{ClipReadaheadConfig, ClipRequest, ClipSamples};
 
 #[cfg(test)]
 mod tests;
@@ -449,8 +449,36 @@ impl CachedFrame {
             }
             Self::Processed(data) => OutputFrame {
                 number: data.number,
-                frame: data.clone().to_decoded_frame(),
+                frame: data.to_decoded_frame(),
             },
+        }
+    }
+
+    fn set_presentation(&mut self, number: u32, presentation_secs: f64) {
+        match self {
+            Self::Raw {
+                number: current_number,
+                presentation_secs: current_secs,
+                ..
+            } => {
+                *current_number = number;
+                *current_secs = presentation_secs;
+            }
+            Self::Processed(frame) => {
+                frame.number = number;
+                frame.presentation_secs = presentation_secs;
+            }
+            #[cfg(target_os = "windows")]
+            Self::Gpu {
+                frame,
+                number: current_number,
+                ..
+            } => {
+                *current_number = number;
+                if let Some(sample) = &mut frame.presentation {
+                    sample.secs = presentation_secs;
+                }
+            }
         }
     }
 }
@@ -684,6 +712,14 @@ fn first_frame(
     }
 }
 
+#[derive(Clone, Copy)]
+struct WorkerConfig {
+    name: &'static str,
+    fps: u32,
+    use_hw_acceleration: bool,
+    clip_readahead: ClipReadaheadConfig,
+}
+
 pub struct FfmpegDecoder;
 
 impl FfmpegDecoder {
@@ -706,12 +742,15 @@ impl FfmpegDecoder {
         use_hw_acceleration: bool,
     ) -> Result<(), String> {
         Self::spawn_worker(
-            name,
+            WorkerConfig {
+                name,
+                fps,
+                use_hw_acceleration,
+                clip_readahead: ClipReadaheadConfig::from_env(),
+            },
             DecoderInput::Ordinary(path),
-            fps,
             rx,
             ready_tx,
-            use_hw_acceleration,
             None,
         )
         .map(drop)
@@ -725,13 +764,35 @@ impl FfmpegDecoder {
         ready_tx: oneshot::Sender<Result<DecoderInitResult, String>>,
         use_hw_acceleration: bool,
     ) -> std::thread::JoinHandle<()> {
-        Self::spawn_worker(
-            "ordinary-test",
-            DecoderInput::Ordinary(path),
+        Self::spawn_ordinary_test_worker_with_clip_readahead(
+            path,
             fps,
             rx,
             ready_tx,
             use_hw_acceleration,
+            ClipReadaheadConfig::default(),
+        )
+    }
+
+    #[cfg(test)]
+    fn spawn_ordinary_test_worker_with_clip_readahead(
+        path: PathBuf,
+        fps: u32,
+        rx: mpsc::Receiver<VideoDecoderMessage>,
+        ready_tx: oneshot::Sender<Result<DecoderInitResult, String>>,
+        use_hw_acceleration: bool,
+        clip_readahead: ClipReadaheadConfig,
+    ) -> std::thread::JoinHandle<()> {
+        Self::spawn_worker(
+            WorkerConfig {
+                name: "ordinary-test",
+                fps,
+                use_hw_acceleration,
+                clip_readahead,
+            },
+            DecoderInput::Ordinary(path),
+            rx,
+            ready_tx,
             None,
         )
         .unwrap()
@@ -747,46 +808,40 @@ impl FfmpegDecoder {
         managed: Arc<ManagedVideoControl>,
     ) -> Result<std::thread::JoinHandle<()>, String> {
         Self::spawn_worker(
-            name,
+            WorkerConfig {
+                name,
+                fps,
+                use_hw_acceleration,
+                clip_readahead: ClipReadaheadConfig::from_env(),
+            },
             DecoderInput::Managed(input),
-            fps,
             rx,
             ready_tx,
-            use_hw_acceleration,
             Some(managed),
         )
     }
 
     fn spawn_worker(
-        name: &'static str,
+        config: WorkerConfig,
         input: DecoderInput,
-        fps: u32,
         rx: mpsc::Receiver<VideoDecoderMessage>,
         ready_tx: oneshot::Sender<Result<DecoderInitResult, String>>,
-        use_hw_acceleration: bool,
         managed: Option<Arc<ManagedVideoControl>>,
     ) -> Result<std::thread::JoinHandle<()>, String> {
         let is_managed = managed.is_some();
+        let worker_name = config.name;
         let worker = move || {
             if let Some(control) = &managed {
                 control.run_worker(|| {
-                    Self::run(
-                        name,
-                        input,
-                        fps,
-                        rx,
-                        ready_tx,
-                        use_hw_acceleration,
-                        managed.clone(),
-                    );
+                    Self::run(config, input, rx, ready_tx, managed.clone());
                 });
             } else {
-                Self::run(name, input, fps, rx, ready_tx, use_hw_acceleration, None);
+                Self::run(config, input, rx, ready_tx, None);
             }
         };
         if is_managed {
             std::thread::Builder::new()
-                .name(format!("managed-video-{name}"))
+                .name(format!("managed-video-{worker_name}"))
                 .spawn(worker)
                 .map_err(|error| error.to_string())
         } else {
@@ -795,14 +850,18 @@ impl FfmpegDecoder {
     }
 
     fn run(
-        name: &'static str,
+        config: WorkerConfig,
         input: DecoderInput,
-        fps: u32,
         rx: mpsc::Receiver<VideoDecoderMessage>,
         ready_tx: oneshot::Sender<Result<DecoderInitResult, String>>,
-        use_hw_acceleration: bool,
         managed: Option<Arc<ManagedVideoControl>>,
     ) {
+        let WorkerConfig {
+            name,
+            fps,
+            use_hw_acceleration,
+            clip_readahead,
+        } = config;
         let hw_device_type = if use_hw_acceleration {
             #[cfg(target_os = "windows")]
             {
@@ -1015,12 +1074,43 @@ impl FfmpegDecoder {
             let mut sw_clips = ClipSamples::new(
                 sw_first_ever_frame.borrow().as_ref(),
                 sw_cache.values().next(),
+                clip_readahead,
             );
-            while let Ok(r) = rx.recv() {
+            let mut pending_requests: Vec<PendingRequest> = Vec::with_capacity(8);
+            'sw_loop: loop {
+                let r = loop {
+                    if managed_stopped(managed.as_ref()) {
+                        return;
+                    }
+                    match rx.try_recv() {
+                        Ok(message) => break message,
+                        Err(mpsc::TryRecvError::Disconnected) => break 'sw_loop,
+                        Err(mpsc::TryRecvError::Empty) => {}
+                    }
+                    if sw_clips.can_readahead() {
+                        sw_clips.readahead_one(&mut sw_this, &mut sw_converter, sw_time_base, fps);
+                        sw_frames = sw_this.frames();
+                        continue;
+                    }
+                    if sw_clips.has_readahead() {
+                        match rx.recv_timeout(sw_clips.idle_timeout()) {
+                            Ok(message) => break message,
+                            Err(mpsc::RecvTimeoutError::Timeout) => {
+                                sw_clips.drop_readahead_on_idle();
+                                continue;
+                            }
+                            Err(mpsc::RecvTimeoutError::Disconnected) => break 'sw_loop,
+                        }
+                    }
+                    match rx.recv() {
+                        Ok(message) => break message,
+                        Err(_) => break 'sw_loop,
+                    }
+                };
                 if managed_stopped(managed.as_ref()) {
                     return;
                 }
-                let mut pending_requests: Vec<PendingRequest> = Vec::with_capacity(8);
+                pending_requests.clear();
                 let mut push_request =
                     |requested_time: f32,
                      exact: Option<ExactFrame>,
@@ -1057,14 +1147,16 @@ impl FfmpegDecoder {
                     }
                 }
 
-                pending_requests.sort_by_key(|r| r.frame);
+                if pending_requests.len() > 1 {
+                    pending_requests.sort_by_key(|r| r.frame);
+                }
 
                 for PendingRequest {
                     time: requested_time,
                     frame: requested_frame,
                     exact,
                     reply,
-                } in pending_requests
+                } in pending_requests.drain(..)
                 {
                     if managed_stopped(managed.as_ref()) {
                         return;
@@ -1082,6 +1174,7 @@ impl FfmpegDecoder {
                             &input,
                             &mut sw_this,
                             &mut sw_converter,
+                            managed.as_ref(),
                             ClipRequest {
                                 time_base: sw_time_base,
                                 time: requested_time,
@@ -1118,6 +1211,9 @@ impl FfmpegDecoder {
                     if let Some(first_frame) = sw_first_ever_frame.borrow().clone()
                         && requested_frame <= first_frame.number
                     {
+                        if sw_clips.is_active() {
+                            sw_clips.drop_readahead_on_idle();
+                        }
                         *sw_last_sent_frame.borrow_mut() = Some(first_frame.clone());
                         let _ = reply.send(first_frame.frame);
                         continue;
@@ -1137,6 +1233,9 @@ impl FfmpegDecoder {
                             .map(|c| c.produce(&mut sw_converter))
                             .or_else(|| sw_gap_hold.clone().filter(|h| h.number == hole_start));
                         if let Some(data) = data {
+                            if sw_clips.is_active() {
+                                sw_clips.drop_readahead_on_idle();
+                            }
                             sw_gap_hold = Some(data.clone());
                             *sw_last_sent_frame.borrow_mut() = Some(data.clone());
                             let _ = reply.send(data.frame);
@@ -1624,83 +1723,109 @@ impl FfmpegDecoder {
             .and_then(|value| value.parse::<u32>().ok())
             .unwrap_or(0)
             .min(readahead_limit);
-        let mut clips = ClipSamples::new(first_ever_frame.borrow().as_ref(), cache.values().next());
+        let mut clips = ClipSamples::new(
+            first_ever_frame.borrow().as_ref(),
+            cache.values().next(),
+            clip_readahead,
+        );
         let mut readahead_exhausted = false;
+        let mut non_clip_served = false;
+        let mut pending_requests: Vec<PendingRequest> = Vec::with_capacity(8);
         loop {
-            let r = if readahead > 0 {
+            let r = loop {
+                if managed_stopped(managed.as_ref()) {
+                    return;
+                }
                 match rx.try_recv() {
-                    Ok(message) => message,
-                    Err(mpsc::TryRecvError::Disconnected) => break,
-                    Err(mpsc::TryRecvError::Empty) => {
-                        // Cache hits don't touch `last_active_frame`; the
-                        // last frame actually sent is the renderer's position.
-                        let anchor = last_sent_frame
-                            .borrow()
-                            .as_ref()
-                            .map(|sent| sent.number)
-                            .or(last_active_frame);
-                        if !readahead_exhausted && wants_readahead(&cache, anchor, readahead) {
-                            clips.leave();
-                            if managed_stopped(managed.as_ref()) {
-                                return;
-                            }
-                            match frames.next() {
-                                Some(Ok(frame)) => {
-                                    if let Some(pts) = frame.pts() {
-                                        let current_frame = pts_to_frame(pts, time_base, fps);
-                                        let current_secs = super::pts_secs(pts, time_base);
-                                        if let Some(prev) = prev_vended
-                                            && current_frame > prev + 1
-                                        {
-                                            record_pts_hole(&mut pts_holes, prev, current_frame);
-                                        }
-                                        prev_vended = Some(current_frame);
-                                        reader_at = Some(current_frame);
-                                        let mut cache_frame = CachedFrame::Raw {
-                                            frame,
-                                            number: current_frame,
-                                            presentation_secs: current_secs,
-                                        };
-                                        cache_frame.produce(&mut converter);
-                                        insert_cached_frame(
-                                            &mut cache,
-                                            current_frame,
-                                            cache_frame,
-                                            current_frame,
-                                            last_active_frame,
-                                            MAX_FRAME_CACHE_BYTES,
-                                        );
-                                    } else {
-                                        prev_vended = None;
+                    Ok(message) => break message,
+                    Err(mpsc::TryRecvError::Disconnected) => return,
+                    Err(mpsc::TryRecvError::Empty) => {}
+                }
+                if clips.can_readahead() {
+                    clips.readahead_one(&mut this, &mut converter, time_base, fps);
+                    frames = this.frames();
+                    hardware = frames.is_hardware_accelerated();
+                    continue;
+                }
+                if readahead > 0 && !clips.is_active() && !readahead_exhausted {
+                    // Cache hits don't touch `last_active_frame`; the last
+                    // frame actually sent is the renderer's position once a
+                    // non-clip request has been served.
+                    let anchor = non_clip_served
+                        .then(|| {
+                            last_sent_frame
+                                .borrow()
+                                .as_ref()
+                                .map(|sent| sent.number)
+                                .or(last_active_frame)
+                        })
+                        .flatten();
+                    if wants_readahead(&cache, anchor, readahead) {
+                        clips.leave();
+                        if managed_stopped(managed.as_ref()) {
+                            return;
+                        }
+                        match frames.next() {
+                            Some(Ok(frame)) => {
+                                if let Some(pts) = frame.pts() {
+                                    let current_frame = pts_to_frame(pts, time_base, fps);
+                                    let current_secs = super::pts_secs(pts, time_base);
+                                    if let Some(prev) = prev_vended
+                                        && current_frame > prev + 1
+                                    {
+                                        record_pts_hole(&mut pts_holes, prev, current_frame);
                                     }
-                                }
-                                Some(Err(_)) => {
-                                    // Nothing after a failed picture is read
-                                    // ahead: an export decodes it again first.
+                                    prev_vended = Some(current_frame);
+                                    reader_at = Some(current_frame);
+                                    let mut cache_frame = CachedFrame::Raw {
+                                        frame,
+                                        number: current_frame,
+                                        presentation_secs: current_secs,
+                                    };
+                                    cache_frame.produce(&mut converter);
+                                    insert_cached_frame(
+                                        &mut cache,
+                                        current_frame,
+                                        cache_frame,
+                                        current_frame,
+                                        last_active_frame.or(anchor),
+                                        MAX_FRAME_CACHE_BYTES,
+                                    );
+                                } else {
                                     prev_vended = None;
-                                    decode_error = true;
-                                    readahead_exhausted = true;
                                 }
-                                None => readahead_exhausted = true,
                             }
-                            continue;
+                            Some(Err(_)) => {
+                                // Nothing after a failed picture is read
+                                // ahead: an export decodes it again first.
+                                prev_vended = None;
+                                decode_error = true;
+                                readahead_exhausted = true;
+                            }
+                            None => readahead_exhausted = true,
                         }
-                        match rx.recv() {
-                            Ok(message) => message,
-                            Err(_) => break,
-                        }
+                        continue;
                     }
                 }
-            } else {
+                if clips.has_readahead() {
+                    match rx.recv_timeout(clips.idle_timeout()) {
+                        Ok(message) => break message,
+                        Err(mpsc::RecvTimeoutError::Timeout) => {
+                            clips.drop_readahead_on_idle();
+                            continue;
+                        }
+                        Err(mpsc::RecvTimeoutError::Disconnected) => return,
+                    }
+                }
                 match rx.recv() {
-                    Ok(message) => message,
-                    Err(_) => break,
+                    Ok(message) => break message,
+                    Err(_) => return,
                 }
             };
             if managed_stopped(managed.as_ref()) {
                 return;
             }
-            let mut pending_requests: Vec<PendingRequest> = Vec::with_capacity(8);
+            pending_requests.clear();
             let mut push_request =
                 |requested_time: f32,
                  exact: Option<ExactFrame>,
@@ -1737,14 +1862,16 @@ impl FfmpegDecoder {
                 }
             }
 
-            pending_requests.sort_by_key(|r| r.frame);
+            if pending_requests.len() > 1 {
+                pending_requests.sort_by_key(|r| r.frame);
+            }
 
             for PendingRequest {
                 time: requested_time,
                 frame: requested_frame,
                 exact,
                 reply,
-            } in pending_requests
+            } in pending_requests.drain(..)
             {
                 if managed_stopped(managed.as_ref()) {
                     return;
@@ -1762,6 +1889,7 @@ impl FfmpegDecoder {
                         &input,
                         &mut this,
                         &mut converter,
+                        managed.as_ref(),
                         ClipRequest {
                             time_base,
                             time: requested_time,
@@ -1783,6 +1911,7 @@ impl FfmpegDecoder {
                     }
                     continue;
                 }
+                non_clip_served = true;
                 if let Some(cached) = cache.get_mut(&requested_frame) {
                     let data = cached.produce(&mut converter);
 
@@ -1800,6 +1929,9 @@ impl FfmpegDecoder {
                 if let Some(first_frame) = first_ever_frame.borrow().clone()
                     && requested_frame <= first_frame.number
                 {
+                    if clips.is_active() {
+                        clips.drop_readahead_on_idle();
+                    }
                     *last_sent_frame.borrow_mut() = Some(first_frame.clone());
                     let _ = reply.send(first_frame.frame);
                     continue;
@@ -1824,6 +1956,9 @@ impl FfmpegDecoder {
                         .map(|c| c.produce(&mut converter))
                         .or_else(|| gap_hold.clone().filter(|h| h.number == hole_start));
                     if let Some(data) = data {
+                        if clips.is_active() {
+                            clips.drop_readahead_on_idle();
+                        }
                         gap_hold = Some(data.clone());
                         *last_sent_frame.borrow_mut() = Some(data.clone());
                         let _ = reply.send(data.frame);
