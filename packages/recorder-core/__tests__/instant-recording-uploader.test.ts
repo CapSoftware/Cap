@@ -1078,28 +1078,25 @@ describe("InstantRecordingUploader", () => {
 		).rejects.toThrow("Upload could not keep up with recording");
 	});
 
-	it("uploads large finalized blobs in multiple parts without hitting live overflow limits", async () => {
+	it("keeps uploading a finalized blob past the buffer limit while its first part waits", async () => {
+		const uploads = new EventEmitter();
+		const firstPart = once(uploads, "release");
+		let peakPending = 0;
+		let completedParts: { partNumber: number; etag: string }[] = [];
 		const fetchMock = vi.fn(
 			async (input: RequestInfo | URL, init?: RequestInit) => {
 				const url = input.toString();
 				const body = init?.body ? JSON.parse(init.body as string) : null;
 
 				if (url === "/api/upload/multipart/presign-part") {
+					if (body.partNumber === 1) await firstPart;
 					return makeJsonResponse({
 						presignedUrl: `https://uploads.example/part-${body.partNumber}`,
 					});
 				}
 
 				if (url === "/api/upload/multipart/complete") {
-					expect(body.parts).toHaveLength(9);
-					expect(body.parts[0]).toMatchObject({
-						partNumber: 1,
-						etag: "etag-1",
-					});
-					expect(body.parts[8]).toMatchObject({
-						partNumber: 9,
-						etag: "etag-9",
-					});
+					completedParts = body.parts;
 					return makeJsonResponse({ success: true });
 				}
 
@@ -1123,7 +1120,13 @@ describe("InstantRecordingUploader", () => {
 			subpath: "raw-upload.mp4",
 			setUploadStatus: vi.fn(),
 			sendProgressUpdate,
-			onChunkStateChange: vi.fn(),
+			onChunkStateChange: (chunks) => {
+				const pending = chunks.filter((chunk) => chunk.status !== "complete");
+				peakPending = Math.max(peakPending, pending.length);
+				if (peakPending > 3 || (chunks.length === 9 && pending.length === 1)) {
+					uploads.emit("release");
+				}
+			},
 		});
 
 		await uploader.finalize({
@@ -1136,6 +1139,12 @@ describe("InstantRecordingUploader", () => {
 			([input]) => input.toString() === "/api/upload/multipart/presign-part",
 		);
 		expect(presignCalls).toHaveLength(9);
+		expect(peakPending).toBe(3);
+		expect(completedParts.map((part) => part.partNumber)).toEqual([
+			1, 2, 3, 4, 5, 6, 7, 8, 9,
+		]);
+		expect(completedParts[0]?.etag).toBe("etag-9");
+		expect(completedParts[8]?.etag).toBe("etag-8");
 		expect(sendProgressUpdate).toHaveBeenLastCalledWith(
 			FINALIZED_BLOB_BYTES,
 			FINALIZED_BLOB_BYTES,
@@ -1436,38 +1445,49 @@ describe("InstantRecordingUploader", () => {
 			]),
 		).resolves.toBe("cancelled");
 	});
-	it("stops retrying a part when its recording no longer exists", async () => {
-		const fetchMock = vi.fn(
-			async () =>
-				new Response(
-					JSON.stringify({ error: "Video not found", code: "VIDEO_NOT_FOUND" }),
-					{
-						status: 404,
-					},
-				),
-		);
-		vi.stubGlobal("fetch", fetchMock);
-		const uploader = new InstantRecordingUploader({
-			videoId,
-			uploadId: "upload-123",
-			mimeType: "video/webm",
-			subpath: "raw-upload.webm",
-			setUploadStatus: vi.fn(),
-			sendProgressUpdate: vi.fn().mockResolvedValue(undefined),
-		});
-		const chunk = makeBlob(STREAMED_PART_BYTES, "video/webm");
-		uploader.handleChunk(chunk, chunk.size);
-		await new Promise((resolve) => setTimeout(resolve, 0));
-		expect(fetchMock).toHaveBeenCalledTimes(1);
-		await expect(
-			uploader.finalize({
-				durationSeconds: 1,
-				width: 320,
-				height: 180,
+	it.each(["streamed", "finalized"])(
+		"stops scheduling %s parts when the recording no longer exists",
+		async (mode) => {
+			const fetchMock = vi.fn(
+				async () =>
+					new Response(
+						JSON.stringify({
+							error: "Video not found",
+							code: "VIDEO_NOT_FOUND",
+						}),
+						{
+							status: 404,
+						},
+					),
+			);
+			vi.stubGlobal("fetch", fetchMock);
+			const uploader = new InstantRecordingUploader({
+				videoId,
+				uploadId: "upload-123",
+				mimeType: "video/webm",
 				subpath: "raw-upload.webm",
-			}),
-		).rejects.toThrow("404");
-	});
+				setUploadStatus: vi.fn(),
+				sendProgressUpdate: vi.fn().mockResolvedValue(undefined),
+			});
+			const streamed = mode === "streamed";
+			if (streamed) {
+				const chunk = makeBlob(STREAMED_PART_BYTES, "video/webm");
+				uploader.handleChunk(chunk, chunk.size);
+			}
+			await expect(
+				uploader.finalize({
+					finalBlob: streamed
+						? undefined
+						: makeBlob(49 * 1024 * 1024, "video/webm"),
+					durationSeconds: 1,
+					width: 320,
+					height: 180,
+					subpath: "raw-upload.webm",
+				}),
+			).rejects.toThrow("404");
+			expect(fetchMock).toHaveBeenCalledTimes(streamed ? 1 : 3);
+		},
+	);
 	it("retains retries for an unrelated presign 404", async () => {
 		const fetchMock = vi.fn(
 			async () => new Response("Not found", { status: 404 }),
