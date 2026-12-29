@@ -388,6 +388,15 @@ fn tab_walks_the_pages_in_sidebar_order_and_skips_group_labels(cx: &mut TestAppC
     }
     assert!(visual.update(|window, cx| ui::keyboard_nav::active(window, cx)));
 
+    #[cfg(windows)]
+    for caption in ["caption-minimize", "caption-maximize", "caption-close"] {
+        assert!(visual.debug_bounds(caption).is_some());
+        press(&mut visual, "tab");
+    }
+    visual.update(|window, cx| {
+        assert!(settings.read(cx).nav_focus[Page::General as usize].is_focused(window));
+    });
+
     let position = |page: Page| {
         nav_entries()
             .filter(|entry| matches!(entry, NavEntry::Page(_)))
