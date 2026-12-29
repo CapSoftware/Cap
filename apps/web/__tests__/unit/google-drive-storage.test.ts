@@ -2135,6 +2135,41 @@ describe("Google Drive transcript text cache", () => {
 		},
 	);
 
+	it.each([
+		["unchanged", "a".repeat(64)],
+		["replaced", "b".repeat(64)],
+	])(
+		"returns the committed checksum when a manifest finishes uploading during refresh (%s)",
+		async (_, committed) => {
+			const harness = makeRepoHarness();
+			harness.putObject(
+				storedObjectInput(manifestKey, "manifest", {
+					status: "pending",
+					uploadSessionUrl: "session",
+				}),
+			);
+			const access = await getStorageAccess(harness);
+			if (access.provider !== "googleDrive") throw new Error("Expected Drive");
+			let listings = 0;
+			let checksum = "a".repeat(64);
+			vi.stubGlobal("fetch", async () => {
+				const listing = manifestListing(checksum);
+				if (++listings === 2) {
+					checksum = committed;
+					await Effect.runPromise(
+						harness.repo.markObjectComplete(integrationId, manifestKey),
+					);
+				}
+				return listing;
+			});
+			expect(
+				await Effect.runPromise(
+					access.getObjectChecksums([manifestKey, transcriptKey]),
+				),
+			).toStrictEqual([committed, null]);
+		},
+	);
+
 	it("discards a checksum if a new upload reuses the file ID during the refresh", async () => {
 		const harness = makeRepoHarness();
 		const pending = storedObjectInput(manifestKey, "manifest", {

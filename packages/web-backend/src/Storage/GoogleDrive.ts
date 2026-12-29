@@ -1554,7 +1554,7 @@ export const getGoogleDriveObjectChecksums = ({
 					if (Option.isNone(object)) return null;
 					return {
 						fileId: object.value.providerObjectId,
-						complete: object.value.uploadStatus === "complete",
+						status: object.value.uploadStatus,
 						version: driveObjectVersion(object.value),
 					};
 				}),
@@ -1577,17 +1577,25 @@ export const getGoogleDriveObjectChecksums = ({
 				Effect.disconnect,
 				Effect.timeout(DRIVE_RATE_LIMIT_TOTAL_DELAY_MS + 10_000),
 			);
-		// Drive replaces bytes in place. A signed PUT can finish without
-		// changing a pending row, so only a stable, completed version is reusable.
-		const first = yield* readSnapshot();
-		const refresh = first.objects.some(
-			(object, index) =>
-				object &&
-				(!object.complete || object.version !== first.before[index]?.version),
-		);
-		const { before, files, objects } = refresh
-			? yield* readSnapshot(first.objects)
-			: first;
+		// A signed PUT can replace bytes without changing a pending row. After
+		// the initial refresh, allow one more listing per file for uploads that
+		// finish after Drive took the snapshot but before we read their rows.
+		let snapshot = yield* readSnapshot();
+		for (let refresh = 0; refresh <= keys.length; refresh++) {
+			const { before, objects } = snapshot;
+			const needsRefresh = objects.some((object, index) => {
+				if (!object) return false;
+				const previous = before[index];
+				if (refresh === 0)
+					return (
+						object.status !== "complete" || object.version !== previous?.version
+					);
+				return previous?.status === "pending" && object.status === "complete";
+			});
+			if (!needsRefresh) break;
+			snapshot = yield* readSnapshot(objects);
+		}
+		const { before, files, objects } = snapshot;
 		return keys.map((key, index) => {
 			const object = objects[index];
 			if (!object) return null;
