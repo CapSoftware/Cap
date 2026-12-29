@@ -297,16 +297,12 @@ type AiCandidate = {
 async function recoverAiCandidate(
 	candidate: AiCandidate,
 ): Promise<PipelineRecoveryStatus> {
-	const metadata = candidate.metadata ?? {};
-	const status = metadata.aiGenerationStatus;
+	const status = candidate.metadata?.aiGenerationStatus;
 	if (status === "QUEUED" || status === "PROCESSING") {
 		const claimResult = await db()
 			.update(videos)
 			.set({
-				metadata: {
-					...metadata,
-					aiGenerationStatus: "ERROR",
-				},
+				metadata: sql`JSON_SET(${videos.metadata}, '$.aiGenerationStatus', 'ERROR')`,
 			})
 			.where(
 				and(

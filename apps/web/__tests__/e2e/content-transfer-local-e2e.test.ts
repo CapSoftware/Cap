@@ -19,6 +19,9 @@ import {
 } from "@/lib/edit-transcript";
 
 vi.mock("server-only", () => ({}));
+vi.mock("next/headers", () => ({
+	cookies: async () => ({ get: () => undefined }),
+}));
 
 const enabled = process.env.CAP_CONTENT_TRANSFER_E2E === "1";
 const contentTransferE2e = enabled ? describe.sequential : describe.skip;
@@ -38,6 +41,7 @@ const operationId = "op_xfer_main";
 const retrySourceFolderId = "fld_retry_src";
 const retryDestinationFolderId = "fld_retry_dst";
 const retryVideoId = "cap_xfer_retry";
+const loomVideoId = "cap_xfer_loom";
 const retryOperationId = "op_xfer_retry";
 const driveIntegrationId = "sti_xfer_drive";
 const driveVideoId = "cap_drv_page";
@@ -570,6 +574,10 @@ contentTransferE2e("organization content transfer local Docker E2E", () => {
 	afterAll(async () => {
 		if (s3) {
 			const keys = [
+				`${sourceOwnerId}/${loomVideoId}/result.mp4`,
+				`${targetUserId}/${loomVideoId}/result.mp4`,
+				getEditTranscriptObjectKey(sourceOwnerId, loomVideoId),
+				getEditTranscriptObjectKey(targetUserId, loomVideoId),
 				getEditTranscriptObjectKey(sourceOwnerId, videoId),
 				getEditTranscriptObjectKey(targetUserId, videoId),
 				getEditTranscriptObjectKey(sourceOwnerId, retryVideoId),
@@ -694,6 +702,112 @@ contentTransferE2e("organization content transfer local Docker E2E", () => {
 			await expect(anotherWrite()).rejects.toThrow(RetryableError);
 		});
 		await expect(anotherWrite()).resolves.toBe("saved");
+	});
+
+	it("preserves a transcript write started after recovery selected a stalled video", async () => {
+		const { Video } = await import("@cap/web-domain");
+		const { RetryableError } = await import("workflow");
+		const { withEditTranscriptWrite } = await import(
+			"@/lib/edit-transcript-write"
+		);
+		const { recoverStalledVideoPipeline } = await import(
+			"@/lib/video-pipeline-recovery"
+		);
+		const ai = await import("@/lib/generate-ai");
+		const second = Video.VideoId.make("cap_ai_second");
+		await connection.execute(
+			"UPDATE users SET stripeSubscriptionStatus = 'active' WHERE id = ?",
+			[sourceOwnerId],
+		);
+		await connection.execute(
+			`INSERT INTO videos (id, ownerId, orgId, transcriptionStatus, metadata, createdAt, updatedAt)
+			 VALUES ('cap_ai_first', ?, ?, 'COMPLETE', JSON_OBJECT('aiGenerationStatus', 'QUEUED'), NOW() - INTERVAL 4 HOUR, NOW() - INTERVAL 3 HOUR),
+			        (?, ?, ?, 'COMPLETE', JSON_OBJECT('aiGenerationStatus', 'PROCESSING'), NOW() - INTERVAL 4 HOUR, NOW() - INTERVAL 2 HOUR)`,
+			[sourceOwnerId, organizationId, second, sourceOwnerId, organizationId],
+		);
+		const selected = Promise.withResolvers<void>();
+		const resume = Promise.withResolvers<void>();
+		const start = vi
+			.spyOn(ai, "startAiGeneration")
+			.mockImplementation(async (id) => {
+				if (id === "cap_ai_first") {
+					selected.resolve();
+					await resume.promise;
+				}
+				return { success: true, message: "AI generation workflow started" };
+			});
+		try {
+			const recovery = recoverStalledVideoPipeline({ concurrency: 1 });
+			await expect(
+				Promise.race([selected.promise, recovery]),
+			).resolves.toBeUndefined();
+			await withEditTranscriptWrite(second, async () => {
+				resume.resolve();
+				expect((await recovery).ai.results).toEqual([
+					{ videoId: "cap_ai_first", status: "started" },
+					{ videoId: second, status: "started" },
+				]);
+				await expect(
+					withEditTranscriptWrite(second, async () => "conflict"),
+				).rejects.toThrow(RetryableError);
+			});
+		} finally {
+			resume.resolve();
+			start.mockRestore();
+		}
+	});
+
+	it("moves a Loom transcript only after its upload finishes", async () => {
+		const { Video } = await import("@cap/web-domain");
+		const { RetryableError } = await import("workflow");
+		const { withEditTranscriptWrite } = await import(
+			"@/lib/edit-transcript-write"
+		);
+		const { reassignLoomImport } = await import("@/lib/loom-import-reassign");
+		const id = Video.VideoId.make(loomVideoId);
+		await connection.execute(
+			`INSERT INTO videos (id, ownerId, orgId, transcriptionStatus, source, duration, createdAt, metadata)
+			 VALUES (?, ?, ?, 'COMPLETE', JSON_OBJECT('type', 'webMP4'), 1, NOW(), ?)`,
+			[
+				id,
+				sourceOwnerId,
+				organizationId,
+				JSON.stringify({
+					loomReassignClaim: { token: "earlier", at: new Date().toISOString() },
+				}),
+			],
+		);
+		await connection.execute(
+			"INSERT INTO imported_videos (id, orgId, source, source_id) VALUES (?, ?, 'loom', ?)",
+			[id, organizationId, id],
+		);
+		await s3.send(
+			new PutObjectCommand({
+				Bucket: bucket,
+				Key: `${sourceOwnerId}/${id}/result.mp4`,
+				Body: Buffer.alloc(1024),
+			}),
+		);
+		const move = () =>
+			reassignLoomImport({
+				organizationId,
+				videoId: id,
+				fromUserId: sourceOwnerId,
+				toUserId: targetUserId,
+			});
+		await expect(
+			withEditTranscriptWrite(id, async () => "conflict"),
+		).rejects.toThrow(RetryableError);
+		await connection.execute(
+			"UPDATE videos SET metadata = JSON_SET(metadata, '$.loomReassignClaim.at', ?) WHERE id = ?",
+			[new Date(0).toISOString(), id],
+		);
+		const transcript = await withEditTranscriptWrite(id, async () => {
+			expect((await move()).status).toBe("skipped");
+			return putEditTranscript(sourceOwnerId, id, "Ready");
+		});
+		expect((await move()).status).toBe("moved");
+		expect(await readEditTranscript(id)).toEqual(transcript);
 	});
 
 	it("transfers ownership, hierarchy, and media without changing Cap identity", async () => {

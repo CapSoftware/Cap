@@ -19,10 +19,8 @@ import {
 	decryptEditTranscriptObject,
 	encryptEditTranscriptObject,
 } from "@/lib/edit-transcript-storage";
-import {
-	getOwnerOriginalKey,
-	LOOM_REASSIGN_CLAIM_TTL_MS,
-} from "@/lib/loom-original-key";
+import { canClaimTranscriptWrite } from "@/lib/edit-transcript-write";
+import { getOwnerOriginalKey } from "@/lib/loom-original-key";
 import { runPromise } from "@/lib/server";
 
 export type LoomReassignOptions = {
@@ -165,11 +163,15 @@ export async function reassignLoomImport({
 			and(
 				eq(videos.id, id),
 				eq(videos.ownerId, User.UserId.make(fromUserId)),
-				sql`(JSON_EXTRACT(${videos.metadata}, '$.loomReassignClaim') IS NULL OR JSON_UNQUOTE(JSON_EXTRACT(${videos.metadata}, '$.loomReassignClaim.at')) < ${new Date(claimedAt.getTime() - LOOM_REASSIGN_CLAIM_TTL_MS).toISOString()})`,
+				canClaimTranscriptWrite(claimedAt),
 			),
 		);
 	if (getAffectedRows(claim) !== 1)
-		return { videoId, status: "skipped", reason: "another move is running" };
+		return {
+			videoId,
+			status: "skipped",
+			reason: "another move or transcript write is running",
+		};
 	try {
 		return await moveClaimedVideo({
 			id,

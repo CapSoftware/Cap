@@ -997,12 +997,22 @@ describe("recording storage lifecycle", () => {
 		expect(storage.objects.get(`${prefix}result.mp4`)).toBe("original");
 	});
 
-	it("preserves password and strips customCreatedAt without copying original createdAt or updatedAt", async () => {
+	it("preserves the password but leaves dates and active work on the original", async () => {
 		const videoWithCustomDate = Video.Video.make({
 			...recording(),
 			metadata: Option.some({
 				sourceName: "Dated recording",
 				customCreatedAt: "2020-01-01T00:00:00.000Z",
+				editTranscriptBackfill: {
+					status: "processing",
+					requestId: "original",
+					requestedAt: new Date().toISOString(),
+				},
+				editTranscriptWrite: {
+					token: "writer",
+					expiresAt: Date.now() / 1000 + 120,
+				},
+				loomReassignClaim: { token: "move", at: new Date().toISOString() },
 			}),
 		});
 		const database = databaseFixture(videoWithCustomDate, "secret-pass-123");
@@ -1017,7 +1027,7 @@ describe("recording storage lifecycle", () => {
 		expect(duplicated).toBeDefined();
 		expect(duplicated).not.toHaveProperty("createdAt");
 		expect(duplicated).not.toHaveProperty("updatedAt");
-		expect(duplicated?.metadata).not.toHaveProperty("customCreatedAt");
+		expect(duplicated?.metadata).toEqual({ sourceName: "Dated recording" });
 		expect(duplicated).toMatchObject({
 			password: "secret-pass-123",
 		});

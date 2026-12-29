@@ -350,7 +350,7 @@ describe("reassignLoomImport", () => {
 		mocks.claimRows = 0;
 		await expect(reassignLoomImport(input)).resolves.toMatchObject({
 			status: "skipped",
-			reason: "another move is running",
+			reason: "another move or transcript write is running",
 		});
 		expect(mocks.copies).toEqual([]);
 		expect(mocks.removed).toEqual([]);

@@ -4,14 +4,23 @@ import { videos } from "@cap/database/schema";
 import type { Video } from "@cap/web-domain";
 import { and, eq, sql } from "drizzle-orm";
 import { RetryableError } from "workflow";
+import { LOOM_REASSIGN_CLAIM_TTL_MS } from "@/lib/loom-original-key";
 
 const UPLOAD_TIMEOUT_MS = 60_000;
 const CLAIM_MS = 2 * UPLOAD_TIMEOUT_MS;
 
 export const editTranscriptWriteActive = sql<number>`COALESCE(JSON_EXTRACT(${videos.metadata}, '$.editTranscriptWrite.expiresAt'), 0) > UNIX_TIMESTAMP()`;
 
+export function canClaimTranscriptWrite(now: Date) {
+	const expiredBefore = new Date(now.getTime() - LOOM_REASSIGN_CLAIM_TTL_MS);
+	return and(
+		sql`NOT (${editTranscriptWriteActive})`,
+		sql`(JSON_EXTRACT(${videos.metadata}, '$.loomReassignClaim') IS NULL OR JSON_UNQUOTE(JSON_EXTRACT(${videos.metadata}, '$.loomReassignClaim.at')) < ${expiredBefore.toISOString()})`,
+	);
+}
+
 export function editTranscriptBusyError() {
-	return new RetryableError("Edit transcript is being written", {
+	return new RetryableError("Edit transcript is being written or moved", {
 		retryAfter: CLAIM_MS,
 	});
 }
@@ -30,9 +39,7 @@ export async function withEditTranscriptWrite<T>(
 			metadata: sql`JSON_SET(COALESCE(${videos.metadata}, JSON_OBJECT()), '$.editTranscriptWrite', JSON_OBJECT('token', ${token}, 'expiresAt', UNIX_TIMESTAMP() + ${CLAIM_MS / 1000}))`,
 			updatedAt: sql`${videos.updatedAt}`,
 		})
-		.where(
-			and(eq(videos.id, videoId), sql`NOT (${editTranscriptWriteActive})`),
-		);
+		.where(and(eq(videos.id, videoId), canClaimTranscriptWrite(new Date())));
 	if (!claim.affectedRows) throw editTranscriptBusyError();
 
 	try {
