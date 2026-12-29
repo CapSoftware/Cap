@@ -160,6 +160,11 @@ fn preview_bounds(overlay: &Window, camera: &Window) -> Option<gpui::Bounds<Pixe
     }
     #[cfg(not(any(target_os = "macos", windows)))]
     {
+        #[cfg(target_os = "linux")]
+        {
+            crate::platform::x11_window_id(overlay)?;
+            crate::platform::x11_window_id(camera)?;
+        }
         Some(camera.bounds() - overlay.bounds().origin)
     }
 }
@@ -1956,6 +1961,20 @@ fn mode_menu_items(current: Mode) -> Vec<crate::ui::MenuItem> {
 fn repaint(window: &mut Window, cx: &mut Context<OverlayWindow>) {
     cx.notify();
     window.refresh();
+}
+
+pub(crate) fn refresh_recording_options(cx: &mut App) {
+    let Some(windows) = cx.try_global::<app_windows::AppWindows>() else {
+        return;
+    };
+    let open = windows
+        .overlays
+        .iter()
+        .filter_map(|(_, handle)| handle.read(cx).ok()?.recording_options.map(|_| *handle))
+        .collect::<Vec<_>>();
+    for handle in open {
+        handle.update(cx, |_, window, cx| repaint(window, cx)).ok();
+    }
 }
 
 /// When an overlay that moved looks at the display list a second time.

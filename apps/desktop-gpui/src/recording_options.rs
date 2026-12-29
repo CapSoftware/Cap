@@ -61,57 +61,66 @@ fn popover_bounds(
     };
     let top = area.y + WINDOW_MARGIN;
     let bottom = area.y + area.height - WINDOW_MARGIN;
-    let space_above = (above - top).max(0.);
-    let space_below = (bottom - below).max(0.);
-    let down = (right, below, height.min(space_below));
-    let up = (
-        right,
-        above - height.min(space_above),
-        height.min(space_above),
-    );
-    let side_height = height.min((bottom - top).max(0.));
-    let side_y = ((above + below - side_height) / 2.).clamp(top, (bottom - side_height).max(top));
+    let side_y = (above + below - height) / 2.;
     let left_edge = f32::from(cog.left()) - COG_GAP;
     let right_edge = right + COG_GAP + width;
+    let far_edge = camera.filter(|_| allow_side).map(|camera| {
+        let left = area.x + WINDOW_MARGIN;
+        let right = area.x + area.width - WINDOW_MARGIN;
+        if f32::from(camera.left()) - left >= right - f32::from(camera.right()) {
+            left + width
+        } else {
+            right
+        }
+    });
     let candidates = [
-        Some(down),
-        Some(up),
-        (allow_side && right_edge <= area.x + area.width - WINDOW_MARGIN).then_some((
-            right_edge,
-            side_y,
-            side_height,
-        )),
-        (allow_side && left_edge - width >= area.x + WINDOW_MARGIN).then_some((
-            left_edge,
-            side_y,
-            side_height,
-        )),
+        Some((right, below.max(top), bottom, below)),
+        Some((right, top, above.min(bottom), above - height)),
+        (allow_side && right_edge <= area.x + area.width - WINDOW_MARGIN)
+            .then_some((right_edge, top, bottom, side_y)),
+        (allow_side && left_edge - width >= area.x + WINDOW_MARGIN)
+            .then_some((left_edge, top, bottom, side_y)),
+        far_edge
+            .filter(|&x| x <= left_edge || x >= right_edge)
+            .map(|x| (x, top, bottom, side_y)),
+        far_edge.map(|x| (x, below.max(top), bottom, below)),
+        far_edge.map(|x| (x, top, above.min(bottom), above - height)),
     ];
-    candidates
-        .into_iter()
-        .flatten()
-        .map(|(x, y, h)| {
-            let Some(camera) = camera else {
-                return (x, y, h);
-            };
-            let menu = Bounds::new(
-                gpui::point(px((x - width).max(WINDOW_MARGIN)), px(y)),
-                gpui::size(px(width), px(h)),
-            );
-            if !camera.intersects(&menu) {
-                return (x, y, h);
+    let mut best = (right, below, 0.);
+    for (x, start, end, preferred) in candidates.into_iter().flatten() {
+        let mut fit = |low: f32, high: f32| {
+            let available = height.min(high - low);
+            if available > best.2 {
+                best = (
+                    x,
+                    preferred.clamp(low, (high - available).max(low)),
+                    available,
+                );
             }
-            let above = f32::from(camera.top()) - COG_GAP - y;
-            let below = f32::from(camera.bottom()) + COG_GAP;
-            if above >= y + h - below {
-                (x, y, above)
-            } else {
-                (x, below, y + h - below)
-            }
-        })
-        .filter(|&(_, _, h)| h >= ROW_HEIGHT)
-        .min_by(|a, b| b.2.total_cmp(&a.2))
-        .unwrap_or(if down.2 >= up.2 { down } else { up })
+        };
+        let left = (x - width).max(WINDOW_MARGIN);
+        if let Some(camera) = camera
+            && left < f32::from(camera.right())
+            && left + width > f32::from(camera.left())
+            && start < f32::from(camera.bottom())
+            && end > f32::from(camera.top())
+        {
+            fit(start, f32::from(camera.top()) - COG_GAP);
+            fit(f32::from(camera.bottom()) + COG_GAP, end);
+        } else {
+            fit(start, end);
+        }
+    }
+    if best.2 > 0. {
+        return best;
+    }
+    let x = far_edge.unwrap_or(right);
+    if bottom - below >= above - top {
+        (x, below, height.min((bottom - below).max(0.)))
+    } else {
+        let h = height.min((above - top).max(0.));
+        (x, above - h, h)
+    }
 }
 
 /// The countdown choices, the same four the Settings select offers.
@@ -613,9 +622,37 @@ mod tests {
             popover_bounds(cog, 392., Some(picker), true)
         };
         assert_eq!(place(600., 600., 0., 230., 230.), (594., 121.5, 269.));
-        assert_eq!(place(600., 490., 175., 130., 155.), (642., 46., 123.));
+        assert_eq!(place(600., 490., 175., 130., 155.), (400., 121.5, 269.));
         assert_eq!(place(410., 500., 100., 150., 200.), (404., 121.5, 269.));
         assert_eq!(place(410., -300., 100., 200., 200.), (850., 121.5, 269.));
+        assert_eq!(place(600., 420., 0., 160., 500.), (400., 121.5, 269.));
+        assert_eq!(place(600., 330., 175., 290., 155.), (642., 46., 123.));
+    }
+
+    #[test]
+    fn the_menu_can_move_past_the_camera_before_it_needs_to_scroll() {
+        let cog = Bounds::new(
+            gpui::point(px(380.), px(235.)),
+            gpui::size(px(42.), px(42.)),
+        );
+        let place = |height, y, h| {
+            let picker = PickerLayout {
+                area: crate::target_overlay::AreaRect {
+                    x: 0.,
+                    y: 0.,
+                    width: 600.,
+                    height,
+                },
+                allow_side: true,
+                camera: Some(Bounds::new(
+                    gpui::point(px(250.), px(y)),
+                    gpui::size(px(250.), px(h)),
+                )),
+            };
+            popover_bounds(cog, 392., Some(picker), true)
+        };
+        assert_eq!(place(820., 285., 215.), (422., 506., 269.));
+        assert_eq!(place(414., 38., 350.), (422., 8., 24.));
     }
 
     #[test]
