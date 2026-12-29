@@ -54,7 +54,17 @@ export async function GET(request: NextRequest) {
 			if (!cap) {
 				return Response.json({ error: "Forbidden" }, { status: 403 });
 			}
-			if (cap.ownedByUser && !spaceId) analyticsOrgId = cap.orgId;
+			if (
+				cap.ownedByUser &&
+				!spaceId &&
+				cap.orgId !== orgId &&
+				(await getOrganizationAccess(
+					user.id,
+					Organisation.OrganisationId.make(cap.orgId),
+				))
+			) {
+				analyticsOrgId = cap.orgId;
+			}
 		}
 
 		const data = await getOrgAnalyticsData(
