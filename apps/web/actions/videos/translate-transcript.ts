@@ -166,26 +166,26 @@ export async function translateTranscript(
 			const pending = readLiveManifest
 				? yield* Effect.fork(readLiveManifest)
 				: null;
-			const early = pending
-				? yield* Fiber.await(pending).pipe(Effect.timeoutOption("2 seconds"))
-				: Option.none();
-			let row = yield* readRecording;
-			let liveManifest = Option.getOrNull(early);
-			// A published MP4 has its own receipt. A live recording still needs the same
-			// in-flight read, followed by a fresh ownership and publication check.
-			if (
-				pending &&
-				!liveManifest &&
-				row?.video.source.type === "desktopSegments"
-			) {
-				liveManifest = yield* Fiber.await(pending);
-				row = yield* readRecording;
-			}
+			// Only time out the wait. A live recording still needs the original GET,
+			// but a published MP4 can be verified from its receipt.
+			const waitForManifest = pending
+				? Fiber.await(pending).pipe(Effect.timeoutOption("2 seconds"))
+				: Effect.succeedNone;
+			const [manifest, row] = yield* waitForManifest.pipe(
+				Effect.zip(readRecording),
+				Effect.repeat({
+					while: ([result, current]) =>
+						pending !== null &&
+						Option.isNone(result) &&
+						current?.video.source.type === "desktopSegments",
+				}),
+			);
 			if (!row) return false;
 			const current = row.video;
 
 			if (video.source.type === "desktopSegments") {
 				if (current.source.type === "desktopSegments") {
+					const liveManifest = Option.getOrNull(manifest);
 					if (!liveManifest) return false;
 					if (Exit.isFailure(liveManifest))
 						return yield* Effect.failCause(liveManifest.cause);

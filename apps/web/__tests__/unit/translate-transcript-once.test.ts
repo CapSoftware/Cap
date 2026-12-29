@@ -684,21 +684,14 @@ describe("translateTranscript runs one translation pass per video and language",
 		expect(mocks.generateText).not.toHaveBeenCalled();
 	});
 
-	it.each([true, false])(
-		"bounds a stalled Drive read and checks for publication while waiting (published: %s)",
-		async (published) => {
+	it.each(["published", "replaced", "still live"])(
+		"stops a stalled Drive read when the recording changes or times out (%s)",
+		async (state) => {
 			vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
 			const spanish = prepareDriveCaptions();
 			const request = vi.fn(
 				(_url: string, init?: RequestInit) =>
 					new Promise<Response>((_resolve, reject) => {
-						if (published) {
-							mocks.source = { type: "desktopMP4", outputKey: publishedKey };
-							mocks.receipt = {
-								artifact: { kind: "segments", manifestSha256: originalHash },
-								outputKey: publishedKey,
-							};
-						}
 						const signal = init?.signal;
 						signal?.addEventListener("abort", () => reject(signal.reason), {
 							once: true,
@@ -708,13 +701,29 @@ describe("translateTranscript runs one translation pass per video and language",
 			vi.stubGlobal("fetch", request);
 			const translateTranscript = await loadAction();
 			const reading = translateTranscript(videoId, "es");
-			await vi.advanceTimersByTimeAsync(published ? 3_000 : 41_000);
-			const result = await reading;
+			await vi.advanceTimersByTimeAsync(5_000);
+			const signal = request.mock.calls[0]?.[1]?.signal;
+			expect(signal?.aborted).toBe(false);
+
+			if (state === "published") {
+				mocks.source = { type: "desktopMP4", outputKey: publishedKey };
+				mocks.receipt = {
+					artifact: { kind: "segments", manifestSha256: originalHash },
+					outputKey: publishedKey,
+				};
+			}
+			if (state === "replaced") mocks.manifestSha256 = replacementHash;
+			await vi.advanceTimersByTimeAsync(
+				state === "still live" ? 36_000 : 2_000,
+			);
 
 			expect(request).toHaveBeenCalledTimes(1);
-			expect(request.mock.calls[0]?.[1]?.signal?.aborted).toBe(true);
-			expect(result.success).toBe(published);
-			expect(result.translatedVtt).toBe(published ? spanish : undefined);
+			expect(signal?.aborted).toBe(true);
+			const result = await reading;
+			expect(result.success).toBe(state === "published");
+			expect(result.translatedVtt).toBe(
+				state === "published" ? spanish : undefined,
+			);
 			expect(mocks.generateText).not.toHaveBeenCalled();
 		},
 	);
