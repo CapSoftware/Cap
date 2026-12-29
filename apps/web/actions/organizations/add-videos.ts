@@ -12,6 +12,7 @@ import {
 import type { Organisation, Video } from "@cap/web-domain";
 import { and, DrizzleQueryError, eq, inArray, isNull } from "drizzle-orm";
 import { revalidatePath } from "next/cache";
+import { unsharedVideoIds } from "@/lib/unshared-video-ids";
 
 export async function addVideosToOrganization(
 	organizationId: Organisation.OrganisationId,
@@ -88,9 +89,7 @@ export async function addVideosToOrganization(
 			);
 
 		const existingVideoIds = existingSharedVideos.map((sv) => sv.videoId);
-		const newVideoIds = validVideoIds.filter(
-			(id) => !existingVideoIds.includes(id),
-		);
+		const newVideoIds = unsharedVideoIds(validVideoIds, existingVideoIds);
 
 		// Update existing videos to move them to root (clear folderId)
 		if (existingVideoIds.length > 0) {
