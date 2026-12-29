@@ -27,10 +27,15 @@ const MORE_HEIGHT: f32 = 32.;
 const COG_GAP: f32 = 6.;
 const WINDOW_MARGIN: f32 = 8.;
 
+pub struct PickerLayout {
+    pub area: crate::target_overlay::AreaRect,
+    pub allow_side: bool,
+}
+
 fn popover_bounds(
     cog: Bounds<Pixels>,
     width: f32,
-    work_area: Option<crate::target_overlay::AreaRect>,
+    picker: Option<PickerLayout>,
     show_icons: bool,
 ) -> (f32, f32, f32) {
     let toggles = if show_icons { 4. } else { 3. };
@@ -40,7 +45,7 @@ fn popover_bounds(
     let right = f32::from(cog.right());
     let above = f32::from(cog.top()) - COG_GAP;
     let below = f32::from(cog.bottom()) + COG_GAP;
-    let Some(area) = work_area else {
+    let Some(PickerLayout { area, allow_side }) = picker else {
         let top = if above - height >= WINDOW_MARGIN {
             above - height
         } else {
@@ -52,7 +57,7 @@ fn popover_bounds(
     let bottom = area.y + area.height - WINDOW_MARGIN;
     let space_above = (above - top).max(0.);
     let space_below = (bottom - below).max(0.);
-    if space_above.max(space_below) < height {
+    if allow_side && space_above.max(space_below) < height {
         let left_edge = f32::from(cog.left()) - COG_GAP;
         let right_edge = right + COG_GAP + width;
         let side = if right_edge <= area.x + area.width - WINDOW_MARGIN {
@@ -249,7 +254,7 @@ pub fn popover(
     options: Options,
     cog: &CogBounds,
     width: f32,
-    work_area: Option<crate::target_overlay::AreaRect>,
+    picker: Option<PickerLayout>,
     on_change: impl Fn(&Change, &mut Window, &mut App) + 'static,
     on_more: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     on_dismiss: impl Fn(&(), &mut Window, &mut App) + 'static,
@@ -258,7 +263,7 @@ pub fn popover(
     let theme = *theme;
     let on_change = Rc::new(on_change);
     let (right, top, height) =
-        popover_bounds(anchor, width, work_area, crate::desktop_icons::SUPPORTED);
+        popover_bounds(anchor, width, picker, crate::desktop_icons::SUPPORTED);
 
     let toggle_row =
         |key: &'static str, label: &'static str, checked: bool, change: fn(bool) -> Change| {
@@ -505,7 +510,15 @@ mod tests {
                 width: 480.,
                 height: range.end - range.start,
             });
-            let (right, y, height) = popover_bounds(cog, 392., area, icons);
+            let (right, y, height) = popover_bounds(
+                cog,
+                392.,
+                area.map(|area| PickerLayout {
+                    area,
+                    allow_side: true,
+                }),
+                icons,
+            );
             assert_eq!(right, 400.);
             assert_eq!((y, height), expected);
             assert!(y + height <= top - COG_GAP || y >= bottom + COG_GAP);
@@ -525,7 +538,11 @@ mod tests {
                 gpui::point(px(left), px(235.)),
                 gpui::point(px(left + 42.), px(277.)),
             );
-            let (right, y, height) = popover_bounds(cog, 392., Some(area), true);
+            let placement = |allow_side| {
+                popover_bounds(cog, 392., Some(PickerLayout { area, allow_side }), true)
+            };
+            assert_eq!(placement(false), (left + 42., 46., 183.));
+            let (right, y, height) = placement(true);
             assert_eq!((right, height), (expected_right, 269.));
             assert!(y >= 46. && y + height <= 444.);
         }
