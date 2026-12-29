@@ -899,8 +899,11 @@ impl TargetSelect {
                 let Ok((icon_wanted, active, changed, microphone_changed)) =
                     this.update(cx, |this: &mut Self, cx| {
                         let (display, window, pinned) = probe;
-                        let pointer_led =
-                            window_shot_picker::pointer_led(this.mode, this.recording_mode);
+                        let keep_hover =
+                            window_shot_picker::pointer_led(this.mode, this.recording_mode)
+                                || (want_window
+                                    && this.recording_mode != Mode::Screenshot
+                                    && recording_options_overlays(cx).next().is_some());
                         let pinned_moved = pinned.as_ref().is_some_and(|pinned| {
                             this.pinned_window
                                 .as_ref()
@@ -918,11 +921,11 @@ impl TargetSelect {
                         let changed = pinned_moved
                             || first_probe
                             || this.cursor_display != display
-                            || (!pointer_led && this.hovered_window != window);
+                            || (!keep_hover && this.hovered_window != window);
                         let microphone_changed = this.microphone_fill != microphone_fill;
                         this.microphone_fill = microphone_fill;
                         this.cursor_display = display;
-                        if !pointer_led {
+                        if !keep_hover {
                             this.hovered_window = window;
                         }
                         if want_window {
@@ -1963,15 +1966,17 @@ fn repaint(window: &mut Window, cx: &mut Context<OverlayWindow>) {
     window.refresh();
 }
 
-pub(crate) fn refresh_recording_options(cx: &mut App) {
-    let Some(windows) = cx.try_global::<app_windows::AppWindows>() else {
-        return;
-    };
-    let open = windows
-        .overlays
-        .iter()
+fn recording_options_overlays(
+    cx: &App,
+) -> impl Iterator<Item = gpui::WindowHandle<OverlayWindow>> + '_ {
+    cx.try_global::<app_windows::AppWindows>()
+        .into_iter()
+        .flat_map(|windows| &windows.overlays)
         .filter_map(|(_, handle)| handle.read(cx).ok()?.recording_options.map(|_| *handle))
-        .collect::<Vec<_>>();
+}
+
+pub(crate) fn refresh_recording_options(cx: &mut App) {
+    let open = recording_options_overlays(cx).collect::<Vec<_>>();
     for handle in open {
         handle.update(cx, |_, window, cx| repaint(window, cx)).ok();
     }

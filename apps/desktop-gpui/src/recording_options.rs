@@ -26,6 +26,8 @@ const COUNTDOWN_HEIGHT: f32 = 66.;
 const MORE_HEIGHT: f32 = 32.;
 const COG_GAP: f32 = 6.;
 const WINDOW_MARGIN: f32 = 8.;
+const POPOVER_INSETS: f32 = 2. * (4. + 1.);
+const MIN_MENU_WIDTH: f32 = 180.;
 
 pub struct PickerLayout {
     pub area: crate::target_overlay::AreaRect,
@@ -38,10 +40,10 @@ fn popover_bounds(
     width: f32,
     picker: Option<PickerLayout>,
     show_icons: bool,
-) -> (f32, f32, f32) {
+) -> (f32, f32, f32, f32) {
     let toggles = if show_icons { 4. } else { 3. };
     let rows = COUNTDOWN_HEIGHT + toggles * ROW_HEIGHT + MORE_HEIGHT;
-    let padding_and_divider = 2. * (4. + 1.) + 5.;
+    let padding_and_divider = POPOVER_INSETS + 5.;
     let height = rows + padding_and_divider + (toggles + 2.) * ROW_GAP;
     let right = f32::from(cog.right());
     let above = f32::from(cog.top()) - COG_GAP;
@@ -57,28 +59,32 @@ fn popover_bounds(
         } else {
             below
         };
-        return (right, top, height);
+        return (right, top, height, width);
     };
     let top = area.y + WINDOW_MARGIN;
     let bottom = area.y + area.height - WINDOW_MARGIN;
     let side_y = (above + below - height) / 2.;
     let left_edge = f32::from(cog.left()) - COG_GAP;
     let right_edge = right + COG_GAP + width;
-    let far_edge = camera.filter(|_| allow_side).map(|camera| {
-        let left = area.x + WINDOW_MARGIN;
-        let right = area.x + area.width - WINDOW_MARGIN;
-        if f32::from(camera.left()) - left >= right - f32::from(camera.right()) {
-            left + width
+    let left_margin = area.x + WINDOW_MARGIN;
+    let right_margin = area.x + area.width - WINDOW_MARGIN;
+    let clear_side = camera.map(|camera| {
+        let left = f32::from(camera.left()) - left_margin - COG_GAP;
+        let right = right_margin - f32::from(camera.right()) - COG_GAP;
+        (left >= right, left.max(right))
+    });
+    let far_edge = clear_side.filter(|_| allow_side).map(|(left, _)| {
+        if left {
+            left_margin + width
         } else {
-            right
+            right_margin
         }
     });
     let candidates = [
         Some((right, below.max(top), bottom, below)),
         Some((right, top, above.min(bottom), above - height)),
-        (allow_side && right_edge <= area.x + area.width - WINDOW_MARGIN)
-            .then_some((right_edge, top, bottom, side_y)),
-        (allow_side && left_edge - width >= area.x + WINDOW_MARGIN)
+        (allow_side && right_edge <= right_margin).then_some((right_edge, top, bottom, side_y)),
+        (allow_side && left_edge - width >= left_margin)
             .then_some((left_edge, top, bottom, side_y)),
         far_edge
             .filter(|&x| x <= left_edge || x >= right_edge)
@@ -105,21 +111,34 @@ fn popover_bounds(
             && start < f32::from(camera.bottom())
             && end > f32::from(camera.top())
         {
-            fit(start, f32::from(camera.top()) - COG_GAP);
-            fit(f32::from(camera.bottom()) + COG_GAP, end);
+            if allow_side || start >= below {
+                fit(start, f32::from(camera.top()) - COG_GAP);
+            }
+            if allow_side || end <= above {
+                fit(f32::from(camera.bottom()) + COG_GAP, end);
+            }
         } else {
             fit(start, end);
         }
     }
-    if best.2 > 0. {
-        return best;
+    let Some((left, space)) = clear_side.filter(|_| best.2 < ROW_HEIGHT + POPOVER_INSETS) else {
+        return (best.0, best.1, best.2, width);
+    };
+    let width = width.min(space.max(MIN_MENU_WIDTH));
+    let x = if left {
+        left_margin + width
+    } else {
+        right_margin
+    };
+    if allow_side && (x <= left_edge || x - width >= right + COG_GAP) {
+        let h = height.min((bottom - top).max(0.));
+        return (x, side_y.clamp(top, (bottom - h).max(top)), h, width);
     }
-    let x = far_edge.unwrap_or(right);
     if bottom - below >= above - top {
-        (x, below, height.min((bottom - below).max(0.)))
+        (x, below, height.min((bottom - below).max(0.)), width)
     } else {
         let h = height.min((above - top).max(0.));
-        (x, above - h, h)
+        (x, above - h, h, width)
     }
 }
 
@@ -304,7 +323,7 @@ pub fn popover(
     let anchor = cog.get()?;
     let theme = *theme;
     let on_change = Rc::new(on_change);
-    let (right, top, height) =
+    let (right, top, height, width) =
         popover_bounds(anchor, width, picker, crate::desktop_icons::SUPPORTED);
 
     let toggle_row =
@@ -552,7 +571,7 @@ mod tests {
                 width: 480.,
                 height: range.end - range.start,
             });
-            let (right, y, height) = popover_bounds(
+            let (right, y, height, _) = popover_bounds(
                 cog,
                 392.,
                 area.map(|area| PickerLayout {
@@ -593,8 +612,8 @@ mod tests {
                     true,
                 )
             };
-            assert_eq!(placement(false), (left + 42., 46., 183.));
-            let (right, y, height) = placement(true);
+            assert_eq!(placement(false), (left + 42., 46., 183., 392.));
+            let (right, y, height, _) = placement(true);
             assert_eq!((right, height), (expected_right, 269.));
             assert!(y >= 46. && y + height <= 444.);
         }
@@ -621,12 +640,21 @@ mod tests {
             };
             popover_bounds(cog, 392., Some(picker), true)
         };
-        assert_eq!(place(600., 600., 0., 230., 230.), (594., 121.5, 269.));
-        assert_eq!(place(600., 490., 175., 130., 155.), (400., 121.5, 269.));
-        assert_eq!(place(410., 500., 100., 150., 200.), (404., 121.5, 269.));
-        assert_eq!(place(410., -300., 100., 200., 200.), (850., 121.5, 269.));
-        assert_eq!(place(600., 420., 0., 160., 500.), (400., 121.5, 269.));
-        assert_eq!(place(600., 330., 175., 290., 155.), (642., 46., 123.));
+        assert_eq!(place(600., 600., 0., 230., 230.), (594., 121.5, 269., 392.));
+        assert_eq!(
+            place(600., 490., 175., 130., 155.),
+            (400., 121.5, 269., 392.)
+        );
+        assert_eq!(
+            place(410., 500., 100., 150., 200.),
+            (404., 121.5, 269., 392.)
+        );
+        assert_eq!(
+            place(410., -300., 100., 200., 200.),
+            (850., 121.5, 269., 392.)
+        );
+        assert_eq!(place(600., 420., 0., 160., 500.), (400., 121.5, 269., 392.));
+        assert_eq!(place(600., 330., 175., 290., 155.), (642., 46., 123., 392.));
     }
 
     #[test]
@@ -635,7 +663,7 @@ mod tests {
             gpui::point(px(380.), px(235.)),
             gpui::size(px(42.), px(42.)),
         );
-        let place = |height, y, h| {
+        let place = |height, y, h, allow_side| {
             let picker = PickerLayout {
                 area: crate::target_overlay::AreaRect {
                     x: 0.,
@@ -643,7 +671,7 @@ mod tests {
                     width: 600.,
                     height,
                 },
-                allow_side: true,
+                allow_side,
                 camera: Some(Bounds::new(
                     gpui::point(px(250.), px(y)),
                     gpui::size(px(250.), px(h)),
@@ -651,8 +679,36 @@ mod tests {
             };
             popover_bounds(cog, 392., Some(picker), true)
         };
-        assert_eq!(place(820., 285., 215.), (422., 506., 269.));
-        assert_eq!(place(414., 38., 350.), (422., 8., 24.));
+        assert_eq!(place(820., 285., 215., true), (422., 506., 269., 392.));
+        assert_eq!(place(820., 285., 215., false), (422., 8., 221., 392.));
+        assert_eq!(place(414., 38., 350., true), (244., 121.5, 269., 236.));
+    }
+
+    #[test]
+    fn a_tall_preview_leaves_the_switches_in_a_usable_column() {
+        let cog = Bounds::new(
+            gpui::point(px(500.), px(235.)),
+            gpui::size(px(42.), px(42.)),
+        );
+        for allow_side in [true, false] {
+            let picker = PickerLayout {
+                area: crate::target_overlay::AreaRect {
+                    x: 0.,
+                    y: 0.,
+                    width: 600.,
+                    height: 414.,
+                },
+                allow_side,
+                camera: Some(Bounds::new(
+                    gpui::point(px(90.), px(19.)),
+                    gpui::size(px(310.), px(387.)),
+                )),
+            };
+            assert_eq!(
+                popover_bounds(cog, 392., Some(picker), true),
+                (592., 8., 221., 186.)
+            );
+        }
     }
 
     #[test]
