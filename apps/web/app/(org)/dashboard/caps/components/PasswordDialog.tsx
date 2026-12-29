@@ -43,8 +43,8 @@ export const PasswordDialog: React.FC<PasswordDialogProps> = ({
 	}, [isOpen]);
 
 	const updatePassword = useMutation({
-		mutationFn: () =>
-			setVideoPassword(videoId, password).then((v) => {
+		mutationFn: (value: string) =>
+			setVideoPassword(videoId, value).then((v) => {
 				if (v.success) return v.value;
 				throw new Error(v.error);
 			}),
@@ -115,7 +115,7 @@ export const PasswordDialog: React.FC<PasswordDialogProps> = ({
 					<Button
 						size="sm"
 						variant="dark"
-						onClick={() => updatePassword.mutate()}
+						onClick={() => updatePassword.mutate(password)}
 						spinner={pending}
 						disabled={pending}
 					>

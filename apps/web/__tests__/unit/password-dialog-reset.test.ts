@@ -1,7 +1,11 @@
 // @vitest-environment jsdom
 
 import { Video } from "@cap/web-domain";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+	onlineManager,
+	QueryClient,
+	QueryClientProvider,
+} from "@tanstack/react-query";
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -90,6 +94,7 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
+	onlineManager.setOnline(true);
 	await act(async () => root.unmount());
 	container.remove();
 	queryClient.clear();
@@ -124,5 +129,27 @@ describe("password dialog", () => {
 
 		expect(passwordInput().value).toBe("");
 		expect(mocks.setVideoPassword).not.toHaveBeenCalled();
+	});
+
+	it("sends the password typed for a save that waited to reconnect", async () => {
+		const sent = Promise.withResolvers<string>();
+		mocks.setVideoPassword.mockImplementation((_, value: string) => {
+			sent.resolve(value);
+			return Promise.withResolvers<Saved>().promise;
+		});
+		onlineManager.setOnline(false);
+		await show(true, vi.fn());
+		await typePassword("secret1");
+		await act(async () => saveButton().click());
+		expect(mocks.setVideoPassword).not.toHaveBeenCalled();
+
+		await show(false, vi.fn());
+		await show(true, vi.fn());
+		expect(passwordInput().value).toBe("");
+
+		await act(async () => {
+			onlineManager.setOnline(true);
+			expect(await sent.promise).toBe("secret1");
+		});
 	});
 });
