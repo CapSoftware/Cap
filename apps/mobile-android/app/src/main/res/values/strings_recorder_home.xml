@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="record_library">Library</string>
+    <string name="record_camera_label">Camera</string>
+    <string name="record_camera_preview">Camera preview</string>
+    <string name="record_starting_camera">Starting camera</string>
+    <string name="record_starts_in">Recording starts in</string>
+    <string name="record_preview_label">Preview</string>
+    <string name="record_from_camera">Record camera</string>
+    <string name="record_pause_short">Pause</string>
+    <string name="record_resume_short">Resume</string>
+    <string name="record_stop_short">Stop</string>
+    <string name="record_paused">Paused</string>
+    <string name="record_saving">Saving recording…</string>
+    <string name="record_keep">Keep on device</string>
+    <string name="record_discard_permanently">Discard permanently</string>
+    <string name="record_after_missing_data">There isn’t enough recording data to try again.</string>
+    <string name="record_percent_uploaded">%1$d%% uploaded</string>
+    <string name="record_again">Record again</string>
+</resources>
