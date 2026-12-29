@@ -6,7 +6,10 @@ import {
 	InstantRecordingUploader,
 	MultipartCompletionUncertainError,
 } from "@cap/recorder-core/instant-mp4-uploader";
-import type { VideoId } from "@cap/recorder-core/recorder-types";
+import type {
+	ChunkUploadState,
+	VideoId,
+} from "@cap/recorder-core/recorder-types";
 import {
 	afterEach,
 	beforeEach,
@@ -116,6 +119,23 @@ const makeJsonResponse = (body: unknown) =>
 const makeBlob = (size: number, type: string) =>
 	new Blob([new Uint8Array(size)], { type });
 const videoId = "video-123" as VideoId;
+
+function expectRetryProgress(
+	snapshots: ChunkUploadState[][],
+	totalBytes: number,
+	partCount: number,
+) {
+	expect(snapshots.length).toBeGreaterThan(1);
+	for (const [index, chunks] of snapshots.entries()) {
+		expect(chunks).toHaveLength(partCount);
+		expect(chunks.reduce((sum, chunk) => sum + chunk.sizeBytes, 0)).toBe(
+			totalBytes,
+		);
+		expect(chunks.every((chunk) => chunk.status === "complete")).toBe(
+			index === snapshots.length - 1,
+		);
+	}
+}
 
 describe("InstantRecordingUploader", () => {
 	beforeEach(() => {
@@ -479,15 +499,17 @@ describe("InstantRecordingUploader", () => {
 	});
 
 	it.each([
-		[DRIVE_PART_BYTES - 1, false],
-		[DRIVE_PART_BYTES, false],
-		[DRIVE_PART_BYTES, true],
-		[DRIVE_PART_BYTES + 1, false],
-		[2 * DRIVE_PART_BYTES, false],
-		[2 * DRIVE_PART_BYTES, true],
+		[DRIVE_PART_BYTES - 1, "stream"],
+		[DRIVE_PART_BYTES, "stream"],
+		[DRIVE_PART_BYTES, "stream with final blob"],
+		[DRIVE_PART_BYTES + 1, "stream"],
+		[2 * DRIVE_PART_BYTES, "stream"],
+		[2 * DRIVE_PART_BYTES, "stream with final blob"],
+		[DRIVE_PART_BYTES + 1, "retry"],
 	] as const)(
-		"declares the final Drive size for %i streamed bytes, final Blob: %s",
-		async (totalBytes, withFinalBlob) => {
+		"declares the final Drive size for %i bytes (%s)",
+		async (totalBytes, mode) => {
+			const snapshots: ChunkUploadState[][] = [];
 			const partCount = Math.ceil(totalBytes / DRIVE_PART_BYTES);
 			const fetchMock = vi.fn(
 				async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -528,14 +550,17 @@ describe("InstantRecordingUploader", () => {
 				subpath: "raw-upload.webm",
 				setUploadStatus: vi.fn(),
 				sendProgressUpdate: vi.fn().mockResolvedValue(undefined),
+				onChunkStateChange: (chunks) => snapshots.push(chunks),
 			});
 			const blob = makeBlob(totalBytes, "video/webm");
-			uploader.handleChunk(blob, totalBytes);
-			await new Promise<void>((resolve) => setImmediate(resolve));
+			if (mode !== "retry") {
+				uploader.handleChunk(blob, totalBytes);
+				await new Promise<void>((resolve) => setImmediate(resolve));
+			}
 
 			const streamedPartCount = MockXMLHttpRequest.recordedParts.length;
 			await uploader.finalize({
-				finalBlob: withFinalBlob ? blob : undefined,
+				finalBlob: mode === "stream" ? undefined : blob,
 				durationSeconds: 20,
 				subpath: "raw-upload.webm",
 			});
@@ -550,7 +575,9 @@ describe("InstantRecordingUploader", () => {
 					return `bytes ${index * DRIVE_PART_BYTES}-${end - 1}/${end === totalBytes ? totalBytes : "*"}`;
 				}),
 			);
-			expect(streamedPartCount).toBe(partCount - 1);
+			expect(streamedPartCount).toBe(mode === "retry" ? 0 : partCount - 1);
+			if (mode === "retry")
+				expectRetryProgress(snapshots, totalBytes, partCount);
 		},
 	);
 
@@ -1081,6 +1108,9 @@ describe("InstantRecordingUploader", () => {
 	it("keeps uploading a finalized blob past the buffer limit while its first part waits", async () => {
 		const uploads = new EventEmitter();
 		const firstPart = once(uploads, "release");
+		const snapshots: ChunkUploadState[][] = [];
+		let requested = 0;
+		let completed = 0;
 		let peakPending = 0;
 		let completedParts: { partNumber: number; etag: string }[] = [];
 		const fetchMock = vi.fn(
@@ -1089,6 +1119,8 @@ describe("InstantRecordingUploader", () => {
 				const body = init?.body ? JSON.parse(init.body as string) : null;
 
 				if (url === "/api/upload/multipart/presign-part") {
+					requested++;
+					peakPending = Math.max(peakPending, requested - completed);
 					if (body.partNumber === 1) await firstPart;
 					return makeJsonResponse({
 						presignedUrl: `https://uploads.example/part-${body.partNumber}`,
@@ -1121,11 +1153,11 @@ describe("InstantRecordingUploader", () => {
 			setUploadStatus: vi.fn(),
 			sendProgressUpdate,
 			onChunkStateChange: (chunks) => {
-				const pending = chunks.filter((chunk) => chunk.status !== "complete");
-				peakPending = Math.max(peakPending, pending.length);
-				if (peakPending > 3 || (chunks.length === 9 && pending.length === 1)) {
-					uploads.emit("release");
-				}
+				snapshots.push(chunks);
+				completed = chunks.filter(
+					(chunk) => chunk.status === "complete",
+				).length;
+				if (completed === 8) uploads.emit("release");
 			},
 		});
 
@@ -1140,6 +1172,7 @@ describe("InstantRecordingUploader", () => {
 		);
 		expect(presignCalls).toHaveLength(9);
 		expect(peakPending).toBe(3);
+		expectRetryProgress(snapshots, FINALIZED_BLOB_BYTES, 9);
 		expect(completedParts.map((part) => part.partNumber)).toEqual([
 			1, 2, 3, 4, 5, 6, 7, 8, 9,
 		]);

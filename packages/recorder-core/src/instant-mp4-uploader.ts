@@ -473,7 +473,6 @@ export class InstantRecordingUploader {
 			progress: 0,
 			status: "queued",
 		});
-		this.emitChunkSnapshot();
 	}
 
 	private clearChunkStates() {
@@ -615,7 +614,10 @@ export class InstantRecordingUploader {
 		this.partOffsets.set(partNumber, this.queuedBytes);
 		this.queuedBytes += part.size;
 		this.pendingUploadBytes += part.size;
-		this.registerChunk(partNumber, part.size);
+		if (!this.chunkStates.has(partNumber)) {
+			this.registerChunk(partNumber, part.size);
+			this.emitChunkSnapshot();
+		}
 		const uploadTask = this.runPartUpload(partNumber, part);
 		this.pendingUploadTasks.add(uploadTask);
 		void uploadTask.catch(() => {});
@@ -631,6 +633,18 @@ export class InstantRecordingUploader {
 	}
 
 	private async uploadFinalBlob(finalBlob: Blob) {
+		if (this.onChunkStateChange && finalBlob.size > 0) {
+			const partCount = Math.ceil(finalBlob.size / FINAL_BLOB_PART_SIZE_BYTES);
+			for (let index = 0; index < partCount; index++) {
+				const remaining = finalBlob.size - index * FINAL_BLOB_PART_SIZE_BYTES;
+				this.registerChunk(
+					this.nextPartNumber + index,
+					Math.min(remaining, FINAL_BLOB_PART_SIZE_BYTES),
+				);
+			}
+			this.emitChunkSnapshot();
+		}
+
 		let offset = 0;
 		const uploadNextParts = async () => {
 			while (offset < finalBlob.size && !this.cancelled && !this.fatalError) {
