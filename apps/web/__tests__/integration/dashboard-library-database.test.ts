@@ -485,6 +485,66 @@ describe.runIf(Boolean(databaseUrl))(
 			]);
 		});
 
+		it("lists a public space in the order its owner chose", async () => {
+			const { getPublicCollectionPageData } = await import(
+				"@/lib/public-collections"
+			);
+			const { orgId, ownerId } = await createOrg();
+			fixture.sessionUserId = "";
+			const spaceId = id();
+			await database()
+				.insert(Db.spaces)
+				.values({
+					id: spaceId as never,
+					name: "Launch",
+					organizationId: orgId as never,
+					createdById: ownerId as never,
+					public: true,
+					settings: { videoOrder: "custom" },
+				});
+			const videoIds: Video.VideoId[] = [];
+			for (let day = 1; day <= 3; day++) {
+				videoIds.push(
+					await createVideo(ownerId, orgId, {
+						public: true,
+						createdAt: new Date(`2026-04-0${day}T00:00:00Z`),
+					}),
+				);
+			}
+			const [v1, v2, v3] = videoIds as [
+				Video.VideoId,
+				Video.VideoId,
+				Video.VideoId,
+			];
+			for (const [videoId, position] of [
+				[v2, 0],
+				[v3, 1],
+				[v1, 2],
+			] as const) {
+				await database()
+					.insert(Db.spaceVideos)
+					.values({
+						id: id(),
+						spaceId: spaceId as never,
+						videoId,
+						addedById: ownerId as never,
+						position,
+					});
+			}
+			const listed = async () =>
+				(await getPublicCollectionPageData(spaceId, 1))?.videos.map(
+					(video) => video.id,
+				);
+
+			expect(await listed()).toEqual([v2, v3, v1]);
+
+			await database()
+				.update(Db.spaces)
+				.set({ settings: { videoOrder: "oldest" } })
+				.where(eq(Db.spaces.id, spaceId as never));
+			expect(await listed()).toEqual([v1, v2, v3]);
+		});
+
 		it("pages a public folder without repeating videos made in the same second", async () => {
 			const { getPublicCollectionPageData } = await import(
 				"@/lib/public-collections"

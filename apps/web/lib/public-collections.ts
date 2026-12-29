@@ -37,6 +37,15 @@ import {
 	resolvePublicCollectionCandidate,
 } from "@/lib/public-collections-policy";
 import { runPromise } from "@/lib/server";
+import {
+	DEFAULT_SPACE_VIDEO_ORDER,
+	type SpaceVideoOrder,
+	spaceVideoOrderFromSettings,
+} from "@/lib/space-video-order";
+import {
+	spaceVideoOrderBy,
+	spaceVideoPositionSql,
+} from "@/lib/space-video-order-query";
 
 export type PublicCollection = {
 	id: string;
@@ -52,6 +61,7 @@ export type PublicCollection = {
 	publicPage: Required<PublicCollectionDomain.PublicPageSettings>;
 	organizationIconUrl: ImageUpload.ImageUrl | null;
 	collectionLogoUrl: ImageUpload.ImageUrl | null;
+	videoOrder: SpaceVideoOrder;
 };
 
 export type PublicCollectionFolder = {
@@ -368,6 +378,7 @@ const resolvePublicCollection = cache(
 				color: candidate.color,
 				description: null,
 				spaceId: candidate.spaceId,
+				videoOrder: DEFAULT_SPACE_VIDEO_ORDER,
 			};
 		}
 
@@ -378,6 +389,7 @@ const resolvePublicCollection = cache(
 			color: null,
 			description: candidate.description,
 			spaceId: candidate.id,
+			videoOrder: spaceVideoOrderFromSettings(candidate.settings),
 		};
 	},
 );
@@ -509,7 +521,13 @@ async function getPublicSpaceVideos(
 			.leftJoin(videoUploads, eq(videos.id, videoUploads.videoId))
 			.where(where)
 			.groupBy(...videoGroupBy)
-			.orderBy(desc(videos.effectiveCreatedAt))
+			.orderBy(
+				...spaceVideoOrderBy(collection.videoOrder, {
+					position: spaceVideoPositionSql,
+					effectiveCreatedAt: videos.effectiveCreatedAt,
+					id: videos.id,
+				}),
+			)
 			.limit(PUBLIC_COLLECTION_PAGE_SIZE)
 			.offset(offset),
 		db()
