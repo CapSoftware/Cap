@@ -82,13 +82,13 @@ const show = (rows: AudioTranscriptRow[]) =>
 		}),
 	);
 
-async function listAfterShowMore(rows: AudioTranscriptRow[]) {
+async function listAfterShowMore(rows: AudioTranscriptRow[], hasMore = false) {
 	const listed = Promise.withResolvers<Listed>();
 	mocks.list.mockReturnValue(listed.promise);
 	await click(button("Show more"));
 	expect(mocks.list).toHaveBeenCalledTimes(1);
 	await act(async () => {
-		listed.resolve({ ok: true, transcripts: rows, hasMore: false });
+		listed.resolve({ ok: true, transcripts: rows, hasMore });
 		await listed.promise;
 	});
 }
@@ -132,6 +132,36 @@ describe("audio page credit balance", () => {
 
 		await listAfterShowMore([
 			transcript("t2", "complete", "2026-11-12T10:05:00.000Z"),
+			transcript("t1", "complete"),
+		]);
+
+		expect(mocks.refresh).toHaveBeenCalledTimes(1);
+	});
+
+	it("refreshes for a new finished transcript made in the same second as the newest seen", async () => {
+		await show([transcript("t1", "complete")]);
+
+		await listAfterShowMore([
+			transcript("t2", "complete"),
+			transcript("t1", "complete"),
+		]);
+
+		expect(mocks.refresh).toHaveBeenCalledTimes(1);
+	});
+
+	it("refreshes when a transcript that left the list unfinished comes back finished", async () => {
+		await show([
+			transcript("t2", "processing", "2026-11-12T10:05:00.000Z"),
+			transcript("t1", "processing"),
+		]);
+		await listAfterShowMore(
+			[transcript("t2", "processing", "2026-11-12T10:05:00.000Z")],
+			true,
+		);
+		mocks.list.mockReset();
+
+		await listAfterShowMore([
+			transcript("t2", "processing", "2026-11-12T10:05:00.000Z"),
 			transcript("t1", "complete"),
 		]);
 

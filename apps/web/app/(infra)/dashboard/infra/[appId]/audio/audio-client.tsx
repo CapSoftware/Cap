@@ -164,7 +164,10 @@ const seenTranscripts = (
 	rows: AudioTranscriptRow[],
 	previous?: SeenTranscripts,
 ): SeenTranscripts => ({
-	statuses: new Map(rows.map((row) => [row.id, row.status])),
+	statuses: new Map([
+		...(previous?.statuses ?? []),
+		...rows.map((row) => [row.id, row.status] as const),
+	]),
 	newest: rows.reduce(
 		(newest, row) => (row.createdAt > newest ? row.createdAt : newest),
 		previous?.newest ?? "",
@@ -175,7 +178,7 @@ const justSettled = (row: AudioTranscriptRow, previous: SeenTranscripts) => {
 	if (!isSettled(row.status)) return false;
 	const before = previous.statuses.get(row.id);
 	return before === undefined
-		? row.createdAt > previous.newest
+		? row.createdAt >= previous.newest
 		: !isSettled(before);
 };
 
