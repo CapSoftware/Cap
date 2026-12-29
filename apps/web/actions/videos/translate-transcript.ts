@@ -101,26 +101,32 @@ export async function translateTranscript(
 	const [bucket] =
 		await Storage.getAccessForVideo(storedVideo).pipe(runPromise);
 
-	// A live transcript can finish before finalization records the manifest.
+	// The desktop client can replace the manifest before recording-complete updates the job.
 	const liveSegments =
-		video.source.type === "desktopSegments" && !jobManifest
+		video.source.type === "desktopSegments"
 			? new Video.SegmentsSource({ videoId, ownerId: video.ownerId })
 			: null;
 	const readLiveManifest = async () => {
-		if (!liveSegments) return null;
-		const manifest = await bucket
-			.getObject(liveSegments.getManifestKey())
-			.pipe(runPromise)
-			.catch((error) => {
-				console.warn(
-					"[translateTranscript] Failed to read the live manifest:",
-					error,
-				);
-				return Option.none<string>();
-			});
-		return Option.isSome(manifest) ? sourceDigest(manifest.value) : null;
+		if (!liveSegments) return Exit.succeed(null);
+		return bucket.getObject(liveSegments.getManifestKey()).pipe(
+			Effect.retry({ times: 1 }),
+			Effect.map((manifest) =>
+				Option.isSome(manifest) ? sourceDigest(manifest.value) : null,
+			),
+			EffectRuntime.runPromiseExit,
+		);
 	};
-	const manifestSha256 = jobManifest ?? (await readLiveManifest());
+	const initialManifest = jobManifest
+		? Exit.succeed(jobManifest)
+		: await readLiveManifest();
+	if (Exit.isFailure(initialManifest)) {
+		console.warn(
+			"[translateTranscript] Failed to read the live manifest:",
+			initialManifest.cause,
+		);
+		return TRANSLATION_FAILED;
+	}
+	const manifestSha256 = initialManifest.value;
 
 	const isCurrentRecording = async () => {
 		const liveManifest = await readLiveManifest();
@@ -155,7 +161,8 @@ export async function translateTranscript(
 			if (row.manifestSha256 && row.manifestSha256 !== manifestSha256)
 				return false;
 			if (current.source.type === "desktopSegments") {
-				return (row.manifestSha256 ?? liveManifest) === manifestSha256;
+				if (Exit.isFailure(liveManifest)) throw liveManifest;
+				return (liveManifest.value ?? row.manifestSha256) === manifestSha256;
 			}
 			const receipt = row.metadata?.desktopRecordingUpload;
 			return (
