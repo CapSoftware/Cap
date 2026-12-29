@@ -356,7 +356,7 @@ export const Caps = ({
 					/>
 				</>
 			)}
-			{isArchivedView && visibleVideos.length === 0 && (
+			{isArchivedView && shownCount === 0 && (
 				<div
 					className={clsx(
 						libraryDoodleHost,
