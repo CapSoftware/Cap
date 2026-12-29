@@ -85,6 +85,8 @@ async function listObjects(videoId: string, ownerId: string, orgId: string) {
 	return { bucket, prefix, objects };
 }
 
+const metadataWithoutClaim = sql`JSON_REMOVE(${videos.metadata}, '$.loomReassignClaim')`;
+
 export async function reassignLoomImport({
 	organizationId,
 	videoId,
@@ -172,8 +174,9 @@ export async function reassignLoomImport({
 			status: "skipped",
 			reason: "another move or transcript write is running",
 		};
+	let outcome: LoomReassignOutcome | undefined;
 	try {
-		return await moveClaimedVideo({
+		outcome = await moveClaimedVideo({
 			id,
 			videoId,
 			organizationId,
@@ -183,18 +186,19 @@ export async function reassignLoomImport({
 			options,
 			originalKey: video.metadata?.loomDeferredProcessing?.rawFileKey,
 		});
+		return outcome;
 	} finally {
-		await db()
-			.update(videos)
-			.set({
-				metadata: sql`JSON_REMOVE(${videos.metadata}, '$.loomReassignClaim')`,
-			})
-			.where(
-				and(
-					eq(videos.id, id),
-					sql`JSON_UNQUOTE(JSON_EXTRACT(${videos.metadata}, '$.loomReassignClaim.token')) = ${token}`,
-				),
-			);
+		if (outcome?.status !== "moved") {
+			await db()
+				.update(videos)
+				.set({ metadata: metadataWithoutClaim })
+				.where(
+					and(
+						eq(videos.id, id),
+						sql`JSON_UNQUOTE(JSON_EXTRACT(${videos.metadata}, '$.loomReassignClaim.token')) = ${token}`,
+					),
+				);
+		}
 	}
 }
 
@@ -284,11 +288,9 @@ async function moveClaimedVideo({
 		const result = await tx
 			.update(videos)
 			.set({
-				...(movedOriginalKey
-					? {
-							metadata: sql`JSON_SET(${videos.metadata}, '$.loomDeferredProcessing.rawFileKey', ${movedOriginalKey})`,
-						}
-					: {}),
+				metadata: movedOriginalKey
+					? sql`JSON_SET(${metadataWithoutClaim}, '$.loomDeferredProcessing.rawFileKey', ${movedOriginalKey})`
+					: metadataWithoutClaim,
 				ownerId: User.UserId.make(toUserId),
 				folderId: options.folderId
 					? Folder.FolderId.make(options.folderId)

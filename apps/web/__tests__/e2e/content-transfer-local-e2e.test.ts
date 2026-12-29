@@ -757,7 +757,8 @@ contentTransferE2e("organization content transfer local Docker E2E", () => {
 		}
 	});
 
-	it("moves a Loom transcript only after its upload finishes", async () => {
+	it("waits for a Loom transcript upload and lets the recipient save as soon as ownership changes", async () => {
+		const { db } = await import("@cap/database");
 		const { Video } = await import("@cap/web-domain");
 		const { RetryableError } = await import("workflow");
 		const { withEditTranscriptWrite } = await import(
@@ -806,8 +807,24 @@ contentTransferE2e("organization content transfer local Docker E2E", () => {
 			expect((await move()).status).toBe("skipped");
 			return putEditTranscript(sourceOwnerId, id, "Ready");
 		});
-		expect((await move()).status).toBe("moved");
-		expect(await readEditTranscript(id)).toEqual(transcript);
+		const database = db();
+		const transaction = database.transaction.bind(database);
+		const commit = vi
+			.spyOn(database, "transaction")
+			.mockImplementationOnce(async (run, config) => {
+				const result = await transaction(run, config);
+				expect(await readEditTranscript(id)).toEqual(transcript);
+				await withEditTranscriptWrite(id, () =>
+					putEditTranscript(targetUserId, id, "Updated"),
+				);
+				return result;
+			});
+		try {
+			expect((await move()).status).toBe("moved");
+			expect((await readEditTranscript(id))?.words[0]?.text).toBe("Updated");
+		} finally {
+			commit.mockRestore();
+		}
 	});
 
 	it("transfers ownership, hierarchy, and media without changing Cap identity", async () => {
