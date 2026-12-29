@@ -3,6 +3,7 @@
 import clsx from "clsx";
 import { Trash2 } from "lucide-react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import {
@@ -215,6 +216,12 @@ export function AudioClient({
 	};
 
 	const hasPending = transcripts.some(isPending);
+	const router = useRouter();
+	const wasPending = useRef(hasPending);
+	useEffect(() => {
+		if (wasPending.current && !hasPending) router.refresh();
+		wasPending.current = hasPending;
+	}, [hasPending, router]);
 	useEffect(() => {
 		if (!hasPending) return;
 		const timer = setInterval(() => {
