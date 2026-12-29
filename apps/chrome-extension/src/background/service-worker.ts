@@ -94,6 +94,9 @@ let recoveryVideoId: string | undefined;
 let uploadProgressTab: UploadProgressTab | null = null;
 let activePreviewTabId: number | null = null;
 let pendingPreviewTabId: number | null = null;
+let overlaysHiddenForNonCapture = false;
+let cameraPreviewsDisconnected = false;
+let overlayHideInFlight: Promise<void> | null = null;
 let offscreenDocumentCreation: Promise<void> | null = null;
 let browserWindowFocused = true;
 let externalCaptureAutoPipPending = false;
@@ -583,6 +586,10 @@ let lastSharedRecordingStateJson: string | null = null;
 
 const setRecordingStatus = (nextStatus: RecordingStatus) => {
 	recordingStatus = nextStatus;
+	if (isRecordingPreviewStatus(nextStatus)) {
+		overlaysHiddenForNonCapture = false;
+		cameraPreviewsDisconnected = false;
+	}
 	void updateActionForStatus(nextStatus);
 	// Session storage is the cross-tab source of truth: every tab's floating
 	// bar subscribes to this key, so switching tabs never shows stale state.
@@ -746,7 +753,7 @@ const showPreviewForRecorderOpen = async (
 ) => {
 	const [settings, auth] = await Promise.all([loadSettings(), loadAuth()]);
 	if (!auth || !isWebcamPreviewEnabled(settings)) return;
-	await saveWebcamPreviewDismissed(false);
+	await allowWebcamPreview();
 	await showOverlayInTab(tab, settings, isRecordingPreviewStatus(status), true);
 };
 
@@ -906,7 +913,9 @@ const disconnectAllCameraPreviews = async () => {
 };
 
 const broadcastOverlayHide = async () => {
-	await disconnectAllCameraPreviews().catch(() => undefined);
+	activePreviewTabId = null;
+	pendingPreviewTabId = null;
+	const disconnected = await disconnectAllCameraPreviews().catch(() => false);
 	const tabs = await getTabs();
 	await Promise.all(
 		tabs.map((tab) => {
@@ -918,8 +927,72 @@ const broadcastOverlayHide = async () => {
 			);
 		}),
 	);
-	activePreviewTabId = null;
-	pendingPreviewTabId = null;
+	return disconnected;
+};
+
+// A preview that is still opening has no tab yet, so allowing one also means
+// the next status update after capture has to hide overlays again.
+const allowWebcamPreview = async () => {
+	overlaysHiddenForNonCapture = false;
+	await saveWebcamPreviewDismissed(false);
+};
+
+const hasActivePreviewTab = () =>
+	activePreviewTabId !== null || pendingPreviewTabId !== null;
+
+const needsNonCaptureOverlayHide = () =>
+	!overlaysHiddenForNonCapture ||
+	!cameraPreviewsDisconnected ||
+	hasActivePreviewTab();
+
+const ensureNonCaptureOverlaysHidden = async () => {
+	while (true) {
+		if (overlayHideInFlight) {
+			// A run that failed leaves the work to whoever waited for it.
+			await overlayHideInFlight.catch(() => undefined);
+			if (isRecordingPreviewStatus(recordingStatus)) return;
+			continue;
+		}
+		if (!needsNonCaptureOverlayHide()) return;
+
+		const shouldBroadcastTabs =
+			!overlaysHiddenForNonCapture || hasActivePreviewTab();
+		const hideRun = (async () => {
+			// Marked first, so a preview that is allowed or connects while this
+			// runs clears its mark again.
+			cameraPreviewsDisconnected = true;
+			if (shouldBroadcastTabs) {
+				overlaysHiddenForNonCapture = true;
+				try {
+					await saveWebcamPreviewDismissed(true);
+					if (!(await broadcastOverlayHide())) {
+						cameraPreviewsDisconnected = false;
+					}
+				} catch (error) {
+					overlaysHiddenForNonCapture = false;
+					cameraPreviewsDisconnected = false;
+					throw error;
+				}
+				if (hasActivePreviewTab()) overlaysHiddenForNonCapture = false;
+				return;
+			}
+			const disconnected = await disconnectAllCameraPreviews().catch(
+				() => false,
+			);
+			if (!disconnected) cameraPreviewsDisconnected = false;
+		})();
+		overlayHideInFlight = hideRun;
+		try {
+			await hideRun;
+		} finally {
+			if (overlayHideInFlight === hideRun) {
+				overlayHideInFlight = null;
+			}
+		}
+		if (isRecordingPreviewStatus(recordingStatus) || !hasActivePreviewTab()) {
+			return;
+		}
+	}
 };
 
 const broadcastOverlayCountdown = async (
@@ -1569,7 +1642,7 @@ const performRecordingStart = async (
 		throw new Error("Select a camera before recording.");
 	}
 	if (isWebcamPreviewEnabled(recordingSettings)) {
-		await saveWebcamPreviewDismissed(false);
+		await allowWebcamPreview();
 	}
 	// A start from the embedded panel or the floating bar names the tab it was
 	// clicked in, which is the page the user is looking at. getActiveTab
@@ -1706,8 +1779,9 @@ const stopRecordingAndOpenDestination = async () => {
 		setRecordingStatus(response.status);
 		if (!isCapturingRecordingStatus(response.status)) {
 			externalCaptureAutoPipPending = false;
-			await saveWebcamPreviewDismissed(true);
-			await broadcastOverlayHide();
+			// The next status broadcast retries a failed hide, so a storage error
+			// here must not keep the upload tab from opening.
+			await ensureNonCaptureOverlaysHidden().catch(() => undefined);
 		}
 		void openRecordingDestination(response.status).catch(() => undefined);
 	}
@@ -2021,7 +2095,7 @@ const handleRequest = async (
 			if (isRecordingPreviewStatus(response.status)) {
 				const settings = await loadSettings();
 				if (isWebcamPreviewEnabled(settings)) {
-					await saveWebcamPreviewDismissed(false);
+					await allowWebcamPreview();
 					await showOverlayInActiveTab(settings, true);
 				}
 			}
@@ -2249,7 +2323,7 @@ const handleRequest = async (
 				})
 			: await savePreferences(message.settings);
 		if (isWebcamPreviewEnabled(settings)) {
-			await saveWebcamPreviewDismissed(false);
+			await allowWebcamPreview();
 			await showOverlayInActiveTab(
 				settings,
 				isRecordingPreviewStatus(recordingStatus),
@@ -2295,9 +2369,9 @@ const handleRequest = async (
 			settings: message.settings,
 			offer: message.offer,
 		});
-		return response.ok
-			? { ok: true, answer: response.answer }
-			: { ok: false, error: response.error };
+		if (!response.ok) return { ok: false, error: response.error };
+		cameraPreviewsDisconnected = false;
+		return { ok: true, answer: response.answer };
 	}
 
 	if (message.type === "disconnect-camera-preview") {
@@ -2397,19 +2471,33 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
 		if (isCapturingRecordingStatus(message.status)) return false;
 
 		externalCaptureAutoPipPending = false;
+		const { status, openRecovery } = message;
+		const opensPage =
+			status.phase === "completed" ||
+			(status.phase === "error" && Boolean(openRecovery));
+		const shouldHide =
+			overlayHideInFlight !== null || needsNonCaptureOverlayHide();
+		if (!shouldHide && !opensPage) {
+			sendResponse({ ok: true });
+			return false;
+		}
 		void (async () => {
-			await saveWebcamPreviewDismissed(true);
-			await broadcastOverlayHide();
-			if (message.openRecovery && message.status.phase === "error") {
-				await openRecordingDestination(message.status);
+			if (!opensPage) {
+				await ensureNonCaptureOverlaysHidden();
 				return;
 			}
-			if (message.status.phase !== "completed") return;
-			if (!message.status.videoId) return;
-			const tabId = await getUploadProgressTabId(message.status.videoId);
+			// Nothing may be broadcast after this, so a failed hide must not keep
+			// the page from opening.
+			await ensureNonCaptureOverlaysHidden().catch(() => undefined);
+			if (status.phase === "error") {
+				await openRecordingDestination(status);
+				return;
+			}
+			if (status.phase !== "completed" || !status.videoId) return;
+			const tabId = await getUploadProgressTabId(status.videoId);
 			if (tabId === null) return;
 			setUploadProgressTab(null);
-			await updateTab(tabId, message.status.shareUrl);
+			await updateTab(tabId, status.shareUrl);
 		})()
 			.then(() => sendResponse({ ok: true }))
 			.catch(() => sendResponse({ ok: false }));

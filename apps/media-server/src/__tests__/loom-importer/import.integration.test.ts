@@ -20,6 +20,13 @@ import {
 	runLoomImport,
 } from "../../loom-importer/job";
 import { selectHlsTracks } from "../../loom-importer/streaming";
+import {
+	readFilm,
+	TRIMMED,
+	trimFilm,
+	VISIBLE,
+	writeFilm,
+} from "../lib/trimmed-source";
 
 const SIGNATURE = "Policy=signed&Signature=s&Key-Pair-Id=k";
 const LOOM_ID = "0123456789abcdef0123456789abcdef";
@@ -443,6 +450,25 @@ describe("runLoomImport", () => {
 					],
 					join(root, "hls-clock-jump"),
 				);
+		await cp(hls, join(root, "hls-swapped-lengths"), { recursive: true });
+		for (const variant of [0, 1, 2]) {
+			const playlist = join(
+				root,
+				"hls-swapped-lengths",
+				`stream${variant}.m3u8`,
+			);
+			const lines = (await readFile(playlist, "utf8")).split("\n");
+			const listed = lines.flatMap((line, index) =>
+				line.startsWith("#EXTINF:") ? [index] : [],
+			);
+			const [last, previous] = [listed.at(-1) ?? 0, listed.at(-2) ?? 0];
+			const seconds = (index: number) =>
+				Number(lines[index]?.slice("#EXTINF:".length).split(",")[0]);
+			const total = seconds(previous) + seconds(last);
+			lines[previous] = "#EXTINF:0.100000,";
+			lines[last] = `#EXTINF:${(total - 0.1).toFixed(6)},`;
+			await writeFile(playlist, lines.join("\n"));
+		}
 		await cp(hls, join(root, "hls-holes"), { recursive: true });
 		await rm(join(root, "hls-holes", "stream2-001.ts"));
 		await rm(join(root, "hls-holes", "stream2-003.ts"));
@@ -1138,6 +1164,19 @@ describe("runLoomImport", () => {
 		expect(job?.metadata?.duration).toBeLessThan(9.2);
 	});
 
+	test("imports a recording whose last two segments list swapped lengths", async () => {
+		const job = await run(
+			request(
+				"swapped-lengths",
+				`${base}/media/hls-swapped-lengths/master.m3u8?${SIGNATURE}`,
+				{ expectedDurationSeconds: 9 },
+			),
+		);
+		expect(job?.error).toBeUndefined();
+		expect(job?.phase).toBe("complete");
+		expect(job?.metadata?.duration).toBeCloseTo(9, 0);
+	});
+
 	test("does not refuse a recording because of one length alone", async () => {
 		for (const [source, expectedDurationSeconds] of [
 			["hls/master.m3u8", 3],
@@ -1286,6 +1325,38 @@ describe("runLoomImport", () => {
 			),
 		).toBe(0);
 	}, 60_000);
+
+	test.each([
+		["H.264", []],
+		["VP9", ["-c:v", "libvpx-vp9", "-deadline", "realtime", "-c:a", "libopus"]],
+		["odd-sized", ["-s", "161x91", "-pix_fmt", "yuv444p"]],
+	])("imports only the visible part of a trimmed %s file", async (_, args) => {
+		writeFilm(
+			join(root, "whole.mp4"),
+			[
+				{ seconds: 3, kind: VISIBLE },
+				{ seconds: 1, kind: TRIMMED },
+			],
+			args,
+		);
+		trimFilm(join(root, "whole.mp4"), join(root, "trimmed.mp4"), [[0, 3]]);
+		const job = await run(
+			request("trimmed", `${base}/media/trimmed.mp4?${SIGNATURE}`),
+		);
+		expect(job?.phase).toBe("complete");
+		expect(job?.metadata?.videoCodec).toBe("h264");
+		expect(job?.metadata?.duration).toBeCloseTo(3, 1);
+		const imported = join(root, "imported-trimmed.mp4");
+		await writeFile(
+			imported,
+			uploads.get("trimmed/result.mp4") ?? new Uint8Array(),
+		);
+		expect(readFilm(imported, true)).toMatchObject({
+			trimmedPictures: 0,
+			trimmedSound: 0,
+		});
+		expect(readFilm(imported).pictures).toBeWithin(89, 92);
+	});
 
 	test("imports an Opus-only file as an MP4 with AAC audio", async () => {
 		const job = await run(

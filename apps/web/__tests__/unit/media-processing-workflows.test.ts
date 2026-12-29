@@ -15,6 +15,7 @@ const mocks = vi.hoisted(() => ({
 	fetch: vi.fn(),
 	statusFetch: vi.fn(),
 	dispatch: vi.fn(),
+	endAttempt: vi.fn(),
 	mediaJobFailed: vi.fn(),
 	mediaRejection: vi.fn(),
 	sleep: vi.fn(),
@@ -97,6 +98,7 @@ vi.mock("@/lib/free-plan-duration", async (importOriginal) => ({
 }));
 
 vi.mock("@/lib/loom-media-dispatch", () => ({
+	endLoomMediaAttempt: mocks.endAttempt,
 	recordLoomMediaDispatch: mocks.dispatch,
 	isLoomMediaJobFailed: mocks.mediaJobFailed,
 }));
@@ -1016,6 +1018,17 @@ describe("media processing workflows", () => {
 		expect(mocks.get).toHaveBeenCalledWith(
 			payload.rawFileKey,
 			expect.anything(),
+		);
+		expect(mocks.endAttempt).toHaveBeenCalledTimes(1);
+		expect(mocks.endAttempt.mock.calls[0]?.slice(1)).toEqual([
+			"video",
+			expect.stringMatching(/:0$/),
+		]);
+		const secondDispatch = mocks.dispatch.mock.calls.findIndex(
+			([{ attemptId }]) => attemptId.endsWith(":1"),
+		);
+		expect(mocks.endAttempt.mock.invocationCallOrder[0]).toBeLessThan(
+			mocks.dispatch.mock.invocationCallOrder[secondDispatch] ?? 0,
 		);
 	});
 

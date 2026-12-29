@@ -6,6 +6,9 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const mocks = vi.hoisted(() => ({
 	viewer: null as string | null,
 	edits: [] as { videoId: string }[],
+	jobs: [] as { errorCode?: string | null; updatedAt?: Date }[],
+	writtenAt: undefined as Date | undefined,
+	jobsFail: false,
 	editsFail: false,
 	editReads: 0,
 	original: false,
@@ -20,21 +23,26 @@ const mocks = vi.hoisted(() => ({
 	video: {} as Record<string, unknown>,
 }));
 
-vi.mock("@cap/database", () => ({
-	db: () => ({
-		select: () => ({
-			from: () => ({
-				where: () => ({
-					limit: async () => {
-						mocks.editReads++;
-						if (mocks.editsFail) throw new Error("database unavailable");
-						return mocks.edits;
-					},
+vi.mock("@cap/database", async () => {
+	const { videoProcessingJobs } = await import("@cap/database/schema");
+	return {
+		db: () => ({
+			select: () => ({
+				from: (table: unknown) => ({
+					where: () => ({
+						limit: async () => {
+							mocks.editReads++;
+							const job = table === videoProcessingJobs;
+							if (job ? mocks.jobsFail : mocks.editsFail)
+								throw new Error("database unavailable");
+							return job ? mocks.jobs : mocks.edits;
+						},
+					}),
 				}),
 			}),
 		}),
-	}),
-}));
+	};
+});
 vi.mock("@cap/web-backend", async () => {
 	const { Effect, Option } = await import("effect");
 	const { buildCanViewLoaded } = await import(
@@ -80,8 +88,13 @@ vi.mock("@cap/web-backend", async () => {
 							mocks.heads++;
 							return mocks.headFails
 								? Effect.fail({ $metadata: { httpStatusCode: 503 } })
-								: mocks.original && key === "owner/video/source/original.mp4"
-									? Effect.succeed({ ContentLength: 10 })
+								: (mocks.original &&
+											key === "owner/video/source/original.mp4") ||
+										key.endsWith(".vtt")
+									? Effect.succeed({
+											ContentLength: 10,
+											LastModified: mocks.writtenAt,
+										})
 									: Effect.fail({
 											cause: { $metadata: { httpStatusCode: 404 } },
 										});
@@ -156,6 +169,10 @@ const RECORDING_FILES = [
 	"a-file-added-later.mp4",
 ];
 
+const UPLOADED = new Date("2026-12-01T10:00:00Z");
+const BEFORE = new Date("2026-12-01T09:59:00Z");
+const AFTER = new Date("2026-12-01T10:01:00Z");
+
 const PUBLISHED_FILES = [
 	"result.mp4",
 	"screenshot/screen-capture.jpg",
@@ -171,6 +188,9 @@ describe("storage object route for edited videos", () => {
 	beforeEach(() => {
 		mocks.viewer = null;
 		mocks.edits = [];
+		mocks.jobs = [];
+		mocks.writtenAt = AFTER;
+		mocks.jobsFail = false;
 		mocks.editsFail = false;
 		mocks.editReads = 0;
 		mocks.original = false;
@@ -197,19 +217,39 @@ describe("storage object route for edited videos", () => {
 	});
 
 	describe.each([
-		["an edit with its own published file", editedSource, [], false],
+		["an edit with its own published file", editedSource, {}],
 		[
 			"an older edit that replaced result.mp4",
 			{ type: "desktopMP4" },
-			[{ videoId: "video" }],
-			false,
+			{ edits: [{ videoId: "video" }] },
 		],
-		["a duplicate of an edited video", { type: "desktopMP4" }, [], true],
-	])("%s", (_name, source, edits, original) => {
+		[
+			"a duplicate of an edited video",
+			{ type: "desktopMP4" },
+			{ original: true },
+		],
+		[
+			"a recording that was uploaded again",
+			{
+				type: "desktopMP4",
+				outputKey: "owner/video/.recording/outputs/reupload-1/result.mp4",
+			},
+			{ jobs: [{ errorCode: "output-replaced", updatedAt: UPLOADED }] },
+		],
+		[
+			"a recording with a replaced result.mp4",
+			{ type: "desktopMP4" },
+			{ jobs: [{ errorCode: "output-replaced" }] },
+		],
+		[
+			"a recording that is being deleted",
+			{ type: "desktopMP4" },
+			{ jobs: [{ errorCode: "video-deleting" }] },
+		],
+	])("%s", (_name, source, state) => {
 		beforeEach(() => {
 			mocks.video.source = source;
-			mocks.edits = edits;
-			mocks.original = original;
+			Object.assign(mocks, state);
 		});
 
 		it.each(RECORDING_FILES)("does not give a viewer %s", async (name) => {
@@ -274,6 +314,66 @@ describe("storage object route for edited videos", () => {
 		expect(mocks.editReads).toBe(0);
 	});
 
+	describe("captions of a recording that was uploaded again", () => {
+		const captions = [
+			"transcription.vtt",
+			"transcription.es.vtt",
+			"transcription.pt-BR.vtt",
+		];
+		beforeEach(() => {
+			mocks.video.source = {
+				type: "desktopMP4",
+				outputKey: "owner/video/.recording/outputs/reupload-1/result.mp4",
+			};
+			mocks.video.transcriptionStatus = Option.some("COMPLETE");
+			mocks.jobs = [{ errorCode: "output-replaced", updatedAt: UPLOADED }];
+		});
+
+		it.each(captions)("gives a viewer %s once it is new", async (name) => {
+			mocks.writtenAt = BEFORE;
+			expect((await get(name)).status).toBe(404);
+			mocks.writtenAt = UPLOADED;
+			expect((await get(name)).status).toBe(404);
+			mocks.writtenAt = AFTER;
+			expect((await get(name)).status).toBe(200);
+		});
+
+		it("keeps them open to the owner and the film to everybody", async () => {
+			mocks.writtenAt = BEFORE;
+			expect((await get("result.mp4")).status).toBe(200);
+			mocks.viewer = "owner";
+			for (const name of captions) expect((await get(name)).status).toBe(200);
+		});
+
+		it.each([
+			["COMPLETE", [200, 404, 404]],
+			["NO_AUDIO", [404, 404, 404]],
+			[null, [404, 404, 404]],
+		])("goes by the status %s without a file time", async (status, answers) => {
+			mocks.writtenAt = undefined;
+			mocks.video.transcriptionStatus = Option.fromNullable(status);
+			const got = [];
+			for (const name of captions) got.push((await get(name)).status);
+			expect(got).toEqual(answers);
+		});
+
+		it("answers with an error when the time of the upload is unknown", async () => {
+			mocks.jobsFail = true;
+			expect((await get("transcription.vtt")).status).toBe(500);
+			expect((await get("result.mp4")).status).toBe(200);
+		});
+
+		it.each([editedSource, { type: "desktopMP4" }, { type: "webMP4" }])(
+			"does not ask about other recordings: %o",
+			async (source) => {
+				mocks.video.source = source;
+				mocks.writtenAt = BEFORE;
+				for (const name of captions) expect((await get(name)).status).toBe(200);
+				expect([mocks.editReads, mocks.heads]).toEqual([0, 0]);
+			},
+		);
+	});
+
 	it.each(["comments/../segments/video/init.mp4", "comments//file.mp4"])(
 		"does not follow %s",
 		async (name) => {
@@ -293,8 +393,11 @@ describe("storage object route for edited videos", () => {
 		{ type: "local" },
 	])("leaves a video that was never edited as it was: %o", async (source) => {
 		mocks.video.source = source;
-		for (const name of RECORDING_FILES)
-			expect((await get(name)).status).toBe(200);
+		for (const jobs of [[], [{ errorCode: null }], [{ errorCode: "other" }]]) {
+			mocks.jobs = jobs;
+			for (const name of RECORDING_FILES)
+				expect((await get(name)).status).toBe(200);
+		}
 	});
 
 	it("asks storage for a kept original only when the video may be a copy", async () => {
@@ -303,12 +406,12 @@ describe("storage object route for edited videos", () => {
 			outputKey: "owner/video/.recording/outputs/recording/one.mp4",
 		};
 		await get("segments/video/segment_001.m4s");
-		expect([mocks.editReads, mocks.heads]).toEqual([1, 0]);
+		expect([mocks.editReads, mocks.heads]).toEqual([2, 0]);
 		mocks.video.source = { type: "desktopMP4" };
 		await get("segments/video/segment_001.m4s");
-		expect([mocks.editReads, mocks.heads]).toEqual([2, 1]);
+		expect([mocks.editReads, mocks.heads]).toEqual([4, 1]);
 		await get("result.mp4");
-		expect([mocks.editReads, mocks.heads]).toEqual([2, 1]);
+		expect([mocks.editReads, mocks.heads]).toEqual([4, 1]);
 	});
 
 	it("still gives the film when only the kept original is there", async () => {
@@ -320,6 +423,7 @@ describe("storage object route for edited videos", () => {
 
 	it.each([
 		["the database", 500, { editsFail: true }],
+		["the processing job", 500, { jobsFail: true }],
 		["the storage", 500, { headFails: true }],
 	])(
 		"answers with an error when %s cannot say if there is an edit",
@@ -331,6 +435,8 @@ describe("storage object route for edited videos", () => {
 					expect((await get(name)).status).toBe(status);
 			}
 			expect(mocks.read).not.toHaveBeenCalled();
+			for (const name of PUBLISHED_FILES)
+				expect((await get(name)).status).toBe(200);
 		},
 	);
 });
