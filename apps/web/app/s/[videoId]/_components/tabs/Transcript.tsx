@@ -20,6 +20,7 @@ import {
 	SUPPORTED_LANGUAGES,
 } from "@/actions/videos/translation-languages";
 import { useCurrentUser } from "@/app/Layout/AuthContext";
+import { toast } from "@/components/lazy-toast";
 import { formatTranscriptAsParagraphs } from "@/lib/transcript-text";
 import { normalizeTranscriptCueText } from "@/lib/transcript-vtt";
 import type { VideoData } from "../../types";
@@ -290,6 +291,7 @@ export const Transcript: React.FC<TranscriptProps> = ({ data, onSeek }) => {
 					errorMessage: result.message,
 					result,
 				});
+				toast.error(result.message);
 			}
 		} catch (error) {
 			console.error("[Transcript] Error saving transcript edit:", {
@@ -298,6 +300,7 @@ export const Transcript: React.FC<TranscriptProps> = ({ data, onSeek }) => {
 				error: error instanceof Error ? error.message : error,
 				stack: error instanceof Error ? error.stack : undefined,
 			});
+			toast.error("Failed to update transcript entry");
 		} finally {
 			setIsSaving(false);
 		}
