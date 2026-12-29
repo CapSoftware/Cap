@@ -545,7 +545,7 @@ impl OnboardingWindow {
     }
 
     fn finish(&mut self, cx: &mut Context<Self>) {
-        if !self.state.necessary_granted() {
+        if !self.state.necessary_granted() || !self.accept_starting_mode(cx) {
             return;
         }
         if !store::set_has_completed_onboarding(true) || !store::set_has_completed_startup(true) {
@@ -653,6 +653,7 @@ impl OnboardingWindow {
         } else if let Some(next) = self
             .step
             .next(self.permissions_only, self.state.necessary_granted())
+            && self.accept_starting_mode(cx)
         {
             self.go_to(next, window, cx);
         }
@@ -1046,6 +1047,10 @@ impl ModeChoice {
         if active {
             self.on_step_entered(step, saved);
         }
+    }
+
+    fn pending_mode(&self, preferred: Mode, effective: Mode) -> Option<Mode> {
+        (preferred != self.selected || effective != self.selected).then_some(self.selected)
     }
 
     fn sync(&mut self, requested: Mode, applied: bool) {
@@ -1810,6 +1815,25 @@ impl OnboardingWindow {
                 .into_any_element(),
             None => page.into_any_element(),
         }
+    }
+
+    fn accept_starting_mode(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.step != Step::Toggle {
+            return true;
+        }
+        let main = cx.global::<crate::app_windows::AppWindows>().main;
+        let pending = match main.read(cx) {
+            Ok(view) => self
+                .mode_choice
+                .pending_mode(view.mode(), view.effective_mode(cx)),
+            Err(_) => Some(self.mode_choice.selected),
+        };
+        let Some(mode) = pending else {
+            return true;
+        };
+        let applied = crate::app_windows::apply_recording_mode(mode, cx);
+        self.mode_changed(mode, applied, cx);
+        applied
     }
 
     fn choose_mode(&mut self, mode: Mode, cx: &mut Context<Self>) {
@@ -3826,6 +3850,19 @@ mod tests {
         assert!(!dir.path().join("store").exists());
         let mut choice = ModeChoice { selected: saved() };
         assert_eq!(choice.selected, Mode::Instant);
+        assert_eq!(
+            choice.pending_mode(Mode::Studio, Mode::Studio),
+            Some(Mode::Instant)
+        );
+        assert_eq!(
+            choice.pending_mode(Mode::Instant, Mode::Screenshot),
+            Some(Mode::Instant)
+        );
+        assert_eq!(
+            choice.pending_mode(Mode::Studio, Mode::Instant),
+            Some(Mode::Instant)
+        );
+        assert_eq!(choice.pending_mode(Mode::Instant, Mode::Instant), None);
 
         let original = br#"{ "recording_settings": { "mode": "studio" } }"#;
         std::fs::write(dir.path().join("store"), original).unwrap();

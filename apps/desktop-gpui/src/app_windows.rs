@@ -2441,13 +2441,18 @@ pub fn set_recording_mode(mode: Mode, cx: &mut App) {
 }
 
 pub(crate) fn try_set_recording_mode(mode: Mode, cx: &mut App) -> bool {
+    let applied = apply_recording_mode(mode, cx);
+    if let Some(onboarding) = cx.global::<AppWindows>().onboarding {
+        let _ = onboarding.update(cx, |view, _, cx| view.mode_changed(mode, applied, cx));
+    }
+    applied
+}
+
+pub(crate) fn apply_recording_mode(mode: Mode, cx: &mut App) -> bool {
     let main = cx.global::<AppWindows>().main;
     let applied = main
         .update(cx, |view, _, cx| view.try_set_mode(mode, cx))
         .unwrap_or(false);
-    if let Some(onboarding) = cx.global::<AppWindows>().onboarding {
-        let _ = onboarding.update(cx, |view, _, cx| view.mode_changed(mode, applied, cx));
-    }
     refresh_target_overlays(cx);
     applied
 }
