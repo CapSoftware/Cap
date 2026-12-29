@@ -612,6 +612,12 @@ const parseGoogleDriveContentLength = (file: GoogleDriveFile) => {
 	return Number.isFinite(contentLength) ? contentLength : null;
 };
 
+const parseGoogleDriveModifiedTime = (file: GoogleDriveFile) => {
+	if (!file.modifiedTime) return undefined;
+	const modifiedAt = Date.parse(file.modifiedTime);
+	return Number.isFinite(modifiedAt) ? new Date(modifiedAt) : undefined;
+};
+
 const parseObjectKeyVideoId = (key: string) =>
 	parseVideoIdFromObjectKey(key).pipe(
 		Option.map((id) => id as Video.VideoId),
@@ -1061,6 +1067,7 @@ const makeGoogleDriveAccess = ({
 									: (object.contentLength ?? undefined),
 								ContentType:
 									metadata.mimeType ?? object.contentType ?? undefined,
+								LastModified: parseGoogleDriveModifiedTime(metadata),
 								Metadata: object.metadata ?? undefined,
 								ETag: metadata.version
 									? `"${metadata.id}:${metadata.version}"`

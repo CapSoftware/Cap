@@ -1704,6 +1704,7 @@ type DriveFileState = {
 	id: string;
 	name: string;
 	mimeType: string;
+	modifiedTime?: string;
 	size?: string;
 	version?: string;
 	md5Checksum?: string;
@@ -1889,6 +1890,34 @@ describe("Google Drive transcript text cache", () => {
 	afterEach(() => {
 		clearDriveTextCache();
 		vi.useRealTimers();
+	});
+
+	it("reports when Drive last modified a translation independently of its storage row", async () => {
+		const key = `${videoOwnerId}/${videoId}/transcription.es.vtt`;
+		const harness = makeRepoHarness();
+		harness.putObject(
+			storedObjectInput(key, "es", { contentType: "text/vtt" }),
+		);
+		const file: DriveFileState = {
+			id: "es",
+			name: "transcription.es.vtt",
+			mimeType: "text/vtt",
+			modifiedTime: "2026-12-01T10:01:00.123Z",
+			parents: [],
+			trashed: false,
+			capabilities: { canRename: true },
+		};
+		vi.stubGlobal("fetch", makeDriveFileFetch(new Map([[file.id, file]])));
+		const access = await getStorageAccess(harness);
+		const head = () => Effect.runPromise(access.headObject(key));
+
+		expect((await head()).LastModified).toEqual(
+			new Date("2026-12-01T10:01:00.123Z"),
+		);
+		file.modifiedTime = "invalid";
+		expect((await head()).LastModified).toBeUndefined();
+		delete file.modifiedTime;
+		expect((await head()).LastModified).toBeUndefined();
 	});
 
 	it("reads a stored transcript from Drive once while its row is unchanged", async () => {

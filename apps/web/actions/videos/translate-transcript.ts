@@ -93,7 +93,7 @@ export async function translateTranscript(
 	const prefix = `${video.ownerId}/${videoId}/transcription`;
 	const translatedKey = `${prefix}.${targetLanguage}.vtt`;
 	const originalVtt = await readCurrentVtt(`${prefix}.vtt`);
-	if (Option.isNone(originalVtt)) {
+	if (Option.isNone(originalVtt) || !originalVtt.value.trim()) {
 		const saved =
 			video.transcriptionStatus === "COMPLETE"
 				? await readCurrentVtt(translatedKey)
