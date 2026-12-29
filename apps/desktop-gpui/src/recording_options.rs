@@ -27,31 +27,33 @@ const MORE_HEIGHT: f32 = 32.;
 const COG_GAP: f32 = 6.;
 const WINDOW_MARGIN: f32 = 8.;
 
-fn popover_top(
+fn popover_bounds(
     cog_top: f32,
     cog_bottom: f32,
     work_area: Option<std::ops::Range<f32>>,
     show_icons: bool,
-) -> f32 {
+) -> (f32, f32) {
     let toggles = if show_icons { 4. } else { 3. };
     let rows = COUNTDOWN_HEIGHT + toggles * ROW_HEIGHT + MORE_HEIGHT;
     let padding_and_divider = 2. * (4. + 1.) + 5.;
     let height = rows + padding_and_divider + (toggles + 2.) * ROW_GAP;
-    let above = cog_top - COG_GAP - height;
+    let above = cog_top - COG_GAP;
     let below = cog_bottom + COG_GAP;
     let Some(area) = work_area else {
-        return if above >= WINDOW_MARGIN { above } else { below };
+        let top = if above - height >= WINDOW_MARGIN {
+            above - height
+        } else {
+            below
+        };
+        return (top, height);
     };
-    let first = area.start + WINDOW_MARGIN;
-    let last = (area.end - WINDOW_MARGIN - height).max(first);
-    if below <= last {
-        below
-    } else if above >= first {
-        above
-    } else if first - above < below - last {
-        first
+    let space_above = (above - area.start - WINDOW_MARGIN).max(0.);
+    let space_below = (area.end - WINDOW_MARGIN - below).max(0.);
+    if space_below >= height || space_below >= space_above {
+        (below, height.min(space_below))
     } else {
-        last
+        let height = height.min(space_above);
+        (above - height, height)
     }
 }
 
@@ -236,7 +238,7 @@ pub fn popover(
     let anchor = cog.get()?;
     let theme = *theme;
     let on_change = Rc::new(on_change);
-    let top = popover_top(
+    let (top, height) = popover_bounds(
         f32::from(anchor.top()),
         f32::from(anchor.bottom()),
         work_area,
@@ -250,6 +252,7 @@ pub fn popover(
             div()
                 .id(SharedString::from(format!("{id}-{key}")))
                 .h(px(ROW_HEIGHT))
+                .min_h(px(26.))
                 .px(px(10.))
                 .flex()
                 .flex_row()
@@ -291,6 +294,7 @@ pub fn popover(
         div()
             .px(px(10.))
             .h(px(COUNTDOWN_HEIGHT))
+            .flex_shrink_0()
             .pt(px(8.))
             .pb(px(6.))
             .flex()
@@ -332,6 +336,7 @@ pub fn popover(
         .role(gpui::Role::Button)
         .aria_label(tr::recording_options::more())
         .h(px(MORE_HEIGHT))
+        .flex_shrink_0()
         .px(px(10.))
         .flex()
         .flex_row()
@@ -367,6 +372,8 @@ pub fn popover(
                         .id(id)
                         .occlude()
                         .w(px(width))
+                        .max_h(px(height))
+                        .overflow_y_scroll()
                         .p(px(4.))
                         .gap(px(ROW_GAP))
                         .child(countdown)
@@ -465,12 +472,18 @@ mod tests {
 
     #[test]
     fn the_picker_respects_both_edges_of_the_work_area() {
-        assert_eq!(popover_top(320., 360., Some(0.0..650.), true), 366.);
-        assert_eq!(popover_top(290., 330., Some(0.0..590.), true), 15.);
-        assert_eq!(popover_top(290., 330., Some(0.0..590.), false), 336.);
-        assert_eq!(popover_top(283., 323., Some(38.0..540.), true), 46.);
-        assert_eq!(popover_top(240., 280., Some(38.0..540.), true), 263.);
-        assert_eq!(popover_top(290., 330., None, true), 15.);
+        for (top, bottom, area, icons, expected) in [
+            (320., 360., Some(0.0..650.), true, (366., 269.)),
+            (290., 330., Some(0.0..590.), true, (15., 269.)),
+            (290., 330., Some(0.0..590.), false, (336., 231.)),
+            (283., 323., Some(38.0..540.), true, (46., 231.)),
+            (240., 280., Some(38.0..540.), true, (286., 246.)),
+            (290., 330., None, true, (15., 269.)),
+        ] {
+            let (y, height) = popover_bounds(top, bottom, area, icons);
+            assert_eq!((y, height), expected);
+            assert!(y + height <= top - COG_GAP || y >= bottom + COG_GAP);
+        }
     }
 
     #[test]
