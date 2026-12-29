@@ -435,27 +435,40 @@ async function runTranslation(
 
 	return finishTranslation(translation, {
 		translatedVtt,
-		needsWrite: true,
+		kind: "generated",
 	}).finally(() => releaseClaim(translation, claim));
 }
 
 async function finishTranslation(
 	translation: PairTranslation,
-	{ translatedVtt, needsWrite }: { translatedVtt: string; needsWrite: boolean },
+	captions: {
+		translatedVtt: string;
+		kind: "cached" | "backfill" | "generated";
+	},
 ): Promise<TranslateResult> {
-	if (!needsWrite) {
-		return {
-			success: true,
-			translatedVtt,
-			message: "Retrieved cached translation",
-		};
+	const { translatedVtt, kind } = captions;
+	const result = {
+		success: true,
+		translatedVtt,
+		message:
+			kind === "generated"
+				? "Translation completed"
+				: "Retrieved cached translation",
+	};
+	if (kind === "cached") return result;
+
+	try {
+		if (!(await translation.isCurrent())) {
+			return {
+				success: false,
+				message: "Transcript changed during translation",
+			};
+		}
+	} catch (error) {
+		console.warn("[translateTranscript] Failed to recheck transcript:", error);
+		return kind === "backfill" ? result : TRANSLATION_FAILED;
 	}
-	if (!(await translation.isCurrent())) {
-		return {
-			success: false,
-			message: "Transcript changed during translation",
-		};
-	}
+
 	const cacheBody = withSourceFingerprint(
 		translation.source,
 		translatedVtt,
@@ -475,11 +488,7 @@ async function finishTranslation(
 			});
 	}
 
-	return {
-		success: true,
-		translatedVtt,
-		message: "Translation completed",
-	};
+	return result;
 }
 
 async function translateVttContent(

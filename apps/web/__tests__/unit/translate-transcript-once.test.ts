@@ -20,6 +20,7 @@ const mocks = vi.hoisted(() => ({
 	conditionalWritesSupported: true,
 	heldMarkerReads: 0,
 	beforeMarkerRead: null as (() => void) | null,
+	beforeSourceRead: vi.fn<() => void>(),
 	claimWrites: 0,
 	storageReads: 0,
 	transcriptionStatus: "COMPLETE",
@@ -97,9 +98,10 @@ vi.mock("@cap/web-backend", () => ({
 					provider: mocks.provider,
 					headObject: () => Effect.succeed({ LastModified: mocks.writtenAt }),
 					getObject: (key: string) =>
-						afterStorageRoundTrip(key, () =>
-							Option.fromNullable(mocks.objects.get(key)?.body),
-						),
+						afterStorageRoundTrip(key, () => {
+							if (key === sourceKey) mocks.beforeSourceRead();
+							return Option.fromNullable(mocks.objects.get(key)?.body);
+						}),
 					getObjectWithETag: (key: string) =>
 						afterStorageRoundTrip(key, () => {
 							const beforeRead = mocks.beforeMarkerRead;
@@ -232,6 +234,14 @@ const fail = () =>
 		finishReason: "stop",
 	}));
 
+const failSourceRecheck = () => {
+	mocks.beforeSourceRead
+		.mockReturnValueOnce(undefined)
+		.mockImplementationOnce(() => {
+			throw new Error("Storage unavailable");
+		});
+};
+
 const loadAction = async () => {
 	vi.resetModules();
 	return (await import("@/actions/videos/translate-transcript"))
@@ -245,6 +255,7 @@ beforeEach(() => {
 	mocks.storageReads = 0;
 	mocks.heldMarkerReads = 0;
 	mocks.beforeMarkerRead = null;
+	mocks.beforeSourceRead.mockReset();
 	store(sourceKey, source);
 	mocks.provider = "s3";
 	mocks.transcriptionStatus = "COMPLETE";
@@ -457,6 +468,38 @@ describe("translateTranscript runs one translation pass per video and language",
 			expect(mocks.generateText).not.toHaveBeenCalled();
 		},
 	);
+
+	it("opens verified captions without updating the file when the recheck fails", async () => {
+		mocks.provider = "googleDrive";
+		mocks.source = reuploadSource;
+		mocks.writtenAt = new Date("2026-12-01T10:01:00Z");
+		const spanish = makeSource("Hola");
+		const key = `${ownerId}/${videoId}/transcription.es.vtt`;
+		const saved = withSourceFingerprint(source, spanish);
+		if (!saved) throw new Error("Missing saved translation");
+		const previous = store(key, saved);
+		failSourceRecheck();
+		const translateTranscript = await loadAction();
+
+		await expect(translateTranscript(videoId, "es")).resolves.toMatchObject({
+			success: true,
+			translatedVtt: spanish,
+		});
+		expect(mocks.objects.get(key)).toBe(previous);
+		expect(mocks.generateText).not.toHaveBeenCalled();
+	});
+
+	it("discards new captions and releases the claim if the recheck fails", async () => {
+		succeed();
+		failSourceRecheck();
+		const translateTranscript = await loadAction();
+
+		await expect(translateTranscript(videoId, "ja")).resolves.toMatchObject({
+			success: false,
+		});
+		expect(mocks.generateText).toHaveBeenCalled();
+		expect([...mocks.objects.keys()]).toEqual([sourceKey]);
+	});
 
 	it("releases the claim if a new recording has the same transcript", async () => {
 		succeed();

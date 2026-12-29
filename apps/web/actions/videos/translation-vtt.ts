@@ -186,5 +186,8 @@ export function readCachedTranslation(
 		return null;
 	const translatedVtt = [header, ...cues].join("\n\n");
 	if (!isCompleteTranslation(source, translatedVtt)) return null;
-	return { translatedVtt, needsWrite: !matchesRecording(note, reuploadKey) };
+	return {
+		translatedVtt,
+		kind: matchesRecording(note, reuploadKey) ? "cached" : "backfill",
+	} as const;
 }
