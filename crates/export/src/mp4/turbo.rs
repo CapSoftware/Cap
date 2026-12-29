@@ -611,12 +611,15 @@ fn stitch<F: FnMut(u32) -> bool>(
         ),
         None => None,
     };
-    let mut options = ffmpeg::Dictionary::new();
-    options.set("movflags", "+faststart");
-    output
-        .write_header_with(options)
-        .map(|_| ())
-        .map_err(|error| failure(error.to_string()))?;
+    let faststart = export_mp4_faststart(
+        sampled,
+        total_frames,
+        None,
+        settings.video_info.frame_rate.0.max(1) as u32,
+        audio.is_some(),
+    );
+    let mut mp4_header =
+        write_mp4_header(&mut output, faststart).map_err(|error| failure(error.to_string()))?;
 
     let mut audio_output = match (audio, audio_encoder) {
         (Some((source, project)), Some(audio_encoder)) => {
@@ -751,9 +754,7 @@ fn stitch<F: FnMut(u32) -> bool>(
         }
     }
     stopped()?;
-    output
-        .write_trailer()
-        .map_err(|error| failure(error.to_string()))
+    write_mp4_trailer(&mut output, &mut mp4_header).map_err(|error| failure(error.to_string()))
 }
 
 /// An export of the base's sample windows through the turbo encoder, for
