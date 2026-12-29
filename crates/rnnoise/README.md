@@ -8,4 +8,6 @@ The upstream model archive is identified by SHA-256 `0a8755f8e2d834eff6a54714ecc
 
 The headers and inference sources in `vendor` are copied from that revision. `vendor/src/rnnoise_data.c` is generated with `unifdef -DUSE_WEIGHTS_FILE src/rnnoise_data.c`, retaining the model initializer without committing the 78 MB text representation of the weights. Do not edit the generated initializer or model blob by hand. Refresh them together from the same upstream model.
 
+When updating `vendor/src/denoise.c`, preserve Cap’s local high-pass filter fix for digital silence. Run `cargo test -p cap-rnnoise digital_silence_after_audio_settles_to_zero` after the refresh.
+
 The upstream BSD license and copyright notices are retained in `vendor/COPYING` and the source files.

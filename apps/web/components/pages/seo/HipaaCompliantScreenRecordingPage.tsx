@@ -233,6 +233,7 @@ export const hipaaCompliantScreenRecordingContent: SeoPageContent = {
 		title: "Start HIPAA-Compliant Screen Recording with Cap",
 		buttonText: "Download Cap Free",
 		secondaryButtonText: "View Self-Hosting Docs",
+		secondaryButtonHref: "/docs/self-hosting",
 	},
 };
 

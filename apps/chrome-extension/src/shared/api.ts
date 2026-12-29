@@ -1,4 +1,5 @@
 import type { Extension, Video } from "@cap/web-domain";
+import { serverOrigin } from "./storage";
 
 import type {
 	BootstrapData,
@@ -40,8 +41,10 @@ const EXTENSION_API_PREFIX = `/api${EXTENSION_HTTP_PREFIX}`;
 
 const extensionApiPath = (path: string) => `${EXTENSION_API_PREFIX}${path}`;
 
-const apiUrl = (settings: ExtensionSettings, path: string) =>
-	new URL(path, settings.apiBaseUrl).toString();
+const apiUrl = (
+	settings: Pick<ExtensionSettings, "apiBaseUrl">,
+	path: string,
+) => new URL(path, settings.apiBaseUrl).toString();
 
 const isLocalApi = (url: URL) =>
 	["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
@@ -88,13 +91,17 @@ const requestJson = async <TResponse>({
 	path,
 	method,
 	body,
+	timeoutMs = API_REQUEST_TIMEOUT_MS,
 }: {
-	settings: ExtensionSettings;
+	settings: Pick<ExtensionSettings, "apiBaseUrl">;
 	auth: ExtensionAuth;
 	path: string;
 	method: "GET" | "POST" | "DELETE";
 	body?: unknown;
+	timeoutMs?: number;
 }) => {
+	if (auth.apiBaseUrl !== serverOrigin(settings.apiBaseUrl))
+		throw new Error("Sign in to this Cap server.");
 	const response = await fetch(apiUrl(settings, path), {
 		method,
 		headers: {
@@ -102,7 +109,7 @@ const requestJson = async <TResponse>({
 			"Content-Type": "application/json",
 		},
 		body: body === undefined ? undefined : JSON.stringify(body),
-		signal: AbortSignal.timeout(API_REQUEST_TIMEOUT_MS),
+		signal: AbortSignal.timeout(timeoutMs),
 	});
 
 	if (!response.ok) {
@@ -153,11 +160,15 @@ export const parseAuthResponse = (responseUrl: string, state: string) => {
 	return { authApiKey, userId };
 };
 
-export const revokeAuth = (settings: ExtensionSettings, auth: ExtensionAuth) =>
+export const revokeAuth = (
+	auth: ExtensionAuth & { apiBaseUrl: string },
+	timeoutMs?: number,
+) =>
 	requestJson<{ success: boolean }>({
-		settings,
+		settings: { apiBaseUrl: auth.apiBaseUrl },
 		auth,
 		path: extensionApiPath(ExtensionApiPaths.revokeAuth),
+		timeoutMs,
 		method: "POST",
 	});
 

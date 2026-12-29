@@ -17,11 +17,20 @@ const PICKS = [
 	"diana",
 ];
 
-const QUOTES = PICKS.map((name) =>
-	testimonials.find((item) => item.name === name),
-).filter((item): item is (typeof testimonials)[number] => Boolean(item));
+const pickQuotes = (names: readonly string[]) =>
+	names
+		.map((name) => testimonials.find((item) => item.name === name))
+		.filter((item): item is (typeof testimonials)[number] => Boolean(item));
 
-export const Testimonials = ({ eyebrow = true }: { eyebrow?: boolean }) => (
+const QUOTES = pickQuotes(PICKS);
+
+export const Testimonials = ({
+	eyebrow = true,
+	picks,
+}: {
+	eyebrow?: boolean;
+	picks?: readonly string[];
+}) => (
 	<section className="px-5 py-20 lg:py-28">
 		<div className="mx-auto max-w-[1200px]">
 			<div className="mx-auto flex max-w-[760px] flex-col items-center text-center">
@@ -42,7 +51,7 @@ export const Testimonials = ({ eyebrow = true }: { eyebrow?: boolean }) => (
 			</div>
 
 			<div className="mt-14 gap-4 sm:columns-2 lg:columns-3">
-				{QUOTES.map((quote) => (
+				{(picks ? pickQuotes(picks) : QUOTES).map((quote) => (
 					<a
 						key={quote.name}
 						href={quote.url}

@@ -277,6 +277,20 @@ fn existing_model(cx: &App) -> Option<Entity<Overlay>> {
         .map(|global| global.0.clone())
 }
 
+pub(crate) fn screenshots(cx: &App) -> Vec<PathBuf> {
+    existing_model(cx)
+        .map(|model| {
+            model
+                .read(cx)
+                .entries
+                .iter()
+                .filter(|entry| entry.kind == MediaKind::Screenshot)
+                .map(|entry| entry.path.clone())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 /// A screenshot brought back from capture history.
 pub fn show_screenshot(png: PathBuf, cx: &mut App) {
     let model = model(cx);
@@ -1795,15 +1809,14 @@ impl OverlayView {
                 .into_any_element(),
         };
 
+        let show_actions = !busy && status.is_none();
         let actions = div()
             .absolute()
             .inset_0()
             .rounded(px(CARD_INNER_RADIUS))
             .bg(gpui::black().opacity(0.45))
             .opacity(0.)
-            .when(!busy && status.is_none(), |this| {
-                this.group_hover(group.clone(), |style| style.opacity(1.))
-            })
+            .group_hover(group.clone(), |style| style.opacity(1.))
             .child(
                 div()
                     .absolute()
@@ -1910,7 +1923,7 @@ impl OverlayView {
                 ))
             })
             .when_some(details, |this, details| this.child(details))
-            .child(actions)
+            .when(show_actions, |this| this.child(actions))
             .when_some(status, |this, (title, message, progress, state)| {
                 this.child(self.status_panel(id, title, message, progress, &state, cx))
                     .child(

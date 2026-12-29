@@ -4766,6 +4766,23 @@ impl SettingsWindow {
                             .into_any_element(),
                         ),
                     ];
+                    #[cfg(target_os = "macos")]
+                    rows.push(self.setting_row(
+                        tr::settings::general::recording::stereo_mic::label(),
+                        Some(tr::settings::general::recording::stereo_mic::description()),
+                        self.toggle(
+                            "stereo-mic",
+                            tr::settings::general::recording::stereo_mic::label(),
+                            settings.stereo_microphone,
+                            cx,
+                            |this, cx| {
+                                this.settings.stereo_microphone = !this.settings.stereo_microphone;
+                                let value = this.settings.stereo_microphone;
+                                this.write_bool(store::STEREO_MICROPHONE_KEY, value, cx);
+                            },
+                        )
+                        .into_any_element(),
+                    ));
                     #[cfg(target_os = "linux")]
                     if let Some(backend) = crate::app_windows::floating::configured() {
                         let enabled = backend.preference() != Some(false);

@@ -887,7 +887,13 @@ pub(crate) async fn export<F: FnMut(u32) -> bool + Send + 'static>(
         .first()
         .filter(|_| !base.project_config.audio.mute)
         .is_some();
-    let audio = (has_recording_audio || !music.is_empty() || input_sounds.is_some()).then(|| {
+    let audio = encode_audio_for_export(
+        base.sample_timing.is_some(),
+        has_recording_audio,
+        !music.is_empty(),
+        input_sounds.is_some(),
+    )
+    .then(|| {
         let source = match streaming_audio.take() {
             Some(audio) => ExportAudioSource::Streaming(audio),
             None => ExportAudioSource::Renderer(

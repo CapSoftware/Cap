@@ -2193,14 +2193,36 @@ fn wallpaper_tile_source(wallpaper: PathBuf) -> PathBuf {
     }
 }
 
+/// The `image` crate cannot read the HEIC wallpapers macOS ships, not even
+/// their size, so `sips` would save them uncapped.
+#[cfg(target_os = "macos")]
+fn write_heif_background_snapshot(source: &Path, output: &Path) -> Result<(), String> {
+    let bytes = std::fs::read(source).map_err(|error| error.to_string())?;
+    let image = crate::image_open::decode_heif_within(&bytes, DESKTOP_BACKGROUND_MAX_DIMENSION)
+        .map_err(|error| error.to_string())?;
+    let jpeg =
+        cap_gpui_kernels::codec::encode_jpeg_rgba_as_rgb(&image, DESKTOP_BACKGROUND_JPEG_QUALITY)
+            .map_err(|error| error.to_string())?;
+    std::fs::write(output, jpeg).map_err(|error| error.to_string())
+}
+
 /// `write_desktop_background_snapshot` (`recording.rs:437-522`): `sips` first,
 /// the `image` crate as the fallback, capping the longest side at 2560 and
-/// re-encoding to JPEG at quality 82. The `sips` path matters -- macOS ships
-/// HEIC wallpapers the `image` crate cannot decode.
+/// re-encoding to JPEG at quality 82. HEIC goes through
+/// [`write_heif_background_snapshot`] instead.
 fn write_desktop_background_snapshot(source: &Path, output: &Path) -> Result<(), String> {
     #[cfg(target_os = "macos")]
     {
-        let needs_downscale = image::image_dimensions(source).is_ok_and(|(width, height)| {
+        let dimensions = image::image_dimensions(source);
+        if dimensions.is_err() {
+            match write_heif_background_snapshot(source, output) {
+                Ok(()) => return Ok(()),
+                Err(error) => {
+                    tracing::debug!("desktop background not read as HEIC, trying sips: {error}")
+                }
+            }
+        }
+        let needs_downscale = dimensions.is_ok_and(|(width, height)| {
             width > DESKTOP_BACKGROUND_MAX_DIMENSION || height > DESKTOP_BACKGROUND_MAX_DIMENSION
         });
 
@@ -4966,6 +4988,37 @@ mod tests {
             ),
             Some("macOS/tahoe-dark")
         );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_heic_desktop_background_is_capped_and_never_enlarged() {
+        let root = tempfile::tempdir().unwrap();
+        for (size, expected) in [((3000, 1500), (2560, 1280)), ((48, 24), (48, 24))] {
+            let png = root.path().join("wallpaper.png");
+            let heic = root.path().join("wallpaper.heic");
+            let output = root.path().join("snapshot.jpg");
+            image::RgbImage::from_pixel(size.0, size.1, image::Rgb([40, 120, 200]))
+                .save(&png)
+                .unwrap();
+            let encoded = std::process::Command::new("/usr/bin/sips")
+                .args(["-s", "format", "heic"])
+                .arg(&png)
+                .arg("--out")
+                .arg(&heic)
+                .output()
+                .unwrap();
+            assert!(encoded.status.success());
+
+            write_desktop_background_snapshot(&heic, &output).unwrap();
+
+            let saved = image::open(&output).unwrap().into_rgb8();
+            assert_eq!(saved.dimensions(), expected);
+            let middle = saved.get_pixel(expected.0 / 2, expected.1 / 2);
+            for (channel, wanted) in middle.0.into_iter().zip([40u8, 120, 200]) {
+                assert!(channel.abs_diff(wanted) <= 4, "{middle:?}");
+            }
+        }
     }
 
     #[test]

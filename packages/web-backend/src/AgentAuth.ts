@@ -96,6 +96,22 @@ const parseScopes = (value: unknown) => {
 export const isLegacyAgentKeySource = (source: string) =>
 	source === "desktop" || source === "unknown";
 
+// Cap's hosted MCP authenticates its own OAuth token, then calls the agent API
+// in process. It attaches the resolved principal to the exact Request object it
+// builds, so no header or token can stand in for it over the network.
+const inProcessPrincipals = new WeakMap<
+	Request,
+	Agent.AgentPrincipal["Type"]
+>();
+
+export const withInProcessAgentPrincipal = (
+	request: Request,
+	principal: Agent.AgentPrincipal["Type"],
+) => {
+	inProcessPrincipals.set(request, principal);
+	return request;
+};
+
 export const AgentHttpAuthMiddlewareLive = Layer.effect(
 	Agent.AgentHttpAuthMiddleware,
 	Effect.gen(function* () {
@@ -103,6 +119,12 @@ export const AgentHttpAuthMiddlewareLive = Layer.effect(
 
 		return Agent.AgentHttpAuthMiddleware.of(
 			Effect.gen(function* () {
+				const request = yield* HttpServerRequest.HttpServerRequest;
+				const inProcess =
+					request.source instanceof Request
+						? inProcessPrincipals.get(request.source)
+						: undefined;
+				if (inProcess) return Agent.AgentPrincipal.of(inProcess);
 				const headers = yield* HttpServerRequest.schemaHeaders(
 					Schema.Struct({ authorization: Schema.optional(Schema.String) }),
 				);

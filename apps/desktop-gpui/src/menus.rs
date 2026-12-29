@@ -649,17 +649,95 @@ pub fn close_window_by_handle(handle: gpui::AnyWindowHandle, cx: &mut App) {
         {
             return;
         }
-        let native = handle
-            .update(cx, |_, window, _| platform::native_window(window))
-            .ok()
-            .flatten();
-        cx.spawn(async move |_| {
-            if let Some(native) = &native {
-                platform::close_native(native);
-            }
-        })
-        .detach();
+        #[cfg(target_os = "linux")]
+        {
+            close_wayland_window(handle, cx);
+            return;
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let native = handle
+                .update(cx, |_, window, _| platform::native_window(window))
+                .ok()
+                .flatten();
+            cx.spawn(async move |_| {
+                if let Some(native) = &native {
+                    platform::close_native(native);
+                }
+            })
+            .detach();
+        }
     });
+}
+
+#[cfg(target_os = "linux")]
+fn close_wayland_window(handle: gpui::AnyWindowHandle, cx: &mut App) {
+    if let Some(editor) = handle.downcast::<crate::editor_window::EditorWindow>() {
+        editor
+            .update(cx, |editor, window, cx| {
+                editor.close_from_keyboard(window, cx)
+            })
+            .ok();
+        return;
+    }
+    if let Some(editor) = handle.downcast::<crate::screenshot_editor::ScreenshotEditorWindow>() {
+        editor
+            .update(cx, |editor, window, cx| {
+                editor.close_saving_edits(window, cx)
+            })
+            .ok();
+        return;
+    }
+    if let Some(library) = handle.downcast::<crate::library_window::LibraryWindow>() {
+        library
+            .update(cx, |_, window, _| window.remove_window())
+            .ok();
+        return;
+    }
+    if handle
+        .downcast::<crate::settings_window::SettingsWindow>()
+        .is_some()
+    {
+        app_windows::close_settings(cx);
+        return;
+    }
+    if handle
+        .downcast::<crate::onboarding_window::OnboardingWindow>()
+        .is_some()
+    {
+        app_windows::close_onboarding(cx);
+        return;
+    }
+    if let Some(mode_select) = handle.downcast::<crate::mode_select_window::ModeSelectWindow>() {
+        mode_select
+            .update(cx, |_, window, cx| {
+                cx.defer(app_windows::mode_select_closed);
+                window.remove_window();
+            })
+            .ok();
+        return;
+    }
+    if let Some(teleprompter) = handle.downcast::<crate::teleprompter_window::TeleprompterWindow>()
+    {
+        teleprompter
+            .update(cx, |view, window, cx| view.close_window(window, cx))
+            .ok();
+        return;
+    }
+    if let Some(documents) = handle.downcast::<crate::meetings_ui::documents::DocumentsWindow>() {
+        documents
+            .update(cx, |view, window, cx| view.close_window(window, cx))
+            .ok();
+        return;
+    }
+    if handle
+        .downcast::<crate::meetings_ui::setup::SetupWindow>()
+        .is_some()
+    {
+        crate::meetings_ui::setup::close(cx);
+    }
+    // Leave non-closable panels (capture overlays, controls bar, camera bubble,
+    // popups) alone so Super+W cannot remove a handle without its bookkeeping.
 }
 
 /// X11's form of `performClose:`: the window manager's close request

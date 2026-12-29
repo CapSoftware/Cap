@@ -858,6 +858,14 @@ fn format_duration(seconds: f64) -> String {
     }
 }
 
+/// An empty list means it has not loaded yet, so the saved choice stands.
+fn link_organization(saved: Option<&str>, organizations: &[String]) -> Option<String> {
+    if organizations.is_empty() {
+        return saved.map(str::to_string);
+    }
+    crate::recordings_overlay::share_organization(saved, organizations)
+}
+
 pub(crate) fn export_file_name(pretty_name: &str, extension: &str) -> String {
     format!(
         "{}.{extension}",
@@ -2187,12 +2195,12 @@ impl EditorWindow {
         let project_path = self.project_path.clone();
         let mut project = self.project.clone();
         project.screen_enhancement = screen_enhancement(ui.enhance_quality);
-        let organization_id = ui.organization_id.clone().or_else(|| {
-            store::auth_snapshot()
-                .organizations
-                .first()
-                .map(|org| org.id.clone())
-        });
+        let organizations: Vec<String> = store::auth_snapshot()
+            .organizations
+            .into_iter()
+            .map(|org| org.id)
+            .collect();
+        let organization_id = link_organization(ui.organization_id.as_deref(), &organizations);
         ui.cancel = Arc::new(AtomicBool::new(false));
         let cancel = ui.cancel.clone();
         ui.phase = ExportPhase::Starting;
@@ -2463,7 +2471,7 @@ impl EditorWindow {
             .when(cfg!(target_os = "windows"), |header| {
                 header.window_control_area(gpui::WindowControlArea::Drag)
             })
-            .when(!cfg!(target_os = "windows"), |header| {
+            .when(cfg!(target_os = "macos"), |header| {
                 header.on_mouse_down(gpui::MouseButton::Left, |event, window, _| {
                     if event.click_count == 2 {
                         window.titlebar_double_click();
@@ -2471,6 +2479,9 @@ impl EditorWindow {
                         window.start_window_move();
                     }
                 })
+            })
+            .when(cfg!(target_os = "linux"), |header| {
+                ui::attach_client_titlebar_drag(header, true)
             })
             .child(
                 div().flex_1().flex().flex_row().items_center().child(
@@ -2515,16 +2526,17 @@ impl EditorWindow {
                     .child(tr::editor::export::title()),
             )
             .child(div().flex_1());
-        #[cfg(target_os = "windows")]
-        let header = header.child(div().absolute().right_0().top_0().h_full().child(
-            ui::windows_caption_controls(
-                theme,
-                window.is_window_active(),
-                window.is_maximized(),
-                true,
-                true,
-            ),
-        ));
+        let header = header.when(ui::needs_client_caption_controls(window), |header| {
+            header.child(div().absolute().right_0().top_0().h_full().child(
+                ui::windows_caption_controls(
+                    theme,
+                    window.is_window_active(),
+                    window.is_maximized(),
+                    true,
+                    true,
+                ),
+            ))
+        });
 
         let viewport = window.viewport_size();
         let preview_box = preview_fit(
@@ -5156,6 +5168,28 @@ mod tests {
                 stat.size.width
             );
         }
+    }
+
+    #[test]
+    fn a_link_goes_to_the_saved_organization_only_while_it_is_still_yours() {
+        let orgs = vec!["first".to_string(), "second".to_string()];
+        assert_eq!(
+            super::link_organization(Some("second"), &orgs).as_deref(),
+            Some("second")
+        );
+        assert_eq!(
+            super::link_organization(Some("gone"), &orgs).as_deref(),
+            Some("first")
+        );
+        assert_eq!(
+            super::link_organization(None, &orgs).as_deref(),
+            Some("first")
+        );
+        assert_eq!(super::link_organization(None, &[]), None);
+        assert_eq!(
+            super::link_organization(Some("saved"), &[]).as_deref(),
+            Some("saved")
+        );
     }
 
     #[test]

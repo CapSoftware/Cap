@@ -37,7 +37,7 @@ pub struct AACEncoder {
 }
 
 impl AACEncoder {
-    const OUTPUT_BITRATE: usize = 320 * 1000; // 128k
+    pub const OUTPUT_BITRATE: usize = 320 * 1000;
     const SAMPLE_FORMAT: Sample = Sample::F32(Type::Planar);
     pub const FFMPEG_AAC_PRIMING: i32 = 1_024;
 

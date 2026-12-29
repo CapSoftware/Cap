@@ -6,7 +6,8 @@ $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 $d = Join-Path $env:RUNNER_TEMP 'vbcable'
 New-Item -ItemType Directory -Force $d | Out-Null
-Invoke-WebRequest -UseBasicParsing 'https://download.vb-audio.com/Download_CABLE/VBCABLE_Driver_Pack43.zip' -OutFile "$d\vbcable.zip"
+curl.exe -fsSL --retry 2 --retry-all-errors --retry-delay 3 --connect-timeout 15 --max-time 90 -o "$d\vbcable.zip" 'https://download.vb-audio.com/Download_CABLE/VBCABLE_Driver_Pack43.zip'
+if ($LASTEXITCODE -ne 0) { throw 'Virtual audio driver download failed' }
 Expand-Archive -Force "$d\vbcable.zip" "$d\pack"
 $signer = (Get-AuthenticodeSignature "$d\pack\vbaudio_cable64_win7.cat").SignerCertificate
 [IO.File]::WriteAllBytes("$d\signer.cer", $signer.Export('Cert'))

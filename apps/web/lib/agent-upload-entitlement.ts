@@ -1,5 +1,8 @@
 import { Video } from "@cap/web-domain";
 
+export const AGENT_UPLOAD_PLAN_LIMIT_MESSAGE =
+	"Free plan uploads require a recording duration of 5 minutes or less. Upgrade to Cap Pro to upload longer recordings.";
+
 export function isAgentUploadAllowedForPlan({
 	durationSeconds,
 	isPro,

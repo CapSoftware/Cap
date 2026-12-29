@@ -300,31 +300,70 @@ async fn turbo_fallback_keeps_the_previous_mp4_until_success() {
     create_project(&project);
     let output = directory.path().join("previous.mp4");
     fs::write(&output, b"previous").unwrap();
-    let mut base = Box::pin(
-        ExporterBase::builder(project)
-            .with_config(ProjectConfiguration::default())
-            .with_output_path(output.clone())
-            .build_for_mp4(Default::default()),
-    )
-    .await
-    .unwrap();
-    let total = base.total_frames(settings().fps);
-    base.fail_turbo_chunk(0);
-    let destination = output.clone();
-    let path = Box::pin(settings().export_prepared_turbo(
-        base,
-        cap_export::mp4::turbo::TurboOptions {
-            chunks: Some(2),
-            strict: false,
-        },
-        move |_| {
-            assert_eq!(fs::read(&destination).unwrap(), b"previous");
-            true
-        },
-    ))
-    .await
-    .unwrap();
-    assert_eq!(path, output);
-    assert_rendered(&path, total);
-    assert_eq!(fs::read_dir(directory.path()).unwrap().count(), 2);
+    let audio = Command::new("ffmpeg")
+        .args(["-v", "error", "-f", "lavfi", "-i", "sine=duration=1"])
+        .arg(project.join("mic.wav"))
+        .output()
+        .unwrap();
+    assert!(
+        audio.status.success(),
+        "{}",
+        String::from_utf8_lossy(&audio.stderr)
+    );
+    let metadata = project.join("recording-meta.json");
+    let mut meta: serde_json::Value =
+        serde_json::from_slice(&fs::read(&metadata).unwrap()).unwrap();
+    meta["audio"] = serde_json::json!({"path": "mic.wav"});
+    fs::write(metadata, serde_json::to_vec(&meta).unwrap()).unwrap();
+
+    for strict in [true, false] {
+        let mut base = Box::pin(
+            ExporterBase::builder(project.clone())
+                .with_config(ProjectConfiguration::default())
+                .with_output_path(output.clone())
+                .build_for_mp4(Default::default()),
+        )
+        .await
+        .unwrap();
+        assert!(base.uses_streaming_audio());
+        let total = base.total_frames(settings().fps);
+        base.fail_turbo_chunk(1);
+        let destination = output.clone();
+        let result = Box::pin(settings().export_prepared_turbo(
+            base,
+            cap_export::mp4::turbo::TurboOptions {
+                chunks: Some(2),
+                strict,
+            },
+            move |_| {
+                assert_eq!(fs::read(&destination).unwrap(), b"previous");
+                true
+            },
+        ))
+        .await;
+        if strict {
+            assert_eq!(result, Err("Injected turbo chunk failure".into()));
+            assert_eq!(fs::read(&output).unwrap(), b"previous");
+        } else {
+            assert_eq!(result.unwrap(), output);
+            assert_rendered(&output, total);
+            let audio = Command::new("ffmpeg")
+                .args(["-v", "error", "-xerror", "-i"])
+                .arg(&output)
+                .args(["-map", "0:a:0", "-f", "s16le", "-"])
+                .output()
+                .unwrap();
+            assert!(
+                audio.status.success(),
+                "{}",
+                String::from_utf8_lossy(&audio.stderr)
+            );
+            assert!(
+                audio.stdout.chunks_exact(2).any(|sample| {
+                    i16::from_le_bytes([sample[0], sample[1]]).unsigned_abs() > 256
+                })
+            );
+        }
+        assert_eq!(fs::read_dir(directory.path()).unwrap().count(), 2);
+    }
 }

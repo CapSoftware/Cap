@@ -695,6 +695,86 @@ pub fn normalized_rect(annotation: &Annotation) -> Rect {
     }
 }
 
+fn resize_shape(original: &Annotation, handle: Handle, dx: f64, dy: f64, shift: bool) -> Rect {
+    let rect = normalized_rect(original);
+    let Rect {
+        mut x,
+        mut y,
+        mut width,
+        mut height,
+    } = rect;
+    if handle.east() {
+        width = rect.width + dx;
+    }
+    if handle.south() {
+        height = rect.height + dy;
+    }
+    if handle.west() {
+        x = rect.x + dx;
+        width = rect.width - dx;
+    }
+    if handle.north() {
+        y = rect.y + dy;
+        height = rect.height - dy;
+    }
+
+    // A circle is square unless shift says otherwise; a rectangle is
+    // square only while shift is held (`:386-405`).
+    let counter = crate::screenshot_tools::is_kind(original, AnnotationKind::Counter);
+    let corner = matches!(handle, Handle::Nw | Handle::Ne | Handle::Sw | Handle::Se);
+    let squares = original.style.is_some()
+        && shift
+        && corner
+        && !counter
+        && matches!(
+            original.annotation_type,
+            AnnotationType::Rectangle | AnnotationType::Circle | AnnotationType::Mask
+        );
+    if squares {
+        let (side_x, side_y) = crate::screenshot_tools::square_from_drag(width, height);
+        if handle.west() {
+            x = rect.x + rect.width - side_x;
+        }
+        if handle.north() {
+            y = rect.y + rect.height - side_y;
+        }
+        width = side_x;
+        height = side_y;
+    }
+    let constrain = !squares
+        && (counter
+            || (original.annotation_type == AnnotationType::Circle
+                && (original.style.is_none() != shift))
+            || (original.annotation_type == AnnotationType::Rectangle && shift));
+    if constrain {
+        let size = width.abs().max(height.abs());
+        let sign_width = if width < 0. { -1. } else { 1. };
+        let sign_height = if height < 0. { -1. } else { 1. };
+        if handle.west() {
+            x = rect.x + rect.width - sign_width * size;
+        }
+        if handle.north() {
+            y = rect.y + rect.height - sign_height * size;
+        }
+        width = sign_width * size;
+        height = sign_height * size;
+    }
+    if original.width < 0. {
+        x += width;
+        width = -width;
+    }
+    if original.height < 0. {
+        y += height;
+        height = -height;
+    }
+    Rect {
+        x,
+        y,
+        width,
+        height,
+    }
+}
+
 /// The eight (or four, or two) grips `SelectionHandles` draws (`:935-1039`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Handle {
@@ -2330,62 +2410,11 @@ impl ScreenshotEditorWindow {
                 _ => {}
             }
         } else {
-            if handle.east() {
-                width = original.width + dx;
-            }
-            if handle.south() {
-                height = original.height + dy;
-            }
-            if handle.west() {
-                x = original.x + dx;
-                width = original.width - dx;
-            }
-            if handle.north() {
-                y = original.y + dy;
-                height = original.height - dy;
-            }
-
-            // A circle is square unless shift says otherwise; a rectangle is
-            // square only while shift is held (`:386-405`).
-            let counter = crate::screenshot_tools::is_kind(original, AnnotationKind::Counter);
-            let corner = matches!(handle, Handle::Nw | Handle::Ne | Handle::Sw | Handle::Se);
-            let squares = original.style.is_some()
-                && shift
-                && corner
-                && !counter
-                && matches!(
-                    original.annotation_type,
-                    AnnotationType::Rectangle | AnnotationType::Circle | AnnotationType::Mask
-                );
-            if squares {
-                let (side_x, side_y) = crate::screenshot_tools::square_from_drag(width, height);
-                if handle.west() {
-                    x = original.x + original.width - side_x;
-                }
-                if handle.north() {
-                    y = original.y + original.height - side_y;
-                }
-                width = side_x;
-                height = side_y;
-            }
-            let constrain = !squares
-                && (counter
-                    || (original.annotation_type == AnnotationType::Circle
-                        && (original.style.is_none() != shift))
-                    || (original.annotation_type == AnnotationType::Rectangle && shift));
-            if constrain {
-                let size = width.abs().max(height.abs());
-                let sign_width = if width < 0. { -1. } else { 1. };
-                let sign_height = if height < 0. { -1. } else { 1. };
-                if handle.west() {
-                    x = original.x + original.width - sign_width * size;
-                }
-                if handle.north() {
-                    y = original.y + original.height - sign_height * size;
-                }
-                width = sign_width * size;
-                height = sign_height * size;
-            }
+            let resized = resize_shape(original, handle, dx, dy, shift);
+            x = resized.x;
+            y = resized.y;
+            width = resized.width;
+            height = resized.height;
         }
 
         if original.annotation_type == AnnotationType::Mask {
@@ -5872,6 +5901,43 @@ mod tests {
     // -----------------------------------------------------------------------
     // The engine
     // -----------------------------------------------------------------------
+
+    #[test]
+    fn resize_after_crossing_uses_the_visible_handle() {
+        for kind in [AnnotationType::Rectangle, AnnotationType::Circle] {
+            for (handle, first, second, expected) in [
+                (Handle::Se, (-70., 0.), (20., 0.), (80., 100., 40., 30.)),
+                (Handle::W, (70., 0.), (-20., 0.), (130., 100., 40., 30.)),
+                (Handle::S, (0., -50.), (0., 20.), (100., 80., 50., 40.)),
+                (Handle::N, (0., 50.), (0., -20.), (100., 110., 50., 40.)),
+                (Handle::Se, (-70., -50.), (20., 20.), (80., 80., 40., 40.)),
+            ] {
+                let mut item = shape(kind, 100., 100., 50., 30.);
+                for (dx, dy) in [first, (0., 0.), second] {
+                    let r = resize_shape(&item, handle, dx, dy, kind == AnnotationType::Circle);
+                    item = shape(kind, r.x, r.y, r.width, r.height);
+                }
+                let r = normalized_rect(&item);
+                assert_eq!(
+                    (r.x, r.y, r.width, r.height),
+                    expected,
+                    "{kind:?} {handle:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn inverted_square_resize_keeps_the_opposite_corner() {
+        let mut item = shape(AnnotationType::Rectangle, 100., 100., -50., -50.);
+        for styled in [false, true] {
+            if styled {
+                item.style = Some(Default::default());
+            }
+            let r = resize_shape(&item, Handle::Nw, -20., -20., true);
+            assert_eq!((r.x, r.y, r.width, r.height), (100., 100., -70., -70.));
+        }
+    }
 
     fn shape(
         annotation_type: AnnotationType,

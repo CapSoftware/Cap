@@ -463,10 +463,12 @@ pub fn image_path(path: &Path) -> PathBuf {
             return original;
         }
         if let Some(png) = std::fs::read_dir(path).ok().and_then(|entries| {
-            entries
-                .flatten()
-                .map(|entry| entry.path())
-                .find(|path| path.extension().and_then(|ext| ext.to_str()) == Some("png"))
+            entries.flatten().map(|entry| entry.path()).find(|path| {
+                path.extension().and_then(|ext| ext.to_str()) == Some("png")
+                    && !path
+                        .file_name()
+                        .is_some_and(cap_recording::recovery::is_apple_double)
+            })
         }) {
             return png;
         }
@@ -878,6 +880,37 @@ pub fn edited(original: &Path, edited: &Path, cx: &mut App) {
             })
             .ok();
     }
+}
+
+fn same_capture(a: &Path, b: &Path) -> bool {
+    a == b || owning_bundle(a).is_some_and(|bundle| owning_bundle(b) == Some(bundle))
+}
+
+/// gpui keeps the decode of every image drawn from a path until it is
+/// evicted, so a closed pin lets go of what it drew unless another pin draws
+/// the same file, or a card or an overlay card shows that capture (they may
+/// draw its edit or original). Deferred so the windows it checks are not
+/// mid-update.
+fn release_images(drawn: Vec<PathBuf>, cx: &mut App) {
+    cx.defer(move |cx| {
+        let pinned: Vec<PathBuf> = cx
+            .windows()
+            .into_iter()
+            .filter_map(|window| window.downcast::<PinView>())
+            .filter_map(|pin| pin.read(cx).ok().map(|pin| pin.png.clone()))
+            .collect();
+        let captures: Vec<PathBuf> = crate::screenshot_card::captures(cx)
+            .into_iter()
+            .chain(crate::recordings_overlay::screenshots(cx))
+            .collect();
+        for png in drawn {
+            let shown = pinned.contains(&png)
+                || captures.iter().any(|capture| same_capture(capture, &png));
+            if !shown {
+                gpui::ImageSource::from(png).evict(None, cx);
+            }
+        }
+    });
 }
 
 fn mark_locked(id: u64, locked: bool, cx: &mut App) {
@@ -1808,6 +1841,9 @@ struct CornerDrag {
 pub struct PinView {
     id: u64,
     png: PathBuf,
+    /// Images this pin drew before an edit replaced them, let go of with
+    /// `png` when the pin closes.
+    shown_before: Vec<PathBuf>,
     base: (f32, f32),
     zoom: f32,
     max_zoom: f32,
@@ -1919,7 +1955,9 @@ impl PinView {
                     bar.update(cx, |_, window, _| window.remove_window()).ok();
                 });
             }
-            forget(id, cx)
+            forget(id, cx);
+            let drawn = std::mem::take(&mut this.shown_before);
+            release_images(drawn.into_iter().chain([this.png.clone()]).collect(), cx);
         })
         .detach();
         // The bar follows the pin through drags, zooms and nudges.
@@ -1951,6 +1989,7 @@ impl PinView {
         let mut view = Self {
             id,
             png,
+            shown_before: Vec::new(),
             base,
             zoom,
             max_zoom,
@@ -2090,7 +2129,10 @@ impl PinView {
     /// Shows another image of the same capture (the editor's edit), sized
     /// from its pixels at the current zoom.
     fn show_image(&mut self, png: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
-        self.png = png;
+        let previous = std::mem::replace(&mut self.png, png);
+        if previous != self.png && !self.shown_before.contains(&previous) {
+            self.shown_before.push(previous);
+        }
         if let Some(base) = image_base(&self.png, window.scale_factor())
             && base != self.base
         {
