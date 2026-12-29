@@ -10,6 +10,7 @@ const mocks = vi.hoisted(() => ({
 	video: {} as Record<string, unknown>,
 	verifiedPasswords: [] as string[],
 	getObject: vi.fn(),
+	putObject: vi.fn(),
 	listObjects: vi.fn(),
 	viewCount: vi.fn(),
 }));
@@ -19,8 +20,9 @@ vi.mock("@cap/database", async () => {
 	return { db: () => drizzle(mocks.query) };
 });
 vi.mock("@cap/database/auth/session", () => ({
-	getCurrentUser: async () => null,
+	getCurrentUser: async () => mocks.user,
 }));
+vi.mock("next/cache", () => ({ revalidatePath: vi.fn() }));
 vi.mock("@cap/env", () => ({ serverEnv: () => ({}) }));
 vi.mock("@cap/utils", async () => {
 	const { isEmailAllowedByRestriction } = await import(
@@ -38,6 +40,8 @@ vi.mock("@cap/web-backend", async () => {
 	const { Database } = await import("@cap/web-backend/src/Database");
 	const bucket = {
 		getObject: (key: string) => Effect.sync(() => mocks.getObject(key)),
+		putObject: (key: string, body: string) =>
+			Effect.sync(() => mocks.putObject(key, body)),
 		listObjects: (input: unknown) =>
 			Effect.sync(() => mocks.listObjects(input)),
 	};
@@ -85,6 +89,9 @@ vi.mock("@/lib/generate-ai", () => ({ startAiGeneration: vi.fn() }));
 vi.mock("@/lib/transcribe", () => ({ transcribeVideo: vi.fn() }));
 vi.mock("@/utils/flags", () => ({ isAiGenerationEnabled: () => false }));
 
+const { editTranscriptEntry } = await import(
+	"@/actions/videos/edit-transcript"
+);
 const { getTranscript } = await import("@/actions/videos/get-transcript");
 const { getAvailableTranslations } = await import(
 	"@/actions/videos/get-available-translations"
@@ -180,6 +187,7 @@ beforeEach(() => {
 	}));
 	mocks.getObject.mockReset();
 	mocks.getObject.mockReturnValue(Option.some("WEBVTT"));
+	mocks.putObject.mockReset();
 	mocks.listObjects.mockReset();
 	mocks.listObjects.mockReturnValue({
 		Contents: [
@@ -192,6 +200,36 @@ beforeEach(() => {
 });
 
 describe("share page actions", () => {
+	it("only saves an edit if the stored cue still matches the owner's original", async () => {
+		mocks.user = { ...viewer, id: User.UserId.make("owner") };
+		const original = {
+			id: 1,
+			timestamp: "00:00",
+			startTime: 0.5,
+			endTime: 2,
+			text: "Good morning.",
+		};
+		const vtt = "WEBVTT\n\n1\n00:00:00.500 --> 00:00:02.000\nGood morning.";
+		const save = () => editTranscriptEntry(videoId, original, "Hello.");
+
+		for (const changed of [
+			vtt.replace("Good morning.", "Board meeting."),
+			vtt.replace("00.500", "00.750"),
+			vtt.replace("02.000", "02.100"),
+		]) {
+			mocks.getObject.mockReturnValueOnce(Option.some(changed));
+			expect((await save()).success).toBe(false);
+		}
+		expect(mocks.putObject).not.toHaveBeenCalled();
+
+		mocks.getObject.mockReturnValueOnce(Option.some(vtt));
+		expect((await save()).success).toBe(true);
+		expect(mocks.putObject).toHaveBeenCalledWith(
+			"owner/video-1/transcription.vtt",
+			"WEBVTT\n\n1\n00:00:00.500 --> 00:00:02.000\nHello.",
+		);
+	});
+
 	describe.each(actions)("%s", (_name, run, expected) => {
 		it("reads the video once for a signed-out viewer", async () => {
 			await expect(run()).resolves.toMatchObject(expected);

@@ -6,6 +6,15 @@ export interface TranscriptEntry {
 	endTime: number;
 }
 
+export function isSameTranscriptCue(a: TranscriptEntry, b: TranscriptEntry) {
+	return (
+		a.id === b.id &&
+		a.startTime === b.startTime &&
+		a.endTime === b.endTime &&
+		a.text === b.text
+	);
+}
+
 export const parseTranscriptVTT = (vttContent: string): TranscriptEntry[] => {
 	const lines = vttContent.split("\n");
 	const entries: TranscriptEntry[] = [];

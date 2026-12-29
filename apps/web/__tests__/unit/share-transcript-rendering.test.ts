@@ -144,13 +144,13 @@ afterEach(async () => {
 	vi.unstubAllGlobals();
 });
 
-async function render(seek = onSeek) {
+async function render(seek = onSeek, data = video) {
 	await act(async () => {
 		root.render(
 			createElement(
 				Profiler,
 				{ id: video.id, onRender },
-				createElement(Transcript, { data: video, onSeek: seek }),
+				createElement(Transcript, { data, onSeek: seek }),
 			),
 		);
 	});
@@ -391,7 +391,11 @@ describe("share transcript rendering", () => {
 		expect(container.querySelector("textarea")?.value).toBe("Updated cue");
 		expect(mocks.rowRenders).toBe(0);
 		await click(button("Save"));
-		expect(mocks.edit).toHaveBeenCalledWith(video.id, 300, "Updated cue");
+		expect(mocks.edit).toHaveBeenCalledWith(
+			video.id,
+			expect.objectContaining({ id: 300, startTime: 897, endTime: 900 }),
+			"Updated cue",
+		);
 		expect(mocks.invalidate).toHaveBeenCalledWith(video.id);
 		expect(container.textContent).toContain("Updated cue");
 		expect(container.querySelector("textarea")).toBeNull();
@@ -417,6 +421,38 @@ describe("share transcript rendering", () => {
 		expect(cue(3).textContent).toContain("We reviewed the recording");
 		expect(mocks.invalidate).not.toHaveBeenCalled();
 	});
+
+	it.each(["draft", "pending save"])(
+		"does not apply a %s to a replacement cue with the same number",
+		async (state) => {
+			mocks.content = transcript(1);
+			mocks.original = mocks.content;
+			await render();
+			await editCue(1);
+			await type("Edited greeting");
+			const save = Promise.withResolvers<{ success: boolean }>();
+			if (state === "pending save") {
+				mocks.edit.mockReturnValueOnce(save.promise);
+				await click(button("Save"));
+			}
+
+			mocks.language = "es";
+			mocks.content = transcript(1).replace("Cue 1:", "Buenos días.");
+			await render();
+			mocks.language = "original";
+			mocks.original = "";
+			await render(onSeek, { ...video, transcriptionStatus: "ERROR" });
+			mocks.original = transcript(1).replace("Cue 1:", "Board meeting.");
+			await render();
+			if (state === "pending save") {
+				await act(async () => save.resolve({ success: true }));
+			}
+
+			expect(container.querySelector("textarea")).toBeNull();
+			expect(container.textContent).toContain("Board meeting.");
+			expect(container.textContent).not.toContain("Edited greeting");
+		},
+	);
 
 	it.each([true, false])(
 		"keeps a pending original edit out of a selected translation, success: %s",

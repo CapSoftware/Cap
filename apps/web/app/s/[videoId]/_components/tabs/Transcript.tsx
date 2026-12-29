@@ -24,8 +24,11 @@ import { formatTranscriptAsParagraphs } from "@/lib/transcript-text";
 import { normalizeTranscriptCueText } from "@/lib/transcript-vtt";
 import type { VideoData } from "../../types";
 import { type CaptionLanguage, useCaptionContext } from "../CaptionContext";
-import type { TranscriptEntry } from "../utils/parse-transcript-vtt";
-import { parseTranscriptVTT } from "../utils/parse-transcript-vtt";
+import {
+	isSameTranscriptCue,
+	parseTranscriptVTT,
+	type TranscriptEntry,
+} from "../utils/parse-transcript-vtt";
 import { formatTime } from "../utils/transcript-utils";
 import { TranscriptEditor, TranscriptRow } from "./transcript-row";
 
@@ -48,7 +51,9 @@ export const Transcript: React.FC<TranscriptProps> = ({ data, onSeek }) => {
 	const [originalEntries, setOriginalEntries] = useState<TranscriptEntry[]>([]);
 	const [selectedEntry, setSelectedEntry] = useState<number | null>(null);
 	const [retryTriggered, setRetryTriggered] = useState(false);
-	const [editingEntry, setEditingEntry] = useState<number | null>(null);
+	const [editingEntry, setEditingEntry] = useState<TranscriptEntry | null>(
+		null,
+	);
 	const editDraft = useRef("");
 	const [isSaving, setIsSaving] = useState(false);
 	const [isCopying, setIsCopying] = useState(false);
@@ -258,19 +263,15 @@ export const Transcript: React.FC<TranscriptProps> = ({ data, onSeek }) => {
 
 	const handleTranscriptClick = useCallback(
 		(entry: TranscriptEntry) => {
-			if (canEdit && editingEntry === entry.id) {
-				return;
-			}
-
 			setSelectedEntry(entry.id);
 			onSeek?.(entry.startTime);
 		},
-		[canEdit, editingEntry, onSeek],
+		[onSeek],
 	);
 
 	const startEditing = useCallback((entry: TranscriptEntry) => {
 		editDraft.current = entry.text;
-		setEditingEntry(entry.id);
+		setEditingEntry(entry);
 	}, []);
 
 	const cancelEditing = () => {
@@ -295,7 +296,7 @@ export const Transcript: React.FC<TranscriptProps> = ({ data, onSeek }) => {
 			if (result.success) {
 				setOriginalEntries((prev) =>
 					prev.map((entry) =>
-						entry.id === editingEntry
+						isSameTranscriptCue(entry, editingEntry)
 							? { ...entry, text: normalizedEditText }
 							: entry,
 					),
@@ -304,7 +305,7 @@ export const Transcript: React.FC<TranscriptProps> = ({ data, onSeek }) => {
 				invalidateTranscript(data.id);
 			} else {
 				console.error("[Transcript] Failed to save transcript edit:", {
-					entryId: editingEntry,
+					entryId: editingEntry.id,
 					videoId: data.id,
 					errorMessage: result.message,
 					result,
@@ -312,7 +313,7 @@ export const Transcript: React.FC<TranscriptProps> = ({ data, onSeek }) => {
 			}
 		} catch (error) {
 			console.error("[Transcript] Error saving transcript edit:", {
-				entryId: editingEntry,
+				entryId: editingEntry.id,
 				videoId: data.id,
 				error: error instanceof Error ? error.message : error,
 				stack: error instanceof Error ? error.stack : undefined,
@@ -804,7 +805,9 @@ export const Transcript: React.FC<TranscriptProps> = ({ data, onSeek }) => {
 				)}
 				<div className="px-3 py-3">
 					{transcriptData.map((entry) =>
-						canEdit && editingEntry === entry.id ? (
+						canEdit &&
+						editingEntry &&
+						isSameTranscriptCue(entry, editingEntry) ? (
 							<div
 								key={entry.id}
 								className="group flex items-start gap-1 rounded-lg bg-gray-2 px-2 transition-colors"
