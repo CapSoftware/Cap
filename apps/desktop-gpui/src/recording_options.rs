@@ -119,7 +119,7 @@ fn popover_bounds(
         (
             h >= min_height && w >= INLINE_SWITCH_WIDTH,
             h.min(min_height).min(w),
-            h,
+            h.min(height),
             w,
         )
     };
@@ -140,7 +140,7 @@ fn popover_bounds(
         } else {
             (top, above.min(bottom), above - height)
         };
-        let h = if space < INLINE_SWITCH_WIDTH {
+        let h = if space < width {
             end - start
         } else {
             height.min(end - start)
@@ -336,6 +336,13 @@ pub fn popover(
     let (right, top, height, width) =
         popover_bounds(anchor, width, picker, crate::desktop_icons::SUPPORTED);
 
+    let (corner, y) = if top + height <= f32::from(anchor.top()) {
+        (Anchor::BottomRight, top + height)
+    } else if top >= f32::from(anchor.bottom()) {
+        (Anchor::TopRight, top)
+    } else {
+        (Anchor::RightCenter, top + height / 2.)
+    };
     let compact = width < INLINE_SWITCH_WIDTH;
     let toggle_row =
         |key: &'static str, label: &'static str, checked: bool, change: fn(bool) -> Change| {
@@ -490,8 +497,8 @@ pub fn popover(
     Some(
         gpui::deferred(
             gpui::anchored()
-                .anchor(Anchor::TopRight)
-                .position(gpui::point(px(right), px(top)))
+                .anchor(corner)
+                .position(gpui::point(px(right), px(y)))
                 .snap_to_window_with_margin(px(WINDOW_MARGIN))
                 .child(
                     ui::Popover::plain(&theme)
@@ -689,10 +696,7 @@ mod tests {
             (850., 121.5, 269., 392.)
         );
         assert_eq!(place(600., 420., 0., 160., 500.), (400., 121.5, 269., 392.));
-        assert_eq!(
-            place(600., 330., 175., 290., 155.),
-            (324., 121.5, 269., 316.)
-        );
+        assert_eq!(place(600., 330., 175., 290., 155.), (324., 46., 398., 316.));
     }
 
     #[test]
@@ -719,7 +723,7 @@ mod tests {
         };
         assert_eq!(place(820., 285., 215., true), (422., 506., 269., 392.));
         assert_eq!(place(820., 285., 215., false), (422., 8., 221., 392.));
-        assert_eq!(place(414., 38., 350., true), (244., 121.5, 269., 236.));
+        assert_eq!(place(414., 38., 350., true), (244., 8., 398., 236.));
     }
 
     #[test]
@@ -769,8 +773,12 @@ mod tests {
             popover_bounds(cog, 392., Some(picker), true)
         };
         assert_eq!(
+            place(600., 650., 500., 235., (90., 19., 400., 630.), false),
+            (592., 283., 359., 186.)
+        );
+        assert_eq!(
             place(900., 414., 300., 235., (330., 19., 580., 406.), true),
-            (892., 121.5, 269., 306.)
+            (892., 8., 398., 306.)
         );
         assert_eq!(
             place(600., 414., 500., 235., (120., 19., 490., 406.), true),
@@ -778,7 +786,7 @@ mod tests {
         );
         assert_eq!(
             place(700., 650., 128., 46., (224., 149., 664., 326.), false),
-            (218., 94., 269., 210.)
+            (218., 94., 548., 210.)
         );
     }
 

@@ -657,6 +657,7 @@ pub struct TargetSelect {
     /// A window locked in by a click (or seeded from the main window's picker),
     /// which the highlight sticks to until another window is clicked.
     pub pinned_window: Option<HoveredWindow>,
+    recording_menu_window: Option<HoveredWindow>,
     microphone_fill: f32,
     /// App icons by window id, fetched once per window.
     icons: HashMap<String, Arc<gpui::Image>>,
@@ -746,6 +747,7 @@ impl TargetSelect {
             hovered_window: None,
             window_probed: false,
             pinned_window: None,
+            recording_menu_window: None,
             microphone_fill: 0.,
             icons: HashMap::new(),
             arranged: HashMap::new(),
@@ -775,6 +777,7 @@ impl TargetSelect {
     ) {
         self.recording_mode = recording_mode;
         self.pinned_window = pinned_window;
+        self.recording_menu_window = None;
         if self.mode.is_none() && mode.is_some() {
             // Left over from a picker that closed some way that neither put
             // them back nor recorded them.
@@ -805,11 +808,40 @@ impl TargetSelect {
         }
     }
 
-    /// The window the window-variant overlay should highlight: a locked
-    /// selection wins over what the cursor is currently over, matching
-    /// `activeWindow = selectedWindow() ?? targetUnderCursor.window`.
     pub fn active_window(&self) -> Option<&HoveredWindow> {
-        self.pinned_window.as_ref().or(self.hovered_window.as_ref())
+        self.held_window().or(self.hovered_window.as_ref())
+    }
+
+    fn held_window(&self) -> Option<&HoveredWindow> {
+        self.pinned_window
+            .as_ref()
+            .or(self.recording_menu_window.as_ref())
+    }
+
+    fn active_window_on(&self, display: &DisplayId) -> Option<&HoveredWindow> {
+        self.active_window()
+            .filter(|window| &window.display_id == display)
+    }
+
+    fn hold_recording_window(&mut self, display: &DisplayId) {
+        if self.mode == Some(TargetType::Window) && self.pinned_window.is_none() {
+            self.recording_menu_window = self
+                .hovered_window
+                .as_ref()
+                .filter(|window| &window.display_id == display)
+                .cloned();
+        }
+    }
+
+    fn release_recording_window(&mut self, display: &DisplayId, cx: &mut Context<Self>) {
+        if self
+            .recording_menu_window
+            .as_ref()
+            .is_some_and(|window| &window.display_id == display)
+        {
+            self.recording_menu_window = None;
+            cx.notify();
+        }
     }
 
     pub fn icon_for(&self, id: &WindowId) -> Option<Arc<gpui::Image>> {
@@ -860,12 +892,6 @@ impl TargetSelect {
         false
     }
 
-    fn pin_menu_window(&mut self, cx: &mut Context<Self>) {
-        if self.mode == Some(TargetType::Window) && self.pinned_window.is_none() {
-            self.pin_hovered(cx);
-        }
-    }
-
     fn start_polling(&mut self, cx: &mut Context<Self>) {
         self._poll = Some(cx.spawn(async move |this, cx| {
             let mut icon_retry = None;
@@ -877,7 +903,7 @@ impl TargetSelect {
                     (
                         this.mode == Some(TargetType::Window)
                             || crate::all_in_one::wants_window_hover(this.mode, cx),
-                        this.pinned_window.as_ref().map(|window| window.id.clone()),
+                        this.held_window().map(|window| window.id.clone()),
                     )
                 }) else {
                     return;
@@ -907,14 +933,21 @@ impl TargetSelect {
                         let (display, window, pinned) = probe;
                         let pointer_led =
                             window_shot_picker::pointer_led(this.mode, this.recording_mode);
-                        let pinned_moved = pinned.as_ref().is_some_and(|pinned| {
-                            this.pinned_window
-                                .as_ref()
-                                .is_some_and(|current| current.id == pinned.id && current != pinned)
-                        });
-                        if pinned_moved {
-                            this.pinned_window = pinned;
-                        }
+                        let pinned_moved = if let Some(fresh) = pinned
+                            && let Some(current) = this.held_window()
+                            && current.id == fresh.id
+                            && current != &fresh
+                        {
+                            if this.pinned_window.is_some() {
+                                this.pinned_window = Some(fresh);
+                            } else {
+                                this.recording_menu_window =
+                                    (current.display_id == fresh.display_id).then_some(fresh);
+                            }
+                            true
+                        } else {
+                            false
+                        };
                         let microphone_fill = crate::ui::MicrophoneLevel::capture_fill(cx);
                         // The mic level stays out of `changed`: only the overlays
                         // drawing the meter repaint for it, below.
@@ -1995,8 +2028,23 @@ impl OverlayWindow {
     ) -> Self {
         crate::theme::bind_window(window, cx);
         let theme = Theme::for_window(window, cx, false);
-        cx.observe_in(&select, window, |_, _, window, cx| repaint(window, cx))
-            .detach();
+        cx.observe_in(&select, window, |this: &mut Self, select, window, cx| {
+            let select = select.read(cx);
+            if select.recording_mode == Mode::Screenshot
+                || (select.mode == Some(TargetType::Window)
+                    && select.pinned_window.is_none()
+                    && (select.recording_menu_window.is_none()
+                        || select
+                            .cursor_display
+                            .as_ref()
+                            .is_some_and(|id| id != &this.display_id)))
+            {
+                this.close_recording_options(cx);
+            }
+            repaint(window, cx);
+        })
+        .detach();
+        cx.on_release(Self::close_recording_options).detach();
         // Activating an overlay (a click, or the focus hand-off when it opens)
         // lifts it to the top of its band on Windows and X11, over the camera.
         cx.observe_window_activation(window, |_, window, cx| {
@@ -2248,7 +2296,7 @@ impl OverlayWindow {
         self.snap_guides.clear();
         self.mode_menu = None;
         self.countdown_menu = None;
-        self.recording_options = None;
+        self.close_recording_options(cx);
         self.device_menu = None;
         self.aspect_menu = None;
         self.reshape = None;
@@ -2766,7 +2814,7 @@ impl Render for OverlayWindow {
                 // would otherwise start a recording behind it).
                 if this.recording_options.is_some() {
                     if event.keystroke.key == "escape" {
-                        this.recording_options = None;
+                        this.close_recording_options(cx);
                         cx.notify();
                         cx.stop_propagation();
                     }
@@ -2777,7 +2825,7 @@ impl Render for OverlayWindow {
                         crate::ui::MenuKey::Commit(index) => this.choose_countdown(index, cx),
                         crate::ui::MenuKey::Dismiss => {
                             this.countdown_menu = None;
-                            this.recording_options = None;
+                            this.close_recording_options(cx);
                             cx.notify();
                         }
                         crate::ui::MenuKey::Moved => cx.notify(),
@@ -3065,7 +3113,7 @@ impl OverlayWindow {
         }
         self.mode_menu = None;
         self.countdown_menu = None;
-        self.recording_options = None;
+        self.close_recording_options(cx);
         self.aspect_menu = None;
         self.window_menu = None;
         self.device_menu = Some(OverlayDeviceMenu {
@@ -3278,7 +3326,7 @@ impl OverlayWindow {
                 }))
                 .on_dismiss(cx.listener(|this, _, _, cx| {
                     this.countdown_menu = None;
-                    this.recording_options = None;
+                    this.close_recording_options(cx);
                     cx.notify();
                 }))
                 .into_any_element(),
@@ -3287,7 +3335,7 @@ impl OverlayWindow {
 
     fn choose_countdown(&mut self, index: usize, cx: &mut Context<Self>) {
         self.countdown_menu = None;
-        self.recording_options = None;
+        self.close_recording_options(cx);
         if self.recording_mode(cx) == Mode::Screenshot {
             if let Some((value, _)) = COUNTDOWN_OPTIONS.get(index) {
                 crate::capture_overlay::arm_timer(Some(*value), cx);
@@ -3425,10 +3473,7 @@ impl OverlayWindow {
         }
         let select = self.select.read(cx);
         let focus = select.focus_window && crate::foreign_window::can_arrange();
-        let active = select
-            .active_window()
-            .filter(|window| window.display_id == self.display_id)
-            .cloned();
+        let active = select.active_window_on(&self.display_id).cloned();
         let icon = active
             .as_ref()
             .and_then(|window| select.icon_for(&window.id));
@@ -4010,8 +4055,7 @@ impl OverlayWindow {
     fn active_window_logical(&self, cx: &App) -> Option<AreaRect> {
         self.select
             .read(cx)
-            .active_window()
-            .filter(|window| window.display_id == self.display_id)
+            .active_window_on(&self.display_id)
             .map(|window| window.bounds.scaled(1. / self.capture_scale))
     }
 
@@ -4019,7 +4063,12 @@ impl OverlayWindow {
         let Some(window) = self.active_window_logical(cx) else {
             return;
         };
-        self.select.update(cx, TargetSelect::pin_menu_window);
+        // The menu acts on this window until it closes, whatever the
+        // pointer passes over on the way to a row.
+        if let Some(active) = self.select.read(cx).active_window().cloned() {
+            self.select
+                .update(cx, |select, cx| select.set_pinned(active, cx));
+        }
         let items: Vec<crate::ui::MenuItem> = self
             .window_menu_entries(window)
             .into_iter()
@@ -4027,7 +4076,7 @@ impl OverlayWindow {
             .collect();
         self.mode_menu = None;
         self.countdown_menu = None;
-        self.recording_options = None;
+        self.close_recording_options(cx);
         self.device_menu = None;
         self.aspect_menu = None;
         self.window_menu = Some(crate::ui::MenuState::new(position, &items));
@@ -4654,19 +4703,28 @@ impl OverlayWindow {
             .into_any_element()
     }
 
+    fn close_recording_options(&mut self, cx: &mut App) {
+        if self.recording_options.take().is_some() {
+            self.select.update(cx, |select, cx| {
+                select.release_recording_window(&self.display_id, cx);
+            });
+        }
+    }
+
     fn toggle_recording_options(&mut self, cx: &mut Context<Self>) {
         self.mode_menu = None;
         self.countdown_menu = None;
         self.device_menu = None;
         self.aspect_menu = None;
         self.window_menu = None;
-        self.recording_options = match self.recording_options {
-            Some(_) => None,
-            None => {
-                self.select.update(cx, TargetSelect::pin_menu_window);
-                Some(crate::recording_options::Options::load())
-            }
-        };
+        if self.recording_options.is_some() {
+            self.close_recording_options(cx);
+        } else {
+            self.select.update(cx, |select, _| {
+                select.hold_recording_window(&self.display_id)
+            });
+            self.recording_options = Some(crate::recording_options::Options::load());
+        }
         cx.notify();
     }
 
@@ -4680,7 +4738,7 @@ impl OverlayWindow {
             return None;
         }
         let select = self.select.read(cx);
-        let follows_pointer = select.pinned_window.is_none()
+        let follows_pointer = select.held_window().is_none()
             && (select.mode == Some(TargetType::Window)
                 || crate::all_in_one::wants_window_hover(select.mode, cx));
         let floating = app_windows::camera_preview_shown(cx)
@@ -4721,7 +4779,7 @@ impl OverlayWindow {
                 cx.notify();
             }),
             cx.listener(|this, _, _, cx| {
-                this.recording_options = None;
+                this.close_recording_options(cx);
                 cx.notify();
                 // The overlays sit above every window, so they step aside
                 // the way Escape does before Settings opens.
@@ -4731,7 +4789,7 @@ impl OverlayWindow {
                 });
             }),
             cx.listener(|this, _: &(), _, cx| {
-                this.recording_options = None;
+                this.close_recording_options(cx);
                 cx.notify();
             }),
         )
@@ -6025,7 +6083,7 @@ impl OverlayWindow {
         let items = self.aspect_menu_items(cx);
         self.mode_menu = None;
         self.countdown_menu = None;
-        self.recording_options = None;
+        self.close_recording_options(cx);
         self.device_menu = None;
         self.window_menu = None;
         self.aspect_menu = Some(crate::ui::MenuState::anchored(
@@ -6565,7 +6623,7 @@ impl OverlayWindow {
                             let current = this.select.read(cx).recording_mode;
                             this.device_menu = None;
                             this.countdown_menu = None;
-                            this.recording_options = None;
+                            this.close_recording_options(cx);
                             this.aspect_menu = None;
                             this.window_menu = None;
                             this.mode_menu = Some(crate::ui::MenuState::new(
@@ -7573,7 +7631,7 @@ mod tests {
     use super::*;
 
     #[gpui::test]
-    fn a_menu_holds_its_target_but_a_click_pins_the_latest_hover(cx: &mut gpui::TestAppContext) {
+    fn closing_recording_options_restores_hover_on_other_displays(cx: &mut gpui::TestAppContext) {
         let original = HoveredWindow {
             id: "42".parse().unwrap(),
             app_name: "Browser".into(),
@@ -7582,6 +7640,7 @@ mod tests {
         };
         let other = HoveredWindow {
             id: "43".parse().unwrap(),
+            display_id: "2".parse().unwrap(),
             ..original.clone()
         };
         let select = cx.new(|_| TargetSelect {
@@ -7591,6 +7650,7 @@ mod tests {
             hovered_window: Some(original.clone()),
             window_probed: true,
             pinned_window: None,
+            recording_menu_window: None,
             microphone_fill: 0.,
             icons: HashMap::new(),
             arranged: HashMap::new(),
@@ -7599,12 +7659,22 @@ mod tests {
             _poll: None,
         });
         select.update(cx, |select, cx| {
-            select.pin_menu_window(cx);
+            select.hold_recording_window(&original.display_id);
             select.hovered_window = Some(other.clone());
-            select.pin_menu_window(cx);
-            assert_eq!(select.active_window(), Some(&original));
+            assert_eq!(
+                select.active_window_on(&original.display_id),
+                Some(&original)
+            );
+            assert_eq!(select.active_window_on(&other.display_id), None);
+            select.release_recording_window(&original.display_id, cx);
+            assert!(select.pinned_window.is_none());
+            assert_eq!(select.active_window_on(&original.display_id), None);
+            assert_eq!(select.active_window_on(&other.display_id), Some(&other));
             assert!(select.pin_hovered(cx));
-            assert_eq!(select.active_window(), Some(&other));
+            select.hold_recording_window(&other.display_id);
+            select.hovered_window = Some(original.clone());
+            select.release_recording_window(&other.display_id, cx);
+            assert_eq!(select.active_window_on(&other.display_id), Some(&other));
         });
     }
 
