@@ -142,6 +142,52 @@ pub(crate) fn capture_scale_factor(window: &Window) -> f32 {
     1.
 }
 
+fn preview_bounds(overlay: &Window, camera: &Window) -> Option<gpui::Bounds<Pixels>> {
+    #[cfg(any(target_os = "macos", windows))]
+    {
+        use crate::platform::{native_window, window_frame};
+
+        native_preview_bounds(
+            window_frame(&native_window(overlay)?),
+            window_frame(&native_window(camera)?),
+            if cfg!(windows) {
+                overlay.scale_factor()
+            } else {
+                1.
+            },
+            cfg!(target_os = "macos"),
+        )
+    }
+    #[cfg(not(any(target_os = "macos", windows)))]
+    {
+        Some(camera.bounds() - overlay.bounds().origin)
+    }
+}
+
+#[cfg(any(target_os = "macos", windows, test))]
+fn native_preview_bounds(
+    overlay: (f64, f64, f64, f64),
+    camera: (f64, f64, f64, f64),
+    scale: f32,
+    bottom_up: bool,
+) -> Option<gpui::Bounds<Pixels>> {
+    let (left, origin_y, overlay_width, overlay_height) = overlay;
+    let (x, y, width, height) = camera;
+    if width <= 0. || height <= 0. || overlay_width <= 0. || overlay_height <= 0. {
+        return None;
+    }
+    let local_y = if bottom_up {
+        origin_y + overlay_height - y - height
+    } else {
+        y - origin_y
+    };
+    let points = |value: f64| px(value as f32 / scale);
+    Some(gpui::Bounds::new(
+        gpui::point(points(x - left), points(local_y)),
+        gpui::size(points(width), points(height)),
+    ))
+}
+
 fn recording_devices_available(cx: &App) -> bool {
     crate::session::RecordingSession::global(cx).read(cx).phase == crate::session::Phase::Idle
         && !app_windows::clean_capture_owned(cx)
@@ -2820,7 +2866,7 @@ impl Render for OverlayWindow {
             .flatten();
         root.children(self.render_mode_menu(cx))
             .children(self.render_countdown_menu(cx))
-            .children(self.render_recording_options(cx))
+            .children(self.render_recording_options(window, cx))
             .children(self.render_aspect_menu(cx))
             .children(self.render_window_menu(cx))
             .children(self.render_device_menu(cx))
@@ -4601,7 +4647,11 @@ impl OverlayWindow {
         cx.notify();
     }
 
-    fn render_recording_options(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+    fn render_recording_options(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<impl IntoElement> {
         let options = self.recording_options?;
         if self.recording_mode(cx) == Mode::Screenshot {
             return None;
@@ -4610,9 +4660,27 @@ impl OverlayWindow {
         let follows_pointer = select.pinned_window.is_none()
             && (select.mode == Some(TargetType::Window)
                 || crate::all_in_one::wants_window_hover(select.mode, cx));
+        let floating = app_windows::camera_preview_shown(cx)
+            && !matches!(
+                select.mode,
+                Some(TargetType::CameraOnly | TargetType::AudioOnly)
+            );
+        let camera = if floating {
+            cx.global::<app_windows::AppWindows>()
+                .camera
+                .and_then(|handle| {
+                    handle
+                        .update(cx, |_, preview, _| preview_bounds(window, preview))
+                        .ok()
+                        .flatten()
+                })
+        } else {
+            None
+        };
         let picker = crate::recording_options::PickerLayout {
             area: self.controls_work_area.clamped(self.display_size),
-            allow_side: !follows_pointer && cx.global::<app_windows::AppWindows>().camera.is_none(),
+            allow_side: !follows_pointer && (!floating || camera.is_some()),
+            camera,
         };
         crate::recording_options::popover(
             &self.theme,
@@ -8067,6 +8135,28 @@ mod tests {
         assert!(!rect(0., 0., 400., 149.).is_valid_for(area_min_size(Mode::Studio)));
         assert!(rect(0., 0., 20., 20.).is_valid_for(area_min_size(Mode::Screenshot)));
         assert!(!rect(0., 0., 0.5, 20.).is_valid_for(area_min_size(Mode::Screenshot)));
+    }
+
+    #[test]
+    fn preview_bounds_use_the_overlay_origin_and_scale() {
+        let expected = gpui::Bounds::new(
+            gpui::point(px(600.), px(0.)),
+            gpui::size(px(230.), px(230.)),
+        );
+        let mac = native_preview_bounds(
+            (-900., 80., 900., 452.),
+            (-300., 302., 230., 230.),
+            1.,
+            true,
+        );
+        let windows = native_preview_bounds(
+            (-1800., 160., 1800., 904.),
+            (-600., 160., 460., 460.),
+            2.,
+            false,
+        );
+        assert_eq!(mac, Some(expected));
+        assert_eq!(windows, Some(expected));
     }
 
     /// The `ScreenCaptureTarget::Area` bounds are display-relative logical

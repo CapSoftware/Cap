@@ -30,6 +30,7 @@ const WINDOW_MARGIN: f32 = 8.;
 pub struct PickerLayout {
     pub area: crate::target_overlay::AreaRect,
     pub allow_side: bool,
+    pub camera: Option<Bounds<Pixels>>,
 }
 
 fn popover_bounds(
@@ -45,7 +46,12 @@ fn popover_bounds(
     let right = f32::from(cog.right());
     let above = f32::from(cog.top()) - COG_GAP;
     let below = f32::from(cog.bottom()) + COG_GAP;
-    let Some(PickerLayout { area, allow_side }) = picker else {
+    let Some(PickerLayout {
+        area,
+        allow_side,
+        camera,
+    }) = picker
+    else {
         let top = if above - height >= WINDOW_MARGIN {
             above - height
         } else {
@@ -57,28 +63,55 @@ fn popover_bounds(
     let bottom = area.y + area.height - WINDOW_MARGIN;
     let space_above = (above - top).max(0.);
     let space_below = (bottom - below).max(0.);
-    if allow_side && space_above.max(space_below) < height {
-        let left_edge = f32::from(cog.left()) - COG_GAP;
-        let right_edge = right + COG_GAP + width;
-        let side = if right_edge <= area.x + area.width - WINDOW_MARGIN {
-            Some(right_edge)
-        } else if left_edge - width >= area.x + WINDOW_MARGIN {
-            Some(left_edge)
-        } else {
-            None
-        };
-        if let Some(x) = side {
-            let height = height.min((bottom - top).max(0.));
-            let y = ((above + below - height) / 2.).clamp(top, (bottom - height).max(top));
-            return (x, y, height);
-        }
-    }
-    if space_below >= height || space_below >= space_above {
-        (right, below, height.min(space_below))
-    } else {
-        let height = height.min(space_above);
-        (right, above - height, height)
-    }
+    let down = (right, below, height.min(space_below));
+    let up = (
+        right,
+        above - height.min(space_above),
+        height.min(space_above),
+    );
+    let side_height = height.min((bottom - top).max(0.));
+    let side_y = ((above + below - side_height) / 2.).clamp(top, (bottom - side_height).max(top));
+    let left_edge = f32::from(cog.left()) - COG_GAP;
+    let right_edge = right + COG_GAP + width;
+    let candidates = [
+        Some(down),
+        Some(up),
+        (allow_side && right_edge <= area.x + area.width - WINDOW_MARGIN).then_some((
+            right_edge,
+            side_y,
+            side_height,
+        )),
+        (allow_side && left_edge - width >= area.x + WINDOW_MARGIN).then_some((
+            left_edge,
+            side_y,
+            side_height,
+        )),
+    ];
+    candidates
+        .into_iter()
+        .flatten()
+        .map(|(x, y, h)| {
+            let Some(camera) = camera else {
+                return (x, y, h);
+            };
+            let menu = Bounds::new(
+                gpui::point(px((x - width).max(WINDOW_MARGIN)), px(y)),
+                gpui::size(px(width), px(h)),
+            );
+            if !camera.intersects(&menu) {
+                return (x, y, h);
+            }
+            let above = f32::from(camera.top()) - COG_GAP - y;
+            let below = f32::from(camera.bottom()) + COG_GAP;
+            if above >= y + h - below {
+                (x, y, above)
+            } else {
+                (x, below, y + h - below)
+            }
+        })
+        .filter(|&(_, _, h)| h >= ROW_HEIGHT)
+        .min_by(|a, b| b.2.total_cmp(&a.2))
+        .unwrap_or(if down.2 >= up.2 { down } else { up })
 }
 
 /// The countdown choices, the same four the Settings select offers.
@@ -516,6 +549,7 @@ mod tests {
                 area.map(|area| PickerLayout {
                     area,
                     allow_side: true,
+                    camera: None,
                 }),
                 icons,
             );
@@ -539,13 +573,49 @@ mod tests {
                 gpui::point(px(left + 42.), px(277.)),
             );
             let placement = |allow_side| {
-                popover_bounds(cog, 392., Some(PickerLayout { area, allow_side }), true)
+                popover_bounds(
+                    cog,
+                    392.,
+                    Some(PickerLayout {
+                        area,
+                        allow_side,
+                        camera: None,
+                    }),
+                    true,
+                )
             };
             assert_eq!(placement(false), (left + 42., 46., 183.));
             let (right, y, height) = placement(true);
             assert_eq!((right, height), (expected_right, 269.));
             assert!(y >= 46. && y + height <= 444.);
         }
+    }
+
+    #[test]
+    fn a_floating_camera_only_rules_out_positions_it_covers() {
+        let area = crate::target_overlay::AreaRect {
+            x: 0.,
+            y: 38.,
+            width: 900.,
+            height: 414.,
+        };
+        let place = |left: f32, x, y, width, height| {
+            let cog = Bounds::new(
+                gpui::point(px(left), px(235.)),
+                gpui::size(px(42.), px(42.)),
+            );
+            let camera = Bounds::new(gpui::point(px(x), px(y)), gpui::size(px(width), px(height)));
+            let picker = PickerLayout {
+                area,
+                allow_side: true,
+                camera: Some(camera),
+            };
+            popover_bounds(cog, 392., Some(picker), true)
+        };
+        assert_eq!(place(600., 600., 0., 230., 230.), (594., 121.5, 269.));
+        assert_eq!(place(600., 490., 175., 130., 155.), (642., 46., 123.));
+        assert_eq!(place(410., 500., 100., 150., 200.), (404., 121.5, 269.));
+        assert_eq!(place(410., -300., 100., 200., 200.), (850., 121.5, 269.));
     }
 
     #[test]
