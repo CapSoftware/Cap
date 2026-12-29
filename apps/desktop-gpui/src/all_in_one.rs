@@ -2023,6 +2023,25 @@ mod tests {
         crate::store::set_test_tauri_store_path(None);
     }
 
+    #[gpui::test]
+    fn cancelling_permission_does_not_adopt_the_next_area_picker(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            let start = Instant::now();
+            cx.set_global(Session {
+                phase: Phase::Opening(start),
+                ..Session::default()
+            });
+            end(cx);
+            let session = cx.global_mut::<Session>();
+            assert_eq!(session.picker_changed(false, start), None);
+            assert_eq!(
+                session.picker_changed(true, start + OPENING_GRACE * 2),
+                None
+            );
+            assert_eq!(session.phase, Phase::Closed);
+        });
+    }
+
     #[test]
     fn display_watching_waits_for_the_picker_even_after_a_slow_permission_prompt() {
         let start = Instant::now();

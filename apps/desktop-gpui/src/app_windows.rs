@@ -3466,6 +3466,7 @@ pub fn dismiss_target_overlays(cx: &mut App) {
 /// [`dismiss_target_overlays`]; `restore_captures` puts back the cards, the
 /// Studio stack and the history band the picker cleared.
 fn dismiss_overlays(restore_captures: bool, cx: &mut App) {
+    crate::all_in_one::end(cx);
     crate::scrolling_capture::disarm_picker();
     crate::screenshot_canvas::combine::cancel_pending_capture(cx);
     crate::screenshot_output::release_shutter();

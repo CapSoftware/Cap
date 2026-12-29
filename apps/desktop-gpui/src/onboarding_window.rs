@@ -3975,6 +3975,14 @@ mod tests {
         assert_eq!(choice.pending_mode(Mode::Studio), Some(Mode::Instant));
         assert_eq!(choice.pending_mode(Mode::Instant), None);
 
+        let no_mode = br#"{ "recording_settings": { "microphoneOff": true } }"#;
+        std::fs::write(dir.path().join("store"), no_mode).unwrap();
+        assert_eq!(Mode::saved(), Some(Mode::Instant));
+        choice.selected = Mode::Studio;
+        choice.on_step_entered(Step::Toggle, saved);
+        assert_eq!(choice.pending_mode(Mode::Studio), Some(Mode::Instant));
+        assert_eq!(std::fs::read(dir.path().join("store")).unwrap(), no_mode);
+
         let original = br#"{ "recording_settings": { "mode": "studio" } }"#;
         std::fs::write(dir.path().join("store"), original).unwrap();
         assert!(Mode::Studio.save_for_onboarding());
