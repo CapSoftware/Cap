@@ -1569,7 +1569,11 @@ impl LibraryWindow {
             &self.smart_members,
             &self.membership,
         );
-        self.section = section_after(&self.section, &self.file, &self.scan);
+        let section = section_after(&self.section, &self.file, &self.scan);
+        if section != self.section {
+            self.section = section;
+            self.scroll_to_top();
+        }
         if let Some(editor) = self.editor.as_mut() {
             editor.count = 0;
         }
@@ -1625,15 +1629,19 @@ impl LibraryWindow {
     fn show(&mut self, section: Section, cx: &mut Context<Self>) {
         if self.section != section {
             self.section = section;
-            for handle in &self.home_scroll {
-                handle.set_offset(gpui::point(px(0.), px(0.)));
-            }
-            self.list_scroll
-                .scroll_to_item(0, gpui::ScrollStrategy::Top);
-            self.grid_scroll
-                .scroll_to_item(0, gpui::ScrollStrategy::Top);
+            self.scroll_to_top();
             self.refilter(cx);
         }
+    }
+
+    fn scroll_to_top(&self) {
+        for handle in &self.home_scroll {
+            handle.set_offset(gpui::point(px(0.), px(0.)));
+        }
+        self.list_scroll
+            .scroll_to_item(0, gpui::ScrollStrategy::Top);
+        self.grid_scroll
+            .scroll_to_item(0, gpui::ScrollStrategy::Top);
     }
 
     /// Sidebar counts, computed once per change in `reevaluate`.
