@@ -859,13 +859,15 @@ pub fn text_hook(cx: &App) -> Option<TextHook> {
 /// a picker that never opened cannot turn a later Screenshot Area into one.
 const OPENING_GRACE: Duration = Duration::from_secs(3);
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum Phase {
+    #[default]
     Closed,
     Opening(Instant),
     Open,
 }
 
+#[derive(Default)]
 struct Session {
     phase: Phase,
     /// A window picker waiting out its pause after the Window button.
@@ -885,6 +887,23 @@ struct Session {
 }
 
 impl Global for Session {}
+
+impl Session {
+    fn picker_changed(&mut self, area: bool, now: Instant) -> Option<u64> {
+        let previous = self.phase;
+        self.phase = next_phase(previous, area, now);
+        if matches!((previous, self.phase), (Phase::Opening(_), Phase::Open)) {
+            self.watch += 1;
+            Some(self.watch)
+        } else {
+            None
+        }
+    }
+
+    fn watching(&self, watch: u64) -> bool {
+        self.phase == Phase::Open && self.watch == watch
+    }
+}
 
 fn next_phase(phase: Phase, area: bool, now: Instant) -> Phase {
     match phase {
@@ -1067,12 +1086,11 @@ const DISPLAY_WATCH: Duration = Duration::from_millis(500);
 
 /// While the bar is up, a display plugged in or out (or moved, or rescaled)
 /// reopens it on the new layout, with the selection it had.
-fn watch_displays(cx: &mut App) {
-    let session = cx.global_mut::<Session>();
-    session.watch += 1;
-    let watch = session.watch;
-    let current =
-        move |cx: &App| active(cx) && cx.try_global::<Session>().is_some_and(|s| s.watch == watch);
+fn watch_displays(watch: u64, cx: &mut App) {
+    let current = move |cx: &App| {
+        cx.try_global::<Session>()
+            .is_some_and(|s| s.watching(watch))
+    };
     cx.spawn(async move |cx| {
         let layout =
             |cx: &gpui::AsyncApp| cx.background_executor().spawn(async { display_layout() });
@@ -1236,17 +1254,13 @@ pub fn open(cx: &mut App) {
         let observer = cx.observe(&select, |_, cx| {
             let area = picker_shows_area(cx);
             let session = cx.global_mut::<Session>();
-            session.phase = next_phase(session.phase, area, Instant::now());
+            if let Some(watch) = session.picker_changed(area, Instant::now()) {
+                watch_displays(watch, cx);
+            }
         });
         cx.set_global(Session {
-            phase: Phase::Closed,
-            window_pending: None,
-            window_reveal_at: None,
-            help: false,
-            owner: None,
-            carried: None,
-            watch: 0,
             _observer: Some(observer),
+            ..Session::default()
         });
     }
     // Timing harness: the glass backdrop's capture leaves the overlay out of
@@ -1280,7 +1294,6 @@ fn start(resume_mode: Option<Mode>, cx: &mut App) {
     crate::app_windows::arm_picker(TargetType::Area, mode, cx);
     #[cfg(target_os = "macos")]
     take_keyboard(cx);
-    watch_displays(cx);
 }
 
 fn opening_mode(resume_mode: Option<Mode>, cx: &App) -> Mode {
@@ -2008,6 +2021,28 @@ mod tests {
             }
         });
         crate::store::set_test_tauri_store_path(None);
+    }
+
+    #[test]
+    fn display_watching_waits_for_the_picker_even_after_a_slow_permission_prompt() {
+        let start = Instant::now();
+        let mut session = Session {
+            phase: Phase::Opening(start),
+            ..Session::default()
+        };
+        assert_eq!(session.picker_changed(false, start), None);
+        assert!(!session.watching(session.watch));
+
+        let ready = start + OPENING_GRACE * 2;
+        let watch = session.picker_changed(true, ready).unwrap();
+        assert!(session.watching(watch));
+        assert_eq!(session.picker_changed(true, ready), None);
+
+        session.phase = Phase::Opening(ready);
+        assert!(!session.watching(watch));
+        let next = session.picker_changed(true, ready).unwrap();
+        assert!(!session.watching(watch));
+        assert!(session.watching(next));
     }
 
     #[test]
