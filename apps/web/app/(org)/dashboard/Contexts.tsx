@@ -3,7 +3,7 @@
 import { buildEnv } from "@cap/env";
 import Cookies from "js-cookie";
 import { redirect, usePathname } from "next/navigation";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { InviteDialog } from "@/app/(org)/dashboard/settings/organization/components/InviteDialog";
 import { useCurrentUser } from "@/app/Layout/AuthContext";
 import { LazyUpgradeModal } from "@/components/LazyUpgradeModal";
@@ -15,6 +15,7 @@ import {
 	ThemeContext,
 } from "./DashboardContext";
 import type { Spaces } from "./dashboard-data";
+import { selectUserSpaces } from "./user-spaces";
 
 // The context objects and hooks live in `DashboardContext.ts` (so the share
 // page can read the context without pulling this file's dialogs); re-exported
@@ -62,27 +63,10 @@ export function DashboardContexts({
 	const [referClickedState, setReferClickedState] = useState(referClicked);
 	const pathname = usePathname();
 
-	// Calculate user's spaces (both owned and member of)
-	const userSpaces =
-		spacesData?.filter((space) =>
-			// User might be the space owner or a member of the space in the organization
-			activeOrganization?.members.some(
-				(member) =>
-					member.userId === user.id &&
-					member.organizationId === space.organizationId,
-			),
-		) || null;
-
-	// Spaces shared with the user but not owned by them
-	const sharedSpaces =
-		spacesData?.filter((space) =>
-			activeOrganization?.members.some(
-				(member) =>
-					member.userId === user.id &&
-					member.organizationId === space.organizationId &&
-					member.role === "member",
-			),
-		) || null;
+	const { userSpaces, sharedSpaces } = useMemo(
+		() => selectUserSpaces(spacesData, activeOrganization?.members, user.id),
+		[spacesData, activeOrganization?.members, user.id],
+	);
 
 	// Get activeSpace from URL if on a space page
 	const [activeSpace, setActiveSpace] = useState<Spaces | null>(null);
