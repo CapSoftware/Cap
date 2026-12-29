@@ -44,6 +44,7 @@ import { toast } from "@/components/lazy-toast";
 import { SignedImageUrl } from "@/components/SignedImageUrl";
 import { getClientErrorMessage } from "@/lib/client-error-message";
 import { buildEmbedCode } from "@/lib/embed-code";
+import { inheritedPasswordLabelFor } from "@/lib/inherited-password-label";
 import { videoShareUrl } from "@/lib/video-share-url";
 import { usePublicEnv } from "@/utils/public-env";
 
@@ -222,10 +223,10 @@ export const SharingDialog: React.FC<SharingDialogProps> = ({
 			const initialSpaces = Array.from(initialSelectedSpaces);
 
 			const addedSpaceIds = newSelectedSpaces.filter(
-				(id) => !initialSpaces.includes(id),
+				(id) => !initialSelectedSpaces.has(id),
 			);
 			const removedSpaceIds = initialSpaces.filter(
-				(id) => !newSelectedSpaces.includes(id),
+				(id) => !selectedSpaces.has(id),
 			);
 
 			const visibilityChanged = publicToggle !== initialPublicState;
@@ -397,26 +398,12 @@ export const SharingDialog: React.FC<SharingDialogProps> = ({
 		) || [];
 
 	const allShareableItems = [...organizationEntries, ...realSpaces];
-	const selectedInheritedPasswordSources = [
-		...inheritedPasswordSources.filter((source) =>
-			selectedSpaces.has(source.id),
-		),
-		...sharedSpaces
-			.filter((space) => selectedSpaces.has(space.id) && space.hasPassword)
-			.map((space) => ({ id: space.id, name: space.name })),
-		...allShareableItems
-			.filter((space) => selectedSpaces.has(space.id) && space.hasPassword)
-			.map((space) => ({ id: space.id, name: space.name })),
-	].filter(
-		(source, index, sources) =>
-			sources.findIndex((item) => item.id === source.id) === index,
+	const inheritedPasswordLabel = inheritedPasswordLabelFor(
+		selectedSpaces,
+		inheritedPasswordSources,
+		sharedSpaces,
+		allShareableItems,
 	);
-	const inheritedPasswordLabel =
-		selectedInheritedPasswordSources.length === 1
-			? `Required by ${selectedInheritedPasswordSources[0]?.name}`
-			: selectedInheritedPasswordSources.length > 1
-				? `Required by ${selectedInheritedPasswordSources.length} spaces`
-				: null;
 
 	const filteredSpaces = searchTerm
 		? allShareableItems.filter((space) =>
