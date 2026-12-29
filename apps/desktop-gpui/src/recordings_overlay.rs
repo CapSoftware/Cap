@@ -1867,15 +1867,14 @@ impl OverlayView {
                 .into_any_element(),
         };
 
+        let show_actions = !busy && status.is_none();
         let actions = div()
             .absolute()
             .inset_0()
             .rounded(px(CARD_INNER_RADIUS))
             .bg(gpui::black().opacity(0.45))
             .opacity(0.)
-            .when(!busy && status.is_none(), |this| {
-                this.group_hover(group.clone(), |style| style.opacity(1.))
-            })
+            .group_hover(group.clone(), |style| style.opacity(1.))
             .child(
                 div()
                     .absolute()
@@ -1982,7 +1981,7 @@ impl OverlayView {
                 ))
             })
             .when_some(details, |this, details| this.child(details))
-            .child(actions)
+            .when(show_actions, |this| this.child(actions))
             .when_some(status, |this, (title, message, progress, state)| {
                 this.child(self.status_panel(id, title, message, progress, &state, cx))
                     .child(

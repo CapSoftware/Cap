@@ -1,6 +1,8 @@
 use std::sync::atomic::Ordering;
 
-use gpui::{AppContext as _, Bounds, TestAppContext, point, px, size};
+use gpui::{
+    AppContext as _, Bounds, Modifiers, TestAppContext, VisualTestContext, point, px, size,
+};
 
 use super::*;
 
@@ -690,4 +692,43 @@ fn a_failed_export_dialog_fails_only_the_card_waiting_for_it(cx: &mut TestAppCon
         state(cx).message(MediaKind::Recording).as_deref(),
         Some("File dialog unavailable")
     );
+}
+
+#[gpui::test]
+fn a_card_showing_progress_ignores_clicks_on_its_hidden_buttons(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let recording = bundle(&dir, "recording");
+    let overlay = cx.new(|_| Overlay::default());
+    overlay.update(cx, |overlay, cx| {
+        overlay.add(recording.clone(), MediaKind::Recording, cx);
+        overlay.entries[0].state = ActionState::Busy(ActionKind::Share, Stage::Uploading(0.5));
+    });
+    std::fs::remove_dir_all(&recording).unwrap();
+    let window = cx.open_window(
+        size(
+            px(CARD_WIDTH + WINDOW_PADDING * 2.),
+            px(CARD_HEIGHT + WINDOW_PADDING * 2.),
+        ),
+        |window, cx| OverlayView::new(overlay.clone(), window, cx),
+    );
+    let mut visual = VisualTestContext::from_window(window.into(), cx);
+    visual.update(|window, cx| {
+        window.refresh();
+        window.draw(cx).clear();
+    });
+
+    let edit = point(
+        px(WINDOW_PADDING + 24.),
+        px(WINDOW_PADDING + CARD_HEIGHT - 24.),
+    );
+    visual.simulate_click(edit, Modifiers::none());
+
+    let left = overlay.read_with(&visual, |overlay, _| {
+        overlay
+            .entries
+            .iter()
+            .map(|entry| entry.path.clone())
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(left, vec![recording]);
 }

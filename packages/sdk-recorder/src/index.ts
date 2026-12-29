@@ -40,6 +40,7 @@ export class CapRecorder {
 	private recordingStopped = Promise.resolve();
 	private streams: ManagedStreams | null = null;
 	private startup: AbortController | null = null;
+	private notifyingResult = false;
 	private chunks: Blob[] = [];
 	private durationInterval: ReturnType<typeof setInterval> | null = null;
 	private accumulatedMs = 0;
@@ -109,16 +110,47 @@ export class CapRecorder {
 		this.emit("phasechange", { phase });
 	}
 
+	private finish<K extends "complete" | "error">(
+		phase: K,
+		event: RecorderEventMap[K],
+	) {
+		this.cleanup();
+		this.notifyingResult = true;
+		try {
+			this.setPhase(phase);
+			this.emit(phase, event);
+		} finally {
+			this.notifyingResult = false;
+		}
+	}
+
 	async start(options?: Pick<RecorderOptions, "maxDurationMs">): Promise<void> {
-		if (this._phase !== "idle") {
+		if (
+			this.startup ||
+			(this._phase !== "idle" &&
+				this._phase !== "error" &&
+				this._phase !== "complete")
+		) {
 			throw new Error(`Cannot start from phase "${this._phase}"`);
 		}
 		const maxDurationMs = options?.maxDurationMs ?? this.maxDurationMs;
 		const startup = new AbortController();
 		this.startup = startup;
+		if (this.notifyingResult) {
+			await Promise.resolve();
+			if (startup.signal.aborted) return;
+		}
+		const resetDuration = this._durationMs !== 0;
+		this._videoId = null;
+		this._durationMs = 0;
 
 		try {
+			if (resetDuration) {
+				this.emit("durationchange", { durationMs: 0 });
+				if (startup.signal.aborted) return;
+			}
 			this.setPhase("requesting-permission");
+			if (startup.signal.aborted) return;
 
 			const streams = await acquireStreams(
 				{
@@ -183,9 +215,7 @@ export class CapRecorder {
 			this.setPhase("recording");
 		} catch (error) {
 			if (startup.signal.aborted) return;
-			this.cleanup();
-			this.setPhase("error");
-			this.emit("error", {
+			this.finish("error", {
 				error: error instanceof Error ? error : new Error(String(error)),
 			});
 			throw error;
@@ -283,17 +313,13 @@ export class CapRecorder {
 				embedUrl,
 			};
 
-			this.setPhase("complete");
-			this.emit("complete", result);
-			if (this.recorder === recorder) this.cleanup();
+			this.finish("complete", result);
 
 			return result;
 		} catch (error) {
 			this.assertCurrentRecording(recorder);
-			this.setPhase("error");
 			const err = error instanceof Error ? error : new Error(String(error));
-			this.emit("error", { error: err });
-			if (this.recorder === recorder) this.cleanup();
+			this.finish("error", { error: err });
 			throw err;
 		}
 	}

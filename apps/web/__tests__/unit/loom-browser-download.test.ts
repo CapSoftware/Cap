@@ -17,17 +17,17 @@ describe("loom-browser-download", () => {
 	it("extracts Loom share IDs without loading the share page", () => {
 		expect(
 			extractLoomVideoId(
-				"https://www.loom.com/share/05f424bf8781404091f365c9f5231d86",
+				"https://www.loom.com/share/0123456789abcdef0123456789abcdef",
 			),
-		).toBe("05f424bf8781404091f365c9f5231d86");
+		).toBe("0123456789abcdef0123456789abcdef");
 		expect(extractLoomVideoId("https://example.com/share/not-loom")).toBeNull();
 	});
 
 	it.each([
-		"https://www.loom.com.evil.test/share/05f424bf8781404091f365c9f5231d86",
-		"https://notloom.com/share/05f424bf8781404091f365c9f5231d86",
-		"http://www.loom.com/share/05f424bf8781404091f365c9f5231d86",
-		"https://user:pass@www.loom.com/share/05f424bf8781404091f365c9f5231d86",
+		"https://www.loom.com.evil.test/share/0123456789abcdef0123456789abcdef",
+		"https://notloom.com/share/0123456789abcdef0123456789abcdef",
+		"http://www.loom.com/share/0123456789abcdef0123456789abcdef",
+		"https://user:pass@www.loom.com/share/0123456789abcdef0123456789abcdef",
 		"https://www.loom.com/share/aaaaaaaaaa%2Fextra",
 		"https://www.loom.com/share/short",
 		"https://www.loom.com/share/aaaaaaaaaa?irrelevant=no#x",
@@ -48,9 +48,9 @@ describe("loom-browser-download", () => {
 	it("accepts real Loom subdomains with no credentials", () => {
 		expect(
 			extractLoomVideoId(
-				"https://loom.com/share/05f424bf8781404091f365c9f5231d86?sid=1",
+				"https://loom.com/share/0123456789abcdef0123456789abcdef?sid=1",
 			),
-		).toBe("05f424bf8781404091f365c9f5231d86");
+		).toBe("0123456789abcdef0123456789abcdef");
 	});
 
 	it("resolves direct MP4 downloads in the browser", async () => {
@@ -88,11 +88,11 @@ describe("loom-browser-download", () => {
 
 		await expect(
 			resolveLoomBrowserDownload(
-				"https://www.loom.com/share/05f424bf8781404091f365c9f5231d86",
+				"https://www.loom.com/share/0123456789abcdef0123456789abcdef",
 			),
 		).resolves.toEqual({
 			success: true,
-			videoId: "05f424bf8781404091f365c9f5231d86",
+			videoId: "0123456789abcdef0123456789abcdef",
 			videoName: "Direct download",
 			downloadUrl: "https://cdn.loom.com/video.mp4",
 			downloadMode: "direct-download",
@@ -152,7 +152,7 @@ describe("loom-browser-download", () => {
 
 		await expect(
 			resolveLoomBrowserDownload(
-				"https://www.loom.com/share/05f424bf8781404091f365c9f5231d86",
+				"https://www.loom.com/share/0123456789abcdef0123456789abcdef",
 			),
 		).resolves.toMatchObject({
 			success: true,

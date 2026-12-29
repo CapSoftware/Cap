@@ -5,7 +5,10 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MessengerWidget } from "@/app/Layout/MessengerWidget";
 import { ChatWindow } from "@/app/messenger/[id]/ChatWindow";
-import { MESSENGER_SUGGESTED_PROMPTS } from "@/lib/messenger/constants";
+import {
+	MESSENGER_SEND_UNCONFIRMED_MESSAGE,
+	MESSENGER_SUGGESTED_PROMPTS,
+} from "@/lib/messenger/constants";
 
 const actions = vi.hoisted(() => ({
 	fetchMessengerConversation: vi.fn(),
@@ -210,6 +213,32 @@ describe.each(["page", "widget"] as const)("%s polling ownership", (kind) => {
 		expect(actions.fetchMessengerConversation).toHaveBeenCalledOnce();
 		await send();
 		expect(container.querySelector("[role='alert']")).toBeNull();
+	});
+
+	it("keeps the chat open and restores the draft when a send cannot reach the server", async () => {
+		await mount(kind);
+		actions.sendMessengerUserMessage.mockRejectedValueOnce(
+			new TypeError("Failed to fetch"),
+		);
+		await send();
+		expect(container.querySelector("[role='alert']")?.textContent).toBe(
+			MESSENGER_SEND_UNCONFIRMED_MESSAGE,
+		);
+		expect(container.querySelector("textarea")?.value).toBe(
+			MESSENGER_SUGGESTED_PROMPTS[0],
+		);
+	});
+
+	it("shows a sent message once when the refresh after it fails", async () => {
+		await mount(kind);
+		const text = MESSENGER_SUGGESTED_PROMPTS[0] ?? "";
+		actions.fetchMessengerConversation
+			.mockRejectedValueOnce(new TypeError("Failed to fetch"))
+			.mockResolvedValue(data(text, "user"));
+		await send();
+		expect(container.textContent?.split(text)).toHaveLength(2);
+		await tick();
+		expect(container.textContent?.split(text)).toHaveLength(2);
 	});
 });
 
