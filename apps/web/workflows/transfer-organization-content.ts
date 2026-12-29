@@ -2,6 +2,7 @@ import { isDeepStrictEqual } from "node:util";
 import { db } from "@cap/database";
 import * as Db from "@cap/database/schema";
 import { Storage } from "@cap/web-backend/src/Storage/index";
+import { getObjectKeyHash } from "@cap/web-backend/src/Storage/StorageRepo";
 import {
 	Folder,
 	Organisation,
@@ -25,7 +26,10 @@ import {
 	MAX_CONTENT_TRANSFER_VIDEOS,
 	moveContentTransferSourceKeys,
 } from "@/lib/content-transfer";
-import { getEditTranscriptObjectKey } from "@/lib/edit-transcript";
+import {
+	getEditTranscriptBackfillStatus,
+	getEditTranscriptObjectKey,
+} from "@/lib/edit-transcript";
 import {
 	decryptEditTranscriptObject,
 	encryptEditTranscriptObject,
@@ -542,18 +546,60 @@ async function copyAndVerifyObjects({
 		item.sourceOwnerId,
 		item.videoId,
 	);
+	async function reuseTranscript(destinationKey: string, verified: string) {
+		if (item.storageIntegrationId) {
+			await db()
+				.update(Db.storageObjects)
+				.set({
+					uploadStatus: "complete",
+					contentLength: Buffer.byteLength(verified),
+				})
+				.where(
+					and(
+						eq(
+							Db.storageObjects.integrationId,
+							StorageDomain.StorageIntegrationId.make(
+								item.storageIntegrationId,
+							),
+						),
+						eq(
+							Db.storageObjects.objectKeyHash,
+							getObjectKeyHash(destinationKey),
+						),
+						eq(Db.storageObjects.uploadStatus, "pending"),
+					),
+				);
+		}
+		return 0;
+	}
+
 	async function copyTranscript(destinationKey: string, existing: boolean) {
-		const current = existing
-			? Option.getOrNull(
-					await destination.bucket
-						.getObject(destinationKey)
-						.pipe(runWorkflowPromise),
-				)
-			: null;
+		const bucket = destination.bucket;
+		let current: string | null = null;
+		let condition: { ifMatch?: string; ifNoneMatch?: string } = {};
+		if (bucket.provider === "s3" && !item.bucketId) {
+			const snapshot = existing
+				? Option.getOrNull(
+						await bucket
+							.getObjectWithETag(destinationKey)
+							.pipe(runWorkflowPromise),
+					)
+				: null;
+			current = snapshot?.body ?? null;
+			condition = snapshot?.eTag
+				? { ifMatch: snapshot.eTag }
+				: { ifNoneMatch: "*" };
+		} else if (existing) {
+			current = Option.getOrNull(
+				await bucket.getObject(destinationKey).pipe(runWorkflowPromise),
+			);
+		}
 		const saved =
 			current &&
 			decryptEditTranscriptObject(current, payload.targetUserId, item.videoId);
-		if (allowDestinationSuperset && saved) return 0;
+		if (allowDestinationSuperset && current && saved) {
+			return reuseTranscript(destinationKey, current);
+		}
 
 		const stored = Option.getOrNull(
 			await listed.bucket.getObject(transcriptKey).pipe(runWorkflowPromise),
@@ -573,19 +619,26 @@ async function copyAndVerifyObjects({
 			item.videoId,
 		);
 		// Earlier transfers left some transcripts bound to a previous owner. Preserve those files byte for byte.
-		if (transcript === null) return current === stored ? 0 : null;
-		if (saved === transcript) return 0;
-		const encrypted = encryptEditTranscriptObject(
-			transcript,
-			payload.targetUserId,
-			item.videoId,
-		);
-		await destination.bucket
+		if (
+			current !== null &&
+			(transcript === null ? current === stored : saved === transcript)
+		)
+			return reuseTranscript(destinationKey, current);
+		const encrypted =
+			transcript === null
+				? stored
+				: encryptEditTranscriptObject(
+						transcript,
+						payload.targetUserId,
+						item.videoId,
+					);
+		await bucket
 			.putObject(destinationKey, encrypted, {
 				contentType: "application/octet-stream",
+				...condition,
 			})
 			.pipe(runWorkflowPromise);
-		const copied = await destination.bucket
+		const copied = await bucket
 			.getObject(destinationKey)
 			.pipe(runWorkflowPromise);
 		if (Option.getOrNull(copied) !== encrypted) {
@@ -594,6 +647,34 @@ async function copyAndVerifyObjects({
 			);
 		}
 		return 1;
+	}
+
+	async function transferTranscript(destinationKey: string, existing: boolean) {
+		if (
+			!allowDestinationSuperset ||
+			(!item.bucketId && !item.storageIntegrationId)
+		) {
+			return copyTranscript(destinationKey, existing);
+		}
+
+		// Drive and custom buckets may lack conditional writes. Serialize repair with the editor's backfill claim.
+		return db().transaction(async (tx) => {
+			const [video] = await tx
+				.select({
+					ownerId: Db.videos.ownerId,
+					metadata: Db.videos.metadata,
+				})
+				.from(Db.videos)
+				.where(eq(Db.videos.id, Video.VideoId.make(item.videoId)))
+				.for("update");
+			if (
+				video?.ownerId !== payload.targetUserId ||
+				getEditTranscriptBackfillStatus(video.metadata)?.status === "processing"
+			) {
+				throw new RetryableError(`Edit transcript is busy for ${item.name}`);
+			}
+			return copyTranscript(destinationKey, true);
+		});
 	}
 
 	let copiedObjects = 0;
@@ -607,12 +688,9 @@ async function copyAndVerifyObjects({
 				);
 				const existingSize = destinationSizes.get(destinationKey) ?? null;
 				if (object.key === transcriptKey) {
-					const count = await copyTranscript(
-						destinationKey,
-						existingSize !== null,
-					);
-					if (count !== null) return count;
-				} else if (existingSize === object.size) return 0;
+					return transferTranscript(destinationKey, existingSize !== null);
+				}
+				if (existingSize === object.size) return 0;
 
 				await listed.bucket
 					.copyObject(

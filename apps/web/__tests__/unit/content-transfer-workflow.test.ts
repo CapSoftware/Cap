@@ -46,6 +46,7 @@ const fakeDb = {
 };
 
 const bucket = {
+	provider: "s3",
 	bucketName: "cap",
 	listObjects: ({ prefix }: { prefix: string }) =>
 		Effect.succeed({
@@ -56,6 +57,27 @@ const bucket = {
 		}),
 	getObject: (key: string) =>
 		Effect.succeed(Option.fromNullable(contents.get(key))),
+	getObjectWithETag: (key: string) =>
+		Effect.succeed(
+			Option.map(Option.fromNullable(contents.get(key)), (body) => ({
+				body,
+				eTag: body,
+			})),
+		),
+	putObject: (
+		key: string,
+		body: string,
+		fields: { ifMatch?: string; ifNoneMatch?: string },
+	) =>
+		Effect.sync(() => {
+			if (
+				(fields.ifMatch && fields.ifMatch !== contents.get(key)) ||
+				(fields.ifNoneMatch === "*" && contents.has(key))
+			)
+				throw new Error("Precondition failed");
+			contents.set(key, body);
+			objects.set(key, body.length);
+		}),
 	headObject: (key: string) =>
 		Effect.succeed({ ContentLength: objects.get(key) }),
 	copyObject: (source: string, destination: string) =>
@@ -137,6 +159,7 @@ const progress: ContentTransferProgress = {
 };
 
 beforeEach(() => {
+	bucket.provider = "s3";
 	objects.clear();
 	contents.clear();
 	writes.length = 0;
@@ -178,7 +201,83 @@ beforeEach(() => {
 	);
 });
 
+function prepareReplay() {
+	for (const index of [0, 2]) {
+		const [row] = selectResults[index] as Array<Record<string, unknown>>;
+		selectResults[index] = [{ ...row, ownerId: targetUserId }];
+	}
+	selectResults[4] = [];
+}
+
 describe("content transfer workflow", () => {
+	it.each([true, false])(
+		"preserves a backfill saved during replay (legacy copy present: %s)",
+		async (legacy) => {
+			const source = getEditTranscriptObjectKey(sourceOwnerId, videoId);
+			const destination = getEditTranscriptObjectKey(targetUserId, videoId);
+			const stored = encryptEditTranscriptObject("Old", sourceOwnerId, videoId);
+			const fresh = encryptEditTranscriptObject("New", targetUserId, videoId);
+			objects.clear();
+			objects.set(source, stored.length);
+			contents.set(source, stored);
+			if (legacy) {
+				objects.set(destination, stored.length);
+				contents.set(destination, stored);
+			}
+			prepareReplay();
+			const put = bucket.putObject;
+			const write = vi
+				.spyOn(bucket, "putObject")
+				.mockImplementationOnce((...args) => {
+					contents.set(destination, fresh);
+					objects.set(destination, fresh.length);
+					return put(...args);
+				});
+			try {
+				await expect(
+					transferOneVideo("operation", payload, item, progress),
+				).rejects.toThrow("Precondition failed");
+				expect(contents.get(destination)).toBe(fresh);
+				expect(objects.has(source)).toBe(true);
+			} finally {
+				write.mockRestore();
+			}
+		},
+	);
+
+	it("completes a verified Drive upload before removing the source", async () => {
+		bucket.provider = "googleDrive";
+		const source = getEditTranscriptObjectKey(sourceOwnerId, videoId);
+		const destination = getEditTranscriptObjectKey(targetUserId, videoId);
+		for (const [key, owner] of [
+			[source, sourceOwnerId],
+			[destination, targetUserId],
+		] as const) {
+			const stored = encryptEditTranscriptObject("Same", owner, videoId);
+			contents.set(key, stored);
+			objects.set(key, stored.length);
+		}
+		const driveItem = { ...item, storageIntegrationId: "drive" };
+		for (const index of [0, 2]) {
+			const [row] = selectResults[index] as Array<Record<string, unknown>>;
+			selectResults[index] = [
+				{
+					...row,
+					storageIntegrationId: "drive",
+					storageIntegrationOwnerId: targetUserId,
+				},
+			];
+		}
+		await transferOneVideo("operation", payload, driveItem, progress);
+		expect(
+			writes.find((write) => write.table === Db.storageObjects)?.set,
+		).toMatchObject({
+			uploadStatus: "complete",
+			contentLength: contents.get(destination)?.length,
+		});
+		expect(objects.has(source)).toBe(false);
+	});
+
 	it.each(["a deleted source", "an identical legacy copy"])(
 		"reuses the recipient's transcript on replay with %s",
 		async (scenario) => {
@@ -195,11 +294,7 @@ describe("content transfer workflow", () => {
 			objects.set(destination, stored.length);
 			contents.set(destination, stored);
 			if (legacy) contents.set(source, stored);
-			for (const index of [0, 2]) {
-				const [row] = selectResults[index] as Array<Record<string, unknown>>;
-				selectResults[index] = [{ ...row, ownerId: targetUserId }];
-			}
-			selectResults[4] = [];
+			prepareReplay();
 
 			const result = await transferOneVideo(
 				"operation",
