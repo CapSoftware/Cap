@@ -555,6 +555,7 @@ fn editor_shell_surfaces_match_the_literals_they_replaced() {
             tr::editor::export::sign_in_required(),
             "You need to sign in to share recordings",
         ),
+        (tr::editor::export::retrying(), "Retrying"),
         (tr::editor::export::stats::calculating(), "Calculating…"),
         (tr::editor::export::stats::duration(), "Duration"),
         (

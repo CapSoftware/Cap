@@ -1375,7 +1375,7 @@ async fn render_for_project(
         .spawn(async move { crate::unused_media::settle(&settling) })
         .await?;
     let project = cap_project::ProjectConfiguration::load(project_path).unwrap_or_default();
-    let (progress_tx, progress_rx) = flume::unbounded::<(u32, u32)>();
+    let (progress_tx, progress_rx) = flume::unbounded();
     let (width, height) = OVERLAY_EXPORT_SIZE;
     let export_project = project_path.to_path_buf();
     let export_cancel = cancel.clone();
@@ -1406,14 +1406,14 @@ async fn render_for_project(
             .await
     });
     loop {
-        let mut latest = None;
-        while let Ok(progress) = progress_rx.try_recv() {
-            latest = Some(progress);
-        }
-        if let Some((rendered, total)) = latest {
+        let disconnected = progress_rx.is_disconnected();
+        if let Some(crate::editor_export::VideoProgress {
+            rendered, total, ..
+        }) = progress_rx.try_iter().last()
+        {
             update_stage(this, id, kind, Stage::Rendering { rendered, total }, cx);
         }
-        if progress_rx.is_disconnected() {
+        if disconnected {
             break;
         }
         cx.background_executor().timer(PROGRESS_POLL).await;

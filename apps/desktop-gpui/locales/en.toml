@@ -2857,6 +2857,7 @@ preview = "Preview"
 preview_info = "This is a rendered frame from your video. Adjust the settings to see the quality of the final export."
 preview_unavailable = "Preview unavailable"
 remaining = { text = "{time} remaining", context = "Estimated time to render the remaining frames. {time} includes the unit and approximation, e.g. ~2 min." }
+retrying = "Retrying"
 reupload = "Reupload"
 reupload_tooltip = "Upload your latest edit to the same link"
 reupload_transparent = "Share links require a background without transparency"
