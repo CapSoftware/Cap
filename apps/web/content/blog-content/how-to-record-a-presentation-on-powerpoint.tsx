@@ -66,7 +66,7 @@ export const howToRecordAPresentationOnPowerpointContent = {
             <ol>
               <li>In PowerPoint, start your slide show.</li>
               <li>In Cap, under <strong>Choose a capture source</strong>, click <strong>Display</strong> and choose the display your slide show is on. If you use two displays, PowerPoint's Presenter View shows your current slide, the next slide and your speaker notes on the monitor you choose. Pick the other display in Cap, the one with your slides, and your notes stay out of the recording.</li>
-              <li>Click the camera, which reads <strong>No camera</strong> until you pick one, and choose your webcam. Cap can blur your camera background.</li>
+              <li>Click the camera, which reads <strong>No camera</strong> until you pick one, and choose your webcam. Cap can blur your camera background. If you record in Instant Mode on two displays, drag the camera preview onto the display with your slides so it appears in the recording.</li>
               <li>Click the microphone, which reads <strong>No microphone</strong> until you pick one, and choose the microphone you speak into.</li>
               <li>If your slides play a video or sound, turn on the <strong>System audio</strong> switch. System audio records the sound your computer plays, together with your microphone.</li>
               <li>Click <strong>Start recording</strong>, present as you normally would, and click <strong>Stop recording</strong> after your last slide.</li>
