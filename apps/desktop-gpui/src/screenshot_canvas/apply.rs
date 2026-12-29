@@ -30,6 +30,19 @@ pub fn remap_annotations(list: &mut [Annotation], map: &Affine) {
                 annotation.width = end.0 - start.0;
                 annotation.height = end.1 - start.1;
             }
+            // Text stays upright and its height is the font size, so a quarter
+            // turn moves the box without swapping its sides.
+            AnnotationType::Text if map.b.abs() > map.a.abs() => {
+                let scale = (map.a * map.d - map.b * map.c).abs().sqrt();
+                let center = map.apply((
+                    annotation.x + annotation.width / 2.,
+                    annotation.y + annotation.height / 2.,
+                ));
+                annotation.width *= scale;
+                annotation.height *= scale;
+                annotation.x = center.0 - annotation.width / 2.;
+                annotation.y = center.1 - annotation.height / 2.;
+            }
             _ => {
                 annotation.x = start.0.min(end.0);
                 annotation.y = start.1.min(end.1);
@@ -683,6 +696,22 @@ mod tests {
         assert_eq!((rect.x, rect.y, rect.width, rect.height), (35., 10., 10., 20.));
         let arrow = &list[1];
         assert_eq!((arrow.x, arrow.y, arrow.width, arrow.height), (50., 0., 0., 10.));
+    }
+
+    #[test]
+    fn text_keeps_its_size_through_a_quarter_turn() {
+        for turns in [1, 3] {
+            let turn = super::super::model::orient_affine((100, 50), turns, false, false);
+            let mut list = vec![annotation(AnnotationType::Text, 10., 5., 40., 10.)];
+            remap_annotations(&mut list, &turn);
+            let text = &list[0];
+            let center = turn.apply((30., 10.));
+            assert_eq!(
+                (text.x, text.y, text.width, text.height),
+                (center.0 - 20., center.1 - 5., 40., 10.),
+                "{turns} quarter turns"
+            );
+        }
     }
 
     #[test]
