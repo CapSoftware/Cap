@@ -210,10 +210,12 @@ describe("share page actions", () => {
 			text: "Good morning.",
 		};
 		const vtt = "WEBVTT\n\n1\n00:00:00.500 --> 00:00:02.000\nGood morning.";
-		const save = () => editTranscriptEntry(videoId, original, "Hello.");
+		const quoted = vtt.replace("Good morning.", '"Hello."');
+		const save = () => editTranscriptEntry(videoId, original, '"Hello."');
 
 		for (const changed of [
 			vtt.replace("Good morning.", "Board meeting."),
+			vtt.replace("Good morning.", '"Good morning."'),
 			vtt.replace("00.500", "00.750"),
 			vtt.replace("02.000", "02.100"),
 		]) {
@@ -226,8 +228,16 @@ describe("share page actions", () => {
 		expect((await save()).success).toBe(true);
 		expect(mocks.putObject).toHaveBeenCalledWith(
 			"owner/video-1/transcription.vtt",
-			"WEBVTT\n\n1\n00:00:00.500 --> 00:00:02.000\nHello.",
+			quoted,
 		);
+
+		mocks.getObject.mockReturnValueOnce(Option.some(quoted));
+		const second = await editTranscriptEntry(
+			videoId,
+			{ ...original, text: '"Hello."' },
+			"Good afternoon.",
+		);
+		expect(second.success).toBe(true);
 	});
 
 	describe.each(actions)("%s", (_name, run, expected) => {

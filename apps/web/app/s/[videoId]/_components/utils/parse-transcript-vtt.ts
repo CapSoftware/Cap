@@ -80,12 +80,10 @@ export const parseTranscriptVTT = (vttContent: string): TranscriptEntry[] => {
 			currentEntry.startTime !== undefined &&
 			textLines.length > 0
 		) {
-			const joined = textLines.join(" ");
-			const text =
-				joined.startsWith('"') && joined.endsWith('"')
-					? joined.slice(1, -1)
-					: joined;
-			if (text) entries.push({ ...currentEntry, text } as TranscriptEntry);
+			entries.push({
+				...currentEntry,
+				text: textLines.join(" "),
+			} as TranscriptEntry);
 		}
 		currentEntry = {};
 		textLines = [];
