@@ -449,24 +449,21 @@ fn dialog_surfaces_match_the_literals_they_replaced() {
             "Wayland doesn't let apps resize other apps' windows.",
         ),
         (tr::overlay::window::focus_title(), "Focus mode"),
-        (
-            tr::overlay::window::focus_on(),
-            "Recording only this window",
-        ),
+        (tr::overlay::window::focus_on(), "Other windows excluded"),
         (tr::overlay::window::focus_off(), "Other windows may appear"),
         (
             tr::overlay::window::focus_body_off(),
-            "Turn on Focus mode to record only this window.",
+            "Turn on Focus mode to keep other windows out of the video.",
         ),
         (tr::overlay::window::focus_enable(), "Enable focus mode"),
         (tr::overlay::window::focus_disable(), "Turn off focus mode"),
         (
             tr::overlay::window::focus_body(),
-            "Only what's inside this window is recorded. Other windows, even ones on top of it, and the rest of your screen stay out of the video.",
+            "Other windows stay out of the video, even if they cover this one. A selected camera or picture can still appear.",
         ),
         (
             tr::overlay::window::focus_body_instant_camera(),
-            "Instant records the screen region when a camera or picture is selected. To record just this window, use Studio with Focus mode on.",
+            "Instant records the screen region when a camera or picture is selected. To exclude other windows, use Studio with Focus mode on.",
         ),
         (tr::overlay::window::center_title(), "Center on screen"),
         (
