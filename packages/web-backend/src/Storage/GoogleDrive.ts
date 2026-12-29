@@ -1434,25 +1434,37 @@ export const createGoogleDriveResumableUpload = (
 		return uploadUrl;
 	});
 
+const interruptibleDriveRead = <A, E>(
+	read: (signal: AbortSignal) => Effect.Effect<A, E>,
+) =>
+	Effect.suspend(() => {
+		const controller = new AbortController();
+		return read(controller.signal).pipe(
+			Effect.onInterrupt(() => Effect.sync(() => controller.abort())),
+		);
+	});
+
 export const getGoogleDriveFileMetadata = (
 	config: GoogleDriveIntegrationConfig,
 	fileId: string,
 	tokenStore?: GoogleDriveTokenStore,
 	signal?: AbortSignal,
 ) =>
-	driveFetch(
-		config,
-		appendSharedDriveCreateParams(
-			`${DRIVE_API_BASE}/files/${encodeURIComponent(fileId)}?fields=id,name,mimeType,size,modifiedTime,version,md5Checksum,sha256Checksum,headRevisionId,parents,trashed,appProperties,capabilities(canRename)`,
-		),
-		{ signal },
-		tokenStore,
-	).pipe(
-		Effect.flatMap((response) =>
-			Effect.tryPromise({
-				try: () => parseDriveJson<GoogleDriveFile>(response),
-				catch: (cause) => new Storage.StorageError({ cause }),
-			}),
+	interruptibleDriveRead((cancel) =>
+		driveFetch(
+			config,
+			appendSharedDriveCreateParams(
+				`${DRIVE_API_BASE}/files/${encodeURIComponent(fileId)}?fields=id,name,mimeType,size,modifiedTime,version,md5Checksum,sha256Checksum,headRevisionId,parents,trashed,appProperties,capabilities(canRename)`,
+			),
+			{ signal: signal ? AbortSignal.any([signal, cancel]) : cancel },
+			tokenStore,
+		).pipe(
+			Effect.flatMap((response) =>
+				Effect.tryPromise({
+					try: () => parseDriveJson<GoogleDriveFile>(response),
+					catch: (cause) => new Storage.StorageError({ cause }),
+				}),
+			),
 		),
 	);
 
@@ -1508,14 +1520,13 @@ export const getGoogleDriveObjectText = (
 	fileId: string,
 	tokenStore?: GoogleDriveTokenStore,
 ) =>
-	Effect.suspend(() => {
-		const controller = new AbortController();
-		return driveFetch(
+	interruptibleDriveRead((signal) =>
+		driveFetch(
 			config,
 			appendSharedDriveCreateParams(
 				`${DRIVE_API_BASE}/files/${encodeURIComponent(fileId)}?alt=media`,
 			),
-			{ signal: controller.signal },
+			{ signal },
 			tokenStore,
 		).pipe(
 			Effect.flatMap((response) =>
@@ -1524,9 +1535,8 @@ export const getGoogleDriveObjectText = (
 					catch: (cause) => new Storage.StorageError({ cause }),
 				}),
 			),
-			Effect.onInterrupt(() => Effect.sync(() => controller.abort())),
-		);
-	});
+		),
+	);
 
 export const getGoogleDriveObjectResponse = (
 	config: GoogleDriveIntegrationConfig,

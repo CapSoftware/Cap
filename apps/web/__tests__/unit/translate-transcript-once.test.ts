@@ -24,6 +24,7 @@ type ReadText = () => Effect.Effect<Option.Option<string>, unknown>;
 const mocks = vi.hoisted(() => ({
 	objects: new Map<string, { body: string; eTag: string }>(),
 	nextETag: 0,
+	driveChecksums: true,
 	provider: "s3" as "s3" | "googleDrive",
 	conditionalWritesSupported: true,
 	heldMarkerReads: 0,
@@ -127,7 +128,17 @@ vi.mock("@cap/web-backend", () => ({
 			Effect.succeed([
 				{
 					provider: mocks.provider,
-					headObject: () => Effect.succeed({ LastModified: mocks.writtenAt }),
+					headObject: (key: string) =>
+						Effect.sync(() => {
+							const object = mocks.objects.get(key);
+							return {
+								LastModified: mocks.writtenAt,
+								RecordingContentSHA256:
+									mocks.driveChecksums && object
+										? sourceDigest(object.body)
+										: undefined,
+							};
+						}),
 					getObject: (key: string, options?: { allowCachedText?: boolean }) =>
 						Effect.suspend(() => {
 							if (
@@ -319,6 +330,7 @@ const loadAction = async () => {
 beforeEach(() => {
 	mocks.objects = new Map();
 	mocks.nextETag = 0;
+	mocks.driveChecksums = true;
 	mocks.claimWrites = 0;
 	mocks.storageReads = 0;
 	mocks.heldMarkerReads = 0;
@@ -711,6 +723,7 @@ describe("translateTranscript runs one translation pass per video and language",
 		mocks.provider = "googleDrive";
 		mocks.source = { type: "desktopSegments" };
 		mocks.manifestSha256 = originalHash;
+		store(manifestKey, manifest);
 		const spanish = makeSource("Hola");
 		const saved = withSourceFingerprint(source, spanish);
 		if (!saved) throw new Error("Missing saved translation");
@@ -757,6 +770,33 @@ describe("translateTranscript runs one translation pass per video and language",
 			message: "Transcript changed during translation",
 		});
 	});
+
+	it.each(["manifest", "Original"])(
+		"withholds saved captions when Drive replaces the manifest during the last %s download",
+		async (file) => {
+			prepareDriveCaptions();
+			if (file === "manifest") {
+				mocks.readManifest = () => {
+					store(manifestKey, replacementManifest);
+					return Effect.succeedSome(manifest);
+				};
+			} else {
+				mocks.driveChecksums = false;
+				mocks.readManifest = null;
+				mocks.beforeSourceRead
+					.mockReturnValueOnce(undefined)
+					.mockReturnValueOnce(undefined)
+					.mockImplementationOnce(() => {
+						store(manifestKey, replacementManifest);
+					});
+			}
+			const translateTranscript = await loadAction();
+			await expect(translateTranscript(videoId, "es")).resolves.toMatchObject({
+				success: false,
+				message: "Transcript changed during translation",
+			});
+		},
+	);
 
 	it.each(["interim", "final"])(
 		"requires a successful final recording lookup after a failed %s check",
@@ -858,23 +898,39 @@ describe("translateTranscript runs one translation pass per video and language",
 			expect(request).toHaveBeenCalledTimes(1);
 			await vi.advanceTimersByTimeAsync(11_000);
 			expect(request).toHaveBeenCalledTimes(2);
-			await vi.advanceTimersByTimeAsync(file === "manifest" ? 1_000 : 23_000);
+			await vi.advanceTimersByTimeAsync(1_000);
 			expect(await Promise.race([result, Promise.resolve(null)])).toMatchObject(
 				{
 					success: true,
 					translatedVtt: spanish,
 				},
 			);
-			expect(request).toHaveBeenCalledTimes(file === "manifest" ? 3 : 6);
+			expect(request).toHaveBeenCalledTimes(3);
 			expect(mocks.generateText).not.toHaveBeenCalled();
 		},
 	);
 
-	it.each(["published", "replaced", "still live"])(
-		"stops a stalled Drive read when the recording changes or times out (%s)",
-		async (state) => {
+	it.each([
+		["manifest", "published"],
+		["manifest", "replaced"],
+		["manifest", "still live"],
+		["Original", "processing"],
+		["final Original", "replaced"],
+	] as const)(
+		"stops a stalled Drive %s read when the recording changes or times out (%s)",
+		async (file, state) => {
 			vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
 			const spanish = prepareDriveCaptions();
+			if (file !== "manifest") {
+				mocks.readManifest = () => Effect.succeedSome(manifest);
+				if (file === "final Original") {
+					mocks.driveChecksums = false;
+					mocks.beforeSourceRead.mockReturnValueOnce(undefined);
+				}
+				mocks.beforeSourceRead.mockImplementationOnce(() => {
+					mocks.readSource = () => readDriveText("original");
+				});
+			}
 			const request = vi.fn(
 				(_url: string, init?: RequestInit) =>
 					new Promise<Response>((_resolve, reject) => {
@@ -891,7 +947,9 @@ describe("translateTranscript runs one translation pass per video and language",
 			const signal = request.mock.calls[0]?.[1]?.signal;
 			expect(signal?.aborted).toBe(false);
 
+			if (state === "processing") mocks.transcriptionStatus = "PROCESSING";
 			if (state === "published") {
+				mocks.readSource = () => Effect.fail({ cause: storageFailure(503) });
 				mocks.source = { type: "desktopMP4", outputKey: publishedKey };
 				mocks.receipt = {
 					artifact: { kind: "segments", manifestSha256: originalHash },

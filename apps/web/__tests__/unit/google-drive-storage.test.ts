@@ -25,6 +25,7 @@ import {
 	GOOGLE_DRIVE_FOLDER_MIME_TYPE,
 	GoogleDriveRequestError,
 	type GoogleDriveTokenStore,
+	getGoogleDriveFileMetadata,
 	getGoogleDriveObjectText,
 	getGoogleDriveRateLimitDelayMs,
 	getGoogleDriveRecordingDownload,
@@ -346,8 +347,8 @@ afterEach(() => {
 	vi.restoreAllMocks();
 });
 
-describe("Google Drive text reads", () => {
-	it.each(["headers", "body"])(
+describe("Google Drive reads", () => {
+	it.each(["headers", "body", "metadata"])(
 		"aborts a stalled %s read on interruption",
 		async (stage) => {
 			const started = Promise.withResolvers<AbortSignal | null | undefined>();
@@ -370,10 +371,19 @@ describe("Google Drive text reads", () => {
 				);
 			});
 			const controller = new AbortController();
-			const read = Effect.runPromiseExit(
-				getGoogleDriveObjectText(makeConfig(), "manifest", makeTokenStore()),
-				{ signal: controller.signal },
-			);
+			const config = makeConfig();
+			const store = makeTokenStore();
+			const request =
+				stage === "metadata"
+					? getGoogleDriveFileMetadata(config, "manifest", store).pipe(
+							Effect.asVoid,
+						)
+					: getGoogleDriveObjectText(config, "manifest", store).pipe(
+							Effect.asVoid,
+						);
+			const read = Effect.runPromiseExit(request, {
+				signal: controller.signal,
+			});
 			const signal = await started.promise;
 			controller.abort();
 			expect(Exit.isInterrupted(await read)).toBe(true);

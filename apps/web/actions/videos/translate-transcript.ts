@@ -6,7 +6,7 @@ import { provideOptionalAuth, Storage, VideosPolicy } from "@cap/web-backend";
 import { Policy, Video } from "@cap/web-domain";
 import { generateText } from "ai";
 import { eq } from "drizzle-orm";
-import { Effect, Exit, Fiber, Option } from "effect";
+import { Effect, Exit, Option } from "effect";
 import { isAiConfigured } from "@/lib/ai/provider";
 import { runWithAiProviders } from "@/lib/ai/run";
 import {
@@ -16,6 +16,7 @@ import {
 import { isRateLimited, RATE_LIMIT_IDS } from "@/lib/rate-limit";
 import * as EffectRuntime from "@/lib/server";
 import { runPromise } from "@/lib/server";
+import { isStorageObjectNotFound } from "@/lib/storage-not-found";
 import { decodeStorageVideo } from "@/lib/video-storage";
 import {
 	isLanguageCode,
@@ -164,19 +165,26 @@ export async function translateTranscript(
 				row.manifestSha256 !== manifestSha256)
 		)
 			return null;
+		if (liveSegments && current.source.type !== "desktopSegments") {
+			const receipt = row.metadata?.desktopRecordingUpload;
+			if (
+				current.source.type !== "desktopMP4" ||
+				manifestSha256 === null ||
+				receipt?.artifact.kind !== "segments" ||
+				receipt.artifact.manifestSha256 !== manifestSha256 ||
+				receipt.outputKey !== current.source.outputKey
+			)
+				return null;
+		}
 		return row;
 	});
 
-	const waitForManifest =
-		readLiveManifest &&
+	const prefix = `${video.ownerId}/${videoId}/transcription`;
+	const originalKey = `${prefix}.vtt`;
+	const pollRecording = (waitingFor: "original" | "segments") =>
 		Effect.gen(function* () {
-			const pending = yield* Effect.fork(readLiveManifest);
-			// A failed poll tells us nothing about publication. The final lookup
-			// still has to succeed before we can return captions.
-			const wait = Fiber.await(pending).pipe(Effect.timeoutOption("2 seconds"));
 			for (;;) {
-				const result = yield* wait;
-				if (Option.isSome(result)) return result.value;
+				yield* Effect.sleep("2 seconds");
 				const poll = yield* readRecording.pipe(
 					Effect.tapError((error) =>
 						Effect.logWarning("Failed to check recording publication", error),
@@ -185,31 +193,77 @@ export async function translateTranscript(
 				);
 				if (Option.isNone(poll)) continue;
 				if (!poll.value) return "changed" as const;
-				if (poll.value.video.source.type !== "desktopSegments") {
-					yield* Fiber.interrupt(pending);
-					return null;
-				}
+				if (
+					waitingFor === "segments" &&
+					poll.value.video.source.type !== "desktopSegments"
+				)
+					return "published" as const;
 			}
 		});
 
-	const prefix = `${video.ownerId}/${videoId}/transcription`;
+	const originalMatches = bucket.getObject(originalKey).pipe(
+		Effect.disconnect,
+		withRecordingReadTimeout,
+		Effect.map(
+			(latest) => Option.getOrNull(latest) === Option.getOrNull(originalVtt),
+		),
+	);
+	const verifyLiveFiles = Effect.gen(function* () {
+		if (!readLiveManifest || !liveSegments) return null;
+		const manifest = yield* Effect.exit(
+			readLiveManifest.pipe(withRecordingReadTimeout),
+		);
+		if (Exit.isFailure(manifest)) return manifest;
+		if (manifest.value !== null && manifest.value !== manifestSha256)
+			return "changed" as const;
+
+		// Check both versions together. Alternating media downloads leaves
+		// the other file unchecked while Drive honors Retry-After.
+		if (bucket.provider === "googleDrive") {
+			const checksum = (key: string) =>
+				bucket.headObject(key).pipe(
+					Effect.map((head) => head.RecordingContentSHA256),
+					Effect.disconnect,
+					withRecordingReadTimeout,
+					Effect.catchAll((error) =>
+						isStorageObjectNotFound(error)
+							? Effect.succeed(null)
+							: Effect.logWarning("Failed to read Drive checksum", error).pipe(
+									Effect.as(undefined),
+								),
+					),
+				);
+			const [recording, original] = yield* Effect.all(
+				[checksum(liveSegments.getManifestKey()), checksum(originalKey)],
+				{ concurrency: 2 },
+			);
+			if (
+				original !== undefined &&
+				original !== Option.getOrNull(Option.map(originalVtt, sourceDigest))
+			)
+				return "changed" as const;
+			if (recording && recording !== manifestSha256) return "changed" as const;
+			if (recording && original !== undefined) return Exit.succeed(recording);
+		}
+		if (!(yield* originalMatches)) return "changed" as const;
+		return yield* Effect.exit(readLiveManifest.pipe(withRecordingReadTimeout));
+	});
+
 	const isCurrentRecording = () =>
 		Effect.gen(function* () {
 			let liveManifest = null;
-			if (waitForManifest) {
-				// Use one live manifest as the snapshot. Both uncached reads of
-				// Original must match, even if Drive retries the manifest request.
-				const originalMatches = bucket.getObject(`${prefix}.vtt`).pipe(
-					Effect.disconnect,
-					withRecordingReadTimeout,
-					Effect.map(
-						(latest) =>
-							Option.getOrNull(latest) === Option.getOrNull(originalVtt),
-					),
+			if (readLiveManifest) {
+				const original = yield* Effect.raceFirst(
+					originalMatches,
+					pollRecording("original"),
 				);
-				if (!(yield* originalMatches)) return false;
-				liveManifest = yield* waitForManifest.pipe(withRecordingReadTimeout);
-				if (liveManifest === "changed") return false;
+				if (original !== true) return false;
+				const verified = yield* Effect.raceFirst(
+					verifyLiveFiles,
+					pollRecording("segments"),
+				);
+				if (verified === "changed") return false;
+				if (verified !== "published") liveManifest = verified;
 				if (
 					liveManifest &&
 					Exit.isSuccess(liveManifest) &&
@@ -217,27 +271,17 @@ export async function translateTranscript(
 					liveManifest.value !== manifestSha256
 				)
 					return false;
-				if (!(yield* originalMatches)) return false;
 			}
 			const row = yield* readRecording.pipe(withRecordingReadTimeout);
 			if (!row) return false;
 			const current = row.video;
 
-			if (video.source.type === "desktopSegments") {
-				if (current.source.type === "desktopSegments") {
-					if (!liveManifest) return false;
-					if (Exit.isFailure(liveManifest))
-						return yield* Effect.failCause(liveManifest.cause);
-					return (liveManifest.value ?? row.manifestSha256) === manifestSha256;
-				}
-				const receipt = row.metadata?.desktopRecordingUpload;
-				return (
-					current.source.type === "desktopMP4" &&
-					manifestSha256 !== null &&
-					receipt?.artifact.kind === "segments" &&
-					receipt.artifact.manifestSha256 === manifestSha256 &&
-					receipt.outputKey === current.source.outputKey
-				);
+			if (liveSegments) {
+				if (current.source.type === "desktopMP4") return true;
+				if (!liveManifest) return false;
+				if (Exit.isFailure(liveManifest))
+					return yield* Effect.failCause(liveManifest.cause);
+				return (liveManifest.value ?? row.manifestSha256) === manifestSha256;
 			}
 
 			return (
@@ -269,7 +313,7 @@ export async function translateTranscript(
 		);
 	const reuploadKey = getCaptionReuploadKey(storedVideo);
 	const translatedKey = `${prefix}.${targetLanguage}.vtt`;
-	const originalVtt = await readCurrentVtt(`${prefix}.vtt`);
+	const originalVtt = await readCurrentVtt(originalKey);
 	if (Option.isNone(originalVtt) || !hasTranscriptCues(originalVtt.value)) {
 		const saved = await readCurrentVtt(translatedKey);
 		const translatedVtt = Option.isSome(saved)
@@ -303,8 +347,8 @@ export async function translateTranscript(
 		source,
 		reuploadKey,
 		canWrite: async () => {
-			if (waitForManifest) return isCurrentRecording();
-			const current = await bucket.getObject(`${prefix}.vtt`).pipe(runPromise);
+			if (readLiveManifest) return isCurrentRecording();
+			const current = await bucket.getObject(originalKey).pipe(runPromise);
 			return Option.contains(current, source) && isCurrentRecording();
 		},
 		targetLanguage,
