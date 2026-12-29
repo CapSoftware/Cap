@@ -583,7 +583,11 @@ fn dismiss_outside(
     let menu = menu
         .capture_any_mouse_down({
             let pressed = pressed.clone();
-            move |_, _, _| pressed.set(false)
+            move |event, _, _| {
+                if event.button == MouseButton::Left {
+                    pressed.set(false);
+                }
+            }
         })
         .child(
             gpui::canvas(|_, _, _| {}, {
@@ -681,6 +685,27 @@ mod tests {
                 assert!(!view.read(cx).held);
                 assert!(!view.read(cx).pressed.get());
                 assert_eq!(view.read(cx).clicked, None);
+            });
+        }
+    }
+
+    #[gpui::test]
+    fn another_button_inside_the_menu_preserves_an_outside_left_press(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        for button in [MouseButton::Right, MouseButton::Middle] {
+            let (view, cx) = picker(cx);
+            let outside = gpui::point(px(120.), px(40.));
+            let inside = gpui::point(px(240.), px(40.));
+            let modifiers = gpui::Modifiers::default();
+            cx.simulate_mouse_down(outside, MouseButton::Left, modifiers);
+            cx.simulate_mouse_down(inside, button, modifiers);
+            cx.simulate_mouse_up(inside, button, modifiers);
+            cx.update(|_, cx| assert!(view.read(cx).held));
+            cx.simulate_mouse_up(outside, MouseButton::Left, modifiers);
+            cx.update(|_, cx| {
+                assert!(!view.read(cx).held);
+                assert!(!view.read(cx).pressed.get());
             });
         }
     }
