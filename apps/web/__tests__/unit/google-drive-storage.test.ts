@@ -1961,29 +1961,6 @@ describe("Google Drive transcript text cache", () => {
 		vi.useRealTimers();
 	});
 
-	it("cancels the manifest download when the Drive request deadline expires", async () => {
-		const key = `${videoOwnerId}/${videoId}/segments/manifest.json`;
-		const harness = makeRepoHarness();
-		harness.putObject(storedObjectInput(key, "manifest"));
-		const access = await getStorageAccess(harness);
-		const request = vi.fn(
-			(_url: string, init?: RequestInit) =>
-				new Promise<Response>((_resolve, reject) => {
-					const signal = init?.signal;
-					if (!signal) throw new Error("Missing request deadline");
-					signal.addEventListener("abort", () => reject(signal.reason), {
-						once: true,
-					});
-				}),
-		);
-		vi.stubGlobal("fetch", request);
-		const result = await Effect.runPromiseExit(
-			access.getObject(key, { driveRequestTimeoutMs: 20 }),
-		);
-		expect(Exit.isFailure(result)).toBe(true);
-		expect(request.mock.calls[0]?.[1]?.signal?.aborted).toBe(true);
-	});
-
 	it("reports when Drive last modified a translation independently of its storage row", async () => {
 		const key = `${videoOwnerId}/${videoId}/transcription.es.vtt`;
 		const harness = makeRepoHarness();

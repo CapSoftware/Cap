@@ -6,7 +6,7 @@ import { provideOptionalAuth, Storage, VideosPolicy } from "@cap/web-backend";
 import { Policy, Video } from "@cap/web-domain";
 import { generateText } from "ai";
 import { eq } from "drizzle-orm";
-import { Effect, Exit, Option } from "effect";
+import { Effect, Exit, Fiber, Option } from "effect";
 import { isAiConfigured } from "@/lib/ai/provider";
 import { runWithAiProviders } from "@/lib/ai/run";
 import {
@@ -106,35 +106,19 @@ export async function translateTranscript(
 		video.source.type === "desktopSegments"
 			? new Video.SegmentsSource({ videoId, ownerId: video.ownerId })
 			: null;
-	const readLiveManifest = async () => {
-		if (!liveSegments) return Exit.succeed(null);
-		const requestTimeoutMs = 2_000;
-		return bucket
-			.getObject(liveSegments.getManifestKey(), {
-				driveRequestTimeoutMs: requestTimeoutMs,
-			})
-			.pipe(
-				Effect.retry({
-					times: 1,
-					while: ({ cause }) =>
-						!(
-							cause instanceof Error &&
-							(cause.name === "TimeoutError" || cause.name === "AbortError")
-						),
-				}),
-				// Drive can spend 30 seconds in Retry-After delays between individually bounded requests.
-				Effect.timeout(
-					bucket.provider === "googleDrive" ? 40_000 : requestTimeoutMs,
-				),
+	const readLiveManifest = liveSegments
+		? bucket.getObject(liveSegments.getManifestKey()).pipe(
+				Effect.retry({ times: 1 }),
+				Effect.timeout("40 seconds"),
 				Effect.map((manifest) =>
 					Option.isSome(manifest) ? sourceDigest(manifest.value) : null,
 				),
-				EffectRuntime.runPromiseExit,
-			);
-	};
-	const initialManifest = jobManifest
-		? Exit.succeed(jobManifest)
-		: await readLiveManifest();
+			)
+		: null;
+	const initialManifest =
+		!jobManifest && readLiveManifest
+			? await EffectRuntime.runPromiseExit(readLiveManifest)
+			: Exit.succeed(jobManifest);
 	if (Exit.isFailure(initialManifest)) {
 		console.warn(
 			"[translateTranscript] Failed to read the live manifest:",
@@ -144,8 +128,7 @@ export async function translateTranscript(
 	}
 	const manifestSha256 = initialManifest.value;
 
-	const isCurrentRecording = async () => {
-		const liveManifest = await readLiveManifest();
+	const readRecording = Effect.promise(async () => {
 		const [row] = await db()
 			.select({
 				video: {
@@ -169,33 +152,62 @@ export async function translateTranscript(
 			current.ownerId !== video.ownerId ||
 			current.bucket !== video.bucket ||
 			current.storageIntegrationId !== video.storageIntegrationId ||
-			current.transcriptionStatus !== "COMPLETE"
+			current.transcriptionStatus !== "COMPLETE" ||
+			(video.source.type === "desktopSegments" &&
+				row.manifestSha256 &&
+				row.manifestSha256 !== manifestSha256)
 		)
-			return false;
+			return null;
+		return row;
+	});
 
-		if (video.source.type === "desktopSegments") {
-			if (row.manifestSha256 && row.manifestSha256 !== manifestSha256)
-				return false;
-			if (current.source.type === "desktopSegments") {
-				if (Exit.isFailure(liveManifest)) throw liveManifest;
-				return (liveManifest.value ?? row.manifestSha256) === manifestSha256;
+	const isCurrentRecording = () =>
+		Effect.gen(function* () {
+			const pending = readLiveManifest
+				? yield* Effect.fork(readLiveManifest)
+				: null;
+			const early = pending
+				? yield* Fiber.await(pending).pipe(Effect.timeoutOption("2 seconds"))
+				: Option.none();
+			let row = yield* readRecording;
+			let liveManifest = Option.getOrNull(early);
+			// A published MP4 has its own receipt. A live recording still needs the same
+			// in-flight read, followed by a fresh ownership and publication check.
+			if (
+				pending &&
+				!liveManifest &&
+				row?.video.source.type === "desktopSegments"
+			) {
+				liveManifest = yield* Fiber.await(pending);
+				row = yield* readRecording;
 			}
-			const receipt = row.metadata?.desktopRecordingUpload;
-			return (
-				current.source.type === "desktopMP4" &&
-				manifestSha256 !== null &&
-				receipt?.artifact.kind === "segments" &&
-				receipt.artifact.manifestSha256 === manifestSha256 &&
-				receipt.outputKey === current.source.outputKey
-			);
-		}
+			if (!row) return false;
+			const current = row.video;
 
-		return (
-			current.source.type === video.source.type &&
-			("outputKey" in current.source ? current.source.outputKey : undefined) ===
-				storedVideo.source.outputKey
-		);
-	};
+			if (video.source.type === "desktopSegments") {
+				if (current.source.type === "desktopSegments") {
+					if (!liveManifest) return false;
+					if (Exit.isFailure(liveManifest))
+						return yield* Effect.failCause(liveManifest.cause);
+					return (liveManifest.value ?? row.manifestSha256) === manifestSha256;
+				}
+				const receipt = row.metadata?.desktopRecordingUpload;
+				return (
+					current.source.type === "desktopMP4" &&
+					manifestSha256 !== null &&
+					receipt?.artifact.kind === "segments" &&
+					receipt.artifact.manifestSha256 === manifestSha256 &&
+					receipt.outputKey === current.source.outputKey
+				);
+			}
+
+			return (
+				current.source.type === video.source.type &&
+				("outputKey" in current.source
+					? current.source.outputKey
+					: undefined) === storedVideo.source.outputKey
+			);
+		}).pipe(runPromise);
 
 	const confirmRecording = async (
 		result: TranslateResult,

@@ -7,7 +7,6 @@ import {
 	withSourceFingerprint,
 } from "@/actions/videos/translation-vtt";
 import { readCompletedRecordingManifest } from "@/lib/desktop-recording-verification";
-import type { ObjectReadOptions } from "../../../../packages/web-backend/src/Storage/drive-text-cache";
 import { getGoogleDriveObjectText } from "../../../../packages/web-backend/src/Storage/GoogleDrive";
 
 const ownerId = "owner";
@@ -31,7 +30,7 @@ const mocks = vi.hoisted(() => ({
 	manifestSha256: null as string | null,
 	manifestReadFailures: 0,
 	readManifest: null as
-		| ((timeoutMs?: number) => Effect.Effect<Option.Option<string>, unknown>)
+		| (() => Effect.Effect<Option.Option<string>, unknown>)
 		| null,
 	receipt: undefined as
 		| {
@@ -115,10 +114,10 @@ vi.mock("@cap/web-backend", () => ({
 				{
 					provider: mocks.provider,
 					headObject: () => Effect.succeed({ LastModified: mocks.writtenAt }),
-					getObject: (key: string, options?: ObjectReadOptions) =>
+					getObject: (key: string) =>
 						Effect.suspend(() => {
 							if (key === manifestKey && mocks.readManifest) {
-								return mocks.readManifest(options?.driveRequestTimeoutMs);
+								return mocks.readManifest();
 							}
 							if (key === manifestKey && mocks.manifestReadFailures > 0) {
 								mocks.manifestReadFailures -= 1;
@@ -608,6 +607,32 @@ describe("translateTranscript runs one translation pass per video and language",
 		});
 	});
 
+	it("saves and reuses a finished translation after slow S3 manifest verification", async () => {
+		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+		mocks.source = { type: "desktopSegments" };
+		mocks.manifestSha256 = originalHash;
+		const pending = Promise.withResolvers<string>();
+		mocks.readManifest = () =>
+			Effect.promise(() => pending.promise).pipe(Effect.asSome);
+		succeed();
+		const translateTranscript = await loadAction();
+		const initial = translateTranscript(videoId, "ja");
+		await vi.advanceTimersByTimeAsync(3_000);
+		expect(mocks.generateText).toHaveBeenCalledTimes(chunkCount);
+		pending.resolve(manifest);
+		await vi.advanceTimersByTimeAsync(100);
+		const first = await initial;
+		expect(first.success).toBe(true);
+
+		const retry = translateTranscript(videoId, "ja");
+		await vi.advanceTimersByTimeAsync(100);
+		await expect(retry).resolves.toMatchObject({
+			success: true,
+			translatedVtt: first.translatedVtt,
+		});
+		expect(mocks.generateText).toHaveBeenCalledTimes(chunkCount);
+	});
+
 	const prepareDriveCaptions = () => {
 		mocks.provider = "googleDrive";
 		mocks.source = { type: "desktopSegments" };
@@ -616,7 +641,7 @@ describe("translateTranscript runs one translation pass per video and language",
 		const saved = withSourceFingerprint(source, spanish);
 		if (!saved) throw new Error("Missing saved translation");
 		store(`${ownerId}/${videoId}/transcription.es.vtt`, saved);
-		mocks.readManifest = (timeoutMs) =>
+		mocks.readManifest = () =>
 			getGoogleDriveObjectText(
 				{ folderId: "folder", refreshToken: "unused" },
 				"manifest",
@@ -632,7 +657,6 @@ describe("translateTranscript runs one translation pass per video and language",
 					saveAccessTokenCache: () => Effect.die("Unexpected token write"),
 					releaseRefreshLease: () => Effect.die("Unexpected lease release"),
 				},
-				timeoutMs,
 			).pipe(Effect.asSome);
 		return spanish;
 	};
@@ -663,6 +687,7 @@ describe("translateTranscript runs one translation pass per video and language",
 	it.each([true, false])(
 		"bounds a stalled Drive read and checks for publication while waiting (published: %s)",
 		async (published) => {
+			vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
 			const spanish = prepareDriveCaptions();
 			const request = vi.fn(
 				(_url: string, init?: RequestInit) =>
@@ -682,7 +707,9 @@ describe("translateTranscript runs one translation pass per video and language",
 			);
 			vi.stubGlobal("fetch", request);
 			const translateTranscript = await loadAction();
-			const result = await translateTranscript(videoId, "es");
+			const reading = translateTranscript(videoId, "es");
+			await vi.advanceTimersByTimeAsync(published ? 3_000 : 41_000);
+			const result = await reading;
 
 			expect(request).toHaveBeenCalledTimes(1);
 			expect(request.mock.calls[0]?.[1]?.signal?.aborted).toBe(true);

@@ -545,25 +545,16 @@ const clearCachedGoogleDriveAccessToken = (
 		);
 	});
 
-type DriveRequestInit = RequestInit & { requestTimeoutMs?: number };
-
 const sendDriveRequest = (
 	accessToken: string,
 	url: string,
-	init?: DriveRequestInit,
+	init?: RequestInit,
 ) =>
 	Effect.tryPromise({
 		try: () => {
-			const { requestTimeoutMs, ...request } = init ?? {};
-			if (requestTimeoutMs !== undefined) {
-				const deadline = AbortSignal.timeout(requestTimeoutMs);
-				request.signal = request.signal
-					? AbortSignal.any([request.signal, deadline])
-					: deadline;
-			}
-			const headers = new Headers(request.headers);
+			const headers = new Headers(init?.headers);
 			headers.set("Authorization", `Bearer ${accessToken}`);
-			return fetch(url, { ...request, headers });
+			return fetch(url, { ...init, headers });
 		},
 		catch: (cause) => new Storage.StorageError({ cause }),
 	});
@@ -622,7 +613,7 @@ export const getGoogleDriveRateLimitDelayMs = (
 const driveFetch = (
 	config: GoogleDriveIntegrationConfig,
 	url: string,
-	init?: DriveRequestInit,
+	init?: RequestInit,
 	tokenStore?: GoogleDriveTokenStore,
 ) =>
 	Effect.gen(function* () {
@@ -661,7 +652,7 @@ const driveFetch = (
 const authorizedDriveFetch = (
 	config: GoogleDriveIntegrationConfig,
 	url: string,
-	init: DriveRequestInit | undefined,
+	init: RequestInit | undefined,
 	tokenStore: GoogleDriveTokenStore | undefined,
 ) =>
 	Effect.gen(function* () {
@@ -1516,7 +1507,6 @@ export const getGoogleDriveObjectText = (
 	config: GoogleDriveIntegrationConfig,
 	fileId: string,
 	tokenStore?: GoogleDriveTokenStore,
-	requestTimeoutMs?: number,
 ) =>
 	Effect.suspend(() => {
 		const controller = new AbortController();
@@ -1525,7 +1515,7 @@ export const getGoogleDriveObjectText = (
 			appendSharedDriveCreateParams(
 				`${DRIVE_API_BASE}/files/${encodeURIComponent(fileId)}?alt=media`,
 			),
-			{ signal: controller.signal, requestTimeoutMs },
+			{ signal: controller.signal },
 			tokenStore,
 		).pipe(
 			Effect.flatMap((response) =>
