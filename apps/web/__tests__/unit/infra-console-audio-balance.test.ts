@@ -112,6 +112,31 @@ describe("audio page credit balance", () => {
 		expect(mocks.refresh).toHaveBeenCalledTimes(1);
 	});
 
+	it("refreshes when one transcript finishes while another is still running", async () => {
+		await show([
+			transcript("t1", "processing"),
+			transcript("t2", "processing"),
+		]);
+
+		await listAfterShowMore([
+			transcript("t1", "complete"),
+			transcript("t2", "processing"),
+		]);
+
+		expect(mocks.refresh).toHaveBeenCalledTimes(1);
+	});
+
+	it("refreshes when a new transcript shows up already finished", async () => {
+		await show([transcript("t1", "complete")]);
+
+		await listAfterShowMore([
+			transcript("t2", "complete"),
+			transcript("t1", "complete"),
+		]);
+
+		expect(mocks.refresh).toHaveBeenCalledTimes(1);
+	});
+
 	it("does not refresh while a transcript is still in progress", async () => {
 		await show([transcript("t1", "processing")]);
 

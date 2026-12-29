@@ -217,11 +217,16 @@ export function AudioClient({
 
 	const hasPending = transcripts.some(isPending);
 	const router = useRouter();
-	const wasPending = useRef(hasPending);
+	const settled = transcripts
+		.filter((row) => !isPending(row))
+		.map((row) => `${row.id}:${row.status}`)
+		.join(",");
+	const seenSettled = useRef(settled);
 	useEffect(() => {
-		if (wasPending.current && !hasPending) router.refresh();
-		wasPending.current = hasPending;
-	}, [hasPending, router]);
+		if (seenSettled.current === settled) return;
+		seenSettled.current = settled;
+		router.refresh();
+	}, [settled, router]);
 	useEffect(() => {
 		if (!hasPending) return;
 		const timer = setInterval(() => {
