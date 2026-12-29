@@ -106,6 +106,21 @@ describe("accepting an organization invite", () => {
 		},
 	);
 
+	it.each([
+		["with a query string", "/invite/invite-1?source=email"],
+		["for a duplicate invite the accept removed", "/invite/invite-0"],
+	])("forgets a remembered invite page %s", async (_, remembered) => {
+		Cookies.set("cap_onboarding_next", remembered, { path: "/" });
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(async () => Response.json({ success: true })),
+		);
+		await render({} as typeof userSelectProps);
+		await click("Accept");
+
+		expect(Cookies.get("cap_onboarding_next")).toBeUndefined();
+	});
+
 	it("keeps a different page to open after onboarding", async () => {
 		Cookies.set("cap_onboarding_next", "/s/video-1", { path: "/" });
 		vi.stubGlobal(

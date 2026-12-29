@@ -7,7 +7,7 @@ import { useRouter } from "next/navigation";
 import { signOut } from "next-auth/react";
 import { useState } from "react";
 import { toast } from "sonner";
-import { forgetOnboardingNextPath } from "../../onboarding-next";
+import { forgetOnboardingInvitePath } from "../../onboarding-next";
 
 type InviteAcceptProps = {
 	inviteId: string;
@@ -53,7 +53,7 @@ export function InviteAccept({
 			});
 
 			if (response.ok) {
-				forgetOnboardingNextPath(`/invite/${inviteId}`);
+				forgetOnboardingInvitePath();
 				toast.success("Invite accepted successfully");
 				router.push("/dashboard");
 			} else {
@@ -84,7 +84,7 @@ export function InviteAccept({
 			});
 
 			if (response.ok) {
-				forgetOnboardingNextPath(`/invite/${inviteId}`);
+				forgetOnboardingInvitePath();
 				toast.success("Invite declined");
 				router.push("/");
 			} else {
