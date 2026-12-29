@@ -257,6 +257,22 @@ label = "Automatisch auf Klicks zoomen"
 description = "Zoomstufe für neu erstellte und automatisch erzeugte Zoom-Segmente."
 label = "Standard-Zoomstufe"
 
+[settings.general.recording.auto_zoom_hold]
+description = "Wartezeit nach einem Klick, bevor wieder herausgezoomt wird."
+label = "Zoom nach Klick halten"
+seconds_1 = "1 Sekunde"
+seconds_1_5 = "1,5 Sekunden"
+seconds_2_5 = "2,5 Sekunden"
+seconds_4 = "4 Sekunden"
+
+[settings.general.recording.auto_zoom_merge]
+description = "Zooms mit einer kürzeren Lücke dazwischen werden zusammengeführt. Überlappende Zooms immer."
+label = "Nahe Klicks zusammenfassen"
+never = "Nie"
+seconds_1 = "1 Sekunde"
+seconds_2_5 = "2,5 Sekunden"
+seconds_5 = "5 Sekunden"
+
 [settings.general.recording.capture_keyboard]
 description = "Tastenanschläge aufzeichnen, damit Sie im Editor Tastatur-Overlays hinzufügen können."
 label = "Tastenanschläge aufzeichnen"

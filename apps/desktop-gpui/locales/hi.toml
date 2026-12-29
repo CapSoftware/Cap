@@ -257,6 +257,22 @@ label = "क्लिक पर ऑटो ज़ूम"
 description = "नए बनाए गए और अपने-आप बने ज़ूम सेगमेंट का ज़ूम स्तर।"
 label = "डिफ़ॉल्ट ज़ूम स्तर"
 
+[settings.general.recording.auto_zoom_hold]
+description = "ज़ूम आउट करने से पहले क्लिक के बाद रुकने का समय।"
+label = "क्लिक के बाद ज़ूम बनाए रखें"
+seconds_1 = "1 सेकंड"
+seconds_1_5 = "1.5 सेकंड"
+seconds_2_5 = "2.5 सेकंड"
+seconds_4 = "4 सेकंड"
+
+[settings.general.recording.auto_zoom_merge]
+description = "इससे कम अंतर वाले ज़ूम एक में मिल जाते हैं। एक-दूसरे पर चढ़े ज़ूम हमेशा मिलते हैं।"
+label = "पास के क्लिक मिलाएँ"
+never = "कभी नहीं"
+seconds_1 = "1 सेकंड"
+seconds_2_5 = "2.5 सेकंड"
+seconds_5 = "5 सेकंड"
+
 [settings.general.recording.capture_keyboard]
 description = "की प्रेस रिकॉर्ड करें, ताकि आप एडिटर में कीबोर्ड ओवरले जोड़ सकें।"
 label = "कीबोर्ड प्रेस कैप्चर करें"

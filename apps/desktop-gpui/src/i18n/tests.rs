@@ -346,6 +346,54 @@ fn english_matches_the_literals_it_replaced() {
             "Auto zoom on clicks".into(),
         ),
         (
+            tr::settings::general::recording::auto_zoom_hold::description(),
+            "Wait after a click before zooming out.".into(),
+        ),
+        (
+            tr::settings::general::recording::auto_zoom_hold::label(),
+            "Zoom hold after click".into(),
+        ),
+        (
+            tr::settings::general::recording::auto_zoom_hold::seconds_1(),
+            "1 second".into(),
+        ),
+        (
+            tr::settings::general::recording::auto_zoom_hold::seconds_1_5(),
+            "1.5 seconds".into(),
+        ),
+        (
+            tr::settings::general::recording::auto_zoom_hold::seconds_2_5(),
+            "2.5 seconds".into(),
+        ),
+        (
+            tr::settings::general::recording::auto_zoom_hold::seconds_4(),
+            "4 seconds".into(),
+        ),
+        (
+            tr::settings::general::recording::auto_zoom_merge::description(),
+            "Zooms with a shorter gap between them join into one. Overlapping zooms always join.".into(),
+        ),
+        (
+            tr::settings::general::recording::auto_zoom_merge::label(),
+            "Merge nearby clicks".into(),
+        ),
+        (
+            tr::settings::general::recording::auto_zoom_merge::never(),
+            "Never".into(),
+        ),
+        (
+            tr::settings::general::recording::auto_zoom_merge::seconds_1(),
+            "1 second".into(),
+        ),
+        (
+            tr::settings::general::recording::auto_zoom_merge::seconds_2_5(),
+            "2.5 seconds".into(),
+        ),
+        (
+            tr::settings::general::recording::auto_zoom_merge::seconds_5(),
+            "5 seconds".into(),
+        ),
+        (
             tr::settings::general::recording::default_zoom::description(),
             "Zoom level for newly created and auto-generated zoom segments.".into(),
         ),

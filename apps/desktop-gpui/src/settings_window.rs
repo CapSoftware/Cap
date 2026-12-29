@@ -206,6 +206,8 @@ impl Page {
 pub(crate) enum MenuKind {
     AgentTools(Option<usize>),
     Countdown,
+    AutoZoomHold,
+    AutoZoomMerge,
     /// Settings › Screenshots: the self-timer interval and crosshair mode,
     /// popups as the reference shows them.
     ScreenshotTimer,
@@ -354,6 +356,58 @@ const COUNTDOWN_OPTIONS: &[(u32, fn() -> &'static str)] = &[
     (5, tr::settings::general::recording::countdown::seconds_5),
     (10, tr::settings::general::recording::countdown::seconds_10),
 ];
+
+const AUTO_ZOOM_HOLD_OPTIONS: &[(u32, fn() -> &'static str)] = &[
+    (
+        1000,
+        tr::settings::general::recording::auto_zoom_hold::seconds_1,
+    ),
+    (
+        1500,
+        tr::settings::general::recording::auto_zoom_hold::seconds_1_5,
+    ),
+    (
+        2500,
+        tr::settings::general::recording::auto_zoom_hold::seconds_2_5,
+    ),
+    (
+        4000,
+        tr::settings::general::recording::auto_zoom_hold::seconds_4,
+    ),
+];
+
+const AUTO_ZOOM_MERGE_OPTIONS: &[(u32, fn() -> &'static str)] = &[
+    (0, tr::settings::general::recording::auto_zoom_merge::never),
+    (
+        1000,
+        tr::settings::general::recording::auto_zoom_merge::seconds_1,
+    ),
+    (
+        2500,
+        tr::settings::general::recording::auto_zoom_merge::seconds_2_5,
+    ),
+    (
+        5000,
+        tr::settings::general::recording::auto_zoom_merge::seconds_5,
+    ),
+];
+
+fn millis_label(options: &[(u32, fn() -> &'static str)], ms: f64) -> String {
+    options
+        .iter()
+        .find(|(value, _)| f64::from(*value) == ms)
+        .map_or_else(
+            || format!("{:.1}s", ms / 1000.0),
+            |(_, label)| label().to_string(),
+        )
+}
+
+fn millis_menu_items(options: &[(u32, fn() -> &'static str)], ms: f64) -> Vec<ui::MenuItem> {
+    options
+        .iter()
+        .map(|(value, label)| ui::MenuItem::new(label(), f64::from(*value) == ms))
+        .collect()
+}
 
 type Label = fn() -> &'static str;
 
@@ -1884,6 +1938,14 @@ impl SettingsWindow {
                     .map(|(value, label)| ui::MenuItem::new(label(), *value == current))
                     .collect()
             }
+            MenuKind::AutoZoomHold => millis_menu_items(
+                AUTO_ZOOM_HOLD_OPTIONS,
+                self.settings.auto_zoom_timing().hold_ms,
+            ),
+            MenuKind::AutoZoomMerge => millis_menu_items(
+                AUTO_ZOOM_MERGE_OPTIONS,
+                self.settings.auto_zoom_timing().merge_gap_ms,
+            ),
             MenuKind::ScreenshotTimer => capture_section::timer_menu_items(),
             MenuKind::CrosshairMode => capture_section::crosshair_menu_items(),
             MenuKind::MaxFps => {
@@ -1938,6 +2000,18 @@ impl SettingsWindow {
                 if let Some((value, _)) = COUNTDOWN_OPTIONS.get(index) {
                     self.settings.recording_countdown = Some(*value);
                     self.write_u32("recordingCountdown", *value, cx);
+                }
+            }
+            MenuKind::AutoZoomHold => {
+                if let Some((value, _)) = AUTO_ZOOM_HOLD_OPTIONS.get(index) {
+                    self.settings.auto_zoom_hold_ms = Some(*value);
+                    self.write_u32(store::AUTO_ZOOM_HOLD_MS_KEY, *value, cx);
+                }
+            }
+            MenuKind::AutoZoomMerge => {
+                if let Some((value, _)) = AUTO_ZOOM_MERGE_OPTIONS.get(index) {
+                    self.settings.auto_zoom_merge_gap_ms = Some(*value);
+                    self.write_u32(store::AUTO_ZOOM_MERGE_GAP_MS_KEY, *value, cx);
                 }
             }
             MenuKind::ScreenshotTimer => capture_section::choose_timer(index, cx),
@@ -2849,8 +2923,11 @@ impl SettingsWindow {
 
         let children = if empty_library {
             vec![
-                self.empty_library_message(Page::Recordings.icon(), tr::settings::recordings::empty_library())
-                    .into_any_element(),
+                self.empty_library_message(
+                    Page::Recordings.icon(),
+                    tr::settings::recordings::empty_library(),
+                )
+                .into_any_element(),
             ]
         } else {
             vec![
@@ -4691,6 +4768,7 @@ impl SettingsWindow {
             .map(|(_, label)| label().to_string())
             .unwrap_or_else(|| settings.recording_countdown.unwrap_or(0).to_string());
         let zoom = settings.new_zoom_amount();
+        let timing = settings.auto_zoom_timing();
         let keep_drawings = crate::live_draw::SUPPORTED.then(|| {
             self.setting_row(
                 tr::settings::general::recording::keep_drawings::label(),
@@ -4922,6 +5000,28 @@ impl SettingsWindow {
                                     let value = this.settings.auto_zoom_on_clicks;
                                     this.write_bool("autoZoomOnClicks", value, cx);
                                 },
+                            )
+                            .into_any_element(),
+                        ),
+                        self.setting_row(
+                            tr::settings::general::recording::auto_zoom_hold::label(),
+                            Some(tr::settings::general::recording::auto_zoom_hold::description()),
+                            self.select(
+                                "auto-zoom-hold",
+                                millis_label(AUTO_ZOOM_HOLD_OPTIONS, timing.hold_ms),
+                                MenuKind::AutoZoomHold,
+                                cx,
+                            )
+                            .into_any_element(),
+                        ),
+                        self.setting_row(
+                            tr::settings::general::recording::auto_zoom_merge::label(),
+                            Some(tr::settings::general::recording::auto_zoom_merge::description()),
+                            self.select(
+                                "auto-zoom-merge",
+                                millis_label(AUTO_ZOOM_MERGE_OPTIONS, timing.merge_gap_ms),
+                                MenuKind::AutoZoomMerge,
+                                cx,
                             )
                             .into_any_element(),
                         ),
@@ -6200,8 +6300,8 @@ fn shows_main_window_start_row() -> bool {
     cfg!(any(target_os = "macos", windows))
 }
 
-mod screenshot_output_page;
 mod annotate_page;
+mod screenshot_output_page;
 
 /// Pairs each listed screenshot with the image its row already had, when that
 /// image is of the same thumbnail file and version (an edit saved since makes
@@ -6256,7 +6356,6 @@ fn bitrate_mbps_at(fraction: f32) -> u32 {
         store::MAX_STUDIO_VIDEO_BITRATE_MBPS,
     )
 }
-
 
 /// Linux names the tray plainly when the desktop has none (GNOME without
 /// the AppIndicator extension), so a missing icon is never a mystery.

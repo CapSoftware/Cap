@@ -8187,6 +8187,7 @@ impl EditorWindow {
             !untouched,
             settings.auto_zoom_on_clicks,
             amount,
+            settings.auto_zoom_timing(),
         );
         if generated {
             self.history = ProjectHistory::new(self.project.clone());
@@ -8221,6 +8222,7 @@ impl EditorWindow {
         let path = self.project_path.clone();
         let version = self.project.auto_zoom_version;
         let amount = new_zoom_amount(version);
+        let timing = crate::store::GeneralSettings::load().auto_zoom_timing();
         cx.spawn_in(window, async move |this, cx| {
             let clicks = cx
                 .background_executor()
@@ -8236,7 +8238,7 @@ impl EditorWindow {
                     .as_ref()
                     .map_or_else(Vec::new, |timeline| {
                         edits::generate_zoom_segments_for_timeline(
-                            &clicks, timeline, amount, version,
+                            &clicks, timeline, amount, version, timing,
                         )
                     });
                 if segments.is_empty() {

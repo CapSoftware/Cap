@@ -31,8 +31,8 @@ use cap_project::{
     TimelineConfiguration, TimelineSegment, VoiceEq, XY, ZoomSegment, mask_effect_contract,
 };
 
-use cap_project::auto_zoom::auto_zoom_segments;
 pub use cap_project::auto_zoom::generate_zoom_segments_from_clicks;
+use cap_project::auto_zoom::{AutoZoomTiming, auto_zoom_segments};
 
 use crate::editor_timeline::{self, Segment, TrackKind};
 
@@ -2767,6 +2767,7 @@ pub fn settle_pending_auto_zoom(
     edited: bool,
     enabled: bool,
     zoom_amount: f64,
+    timing: AutoZoomTiming,
 ) -> bool {
     if !project.auto_zoom_pending {
         return false;
@@ -2780,7 +2781,7 @@ pub fn settle_pending_auto_zoom(
         return false;
     }
     let segments =
-        generate_zoom_segments_for_timeline(clicks_by_clip, timeline, zoom_amount, version);
+        generate_zoom_segments_for_timeline(clicks_by_clip, timeline, zoom_amount, version, timing);
     if segments.is_empty() {
         return false;
     }
@@ -2793,6 +2794,7 @@ pub fn generate_zoom_segments_for_timeline(
     timeline: &TimelineConfiguration,
     zoom_amount: f64,
     auto_zoom_version: u32,
+    timing: AutoZoomTiming,
 ) -> Vec<ZoomSegment> {
     let ordered_clicks: Vec<_> = clicks_by_clip
         .iter()
@@ -2841,6 +2843,7 @@ pub fn generate_zoom_segments_for_timeline(
         mapped,
         timeline.video_duration(),
         zoom_amount,
+        timing,
     )
 }
 
@@ -4652,6 +4655,7 @@ mod tests {
             timeline,
             2.0,
             0,
+            AutoZoomTiming::default(),
         );
         let bounds: Vec<_> = zooms.iter().map(|zoom| (zoom.start, zoom.end)).collect();
         assert_eq!(bounds, vec![(1.7, 4.5), (13.7, 16.5), (23.7, 26.5)]);
@@ -4665,6 +4669,7 @@ mod tests {
             project.timeline.as_ref().unwrap(),
             2.0,
             0,
+            AutoZoomTiming::default(),
         );
         assert_eq!(zooms.len(), 2);
         assert_eq!((zooms[1].start, zooms[1].end), (13.7, 16.5));
@@ -4692,6 +4697,7 @@ mod tests {
             timeline,
             2.0,
             0,
+            AutoZoomTiming::default(),
         );
         let bounds: Vec<_> = zooms.iter().map(|zoom| (zoom.start, zoom.end)).collect();
         assert_eq!(bounds, vec![(5.7, 8.5), (16.7, 19.5)]);
@@ -4717,6 +4723,7 @@ mod tests {
             project.timeline.as_ref().unwrap(),
             2.0,
             0,
+            AutoZoomTiming::default(),
         );
         assert_eq!(zooms.len(), 1);
         assert_eq!((zooms[0].start, zooms[0].end), (7.7, 9.2));
@@ -4740,7 +4747,8 @@ mod tests {
                 std::slice::from_ref(&clicks),
                 timeline,
                 2.5,
-                0
+                0,
+                AutoZoomTiming::default()
             )),
             bounds(expected.clone())
         );
@@ -4750,7 +4758,8 @@ mod tests {
                 &[clicks],
                 timeline,
                 2.5,
-                0
+                0,
+                AutoZoomTiming::default()
             )),
             bounds(expected)
         );
@@ -4782,6 +4791,7 @@ mod tests {
             timeline,
             2.0,
             version,
+            AutoZoomTiming::default(),
         );
         assert_eq!(v1_bounds(zooms), vec![(7800.0, 12400.0)]);
         let earlier = generate_zoom_segments_for_timeline(
@@ -4789,6 +4799,7 @@ mod tests {
             timeline,
             2.0,
             0,
+            AutoZoomTiming::default(),
         );
         assert_eq!(
             earlier
@@ -4819,7 +4830,11 @@ mod tests {
         ];
         let version = cap_project::auto_zoom::AUTO_ZOOM_VERSION;
         let zooms = v1_bounds(generate_zoom_segments_for_timeline(
-            &clicks, timeline, 2.0, version,
+            &clicks,
+            timeline,
+            2.0,
+            version,
+            AutoZoomTiming::default(),
         ));
         assert!(
             zooms.windows(2).all(|pair| pair[0].1 < pair[1].0),
@@ -4828,7 +4843,11 @@ mod tests {
         assert_eq!(
             zooms,
             v1_bounds(generate_zoom_segments_for_timeline(
-                &clicks, timeline, 2.0, 0
+                &clicks,
+                timeline,
+                2.0,
+                0,
+                AutoZoomTiming::default()
             ))
         );
     }
@@ -4845,6 +4864,7 @@ mod tests {
             timeline,
             2.0,
             version,
+            AutoZoomTiming::default(),
         ));
         assert!(split_clip_segment(timeline, 5.0, Some(0)));
         assert_eq!(
@@ -4852,7 +4872,8 @@ mod tests {
                 &[clicks],
                 timeline,
                 2.0,
-                version
+                version,
+                AutoZoomTiming::default()
             )),
             whole
         );
@@ -4883,13 +4904,15 @@ mod tests {
             timeline,
             2.0,
             cap_project::auto_zoom::AUTO_ZOOM_VERSION,
+            AutoZoomTiming::default(),
         ));
         assert_eq!(
             generated,
             bounds(cap_project::auto_zoom::generate_auto_zoom_segments(
                 &flattened,
                 timeline.duration(),
-                2.0
+                2.0,
+                AutoZoomTiming::default()
             ))
         );
         assert_eq!(generated, vec![(1.7, 4.5, 2.0), (9.1, 16.5, 2.0)]);
@@ -4919,7 +4942,8 @@ mod tests {
             &clicks,
             false,
             true,
-            2.0
+            2.0,
+            AutoZoomTiming::default()
         ));
         assert!(!project.auto_zoom_pending);
         let timeline = project.timeline.as_ref().unwrap();
@@ -4932,6 +4956,7 @@ mod tests {
             &flattened,
             timeline.duration(),
             2.0,
+            AutoZoomTiming::default(),
         );
         assert_eq!(timeline.zoom_segments, expected);
         assert_eq!(
@@ -4950,7 +4975,8 @@ mod tests {
             &clicks,
             false,
             true,
-            2.0
+            2.0,
+            AutoZoomTiming::default()
         ));
         project.timeline.as_mut().unwrap().zoom_segments.clear();
         let saved = serde_json::to_value(&project).unwrap();
@@ -4961,7 +4987,8 @@ mod tests {
             &clicks,
             false,
             true,
-            2.0
+            2.0,
+            AutoZoomTiming::default()
         ));
         assert!(reopened.timeline.unwrap().zoom_segments.is_empty());
     }
@@ -4974,7 +5001,8 @@ mod tests {
             &fresh_clicks(),
             true,
             true,
-            2.0
+            2.0,
+            AutoZoomTiming::default()
         ));
         assert!(!edited.auto_zoom_pending);
         assert!(edited.timeline.unwrap().zoom_segments.is_empty());
@@ -4985,6 +5013,7 @@ mod tests {
             zoomed.timeline.as_ref().unwrap(),
             3.0,
             cap_project::auto_zoom::AUTO_ZOOM_VERSION,
+            AutoZoomTiming::default(),
         );
         zoomed.timeline.as_mut().unwrap().zoom_segments = drawn.clone();
         assert!(!settle_pending_auto_zoom(
@@ -4992,7 +5021,8 @@ mod tests {
             &fresh_clicks(),
             false,
             true,
-            2.0
+            2.0,
+            AutoZoomTiming::default()
         ));
         assert!(!zoomed.auto_zoom_pending);
         assert_eq!(zoomed.timeline.unwrap().zoom_segments, drawn);
@@ -5008,7 +5038,8 @@ mod tests {
             &fresh_clicks(),
             false,
             true,
-            2.0
+            2.0,
+            AutoZoomTiming::default()
         ));
         assert_eq!(serde_json::to_value(&saved).unwrap(), before);
     }
@@ -5021,7 +5052,8 @@ mod tests {
             &fresh_clicks(),
             false,
             false,
-            2.0
+            2.0,
+            AutoZoomTiming::default()
         ));
         assert!(!project.auto_zoom_pending);
         assert!(project.timeline.unwrap().zoom_segments.is_empty());
@@ -5035,7 +5067,8 @@ mod tests {
             &[vec![], vec![]],
             false,
             true,
-            2.0
+            2.0,
+            AutoZoomTiming::default()
         ));
         assert!(!project.auto_zoom_pending);
         assert!(project.timeline.unwrap().zoom_segments.is_empty());
