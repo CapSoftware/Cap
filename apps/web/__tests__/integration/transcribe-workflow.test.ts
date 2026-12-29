@@ -56,6 +56,9 @@ vi.mock("@cap/database/schema", () => schemaMocks);
 
 vi.mock("@cap/database", () => ({
 	db: () => ({
+		transaction<T>(run: (tx: unknown) => Promise<T>) {
+			return run(this);
+		},
 		select: () => {
 			const query = {
 				from: (table: unknown) => {
@@ -71,7 +74,10 @@ vi.mock("@cap/database", () => ({
 						leftJoin: () => ({
 							where: async () => [{ video: videoRow, orgSettings: null }],
 						}),
-						where: async () => [videoRow],
+						where: () =>
+							Object.assign(Promise.resolve([{ ...videoRow }]), {
+								for: async () => [videoRow],
+							}),
 					};
 				},
 			};
@@ -452,6 +458,32 @@ describe("backfillEditTranscriptWorkflow", () => {
 				}),
 			}),
 		);
+	});
+
+	it("does not recreate the previous owner's transcript when ownership changes mid-backfill", async () => {
+		const { backfillEditTranscriptWorkflow } = await import(
+			"@/workflows/transcribe"
+		);
+		const previousOwner = videoRow.ownerId;
+		mocks.transcribe.mockImplementationOnce(async () => {
+			videoRow.ownerId = "recipient";
+			return { ...assemblyAIEditResponse, audio_duration: 4 };
+		});
+		try {
+			await backfillEditTranscriptWorkflow({
+				videoId: videoRow.id,
+				userId: previousOwner,
+				requestId: "request-1",
+			});
+			expect(mocks.transcribe).toHaveBeenCalledOnce();
+			expect(mocks.putObject).not.toHaveBeenCalledWith(
+				"user-456/video-123/transcription.edit.v3.json",
+				expect.anything(),
+				expect.anything(),
+			);
+		} finally {
+			videoRow.ownerId = previousOwner;
+		}
 	});
 
 	it("does not run a backfill after its database claim is replaced", async () => {

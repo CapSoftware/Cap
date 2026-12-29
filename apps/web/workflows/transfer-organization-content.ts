@@ -13,7 +13,7 @@ import {
 	Video,
 } from "@cap/web-domain";
 import { and, eq, inArray, isNull, like, notInArray, sql } from "drizzle-orm";
-import { Option } from "effect";
+import { Effect, Option } from "effect";
 import { FatalError, RetryableError } from "workflow";
 import {
 	CONTENT_TRANSFER_KIND,
@@ -29,6 +29,7 @@ import {
 import {
 	getEditTranscriptBackfillStatus,
 	getEditTranscriptObjectKey,
+	isEditTranscriptBackfillActive,
 } from "@/lib/edit-transcript";
 import {
 	decryptEditTranscriptObject,
@@ -573,23 +574,35 @@ async function copyAndVerifyObjects({
 		return 0;
 	}
 
-	async function copyTranscript(destinationKey: string, existing: boolean) {
+	async function copyTranscript(
+		destinationKey: string,
+		destinationState: "missing" | "listed" | "locked",
+	): Promise<number> {
 		const bucket = destination.bucket;
 		let current: string | null = null;
-		let condition: { ifMatch?: string; ifNoneMatch?: string } = {};
-		if (bucket.provider === "s3" && !item.bucketId) {
-			const snapshot = existing
-				? Option.getOrNull(
-						await bucket
-							.getObjectWithETag(destinationKey)
-							.pipe(runWorkflowPromise),
-					)
-				: null;
+		let condition: { ifMatch: string } | { ifNoneMatch: "*" } | undefined;
+		if (
+			destinationState !== "locked" &&
+			bucket.provider === "s3" &&
+			!item.bucketId
+		) {
+			const snapshot =
+				destinationState === "listed"
+					? Option.getOrNull(
+							await bucket
+								.getObjectWithETag(destinationKey)
+								.pipe(runWorkflowPromise),
+						)
+					: null;
+			if (snapshot && !snapshot.eTag)
+				return copyTranscriptWithLock(destinationKey);
 			current = snapshot?.body ?? null;
 			condition = snapshot?.eTag
 				? { ifMatch: snapshot.eTag }
 				: { ifNoneMatch: "*" };
-		} else if (existing) {
+		} else if (destinationState !== "locked" && allowDestinationSuperset) {
+			return copyTranscriptWithLock(destinationKey);
+		} else if (destinationState !== "missing") {
 			current = Option.getOrNull(
 				await bucket.getObject(destinationKey).pipe(runWorkflowPromise),
 			);
@@ -632,12 +645,25 @@ async function copyAndVerifyObjects({
 						payload.targetUserId,
 						item.videoId,
 					);
-		await bucket
+		const uploaded = await bucket
 			.putObject(destinationKey, encrypted, {
 				contentType: "application/octet-stream",
 				...condition,
 			})
-			.pipe(runWorkflowPromise);
+			.pipe(
+				Effect.as(true),
+				Effect.catchIf(
+					(error) =>
+						condition !== undefined &&
+						S3Bucket.isUnsupportedWriteCondition(
+							error.cause,
+							"ifMatch" in condition ? "if-match" : "if-none-match",
+						),
+					() => Effect.succeed(false),
+				),
+				runWorkflowPromise,
+			);
+		if (!uploaded) return copyTranscriptWithLock(destinationKey);
 		const copied = await bucket
 			.getObject(destinationKey)
 			.pipe(runWorkflowPromise);
@@ -649,15 +675,8 @@ async function copyAndVerifyObjects({
 		return 1;
 	}
 
-	async function transferTranscript(destinationKey: string, existing: boolean) {
-		if (
-			!allowDestinationSuperset ||
-			(!item.bucketId && !item.storageIntegrationId)
-		) {
-			return copyTranscript(destinationKey, existing);
-		}
-
-		// Drive and custom buckets may lack conditional writes. Serialize repair with the editor's backfill claim.
+	async function copyTranscriptWithLock(destinationKey: string) {
+		// Without a conditional PUT, re-read under the same lock the editor takes to claim a backfill.
 		return db().transaction(async (tx) => {
 			const [video] = await tx
 				.select({
@@ -666,14 +685,24 @@ async function copyAndVerifyObjects({
 				})
 				.from(Db.videos)
 				.where(eq(Db.videos.id, Video.VideoId.make(item.videoId)))
-				.for("update");
+				.for(allowDestinationSuperset ? "update" : "share");
+			const expectedOwner = allowDestinationSuperset
+				? payload.targetUserId
+				: item.sourceOwnerId;
+			if (video?.ownerId !== expectedOwner) {
+				throw new RetryableError(
+					`Ownership changed while copying ${item.name}`,
+				);
+			}
 			if (
-				video?.ownerId !== payload.targetUserId ||
-				getEditTranscriptBackfillStatus(video.metadata)?.status === "processing"
+				allowDestinationSuperset &&
+				isEditTranscriptBackfillActive(
+					getEditTranscriptBackfillStatus(video.metadata),
+				)
 			) {
 				throw new RetryableError(`Edit transcript is busy for ${item.name}`);
 			}
-			return copyTranscript(destinationKey, true);
+			return copyTranscript(destinationKey, "locked");
 		});
 	}
 
@@ -688,7 +717,10 @@ async function copyAndVerifyObjects({
 				);
 				const existingSize = destinationSizes.get(destinationKey) ?? null;
 				if (object.key === transcriptKey) {
-					return transferTranscript(destinationKey, existingSize !== null);
+					return copyTranscript(
+						destinationKey,
+						existingSize === null ? "missing" : "listed",
+					);
 				}
 				if (existingSize === object.size) return 0;
 

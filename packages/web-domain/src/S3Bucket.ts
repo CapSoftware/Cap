@@ -21,3 +21,25 @@ export const decodeSync = Schema.decodeSync(S3Bucket);
 export class S3Error extends Schema.TaggedError<S3Error>()("S3Error", {
 	cause: Schema.Unknown,
 }) {}
+
+export function isUnsupportedWriteCondition(
+	error: unknown,
+	header: "if-match" | "if-none-match",
+) {
+	if (!(error instanceof S3Error)) return false;
+	const cause = error.cause;
+	if (typeof cause !== "object" || cause === null) return false;
+	const record = cause as {
+		name?: unknown;
+		Code?: unknown;
+		Header?: unknown;
+		$metadata?: { httpStatusCode?: unknown };
+	};
+	return (
+		record.$metadata?.httpStatusCode === 501 &&
+		(record.name === "NotImplemented" || record.Code === "NotImplemented") &&
+		(record.Header === undefined ||
+			(typeof record.Header === "string" &&
+				record.Header.toLowerCase() === header))
+	);
+}

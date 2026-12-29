@@ -5,7 +5,7 @@ import {
 	type PresignedPostOptions,
 } from "@aws-sdk/s3-presigned-post";
 import * as S3Presigner from "@aws-sdk/s3-request-presigner";
-import { S3Error } from "@cap/web-domain";
+import { S3Bucket, S3Error } from "@cap/web-domain";
 import * as HttpServerRequest from "@effect/platform/HttpServerRequest";
 import type { RequestPresigningArguments } from "@smithy/types";
 import { type Cause, Effect, Option, Stream } from "effect";
@@ -109,24 +109,6 @@ export type ConditionalWriteOptions = {
 	retryWithoutUnsupportedIfNoneMatch?: boolean;
 };
 
-const isUnsupportedIfNoneMatch = (error: S3Error) => {
-	const cause = error.cause;
-	if (typeof cause !== "object" || cause === null) return false;
-	const record = cause as {
-		name?: unknown;
-		Code?: unknown;
-		Header?: unknown;
-		$metadata?: { httpStatusCode?: unknown };
-	};
-	return (
-		record.$metadata?.httpStatusCode === 501 &&
-		(record.name === "NotImplemented" || record.Code === "NotImplemented") &&
-		(record.Header === undefined ||
-			(typeof record.Header === "string" &&
-				record.Header.toLowerCase() === "if-none-match"))
-	);
-};
-
 const withoutUnsupportedIfNoneMatch = <
 	Args extends { IfNoneMatch?: string },
 	T,
@@ -141,7 +123,7 @@ const withoutUnsupportedIfNoneMatch = <
 			(error) =>
 				options?.retryWithoutUnsupportedIfNoneMatch === true &&
 				args?.IfNoneMatch !== undefined &&
-				isUnsupportedIfNoneMatch(error),
+				S3Bucket.isUnsupportedWriteCondition(error, "if-none-match"),
 			() => {
 				const { IfNoneMatch: _ignored, ...unconditional } = args as Args;
 				return Effect.logWarning(

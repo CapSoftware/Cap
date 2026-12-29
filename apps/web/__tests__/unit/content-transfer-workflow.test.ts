@@ -1,5 +1,6 @@
 import * as Db from "@cap/database/schema";
 import { resolveRecordingObjectKey } from "@cap/web-backend/src/Storage/recording-output";
+import { S3Error, Storage } from "@cap/web-domain";
 import type { SQL } from "drizzle-orm";
 import { MySqlDialect } from "drizzle-orm/mysql-core";
 import { Effect, Option } from "effect";
@@ -10,7 +11,10 @@ import type {
 	ContentTransferProgress,
 } from "@/lib/content-transfer";
 import { getEditTranscriptObjectKey } from "@/lib/edit-transcript";
-import { encryptEditTranscriptObject } from "@/lib/edit-transcript-storage";
+import {
+	decryptEditTranscriptObject,
+	encryptEditTranscriptObject,
+} from "@/lib/edit-transcript-storage";
 
 const objects = new Map<string, number>();
 const contents = new Map<string, string>();
@@ -38,11 +42,25 @@ function write(table: unknown) {
 	return chain([{ affectedRows: 1 }], entry);
 }
 
-const fakeDb = {
-	select: () => chain(selectResults.shift() ?? []),
+const transaction = {
+	select: () => ({
+		from(table: unknown) {
+			const [, access, video, folder, membership] = selectResults;
+			if (table === Db.organizations) return chain(access);
+			if (table === Db.videos) return chain(video);
+			if (table === Db.folders) return chain(folder);
+			if (table === Db.sharedVideos) return chain(membership);
+			throw new Error("Unexpected transfer query");
+		},
+	}),
 	update: write,
 	delete: write,
-	transaction: (run: (tx: unknown) => Promise<unknown>) => run(fakeDb),
+};
+
+const fakeDb = {
+	select: () => chain(selectResults[0]),
+	update: write,
+	transaction: (run: (tx: unknown) => Promise<unknown>) => run(transaction),
 };
 
 const bucket = {
@@ -68,7 +86,7 @@ const bucket = {
 		key: string,
 		body: string,
 		fields: { ifMatch?: string; ifNoneMatch?: string },
-	) =>
+	): Effect.Effect<void, Storage.StorageError> =>
 		Effect.sync(() => {
 			if (
 				(fields.ifMatch && fields.ifMatch !== contents.get(key)) ||
@@ -201,15 +219,67 @@ beforeEach(() => {
 	);
 });
 
-function prepareReplay() {
+function prepareReplay(metadata?: Record<string, unknown>) {
 	for (const index of [0, 2]) {
 		const [row] = selectResults[index] as Array<Record<string, unknown>>;
-		selectResults[index] = [{ ...row, ownerId: targetUserId }];
+		selectResults[index] = [{ ...row, ownerId: targetUserId, metadata }];
 	}
 	selectResults[4] = [];
 }
 
 describe("content transfer workflow", () => {
+	it.each([false, true])(
+		"rechecks the destination after an unsupported conditional write (replay: %s)",
+		async (replay) => {
+			const source = getEditTranscriptObjectKey(sourceOwnerId, videoId);
+			const destination = getEditTranscriptObjectKey(targetUserId, videoId);
+			const stored = encryptEditTranscriptObject("Old", sourceOwnerId, videoId);
+			const fresh = encryptEditTranscriptObject("New", targetUserId, videoId);
+			objects.clear();
+			objects.set(source, stored.length);
+			contents.set(source, stored);
+			if (replay) {
+				prepareReplay();
+				objects.set(destination, stored.length);
+				contents.set(destination, stored);
+			}
+			const put = bucket.putObject;
+			const write = vi
+				.spyOn(bucket, "putObject")
+				.mockImplementation((key, body, fields) => {
+					if (!fields.ifMatch && !fields.ifNoneMatch)
+						return put(key, body, fields);
+					if (replay) contents.set(destination, fresh);
+					return Effect.fail(
+						new Storage.StorageError({
+							cause: new S3Error({
+								cause: {
+									$metadata: { httpStatusCode: 501 },
+									Code: "NotImplemented",
+									Header: fields.ifMatch ? "If-Match" : "If-None-Match",
+								},
+							}),
+						}),
+					);
+				});
+			try {
+				await transferOneVideo("operation", payload, item, progress);
+				if (replay) expect(contents.get(destination)).toBe(fresh);
+				else
+					expect(
+						decryptEditTranscriptObject(
+							contents.get(destination) ?? "",
+							targetUserId,
+							videoId,
+						),
+					).toBe("Old");
+				expect(objects.has(source)).toBe(false);
+			} finally {
+				write.mockRestore();
+			}
+		},
+	);
+
 	it.each([true, false])(
 		"preserves a backfill saved during replay (legacy copy present: %s)",
 		async (legacy) => {
@@ -245,38 +315,64 @@ describe("content transfer workflow", () => {
 		},
 	);
 
-	it("completes a verified Drive upload before removing the source", async () => {
-		bucket.provider = "googleDrive";
-		const source = getEditTranscriptObjectKey(sourceOwnerId, videoId);
-		const destination = getEditTranscriptObjectKey(targetUserId, videoId);
-		for (const [key, owner] of [
-			[source, sourceOwnerId],
-			[destination, targetUserId],
-		] as const) {
-			const stored = encryptEditTranscriptObject("Same", owner, videoId);
-			contents.set(key, stored);
-			objects.set(key, stored.length);
-		}
-		const driveItem = { ...item, storageIntegrationId: "drive" };
-		for (const index of [0, 2]) {
-			const [row] = selectResults[index] as Array<Record<string, unknown>>;
-			selectResults[index] = [
-				{
-					...row,
-					storageIntegrationId: "drive",
-					storageIntegrationOwnerId: targetUserId,
-				},
-			];
-		}
-		await transferOneVideo("operation", payload, driveItem, progress);
-		expect(
-			writes.find((write) => write.table === Db.storageObjects)?.set,
-		).toMatchObject({
-			uploadStatus: "complete",
-			contentLength: contents.get(destination)?.length,
-		});
-		expect(objects.has(source)).toBe(false);
-	});
+	it.each(["first transfer", "stalled backfill", "active backfill"])(
+		"handles Drive transcript recovery during a %s",
+		async (scenario) => {
+			bucket.provider = "googleDrive";
+			const source = getEditTranscriptObjectKey(sourceOwnerId, videoId);
+			const destination = getEditTranscriptObjectKey(targetUserId, videoId);
+			for (const [key, owner] of [
+				[source, sourceOwnerId],
+				[destination, targetUserId],
+			] as const) {
+				const stored = encryptEditTranscriptObject("Same", owner, videoId);
+				contents.set(key, stored);
+				objects.set(key, stored.length);
+			}
+			const driveItem = { ...item, storageIntegrationId: "drive" };
+			for (const index of [0, 2]) {
+				const [row] = selectResults[index] as Array<Record<string, unknown>>;
+				selectResults[index] = [
+					{
+						...row,
+						storageIntegrationId: "drive",
+						storageIntegrationOwnerId: targetUserId,
+					},
+				];
+			}
+			if (scenario !== "first transfer") {
+				prepareReplay({
+					editTranscriptBackfill: {
+						status: "processing",
+						requestId: "request",
+						requestedAt:
+							scenario === "active backfill"
+								? new Date().toISOString()
+								: new Date(0).toISOString(),
+					},
+				});
+			}
+			const transfer = transferOneVideo(
+				"operation",
+				payload,
+				driveItem,
+				progress,
+			);
+			if (scenario === "active backfill") {
+				await expect(transfer).rejects.toThrow(RetryableError);
+				expect(objects.has(source)).toBe(true);
+				return;
+			}
+			await transfer;
+			expect(
+				writes.find((write) => write.table === Db.storageObjects)?.set,
+			).toMatchObject({
+				uploadStatus: "complete",
+				contentLength: contents.get(destination)?.length,
+			});
+			expect(objects.has(source)).toBe(false);
+		},
+	);
 
 	it.each(["a deleted source", "an identical legacy copy"])(
 		"reuses the recipient's transcript on replay with %s",

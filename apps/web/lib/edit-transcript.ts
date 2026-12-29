@@ -24,6 +24,7 @@ export type EditTranscriptBackfillStatus = {
 	requestedAt: string;
 };
 
+const BACKFILL_STALE_AFTER_MS = 60 * 60 * 1000;
 const MAX_CUT_PADDING_MS = 80;
 const MIN_PLAYABLE_DURATION_MS = 50;
 const UNKNOWN_SPEECH_MODEL = "unknown";
@@ -398,6 +399,17 @@ export function isPrivateEditTranscriptObjectKey(key: string) {
 	return (
 		key.endsWith(`/${EDIT_TRANSCRIPT_KEY_SUFFIX}`) ||
 		key.endsWith(`/${EDIT_TRANSCRIPT_STATUS_KEY_SUFFIX}`)
+	);
+}
+
+export function isEditTranscriptBackfillActive(
+	status: EditTranscriptBackfillStatus | null,
+) {
+	if (status?.status !== "processing") return false;
+	const requestedAt = Date.parse(status.requestedAt);
+	return (
+		Number.isFinite(requestedAt) &&
+		Date.now() - requestedAt < BACKFILL_STALE_AFTER_MS
 	);
 }
 
