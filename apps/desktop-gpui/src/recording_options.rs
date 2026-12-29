@@ -20,14 +20,20 @@ use crate::{i18n::tr, store, theme::Theme, ui};
 /// Where a cog was last painted, so the popover opens against it.
 pub type CogBounds = Rc<Cell<Option<Bounds<Pixels>>>>;
 
-/// Room the popover needs above its cog before it opens upward.
-const POPOVER_ROOM: f32 = 264.
-    + if crate::desktop_icons::SUPPORTED {
-        ROW_HEIGHT + 2.
-    } else {
-        0.
-    };
 const ROW_HEIGHT: f32 = 36.;
+const ROW_GAP: f32 = 2.;
+const COUNTDOWN_HEIGHT: f32 = 66.;
+const MORE_HEIGHT: f32 = 32.;
+const COG_GAP: f32 = 6.;
+const WINDOW_MARGIN: f32 = 8.;
+
+fn opens_upward(above: f32, below: Option<f32>, show_icons: bool) -> bool {
+    let toggles = if show_icons { 4. } else { 3. };
+    let rows = COUNTDOWN_HEIGHT + toggles * ROW_HEIGHT + MORE_HEIGHT;
+    let padding_and_divider = 2. * (4. + 1.) + 5.;
+    let room = rows + padding_and_divider + (toggles + 2.) * ROW_GAP + COG_GAP + WINDOW_MARGIN;
+    above >= room && below.is_none_or(|space| space < room)
+}
 
 /// The countdown choices, the same four the Settings select offers.
 const COUNTDOWNS: [(u32, fn() -> &'static str); 4] = [
@@ -214,18 +220,20 @@ pub fn popover(
     let anchor = cog.get()?;
     let theme = *theme;
     let on_change = Rc::new(on_change);
-    let fits_below =
-        room_below.is_some_and(|height| f32::from(anchor.bottom()) + POPOVER_ROOM <= height);
-    let upward = !fits_below && f32::from(anchor.top()) >= POPOVER_ROOM;
+    let upward = opens_upward(
+        f32::from(anchor.top()),
+        room_below.map(|height| height - f32::from(anchor.bottom())),
+        crate::desktop_icons::SUPPORTED,
+    );
     let (corner, at) = if upward {
         (
             Anchor::BottomRight,
-            anchor.top_right() - gpui::point(px(0.), px(6.)),
+            anchor.top_right() - gpui::point(px(0.), px(COG_GAP)),
         )
     } else {
         (
             Anchor::TopRight,
-            anchor.bottom_right() + gpui::point(px(0.), px(6.)),
+            anchor.bottom_right() + gpui::point(px(0.), px(COG_GAP)),
         )
     };
 
@@ -276,6 +284,7 @@ pub fn popover(
         // longer locales still fit.
         div()
             .px(px(10.))
+            .h(px(COUNTDOWN_HEIGHT))
             .pt(px(8.))
             .pb(px(6.))
             .flex()
@@ -286,6 +295,7 @@ pub fn popover(
                     .truncate()
                     .text_size(px(13.))
                     .text_color(theme.gray(12))
+                    .line_height(px(18.))
                     .child(tr::settings::general::recording::countdown::label()),
             )
             .child(
@@ -315,7 +325,7 @@ pub fn popover(
         .map(ui::keyboard_nav::stop)
         .role(gpui::Role::Button)
         .aria_label(tr::recording_options::more())
-        .h(px(32.))
+        .h(px(MORE_HEIGHT))
         .px(px(10.))
         .flex()
         .flex_row()
@@ -344,7 +354,7 @@ pub fn popover(
             gpui::anchored()
                 .anchor(corner)
                 .position(at)
-                .snap_to_window_with_margin(px(8.))
+                .snap_to_window_with_margin(px(WINDOW_MARGIN))
                 .child(
                     ui::Popover::plain(&theme)
                         .relative()
@@ -352,7 +362,7 @@ pub fn popover(
                         .occlude()
                         .w(px(width))
                         .p(px(4.))
-                        .gap(px(2.))
+                        .gap(px(ROW_GAP))
                         .child(countdown)
                         .when(crate::desktop_icons::SUPPORTED, |popover| {
                             use tr::settings::general::recording::hide_desktop_icons;
@@ -445,6 +455,15 @@ mod tests {
         options.set(Change::StudioSound(false));
         options.set(Change::CaptureKeyboard(true));
         assert!(!options.studio_sound && options.capture_keyboard);
+    }
+
+    #[test]
+    fn the_picker_prefers_below_unless_only_the_top_fits() {
+        assert!(!opens_upward(320., Some(290.), true));
+        assert!(opens_upward(290., Some(260.), true));
+        assert!(!opens_upward(290., Some(260.), false));
+        assert!(!opens_upward(260., Some(260.), true));
+        assert!(opens_upward(290., None, true));
     }
 
     #[test]

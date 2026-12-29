@@ -1789,6 +1789,7 @@ impl MainWindow {
         });
         cx.observe_window_activation(window, |this, window, cx| {
             if !window.is_window_active() {
+                this.recording_options = None;
                 this.clear_mode_hover();
             } else {
                 MediaAccess::global(cx).update(cx, |access, cx| access.refresh(cx));
