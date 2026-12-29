@@ -237,54 +237,90 @@ const balanceBefore = (row: LedgerRow) =>
 
 function chainNewestFirst<Row extends LedgerRow>(group: Row[]) {
 	if (group.length < 2) return group;
-	const unmoved = group.filter((row) => row.amountMicroCredits === 0);
-	const remaining = group.filter((row) => row.amountMicroCredits !== 0);
+	const unmoved = new Map<number, Row[]>();
+	const byOpeningBalance = new Map<number, number[]>();
+	const closingBalances = new Set<number>();
+	const moving: Row[] = [];
+	for (const row of group) {
+		const balance = row.balanceAfterMicroCredits;
+		if (row.amountMicroCredits === 0) {
+			const bucket = unmoved.get(balance);
+			if (bucket) bucket.push(row);
+			else unmoved.set(balance, [row]);
+		} else {
+			closingBalances.add(balance);
+			moving.push(row);
+		}
+	}
+
+	// Pop the earliest unused match, keeping the input order for ambiguous chains.
+	for (let i = moving.length - 1; i >= 0; i--) {
+		const row = moving[i];
+		if (!row) continue;
+		const balance = balanceBefore(row);
+		const bucket = byOpeningBalance.get(balance);
+		if (bucket) bucket.push(i);
+		else byOpeningBalance.set(balance, [i]);
+	}
+
 	const oldestFirst: Row[] = [];
 	const placeUnmovedAt = (balance: number) => {
-		for (let index = 0; index < unmoved.length; ) {
-			if (unmoved[index]?.balanceAfterMicroCredits === balance) {
-				oldestFirst.push(...unmoved.splice(index, 1));
-			} else {
-				index++;
-			}
-		}
+		const matches = unmoved.get(balance);
+		if (!matches) return;
+		for (const row of matches) oldestFirst.push(row);
+		unmoved.delete(balance);
 	};
-	let next = remaining.findIndex(
-		(candidate) =>
-			!remaining.some(
-				(other) =>
-					other !== candidate &&
-					other.balanceAfterMicroCredits === balanceBefore(candidate),
-			),
+	const used = new Set<number>();
+	let last = moving.length - 1;
+	let next = moving.findIndex(
+		(row) => !closingBalances.has(balanceBefore(row)),
 	);
-	while (remaining.length > 0) {
-		const [row] = remaining.splice(next < 0 ? remaining.length - 1 : next, 1);
+	while (used.size < moving.length) {
+		while (used.has(last)) last--;
+		const index = next < 0 ? last : next;
+		const row = moving[index];
 		if (!row) break;
+		used.add(index);
 		if (oldestFirst.length === 0) placeUnmovedAt(balanceBefore(row));
 		oldestFirst.push(row);
 		placeUnmovedAt(row.balanceAfterMicroCredits);
-		next = remaining.findIndex(
-			(candidate) => balanceBefore(candidate) === row.balanceAfterMicroCredits,
-		);
+		const candidates = byOpeningBalance.get(row.balanceAfterMicroCredits);
+		do {
+			next = candidates?.pop() ?? -1;
+		} while (used.has(next));
 	}
-	return [...unmoved, ...oldestFirst].reverse();
+
+	const unmatched = group.filter(
+		(row) =>
+			row.amountMicroCredits === 0 && unmoved.has(row.balanceAfterMicroCredits),
+	);
+	return [...unmatched, ...oldestFirst].reverse();
+}
+
+function ledgerTimestamp(row: LedgerRow) {
+	return row.createdAt instanceof Date
+		? row.createdAt.getTime()
+		: new Date(row.createdAt).getTime();
 }
 
 export function orderLedgerRows<Row extends LedgerRow>(rows: readonly Row[]) {
 	const newestFirst = [...rows].sort(
-		(a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime(),
+		(a, b) => ledgerTimestamp(b) - ledgerTimestamp(a),
 	);
 	const ordered: Row[] = [];
 	for (let start = 0; start < newestFirst.length; ) {
-		const time = new Date(newestFirst[start]?.createdAt ?? 0).getTime();
+		const first = newestFirst[start];
+		if (!first) break;
+		const time = ledgerTimestamp(first);
 		let end = start + 1;
-		while (
-			end < newestFirst.length &&
-			new Date(newestFirst[end]?.createdAt ?? 0).getTime() === time
-		) {
+
+		while (end < newestFirst.length) {
+			const row = newestFirst[end];
+			if (!row || ledgerTimestamp(row) !== time) break;
 			end++;
 		}
-		ordered.push(...chainNewestFirst(newestFirst.slice(start, end)));
+		if (end === start + 1) ordered.push(first);
+		else ordered.push(...chainNewestFirst(newestFirst.slice(start, end)));
 		start = end;
 	}
 	return ordered;

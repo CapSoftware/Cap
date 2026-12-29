@@ -443,6 +443,30 @@ describe("rows written in the same second", () => {
 		}
 	});
 
+	it("preserves input tie breaks and falls back to the last unused transaction", () => {
+		const tx = (before: number, after: number) =>
+			row({
+				amountMicroCredits: after - before,
+				balanceAfterMicroCredits: after,
+			});
+		const first = tx(1, 2);
+		const preferred = tx(2, 3);
+		const alternate = tx(2, 4);
+		const disconnected = tx(8, 9);
+		const pending = tx(7, 7);
+		const same = tx(2, 2);
+		expect(
+			orderLedgerRows([
+				pending,
+				first,
+				preferred,
+				same,
+				alternate,
+				disconnected,
+			]),
+		).toEqual([alternate, disconnected, preferred, same, first, pending]);
+	});
+
 	it("keeps every row exactly once when the chain cannot be told apart", () => {
 		const rows = [
 			row({
