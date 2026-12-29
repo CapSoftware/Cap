@@ -16,11 +16,13 @@ use windows::{
     Graphics::Capture::GraphicsCaptureItem,
     Win32::{
         Devices::Display::{
-            DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME, DISPLAYCONFIG_DEVICE_INFO_HEADER,
-            DISPLAYCONFIG_MODE_INFO, DISPLAYCONFIG_OUTPUT_TECHNOLOGY_DISPLAYPORT_EMBEDDED,
+            DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME, DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME,
+            DISPLAYCONFIG_DEVICE_INFO_HEADER, DISPLAYCONFIG_MODE_INFO,
+            DISPLAYCONFIG_OUTPUT_TECHNOLOGY_DISPLAYPORT_EMBEDDED,
             DISPLAYCONFIG_OUTPUT_TECHNOLOGY_INTERNAL, DISPLAYCONFIG_OUTPUT_TECHNOLOGY_LVDS,
             DISPLAYCONFIG_OUTPUT_TECHNOLOGY_UDI_EMBEDDED, DISPLAYCONFIG_PATH_INFO,
-            DISPLAYCONFIG_SOURCE_DEVICE_NAME, DISPLAYCONFIG_VIDEO_OUTPUT_TECHNOLOGY,
+            DISPLAYCONFIG_PATH_TARGET_INFO, DISPLAYCONFIG_SOURCE_DEVICE_NAME,
+            DISPLAYCONFIG_TARGET_DEVICE_NAME, DISPLAYCONFIG_VIDEO_OUTPUT_TECHNOLOGY,
             DisplayConfigGetDeviceInfo, GetDisplayConfigBufferSizes, QDC_ONLY_ACTIVE_PATHS,
             QueryDisplayConfig,
         },
@@ -29,12 +31,12 @@ use windows::{
             Dwm::{DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute},
             Gdi::{
                 BI_RGB, BITMAP, BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleBitmap,
-                CreateCompatibleDC, CreateSolidBrush, DEVMODEW, DIB_RGB_COLORS,
-                DISPLAY_DEVICE_STATE_FLAGS, DISPLAY_DEVICEW, DeleteDC, DeleteObject,
-                ENUM_CURRENT_SETTINGS, EnumDisplayDevicesW, EnumDisplayMonitors,
-                EnumDisplaySettingsW, FillRect, GetDC, GetDIBits, GetMonitorInfoW, GetObjectA,
-                HBRUSH, HDC, HGDIOBJ, HMONITOR, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTONULL,
-                MONITORINFOEXW, MonitorFromPoint, MonitorFromWindow, ReleaseDC, SelectObject,
+                CreateCompatibleDC, CreateSolidBrush, DEVMODEW, DIB_RGB_COLORS, DISPLAY_DEVICEW,
+                DeleteDC, DeleteObject, ENUM_CURRENT_SETTINGS, EnumDisplayDevicesW,
+                EnumDisplayMonitors, EnumDisplaySettingsW, FillRect, GetDC, GetDIBits,
+                GetMonitorInfoW, GetObjectA, HBRUSH, HDC, HGDIOBJ, HMONITOR,
+                MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTONULL, MONITORINFOEXW, MonitorFromPoint,
+                MonitorFromWindow, ReleaseDC, SelectObject,
             },
         },
         Storage::FileSystem::{
@@ -150,49 +152,20 @@ impl DisplayImpl {
     }
 
     pub fn is_internal_panel(&self) -> bool {
+        self.gdi_device_name().is_some_and(|device| {
+            let targets = active_targets()
+                .into_iter()
+                .map(|(source, target)| (source, target.outputTechnology));
+            internal_panel_for_device(&device, targets)
+        })
+    }
+
+    fn gdi_device_name(&self) -> Option<[u16; 32]> {
         let mut monitor = MONITORINFOEXW::default();
         monitor.monitorInfo.cbSize = mem::size_of::<MONITORINFOEXW>() as u32;
-        if !unsafe { GetMonitorInfoW(self.0, (&raw mut monitor).cast()) }.as_bool() {
-            return false;
-        }
-        let (mut path_count, mut mode_count) = (0, 0);
-        let flags = QDC_ONLY_ACTIVE_PATHS;
-        if unsafe { GetDisplayConfigBufferSizes(flags, &mut path_count, &mut mode_count) }.is_err()
-            || path_count == 0
-            || mode_count == 0
-        {
-            return false;
-        }
-        let mut paths = vec![DISPLAYCONFIG_PATH_INFO::default(); path_count as usize];
-        let mut modes = vec![DISPLAYCONFIG_MODE_INFO::default(); mode_count as usize];
-        if unsafe {
-            QueryDisplayConfig(
-                flags,
-                &mut path_count,
-                paths.as_mut_ptr(),
-                &mut mode_count,
-                modes.as_mut_ptr(),
-                None,
-            )
-        }
-        .is_err()
-        {
-            return false;
-        }
-        let targets = paths.iter().take(path_count as usize).filter_map(|path| {
-            let mut source = DISPLAYCONFIG_SOURCE_DEVICE_NAME {
-                header: DISPLAYCONFIG_DEVICE_INFO_HEADER {
-                    r#type: DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME,
-                    size: mem::size_of::<DISPLAYCONFIG_SOURCE_DEVICE_NAME>() as u32,
-                    adapterId: path.sourceInfo.adapterId,
-                    id: path.sourceInfo.id,
-                },
-                ..Default::default()
-            };
-            (unsafe { DisplayConfigGetDeviceInfo((&raw mut source).cast()) } == 0)
-                .then_some((source.viewGdiDeviceName, path.targetInfo.outputTechnology))
-        });
-        internal_panel_for_device(&monitor.szDevice, targets)
+        unsafe { GetMonitorInfoW(self.0, (&raw mut monitor).cast()) }
+            .as_bool()
+            .then_some(monitor.szDevice)
     }
 
     pub fn from_id(id: String) -> Option<Self> {
@@ -311,48 +284,115 @@ impl DisplayImpl {
     }
 
     pub fn name(&self) -> Option<String> {
-        unsafe {
-            let mut monitor_info = MONITORINFOEXW {
-                monitorInfo: windows::Win32::Graphics::Gdi::MONITORINFO {
-                    cbSize: mem::size_of::<MONITORINFOEXW>() as u32,
-                    rcMonitor: RECT::default(),
-                    rcWork: RECT::default(),
-                    dwFlags: 0,
-                },
-                szDevice: [0; 32],
-            };
-
-            if GetMonitorInfoW(self.0, &mut monitor_info as *mut _ as *mut _).as_bool() {
-                let device_name = PCWSTR::from_raw(monitor_info.szDevice.as_ptr());
-
-                let mut display_device = DISPLAY_DEVICEW {
-                    cb: mem::size_of::<DISPLAY_DEVICEW>() as u32,
-                    DeviceName: [0; 32],
-                    DeviceString: [0; 128],
-                    StateFlags: DISPLAY_DEVICE_STATE_FLAGS(0),
-                    DeviceID: [0; 128],
-                    DeviceKey: [0; 128],
-                };
-
-                if EnumDisplayDevicesW(device_name, 0, &mut display_device, 0).as_bool() {
-                    let device_string = display_device.DeviceString;
-                    let len = device_string
-                        .iter()
-                        .position(|&x| x == 0)
-                        .unwrap_or(device_string.len());
-
-                    return Some(String::from_utf16_lossy(&device_string[..len]));
-                }
-            }
-        }
-
-        None
+        let targets = active_targets();
+        let names = Self::list()
+            .into_iter()
+            .filter_map(|display| {
+                let device = display.gdi_device_name()?;
+                let name = targets
+                    .iter()
+                    .filter(|(source, _)| *source == device)
+                    .find_map(|(_, target)| friendly_name(target))
+                    .or_else(|| monitor_driver_name(&device))?;
+                Some((device, name))
+            })
+            .collect::<Vec<_>>();
+        distinct_name(&self.gdi_device_name()?, names)
     }
 
     pub fn try_as_capture_item(&self) -> windows::core::Result<GraphicsCaptureItem> {
         let interop = windows::core::factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>()?;
         unsafe { interop.CreateForMonitor(self.0) }
     }
+}
+
+fn active_targets() -> Vec<([u16; 32], DISPLAYCONFIG_PATH_TARGET_INFO)> {
+    let (mut path_count, mut mode_count) = (0, 0);
+    let flags = QDC_ONLY_ACTIVE_PATHS;
+    if unsafe { GetDisplayConfigBufferSizes(flags, &mut path_count, &mut mode_count) }.is_err()
+        || path_count == 0
+        || mode_count == 0
+    {
+        return vec![];
+    }
+    let mut paths = vec![DISPLAYCONFIG_PATH_INFO::default(); path_count as usize];
+    let mut modes = vec![DISPLAYCONFIG_MODE_INFO::default(); mode_count as usize];
+    if unsafe {
+        QueryDisplayConfig(
+            flags,
+            &mut path_count,
+            paths.as_mut_ptr(),
+            &mut mode_count,
+            modes.as_mut_ptr(),
+            None,
+        )
+    }
+    .is_err()
+    {
+        return vec![];
+    }
+    paths
+        .iter()
+        .take(path_count as usize)
+        .filter_map(|path| {
+            let mut source = DISPLAYCONFIG_SOURCE_DEVICE_NAME {
+                header: DISPLAYCONFIG_DEVICE_INFO_HEADER {
+                    r#type: DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME,
+                    size: mem::size_of::<DISPLAYCONFIG_SOURCE_DEVICE_NAME>() as u32,
+                    adapterId: path.sourceInfo.adapterId,
+                    id: path.sourceInfo.id,
+                },
+                ..Default::default()
+            };
+            (unsafe { DisplayConfigGetDeviceInfo((&raw mut source).cast()) } == 0)
+                .then_some((source.viewGdiDeviceName, path.targetInfo))
+        })
+        .collect()
+}
+
+fn friendly_name(target: &DISPLAYCONFIG_PATH_TARGET_INFO) -> Option<String> {
+    let mut info = DISPLAYCONFIG_TARGET_DEVICE_NAME {
+        header: DISPLAYCONFIG_DEVICE_INFO_HEADER {
+            r#type: DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME,
+            size: mem::size_of::<DISPLAYCONFIG_TARGET_DEVICE_NAME>() as u32,
+            adapterId: target.adapterId,
+            id: target.id,
+        },
+        ..Default::default()
+    };
+    (unsafe { DisplayConfigGetDeviceInfo((&raw mut info).cast()) } == 0)
+        .then(|| wide_to_string(&info.monitorFriendlyDeviceName))
+        .flatten()
+}
+
+fn monitor_driver_name(device: &[u16; 32]) -> Option<String> {
+    let mut monitor = DISPLAY_DEVICEW {
+        cb: mem::size_of::<DISPLAY_DEVICEW>() as u32,
+        ..Default::default()
+    };
+    unsafe { EnumDisplayDevicesW(PCWSTR::from_raw(device.as_ptr()), 0, &mut monitor, 0) }
+        .as_bool()
+        .then(|| wide_to_string(&monitor.DeviceString))
+        .flatten()
+}
+
+fn wide_to_string(buffer: &[u16]) -> Option<String> {
+    let text = String::from_utf16_lossy(buffer.split(|&c| c == 0).next().unwrap_or_default());
+    let text = text.trim();
+    (!text.is_empty()).then(|| text.to_string())
+}
+
+/// Two monitors of one model report the same name, so they get a number.
+fn distinct_name(device: &[u16; 32], mut names: Vec<([u16; 32], String)>) -> Option<String> {
+    names.sort();
+    let name = names.iter().find(|(d, _)| d == device)?.1.clone();
+    let mut same = names.iter().filter(|(_, n)| *n == name);
+    let position = same.clone().position(|(d, _)| d == device)? + 1;
+    Some(if same.nth(1).is_some() {
+        format!("{name} ({position})")
+    } else {
+        name
+    })
 }
 
 fn internal_panel_for_device(
@@ -1534,6 +1574,35 @@ mod tests {
             ));
         }
         assert!(!internal_panel_for_device(&first, [(first, unknown)]));
+    }
+
+    #[test]
+    fn monitors_of_one_model_are_numbered_and_others_keep_their_name() {
+        let device = |number: u16| {
+            let mut device = [0; 32];
+            device[0] = number;
+            device
+        };
+        let names = vec![
+            (device(3), "DELL U2720Q".to_string()),
+            (device(1), "DELL U2720Q".to_string()),
+            (device(2), "C27F390".to_string()),
+        ];
+        let name = |number| distinct_name(&device(number), names.clone());
+        assert_eq!(name(1).as_deref(), Some("DELL U2720Q (1)"));
+        assert_eq!(name(2).as_deref(), Some("C27F390"));
+        assert_eq!(name(3).as_deref(), Some("DELL U2720Q (2)"));
+        assert_eq!(name(4), None);
+    }
+
+    #[test]
+    fn every_connected_monitor_has_its_own_name() {
+        let names = DisplayImpl::list()
+            .iter()
+            .filter_map(DisplayImpl::name)
+            .collect::<Vec<_>>();
+        let distinct = names.iter().collect::<std::collections::HashSet<_>>();
+        assert_eq!(distinct.len(), names.len(), "{names:?}");
     }
 
     #[test]
