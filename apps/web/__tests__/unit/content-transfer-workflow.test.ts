@@ -227,6 +227,9 @@ function prepareReplay(metadata?: Record<string, unknown>) {
 	selectResults[4] = [];
 }
 
+const ownershipUpdate = () =>
+	writes.find((write) => write.table === Db.videos && write.set?.ownerId)?.set;
+
 describe("content transfer workflow", () => {
 	it.each([false, true])(
 		"rechecks the destination after an unsupported conditional write (replay: %s)",
@@ -408,7 +411,7 @@ describe("content transfer workflow", () => {
 	it("keeps a transferred recording's published media and comment media reachable", async () => {
 		await transferOneVideo("operation", payload, item, progress);
 
-		const videoUpdate = writes.find((write) => write.table === Db.videos)?.set;
+		const videoUpdate = ownershipUpdate();
 		const transferred = {
 			id: videoId,
 			ownerId: targetUserId,
@@ -458,6 +461,48 @@ describe("content transfer workflow", () => {
 		await expect(
 			transferOneVideo("operation", payload, item, progress),
 		).rejects.toBeInstanceOf(RetryableError);
-		expect(writes.some((write) => write.table === Db.videos)).toBe(false);
+		expect(ownershipUpdate()).toBeUndefined();
 	});
+
+	it("retries when a transcript reaches storage during the media copy, even if nothing recorded the save", async () => {
+		const source = getEditTranscriptObjectKey(sourceOwnerId, videoId);
+		const stored = encryptEditTranscriptObject("Late", sourceOwnerId, videoId);
+		const original = bucket.copyObject;
+		const land = vi
+			.spyOn(bucket, "copyObject")
+			.mockImplementation((from, to) => {
+				objects.set(source, stored.length);
+				contents.set(source, stored);
+				return original(from, to);
+			});
+		try {
+			await expect(
+				transferOneVideo("operation", payload, item, progress),
+			).rejects.toBeInstanceOf(RetryableError);
+		} finally {
+			land.mockRestore();
+		}
+		expect(ownershipUpdate()).toBeUndefined();
+
+		await transferOneVideo("operation", payload, item, progress);
+		expect(ownershipUpdate()?.ownerId).toBe(targetUserId);
+		expect(
+			decryptEditTranscriptObject(
+				contents.get(getEditTranscriptObjectKey(targetUserId, videoId)) ?? "",
+				targetUserId,
+				videoId,
+			),
+		).toBe("Late");
+	});
+
+	it.each(["audio-temp.mp3", "audio-edit-transcript-v3-temp.mp3"])(
+		"leaves transcription scratch audio %s behind",
+		async (filename) => {
+			objects.set(`${sourceOwnerId}/${videoId}/${filename}`, 5);
+			await transferOneVideo("operation", payload, item, progress);
+			expect([...objects.keys()].some((key) => key.endsWith(filename))).toBe(
+				false,
+			);
+		},
+	);
 });

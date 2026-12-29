@@ -445,9 +445,10 @@ describe("backfillEditTranscriptWorkflow", () => {
 			expect.objectContaining({
 				metadata: expect.objectContaining({
 					strings: expect.arrayContaining([
-						expect.stringContaining("'$.editTranscriptBackfill.status'"),
+						expect.stringContaining(
+							"'$.editTranscriptBackfill.status', 'error'",
+						),
 					]),
-					values: expect.arrayContaining(["error"]),
 				}),
 			}),
 		);

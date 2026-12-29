@@ -41,7 +41,20 @@ import {
 	withEditTranscriptWrite,
 } from "@/lib/edit-transcript-write";
 import { enqueueVideoStorageNameSync } from "@/lib/sync-video-storage-names";
+import {
+	EDIT_TRANSCRIPT_TEMP_AUDIO_FILENAME,
+	TEMP_AUDIO_FILENAME,
+} from "@/lib/transcribe-utils";
 import { runWorkflowPromise } from "@/lib/workflow-runtime";
+
+type Transaction = Parameters<
+	Parameters<ReturnType<typeof db>["transaction"]>[0]
+>[0];
+
+const TEMP_AUDIO_FILENAMES = new Set([
+	TEMP_AUDIO_FILENAME,
+	EDIT_TRANSCRIPT_TEMP_AUDIO_FILENAME,
+]);
 
 const CONTENT_TRANSFER_UPLOAD_PHASES = new Set<ContentTransferUploadPhase>([
 	"uploading",
@@ -527,6 +540,7 @@ async function copyAndVerifyObjects({
 			return {
 				...listed,
 				copiedObjects: 0,
+				copiedTranscript: null,
 				destinationPrefix: destination.prefix,
 			};
 		}
@@ -552,6 +566,7 @@ async function copyAndVerifyObjects({
 		item.sourceOwnerId,
 		item.videoId,
 	);
+	let copiedTranscript: string | null = null;
 	async function reuseTranscript(destinationKey: string, verified: string) {
 		if (item.storageIntegrationId) {
 			await db()
@@ -621,6 +636,7 @@ async function copyAndVerifyObjects({
 		if (stored === null) {
 			throw new RetryableError(`Edit transcript missing for ${item.name}`);
 		}
+		copiedTranscript = stored;
 		if (allowDestinationSuperset && current !== null && current !== stored) {
 			throw new FatalError(
 				`Destination transcript conflicts with ${item.name}`,
@@ -708,9 +724,15 @@ async function copyAndVerifyObjects({
 		});
 	}
 
+	// Transcription deletes its scratch audio, so a copy would be left behind
+	// and look like someone else's media when the transfer retries.
+	const media = listed.objects.filter(
+		(object) =>
+			!TEMP_AUDIO_FILENAMES.has(object.key.slice(listed.prefix.length)),
+	);
 	let copiedObjects = 0;
-	for (let index = 0; index < listed.objects.length; index += 4) {
-		const chunk = listed.objects.slice(index, index + 4);
+	for (let index = 0; index < media.length; index += 4) {
+		const chunk = media.slice(index, index + 4);
 		const copied = await Promise.all(
 			chunk.map(async (object) => {
 				const destinationKey = object.key.replace(
@@ -740,7 +762,12 @@ async function copyAndVerifyObjects({
 		);
 		copiedObjects += copied.reduce<number>((total, count) => total + count, 0);
 	}
-	return { ...listed, copiedObjects, destinationPrefix: destination.prefix };
+	return {
+		...listed,
+		copiedObjects,
+		copiedTranscript,
+		destinationPrefix: destination.prefix,
+	};
 }
 
 async function getCurrentVideo(item: ContentTransferVideoPlan) {
@@ -757,7 +784,6 @@ async function getCurrentVideo(item: ContentTransferVideoPlan) {
 			storageIntegrationOwnerId: Db.storageIntegrations.ownerId,
 			storageIntegrationOrganizationId: Db.storageIntegrations.organizationId,
 			transcriptWriteActive: editTranscriptWriteActive,
-			metadata: Db.videos.metadata,
 			uploadPhase: Db.videoUploads.phase,
 			source: Db.videos.source,
 		})
@@ -832,7 +858,7 @@ export async function transferOneVideo(
 				})
 			: null;
 
-	await db().transaction(async (tx) => {
+	const changeOwnership = async (tx: Transaction, signal?: AbortSignal) => {
 		const accessRows = await tx
 			.select({
 				ownerId: Db.organizations.ownerId,
@@ -877,8 +903,6 @@ export async function transferOneVideo(
 
 		const [lockedVideo] = await tx
 			.select({
-				transcriptWriteActive: editTranscriptWriteActive,
-				metadata: Db.videos.metadata,
 				ownerId: Db.videos.ownerId,
 				bucketId: Db.videos.bucket,
 				storageIntegrationId: Db.videos.storageIntegrationId,
@@ -891,11 +915,7 @@ export async function transferOneVideo(
 			.limit(1)
 			.for("update");
 		if (!lockedVideo) throw new FatalError(`Cap ${item.name} no longer exists`);
-		if (
-			lockedVideo.ownerId !== targetUserId &&
-			lockedVideo.transcriptWriteActive
-		)
-			throw editTranscriptBusyError();
+		signal?.throwIfAborted();
 		if (
 			lockedVideo.ownerId !== item.sourceOwnerId &&
 			lockedVideo.ownerId !== payload.targetUserId
@@ -911,19 +931,6 @@ export async function transferOneVideo(
 		}
 		if (!isDeepStrictEqual(lockedVideo.source, current.source)) {
 			throw new RetryableError(`Media changed while copying ${item.name}`);
-		}
-		const backfill = getEditTranscriptBackfillStatus(lockedVideo.metadata);
-		if (
-			lockedVideo.ownerId !== targetUserId &&
-			backfill?.status === "saved" &&
-			!isDeepStrictEqual(
-				backfill,
-				getEditTranscriptBackfillStatus(current.metadata),
-			)
-		) {
-			throw new RetryableError(
-				`Edit transcript was saved while copying ${item.name}`,
-			);
 		}
 
 		const [destinationFolder] = await tx
@@ -1059,7 +1066,27 @@ export async function transferOneVideo(
 					.where(eq(Db.spaceVideos.id, item.sourceMembershipId));
 			}
 		}
-	});
+	};
+
+	if (ownerChanged) {
+		// Reserve the transcript so it cannot change between this check and the
+		// ownership update.
+		await withEditTranscriptWrite(videoId, async (signal) => {
+			if (copied) {
+				const transcript = await copied.bucket
+					.getObject(getEditTranscriptObjectKey(item.sourceOwnerId, videoId))
+					.pipe(runWorkflowPromise);
+				if (Option.getOrNull(transcript) !== copied.copiedTranscript) {
+					throw new RetryableError(
+						`Edit transcript was saved while copying ${item.name}`,
+					);
+				}
+			}
+			await db().transaction((tx) => changeOwnership(tx, signal));
+		});
+	} else {
+		await db().transaction((tx) => changeOwnership(tx));
+	}
 	await enqueueVideoStorageNameSync(videoId);
 
 	const cleanupWarnings: string[] = [];

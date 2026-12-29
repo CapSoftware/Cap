@@ -3,6 +3,7 @@ import {
 	CopyObjectCommand,
 	DeleteObjectsCommand,
 	GetObjectCommand,
+	ListObjectsV2Command,
 	PutObjectCommand,
 	S3Client,
 } from "@aws-sdk/client-s3";
@@ -616,7 +617,22 @@ contentTransferE2e("organization content transfer local Docker E2E", () => {
 
 	afterAll(async () => {
 		if (s3) {
+			const leftovers = await Promise.all(
+				["cap_mid_copy", "cap_lost_save", "cap_pending"].flatMap((id) =>
+					[sourceOwnerId, targetUserId].map((owner) =>
+						s3.send(
+							new ListObjectsV2Command({
+								Bucket: bucket,
+								Prefix: `${owner}/${id}/`,
+							}),
+						),
+					),
+				),
+			);
 			const keys = [
+				...leftovers.flatMap(({ Contents = [] }) =>
+					Contents.flatMap(({ Key }) => (Key ? [Key] : [])),
+				),
 				`${sourceOwnerId}/${loomVideoId}/result.mp4`,
 				`${targetUserId}/${loomVideoId}/result.mp4`,
 				getEditTranscriptObjectKey(sourceOwnerId, loomVideoId),
@@ -935,37 +951,58 @@ contentTransferE2e("organization content transfer local Docker E2E", () => {
 			};
 		};
 
-		it("lets the new owner open a transcript saved while the media copy is paused", async () => {
-			const { RetryableError } = await import("workflow");
-			const video = await prepareVideo("cap_mid_copy");
-			const copying = Promise.withResolvers<void>();
-			const resume = Promise.withResolvers<void>();
-			const send = S3Client.prototype.send;
-			const pause = vi
-				.spyOn(S3Client.prototype, "send")
-				.mockImplementation(async function (this: S3Client, ...args) {
-					if (args[0] instanceof CopyObjectCommand) {
-						copying.resolve();
-						await resume.promise;
+		it.each([
+			["cap_mid_copy", "the backfill finishes"],
+			["cap_lost_save", "the upload lands but its save is never recorded"],
+		])(
+			"lets the new owner open a transcript saved during the media copy (%s, %s)",
+			async (id, scenario) => {
+				const { RetryableError } = await import("workflow");
+				const video = await prepareVideo(id);
+				await s3.send(
+					new PutObjectCommand({
+						Bucket: bucket,
+						Key: `${sourceOwnerId}/${id}/audio-edit-transcript-v3-temp.mp3`,
+						Body: Buffer.alloc(8),
+					}),
+				);
+				const copying = Promise.withResolvers<void>();
+				const resume = Promise.withResolvers<void>();
+				const send = S3Client.prototype.send;
+				const pause = vi
+					.spyOn(S3Client.prototype, "send")
+					.mockImplementation(async function (this: S3Client, ...args) {
+						if (args[0] instanceof CopyObjectCommand) {
+							copying.resolve();
+							await resume.promise;
+						}
+						return Reflect.apply(send, this, args);
+					});
+				try {
+					const transfer = video.transfer().catch((error: unknown) => error);
+					await copying.promise;
+					expect(await video.requestAsSource()).toEqual({
+						status: "processing",
+					});
+					if (scenario === "the backfill finishes") {
+						expect(await video.finishBackfill()).toEqual({ success: true });
+					} else {
+						session.backfills.length = 0;
+						await putEditTranscript(sourceOwnerId, id, "Hello");
 					}
-					return Reflect.apply(send, this, args);
+					resume.resolve();
+					if ((await transfer) instanceof RetryableError)
+						await video.transfer();
+				} finally {
+					resume.resolve();
+					pause.mockRestore();
+				}
+				expect(await video.openAsTarget()).toMatchObject({
+					status: "ready",
+					transcript: { words: [{ text: "Hello" }] },
 				});
-			try {
-				const transfer = video.transfer().catch((error: unknown) => error);
-				await copying.promise;
-				expect(await video.requestAsSource()).toEqual({ status: "processing" });
-				expect(await video.finishBackfill()).toEqual({ success: true });
-				resume.resolve();
-				if ((await transfer) instanceof RetryableError) await video.transfer();
-			} finally {
-				resume.resolve();
-				pause.mockRestore();
-			}
-			expect(await video.openAsTarget()).toMatchObject({
-				status: "ready",
-				transcript: { words: [{ text: "Hello" }] },
-			});
-		});
+			},
+		);
 
 		it("lets the new owner retry right away when the backfill is still pending", async () => {
 			const video = await prepareVideo("cap_pending");

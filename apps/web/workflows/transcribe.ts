@@ -61,6 +61,10 @@ import { isMediaProcessingSuspended } from "@/lib/media-processing-policy";
 import { planSegmentsAudioExtraction } from "@/lib/segments-audio";
 import { downloadConcatenatedSegments } from "@/lib/segments-audio-download";
 import { fetchStorageUrl } from "@/lib/storage-fetch";
+import {
+	EDIT_TRANSCRIPT_TEMP_AUDIO_FILENAME,
+	TEMP_AUDIO_FILENAME,
+} from "@/lib/transcribe-utils";
 import { decodeStorageVideo } from "@/lib/video-storage";
 import { runWorkflowPromise } from "@/lib/workflow-runtime";
 
@@ -92,8 +96,6 @@ interface BackfillEditTranscriptPayload {
 	userId: string;
 	requestId: string;
 }
-
-const EDIT_TRANSCRIPT_TEMP_AUDIO_FILENAME = "audio-edit-transcript-v3-temp.mp3";
 
 interface TranscriptionArtifacts {
 	vtt: string;
@@ -619,7 +621,7 @@ async function extractAudio(
 	videoId: string,
 	userId: string,
 	video: typeof videos.$inferSelect,
-	tempAudioFilename = "audio-temp.mp3",
+	tempAudioFilename = TEMP_AUDIO_FILENAME,
 	sourceKeyOverride?: string,
 ): Promise<string | null> {
 	"use step";
@@ -799,7 +801,7 @@ async function extractAudioFromSegmentsImpl(
 	videoId: string,
 	userId: string,
 	video: typeof videos.$inferSelect,
-	tempAudioFilename = "audio-temp.mp3",
+	tempAudioFilename = TEMP_AUDIO_FILENAME,
 ): Promise<SegmentsAudioExtraction> {
 	try {
 		const [bucket] = await Storage.getAccessForVideo(
@@ -1137,7 +1139,10 @@ async function finishEditTranscriptBackfill(
 	await db()
 		.update(videos)
 		.set({
-			metadata: sql`JSON_SET(COALESCE(${videos.metadata}, JSON_OBJECT()), '$.editTranscriptBackfill.status', ${result})`,
+			metadata:
+				result === "error"
+					? sql`JSON_SET(COALESCE(${videos.metadata}, JSON_OBJECT()), '$.editTranscriptBackfill.status', 'error')`
+					: sql`JSON_REMOVE(COALESCE(${videos.metadata}, JSON_OBJECT()), '$.editTranscriptBackfill')`,
 			updatedAt: sql`${videos.updatedAt}`,
 		})
 		.where(
@@ -1153,7 +1158,7 @@ async function cleanupTempAudio(
 	videoId: string,
 	userId: string,
 	video: typeof videos.$inferSelect,
-	tempAudioFilename = "audio-temp.mp3",
+	tempAudioFilename = TEMP_AUDIO_FILENAME,
 ): Promise<void> {
 	"use step";
 
