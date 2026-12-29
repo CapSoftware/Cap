@@ -1907,11 +1907,11 @@ size_unavailable_body = "Unter Wayland können Apps die Fenstergröße anderer A
 focus_title = "Fokusmodus"
 focus_on = "Nur dieses Fenster"
 focus_off = "Andere Fenster möglich"
-focus_instant_camera = "Bereich mit Kamera"
+focus_body_off = "Aktiviere den Fokusmodus, um nur dieses Fenster aufzunehmen."
 focus_enable = "Fokusmodus aktivieren"
 focus_disable = "Fokusmodus deaktivieren"
 focus_body = "Nur der Inhalt dieses Fensters wird aufgenommen. Andere Fenster, auch solche davor, und der Rest des Bildschirms erscheinen nicht im Video."
-focus_body_instant_camera = "Instant nimmt den Bildschirmbereich mit Kamera auf. Andere Fenster können sichtbar sein. Wechsle zu Studio, um nur dieses Fenster aufzunehmen."
+focus_body_instant_camera = "Bei ausgewählter Kamera oder ausgewähltem Bild nimmt Instant den Bildschirmbereich auf. Für nur dieses Fenster nutze Studio mit aktiviertem Fokusmodus."
 center_title = "Auf dem Bildschirm zentrieren"
 center_description = "Verschiebt das Fenster beim Auswählen in die Mitte"
 

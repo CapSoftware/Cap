@@ -1909,11 +1909,11 @@ size_unavailable_body = "Wayland doesn't let apps resize other apps' windows."
 focus_title = { text = "Focus mode", context = "Card title above a switch in the window picker. Focus mode centres the picked window and records only it." }
 focus_on = { text = "Recording only this window", context = "Subtitle under Focus mode while it is on, before recording starts. 11.5px, one line.", max_px = 162, size = 11.5 }
 focus_off = { text = "Other windows may appear", context = "One-line subtitle when Focus mode is off.", max_px = 162, size = 11.5 }
-focus_instant_camera = { text = "Screen region with camera", context = "One-line subtitle when Instant captures the screen region to include a camera or picture, even with Focus mode on.", max_px = 162, size = 11.5 }
+focus_body_off = "Turn on Focus mode to record only this window."
 focus_enable = "Enable focus mode"
 focus_disable = "Turn off focus mode"
 focus_body = "Only what's inside this window is recorded. Other windows, even ones on top of it, and the rest of your screen stay out of the video."
-focus_body_instant_camera = "Instant records the screen region to include your camera. Other windows may appear. Switch to Studio to isolate the window."
+focus_body_instant_camera = "Instant records the screen region when a camera or picture is selected. To record just this window, use Studio with Focus mode on."
 center_title = { text = "Center on screen", context = "Option under Focus mode in the window picker, with a switch." }
 center_description = { text = "Move the window to the middle when you pick it", context = "Subtitle under Center on screen." }
 

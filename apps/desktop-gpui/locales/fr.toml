@@ -1907,11 +1907,11 @@ size_unavailable_body = "Wayland ne permet pas aux apps de redimensionner les fe
 focus_title = "Mode focus"
 focus_on = "Cette fenêtre seule"
 focus_off = "Autres fenêtres possibles"
-focus_instant_camera = "Zone avec caméra"
+focus_body_off = "Activez le mode focus pour enregistrer uniquement cette fenêtre."
 focus_enable = "Activer le mode focus"
 focus_disable = "Désactiver le mode focus"
 focus_body = "Seul le contenu de cette fenêtre est enregistré. Les autres fenêtres, même celles placées devant, et le reste de l'écran restent hors de la vidéo."
-focus_body_instant_camera = "Instant enregistre la zone d’écran pour inclure la caméra. D’autres fenêtres peuvent apparaître. Passez à Studio pour isoler la fenêtre."
+focus_body_instant_camera = "Si une caméra ou une image est sélectionnée, Instant enregistre la zone d’écran. Pour enregistrer uniquement cette fenêtre, utilisez Studio avec le mode focus activé."
 center_title = "Centrer à l'écran"
 center_description = "Déplace la fenêtre au centre quand vous la choisissez"
 

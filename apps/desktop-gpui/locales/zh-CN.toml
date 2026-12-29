@@ -1907,11 +1907,11 @@ size_unavailable_body = "Wayland 不允许应用调整其他应用的窗口大�
 focus_title = "聚焦模式"
 focus_on = "将只录制此窗口"
 focus_off = "可能会录入其他窗口"
-focus_instant_camera = "录制屏幕区域和摄像头"
+focus_body_off = "开启聚焦模式即可只录制此窗口。"
 focus_enable = "开启聚焦模式"
 focus_disable = "关闭聚焦模式"
 focus_body = "只录制此窗口内的内容。其他窗口（即使在它上方）和屏幕的其余部分都不会出现在视频中。"
-focus_body_instant_camera = "Instant 会录制屏幕区域以包含摄像头画面，其他窗口也可能被录入。切换到 Studio 即可只录制此窗口。"
+focus_body_instant_camera = "选择摄像头或图片后，Instant 会录制屏幕区域。如需只录制此窗口，请在 Studio 中开启聚焦模式。"
 center_title = "在屏幕上居中"
 center_description = "选择窗口时将其移到屏幕中央"
 

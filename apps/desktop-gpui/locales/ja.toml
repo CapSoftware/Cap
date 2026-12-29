@@ -1907,11 +1907,11 @@ size_unavailable_body = "Waylandでは、アプリがほかのアプリのウィ
 focus_title = "フォーカスモード"
 focus_on = "このウィンドウのみ"
 focus_off = "他のウィンドウも映ります"
-focus_instant_camera = "画面領域とカメラを録画"
+focus_body_off = "このウィンドウだけを録画するにはフォーカスモードをオンにしてください。"
 focus_enable = "フォーカスモードをオンにする"
 focus_disable = "フォーカスモードをオフにする"
 focus_body = "このウィンドウ内の内容だけを録画します。ほかのウィンドウ（手前にあるものも含む）や画面のほかの部分は動画に映りません。"
-focus_body_instant_camera = "Instantではカメラを含めるため画面領域を録画します。他のウィンドウが映る場合があります。このウィンドウだけを録画するにはStudioに切り替えてください。"
+focus_body_instant_camera = "カメラまたは画像を選択すると、Instantでは画面領域を録画します。このウィンドウだけを録画するには、Studioでフォーカスモードをオンにしてください。"
 center_title = "画面の中央に配置"
 center_description = "選んだときにウィンドウを画面の中央に移動します"
 

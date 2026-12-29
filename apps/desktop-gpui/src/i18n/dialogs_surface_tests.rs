@@ -455,8 +455,8 @@ fn dialog_surfaces_match_the_literals_they_replaced() {
         ),
         (tr::overlay::window::focus_off(), "Other windows may appear"),
         (
-            tr::overlay::window::focus_instant_camera(),
-            "Screen region with camera",
+            tr::overlay::window::focus_body_off(),
+            "Turn on Focus mode to record only this window.",
         ),
         (tr::overlay::window::focus_enable(), "Enable focus mode"),
         (tr::overlay::window::focus_disable(), "Turn off focus mode"),
@@ -466,7 +466,7 @@ fn dialog_surfaces_match_the_literals_they_replaced() {
         ),
         (
             tr::overlay::window::focus_body_instant_camera(),
-            "Instant records the screen region to include your camera. Other windows may appear. Switch to Studio to isolate the window.",
+            "Instant records the screen region when a camera or picture is selected. To record just this window, use Studio with Focus mode on.",
         ),
         (tr::overlay::window::center_title(), "Center on screen"),
         (
