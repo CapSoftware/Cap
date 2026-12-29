@@ -2438,8 +2438,15 @@ pub fn choose_mode_in_mode_select(mode: Mode, cx: &mut App) {
 /// select window -- lands here.
 pub fn set_recording_mode(mode: Mode, cx: &mut App) {
     let main = cx.global::<AppWindows>().main;
-    main.update(cx, |view, _window, cx| view.set_mode(mode, cx))
-        .ok();
+    let applied = main.update(cx, |view, _window, cx| {
+        view.set_mode(mode, cx);
+        view.mode()
+    });
+    if let Some(onboarding) = cx.global::<AppWindows>().onboarding {
+        let _ = onboarding.update(cx, |view, _, cx| {
+            view.mode_changed(mode, applied.ok(), cx);
+        });
+    }
     // Open overlays label their start button with the mode.
     refresh_target_overlays(cx);
 }

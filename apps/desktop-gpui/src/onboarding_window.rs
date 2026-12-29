@@ -33,13 +33,19 @@ pub const ONBOARDING_HEADER_HEIGHT: f32 = 36.;
 
 const TOGGLE_HORIZONTAL_PADDING: f32 = 48.;
 const TOGGLE_CIRCLE_SIZE: f32 = 80.;
-const TOGGLE_CIRCLE_GAP: f32 = 112.;
 const TOGGLE_PILL_PADDING: f32 = 16.;
 const TOGGLE_LABEL_WIDTH: f32 = 184.;
 const TOGGLE_LABEL_GAP: f32 = 8.;
 const TOGGLE_LABEL_FONT_SIZE: f32 = 13.;
 const TOGGLE_NOTE_FONT_SIZE: f32 = 12.;
 const TOGGLE_NOTE_LINE_HEIGHT: f32 = 16.;
+
+fn toggle_dimensions(width: f32) -> (f32, f32, f32) {
+    let column = ((width - 2. * TOGGLE_HORIZONTAL_PADDING - 2. * TOGGLE_LABEL_GAP) / 3.)
+        .clamp(1., TOGGLE_LABEL_WIDTH);
+    let circle = TOGGLE_CIRCLE_SIZE.min(column);
+    (column, circle, column + TOGGLE_LABEL_GAP - circle)
+}
 
 const POLL_INTERVAL: Duration = Duration::from_secs(1);
 const REQUEST_GRACE: Duration = Duration::from_secs(2);
@@ -317,6 +323,8 @@ pub struct OnboardingWindow {
     demo_phase: usize,
     demo_cycle: usize,
     mode_choice: ModeChoice,
+    mode_focus: [FocusHandle; 3],
+    mode_save_failed: bool,
     step_revision: usize,
     transition_direction: f32,
     faq_open: [bool; FAQ.len()],
@@ -374,6 +382,8 @@ impl OnboardingWindow {
             demo_task: None,
             demo_phase: 0,
             demo_cycle: 0,
+            mode_focus: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
+            mode_save_failed: false,
             mode_choice: ModeChoice {
                 selected: Mode::from_store(),
             },
@@ -612,6 +622,7 @@ impl OnboardingWindow {
         self.demo_phase = 0;
         self.demo_cycle = 0;
         self.mode_choice.on_step_entered(step, Mode::from_store);
+        self.mode_save_failed = false;
         self.screenshot_tool_status.on_step_entered(step);
         self.focus_root(window, cx);
         if self.permissions_visible() {
@@ -667,6 +678,29 @@ impl OnboardingWindow {
                 self.continue_from_welcome(window, cx);
             }
             return;
+        }
+        if self.step == Step::Toggle {
+            if key.key == "tab" {
+                if key.modifiers.shift {
+                    window.focus_prev(cx);
+                } else {
+                    window.focus_next(cx);
+                }
+                window.prevent_default();
+                cx.stop_propagation();
+                return;
+            }
+            if matches!(key.key.as_str(), "enter" | "space")
+                && let Some(index) = self
+                    .mode_focus
+                    .iter()
+                    .position(|focus| focus.is_focused(window))
+            {
+                self.choose_mode(MODES[index].mode, cx);
+                window.prevent_default();
+                cx.stop_propagation();
+                return;
+            }
         }
         match key.key.as_str() {
             "right" if !self.permissions_only && self.step != Step::Faq => self.next(window, cx),
@@ -977,8 +1011,9 @@ impl ModeChoice {
         }
     }
 
-    fn choose(&mut self, mode: Mode) {
-        self.selected = mode;
+    fn sync(&mut self, requested: Mode, applied: Option<Mode>, saved: Mode) -> bool {
+        self.selected = saved;
+        applied == Some(requested) && saved == requested
     }
 }
 
@@ -1740,12 +1775,25 @@ impl OnboardingWindow {
     }
 
     fn choose_mode(&mut self, mode: Mode, cx: &mut Context<Self>) {
-        self.mode_choice.choose(mode);
         cx.defer(move |cx| crate::app_windows::set_recording_mode(mode, cx));
-        cx.notify();
     }
 
-    fn render_toggle(&self, cx: &mut Context<Self>) -> AnyElement {
+    pub(crate) fn mode_changed(
+        &mut self,
+        requested: Mode,
+        applied: Option<Mode>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.step == Step::Toggle {
+            self.mode_save_failed = !self
+                .mode_choice
+                .sync(requested, applied, Mode::from_store());
+            cx.notify();
+        }
+    }
+
+    fn render_toggle(&self, width: f32, cx: &mut Context<Self>) -> AnyElement {
+        let (column, circle, circle_gap) = toggle_dimensions(width);
         let theme = self.theme;
         let selected = self.mode_choice.selected;
         div()
@@ -1770,18 +1818,19 @@ impl OnboardingWindow {
                         self.paper_card()
                             .rounded_full()
                             .flex()
-                            .gap(px(TOGGLE_CIRCLE_GAP))
+                            .gap(px(circle_gap))
                             .p(px(TOGGLE_PILL_PADDING))
                             .children(MODES.iter().enumerate().map(|(index, mode)| {
                                 let active = mode.mode == selected;
                                 div()
                                     .id(("onboarding-mode", index))
-                                    .tab_index(0)
+                                    .track_focus(&self.mode_focus[index])
+                                    .map(crate::ui::keyboard_nav::ring)
                                     .role(gpui::Role::Button)
                                     .aria_label((mode.title)())
                                     .aria_description((mode.choice)())
                                     .aria_selected(active)
-                                    .size(px(TOGGLE_CIRCLE_SIZE))
+                                    .size(px(circle))
                                     .rounded_full()
                                     .border_2()
                                     .border_color(if active { theme.blue_9 } else { theme.gray_5 })
@@ -1814,7 +1863,7 @@ impl OnboardingWindow {
                         MODES.iter().enumerate().map(|(index, mode)| {
                             div()
                                 .id(("onboarding-mode-label", index))
-                                .w(px(TOGGLE_LABEL_WIDTH))
+                                .w(px(column))
                                 .flex_shrink_0()
                                 .flex()
                                 .flex_col()
@@ -1848,6 +1897,13 @@ impl OnboardingWindow {
                         }),
                     )),
             )
+            .when(self.mode_save_failed, |step| {
+                step.child(copy(
+                    tr::onboarding::error::save_progress(),
+                    12.,
+                    stage::Paper::new(&theme).red,
+                ))
+            })
             .into_any_element()
     }
 
@@ -3200,7 +3256,7 @@ impl Render for OnboardingWindow {
             Step::Instant => self.render_detail(0, cx),
             Step::Studio => self.render_detail(1, cx),
             Step::Screenshot => self.render_detail(2, cx),
-            Step::Toggle => self.render_toggle(cx),
+            Step::Toggle => self.render_toggle(width, cx),
             Step::Shortcuts => self.render_shortcuts(),
             Step::Faq => self.render_faq(cx),
         };
@@ -3620,15 +3676,14 @@ mod tests {
 
     #[test]
     fn toggle_mode_labels_align_with_circles_and_fit_all_locales_on_one_line() {
-        let circle_pitch = TOGGLE_CIRCLE_SIZE + TOGGLE_CIRCLE_GAP;
+        let (_, circle, gap) = toggle_dimensions(ONBOARDING_WIDTH);
+        let circle_pitch = circle + gap;
         let label_pitch = TOGGLE_LABEL_WIDTH + TOGGLE_LABEL_GAP;
         assert_eq!(circle_pitch, label_pitch);
 
         let content_width = ONBOARDING_WIDTH - 2. * TOGGLE_HORIZONTAL_PADDING;
         let count = MODES.len() as f32;
-        let pill_width = count * TOGGLE_CIRCLE_SIZE
-            + (count - 1.) * TOGGLE_CIRCLE_GAP
-            + 2. * TOGGLE_PILL_PADDING;
+        let pill_width = count * TOGGLE_CIRCLE_SIZE + (count - 1.) * gap + 2. * TOGGLE_PILL_PADDING;
         let label_row_width = count * TOGGLE_LABEL_WIDTH + (count - 1.) * TOGGLE_LABEL_GAP;
         assert!(pill_width <= content_width);
         assert!(label_row_width <= content_width);
@@ -3668,8 +3723,35 @@ mod tests {
                     checked += 1;
                 }
             }
-            assert_eq!(checked, sections.len(), "missing mode titles in {}", locale.code());
+            assert_eq!(
+                checked,
+                sections.len(),
+                "missing mode titles in {}",
+                locale.code()
+            );
         }
+    }
+
+    #[test]
+    fn mode_choice_columns_fit_a_scaled_display() {
+        for width in [508., 540., ONBOARDING_WIDTH] {
+            let (column, circle, gap) = toggle_dimensions(width);
+            assert_eq!(circle + gap, column + TOGGLE_LABEL_GAP);
+            assert!(3. * column + 2. * TOGGLE_LABEL_GAP <= width - 2. * TOGGLE_HORIZONTAL_PADDING);
+        }
+        assert_eq!(toggle_dimensions(ONBOARDING_WIDTH).0, TOGGLE_LABEL_WIDTH);
+    }
+
+    #[test]
+    fn failed_or_blocked_mode_changes_keep_the_saved_choice_and_can_retry() {
+        let mut choice = ModeChoice {
+            selected: Mode::Instant,
+        };
+        assert!(!choice.sync(Mode::Studio, Some(Mode::Instant), Mode::Instant));
+        assert!(!choice.sync(Mode::Studio, Some(Mode::Studio), Mode::Instant));
+        assert_eq!(choice.selected, Mode::Instant);
+        assert!(choice.sync(Mode::Studio, Some(Mode::Studio), Mode::Studio));
+        assert_eq!(choice.selected, Mode::Studio);
     }
 
     #[test]
@@ -3686,7 +3768,7 @@ mod tests {
         choice.on_step_entered(Step::Toggle, Mode::from_store);
         assert_eq!(choice.selected, Mode::Studio);
 
-        choice.choose(Mode::Screenshot);
+        assert!(choice.sync(Mode::Screenshot, Some(Mode::Screenshot), Mode::Screenshot));
         assert_eq!(choice.selected, Mode::Screenshot);
         assert!(store::set_recording_mode_slug(Mode::Screenshot.slug()));
         for step in [
@@ -3713,7 +3795,7 @@ mod tests {
             selected: Mode::Instant,
         };
 
-        choice.choose(Mode::Screenshot);
+        assert!(choice.sync(Mode::Screenshot, Some(Mode::Screenshot), Mode::Screenshot));
         for step in Step::ALL {
             if step == Step::Toggle {
                 continue;
@@ -3739,7 +3821,7 @@ mod tests {
         });
         assert_eq!((choice.selected, reads), (Mode::Studio, 1));
 
-        choice.choose(Mode::Screenshot);
+        assert!(choice.sync(Mode::Screenshot, Some(Mode::Screenshot), Mode::Screenshot));
         choice.on_window_activation(true, Step::Toggle, || {
             reads += 1;
             Mode::Instant

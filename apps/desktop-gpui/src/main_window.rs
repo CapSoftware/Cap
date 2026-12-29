@@ -2948,6 +2948,13 @@ impl MainWindow {
         {
             return;
         }
+        let onboarding = crate::app_windows::onboarding_is_open(cx);
+        if self.mode != mode || (onboarding && Mode::from_store() != mode) {
+            let saved = crate::store::set_recording_mode_slug(mode.slug());
+            if onboarding && !saved {
+                return;
+            }
+        }
         // A pick ends the capture command's mode, so a picker it opened
         // follows the pick even when that is already the saved mode.
         let select = crate::target_overlay::TargetSelect::global(cx);
@@ -2970,17 +2977,6 @@ impl MainWindow {
             target_select = select.read(cx).recording_mode.panel_title(),
             "recording mode changed"
         );
-        // `commands.setRecordingMode(mode)`, which is
-        // `RecordingSettingsStore::set_mode` plus the two tray refreshes it
-        // triggers (`handle_mode_selection`). Every mode affordance -- the
-        // pill, the info panel, the mode select window and the tray's own
-        // mode picker -- reaches this method, so this is the one place
-        // the setting is written.
-        // Written inline, like every other store write in this app (and like
-        // `RecordingSettingsStore::set_mode` itself): a background write would
-        // land *after* the tray re-read the setting, and the tick would stay on
-        // the old mode.
-        crate::store::set_recording_mode_slug(mode.slug());
         cx.defer(move |cx: &mut gpui::App| crate::tray::mode_changed(mode, cx));
         cx.notify();
     }
