@@ -544,5 +544,42 @@ describe.runIf(Boolean(databaseUrl))(
 				.where(eq(Db.spaces.id, spaceId as never));
 			expect(await listed()).toEqual([v1, v2, v3]);
 		});
+
+		it("pages a public folder without repeating videos made in the same second", async () => {
+			const { getPublicCollectionPageData } = await import(
+				"@/lib/public-collections"
+			);
+			const { orgId, ownerId } = await createOrg();
+			fixture.sessionUserId = "";
+			const folderId = id();
+			await database()
+				.insert(Db.folders)
+				.values({
+					id: folderId as never,
+					name: "Imports",
+					organizationId: orgId as never,
+					createdById: ownerId as never,
+					public: true,
+				});
+			const createdAt = new Date("2026-05-01T09:00:00Z");
+			const videoIds: string[] = [];
+			for (let index = 0; index < 16; index++) {
+				videoIds.push(
+					await createVideo(ownerId, orgId, {
+						public: true,
+						folderId: folderId as never,
+						createdAt,
+					}),
+				);
+			}
+			const page = async (number: number) =>
+				(await getPublicCollectionPageData(folderId, number))?.videos.map(
+					(video) => video.id as string,
+				) ?? [];
+
+			const listed = [...(await page(1)), ...(await page(2))];
+
+			expect(listed).toEqual([...videoIds].sort().reverse());
+		});
 	},
 );
