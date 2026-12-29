@@ -103,7 +103,7 @@ describe("readFragmentDuration", () => {
 		const reader = rangeReader(bytes.subarray(0, -1));
 		await expect(
 			readFragmentDuration(reader.read, bytes.length, { timescale: 1000 }),
-		).rejects.toThrow(FragmentedMp4Error);
+		).rejects.toThrow("Unexpected fragment read length");
 	});
 
 	it("rejects a fragment whose samples have no duration", async () => {
