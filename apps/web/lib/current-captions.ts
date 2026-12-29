@@ -23,22 +23,22 @@ const filmUploadedAt = async (videoId: Video.VideoId) => {
 	return job?.updatedAt;
 };
 
-// Captions belong to the film they were made for. When the film was uploaded
-// again, only captions written after that belong to it. Storage without file
-// times counts on the transcription status, which starts over with the upload.
+export function getCaptionReuploadKey(video: CaptionedVideo) {
+	const prefix = `${video.ownerId}/${video.id}/`;
+	const key = video.source.outputKey;
+	return key?.startsWith(`${prefix}.recording/outputs/reupload-`)
+		? key.slice(prefix.length)
+		: undefined;
+}
+
 export const hasCurrentCaptions = <E, R>(
 	video: CaptionedVideo,
 	key: string,
 	headObject: (key: string) => Effect.Effect<{ LastModified?: Date }, E, R>,
 ) =>
 	Effect.gen(function* () {
+		if (!getCaptionReuploadKey(video)) return true;
 		const prefix = `${video.ownerId}/${video.id}/`;
-		if (
-			!video.source.outputKey?.startsWith(
-				`${prefix}.recording/outputs/reupload-`,
-			)
-		)
-			return true;
 		const name = key.startsWith(prefix) ? key.slice(prefix.length) : "";
 		if (name !== CAPTIONS && !TRANSLATED_CAPTIONS.test(name)) return true;
 		const uploadedAt = yield* Effect.tryPromise(() => filmUploadedAt(video.id));

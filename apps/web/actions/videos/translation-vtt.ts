@@ -27,6 +27,10 @@ function hasCueText(block: string): boolean {
 	);
 }
 
+export function hasTranscriptCues(content: string): boolean {
+	return splitVtt(content)?.some(hasCueText) ?? false;
+}
+
 function cueIdentifier(block: string): string {
 	const lines = block.split("\n");
 	const timestampIndex = lines.findIndex((line) => line.includes("-->"));
@@ -128,20 +132,40 @@ function sourceFingerprint(source: string): string {
 	return `${SOURCE_FINGERPRINT_PREFIX}${sourceDigest(source)}`;
 }
 
+function reuploadFingerprint(key: string): string {
+	return `cap-reupload-sha256 ${sourceDigest(key)}`;
+}
+
 export function withSourceFingerprint(
 	source: string,
 	translation: string,
+	reuploadKey?: string,
 ): string | null {
 	const blocks = splitVtt(translation);
 	if (!blocks) return null;
 	const [header, ...cues] = blocks;
-	return [header, sourceFingerprint(source), ...cues].join("\n\n");
+	const note = sourceFingerprint(source);
+	return [
+		header,
+		reuploadKey ? `${note}\n${reuploadFingerprint(reuploadKey)}` : note,
+		...cues,
+	].join("\n\n");
 }
 
-export function readStandaloneTranslation(cached: string): string | null {
+export function readStandaloneTranslation(
+	cached: string,
+	reuploadKey?: string,
+): string | null {
 	const blocks = splitVtt(cached);
 	if (!blocks) return null;
-	if (blocks[1]?.startsWith(SOURCE_FINGERPRINT_PREFIX)) blocks.splice(1, 1);
+	const note = blocks[1];
+	if (note?.startsWith(SOURCE_FINGERPRINT_PREFIX)) {
+		// An older translation can finish after a reupload, so its write time
+		// alone can't identify the recording when the source cues are missing.
+		if (reuploadKey && note.split("\n")[1] !== reuploadFingerprint(reuploadKey))
+			return null;
+		blocks.splice(1, 1);
+	}
 	return blocks.some(hasCueText) ? blocks.join("\n\n") : null;
 }
 
@@ -150,7 +174,8 @@ export function readCachedTranslation(
 	cached: string,
 ): string | null {
 	const blocks = splitVtt(cached);
-	if (!blocks || blocks[1] !== sourceFingerprint(source)) return null;
+	if (!blocks || blocks[1]?.split("\n", 1)[0] !== sourceFingerprint(source))
+		return null;
 	const translation = [blocks[0], ...blocks.slice(2)].join("\n\n");
 	return isCompleteTranslation(source, translation) ? translation : null;
 }

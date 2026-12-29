@@ -9,7 +9,10 @@ import { eq } from "drizzle-orm";
 import { Effect, Exit, Option } from "effect";
 import { isAiConfigured } from "@/lib/ai/provider";
 import { runWithAiProviders } from "@/lib/ai/run";
-import { hasCurrentCaptions } from "@/lib/current-captions";
+import {
+	getCaptionReuploadKey,
+	hasCurrentCaptions,
+} from "@/lib/current-captions";
 import { isRateLimited, RATE_LIMIT_IDS } from "@/lib/rate-limit";
 import * as EffectRuntime from "@/lib/server";
 import { runPromise } from "@/lib/server";
@@ -20,6 +23,7 @@ import {
 	SUPPORTED_LANGUAGES,
 } from "./translation-languages";
 import {
+	hasTranscriptCues,
 	isCompleteTranslation,
 	joinTranslationChunks,
 	readCachedTranslation,
@@ -59,12 +63,14 @@ export async function translateTranscript(
 		return { success: false, rateLimited: true, message: "Too many requests" };
 	}
 
+	const loadVideo = () =>
+		db().select({ video: videos }).from(videos).where(eq(videos.id, videoId));
 	const exit = await Effect.gen(function* () {
 		const videosPolicy = yield* VideosPolicy;
 
-		return yield* Effect.promise(() =>
-			db().select({ video: videos }).from(videos).where(eq(videos.id, videoId)),
-		).pipe(Policy.withPublicPolicy(videosPolicy.canView(videoId)));
+		return yield* Effect.promise(loadVideo).pipe(
+			Policy.withPublicPolicy(videosPolicy.canView(videoId)),
+		);
 	}).pipe(provideOptionalAuth, EffectRuntime.runPromiseExit);
 
 	if (Exit.isFailure(exit)) {
@@ -95,19 +101,23 @@ export async function translateTranscript(
 			runPromise,
 		);
 	const prefix = `${video.ownerId}/${videoId}/transcription`;
+	const reuploadKey = getCaptionReuploadKey(storedVideo);
 	const translatedKey = `${prefix}.${targetLanguage}.vtt`;
 	const originalVtt = await readCurrentVtt(`${prefix}.vtt`);
-	if (Option.isNone(originalVtt) || !originalVtt.value.trim()) {
+	if (Option.isNone(originalVtt) || !hasTranscriptCues(originalVtt.value)) {
 		const saved = await readCurrentVtt(translatedKey);
 		const translatedVtt = Option.isSome(saved)
-			? readStandaloneTranslation(saved.value)
+			? readStandaloneTranslation(saved.value, reuploadKey)
 			: null;
 		return translatedVtt
 			? { success: true, translatedVtt, message: "Retrieved saved translation" }
 			: { success: false, message: "Original transcript not found" };
 	}
 
-	const digest = sourceDigest(originalVtt.value);
+	const source = originalVtt.value;
+	const digest = sourceDigest(
+		reuploadKey ? `${reuploadKey}\n${source}` : source,
+	);
 	const pairKey = `${videoId}:${targetLanguage}:${digest}`;
 	const running = translationsInFlight.get(pairKey);
 	if (running) return waitForRunningTranslation(running);
@@ -116,7 +126,21 @@ export async function translateTranscript(
 		bucket,
 		pairKey,
 		digest,
-		source: originalVtt.value,
+		source,
+		reuploadKey,
+		isCurrent: async () => {
+			const current = await bucket.getObject(`${prefix}.vtt`).pipe(runPromise);
+			if (!Option.contains(current, source)) return false;
+			const [latest] = await loadVideo();
+			return (
+				latest?.video.ownerId === video.ownerId &&
+				latest.video.bucket === video.bucket &&
+				latest.video.storageIntegrationId === video.storageIntegrationId &&
+				latest.video.transcriptionStatus === "COMPLETE" &&
+				decodeStorageVideo(latest.video).source.outputKey ===
+					storedVideo.source.outputKey
+			);
+		},
 		targetLanguage,
 		translatedKey,
 		attemptKey: `${video.ownerId}/${videoId}/translation-status/${targetLanguage}.${digest.slice(0, 16)}.json`,
@@ -134,6 +158,8 @@ interface PairTranslation {
 	pairKey: string;
 	digest: string;
 	source: string;
+	reuploadKey?: string;
+	isCurrent: () => Promise<boolean>;
 	targetLanguage: LanguageCode;
 	translatedKey: string;
 	attemptKey: string;
@@ -413,22 +439,34 @@ async function runTranslation(
 		return TRANSLATION_FAILED;
 	}
 
-	const cacheBody = withSourceFingerprint(translation.source, translatedVtt);
-	if (cacheBody) {
-		try {
+	try {
+		if (!(await translation.isCurrent())) {
+			return {
+				success: false,
+				message: "Transcript changed during translation",
+			};
+		}
+		const cacheBody = withSourceFingerprint(
+			translation.source,
+			translatedVtt,
+			translation.reuploadKey,
+		);
+		if (cacheBody) {
 			await translation.bucket
 				.putObject(translation.translatedKey, cacheBody, {
 					contentType: "text/vtt",
 				})
-				.pipe(runPromise);
-		} catch (error) {
-			console.error(
-				"[translateTranscript] Failed to cache translation:",
-				error,
-			);
+				.pipe(runPromise)
+				.catch((error) => {
+					console.error(
+						"[translateTranscript] Failed to cache translation:",
+						error,
+					);
+				});
 		}
+	} finally {
+		await releaseClaim(translation, claim);
 	}
-	await releaseClaim(translation, claim);
 
 	return {
 		success: true,

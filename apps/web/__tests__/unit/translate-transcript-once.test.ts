@@ -357,7 +357,7 @@ describe("translateTranscript runs one translation pass per video and language",
 		expect(markerKeys()).toEqual([]);
 	});
 
-	it.each([undefined, "", " \t\r\n"])(
+	it.each([undefined, "", " \t\r\n", "WEBVTT\n\n"])(
 		"opens saved Spanish captions when the original is %j",
 		async (original) => {
 			const spanish =
@@ -381,6 +381,9 @@ describe("translateTranscript runs one translation pass per video and language",
 			});
 			expect(mocks.generateText).not.toHaveBeenCalled();
 			expect(mocks.claimWrites).toBe(0);
+			expect(
+				mocks.objects.get(`${ownerId}/${videoId}/transcription.es.vtt`)?.body,
+			).toBe(saved);
 		},
 	);
 
@@ -417,6 +420,76 @@ describe("translateTranscript runs one translation pass per video and language",
 		await expect(translateTranscript(videoId, "es")).resolves.toMatchObject({
 			success: true,
 			translatedVtt: makeSource("Hola"),
+		});
+		expect(mocks.generateText).not.toHaveBeenCalled();
+	});
+
+	it("releases the claim if a new recording has the same transcript", async () => {
+		succeed();
+		mocks.generateText.mockImplementationOnce(
+			async ({ prompt }: { prompt: string }) => {
+				mocks.source = reuploadSource;
+				return { text: translatedChunk(prompt), finishReason: "stop" };
+			},
+		);
+		const translateTranscript = await loadAction();
+
+		await expect(translateTranscript(videoId, "ja")).resolves.toMatchObject({
+			success: false,
+		});
+		expect([...mocks.objects.keys()]).toEqual([sourceKey]);
+	});
+
+	it("keeps a late Drive translation out of a replacement recording", async () => {
+		mocks.provider = "googleDrive";
+		mocks.writtenAt = new Date("2026-12-01T10:01:00Z");
+		const started = Promise.withResolvers<void>();
+		const finish = Promise.withResolvers<void>();
+		succeed();
+		mocks.generateText.mockImplementationOnce(
+			async ({ prompt }: { prompt: string }) => {
+				started.resolve();
+				await finish.promise;
+				return { text: translatedChunk(prompt), finishReason: "stop" };
+			},
+		);
+		const translateTranscript = await loadAction();
+		const oldPass = translateTranscript(videoId, "ja");
+		await started.promise;
+		mocks.source = reuploadSource;
+		store(sourceKey, makeSource("Replacement"));
+		const replacement = await translateTranscript(videoId, "ja");
+		expect(replacement.translatedVtt).toContain("ja Replacement line 0");
+		finish.resolve();
+
+		await expect(oldPass).resolves.toMatchObject({ success: false });
+		mocks.objects.delete(sourceKey);
+		mocks.aiConfigured = false;
+		await expect(translateTranscript(videoId, "ja")).resolves.toMatchObject({
+			success: true,
+			translatedVtt: replacement.translatedVtt,
+		});
+		mocks.source = {
+			...reuploadSource,
+			outputKey: reuploadSource.outputKey.replace("reupload-1", "reupload-2"),
+		};
+		await expect(translateTranscript(videoId, "ja")).resolves.toMatchObject({
+			success: false,
+		});
+	});
+
+	it("does not trust a previous recording's fingerprint just because Drive saved it late", async () => {
+		mocks.provider = "googleDrive";
+		mocks.source = reuploadSource;
+		mocks.writtenAt = new Date("2026-12-01T10:01:00Z");
+		const saved = withSourceFingerprint(source, makeSource("Hola"));
+		if (!saved) throw new Error("Missing saved translation");
+		store(`${ownerId}/${videoId}/transcription.es.vtt`, saved);
+		store(sourceKey, " \t\r\n");
+		const translateTranscript = await loadAction();
+
+		await expect(translateTranscript(videoId, "es")).resolves.toMatchObject({
+			success: false,
 		});
 		expect(mocks.generateText).not.toHaveBeenCalled();
 	});
