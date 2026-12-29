@@ -604,7 +604,7 @@ async function copyAndVerifyObjects({
 		let condition: { ifMatch: string } | { ifNoneMatch: "*" } | undefined;
 		if (signal) {
 			current = Option.getOrNull(
-				await bucket.getObject(destinationKey).pipe(runWorkflowPromise),
+				await runWorkflowPromise(bucket.getObject(destinationKey), { signal }),
 			);
 		} else if (bucket.provider === "s3" && !item.bucketId) {
 			const snapshot = existing
@@ -631,7 +631,9 @@ async function copyAndVerifyObjects({
 		}
 
 		const stored = Option.getOrNull(
-			await listed.bucket.getObject(transcriptKey).pipe(runWorkflowPromise),
+			await runWorkflowPromise(listed.bucket.getObject(transcriptKey), {
+				signal,
+			}),
 		);
 		if (stored === null) {
 			throw new RetryableError(`Edit transcript missing for ${item.name}`);
@@ -683,9 +685,9 @@ async function copyAndVerifyObjects({
 				runWorkflowPromise,
 			);
 		if (!uploaded) return copyClaimedTranscript(destinationKey);
-		const copied = await bucket
-			.getObject(destinationKey)
-			.pipe(runWorkflowPromise);
+		const copied = await runWorkflowPromise(bucket.getObject(destinationKey), {
+			signal,
+		});
 		if (Option.getOrNull(copied) !== encrypted) {
 			throw new RetryableError(
 				`Could not verify the edit transcript for ${item.name}`,
@@ -1073,9 +1075,12 @@ export async function transferOneVideo(
 		// ownership update.
 		await withEditTranscriptWrite(videoId, async (signal) => {
 			if (copied) {
-				const transcript = await copied.bucket
-					.getObject(getEditTranscriptObjectKey(item.sourceOwnerId, videoId))
-					.pipe(runWorkflowPromise);
+				const transcript = await runWorkflowPromise(
+					copied.bucket.getObject(
+						getEditTranscriptObjectKey(item.sourceOwnerId, videoId),
+					),
+					{ signal },
+				);
 				if (Option.getOrNull(transcript) !== copied.copiedTranscript) {
 					throw new RetryableError(
 						`Edit transcript was saved while copying ${item.name}`,

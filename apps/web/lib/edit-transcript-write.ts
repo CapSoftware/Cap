@@ -27,6 +27,7 @@ export function editTranscriptBusyError() {
 
 // Drive needs the database pool during a PUT. Reserve the transcript across
 // storage calls without keeping a transaction open, and abort before expiry.
+// Pass the signal to every storage call: finished work is never reported as late.
 export async function withEditTranscriptWrite<T>(
 	videoId: Video.VideoId,
 	write: (signal: AbortSignal) => Promise<T>,
@@ -44,9 +45,7 @@ export async function withEditTranscriptWrite<T>(
 
 	try {
 		signal.throwIfAborted();
-		const result = await write(signal);
-		signal.throwIfAborted();
-		return result;
+		return await write(signal);
 	} finally {
 		await db()
 			.update(videos)

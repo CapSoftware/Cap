@@ -13,8 +13,9 @@ const WorkflowRuntime = ManagedRuntime.make(WorkflowDependencies);
 
 export const runWorkflowPromise = <A, E>(
 	effect: Effect.Effect<A, E, Layer.Layer.Success<typeof WorkflowDependencies>>,
+	options?: { signal?: AbortSignal },
 ) =>
-	WorkflowRuntime.runPromiseExit(effect).then((result) => {
+	WorkflowRuntime.runPromiseExit(effect, options).then((result) => {
 		if (Exit.isFailure(result)) {
 			if (Cause.isDieType(result.cause)) throw result.cause.defect;
 			throw result;

@@ -4,7 +4,7 @@ import { S3Error, Storage } from "@cap/web-domain";
 import type { SQL } from "drizzle-orm";
 import { MySqlDialect } from "drizzle-orm/mysql-core";
 import { Effect, Option } from "effect";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { RetryableError } from "workflow";
 import type {
 	ContentTransferPayload,
@@ -493,6 +493,55 @@ describe("content transfer workflow", () => {
 				videoId,
 			),
 		).toBe("Late");
+	});
+
+	describe("when the transcript reservation reaches its deadline", () => {
+		let deadline: AbortController;
+		beforeEach(() => {
+			deadline = new AbortController();
+			vi.spyOn(AbortSignal, "timeout").mockReturnValue(deadline.signal);
+		});
+		afterEach(() => {
+			vi.restoreAllMocks();
+		});
+
+		it("gives up on a stalled transcript read and releases the reservation", async () => {
+			vi.spyOn(bucket, "getObject").mockImplementation(() => {
+				setTimeout(() => deadline.abort());
+				return Effect.promise(() => new Promise<never>(() => {}));
+			});
+			await expect(
+				transferOneVideo("operation", payload, item, progress),
+			).rejects.toBeDefined();
+			expect(ownershipUpdate()).toBeUndefined();
+			const release = new MySqlDialect().sqlToQuery(
+				writes.at(-1)?.set?.metadata as SQL,
+			);
+			expect(release.sql).toContain("'$.editTranscriptWrite'");
+			expect(release.sql).toContain("JSON_REMOVE");
+		});
+
+		it("still finishes a move that commits after the deadline", async () => {
+			const commit = fakeDb.transaction;
+			vi.spyOn(fakeDb, "transaction").mockImplementation(async (run) => {
+				const result = await commit(run);
+				deadline.abort();
+				return result;
+			});
+			const result = await transferOneVideo(
+				"operation",
+				payload,
+				item,
+				progress,
+			);
+			expect(result).toMatchObject({
+				transferredVideos: 1,
+				alreadyOwnedVideos: 0,
+			});
+			expect(
+				[...objects.keys()].some((key) => key.startsWith(`${sourceOwnerId}/`)),
+			).toBe(false);
+		});
 	});
 
 	it.each(["audio-temp.mp3", "audio-edit-transcript-v3-temp.mp3"])(
