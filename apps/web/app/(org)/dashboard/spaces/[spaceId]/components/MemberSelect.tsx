@@ -65,7 +65,6 @@ export const MemberSelect = forwardRef<HTMLDivElement, MemberSelectProps>(
 		const [isOpen, setIsOpen] = useState(false);
 
 		const containerRef = useRef<HTMLDivElement>(null);
-		const triggerWidth = useRef<number>(0);
 		const triggerRef = useRef<HTMLButtonElement>(null);
 		const { activeOrganization } = useDashboardContext();
 
@@ -93,15 +92,12 @@ export const MemberSelect = forwardRef<HTMLDivElement, MemberSelectProps>(
 				}) || [];
 
 		useEffect(() => {
-			if (triggerRef.current) {
-				triggerWidth.current = triggerRef.current.offsetWidth;
-			}
-		}, []);
+			if (disabled) setIsOpen(false);
+		}, [disabled]);
 
 		const handleSelect = (option: TagOption) => {
-			if (!selectedIds.has(option.value)) {
+			if (!disabled && !selectedIds.has(option.value)) {
 				onSelect([...(selected ?? []), option]);
-				setIsOpen(true);
 			}
 		};
 
@@ -159,8 +155,14 @@ export const MemberSelect = forwardRef<HTMLDivElement, MemberSelectProps>(
 							selected.length >= 1 && "mb-2",
 						)}
 					>
-						<DropdownMenu open={isOpen} onOpenChange={setIsOpen}>
-							<DropdownMenuTrigger asChild>
+						<DropdownMenu open={!disabled && isOpen} onOpenChange={setIsOpen}>
+							<DropdownMenuTrigger
+								asChild
+								disabled={disabled}
+								onClick={(event) => {
+									if (!disabled && event.detail === 0) setIsOpen(true);
+								}}
+							>
 								<button
 									type="button"
 									ref={triggerRef}
@@ -236,6 +238,7 @@ export const MemberSelect = forwardRef<HTMLDivElement, MemberSelectProps>(
 								{canManageMembers && tag.value !== user?.id && (
 									<button
 										type="button"
+										disabled={disabled}
 										onClick={() => handleRemove(tag)}
 										className="flex justify-center items-center rounded-full transition-colors cursor-pointer size-6 bg-gray-6 hover:bg-gray-7"
 										aria-label={`Remove ${tag.label}`}
