@@ -26,16 +26,21 @@ export function editTranscriptBusyError() {
 	});
 }
 
-// Stops waiting at the deadline without interrupting the work. A Drive upload
-// creates folders and updates rows as it goes; cutting it off leaves them pending.
-export function waitUntilAborted<T>(work: Promise<T>, signal?: AbortSignal) {
-	if (!signal) return work;
+// Starts the work only if there is time left, and stops waiting at the deadline
+// without interrupting it. A Drive upload creates folders and updates rows as it
+// goes; cutting it off leaves them pending.
+export async function waitUntilAborted<T>(
+	start: () => Promise<T>,
+	signal?: AbortSignal,
+) {
+	if (!signal) return start();
+	signal.throwIfAborted();
 	return Promise.race([
-		work,
+		start(),
 		new Promise<never>((_, reject) => {
-			const stop = () => reject(signal.reason);
-			if (signal.aborted) stop();
-			else signal.addEventListener("abort", stop, { once: true });
+			signal.addEventListener("abort", () => reject(signal.reason), {
+				once: true,
+			});
 		}),
 	]);
 }

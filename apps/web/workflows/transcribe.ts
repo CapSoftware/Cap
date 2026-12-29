@@ -1081,7 +1081,9 @@ async function saveEditTranscriptBackfill(
 				encryptEditTranscriptObject(editTranscript, userId, videoId),
 				{ contentType: "application/octet-stream", signal },
 			)
-			.pipe((upload) => waitUntilAborted(runWorkflowPromise(upload), expiring));
+			.pipe((upload) =>
+				waitUntilAborted(() => runWorkflowPromise(upload), expiring),
+			);
 		signal.throwIfAborted();
 		await finishEditTranscriptBackfill(video, requestId, "saved");
 	});

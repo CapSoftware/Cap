@@ -571,6 +571,11 @@ describe("content transfer workflow", () => {
 					}),
 				);
 			});
+			const read = bucket.getObject;
+			vi.spyOn(bucket, "getObject").mockImplementation((key) => {
+				if (events.length) events.push("read after the deadline");
+				return read(key);
+			});
 			await expect(
 				transferOneVideo("operation", payload, item, progress),
 			).rejects.toBeDefined();

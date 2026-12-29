@@ -608,7 +608,7 @@ async function copyAndVerifyObjects({
 		if (signal) {
 			current = Option.getOrNull(
 				await waitUntilAborted(
-					runWorkflowPromise(bucket.getObject(destinationKey)),
+					() => runWorkflowPromise(bucket.getObject(destinationKey)),
 					signal,
 				),
 			);
@@ -638,7 +638,7 @@ async function copyAndVerifyObjects({
 
 		const stored = Option.getOrNull(
 			await waitUntilAborted(
-				runWorkflowPromise(listed.bucket.getObject(transcriptKey)),
+				() => runWorkflowPromise(listed.bucket.getObject(transcriptKey)),
 				signal,
 			),
 		);
@@ -690,11 +690,14 @@ async function copyAndVerifyObjects({
 					() => Effect.succeed(false),
 				),
 				(upload) =>
-					waitUntilAborted(runWorkflowPromise(upload), reservation?.expiring),
+					waitUntilAborted(
+						() => runWorkflowPromise(upload),
+						reservation?.expiring,
+					),
 			);
 		if (!uploaded) return copyClaimedTranscript(destinationKey);
 		const copied = await waitUntilAborted(
-			runWorkflowPromise(bucket.getObject(destinationKey)),
+			() => runWorkflowPromise(bucket.getObject(destinationKey)),
 			signal,
 		);
 		if (Option.getOrNull(copied) !== encrypted) {
@@ -1085,9 +1088,12 @@ export async function transferOneVideo(
 		await withEditTranscriptWrite(videoId, async ({ signal }) => {
 			if (copied) {
 				const transcript = await waitUntilAborted(
-					copied.bucket
-						.getObject(getEditTranscriptObjectKey(item.sourceOwnerId, videoId))
-						.pipe(runWorkflowPromise),
+					() =>
+						copied.bucket
+							.getObject(
+								getEditTranscriptObjectKey(item.sourceOwnerId, videoId),
+							)
+							.pipe(runWorkflowPromise),
 					signal,
 				);
 				if (Option.getOrNull(transcript) !== copied.copiedTranscript) {
