@@ -694,17 +694,18 @@ fn focus_description(
             tr::overlay::window::focus_body_instant_camera(),
         );
     }
-    if focus {
-        (
-            tr::overlay::window::focus_on(),
-            tr::overlay::window::focus_body(),
-        )
-    } else {
-        (
+    if !focus {
+        return (
             tr::overlay::window::focus_off(),
             tr::overlay::window::focus_body_off(),
-        )
+        );
     }
+    let body = if mode == Mode::Instant {
+        tr::overlay::window::focus_body_instant()
+    } else {
+        tr::overlay::window::focus_body()
+    };
+    (tr::overlay::window::focus_on(), body)
 }
 
 fn saved_focus() -> bool {
@@ -7541,12 +7542,13 @@ mod tests {
         use tr::overlay::window;
 
         let isolated = (window::focus_on(), window::focus_body());
+        let instant = (window::focus_on(), window::focus_body_instant());
         let region = (window::focus_off(), window::focus_body_off());
         let overlay = (window::focus_off(), window::focus_body_instant_camera());
         for (mode, camera, focus, expected) in [
             (Mode::Instant, true, true, overlay),
             (Mode::Instant, true, false, overlay),
-            (Mode::Instant, false, true, isolated),
+            (Mode::Instant, false, true, instant),
             (Mode::Instant, false, false, region),
             (Mode::Studio, true, true, isolated),
             (Mode::Studio, true, false, region),

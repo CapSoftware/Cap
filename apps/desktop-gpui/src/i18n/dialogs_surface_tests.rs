@@ -462,6 +462,10 @@ fn dialog_surfaces_match_the_literals_they_replaced() {
             "Other windows stay out of the video, even if they cover this one. A selected camera or picture can still appear.",
         ),
         (
+            tr::overlay::window::focus_body_instant(),
+            "Other windows stay out of the video. If you select a camera or picture, Instant records the screen region and other windows may appear.",
+        ),
+        (
             tr::overlay::window::focus_body_instant_camera(),
             "Instant records the screen region when a camera or picture is selected. To exclude other windows, use Studio with Focus mode on.",
         ),

@@ -1913,6 +1913,7 @@ focus_body_off = "Turn on Focus mode to keep other windows out of the video."
 focus_enable = "Enable focus mode"
 focus_disable = "Turn off focus mode"
 focus_body = "Other windows stay out of the video, even if they cover this one. A selected camera or picture can still appear."
+focus_body_instant = "Other windows stay out of the video. If you select a camera or picture, Instant records the screen region and other windows may appear."
 focus_body_instant_camera = "Instant records the screen region when a camera or picture is selected. To exclude other windows, use Studio with Focus mode on."
 center_title = { text = "Center on screen", context = "Option under Focus mode in the window picker, with a switch." }
 center_description = { text = "Move the window to the middle when you pick it", context = "Subtitle under Center on screen." }
