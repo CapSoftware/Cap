@@ -36,6 +36,7 @@ vi.mock("@cap/database", () => {
 
 import { FREE_PLAN_MEASURED_DURATION_ENFORCED_FROM } from "@/lib/free-plan-duration";
 import {
+	freePlanFitInOrganization,
 	isVideoOverFreePlanDuration,
 	needsFreePlanMeasure,
 	readFreePlanMeasure,
@@ -229,6 +230,110 @@ describe("free plan measured lock", () => {
 				video(measured(400), { isScreenshot: true }),
 			),
 		).toBe(true);
+	});
+
+	it("judges a move by the processed duration of a video that was never measured", async () => {
+		const unmeasured = {
+			...video(null),
+			createdAt: afterCutoff,
+			duration: 400,
+		};
+		expect(await isVideoOverFreePlanDuration(unmeasured)).toBe(false);
+
+		mocks.rows = [
+			[{ source: { type: "webMP4" }, createdAt: afterCutoff }],
+			[],
+			[free],
+			[free],
+		];
+		expect(await freePlanFitInOrganization(unmeasured)).toBe("over");
+
+		mocks.rows = [
+			[{ source: { type: "webMP4" }, createdAt: afterCutoff }],
+			[],
+			[free],
+			[pro],
+		];
+		expect(await freePlanFitInOrganization(unmeasured)).toBe("fits");
+	});
+
+	it("can't vouch for a video with neither a measurement nor a duration", async () => {
+		const unknown = { ...video(null), createdAt: afterCutoff, duration: null };
+
+		mocks.rows = [
+			[{ source: { type: "webMP4" }, createdAt: afterCutoff }],
+			[],
+			[free],
+			[free],
+		];
+		expect(await freePlanFitInOrganization(unknown)).toBe("unknown");
+
+		mocks.rows = [
+			[{ source: { type: "webMP4" }, createdAt: afterCutoff }],
+			[],
+			[free],
+			[pro],
+		];
+		expect(await freePlanFitInOrganization(unknown)).toBe("fits");
+
+		mocks.rows = [
+			[{ source: { type: "webMP4" }, createdAt: afterCutoff }],
+			[{ id: "video-1" }],
+		];
+		expect(await freePlanFitInOrganization(unknown)).toBe("fits");
+	});
+
+	it("moves a screenshot nobody measured, since viewers never measure one", async () => {
+		const screenshot = {
+			...video(null, { isScreenshot: true }),
+			createdAt: afterCutoff,
+			duration: null,
+		};
+		expect(await freePlanFitInOrganization(screenshot)).toBe("fits");
+		expect(mocks.queries).toBe(0);
+
+		mocks.rows = [
+			[{ source: { type: "webMP4" }, createdAt: afterCutoff }],
+			[],
+			[free],
+			[free],
+		];
+		expect(
+			await freePlanFitInOrganization({
+				...screenshot,
+				metadata: measured(400),
+			}),
+		).toBe("over");
+	});
+
+	it("lets a move through when the length is short, already measured, or never measured", async () => {
+		const moving = (overrides: {
+			createdAt?: Date;
+			metadata?: object | null;
+			duration?: number | null;
+		}) => ({
+			...video(overrides.metadata ?? null),
+			createdAt: overrides.createdAt ?? afterCutoff,
+			duration: overrides.duration === undefined ? 400 : overrides.duration,
+		});
+
+		expect(await freePlanFitInOrganization(moving({ duration: 330 }))).toBe(
+			"fits",
+		);
+		expect(
+			await freePlanFitInOrganization(moving({ metadata: measured(100) })),
+		).toBe("fits");
+		expect(
+			await freePlanFitInOrganization(
+				moving({ metadata: measured(100), duration: null }),
+			),
+		).toBe("fits");
+		expect(
+			await freePlanFitInOrganization(
+				moving({ createdAt: beforeCutoff, duration: null }),
+			),
+		).toBe("fits");
+		expect(mocks.queries).toBe(0);
 	});
 
 	it("measures new videos once per playable object", () => {
