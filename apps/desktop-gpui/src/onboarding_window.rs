@@ -685,6 +685,8 @@ impl OnboardingWindow {
             if key.key == "tab" {
                 if key.modifiers.shift {
                     window.focus_prev(cx);
+                } else if self.focus.is_focused(window) {
+                    window.focus(&self.mode_focus[0], cx);
                 } else {
                     window.focus_next(cx);
                 }
@@ -701,6 +703,9 @@ impl OnboardingWindow {
                 self.choose_mode(MODES[index].mode, cx);
                 window.prevent_default();
                 cx.stop_propagation();
+                return;
+            }
+            if key.key == "enter" && !self.focus.is_focused(window) {
                 return;
             }
         }
