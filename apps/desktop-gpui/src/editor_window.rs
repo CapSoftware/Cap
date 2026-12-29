@@ -2346,6 +2346,7 @@ pub struct EditorWindow {
     /// What a new shape is: the kind last drawn, added or picked.
     pub(crate) last_shape_kind: cap_project::ShapeKind,
     pub(crate) shape_clipboard: Vec<cap_project::ShapeSegment>,
+    clip_clipboard: Vec<cap_project::TimelineSegment>,
 
     preview_quality: crate::store::EditorPreviewQuality,
     preview_speed: cap_editor::PreviewSpeed,
@@ -3104,6 +3105,7 @@ impl EditorWindow {
             shape_tool_trigger: Rc::new(std::cell::Cell::new(None)),
             last_shape_kind: cap_project::ShapeKind::Arrow,
             shape_clipboard: Vec::new(),
+            clip_clipboard: Vec::new(),
             preview_quality: crate::store::GeneralSettings::load().editor_preview_quality,
             preview_speed: crate::store::GeneralSettings::load().editor_preview_speed,
             // Enhance was once two switches, one for the paused preview and
@@ -5456,6 +5458,17 @@ impl EditorWindow {
                     window.refresh();
                     return;
                 }
+                "d" if !keystroke.modifiers.shift
+                    && self
+                        .selection
+                        .as_ref()
+                        .is_some_and(|selection| selection.track == TrackKind::Clip) =>
+                {
+                    cx.stop_propagation();
+                    self.duplicate_clips(window, cx);
+                    window.refresh();
+                    return;
+                }
                 "c" if !keystroke.modifiers.shift
                     && self
                         .selection
@@ -5463,12 +5476,32 @@ impl EditorWindow {
                         .is_some_and(|selection| selection.track == TrackKind::Shape) =>
                 {
                     cx.stop_propagation();
-                    self.copy_shapes();
+                    if self.copy_shapes() {
+                        self.clip_clipboard.clear();
+                    }
+                    return;
+                }
+                "c" if !keystroke.modifiers.shift
+                    && self
+                        .selection
+                        .as_ref()
+                        .is_some_and(|selection| selection.track == TrackKind::Clip) =>
+                {
+                    cx.stop_propagation();
+                    if self.copy_clips() {
+                        self.shape_clipboard.clear();
+                    }
                     return;
                 }
                 "v" if !keystroke.modifiers.shift && !self.shape_clipboard.is_empty() => {
                     cx.stop_propagation();
                     self.paste_shapes(window, cx);
+                    window.refresh();
+                    return;
+                }
+                "v" if !keystroke.modifiers.shift && !self.clip_clipboard.is_empty() => {
+                    cx.stop_propagation();
+                    self.paste_clips(window, cx);
                     window.refresh();
                     return;
                 }
@@ -11880,6 +11913,93 @@ impl EditorWindow {
             self.set_selection(Some(Selection::single(TrackKind::Clip, kept)), cx);
         }
         self.note_edit("clip-merge", Some(TrackKind::Clip));
+    }
+
+    fn selected_clip_indices(&self) -> Vec<usize> {
+        let count = self
+            .project
+            .timeline
+            .as_ref()
+            .map_or(0, |timeline| timeline.segments.len());
+        let mut indices: Vec<usize> = self
+            .selection
+            .as_ref()
+            .filter(|selection| selection.track == TrackKind::Clip)
+            .map(|selection| selection.indices.clone())
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|index| *index < count)
+            .collect();
+        indices.sort_unstable();
+        indices.dedup();
+        indices
+    }
+
+    fn selected_clips(&self) -> Vec<cap_project::TimelineSegment> {
+        let Some(timeline) = self.project.timeline.as_ref() else {
+            return Vec::new();
+        };
+        self.selected_clip_indices()
+            .into_iter()
+            .map(|index| timeline.segments[index].clone())
+            .collect()
+    }
+
+    fn copy_clips(&mut self) -> bool {
+        let clips = self.selected_clips();
+        if clips.is_empty() {
+            return false;
+        }
+        self.clip_clipboard = clips;
+        true
+    }
+
+    fn paste_clips(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(timeline) = self.project.timeline.as_ref() else {
+            return false;
+        };
+        let insertion = edits::clip_paste_index(timeline, self.playhead.max(0.));
+        let clips = self.clip_clipboard.clone();
+        self.insert_clips(insertion, &clips, "paste-clip", window, cx)
+    }
+
+    fn duplicate_clips(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(&last) = self.selected_clip_indices().last() else {
+            return false;
+        };
+        let clips = self.selected_clips();
+        self.insert_clips(last + 1, &clips, "duplicate-clip", window, cx)
+    }
+
+    fn insert_clips(
+        &mut self,
+        insertion: usize,
+        clips: &[cap_project::TimelineSegment],
+        reason: &'static str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        self.clip_speed = None;
+        let mut inserted = None;
+        if !self.edit(
+            |timeline| {
+                inserted = edits::insert_clip_segments(timeline, insertion, clips);
+                inserted.is_some()
+            },
+            window,
+            cx,
+        ) {
+            return false;
+        }
+        self.set_selection(
+            inserted.map(|range| Selection {
+                track: TrackKind::Clip,
+                indices: range.collect(),
+            }),
+            cx,
+        );
+        self.note_edit(reason, Some(TrackKind::Clip));
+        true
     }
 
     fn split_clip_at_playhead(
@@ -19483,6 +19603,59 @@ mod tests {
                     );
                 });
             }
+        }
+
+        fn clip_edges(editor: &EditorWindow) -> Vec<(f64, f64)> {
+            editor
+                .project
+                .timeline
+                .as_ref()
+                .unwrap()
+                .segments
+                .iter()
+                .map(|segment| (segment.start, segment.end))
+                .collect()
+        }
+
+        #[gpui::test]
+        fn mod_d_duplicates_the_selected_clip_after_it(cx: &mut gpui::TestAppContext) {
+            let (editor, cx) = split_clip(cx);
+            editor.update_in(cx, |editor, window, cx| {
+                window.focus(&editor.focus, cx);
+                editor.set_selection(Some(Selection::single(TrackKind::Clip, 0)), cx);
+            });
+
+            cx.simulate_keystrokes("ctrl-d");
+
+            editor.read_with(cx, |editor, _| {
+                assert_eq!(clip_edges(editor), [(0., 4.), (0., 4.), (4., 10.)]);
+                assert_eq!(
+                    editor.selection,
+                    Some(Selection::single(TrackKind::Clip, 1))
+                );
+                assert!(editor.history.can_undo());
+            });
+        }
+
+        #[gpui::test]
+        fn mod_c_then_mod_v_pastes_the_clip_at_the_playhead(cx: &mut gpui::TestAppContext) {
+            let (editor, cx) = split_clip(cx);
+            editor.update_in(cx, |editor, window, cx| {
+                window.focus(&editor.focus, cx);
+                editor.set_selection(Some(Selection::single(TrackKind::Clip, 1)), cx);
+            });
+
+            cx.simulate_keystrokes("ctrl-c");
+            editor.update(cx, |editor, _| editor.playhead = 0.);
+            cx.simulate_keystrokes("ctrl-v");
+
+            editor.read_with(cx, |editor, _| {
+                assert_eq!(clip_edges(editor), [(4., 10.), (0., 4.), (4., 10.)]);
+                assert_eq!(
+                    editor.selection,
+                    Some(Selection::single(TrackKind::Clip, 0))
+                );
+            });
         }
 
         #[gpui::test]
