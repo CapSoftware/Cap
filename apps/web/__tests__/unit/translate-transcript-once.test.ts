@@ -25,7 +25,7 @@ const mocks = vi.hoisted(() => ({
 	objects: new Map<string, { body: string; eTag: string }>(),
 	nextETag: 0,
 	driveChecksums: true,
-	beforeManifestMetadata: vi.fn<() => void>(),
+	beforeManifestMetadata: vi.fn<() => void | Promise<void>>(),
 	provider: "s3" as "s3" | "googleDrive",
 	conditionalWritesSupported: true,
 	heldMarkerReads: 0,
@@ -130,8 +130,8 @@ vi.mock("@cap/web-backend", () => ({
 				{
 					provider: mocks.provider,
 					getObjectChecksums: (keys: readonly string[]) =>
-						Effect.sync(() => {
-							mocks.beforeManifestMetadata();
+						Effect.promise(async () => {
+							await mocks.beforeManifestMetadata();
 							return keys.map((key) => {
 								const object = mocks.objects.get(key);
 								if (!object) return null;
@@ -745,15 +745,21 @@ describe("translateTranscript runs one translation pass per video and language",
 		return spanish;
 	};
 
-	it("opens saved Drive captions without downloading the manifest again when Original is missing", async () => {
+	it("opens saved captions after two rate-limited Drive listings without downloading the manifest again", async () => {
+		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
 		const spanish = prepareDriveCaptions();
 		mocks.objects.delete(sourceKey);
+		const listings = Promise.withResolvers<void>();
+		mocks.beforeManifestMetadata.mockReturnValueOnce(listings.promise);
 		mocks.readManifest = () => {
 			mocks.readManifest = () => Effect.fail(storageFailure(503));
 			return Effect.succeedSome(manifest);
 		};
 		const translateTranscript = await loadAction();
-		await expect(translateTranscript(videoId, "es")).resolves.toMatchObject({
+		const reading = translateTranscript(videoId, "es");
+		await vi.advanceTimersByTimeAsync(44_000);
+		listings.resolve();
+		await expect(reading).resolves.toMatchObject({
 			success: true,
 			translatedVtt: spanish,
 		});

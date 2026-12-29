@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { serverEnv } from "@cap/env";
 import { Storage, type User, type Video } from "@cap/web-domain";
 import { Cause, Effect, Either, Exit, Option, Runtime, Schedule } from "effect";
-import { driveTextVersion } from "./drive-text-cache.ts";
+import { driveObjectVersion } from "./drive-text-cache.ts";
 import { getGoogleDriveVideoNames } from "./google-drive-names.ts";
 import {
 	getGoogleDriveRecordingIdentity,
@@ -1549,42 +1549,52 @@ export const getGoogleDriveObjectChecksums = ({
 		const readObjects = Effect.forEach(
 			keys,
 			(key) =>
-				repo
-					.getObjectByKey(integrationId, key)
-					.pipe(Effect.map(Option.getOrNull)),
+				Effect.gen(function* () {
+					const object = yield* repo.getObjectByKey(integrationId, key);
+					if (Option.isNone(object)) return null;
+					return {
+						fileId: object.value.providerObjectId,
+						complete: object.value.uploadStatus === "complete",
+						version: driveObjectVersion(object.value),
+					};
+				}),
 			{ concurrency: 2 },
 		);
-		const list = listGoogleDriveFilesByObjectKeys(
-			config,
-			keys,
-			"sha256Checksum",
-			tokenStore,
-		);
+		const readSnapshot = (
+			previous?: Effect.Effect.Success<typeof readObjects>,
+		) =>
+			Effect.gen(function* () {
+				const before = previous ?? (yield* readObjects);
+				const files = yield* listGoogleDriveFilesByObjectKeys(
+					config,
+					keys,
+					"sha256Checksum",
+					tokenStore,
+				);
+				const objects = yield* readObjects;
+				return { before, files, objects };
+			}).pipe(
+				Effect.disconnect,
+				Effect.timeout(DRIVE_RATE_LIMIT_TOTAL_DELAY_MS + 10_000),
+			);
 		// Drive replaces bytes in place. A signed PUT can finish without
 		// changing a pending row, so only a stable, completed version is reusable.
-		const before = yield* readObjects;
-		const listed = yield* list;
-		const objects = yield* readObjects;
-		const refresh = objects.some((object, index) => {
-			if (!object) return false;
-			const previous = before[index];
-			const version = driveTextVersion(object);
-			return (
-				version === null || !previous || version !== driveTextVersion(previous)
-			);
-		});
-		const files = refresh ? yield* list : listed;
+		const first = yield* readSnapshot();
+		const refresh = first.objects.some(
+			(object, index) =>
+				object &&
+				(!object.complete || object.version !== first.before[index]?.version),
+		);
+		const { before, files, objects } = refresh
+			? yield* readSnapshot(first.objects)
+			: first;
 		return keys.map((key, index) => {
 			const object = objects[index];
-			if (!object) {
-				const appeared =
-					refresh &&
-					files.some((file) => googleDriveFileMatchesObjectKey(file, key));
-				return appeared ? undefined : null;
-			}
+			if (!object) return null;
+			if (object.version !== before[index]?.version) return undefined;
 			const file = files.find(
 				(file) =>
-					file.id === object.providerObjectId &&
+					file.id === object.fileId &&
 					googleDriveFileMatchesObjectKey(file, key),
 			);
 			const checksum = file?.sha256Checksum;

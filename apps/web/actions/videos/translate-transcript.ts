@@ -252,8 +252,6 @@ export async function translateTranscript(
 			const checksums = yield* bucket
 				.getObjectChecksums([manifestKey, originalKey])
 				.pipe(
-					Effect.disconnect,
-					withRecordingReadTimeout,
 					Effect.catchAll((error) =>
 						Effect.logWarning("Failed to read Drive checksums", error).pipe(
 							Effect.as(undefined),
