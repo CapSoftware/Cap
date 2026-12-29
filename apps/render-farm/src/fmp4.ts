@@ -196,61 +196,50 @@ export function segmentHeader(input: {
 			0,
 			build((writer) => writer.u64(time)),
 		);
-	const make = (moofSize: number) => {
-		const videoTrun = fullBox(
-			"trun",
-			0,
-			0x000001 | 0x000100 | 0x000200 | 0x000400,
-			build((writer) => {
-				writer.u32(input.videoSizes.length);
-				writer.u32(moofSize + 8);
-				input.videoSizes.forEach((size, index) => {
-					writer.u32(1000);
-					writer.u32(size);
-					// Segments always open on an IDR; B-frames are off.
-					writer.u32(index === 0 ? 0x02000000 : 0x01010000);
-				});
-			}),
-		);
-		const trafs = [
-			box("traf", tfhd(VIDEO_TRACK), tfdt(input.firstFrame * 1000), videoTrun),
-		];
-		if (input.audioSizes.length > 0) {
-			const audioTrun = fullBox(
-				"trun",
-				0,
-				0x000001 | 0x000100 | 0x000200,
-				build((writer) => {
-					writer.u32(input.audioSizes.length);
-					writer.u32(moofSize + 8 + videoBytes);
-					for (const size of input.audioSizes) {
-						writer.u32(1024);
-						writer.u32(size);
-					}
-				}),
-			);
-			trafs.push(
-				box(
+	const mfhd = fullBox(
+		"mfhd",
+		0,
+		0,
+		build((writer) => writer.u32(input.sequence)),
+	);
+	const track = (id: number, time: number, sizes: number[]) => {
+		const video = id === VIDEO_TRACK;
+		const header = tfhd(id);
+		const decodeTime = tfdt(time);
+		const stride = video ? 12 : 8;
+		const samples = new Uint8Array(8 + sizes.length * stride);
+		const view = new DataView(samples.buffer);
+		view.setUint32(0, sizes.length);
+		sizes.forEach((size, index) => {
+			const at = 8 + index * stride;
+			view.setUint32(at, video ? 1000 : 1024);
+			view.setUint32(at + 4, size);
+			if (video) view.setUint32(at + 8, index === 0 ? 0x02000000 : 0x01010000);
+		});
+		return {
+			byteLength:
+				8 + header.byteLength + decodeTime.byteLength + 12 + samples.byteLength,
+			encode(dataOffset: number) {
+				view.setUint32(4, dataOffset);
+				const flags = 0x000001 | 0x000100 | 0x000200 | (video ? 0x000400 : 0);
+				return box(
 					"traf",
-					tfhd(AUDIO_TRACK),
-					tfdt(input.firstPacket * 1024),
-					audioTrun,
-				),
-			);
-		}
-		return box(
-			"moof",
-			fullBox(
-				"mfhd",
-				0,
-				0,
-				build((writer) => writer.u32(input.sequence)),
-			),
-			...trafs,
-		);
+					header,
+					decodeTime,
+					fullBox("trun", 0, flags, samples),
+				);
+			},
+		};
 	};
-	// trun data offsets are fixed width, so the moof size is known up front.
-	const moof = make(make(0).byteLength);
+	const video = track(VIDEO_TRACK, input.firstFrame * 1000, input.videoSizes);
+	const audio = input.audioSizes.length
+		? track(AUDIO_TRACK, input.firstPacket * 1024, input.audioSizes)
+		: null;
+	const moofSize =
+		8 + mfhd.byteLength + video.byteLength + (audio?.byteLength ?? 0);
+	const trafs = [video.encode(moofSize + 8)];
+	if (audio) trafs.push(audio.encode(moofSize + 8 + videoBytes));
+	const moof = box("moof", mfhd, ...trafs);
 	const mdat = build((writer) => {
 		writer.u32(8 + videoBytes + audioBytes);
 		writer.ascii("mdat");
