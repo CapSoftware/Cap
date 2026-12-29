@@ -1204,7 +1204,7 @@ index 011be71..2b82b2b 100644
 +    return mix(under, vec4<f32>(color * alpha, alpha), coverage);
 +}
 diff --git a/crates/gpui_wgpu/src/wgpu_renderer.rs b/crates/gpui_wgpu/src/wgpu_renderer.rs
-index 2bfbc4e..72ce028 100644
+index 2bfbc4e..138c50e 100644
 --- a/crates/gpui_wgpu/src/wgpu_renderer.rs
 +++ b/crates/gpui_wgpu/src/wgpu_renderer.rs
 @@ -2,7 +2,8 @@ use crate::surface_frame::SurfaceFrame;
@@ -1227,7 +1227,7 @@ index 2bfbc4e..72ce028 100644
  }
  
  struct WgpuBindGroupLayouts {
-@@ -100,8 +104,34 @@ struct WgpuBindGroupLayouts {
+@@ -100,8 +104,112 @@ struct WgpuBindGroupLayouts {
      instances: wgpu::BindGroupLayout,
      instances_with_texture: wgpu::BindGroupLayout,
      surfaces: wgpu::BindGroupLayout,
@@ -1235,9 +1235,87 @@ index 2bfbc4e..72ce028 100644
 +    backdrop_glass: wgpu::BindGroupLayout,
  }
  
-+/// Surface-sized textures for backdrop blurs: `sharp` holds the snapshot at
-+/// the region's own position; `ping` and `pong` hold it downsampled and
-+/// blurred from texel 0.
++struct BackdropRegion {
++    region: [f32; 4],
++    reduced: [f32; 2],
++    factor: f32,
++    sigma: f32,
++}
++
++impl BackdropRegion {
++    fn new(blur: &BackdropBlur, width: u32, height: u32) -> Option<Self> {
++        let sigma = blur.blur_radius.0.max(1.0);
++        let padding = (sigma * 3.0 + blur.glass.reach()).ceil() + 2.0;
++        let visible = blur.bounds.intersect(&blur.content_mask.bounds);
++        let (width, height) = (width as i64, height as i64);
++        let x0 = ((visible.origin.x.0 - padding).floor() as i64).max(0);
++        let y0 = ((visible.origin.y.0 - padding).floor() as i64).max(0);
++        let x1 = ((visible.origin.x.0 + visible.size.width.0 + padding).ceil() as i64).min(width);
++        let y1 = ((visible.origin.y.0 + visible.size.height.0 + padding).ceil() as i64).min(height);
++        if x1 <= x0 || y1 <= y0 {
++            return None;
++        }
++        let factor = (sigma / 4.).floor().clamp(1., 8.);
++        let region = [x0 as f32, y0 as f32, (x1 - x0) as f32, (y1 - y0) as f32];
++        let reduced = [(region[2] / factor).ceil(), (region[3] / factor).ceil()];
++        Some(Self {
++            region,
++            reduced,
++            factor,
++            sigma,
++        })
++    }
++}
++
++// Exact halvings keep normalized UVs related by powers of two, preserving
++// their precision at the texel boundaries used for linear filtering.
++fn backdrop_extent(mut full: u32, required: u32) -> u32 {
++    while full.is_multiple_of(2) && full / 2 >= required.max(1) {
++        full /= 2;
++    }
++    full
++}
++
++#[test]
++fn backdrop_extent_keeps_the_reduced_viewport_and_texel_grid() {
++    assert_eq!(backdrop_extent(1920, 240), 240);
++    assert_eq!(backdrop_extent(1920, 241), 480);
++    assert_eq!(backdrop_extent(1080, 50), 135);
++    assert_eq!(backdrop_extent(721, 120), 721);
++    for full in [1, 1024, 1366, 2160, 3840] {
++        for required in 0..=full {
++            let extent = backdrop_extent(full, required);
++            assert!((required.max(1)..=full).contains(&extent));
++            assert!(full.is_multiple_of(extent));
++            assert!((full / extent).is_power_of_two());
++        }
++    }
++}
++
++#[test]
++fn backdrop_region_counts_lensing_padding_and_clips_to_the_surface() {
++    let bounds = Bounds::new(
++        gpui::point(ScaledPixels(0.), ScaledPixels(0.)),
++        gpui::size(ScaledPixels(600.), ScaledPixels(100.)),
++    );
++    let blur = BackdropBlur {
++        order: 0,
++        bounds,
++        content_mask: gpui::ContentMask { bounds },
++        blur_radius: ScaledPixels(12.),
++        corner_radii: Default::default(),
++        glass: gpui::GlassStyle {
++            enabled: 1,
++            rim_bend: -5.,
++            ..Default::default()
++        },
++    };
++    let region = BackdropRegion::new(&blur, 640, 480).unwrap();
++    assert_eq!(region.region, [0., 0., 640., 145.]);
++    assert_eq!(region.reduced, [214., 49.]);
++}
++
++/// The sharp copy uses surface coordinates. Both blur passes start at texel zero.
 +struct BackdropTargets {
 +    width: u32,
 +    height: u32,
@@ -1262,7 +1340,7 @@ index 2bfbc4e..72ce028 100644
  /// Shared GPU context reference, used to coordinate device recovery across multiple windows.
  pub type GpuContext = Rc<RefCell<Option<WgpuContext>>>;
  
-@@ -121,6 +151,8 @@ struct WgpuResources {
+@@ -121,6 +229,8 @@ struct WgpuResources {
      path_intermediate_view: Option<wgpu::TextureView>,
      path_msaa_texture: Option<wgpu::Texture>,
      path_msaa_view: Option<wgpu::TextureView>,
@@ -1271,7 +1349,7 @@ index 2bfbc4e..72ce028 100644
  }
  
  impl WgpuResources {
-@@ -129,6 +161,7 @@ impl WgpuResources {
+@@ -129,6 +239,7 @@ impl WgpuResources {
          self.path_intermediate_view = None;
          self.path_msaa_texture = None;
          self.path_msaa_view = None;
@@ -1279,7 +1357,7 @@ index 2bfbc4e..72ce028 100644
      }
  }
  
-@@ -159,6 +192,9 @@ pub struct WgpuRenderer {
+@@ -159,6 +270,9 @@ pub struct WgpuRenderer {
      device_lost: std::sync::Arc<std::sync::atomic::AtomicBool>,
      surface_configured: bool,
      needs_redraw: bool,
@@ -1289,7 +1367,7 @@ index 2bfbc4e..72ce028 100644
  }
  
  impl WgpuRenderer {
-@@ -331,8 +367,13 @@ impl WgpuRenderer {
+@@ -331,8 +445,13 @@ impl WgpuRenderer {
              );
          }
  
@@ -1304,7 +1382,7 @@ index 2bfbc4e..72ce028 100644
              format: surface_format,
              width: clamped_width.max(1),
              height: clamped_height.max(1),
-@@ -368,6 +409,12 @@ impl WgpuRenderer {
+@@ -368,6 +487,12 @@ impl WgpuRenderer {
              min_filter: wgpu::FilterMode::Linear,
              ..Default::default()
          });
@@ -1317,7 +1395,7 @@ index 2bfbc4e..72ce028 100644
  
          let uniform_alignment = device.limits().min_uniform_buffer_offset_alignment as u64;
          let globals_size = std::mem::size_of::<GlobalParams>() as u64;
-@@ -464,6 +511,8 @@ impl WgpuRenderer {
+@@ -464,6 +589,8 @@ impl WgpuRenderer {
              path_intermediate_view: None,
              path_msaa_texture: None,
              path_msaa_view: None,
@@ -1326,7 +1404,7 @@ index 2bfbc4e..72ce028 100644
          };
  
          Ok(Self {
-@@ -489,6 +538,8 @@ impl WgpuRenderer {
+@@ -489,6 +616,8 @@ impl WgpuRenderer {
              device_lost: context.device_lost_flag(),
              surface_configured: true,
              needs_redraw: false,
@@ -1335,7 +1413,7 @@ index 2bfbc4e..72ce028 100644
          })
      }
  
-@@ -608,11 +659,44 @@ impl WgpuRenderer {
+@@ -608,11 +737,44 @@ impl WgpuRenderer {
              ],
          });
  
@@ -1380,7 +1458,7 @@ index 2bfbc4e..72ce028 100644
          }
      }
  
-@@ -878,6 +962,46 @@ impl WgpuRenderer {
+@@ -878,6 +1040,46 @@ impl WgpuRenderer {
              &shader_module,
          );
  
@@ -1427,7 +1505,7 @@ index 2bfbc4e..72ce028 100644
          WgpuPipelines {
              quads,
              shadows,
-@@ -888,6 +1012,9 @@ impl WgpuRenderer {
+@@ -888,6 +1090,9 @@ impl WgpuRenderer {
              subpixel_sprites,
              poly_sprites,
              surfaces,
@@ -1437,7 +1515,7 @@ index 2bfbc4e..72ce028 100644
          }
      }
  
-@@ -1148,6 +1275,17 @@ impl WgpuRenderer {
+@@ -1148,6 +1353,17 @@ impl WgpuRenderer {
  
          // Now that we know the surface is healthy, ensure intermediate textures exist
          self.ensure_intermediate_textures();
@@ -1449,13 +1527,13 @@ index 2bfbc4e..72ce028 100644
 +        } else {
 +            self.blur_free_frames = 0;
 +            if self.backdrop_supported {
-+                self.ensure_backdrop_targets();
++                self.ensure_backdrop_targets(&scene.backdrop_blurs);
 +            }
 +        }
  
          let frame_view = frame
              .texture()
-@@ -1227,7 +1365,28 @@ impl WgpuRenderer {
+@@ -1227,7 +1443,28 @@ impl WgpuRenderer {
                      ..Default::default()
                  });
  
@@ -1485,7 +1563,7 @@ index 2bfbc4e..72ce028 100644
                      let ok = match batch {
                          PrimitiveBatch::Quads(range) => {
                              self.draw_quads(&scene.quads[range], &mut instance_offset, &mut pass)
-@@ -1313,6 +1472,21 @@ impl WgpuRenderer {
+@@ -1313,6 +1550,21 @@ impl WgpuRenderer {
                          break;
                      }
                  }
@@ -1507,7 +1585,7 @@ index 2bfbc4e..72ce028 100644
              }
  
              if overflow {
-@@ -1365,6 +1539,279 @@ impl WgpuRenderer {
+@@ -1365,6 +1617,302 @@ impl WgpuRenderer {
          )
      }
  
@@ -1531,18 +1609,29 @@ index 2bfbc4e..72ce028 100644
 +        })
 +    }
 +
-+    fn ensure_backdrop_targets(&mut self) {
++    fn ensure_backdrop_targets(&mut self, blurs: &[BackdropBlur]) {
 +        let (width, height) = (self.surface_config.width, self.surface_config.height);
 +        let format = self.surface_config.format;
 +        let resources = self.resources_mut();
-+        if resources
++        let current = resources
 +            .backdrop_targets
 +            .as_ref()
-+            .is_some_and(|targets| targets.width == width && targets.height == height)
-+        {
++            .filter(|targets| targets.width == width && targets.height == height);
++        let (old_width, old_height) = current.map_or((0, 0), |targets| {
++            let texture = targets.ping_view.texture();
++            (texture.width(), texture.height())
++        });
++        let (mut required_width, mut required_height) = (old_width, old_height);
++        for blur in blurs {
++            if let Some(region) = BackdropRegion::new(blur, width, height) {
++                required_width = required_width.max(region.reduced[0] as u32);
++                required_height = required_height.max(region.reduced[1] as u32);
++            }
++        }
++        if current.is_some() && (required_width, required_height) == (old_width, old_height) {
 +            return;
 +        }
-+        let texture = |label: &str, usage: wgpu::TextureUsages| {
++        let texture = |label: &str, usage: wgpu::TextureUsages, width, height| {
 +            resources.device.create_texture(&wgpu::TextureDescriptor {
 +                label: Some(label),
 +                size: wgpu::Extent3d {
@@ -1560,17 +1649,31 @@ index 2bfbc4e..72ce028 100644
 +        };
 +        let target_usage =
 +            wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING;
-+        let sharp = texture(
-+            "backdrop_sharp",
-+            wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::TEXTURE_BINDING,
-+        );
++        let sharp = if let Some(targets) = current {
++            targets.sharp.clone()
++        } else {
++            texture(
++                "backdrop_sharp",
++                wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::TEXTURE_BINDING,
++                width,
++                height,
++            )
++        };
++        let scratch = |label| {
++            texture(
++                label,
++                target_usage,
++                backdrop_extent(width, required_width),
++                backdrop_extent(height, required_height),
++            )
++        };
 +        let view = |texture: &wgpu::Texture| texture.create_view(&Default::default());
 +        let targets = BackdropTargets {
 +            width,
 +            height,
 +            sharp_view: view(&sharp),
-+            ping_view: view(&texture("backdrop_ping", target_usage)),
-+            pong_view: view(&texture("backdrop_pong", target_usage)),
++            ping_view: view(&scratch("backdrop_ping")),
++            pong_view: view(&scratch("backdrop_pong")),
 +            sharp,
 +        };
 +        resources.backdrop_targets = Some(targets);
@@ -1593,24 +1696,22 @@ index 2bfbc4e..72ce028 100644
 +        let Some(targets) = resources.backdrop_targets.as_ref() else {
 +            return true;
 +        };
-+        let sigma = blur.blur_radius.0.max(1.0);
-+        let padding = (sigma * 3.0 + blur.glass.reach()).ceil() + 2.0;
-+        let visible = blur.bounds.intersect(&blur.content_mask.bounds);
-+        let (width, height) = (targets.width as i64, targets.height as i64);
-+        let x0 = ((visible.origin.x.0 - padding).floor() as i64).max(0);
-+        let y0 = ((visible.origin.y.0 - padding).floor() as i64).max(0);
-+        let x1 = ((visible.origin.x.0 + visible.size.width.0 + padding).ceil() as i64).min(width);
-+        let y1 = ((visible.origin.y.0 + visible.size.height.0 + padding).ceil() as i64).min(height);
-+        if x1 <= x0 || y1 <= y0 {
++        let Some(BackdropRegion {
++            region,
++            reduced,
++            factor,
++            sigma,
++        }) = BackdropRegion::new(blur, targets.width, targets.height)
++        else {
 +            return true;
-+        }
-+        let factor = (sigma / 4.).floor().clamp(1., 8.);
-+        let region = [x0 as f32, y0 as f32, (x1 - x0) as f32, (y1 - y0) as f32];
-+        let reduced = [(region[2] / factor).ceil(), (region[3] / factor).ceil()];
++        };
++        let [x0, y0, width, height] = region;
 +        // The downsample stretches the region across `reduced` texels, so a
 +        // side that `factor` does not divide shrinks by a little less.
 +        let scale = [region[2] / reduced[0], region[3] / reduced[1]];
 +        let full = [targets.width as f32, targets.height as f32];
++        let scratch = targets.ping_view.texture();
++        let scratch_size = [scratch.width() as f32, scratch.height() as f32];
 +
 +        encoder.copy_texture_to_texture(
 +            wgpu::TexelCopyTextureInfo {
@@ -1634,8 +1735,8 @@ index 2bfbc4e..72ce028 100644
 +                aspect: wgpu::TextureAspect::All,
 +            },
 +            wgpu::Extent3d {
-+                width: (x1 - x0) as u32,
-+                height: (y1 - y0) as u32,
++                width: width as u32,
++                height: height as u32,
 +                depth_or_array_layers: 1,
 +            },
 +        );
@@ -1717,7 +1818,7 @@ index 2bfbc4e..72ce028 100644
 +            BackdropParams {
 +                source_rect: blur_source_rect,
 +                params: [1., 0., sigma / scale[0], 0.],
-+                source_texture_size: full,
++                source_texture_size: if factor > 1. { scratch_size } else { full },
 +                sharp_texture_size: full,
 +            },
 +        ) || !run_pass(
@@ -1727,7 +1828,7 @@ index 2bfbc4e..72ce028 100644
 +            BackdropParams {
 +                source_rect: reduced_rect,
 +                params: [0., 1., sigma / scale[1], 0.],
-+                source_texture_size: full,
++                source_texture_size: scratch_size,
 +                sharp_texture_size: full,
 +            },
 +        ) {
@@ -1737,7 +1838,7 @@ index 2bfbc4e..72ce028 100644
 +        let params = BackdropParams {
 +            source_rect: region,
 +            params: [scale[0], scale[1], 0., 0.],
-+            source_texture_size: full,
++            source_texture_size: scratch_size,
 +            sharp_texture_size: full,
 +        };
 +        let Some((params_offset, params_size)) =
@@ -1787,7 +1888,7 @@ index 2bfbc4e..72ce028 100644
      fn draw_shadows(
          &self,
          shadows: &[Shadow],
-@@ -1937,3 +2384,22 @@ impl RenderingParameters {
+@@ -1937,3 +2485,22 @@ impl RenderingParameters {
          }
      }
  }
