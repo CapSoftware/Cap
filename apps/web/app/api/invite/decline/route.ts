@@ -49,6 +49,12 @@ export async function POST(request: NextRequest) {
 				throw new Error("EMAIL_MISMATCH");
 			}
 
+			// An SSO sign-in marks the invite accepted and keeps the row, so an
+			// old link must not remove the membership that sign-in created.
+			if (invite.status !== "pending") {
+				throw new Error("INVITE_NOT_FOUND");
+			}
+
 			const [membership] = await tx
 				.select({
 					id: organizationMembers.id,
