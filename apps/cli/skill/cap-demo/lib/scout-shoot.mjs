@@ -12,7 +12,10 @@ import { execFileSync, execSync } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { chromium } from "playwright-core";
-import { demoRecordingArgs } from "./recording.mjs";
+import {
+	demoRecordingArgs,
+	requireDemoRecordingSupport,
+} from "./recording.mjs";
 
 // --- CLI ----------------------------------------------------------------------
 const argv = process.argv.slice(2);
@@ -52,6 +55,7 @@ function resolveCap() {
 	);
 }
 const CAP = resolveCap();
+requireDemoRecordingSupport(CAP);
 
 // Chromium: newest cached ms-playwright chromium-*; fall back to the pinned build.
 function resolveChromium() {

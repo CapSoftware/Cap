@@ -43,6 +43,9 @@ alias cap-demo='node <skilldir>/cap-demo.mjs'
 - The **`cap` CLI** on PATH (Cap Desktop, https://cap.so) with macOS
   **screen-recording permission** granted to it. Both stages otherwise resolve
   the binary from `CAP_BIN`; if neither is set they error clearly.
+  The shoot checks that `cap record start` supports `--no-automations` and
+  `--no-keyboard` before touching any windows. If either option is missing,
+  update Cap or point `CAP_BIN` at a compatible CLI.
 
 ## One-liner
 
