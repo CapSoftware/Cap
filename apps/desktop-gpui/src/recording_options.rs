@@ -21,7 +21,12 @@ use crate::{i18n::tr, store, theme::Theme, ui};
 pub type CogBounds = Rc<Cell<Option<Bounds<Pixels>>>>;
 
 /// Room the popover needs above its cog before it opens upward.
-const POPOVER_ROOM: f32 = 264.;
+const POPOVER_ROOM: f32 = 264.
+    + if crate::desktop_icons::SUPPORTED {
+        ROW_HEIGHT + 2.
+    } else {
+        0.
+    };
 const ROW_HEIGHT: f32 = 36.;
 
 /// The countdown choices, the same four the Settings select offers.
@@ -40,6 +45,7 @@ pub struct Options {
     pub studio_sound: bool,
     pub auto_zoom: bool,
     pub capture_keyboard: bool,
+    pub hide_desktop_icons: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -48,6 +54,7 @@ pub enum Change {
     StudioSound(bool),
     AutoZoom(bool),
     CaptureKeyboard(bool),
+    HideDesktopIcons(bool),
 }
 
 impl Options {
@@ -58,6 +65,7 @@ impl Options {
             studio_sound: settings.studio_sound_by_default,
             auto_zoom: settings.auto_zoom_on_clicks,
             capture_keyboard: settings.capture_keyboard_events,
+            hide_desktop_icons: settings.hide_desktop_icons,
         }
     }
 
@@ -75,6 +83,11 @@ impl Options {
             Change::AutoZoom(on) => store::set_store_setting(
                 store::GENERAL_SETTINGS,
                 "autoZoomOnClicks",
+                Value::Bool(on),
+            ),
+            Change::HideDesktopIcons(on) => store::set_store_setting(
+                store::GENERAL_SETTINGS,
+                store::HIDE_DESKTOP_ICONS_KEY,
                 Value::Bool(on),
             ),
             Change::CaptureKeyboard(on) => store::set_store_setting(
@@ -99,6 +112,7 @@ impl Options {
             Change::StudioSound(on) => self.studio_sound = on,
             Change::AutoZoom(on) => self.auto_zoom = on,
             Change::CaptureKeyboard(on) => self.capture_keyboard = on,
+            Change::HideDesktopIcons(on) => self.hide_desktop_icons = on,
         }
     }
 }
@@ -340,6 +354,25 @@ pub fn popover(
                         .p(px(4.))
                         .gap(px(2.))
                         .child(countdown)
+                        .when(crate::desktop_icons::SUPPORTED, |popover| {
+                            use tr::settings::general::recording::hide_desktop_icons;
+                            let description = if cfg!(windows) {
+                                hide_desktop_icons::description_windows()
+                            } else {
+                                hide_desktop_icons::description()
+                            };
+                            popover.child(
+                                toggle_row(
+                                    "hide-desktop-icons",
+                                    tr::shot_entry::menu::hide_desktop_icons(),
+                                    options.hide_desktop_icons,
+                                    Change::HideDesktopIcons,
+                                )
+                                .tooltip(move |_, cx| {
+                                    ui::Tooltip::new(&theme, description).view(cx)
+                                }),
+                            )
+                        })
                         .child(toggle_row(
                             "studio-sound",
                             tr::settings::general::recording::studio_sound::label(),
@@ -384,6 +417,7 @@ mod tests {
             studio_sound: true,
             auto_zoom: false,
             capture_keyboard: false,
+            hide_desktop_icons: false,
         };
         options.set(Change::Countdown(5));
         options.set(Change::AutoZoom(true));
@@ -394,8 +428,20 @@ mod tests {
                 studio_sound: true,
                 auto_zoom: true,
                 capture_keyboard: false,
+                hide_desktop_icons: false,
             }
         );
+        let before = options;
+        options.set(Change::HideDesktopIcons(true));
+        assert_eq!(
+            options,
+            Options {
+                hide_desktop_icons: true,
+                ..before
+            }
+        );
+        options.set(Change::HideDesktopIcons(false));
+        assert_eq!(options, before);
         options.set(Change::StudioSound(false));
         options.set(Change::CaptureKeyboard(true));
         assert!(!options.studio_sound && options.capture_keyboard);
