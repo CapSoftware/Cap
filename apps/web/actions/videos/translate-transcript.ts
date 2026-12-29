@@ -15,6 +15,7 @@ import * as EffectRuntime from "@/lib/server";
 import { runPromise } from "@/lib/server";
 import { decodeStorageVideo } from "@/lib/video-storage";
 import {
+	isLanguageCode,
 	type LanguageCode,
 	SUPPORTED_LANGUAGES,
 } from "./translation-languages";
@@ -22,6 +23,7 @@ import {
 	isCompleteTranslation,
 	joinTranslationChunks,
 	readCachedTranslation,
+	readStandaloneTranslation,
 	sourceDigest,
 	splitTranslationChunks,
 	withSourceFingerprint,
@@ -46,17 +48,10 @@ export async function translateTranscript(
 		};
 	}
 
-	if (!SUPPORTED_LANGUAGES[targetLanguage]) {
+	if (!isLanguageCode(targetLanguage)) {
 		return {
 			success: false,
 			message: "Unsupported language",
-		};
-	}
-
-	if (!isAiConfigured()) {
-		return {
-			success: false,
-			message: "Translation service not configured",
 		};
 	}
 
@@ -88,17 +83,27 @@ export async function translateTranscript(
 	const [bucket] =
 		await Storage.getAccessForVideo(storedVideo).pipe(runPromise);
 
-	const captionsKey = `${video.ownerId}/${videoId}/transcription.vtt`;
-	const originalVtt = (await hasCurrentCaptions(
-		storedVideo,
-		captionsKey,
-		bucket.headObject,
-	).pipe(runPromise))
-		? await bucket.getObject(captionsKey).pipe(runPromise)
-		: Option.none<string>();
-
+	const readCurrentVtt = (key: string) =>
+		hasCurrentCaptions(storedVideo, key, bucket.headObject).pipe(
+			Effect.flatMap((current) =>
+				current ? bucket.getObject(key) : Effect.succeed(Option.none<string>()),
+			),
+			runPromise,
+		);
+	const prefix = `${video.ownerId}/${videoId}/transcription`;
+	const translatedKey = `${prefix}.${targetLanguage}.vtt`;
+	const originalVtt = await readCurrentVtt(`${prefix}.vtt`);
 	if (Option.isNone(originalVtt)) {
-		return { success: false, message: "Original transcript not found" };
+		const saved =
+			video.transcriptionStatus === "COMPLETE"
+				? await readCurrentVtt(translatedKey)
+				: Option.none<string>();
+		const translatedVtt = Option.isSome(saved)
+			? readStandaloneTranslation(saved.value)
+			: null;
+		return translatedVtt
+			? { success: true, translatedVtt, message: "Retrieved saved translation" }
+			: { success: false, message: "Original transcript not found" };
 	}
 
 	const digest = sourceDigest(originalVtt.value);
@@ -112,7 +117,7 @@ export async function translateTranscript(
 		digest,
 		source: originalVtt.value,
 		targetLanguage,
-		translatedKey: `${video.ownerId}/${videoId}/transcription.${targetLanguage}.vtt`,
+		translatedKey,
 		attemptKey: `${video.ownerId}/${videoId}/translation-status/${targetLanguage}.${digest.slice(0, 16)}.json`,
 	}).finally(() => translationsInFlight.delete(pairKey));
 	translationsInFlight.set(pairKey, translation);
@@ -361,6 +366,9 @@ async function translateOnce(
 			};
 		}
 
+		if (!isAiConfigured()) {
+			return { success: false, message: "Translation service not configured" };
+		}
 		if (hasRecentFailure(translation.pairKey)) return TRANSLATION_FAILED;
 
 		const claim = await claimTranslation(translation);

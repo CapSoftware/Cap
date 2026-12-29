@@ -138,6 +138,13 @@ export function withSourceFingerprint(
 	return [header, sourceFingerprint(source), ...cues].join("\n\n");
 }
 
+export function readStandaloneTranslation(cached: string): string | null {
+	const blocks = splitVtt(cached);
+	if (!blocks) return null;
+	if (blocks[1]?.startsWith(SOURCE_FINGERPRINT_PREFIX)) blocks.splice(1, 1);
+	return blocks.some(hasCueText) ? blocks.join("\n\n") : null;
+}
+
 export function readCachedTranslation(
 	source: string,
 	cached: string,

@@ -604,7 +604,7 @@ export const Transcript: React.FC<TranscriptProps> = ({ data, onSeek }) => {
 					{(Object.entries(SUPPORTED_LANGUAGES) as [LanguageCode, string][])
 						.filter(
 							([code]) =>
-								!showRetryButton ||
+								originalEntries.length > 0 ||
 								captionContext.availableTranslations.some(
 									(item) => item.code === code,
 								),

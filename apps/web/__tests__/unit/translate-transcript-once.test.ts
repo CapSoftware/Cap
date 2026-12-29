@@ -25,6 +25,7 @@ const mocks = vi.hoisted(() => ({
 	source: { type: "webMP4" } as { type: string; outputKey?: string },
 	uploadedAt: new Date("2026-12-01T10:00:00Z"),
 	writtenAt: new Date("2026-12-01T09:59:00Z"),
+	aiConfigured: true,
 	generateText: vi.fn(),
 	isRateLimited: vi.fn(async () => false),
 }));
@@ -70,6 +71,7 @@ vi.mock("@cap/database", () => ({
 								video: {
 									id: videoId,
 									ownerId,
+									transcriptionStatus: "COMPLETE",
 									bucketId: null,
 									source: mocks.source,
 								},
@@ -154,7 +156,9 @@ vi.mock("@/lib/server", () => ({
 vi.mock("@/lib/video-storage", () => ({
 	decodeStorageVideo: (video: unknown) => video,
 }));
-vi.mock("@/lib/ai/provider", () => ({ isAiConfigured: () => true }));
+vi.mock("@/lib/ai/provider", () => ({
+	isAiConfigured: () => mocks.aiConfigured,
+}));
 vi.mock("@/lib/ai/run", () => ({
 	runWithAiProviders: (
 		_role: string,
@@ -240,6 +244,7 @@ beforeEach(() => {
 	mocks.provider = "s3";
 	mocks.source = { type: "webMP4" };
 	mocks.conditionalWritesSupported = true;
+	mocks.aiConfigured = true;
 	mocks.generateText.mockReset();
 	mocks.isRateLimited.mockClear();
 });
@@ -324,6 +329,63 @@ describe("translateTranscript runs one translation pass per video and language",
 			translatedVtt: first.translatedVtt,
 		});
 		expect(markerKeys()).toEqual([]);
+	});
+
+	it("opens saved Spanish captions on a fresh request without the original", async () => {
+		const spanish = "WEBVTT\n\n1\n00:00:00.500 --> 00:00:02.000\nBuenos días.";
+		const saved = withSourceFingerprint(
+			spanish.replace("Buenos días.", "Good morning."),
+			spanish,
+		);
+		if (!saved) throw new Error("Missing saved captions");
+		mocks.objects.delete(sourceKey);
+		store(`${ownerId}/${videoId}/transcription.es.vtt`, saved);
+		const translateTranscript = await loadAction();
+
+		await expect(translateTranscript(videoId, "es")).resolves.toMatchObject({
+			success: true,
+			translatedVtt: spanish,
+		});
+		await expect(translateTranscript(videoId, "fr")).resolves.toMatchObject({
+			success: false,
+		});
+		expect(mocks.generateText).not.toHaveBeenCalled();
+		expect(mocks.claimWrites).toBe(0);
+	});
+
+	it("reads legacy translations without AI only while the original is missing", async () => {
+		mocks.aiConfigured = false;
+		mocks.objects.delete(sourceKey);
+		const spanish = makeSource("Hola");
+		store(`${ownerId}/${videoId}/transcription.es.vtt`, spanish);
+		const translateTranscript = await loadAction();
+
+		await expect(translateTranscript(videoId, "es")).resolves.toMatchObject({
+			success: true,
+			translatedVtt: spanish,
+		});
+		store(sourceKey, source);
+		await expect(translateTranscript(videoId, "es")).resolves.toMatchObject({
+			success: false,
+		});
+		expect(mocks.generateText).not.toHaveBeenCalled();
+		expect(mocks.claimWrites).toBe(0);
+	});
+
+	it("rejects a saved translation from before a replacement upload", async () => {
+		mocks.source = {
+			type: "desktopMP4",
+			outputKey: `${ownerId}/${videoId}/.recording/outputs/reupload-1/result.mp4`,
+		};
+		mocks.writtenAt = new Date("2026-12-01T09:59:00Z");
+		mocks.objects.delete(sourceKey);
+		store(`${ownerId}/${videoId}/transcription.es.vtt`, makeSource("Hola"));
+		const translateTranscript = await loadAction();
+
+		await expect(translateTranscript(videoId, "es")).resolves.toMatchObject({
+			success: false,
+		});
+		expect(mocks.generateText).not.toHaveBeenCalled();
 	});
 
 	it("renews its claim after every chunk", async () => {

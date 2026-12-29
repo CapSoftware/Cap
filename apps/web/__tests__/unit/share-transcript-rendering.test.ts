@@ -221,13 +221,17 @@ describe("share transcript rendering", () => {
 	it("lets a viewer select a saved translation when Original fails", async () => {
 		mocks.userId = "viewer";
 		mocks.language = "es";
+		mocks.original = "";
+		mocks.transcriptError = new Error("Original not available");
 		mocks.availableTranslations = [{ code: "es", name: "Spanish" }];
 		mocks.content = transcript(2).replace("Cue 1:", "Buenos días");
 		await render();
+		await click(button("Spanish"));
+		expect(container.textContent).not.toContain("French");
+		await click(button("Original"));
 
 		mocks.language = "original";
 		mocks.content = "";
-		mocks.transcriptError = new Error("Original not available");
 		await render();
 		expect(container.textContent).toContain("No transcript available");
 		expect(container.textContent).not.toContain("Buenos días");
