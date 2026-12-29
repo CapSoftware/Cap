@@ -154,16 +154,39 @@ const libvaPattern = /^libva(?:-drm)?\.so\.2(?:\..+)?$/;
 // newer libva keeps the ABI the bundled FFmpeg was built against. These
 // packages need glibc 2.38, so release builds pass CAP_APPIMAGE_LIBVA_DIR
 // with the same libva rebuilt on the build image (build-fallback-libva.sh).
-export const fallbackLibvaPackages = [
-	{
-		url: "http://archive.ubuntu.com/ubuntu/pool/main/libv/libva/libva2_2.23.0-1ubuntu1_amd64.deb",
-		sha256: "83053abb11b8b0169bfb2abbd209a44ddeb4e56223980cdcfc0218b09e845f00",
+// Keyed by Node's `process.arch`.
+export const fallbackLibva = {
+	x64: {
+		libraries: "usr/lib/x86_64-linux-gnu",
+		packages: [
+			{
+				url: "http://archive.ubuntu.com/ubuntu/pool/main/libv/libva/libva2_2.23.0-1ubuntu1_amd64.deb",
+				sha256:
+					"83053abb11b8b0169bfb2abbd209a44ddeb4e56223980cdcfc0218b09e845f00",
+			},
+			{
+				url: "http://archive.ubuntu.com/ubuntu/pool/main/libv/libva/libva-drm2_2.23.0-1ubuntu1_amd64.deb",
+				sha256:
+					"f56b0cb850dcd8af45929b2da7cc1fbdf64245fbcec99033298499a8db2765a3",
+			},
+		],
 	},
-	{
-		url: "http://archive.ubuntu.com/ubuntu/pool/main/libv/libva/libva-drm2_2.23.0-1ubuntu1_amd64.deb",
-		sha256: "f56b0cb850dcd8af45929b2da7cc1fbdf64245fbcec99033298499a8db2765a3",
+	arm64: {
+		libraries: "usr/lib/aarch64-linux-gnu",
+		packages: [
+			{
+				url: "http://ports.ubuntu.com/ubuntu-ports/pool/main/libv/libva/libva2_2.23.0-1ubuntu1_arm64.deb",
+				sha256:
+					"32eb1f4b19712706cab329faea87160c48476bd500c203dbb066762d465215cd",
+			},
+			{
+				url: "http://ports.ubuntu.com/ubuntu-ports/pool/main/libv/libva/libva-drm2_2.23.0-1ubuntu1_arm64.deb",
+				sha256:
+					"4e72506d4e876eb1a9db59401bfd8f9e2b4d4c29f0f33c9109f81d238bff420f",
+			},
+		],
 	},
-];
+};
 
 /**
  * The directory holding the fallback libva: `CAP_APPIMAGE_LIBVA_DIR`, or the
@@ -171,12 +194,19 @@ export const fallbackLibvaPackages = [
  */
 export async function fallbackLibvaDirectory(
 	work,
-	{ env = process.env, run = runCommand, download = fetch } = {},
+	{
+		env = process.env,
+		run = runCommand,
+		download = fetch,
+		arch = process.arch,
+	} = {},
 ) {
 	if (env.CAP_APPIMAGE_LIBVA_DIR) return env.CAP_APPIMAGE_LIBVA_DIR;
+	const pinned = fallbackLibva[arch];
+	if (!pinned) throw new Error(`No pinned fallback libva for ${arch}`);
 	const root = path.join(work, "libva");
 	await mkdir(root, { recursive: true });
-	for (const { url, sha256 } of fallbackLibvaPackages) {
+	for (const { url, sha256 } of pinned.packages) {
 		const response = await download(url);
 		if (!response.ok)
 			throw new Error(`Downloading ${url} failed: ${response.status}`);
@@ -189,7 +219,7 @@ export async function fallbackLibvaDirectory(
 		await writeFile(deb, bytes);
 		await run("dpkg-deb", ["-x", deb, root], { env, stdio: "inherit" });
 	}
-	return path.join(root, "usr/lib/x86_64-linux-gnu");
+	return path.join(root, pinned.libraries);
 }
 
 /**
