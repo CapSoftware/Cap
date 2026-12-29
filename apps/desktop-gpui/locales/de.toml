@@ -1659,8 +1659,11 @@ subtitle = "Ob Tempo, Studioqualität oder ein schnelles Bildschirmfoto: Cap hat
 title = "Eine App für jeden Workflow"
 
 [onboarding.toggle]
-subtitle = "Wechseln Sie mit einem Klick im Hauptfenster von Cap zwischen den Modi."
-title = "Modus jederzeit wechseln"
+instant = "Link zum Teilen, sobald Sie stoppen. Anmeldung erforderlich."
+screenshot = "Bildschirmfoto aufnehmen, dann beschriften."
+studio = "Lokal aufnehmen, dann im integrierten Editor bearbeiten."
+subtitle = "Cap öffnet sich im gewählten Modus. Im Hauptfenster von Cap wechseln Sie jederzeit mit einem Klick."
+title = "Wählen Sie Ihren Startmodus"
 
 [onboarding.welcome]
 click_or_press = "Hier klicken oder drücken:"

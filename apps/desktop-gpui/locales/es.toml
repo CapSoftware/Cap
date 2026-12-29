@@ -1659,8 +1659,11 @@ subtitle = "Ya busques rapidez, calidad de estudio o una captura rápida, Cap ti
 title = "Una app para cada forma de trabajar"
 
 [onboarding.toggle]
-subtitle = "Cambia de modo con un solo clic desde la ventana principal de Cap."
-title = "Cambia de modo cuando quieras"
+instant = "Comparte un enlace al terminar. Requiere iniciar sesión."
+screenshot = "Haz una captura de pantalla y luego anótala."
+studio = "Graba localmente y luego edita en el editor integrado."
+subtitle = "Cap se abre en el modo que elijas. Cámbialo cuando quieras con un solo clic desde la ventana principal de Cap."
+title = "Elige tu modo inicial"
 
 [onboarding.welcome]
 click_or_press = "Haz clic aquí o pulsa"
