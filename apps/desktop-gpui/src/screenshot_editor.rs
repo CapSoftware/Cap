@@ -1034,7 +1034,7 @@ impl HexTarget {
 
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) enum ExportDestination {
-    Clipboard,
+    Clipboard(u64),
     File,
     /// `CAP_GPUI_AUTO_SCREENSHOT_EXPORT=<path>`: the harness destination --
     /// the same GPU export, written straight to the path (a save panel
@@ -1389,7 +1389,7 @@ impl ScreenshotEditorWindow {
         if std::env::var("CAP_GPUI_AUTO_SCREENSHOT_SAVE").is_ok_and(|value| value == "1") {
             self.export_image(ExportDestination::File, window, cx);
         } else if std::env::var("CAP_GPUI_AUTO_SCREENSHOT_COPY").is_ok_and(|value| value == "1") {
-            self.export_image(ExportDestination::Clipboard, window, cx);
+            self.request_image_copy(false, window, cx);
         }
         // `CAP_GPUI_AUTO_SCREENSHOT_CROP=1`: open the crop dialog once the
         // image size is known -- the same reason as `CAP_GPUI_AUTO_CROP` on
@@ -1420,7 +1420,9 @@ impl ScreenshotEditorWindow {
         self.render_gate = RenderInputGate::published(&mut self.project);
         // The new renderer starts from the project as it is, at revision 0.
         self.published_layouts = vec![(0, laid_out(image_size, &self.project))];
+        self.canvas.reloading = false;
         self.schedule_save(window, cx);
+        self.resume_image_copy(window, cx);
         if std::mem::take(&mut self.canvas.flatten_after_restart) {
             self.flatten_annotations(window, cx);
         }
@@ -2546,8 +2548,10 @@ impl ScreenshotEditorWindow {
         let Some(export_tx) = self.export_tx.clone() else {
             return;
         };
-        let copy = (destination == ExportDestination::Clipboard)
-            .then(crate::screenshot_output::clipboard::begin_copy);
+        let copy = match destination {
+            ExportDestination::Clipboard(copy) => Some(copy),
+            _ => None,
+        };
         self.exporting = true;
         self.export_status = ExportStatus::Rendering;
         cx.notify();
@@ -2587,7 +2591,7 @@ impl ScreenshotEditorWindow {
 
             if matches!(
                 destination,
-                ExportDestination::Clipboard | ExportDestination::File
+                ExportDestination::Clipboard(_) | ExportDestination::File
             ) {
                 let for_clipboard = copy.is_some();
                 let copy_config = config.clone();

@@ -531,7 +531,6 @@ impl ScreenshotEditorWindow {
                 .await;
             let combined = combine.map(|combine| (combine, loaded.is_ok()));
             this.update_in(cx, |this, window, cx| {
-                this.canvas.reloading = false;
                 if let Some((combine, ok)) = combined {
                     combine.settle_then_refresh(ok, cx);
                 }
@@ -540,6 +539,8 @@ impl ScreenshotEditorWindow {
                         this.canvas_source_reloaded(source, info, new_info, mode, window, cx)
                     }
                     Err(error) => {
+                        this.canvas.reloading = false;
+                        this.canvas.output.copy_after_reload = None;
                         this.canvas.pending_preset = None;
                         // No renderer restart follows a failed reload.
                         this.canvas.flatten_after_restart = false;
@@ -622,6 +623,8 @@ impl ScreenshotEditorWindow {
         // renderer still sends is never drawn for it.
         self.canvas.renderer_generation += 1;
         let Some(handle) = window.window_handle().downcast::<ScreenshotEditorWindow>() else {
+            self.canvas.reloading = false;
+            self.canvas.output.copy_after_reload = None;
             return;
         };
         cx.spawn(async move |_, cx| {
