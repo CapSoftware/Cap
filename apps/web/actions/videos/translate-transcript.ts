@@ -134,6 +134,7 @@ export async function translateTranscript(
 		return TRANSLATION_FAILED;
 	}
 	const manifestSha256 = initialManifest.value;
+	if (liveSegments && manifestSha256 === null) return TRANSLATION_FAILED;
 
 	const readRecording = Effect.tryPromise(async () => {
 		const [row] = await db()
@@ -310,7 +311,7 @@ export async function translateTranscript(
 				if (!liveManifest || liveManifest === "published") return false;
 				if (Exit.isFailure(liveManifest))
 					return yield* Effect.failCause(liveManifest.cause);
-				return (liveManifest.value ?? row.manifestSha256) === manifestSha256;
+				return liveManifest.value === manifestSha256;
 			}
 
 			return (

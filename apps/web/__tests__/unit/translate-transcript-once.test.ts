@@ -745,6 +745,41 @@ describe("translateTranscript runs one translation pass per video and language",
 		return spanish;
 	};
 
+	it.each(["cached", "standalone", "generated"])(
+		"withholds %s captions if the replacement Drive manifest disappears before verification",
+		async (kind) => {
+			prepareDriveCaptions();
+			if (kind === "standalone") mocks.objects.delete(sourceKey);
+			if (kind === "generated") succeed();
+			mocks.readManifest = null;
+			mocks.beforeManifestMetadata.mockImplementationOnce(() => {
+				store(manifestKey, replacementManifest);
+				mocks.driveChecksums = false;
+				mocks.readManifest = () => Effect.succeedNone;
+			});
+			const translateTranscript = await loadAction();
+			const language = kind === "generated" ? "ja" : "es";
+			const key = `${ownerId}/${videoId}/transcription.${language}.vtt`;
+			const previous = mocks.objects.get(key);
+			await expect(
+				translateTranscript(videoId, language),
+			).resolves.toMatchObject({
+				success: false,
+				message: "Transcript changed during translation",
+			});
+			expect(mocks.objects.get(key)).toBe(previous);
+		},
+	);
+
+	it("skips translation when neither the job nor storage identifies the live recording", async () => {
+		mocks.source = { type: "desktopSegments" };
+		succeed();
+		const translateTranscript = await loadAction();
+		const result = await translateTranscript(videoId, "ja");
+		expect(result.success).toBe(false);
+		expect(mocks.generateText).not.toHaveBeenCalled();
+	});
+
 	it("opens saved captions after two rate-limited Drive listings without downloading the manifest again", async () => {
 		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
 		const spanish = prepareDriveCaptions();
