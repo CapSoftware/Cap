@@ -286,10 +286,16 @@ impl Mode {
     /// `get_current_mode` (`src-tauri/src/tray.rs:355-361`): the stored mode,
     /// falling back to `RecordingMode::default()`, which is Instant.
     pub fn from_store() -> Self {
+        Self::saved().unwrap_or(Self::Instant)
+    }
+
+    pub(crate) fn saved() -> Option<Self> {
         crate::store::recording_mode_slug()
-            .as_deref()
-            .and_then(Self::from_slug)
-            .unwrap_or(Self::Instant)
+            .map(|slug| Self::from_slug(&slug).unwrap_or(Self::Instant))
+    }
+
+    pub(crate) fn save_for_onboarding(self) -> bool {
+        Self::saved() == Some(self) || crate::store::set_recording_mode_slug(self.slug())
     }
 
     /// The mode a "Record …" shortcut or tray item records in: this one, or
@@ -2952,12 +2958,12 @@ impl MainWindow {
         {
             return false;
         }
-        let onboarding = crate::app_windows::onboarding_is_open(cx);
-        if self.mode != mode || onboarding {
-            let saved = crate::store::set_recording_mode_slug(mode.slug());
-            if onboarding && !saved {
+        if crate::app_windows::onboarding_is_open(cx) {
+            if !mode.save_for_onboarding() {
                 return false;
             }
+        } else if self.mode != mode {
+            crate::store::set_recording_mode_slug(mode.slug());
         }
         // A pick ends the capture command's mode, so a picker it opened
         // follows the pick even when that is already the saved mode.

@@ -1716,15 +1716,18 @@ pub fn set_recording_microphone_off(off: bool) -> bool {
     set_store_setting(RECORDING_SETTINGS, "microphoneOff", Value::Bool(off))
 }
 
-/// `RecordingSettingsStore.mode`, i.e. `cap_recording::RecordingMode` under
-/// `#[serde(rename_all = "camelCase")]` -- one lowercase word per variant
-/// (`studio`, `instant`, `screenshot`). `None` when the key is absent, which
-/// `get_current_mode` turns into `RecordingMode::default()` (Instant).
+/// A readable store without a mode uses Instant. Only a failed read leaves
+/// onboarding without a saved choice to show.
 pub fn recording_mode_slug() -> Option<String> {
-    store_section(RECORDING_SETTINGS)
-        .get("mode")
-        .and_then(Value::as_str)
-        .map(str::to_string)
+    let store = cached_store(&tauri_store_path())?;
+    Some(
+        store
+            .get(RECORDING_SETTINGS)
+            .and_then(|settings| settings.get("mode"))
+            .and_then(Value::as_str)
+            .unwrap_or("instant")
+            .to_owned(),
+    )
 }
 
 /// `RecordingSettingsStore::set_mode`.

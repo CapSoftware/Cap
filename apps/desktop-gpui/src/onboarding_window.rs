@@ -1007,8 +1007,8 @@ struct ModeChoice {
 
 impl ModeChoice {
     fn saved(cx: &gpui::App) -> Mode {
-        if let Some(slug) = store::recording_mode_slug() {
-            return Mode::from_slug(&slug).unwrap_or(Mode::Instant);
+        if let Some(mode) = Mode::saved() {
+            return mode;
         }
         cx.try_global::<crate::app_windows::AppWindows>()
             .and_then(|windows| windows.main.read(cx).ok())
@@ -3775,24 +3775,26 @@ mod tests {
         store::set_test_tauri_store_path(Some(dir.path().join("store")));
 
         let saved = || cx.update(|cx| ModeChoice::saved(cx));
+        assert_eq!(Mode::saved(), Some(Mode::Instant));
+        assert!(Mode::Instant.save_for_onboarding());
+        assert!(!dir.path().join("store").exists());
         let mut choice = ModeChoice { selected: saved() };
         assert_eq!(choice.selected, Mode::Instant);
 
-        assert!(store::set_recording_mode_slug(Mode::Studio.slug()));
+        let original = br#"{ "recording_settings": { "mode": "studio" } }"#;
+        std::fs::write(dir.path().join("store"), original).unwrap();
+        assert!(Mode::Studio.save_for_onboarding());
+        assert_eq!(std::fs::read(dir.path().join("store")).unwrap(), original);
         choice.on_step_entered(Step::Toggle, saved);
         assert_eq!(choice.selected, Mode::Studio);
 
         store::set_test_tauri_store_path(Some(dir.path().to_path_buf()));
-        choice.sync(
-            Mode::Screenshot,
-            store::set_recording_mode_slug(Mode::Screenshot.slug()),
-        );
+        assert_eq!(Mode::saved(), None);
+        assert!(!Mode::Instant.save_for_onboarding());
+        choice.sync(Mode::Screenshot, Mode::Screenshot.save_for_onboarding());
         assert_eq!(choice.selected, Mode::Studio);
         store::set_test_tauri_store_path(Some(dir.path().join("store")));
-        choice.sync(
-            Mode::Screenshot,
-            store::set_recording_mode_slug(Mode::Screenshot.slug()),
-        );
+        choice.sync(Mode::Screenshot, Mode::Screenshot.save_for_onboarding());
         assert_eq!(choice.selected, Mode::Screenshot);
         for step in [
             Step::Screenshot,
