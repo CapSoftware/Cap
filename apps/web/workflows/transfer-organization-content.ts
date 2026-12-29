@@ -38,6 +38,7 @@ import {
 import {
 	editTranscriptBusyError,
 	editTranscriptWriteActive,
+	type TranscriptReservation,
 	waitUntilAborted,
 	withEditTranscriptWrite,
 } from "@/lib/edit-transcript-write";
@@ -598,8 +599,9 @@ async function copyAndVerifyObjects({
 	async function copyTranscript(
 		destinationKey: string,
 		existing: boolean,
-		signal?: AbortSignal,
+		reservation?: TranscriptReservation,
 	): Promise<number> {
+		const signal = reservation?.signal;
 		const bucket = destination.bucket;
 		let current: string | null = null;
 		let condition: { ifMatch: string } | { ifNoneMatch: "*" } | undefined;
@@ -687,7 +689,8 @@ async function copyAndVerifyObjects({
 						),
 					() => Effect.succeed(false),
 				),
-				(upload) => waitUntilAborted(runWorkflowPromise(upload), signal),
+				runWorkflowPromise,
+				(upload) => reservation?.waitForUpload(upload) ?? upload,
 			);
 		if (!uploaded) return copyClaimedTranscript(destinationKey);
 		const copied = await waitUntilAborted(
@@ -704,7 +707,7 @@ async function copyAndVerifyObjects({
 
 	async function copyClaimedTranscript(destinationKey: string) {
 		const videoId = Video.VideoId.make(item.videoId);
-		return withEditTranscriptWrite(videoId, async (signal) => {
+		return withEditTranscriptWrite(videoId, async (reservation) => {
 			const [video] = await db()
 				.select({
 					ownerId: Db.videos.ownerId,
@@ -728,7 +731,7 @@ async function copyAndVerifyObjects({
 			) {
 				throw new RetryableError(`Edit transcript is busy for ${item.name}`);
 			}
-			return copyTranscript(destinationKey, true, signal);
+			return copyTranscript(destinationKey, true, reservation);
 		});
 	}
 
@@ -1079,7 +1082,7 @@ export async function transferOneVideo(
 	if (ownerChanged) {
 		// Reserve the transcript so it cannot change between this check and the
 		// ownership update.
-		await withEditTranscriptWrite(videoId, async (signal) => {
+		await withEditTranscriptWrite(videoId, async ({ signal }) => {
 			if (copied) {
 				const transcript = await waitUntilAborted(
 					copied.bucket

@@ -538,27 +538,43 @@ describe("content transfer workflow", () => {
 			expect(objects.has(source)).toBe(true);
 		});
 
-		it("lets an upload that outlasts the deadline finish updating its Drive records", async () => {
+		it("keeps the reservation until an upload that outlasts the deadline has finished", async () => {
 			bucket.provider = "googleDrive";
 			const source = getEditTranscriptObjectKey(sourceOwnerId, videoId);
 			const stored = encryptEditTranscriptObject("Hi", sourceOwnerId, videoId);
 			objects.set(source, stored.length);
 			contents.set(source, stored);
 			const drive = Promise.withResolvers<void>();
-			let recorded = false;
+			const released = Promise.withResolvers<void>();
+			const events: string[] = [];
+			vi.spyOn(fakeDb, "update").mockImplementation((table) => {
+				const builder = write(table);
+				const set = builder.set;
+				builder.set = (values) => {
+					const { sql } = new MySqlDialect().sqlToQuery(values.metadata as SQL);
+					if (sql.includes("JSON_REMOVE")) {
+						events.push("released");
+						released.resolve();
+					}
+					return set(values);
+				};
+				return builder;
+			});
 			vi.spyOn(bucket, "putObject").mockImplementation(() => {
 				setTimeout(() => deadline.abort());
 				return Effect.promise(() => drive.promise).pipe(
 					Effect.andThen(() => {
-						recorded = true;
+						events.push("records updated");
 					}),
 				);
 			});
 			await expect(
 				transferOneVideo("operation", payload, item, progress),
 			).rejects.toBeDefined();
+			expect(events).toEqual([]);
 			drive.resolve();
-			await vi.waitFor(() => expect(recorded).toBe(true));
+			await released.promise;
+			expect(events).toEqual(["records updated", "released"]);
 			expect(ownershipUpdate()).toBeUndefined();
 		});
 
