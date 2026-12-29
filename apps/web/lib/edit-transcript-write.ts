@@ -25,9 +25,24 @@ export function editTranscriptBusyError() {
 	});
 }
 
+// Stops waiting at the deadline without interrupting the work. A Drive upload
+// creates folders and updates rows as it goes; cutting it off leaves them pending.
+export function waitUntilAborted<T>(work: Promise<T>, signal?: AbortSignal) {
+	if (!signal) return work;
+	return Promise.race([
+		work,
+		new Promise<never>((_, reject) => {
+			const stop = () => reject(signal.reason);
+			if (signal.aborted) stop();
+			else signal.addEventListener("abort", stop, { once: true });
+		}),
+	]);
+}
+
 // Drive needs the database pool during a PUT. Reserve the transcript across
 // storage calls without keeping a transaction open, and abort before expiry.
-// Pass the signal to every storage call: finished work is never reported as late.
+// A finished write is never reported as late, so each storage call inside it must
+// use waitUntilAborted.
 export async function withEditTranscriptWrite<T>(
 	videoId: Video.VideoId,
 	write: (signal: AbortSignal) => Promise<T>,

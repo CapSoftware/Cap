@@ -38,6 +38,7 @@ import {
 import {
 	editTranscriptBusyError,
 	editTranscriptWriteActive,
+	waitUntilAborted,
 	withEditTranscriptWrite,
 } from "@/lib/edit-transcript-write";
 import { enqueueVideoStorageNameSync } from "@/lib/sync-video-storage-names";
@@ -604,7 +605,10 @@ async function copyAndVerifyObjects({
 		let condition: { ifMatch: string } | { ifNoneMatch: "*" } | undefined;
 		if (signal) {
 			current = Option.getOrNull(
-				await runWorkflowPromise(bucket.getObject(destinationKey), { signal }),
+				await waitUntilAborted(
+					runWorkflowPromise(bucket.getObject(destinationKey)),
+					signal,
+				),
 			);
 		} else if (bucket.provider === "s3" && !item.bucketId) {
 			const snapshot = existing
@@ -631,9 +635,10 @@ async function copyAndVerifyObjects({
 		}
 
 		const stored = Option.getOrNull(
-			await runWorkflowPromise(listed.bucket.getObject(transcriptKey), {
+			await waitUntilAborted(
+				runWorkflowPromise(listed.bucket.getObject(transcriptKey)),
 				signal,
-			}),
+			),
 		);
 		if (stored === null) {
 			throw new RetryableError(`Edit transcript missing for ${item.name}`);
@@ -682,12 +687,13 @@ async function copyAndVerifyObjects({
 						),
 					() => Effect.succeed(false),
 				),
-				(upload) => runWorkflowPromise(upload, { signal }),
+				(upload) => waitUntilAborted(runWorkflowPromise(upload), signal),
 			);
 		if (!uploaded) return copyClaimedTranscript(destinationKey);
-		const copied = await runWorkflowPromise(bucket.getObject(destinationKey), {
+		const copied = await waitUntilAborted(
+			runWorkflowPromise(bucket.getObject(destinationKey)),
 			signal,
-		});
+		);
 		if (Option.getOrNull(copied) !== encrypted) {
 			throw new RetryableError(
 				`Could not verify the edit transcript for ${item.name}`,
@@ -1075,11 +1081,11 @@ export async function transferOneVideo(
 		// ownership update.
 		await withEditTranscriptWrite(videoId, async (signal) => {
 			if (copied) {
-				const transcript = await runWorkflowPromise(
-					copied.bucket.getObject(
-						getEditTranscriptObjectKey(item.sourceOwnerId, videoId),
-					),
-					{ signal },
+				const transcript = await waitUntilAborted(
+					copied.bucket
+						.getObject(getEditTranscriptObjectKey(item.sourceOwnerId, videoId))
+						.pipe(runWorkflowPromise),
+					signal,
 				);
 				if (Option.getOrNull(transcript) !== copied.copiedTranscript) {
 					throw new RetryableError(

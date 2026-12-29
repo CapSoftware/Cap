@@ -538,6 +538,30 @@ describe("content transfer workflow", () => {
 			expect(objects.has(source)).toBe(true);
 		});
 
+		it("lets an upload that outlasts the deadline finish updating its Drive records", async () => {
+			bucket.provider = "googleDrive";
+			const source = getEditTranscriptObjectKey(sourceOwnerId, videoId);
+			const stored = encryptEditTranscriptObject("Hi", sourceOwnerId, videoId);
+			objects.set(source, stored.length);
+			contents.set(source, stored);
+			const drive = Promise.withResolvers<void>();
+			let recorded = false;
+			vi.spyOn(bucket, "putObject").mockImplementation(() => {
+				setTimeout(() => deadline.abort());
+				return Effect.promise(() => drive.promise).pipe(
+					Effect.andThen(() => {
+						recorded = true;
+					}),
+				);
+			});
+			await expect(
+				transferOneVideo("operation", payload, item, progress),
+			).rejects.toBeDefined();
+			drive.resolve();
+			await vi.waitFor(() => expect(recorded).toBe(true));
+			expect(ownershipUpdate()).toBeUndefined();
+		});
+
 		it("still finishes a move that commits after the deadline", async () => {
 			const commit = fakeDb.transaction;
 			vi.spyOn(fakeDb, "transaction").mockImplementation(async (run) => {

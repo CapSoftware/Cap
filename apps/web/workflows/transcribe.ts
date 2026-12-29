@@ -42,7 +42,10 @@ import {
 	serializeEditTranscript,
 } from "@/lib/edit-transcript";
 import { encryptEditTranscriptObject } from "@/lib/edit-transcript-storage";
-import { withEditTranscriptWrite } from "@/lib/edit-transcript-write";
+import {
+	waitUntilAborted,
+	withEditTranscriptWrite,
+} from "@/lib/edit-transcript-write";
 import { startAiGeneration } from "@/lib/generate-ai";
 import {
 	IMPORT_TRANSCRIPTION_LIMIT,
@@ -1078,7 +1081,7 @@ async function saveEditTranscriptBackfill(
 				encryptEditTranscriptObject(editTranscript, userId, videoId),
 				{ contentType: "application/octet-stream", signal },
 			)
-			.pipe((upload) => runWorkflowPromise(upload, { signal }));
+			.pipe((upload) => waitUntilAborted(runWorkflowPromise(upload), signal));
 		signal.throwIfAborted();
 		await finishEditTranscriptBackfill(video, requestId, "saved");
 	});
