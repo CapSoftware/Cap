@@ -79,6 +79,10 @@ export async function translateTranscript(
 
 	const { video } = query[0];
 
+	if (video.transcriptionStatus !== "COMPLETE") {
+		return { success: false, message: "Transcript is not ready yet" };
+	}
+
 	const storedVideo = decodeStorageVideo(video);
 	const [bucket] =
 		await Storage.getAccessForVideo(storedVideo).pipe(runPromise);
@@ -94,10 +98,7 @@ export async function translateTranscript(
 	const translatedKey = `${prefix}.${targetLanguage}.vtt`;
 	const originalVtt = await readCurrentVtt(`${prefix}.vtt`);
 	if (Option.isNone(originalVtt) || !originalVtt.value.trim()) {
-		const saved =
-			video.transcriptionStatus === "COMPLETE"
-				? await readCurrentVtt(translatedKey)
-				: Option.none<string>();
+		const saved = await readCurrentVtt(translatedKey);
 		const translatedVtt = Option.isSome(saved)
 			? readStandaloneTranslation(saved.value)
 			: null;

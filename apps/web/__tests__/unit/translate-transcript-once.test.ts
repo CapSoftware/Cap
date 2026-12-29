@@ -22,6 +22,7 @@ const mocks = vi.hoisted(() => ({
 	beforeMarkerRead: null as (() => void) | null,
 	claimWrites: 0,
 	storageReads: 0,
+	transcriptionStatus: "COMPLETE",
 	source: { type: "webMP4" } as { type: string; outputKey?: string },
 	uploadedAt: new Date("2026-12-01T10:00:00Z"),
 	writtenAt: new Date("2026-12-01T09:59:00Z"),
@@ -71,7 +72,7 @@ vi.mock("@cap/database", () => ({
 								video: {
 									id: videoId,
 									ownerId,
-									transcriptionStatus: "COMPLETE",
+									transcriptionStatus: mocks.transcriptionStatus,
 									bucketId: null,
 									source: mocks.source,
 								},
@@ -187,6 +188,10 @@ const makeSource = (prefix: string) =>
 	].join("\n\n");
 
 const source = makeSource("Original");
+const reuploadSource = {
+	type: "desktopMP4",
+	outputKey: `${ownerId}/${videoId}/.recording/outputs/reupload-1/result.mp4`,
+};
 const chunkCount = splitTranslationChunks(source)?.length ?? 0;
 
 const markerKey = (vtt: string, language = "ja") =>
@@ -242,6 +247,7 @@ beforeEach(() => {
 	mocks.beforeMarkerRead = null;
 	store(sourceKey, source);
 	mocks.provider = "s3";
+	mocks.transcriptionStatus = "COMPLETE";
 	mocks.source = { type: "webMP4" };
 	mocks.conditionalWritesSupported = true;
 	mocks.aiConfigured = true;
@@ -272,10 +278,7 @@ describe("translateTranscript runs one translation pass per video and language",
 
 	it("translates the captions of a new upload once they are new", async () => {
 		succeed();
-		mocks.source = {
-			type: "desktopMP4",
-			outputKey: `${ownerId}/${videoId}/.recording/outputs/reupload-1/result.mp4`,
-		};
+		mocks.source = reuploadSource;
 		const translateTranscript = await loadAction();
 
 		mocks.writtenAt = new Date("2026-12-01T09:59:00Z");
@@ -290,6 +293,29 @@ describe("translateTranscript runs one translation pass per video and language",
 			success: true,
 		});
 	});
+
+	it.each(["PROCESSING", "ERROR"])(
+		"refuses cached and new translations for fresh Drive captions while transcription is %s",
+		async (status) => {
+			mocks.provider = "googleDrive";
+			mocks.source = reuploadSource;
+			mocks.transcriptionStatus = status;
+			mocks.writtenAt = new Date("2026-12-01T10:01:00Z");
+			const saved = withSourceFingerprint(source, makeSource("Hola"));
+			if (!saved) throw new Error("Missing saved translation");
+			store(`${ownerId}/${videoId}/transcription.es.vtt`, saved);
+			succeed();
+			const translateTranscript = await loadAction();
+
+			const results = await Promise.all([
+				translateTranscript(videoId, "es"),
+				translateTranscript(videoId, "ja"),
+			]);
+			expect(results.map((result) => result.success)).toEqual([false, false]);
+			expect(mocks.storageReads).toBe(0);
+			expect(mocks.generateText).not.toHaveBeenCalled();
+		},
+	);
 
 	it("lets only one instance claim a pair when several start together", async () => {
 		succeed();
@@ -378,10 +404,7 @@ describe("translateTranscript runs one translation pass per video and language",
 	});
 
 	it("only opens saved translations written after the replacement upload", async () => {
-		mocks.source = {
-			type: "desktopMP4",
-			outputKey: `${ownerId}/${videoId}/.recording/outputs/reupload-1/result.mp4`,
-		};
+		mocks.source = reuploadSource;
 		mocks.writtenAt = new Date("2026-12-01T09:59:00Z");
 		mocks.objects.delete(sourceKey);
 		store(`${ownerId}/${videoId}/transcription.es.vtt`, makeSource("Hola"));
