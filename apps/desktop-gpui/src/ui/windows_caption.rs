@@ -87,7 +87,7 @@ pub fn windows_caption_controls(
                 .id(id)
                 .debug_selector(|| id.to_string())
                 .group(id)
-                .when(enabled, |button| button.tab_index(0))
+                .when(enabled, crate::ui::keyboard_nav::stop)
                 .role(gpui::Role::Button)
                 .aria_label(label)
                 .w(px(46.))

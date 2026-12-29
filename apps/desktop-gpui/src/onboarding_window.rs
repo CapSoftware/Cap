@@ -323,14 +323,12 @@ pub struct OnboardingWindow {
     demo_phase: usize,
     demo_cycle: usize,
     mode_choice: ModeChoice,
-    mode_focus: [FocusHandle; 3],
-    continue_focus: FocusHandle,
     mode_save_failed: bool,
     step_revision: usize,
     transition_direction: f32,
     faq_open: [bool; FAQ.len()],
     error: Option<String>,
-    focus: FocusHandle,
+    focus: OnboardingFocus,
     stage: stage::StageState,
     step_at: std::time::Instant,
     open_at_login: bool,
@@ -383,8 +381,6 @@ impl OnboardingWindow {
             demo_task: None,
             demo_phase: 0,
             demo_cycle: 0,
-            mode_focus: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
-            continue_focus: cx.focus_handle().tab_stop(true),
             mode_save_failed: false,
             mode_choice: ModeChoice {
                 selected: ModeChoice::saved(cx),
@@ -393,7 +389,7 @@ impl OnboardingWindow {
             transition_direction: 1.,
             faq_open: [false; FAQ.len()],
             error: None,
-            focus: cx.focus_handle(),
+            focus: OnboardingFocus::new(cx),
             stage: stage::StageState::new(granted),
             step_at: std::time::Instant::now(),
             open_at_login: false,
@@ -441,7 +437,7 @@ impl OnboardingWindow {
     }
 
     pub fn focus_root(&self, window: &mut Window, cx: &mut Context<Self>) {
-        window.focus(&self.focus, cx);
+        window.focus(&self.focus.root, cx);
     }
 
     fn permissions_visible(&self) -> bool {
@@ -684,33 +680,13 @@ impl OnboardingWindow {
             }
             return;
         }
-        if self.step == Step::Toggle {
-            if key.key == "tab" {
-                move_mode_focus(
-                    &self.mode_focus,
-                    &self.continue_focus,
-                    key.modifiers.shift,
-                    window,
-                    cx,
-                );
-                window.prevent_default();
-                cx.stop_propagation();
-                return;
+        if self.step == Step::Toggle && matches!(key.key.as_str(), "tab" | "enter" | "space") {
+            match self.focus.mode_key(key, window, cx) {
+                Some(ModeAction::Choose(mode)) => self.choose_mode(mode, cx),
+                Some(ModeAction::Continue) => self.next(window, cx),
+                None => {}
             }
-            if matches!(key.key.as_str(), "enter" | "space")
-                && let Some(index) = self
-                    .mode_focus
-                    .iter()
-                    .position(|focus| focus.is_focused(window))
-            {
-                self.choose_mode(MODES[index].mode, cx);
-                window.prevent_default();
-                cx.stop_propagation();
-                return;
-            }
-            if key.key == "enter" && !self.focus.is_focused(window) {
-                return;
-            }
+            return;
         }
         match key.key.as_str() {
             "right" if !self.permissions_only && self.step != Step::Faq => self.next(window, cx),
@@ -1004,22 +980,53 @@ impl ScreenshotToolCache {
     }
 }
 
-fn move_mode_focus(
-    modes: &[FocusHandle; 3],
-    continue_button: &FocusHandle,
-    reverse: bool,
-    window: &mut Window,
-    cx: &mut gpui::App,
-) {
-    let stops = [&modes[0], &modes[1], &modes[2], continue_button];
-    let current = stops.iter().position(|focus| focus.is_focused(window));
-    let next = match (current, reverse) {
-        (None, true) | (Some(0), true) => stops.len() - 1,
-        (Some(index), true) => index - 1,
-        (None, false) => 0,
-        (Some(index), false) => (index + 1) % stops.len(),
-    };
-    window.focus(stops[next], cx);
+struct OnboardingFocus {
+    root: FocusHandle,
+    modes: [FocusHandle; 3],
+    next: FocusHandle,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum ModeAction {
+    Choose(Mode),
+    Continue,
+}
+
+impl OnboardingFocus {
+    fn new(cx: &gpui::App) -> Self {
+        Self {
+            root: cx.focus_handle(),
+            modes: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
+            next: cx.focus_handle().tab_stop(true),
+        }
+    }
+
+    fn mode_key(
+        &self,
+        key: &gpui::Keystroke,
+        window: &mut Window,
+        cx: &mut gpui::App,
+    ) -> Option<ModeAction> {
+        let action = if key.key == "tab" {
+            if key.modifiers.shift {
+                window.focus_prev(cx);
+            } else {
+                window.focus_next(cx);
+            }
+            None
+        } else if let Some(index) = self.modes.iter().position(|mode| mode.is_focused(window)) {
+            Some(ModeAction::Choose(MODES[index].mode))
+        } else if key.key == "enter"
+            && (self.root.is_focused(window) || self.next.is_focused(window))
+        {
+            Some(ModeAction::Continue)
+        } else {
+            return None;
+        };
+        window.prevent_default();
+        cx.stop_propagation();
+        action
+    }
 }
 
 struct ModeChoice {
@@ -1880,7 +1887,7 @@ impl OnboardingWindow {
                                 let active = mode.mode == selected;
                                 div()
                                     .id(("onboarding-mode", index))
-                                    .track_focus(&self.mode_focus[index])
+                                    .track_focus(&self.focus.modes[index])
                                     .map(crate::ui::keyboard_nav::ring)
                                     .role(gpui::Role::Button)
                                     .aria_label((mode.title)())
@@ -2285,7 +2292,7 @@ impl OnboardingWindow {
                             div().flex().flex_col().items_end().gap(px(8.)).child(
                                 div()
                                     .id("onboarding-continue")
-                                    .track_focus(&self.continue_focus)
+                                    .track_focus(&self.focus.next)
                                     .map(crate::ui::keyboard_nav::ring)
                                     .h(px(46.))
                                     .px(px(26.))
@@ -3362,7 +3369,7 @@ impl Render for OnboardingWindow {
                 div()
                     .id("onboarding-close")
                     .group("onboarding-close")
-                    .tab_index(0)
+                    .map(crate::ui::keyboard_nav::stop)
                     .size(px(14.))
                     .ml(px(12.))
                     .rounded_full()
@@ -3408,9 +3415,12 @@ impl Render for OnboardingWindow {
                         .child(self.render_navigation(cx)),
                 )
             });
+        let choosing_mode = !self.welcome && self.step == Step::Toggle;
+        let header = header.when(choosing_mode, |header| header.tab_group());
         let root = div()
             .id("onboarding")
-            .track_focus(&self.focus)
+            .track_focus(&self.focus.root.clone().tab_stop(choosing_mode))
+            .when(choosing_mode, crate::ui::keyboard_nav::ring)
             .key_context("OnboardingWindow")
             .capture_key_down(cx.listener(Self::on_key))
             .relative()
@@ -3790,27 +3800,85 @@ mod tests {
     }
 
     #[gpui::test]
-    fn mode_step_tabs_wrap_between_instant_and_continue(cx: &mut gpui::TestAppContext) {
-        cx.add_empty_window().update(|window, cx| {
-            let modes = std::array::from_fn(|_| cx.focus_handle().tab_stop(true));
-            let next = cx.focus_handle().tab_stop(true);
-            let root = cx.focus_handle();
-            window.focus(&root, cx);
-            for (reverse, expected) in [
-                (false, &modes[0]),
-                (true, &next),
-                (false, &modes[0]),
-                (false, &modes[1]),
-                (false, &modes[2]),
-                (false, &next),
-                (true, &modes[2]),
-            ] {
-                move_mode_focus(&modes, &next, reverse, window, cx);
-                assert!(expected.is_focused(window));
+    fn mode_step_keyboard_navigation_includes_the_window_buttons(cx: &mut gpui::TestAppContext) {
+        struct ModeStep {
+            focus: OnboardingFocus,
+            actions: Vec<ModeAction>,
+        }
+
+        impl Render for ModeStep {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                div()
+                    .track_focus(&self.focus.root.clone().tab_stop(true))
+                    .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                        if let Some(action) = this.focus.mode_key(&event.keystroke, window, cx) {
+                            this.actions.push(action);
+                        }
+                    }))
+                    .child(div().tab_group().child(crate::ui::windows_caption_controls(
+                        Theme::light(),
+                        true,
+                        false,
+                        true,
+                        false,
+                    )))
+                    .children(self.focus.modes.iter().map(|mode| div().track_focus(mode)))
+                    .child(div().id("continue").track_focus(&self.focus.next).on_click(
+                        cx.listener(|this, _, _, _| this.actions.push(ModeAction::Continue)),
+                    ))
             }
-            window.focus(&root, cx);
-            move_mode_focus(&modes, &next, true, window, cx);
-            assert!(next.is_focused(window));
+        }
+
+        let (step, visual) = cx.add_window_view(|window, cx| {
+            let focus = OnboardingFocus::new(cx);
+            window.focus(&focus.root, cx);
+            ModeStep {
+                focus,
+                actions: Vec::new(),
+            }
+        });
+        let draw = |visual: &mut gpui::VisualTestContext| {
+            visual.update(|window, cx| {
+                window.refresh();
+                window.draw(cx).clear();
+            });
+        };
+        draw(visual);
+        let mut press = |key: &str| {
+            visual.simulate_keystrokes(key);
+            visual.simulate_event(gpui::KeyUpEvent {
+                keystroke: gpui::Keystroke::parse(key).unwrap(),
+            });
+            draw(visual);
+            visual.update(|window, cx| window.focused(cx).unwrap())
+        };
+        let instant = press("tab");
+        let root = press("shift-tab");
+        press("enter");
+        assert_eq!(press("tab"), instant);
+        press("enter");
+        let studio = press("tab");
+        press("space");
+        let screenshot = press("tab");
+        let next = press("tab");
+        press("enter");
+        let minimize = press("tab");
+        let close = press("tab");
+        assert_ne!(minimize, close);
+        assert_eq!(press("tab"), root);
+        for expected in [close, minimize, next, screenshot, studio, instant, root] {
+            assert_eq!(press("shift-tab"), expected);
+        }
+        visual.update(|_, cx| {
+            assert_eq!(
+                step.read(cx).actions,
+                [
+                    ModeAction::Continue,
+                    ModeAction::Choose(Mode::Instant),
+                    ModeAction::Choose(Mode::Studio),
+                    ModeAction::Continue,
+                ]
+            );
         });
     }
 
