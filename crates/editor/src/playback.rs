@@ -26,7 +26,10 @@ use crate::{
     audio_output::{AudioOutput, PlaySpec},
     editor,
     editor_instance::{CursorTimelineMemo, SegmentMedia, cursor_timeline_settings},
-    segments::{get_audio_segments_for_project, recording_track_ranges},
+    segments::{
+        get_audio_segments_for_project, get_audio_segments_for_project_progressive,
+        recording_track_ranges,
+    },
     telemetry::{
         PlaybackFrameSource, PlaybackSkipReason, PlaybackTelemetry, PlaybackTelemetryEvent,
     },
@@ -442,6 +445,25 @@ impl<K: PartialEq, T> BackgroundRebuild<K, T> {
         }
         finished
     }
+}
+
+type RecordingAudioProgress = (u64, usize, crate::audio::AudioSegment);
+
+fn apply_recording_audio_progress(
+    audio_segments: &mut [crate::audio::AudioSegment],
+    revision: u64,
+    progress: &std_mpsc::Receiver<RecordingAudioProgress>,
+) -> bool {
+    let mut changed = false;
+    while let Ok((decoded_revision, index, audio)) = progress.try_recv() {
+        if decoded_revision == revision
+            && let Some(segment) = audio_segments.get_mut(index)
+        {
+            *segment = audio;
+            changed = true;
+        }
+    }
+    changed
 }
 
 fn has_playback_audio(audio_segments: &[crate::audio::AudioSegment], has_music: bool) -> bool {
@@ -1595,6 +1617,7 @@ impl Playback {
             let mut music_rebuild = BackgroundRebuild::new();
             let mut music_revision = 0u64;
             let mut recording_rebuild = BackgroundRebuild::new();
+            let (recording_progress_tx, recording_progress_rx) = std_mpsc::channel();
             let mut recording_revision = 0u64;
             let mut requested_audio_ranges = initial_audio_ranges;
             let refresh_music = audio_enabled && editor.strong_count() > 0;
@@ -2033,17 +2056,28 @@ impl Playback {
                         outgoing_zoom_timelines = build_outgoing_zoom_timelines(&cached_project);
                     }
                 }
+                let mut recording_changed = false;
                 if let Some((request, rebuilt)) = recording_rebuild.poll(|request, done| {
                     let request = request.clone();
                     let stop = stop_rx.clone();
                     let segment_medias = self.segment_medias.clone();
                     let previous = audio_segments.clone();
+                    let progress = recording_progress_tx.clone();
+                    let priority = cap_rendering::timeline_frame_source(
+                        &request.project,
+                        frame_number as f64 / fps_f64,
+                    )
+                    .map(|(_, index)| index);
                     runtime.spawn(async move {
-                        let decode = get_audio_segments_for_project(
+                        let decode = get_audio_segments_for_project_progressive(
                             &segment_medias,
                             &request.project,
                             Some(&previous),
                             Some(&request.cancel),
+                            priority,
+                            |index, segment| {
+                                let _ = progress.send((request.revision, index, segment.clone()));
+                            },
                         );
                         if let Some(rebuilt) = request.until_stopped(stop, decode).await {
                             let _ = done.send((request, rebuilt));
@@ -2052,30 +2086,36 @@ impl Playback {
                 }) && request.revision == recording_revision
                 {
                     audio_segments = rebuilt;
-                    if audio_enabled && adopted.is_none() {
-                        let input_sounds =
-                            InputSounds::for_segments(&cached_project, &self.segment_medias);
-                        let spec = PlaySpec {
-                            segments: audio_segments.clone(),
-                            music: self.music.clone(),
-                            input_sounds,
-                            project: (*cached_project).clone(),
-                            duration_secs: duration,
-                            start_playhead_secs: frame_number as f64 / fps_f64,
-                            playhead_rx: audio_playhead_rx.clone(),
-                            preview_speed: self.preview_speed.clone(),
-                        };
-                        if let Some(generation) = audio_generation {
-                            self.audio_output.refresh_playback(spec, generation);
-                        } else if has_playback_audio(
-                            &audio_segments,
-                            !self.music.is_empty() || spec.input_sounds.is_some(),
-                        ) {
-                            let ticket = self.audio_output.join_playback(spec);
-                            audio_generation = Some(ticket.generation());
-                            transitioned_audio = Some(ticket);
-                            has_audio = true;
-                        }
+                    recording_changed = true;
+                }
+                recording_changed |= apply_recording_audio_progress(
+                    &mut audio_segments,
+                    recording_revision,
+                    &recording_progress_rx,
+                );
+                if recording_changed && audio_enabled && adopted.is_none() {
+                    let input_sounds =
+                        InputSounds::for_segments(&cached_project, &self.segment_medias);
+                    let spec = PlaySpec {
+                        segments: audio_segments.clone(),
+                        music: self.music.clone(),
+                        input_sounds,
+                        project: (*cached_project).clone(),
+                        duration_secs: duration,
+                        start_playhead_secs: frame_number as f64 / fps_f64,
+                        playhead_rx: audio_playhead_rx.clone(),
+                        preview_speed: self.preview_speed.clone(),
+                    };
+                    if let Some(generation) = audio_generation {
+                        self.audio_output.refresh_playback(spec, generation);
+                    } else if has_playback_audio(
+                        &audio_segments,
+                        !self.music.is_empty() || spec.input_sounds.is_some(),
+                    ) {
+                        let ticket = self.audio_output.join_playback(spec);
+                        audio_generation = Some(ticket.generation());
+                        transitioned_audio = Some(ticket);
+                        has_audio = true;
                     }
                 }
 
@@ -2848,6 +2888,67 @@ mod tests {
                 _ => panic!("rebuilt cursor presence differed at {time}"),
             }
         }
+    }
+
+    #[test]
+    fn unmuting_joins_audio_when_the_playhead_clip_finishes_before_other_clips() {
+        let mut rebuild = BackgroundRebuild::<RecordingAudioRebuild, ()>::new();
+        let mut project: ProjectConfiguration = serde_json::from_value(serde_json::json!({
+            "clips": [{ "index": 0 }, { "index": 1 }, { "index": 2 }],
+            "timeline": { "zoomSegments": [], "segments": [
+                { "recordingSegment": 0, "start": 0.0, "end": 1.0, "timescale": 1.0 },
+                { "recordingSegment": 1, "start": 0.0, "end": 1.0, "timescale": 1.0 },
+                { "recordingSegment": 2, "start": 0.0, "end": 1.0, "timescale": 1.0 }
+            ] }
+        }))
+        .unwrap();
+        project.audio.improve = false;
+        project.audio.mute = true;
+        let repairs = [crate::SegmentAudioTimingRepair::default(); 3];
+        assert!(
+            recording_track_ranges(&project, &repairs)
+                .iter()
+                .all(|ranges| ranges.mic.is_empty() && ranges.system_audio.is_empty())
+        );
+
+        project.audio.mute = false;
+        let playhead = 1.25;
+        let (_, index) = cap_rendering::timeline_frame_source(&project, playhead).unwrap();
+        assert_eq!(index, 1);
+        assert!(
+            !recording_track_ranges(&project, &repairs)[index]
+                .mic
+                .is_empty()
+        );
+        rebuild.request_recording(2, Arc::new(project.clone()));
+        let mut pending = None;
+        rebuild.poll(|_, done| pending = Some(done));
+        let _worker = pending.unwrap();
+        let mut segments = vec![crate::audio::AudioSegment { tracks: Vec::new() }; 3];
+        let (tx, rx) = std_mpsc::channel();
+        ffmpeg::init().unwrap();
+        let data = cap_audio::AudioData::from_samples(vec![0.5; 48_000], 1);
+        let decoded = crate::segments::audio_segment_from_decoded(
+            Some(Arc::new(cap_audio::DecodedAudio::from(Arc::new(data)))),
+            None,
+            Default::default(),
+        );
+        assert!(!has_playback_audio(&segments, false));
+        tx.send((1, 0, decoded.clone())).unwrap();
+        assert!(!apply_recording_audio_progress(&mut segments, 2, &rx));
+        assert!(!has_playback_audio(&segments, false));
+
+        tx.send((2, index, decoded)).unwrap();
+        assert!(apply_recording_audio_progress(&mut segments, 2, &rx));
+        assert!(rebuild.is_pending());
+        assert!(segments[0].tracks.is_empty());
+        assert!(segments[2].tracks.is_empty());
+        assert!(has_playback_audio(&segments, false));
+        assert!(!segments[1].tracks.is_empty());
+        let mut renderer = crate::audio::AudioRenderer::new(segments);
+        renderer.set_playhead(playhead, &project);
+        let (_, samples) = renderer.render_frame_raw(48, &project).unwrap();
+        assert!(samples.iter().any(|sample| sample.abs() > 0.1));
     }
 
     #[test]

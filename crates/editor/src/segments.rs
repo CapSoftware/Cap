@@ -332,14 +332,33 @@ pub async fn get_audio_segments_for_project(
     previous: Option<&[AudioSegment]>,
     cancel: Option<&Arc<AtomicBool>>,
 ) -> Vec<AudioSegment> {
+    get_audio_segments_for_project_progressive(segments, project, previous, cancel, None, |_, _| {})
+        .await
+}
+
+fn recording_decode_order(count: usize, priority: Option<usize>) -> impl Iterator<Item = usize> {
+    let priority = priority.filter(|&index| index < count);
+    let start = priority.unwrap_or(0);
+    (start..count).chain(0..start)
+}
+
+pub(crate) async fn get_audio_segments_for_project_progressive(
+    segments: &[SegmentMedia],
+    project: &ProjectConfiguration,
+    previous: Option<&[AudioSegment]>,
+    cancel: Option<&Arc<AtomicBool>>,
+    priority: Option<usize>,
+    mut on_segment: impl FnMut(usize, &AudioSegment),
+) -> Vec<AudioSegment> {
     let repairs = segments
         .iter()
         .map(|segment| segment.audio_timing_repair)
         .collect::<Vec<_>>();
     let ranges = recording_track_ranges(project, &repairs);
-    let mut out = Vec::with_capacity(segments.len());
+    let mut out = vec![AudioSegment { tracks: Vec::new() }; segments.len()];
 
-    for (index, segment) in segments.iter().enumerate() {
+    for index in recording_decode_order(segments.len(), priority) {
+        let segment = &segments[index];
         if cancel.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
             break;
         }
@@ -374,11 +393,10 @@ pub async fn get_audio_segments_for_project(
         );
         let audio = joined_track(mic.await, "mic audio");
         let system_audio = joined_track(system.await, "system audio");
-        out.push(audio_segment_from_decoded(
-            audio,
-            system_audio,
-            segment.audio_timing_repair,
-        ));
+        out[index] = audio_segment_from_decoded(audio, system_audio, segment.audio_timing_repair);
+        if !cancel.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
+            on_segment(index, &out[index]);
+        }
     }
 
     out
@@ -457,6 +475,18 @@ pub fn audio_segment_from_decoded(
 #[cfg(test)]
 mod music_track_range_tests {
     use super::*;
+
+    #[test]
+    fn recording_decode_prioritizes_the_playhead_clip_once() {
+        assert_eq!(
+            recording_decode_order(4, Some(2)).collect::<Vec<_>>(),
+            vec![2, 3, 0, 1]
+        );
+        assert_eq!(
+            recording_decode_order(2, Some(9)).collect::<Vec<_>>(),
+            vec![0, 1]
+        );
+    }
 
     #[test]
     fn ranges_merge_overlaps_repeats_and_gaps_up_to_seek_preroll() {
