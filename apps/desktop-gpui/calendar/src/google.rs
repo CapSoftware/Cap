@@ -301,7 +301,7 @@ pub fn parse_google_events_with(
         skipped: 0,
     };
     for item in items(&value)? {
-        let mapped = serde_json::from_value::<GEvent>(item.clone())
+        let mapped = GEvent::deserialize(item)
             .ok()
             .and_then(|e| map_event(e, calendar_id, zone, opts));
         match mapped {
@@ -334,10 +334,7 @@ pub fn parse_google_calendar_list(json: &str) -> Result<Page<CalendarInfo>, Erro
         skipped: 0,
     };
     for item in items(&value)? {
-        let Some(cal) = serde_json::from_value::<GCalendar>(item.clone())
-            .ok()
-            .filter(|c| !c.deleted)
-        else {
+        let Some(cal) = GCalendar::deserialize(item).ok().filter(|c| !c.deleted) else {
             page.skipped += 1;
             continue;
         };

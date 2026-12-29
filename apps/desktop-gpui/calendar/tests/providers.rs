@@ -553,3 +553,17 @@ fn a_shared_calendars_self_flag_is_replaced_by_the_users_address() {
         .is_own(&["me@example.com".to_string()])
     );
 }
+
+#[test]
+fn calendar_pages_skip_only_the_malformed_entries_and_keep_pagination() {
+    let google = parse_google_calendar_list(r#"{"items":[{"id":"first","unused":{"a":[1,2]}},{"id":42},{"id":"last"}],"nextPageToken":"next"}"#).unwrap();
+    let graph = parse_graph_calendars(r#"{"value":[{"id":"first","unused":{"a":[1,2]}},{"id":42},{"id":"last"}],"@odata.nextLink":"next"}"#).unwrap();
+    for page in [google, graph] {
+        assert_eq!(page.skipped, 1);
+        assert_eq!(page.next.as_deref(), Some("next"));
+        assert_eq!(
+            page.items.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(),
+            ["first", "last"]
+        );
+    }
+}

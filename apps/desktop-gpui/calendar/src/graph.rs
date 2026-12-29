@@ -366,7 +366,7 @@ pub fn parse_graph_events_with(
         skipped: 0,
     };
     for item in array_field(&value, "value")? {
-        let mapped = serde_json::from_value::<MEvent>(item.clone())
+        let mapped = MEvent::deserialize(item)
             .ok()
             .and_then(|e| map_event(e, calendar_id, opts));
         match mapped {
@@ -396,7 +396,7 @@ pub fn parse_graph_calendars(json: &str) -> Result<Page<CalendarInfo>, Error> {
         skipped: 0,
     };
     for item in array_field(&value, "value")? {
-        let Some(cal) = serde_json::from_value::<MCalendar>(item.clone()).ok() else {
+        let Some(cal) = MCalendar::deserialize(item).ok() else {
             page.skipped += 1;
             continue;
         };
