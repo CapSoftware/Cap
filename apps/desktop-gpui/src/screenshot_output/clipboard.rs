@@ -9,7 +9,12 @@ static NEXT_COPY: AtomicU64 = AtomicU64::new(1);
 static LATEST_COPY: AtomicU64 = AtomicU64::new(0);
 
 /// Copies kept on disk, so a paste of a recent copy still finds its file.
-const KEEP_COPIES: u64 = 4;
+const KEEP_COPIES: usize = 4;
+
+pub(crate) fn copy_text(text: String, cx: &gpui::App) {
+    begin_copy();
+    cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+}
 
 /// Starts a copy. Copies finish in completion order, not click order, so a
 /// copy may only reach the clipboard while it is still the newest.
@@ -54,13 +59,10 @@ impl ClipboardFiles {
             crate::linux_private_temp::remove(&path);
             return Ok(None);
         }
-        paths.retain(|(id, path)| {
-            if copy.saturating_sub(*id) < KEEP_COPIES {
-                return true;
-            }
-            crate::linux_private_temp::remove(path);
-            false
-        });
+        if paths.len() == KEEP_COPIES {
+            let (_, oldest) = paths.remove(0);
+            crate::linux_private_temp::remove(&oldest);
+        }
         paths.push((copy, path.clone()));
         Ok(Some(path))
     }
@@ -112,18 +114,28 @@ fn remove_old_copies(root: &Path, copy: u64) {
         return;
     };
     let pid = std::process::id().to_string();
+    let mut recent = Vec::new();
     for entry in entries.flatten() {
-        let name = entry.file_name().to_string_lossy().into_owned();
-        let old = match name.split_once('-') {
-            Some((owner, number)) if owner == pid => number
-                .parse::<u64>()
-                .is_ok_and(|number| number + KEEP_COPIES <= copy),
-            // Left by an earlier run of the app.
-            _ => true,
-        };
-        if old && entry.file_type().is_ok_and(|kind| kind.is_dir()) {
-            let _ = std::fs::remove_dir_all(entry.path());
+        if !entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+            continue;
         }
+        let name = entry.file_name().to_string_lossy().into_owned();
+        match name.split_once('-') {
+            Some((owner, number)) if owner == pid => {
+                if let Ok(id) = number.parse::<u64>()
+                    && id <= copy
+                {
+                    recent.push((id, entry.path()));
+                }
+            }
+            _ => {
+                let _ = std::fs::remove_dir_all(entry.path());
+            }
+        }
+    }
+    recent.sort_unstable_by_key(|(id, _)| std::cmp::Reverse(*id));
+    for (_, path) in recent.into_iter().skip(KEEP_COPIES) {
+        let _ = std::fs::remove_dir_all(path);
     }
 }
 
@@ -408,11 +420,13 @@ mod tests {
         let second = save(2).unwrap();
         let fourth = save(4).unwrap();
         assert!(first.exists());
-        let fifth = save(5).unwrap();
+        let fifth = save(50).unwrap();
+        assert!(first.exists());
+        let sixth = save(100).unwrap();
         assert!(!first.exists());
         assert!(save(1).is_none());
         assert!(save(3).is_none());
-        for path in [second, fourth, fifth] {
+        for path in [second, fourth, fifth, sixth] {
             assert_eq!(std::fs::read(&path).unwrap(), b"image");
             crate::linux_private_temp::remove(&path);
         }
@@ -427,11 +441,15 @@ mod tests {
         assert_ne!(first, second);
         assert_eq!(std::fs::read(&first).unwrap(), b"one");
         assert_eq!(std::fs::read(&second).unwrap(), b"two");
-        let later = write_clipboard_file(base + KEEP_COPIES + 1, "same.png", b"three").unwrap();
+        let third = write_clipboard_file(base + 50, "same.png", b"three").unwrap();
+        let fourth = write_clipboard_file(base + 100, "same.png", b"four").unwrap();
+        assert!(first.exists());
+        let fifth = write_clipboard_file(base + 200, "same.png", b"five").unwrap();
         assert!(!first.exists());
-        assert!(!second.exists());
-        assert!(later.exists());
-        let _ = std::fs::remove_dir_all(later.parent().unwrap());
+        for path in [second, third, fourth, fifth] {
+            assert!(path.exists());
+            let _ = std::fs::remove_dir_all(path.parent().unwrap());
+        }
     }
 
     #[test]

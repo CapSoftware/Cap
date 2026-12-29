@@ -5,7 +5,7 @@ use cap_meetings::{
     transcript::Transcript,
 };
 use cap_notes::Document;
-use gpui::{App, ClipboardItem, Entity, Task, WeakEntity, Window};
+use gpui::{App, Entity, Task, WeakEntity, Window};
 
 use super::{export, store::DocStore, window::DocumentsWindow, writer};
 use crate::{i18n::tr, meetings::Meetings};
@@ -70,7 +70,7 @@ pub fn copy_notes(
         let markdown = markdown.await.flatten();
         cx.update(|cx| match markdown {
             Some(markdown) => {
-                cx.write_to_clipboard(ClipboardItem::new_string(markdown));
+                crate::screenshot_output::clipboard::copy_text(markdown, cx);
                 toast(&root, tr::documents::toast::copied(), cx);
             }
             None => toast(&root, tr::documents::toast::nothing_to_copy(), cx),
@@ -97,7 +97,7 @@ pub fn copy_transcript(
                 return;
             }
             let text = export::plain_transcript(&meta, &transcript);
-            cx.write_to_clipboard(ClipboardItem::new_string(text));
+            crate::screenshot_output::clipboard::copy_text(text, cx);
             toast(&root, tr::documents::toast::copied(), cx);
         });
     })

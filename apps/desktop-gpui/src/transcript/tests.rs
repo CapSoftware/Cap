@@ -961,7 +961,9 @@ mod keyboard {
                 focus: 3,
             });
         });
+        let pending = crate::screenshot_output::clipboard::reserve_copy();
         cx.simulate_keystrokes("ctrl-c");
+        assert!(!crate::screenshot_output::clipboard::activate_copy(pending));
         let copied = cx.read_from_clipboard().and_then(|item| item.text());
         assert_eq!(copied.as_deref(), Some("two. Three four"));
     }

@@ -1618,6 +1618,7 @@ impl ScreenshotEditorWindow {
         if self.canvas.output.close_after_copy {
             return;
         }
+        self.commit_open_edits(window, cx);
         let copy = crate::screenshot_output::clipboard::reserve_copy();
         self.canvas.output.queued_copy = Some((copy, close));
         self.resume_image_copy(window, cx);
@@ -1630,10 +1631,9 @@ impl ScreenshotEditorWindow {
         let Some((copy, close)) = self.canvas.output.queued_copy.take() else {
             return;
         };
-        if self.export_tx.is_none() {
+        if self.export_tx.is_none() || self.annotation_state.gesture_active() {
             return;
         }
-        self.commit_open_edits(window, cx);
         self.canvas.output.copy_succeeded = false;
         self.canvas.output.close_after_copy = close && self.canvas.crop.is_none();
         self.canvas.output.fade_done = false;
@@ -3741,6 +3741,25 @@ mod tests {
         });
         cx.run_until_parked();
         assert_eq!(fixture.renders(), 0);
+        crate::store::set_test_tauri_store_path(None);
+    }
+
+    #[gpui::test]
+    fn a_queued_copy_leaves_a_new_stroke_alone(cx: &mut gpui::TestAppContext) {
+        use crate::screenshot_annotations::Tool;
+
+        let (fixture, cx) = save_fixture(cx, false);
+        fixture.editor.update_in(cx, |editor, window, cx| {
+            editor.exporting = true;
+            editor.copy_output(window, cx);
+            editor.begin_test_stroke(Tool::Arrow, (20., 50.), (180., 50.), cx);
+            editor.exporting = false;
+            editor.canvas_export_settled(window, cx);
+            assert!(editor.annotation_state.gesture_active());
+            assert!(!editor.exporting);
+            assert!(!editor.canvas.output.close_after_copy);
+            assert!(editor.canvas.output.queued_copy.is_none());
+        });
         crate::store::set_test_tauri_store_path(None);
     }
 

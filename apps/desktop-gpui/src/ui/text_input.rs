@@ -65,8 +65,8 @@
 use std::{cell::RefCell, ops::Range, rc::Rc};
 
 use gpui::{
-    App, Bounds, ClipboardItem, Context, Element, ElementId, ElementInputHandler, Entity,
-    EntityId, EntityInputHandler, EventEmitter, FocusHandle, Focusable, Font, FontWeight, GlobalElementId,
+    App, Bounds, Context, Element, ElementId, ElementInputHandler, Entity, EntityId,
+    EntityInputHandler, EventEmitter, FocusHandle, Focusable, Font, FontWeight, GlobalElementId,
     Hsla, InteractiveElement, IntoElement, KeyBinding, LayoutId, MouseButton, MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, RenderOnce, SharedString, Size,
     Style, Styled, TextAlign, TextRun, UTF16Selection, UnderlineStyle, WeakEntity, Window,
@@ -1136,8 +1136,7 @@ impl TextInputState {
             return;
         }
         let text = self.content[self.selected_range.clone()].to_string();
-        crate::screenshot_output::clipboard::begin_copy();
-        cx.write_to_clipboard(ClipboardItem::new_string(text));
+        crate::screenshot_output::clipboard::copy_text(text, cx);
     }
 
     fn on_cut(&mut self, _: &Cut, _window: &mut Window, cx: &mut Context<Self>) {
@@ -1145,8 +1144,7 @@ impl TextInputState {
             return;
         }
         let text = self.content[self.selected_range.clone()].to_string();
-        crate::screenshot_output::clipboard::begin_copy();
-        cx.write_to_clipboard(ClipboardItem::new_string(text));
+        crate::screenshot_output::clipboard::copy_text(text, cx);
         self.replace(None, "", UndoGroup::Discrete, cx);
     }
 
@@ -2837,7 +2835,7 @@ mod tests {
         cx.update(|window, cx| {
             let focus = state.read(cx).focus_handle();
             window.focus(&focus, cx);
-            cx.write_to_clipboard(ClipboardItem::new_string(
+            cx.write_to_clipboard(gpui::ClipboardItem::new_string(
                 "pasted from the clipboard".into(),
             ));
         });
@@ -2853,7 +2851,7 @@ mod tests {
             "pasted from the clipboard"
         );
 
-        cx.update(|_, cx| cx.write_to_clipboard(ClipboardItem::new_string(String::new())));
+        cx.update(|_, cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string(String::new())));
         let pending = crate::screenshot_output::clipboard::reserve_copy();
         cx.simulate_keystrokes(&format!("{select_all} {copy}"));
         assert!(!crate::screenshot_output::clipboard::activate_copy(pending));
