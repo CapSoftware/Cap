@@ -78,6 +78,7 @@ import {
 	agentCapabilities,
 	agentCapComments,
 	agentStatus,
+	agentTranscriptMutationIdentity,
 	agentTranscriptRevision,
 	decodeAgentCursor,
 	encodeAgentCursor,
@@ -8188,11 +8189,11 @@ const AgentManagementHandlersLive = HttpApiBuilder.group(
 							principal,
 							operation: "replace_transcript",
 							idempotencyKey: yield* requestIdempotencyKey,
-							request: {
-								id: path.id,
-								expectedRevision: payload.expectedRevision,
-								desiredRevision,
-							},
+							...agentTranscriptMutationIdentity(
+								path.id,
+								payload.expectedRevision,
+								normalized.cues,
+							),
 							requestId,
 							decodeReplay: Schema.decodeUnknownSync(
 								Agent.AgentTranscriptUpdateResponse,

@@ -153,8 +153,9 @@ const formatVttTimestamp = (milliseconds: number) => {
 	return `${hours.toString().padStart(2, "0")}:${minutes.toString().padStart(2, "0")}:${seconds.toString().padStart(2, "0")}.${remainder.toString().padStart(3, "0")}`;
 };
 
-export const renderAgentVtt = (
+const formatAgentVtt = (
 	cues: ReadonlyArray<(typeof Agent.AgentTranscriptCue)["Type"]>,
+	formatText: (text: string) => string,
 ) =>
 	[
 		"WEBVTT",
@@ -162,13 +163,35 @@ export const renderAgentVtt = (
 		...cues.flatMap((cue, index) => [
 			String(index + 1),
 			`${formatVttTimestamp(cue.startMs)} --> ${formatVttTimestamp(cue.endMs)}`,
-			escapeVttText(normalizeTranscriptCueText(cue.text)),
+			formatText(cue.text),
 			"",
 		]),
 	].join("\n");
 
+export const renderAgentVtt = (
+	cues: ReadonlyArray<(typeof Agent.AgentTranscriptCue)["Type"]>,
+) =>
+	formatAgentVtt(cues, (text) =>
+		escapeVttText(normalizeTranscriptCueText(text)),
+	);
+
 export const agentTranscriptRevision = (vtt: string) =>
 	createHash("sha256").update(vtt, "utf8").digest("hex");
+
+export const agentTranscriptMutationIdentity = (
+	id: string,
+	expectedRevision: string,
+	cues: ReadonlyArray<(typeof Agent.AgentTranscriptCue)["Type"]>,
+) => ({
+	request: { id, expectedRevision, cues },
+	legacyRequest: () => ({
+		id,
+		expectedRevision,
+		desiredRevision: agentTranscriptRevision(
+			formatAgentVtt(cues, (text) => text.replace(/\s+/g, " ").trim()),
+		),
+	}),
+});
 
 export const normalizeAgentMetadata = (metadata: unknown) => {
 	if (!metadata || typeof metadata !== "object" || Array.isArray(metadata)) {
