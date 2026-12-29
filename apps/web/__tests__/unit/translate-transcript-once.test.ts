@@ -28,6 +28,7 @@ const mocks = vi.hoisted(() => ({
 	ownerId: "owner",
 	manifestSha256: null as string | null,
 	manifestReadFailures: 0,
+	onManifestStall: null as (() => void) | null,
 	receipt: undefined as
 		| {
 				artifact: { kind: "segments"; manifestSha256: string };
@@ -112,6 +113,10 @@ vi.mock("@cap/web-backend", () => ({
 					headObject: () => Effect.succeed({ LastModified: mocks.writtenAt }),
 					getObject: (key: string) =>
 						Effect.suspend(() => {
+							if (key === manifestKey && mocks.onManifestStall) {
+								mocks.onManifestStall();
+								return Effect.never;
+							}
 							if (key === manifestKey && mocks.manifestReadFailures > 0) {
 								mocks.manifestReadFailures -= 1;
 								return Effect.fail({ cause: storageFailure(503) });
@@ -300,6 +305,7 @@ beforeEach(() => {
 	mocks.ownerId = ownerId;
 	mocks.manifestSha256 = null;
 	mocks.manifestReadFailures = 0;
+	mocks.onManifestStall = null;
 	mocks.receipt = undefined;
 	mocks.transcriptionStatus = "COMPLETE";
 	mocks.source = { type: "webMP4" };
@@ -597,6 +603,38 @@ describe("translateTranscript runs one translation pass per video and language",
 			success: true,
 		});
 	});
+
+	it.each([true, false])(
+		"bounds a stalled Drive read and checks for publication while waiting (published: %s)",
+		async (published) => {
+			vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+			mocks.provider = "googleDrive";
+			mocks.source = { type: "desktopSegments" };
+			mocks.manifestSha256 = originalHash;
+			const spanish = makeSource("Hola");
+			const saved = withSourceFingerprint(source, spanish);
+			if (!saved) throw new Error("Missing saved translation");
+			store(`${ownerId}/${videoId}/transcription.es.vtt`, saved);
+			mocks.onManifestStall = () => {
+				if (!published) return;
+				mocks.source = { type: "desktopMP4", outputKey: publishedKey };
+				mocks.receipt = {
+					artifact: { kind: "segments", manifestSha256: originalHash },
+					outputKey: publishedKey,
+				};
+			};
+			const translateTranscript = await loadAction();
+			let result: Awaited<ReturnType<typeof translateTranscript>> | undefined;
+			void translateTranscript(videoId, "es").then((value) => {
+				result = value;
+			});
+			await vi.advanceTimersByTimeAsync(3_000);
+
+			expect(result?.success).toBe(published);
+			expect(result?.translatedVtt).toBe(published ? spanish : undefined);
+			expect(mocks.generateText).not.toHaveBeenCalled();
+		},
+	);
 
 	it.each([
 		["transient initial error", 1, 0, true],

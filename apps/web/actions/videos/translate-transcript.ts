@@ -110,6 +110,7 @@ export async function translateTranscript(
 		if (!liveSegments) return Exit.succeed(null);
 		return bucket.getObject(liveSegments.getManifestKey()).pipe(
 			Effect.retry({ times: 1 }),
+			Effect.timeout("2 seconds"),
 			Effect.map((manifest) =>
 				Option.isSome(manifest) ? sourceDigest(manifest.value) : null,
 			),
