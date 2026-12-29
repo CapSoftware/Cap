@@ -133,23 +133,27 @@ describe("password dialog", () => {
 
 	it("sends the password typed for a save that waited to reconnect", async () => {
 		const sent = Promise.withResolvers<string>();
+		const reply = Promise.withResolvers<Saved>();
+		const updated = Promise.withResolvers<boolean>();
 		mocks.setVideoPassword.mockImplementation((_, value: string) => {
 			sent.resolve(value);
-			return Promise.withResolvers<Saved>().promise;
+			return reply.promise;
 		});
 		onlineManager.setOnline(false);
-		await show(true, vi.fn());
+		await show(true, updated.resolve);
 		await typePassword("secret1");
 		await act(async () => saveButton().click());
 		expect(mocks.setVideoPassword).not.toHaveBeenCalled();
 
-		await show(false, vi.fn());
-		await show(true, vi.fn());
+		await show(false, updated.resolve);
+		await show(true, updated.resolve);
 		expect(passwordInput().value).toBe("");
 
 		await act(async () => {
 			onlineManager.setOnline(true);
 			expect(await sent.promise).toBe("secret1");
+			reply.resolve({ success: true, value: "Password updated" });
+			await updated.promise;
 		});
 	});
 });
