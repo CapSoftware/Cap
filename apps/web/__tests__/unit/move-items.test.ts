@@ -70,7 +70,25 @@ describe("move item helpers", () => {
 			{ id: folderId("two"), name: "Two", parentId: folderId("one") },
 		]);
 
-		expect(rows).toHaveLength(2);
+		expect(rows.map((row) => row.path)).toEqual(["One / Two", "Two / One"]);
+	});
+
+	it("resolves shared parents before their own row and stops at missing parents", () => {
+		const rows = buildMoveFolderDestinationRows(
+			[
+				{ id: folderId("b"), name: "B", parentId: folderId("a") },
+				{ id: folderId("c"), name: "C", parentId: folderId("a") },
+				{ id: folderId("a"), name: "A", parentId: folderId("missing") },
+			],
+			folderId("a"),
+		);
+		expect(
+			rows.map(({ path, depth, disabled }) => [path, depth, disabled]),
+		).toEqual([
+			["A", 0, true],
+			["A / B", 1, true],
+			["A / C", 1, true],
+		]);
 	});
 
 	it("maps a move location to the space id new folders are created in", () => {
