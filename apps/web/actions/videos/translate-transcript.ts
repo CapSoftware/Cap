@@ -260,10 +260,17 @@ export async function translateTranscript(
 					),
 				);
 			const [recording, original] = checksums ?? [];
-			if (original !== undefined && !matchesDriveOriginal(original))
+			if (
+				original !== undefined &&
+				!matchesDriveOriginal(original?.sha256 ?? null)
+			)
 				return "changed" as const;
-			if (recording && recording !== manifestSha256) return "changed" as const;
-			if (recording && original !== undefined) return Exit.succeed(recording);
+			if (recording && recording.sha256 !== manifestSha256)
+				return "changed" as const;
+			// A mismatch always proves a change. A match during an upload proves
+			// nothing, so unsettled files are read again below.
+			if (recording?.settled && (original === null || original?.settled))
+				return Exit.succeed(recording.sha256);
 		}
 		if (!(yield* originalMatches)) return "changed" as const;
 		return yield* Effect.exit(readLiveManifest.pipe(withRecordingReadTimeout));

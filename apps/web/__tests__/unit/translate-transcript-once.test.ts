@@ -25,7 +25,9 @@ const mocks = vi.hoisted(() => ({
 	objects: new Map<string, { body: string; eTag: string }>(),
 	nextETag: 0,
 	driveChecksums: true,
+	pendingUploads: new Set<string>(),
 	beforeManifestMetadata: vi.fn<() => void | Promise<void>>(),
+	afterManifestMetadata: vi.fn<() => void>(),
 	provider: "s3" as "s3" | "googleDrive",
 	conditionalWritesSupported: true,
 	heldMarkerReads: 0,
@@ -132,13 +134,17 @@ vi.mock("@cap/web-backend", () => ({
 					getObjectChecksums: (keys: readonly string[]) =>
 						Effect.promise(async () => {
 							await mocks.beforeManifestMetadata();
-							return keys.map((key) => {
+							const checksums = keys.map((key) => {
 								const object = mocks.objects.get(key);
 								if (!object) return null;
-								return mocks.driveChecksums
-									? sourceDigest(object.body)
-									: undefined;
+								if (!mocks.driveChecksums) return undefined;
+								return {
+									sha256: sourceDigest(object.body),
+									settled: !mocks.pendingUploads.has(key),
+								};
 							});
+							mocks.afterManifestMetadata();
+							return checksums;
 						}),
 					headObject: (key: string) =>
 						Effect.sync(() => {
@@ -343,7 +349,9 @@ beforeEach(() => {
 	mocks.objects = new Map();
 	mocks.nextETag = 0;
 	mocks.driveChecksums = true;
+	mocks.pendingUploads.clear();
 	mocks.beforeManifestMetadata.mockReset();
+	mocks.afterManifestMetadata.mockReset();
 	mocks.claimWrites = 0;
 	mocks.storageReads = 0;
 	mocks.heldMarkerReads = 0;
@@ -903,6 +911,55 @@ describe("translateTranscript runs one translation pass per video and language",
 			});
 		},
 	);
+
+	it.each([
+		["manifest", manifestKey, replacementManifest],
+		["Original", sourceKey, makeSource("Edited")],
+	])(
+		"rereads a pending %s upload that lands after Drive lists the old checksum",
+		async (_, key, replacement) => {
+			const spanish = prepareDriveCaptions();
+			mocks.readManifest = null;
+			mocks.pendingUploads.add(key);
+			const translateTranscript = await loadAction();
+			await expect(translateTranscript(videoId, "es")).resolves.toMatchObject({
+				success: true,
+				translatedVtt: spanish,
+			});
+
+			mocks.afterManifestMetadata.mockImplementationOnce(() => {
+				store(key, replacement);
+			});
+			await expect(translateTranscript(videoId, "es")).resolves.toMatchObject({
+				success: false,
+				message: "Transcript changed during translation",
+			});
+		},
+	);
+
+	it("rejects a replaced manifest even when the previous MP4 publishes during its upload", async () => {
+		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+		prepareDriveCaptions();
+		mocks.pendingUploads.add(manifestKey).add(sourceKey);
+		let reads = 0;
+		mocks.readManifest = () =>
+			++reads > 1 ? Effect.never : Effect.succeedSome(manifest);
+		mocks.beforeManifestMetadata.mockImplementationOnce(() => {
+			store(manifestKey, replacementManifest);
+			mocks.source = { type: "desktopMP4", outputKey: publishedKey };
+			mocks.receipt = {
+				artifact: { kind: "segments", manifestSha256: originalHash },
+				outputKey: publishedKey,
+			};
+		});
+		const translateTranscript = await loadAction();
+		const result = translateTranscript(videoId, "es");
+		await vi.advanceTimersByTimeAsync(4_000);
+		await expect(result).resolves.toMatchObject({
+			success: false,
+			message: "Transcript changed during translation",
+		});
+	});
 
 	it.each(["cached", "generated"])(
 		"discards %s captions edited before a matching MP4 interrupts a manifest read",

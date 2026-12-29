@@ -1549,68 +1549,43 @@ export const getGoogleDriveObjectChecksums = ({
 		const readObjects = Effect.forEach(
 			keys,
 			(key) =>
-				Effect.gen(function* () {
-					const object = yield* repo.getObjectByKey(integrationId, key);
-					if (Option.isNone(object)) return null;
-					return {
-						fileId: object.value.providerObjectId,
-						status: object.value.uploadStatus,
-						version: driveObjectVersion(object.value),
-					};
-				}),
+				repo
+					.getObjectByKey(integrationId, key)
+					.pipe(Effect.map(Option.getOrNull)),
 			{ concurrency: 2 },
 		);
-		const readSnapshot = (
-			previous?: Effect.Effect.Success<typeof readObjects>,
-		) =>
-			Effect.gen(function* () {
-				const before = previous ?? (yield* readObjects);
-				const files = yield* listGoogleDriveFilesByObjectKeys(
-					config,
-					keys,
-					"sha256Checksum",
-					tokenStore,
-				);
-				const objects = yield* readObjects;
-				return { before, files, objects };
-			}).pipe(
-				Effect.disconnect,
-				Effect.timeout(DRIVE_RATE_LIMIT_TOTAL_DELAY_MS + 10_000),
-			);
-		// A signed PUT can replace bytes without changing a pending row. After
-		// the initial refresh, allow one more listing per file for uploads that
-		// finish after Drive took the snapshot but before we read their rows.
-		let snapshot = yield* readSnapshot();
-		for (let refresh = 0; refresh <= keys.length; refresh++) {
-			const { before, objects } = snapshot;
-			const needsRefresh = objects.some((object, index) => {
-				if (!object) return false;
-				const previous = before[index];
-				if (refresh === 0)
-					return (
-						object.status !== "complete" || object.version !== previous?.version
-					);
-				return previous?.status === "pending" && object.status === "complete";
-			});
-			if (!needsRefresh) break;
-			snapshot = yield* readSnapshot(objects);
-		}
-		const { before, files, objects } = snapshot;
+		const before = yield* readObjects;
+		const files = yield* listGoogleDriveFilesByObjectKeys(
+			config,
+			keys,
+			"sha256Checksum",
+			tokenStore,
+		);
+		const objects = yield* readObjects;
 		return keys.map((key, index) => {
 			const object = objects[index];
 			if (!object) return null;
-			if (object.version !== before[index]?.version) return undefined;
-			const file = files.find(
-				(file) =>
-					file.id === object.fileId &&
-					googleDriveFileMatchesObjectKey(file, key),
-			);
-			const checksum = file?.sha256Checksum;
-			return checksum && /^[a-f0-9]{64}$/i.test(checksum)
-				? checksum.toLowerCase()
-				: undefined;
+			const sha256 = files
+				.find(
+					(file) =>
+						file.id === object.providerObjectId &&
+						googleDriveFileMatchesObjectKey(file, key),
+				)
+				?.sha256Checksum?.toLowerCase();
+			if (!sha256 || !/^[a-f0-9]{64}$/.test(sha256)) return undefined;
+			const previous = before[index];
+			// A signed PUT replaces bytes without touching a pending row, so only a
+			// completed upload that kept its version can still have this checksum.
+			const settled =
+				object.uploadStatus === "complete" &&
+				!!previous &&
+				driveObjectVersion(previous) === driveObjectVersion(object);
+			return { sha256, settled };
 		});
-	});
+	}).pipe(
+		Effect.disconnect,
+		Effect.timeout(DRIVE_RATE_LIMIT_TOTAL_DELAY_MS + 10_000),
+	);
 
 export const getGoogleDriveObjectText = (
 	config: GoogleDriveIntegrationConfig,
