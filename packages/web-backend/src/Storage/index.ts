@@ -926,6 +926,7 @@ const makeGoogleDriveAccess = ({
 					key,
 					contentType,
 					contentLength,
+					signal: fields?.signal,
 				},
 				tokenStore,
 			).pipe(mapStorageError);

@@ -884,6 +884,43 @@ describe("Google Drive upload updates and copies", () => {
 		).toEqual(existing.metadata);
 	});
 
+	it("leaves a saved file's record alone when the upload was abandoned while starting", async () => {
+		const harness = makeRepoHarness();
+		const saved = harness.putObject(
+			storedObjectInput(resultKey, "existing-file-id", { contentLength: 9 }),
+		);
+		const abandoned = new AbortController();
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(async () => {
+				abandoned.abort();
+				return response(200, { Location: "https://upload.test/late" });
+			}),
+		);
+
+		await expect(
+			Effect.runPromise(
+				createGoogleDriveResumableUpload(
+					harness.repo,
+					makeConfig(),
+					{
+						integrationId,
+						ownerId: integrationOwnerId,
+						videoId,
+						key: resultKey,
+						contentType: "video/mp4",
+						signal: abandoned.signal,
+					},
+					makeTokenStore(),
+				),
+			),
+		).rejects.toThrow();
+		expect(harness.objects.get(objectMapKey(integrationId, resultKey))).toEqual(
+			saved,
+		);
+		expect(saved.uploadStatus).toBe("complete");
+	});
+
 	it.each([404, 410])(
 		"recreates a missing complete file after %i with its current Cap title and stable identity",
 		async (missingStatus) => {
