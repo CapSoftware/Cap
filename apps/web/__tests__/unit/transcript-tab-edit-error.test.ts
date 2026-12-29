@@ -72,7 +72,13 @@ const saveButton = () =>
 		(button) => button.textContent === "Save",
 	);
 
-async function saveAnEdit() {
+type SaveResult = { success: boolean; message: string };
+
+async function saveAnEdit(
+	answer: (reply: PromiseWithResolvers<SaveResult>) => void,
+) {
+	const reply = Promise.withResolvers<SaveResult>();
+	mocks.editTranscriptEntry.mockReturnValue(reply.promise);
 	await act(async () => {
 		root.render(
 			createElement(
@@ -91,10 +97,11 @@ async function saveAnEdit() {
 	const save = saveButton();
 	if (!save) throw new Error(`No save button: ${container.textContent}`);
 	await act(async () => save.click());
-	await vi.waitFor(() =>
-		expect(mocks.editTranscriptEntry).toHaveBeenCalledTimes(1),
-	);
-	await vi.waitFor(() => expect(saveButton()?.disabled).not.toBe(true));
+	expect(mocks.editTranscriptEntry).toHaveBeenCalledTimes(1);
+	await act(async () => {
+		answer(reply);
+		await reply.promise.catch(() => undefined);
+	});
 }
 
 beforeEach(() => {
@@ -121,29 +128,27 @@ afterEach(async () => {
 
 describe("saving a transcript edit on the share page", () => {
 	it("says why when the server refuses the edit", async () => {
-		mocks.editTranscriptEntry.mockResolvedValue({
-			success: false,
-			message: "Transcript entry not found",
-		});
-		await saveAnEdit();
+		await saveAnEdit((reply) =>
+			reply.resolve({ success: false, message: "Transcript entry not found" }),
+		);
 		expect(mocks.toastError).toHaveBeenCalledWith("Transcript entry not found");
 		expect(saveButton()).toBeDefined();
 	});
 
 	it("says the edit failed when the request throws", async () => {
-		mocks.editTranscriptEntry.mockRejectedValue(new Error("network"));
-		await saveAnEdit();
+		await saveAnEdit((reply) => reply.reject(new Error("network")));
 		expect(mocks.toastError).toHaveBeenCalledWith(
 			"Failed to update transcript entry",
 		);
 	});
 
 	it("shows no error when the edit is saved", async () => {
-		mocks.editTranscriptEntry.mockResolvedValue({
-			success: true,
-			message: "Transcript entry updated successfully",
-		});
-		await saveAnEdit();
+		await saveAnEdit((reply) =>
+			reply.resolve({
+				success: true,
+				message: "Transcript entry updated successfully",
+			}),
+		);
 		expect(saveButton()).toBeUndefined();
 		expect(mocks.toastError).not.toHaveBeenCalled();
 	});
