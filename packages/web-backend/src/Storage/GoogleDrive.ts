@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { serverEnv } from "@cap/env";
 import { Storage, type User, type Video } from "@cap/web-domain";
 import { Cause, Effect, Either, Exit, Option, Runtime, Schedule } from "effect";
+import { driveTextVersion } from "./drive-text-cache.ts";
 import { getGoogleDriveVideoNames } from "./google-drive-names.ts";
 import {
 	getGoogleDriveRecordingIdentity,
@@ -1545,26 +1546,46 @@ export const getGoogleDriveObjectChecksums = ({
 	tokenStore?: GoogleDriveTokenStore;
 }) =>
 	Effect.gen(function* () {
-		const files = yield* listGoogleDriveFilesByObjectKeys(
+		const readObjects = Effect.forEach(
+			keys,
+			(key) =>
+				repo
+					.getObjectByKey(integrationId, key)
+					.pipe(Effect.map(Option.getOrNull)),
+			{ concurrency: 2 },
+		);
+		const list = listGoogleDriveFilesByObjectKeys(
 			config,
 			keys,
 			"sha256Checksum",
 			tokenStore,
 		);
-		// A missing object can appear while Drive retries. Only a missing row
-		// after the request confirms absence; a missing checksum is inconclusive.
-		const objects = yield* Effect.forEach(
-			keys,
-			(key) => repo.getObjectByKey(integrationId, key),
-			{ concurrency: 2 },
-		);
-		return objects.map((object) => {
-			if (Option.isNone(object)) return null;
-			const { objectKey, providerObjectId } = object.value;
+		// Drive replaces bytes in place. A signed PUT can finish without
+		// changing a pending row, so only a stable, completed version is reusable.
+		const before = yield* readObjects;
+		const listed = yield* list;
+		const objects = yield* readObjects;
+		const refresh = objects.some((object, index) => {
+			if (!object) return false;
+			const previous = before[index];
+			const version = driveTextVersion(object);
+			return (
+				version === null || !previous || version !== driveTextVersion(previous)
+			);
+		});
+		const files = refresh ? yield* list : listed;
+		return keys.map((key, index) => {
+			const object = objects[index];
+			if (!object) {
+				const appeared =
+					refresh &&
+					files.some((file) => googleDriveFileMatchesObjectKey(file, key));
+				return appeared ? undefined : null;
+			}
 			const file = files.find(
 				(file) =>
-					file.id === providerObjectId &&
-					googleDriveFileMatchesObjectKey(file, objectKey),
+					file.id === object.providerObjectId &&
+					googleDriveFileMatchesObjectKey(file, key),
 			);
 			const checksum = file?.sha256Checksum;
 			return checksum && /^[a-f0-9]{64}$/i.test(checksum)

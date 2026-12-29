@@ -2016,6 +2016,59 @@ describe("Google Drive transcript text cache", () => {
 		expect(await reading).toEqual(["c".repeat(64), "b".repeat(64)]);
 	});
 
+	it.each(["new", "pending"] as const)(
+		"checks the replacement manifest when a %s upload reuses the Drive ID and Original is missing",
+		async (session) => {
+			const manifestKey = `${videoOwnerId}/${videoId}/segments/manifest.json`;
+			const harness = makeRepoHarness();
+			harness.putObject(
+				storedObjectInput(manifestKey, "manifest", {
+					status: session === "pending" ? "pending" : "complete",
+					uploadSessionUrl: "first-session",
+				}),
+			);
+			const access = await getStorageAccess(harness);
+			if (access.provider !== "googleDrive") throw new Error("Expected Drive");
+			let checksum = "a".repeat(64);
+			vi.stubGlobal(
+				"fetch",
+				async (_input: string | URL | Request, init?: RequestInit) => {
+					if (init?.method === "PATCH")
+						return response(200, { Location: "https://upload.test/second" });
+					const listing = jsonResponse({
+						files: [
+							{
+								id: "manifest",
+								appProperties: { capObjectKey: manifestKey },
+								sha256Checksum: checksum,
+							},
+						],
+					});
+					if (checksum === "a".repeat(64)) {
+						if (session === "new") {
+							await Effect.runPromise(
+								access.createUploadTarget(manifestKey, {
+									contentType: "application/json",
+									method: "put",
+								}),
+							);
+							await Effect.runPromise(
+								harness.repo.markObjectComplete(integrationId, manifestKey),
+							);
+						}
+						checksum = "b".repeat(64);
+					}
+					return listing;
+				},
+			);
+			expect(
+				await Effect.runPromise(
+					access.getObjectChecksums([manifestKey, transcriptKey]),
+				),
+			).toStrictEqual(["b".repeat(64), null]);
+		},
+	);
+
 	it("distinguishes a missing transcript from one added during the Drive lookup", async () => {
 		const manifestKey = `${videoOwnerId}/${videoId}/segments/manifest.json`;
 		const harness = makeRepoHarness();
