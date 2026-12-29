@@ -256,10 +256,14 @@ fn effective_recording_mode(
     capture: Option<Mode>,
     editor_recording: bool,
 ) -> Mode {
+    temporary_recording_mode(capture, editor_recording).unwrap_or(preferred)
+}
+
+fn temporary_recording_mode(capture: Option<Mode>, editor_recording: bool) -> Option<Mode> {
     if editor_recording {
-        Mode::Studio
+        Some(Mode::Studio)
     } else {
-        capture.unwrap_or(preferred)
+        capture
     }
 }
 
@@ -2949,6 +2953,26 @@ impl MainWindow {
         self.try_set_mode(mode, cx);
     }
 
+    pub(crate) fn try_set_starting_mode(&mut self, mode: Mode, cx: &mut Context<Self>) -> bool {
+        let editor = self.session.read(cx).editor_recording_target().is_some();
+        if temporary_recording_mode(self.capture_mode, editor).is_none() {
+            return self.try_set_mode(mode, cx);
+        }
+        if !mode.save_for_onboarding() {
+            return false;
+        }
+        self.update_preferred_mode(mode, cx);
+        true
+    }
+
+    fn update_preferred_mode(&mut self, mode: Mode, cx: &mut Context<Self>) {
+        if self.mode != mode {
+            self.mode = mode;
+            cx.defer(move |cx| crate::tray::mode_changed(mode, cx));
+            cx.notify();
+        }
+    }
+
     pub(crate) fn try_set_mode(&mut self, mode: Mode, cx: &mut Context<Self>) -> bool {
         self.recording_options = None;
         self.clear_mode_hover();
@@ -2978,7 +3002,7 @@ impl MainWindow {
         if self.mode == mode {
             return true;
         }
-        self.mode = mode;
+        self.update_preferred_mode(mode, cx);
         self.fit_target_to_mode(cx);
         // Open overlays label their start button with the mode.
         select.update(cx, |select, cx| select.set_recording_mode(mode, cx));
@@ -2987,8 +3011,6 @@ impl MainWindow {
             target_select = select.read(cx).recording_mode.panel_title(),
             "recording mode changed"
         );
-        cx.defer(move |cx: &mut gpui::App| crate::tray::mode_changed(mode, cx));
-        cx.notify();
         true
     }
 
@@ -11473,6 +11495,25 @@ mod recording_start_permit_tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn starting_mode_changes_leave_record_new_and_record_area_in_studio() {
+        let dir = tempfile::tempdir().unwrap();
+        crate::store::set_test_tauri_store_path(Some(dir.path().join("store")));
+        for (capture, editor) in [(None, true), (Some(Mode::Studio), false)] {
+            for mode in [Mode::Instant, Mode::Screenshot] {
+                assert!(mode.save_for_onboarding());
+                let preferred = Mode::from_store();
+                assert_eq!(preferred, mode);
+                assert_eq!(
+                    effective_recording_mode(preferred, capture, editor),
+                    Mode::Studio
+                );
+                assert_eq!(effective_recording_mode(preferred, None, false), mode);
+            }
+        }
+        crate::store::set_test_tauri_store_path(None);
     }
 
     #[test]

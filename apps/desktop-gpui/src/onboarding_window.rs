@@ -682,7 +682,9 @@ impl OnboardingWindow {
         }
         if self.step == Step::Toggle && matches!(key.key.as_str(), "tab" | "enter" | "space") {
             match self.focus.mode_key(key, window, cx) {
-                Some(ModeAction::Choose(mode)) => self.choose_mode(mode, cx),
+                Some(ModeAction::Choose(mode)) => {
+                    self.choose_mode(mode, cx);
+                }
                 Some(ModeAction::Continue) => self.next(window, cx),
                 None => {}
             }
@@ -1056,8 +1058,8 @@ impl ModeChoice {
         }
     }
 
-    fn pending_mode(&self, preferred: Mode, effective: Mode) -> Option<Mode> {
-        (preferred != self.selected || effective != self.selected).then_some(self.selected)
+    fn pending_mode(&self, preferred: Mode) -> Option<Mode> {
+        (preferred != self.selected).then_some(self.selected)
     }
 
     fn sync(&mut self, requested: Mode, applied: bool) {
@@ -1830,21 +1832,22 @@ impl OnboardingWindow {
         }
         let main = cx.global::<crate::app_windows::AppWindows>().main;
         let pending = match main.read(cx) {
-            Ok(view) => self
-                .mode_choice
-                .pending_mode(view.mode(), view.effective_mode(cx)),
+            Ok(view) => self.mode_choice.pending_mode(view.mode()),
             Err(_) => Some(self.mode_choice.selected),
         };
         let Some(mode) = pending else {
             return true;
         };
-        let applied = crate::app_windows::apply_recording_mode(mode, cx);
-        self.mode_changed(mode, applied, cx);
-        applied
+        self.choose_mode(mode, cx)
     }
 
-    fn choose_mode(&mut self, mode: Mode, cx: &mut Context<Self>) {
-        cx.defer(move |cx| crate::app_windows::set_recording_mode(mode, cx));
+    fn choose_mode(&mut self, mode: Mode, cx: &mut Context<Self>) -> bool {
+        let main = cx.global::<crate::app_windows::AppWindows>().main;
+        let applied = main
+            .update(cx, |view, _, cx| view.try_set_starting_mode(mode, cx))
+            .unwrap_or(false);
+        self.mode_changed(mode, applied, cx);
+        applied
     }
 
     pub(crate) fn mode_changed(&mut self, requested: Mode, applied: bool, cx: &mut Context<Self>) {
@@ -1910,7 +1913,7 @@ impl OnboardingWindow {
                                     .items_center()
                                     .justify_center()
                                     .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.choose_mode(mode.mode, cx)
+                                        this.choose_mode(mode.mode, cx);
                                     }))
                                     .child(
                                         glyph(
@@ -1934,7 +1937,7 @@ impl OnboardingWindow {
                                 .gap(px(4.))
                                 .cursor_pointer()
                                 .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.choose_mode(mode.mode, cx)
+                                    this.choose_mode(mode.mode, cx);
                                 }))
                                 .child(
                                     copy(
@@ -3918,19 +3921,8 @@ mod tests {
         assert!(!dir.path().join("store").exists());
         let mut choice = ModeChoice { selected: saved() };
         assert_eq!(choice.selected, Mode::Instant);
-        assert_eq!(
-            choice.pending_mode(Mode::Studio, Mode::Studio),
-            Some(Mode::Instant)
-        );
-        assert_eq!(
-            choice.pending_mode(Mode::Instant, Mode::Screenshot),
-            Some(Mode::Instant)
-        );
-        assert_eq!(
-            choice.pending_mode(Mode::Studio, Mode::Instant),
-            Some(Mode::Instant)
-        );
-        assert_eq!(choice.pending_mode(Mode::Instant, Mode::Instant), None);
+        assert_eq!(choice.pending_mode(Mode::Studio), Some(Mode::Instant));
+        assert_eq!(choice.pending_mode(Mode::Instant), None);
 
         let original = br#"{ "recording_settings": { "mode": "studio" } }"#;
         std::fs::write(dir.path().join("store"), original).unwrap();
@@ -3947,6 +3939,8 @@ mod tests {
         store::set_test_tauri_store_path(Some(dir.path().join("store")));
         choice.sync(Mode::Screenshot, Mode::Screenshot.save_for_onboarding());
         assert_eq!(choice.selected, Mode::Screenshot);
+        assert_eq!(choice.pending_mode(Mode::Screenshot), None);
+        assert_eq!(choice.pending_mode(Mode::Studio), Some(Mode::Screenshot));
         for step in [
             Step::Screenshot,
             Step::Toggle,
