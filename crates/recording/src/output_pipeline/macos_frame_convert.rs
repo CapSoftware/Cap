@@ -1,7 +1,8 @@
 use cidre::cv::{self, pixel_buffer::LockFlags};
 
 // cidre does not expose kCVPixelFormatType_422YpCbCr8_yuvs.
-const CV_PIXEL_FORMAT_YUVS: cv::PixelFormat = cv::PixelFormat(cidre::os::Type::from_be_bytes(*b"yuvs"));
+const CV_PIXEL_FORMAT_YUVS: cv::PixelFormat =
+    cv::PixelFormat(cidre::os::Type::from_be_bytes(*b"yuvs"));
 
 pub(crate) fn copy_plane_data(
     src: &[u8],
@@ -149,7 +150,7 @@ pub(crate) fn fill_frame_from_sample_buf(
     let pixel_format = image_buf.pixel_format();
 
     let expected_format = match pixel_format {
-        cv::PixelFormat::_420V | cv::PixelFormat::_420F => ffmpeg::format::Pixel::NV12,
+        cv::PixelFormat::_420V => ffmpeg::format::Pixel::NV12,
         cv::PixelFormat::_32_BGRA => ffmpeg::format::Pixel::BGRA,
         cv::PixelFormat::_2VUY => ffmpeg::format::Pixel::UYVY422,
         CV_PIXEL_FORMAT_YUVS => ffmpeg::format::Pixel::YUYV422,
@@ -166,7 +167,7 @@ pub(crate) fn fill_frame_from_sample_buf(
         .map_err(SampleBufConversionError::BaseAddrLock)?;
 
     match pixel_format {
-        cv::PixelFormat::_420V | cv::PixelFormat::_420F => {
+        cv::PixelFormat::_420V => {
             let (plane0, plane0_stride) = bytes_lock
                 .plane_data(0)
                 .ok_or(SampleBufConversionError::NullBaseAddress)?;

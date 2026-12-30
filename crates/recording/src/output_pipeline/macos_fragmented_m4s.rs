@@ -3,7 +3,9 @@ use super::core::{
     SharedHealthSender, combine_finish_errors, frame_timing_log_threshold_ms,
     wait_for_blocking_thread_finish,
 };
-use super::macos_frame_convert::{FramePool, ffmpeg_pixel_format_for_cap, fill_frame_from_sample_buf};
+use super::macos_frame_convert::{
+    FramePool, ffmpeg_pixel_format_for_cap, fill_frame_from_sample_buf,
+};
 use crate::{
     AudioFrame, AudioMuxer, Muxer, SharedPauseState, TaskPool, VideoMuxer,
     output_pipeline::NativeCameraFrame,
