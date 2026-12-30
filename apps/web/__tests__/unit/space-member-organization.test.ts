@@ -280,31 +280,6 @@ describe("updating a space's members", () => {
 		]);
 	});
 
-	it("does not re-add a space creator who was removed from the organization", async () => {
-		organizationMemberships = [
-			{ organizationId: "org-1", userId: "teammate" },
-			{ organizationId: "org-2", userId: "outsider-user-1" },
-		];
-		mocks.user.mockResolvedValue({
-			id: "org-owner",
-			activeOrganizationId: "org-1",
-		});
-
-		const result = await updateSpace(
-			memberForm({
-				id: "space-1",
-				name: "Sales",
-				passwordAction: "keep",
-				"members[]": ["teammate"],
-			}),
-		);
-
-		expect(result).toEqual({ success: true });
-		expect(insertedUserRoles()).toEqual([
-			{ userId: "teammate", role: "member" },
-		]);
-	});
-
 	it("skips empty space_members inserts when the creator was removed and no members are selected", async () => {
 		organizationMemberships = [{ organizationId: "org-1", userId: "teammate" }];
 		mocks.user.mockResolvedValue({
@@ -458,6 +433,51 @@ describe("changing space members from the space page", () => {
 		expect(insertedUserRoles()).toEqual([
 			{ userId: "creator", role: "admin" },
 			{ userId: "org-owner", role: "member" },
+			{ userId: "teammate", role: "member" },
+		]);
+	});
+});
+
+describe("a space creator who has left the organization", () => {
+	async function withoutCreator(run: () => Promise<unknown>) {
+		const index = organizationMemberships.findIndex(
+			(membership) => membership.userId === "creator",
+		);
+		const [creator] = organizationMemberships.splice(index, 1);
+		if (!creator) throw new Error("Missing creator membership");
+		try {
+			await run();
+		} finally {
+			organizationMemberships.splice(index, 0, creator);
+		}
+	}
+
+	it("is not added back when the space settings are saved", async () => {
+		await withoutCreator(async () => {
+			const result = await updateSpace(
+				memberForm({
+					id: "space-1",
+					name: "Sales",
+					passwordAction: "keep",
+					"members[]": ["teammate"],
+				}),
+			);
+			expect(result).toEqual({ success: true });
+		});
+		expect(insertedUserRoles()).toEqual([
+			{ userId: "teammate", role: "member" },
+		]);
+	});
+
+	it("is not added back when the members are saved", async () => {
+		await withoutCreator(() =>
+			setSpaceMembers({
+				spaceId: Space.SpaceId.make("space-1"),
+				userIds: [User.UserId.make("teammate")],
+				role: "member",
+			}),
+		);
+		expect(insertedUserRoles()).toEqual([
 			{ userId: "teammate", role: "member" },
 		]);
 	});
