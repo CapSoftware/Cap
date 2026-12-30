@@ -14,6 +14,7 @@ import {
 	COMMENT_RATE_LIMITED_MESSAGE,
 	isCommentRateLimited,
 } from "@/lib/comment-rate-limit";
+import { REACTIONS } from "@/app/s/[videoId]/_components/toolbar-reactions";
 import { isReplyParentOnVideo } from "@/lib/comment-reply-parent";
 import { createNotification } from "@/lib/Notification";
 import * as EffectRuntime from "@/lib/server";
@@ -46,6 +47,14 @@ export async function newComment(data: {
 
 	if (!content || !videoId) {
 		throw new Error("Content and videoId are required");
+	}
+
+	if (
+		(type !== "text" && type !== "emoji") ||
+		(type === "emoji" &&
+			!REACTIONS.some((reaction) => reaction.emoji === content))
+	) {
+		throw new Error("Invalid comment");
 	}
 
 	if (await isCommentRateLimited(user.id)) {
