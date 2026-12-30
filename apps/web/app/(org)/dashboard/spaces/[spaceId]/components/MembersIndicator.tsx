@@ -69,17 +69,26 @@ export const MembersIndicator = ({
 		members: z.array(z.string()).optional(),
 	});
 
-	const eligibleMemberIds = useMemo(() => {
-		const eligibleIds = new Set(
-			organizationMembers.map((member) => member.userId),
+	// An organization's owner can belong to a space without a membership row.
+	const eligibleMembers = useMemo(() => {
+		const owner = members.find(
+			(member) => member.userId === resolvedOrganizationOwnerId,
 		);
-		if (resolvedOrganizationOwnerId) {
-			eligibleIds.add(resolvedOrganizationOwnerId);
+		if (
+			!owner ||
+			organizationMembers.some((member) => member.userId === owner.userId)
+		) {
+			return organizationMembers;
 		}
+		return [...organizationMembers, owner];
+	}, [members, organizationMembers, resolvedOrganizationOwnerId]);
+
+	const eligibleMemberIds = useMemo(() => {
+		const eligibleIds = new Set(eligibleMembers.map((member) => member.userId));
 		return members
 			.filter((member) => eligibleIds.has(member.userId))
 			.map((member) => member.userId);
-	}, [members, organizationMembers, resolvedOrganizationOwnerId]);
+	}, [members, eligibleMembers]);
 
 	const form = useForm<z.infer<typeof formSchema>>({
 		resolver: zodResolver(formSchema),
@@ -159,22 +168,7 @@ export const MembersIndicator = ({
 	const OrgMembers = useCallback(
 		(field: { value?: string[] }) => {
 			const selectedIds = new Set(field.value ?? []);
-			const knownMembers = new Map<string, SpaceMemberData>();
-			for (const member of organizationMembers) {
-				knownMembers.set(member.userId, member);
-			}
-			if (
-				resolvedOrganizationOwnerId &&
-				!knownMembers.has(resolvedOrganizationOwnerId)
-			) {
-				const ownerMember = members.find(
-					(member) => member.userId === resolvedOrganizationOwnerId,
-				);
-				if (ownerMember) {
-					knownMembers.set(ownerMember.userId, ownerMember);
-				}
-			}
-			return [...knownMembers.values()]
+			return eligibleMembers
 				.filter((m) => selectedIds.has(m.userId))
 				.map((m) => ({
 					value: m.userId,
@@ -182,7 +176,7 @@ export const MembersIndicator = ({
 					image: m.image || undefined,
 				}));
 		},
-		[members, organizationMembers, resolvedOrganizationOwnerId],
+		[eligibleMembers],
 	);
 
 	return (
@@ -229,6 +223,7 @@ export const MembersIndicator = ({
 																disabled={false}
 																canManageMembers={true}
 																showEmptyIfNoMembers={false}
+																organizationMembers={eligibleMembers}
 																selected={selectedMembers}
 																onSelect={(selected) => {
 																	const selectedIds = selected.map(

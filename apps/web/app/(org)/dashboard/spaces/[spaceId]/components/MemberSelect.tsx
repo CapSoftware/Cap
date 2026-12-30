@@ -17,17 +17,11 @@ import { FontAwesomeIcon } from "@/components/FontAwesomeIcon";
 import { SignedImageUrl } from "@/components/SignedImageUrl";
 import { useDashboardContext } from "../../../Contexts";
 
-// Define types for organization member objects
-type UserObject = {
-	id: string;
+type SelectableMember = {
+	userId: string;
 	email: string;
 	name: string | null;
-	image: ImageUpload.ImageUrl | null;
-};
-
-type OrganizationMember = {
-	id: string;
-	user: UserObject;
+	image?: ImageUpload.ImageUrl | null;
 };
 
 export interface TagOption {
@@ -45,6 +39,8 @@ interface MemberSelectProps {
 	canManageMembers?: boolean;
 	showEmptyIfNoMembers?: boolean;
 	emptyMessage?: string;
+	/** Who can be added. Defaults to the active organization's members. */
+	organizationMembers?: SelectableMember[];
 }
 
 export const MemberSelect = forwardRef<HTMLDivElement, MemberSelectProps>(
@@ -58,6 +54,7 @@ export const MemberSelect = forwardRef<HTMLDivElement, MemberSelectProps>(
 			canManageMembers,
 			showEmptyIfNoMembers = false,
 			emptyMessage = "No members in your organization",
+			organizationMembers,
 			...props
 		},
 		ref,
@@ -67,29 +64,29 @@ export const MemberSelect = forwardRef<HTMLDivElement, MemberSelectProps>(
 		const containerRef = useRef<HTMLDivElement>(null);
 		const triggerWidth = useRef<number>(0);
 		const triggerRef = useRef<HTMLDivElement>(null);
-		const { activeOrganization } = useDashboardContext();
+		const { activeOrganization, user } = useDashboardContext();
 
-		// Generate options from organization members if no external options provided
-		const { user } = useDashboardContext();
-
-		const trueActiveOrgMembers = activeOrganization?.members.filter(
-			(m) => m.user?.id !== user?.id,
+		const selectableMembers: SelectableMember[] | undefined =
+			organizationMembers ??
+			activeOrganization?.members.map((m) => ({
+				userId: m.user.id,
+				email: m.user.email,
+				name: m.user.name,
+				image: m.user.image as ImageUpload.ImageUrl | null,
+			}));
+		const otherMembers = selectableMembers?.filter(
+			(m) => m.userId !== user?.id,
 		);
 
 		// Only show members that can be added (not already selected and not the current user)
 		const orgMemberOptions =
-			trueActiveOrgMembers
-				?.filter((m) => !selected.some((s) => s.value === m.user?.id))
-				.map((m) => {
-					// Cast to our known type for proper type safety
-					const member = m as unknown as OrganizationMember;
-					const userObj = member.user;
-					return {
-						value: userObj.id,
-						label: userObj.name || userObj.email,
-						image: userObj.image || undefined,
-					};
-				}) || [];
+			otherMembers
+				?.filter((m) => !selected.some((s) => s.value === m.userId))
+				.map((m) => ({
+					value: m.userId,
+					label: m.name || m.email,
+					image: m.image || undefined,
+				})) || [];
 
 		useEffect(() => {
 			if (triggerRef.current) {
@@ -119,7 +116,7 @@ export const MemberSelect = forwardRef<HTMLDivElement, MemberSelectProps>(
 				aria-disabled={disabled}
 				{...props}
 			>
-				{!showEmptyIfNoMembers && trueActiveOrgMembers?.length === 0 && (
+				{!showEmptyIfNoMembers && otherMembers?.length === 0 && (
 					<EmptyMessage
 						message="No members in your organization"
 						showUpgradeButton={true}
@@ -128,7 +125,7 @@ export const MemberSelect = forwardRef<HTMLDivElement, MemberSelectProps>(
 				)}
 
 				{/* Empty state when no members in organization */}
-				{showEmptyIfNoMembers && trueActiveOrgMembers?.length === 0 && (
+				{showEmptyIfNoMembers && otherMembers?.length === 0 && (
 					<div className="py-3">
 						<EmptyMessage
 							message="No members in your organization"
@@ -140,8 +137,8 @@ export const MemberSelect = forwardRef<HTMLDivElement, MemberSelectProps>(
 
 				{/* Empty state when no members added to space */}
 				{showEmptyIfNoMembers &&
-					trueActiveOrgMembers &&
-					trueActiveOrgMembers.length > 0 &&
+					otherMembers &&
+					otherMembers.length > 0 &&
 					selected.length === 0 && (
 						<EmptyMessage
 							message="No members have been added to this space"
