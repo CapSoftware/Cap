@@ -11013,6 +11013,10 @@ pub(crate) fn set_camera_preview_shown(shown: bool, cx: &mut App) {
             // Closing clears the flag; keep the choice so the end of the
             // recording reopens the preview, as the other platforms do.
             cx.global_mut::<AppWindows>().camera_preview_hidden = true;
+        } else {
+            // A camera switch reopens the bubble while it was hidden; showing
+            // it must clear the choice, or the toggle stays off for good.
+            cx.global_mut::<AppWindows>().camera_preview_hidden = false;
         }
     }
     #[cfg(not(target_os = "linux"))]
@@ -12964,6 +12968,25 @@ mod tests {
             set_camera_preview_shown(true, cx);
             assert!(cx.global::<AppWindows>().camera.is_none());
             assert!(cx.global::<AppWindows>().camera_preview_hidden);
+        });
+    }
+
+    /// A camera switch opens the bubble again while the preview was hidden;
+    /// turning the preview back on must show it as on, so it can be hidden
+    /// again.
+    #[cfg(target_os = "linux")]
+    #[gpui::test]
+    fn showing_a_camera_preview_a_switch_reopened_clears_the_hidden_choice(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.update(|cx| {
+            let mut windows = test_app_windows(Vec::new());
+            windows.camera = Some(WindowHandle::new((u64::MAX - 1).into()));
+            windows.camera_preview_hidden = true;
+            cx.set_global(windows);
+            assert!(!camera_preview_shown(cx));
+            set_camera_preview_shown(true, cx);
+            assert!(camera_preview_shown(cx));
         });
     }
 
