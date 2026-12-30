@@ -89,44 +89,52 @@ pub fn describe_line(line: &[u8]) -> (u64, Profile, bool) {
 }
 
 pub fn profile_error(prev: &[Profile], cur: &[Profile], step: usize) -> f32 {
-    let mut total = 0u64;
-    let mut lines = 0u64;
-    for (a, b) in prev.iter().zip(cur).step_by(step.max(1)) {
-        total += profile_distance(a, b);
-        lines += 1;
-    }
-    if lines == 0 {
+    let step = step.max(1);
+    let len = prev.len().min(cur.len());
+    if len == 0 {
         return f32::MAX;
     }
+    let lines = len.div_ceil(step);
+    let total = profile_distance(prev, cur, step, lines);
     total as f32 / (lines as f32 * PROFILE_BINS as f32)
 }
 
 #[cfg(target_arch = "x86_64")]
-fn profile_distance(a: &Profile, b: &Profile) -> u64 {
+fn profile_distance(prev: &[Profile], cur: &[Profile], step: usize, lines: usize) -> u64 {
     use std::arch::x86_64::*;
 
-    let a: &[u8; 32] = a;
-    let b: &[u8; 32] = b;
     unsafe {
-        let low = _mm_sad_epu8(
-            _mm_loadu_si128(a.as_ptr().cast()),
-            _mm_loadu_si128(b.as_ptr().cast()),
-        );
-        let high = _mm_sad_epu8(
-            _mm_loadu_si128(a.as_ptr().add(16).cast()),
-            _mm_loadu_si128(b.as_ptr().add(16).cast()),
-        );
-        let sums = _mm_add_epi64(low, high);
-        _mm_cvtsi128_si64(_mm_add_epi64(sums, _mm_srli_si128::<8>(sums))) as u64
+        let mut acc = _mm_setzero_si128();
+        let mut i = 0;
+        for _ in 0..lines {
+            let a = prev[i].as_ptr();
+            let b = cur[i].as_ptr();
+            let low = _mm_sad_epu8(_mm_loadu_si128(a.cast()), _mm_loadu_si128(b.cast()));
+            let high = _mm_sad_epu8(
+                _mm_loadu_si128(a.add(16).cast()),
+                _mm_loadu_si128(b.add(16).cast()),
+            );
+            acc = _mm_add_epi64(acc, _mm_add_epi64(low, high));
+            i += step;
+        }
+        _mm_cvtsi128_si64(_mm_add_epi64(acc, _mm_srli_si128::<8>(acc))) as u64
     }
 }
 
 #[cfg(not(target_arch = "x86_64"))]
-fn profile_distance(a: &Profile, b: &Profile) -> u64 {
-    a.iter()
-        .zip(b)
-        .map(|(&x, &y)| u64::from(x.abs_diff(y)))
-        .sum()
+fn profile_distance(prev: &[Profile], cur: &[Profile], step: usize, lines: usize) -> u64 {
+    let mut total = 0u64;
+    let mut i = 0;
+    for _ in 0..lines {
+        let row_diff: u16 = prev[i]
+            .iter()
+            .zip(&cur[i])
+            .map(|(&x, &y)| u16::from(x.abs_diff(y)))
+            .sum();
+        total += u64::from(row_diff);
+        i += step;
+    }
+    total
 }
 
 pub fn hash_line(line: &[u8]) -> u64 {
