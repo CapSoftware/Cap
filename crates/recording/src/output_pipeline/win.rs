@@ -24,7 +24,7 @@ use std::{
 };
 use tracing::*;
 
-const DEFAULT_MUXER_BUFFER_SIZE: usize = 240;
+use super::core::DEFAULT_MUXER_BUFFER_SIZE;
 
 /// The direct Media Foundation encoder loads the same vendor transforms as
 /// FFmpeg's `h264_mf`, so it shares that name for crash recovery.

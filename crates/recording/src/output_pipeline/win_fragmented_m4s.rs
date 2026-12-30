@@ -1,7 +1,7 @@
 use super::core::{
-    BlockingThreadFinish, DiskSpaceMonitor, HealthSender, PipelineHealthEvent, SharedHealthSender,
-    combine_finish_errors, env_usize, muxer_buffer_size_for_video,
-    wait_for_blocking_thread_finish,
+    BlockingThreadFinish, DEFAULT_MUXER_BUFFER_SIZE, DiskSpaceMonitor, HealthSender,
+    PipelineHealthEvent, SharedHealthSender, combine_finish_errors, env_usize,
+    muxer_buffer_size_for_video, wait_for_blocking_thread_finish,
 };
 use super::frame_pacing::{FramePacer, Paced};
 use super::mjpeg::MjpegDecoder;
@@ -34,8 +34,6 @@ use std::{
     time::Duration,
 };
 use tracing::*;
-
-const DEFAULT_MUXER_BUFFER_SIZE: usize = 240;
 
 struct FrameDropTracker {
     drops_in_window: u32,

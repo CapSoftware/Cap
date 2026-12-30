@@ -67,7 +67,7 @@
   
 - [ ] **Buffer tuning for dropped frames** (optional)
   - Try increasing `CAP_MP4_MUXER_BUFFER_SIZE` env var (default: 60)
-  - Try increasing `CAP_VIDEO_SOURCE_BUFFER_SIZE` env var (default: 300)
+  - Try increasing `CAP_VIDEO_SOURCE_BUFFER_SIZE` env var (queues are now byte-budgeted: 128 MiB per queue, capped at 32 frames)
 
 ### Completed
 - [x] Fix #1: Non-blocking MP4 muxer (2026-01-28)

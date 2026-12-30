@@ -1917,9 +1917,29 @@ async fn next_frame<S: futures::Stream + Unpin>(rx: &mut S) -> (Option<S::Item>,
     }
 }
 
+// Queue sizing is a byte budget, not a fixed frame count: a queue holds
+// `BYTE_BUDGET / estimated_frame_bytes` frames, so worst-case memory per queue
+// stays roughly constant as resolution and bit depth climb (e.g. 1080p NV12 ->
+// 43 frames, 4K NV12 -> 10, 4K BGRA -> 4; see the budget test below). The
+// values are tuning constants, not derived from anything external, and both the
+// muxer and source channels can be overridden at runtime via their env vars.
+//
+// - BYTE_BUDGET: memory ceiling for a single in-flight video queue (128 MiB).
+// - MIN_VIDEO_QUEUE_FRAMES: floor, so even a frame larger than the budget still
+//   gets a queue deep enough to pipeline capture -> encode hand-off.
+// - DEFAULT_VIDEO_SOURCE_CHANNEL_CAPACITY: the legacy fixed frame cap, reused as
+//   the upper bound (max_frames) for source channels so a low-resolution track,
+//   where the byte budget would permit far more, doesn't grow unboundedly.
 const DEFAULT_VIDEO_QUEUE_BYTE_BUDGET: usize = 128 * 1024 * 1024;
 const MIN_VIDEO_QUEUE_FRAMES: usize = 4;
 const DEFAULT_VIDEO_SOURCE_CHANNEL_CAPACITY: usize = 32;
+
+/// Default upper bound (max_frames) for muxer buffers on platforms that use a
+/// deeper queue than the inline 30/60 defaults. Byte-budgeted like every other
+/// queue (see [`DEFAULT_VIDEO_QUEUE_BYTE_BUDGET`]); this only caps the frame
+/// count a low-resolution track would otherwise be allowed.
+#[cfg(windows)]
+pub(crate) const DEFAULT_MUXER_BUFFER_SIZE: usize = 240;
 
 pub(crate) fn estimated_video_frame_bytes(info: &VideoInfo) -> usize {
     let pixels = (info.width as usize).saturating_mul(info.height as usize);

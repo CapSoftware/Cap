@@ -1,6 +1,7 @@
 use super::core::{
-    BlockingThreadFinish, DiskSpaceMonitor, HealthSender, PipelineHealthEvent, SharedHealthSender,
-    muxer_buffer_size_for_video, resolve_oop_thread_finish, wait_for_blocking_thread_finish,
+    BlockingThreadFinish, DEFAULT_MUXER_BUFFER_SIZE, DiskSpaceMonitor, HealthSender,
+    PipelineHealthEvent, SharedHealthSender, muxer_buffer_size_for_video, resolve_oop_thread_finish,
+    wait_for_blocking_thread_finish,
 };
 use super::frame_pacing::{FramePacer, Paced};
 use super::oop_muxer::{
@@ -30,7 +31,6 @@ use std::{
 use tracing::*;
 
 const DEFAULT_MAX_RESPAWNS: u32 = 3;
-const DEFAULT_MUXER_BUFFER_SIZE: usize = 240;
 
 struct FrameDropTracker {
     drops_in_window: u32,
