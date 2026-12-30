@@ -751,24 +751,35 @@ mod tests {
         };
 
         let (aligned, expected) = make_frame(64, 64, 0, false);
-        let wrapped = super::try_wrap_nv12_zero_copy(&aligned).expect("aligned NV12 wraps");
+        assert!(super::try_wrap_nv12_zero_copy(&aligned, true).is_none());
+        let wrapped = super::try_wrap_nv12_zero_copy(&aligned, false).expect("aligned NV12 wraps");
         assert_eq!(wrapped.format(), ffmpeg::format::Pixel::NV12);
         assert_eq!(wrapped.stride(0), 64);
         assert_eq!(wrapped.stride(1), 64);
-        assert!(super::try_wrap_nv12_zero_copy(&aligned).is_none());
+        assert!(super::try_wrap_nv12_zero_copy(&aligned, false).is_none());
         let replay = reference_video_frame(&wrapped).expect("av_frame_ref succeeds");
         drop(wrapped);
-        assert!(super::try_wrap_nv12_zero_copy(&aligned).is_none());
+        assert!(super::try_wrap_nv12_zero_copy(&aligned, false).is_none());
         assert_eq!(&replay.data(0)[..64 * 64], &expected[..64 * 64]);
         assert_eq!(
             &replay.data(1)[..64 * 32],
             &expected[64 * 64..64 * 64 + 64 * 32]
         );
-        drop(replay);
-        assert!(super::try_wrap_nv12_zero_copy(&aligned).is_some());
+        let mut paused = replay;
+        assert!(super::detach_video_frame_for_pause(&mut paused));
+        assert_eq!(&paused.data(0)[..64 * 64], &expected[..64 * 64]);
+        assert_eq!(
+            &paused.data(1)[..64 * 32],
+            &expected[64 * 64..64 * 64 + 64 * 32]
+        );
+        // After detaching, the COM buffer lock is released so it can be wrapped again.
+        let rewrapped = super::try_wrap_nv12_zero_copy(&aligned, false)
+            .expect("detached frame must release COM buffer lock");
+        drop(rewrapped);
+        drop(paused);
 
         let (unaligned_no_pad, _) = make_frame(34, 32, 0, false);
-        assert!(super::try_wrap_nv12_zero_copy(&unaligned_no_pad).is_none());
+        assert!(super::try_wrap_nv12_zero_copy(&unaligned_no_pad, false).is_none());
 
         let (unaligned_padded, _) = make_frame(
             34,
@@ -776,17 +787,18 @@ mod tests {
             ffmpeg::ffi::AV_INPUT_BUFFER_PADDING_SIZE as usize,
             false,
         );
-        assert!(super::try_wrap_nv12_zero_copy(&unaligned_padded).is_some());
+        assert!(super::try_wrap_nv12_zero_copy(&unaligned_padded, false).is_some());
+        assert!(super::try_wrap_nv12_zero_copy(&unaligned_padded, true).is_some());
 
         let (bottom_up, _) = make_frame(64, 64, 0, true);
-        assert!(super::try_wrap_nv12_zero_copy(&bottom_up).is_none());
+        assert!(super::try_wrap_nv12_zero_copy(&bottom_up, false).is_none());
 
         let (odd_width, _) = make_frame(63, 64, 0, false);
-        assert!(super::try_wrap_nv12_zero_copy(&odd_width).is_none());
+        assert!(super::try_wrap_nv12_zero_copy(&odd_width, false).is_none());
 
         let (shared, _) = make_frame(64, 64, 0, false);
         let _shared_clone = shared.clone();
-        assert!(super::try_wrap_nv12_zero_copy(&shared).is_none());
+        assert!(super::try_wrap_nv12_zero_copy(&shared, false).is_none());
     }
 }
 
@@ -1659,7 +1671,17 @@ unsafe extern "C" fn free_nv12_backing(opaque: *mut std::ffi::c_void, _data: *mu
 /// `feeds/camera.rs` runs preview `as_ffmpeg()` before handing the frame off,
 /// and `Arc::strong_count == 1` plus retaining `_frame_buffer` prevents
 /// concurrent `Lock()`s. DXGI buffers are rejected; `CAP_CAMERA_ZERO_COPY=0` opts out.
-fn try_wrap_nv12_zero_copy(frame: &NativeCameraFrame) -> Option<ffmpeg::frame::Video> {
+/// Ensures `frame` no longer borrows a read-only zero-copy COM backing.
+/// For owned writable frames this is a no-op; for read-only `AVBufferRef`s
+/// FFmpeg copies pixels into a new buffer and drops the backing (unlocking it).
+pub(crate) fn detach_video_frame_for_pause(frame: &mut ffmpeg::frame::Video) -> bool {
+    unsafe { ffmpeg::ffi::av_frame_make_writable(frame.as_mut_ptr()) >= 0 }
+}
+
+fn try_wrap_nv12_zero_copy(
+    frame: &NativeCameraFrame,
+    require_tail_padding: bool,
+) -> Option<ffmpeg::frame::Video> {
     use std::ffi::c_void;
     use windows::Win32::Media::MediaFoundation::{IMFDXGIBuffer, IMFMediaBuffer};
     use windows::core::Interface;
@@ -1718,7 +1740,11 @@ fn try_wrap_nv12_zero_copy(frame: &NativeCameraFrame) -> Option<ffmpeg::frame::V
         layout.primary_stride.is_multiple_of(32) && layout.secondary_stride.is_multiple_of(32);
     let has_tail_padding =
         max_bytes >= total.saturating_add(ffmpeg::ffi::AV_INPUT_BUFFER_PADDING_SIZE as usize);
-    if !stride_aligned && !has_tail_padding {
+    if require_tail_padding {
+        if !has_tail_padding {
+            return None;
+        }
+    } else if !stride_aligned && !has_tail_padding {
         return None;
     }
     let primary_linesize = i32::try_from(layout.primary_stride).ok()?;
@@ -1775,6 +1801,14 @@ pub(crate) fn camera_frame_to_ffmpeg(
     frame: &NativeCameraFrame,
     mjpeg_decoder: &mut MjpegDecoder,
 ) -> anyhow::Result<ffmpeg::frame::Video> {
+    camera_frame_to_ffmpeg_with_padding(frame, mjpeg_decoder, true)
+}
+
+pub(crate) fn camera_frame_to_ffmpeg_with_padding(
+    frame: &NativeCameraFrame,
+    mjpeg_decoder: &mut MjpegDecoder,
+    require_tail_padding: bool,
+) -> anyhow::Result<ffmpeg::frame::Video> {
     use cap_mediafoundation_utils::IMFMediaBufferExt;
 
     if frame.pixel_format == cap_camera_windows::PixelFormat::MJPEG {
@@ -1782,7 +1816,7 @@ pub(crate) fn camera_frame_to_ffmpeg(
     }
 
     if camera_zero_copy_enabled()
-        && let Some(zero_copy) = try_wrap_nv12_zero_copy(frame)
+        && let Some(zero_copy) = try_wrap_nv12_zero_copy(frame, require_tail_padding)
     {
         return Ok(zero_copy);
     }

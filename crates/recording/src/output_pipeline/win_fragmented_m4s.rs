@@ -7,12 +7,12 @@ use super::mjpeg::MjpegDecoder;
 use super::screen_conversion::{
     ScreenSender, convert_before_encoding, queue_capacity, screen_queue,
 };
-use super::win::reference_video_frame;
+use super::win::{
+    camera_frame_to_ffmpeg_with_padding, detach_video_frame_for_pause, reference_video_frame,
+};
 use crate::{
     AudioFrame, AudioMuxer, Muxer, SharedPauseState, TaskPool, VideoMuxer,
-    output_pipeline::{NativeCameraFrame, camera_frame_to_ffmpeg},
-    screen_capture,
-    stop_progress::StopProgress,
+    output_pipeline::NativeCameraFrame, screen_capture, stop_progress::StopProgress,
 };
 use anyhow::{Context, anyhow};
 use cap_enc_ffmpeg::StorageCall;
@@ -1035,6 +1035,12 @@ impl WindowsFragmentedM4SCameraMuxer {
             warn!(%error, "Camera segment bookkeeping thread unavailable, keeping it on the encoder thread");
         }
         let storage_call = EncoderFinishWait::watch(self.finish_wait.as_ref(), &mut encoder);
+        let needs_scaling = self
+            .output_size
+            .is_some_and(|(w, h)| w != self.video_config.width || h != self.video_config.height);
+        let initial_sw_encoder = encoder
+            .current_encoder()
+            .is_none_or(|enc| enc.codec_name() == "libx264");
         let encoder = Arc::new(Mutex::new(encoder));
         let encoder_clone = encoder.clone();
 
@@ -1070,6 +1076,7 @@ impl WindowsFragmentedM4SCameraMuxer {
                 let mut mjpeg_decoder = MjpegDecoder::default();
                 const SLOW_THRESHOLD_MS: u128 = 5;
                 let encode_failures = Cell::new(0u64);
+                let is_software_encoder = Cell::new(initial_sw_encoder);
                 let encode_drops = RefCell::new(FrameDropTracker::new(
                     health_tx.clone(),
                     "encoder:windows-fragmented-camera",
@@ -1097,6 +1104,10 @@ impl WindowsFragmentedM4SCameraMuxer {
                         let encoded = match encoder.lock() {
                             Ok(mut enc) => {
                                 let result = enc.queue_frame(ffmpeg_frame, timestamp);
+                                is_software_encoder.set(
+                                    enc.current_encoder()
+                                        .is_none_or(|e| e.codec_name() == "libx264"),
+                                );
                                 report_encode_result(
                                     &mut enc,
                                     result,
@@ -1139,7 +1150,12 @@ impl WindowsFragmentedM4SCameraMuxer {
                      mjpeg_decoder: &mut MjpegDecoder|
                      -> Option<ffmpeg::frame::Video> {
                         let convert_start = std::time::Instant::now();
-                        let ffmpeg_frame_result = camera_frame_to_ffmpeg(camera_frame, mjpeg_decoder);
+                        let require_tail_padding = needs_scaling || is_software_encoder.get();
+                        let ffmpeg_frame_result = camera_frame_to_ffmpeg_with_padding(
+                            camera_frame,
+                            mjpeg_decoder,
+                            require_tail_padding,
+                        );
                         let convert_elapsed_ms = convert_start.elapsed().as_millis();
 
                         if convert_elapsed_ms > SLOW_THRESHOLD_MS {
@@ -1177,7 +1193,11 @@ impl WindowsFragmentedM4SCameraMuxer {
 
                     let (ffmpeg_frame, ts) = match pacer
                         .next_with_pause_hook(&video_rx, &pause_flag, || {
-                            last_converted_frame = None;
+                            if let Some(frame) = last_converted_frame.as_mut()
+                                && !detach_video_frame_for_pause(frame)
+                            {
+                                last_converted_frame = None;
+                            }
                         }) {
                         Paced::Frame(frame, ts) => {
                             let Some(ffmpeg_frame) = convert_camera_frame_fn(
@@ -1185,11 +1205,10 @@ impl WindowsFragmentedM4SCameraMuxer {
                                 &mut slow_convert_count,
                                 &mut mjpeg_decoder,
                             ) else {
+                                last_converted_frame = None;
                                 continue;
                             };
-                            if let Some(ref_frame) = reference_video_frame(&ffmpeg_frame) {
-                                last_converted_frame = Some(ref_frame);
-                            }
+                            last_converted_frame = reference_video_frame(&ffmpeg_frame);
                             (ffmpeg_frame, ts)
                         }
                         Paced::Repeat(ts) => {
