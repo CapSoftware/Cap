@@ -2597,6 +2597,17 @@ impl RecordingSession {
         .detach();
     }
 
+    /// The config Restart starts again from. Instant shows a muted microphone
+    /// as "No microphone", so the new take starts without one.
+    fn restart_config(&self) -> Option<StartConfig> {
+        let mut config = self.last_config.clone()?;
+        if config.mode == recording::RecordingMode::Instant && self.mic_muted {
+            config.microphone = None;
+            config.device_settings.microphone = None;
+        }
+        Some(config)
+    }
+
     /// The bar's restart button: throw away the live recording and immediately
     /// start a new one with the same config.
     pub fn restart(&mut self, cx: &mut Context<Self>) {
@@ -2610,7 +2621,7 @@ impl RecordingSession {
         if !matches!(self.phase, Phase::Recording { .. }) {
             return;
         }
-        let Some(config) = self.last_config.clone() else {
+        let Some(config) = self.restart_config() else {
             return;
         };
         #[cfg(target_os = "linux")]
@@ -4054,6 +4065,59 @@ mod stop_link_code_tests {
                         ok.then_some("00123456")
                     );
                     assert_eq!(session.take_link_stop_code(8), None);
+                }
+            });
+        });
+    }
+}
+
+#[cfg(test)]
+mod restart_config_tests {
+    use super::*;
+
+    fn config(mode: recording::RecordingMode) -> StartConfig {
+        StartConfig {
+            mode,
+            instant_account: None,
+            instant_resolution_choice: None,
+            target: cap_recording::sources::screen_capture::ScreenCaptureTarget::Display {
+                id: "1".parse().unwrap(),
+            },
+            microphone: Some("Mic".into()),
+            camera: None,
+            camera_picture: None,
+            device_settings: crate::store::RecordingDeviceSettings::default(),
+            input_readiness: crate::feeds::InputReadiness::default(),
+            system_audio: false,
+            excluded_windows: Vec::new(),
+            camera_feed: None,
+            mic_feed: None,
+            mic_meter: None,
+            #[cfg(target_os = "linux")]
+            linux_instant_camera: None,
+            #[cfg(target_os = "linux")]
+            linux_instant_picture: None,
+            start_gate: None,
+        }
+    }
+
+    #[gpui::test]
+    fn restart_leaves_out_a_microphone_instant_shows_as_off(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            RecordingSession::init(cx).update(cx, |session, _| {
+                for (mode, muted, kept) in [
+                    (recording::RecordingMode::Instant, true, false),
+                    (recording::RecordingMode::Instant, false, true),
+                    (recording::RecordingMode::Studio, true, true),
+                ] {
+                    session.last_config = Some(config(mode));
+                    session.mic_muted = muted;
+                    let restart = session.restart_config().unwrap();
+                    assert_eq!(restart.microphone.is_some(), kept, "{muted}");
+                    assert_eq!(
+                        session.last_config.as_ref().unwrap().microphone.as_deref(),
+                        Some("Mic")
+                    );
                 }
             });
         });
