@@ -393,6 +393,13 @@ describe("share comments rendering", () => {
 		expect(container.querySelector("#comment-saved")).toBeNull();
 	});
 
+	it("offers reply only once a comment is saved", async () => {
+		comments = [...discussion(1), { ...comment("pending"), sending: true }];
+		await render();
+		expect(row("pending").querySelector('[title="Reply"]')).toBeNull();
+		expect(row("root-0").querySelector('[title="Reply"]')).not.toBeNull();
+	});
+
 	it("offers delete only once your comment is saved, and says so when deleting fails", async () => {
 		comments = [
 			...discussion(1),
