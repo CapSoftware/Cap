@@ -2,8 +2,16 @@ pub const HESITATION_FILLERS: &[&str] = &[
     "um", "umm", "uh", "uhh", "uhm", "er", "erm", "ah", "ahh", "eh", "hm", "hmm", "mm", "mmm",
 ];
 
+fn is_word_char(c: char) -> bool {
+    c.is_alphanumeric() || c == '\''
+}
+
 fn trim_word(text: &str) -> &str {
-    text.trim_matches(|c: char| !c.is_alphanumeric() && c != '\'')
+    text.trim_matches(|c: char| !is_word_char(c))
+}
+
+pub fn has_word_characters(text: &str) -> bool {
+    text.chars().any(is_word_char)
 }
 
 pub fn normalize_word(text: &str) -> String {

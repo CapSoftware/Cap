@@ -51,6 +51,32 @@ fn starter_helpers_keep_their_contract() {
 }
 
 #[test]
+fn word_character_check_matches_normalization() {
+    for word in [
+        "",
+        "...",
+        "’",
+        "'",
+        "’s",
+        "👋🏽",
+        "\u{0301}",
+        "İ",
+        "１２",
+        "世界",
+        "हिन्दी",
+        "—hello!",
+        "   ",
+        "👋🏽 ' ",
+    ] {
+        assert_eq!(
+            has_word_characters(word),
+            !normalize_word(word).is_empty(),
+            "{word:?}"
+        );
+    }
+}
+
+#[test]
 fn filler_matching_preserves_case_punctuation_and_stretched_spellings() {
     for filler in HESITATION_FILLERS {
         let word = format!("“{}!”", filler.to_uppercase());

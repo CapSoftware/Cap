@@ -1,6 +1,8 @@
 use std::ops::Range;
 
-use cap_project::disfluency::{Disfluency, DisfluencyToken, detect_disfluencies};
+use cap_project::disfluency::{
+    Disfluency, DisfluencyToken, detect_disfluencies, has_word_characters,
+};
 use cap_project::{CaptionsData, TimelineConfiguration};
 use gpui::SharedString;
 
@@ -152,7 +154,7 @@ fn flatten(
         .collect();
     raw.sort_by(|a, b| a.1.total_cmp(&b.1));
     for (text, start, end, source) in raw {
-        let spoken = !cap_project::disfluency::normalize_word(text).is_empty();
+        let spoken = has_word_characters(text);
         match words.last_mut() {
             Some(previous) if !spoken || attaches_to_previous(text) => {
                 previous.text.push_str(text);
