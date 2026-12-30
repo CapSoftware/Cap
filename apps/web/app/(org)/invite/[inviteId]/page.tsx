@@ -8,7 +8,7 @@ import {
 	organizations,
 	users,
 } from "@cap/database/schema";
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 import { InviteAccept } from ".//InviteAccept";
@@ -45,7 +45,12 @@ async function getInviteDetails(inviteId: string) {
 			eq(organizationInvites.organizationId, organizations.id),
 		)
 		.leftJoin(users, eq(organizationInvites.invitedByUserId, users.id))
-		.where(eq(organizationInvites.id, inviteId));
+		.where(
+			and(
+				eq(organizationInvites.id, inviteId),
+				eq(organizationInvites.status, "pending"),
+			),
+		);
 
 	return query[0];
 }
