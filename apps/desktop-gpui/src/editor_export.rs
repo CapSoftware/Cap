@@ -443,19 +443,11 @@ pub struct ExportUi {
     /// exporting sound once does not change what the next video export
     /// opens with.
     saved_format: ExportFormatKind,
-    /// Set when a transparent background forced the page's settings: what
-    /// was saved before, kept saved for every setting the user leaves alone,
-    /// so one transparent project does not change every project's defaults.
-    limited: Option<Limited>,
-}
-
-#[derive(Debug, Clone)]
-struct Limited {
-    saved: ExportPrefs,
-    format: bool,
-    destination: bool,
-    resolution: bool,
-    fps: bool,
+    /// The settings saved before a transparent background forced the page's
+    /// own. They stay what is saved until the user makes a choice, so
+    /// looking at one transparent project does not change every project's
+    /// defaults.
+    limited: Option<ExportPrefs>,
 }
 
 /// What the project renders from: its output size before any export scaling
@@ -515,7 +507,11 @@ impl ExportUi {
         }
         if let Some(org) = organizations.first() {
             self.organization_id = Some(org.id.clone());
-            self.persist();
+            // Signing in is not a choice on the page.
+            if let Some(saved) = self.limited.as_mut() {
+                saved.organization_id.clone_from(&self.organization_id);
+            }
+            self.save();
         }
     }
 
@@ -627,13 +623,7 @@ impl ExportUi {
         if !self.format.writes_video() {
             return;
         }
-        self.limited = Some(Limited {
-            saved: self.preferences(),
-            format: false,
-            destination: false,
-            resolution: false,
-            fps: false,
-        });
+        self.limited = Some(self.preferences());
         self.format = ExportFormatKind::Gif;
         if self.resolution == ExportResolution::P4k {
             self.resolution = ExportResolution::P1080;
@@ -643,32 +633,14 @@ impl ExportUi {
         }
     }
 
-    fn chose_format(&mut self) {
-        if let Some(limited) = self.limited.as_mut() {
-            limited.format = true;
-        }
-    }
-
-    fn chose_destination(&mut self) {
-        if let Some(limited) = self.limited.as_mut() {
-            limited.destination = true;
-        }
-    }
-
     fn choose_resolution(&mut self, resolution: ExportResolution) {
         self.resolution = resolution;
         self.resolution_from_source = false;
-        if let Some(limited) = self.limited.as_mut() {
-            limited.resolution = true;
-        }
     }
 
     fn choose_fps(&mut self, fps: u32) {
         self.fps = fps;
         self.fps_from_source = false;
-        if let Some(limited) = self.limited.as_mut() {
-            limited.fps = true;
-        }
     }
 
     fn set_track_options(&mut self, options: Vec<TrackOption>) {
@@ -730,7 +702,14 @@ impl ExportUi {
         Self::load().set_enhance_quality(on);
     }
 
+    /// Every save after a choice on the page: from then on the page's own
+    /// settings are what is saved.
     fn persist(&mut self) {
+        self.limited = None;
+        self.save();
+    }
+
+    fn save(&mut self) {
         self.remember_video_format();
         let prefs = self.preferences();
         store::update(|state| state.export = Some(prefs));
@@ -765,28 +744,9 @@ impl ExportUi {
     }
 
     fn preferences(&self) -> ExportPrefs {
-        let mut prefs = self.current_preferences();
-        if let Some(limited) = &self.limited {
-            let saved = &limited.saved;
-            if !limited.format {
-                prefs.format.clone_from(&saved.format);
-            }
-            if !limited.destination {
-                prefs.export_to.clone_from(&saved.export_to);
-            }
-            if !limited.resolution {
-                prefs.resolution.clone_from(&saved.resolution);
-                prefs.resolution_from_source = saved.resolution_from_source;
-            }
-            if !limited.fps {
-                prefs.fps = saved.fps;
-                prefs.fps_from_source = saved.fps_from_source;
-            }
+        if let Some(saved) = &self.limited {
+            return saved.clone();
         }
-        prefs
-    }
-
-    fn current_preferences(&self) -> ExportPrefs {
         let (file_quality, link_quality) = if self.destination == ExportDestination::Link {
             (self.other_quality, self.quality())
         } else {
@@ -1127,7 +1087,7 @@ impl EditorWindow {
             if let Some(image) = ui.preview.take() {
                 let _ = window.drop_image(image);
             }
-            ui.persist();
+            ui.save();
         }
         self.export = None;
         cx.notify();
@@ -3299,7 +3259,6 @@ impl EditorWindow {
                 return;
             }
             ui.set_destination(dest);
-            ui.chose_destination();
             if dest == ExportDestination::Link && ui.format == ExportFormatKind::Gif {
                 ui.format = ExportFormatKind::Mp4;
             }
@@ -3530,7 +3489,6 @@ impl EditorWindow {
     ) {
         if let Some(ui) = self.export.as_mut() {
             ui.format = format;
-            ui.chose_format();
             // Tracks and audio are files, and have no cursor-only video.
             if !format.writes_video() {
                 ui.set_destination(ExportDestination::File);
@@ -5664,51 +5622,33 @@ mod tests {
     }
 
     #[test]
-    fn a_transparent_project_keeps_the_saved_export_settings() {
-        let limited = || {
-            let mut ui = ExportUi::from_preferences(ExportPrefs {
-                format: "Mp4".into(),
-                export_to: "link".into(),
-                resolution: "4K".into(),
-                fps: 60,
-                ..prefs()
-            });
-            ui.limit_to_transparent();
-            ui
+    fn a_transparent_project_keeps_the_saved_export_settings_until_a_choice() {
+        let saved = ExportPrefs {
+            format: "Mp4".into(),
+            export_to: "link".into(),
+            resolution: "4K".into(),
+            fps: 60,
+            ..prefs()
         };
-        let mut ui = limited();
+        let mut ui = ExportUi::from_preferences(saved.clone());
+        let before = ui.preferences();
+        ui.limit_to_transparent();
         assert_eq!(ui.format, ExportFormatKind::Gif);
         assert_eq!(ui.destination, ExportDestination::File);
         assert_eq!(ui.resolution, ExportResolution::P1080);
         ui.fps = 15;
-        let saved = ui.preferences();
-        assert_eq!(
-            (
-                saved.format.as_str(),
-                saved.export_to.as_str(),
-                saved.resolution.as_str(),
-                saved.fps
-            ),
-            ("Mp4", "link", "4K", 60)
-        );
+        assert_eq!(ui.preferences(), before);
 
-        let mut ui = limited();
         ui.choose_resolution(ExportResolution::P720);
-        ui.choose_resolution(ExportResolution::P1080);
-        ui.choose_fps(15);
-        ui.chose_format();
-        ui.set_destination(ExportDestination::Clipboard);
-        ui.set_destination(ExportDestination::File);
-        ui.chose_destination();
-        let saved = ui.preferences();
+        ui.limited = None;
+        let chosen = ui.preferences();
         assert_eq!(
             (
-                saved.format.as_str(),
-                saved.export_to.as_str(),
-                saved.resolution.as_str(),
-                saved.fps
+                chosen.format.as_str(),
+                chosen.export_to.as_str(),
+                chosen.resolution.as_str()
             ),
-            ("Gif", "file", "1080p", 15)
+            ("Gif", "file", "720p")
         );
     }
 
