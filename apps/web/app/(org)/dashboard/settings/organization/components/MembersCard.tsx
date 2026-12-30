@@ -73,9 +73,9 @@ export const MembersCard = ({ setIsInviteDialogOpen }: MembersCardProps) => {
 		memberRole: currentMember?.role,
 	});
 	const pendingInviteEmails = new Set(
-		activeOrganization?.invites?.map((invite) =>
-			invite.invitedEmail.toLowerCase(),
-		) ?? [],
+		activeOrganization?.invites
+			?.filter((invite) => invite.status === "pending")
+			.map((invite) => invite.invitedEmail.toLowerCase()) ?? [],
 	);
 	const memberEmails = new Set(
 		activeOrganization?.members?.map((member) =>
