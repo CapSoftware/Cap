@@ -740,7 +740,10 @@ mod tests {
         remap_annotations(&mut list, &right);
         remap_annotations(&mut list, &left);
         let text = &list[0];
-        assert_eq!((text.x, text.y, text.width, text.height), (50., 155., 120., 24.));
+        assert_eq!(
+            (text.x, text.y, text.width, text.height),
+            (50., 155., 120., 24.)
+        );
     }
 
     #[test]
