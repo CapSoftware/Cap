@@ -104,6 +104,19 @@ pub struct EncoderBase {
     leave_packets_in_codec: bool,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct CodecMark {
+    frames_sent: u64,
+    last_frame_pts: Option<i64>,
+}
+
+pub(crate) struct AbandonedFrames {
+    /// Frames the codec had taken and never gave back.
+    pub(crate) lost: u64,
+    /// Whether the last frame has no packet yet.
+    pub(crate) last_is_open: bool,
+}
+
 impl EncoderBase {
     pub(crate) fn new(stream_index: usize) -> Self {
         Self {
@@ -123,6 +136,37 @@ impl EncoderBase {
 
     pub fn frames_in_codec(&self) -> u64 {
         self.frames_sent.saturating_sub(self.packets_received)
+    }
+
+    /// Where the timeline and the count of frames stand before a frame is
+    /// sent, for [`Self::abandon_failed_codec`].
+    pub(crate) fn mark(&self) -> CodecMark {
+        CodecMark {
+            frames_sent: self.frames_sent,
+            last_frame_pts: self.last_frame_pts,
+        }
+    }
+
+    /// Counts what a failed codec takes along and gets ready for the next one.
+    /// The frame sent since `mark` can be sent again at its own time, unless
+    /// its packet was already there.
+    pub(crate) fn abandon_failed_codec(&mut self, mark: CodecMark) -> AbandonedFrames {
+        let held = self.frames_in_codec();
+        let accepted = self.frames_sent > mark.frames_sent;
+        let last_is_open = !accepted || held > 0;
+        if last_is_open {
+            self.last_frame_pts = mark.last_frame_pts;
+        }
+        self.frames_sent = 0;
+        self.packets_received = 0;
+        #[cfg(test)]
+        {
+            self.leave_packets_in_codec = false;
+        }
+        AbandonedFrames {
+            lost: held - u64::from(accepted && last_is_open),
+            last_is_open,
+        }
     }
 
     /// The pts [`Self::update_pts`] would give a frame captured at
@@ -255,6 +299,12 @@ impl EncoderBase {
         self.packets_received = 0;
         self.leave_packets_in_codec = false;
         lost
+    }
+
+    #[cfg(test)]
+    pub(crate) fn count_for_test(&mut self, sent: bool) {
+        self.frames_sent += u64::from(sent);
+        self.packets_received += u64::from(!sent);
     }
 
     /// Discards the packets of the frames sent from now on, so they never

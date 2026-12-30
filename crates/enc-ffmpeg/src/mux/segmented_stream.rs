@@ -15,7 +15,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use crate::base::PacketSink;
+use crate::base::{CodecMark, PacketSink};
 use crate::video::h264::{
     DEFAULT_KEYFRAME_INTERVAL_SECS, H264Encoder, H264EncoderBuilder, H264EncoderError, H264Preset,
     HardwareTailLoss, QueueFrameError as EncodeError, VideoEncoderChoice,
@@ -54,6 +54,24 @@ impl CodecFailureHistory {
         self.consecutive >= HARDWARE_FAILURES_BEFORE_FALLBACK
             || self.recent_failures() >= HARDWARE_FAILURES_IN_WINDOW_BEFORE_FALLBACK
     }
+
+    fn next_failure_warrants_fallback(mut self) -> bool {
+        self.record(true);
+        self.warrants_fallback()
+    }
+}
+
+/// The software encoder has taken over.
+struct Recovered {
+    /// The frame that failed can be encoded again.
+    frame_is_open: bool,
+}
+
+/// Another reference to the frame's pixels, without copying them.
+fn reference_frame(frame: &frame::Video) -> Option<frame::Video> {
+    let mut reference = frame::Video::empty();
+    let result = unsafe { ffmpeg::ffi::av_frame_ref(reference.as_mut_ptr(), frame.as_ptr()) };
+    (result >= 0).then_some(reference)
 }
 
 /// Whether a hardware encoder that fails mid-recording is replaced with
@@ -184,6 +202,8 @@ pub struct EncoderFallback {
     pub failed_encoder: String,
     pub error: ffmpeg::Error,
     pub replacement: String,
+    /// Frames the failed encoder had taken and never gave back.
+    pub frames_lost: u64,
 }
 
 const INIT_SEGMENT_NAME: &str = "init.mp4";
@@ -295,6 +315,9 @@ pub struct SegmentedVideoEncoder {
     pending_fallback: Option<EncoderFallback>,
     unrecovered_codec_failure: Option<(String, ffmpeg::Error)>,
     flush_failure: Option<EncoderFlushFailure>,
+    /// The latest frames are missing: an encoder refused them or took them
+    /// along, and none was encoded since.
+    end_lost: Option<EncoderFlushFailure>,
     packets_written: Arc<AtomicU64>,
     packets_lost: Arc<AtomicU64>,
     segment_clock: Option<SegmentClock>,
@@ -964,6 +987,7 @@ impl SegmentedVideoEncoder {
             pending_fallback: None,
             unrecovered_codec_failure: None,
             flush_failure: None,
+            end_lost: None,
             packets_written: Arc::new(AtomicU64::new(0)),
             packets_lost: Arc::new(AtomicU64::new(0)),
             segment_clock: None,
@@ -1083,6 +1107,11 @@ impl SegmentedVideoEncoder {
         if self.software_switch.is_some() {
             self.switch_at_segment_start(timestamp);
         }
+        let spare = self
+            .may_replace_encoder()
+            .then(|| reference_frame(&frame))
+            .flatten();
+        let mark = self.encoder.mark();
         let inline = !self.mux.is_write_behind();
         let mut sink = SinkProbe::with_clock(&mut self.mux, self.segment_clock.as_mut());
         let result = self.encoder.queue_frame_to(frame, timestamp, &mut sink);
@@ -1092,10 +1121,15 @@ impl SegmentedVideoEncoder {
                 .fetch_add(sink.written, std::sync::atomic::Ordering::Relaxed);
         }
         match result {
-            Ok(()) => self.codec_failures.record(false),
+            Ok(()) => self.frame_encoded(),
             Err(EncodeError::Encode(error)) if !sink_failed => {
-                if !self.recover_from_codec_failure(error) {
-                    return Err(EncodeError::Encode(error).into());
+                match self.recover_from_codec_failure(error, mark) {
+                    None => return Err(EncodeError::Encode(error).into()),
+                    Some(Recovered { frame_is_open }) => {
+                        if frame_is_open && let Some(frame) = spare {
+                            return self.queue_frame(frame, timestamp);
+                        }
+                    }
                 }
             }
             Err(error) => return Err(error.into()),
@@ -1106,19 +1140,40 @@ impl SegmentedVideoEncoder {
         Ok(())
     }
 
-    fn recover_from_codec_failure(&mut self, error: ffmpeg::Error) -> bool {
+    fn frame_encoded(&mut self) {
+        self.codec_failures.record(false);
+        self.end_lost = None;
+    }
+
+    /// Whether a failure on the next frame puts the software encoder in, so
+    /// that frame has to be kept for it.
+    fn may_replace_encoder(&self) -> bool {
+        self.runtime_fallback
+            && self.encoder.can_replace_with_software()
+            && self.codec_failures.next_failure_warrants_fallback()
+    }
+
+    fn recover_from_codec_failure(
+        &mut self,
+        error: ffmpeg::Error,
+        mark: CodecMark,
+    ) -> Option<Recovered> {
         self.codec_failures.record(true);
+        self.end_lost = Some(EncoderFlushFailure {
+            encoder: self.encoder.codec_name(),
+            error,
+        });
         if !self.runtime_fallback
             || !self.encoder.is_hardware()
             || !self.codec_failures.warrants_fallback()
         {
-            return false;
+            return None;
         }
         let failed_encoder = self.encoder.codec_name();
         if !self.encoder.can_replace_with_software() {
             self.unrecovered_codec_failure
                 .get_or_insert((failed_encoder, error));
-            return false;
+            return None;
         }
 
         tracing::warn!(
@@ -1131,9 +1186,11 @@ impl SegmentedVideoEncoder {
         match self.encoder.replace_with_software() {
             Ok(()) => {
                 let replacement = self.encoder.codec_name();
+                let abandoned = self.encoder.abandon_failed_codec(mark);
                 tracing::info!(
                     failed_encoder = %failed_encoder,
                     replacement = %replacement,
+                    frames_lost = abandoned.lost,
                     "Recording continues on the software video encoder"
                 );
                 self.codec_failures = CodecFailureHistory::default();
@@ -1141,8 +1198,14 @@ impl SegmentedVideoEncoder {
                     failed_encoder,
                     error,
                     replacement,
+                    frames_lost: abandoned.lost,
                 });
-                true
+                if !abandoned.last_is_open && abandoned.lost == 0 {
+                    self.end_lost = None;
+                }
+                Some(Recovered {
+                    frame_is_open: abandoned.last_is_open,
+                })
             }
             Err(replace_error) => {
                 tracing::error!(
@@ -1152,7 +1215,7 @@ impl SegmentedVideoEncoder {
                     "Software video encoder could not replace the failed hardware encoder"
                 );
                 self.unrecovered_codec_failure = Some((failed_encoder, error));
-                false
+                None
             }
         }
     }
@@ -1283,7 +1346,10 @@ impl SegmentedVideoEncoder {
         let unrecovered = self.unrecovered_codec_failure.clone();
         let encoder = &mut self.encoder;
         let mut tolerated_flush_error = None;
-        let tail_lost = Arc::new(std::sync::atomic::AtomicBool::new(self.handover_tail_lost));
+        let end_lost = self.end_lost.take();
+        let tail_lost = Arc::new(std::sync::atomic::AtomicBool::new(
+            self.handover_tail_lost || end_lost.is_some(),
+        ));
         let finalize_tail_lost = tail_lost.clone();
         let packets_written = self.packets_written.clone();
         let report = self.mux.video_failure_report();
@@ -1346,11 +1412,13 @@ impl SegmentedVideoEncoder {
                 encoder: encoder_name,
                 error,
             });
+        } else {
+            self.flush_failure = end_lost;
         }
         finished.map_err(std::io::Error::from)?
     }
 
-    /// The flush failure a finished recording tolerated, if any. Its manifest
+    /// The failure that cost a finished recording its last frames, if any. Its manifest
     /// is marked `encoder_tail_lost` too.
     pub fn take_flush_failure(&mut self) -> Option<EncoderFlushFailure> {
         self.flush_failure.take()
@@ -3949,14 +4017,11 @@ mod tests {
         encoder.finish().unwrap();
 
         let decoded = decode_every_packet(&recorded_track(&base_path));
-        assert_eq!(
-            decoded.frames,
-            total_frames as usize - HARDWARE_FAILURES_BEFORE_FALLBACK as usize
-        );
+        assert_eq!(decoded.frames, total_frames as usize - rejected as usize);
         assert_eq!(
             encoder.packets_written(),
             decoded.frames as u64,
-            "the frame that triggered the switch is not counted as written"
+            "the frame that triggered the switch goes to the software encoder"
         );
         assert!(
             (decoded.last_pts_secs - (total_frames - 1) as f64 / 30.0).abs() < 0.01,
@@ -4023,7 +4088,120 @@ mod tests {
         encoder.finish().unwrap();
 
         let decoded = decode_every_packet(&recorded_track(temp.path()));
-        assert_eq!(decoded.frames, total_frames as usize - rejected - 1);
+        assert_eq!(decoded.frames, total_frames as usize - rejected);
+    }
+
+    fn recording_with_failures(
+        base_path: &Path,
+        total_frames: u64,
+        prepare: impl Fn(u64, &mut H264Encoder),
+    ) -> (SegmentedVideoEncoder, Vec<u64>) {
+        ffmpeg::init().unwrap();
+        let mut encoder = SegmentedVideoEncoder::init_libx264(
+            base_path.to_path_buf(),
+            test_video_info(),
+            SegmentedVideoEncoderConfig::default(),
+        )
+        .unwrap();
+        encoder.force_runtime_fallback(true);
+        let mut refused = Vec::new();
+        for i in 0..total_frames {
+            prepare(i, &mut encoder.encoder);
+            let frame = create_test_frame(320, 240);
+            if encoder
+                .queue_frame(frame, Duration::from_micros(i * 33_333))
+                .is_err()
+            {
+                refused.push(i);
+            }
+        }
+        (encoder, refused)
+    }
+
+    /// The hardware encoder holds the ten frames before the failure and fails
+    /// on the last three.
+    #[test]
+    fn a_failure_in_the_last_frames_keeps_the_end_and_counts_what_was_lost() {
+        let temp = tempfile::tempdir().unwrap();
+        let (mut encoder, refused) =
+            recording_with_failures(temp.path(), 90, |i, encoder| match i {
+                0 => encoder.inject_codec_failure_after(
+                    87,
+                    HARDWARE_FAILURE,
+                    Some(H264Preset::Ultrafast),
+                ),
+                77 => encoder.hold_frames(),
+                _ => {}
+            });
+        assert_eq!(refused, [87, 88]);
+        let fallback = encoder.take_encoder_fallback().expect("encoder replaced");
+        assert_eq!(fallback.frames_lost, 10);
+        encoder.finish().unwrap();
+        assert!(encoder.take_flush_failure().is_none());
+
+        let decoded = decode_every_packet(&recorded_track(temp.path()));
+        assert_eq!(decoded.frames, 78);
+        assert_eq!(encoder.packets_written(), 78);
+        assert!((decoded.last_pts_secs - 89.0 / 30.0).abs() < 0.001);
+        assert!(
+            read_manifest(temp.path())
+                .get("encoder_tail_lost")
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn a_recording_that_ends_on_a_refused_frame_says_so() {
+        for (total_frames, lost) in [(88, true), (89, false)] {
+            let temp = tempfile::tempdir().unwrap();
+            let (mut encoder, refused) =
+                recording_with_failures(temp.path(), total_frames, |i, encoder| {
+                    if i == 0 {
+                        encoder.inject_intermittent_codec_failures(
+                            87,
+                            HARDWARE_FAILURE,
+                            Some(H264Preset::Ultrafast),
+                        );
+                    }
+                });
+            assert_eq!(refused, [87]);
+            assert!(encoder.take_encoder_fallback().is_none());
+            encoder.finish().unwrap();
+
+            let manifest = read_manifest(temp.path());
+            assert_eq!(manifest["is_complete"], true);
+            assert_eq!(manifest.get("encoder_tail_lost").is_some(), lost);
+            let failure = encoder.take_flush_failure();
+            assert_eq!(
+                failure.map(|failure| failure.error),
+                lost.then_some(HARDWARE_FAILURE)
+            );
+            let decoded = decode_every_packet(&recorded_track(temp.path()));
+            assert_eq!(decoded.frames as u64, total_frames - 1);
+        }
+    }
+
+    #[test]
+    fn a_failed_encoder_is_counted_with_and_without_its_last_frame() {
+        use crate::base::EncoderBase;
+        let frame = |base: &mut EncoderBase| base.count_for_test(true);
+        for (before, written, accepted, lost, open) in [
+            (10, 4, false, 6, true),
+            (10, 4, true, 6, true),
+            (10, 10, false, 0, true),
+            (10, 11, true, 0, false),
+        ] {
+            let mut base = EncoderBase::new(0);
+            (0..before).for_each(|_| frame(&mut base));
+            let mark = base.mark();
+            if accepted {
+                frame(&mut base);
+            }
+            (0..written).for_each(|_| base.count_for_test(false));
+            let abandoned = base.abandon_failed_codec(mark);
+            assert_eq!((abandoned.lost, abandoned.last_is_open), (lost, open));
+            assert_eq!(base.frames_in_codec(), 0);
+        }
     }
 
     #[test]
@@ -4464,8 +4642,7 @@ mod tests {
         encoder.finish().unwrap();
 
         let decoded = decode_every_packet(&recorded_track(temp.path()));
-        let software_frames =
-            total_frames as usize - healthy_frames - HARDWARE_FAILURES_BEFORE_FALLBACK as usize;
+        let software_frames = total_frames as usize - healthy_frames - rejected;
         assert!(
             decoded.frames > software_frames && decoded.frames <= total_frames as usize,
             "{} frames decoded, {software_frames} from libx264",

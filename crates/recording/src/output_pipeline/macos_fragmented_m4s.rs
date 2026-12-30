@@ -138,8 +138,14 @@ fn handle_encode_result(
             failed_encoder = %fallback.failed_encoder,
             error = %fallback.error,
             replacement = %fallback.replacement,
+            frames_lost = fallback.frames_lost,
             "Video encoder replaced mid-recording"
         );
+        if fallback.frames_lost > 0 {
+            health_tx.emit(PipelineHealthEvent::EncoderTailLost {
+                encoder: fallback.failed_encoder,
+            });
+        }
         health_tx.emit(PipelineHealthEvent::EncoderRebuilt {
             backend: fallback.replacement,
             attempt: 1,

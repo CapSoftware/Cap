@@ -11,7 +11,7 @@ use ffmpeg::{
 };
 use tracing::{debug, error, info, trace, warn};
 
-use crate::base::{EncoderBase, PacketSink};
+use crate::base::{AbandonedFrames, CodecMark, EncoderBase, PacketSink};
 use crate::video::HwUpload;
 use crate::video::h264_packet::H264PacketEncoder;
 use crate::video::hardware_crash::{self, HardwareEncoderSession};
@@ -1433,6 +1433,14 @@ impl H264Encoder {
         self.base.frames_in_codec()
     }
 
+    pub(crate) fn mark(&self) -> CodecMark {
+        self.base.mark()
+    }
+
+    pub(crate) fn abandon_failed_codec(&mut self, mark: CodecMark) -> AbandonedFrames {
+        self.base.abandon_failed_codec(mark)
+    }
+
     pub fn next_packet_pts(&self, timestamp: Duration, time_base: ffmpeg::Rational) -> i64 {
         let pts = self.base.next_pts(timestamp, self.encoder.time_base());
         ffmpeg::Rescale::rescale(&pts, self.encoder.time_base(), time_base)
@@ -1485,6 +1493,12 @@ impl H264Encoder {
             failure.posing_as = Some(codec);
             failure.retire_hold = Some(hold);
         }
+    }
+
+    /// Keeps every frame queued from now on in the encoder.
+    #[cfg(test)]
+    pub(crate) fn hold_frames(&mut self) {
+        self.base.leave_packets_in_codec();
     }
 
     /// Makes the next handover fail like a hardware encoder that dies while
