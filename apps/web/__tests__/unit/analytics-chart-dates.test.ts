@@ -6,12 +6,7 @@ import {
 	granularityOf,
 } from "@/app/(org)/dashboard/analytics/components/format";
 
-describe.each([
-	"America/Los_Angeles",
-	"Asia/Kolkata",
-	"Asia/Kathmandu",
-	"UTC",
-])(
+describe.each(["America/Los_Angeles", "Asia/Kolkata", "Asia/Kathmandu", "UTC"])(
 	"analytics chart dates in %s",
 	(timeZone) => {
 		beforeEach(() => vi.stubEnv("TZ", timeZone));
