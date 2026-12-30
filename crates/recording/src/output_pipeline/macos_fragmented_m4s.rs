@@ -3,7 +3,7 @@ use super::core::{
     SharedHealthSender, combine_finish_errors, frame_timing_log_threshold_ms,
     wait_for_blocking_thread_finish,
 };
-use super::macos_frame_convert::{FramePool, fill_frame_from_sample_buf};
+use super::macos_frame_convert::{FramePool, ffmpeg_pixel_format_for_cap, fill_frame_from_sample_buf};
 use crate::{
     AudioFrame, AudioMuxer, Muxer, SharedPauseState, TaskPool, VideoMuxer,
     output_pipeline::NativeCameraFrame,
@@ -679,12 +679,7 @@ impl MacOSFragmentedM4SMuxer {
         let encoder_handle = std::thread::Builder::new()
             .name("m4s-segment-encoder".to_string())
             .spawn(move || {
-                let pixel_format = match video_config.pixel_format {
-                    cap_media_info::Pixel::NV12 => ffmpeg::format::Pixel::NV12,
-                    cap_media_info::Pixel::BGRA => ffmpeg::format::Pixel::BGRA,
-                    cap_media_info::Pixel::UYVY422 => ffmpeg::format::Pixel::UYVY422,
-                    _ => ffmpeg::format::Pixel::NV12,
-                };
+                let pixel_format = ffmpeg_pixel_format_for_cap(video_config.pixel_format);
 
                 // The zero-copy VideoToolbox path never materializes CPU
                 // frames, so the pool (a full frame allocation) is software
@@ -1188,12 +1183,7 @@ impl MacOSFragmentedM4SCameraMuxer {
         let encoder_handle = std::thread::Builder::new()
             .name("m4s-camera-segment-encoder".to_string())
             .spawn(move || {
-                let pixel_format = match video_config.pixel_format {
-                    cap_media_info::Pixel::NV12 => ffmpeg::format::Pixel::NV12,
-                    cap_media_info::Pixel::BGRA => ffmpeg::format::Pixel::BGRA,
-                    cap_media_info::Pixel::UYVY422 => ffmpeg::format::Pixel::UYVY422,
-                    _ => ffmpeg::format::Pixel::NV12,
-                };
+                let pixel_format = ffmpeg_pixel_format_for_cap(video_config.pixel_format);
 
                 let mut frame_pool =
                     FramePool::new(pixel_format, video_config.width, video_config.height);
