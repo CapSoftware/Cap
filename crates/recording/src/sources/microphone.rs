@@ -813,11 +813,6 @@ impl Microphone {
                                     silence_start = Some(Instant::now());
                                 }
                                 switched_from = last_timestamp.map(|ts| ts + last_frame_duration);
-                                // A muted recording starts the next microphone afresh.
-                                if recording_muted.load(Ordering::Relaxed) {
-                                    resampler = None;
-                                    logged_current_source = None;
-                                }
                                 info!(
                                     from = %previous_name,
                                     to = %feed_lock.device_name(),
@@ -1520,7 +1515,6 @@ fn create_silence_frame(info: &AudioInfo, sample_count: usize) -> ffmpeg::frame:
     frame
 }
 
-/// Silence of a device buffer's size, what the resampler gets while muted.
 fn silent_input(len: usize, format: SampleFormat) -> Vec<u8> {
     vec![if format == SampleFormat::U8 { 128 } else { 0 }; len]
 }
@@ -2844,7 +2838,6 @@ mod switch_tests {
         pipeline.stop().await.unwrap();
     }
 
-    /// Every block a muxer got, all channels.
     type Blocks = Arc<std::sync::Mutex<Vec<Vec<f32>>>>;
 
     struct BlockMuxer(Blocks);
@@ -2885,10 +2878,7 @@ mod switch_tests {
 
     type Format = (u32, u16);
 
-    /// Records 300 ms of a loud microphone and then 300 ms of silence, from
-    /// `to` when there is one and from the same microphone otherwise. `muted`
-    /// is the mute during the loud part, at the switch, and afterwards.
-    async fn loud_then_silent(from: Format, to: Option<Format>, muted: [bool; 3]) -> Vec<Vec<f32>> {
+    async fn loud_then_silent(from: Format, to: Option<Format>, mute_loud: bool) -> Vec<Vec<f32>> {
         let first = SyntheticMicrophone::spawn("first", from.0, from.1);
         let second =
             to.map(|(rate, channels)| SyntheticMicrophone::spawn("second", rate, channels));
@@ -2896,7 +2886,7 @@ mod switch_tests {
         let blocks = Blocks::default();
         let temp = tempfile::tempdir().unwrap();
         let lock = Arc::new(first.lock().await.unwrap());
-        lock.set_recording_muted(muted[0]);
+        lock.set_recording_muted(mute_loud);
         let pipeline = OutputPipeline::builder(temp.path().join("audio.ogg"))
             .with_audio_source::<SwitchableMicrophone>(SwitchableMicrophoneConfig {
                 lock: lock.clone(),
@@ -2917,7 +2907,6 @@ mod switch_tests {
             at += Duration::from_millis(10);
         }
         settle_blocks(&blocks, LOUD as usize).await;
-        lock.set_recording_muted(muted[1]);
         if let Some(second) = &second {
             switch
                 .switch(Arc::new(second.lock().await.unwrap()))
@@ -2925,7 +2914,7 @@ mod switch_tests {
                 .unwrap();
             at = start + Duration::from_millis(start.elapsed().as_millis().max(340) as u64);
         }
-        lock.set_recording_muted(muted[2]);
+        lock.set_recording_muted(false);
         let microphone = second.as_ref().unwrap_or(&first);
         let silence = buffer(0.0, to.unwrap_or(from));
         for _ in 0..30 {
@@ -2956,7 +2945,6 @@ mod switch_tests {
             .fold(0.0, |peak, sample| peak.max(sample.abs()))
     }
 
-    /// Rate and channels of the loud microphone, and of the next one.
     const FORMATS: [(Format, Option<Format>); 5] = [
         ((44_100, 1), None),
         ((44_100, 1), Some((44_100, 1))),
@@ -2968,23 +2956,14 @@ mod switch_tests {
     #[tokio::test]
     async fn a_mute_records_silence() {
         for (from, to) in FORMATS {
-            let blocks = loud_then_silent(from, to, [true, true, false]).await;
+            let blocks = loud_then_silent(from, to, true).await;
             assert_eq!(peak(&blocks), 0.0, "{from:?} to {to:?}");
         }
     }
 
     #[tokio::test]
-    async fn a_switch_while_muted_starts_afresh() {
-        for (from, to) in FORMATS.into_iter().filter(|(_, to)| to.is_some()) {
-            let blocks = loud_then_silent(from, to, [false, true, false]).await;
-            assert!(peak(&blocks[..LOUD as usize]) > 0.7, "{from:?} to {to:?}");
-            assert_eq!(peak(&blocks[LOUD as usize..]), 0.0, "{from:?} to {to:?}");
-        }
-    }
-
-    #[tokio::test]
     async fn an_open_microphone_keeps_every_sample_at_a_switch() {
-        let blocks = loud_then_silent((44_100, 1), Some((44_100, 1)), [false; 3]).await;
+        let blocks = loud_then_silent((44_100, 1), Some((44_100, 1)), false).await;
         let spoken = blocks
             .iter()
             .flatten()
