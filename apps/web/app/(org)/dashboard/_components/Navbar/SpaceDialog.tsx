@@ -437,7 +437,7 @@ const SpaceForm: React.FC<NewSpaceFormProps> = (props) => {
 												onSelect={(selected) => {
 													// Members outside the active organization are not
 													// listed here, so a change must not drop them.
-													const listed = new Set(
+													const listed = new Set<string>(
 														(activeOrganization?.members ?? []).map(
 															(m) => m.user.id,
 														),
