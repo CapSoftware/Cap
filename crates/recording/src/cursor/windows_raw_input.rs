@@ -215,11 +215,8 @@ impl Drop for RawInputState {
     fn drop(&mut self) {
         let raw_hwnd = self.hwnd.0 as isize;
         if RAW_INPUT_OWNER.load(Ordering::Acquire) == raw_hwnd {
-            let (devices, len) = raw_input_devices(
-                self.tracker.keyboard_capture,
-                RIDEV_REMOVE,
-                HWND::default(),
-            );
+            let (devices, len) =
+                raw_input_devices(self.tracker.keyboard_capture, RIDEV_REMOVE, HWND::default());
             unsafe {
                 let _ = RegisterRawInputDevices(
                     &devices[..len],
