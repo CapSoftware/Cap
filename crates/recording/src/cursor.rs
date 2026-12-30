@@ -3168,7 +3168,7 @@ mod stop_cut_input_tests {
     use super::*;
     use crate::output_pipeline::StopCut;
     use crate::sources::screen_capture::ScreenCaptureTarget;
-    use cap_project::CursorEvents;
+    use cap_project::{CursorEvents, KeyboardEvents};
     use std::time::Duration;
 
     fn spawn(dir: &Path, start_time: Timestamps) -> CursorActor {
