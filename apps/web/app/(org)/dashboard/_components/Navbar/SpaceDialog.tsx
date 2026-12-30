@@ -434,9 +434,21 @@ const SpaceForm: React.FC<NewSpaceFormProps> = (props) => {
 														label: m.user.name || m.user.email,
 														image: m.user.image ?? undefined,
 													}))}
-												onSelect={(selected) =>
-													field.onChange(selected.map((opt) => opt.value))
-												}
+												onSelect={(selected) => {
+													// Members outside the active organization are not
+													// listed here, so a change must not drop them.
+													const listed = new Set(
+														(activeOrganization?.members ?? []).map(
+															(m) => m.user.id,
+														),
+													);
+													field.onChange([
+														...(field.value ?? []).filter(
+															(id) => !listed.has(id),
+														),
+														...selected.map((opt) => opt.value),
+													]);
+												}}
 											/>
 										</FormControl>
 									)}
