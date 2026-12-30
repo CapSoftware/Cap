@@ -17,7 +17,7 @@ use std::{
     path::PathBuf,
     sync::{
         Arc, Mutex,
-        atomic::AtomicBool,
+        atomic::{AtomicBool, Ordering},
         mpsc::{SyncSender, TrySendError, sync_channel},
     },
     time::Duration,
@@ -150,6 +150,10 @@ use windows::{
 pub struct WindowsMuxer {
     video_tx: SyncSender<Option<(screen_capture::ScreenFrame, Duration)>>,
     output: Arc<Mutex<ffmpeg::format::context::Output>>,
+    /// Set under the `output` lock before the trailer is written. The encoder
+    /// thread can outlive `finish`, and FFmpeg crashes on a packet written
+    /// after the trailer.
+    ended: Arc<AtomicBool>,
     audio_encoder: Option<AACEncoder>,
     frame_drops: FrameDropTracker,
 }
@@ -207,10 +211,12 @@ impl Muxer for WindowsMuxer {
             .transpose()?;
 
         let output = Arc::new(Mutex::new(output));
+        let ended = Arc::new(AtomicBool::new(false));
         let (ready_tx, ready_rx) = oneshot::channel::<anyhow::Result<()>>();
 
         {
             let output = output.clone();
+            let ended = ended.clone();
             let pause_flag = pause_flag.clone();
 
             tasks.spawn_thread("windows-encoder", move || {
@@ -432,7 +438,9 @@ impl Muxer for WindowsMuxer {
                                     return Ok(());
                                 };
 
-                                if let Err(e) = muxer.write_sample(&output_sample, &mut output) {
+                                if !ended.load(Ordering::Acquire)
+                                    && let Err(e) = muxer.write_sample(&output_sample, &mut output)
+                                {
                                     tracing::error!("WriteSample failed: {e}");
                                 }
 
@@ -497,10 +505,20 @@ impl Muxer for WindowsMuxer {
                             let Ok(mut output) = output.lock() else {
                                 continue;
                             };
+                            if ended.load(Ordering::Acquire) {
+                                return Ok(());
+                            }
 
                             encoder
                                 .queue_frame(ffmpeg_frame, normalized_ts, &mut output)
                                 .context("queue_frame")?;
+                        }
+
+                        if let Ok(mut output) = output.lock()
+                            && !ended.load(Ordering::Acquire)
+                            && let Err(e) = encoder.flush(&mut output)
+                        {
+                            warn!("Failed to flush software encoder: {e}");
                         }
 
                         Ok(())
@@ -521,6 +539,7 @@ impl Muxer for WindowsMuxer {
         Ok(Self {
             video_tx,
             output,
+            ended,
             audio_encoder,
             frame_drops: FrameDropTracker::new(None, "muxer:windows-mp4"),
         })
@@ -545,6 +564,7 @@ impl Muxer for WindowsMuxer {
             .map(|enc| enc.flush(&mut output))
             .unwrap_or(Ok(()));
 
+        self.ended.store(true, Ordering::Release);
         output.write_trailer()?;
 
         Ok(audio_result.map_err(Into::into))
@@ -553,7 +573,92 @@ impl Muxer for WindowsMuxer {
 
 #[cfg(test)]
 mod tests {
-    use super::reference_video_frame;
+    use super::*;
+
+    async fn software_camera(path: &std::path::Path) -> (WindowsCameraMuxer, TaskPool) {
+        cap_mediafoundation_utils::thread_init();
+        ffmpeg::init().unwrap();
+        let encoder_preferences = crate::capture_pipeline::EncoderPreferences::new();
+        encoder_preferences.force_software_only();
+        let mut tasks = TaskPool::default();
+        let muxer = WindowsCameraMuxer::setup(
+            WindowsCameraMuxerConfig {
+                encoder_preferences,
+                ..Default::default()
+            },
+            path.to_owned(),
+            Some(VideoInfo::from_raw(
+                cap_media_info::RawVideoFormat::Nv12,
+                320,
+                240,
+                30,
+            )),
+            None,
+            Arc::new(AtomicBool::new(false)),
+            &mut tasks,
+        )
+        .await
+        .unwrap();
+        (muxer, tasks)
+    }
+
+    fn send_frames(muxer: &mut WindowsCameraMuxer, indices: std::ops::Range<u32>) {
+        use windows::Win32::Media::MediaFoundation::MFCreateMemoryBuffer;
+
+        const LENGTH: u32 = 320 * 240 * 3 / 2;
+        for index in indices {
+            let buffer = unsafe {
+                let buffer = MFCreateMemoryBuffer(LENGTH).unwrap();
+                let mut data = std::ptr::null_mut();
+                buffer.Lock(&mut data, None, None).unwrap();
+                std::slice::from_raw_parts_mut(data, LENGTH as usize).fill(60 + index as u8);
+                buffer.Unlock().unwrap();
+                buffer.SetCurrentLength(LENGTH).unwrap();
+                buffer
+            };
+            let frame = NativeCameraFrame {
+                buffer: Arc::new(Mutex::new(buffer)),
+                pixel_format: cap_camera_windows::PixelFormat::NV12,
+                width: 320,
+                height: 240,
+                is_bottom_up: false,
+                timestamp: Timestamp::Instant(std::time::Instant::now()),
+            };
+            let time = Duration::from_micros(u64::from(index) * 1_000_000 / 30);
+            muxer.send_video_frame(frame, time).unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn software_encoder_writes_every_frame() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("camera.mp4");
+        let (mut muxer, tasks) = software_camera(&path).await;
+        send_frames(&mut muxer, 0..45);
+        muxer.stop();
+        tasks.join().await.unwrap();
+        muxer.finish(Duration::ZERO).unwrap().unwrap();
+
+        let mut input = ffmpeg::format::input(&path).unwrap();
+        assert_eq!(input.packets().count(), 45);
+    }
+
+    #[tokio::test]
+    async fn late_encoder_writes_nothing_after_the_trailer() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("camera.mp4");
+        let (mut muxer, tasks) = software_camera(&path).await;
+        send_frames(&mut muxer, 0..45);
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        muxer.finish(Duration::ZERO).unwrap().unwrap();
+        let length = std::fs::metadata(&path).unwrap().len();
+        send_frames(&mut muxer, 45..120);
+        muxer.stop();
+        tasks.join().await.unwrap();
+
+        assert_eq!(std::fs::metadata(&path).unwrap().len(), length);
+        ffmpeg::format::input(&path).unwrap();
+    }
 
     #[test]
     fn missing_video_planes_cannot_be_retained_for_replay() {
@@ -633,6 +738,7 @@ impl AudioMuxer for WindowsMuxer {
     fn send_audio_frame(&mut self, frame: AudioFrame, timestamp: Duration) -> anyhow::Result<()> {
         if let Some(encoder) = self.audio_encoder.as_mut()
             && let Ok(mut output) = self.output.lock()
+            && !self.ended.load(Ordering::Acquire)
         {
             encoder.send_frame(frame.inner, timestamp, &mut output)?;
         }
@@ -694,6 +800,7 @@ impl NativeCameraFrame {
 pub struct WindowsCameraMuxer {
     video_tx: SyncSender<Option<(NativeCameraFrame, Duration)>>,
     output: Arc<Mutex<ffmpeg::format::context::Output>>,
+    ended: Arc<AtomicBool>,
     audio_encoder: Option<AACEncoder>,
     frame_drops: FrameDropTracker,
 }
@@ -784,6 +891,7 @@ impl Muxer for WindowsCameraMuxer {
             .transpose()?;
 
         let output = Arc::new(Mutex::new(output));
+        let ended = Arc::new(AtomicBool::new(false));
         let (ready_tx, ready_rx) = oneshot::channel::<anyhow::Result<()>>();
 
         let expected_input_format = config
@@ -793,6 +901,7 @@ impl Muxer for WindowsCameraMuxer {
 
         {
             let output = output.clone();
+            let ended = ended.clone();
             let pause_flag = pause_flag.clone();
             let encoder_preferences = config.encoder_preferences;
 
@@ -983,7 +1092,8 @@ impl Muxer for WindowsCameraMuxer {
                                         ));
                                     }
                                 };
-                                if let Err(e) = muxer.write_sample(&output_sample, &mut output)
+                                if !ended.load(Ordering::Acquire)
+                                    && let Err(e) = muxer.write_sample(&output_sample, &mut output)
                                 {
                                     tracing::error!("Camera WriteSample failed: {e}");
                                 }
@@ -1054,6 +1164,9 @@ impl Muxer for WindowsCameraMuxer {
                             let Ok(mut output_guard) = output.lock() else {
                                 continue;
                             };
+                            if ended.load(Ordering::Acquire) {
+                                return Ok(());
+                            }
 
                             if let Err(e) = encoder
                                 .queue_frame(ffmpeg_frame, normalized_ts, &mut output_guard)
@@ -1076,6 +1189,13 @@ impl Muxer for WindowsCameraMuxer {
                             "Windows camera encoder finished (FFmpeg): {} frames encoded",
                             frame_count
                         );
+                        if let Ok(mut output) = output.lock()
+                            && !ended.load(Ordering::Acquire)
+                            && let Err(e) = encoder.flush(&mut output)
+                        {
+                            warn!("Failed to flush software camera encoder: {e}");
+                        }
+
                         Ok(())
                     }
                 }
@@ -1094,6 +1214,7 @@ impl Muxer for WindowsCameraMuxer {
         Ok(Self {
             video_tx,
             output,
+            ended,
             audio_encoder,
             frame_drops: FrameDropTracker::new(None, "muxer:windows-mp4-camera"),
         })
@@ -1118,6 +1239,7 @@ impl Muxer for WindowsCameraMuxer {
             .map(|enc| enc.flush(&mut output))
             .unwrap_or(Ok(()));
 
+        self.ended.store(true, Ordering::Release);
         output.write_trailer()?;
 
         Ok(audio_result.map_err(Into::into))
@@ -1152,6 +1274,7 @@ impl AudioMuxer for WindowsCameraMuxer {
     fn send_audio_frame(&mut self, frame: AudioFrame, timestamp: Duration) -> anyhow::Result<()> {
         if let Some(encoder) = self.audio_encoder.as_mut()
             && let Ok(mut output) = self.output.lock()
+            && !self.ended.load(Ordering::Acquire)
         {
             encoder.send_frame(frame.inner, timestamp, &mut output)?;
         }
