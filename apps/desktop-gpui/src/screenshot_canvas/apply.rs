@@ -8,16 +8,6 @@ use crate::screenshot_annotations as annotations;
 use crate::screenshot_editor::ScreenshotEditorWindow;
 
 pub fn remap_annotations(list: &mut [Annotation], map: &Affine) {
-    remap_annotations_within(list, map, None);
-}
-
-/// `image` is the image's rect in the target frame, as (origin, size): text
-/// that sat on the image stays on it after a quarter turn.
-pub fn remap_annotations_within(
-    list: &mut [Annotation],
-    map: &Affine,
-    image: Option<((f64, f64), (f64, f64))>,
-) {
     for annotation in list {
         let start = map.apply((annotation.x, annotation.y));
         let end = map.apply((
@@ -45,12 +35,6 @@ pub fn remap_annotations_within(
             // the target frame's scale along it, as a turn and then a resize
             // applied one after the other would.
             AnnotationType::Text if map.b.abs() > map.a.abs() => {
-                let mapped = (
-                    start.0.min(end.0),
-                    start.1.min(end.1),
-                    start.0.max(end.0),
-                    start.1.max(end.1),
-                );
                 let center = map.apply((
                     annotation.x + annotation.width / 2.,
                     annotation.y + annotation.height / 2.,
@@ -59,17 +43,6 @@ pub fn remap_annotations_within(
                 annotation.height *= map.b.hypot(map.d);
                 annotation.x = center.0 - annotation.width / 2.;
                 annotation.y = center.1 - annotation.height / 2.;
-                if let Some(((left, top), (width, height))) = image
-                    && mapped.0 >= left
-                    && mapped.1 >= top
-                    && mapped.2 <= left + width
-                    && mapped.3 <= top + height
-                {
-                    let right = (left + width - annotation.width).max(left);
-                    let bottom = (top + height - annotation.height).max(top);
-                    annotation.x = annotation.x.clamp(left, right);
-                    annotation.y = annotation.y.clamp(top, bottom);
-                }
             }
             _ => {
                 annotation.x = start.0.min(end.0);
@@ -154,11 +127,7 @@ pub fn remap_onto(
             transform.size.1 / f64::from(image_size.1.max(1)),
         ));
     let map = source_to_frame.after(&new.transform).after(to_original);
-    remap_annotations_within(
-        &mut project.annotations,
-        &map,
-        Some((transform.offset, transform.size)),
-    );
+    remap_annotations(&mut project.annotations, &map);
 }
 
 fn frame_to_source(transform: &annotations::ImageTransform, source: (f64, f64)) -> Affine {
@@ -764,25 +733,14 @@ mod tests {
     }
 
     #[test]
-    fn turned_text_that_was_on_the_image_stays_on_it() {
-        let turn = super::super::model::orient_affine((400, 200), 1, false, false);
-        let mut list = vec![
-            annotation(AnnotationType::Text, 50., 155., 120., 24.),
-            annotation(AnnotationType::Text, -30., 10., 20., 10.),
-        ];
-        let off_image = turn.apply((-20., 15.));
-        remap_annotations_within(&mut list, &turn, Some(((0., 0.), (200., 400.))));
-        let label = &list[0];
-        assert!(label.x >= 0. && label.x + label.width <= 200., "{label:?}");
-        assert_eq!((label.width, label.height), (120., 24.));
-        let outside = &list[1];
-        assert_eq!(
-            (
-                outside.x + outside.width / 2.,
-                outside.y + outside.height / 2.
-            ),
-            off_image
-        );
+    fn turning_back_puts_text_where_it_was() {
+        let right = super::super::model::orient_affine((400, 200), 1, false, false);
+        let left = super::super::model::orient_affine((200, 400), 3, false, false);
+        let mut list = vec![annotation(AnnotationType::Text, 50., 155., 120., 24.)];
+        remap_annotations(&mut list, &right);
+        remap_annotations(&mut list, &left);
+        let text = &list[0];
+        assert_eq!((text.x, text.y, text.width, text.height), (50., 155., 120., 24.));
     }
 
     #[test]
