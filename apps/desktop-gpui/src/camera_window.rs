@@ -3709,10 +3709,10 @@ fn any_display_contains(x: f64, y: f64, capture_scale: f64) -> bool {
 
 /// The saved position that is still valid for `preferred` -- the Tauri
 /// restore decision (`windows.rs:2289-2321`): the per-monitor-name entry for
-/// the preferred monitor when the point is still on a monitor of that name,
-/// else the global `cameraWindowPosition` on the preferred monitor; with no
-/// monitor name, the global position validated against its recorded display
-/// (or any screen).
+/// the preferred monitor (or one from an earlier name of it) when the point is
+/// still on a monitor of that name, else the global `cameraWindowPosition` on
+/// the preferred monitor; with no monitor name, the global position validated
+/// against its recorded display (or any screen).
 fn saved_position(preferred: &scap_targets::Display, capture_scale: f64) -> Option<(f64, f64)> {
     let settings = store::store_section(store::GENERAL_SETTINGS);
     let parse = |value: &Value| serde_json::from_value::<StoredWindowPosition>(value.clone()).ok();
@@ -3722,9 +3722,17 @@ fn saved_position(preferred: &scap_targets::Display, capture_scale: f64) -> Opti
         Some(name) => settings
             .get("cameraWindowPositionsByMonitorName")
             .and_then(|value| value.as_object())
-            .and_then(|map| map.get(&name))
-            .and_then(parse)
-            .filter(|pos| position_on_monitor_name(&name, pos.x, pos.y, capture_scale))
+            .and_then(|map| {
+                let earlier = map
+                    .iter()
+                    .filter(|(saved, _)| preferred.had_name(saved))
+                    .map(|(_, value)| value);
+                map.get(&name)
+                    .into_iter()
+                    .chain(earlier)
+                    .filter_map(parse)
+                    .find(|pos| position_on_monitor_name(&name, pos.x, pos.y, capture_scale))
+            })
             .or_else(|| {
                 global.filter(|pos| position_on_monitor_name(&name, pos.x, pos.y, capture_scale))
             }),

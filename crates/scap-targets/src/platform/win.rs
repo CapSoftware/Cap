@@ -284,26 +284,51 @@ impl DisplayImpl {
     }
 
     pub fn name(&self) -> Option<String> {
-        let targets = active_targets();
-        let names = Self::list()
-            .into_iter()
-            .filter_map(|display| {
-                let device = display.gdi_device_name()?;
-                let name = targets
-                    .iter()
-                    .filter(|(source, _)| *source == device)
-                    .find_map(|(_, target)| friendly_name(target))
-                    .or_else(|| monitor_driver_name(&device))?;
-                Some((device, name))
-            })
-            .collect::<Vec<_>>();
-        distinct_name(&self.gdi_device_name()?, names)
+        distinct_name(&self.gdi_device_name()?, connected_monitors())
+    }
+
+    pub fn had_name(&self, name: &str) -> bool {
+        let Some(device) = self.gdi_device_name() else {
+            return false;
+        };
+        monitor_driver_name(&device).as_deref() == Some(name.trim())
+            || connected_monitors()
+                .iter()
+                .any(|monitor| monitor.device == device && monitor.model == without_number(name))
     }
 
     pub fn try_as_capture_item(&self) -> windows::core::Result<GraphicsCaptureItem> {
         let interop = windows::core::factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>()?;
         unsafe { interop.CreateForMonitor(self.0) }
     }
+}
+
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct Monitor {
+    port: Option<u32>,
+    device: [u16; 32],
+    model: String,
+}
+
+fn connected_monitors() -> Vec<Monitor> {
+    let targets = active_targets();
+    DisplayImpl::list()
+        .into_iter()
+        .filter_map(|display| {
+            let device = display.gdi_device_name()?;
+            let mut targets = targets
+                .iter()
+                .filter(|(source, _)| *source == device)
+                .map(|(_, target)| target);
+            Some(Monitor {
+                port: targets.clone().next().map(|target| target.id),
+                device,
+                model: targets
+                    .find_map(friendly_name)
+                    .or_else(|| monitor_driver_name(&device))?,
+            })
+        })
+        .collect()
 }
 
 fn active_targets() -> Vec<([u16; 32], DISPLAYCONFIG_PATH_TARGET_INFO)> {
@@ -382,17 +407,29 @@ fn wide_to_string(buffer: &[u16]) -> Option<String> {
     (!text.is_empty()).then(|| text.to_string())
 }
 
-/// Two monitors of one model report the same name, so they get a number.
-fn distinct_name(device: &[u16; 32], mut names: Vec<([u16; 32], String)>) -> Option<String> {
-    names.sort();
-    let name = names.iter().find(|(d, _)| d == device)?.1.clone();
-    let mut same = names.iter().filter(|(_, n)| *n == name);
-    let position = same.clone().position(|(d, _)| d == device)? + 1;
+/// Two monitors of one model report the same name, so they get a number, in the order of the ports
+/// they are plugged into.
+fn distinct_name(device: &[u16; 32], mut monitors: Vec<Monitor>) -> Option<String> {
+    monitors.sort();
+    let model = &monitors
+        .iter()
+        .find(|monitor| monitor.device == *device)?
+        .model;
+    let mut same = monitors.iter().filter(|monitor| monitor.model == *model);
+    let position = same.clone().position(|monitor| monitor.device == *device)? + 1;
     Some(if same.nth(1).is_some() {
-        format!("{name} ({position})")
+        format!("{model} ({position})")
     } else {
-        name
+        model.clone()
     })
+}
+
+/// The model in a name from [`distinct_name`].
+fn without_number(name: &str) -> &str {
+    name.strip_suffix(')')
+        .and_then(|name| name.rsplit_once(" ("))
+        .filter(|(_, number)| number.parse::<u32>().is_ok())
+        .map_or(name, |(model, _)| model)
 }
 
 fn internal_panel_for_device(
@@ -1576,23 +1613,59 @@ mod tests {
         assert!(!internal_panel_for_device(&first, [(first, unknown)]));
     }
 
-    #[test]
-    fn monitors_of_one_model_are_numbered_and_others_keep_their_name() {
-        let device = |number: u16| {
-            let mut device = [0; 32];
-            device[0] = number;
-            device
+    fn monitor(port: u32, device: u16, model: &str) -> Monitor {
+        let mut monitor = Monitor {
+            port: Some(port),
+            device: [0; 32],
+            model: model.to_string(),
         };
-        let names = vec![
-            (device(3), "DELL U2720Q".to_string()),
-            (device(1), "DELL U2720Q".to_string()),
-            (device(2), "C27F390".to_string()),
+        monitor.device[0] = device;
+        monitor
+    }
+
+    #[test]
+    fn monitors_of_one_model_are_numbered_by_port_and_others_keep_their_name() {
+        let monitors = [
+            monitor(3, 1, "DELL U2720Q"),
+            monitor(2, 2, "C27F390"),
+            monitor(1, 3, "DELL U2720Q"),
         ];
-        let name = |number| distinct_name(&device(number), names.clone());
-        assert_eq!(name(1).as_deref(), Some("DELL U2720Q (1)"));
+        let name = |device| distinct_name(&monitor(0, device, "").device, monitors.to_vec());
+        assert_eq!(name(1).as_deref(), Some("DELL U2720Q (2)"));
         assert_eq!(name(2).as_deref(), Some("C27F390"));
-        assert_eq!(name(3).as_deref(), Some("DELL U2720Q (2)"));
+        assert_eq!(name(3).as_deref(), Some("DELL U2720Q (1)"));
         assert_eq!(name(4), None);
+    }
+
+    #[test]
+    fn a_monitor_is_still_known_by_its_number_after_its_twin_is_unplugged() {
+        let twins = [monitor(1, 1, "DELL U2720Q"), monitor(2, 2, "DELL U2720Q")];
+        for left in &twins {
+            let before = distinct_name(&left.device, twins.to_vec()).unwrap();
+            let after = distinct_name(&left.device, vec![left.clone()]).unwrap();
+            assert_ne!(before, after);
+            assert_eq!(after, "DELL U2720Q");
+            assert_eq!(without_number(&before), after);
+        }
+        for model in ["DELL U2720Q", "DELL U2720Q (HDMI)", "(2)"] {
+            assert_eq!(without_number(model), model);
+        }
+    }
+
+    #[test]
+    fn every_connected_monitor_is_known_by_its_driver_name_and_its_number() {
+        for display in DisplayImpl::list() {
+            let Some(device) = display.gdi_device_name() else {
+                continue;
+            };
+            if let Some(name) = monitor_driver_name(&device) {
+                assert!(display.had_name(&name), "{name}");
+            }
+            if let Some(name) = display.name() {
+                assert!(display.had_name(&format!("{} (7)", without_number(&name))));
+            }
+            assert!(!display.had_name("No such monitor"));
+        }
     }
 
     #[test]

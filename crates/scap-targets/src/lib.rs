@@ -41,6 +41,22 @@ impl Display {
         self.0.name()
     }
 
+    /// Whether this display can have been saved under `name` earlier. On Windows, older versions of
+    /// Cap showed the driver's name, and monitors of one model lose their number when only one is
+    /// left.
+    #[cfg_attr(not(target_os = "windows"), allow(unused_variables))]
+    pub fn had_name(&self, name: &str) -> bool {
+        #[cfg(target_os = "windows")]
+        {
+            self.0.had_name(name)
+        }
+
+        #[cfg(not(target_os = "windows"))]
+        {
+            false
+        }
+    }
+
     pub fn physical_size(&self) -> Option<PhysicalSize> {
         self.0.physical_size()
     }

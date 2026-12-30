@@ -733,6 +733,18 @@ pub fn list_displays() -> Vec<(CaptureDisplay, Display)> {
         .collect()
 }
 
+/// Finds the display that a saved name means: the one with that name, or the only one that had it
+/// earlier.
+pub fn find_display(name: &str) -> Option<CaptureDisplay> {
+    let displays = list_displays();
+    let now = displays.iter().find(|(display, _)| display.name == name);
+    let mut earlier = displays
+        .iter()
+        .filter(|(_, display)| display.had_name(name));
+    let only_earlier = earlier.next().filter(|_| earlier.next().is_none());
+    now.or(only_earlier).map(|(display, _)| display.clone())
+}
+
 // NSFloatingWindowLevel is 3; Stay On Top moves Simulator windows to this level.
 #[cfg(target_os = "macos")]
 const MACOS_FLOATING_WINDOW_LEVEL: i32 = 3;
@@ -841,6 +853,28 @@ fn list_windows_inner(_include_accessory_panels: bool) -> Vec<(CaptureWindow, Wi
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn displays_are_found_by_their_name_or_by_one_that_only_they_had() {
+        let displays = list_displays();
+        for (display, _) in &displays {
+            let numbered = format!("{} (7)", display.name);
+            let had_it = displays
+                .iter()
+                .filter(|(_, other)| other.had_name(&numbered))
+                .count();
+            assert_eq!(
+                find_display(&display.name).map(|found| found.id),
+                Some(display.id.clone())
+            );
+            assert_eq!(
+                find_display(&numbered).map(|found| found.id),
+                (had_it == 1).then(|| display.id.clone())
+            );
+        }
+        assert!(find_display("No such monitor").is_none());
+    }
 
     #[test]
     fn capture_rate_follows_the_display_up_to_the_studio_ceiling() {
