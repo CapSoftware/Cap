@@ -733,14 +733,17 @@ pub fn list_displays() -> Vec<(CaptureDisplay, Display)> {
         .collect()
 }
 
-/// Finds the display that a saved name means: the one with that name, or the only one that had it
-/// earlier.
+/// Links can still use a name that a display had earlier. If several displays had it, any choice
+/// could record the wrong screen, so there is no result.
 pub fn find_display(name: &str) -> Option<CaptureDisplay> {
     let displays = list_displays();
     let now = displays.iter().find(|(display, _)| display.name == name);
-    let mut earlier = displays
-        .iter()
-        .filter(|(_, display)| display.had_name(name));
+    let mut earlier = displays.iter().filter(|(display, target)| {
+        scap_targets::same_model(&display.name, name)
+            || target
+                .previous_name()
+                .is_some_and(|previous| scap_targets::same_model(&previous, name))
+    });
     let only_earlier = earlier.next().filter(|_| earlier.next().is_none());
     now.or(only_earlier).map(|(display, _)| display.clone())
 }
@@ -856,24 +859,28 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
-    fn displays_are_found_by_their_name_or_by_one_that_only_they_had() {
+    fn displays_are_found_by_their_name_or_by_a_previous_one_that_only_they_had() {
         let displays = list_displays();
-        for (display, _) in &displays {
-            let numbered = format!("{} (7)", display.name);
+        let found = |name: &str| find_display(name).map(|display| display.id);
+        for (display, target) in &displays {
+            assert_eq!(found(&display.name), Some(display.id.clone()));
+            let Some(previous) = target.previous_name() else {
+                continue;
+            };
+            if displays.iter().any(|(other, _)| other.name == previous) {
+                continue;
+            }
             let had_it = displays
                 .iter()
-                .filter(|(_, other)| other.had_name(&numbered))
+                .filter(|(_, other)| other.previous_name().as_ref() == Some(&previous))
                 .count();
             assert_eq!(
-                find_display(&display.name).map(|found| found.id),
-                Some(display.id.clone())
-            );
-            assert_eq!(
-                find_display(&numbered).map(|found| found.id),
-                (had_it == 1).then(|| display.id.clone())
+                found(&previous),
+                (had_it == 1).then(|| display.id.clone()),
+                "{previous}"
             );
         }
-        assert!(find_display("No such monitor").is_none());
+        assert_eq!(found("No such monitor"), None);
     }
 
     #[test]

@@ -810,11 +810,14 @@ impl DeepLinkAction {
             } => {
                 // The name -> target resolution, verbatim from
                 // `deeplink_actions.rs:200-231`.
-                let target_label = capture_mode_label(&capture_mode);
+                let mut target_label = capture_mode_label(&capture_mode);
                 let capture_target: ScreenCaptureTarget = match capture_mode {
-                    CaptureMode::Screen(name) => cap_recording::screen_capture::find_display(&name)
-                        .map(|s| ScreenCaptureTarget::Display { id: s.id })
-                        .ok_or(format!("No screen with name \"{}\"", name))?,
+                    CaptureMode::Screen(name) => {
+                        let screen = cap_recording::screen_capture::find_display(&name)
+                            .ok_or(format!("No screen with name \"{}\"", name))?;
+                        target_label = screen.name;
+                        ScreenCaptureTarget::Display { id: screen.id }
+                    }
                     CaptureMode::Window(name) => cap_recording::screen_capture::list_windows()
                         .into_iter()
                         .find(|(w, _)| w.name == name)
@@ -826,10 +829,10 @@ impl DeepLinkAction {
                             return Err("Area width and height must be positive".to_string());
                         }
                         let screen = cap_recording::screen_capture::find_display(&area.screen)
-                            .map(|display| display.id)
                             .ok_or(format!("No screen with name \"{}\"", area.screen))?;
+                        target_label = screen.name;
                         ScreenCaptureTarget::Area {
-                            screen,
+                            screen: screen.id,
                             bounds: scap_targets::bounds::LogicalBounds::new(
                                 scap_targets::bounds::LogicalPosition::new(area.x, area.y),
                                 scap_targets::bounds::LogicalSize::new(area.width, area.height),
