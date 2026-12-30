@@ -1061,6 +1061,7 @@ fn update_stage(
 pub fn failure_message(kind: ActionKind, error: String) -> String {
     if error == tr::editor::export::sign_in_required()
         || error == tr::editor::export::upgrade_message()
+        || error == tr::editor::redact::export_failed()
         || cap_utils::export_resources::is_resource_stop(&error)
     {
         return error;

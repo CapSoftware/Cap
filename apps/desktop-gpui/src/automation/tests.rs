@@ -49,6 +49,37 @@ fn succeeded(action: &Action) -> Option<PrecedingAction<'_>> {
     })
 }
 
+#[tokio::test]
+async fn only_faces_hold_back_a_rule_export() {
+    let project = tempfile::tempdir().unwrap();
+    let mut config = cap_project::ProjectConfiguration::default();
+    config.auto_redact.enabled = true;
+    let Action::Export {
+        profile,
+        destination,
+    } = export_action()
+    else {
+        unreachable!()
+    };
+    for faces in [false, true] {
+        if faces {
+            config
+                .auto_redact
+                .categories
+                .push(cap_project::RedactCategory::Face);
+        }
+        config.write(project.path()).unwrap();
+        let error = render(project.path(), &profile, &destination)
+            .await
+            .unwrap_err();
+        assert_eq!(
+            error == tr::editor::redact::export_failed(),
+            faces,
+            "{error}"
+        );
+    }
+}
+
 #[test]
 fn rules_saved_by_the_settings_page_keep_their_enabled_state() {
     let dir = tempfile::tempdir().unwrap();

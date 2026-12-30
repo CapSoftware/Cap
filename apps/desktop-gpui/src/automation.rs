@@ -1180,6 +1180,9 @@ async fn render(
     destination: &ExportDestination,
 ) -> Result<PathBuf, String> {
     tracing::info!(project = %project_path.display(), format = ?profile.format, "automation: exporting");
+    let config = cap_project::ProjectConfiguration::load(project_path).unwrap_or_default();
+    let cancel = std::sync::atomic::AtomicBool::new(false);
+    crate::redact::finish_scan(project_path, &config.auto_redact, &cancel).await?;
     let mut builder = cap_export::ExporterBase::builder(project_path.to_path_buf());
     if let ExportDestination::CustomPath { dir } = destination {
         let folder = chosen_folder(dir)?;

@@ -6,12 +6,12 @@ use std::{
 
 use cap_project::{
     RedactCategory,
-    redaction::{REDACTIONS_FILE, Redactions},
+    redaction::{REDACTIONS_FILE, Redactions, ScanMode},
 };
-use cap_redact::{Analyzer, OcrModel, Stats, segment_sources};
+use cap_redact::{Analyzer, Models, OcrModel, Stats, segment_sources};
 
 const USAGE: &str = "usage:
-  cap-redact analyze <project.cap | video> --model <dir> [--categories a,b] [--out <redactions.json>] [--force] [--stats]
+  cap-redact analyze <project.cap | video> [--model <text-model-dir>] [--categories face,email,...] [--out <redactions.json>] [--force] [--stats]
   cap-redact classify --model-free [--categories a,b] < lines.txt";
 
 fn main() -> ExitCode {
@@ -91,9 +91,7 @@ fn analyze(args: &[String]) -> anyhow::Result<()> {
     let input = options
         .input
         .ok_or_else(|| anyhow::anyhow!("missing input\n{USAGE}"))?;
-    let model_dir = options
-        .model
-        .ok_or_else(|| anyhow::anyhow!("missing --model\n{USAGE}"))?;
+    let mode = ScanMode::for_categories(options.categories.as_deref().unwrap_or_default());
     let out = options.out.unwrap_or_else(|| {
         if input.is_dir() {
             input.join(REDACTIONS_FILE)
@@ -103,7 +101,15 @@ fn analyze(args: &[String]) -> anyhow::Result<()> {
     });
     let sources = segment_sources(&input)?;
     let load_started = Instant::now();
-    let mut model = OcrModel::load(&model_dir)?;
+    let text = if mode == ScanMode::Faces {
+        None
+    } else {
+        let dir = options
+            .model
+            .ok_or_else(|| anyhow::anyhow!("missing --model\n{USAGE}"))?;
+        Some(OcrModel::load(&dir)?)
+    };
+    let mut model = Models::new(text, mode != ScanMode::Text)?;
     let load_time = load_started.elapsed();
     let previous = if options.force {
         None
@@ -144,7 +150,16 @@ fn analyze(args: &[String]) -> anyhow::Result<()> {
     std::fs::rename(&temp, &out)?;
     if options.stats {
         let seconds = stats.source_seconds.max(1e-6);
-        eprintln!("detector {}", model.detector());
+        if let Some(text) = model.into_text() {
+            eprintln!("detector {}", text.detector());
+        }
+        if mode != ScanMode::Text {
+            eprintln!(
+                "faces {:.2}s, {:.2} ms/frame",
+                stats.faces.as_secs_f64(),
+                stats.faces.as_secs_f64() * 1000. / stats.frames.max(1) as f64
+            );
+        }
         eprintln!(
             "model load {:.2}s; analysed {:.1}s of video in {:.2}s ({:.3}x realtime, {:.2}s per minute)",
             load_time.as_secs_f64(),

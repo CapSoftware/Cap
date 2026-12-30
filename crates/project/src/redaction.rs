@@ -22,10 +22,12 @@ pub enum RedactCategory {
     Secret,
     Ip,
     Url,
+    Face,
 }
 
 impl RedactCategory {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
+        Self::Face,
         Self::Email,
         Self::Phone,
         Self::Card,
@@ -48,6 +50,7 @@ impl RedactCategory {
             Self::Secret => "secret",
             Self::Ip => "ip",
             Self::Url => "url",
+            Self::Face => "face",
         }
     }
 
@@ -55,6 +58,35 @@ impl RedactCategory {
         Self::ALL
             .into_iter()
             .find(|category| category.as_str().eq_ignore_ascii_case(value.trim()))
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum ScanMode {
+    #[default]
+    Text,
+    Faces,
+    TextAndFaces,
+}
+
+impl ScanMode {
+    pub fn for_categories(categories: &[RedactCategory]) -> Self {
+        if !categories.contains(&RedactCategory::Face) {
+            Self::Text
+        } else if categories.iter().all(|c| *c == RedactCategory::Face) {
+            Self::Faces
+        } else {
+            Self::TextAndFaces
+        }
+    }
+
+    pub fn covers(self, requested: Self) -> bool {
+        self == Self::TextAndFaces || self == requested
+    }
+
+    fn text_only(&self) -> bool {
+        *self == Self::Text
     }
 }
 
@@ -75,6 +107,7 @@ pub struct AutoRedactConfiguration {
     pub categories: Vec<RedactCategory>,
     pub style: RedactStyle,
     pub amount: f32,
+    pub face_style: RedactStyle,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub excluded: Vec<String>,
 }
@@ -110,6 +143,7 @@ impl Default for AutoRedactConfiguration {
             categories: RedactCategory::DEFAULTS.to_vec(),
             style: RedactStyle::default(),
             amount: Self::DEFAULT_AMOUNT,
+            face_style: RedactStyle::Blur,
             excluded: Vec::new(),
         }
     }
@@ -126,6 +160,8 @@ pub struct Redactions {
     /// revision.
     #[serde(default)]
     pub scanner: u32,
+    #[serde(default, skip_serializing_if = "ScanMode::text_only")]
+    pub mode: ScanMode,
     #[serde(default)]
     pub segments: Vec<RedactionSegment>,
     #[serde(default)]
@@ -159,6 +195,25 @@ pub struct RedactionRegion {
     pub start: f64,
     pub end: f64,
     pub keys: Vec<RedactionKey>,
+    /// Set for faces, whose keys are the bounds of this shape.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shape: Option<FaceShape>,
+}
+
+/// What hides a face: the picture it is in, or a soft oval around it.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct FaceShape {
+    /// The picture's corner radius as a share of its shorter side, a half for
+    /// a circle; `None` for an oval.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub radius: Option<f32>,
+    /// The face's width as a share of the shape's.
+    pub face: f32,
+    /// The part of the frame the shape stays inside, over time; all of it
+    /// when empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub within: Vec<RedactionKey>,
 }
 
 /// A normalized display-space rect (top-left origin) at source time `t`.
@@ -226,23 +281,27 @@ impl RedactionRegion {
         if !self.contains_time(t) {
             return None;
         }
-        let first = self.keys.first()?;
-        if t <= first.t {
-            return Some(first.rect());
-        }
-        let after = self.keys.partition_point(|key| key.t <= t);
-        let Some(next) = self.keys.get(after) else {
-            return self.keys.last().map(|key| key.rect());
-        };
-        let previous = self.keys[after - 1];
-        let span = next.t - previous.t;
-        let amount = if span > 0.0 {
-            ((t - previous.t) / span) as f32
-        } else {
-            1.0
-        };
-        Some(previous.lerp(*next, amount.clamp(0.0, 1.0)))
+        rect_at(&self.keys, t)
     }
+}
+
+fn rect_at(keys: &[RedactionKey], t: f64) -> Option<RedactRect> {
+    let first = keys.first()?;
+    if t <= first.t {
+        return Some(first.rect());
+    }
+    let after = keys.partition_point(|key| key.t <= t);
+    let Some(next) = keys.get(after) else {
+        return keys.last().map(|key| key.rect());
+    };
+    let previous = keys[after - 1];
+    let span = next.t - previous.t;
+    let amount = if span > 0.0 {
+        ((t - previous.t) / span) as f32
+    } else {
+        1.0
+    };
+    Some(previous.lerp(*next, amount.clamp(0.0, 1.0)))
 }
 
 impl RedactionRegion {
@@ -255,24 +314,28 @@ impl RedactionRegion {
         if to < from {
             return None;
         }
-        let mut rect = self.rect_at(from)?;
-        let mut grow = |other: RedactRect| {
-            let x1 = (rect.x + rect.w).max(other.x + other.w);
-            let y1 = (rect.y + rect.h).max(other.y + other.h);
-            rect.x = rect.x.min(other.x);
-            rect.y = rect.y.min(other.y);
-            rect.w = x1 - rect.x;
-            rect.h = y1 - rect.y;
-        };
-        if let Some(end) = self.rect_at(to) {
-            grow(end);
-        }
-        let first = self.keys.partition_point(|key| key.t <= from);
-        for key in self.keys[first..].iter().take_while(|key| key.t < to) {
-            grow(key.rect());
-        }
-        Some(rect)
+        rect_between(&self.keys, from, to)
     }
+}
+
+fn rect_between(keys: &[RedactionKey], from: f64, to: f64) -> Option<RedactRect> {
+    let mut rect = rect_at(keys, from)?;
+    let mut grow = |other: RedactRect| {
+        let x1 = (rect.x + rect.w).max(other.x + other.w);
+        let y1 = (rect.y + rect.h).max(other.y + other.h);
+        rect.x = rect.x.min(other.x);
+        rect.y = rect.y.min(other.y);
+        rect.w = x1 - rect.x;
+        rect.h = y1 - rect.y;
+    };
+    if let Some(end) = rect_at(keys, to) {
+        grow(end);
+    }
+    let first = keys.partition_point(|key| key.t <= from);
+    for key in keys[first..].iter().take_while(|key| key.t < to) {
+        grow(key.rect());
+    }
+    Some(rect)
 }
 
 impl Redactions {
@@ -316,6 +379,13 @@ impl Redactions {
     pub fn is_complete(&self) -> bool {
         !self.segments.is_empty() && self.segments.iter().all(|segment| segment.complete)
     }
+
+    pub fn complete_for(&self, settings: &AutoRedactConfiguration) -> bool {
+        self.is_complete()
+            && self
+                .mode
+                .covers(ScanMode::for_categories(&settings.categories))
+    }
 }
 
 /// Why a rendered export of a project must wait: auto redact is on and the
@@ -325,7 +395,10 @@ pub fn export_blocker(
     project_path: &Path,
     config: &AutoRedactConfiguration,
 ) -> Option<&'static str> {
-    if !config.enabled || Redactions::load(project_path).is_some_and(|r| r.is_complete()) {
+    if !config.enabled
+        || config.categories.is_empty()
+        || Redactions::load(project_path).is_some_and(|r| r.complete_for(config))
+    {
         return None;
     }
     Some(
@@ -333,7 +406,23 @@ pub fn export_blocker(
     )
 }
 
+/// [`export_blocker`] for exports outside the editor, which wait only when the
+/// scan hides faces.
+pub fn face_export_blocker(
+    project_path: &Path,
+    config: &AutoRedactConfiguration,
+) -> Option<&'static str> {
+    config
+        .has_category(RedactCategory::Face)
+        .then(|| export_blocker(project_path, config))
+        .flatten()
+}
+
 const BUCKET_SECONDS: f64 = 0.5;
+
+/// How far into a frame its faces are looked up, past the rounding of saved
+/// and decoded times.
+const INTO_FRAME: f64 = 5e-4;
 
 /// Regions of the enabled categories, bucketed by source time so a frame
 /// looks at only the regions near it.
@@ -348,6 +437,33 @@ struct SegmentIndex {
     frame: f64,
     regions: Vec<RedactionRegion>,
     buckets: Vec<Vec<u32>>,
+}
+
+impl SegmentIndex {
+    fn around(&self, t: f64) -> (f64, f64) {
+        ((t - 1.5 * self.frame).max(0.0), t + 0.5 * self.frame)
+    }
+
+    fn for_each_between(&self, from: f64, to: f64, mut visit: impl FnMut(&RedactionRegion)) {
+        if to < 0.0 {
+            return;
+        }
+        let first = bucket(from);
+        let last = bucket(to).min(self.buckets.len().saturating_sub(1));
+        if first >= self.buckets.len() {
+            return;
+        }
+        let mut seen: Vec<u32> = Vec::new();
+        for bucket in &self.buckets[first..=last] {
+            for id in bucket {
+                if seen.contains(id) {
+                    continue;
+                }
+                seen.push(*id);
+                visit(&self.regions[*id as usize]);
+            }
+        }
+    }
 }
 
 impl RedactionIndex {
@@ -442,29 +558,47 @@ impl RedactionIndex {
         if !t.is_finite() {
             return;
         }
-        let from = (t - 1.5 * index.frame).max(0.0);
-        let to = t + 0.5 * index.frame;
-        if to < 0.0 {
-            return;
-        }
-        let first = bucket(from);
-        let last = bucket(to).min(index.buckets.len().saturating_sub(1));
-        if first >= index.buckets.len() {
-            return;
-        }
-        let mut seen: Vec<u32> = Vec::new();
-        for bucket in &index.buckets[first..=last] {
-            for id in bucket {
-                if seen.contains(id) {
-                    continue;
-                }
-                seen.push(*id);
-                let region = &index.regions[*id as usize];
-                if let Some(rect) = region.rect_between(from, to).and_then(RedactRect::clamped) {
-                    visit(&region.id, rect, region.start <= t && t <= region.end);
-                }
+        let (from, to) = index.around(t);
+        index.for_each_between(from, to, |region| {
+            if region.shape.is_none()
+                && let Some(rect) = region.rect_between(from, to).and_then(RedactRect::clamped)
+            {
+                visit(&region.id, rect, region.start <= t && t <= region.end);
             }
+        });
+    }
+
+    /// Calls `visit` with the shape of every face on the frame recorded at
+    /// `shown_at`, its bounds and the part of the frame it stays inside.
+    /// Without that time each covers what [`Self::for_each_around`] does.
+    pub fn for_each_face(
+        &self,
+        segment: u32,
+        t: f64,
+        shown_at: Option<f64>,
+        mut visit: impl FnMut(&str, &FaceShape, RedactRect, Option<RedactRect>),
+    ) {
+        let Some(index) = self.segments.iter().find(|s| s.segment == segment) else {
+            return;
+        };
+        let shown = shown_at.map(|t| (t + INTO_FRAME, t + INTO_FRAME));
+        let (from, to) = shown.unwrap_or_else(|| index.around(t));
+        if !from.is_finite() {
+            return;
         }
+        index.for_each_between(from, to, |region| {
+            if let Some(shape) = &region.shape
+                && let Some(rect) = region.rect_between(from, to)
+                && rect.clamped().is_some()
+            {
+                visit(
+                    &region.id,
+                    shape,
+                    rect,
+                    rect_between(&shape.within, from, to),
+                );
+            }
+        });
     }
 
     pub fn rects_at(&self, segment: u32, t: f64) -> Vec<RedactRect> {
@@ -505,6 +639,7 @@ mod tests {
                     h: 0.05,
                 },
             ],
+            shape: None,
         }
     }
 
@@ -531,6 +666,7 @@ mod tests {
             segments: Vec::new(),
             regions: vec![region("a", RedactCategory::Email, 0.0, 2.0)],
             scanner: 0,
+            mode: ScanMode::Text,
         };
         redactions.segments.push(RedactionSegment {
             index: 0,
@@ -576,6 +712,7 @@ mod tests {
             version: REDACTIONS_VERSION,
             model: "test".into(),
             scanner: 0,
+            mode: ScanMode::Text,
             segments: Vec::new(),
             regions: vec![
                 region("a", RedactCategory::Email, 0.0, 2.0),
@@ -624,6 +761,7 @@ mod tests {
             version: REDACTIONS_VERSION,
             model: "m".into(),
             scanner: 3,
+            mode: ScanMode::Text,
             segments: vec![RedactionSegment {
                 index: 0,
                 source_frames: 10,
@@ -662,6 +800,33 @@ mod tests {
     }
 
     #[test]
+    fn deselecting_the_last_category_needs_no_detector_for_export() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = AutoRedactConfiguration {
+            enabled: true,
+            categories: Vec::new(),
+            ..Default::default()
+        };
+        assert!(export_blocker(dir.path(), &config).is_none());
+        config.categories.push(RedactCategory::Face);
+        assert!(export_blocker(dir.path(), &config).is_some());
+    }
+
+    #[test]
+    fn only_faces_hold_back_exports_outside_the_editor() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = AutoRedactConfiguration {
+            enabled: true,
+            ..Default::default()
+        };
+        assert!(face_export_blocker(dir.path(), &config).is_none());
+        config.categories.push(RedactCategory::Face);
+        assert!(face_export_blocker(dir.path(), &config).is_some());
+        config.enabled = false;
+        assert!(face_export_blocker(dir.path(), &config).is_none());
+    }
+
+    #[test]
     fn exports_wait_for_a_finished_scan() {
         let dir = tempfile::tempdir().unwrap();
         let mut config = AutoRedactConfiguration::default();
@@ -686,6 +851,83 @@ mod tests {
         redactions.segments[0].complete = true;
         redactions.save(dir.path()).unwrap();
         assert!(export_blocker(dir.path(), &config).is_none());
+    }
+
+    #[test]
+    fn faces_are_opt_in_and_need_a_matching_scan_even_if_nothing_was_found() {
+        let mut config: AutoRedactConfiguration =
+            serde_json::from_str(r#"{"enabled":true}"#).unwrap();
+        assert_eq!(config.categories, RedactCategory::DEFAULTS);
+        let mut scan: Redactions = serde_json::from_str(
+            r#"{"version":1,"segments":[{"index":0,"sourceFrames":1,"fps":30,"width":1920,"height":1080,"fingerprint":"a"}]}"#,
+        ).unwrap();
+        assert!(scan.complete_for(&config));
+        assert!(serde_json::to_value(&scan).unwrap().get("mode").is_none());
+        config.categories.push(RedactCategory::Face);
+        assert!(!scan.complete_for(&config));
+        scan.mode = ScanMode::Faces;
+        assert!(!scan.complete_for(&config));
+        config.categories = vec![RedactCategory::Face];
+        assert!(scan.complete_for(&config));
+        scan.mode = ScanMode::TextAndFaces;
+        assert!(scan.complete_for(&config));
+        scan.regions
+            .push(region("f", RedactCategory::Face, 0.0, 1.0));
+        assert_eq!(RedactionIndex::new(&scan, &config).region_count(), 1);
+        config.excluded.push("f".into());
+        assert!(RedactionIndex::new(&scan, &config).is_empty());
+    }
+
+    #[test]
+    fn faces_start_on_blur_and_text_keeps_its_saved_style() {
+        let saved = r#"{"enabled":true,"style":"pixelate"}"#;
+        let config: AutoRedactConfiguration = serde_json::from_str(saved).unwrap();
+        assert_eq!(config.style, RedactStyle::Pixelate);
+        assert_eq!(config.face_style, RedactStyle::Blur);
+        let saved = r#"{"style":"blur","faceStyle":"pixelate"}"#;
+        let config: AutoRedactConfiguration = serde_json::from_str(saved).unwrap();
+        assert_eq!(config.style, RedactStyle::Blur);
+        assert_eq!(config.face_style, RedactStyle::Pixelate);
+    }
+
+    #[test]
+    fn faces_are_where_they_were_on_the_frame_shown() {
+        let mut face = region("f", RedactCategory::Face, 1.0, 2.0);
+        face.keys.insert(
+            1,
+            RedactionKey {
+                t: 2.0 - 1e-4,
+                ..face.keys[0]
+            },
+        );
+        let text = region("t", RedactCategory::Email, 0.0, 3.0);
+        assert!(serde_json::to_value(&text).unwrap().get("shape").is_none());
+        face.shape = Some(FaceShape {
+            radius: Some(0.5),
+            face: 0.6,
+            within: Vec::new(),
+        });
+        let redactions = Redactions {
+            regions: vec![face, text],
+            ..Default::default()
+        };
+        let mut config = AutoRedactConfiguration::default();
+        config.categories.push(RedactCategory::Face);
+        let index = RedactionIndex::new(&redactions, &config);
+        let shown = |t: f64, at: Option<f64>| {
+            let mut found = Vec::new();
+            index.for_each_face(0, t, at, |id, _, rect, _| {
+                found.push((id.to_string(), rect.x, rect.y))
+            });
+            found
+        };
+        assert_eq!(shown(1.9, Some(1.9)), [("f".into(), 0.1, 0.2)]);
+        assert!(shown(1.9, Some(2.0)).is_empty());
+        assert!(shown(1.9, Some(0.9)).is_empty());
+        assert_eq!(shown(2.0, None).len(), 1);
+        let mut around = Vec::new();
+        index.for_each_around(0, 1.5, |id, _, _| around.push(id.to_string()));
+        assert_eq!(around, ["t"]);
     }
 
     #[test]

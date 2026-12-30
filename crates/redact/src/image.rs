@@ -45,6 +45,21 @@ impl Rect {
         Self::new(x0, y0, x1 - x0, y1 - y0)
     }
 
+    pub fn contains(&self, x: f32, y: f32) -> bool {
+        x >= self.x && x < self.right() && y >= self.y && y < self.bottom()
+    }
+
+    /// The part of this rect inside `other`; empty when they do not meet.
+    pub fn overlap(&self, other: &Self) -> Self {
+        let (x, y) = (self.x.max(other.x), self.y.max(other.y));
+        Self::new(
+            x,
+            y,
+            (self.right().min(other.right()) - x).max(0.),
+            (self.bottom().min(other.bottom()) - y).max(0.),
+        )
+    }
+
     pub fn intersection(&self, other: &Self) -> f32 {
         let w = self.right().min(other.right()) - self.x.max(other.x);
         let h = self.bottom().min(other.bottom()) - self.y.max(other.y);

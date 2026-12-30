@@ -1332,6 +1332,8 @@ impl EditorWindow {
         };
         if let Some(message) = blocker {
             if let Some(ui) = self.export.as_mut() {
+                ui.phase = ExportPhase::Failed;
+                ui.output_path = None;
                 ui.error = Some(message.into());
             }
             cx.notify();
@@ -4945,6 +4947,7 @@ pub(crate) async fn run_export(
     if cancel.load(Ordering::Relaxed) {
         return Err("Export cancelled".into());
     }
+    crate::redact::finish_scan(&project_path, &project.auto_redact, &cancel).await?;
     let mut builder = ExporterBase::builder(project_path).with_force_ffmpeg_decoder(force);
     if cursor_only {
         builder = builder.with_config(make_cursor_only_project(project));

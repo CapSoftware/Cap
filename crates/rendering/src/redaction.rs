@@ -16,12 +16,17 @@ use cap_project::{
     redaction::{RedactionIndex, Redactions},
 };
 
+use crate::redaction_faces::FaceHider;
+pub use crate::redaction_faces::FaceMask;
+
 /// The regions hidden on one display frame, normalized to the frame.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RedactionFrame {
     pub rects: Vec<RedactionRect>,
     pub style: RedactStyle,
     pub amount: f32,
+    pub faces: Vec<FaceMask>,
+    pub face_style: RedactStyle,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -44,10 +49,11 @@ impl RedactionFrame {
                 hash = hash.wrapping_mul(0x100000001b3);
             }
         };
-        feed(match self.style {
+        let style = |style| match style {
             RedactStyle::Pixelate => 1,
             RedactStyle::Blur => 2,
-        });
+        };
+        feed(style(self.style));
         feed(self.amount.to_bits());
         for rect in &self.rects {
             feed(rect.x.to_bits());
@@ -55,6 +61,14 @@ impl RedactionFrame {
             feed(rect.w.to_bits());
             feed(rect.h.to_bits());
             feed(u32::from(rect.highlighted));
+        }
+        for face in &self.faces {
+            feed(style(self.face_style));
+            let shape = [face.x, face.y, face.w, face.h, face.face];
+            for value in shape.into_iter().chain(face.within).chain(face.radius) {
+                feed(value.to_bits());
+            }
+            feed(u32::from(face.highlighted));
         }
         hash.max(1)
     }
@@ -135,12 +149,14 @@ impl RedactionStore {
 
     /// What to hide on the display frame of recording `segment` at
     /// `source_time`; `None` when auto redact is off or nothing is active.
+    /// `shown_at` is when the frame that is drawn was recorded, if known.
     pub fn frame(
         &self,
         config: &AutoRedactConfiguration,
         project_path: &Path,
         segment: u32,
         source_time: f64,
+        shown_at: Option<f64>,
         preview: bool,
     ) -> Option<RedactionFrame> {
         if !config.enabled {
@@ -172,7 +188,20 @@ impl RedactionStore {
             });
             now.push(on_screen);
         });
-        if rects.is_empty() {
+        let mut faces = Vec::new();
+        index.for_each_face(segment, source_time, shown_at, |id, shape, rect, within| {
+            faces.push(FaceMask {
+                x: rect.x,
+                y: rect.y,
+                w: rect.w,
+                h: rect.h,
+                radius: shape.radius,
+                face: shape.face,
+                within: within.map_or([0., 0., 1., 1.], |r| [r.x, r.y, r.x + r.w, r.y + r.h]),
+                highlighted: highlighted.iter().any(|h| h == id),
+            });
+        });
+        if rects.is_empty() && faces.is_empty() {
             return None;
         }
         if rects.len() > MAX_REGIONS {
@@ -188,6 +217,8 @@ impl RedactionStore {
             rects,
             style: config.style,
             amount: config.effective_amount(),
+            faces,
+            face_style: config.face_style,
         })
     }
 }
@@ -276,6 +307,7 @@ pub struct Redactor {
     /// One set per batch of a frame's regions: every batch's data has to be
     /// there when the encoded passes run.
     batches: Vec<BatchBuffers>,
+    faces: Option<FaceHider>,
 }
 
 /// One batch of a frame's regions: the reused buffers it is drawn with, its
@@ -432,6 +464,7 @@ impl Redactor {
             average_layout,
             apply_layout,
             batches: vec![BatchBuffers::new(device)],
+            faces: None,
         }
     }
 
@@ -468,10 +501,14 @@ impl Redactor {
         frame: &RedactionFrame,
     ) {
         let (width, height) = (texture.width(), texture.height());
+        let mut text = Vec::new();
         for (batch, rects) in frame.rects.chunks(MAX_REGIONS).enumerate() {
             let (regions, total_blocks) = gpu_regions(frame, rects, width, height);
             if regions.is_empty() || total_blocks == 0 {
                 continue;
+            }
+            if !frame.faces.is_empty() {
+                text.extend(regions.iter().map(|region| (region.origin, region.size)));
             }
             if self.batches.len() <= batch {
                 self.batches.push(BatchBuffers::new(device));
@@ -487,6 +524,18 @@ impl Redactor {
                     total_blocks,
                 },
             );
+        }
+        if !frame.faces.is_empty() {
+            self.faces
+                .get_or_insert_with(|| FaceHider::new(device))
+                .encode(
+                    device,
+                    encoder,
+                    texture,
+                    &frame.faces,
+                    frame.face_style,
+                    &text,
+                );
         }
     }
 
@@ -623,6 +672,8 @@ mod tests {
                 .collect(),
             style,
             amount: 0.5,
+            faces: Vec::new(),
+            face_style: style,
         }
     }
 
@@ -703,22 +754,23 @@ mod tests {
                     w: 0.2,
                     h: 0.05,
                 }],
+                shape: None,
             });
         store.set(Some(Arc::new(redactions)));
         let mut config = AutoRedactConfiguration::default();
         let path = Path::new("/nonexistent");
-        assert!(store.frame(&config, path, 0, 0.5, false).is_none());
+        assert!(store.frame(&config, path, 0, 0.5, None, false).is_none());
         config.enabled = true;
         assert_eq!(
             store
-                .frame(&config, path, 0, 0.5, false)
+                .frame(&config, path, 0, 0.5, None, false)
                 .unwrap()
                 .rects
                 .len(),
             1
         );
-        assert!(store.frame(&config, path, 1, 0.5, false).is_none());
+        assert!(store.frame(&config, path, 1, 0.5, None, false).is_none());
         config.excluded.push("a".into());
-        assert!(store.frame(&config, path, 0, 0.5, false).is_none());
+        assert!(store.frame(&config, path, 0, 0.5, None, false).is_none());
     }
 }

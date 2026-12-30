@@ -11,7 +11,10 @@
 
 use super::*;
 use crate::redact::{JobPhase, RedactJob};
-use cap_project::{AutoRedactConfiguration, RedactCategory, RedactStyle, redaction::Redactions};
+use cap_project::{
+    AutoRedactConfiguration, RedactCategory, RedactStyle,
+    redaction::{Redactions, ScanMode},
+};
 use gpui::{AnyElement, PathBuilder, relative};
 use std::f32::consts::{FRAC_PI_2, TAU};
 
@@ -56,6 +59,7 @@ pub(crate) fn category_label(category: RedactCategory) -> &'static str {
         RedactCategory::Secret => tr::editor::redact::category_secret(),
         RedactCategory::Ip => tr::editor::redact::category_ip(),
         RedactCategory::Url => tr::editor::redact::category_url(),
+        RedactCategory::Face => tr::editor::redact::category_face(),
     }
 }
 
@@ -621,7 +625,8 @@ impl EditorWindow {
                 }
             });
         let scanning = self.redact_scan_shown();
-        let can_rescan = on && self.redact.job.is_none();
+        let can_rescan = on && !config.categories.is_empty() && self.redact.job.is_none();
+        let text_unavailable = self.redact_text_unavailable();
         let shown = self.redact.progress;
         let status: Option<AnyElement> = on.then(|| {
             let (text, fraction): (SharedString, Option<f32>) = match &self.redact.phase {
@@ -764,7 +769,34 @@ impl EditorWindow {
                 category_row(category, count, cx).into_any_element()
             })
             .collect::<Vec<_>>();
-        let style = config.style;
+        let style_control = |id: &'static str,
+                             style: RedactStyle,
+                             of: fn(&mut AutoRedactConfiguration) -> &mut RedactStyle,
+                             cx: &mut Context<Self>| {
+            ui::SegmentedControl::editor(
+                &theme,
+                id,
+                vec![
+                    ui::SegmentOption::new(
+                        tr::editor::redact::style_pixelate(),
+                        style == RedactStyle::Pixelate,
+                    ),
+                    ui::SegmentOption::new(
+                        tr::editor::redact::style_blur(),
+                        style == RedactStyle::Blur,
+                    ),
+                ],
+            )
+            .fill()
+            .on_select(cx.listener(move |this, choice: &usize, window, cx| {
+                let style = if *choice == 1 {
+                    RedactStyle::Blur
+                } else {
+                    RedactStyle::Pixelate
+                };
+                this.set_redact_style(of, style, window, cx);
+            }))
+        };
         let card = div()
             .id("redact-card")
             .w(px(CARD_WIDTH))
@@ -811,7 +843,25 @@ impl EditorWindow {
                     .text_color(Hsla::from(editor.text_2))
                     .child(tr::editor::redact::body()),
             )
+            .when(config.has_category(RedactCategory::Face), |card| {
+                card.child(
+                    div()
+                        .text_size(px(12.))
+                        .line_height(px(17.))
+                        .text_color(Hsla::from(editor.text_1))
+                        .child(tr::editor::redact::review()),
+                )
+            })
             .children(status)
+            .when(on && text_unavailable, |card| {
+                card.child(
+                    div()
+                        .text_size(px(12.))
+                        .line_height(px(17.))
+                        .text_color(Hsla::from(editor.text_1))
+                        .child(tr::editor::redact::text_unavailable()),
+                )
+            })
             .child(div().h(px(1.)).bg(Hsla::from(editor.line)))
             .child(
                 div()
@@ -822,31 +872,27 @@ impl EditorWindow {
             )
             .child(div().flex().flex_col().gap(px(1.)).children(rows))
             .child(div().h(px(1.)).bg(Hsla::from(editor.line)))
-            .child(
-                ui::SegmentedControl::editor(
-                    &theme,
-                    "redact-style",
-                    vec![
-                        ui::SegmentOption::new(
-                            tr::editor::redact::style_pixelate(),
-                            style == RedactStyle::Pixelate,
-                        ),
-                        ui::SegmentOption::new(
-                            tr::editor::redact::style_blur(),
-                            style == RedactStyle::Blur,
-                        ),
-                    ],
+            .child(style_control(
+                "redact-style",
+                config.style,
+                |config| &mut config.style,
+                cx,
+            ))
+            .when(config.has_category(RedactCategory::Face), |card| {
+                card.child(
+                    div()
+                        .text_size(px(11.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(Hsla::from(editor.text_2))
+                        .child(category_label(RedactCategory::Face)),
                 )
-                .fill()
-                .on_select(cx.listener(|this, choice: &usize, window, cx| {
-                    let style = if *choice == 1 {
-                        RedactStyle::Blur
-                    } else {
-                        RedactStyle::Pixelate
-                    };
-                    this.set_redact_style(style, window, cx);
-                })),
-            );
+                .child(style_control(
+                    "redact-face-style",
+                    config.face_style,
+                    |config| &mut config.face_style,
+                    cx,
+                ))
+            });
         Some(
             gpui::anchored()
                 .anchor(gpui::Anchor::TopRight)
@@ -914,14 +960,16 @@ impl EditorWindow {
 
     pub(crate) fn set_redact_style(
         &mut self,
+        of: fn(&mut AutoRedactConfiguration) -> &mut RedactStyle,
         style: RedactStyle,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.edit_redact(
             |config| {
-                let changed = config.style != style;
-                config.style = style;
+                let current = of(config);
+                let changed = *current != style;
+                *current = style;
                 changed
             },
             window,
@@ -986,28 +1034,41 @@ impl EditorWindow {
                 .redactions
                 .set(self.redact.redactions.clone());
         }
-        if !self.project.auto_redact.enabled {
+        if !self.project.auto_redact.enabled || self.project.auto_redact.categories.is_empty() {
             if let Some(job) = self.redact.job.take() {
                 job.cancel();
             }
             self.redact.poll_task = None;
             self.redact.quiet = false;
-            if matches!(
-                self.redact.phase,
-                Some(JobPhase::Scanning | JobPhase::Preparing)
-            ) {
+            if self.project.auto_redact.categories.is_empty()
+                || matches!(
+                    self.redact.phase,
+                    Some(JobPhase::Scanning | JobPhase::Preparing)
+                )
+            {
                 self.redact.phase = None;
             }
             self.invalidate_redact_progress(cx);
             return;
         }
+        let mode = ScanMode::for_categories(&self.project.auto_redact.categories);
+        if self
+            .redact
+            .job
+            .as_ref()
+            .is_some_and(|job| job.mode() != mode)
+            && let Some(job) = self.redact.job.take()
+        {
+            job.cancel();
+            self.redact.poll_task = None;
+        }
         let complete = self
             .redact
             .redactions
             .as_ref()
-            .is_some_and(|redactions| redactions.is_complete())
+            .is_some_and(|redactions| redactions.complete_for(&self.project.auto_redact))
             && matches!(self.redact.phase, Some(JobPhase::Done));
-        if self.redact.job.is_some() || complete {
+        if self.redact.job.is_some() || complete || self.redact_text_unavailable() {
             return;
         }
         let durations = instance
@@ -1020,8 +1081,8 @@ impl EditorWindow {
             .redact
             .redactions
             .as_ref()
-            .is_some_and(|redactions| redactions.is_complete());
-        self.redact.job = Some(RedactJob::attach_or_start(project_path, durations));
+            .is_some_and(|redactions| redactions.complete_for(&self.project.auto_redact));
+        self.redact.job = Some(RedactJob::attach_or_start(project_path, durations, mode));
         self.redact.phase = Some(JobPhase::Preparing);
         self.redact.preparing_since = Some(Instant::now());
         self.redact.progress = 0.0;
@@ -1041,6 +1102,12 @@ impl EditorWindow {
             }));
         }
         self.invalidate_redact_progress(cx);
+    }
+
+    fn redact_text_unavailable(&self) -> bool {
+        matches!(self.redact.phase, Some(JobPhase::TextUnavailable))
+            && ScanMode::for_categories(&self.project.auto_redact.categories)
+                == ScanMode::TextAndFaces
     }
 
     /// Reads the scan's progress; returns whether it is still running.
@@ -1135,8 +1202,14 @@ impl EditorWindow {
         if screen_track {
             return Some(tr::editor::redact::export_screen_track());
         }
-        let saved =
-            Redactions::load(&self.project_path).is_some_and(|redactions| redactions.is_complete());
+        if self.project.auto_redact.categories.is_empty() {
+            return None;
+        }
+        if self.redact_text_unavailable() {
+            return Some(tr::editor::redact::text_unavailable());
+        }
+        let saved = Redactions::load(&self.project_path)
+            .is_some_and(|redactions| redactions.complete_for(&self.project.auto_redact));
         let running = matches!(
             self.redact.phase,
             Some(JobPhase::Preparing | JobPhase::Scanning)
@@ -1459,6 +1532,7 @@ pub(crate) fn redact_panel_groups(
         };
         if let Some(group) = groups.iter_mut().find(|g| {
             g.category == region.category
+                && (region.category != RedactCategory::Face || g.ids.contains(&region.id))
                 && tenth(g.start) == tenth(*start)
                 && tenth(g.end) == tenth(*end)
         }) {
@@ -1576,6 +1650,7 @@ mod tests {
                 w: 0.1,
                 h: 0.02,
             }],
+            shape: None,
         };
         (start, end, region)
     }
@@ -1591,6 +1666,18 @@ mod tests {
         let (left, top, w, h) = place_mark(rect, 44., 27.);
         assert_eq!((left, w), (0., 44.));
         assert!(top >= 0. && top + h <= 27.);
+    }
+
+    #[test]
+    fn keeping_a_face_visible_does_not_reveal_another_in_the_same_span() {
+        let regions = [
+            region("right", RedactCategory::Face, 0., 4., 0.7, 0.1),
+            region("left", RedactCategory::Face, 0., 4., 0.2, 0.1),
+        ];
+        let groups = redact_panel_groups(&regions);
+        assert_eq!(groups.len(), 2);
+        assert_eq!(groups[0].ids, ["left"]);
+        assert_eq!(groups[1].ids, ["right"]);
     }
 
     #[test]

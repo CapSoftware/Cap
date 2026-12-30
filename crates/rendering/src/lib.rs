@@ -62,6 +62,7 @@ mod project_recordings;
 mod readiness;
 mod recorded_cursor_assets;
 pub mod redaction;
+mod redaction_faces;
 #[cfg(test)]
 mod redaction_render_tests;
 mod scene;
@@ -3534,6 +3535,8 @@ pub struct ProjectUniforms {
     pub quality: RenderQuality,
     /// Auto redact regions hidden on this frame's display, in source space.
     pub redaction: Option<redaction::RedactionFrame>,
+    /// When the display frame was recorded, on its video's own clock.
+    display_secs: Option<f64>,
 }
 
 fn cursor_time_for_interpolation(time: f32, stop_time: Option<f32>) -> f32 {
@@ -4117,6 +4120,7 @@ impl ProjectUniforms {
                 &constants.recording_meta.project_path,
                 recording_clip,
                 video_time,
+                self.display_secs,
                 !matches!(self.quality, RenderQuality::Export),
             );
         }
@@ -6137,6 +6141,10 @@ impl ProjectUniforms {
             screen_enhance,
             quality: RenderQuality::Playback,
             redaction: None,
+            display_secs: segment_frames
+                .screen_frame
+                .as_ref()
+                .and_then(DecodedFrame::presentation_secs),
         }
     }
 }

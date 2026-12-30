@@ -11,7 +11,9 @@ use std::{
 use anyhow::Context;
 use cap_project::{
     RecordingMeta, RedactCategory,
-    redaction::{REDACTIONS_VERSION, RedactionKey, RedactionRegion, RedactionSegment, Redactions},
+    redaction::{
+        REDACTIONS_VERSION, RedactionKey, RedactionRegion, RedactionSegment, Redactions, ScanMode,
+    },
 };
 
 use crate::{
@@ -61,6 +63,7 @@ pub fn segment_sources(path: &Path) -> anyhow::Result<Vec<SegmentSource>> {
 
 #[derive(Debug, Clone, Default)]
 pub struct Stats {
+    pub faces: Duration,
     pub frames: u64,
     pub detections: u64,
     pub det_pixels: f64,
@@ -142,14 +145,43 @@ fn join_decoder(
         .unwrap_or_else(|_| Err(anyhow::anyhow!("decoder thread panicked")))
 }
 
+pub struct Models {
+    pub(crate) text: Option<OcrModel>,
+    pub(crate) faces: Option<crate::face::Detector>,
+}
+
+impl Models {
+    pub fn new(text: Option<OcrModel>, faces: bool) -> anyhow::Result<Self> {
+        anyhow::ensure!(text.is_some() || faces, "no detectors selected");
+        Ok(Self {
+            text,
+            faces: faces.then(crate::face::Detector::load).transpose()?,
+        })
+    }
+
+    pub fn mode(&self) -> ScanMode {
+        if self.faces.is_none() {
+            ScanMode::Text
+        } else if self.text.is_some() {
+            ScanMode::TextAndFaces
+        } else {
+            ScanMode::Faces
+        }
+    }
+
+    pub fn into_text(self) -> Option<OcrModel> {
+        self.text
+    }
+}
+
 pub struct Analyzer<'a> {
-    pub model: &'a mut OcrModel,
+    pub model: &'a mut Models,
     pub cancel: Arc<AtomicBool>,
     pub progress_interval: Duration,
 }
 
 impl<'a> Analyzer<'a> {
-    pub fn new(model: &'a mut OcrModel) -> Self {
+    pub fn new(model: &'a mut Models) -> Self {
         Self {
             model,
             cancel: Arc::new(AtomicBool::new(false)),
@@ -168,8 +200,14 @@ impl<'a> Analyzer<'a> {
     ) -> anyhow::Result<Redactions> {
         let mut result = Redactions {
             version: REDACTIONS_VERSION,
-            model: self.model.version().to_string(),
+            model: self
+                .model
+                .text
+                .as_ref()
+                .map_or("", OcrModel::version)
+                .to_string(),
             scanner: crate::SCAN_REVISION,
+            mode: self.model.mode(),
             segments: Vec::new(),
             regions: Vec::new(),
         };
@@ -305,7 +343,7 @@ struct SegmentShape {
 /// same work for decoded files and for frames pushed while recording.
 #[allow(clippy::too_many_arguments)]
 fn analyze_decoded(
-    model: &mut OcrModel,
+    model: &mut Models,
     cancel: &Arc<AtomicBool>,
     index: u32,
     shape: SegmentShape,
@@ -336,7 +374,7 @@ fn analyze_decoded(
         let (prepared_tx, prepared_rx) = mpsc::sync_channel::<Prepared>(LOOKAHEAD);
         let (scale_tx, scale_rx) = mpsc::channel::<f32>();
         let mut prep = scan.prep();
-        let mut starter = model.starter()?;
+        let mut starter = model.text.as_ref().map(OcrModel::starter).transpose()?;
         let first_scale = scan.detect_scale();
         let prep_cancel = cancel.clone();
         let preparer = scope.spawn(move || -> anyhow::Result<Stats> {
@@ -360,7 +398,7 @@ fn analyze_decoded(
                 };
                 let started = Instant::now();
                 let prepared = prep.prepare(
-                    &mut starter,
+                    starter.as_mut(),
                     &mut convert,
                     decoded.frame,
                     Arc::new(decoded.gray),
@@ -446,7 +484,7 @@ pub struct LiveSegment {
 }
 
 struct LiveOutcome {
-    model: OcrModel,
+    model: Models,
     analysed: anyhow::Result<(Scan, RedactionSegment)>,
     stats: Stats,
 }
@@ -454,7 +492,7 @@ struct LiveOutcome {
 /// A live segment with every frame analysed: the model back, and the
 /// analysis waiting for [`DrainedSegment::close`].
 pub struct Drained {
-    pub model: OcrModel,
+    pub model: Models,
     pub segment: DrainedSegment,
     /// Pushed frames that were dropped because the queue was full; the
     /// result is complete only when this is zero.
@@ -502,7 +540,7 @@ impl DrainedSegment {
 /// A finished live segment: the model back, and its regions unless the
 /// analysis failed.
 pub struct LiveResult {
-    pub model: OcrModel,
+    pub model: Models,
     pub segment: anyhow::Result<(RedactionSegment, Vec<RedactionRegion>)>,
     /// Pushed frames that were dropped because the queue was full; the
     /// result is complete only when this is zero.
@@ -515,7 +553,7 @@ impl LiveSegment {
     /// thread of its own; `worker` runs first on that thread (to lower its
     /// priority, for one).
     pub fn start(
-        mut model: OcrModel,
+        mut model: Models,
         index: u32,
         width: u32,
         height: u32,
@@ -669,7 +707,7 @@ impl LiveSegment {
         close: impl FnOnce(
             LiveOutcome,
         ) -> (
-            OcrModel,
+            Models,
             anyhow::Result<(RedactionSegment, Vec<RedactionRegion>)>,
             Stats,
         ),
@@ -704,7 +742,9 @@ impl Drop for LiveSegment {
 /// Whether `previous` was written by the same model and scanner revision as
 /// `result`, so its complete segments can be reused.
 fn same_scanner(previous: &Redactions, result: &Redactions) -> bool {
-    previous.model == result.model && previous.scanner == result.scanner
+    previous.model == result.model
+        && previous.scanner == result.scanner
+        && previous.mode == result.mode
 }
 
 fn first_frame_fingerprint(path: &Path) -> anyhow::Result<String> {
@@ -728,7 +768,8 @@ const TIME_STEP: f64 = 1e6;
 fn round_region(mut region: RedactionRegion) -> RedactionRegion {
     region.start = (region.start * TIME_STEP).floor() / TIME_STEP;
     region.end = (region.end * TIME_STEP).ceil() / TIME_STEP;
-    for key in &mut region.keys {
+    let within = region.shape.iter_mut().flat_map(|shape| &mut shape.within);
+    for key in region.keys.iter_mut().chain(within) {
         key.t = (key.t * TIME_STEP).round() / TIME_STEP;
         let (x, w) = round_span(key.x, key.w);
         let (y, h) = round_span(key.y, key.h);
@@ -912,6 +953,7 @@ fn join(a: &RedactionRegion, b: &RedactionRegion) -> RedactionRegion {
         start: a.start.min(b.start),
         end: a.end.max(b.end),
         keys,
+        shape: None,
     }
 }
 
@@ -951,7 +993,19 @@ mod tests {
             return;
         };
         let video = PathBuf::from(video);
-        let mut model = OcrModel::load(Path::new(&model_dir)).unwrap();
+        let text = OcrModel::load(Path::new(&model_dir)).unwrap();
+        let faces = std::env::var_os("CAP_REDACT_TEST_FACES").is_some();
+        compare_live(video, Models::new(Some(text), faces).unwrap());
+    }
+
+    #[test]
+    #[ignore = "requires CAP_REDACT_TEST_VIDEO with visible faces and ONNX Runtime"]
+    fn faces_only_live_segment_matches_the_decoded_file() {
+        let video = PathBuf::from(std::env::var_os("CAP_REDACT_TEST_VIDEO").unwrap());
+        compare_live(video, Models::new(None, true).unwrap());
+    }
+
+    fn compare_live(video: PathBuf, mut model: Models) {
         let offline = Analyzer::new(&mut model)
             .analyze(
                 &[SegmentSource {
@@ -963,6 +1017,22 @@ mod tests {
                 &mut Stats::default(),
             )
             .unwrap();
+        if model.mode() != ScanMode::Text {
+            assert!(
+                offline
+                    .regions
+                    .iter()
+                    .any(|r| r.category == RedactCategory::Face)
+            );
+        }
+        if model.mode() == ScanMode::Faces {
+            assert!(
+                offline
+                    .regions
+                    .iter()
+                    .all(|r| r.category == RedactCategory::Face)
+            );
+        }
 
         let mut frames = FrameSource::open(&video).unwrap();
         let duration = frames.duration;
@@ -1023,6 +1093,7 @@ mod tests {
             start: 0.0,
             end: 2.0,
             keys: simplified,
+            shape: None,
         };
         for original in &keys {
             let rect = region.rect_at(original.t).unwrap();
@@ -1054,6 +1125,7 @@ mod tests {
             start,
             end,
             keys: vec![at(start), at(end)],
+            shape: None,
         }
     }
 
@@ -1110,6 +1182,7 @@ mod tests {
                 start: original.t,
                 end: original.t + 0.5,
                 keys: vec![original],
+                shape: None,
             };
             let rounded = round_region(region.clone());
             let key = rounded.keys[0];

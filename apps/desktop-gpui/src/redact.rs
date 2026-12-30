@@ -15,8 +15,13 @@ use std::{
     time::Duration,
 };
 
-use cap_project::redaction::{REDACTIONS_FILE, Redactions};
+use cap_project::{
+    AutoRedactConfiguration,
+    redaction::{REDACTIONS_FILE, Redactions, ScanMode, face_export_blocker},
+};
 use sha2::Digest;
+
+use crate::i18n::tr;
 
 #[cfg(target_os = "macos")]
 pub(crate) mod live;
@@ -160,6 +165,7 @@ pub enum JobPhase {
     Preparing,
     Scanning,
     Done,
+    TextUnavailable,
     Failed(String),
     Cancelled,
 }
@@ -176,6 +182,7 @@ struct Shared {
 
 struct Scan {
     project: PathBuf,
+    mode: ScanMode,
     shared: Mutex<Shared>,
     cancel: Arc<AtomicBool>,
     /// Started for a recording that just finished: it runs to the end even
@@ -209,13 +216,17 @@ pub struct RedactJob {
 }
 
 impl RedactJob {
-    pub fn attach_or_start(project: PathBuf, durations: Vec<f64>) -> Self {
-        let scan = scan_for(project, Some(durations), false);
+    pub fn attach_or_start(project: PathBuf, durations: Vec<f64>, mode: ScanMode) -> Self {
+        let scan = scan_for(project, Some(durations), false, mode);
         scan.watchers.fetch_add(1, Ordering::AcqRel);
         Self {
             scan,
             seen_generation: 0,
         }
+    }
+
+    pub fn mode(&self) -> ScanMode {
+        self.scan.mode
     }
 
     pub fn poll(&mut self) -> JobUpdate {
@@ -248,7 +259,52 @@ impl Drop for RedactJob {
 }
 
 pub fn start_background(project: PathBuf) {
-    scan_for(project, None, true);
+    let Some(mode) = project_mode(&project, None) else {
+        #[cfg(target_os = "macos")]
+        live::discard(&project);
+        return;
+    };
+    scan_for(project, None, true, mode);
+}
+
+/// Waits for the scan an export renders from, starting one if none runs, so
+/// an export outside the editor never leaves a face visible that the scan
+/// would hide.
+pub async fn finish_scan(
+    project: &Path,
+    config: &AutoRedactConfiguration,
+    cancel: &AtomicBool,
+) -> Result<(), String> {
+    if face_export_blocker(project, config).is_none() {
+        return Ok(());
+    }
+    let mode = ScanMode::for_categories(&config.categories);
+    let scan = scan_for(project.to_path_buf(), None, true, mode);
+    while matches!(scan.lock().phase, JobPhase::Preparing | JobPhase::Scanning) {
+        if cancel.load(Ordering::Acquire) {
+            return Err("Export cancelled".into());
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    match face_export_blocker(project, config) {
+        Some(_) => Err(tr::editor::redact::export_failed().into()),
+        None => Ok(()),
+    }
+}
+
+fn project_mode(
+    project: &Path,
+    presets: Option<&crate::presets::PresetsStore>,
+) -> Option<ScanMode> {
+    let config = std::fs::read(project.join("project-config.json"))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<cap_project::ProjectConfiguration>(&bytes).ok())
+        .unwrap_or_else(cap_project::ProjectConfiguration::for_new_project);
+    let config = presets
+        .and_then(|store| store.apply_default(&config))
+        .unwrap_or(config);
+    let categories = &config.auto_redact.categories;
+    (!categories.is_empty()).then(|| ScanMode::for_categories(categories))
 }
 
 #[cfg(test)]
@@ -261,11 +317,17 @@ fn is_scanning(project: &Path) -> bool {
         .is_some_and(|scan| matches!(scan.lock().phase, JobPhase::Preparing | JobPhase::Scanning))
 }
 
-fn scan_for(project: PathBuf, durations: Option<Vec<f64>>, background: bool) -> Arc<Scan> {
+fn scan_for(
+    project: PathBuf,
+    durations: Option<Vec<f64>>,
+    background: bool,
+    mode: ScanMode,
+) -> Arc<Scan> {
     let key = scan_key(&project);
     let mut scans = SCANS.lock().unwrap_or_else(PoisonError::into_inner);
     scans.retain(|_, scan| scan.strong_count() > 0);
     if let Some(scan) = scans.get(&key).and_then(Weak::upgrade)
+        && scan.mode == mode
         && !scan.cancel.load(Ordering::Relaxed)
         && !matches!(scan.lock().phase, JobPhase::Failed(_) | JobPhase::Cancelled)
     {
@@ -281,8 +343,12 @@ fn scan_for(project: PathBuf, durations: Option<Vec<f64>>, background: bool) -> 
         }
         return scan;
     }
+    if let Some(older) = scans.get(&key).and_then(Weak::upgrade) {
+        older.cancel.store(true, Ordering::Release);
+    }
     let scan = Arc::new(Scan {
         project,
+        mode,
         shared: Mutex::new(Shared {
             phase: JobPhase::Preparing,
             progress: 0.0,
@@ -310,6 +376,15 @@ fn scan_for(project: PathBuf, durations: Option<Vec<f64>>, background: bool) -> 
             let cancelled = thread_scan.cancel.load(Ordering::Relaxed);
             let mut shared = thread_scan.lock();
             shared.phase = match result {
+                Ok(())
+                    if thread_scan.mode == ScanMode::TextAndFaces
+                        && shared
+                            .snapshot
+                            .as_ref()
+                            .is_some_and(|r| r.mode == ScanMode::Faces) =>
+                {
+                    JobPhase::TextUnavailable
+                }
                 Ok(()) => JobPhase::Done,
                 Err(_) if cancelled => JobPhase::Cancelled,
                 Err(error) => {
@@ -452,21 +527,32 @@ fn run(scan: &Scan) -> anyhow::Result<()> {
     let cancel = &scan.cancel;
     let sources = cap_redact::segment_sources(project)?;
     let previous = Redactions::load(project);
-    let installed = installed_model_dir();
-    if reusable_scan(
-        previous.as_ref(),
-        &sources,
-        &model_version(installed.as_deref()),
-    ) && let Some(previous) = previous.clone()
+    let installed = (scan.mode != ScanMode::Faces)
+        .then(installed_model_dir)
+        .flatten();
+    let version = if previous
+        .as_ref()
+        .is_some_and(|saved| saved.mode == ScanMode::Faces)
+    {
+        String::new()
+    } else {
+        model_version(installed.as_deref())
+    };
+    let reusable = previous
+        .as_ref()
+        .filter(|saved| reusable_scan(Some(saved), &sources, &version));
+    if let Some(saved) = reusable
+        && saved.mode.covers(scan.mode)
     {
         tracing::info!(
             segments = sources.len(),
             "Auto redact reused the saved scan"
         );
-        publish(scan, previous, 1.0);
+        publish(scan, saved.clone(), 1.0);
         return Ok(());
     }
-    let head_start = match head_start {
+    let complement = reusable.filter(|_| scan.mode == ScanMode::TextAndFaces);
+    let head_start = match complement.cloned().or(head_start) {
         Some(live) => {
             tracing::info!(
                 regions = live.regions.len(),
@@ -477,11 +563,37 @@ fn run(scan: &Scan) -> anyhow::Result<()> {
         }
         None => false,
     };
-    let model_dir = match installed {
-        Some(dir) => dir,
-        None => download_model(cancel)?,
+    let load_text = || -> anyhow::Result<_> {
+        let dir = match installed {
+            Some(dir) => dir,
+            None => download_model(cancel)?,
+        };
+        let text = take_model(&dir)?;
+        Ok((dir, text))
     };
-    let mut model = take_model(&model_dir)?;
+    let mode = match complement.map(|saved| saved.mode) {
+        Some(ScanMode::Text) => ScanMode::Faces,
+        Some(ScanMode::Faces) => ScanMode::Text,
+        _ => scan.mode,
+    };
+    let (dir, text) = match mode {
+        ScanMode::Faces => (None, None),
+        _ => match load_text() {
+            Ok((dir, text)) => (Some(dir), Some(text)),
+            Err(error)
+                if scan.mode == ScanMode::TextAndFaces && !cancel.load(Ordering::Acquire) =>
+            {
+                tracing::warn!(%error, "Text model unavailable, scanning faces only");
+                if let Some(saved) = complement {
+                    publish(scan, saved.clone(), 1.0);
+                    return Ok(());
+                }
+                (None, None)
+            }
+            Err(error) => return Err(error),
+        },
+    };
+    let mut model = cap_redact::Models::new(text, mode != ScanMode::Text)?;
     let mut stats = cap_redact::Stats::default();
     scan.lock().phase = JobPhase::Scanning;
     let mut analyzer = cap_redact::Analyzer::new(&mut model);
@@ -500,11 +612,28 @@ fn run(scan: &Scan) -> anyhow::Result<()> {
         &mut stats,
     );
     drop(analyzer);
-    keep_model(model_dir, model);
-    let result = analyzed?;
+    if let (Some(dir), Some(text)) = (dir, model.into_text()) {
+        keep_model(dir, text);
+    }
+    let mut result = analyzed?;
+    if let Some(saved) = complement {
+        result.mode = ScanMode::TextAndFaces;
+        if saved.mode == ScanMode::Text {
+            result.model.clone_from(&saved.model);
+        }
+        result.regions.extend_from_slice(&saved.regions);
+        result.regions.sort_by(|a, b| {
+            a.segment
+                .cmp(&b.segment)
+                .then_with(|| a.start.total_cmp(&b.start))
+        });
+    }
+    let scans = SCANS.lock().unwrap_or_else(PoisonError::into_inner);
+    anyhow::ensure!(!cancel.load(Ordering::Acquire), "cancelled");
     result
         .save(project)
         .map_err(|error| anyhow::anyhow!("save {}: {error}", REDACTIONS_FILE))?;
+    drop(scans);
     tracing::info!(
         regions = result.regions.len(),
         frames = stats.frames,
@@ -520,9 +649,36 @@ fn run(scan: &Scan) -> anyhow::Result<()> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn live_scan_uses_the_recording_preset_before_the_project_exists() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut presets = crate::presets::PresetsStore::default();
+        assert_eq!(
+            project_mode(dir.path(), Some(&presets)),
+            Some(ScanMode::Text)
+        );
+        let mut config = cap_project::ProjectConfiguration::for_new_project();
+        config.auto_redact.categories = vec![cap_project::RedactCategory::Face];
+        config.auto_redact.excluded.push("prior-face".into());
+        presets.create("Faces".into(), crate::presets::preset_config(&config), true);
+        assert_eq!(
+            project_mode(dir.path(), Some(&presets)),
+            Some(ScanMode::Faces)
+        );
+        let next = presets
+            .apply_default(&cap_project::ProjectConfiguration::for_new_project())
+            .unwrap();
+        assert!(next.auto_redact.excluded.is_empty());
+    }
+
     fn test_scan(project: &Path, background: bool) -> Arc<Scan> {
+        test_scan_for(project, background, ScanMode::Text)
+    }
+
+    fn test_scan_for(project: &Path, background: bool, mode: ScanMode) -> Arc<Scan> {
         let scan = Arc::new(Scan {
             project: project.to_path_buf(),
+            mode,
             shared: Mutex::new(Shared {
                 phase: JobPhase::Scanning,
                 progress: 0.25,
@@ -545,7 +701,7 @@ mod tests {
     fn editor_attaches_to_a_running_background_scan() {
         let dir = tempfile::tempdir().unwrap();
         let running = test_scan(dir.path(), true);
-        let job = RedactJob::attach_or_start(dir.path().to_path_buf(), vec![12.0]);
+        let job = RedactJob::attach_or_start(dir.path().to_path_buf(), vec![12.0], ScanMode::Text);
         assert!(Arc::ptr_eq(&job.scan, &running));
         assert_eq!(running.lock().durations, Some(vec![12.0]));
         assert!(is_scanning(dir.path()));
@@ -554,10 +710,53 @@ mod tests {
 
         let other = tempfile::tempdir().unwrap();
         let editor_scan = test_scan(other.path(), false);
-        let job = RedactJob::attach_or_start(other.path().to_path_buf(), vec![3.0]);
+        let job = RedactJob::attach_or_start(other.path().to_path_buf(), vec![3.0], ScanMode::Text);
         assert!(Arc::ptr_eq(&job.scan, &editor_scan));
         drop(job);
         assert!(editor_scan.cancel.load(Ordering::Relaxed));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn exports_with_faces_wait_for_the_scan_and_fail_without_one() {
+        let mut config = AutoRedactConfiguration {
+            enabled: true,
+            categories: vec![cap_project::RedactCategory::Face],
+            ..Default::default()
+        };
+        let cancel = AtomicBool::new(false);
+        for phase in [JobPhase::Done, JobPhase::Failed("no model".into())] {
+            let dir = tempfile::tempdir().unwrap();
+            let running = test_scan_for(dir.path(), true, ScanMode::Faces);
+            let finish = async {
+                if phase == JobPhase::Done {
+                    Redactions {
+                        version: cap_project::redaction::REDACTIONS_VERSION,
+                        mode: ScanMode::Faces,
+                        segments: vec![cap_project::redaction::RedactionSegment {
+                            index: 0,
+                            source_frames: 30,
+                            fps: 30.0,
+                            width: 1920,
+                            height: 1080,
+                            fingerprint: "1-2-3".into(),
+                            complete: true,
+                        }],
+                        ..Default::default()
+                    }
+                    .save(dir.path())
+                    .unwrap();
+                }
+                running.lock().phase = phase.clone();
+            };
+            let (exported, ()) = tokio::join!(finish_scan(dir.path(), &config, &cancel), finish);
+            assert_eq!(exported.is_ok(), phase == JobPhase::Done, "{exported:?}");
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let _running = test_scan_for(dir.path(), true, ScanMode::Faces);
+        cancel.store(true, Ordering::Release);
+        assert!(finish_scan(dir.path(), &config, &cancel).await.is_err());
+        config.categories = cap_project::RedactCategory::DEFAULTS.to_vec();
+        assert!(finish_scan(dir.path(), &config, &cancel).await.is_ok());
     }
 
     /// Turning auto redact off in the editor stops a background scan too.
@@ -565,7 +764,7 @@ mod tests {
     fn cancel_stops_a_background_scan() {
         let dir = tempfile::tempdir().unwrap();
         let running = test_scan(dir.path(), true);
-        let job = RedactJob::attach_or_start(dir.path().to_path_buf(), vec![1.0]);
+        let job = RedactJob::attach_or_start(dir.path().to_path_buf(), vec![1.0], ScanMode::Text);
         job.cancel();
         drop(job);
         assert!(running.cancel.load(Ordering::Relaxed));
@@ -588,6 +787,7 @@ mod tests {
             }],
             regions: Vec::new(),
             scanner: cap_redact::SCAN_REVISION,
+            mode: Default::default(),
         };
         assert!(complete.is_complete());
         assert!(!reusable_scan(None, &[], "m1"));
@@ -626,6 +826,7 @@ mod tests {
             }],
             regions: Vec::new(),
             scanner: cap_redact::SCAN_REVISION,
+            mode: Default::default(),
         };
         assert!(saved_scan_current(&saved, "m1", cap_redact::SCAN_REVISION));
         saved.scanner = cap_redact::SCAN_REVISION - 1;

@@ -3541,6 +3541,7 @@ body = "Finds private details on screen, like emails and keys, and hides them. R
 category_address = "Street addresses"
 category_card = "Card and bank numbers"
 category_email = "Email addresses"
+category_face = "Faces"
 category_ip = "IP addresses"
 category_name = "Names"
 category_phone = "Phone numbers"
@@ -3561,10 +3562,12 @@ nothing = "Nothing to hide"
 panel_empty = "Nothing is hidden here."
 panel_title = "Hidden here"
 preparing = "Getting ready"
+review = "Review the video before sharing."
 scan_again = "Scan again"
 scanning = { text = "Scanning {percent}%", context = "{percent} is a whole number from 0 to 100." }
 style_blur = "Blur"
 style_pixelate = "Pixelate"
+text_unavailable = "Only faces were scanned. The text model is unavailable."
 title = "Auto redact"
 
 [ui]

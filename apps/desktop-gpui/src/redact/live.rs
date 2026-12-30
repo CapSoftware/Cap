@@ -22,7 +22,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use cap_project::redaction::{REDACTIONS_VERSION, Redactions};
+use cap_project::redaction::{REDACTIONS_VERSION, Redactions, ScanMode};
 use cap_recording::segment_observer::{
     ScreenFrame, ScreenFrames, SegmentObservation, SegmentObserver, SegmentStart,
     screen_frame_video,
@@ -54,9 +54,19 @@ pub(crate) fn start(project: &Path) -> Option<Arc<dyn SegmentObserver>> {
     if !crate::store::GeneralSettings::load().auto_redact_new_recordings {
         return None;
     }
-    let model_dir = super::installed_model_dir()?;
+    let requested = super::project_mode(project, Some(&crate::presets::PresetsStore::load()))?;
+    let model_dir = match requested {
+        ScanMode::Text => Some(super::installed_model_dir()?),
+        ScanMode::TextAndFaces => super::installed_model_dir(),
+        ScanMode::Faces => None,
+    };
     let scan = Arc::new(LiveScan {
-        model_dir: model_dir.clone(),
+        mode: if model_dir.is_none() {
+            ScanMode::Faces
+        } else {
+            requested
+        },
+        model_dir,
         model: Mutex::new(ModelSlot::Loading),
         segments: Mutex::new(Segments::default()),
         segments_changed: Condvar::new(),
@@ -80,7 +90,7 @@ pub(crate) fn start(project: &Path) -> Option<Arc<dyn SegmentObserver>> {
         // Normal priority: a one-off load that has to finish before the
         // recording's first two seconds of frames run out.
         .spawn(move || {
-            let slot = match super::take_model(&model_dir) {
+            let slot = match loader.load_models() {
                 Ok(model) => ModelSlot::Ready(Box::new(model)),
                 Err(error) => {
                     tracing::warn!(%error, "Live auto redact could not load the model");
@@ -91,7 +101,7 @@ pub(crate) fn start(project: &Path) -> Option<Arc<dyn SegmentObserver>> {
             if matches!(*current, ModelSlot::Loading) {
                 *current = slot;
             } else if let ModelSlot::Ready(model) = slot {
-                super::keep_model(loader.model_dir.clone(), *model);
+                loader.give_back(*model);
             }
         });
     if let Err(error) = spawned {
@@ -124,7 +134,7 @@ pub(crate) fn take(project: &Path) -> Option<Redactions> {
 enum ModelSlot {
     /// Loading ahead of the first frame.
     Loading,
-    Ready(Box<cap_redact::OcrModel>),
+    Ready(Box<cap_redact::Models>),
     /// Taken by a segment, or handed back to the warm cache.
     Empty,
     Failed,
@@ -141,7 +151,8 @@ struct Segments {
 }
 
 struct LiveScan {
-    model_dir: PathBuf,
+    mode: ScanMode,
+    model_dir: Option<PathBuf>,
     model: Mutex<ModelSlot>,
     segments: Mutex<Segments>,
     segments_changed: Condvar,
@@ -149,9 +160,18 @@ struct LiveScan {
 }
 
 impl LiveScan {
+    fn load_models(&self) -> anyhow::Result<cap_redact::Models> {
+        let text = self
+            .model_dir
+            .as_deref()
+            .map(super::take_model)
+            .transpose()?;
+        cap_redact::Models::new(text, self.mode != ScanMode::Text)
+    }
+
     /// The model for a segment: `None` while it is still loading,
     /// `Some(None)` when it cannot be had.
-    fn try_take_model(&self) -> Option<Option<cap_redact::OcrModel>> {
+    fn try_take_model(&self) -> Option<Option<cap_redact::Models>> {
         let mut slot = lock(&self.model);
         match std::mem::replace(&mut *slot, ModelSlot::Empty) {
             ModelSlot::Ready(model) => Some(Some(*model)),
@@ -165,22 +185,24 @@ impl LiveScan {
             }
             ModelSlot::Empty => {
                 drop(slot);
-                Some(super::take_model(&self.model_dir).ok())
+                Some(self.load_models().ok())
             }
         }
     }
 
     /// A segment is done with the model: it goes to the warm cache, where the
     /// next segment or the scan at stop picks it up.
-    fn give_back(&self, model: cap_redact::OcrModel) {
-        super::keep_model(self.model_dir.clone(), model);
+    fn give_back(&self, model: cap_redact::Models) {
+        if let (Some(dir), Some(text)) = (&self.model_dir, model.into_text()) {
+            super::keep_model(dir.clone(), text);
+        }
     }
 
     /// Hands a model loaded ahead but never used to the warm cache.
     fn release_model(&self) {
         let mut slot = lock(&self.model);
         if let ModelSlot::Ready(model) = std::mem::replace(&mut *slot, ModelSlot::Empty) {
-            super::keep_model(self.model_dir.clone(), *model);
+            self.give_back(*model);
         }
     }
 
@@ -211,8 +233,13 @@ impl LiveScan {
         drop(segments);
         let mut redactions = Redactions {
             version: REDACTIONS_VERSION,
-            model: super::model_version(Some(&self.model_dir)),
+            model: self
+                .model_dir
+                .as_deref()
+                .map(|dir| super::model_version(Some(dir)))
+                .unwrap_or_default(),
             scanner: cap_redact::SCAN_REVISION,
+            mode: self.mode,
             segments: Vec::new(),
             regions: Vec::new(),
         };

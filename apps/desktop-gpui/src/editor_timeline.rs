@@ -5080,6 +5080,7 @@ mod tests {
                 w: 0.2,
                 h: 0.03,
             }],
+            shape: None,
         }
     }
 

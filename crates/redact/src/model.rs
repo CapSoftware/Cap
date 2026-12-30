@@ -741,7 +741,16 @@ fn recognition_sessions() -> usize {
 /// An ONNX session. `keep_buffers: false` frees a run's buffers when it ends
 /// instead of keeping an arena as large as the largest input seen, for the
 /// detector whose regions range from a strip to the whole frame.
-fn session(path: &Path, threads: usize, keep_buffers: bool) -> anyhow::Result<Session> {
+pub(crate) fn session(path: &Path, threads: usize, keep_buffers: bool) -> anyhow::Result<Session> {
+    session_builder(threads, keep_buffers)?
+        .commit_from_file(path)
+        .with_context(|| format!("load {}", path.display()))
+}
+
+pub(crate) fn session_builder(
+    threads: usize,
+    keep_buffers: bool,
+) -> anyhow::Result<ort::session::builder::SessionBuilder> {
     let mut builder = Session::builder()
         .context("ONNX session builder")?
         .with_intra_threads(threads)
@@ -758,11 +767,10 @@ fn session(path: &Path, threads: usize, keep_buffers: bool) -> anyhow::Result<Se
             .map_err(|error| anyhow::anyhow!("CPU arena: {error}"))?;
     }
     #[cfg(target_os = "windows")]
-    let builder = register_directml(builder);
-    let mut builder = builder;
-    builder
-        .commit_from_file(path)
-        .with_context(|| format!("load {}", path.display()))
+    {
+        builder = register_directml(builder);
+    }
+    Ok(builder)
 }
 
 #[cfg(target_os = "windows")]
