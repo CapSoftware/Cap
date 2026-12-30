@@ -166,4 +166,26 @@ describe("developer credit purchase idempotency", () => {
 		expect(state.balance).toBe(1_000_000);
 		expect(state.transactions).toHaveLength(2);
 	});
+
+	it.each([
+		[502, 502_000],
+		[1999, 1_999_000],
+	])(
+		"credits exactly %i cents as %i micro-credits",
+		async (amountCents, expected) => {
+			const balance = await addCreditsToAccount({
+				accountId: purchase.accountId,
+				amountCents,
+				referenceId: `pi_${amountCents}`,
+				referenceType: "stripe_payment_intent",
+			});
+
+			expect(balance).toBe(expected);
+			expect(state.transactions[0]?.amountMicroCredits).toBe(expected);
+			expect(state.transactions[0]?.metadata).toEqual({
+				amountCents,
+				availableAfterMicroCredits: expected,
+			});
+		},
+	);
 });

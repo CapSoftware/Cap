@@ -177,6 +177,10 @@ export function transcriptionBilledSeconds(durationSeconds: number) {
 	return Math.max(1, Math.round(durationSeconds));
 }
 
+export function centsToMicroCredits(amountCents: number): number {
+	return Math.floor((amountCents * MICRO_CREDITS_PER_DOLLAR) / 100);
+}
+
 export function transcriptionMicroCredits(durationSeconds: number) {
 	const billedSeconds = transcriptionBilledSeconds(durationSeconds);
 	if (billedSeconds === 0) return 0;
