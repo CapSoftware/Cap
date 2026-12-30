@@ -82,21 +82,19 @@ fn first_packet_color_space(
     const MAX_PACKETS: usize = 64;
 
     // `packets()` repeats a failed read for as long as it fails.
-    let mut packet = ffmpeg::Packet::empty();
-    let mut found = false;
+    let mut first = None;
     for _ in 0..MAX_PACKETS {
+        let mut packet = ffmpeg::Packet::empty();
         match packet.read(input) {
             Ok(()) if packet.stream() == stream_index => {
-                found = true;
+                first = Some(packet);
                 break;
             }
             Err(ffmpeg::Error::Eof) => return None,
             _ => {}
         }
     }
-    if !found {
-        return None;
-    }
+    let packet = first?;
     decoder.send_packet(&packet).ok()?;
     let space = decoder.color_space();
     if space != ffmpeg::util::color::Space::Unspecified {
