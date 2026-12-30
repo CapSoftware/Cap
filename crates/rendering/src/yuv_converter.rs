@@ -1126,6 +1126,10 @@ impl YuvToRgbaConverter {
         self.allocated_width = new_width;
         self.allocated_height = new_height;
         self.bind_group_cache.invalidate();
+        // Later frames may never use the interop path, which would keep the
+        // replaced output textures alive.
+        #[cfg(target_os = "windows")]
+        self.d3d11_interop.clear_bind_groups();
     }
 
     pub fn gpu_max_texture_size(&self) -> u32 {
@@ -1677,81 +1681,71 @@ impl YuvToRgbaConverter {
             d3d11_context.CopyResource(staging_texture, nv12_texture);
         }
 
-        let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
-        unsafe {
-            d3d11_context
-                .Map(staging_texture, 0, D3D11_MAP_READ, 0, Some(&mut mapped))
-                .map_err(|e| YuvConversionError::D3D11Error(format!("Map failed: {e:?}")))?;
-        }
+        {
+            let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+            unsafe {
+                d3d11_context
+                    .Map(staging_texture, 0, D3D11_MAP_READ, 0, Some(&mut mapped))
+                    .map_err(|e| YuvConversionError::D3D11Error(format!("Map failed: {e:?}")))?;
+            }
+            let map_guard = crate::d3d_texture::StagingMapGuard::new(|| unsafe {
+                d3d11_context.Unmap(staging_texture, 0);
+            });
 
-        let y_stride = mapped.RowPitch;
-        let uv_stride = mapped.RowPitch;
+            if mapped.pData.is_null() {
+                return Err(YuvConversionError::D3D11Error(
+                    "Map returned null pData".to_string(),
+                ));
+            }
 
-        let y_size = (y_stride * height) as usize;
-        let uv_size = (uv_stride * height / 2) as usize;
+            let y_stride = mapped.RowPitch;
+            let uv_stride = mapped.RowPitch;
+            let layout = nv12_staging_layout(width, height, y_stride)?;
 
-        let (y_data_vec, uv_data_vec) = unsafe {
-            let y_data = std::slice::from_raw_parts(mapped.pData as *const u8, y_size);
-            let uv_data =
-                std::slice::from_raw_parts((mapped.pData as *const u8).add(y_size), uv_size);
-            (y_data.to_vec(), uv_data.to_vec())
-        };
+            // wgpu::Queue::write_texture copies bytes synchronously before returning, so uploading
+            // directly from the mapped staging slice avoids per-frame heap copies before Unmap.
+            let mapped_bytes =
+                unsafe { std::slice::from_raw_parts(mapped.pData as *const u8, layout.total_size) };
+            let (y_data, uv_data) = mapped_bytes.split_at(layout.y_size);
 
-        unsafe {
-            d3d11_context.Unmap(staging_texture, 0);
+            upload_plane_with_stride(queue, &self.y_texture, y_data, width, height, y_stride, "Y")?;
+
+            queue.write_texture(
+                wgpu::TexelCopyTextureInfo {
+                    texture: &self.uv_texture,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d::ZERO,
+                    aspect: wgpu::TextureAspect::All,
+                },
+                uv_data,
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(uv_stride),
+                    rows_per_image: Some(layout.half_height),
+                },
+                wgpu::Extent3d {
+                    width: layout.half_width,
+                    height: layout.half_height,
+                    depth_or_array_layers: 1,
+                },
+            );
+
+            drop(map_guard);
         }
 
         self.swap_output_buffer();
 
-        upload_plane_with_stride(
-            queue,
-            &self.y_texture,
-            &y_data_vec,
-            width,
-            height,
-            y_stride,
-            "Y",
-        )?;
-
-        let half_height = height / 2;
-        queue.write_texture(
-            wgpu::TexelCopyTextureInfo {
-                texture: &self.uv_texture,
-                mip_level: 0,
-                origin: wgpu::Origin3d::ZERO,
-                aspect: wgpu::TextureAspect::All,
-            },
-            &uv_data_vec,
-            wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(uv_stride),
-                rows_per_image: Some(half_height),
-            },
-            wgpu::Extent3d {
-                width: width / 2,
-                height: half_height,
-                depth_or_array_layers: 1,
-            },
+        let output_index = self.current_output;
+        let bind_group = self.bind_group_cache.get_or_create_nv12(
+            wgpu_device,
+            &self.pipelines.nv12_bind_group_layout,
+            &self.y_view,
+            &self.uv_view,
+            &self.output_views[output_index],
+            output_index,
+            self.allocated_width,
+            self.allocated_height,
         );
-
-        let bind_group = wgpu_device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("NV12 D3D11 Converter Bind Group"),
-            layout: &self.pipelines.nv12_bind_group_layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: wgpu::BindingResource::TextureView(&self.y_view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::TextureView(&self.uv_view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: wgpu::BindingResource::TextureView(self.current_output_view()),
-                },
-            ],
-        });
 
         let mut encoder = wgpu_device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("NV12 D3D11 Conversion Encoder"),
@@ -1763,7 +1757,7 @@ impl YuvToRgbaConverter {
                 ..Default::default()
             });
             compute_pass.set_pipeline(self.pipelines.nv12.get(self.matrix));
-            compute_pass.set_bind_group(0, &bind_group, &[]);
+            compute_pass.set_bind_group(0, bind_group, &[]);
             compute_pass.dispatch_workgroups(width.div_ceil(8), height.div_ceil(8), 1);
         }
 
@@ -1792,13 +1786,22 @@ impl YuvToRgbaConverter {
             validate_dimensions(width, height, self.gpu_max_texture_size)?;
         self.ensure_texture_size(device, effective_width, effective_height);
 
-        self.swap_output_buffer();
-
-        let (y_wgpu_texture, uv_wgpu_texture) = match self
-            .d3d11_interop
-            .import_nv12_planes(device, y_handle, uv_handle, width, height)
-        {
-            Ok(textures) => textures,
+        let output_index = 1 - self.current_output;
+        let bind_group = match self.d3d11_interop.import_nv12_bind_group(
+            crate::d3d_texture::Nv12BindGroupRequest {
+                device,
+                layout: &self.pipelines.nv12_bind_group_layout,
+                y_handle,
+                uv_handle,
+                width,
+                height,
+                output_view: &self.output_views[output_index],
+                output_index,
+                output_width: self.allocated_width,
+                output_height: self.allocated_height,
+            },
+        ) {
+            Ok(bind_group) => bind_group,
             Err(err) => {
                 tracing::debug!(
                     error = %err,
@@ -1812,41 +1815,6 @@ impl YuvToRgbaConverter {
             }
         };
 
-        tracing::debug!(
-            width = width,
-            height = height,
-            y_handle = y_handle.0 as usize,
-            uv_handle = uv_handle.0 as usize,
-            "Zero-copy D3D11 texture import starting"
-        );
-        tracing::debug!(
-            width = width,
-            height = height,
-            "Zero-copy D3D11 texture import succeeded"
-        );
-
-        let y_view = y_wgpu_texture.create_view(&Default::default());
-        let uv_view = uv_wgpu_texture.create_view(&Default::default());
-
-        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("NV12 D3D11 Zero-Copy Converter Bind Group"),
-            layout: &self.pipelines.nv12_bind_group_layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: wgpu::BindingResource::TextureView(&y_view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::TextureView(&uv_view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: wgpu::BindingResource::TextureView(self.current_output_view()),
-                },
-            ],
-        });
-
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("NV12 D3D11 Zero-Copy Conversion Encoder"),
         });
@@ -1857,12 +1825,13 @@ impl YuvToRgbaConverter {
                 ..Default::default()
             });
             compute_pass.set_pipeline(self.pipelines.nv12.get(self.matrix));
-            compute_pass.set_bind_group(0, &bind_group, &[]);
+            compute_pass.set_bind_group(0, bind_group, &[]);
             compute_pass.dispatch_workgroups(width.div_ceil(8), height.div_ceil(8), 1);
         }
 
         queue.submit(std::iter::once(encoder.finish()));
 
+        self.current_output = output_index;
         Ok(self.current_output_view())
     }
 
@@ -2450,5 +2419,220 @@ mod iosurface_import_tests {
         convert(&second, &replacement);
         assert!(second.device.pop_error_scope().await.is_none());
         assert_eq!(imports.len(), 2);
+    }
+}
+
+#[cfg(all(test, not(target_os = "windows")))]
+#[path = "d3d_texture.rs"]
+mod d3d_texture_portable_tests;
+
+#[cfg(any(target_os = "windows", test))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Nv12StagingLayout {
+    y_size: usize,
+    total_size: usize,
+    half_width: u32,
+    half_height: u32,
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn nv12_staging_layout(
+    width: u32,
+    height: u32,
+    row_pitch: u32,
+) -> Result<Nv12StagingLayout, YuvConversionError> {
+    if row_pitch < width {
+        return Err(YuvConversionError::PlaneStrideTooSmall {
+            plane: "Y",
+            expected: width,
+            actual: row_pitch,
+        });
+    }
+
+    let half_width = width.div_ceil(2);
+    let half_height = height.div_ceil(2);
+    let uv_row_bytes = half_width.saturating_mul(2);
+    if row_pitch < uv_row_bytes {
+        return Err(YuvConversionError::PlaneStrideTooSmall {
+            plane: "UV",
+            expected: uv_row_bytes,
+            actual: row_pitch,
+        });
+    }
+
+    let stride = row_pitch as usize;
+    let y_size =
+        stride
+            .checked_mul(height as usize)
+            .ok_or(YuvConversionError::PlaneSizeMismatch {
+                plane: "Y",
+                expected: usize::MAX,
+                actual: 0,
+            })?;
+    let uv_size =
+        stride
+            .checked_mul(half_height as usize)
+            .ok_or(YuvConversionError::PlaneSizeMismatch {
+                plane: "UV",
+                expected: usize::MAX,
+                actual: 0,
+            })?;
+    let total_size = y_size
+        .checked_add(uv_size)
+        .filter(|&size| isize::try_from(size).is_ok())
+        .ok_or(YuvConversionError::PlaneSizeMismatch {
+            plane: "UV",
+            expected: usize::MAX,
+            actual: 0,
+        })?;
+
+    Ok(Nv12StagingLayout {
+        y_size,
+        total_size,
+        half_width,
+        half_height,
+    })
+}
+
+#[cfg(test)]
+mod d3d11_staging_tests {
+    use super::*;
+
+    #[test]
+    fn nv12_staging_layout_computes_exact_plane_offsets_for_aligned_pitches() {
+        let layout_1080 = nv12_staging_layout(1920, 1080, 2048).unwrap();
+        assert_eq!(layout_1080.half_width, 960);
+        assert_eq!(layout_1080.half_height, 540);
+        assert_eq!(layout_1080.y_size, 2048 * 1080);
+        assert_eq!(layout_1080.total_size, 2048 * 1080 + 2048 * 540);
+
+        let layout_4k = nv12_staging_layout(3840, 2160, 4096).unwrap();
+        assert_eq!(layout_4k.half_width, 1920);
+        assert_eq!(layout_4k.half_height, 1080);
+        assert_eq!(layout_4k.y_size, 4096 * 2160);
+        assert_eq!(layout_4k.total_size, 4096 * 2160 + 4096 * 1080);
+    }
+
+    #[test]
+    fn nv12_staging_layout_rejects_short_strides() {
+        assert!(matches!(
+            nv12_staging_layout(1920, 1080, 1919),
+            Err(YuvConversionError::PlaneStrideTooSmall {
+                plane: "Y",
+                expected: 1920,
+                actual: 1919,
+            })
+        ));
+
+        assert!(matches!(
+            nv12_staging_layout(1921, 1080, 1921),
+            Err(YuvConversionError::PlaneStrideTooSmall {
+                plane: "UV",
+                expected: 1922,
+                actual: 1921,
+            })
+        ));
+    }
+
+    #[test]
+    fn direct_mapped_nv12_slices_produce_bit_exact_rgba_output() {
+        let instance = crate::create_wgpu_instance_sync();
+        let Ok(adapter) =
+            pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+                power_preference: wgpu::PowerPreference::LowPower,
+                force_fallback_adapter: false,
+                compatible_surface: None,
+            }))
+        else {
+            eprintln!("no GPU adapter available, skipping");
+            return;
+        };
+        let Ok((device, queue)) =
+            pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))
+        else {
+            eprintln!("no GPU device available, skipping");
+            return;
+        };
+
+        let width = 32u32;
+        let height = 4u32;
+        let row_pitch = 256u32;
+        let layout = nv12_staging_layout(width, height, row_pitch).unwrap();
+
+        let mut staging_buffer = vec![0xAAu8; layout.total_size];
+        for row in 0..height as usize {
+            for col in 0..width as usize {
+                staging_buffer[row * row_pitch as usize + col] =
+                    (16 + ((row * 31 + col * 7) % 220)) as u8;
+            }
+        }
+        for row in 0..layout.half_height as usize {
+            for col in 0..layout.half_width as usize {
+                let offset = layout.y_size + row * row_pitch as usize + col * 2;
+                staging_buffer[offset] = (64 + ((row * 17 + col * 5) % 128)) as u8;
+                staging_buffer[offset + 1] = (80 + ((row * 13 + col * 11) % 128)) as u8;
+            }
+        }
+
+        let (direct_y, direct_uv) = staging_buffer.split_at(layout.y_size);
+        let copied_y = direct_y.to_vec();
+        let copied_uv = direct_uv.to_vec();
+
+        let mut converter = YuvToRgbaConverter::new(&device);
+        converter.set_matrix(YuvMatrix::Bt709);
+
+        let readback = |texture: &wgpu::Texture| -> Vec<u8> {
+            let padded = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
+            let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("nv12 staging readback"),
+                size: u64::from(padded * height),
+                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                mapped_at_creation: false,
+            });
+            let mut encoder = device.create_command_encoder(&Default::default());
+            encoder.copy_texture_to_buffer(
+                texture.as_image_copy(),
+                wgpu::TexelCopyBufferInfo {
+                    buffer: &buffer,
+                    layout: wgpu::TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(padded),
+                        rows_per_image: None,
+                    },
+                },
+                wgpu::Extent3d {
+                    width,
+                    height,
+                    depth_or_array_layers: 1,
+                },
+            );
+            queue.submit(std::iter::once(encoder.finish()));
+            buffer.slice(..).map_async(wgpu::MapMode::Read, |_| {});
+            device.poll(wgpu::PollType::Wait).unwrap();
+            let mapped = buffer.slice(..).get_mapped_range();
+            (0..height as usize)
+                .flat_map(|row| {
+                    let start = row * padded as usize;
+                    mapped[start..start + width as usize * 4].to_vec()
+                })
+                .collect()
+        };
+
+        converter
+            .convert_nv12(
+                &device, &queue, &copied_y, &copied_uv, width, height, row_pitch, row_pitch,
+            )
+            .unwrap();
+        let expected_rgba = readback(converter.output_texture().unwrap());
+
+        for _ in 0..4 {
+            converter
+                .convert_nv12(
+                    &device, &queue, direct_y, direct_uv, width, height, row_pitch, row_pitch,
+                )
+                .unwrap();
+            let actual_rgba = readback(converter.output_texture().unwrap());
+            assert_eq!(actual_rgba, expected_rgba);
+        }
     }
 }
