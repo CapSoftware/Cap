@@ -33,8 +33,7 @@ const MIN_INGRESS_FRAMES: usize = 8;
 /// frame rate (at least one full feed mailbox), capped by the byte budget.
 pub(crate) fn native_ingress_capacity(info: &VideoInfo) -> usize {
     let by_time = (info.fps().max(1) as usize).saturating_mul(INGRESS_TIME_BUDGET_SECS);
-    let by_bytes =
-        INGRESS_BYTE_BUDGET / crate::output_pipeline::estimated_video_frame_bytes(info);
+    let by_bytes = INGRESS_BYTE_BUDGET / crate::output_pipeline::estimated_video_frame_bytes(info);
     by_time
         .max(CAMERA_FEED_MAILBOX_FRAMES)
         .min(by_bytes)

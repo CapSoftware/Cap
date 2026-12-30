@@ -478,7 +478,9 @@ impl Muxer for WindowsFragmentedM4SMuxer {
 
 impl WindowsFragmentedM4SMuxer {
     fn start_encoder(&mut self) -> anyhow::Result<()> {
-        let buffer_size = env_usize("CAP_MUXER_BUFFER_SIZE").map(|n| n.max(1)).unwrap_or(DEFAULT_MUXER_BUFFER_SIZE);
+        let buffer_size = env_usize("CAP_MUXER_BUFFER_SIZE")
+            .map(|n| n.max(1))
+            .unwrap_or(DEFAULT_MUXER_BUFFER_SIZE);
         let capacity = queue_capacity(
             self.video_config.width,
             self.video_config.height,
