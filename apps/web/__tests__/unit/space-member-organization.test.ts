@@ -283,6 +283,7 @@ describe("a space creator who has left the organization", () => {
 			(membership) => membership.userId === "creator",
 		);
 		const [creator] = organizationMemberships.splice(index, 1);
+		if (!creator) throw new Error("Missing creator membership");
 		try {
 			await run();
 		} finally {
