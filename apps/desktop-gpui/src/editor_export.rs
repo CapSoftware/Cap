@@ -443,6 +443,26 @@ pub struct ExportUi {
     /// exporting sound once does not change what the next video export
     /// opens with.
     saved_format: ExportFormatKind,
+    /// What a transparent background replaced when the page opened. Each one
+    /// is saved in place of the forced value until the user changes it, so
+    /// one transparent project does not change every project's defaults.
+    replaced: Replaced,
+}
+
+/// The saved value for a setting a transparent background forced, as long as
+/// it still holds the forced value.
+fn kept<T: PartialEq + Copy>(current: T, replaced: Option<(T, T)>) -> T {
+    match replaced {
+        Some((forced, saved)) if forced == current => saved,
+        _ => current,
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+struct Replaced {
+    format: Option<(ExportFormatKind, ExportFormatKind)>,
+    resolution: Option<(ExportResolution, ExportResolution)>,
+    destination: Option<(ExportDestination, ExportDestination)>,
 }
 
 /// What the project renders from: its output size before any export scaling
@@ -604,6 +624,25 @@ impl ExportUi {
                 _ => AudioExportFormat::Mp3,
             },
             saved_format: ExportFormatKind::from_slug(&prefs.format),
+            replaced: Replaced::default(),
+        }
+    }
+
+    /// A transparent background only exports as a GIF to a file, at most
+    /// 1080p. The settings it replaces stay what is saved.
+    fn limit_to_transparent(&mut self) {
+        if !self.format.writes_video() {
+            return;
+        }
+        self.replaced.format = Some((ExportFormatKind::Gif, self.format));
+        self.format = ExportFormatKind::Gif;
+        if self.resolution == ExportResolution::P4k {
+            self.replaced.resolution = Some((ExportResolution::P1080, self.resolution));
+            self.resolution = ExportResolution::P1080;
+        }
+        if self.destination == ExportDestination::Link {
+            self.replaced.destination = Some((ExportDestination::File, self.destination));
+            self.set_destination(ExportDestination::File);
         }
     }
 
@@ -716,15 +755,20 @@ impl ExportUi {
         } else {
             (self.quality(), self.other_quality)
         };
+        let format = if self.format == ExportFormatKind::Audio {
+            self.saved_format
+        } else {
+            self.format
+        };
         ExportPrefs {
-            format: if self.format == ExportFormatKind::Audio {
-                self.saved_format.slug().to_string()
-            } else {
-                self.format.slug().to_string()
-            },
+            format: kept(format, self.replaced.format).slug().to_string(),
             fps: self.fps,
-            export_to: self.destination.slug().to_string(),
-            resolution: self.resolution.label().to_string(),
+            export_to: kept(self.destination, self.replaced.destination)
+                .slug()
+                .to_string(),
+            resolution: kept(self.resolution, self.replaced.resolution)
+                .label()
+                .to_string(),
             compression: format!("{:?}", file_quality.compression),
             optimize_filesize: self.optimize_filesize,
             enhance_quality: self.enhance_quality,
@@ -1025,14 +1069,8 @@ impl EditorWindow {
         if !formats.contains(&ui.format) {
             ui.format = formats.first().copied().unwrap_or(ExportFormatKind::Mp4);
         }
-        if has_transparent_background(&self.project) && ui.format.writes_video() {
-            ui.format = ExportFormatKind::Gif;
-            if ui.resolution == ExportResolution::P4k {
-                ui.resolution = ExportResolution::P1080;
-            }
-            if ui.destination == ExportDestination::Link {
-                ui.set_destination(ExportDestination::File);
-            }
+        if has_transparent_background(&self.project) {
+            ui.limit_to_transparent();
         }
         if (ui.cursor_only || !ui.format.writes_video())
             && ui.destination == ExportDestination::Link
@@ -5589,6 +5627,32 @@ mod tests {
         };
         normalize_export_options(&mut reopened, false);
         assert_eq!(chosen(&reopened), (ExportResolution::P4k, 60));
+    }
+
+    #[test]
+    fn a_transparent_project_keeps_the_saved_export_settings() {
+        let mut ui = ExportUi::from_preferences(ExportPrefs {
+            format: "Mp4".into(),
+            export_to: "link".into(),
+            resolution: "4K".into(),
+            ..prefs()
+        });
+        ui.limit_to_transparent();
+        assert_eq!(ui.format, ExportFormatKind::Gif);
+        assert_eq!(ui.destination, ExportDestination::File);
+        assert_eq!(ui.resolution, ExportResolution::P1080);
+        let saved = ui.preferences();
+        assert_eq!(
+            (
+                saved.format.as_str(),
+                saved.export_to.as_str(),
+                saved.resolution.as_str()
+            ),
+            ("Mp4", "link", "4K")
+        );
+
+        ui.choose_resolution(ExportResolution::P720);
+        assert_eq!(ui.preferences().resolution, "720p");
     }
 
     #[test]
