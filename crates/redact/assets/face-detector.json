@@ -1,18 +1,18 @@
 {
-	"sha256": "1dcbf7d956384ab6197858cda7898eeb3f6a5eb5aca3847fb72a6a2192f72116",
+	"sha256": "7ed5013f4bb64c7c621ed5421cef5eeeb8b673444ee14990eaf525f953c5cb46",
 	"size_bytes": 1157718,
 	"opset": 17,
-	"training_commit": "3339446bc112d5d678aae9fa2d52f8773a4f3d7b",
+	"training_commit": "3352ae658d6317a45153ba289b98bb6d984a4a25",
 	"initialisation": "random",
-	"step": 76000,
-	"score_threshold": 0.848,
+	"step": 96000,
+	"score_threshold": 0.813,
 	"nms_threshold": 0.3,
-	"max_abs_difference": 5.841255187988281e-6,
+	"max_abs_difference": 9.452924132347107e-6,
 	"parity_by_shape": {
-		"192x320": 4.291534423828125e-6,
-		"320x320": 3.933906555175781e-6,
-		"640x384": 4.4405460357666016e-6,
-		"544x960": 5.841255187988281e-6
+		"192x320": 5.155801773071289e-6,
+		"320x320": 4.76837158203125e-6,
+		"640x384": 3.6954879760742188e-6,
+		"544x960": 9.452924132347107e-6
 	},
 	"threshold_source": "Set through Cap's scanner: 7 false masks on 288 face-free development pages"
 }
