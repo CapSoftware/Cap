@@ -296,6 +296,7 @@ impl RecordingSession {
             }
             InputRequest::Microphone(None) => {
                 self.set_instant_microphone_muted(true);
+                self.remember_input(&InputRequest::Microphone(None));
                 self.input_switch.error = None;
                 self.finish_input_switch(generation, cx);
             }
@@ -303,6 +304,7 @@ impl RecordingSession {
                 let current = Feeds::global(cx).read(cx).microphone.clone();
                 if current.as_deref() == Some(label.as_str()) {
                     self.set_instant_microphone_muted(false);
+                    self.remember_input(&InputRequest::Microphone(Some(label)));
                     self.input_switch.error = None;
                     self.finish_input_switch(generation, cx);
                     return;
@@ -874,5 +876,44 @@ mod tests {
         for phase in [Phase::Stopping, Phase::Idle, Phase::Starting] {
             assert!(!switch_is_current(phase, 3, 3));
         }
+    }
+
+    /// Instant's "No microphone" only mutes the live track, so Restart must
+    /// still learn the choice from the config it starts again from.
+    #[gpui::test]
+    fn an_instant_microphone_turned_off_stays_off_for_restart(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            RecordingSession::init(cx).update(cx, |session, cx| {
+                session.last_config = Some(recording::StartConfig {
+                    mode: RecordingMode::Instant,
+                    instant_account: None,
+                    instant_resolution_choice: None,
+                    target: cap_recording::sources::screen_capture::ScreenCaptureTarget::Display {
+                        id: "1".parse().unwrap(),
+                    },
+                    microphone: Some("Mic".into()),
+                    camera: None,
+                    camera_picture: None,
+                    device_settings: crate::store::RecordingDeviceSettings::default(),
+                    input_readiness: crate::feeds::InputReadiness::default(),
+                    system_audio: false,
+                    excluded_windows: Vec::new(),
+                    camera_feed: None,
+                    mic_feed: None,
+                    mic_meter: None,
+                    #[cfg(target_os = "linux")]
+                    linux_instant_camera: None,
+                    #[cfg(target_os = "linux")]
+                    linux_instant_picture: None,
+                    start_gate: None,
+                });
+                session.phase = Phase::Recording { paused: false };
+                let generation = session.recording_generation;
+                session.run_instant_switch(InputRequest::Microphone(None), generation, cx);
+                let config = session.last_config.as_ref().unwrap();
+                assert_eq!(config.microphone, None);
+                assert!(config.device_settings.microphone.is_none());
+            });
+        });
     }
 }
