@@ -190,6 +190,11 @@ impl<T: CameraTrackFrame> CameraTrackInput<T> {
         self.state().lock.clone()
     }
 
+    pub(crate) fn video_channel_capacity(&self) -> Option<usize> {
+        let info = *self.lock()?.video_info();
+        Some(crate::output_pipeline::video_source_channel_capacity(&info))
+    }
+
     pub(crate) async fn connect(
         &self,
         dropped: Option<Arc<AtomicU64>>,

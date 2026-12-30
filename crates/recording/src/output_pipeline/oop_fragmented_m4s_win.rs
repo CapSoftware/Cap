@@ -1,6 +1,6 @@
 use super::core::{
     BlockingThreadFinish, DiskSpaceMonitor, HealthSender, PipelineHealthEvent, SharedHealthSender,
-    resolve_oop_thread_finish, wait_for_blocking_thread_finish,
+    muxer_buffer_size_for_video, resolve_oop_thread_finish, wait_for_blocking_thread_finish,
 };
 use super::frame_pacing::{FramePacer, Paced};
 use super::oop_muxer::{
@@ -31,13 +31,6 @@ use tracing::*;
 
 const DEFAULT_MAX_RESPAWNS: u32 = 3;
 const DEFAULT_MUXER_BUFFER_SIZE: usize = 240;
-
-fn get_muxer_buffer_size() -> usize {
-    std::env::var("CAP_MUXER_BUFFER_SIZE")
-        .ok()
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(DEFAULT_MUXER_BUFFER_SIZE)
-}
 
 struct FrameDropTracker {
     drops_in_window: u32,
@@ -252,7 +245,8 @@ fn finish_oop_encoder(
 
 impl WindowsOOPFragmentedM4SMuxer {
     fn start_encoder(&mut self) -> anyhow::Result<()> {
-        let buffer_size = get_muxer_buffer_size();
+        let buffer_size =
+            muxer_buffer_size_for_video(&self.video_config, DEFAULT_MUXER_BUFFER_SIZE);
         debug!(
             buffer_size = buffer_size,
             "Windows OOP M4S muxer encoder channel buffer size"

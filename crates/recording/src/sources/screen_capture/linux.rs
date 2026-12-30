@@ -619,6 +619,12 @@ impl OutputVideoSource for VideoSource {
     type Config = VideoSourceConfig;
     type Frame = FFmpegVideoFrame;
 
+    fn channel_capacity(config: &Self::Config) -> Option<usize> {
+        Some(output_pipeline::video_source_channel_capacity(
+            &config.video_info,
+        ))
+    }
+
     async fn setup(
         config: Self::Config,
         video_tx: mpsc::Sender<Self::Frame>,

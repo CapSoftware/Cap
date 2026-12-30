@@ -6,7 +6,7 @@ use crate::{
     },
 };
 use anyhow::anyhow;
-use cap_media_info::{Pixel, VideoInfo};
+use cap_media_info::VideoInfo;
 use futures::{FutureExt, channel::mpsc, future::BoxFuture};
 use std::sync::{
     Arc,
@@ -29,22 +29,12 @@ const INGRESS_BYTE_BUDGET: usize = 256 * 1024 * 1024;
 /// The previous fixed capacity; never go below it.
 const MIN_INGRESS_FRAMES: usize = 8;
 
-fn frame_bytes(info: &VideoInfo) -> usize {
-    let pixels = info.width as usize * info.height as usize;
-    match info.pixel_format {
-        Pixel::NV12 | Pixel::NV21 | Pixel::YUV420P | Pixel::YUVJ420P => pixels * 3 / 2,
-        Pixel::UYVY422 | Pixel::YUYV422 | Pixel::YUV422P | Pixel::YUVJ422P | Pixel::NV16 => {
-            pixels * 2
-        }
-        _ => pixels * 4,
-    }
-}
-
 /// Frames the native ingress queue holds: the time budget at the camera's
 /// frame rate (at least one full feed mailbox), capped by the byte budget.
 pub(crate) fn native_ingress_capacity(info: &VideoInfo) -> usize {
     let by_time = (info.fps().max(1) as usize).saturating_mul(INGRESS_TIME_BUDGET_SECS);
-    let by_bytes = INGRESS_BYTE_BUDGET / frame_bytes(info).max(1);
+    let by_bytes =
+        INGRESS_BYTE_BUDGET / crate::output_pipeline::estimated_video_frame_bytes(info);
     by_time
         .max(CAMERA_FEED_MAILBOX_FRAMES)
         .min(by_bytes)
@@ -271,6 +261,10 @@ impl VideoSource for NativeCamera {
     type Config = CameraTrackInput<NativeCameraFrame>;
     type Frame = NativeCameraFrame;
 
+    fn channel_capacity(config: &Self::Config) -> Option<usize> {
+        config.video_channel_capacity()
+    }
+
     async fn setup(
         input: Self::Config,
         video_tx: mpsc::Sender<Self::Frame>,
@@ -477,7 +471,8 @@ mod forwarding_tests {
             );
             assert!(
                 capacity == MIN_INGRESS_FRAMES
-                    || capacity * frame_bytes(&info) <= INGRESS_BYTE_BUDGET
+                    || capacity * crate::output_pipeline::estimated_video_frame_bytes(&info)
+                        <= INGRESS_BYTE_BUDGET
             );
         }
     }

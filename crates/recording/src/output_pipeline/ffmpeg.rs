@@ -332,13 +332,6 @@ impl AudioMuxer for SegmentedAudioMuxer {
     }
 }
 
-fn get_muxer_buffer_size() -> usize {
-    std::env::var("CAP_MUXER_BUFFER_SIZE")
-        .ok()
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(30)
-}
-
 struct FrameDropTracker {
     drops_in_window: u32,
     frames_in_window: u32,
@@ -610,7 +603,7 @@ impl Muxer for SegmentedVideoMuxer {
             if let Some(handle) = state.encoder_handle.take() {
                 let fps =
                     self.video_config.frame_rate.0 as f32 / self.video_config.frame_rate.1 as f32;
-                let buffer_size = get_muxer_buffer_size();
+                let buffer_size = super::core::muxer_buffer_size_for_video(&self.video_config, 30);
                 let base_timeout_secs = 5u64;
                 let buffer_drain_time_secs = (buffer_size as f32 / fps.max(1.0)).ceil() as u64;
                 let total_timeout_secs = base_timeout_secs + buffer_drain_time_secs.min(30);
@@ -711,7 +704,7 @@ impl SegmentedVideoMuxer {
     }
 
     fn start_encoder(&mut self) -> anyhow::Result<()> {
-        let buffer_size = get_muxer_buffer_size();
+        let buffer_size = super::core::muxer_buffer_size_for_video(&self.video_config, 30);
         debug!(
             buffer_size = buffer_size,
             "Segmented muxer encoder channel buffer size"
