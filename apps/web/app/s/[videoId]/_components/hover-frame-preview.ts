@@ -39,6 +39,7 @@ export function createHoverFramePreview(
 	const frames = new Map<number, string>();
 	let video: HTMLVideoElement | null = null;
 	let pending: number | null = null;
+	let seeking: number | null = null;
 	let running = false;
 	let disposed = false;
 
@@ -62,6 +63,7 @@ export function createHoverFramePreview(
 		const source = options.source();
 		if (!source) return null;
 		const element = createVideo();
+		element.crossOrigin = "anonymous";
 		element.muted = true;
 		element.playsInline = true;
 		element.preload = "auto";
@@ -77,18 +79,23 @@ export function createHoverFramePreview(
 			while (pending !== null && !disposed) {
 				const bucket = pending;
 				pending = null;
+				if (frames.has(bucket)) continue;
 				const element = ensureVideo();
 				if (!element) break;
 				const ready =
 					element.readyState >= 1 ||
 					(await once(element, "loadedmetadata", 8000));
 				if (!ready || disposed) continue;
+				seeking = bucket;
 				try {
 					element.currentTime = bucket * HOVER_PREVIEW_BUCKET_SECONDS;
 				} catch {
+					seeking = null;
 					continue;
 				}
-				if (!(await once(element, "seeked", 4000)) || disposed) continue;
+				const seeked = await once(element, "seeked", 4000);
+				seeking = null;
+				if (!seeked || disposed) continue;
 				const url = capture(element);
 				if (!url) continue;
 				if (frames.size >= MAX_CACHED_FRAMES) {
@@ -109,6 +116,10 @@ export function createHoverFramePreview(
 			const bucket = Math.round(time / HOVER_PREVIEW_BUCKET_SECONDS);
 			const cached = frames.get(bucket);
 			if (cached) return cached;
+			if (bucket === seeking) {
+				pending = null;
+				return undefined;
+			}
 			pending = bucket;
 			void run();
 			return undefined;
@@ -117,6 +128,10 @@ export function createHoverFramePreview(
 			disposed = true;
 			pending = null;
 			frames.clear();
+			if (video) {
+				video.removeAttribute("src");
+				video.load();
+			}
 			video = null;
 		},
 	};

@@ -2302,7 +2302,9 @@ function MediaPlayerSeek(props: MediaPlayerSeekProps) {
 	}, []);
 
 	const currentChapterCue = getCurrentChapterCue(hoverTimeRef.current);
-	const thumbnail = getThumbnail(hoverTimeRef.current);
+	const thumbnail = seekState.isHovering
+		? getThumbnail(hoverTimeRef.current)
+		: null;
 	const hoverTime = getCachedTime(hoverTimeRef.current, effectiveDuration);
 
 	const chapterSeparators = React.useMemo(() => {
