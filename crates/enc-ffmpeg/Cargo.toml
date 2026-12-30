@@ -8,7 +8,7 @@ cap-media-info = { path = "../media-info" }
 
 ffmpeg.workspace = true
 serde = { workspace = true, features = ["derive"] }
-serde_json.workspace = true
+serde_json = { workspace = true, features = ["raw_value"] }
 sysinfo.workspace = true
 thiserror.workspace = true
 tracing.workspace = true

@@ -6,7 +6,8 @@ use crate::mux::segmented_stream::{
 use crate::mux::write_behind::{AUDIO_BUDGET_BYTES, MuxSink, MuxTarget};
 use cap_media_info::AudioInfo;
 use ffmpeg::{format, frame};
-use serde::Serialize;
+use serde::{Serialize, Serializer, ser::SerializeSeq};
+use serde_json::value::RawValue;
 use std::{
     ffi::CString,
     io::Write,
@@ -20,6 +21,8 @@ use std::{
 
 const INIT_SEGMENT_NAME: &str = "init.mp4";
 const MANIFEST_VERSION: u32 = 2;
+const LIVE_CACHE_MIN_SEGMENTS: usize = 100;
+const LIVE_CACHE_MAX_SEGMENTS: usize = 16_384;
 
 fn atomic_write_json<T: Serialize>(path: &Path, data: &T) -> std::io::Result<()> {
     let temp_path = path.with_extension("json.tmp");
@@ -66,6 +69,7 @@ struct AudioSegmentMux {
     current_index: u32,
 
     completed_segments: Vec<AudioSegmentInfo>,
+    live_manifest_cache: Vec<Box<RawValue>>,
 
     frames_since_segment_scan: u32,
 
@@ -124,16 +128,85 @@ struct SegmentEntry {
 }
 
 #[derive(Serialize)]
-struct Manifest {
+struct Manifest<T> {
     version: u32,
     #[serde(rename = "type")]
     manifest_type: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     init_segment: Option<String>,
-    segments: Vec<SegmentEntry>,
+    segments: T,
     #[serde(skip_serializing_if = "Option::is_none")]
     total_duration: Option<f64>,
     is_complete: bool,
+}
+
+impl From<&AudioSegmentInfo> for SegmentEntry {
+    fn from(segment: &AudioSegmentInfo) -> Self {
+        Self {
+            path: segment
+                .path
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned(),
+            index: segment.index,
+            duration: segment.duration.as_secs_f64(),
+            is_complete: true,
+            file_size: segment.file_size,
+        }
+    }
+}
+
+fn live_manifest<T>(segments: T) -> Manifest<T> {
+    Manifest {
+        version: MANIFEST_VERSION,
+        manifest_type: "m4s_audio_segments",
+        init_segment: Some(INIT_SEGMENT_NAME.to_string()),
+        segments,
+        total_duration: None,
+        is_complete: false,
+    }
+}
+
+struct LiveSegments<'a> {
+    cached: &'a [Box<RawValue>],
+    uncached: &'a [AudioSegmentInfo],
+    current: &'a SegmentEntry,
+}
+
+impl Serialize for LiveSegments<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut segments =
+            serializer.serialize_seq(Some(self.cached.len() + self.uncached.len() + 1))?;
+        for entry in self.cached {
+            segments.serialize_element(entry)?;
+        }
+        for entry in self.uncached {
+            segments.serialize_element(&SegmentEntry::from(entry))?;
+        }
+        segments.serialize_element(self.current)?;
+        segments.end()
+    }
+}
+
+fn extend_live_manifest_cache(
+    cache: &mut Vec<Box<RawValue>>,
+    completed: &[AudioSegmentInfo],
+) -> serde_json::Result<()> {
+    let end = completed.len().min(LIVE_CACHE_MAX_SEGMENTS);
+    if cache.len() > end {
+        cache.clear();
+    }
+    if completed.len() < LIVE_CACHE_MIN_SEGMENTS {
+        return Ok(());
+    }
+    for entry in &completed[cache.len()..end] {
+        // RawValue is emitted verbatim; continuation lines need the array element's four spaces.
+        let json =
+            serde_json::to_string_pretty(&SegmentEntry::from(entry))?.replace('\n', "\n    ");
+        cache.push(RawValue::from_string(json)?);
+    }
+    Ok(())
 }
 
 #[derive(thiserror::Error, Debug)]
@@ -234,19 +307,20 @@ impl DashAudioSegmentEncoder {
             "Initialized DASH audio segment encoder (init.mp4 + m4s segments)"
         );
 
-        let mux = AudioSegmentMux {
+        let mut mux = AudioSegmentMux {
             base_path: base_path.clone(),
             output,
             initial_padding,
             current_index: 1,
             completed_segments: Vec::new(),
+            live_manifest_cache: Vec::new(),
             frames_since_segment_scan: 0,
             segment_tx: SegmentSender::default(),
             init_notified: false,
         };
         let segment_tx = mux.segment_tx.clone();
 
-        mux.write_in_progress_manifest();
+        mux.write_in_progress_manifest(false);
 
         Ok(Self {
             base_path,
@@ -399,7 +473,7 @@ impl AudioSegmentMux {
         }
 
         if self.current_index != first_index {
-            self.write_in_progress_manifest();
+            self.write_in_progress_manifest(true);
         }
     }
 
@@ -417,25 +491,22 @@ impl AudioSegmentMux {
             .join(format!("segment_{:03}.m4s", self.current_index))
     }
 
-    fn write_in_progress_manifest(&self) {
-        let mut segments: Vec<SegmentEntry> = self
-            .completed_segments
-            .iter()
-            .map(|s| SegmentEntry {
-                path: s
-                    .path
-                    .file_name()
-                    .unwrap_or_default()
-                    .to_string_lossy()
-                    .into_owned(),
-                index: s.index,
-                duration: s.duration.as_secs_f64(),
-                is_complete: true,
-                file_size: s.file_size,
-            })
-            .collect();
-
-        segments.push(SegmentEntry {
+    fn write_in_progress_manifest(&mut self, use_live_cache: bool) {
+        let cached = if use_live_cache {
+            match extend_live_manifest_cache(
+                &mut self.live_manifest_cache,
+                &self.completed_segments,
+            ) {
+                Ok(()) => self.live_manifest_cache.as_slice(),
+                Err(error) => {
+                    tracing::debug!(%error, "Falling back to typed audio manifest");
+                    &[]
+                }
+            }
+        } else {
+            &[]
+        };
+        let current = SegmentEntry {
             path: self
                 .current_segment_path()
                 .file_name()
@@ -446,19 +517,26 @@ impl AudioSegmentMux {
             duration: 0.0,
             is_complete: false,
             file_size: None,
-        });
-
-        let manifest = Manifest {
-            version: MANIFEST_VERSION,
-            manifest_type: "m4s_audio_segments",
-            init_segment: Some(INIT_SEGMENT_NAME.to_string()),
-            segments,
-            total_duration: None,
-            is_complete: false,
         };
 
         let manifest_path = self.base_path.join("manifest.json");
-        if let Err(e) = atomic_write_json(&manifest_path, &manifest) {
+        let result = if cached.is_empty() {
+            let mut segments: Vec<_> = self
+                .completed_segments
+                .iter()
+                .map(SegmentEntry::from)
+                .collect();
+            segments.push(current);
+            atomic_write_json(&manifest_path, &live_manifest(segments))
+        } else {
+            let segments = LiveSegments {
+                cached,
+                uncached: &self.completed_segments[cached.len()..],
+                current: &current,
+            };
+            atomic_write_json(&manifest_path, &live_manifest(segments))
+        };
+        if let Err(e) = result {
             tracing::warn!(
                 "Failed to write audio in-progress manifest to {}: {e}",
                 manifest_path.display()
@@ -482,11 +560,11 @@ impl AudioSegmentMux {
         self.collect_orphaned_segments();
 
         if let Err(error) = flush_result.and(trailer_result) {
-            self.write_in_progress_manifest();
+            self.write_in_progress_manifest(false);
             return Err(error.into());
         }
         if let Err(error) = super::dash_output::verify_final_manifest(&self.base_path) {
-            self.write_in_progress_manifest();
+            self.write_in_progress_manifest(false);
             return Err(error.into());
         }
         self.finalize_manifest(packets_lost == 0)?;
@@ -536,6 +614,7 @@ impl AudioSegmentMux {
     }
 
     fn collect_orphaned_segments(&mut self) {
+        self.live_manifest_cache.clear();
         let completed_indices: std::collections::HashSet<u32> =
             self.completed_segments.iter().map(|s| s.index).collect();
 
@@ -602,19 +681,8 @@ impl AudioSegmentMux {
             segments: self
                 .completed_segments
                 .iter()
-                .map(|s| SegmentEntry {
-                    path: s
-                        .path
-                        .file_name()
-                        .unwrap_or_default()
-                        .to_string_lossy()
-                        .into_owned(),
-                    index: s.index,
-                    duration: s.duration.as_secs_f64(),
-                    is_complete: true,
-                    file_size: s.file_size,
-                })
-                .collect(),
+                .map(SegmentEntry::from)
+                .collect::<Vec<_>>(),
             total_duration: is_complete.then_some(total_duration.as_secs_f64()),
             is_complete,
         };
@@ -629,6 +697,102 @@ mod tests {
     use super::*;
     use cap_media_info::AudioInfo;
     use std::sync::mpsc;
+
+    #[test]
+    fn live_manifest_cache_preserves_bytes_across_growth_and_orphan_reorder() {
+        fn assert_bytes_match(
+            completed: &[AudioSegmentInfo],
+            cache: &[Box<RawValue>],
+            current: &SegmentEntry,
+        ) {
+            let typed = completed
+                .iter()
+                .map(SegmentEntry::from)
+                .chain(std::iter::once(SegmentEntry {
+                    path: current.path.clone(),
+                    index: current.index,
+                    duration: current.duration,
+                    is_complete: current.is_complete,
+                    file_size: current.file_size,
+                }))
+                .collect::<Vec<_>>();
+            assert_eq!(
+                serde_json::to_vec_pretty(&live_manifest(LiveSegments {
+                    cached: cache,
+                    uncached: &completed[cache.len()..],
+                    current,
+                }))
+                .unwrap(),
+                serde_json::to_vec_pretty(&live_manifest(typed)).unwrap(),
+            );
+        }
+
+        let current = SegmentEntry {
+            path: "segment_current.m4s".to_string(),
+            index: u32::MAX,
+            duration: 0.0,
+            is_complete: false,
+            file_size: None,
+        };
+        let mut completed = (1..=u32::try_from(LIVE_CACHE_MAX_SEGMENTS + 1).unwrap())
+            .map(|index| AudioSegmentInfo {
+                path: if index == 1 {
+                    PathBuf::from("escaped\t\u{263A}.m4s")
+                } else {
+                    PathBuf::from(format!("segment_{index:03}.m4s"))
+                },
+                index,
+                duration: Duration::from_micros(u64::from(index) + 2_000_000),
+                file_size: (index % 2 == 0).then_some(65536),
+            })
+            .collect::<Vec<_>>();
+        let mut cache = Vec::new();
+        for count in [
+            0,
+            LIVE_CACHE_MIN_SEGMENTS - 1,
+            LIVE_CACHE_MIN_SEGMENTS,
+            LIVE_CACHE_MIN_SEGMENTS + 1,
+            LIVE_CACHE_MAX_SEGMENTS + 1,
+        ] {
+            let prefix = &completed[..count];
+            extend_live_manifest_cache(&mut cache, prefix).unwrap();
+            let expected_cached = if count < LIVE_CACHE_MIN_SEGMENTS {
+                0
+            } else {
+                count.min(LIVE_CACHE_MAX_SEGMENTS)
+            };
+            assert_eq!(cache.len(), expected_cached);
+            assert_bytes_match(prefix, &cache, &current);
+        }
+
+        completed.push(AudioSegmentInfo {
+            path: PathBuf::from("segment_000.m4s"),
+            index: 0,
+            duration: Duration::from_secs(1),
+            file_size: Some(12),
+        });
+        completed.sort_by_key(|segment| segment.index);
+        assert_bytes_match(&completed, &[], &current);
+
+        cache.clear();
+        extend_live_manifest_cache(&mut cache, &completed).unwrap();
+        assert_bytes_match(&completed, &cache, &current);
+
+        completed.truncate(LIVE_CACHE_MIN_SEGMENTS + 1);
+        extend_live_manifest_cache(&mut cache, &completed).unwrap();
+        assert_eq!(cache.len(), completed.len());
+        assert_bytes_match(&completed, &cache, &current);
+
+        completed.push(AudioSegmentInfo {
+            path: PathBuf::from("segment_retry.m4s"),
+            index: 100_000,
+            duration: Duration::from_millis(9),
+            file_size: Some(24),
+        });
+        extend_live_manifest_cache(&mut cache, &completed).unwrap();
+        assert_eq!(cache.len(), completed.len());
+        assert_bytes_match(&completed, &cache, &current);
+    }
 
     fn test_audio_info() -> AudioInfo {
         AudioInfo {
