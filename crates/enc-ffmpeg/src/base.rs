@@ -121,6 +121,11 @@ impl EncoderBase {
         }
     }
 
+    pub(crate) fn continue_after(&mut self, last_stream_dts: Option<i64>) {
+        self.first_pts = Some(0);
+        self.last_written_dts = last_stream_dts;
+    }
+
     pub fn frames_in_codec(&self) -> u64 {
         self.frames_sent.saturating_sub(self.packets_received)
     }
