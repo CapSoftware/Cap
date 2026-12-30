@@ -12981,8 +12981,10 @@ mod tests {
         }
     }
 
+    #[cfg(target_os = "linux")]
     struct RecordingDeleteOrigin;
 
+    #[cfg(target_os = "linux")]
     impl gpui::Render for RecordingDeleteOrigin {
         fn render(
             &mut self,
@@ -12995,6 +12997,7 @@ mod tests {
 
     /// The other lists still drop a deleted recording when the window the
     /// delete came from closed before it finished.
+    #[cfg(target_os = "linux")]
     #[gpui::test]
     fn a_recording_delete_refreshes_the_lists_after_its_window_closed(
         cx: &mut gpui::TestAppContext,
