@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const mocks = vi.hoisted(() => ({
 	importMedia: vi.fn(async () => true),
 	push: vi.fn(),
+	requireFolder: vi.fn(async () => {}),
 }));
 
 vi.mock("@/app/(org)/dashboard/Contexts", () => ({
@@ -29,8 +30,15 @@ vi.mock("@/app/(org)/dashboard/import/import-media", () => ({
 	importMediaFile: mocks.importMedia,
 }));
 vi.mock("@/components/UpgradeModal", () => ({ UpgradeModal: () => null }));
+vi.mock("@cap/database/auth/session", () => ({
+	getCurrentUser: async () => ({ id: "owner", activeOrganizationId: "org-1" }),
+}));
+vi.mock("@/actions/folders/require-personal-folder", () => ({
+	requirePersonalFolder: mocks.requireFolder,
+}));
 
 import { ImportFilePage } from "@/app/(org)/dashboard/import/file/ImportFilePage";
+import FilePage from "@/app/(org)/dashboard/import/file/page";
 import { ImportPage } from "@/app/(org)/dashboard/import/ImportPage";
 
 let root: Root;
@@ -103,6 +111,24 @@ describe("uploading a file from a folder", () => {
 			expect.objectContaining({ folderId: "folder-1" }),
 		);
 		expect(mocks.push).toHaveBeenCalledWith("/dashboard/folder/folder-1");
+	});
+
+	it("only uploads into a personal folder of the active workspace", async () => {
+		const open = async () =>
+			(
+				await FilePage({
+					searchParams: Promise.resolve({ folderId: "folder-1" }),
+				})
+			).props.folderId;
+
+		expect(await open()).toBe("folder-1");
+		expect(mocks.requireFolder).toHaveBeenCalledWith(
+			"owner",
+			"org-1",
+			"folder-1",
+		);
+		mocks.requireFolder.mockRejectedValueOnce(new Error("Folder not found"));
+		expect(await open()).toBeUndefined();
 	});
 
 	it("uploads to My Caps without a folder", async () => {
