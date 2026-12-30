@@ -387,6 +387,7 @@ fn friendly_name(target: &DISPLAYCONFIG_PATH_TARGET_INFO) -> Option<String> {
     (unsafe { DisplayConfigGetDeviceInfo((&raw mut info).cast()) } == 0)
         .then(|| wide_to_string(&info.monitorFriendlyDeviceName))
         .flatten()
+        .map(|name| name.trim().to_string())
 }
 
 fn monitor_driver_name(device: &[u16; 32]) -> Option<String> {
@@ -405,8 +406,6 @@ fn wide_to_string(buffer: &[u16]) -> Option<String> {
     (!text.trim().is_empty()).then_some(text)
 }
 
-/// Two monitors of one model report the same name, so they get a number, in the order of the ports
-/// they are plugged into.
 fn distinct_name(device: &[u16; 32], mut monitors: Vec<Monitor>) -> Option<String> {
     monitors.sort();
     let model = &monitors

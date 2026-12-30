@@ -79,8 +79,6 @@ impl Display {
     }
 }
 
-/// Monitors of one model only have a number, as in "DELL U2720Q (2)", while several are connected.
-/// A name saved with it has to match the one that is left, and the other way round.
 pub fn same_model(a: &str, b: &str) -> bool {
     fn without_number(name: &str) -> &str {
         name.strip_suffix(')')
