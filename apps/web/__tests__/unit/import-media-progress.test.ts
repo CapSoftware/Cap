@@ -304,6 +304,17 @@ describe("dashboard video import progress", () => {
 			);
 		});
 
+		it("keeps the video Cap when a gateway error follows every byte", async () => {
+			const { importing, request } = await startImport(videoFile());
+			request.progress(total, total);
+			request.status = 504;
+			request.onload?.();
+
+			expect(await importing).toBe(true);
+			expect(mocks.trigger).toHaveBeenCalledTimes(1);
+			expect(mocks.deleteVideo).not.toHaveBeenCalled();
+		});
+
 		it("still reports the upload failure when the delete fails", async () => {
 			mocks.deleteVideo.mockRejectedValue(new Error("delete failed"));
 			const { importing, request } = await startImport(videoFile());
