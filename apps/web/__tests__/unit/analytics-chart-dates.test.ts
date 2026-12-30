@@ -6,7 +6,12 @@ import {
 	granularityOf,
 } from "@/app/(org)/dashboard/analytics/components/format";
 
-describe.each(["America/Los_Angeles", "Asia/Kolkata", "UTC"])(
+describe.each([
+	"America/Los_Angeles",
+	"Asia/Kolkata",
+	"Asia/Kathmandu",
+	"UTC",
+])(
 	"analytics chart dates in %s",
 	(timeZone) => {
 		beforeEach(() => vi.stubEnv("TZ", timeZone));
@@ -31,14 +36,56 @@ describe.each(["America/Los_Angeles", "Asia/Kolkata", "UTC"])(
 			);
 		});
 
-		it("keeps hourly labels in the viewer's local time", () => {
+		it("keeps hourly bucket boundaries in the viewer's local time", () => {
 			const bucket = "2026-01-01T01:00:00Z";
-			expect(formatBucketTick(bucket, "hour", 1)).toBe(
-				new Date(bucket).toLocaleTimeString([], { hour: "numeric" }),
+			const start = new Date(bucket);
+			const end = new Date("2026-01-01T02:00:00Z");
+			const options: Intl.DateTimeFormatOptions = {
+				hour: "numeric",
+				minute:
+					timeZone === "Asia/Kolkata" || timeZone === "Asia/Kathmandu"
+						? "2-digit"
+						: undefined,
+			};
+			const day = start.toLocaleDateString([], {
+				weekday: "short",
+				day: "numeric",
+				month: "short",
+			});
+			const startLabel = start.toLocaleTimeString([], options);
+			const endLabel = end.toLocaleTimeString([], options);
+			expect(formatBucketTick(bucket, "hour", 1)).toBe(startLabel);
+			expect(formatBucketTitle(bucket, "hour")).toBe(
+				`${day}, ${startLabel} to ${endLabel}`,
 			);
 		});
 	},
 );
+
+describe("hourly buckets across a half-hour daylight saving change", () => {
+	afterEach(() => vi.unstubAllEnvs());
+
+	it("formats each interval boundary using its own local offset", () => {
+		vi.stubEnv("TZ", "Australia/Lord_Howe");
+		const bucket = "2026-04-04T14:00:00Z";
+		const start = new Date(bucket);
+		const end = new Date("2026-04-04T15:00:00Z");
+		const day = start.toLocaleDateString([], {
+			weekday: "short",
+			day: "numeric",
+			month: "short",
+		});
+		const startLabel = start.toLocaleTimeString([], { hour: "numeric" });
+		const endLabel = end.toLocaleTimeString([], {
+			hour: "numeric",
+			minute: "2-digit",
+		});
+		expect(formatBucketTick(bucket, "hour", 1)).toBe(startLabel);
+		expect(formatBucketTitle(bucket, "hour")).toBe(
+			`${day}, ${startLabel} to ${endLabel}`,
+		);
+	});
+});
 
 describe("formatRelative", () => {
 	const now = Date.UTC(2026, 9, 24, 15, 30);

@@ -28,6 +28,12 @@ export const formatPercent = (fraction: number) => {
 	return `${Math.round(pct)}%`;
 };
 
+const formatHour = (date: Date) =>
+	date.toLocaleTimeString([], {
+		hour: "numeric",
+		minute: date.getMinutes() === 0 ? undefined : "2-digit",
+	});
+
 export const formatBucketTick = (
 	bucket: string,
 	granularity: Granularity,
@@ -36,7 +42,7 @@ export const formatBucketTick = (
 	const date = new Date(bucket);
 	if (Number.isNaN(date.getTime())) return bucket;
 	if (granularity === "hour") {
-		return date.toLocaleTimeString([], { hour: "numeric" });
+		return formatHour(date);
 	}
 	if (spanDays > 300) {
 		return date.toLocaleDateString([], {
@@ -67,11 +73,8 @@ export const formatBucketTitle = (
 			day: "numeric",
 			month: "short",
 		});
-		const start = date.toLocaleTimeString([], { hour: "numeric" });
-		const end = new Date(date.getTime() + 60 * 60 * 1000).toLocaleTimeString(
-			[],
-			{ hour: "numeric" },
-		);
+		const start = formatHour(date);
+		const end = formatHour(new Date(date.getTime() + 60 * 60 * 1000));
 		return `${day}, ${start} to ${end}`;
 	}
 	if (granularity === "week") {
