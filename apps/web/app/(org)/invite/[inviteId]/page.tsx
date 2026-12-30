@@ -5,12 +5,13 @@ import {
 } from "@cap/database/auth/session";
 import {
 	organizationInvites,
+	organizationMembers,
 	organizations,
 	users,
 } from "@cap/database/schema";
 import { and, eq } from "drizzle-orm";
 import type { Metadata } from "next";
-import { notFound } from "next/navigation";
+import { notFound, redirect } from "next/navigation";
 import { InviteAccept } from ".//InviteAccept";
 
 type Props = {
@@ -45,14 +46,26 @@ async function getInviteDetails(inviteId: string) {
 			eq(organizationInvites.organizationId, organizations.id),
 		)
 		.leftJoin(users, eq(organizationInvites.invitedByUserId, users.id))
-		.where(
-			and(
-				eq(organizationInvites.id, inviteId),
-				eq(organizationInvites.status, "pending"),
-			),
-		);
+		.where(eq(organizationInvites.id, inviteId));
 
 	return query[0];
+}
+
+async function isMember(
+	organizationId: typeof organizationMembers.$inferSelect.organizationId,
+	userId: typeof organizationMembers.$inferSelect.userId,
+) {
+	const [membership] = await db()
+		.select({ id: organizationMembers.id })
+		.from(organizationMembers)
+		.where(
+			and(
+				eq(organizationMembers.organizationId, organizationId),
+				eq(organizationMembers.userId, userId),
+			),
+		)
+		.limit(1);
+	return Boolean(membership);
 }
 
 export default async function InvitePage(props: Props) {
@@ -62,6 +75,14 @@ export default async function InvitePage(props: Props) {
 	const inviteDetails = await getInviteDetails(inviteId);
 
 	if (!inviteDetails) {
+		return notFound();
+	}
+
+	// An SSO sign-in accepts the invite before it sends the person back here,
+	// so an answered invite opens the dashboard for its new member.
+	if (inviteDetails.invite.status !== "pending") {
+		if (user && (await isMember(inviteDetails.invite.organizationId, user.id)))
+			redirect("/dashboard");
 		return notFound();
 	}
 

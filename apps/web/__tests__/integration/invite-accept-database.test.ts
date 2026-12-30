@@ -43,6 +43,9 @@ vi.mock("next/navigation", () => ({
 	notFound: () => {
 		throw new Error("NOT_FOUND");
 	},
+	redirect: (to: string) => {
+		throw new Error(`REDIRECT ${to}`);
+	},
 }));
 
 const { POST: accept } = await import("@/app/api/invite/accept/route");
@@ -287,18 +290,24 @@ describe.runIf(Boolean(databaseUrl))(
 			]);
 		});
 
-		it("opens only an invite that is still pending", async () => {
+		it("opens a pending invite and sends a member of an answered one to the dashboard", async () => {
 			await database()
 				.update(Db.users)
 				.set({ name: "Owner" })
 				.where(eq(Db.users.id, ownerId));
 			const pending = await invite(organizationId, ownerId, email);
 			const accepted = await invite(organizationId, ownerId, email, "accepted");
-			const open = (inviteId: string) =>
-				InvitePage({ params: Promise.resolve({ inviteId }) });
+			const open = (userId: User.UserId, inviteId: string) => {
+				fixture.userId = userId;
+				return InvitePage({ params: Promise.resolve({ inviteId }) });
+			};
 
-			await expect(open(pending)).resolves.toBeTruthy();
-			await expect(open(accepted)).rejects.toThrow("NOT_FOUND");
+			await expect(open(personId, pending)).resolves.toBeTruthy();
+			await expect(open(personId, accepted)).rejects.toThrow("NOT_FOUND");
+			await addMember(organizationId, personId, "member");
+			await expect(open(personId, accepted)).rejects.toThrow(
+				"REDIRECT /dashboard",
+			);
 		});
 	},
 );
