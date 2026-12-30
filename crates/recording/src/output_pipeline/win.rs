@@ -1,7 +1,7 @@
 use crate::{
     AudioFrame, AudioMuxer, Muxer, TaskPool, VideoFrame, VideoMuxer,
     output_pipeline::{
-        HealthSender, PipelineHealthEvent, emit_health,
+        HealthSender, PipelineHealthEvent, SharedHealthSender, emit_health,
         frame_pacing::{FramePacer, Paced},
         mjpeg::MjpegDecoder,
     },
@@ -156,6 +156,7 @@ pub struct WindowsMuxer {
     ended: Arc<AtomicBool>,
     audio_encoder: Option<AACEncoder>,
     frame_drops: FrameDropTracker,
+    health: SharedHealthSender,
 }
 
 pub struct WindowsMuxerConfig {
@@ -212,11 +213,13 @@ impl Muxer for WindowsMuxer {
 
         let output = Arc::new(Mutex::new(output));
         let ended = Arc::new(AtomicBool::new(false));
+        let health = SharedHealthSender::new();
         let (ready_tx, ready_rx) = oneshot::channel::<anyhow::Result<()>>();
 
         {
             let output = output.clone();
             let ended = ended.clone();
+            let health = health.clone();
             let pause_flag = pause_flag.clone();
 
             tasks.spawn_thread("windows-encoder", move || {
@@ -514,12 +517,7 @@ impl Muxer for WindowsMuxer {
                                 .context("queue_frame")?;
                         }
 
-                        if let Ok(mut output) = output.lock()
-                            && !ended.load(Ordering::Acquire)
-                            && let Err(e) = encoder.flush(&mut output)
-                        {
-                            warn!("Failed to flush software encoder: {e}");
-                        }
+                        write_last_frames(&mut encoder, &output, &ended, &health);
 
                         Ok(())
                     }
@@ -542,10 +540,12 @@ impl Muxer for WindowsMuxer {
             ended,
             audio_encoder,
             frame_drops: FrameDropTracker::new(None, "muxer:windows-mp4"),
+            health,
         })
     }
 
     fn set_health_sender(&mut self, tx: HealthSender) {
+        self.health.set(tx.clone());
         self.frame_drops.health_tx = Some(tx);
     }
 
@@ -568,6 +568,22 @@ impl Muxer for WindowsMuxer {
         output.write_trailer()?;
 
         Ok(audio_result.map_err(Into::into))
+    }
+}
+
+fn write_last_frames(
+    encoder: &mut cap_enc_ffmpeg::h264::H264Encoder,
+    output: &Mutex<ffmpeg::format::context::Output>,
+    ended: &AtomicBool,
+    health: &SharedHealthSender,
+) {
+    if let Ok(mut output) = output.lock()
+        && !ended.load(Ordering::Acquire)
+        && let Err(error) = encoder.flush(&mut output)
+    {
+        let encoder = encoder.codec_name();
+        warn!(%encoder, %error, "Frames the encoder held at stop were lost");
+        health.emit(PipelineHealthEvent::EncoderTailLost { encoder });
     }
 }
 
@@ -594,7 +610,7 @@ mod tests {
                 30,
             )),
             None,
-            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicBool::new(true)),
             &mut tasks,
         )
         .await
@@ -803,6 +819,7 @@ pub struct WindowsCameraMuxer {
     ended: Arc<AtomicBool>,
     audio_encoder: Option<AACEncoder>,
     frame_drops: FrameDropTracker,
+    health: SharedHealthSender,
 }
 
 pub struct WindowsCameraMuxerConfig {
@@ -892,6 +909,7 @@ impl Muxer for WindowsCameraMuxer {
 
         let output = Arc::new(Mutex::new(output));
         let ended = Arc::new(AtomicBool::new(false));
+        let health = SharedHealthSender::new();
         let (ready_tx, ready_rx) = oneshot::channel::<anyhow::Result<()>>();
 
         let expected_input_format = config
@@ -902,6 +920,7 @@ impl Muxer for WindowsCameraMuxer {
         {
             let output = output.clone();
             let ended = ended.clone();
+            let health = health.clone();
             let pause_flag = pause_flag.clone();
             let encoder_preferences = config.encoder_preferences;
 
@@ -1189,12 +1208,7 @@ impl Muxer for WindowsCameraMuxer {
                             "Windows camera encoder finished (FFmpeg): {} frames encoded",
                             frame_count
                         );
-                        if let Ok(mut output) = output.lock()
-                            && !ended.load(Ordering::Acquire)
-                            && let Err(e) = encoder.flush(&mut output)
-                        {
-                            warn!("Failed to flush software camera encoder: {e}");
-                        }
+                        write_last_frames(&mut encoder, &output, &ended, &health);
 
                         Ok(())
                     }
@@ -1217,10 +1231,12 @@ impl Muxer for WindowsCameraMuxer {
             ended,
             audio_encoder,
             frame_drops: FrameDropTracker::new(None, "muxer:windows-mp4-camera"),
+            health,
         })
     }
 
     fn set_health_sender(&mut self, tx: HealthSender) {
+        self.health.set(tx.clone());
         self.frame_drops.health_tx = Some(tx);
     }
 
