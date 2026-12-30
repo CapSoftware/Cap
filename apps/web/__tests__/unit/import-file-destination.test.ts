@@ -1,6 +1,5 @@
 // @vitest-environment jsdom
 
-import { Store } from "@tanstack/store";
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -16,9 +15,10 @@ vi.mock("@/app/(org)/dashboard/Contexts", () => ({
 		activeOrganization: { organization: { id: "org-1" } },
 	}),
 }));
+vi.mock("@tanstack/react-store", () => ({ useStore: () => false }));
 vi.mock("@/app/(org)/dashboard/caps/UploadingContext", () => ({
 	useUploadingContext: () => ({
-		uploadingStore: new Store({ uploadStatus: undefined }),
+		uploadingStore: {},
 		setUploadStatus: vi.fn(),
 	}),
 }));
