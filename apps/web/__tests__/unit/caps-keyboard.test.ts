@@ -8,6 +8,7 @@ import { Caps, type VideoData } from "@/app/(org)/dashboard/caps/Caps";
 
 const mocks = vi.hoisted(() => ({
 	mutate: vi.fn(),
+	mutateAsync: vi.fn(),
 	pending: false,
 	cards: new Map<string, { onDelete: () => void }>(),
 	mutations: [] as Array<Record<string, unknown>>,
@@ -41,7 +42,13 @@ vi.mock("@/lib/EffectRuntime", () => ({
 	useRpcClient: () => ({}),
 	useEffectMutation: (options: Record<string, unknown>) => {
 		mocks.mutations.push(options);
-		return { mutate: mocks.mutate, isPending: mocks.pending };
+		return {
+			mutate: (...args: unknown[]) => {
+				mocks.mutate(...args);
+			},
+			mutateAsync: mocks.mutateAsync,
+			isPending: mocks.pending,
+		};
 	},
 }));
 vi.mock("@/lib/Queries/Analytics", () => ({
@@ -131,6 +138,7 @@ let selection: HTMLButtonElement;
 beforeEach(async () => {
 	vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
 	mocks.mutate.mockClear();
+	mocks.mutateAsync.mockReset();
 	mocks.mutations.length = 0;
 	mocks.pending = false;
 	container = document.createElement("div");
@@ -260,6 +268,19 @@ describe("Cap selection keyboard shortcuts", () => {
 });
 
 describe("Delete Cap on one card", () => {
+	it("keeps the card's delete dialog pending until the Cap is deleted", async () => {
+		const [first] = data;
+		if (!first) throw new Error("Cap missing");
+		await act(async () => render([first]));
+		const deleting = Promise.withResolvers<void>();
+		mocks.mutateAsync.mockReturnValueOnce(deleting.promise);
+
+		const result = mocks.cards.get(first.id)?.onDelete();
+
+		expect(result).toBe(deleting.promise);
+		await act(async () => deleting.resolve());
+	});
+
 	it("deletes only that Cap and keeps the rest selected", async () => {
 		const [first] = data;
 		if (!first) throw new Error("Cap missing");
@@ -267,7 +288,7 @@ describe("Delete Cap on one card", () => {
 		await act(async () => render([first, second]));
 
 		await act(async () => mocks.cards.get("cap-2")?.onDelete());
-		expect(mocks.mutate).toHaveBeenCalledExactlyOnceWith("cap-2");
+		expect(mocks.mutateAsync).toHaveBeenCalledExactlyOnceWith("cap-2");
 
 		const deleteOne = mocks.mutations.findLast(
 			(mutation) => mutation.onMutate === undefined,

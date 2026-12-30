@@ -242,7 +242,7 @@ export const Caps = ({
 	});
 
 	const {
-		mutate: deleteCap,
+		mutateAsync: deleteCap,
 		isPending: isDeletingCap,
 		variables: lastDeletedCap,
 	} = useEffectMutation({
