@@ -74,6 +74,7 @@ pub(crate) fn settings_fixture(
 
 fn row(root: &str) -> RecordingRow {
     RecordingRow {
+        size_bytes: None,
         item: RecordingItem {
             path: PathBuf::from(root).join("same-name.cap"),
             pretty_name: "Same name".into(),
