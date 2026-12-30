@@ -1531,8 +1531,7 @@ impl SettingsWindow {
             }
             tracing::info!(path = %path.display(), "deleted a recording");
 
-            cx.update(|_, cx| cx.defer(crate::app_windows::refresh_library_after_delete))
-                .ok();
+            crate::app_windows::finish_library_recording_delete(cx);
         })
         .detach();
     }
