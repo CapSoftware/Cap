@@ -8,6 +8,16 @@ use crate::screenshot_annotations as annotations;
 use crate::screenshot_editor::ScreenshotEditorWindow;
 
 pub fn remap_annotations(list: &mut [Annotation], map: &Affine) {
+    remap_annotations_within(list, map, None);
+}
+
+/// `image` is the image's rect in the target frame, as (origin, size): text
+/// that sat on the image stays on it after a quarter turn.
+pub fn remap_annotations_within(
+    list: &mut [Annotation],
+    map: &Affine,
+    image: Option<((f64, f64), (f64, f64))>,
+) {
     for annotation in list {
         let start = map.apply((annotation.x, annotation.y));
         let end = map.apply((
@@ -31,17 +41,35 @@ pub fn remap_annotations(list: &mut [Annotation], map: &Affine) {
                 annotation.height = end.1 - start.1;
             }
             // Text stays upright and its height is the font size, so a quarter
-            // turn moves the box without swapping its sides.
+            // turn moves the box without swapping its sides. Each side takes
+            // the target frame's scale along it, as a turn and then a resize
+            // applied one after the other would.
             AnnotationType::Text if map.b.abs() > map.a.abs() => {
-                let scale = (map.a * map.d - map.b * map.c).abs().sqrt();
+                let mapped = (
+                    start.0.min(end.0),
+                    start.1.min(end.1),
+                    start.0.max(end.0),
+                    start.1.max(end.1),
+                );
                 let center = map.apply((
                     annotation.x + annotation.width / 2.,
                     annotation.y + annotation.height / 2.,
                 ));
-                annotation.width *= scale;
-                annotation.height *= scale;
+                annotation.width *= map.a.hypot(map.c);
+                annotation.height *= map.b.hypot(map.d);
                 annotation.x = center.0 - annotation.width / 2.;
                 annotation.y = center.1 - annotation.height / 2.;
+                if let Some(((left, top), (width, height))) = image
+                    && mapped.0 >= left
+                    && mapped.1 >= top
+                    && mapped.2 <= left + width
+                    && mapped.3 <= top + height
+                {
+                    let right = (left + width - annotation.width).max(left);
+                    let bottom = (top + height - annotation.height).max(top);
+                    annotation.x = annotation.x.clamp(left, right);
+                    annotation.y = annotation.y.clamp(top, bottom);
+                }
             }
             _ => {
                 annotation.x = start.0.min(end.0);
@@ -126,7 +154,11 @@ pub fn remap_onto(
             transform.size.1 / f64::from(image_size.1.max(1)),
         ));
     let map = source_to_frame.after(&new.transform).after(to_original);
-    remap_annotations(&mut project.annotations, &map);
+    remap_annotations_within(
+        &mut project.annotations,
+        &map,
+        Some((transform.offset, transform.size)),
+    );
 }
 
 fn frame_to_source(transform: &annotations::ImageTransform, source: (f64, f64)) -> Affine {
@@ -712,6 +744,45 @@ mod tests {
                 "{turns} quarter turns"
             );
         }
+    }
+
+    #[test]
+    fn text_takes_the_same_size_from_a_turn_and_resize_in_one_step() {
+        let turn = super::super::model::orient_affine((100, 50), 1, false, false);
+        let resize = Affine::scale(4., 1.);
+        let text = annotation(AnnotationType::Text, 10., 5., 40., 10.);
+
+        let mut at_once = vec![text.clone()];
+        remap_annotations(&mut at_once, &resize.after(&turn));
+        let mut one_by_one = vec![text];
+        remap_annotations(&mut one_by_one, &turn);
+        remap_annotations(&mut one_by_one, &resize);
+
+        let size = |list: &[Annotation]| (list[0].width, list[0].height);
+        assert_eq!(size(&at_once), size(&one_by_one));
+        assert_eq!(size(&at_once), (160., 10.));
+    }
+
+    #[test]
+    fn turned_text_that_was_on_the_image_stays_on_it() {
+        let turn = super::super::model::orient_affine((400, 200), 1, false, false);
+        let mut list = vec![
+            annotation(AnnotationType::Text, 50., 155., 120., 24.),
+            annotation(AnnotationType::Text, -30., 10., 20., 10.),
+        ];
+        let off_image = turn.apply((-20., 15.));
+        remap_annotations_within(&mut list, &turn, Some(((0., 0.), (200., 400.))));
+        let label = &list[0];
+        assert!(label.x >= 0. && label.x + label.width <= 200., "{label:?}");
+        assert_eq!((label.width, label.height), (120., 24.));
+        let outside = &list[1];
+        assert_eq!(
+            (
+                outside.x + outside.width / 2.,
+                outside.y + outside.height / 2.
+            ),
+            off_image
+        );
     }
 
     #[test]
