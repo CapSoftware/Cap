@@ -22,6 +22,9 @@ windows = { workspace = true, features = [
 	"Win32_System_Diagnostics_Debug",
 ] }
 
+[target.'cfg(target_os = "macos")'.dependencies]
+cidre.workspace = true
+
 [dev-dependencies]
 tempfile = "3.20.0"
 

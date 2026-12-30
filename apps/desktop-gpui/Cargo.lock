@@ -1748,6 +1748,7 @@ dependencies = [
  "cap-enc-mediafoundation",
  "cap-frame-converter",
  "cap-media-info",
+ "cidre",
  "ffmpeg-next",
  "serde",
  "serde_json",
