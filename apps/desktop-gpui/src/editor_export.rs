@@ -4605,12 +4605,13 @@ pub(crate) struct VideoProgress {
     pub rendered: u32,
     pub total: u32,
     attempt_frame: u32,
+    attempt: u32,
 }
 
 #[derive(Default)]
 struct RenderTiming {
     first: Option<(u32, Instant)>,
-    last: Option<(u32, Instant)>,
+    last: Option<(VideoProgress, Instant)>,
 }
 
 impl RenderTiming {
@@ -4625,13 +4626,17 @@ impl RenderTiming {
         false
     }
 
-    fn remaining_seconds(&mut self, rendered: u32, total: u32, now: Instant) -> Option<f64> {
-        let previous = self.last.replace((rendered, now));
+    fn remaining_seconds(&mut self, progress: VideoProgress, now: Instant) -> Option<f64> {
+        let rendered = progress.attempt_frame;
+        let total = progress.total;
+        let previous = self.last.replace((progress, now));
         if rendered == 0 || rendered >= total {
             self.first = None;
             return None;
         }
-        if previous.is_some_and(|(frame, _)| rendered <= frame) {
+        if previous.is_some_and(|(last, _)| {
+            progress.attempt != last.attempt || rendered <= last.attempt_frame
+        }) {
             self.first = Some((rendered, now));
             return None;
         }
@@ -4669,9 +4674,7 @@ async fn track_video_progress(
                 ui.remaining_seconds = if disconnected {
                     None
                 } else {
-                    latest.and_then(|frame| {
-                        timing.remaining_seconds(frame.attempt_frame, frame.total, now)
-                    })
+                    latest.and_then(|frame| timing.remaining_seconds(frame, now))
                 };
                 cx.notify();
             });
@@ -5146,9 +5149,14 @@ fn export_progress(
     cancel: Arc<AtomicBool>,
 ) -> impl FnMut(u32) -> bool + Send + 'static {
     let mut rendered = 0;
+    let mut attempt = 0;
     move |frame_index: u32| {
         if cancel.load(Ordering::Relaxed) {
             return false;
+        }
+        // Each encoder attempt starts at index zero; the UI may skip that frame between polls.
+        if frame_index == 0 && rendered != 0 {
+            attempt += 1;
         }
         let attempt_frame = frame_index.saturating_add(1).min(total);
         rendered = rendered.max(attempt_frame);
@@ -5157,6 +5165,7 @@ fn export_progress(
                 rendered,
                 total,
                 attempt_frame,
+                attempt,
             })
             .is_ok()
     }
@@ -5286,25 +5295,34 @@ mod tests {
         assert_eq!(super::force_ffmpeg_description(), expected);
     }
 
+    fn video_frame(frame: u32, total: u32) -> super::VideoProgress {
+        super::VideoProgress {
+            rendered: frame,
+            total,
+            attempt_frame: frame,
+            attempt: 0,
+        }
+    }
+
     #[test]
     fn render_estimate_uses_frame_deltas_after_startup() {
         use std::time::{Duration, Instant};
 
         let mut timing = super::RenderTiming::default();
         let start = Instant::now();
-        assert_eq!(timing.remaining_seconds(0, 300, start), None);
+        assert_eq!(timing.remaining_seconds(video_frame(0, 300), start), None);
         let first = start + Duration::from_secs(8);
-        assert_eq!(timing.remaining_seconds(30, 300, first), None);
+        assert_eq!(timing.remaining_seconds(video_frame(30, 300), first), None);
         assert_eq!(
-            timing.remaining_seconds(45, 300, first + Duration::from_millis(500)),
+            timing.remaining_seconds(video_frame(45, 300), first + Duration::from_millis(500)),
             None
         );
         assert_eq!(
-            timing.remaining_seconds(90, 300, first + Duration::from_secs(2)),
+            timing.remaining_seconds(video_frame(90, 300), first + Duration::from_secs(2)),
             Some(7.0)
         );
         assert_eq!(
-            timing.remaining_seconds(300, 300, first + Duration::from_secs(9)),
+            timing.remaining_seconds(video_frame(300, 300), first + Duration::from_secs(9)),
             None
         );
     }
@@ -5322,15 +5340,42 @@ mod tests {
                 assert!(progress(frame - 1));
                 let update = rx.try_recv().unwrap();
                 assert_eq!(update.rendered, high_water);
-                timing.remaining_seconds(
-                    update.attempt_frame,
-                    update.total,
-                    start + Duration::from_secs(seconds),
-                )
+                timing.remaining_seconds(update, start + Duration::from_secs(seconds))
             };
             assert_eq!(sample(high_water, 0), None);
             assert_eq!(sample(10, 2), None);
             assert_eq!(sample(50, 4), Some(12.5));
+        }
+    }
+
+    #[test]
+    fn render_estimate_resets_when_a_poll_skips_over_a_retry() {
+        use std::time::{Duration, Instant};
+
+        for caught_up_to in [100, 105, 110] {
+            let (tx, rx) = flume::unbounded();
+            let mut progress = super::export_progress(300, tx, Arc::new(AtomicBool::new(false)));
+            let mut timing = super::RenderTiming::default();
+            let start = Instant::now();
+            let mut poll = |indices: &[u32], seconds| {
+                for &frame_index in indices {
+                    assert!(progress(frame_index));
+                }
+                let latest = rx.try_iter().last().unwrap();
+                let eta = timing.remaining_seconds(latest, start + Duration::from_secs(seconds));
+                (latest.rendered, eta)
+            };
+            assert_eq!(poll(&[0, 79], 0), (80, None));
+            assert_eq!(
+                poll(&[104, 0, caught_up_to - 1], 2),
+                (105.max(caught_up_to), None)
+            );
+            let next = caught_up_to + 10;
+            assert_eq!(
+                poll(&[next - 1], 3),
+                (next, Some(f64::from(300 - next) / 10.))
+            );
+            assert_eq!(poll(&[0, 0, next], 4), (next + 1, None));
         }
     }
 
@@ -5340,20 +5385,20 @@ mod tests {
 
         let mut timing = super::RenderTiming::default();
         let start = Instant::now();
-        assert_eq!(timing.remaining_seconds(10, 100, start), None);
+        assert_eq!(timing.remaining_seconds(video_frame(10, 100), start), None);
         assert_eq!(
-            timing.remaining_seconds(20, 100, start + Duration::from_secs(1)),
+            timing.remaining_seconds(video_frame(20, 100), start + Duration::from_secs(1)),
             Some(8.0)
         );
         assert!(!timing.reset_if_stalled(start + Duration::from_secs(5)));
         assert!(timing.reset_if_stalled(start + Duration::from_secs(6)));
         assert!(!timing.reset_if_stalled(start + Duration::from_secs(7)));
         assert_eq!(
-            timing.remaining_seconds(25, 100, start + Duration::from_secs(8)),
+            timing.remaining_seconds(video_frame(25, 100), start + Duration::from_secs(8)),
             None
         );
         assert_eq!(
-            timing.remaining_seconds(50, 100, start + Duration::from_secs(9)),
+            timing.remaining_seconds(video_frame(50, 100), start + Duration::from_secs(9)),
             Some(2.0)
         );
     }
