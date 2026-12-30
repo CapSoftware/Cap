@@ -349,6 +349,17 @@ describe("share comments rendering", () => {
 		expect(updatedSeek).toHaveBeenCalledWith(12);
 	});
 
+	it("saves no video time on a share that cannot seek", async () => {
+		comments = discussion(1);
+		await render(null as never);
+		await reply("root-0");
+		await type(row("root-0").querySelector("textarea"), "On a screenshot");
+		await click(button("Reply"));
+		expect(mocks.post).toHaveBeenCalledWith(
+			expect.objectContaining({ content: "On a screenshot", timestamp: null }),
+		);
+	});
+
 	it("refreshes replies after optimistic additions, settlement and deletion", async () => {
 		comments = discussion(2);
 		await render();
