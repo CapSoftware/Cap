@@ -33,6 +33,12 @@ export type ReorderPlacement =
 	| { type: "earlier" }
 	| { type: "later" };
 
+// Undoes a failed reorder only while its optimistic order is still on screen: a
+// late failure must not replace a page the user has moved to since.
+export function rollbackReorder<T>(optimistic: T, previous: T) {
+	return (current: T): T => (current === optimistic ? previous : current);
+}
+
 // Moves `movedIds` as one block, keeping their current relative order, to the
 // placement. Ids that are not in the list are ignored; a target that is itself
 // being moved resolves to the block's current slot.

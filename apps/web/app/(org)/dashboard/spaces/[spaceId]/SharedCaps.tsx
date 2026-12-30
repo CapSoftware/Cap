@@ -45,6 +45,7 @@ import {
 	type ReorderPlacement,
 	reorderIds,
 	reorderShortcutDirection,
+	rollbackReorder,
 	type SpaceVideoOrder,
 } from "@/lib/space-video-order";
 import { CollectionShareControl } from "../../_components/CollectionShareControl";
@@ -254,15 +255,15 @@ export const SharedCaps = ({
 		placement: ReorderPlacement,
 	) => {
 		const previous = orderedData;
+		let optimistic = previous;
 		if (placement.type !== "start" || page === 1) {
 			const byId = new Map(previous.map((video) => [video.id, video]));
 			const nextIds = reorderIds(pageIds, videoIds, placement);
-			setOrderedData(
-				nextIds.flatMap((id) => {
-					const video = byId.get(id as Video.VideoId);
-					return video ? [video] : [];
-				}),
-			);
+			optimistic = nextIds.flatMap((id) => {
+				const video = byId.get(id as Video.VideoId);
+				return video ? [video] : [];
+			});
+			setOrderedData(optimistic);
 			const [firstId] = videoIds;
 			const moved = firstId ? byId.get(firstId) : undefined;
 			const index = firstId ? nextIds.indexOf(firstId) : -1;
@@ -275,7 +276,7 @@ export const SharedCaps = ({
 		try {
 			await reorderSpaceVideos({ spaceId, videoIds, placement });
 		} catch {
-			setOrderedData(previous);
+			setOrderedData(rollbackReorder(optimistic, previous));
 			toast.error("Couldn't save the new order. Please try again.");
 		}
 		router.refresh();
