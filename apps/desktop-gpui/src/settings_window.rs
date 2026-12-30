@@ -1021,11 +1021,12 @@ impl SettingsWindow {
             }
             // Other windows write some of these settings too (the editor's
             // Studio Sound default, the picker's countdown), and a toggle flips
-            // what this window last read.
-            if !this.slider_dragging && !this.bitrate_slider_dragging {
-                this.settings = GeneralSettings::load();
-                cx.notify();
-            }
+            // what this window last read. A slider drag that lost the window
+            // never sees its mouse-up and was never saved, so it ends here.
+            this.slider_dragging = false;
+            this.bitrate_slider_dragging = false;
+            this.settings = GeneralSettings::load();
+            cx.notify();
         })
         .detach();
 

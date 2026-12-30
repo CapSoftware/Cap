@@ -14,6 +14,7 @@ fn coming_back_shows_a_setting_another_window_changed(cx: &mut gpui::TestAppCont
         assert!(settings.settings.studio_sound_by_default);
     });
 
+    settings.update(cx, |settings, _| settings.slider_dragging = true);
     cx.deactivate_window();
     assert!(store::set_studio_sound_by_default(false));
     cx.update(|window, _| window.activate_window());
@@ -21,6 +22,7 @@ fn coming_back_shows_a_setting_another_window_changed(cx: &mut gpui::TestAppCont
 
     settings.read_with(cx, |settings, _| {
         assert!(!settings.settings.studio_sound_by_default);
+        assert!(!settings.slider_dragging);
     });
     store::set_test_tauri_store_path(None);
 }
