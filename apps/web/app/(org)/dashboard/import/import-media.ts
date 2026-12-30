@@ -271,7 +271,10 @@ async function uploadVideoForServerProcessing(
 				},
 			});
 		} catch (uploadError) {
-			if (!progressTracker.didFinishSending()) {
+			if (
+				!progressTracker.didFinishSending() ||
+				uploadError instanceof UploadRejectedError
+			) {
 				progressTracker.cleanup();
 				await deleteFailedImport(uploadId);
 				throw uploadError;
