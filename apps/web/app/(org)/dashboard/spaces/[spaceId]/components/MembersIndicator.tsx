@@ -38,6 +38,7 @@ type MembersIndicatorProps = {
 	memberCount: number;
 	members: SpaceMemberData[];
 	organizationMembers: SpaceMemberData[];
+	organizationId: string;
 	organizationOwnerId?: User.UserId | null;
 	spaceId: Space.SpaceIdOrOrganisationId;
 	canManageMembers: boolean;
@@ -48,6 +49,7 @@ export const MembersIndicator = ({
 	memberCount,
 	members,
 	organizationMembers,
+	organizationId,
 	organizationOwnerId,
 	spaceId,
 	canManageMembers,
@@ -224,6 +226,10 @@ export const MembersIndicator = ({
 																canManageMembers={true}
 																showEmptyIfNoMembers={false}
 																organizationMembers={eligibleMembers}
+																canInvite={
+																	activeOrganization?.organization.id ===
+																	organizationId
+																}
 																selected={selectedMembers}
 																onSelect={(selected) => {
 																	const selectedIds = selected.map(

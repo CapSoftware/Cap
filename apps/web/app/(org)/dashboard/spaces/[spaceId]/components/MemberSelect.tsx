@@ -41,6 +41,8 @@ interface MemberSelectProps {
 	emptyMessage?: string;
 	/** Who can be added. Defaults to the active organization's members. */
 	organizationMembers?: SelectableMember[];
+	/** The invite link opens the active organization's settings. */
+	canInvite?: boolean;
 }
 
 export const MemberSelect = forwardRef<HTMLDivElement, MemberSelectProps>(
@@ -55,6 +57,7 @@ export const MemberSelect = forwardRef<HTMLDivElement, MemberSelectProps>(
 			showEmptyIfNoMembers = false,
 			emptyMessage = "No members in your organization",
 			organizationMembers,
+			canInvite = true,
 			...props
 		},
 		ref,
@@ -119,7 +122,7 @@ export const MemberSelect = forwardRef<HTMLDivElement, MemberSelectProps>(
 				{!showEmptyIfNoMembers && otherMembers?.length === 0 && (
 					<EmptyMessage
 						message="No members in your organization"
-						showUpgradeButton={true}
+						showUpgradeButton={canInvite}
 						onButtonClick={() => setIsOpen(false)}
 					/>
 				)}
@@ -129,7 +132,7 @@ export const MemberSelect = forwardRef<HTMLDivElement, MemberSelectProps>(
 					<div className="py-3">
 						<EmptyMessage
 							message="No members in your organization"
-							showUpgradeButton={true}
+							showUpgradeButton={canInvite}
 							onButtonClick={() => setIsOpen(false)}
 						/>
 					</div>
