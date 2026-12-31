@@ -1132,6 +1132,25 @@ struct SavedCaptionTiming<'a> {
     split_word_times: &'a [[f32; 2]],
 }
 
+impl SavedCaptionTiming<'_> {
+    fn keep_end(&self, piece: &MappedCaption) -> bool {
+        // An extension can make just one half hit the word limit. Shorten
+        // its newly revealed edge so the shared split stays in place.
+        if (!self.split_word_times.is_empty() || self.offset.split_word.is_some())
+            && let Some([from, to]) = self.offset.trim_source
+            && let Some([start, end]) = piece.projected_source
+        {
+            if start < from && end > from && end < to {
+                return true;
+            }
+            if end > to && start > from && start < to {
+                return false;
+            }
+        }
+        self.offset.right == 0.
+    }
+}
+
 fn caption_offsets(
     tracks: &[CaptionTrackSegment],
 ) -> HashMap<(&str, usize), SavedCaptionTiming<'_>> {
@@ -1396,7 +1415,7 @@ fn project_caption_edges(
                     saved.split_word_times,
                     duration,
                 );
-                reference.apply_display_offsets(shifts, duration, head.right == 0.);
+                reference.apply_display_offsets(shifts, duration, saved.keep_end(first));
                 [reference.start - first.start, reference.end - first.end]
             } else {
                 head.trim_shifts(
@@ -1650,7 +1669,7 @@ pub fn derive_caption_track_segments(
                         .and_then(|o| o.applied)
                         .unwrap_or([offset.left, offset.right]),
                     duration,
-                    offset.right == 0.,
+                    saved.is_some_and(|timing| timing.keep_end(&segment)),
                 );
                 offset.applied = Some([segment.start - start, segment.end - end]);
                 offset.projected_source = segment.projected_source;
@@ -2315,6 +2334,53 @@ mod tests {
                 reopened.timeline.as_ref().unwrap().caption_segments[0].end,
                 1.5
             );
+        }
+    }
+
+    #[test]
+    fn extending_either_edge_keeps_both_halves_of_a_stretched_word_together() {
+        for (start, end, clip, display, join) in [
+            (2., 4.5, [0., 3.], [0.5, 3.], 1.75),
+            (0.5, 3., [2., 5.], [0., 2.5], 3.25),
+        ] {
+            let mut p = project(true, start, end);
+            assert!(p.trim_clip_bounds(0, clip[0], clip[1]));
+            synchronize_captions(&mut p, &[10.]);
+            let track = &mut p.timeline.as_mut().unwrap().caption_segments[0];
+            [track.start, track.end] = display;
+            assert!(p.save_caption_display_timing(0, &[10.]));
+
+            let captions = &mut p.captions.as_mut().unwrap().segments;
+            let tracks = &mut p.timeline.as_mut().unwrap().caption_segments;
+            assert!(tracks[0].anchor_caption_split(&captions[0]));
+            let mut tail = captions[0].clone();
+            tail.id = "tail".into();
+            tail.start = 2.5;
+            tail.words[0].start = 2.5;
+            captions[0].end = 2.5;
+            captions[0].words[0].end = 2.5;
+            tracks.push(CaptionTrackSegment {
+                id: tail.id.clone(),
+                ..tracks[0].clone()
+            });
+            captions.push(tail);
+            synchronize_captions(&mut p, &[10.]);
+            assert!(p.trim_clip_bounds(0, 0., 5.));
+            for reload in [false, true] {
+                if reload {
+                    p = serde_json::from_str(&serde_json::to_string(&p).unwrap()).unwrap();
+                }
+                synchronize_captions(&mut p, &[10.]);
+                let pieces = &p.timeline.as_ref().unwrap().caption_segments;
+                assert_eq!(pieces.len(), 2);
+                assert_eq!((pieces[0].end, pieces[1].start), (join, join));
+                assert_eq!(pieces[0].words[0].end, pieces[1].words[0].start);
+                assert!(
+                    pieces.iter().all(
+                        |piece| piece.end - piece.start <= f64::from(MAX_CAPTION_WORD_DURATION)
+                    )
+                );
+            }
         }
     }
 
