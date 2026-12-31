@@ -893,11 +893,18 @@ fn legacy_editing_source<'a>(
     captured: f64,
     key: &str,
     modified: bool,
+    show_special_keys: bool,
 ) -> Option<&'a KeyboardTrackSegment> {
-    let first = presses.partition_point(|press| press.time < captured - 1e-6);
-    for press in presses[first..]
+    // Hidden Backspace never edited the lingering group. Only a held
+    // modifier ties the new shortcut to that label.
+    if key == "Backspace" && !show_special_keys && !modified {
+        return None;
+    }
+    let end = presses.partition_point(|press| press.time <= captured + 1e-6);
+    for press in presses[..end]
         .iter()
-        .take_while(|press| press.time <= captured + 1e-6)
+        .rev()
+        .take_while(|press| press.time >= captured - 1e-6)
     {
         if press.key == key
             && let Some(source) = legacy.get(press.group)
@@ -914,10 +921,11 @@ fn legacy_group_starting_with<'a>(
     captured: f64,
     key: &str,
 ) -> Option<&'a KeyboardTrackSegment> {
-    let first = legacy.partition_point(|source| source.start < captured - 1e-6);
-    legacy[first..]
+    let end = legacy.partition_point(|source| source.start <= captured + 1e-6);
+    legacy[..end]
         .iter()
-        .take_while(|source| source.start <= captured + 1e-6)
+        .rev()
+        .take_while(|source| source.start >= captured - 1e-6)
         .find(|source| source.keys.first().is_some_and(|old| old.key == key))
 }
 
@@ -1012,6 +1020,7 @@ pub fn synchronize_legacy_keyboard(
                     captured_at(segment.start + press.time_offset / 1000.0),
                     &press.key,
                     modified,
+                    settings.show_special_keys,
                 )
             })
         } else {
@@ -2909,6 +2918,33 @@ mod timing_tests {
             assert_eq!(shortcut.display_text, "⇧⌘⌫");
             assert_eq!(shortcut.color_override.as_deref(), Some("#123456"));
         }
+    }
+
+    #[test]
+    fn hidden_backspace_after_control_release_does_not_inherit_its_style() {
+        use super::tests::{key_down, key_up};
+        let captured = KeyboardEvents {
+            presses: vec![
+                key_down("LControl", 1000.),
+                key_up("LControl", 1100.),
+                key_down("Backspace", 1200.),
+            ],
+        };
+        let segments = migrate_with_settings(captured, 0., Default::default());
+        assert_eq!(segments[0].display_text, "⌫");
+        assert_eq!(segments[0].color_override, None);
+    }
+
+    #[test]
+    fn simultaneous_matching_shortcuts_keep_the_last_visible_style() {
+        let mut captured = events(&[("LControl", 0.9), ("1", 1.), ("1", 1.)]);
+        captured.presses[1].key_code = "Digit1".into();
+        captured.presses[2].key_code = "Numpad1".into();
+        let segments = migrate_with_settings(captured, 0., Default::default());
+        assert_eq!(segments.len(), 1);
+        assert_eq!(segments[0].display_text, "⌃1");
+        assert_eq!(segments[0].keys.len(), 2);
+        assert_eq!(segments[0].color_override.as_deref(), Some("#123456"));
     }
 
     #[test]
