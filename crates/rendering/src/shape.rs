@@ -58,18 +58,35 @@ impl PreparedShape {
     }
 }
 
-pub(crate) fn parse_shape_color(hex: &str) -> Option<[f32; 3]> {
-    let hex = hex.trim().trim_start_matches('#');
-    if !hex.is_ascii() {
-        return None;
+fn hex_value(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
     }
-    let channel = |range: std::ops::Range<usize>| u8::from_str_radix(&hex[range], 16).ok();
-    let [r, g, b] = match hex.len() {
-        6 => [channel(0..2)?, channel(2..4)?, channel(4..6)?],
+}
+
+fn hex_pair(high: u8, low: u8) -> Option<u8> {
+    let high = match high {
+        b'+' => 0,
+        byte => hex_value(byte)?,
+    };
+    Some(high * 16 + hex_value(low)?)
+}
+
+pub(crate) fn parse_shape_color(hex: &str) -> Option<[f32; 3]> {
+    let bytes = hex.trim().trim_start_matches('#').as_bytes();
+    let [r, g, b] = match bytes.len() {
+        6 => [
+            hex_pair(bytes[0], bytes[1])?,
+            hex_pair(bytes[2], bytes[3])?,
+            hex_pair(bytes[4], bytes[5])?,
+        ],
         3 => [
-            channel(0..1)? * 17,
-            channel(1..2)? * 17,
-            channel(2..3)? * 17,
+            hex_value(bytes[0])? * 17,
+            hex_value(bytes[1])? * 17,
+            hex_value(bytes[2])? * 17,
         ],
         _ => return None,
     };
@@ -78,6 +95,13 @@ pub(crate) fn parse_shape_color(hex: &str) -> Option<[f32; 3]> {
         f32::from(g) / 255.0,
         f32::from(b) / 255.0,
     ])
+}
+
+fn default_stroke_color() -> [f32; 3] {
+    static DEFAULT: std::sync::OnceLock<[f32; 3]> = std::sync::OnceLock::new();
+    *DEFAULT.get_or_init(|| {
+        parse_shape_color(cap_project::SHAPE_DEFAULT_STROKE).unwrap_or([1.0, 0.0, 0.0])
+    })
 }
 
 fn ease_out_cubic(t: f32) -> f32 {
@@ -192,17 +216,24 @@ pub fn prepare_shapes_into(
     let height = output_size.y as f64;
     let unit = (height / SHAPE_REFERENCE_HEIGHT) as f32;
 
-    let mut visible = segments
-        .iter()
-        .enumerate()
-        .filter(|(_, segment)| segment.is_active_at(frame_time) && segment.is_renderable())
-        .collect::<Vec<_>>();
-    if visible.is_empty() {
-        return;
-    }
-    visible.sort_by_key(|(index, segment)| (segment.track, *index));
+    let active =
+        |segment: &ShapeSegment| segment.is_active_at(frame_time) && segment.is_renderable();
+    let presorted = {
+        let mut previous: Option<u32> = None;
+        let mut sorted = true;
+        for segment in segments.iter().filter(|segment| active(segment)) {
+            if let Some(previous_track) = previous
+                && segment.track < previous_track
+            {
+                sorted = false;
+                break;
+            }
+            previous = Some(segment.track);
+        }
+        sorted
+    };
 
-    for (_, segment) in visible {
+    let mut push_segment = |segment: &ShapeSegment| {
         let (enter_duration, exit_duration) = edge_durations(segment);
         let enter = sample_edge(
             segment.animation_in,
@@ -214,7 +245,7 @@ pub fn prepare_shapes_into(
         );
         let alpha = segment.opacity.clamp(0.0, 1.0) * enter.alpha * exit.alpha;
         if alpha <= 0.0 {
-            continue;
+            return;
         }
         let scale = enter.scale * exit.scale;
         let draw = enter.draw.min(exit.draw);
@@ -266,8 +297,7 @@ pub fn prepare_shapes_into(
             to,
             stroke_width,
             stroke_color: parse_shape_color(&segment.stroke_color)
-                .or_else(|| parse_shape_color(cap_project::SHAPE_DEFAULT_STROKE))
-                .unwrap_or([1.0, 0.0, 0.0]),
+                .unwrap_or_else(default_stroke_color),
             fill,
             corner_radius,
             arrow_head: segment.arrow_head,
@@ -277,6 +307,22 @@ pub fn prepare_shapes_into(
             unit: unit * scale,
             number: segment.number,
         });
+    };
+
+    if presorted {
+        for segment in segments.iter().filter(|segment| active(segment)) {
+            push_segment(segment);
+        }
+    } else {
+        let mut visible: Vec<_> = segments
+            .iter()
+            .enumerate()
+            .filter(|(_, segment)| active(segment))
+            .collect();
+        visible.sort_by_key(|(index, segment)| (segment.track, *index));
+        for (_, segment) in visible {
+            push_segment(segment);
+        }
     }
 }
 

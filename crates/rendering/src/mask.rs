@@ -90,14 +90,25 @@ pub fn interpolate_masks(
 
     let mut prepared = Vec::new();
 
-    let mut ordered = segments
-        .iter()
-        .filter(|segment| {
-            segment.enabled && !(frame_time < segment.start || frame_time > segment.end)
-        })
-        .collect::<Vec<_>>();
-    ordered.sort_by_key(|segment| segment.track);
-    for segment in ordered {
+    let active = |segment: &MaskSegment| {
+        segment.enabled && !(frame_time < segment.start || frame_time > segment.end)
+    };
+    let presorted = {
+        let mut previous: Option<u32> = None;
+        let mut sorted = true;
+        for segment in segments.iter().filter(|segment| active(segment)) {
+            if let Some(previous_track) = previous
+                && segment.track < previous_track
+            {
+                sorted = false;
+                break;
+            }
+            previous = Some(segment.track);
+        }
+        sorted
+    };
+
+    let mut push_segment = |segment: &MaskSegment| {
         let relative_time = (frame_time - segment.start).max(0.0);
 
         let position =
@@ -166,6 +177,18 @@ pub fn interpolate_masks(
             mode,
             output_size,
         });
+    };
+
+    if presorted {
+        for segment in segments.iter().filter(|segment| active(segment)) {
+            push_segment(segment);
+        }
+    } else {
+        let mut ordered: Vec<_> = segments.iter().filter(|segment| active(segment)).collect();
+        ordered.sort_by_key(|segment| segment.track);
+        for segment in ordered {
+            push_segment(segment);
+        }
     }
 
     prepared

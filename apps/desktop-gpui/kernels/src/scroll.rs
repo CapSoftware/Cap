@@ -15,13 +15,17 @@ pub fn opaque_rgba(bytes: &[u8], width: usize, height: usize, stride: usize) -> 
     }
     let mut rgba = vec![0; row_bytes.checked_mul(height)?];
     for (input, output) in bytes.chunks(stride).zip(rgba.chunks_exact_mut(row_bytes)) {
-        for (src, dst) in input
+        let row = &input[..row_bytes];
+        for (src, dst) in row
             .as_chunks::<4>()
             .0
             .iter()
             .zip(output.as_chunks_mut::<4>().0)
         {
-            dst.copy_from_slice(&[src[2], src[1], src[0], 255]);
+            let v = u32::from_le_bytes(*src);
+            let swizzled =
+                ((v & 0x0000_00ff) << 16) | (v & 0x0000_ff00) | ((v >> 16) & 0xff) | 0xff00_0000;
+            *dst = swizzled.to_le_bytes();
         }
     }
     Some(rgba)
