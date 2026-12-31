@@ -284,6 +284,7 @@ export const SpeedController = () => {
 
 		const tab = { wasHidden: document.hidden };
 		let retry: ReturnType<typeof recordingRetry>;
+		let retryErrorName: string | undefined;
 		try {
 			console.log(`Starting video speed adjustment: ${selectedSpeed}x`);
 			console.log(`Input file: ${file.name}, size: ${file.size} bytes`);
@@ -311,14 +312,21 @@ export const SpeedController = () => {
 						retry = recordingRetry(error);
 						if (!retry) throw error;
 						setProgress(0);
-						await adjustVideoSpeed(
-							fileUrl,
-							signal,
-							file,
-							ready,
-							tab,
-							retry.recorderType,
-						);
+						try {
+							await adjustVideoSpeed(
+								fileUrl,
+								signal,
+								file,
+								ready,
+								tab,
+								retry.recorderType,
+							);
+						} catch (retryError) {
+							if (signal.aborted || !(retryError instanceof DOMException))
+								throw retryError;
+							retryErrorName = retryError.name;
+							throw error;
+						}
 					}
 				} finally {
 					controller.abort();
@@ -353,6 +361,7 @@ export const SpeedController = () => {
 				error: err instanceof Error ? err.message : "Unknown error",
 				retried: !!retry,
 				...retry,
+				retryErrorName,
 				wasHidden: tab.wasHidden,
 				...(err instanceof VideoLoadError || err instanceof RecordingFailure
 					? err.details

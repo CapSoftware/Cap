@@ -1,13 +1,14 @@
 // @vitest-environment jsdom
 
-import { type ButtonHTMLAttributes, createElement } from "react";
+import { act, type ButtonHTMLAttributes, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { trackEvent } from "@/app/utils/analytics";
 import { SpeedController } from "@/components/tools/SpeedController";
 import { canRecordAudioOnly, needsAudioTrack } from "@/lib/tool-audio";
 
-vi.mock("@/lib/tool-audio", () => ({
+vi.mock("@/lib/tool-audio", async (importOriginal) => ({
+	...(await importOriginal<typeof import("@/lib/tool-audio")>()),
 	startToolAudio: vi.fn(async () => {}),
 	needsAudioTrack: vi.fn(async () => false),
 	canRecordAudioOnly: vi.fn(async () => false),
@@ -694,6 +695,71 @@ it("uses the reported codec before an explicit AVC request", async () => {
 	expect(Recorder.instances).toHaveLength(1);
 });
 
+it.each([
+	["NotAllowedError", false],
+	["AbortError", false],
+	["NotAllowedError", true],
+	["AbortError", true],
+] as const)(
+	"reports the recording failure if retry playback rejects with %s (tab was hidden: %s)",
+	async (name, wasHidden) => {
+		await recordAvc("video/webm;codecs=vp9,opus");
+		if (wasHidden) {
+			const hidden = vi.spyOn(document, "hidden", "get");
+			for (const value of [true, false]) {
+				hidden.mockReturnValue(value);
+				document.dispatchEvent(new Event("visibilitychange"));
+			}
+		}
+		const message = "Private browser message";
+		vi.mocked(HTMLMediaElement.prototype.play).mockRejectedValueOnce(
+			new DOMException(message, name),
+		);
+		await act(async () => {
+			failEncoding(Recorder.instances[0]);
+			await startSecondRecording();
+		});
+		expect(container.textContent).toContain("couldn't record the video");
+		expect(container.textContent).not.toContain(message);
+		const failures = vi
+			.mocked(trackEvent)
+			.mock.calls.filter(
+				([event]) => event === "speed_controller_action_failed",
+			);
+		expect(failures).toHaveLength(1);
+		expect(failures[0]?.[1]).toMatchObject({
+			stage: "record",
+			recorderErrorName: "EncodingError",
+			retried: true,
+			retryErrorName: name,
+			wasHidden,
+		});
+		expect(JSON.stringify(failures)).not.toContain(message);
+		expect(exportsMade).toHaveLength(0);
+	},
+);
+
+it("keeps the audio message when the second attempt cannot capture sound", async () => {
+	const failure = nextFailure();
+	await recordAvc("video/webm;codecs=vp9,opus");
+	vi.spyOn(
+		AudioContext.prototype,
+		"createMediaElementSource",
+	).mockImplementationOnce(() => {
+		throw new DOMException("Cannot capture", "NotAllowedError");
+	});
+	await act(async () => {
+		failEncoding(Recorder.instances[0]);
+		(await nextVideo.promise).dispatchEvent(new Event("canplay"));
+	});
+	expect(container.textContent).toContain("Could not record the audio");
+	expect(await failure).toMatchObject({
+		retried: true,
+		error: "Could not record the audio. Try a different browser.",
+	});
+	expect(exportsMade).toHaveLength(0);
+});
+
 it("reports both recorder failures once and never exports partial data", async () => {
 	const failure = nextFailure();
 	await recordAvc("video/mp4;codecs=vp9,opus", "video/webm;codecs=vp8,opus");
@@ -948,7 +1014,11 @@ it("fails normally after a second empty final piece", async () => {
 
 it("releases a second recording when the page closes", async () => {
 	await startRetry();
-	root.unmount();
+	await act(async () => root.unmount());
+	expect(container.textContent).toBe("");
+	expect(vi.mocked(trackEvent).mock.calls.map(([name]) => name)).not.toContain(
+		"speed_controller_action_failed",
+	);
 	expect(Recorder.instances[1]?.state).toBe("inactive");
 	expect(Recorder.instances[1]?.onstop).toBeNull();
 	expect(stopTrack).toHaveBeenCalledTimes(2);
