@@ -627,6 +627,12 @@ impl CaptionPieceEdit {
 }
 
 impl CaptionTrackSegment {
+    pub fn corrected_word_indices(&self) -> impl Iterator<Item = usize> + '_ {
+        self.piece_edits
+            .iter()
+            .flat_map(|edit| edit.source_words.iter().copied())
+    }
+
     pub fn remap_clip(&mut self, clip: Option<usize>) {
         self.projected_clip = clip;
         if self.piece_clip.is_some() {

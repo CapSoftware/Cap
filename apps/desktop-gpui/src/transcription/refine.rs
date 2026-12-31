@@ -246,6 +246,7 @@ fn match_retimes(
     origins: &[Vec<WordOrigin>],
 ) -> HashMap<WordKey, (f32, f32)> {
     let mut retimed = HashMap::new();
+    let mut ambiguous = Vec::new();
     let originals: HashMap<_, _> = input.iter().map(|s| (s.id.as_str(), s)).collect();
     let mut original = None;
     for (chunk, segment) in refined.iter().enumerate() {
@@ -254,18 +255,20 @@ fn match_retimes(
         }
         let Some(source) = original else { continue };
         for (word, origin) in segment.words.iter().zip(&origins[chunk]) {
-            // A merged token has no internal timing boundaries. Do not
-            // assign its full duration to each word in an edited caption.
-            if !origin.includes_recovery
-                && origin.source.len() == 1
-                && let Some(old) = source.words.get(origin.source.start)
-            {
+            // If even one fragment was merged, the other fragments no longer
+            // describe the full interval of this input word.
+            if origin.includes_recovery || origin.source.len() != 1 {
+                ambiguous.extend(source.words.get(origin.source.clone()).unwrap_or_default());
+            } else if let Some(old) = source.words.get(origin.source.start) {
                 retimed
                     .entry(word_key(old))
                     .and_modify(|times: &mut (f32, f32)| times.1 = word.end)
                     .or_insert((word.start, word.end));
             }
         }
+    }
+    for word in ambiguous {
+        retimed.remove(&word_key(word));
     }
     retimed
 }
@@ -433,15 +436,13 @@ pub fn apply_refined_captions(
             .any(|track| track.piece_clip.is_some())
     });
     if words_signature(&captions.segments) == refined.input_signature {
-        if let Some(timeline) = edited {
-            follow_caption_corrections(
-                timeline,
-                &captions.segments,
-                &refined.segments,
-                &refined.origins,
-            );
-        }
-        captions.segments = refined.segments.clone();
+        captions.segments = if let Some(timeline) = edited {
+            let (segments, origins) = chunks_for_corrections(timeline, &captions.segments, refined);
+            follow_caption_corrections(timeline, &captions.segments, &segments, &origins);
+            segments
+        } else {
+            refined.segments.clone()
+        };
     } else {
         let mut corrections = HashMap::new();
         if let Some(timeline) = edited {
@@ -774,6 +775,55 @@ pub fn refine_blocking(
         .map(|(segments, origins)| RefinedCaptions::with_origins(input, segments, origins)))
 }
 
+fn chunks_for_corrections(
+    timeline: &cap_project::TimelineConfiguration,
+    before: &[CaptionSegment],
+    refined: &RefinedCaptions,
+) -> (Vec<CaptionSegment>, WordOrigins) {
+    let mut corrected: HashMap<_, HashSet<usize>> = before
+        .iter()
+        .map(|s| (s.id.as_str(), HashSet::new()))
+        .collect();
+    for track in &timeline.caption_segments {
+        if track.piece_clip.is_some()
+            && let Some(indices) = corrected.get_mut(cap_project::source_caption_id(&track.id))
+        {
+            indices.extend(track.corrected_word_indices());
+        }
+    }
+    let mut segments = Vec::with_capacity(refined.segments.len());
+    let mut origins = WordOrigins::with_capacity(refined.origins.len());
+    let mut active = None;
+    for (mut segment, mut sources) in refined
+        .segments
+        .iter()
+        .cloned()
+        .zip(refined.origins.iter().cloned())
+    {
+        if let Some(indices) = corrected.get(segment.id.as_str()) {
+            active = Some(indices);
+        } else if let Some(indices) = active
+            && !indices.is_empty()
+            && let (Some(previous), Some(previous_origins)) =
+                (segments.last_mut(), origins.last_mut())
+        {
+            join_split_word(
+                previous,
+                previous_origins,
+                &mut segment,
+                &mut sources,
+                indices,
+            );
+            if segment.words.is_empty() {
+                continue;
+            }
+        }
+        segments.push(segment);
+        origins.push(sources);
+    }
+    (segments, origins)
+}
+
 // Keep a split word on one side of the chunk boundary so a saved correction
 // does not get replayed in every chunk carrying part of that word.
 fn join_split_word(
@@ -781,17 +831,20 @@ fn join_split_word(
     previous_origins: &mut Vec<WordOrigin>,
     current: &mut CaptionSegment,
     current_origins: &mut Vec<WordOrigin>,
+    corrected: &HashSet<usize>,
 ) {
     let Some(last) = previous_origins.last() else {
         return;
     };
-    let mut end = last.source.end;
+    let mut prior_range = &last.source;
     let mut count = 0;
     for origin in current_origins.iter() {
-        if origin.source.is_empty() || origin.source.start >= end {
+        let mut overlap =
+            prior_range.start.max(origin.source.start)..prior_range.end.min(origin.source.end);
+        if !overlap.any(|index| corrected.contains(&index)) {
             break;
         }
-        end = end.max(origin.source.end);
+        prior_range = &origin.source;
         count += 1;
     }
     if count == 0 {
@@ -846,18 +899,6 @@ fn keep_caption_identities(
                 }
             });
             if let Some(mut restored) = restored.into_iter().next() {
-                if refined.len() > first {
-                    let previous = refined.len() - 1;
-                    join_split_word(
-                        &mut refined[previous],
-                        &mut origins[previous],
-                        &mut restored,
-                        &mut chunk_origins,
-                    );
-                    if restored.words.is_empty() {
-                        continue;
-                    }
-                }
                 restored.id = if refined.len() == first {
                     segment.id.clone()
                 } else {
@@ -1145,6 +1186,74 @@ mod tests {
         let words = &tracks[0].words;
         assert_eq!((words[0].start, words[0].end), (1., 1.5));
         assert_eq!((words[2].start, words[2].end), (2., 2.25));
+    }
+
+    #[test]
+    fn a_partial_stutter_retime_does_not_shorten_an_edited_caption() {
+        use cap_meetings::dictionary::{Corrector, Entry};
+        let before = [word("go-go", 1., 2.), word("end", 3., 3.25)];
+        let mut groups = regroup(
+            &[before.to_vec()],
+            vec![before[0].clone(), word("now", 2., 2.25), before[1].clone()],
+        );
+        groups.prepare(true);
+        groups.spell(&Corrector::new(&[
+            Entry::new("Gonow").with_sounds_like(&["go now"])
+        ]));
+        groups.words[0].last_mut().unwrap().end = 3.5;
+        let refined = refined_words(&before, groups);
+        assert_eq!(refined.segments[0].text, "go Gonow end");
+        let mut edited = spoken(&before);
+        edited.words[1].text = "finish".into();
+        edited.text = "go-go finish".into();
+        let mut project = ProjectConfiguration {
+            captions: Some(cap_project::CaptionsData {
+                segments: vec![edited],
+                source_timed: true,
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        assert!(apply_refined_captions(&mut project, &refined, &[5.]));
+        let captions = project.captions.unwrap();
+        let words = &captions.segments[0].words;
+        assert_eq!((words[0].start, words[0].end), (1., 2.));
+        assert_eq!(words[1].text, "finish");
+        assert_eq!(words[1].end, 3.5);
+    }
+
+    #[test]
+    fn dictionary_expansions_keep_chunk_boundaries_without_a_matching_edit() {
+        use cap_meetings::dictionary::{Corrector, Entry};
+        let mut before: Vec<_> = (0..5)
+            .map(|i| {
+                let start = i as f32 * 0.5;
+                word("first", start, start + 0.25)
+            })
+            .collect();
+        before.push(word("alias", 2.5, 4.5));
+        let mut groups = RefinedGroups::new(vec![before.clone()]);
+        groups.prepare(true);
+        groups.spell(&Corrector::new(&[Entry::new(
+            "one two three four five six seven eight nine ten",
+        )
+        .with_sounds_like(&["alias"])]));
+        let refined = refined_words(&before, groups);
+        assert_eq!(
+            refined
+                .segments
+                .iter()
+                .map(|s| s.words.len())
+                .collect::<Vec<_>>(),
+            [6, 6, 3]
+        );
+        let tracks = corrected_tracks(&before, &refined, 0., 0.3, "First");
+        assert_eq!(tracks.len(), 3);
+        assert_eq!(tracks[0].text, "First first first first first one");
+        assert_eq!(
+            corrected_piece(&before, &refined, 2.5, 4.5, "Alias"),
+            "first first first first first Alias"
+        );
     }
 
     #[test]
