@@ -56,7 +56,7 @@ vi.mock("@/app/(org)/dashboard/caps/components/FoldersSection", () => ({
 }));
 vi.mock("@/app/(org)/dashboard/caps/components/NewFolderDialog", () => ({
 	NewFolderDialog: ({ open }: { open: boolean }) =>
-		open ? "[folder-dialog]" : null,
+		open ? React.createElement("input", { placeholder: "Folder name" }) : null,
 }));
 vi.mock("@/app/(org)/dashboard/caps/components/SelectedCapsBar", () => ({
 	SelectedCapsBar: () => null,
@@ -164,28 +164,52 @@ describe("space page past its last page", () => {
 	});
 });
 
-it("closes the folder dialog across an active organization change", async () => {
-	const renderOrganization = async (activeOrganizationId: string) => {
-		const props = {
-			data: [],
-			count: 0,
-			folders: [],
-			analyticsEnabled: false,
-			spaceId: "org-1",
-			currentUserId: "owner-1",
-			activeOrganizationId,
-			organizationData: { id: "org-1", name: "Org", ownerId: "owner-1" },
-		} as unknown as Parameters<typeof SharedCaps>[0];
-		await act(async () => root.render(React.createElement(SharedCaps, props)));
-	};
+const renderOrganization = async (
+	activeOrganizationId: string,
+	content?: "folder" | "video",
+) => {
+	const props = {
+		data: content === "video" ? [cap(0)] : [],
+		count: content === "video" ? 1 : 0,
+		folders: content === "folder" ? [{ id: "folder-1" }] : [],
+		analyticsEnabled: false,
+		spaceId: "org-1",
+		currentUserId: "owner-1",
+		activeOrganizationId,
+		organizationData: { id: "org-1", name: "Org", ownerId: "owner-1" },
+	} as unknown as Parameters<typeof SharedCaps>[0];
+	await act(async () => root.render(React.createElement(SharedCaps, props)));
+};
+
+const folderName = () =>
+	container.querySelector<HTMLInputElement>('input[placeholder="Folder name"]');
+
+const startFolder = async () => {
 	await renderOrganization("org-1");
 	await act(async () => {
 		container.querySelector("button")?.click();
 	});
-	expect(container.textContent).toContain("[folder-dialog]");
+	const input = folderName();
+	if (!input) throw new Error("Folder dialog did not open");
+	input.value = "Draft";
+};
+
+it.each(["folder", "video"] as const)(
+	"keeps the folder draft when a refresh adds or removes the only %s",
+	async (content) => {
+		await startFolder();
+		await renderOrganization("org-1", content);
+		expect(folderName()?.value).toBe("Draft");
+		await renderOrganization("org-1");
+		expect(folderName()?.value).toBe("Draft");
+	},
+);
+
+it("closes the folder dialog across an active organization change", async () => {
+	await startFolder();
 	await renderOrganization("org-2");
 	expect(container.textContent).not.toContain("New folder");
 	await renderOrganization("org-1");
 	expect(container.textContent).toContain("New folder");
-	expect(container.textContent).not.toContain("[folder-dialog]");
+	expect(folderName()).toBeNull();
 });

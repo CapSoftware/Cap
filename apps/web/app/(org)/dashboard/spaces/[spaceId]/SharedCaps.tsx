@@ -397,7 +397,10 @@ export const SharedCaps = ({
 		return (
 			<div className="flex relative flex-col w-full h-full">
 				{spaceSettingsDialog}
-				<div className="flex flex-wrap gap-2 items-center">
+				<div
+					key="collection-toolbar"
+					className="flex flex-wrap gap-2 items-center"
+				>
 					{spaceData && spaceMembers && (
 						<>
 							{canManageCurrentSpace && (
@@ -491,7 +494,10 @@ export const SharedCaps = ({
 						: "Drop on a folder to move"
 				}
 			/>
-			<div className="flex flex-wrap gap-2 items-center mb-10">
+			<div
+				key="collection-toolbar"
+				className="flex flex-wrap gap-2 items-center mb-10"
+			>
 				{spaceData && spaceMembers && (
 					<>
 						{canManageCurrentSpace && (
