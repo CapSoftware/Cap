@@ -80,41 +80,59 @@ pub struct PlacedMarker {
     pub time: f64,
 }
 
-struct ClipSpan {
-    recording_clip: u32,
-    start: f64,
-    end: f64,
-    timescale: f64,
-    offset: f64,
-}
-
 impl TimelineConfiguration {
-    fn clip_spans(&self) -> Vec<ClipSpan> {
-        let mut spans = Vec::with_capacity(self.segments.len());
+    fn marker_offsets(&self) -> Vec<f64> {
+        let mut offsets = Vec::with_capacity(self.segments.len());
         let mut offset = 0.0;
         for (index, segment) in self.segments.iter().enumerate() {
             offset -= self
                 .effective_transition(index)
                 .map_or(0.0, |transition| transition.duration);
-            spans.push(ClipSpan {
-                recording_clip: segment.recording_clip,
-                start: segment.start,
-                end: segment.end,
-                timescale: segment.timescale,
-                offset,
-            });
+            offsets.push(offset);
             offset += segment.duration();
         }
-        spans
+        offsets
+    }
+
+    pub fn marker_segment_index(&self, recording_clip: u32, source_time: f64) -> Option<usize> {
+        if !source_time.is_finite() {
+            return None;
+        }
+        let mut ending = None;
+        for (index, segment) in self.segments.iter().enumerate().filter(|(_, segment)| {
+            segment.recording_clip == recording_clip && segment.end > segment.start
+        }) {
+            if (segment.start..segment.end).contains(&source_time) {
+                return Some(index);
+            }
+            if ending.is_none() && (source_time - segment.end).abs() <= CLIP_END_TOLERANCE {
+                ending = Some(index);
+            }
+        }
+        ending
+    }
+
+    fn marker_output_time(
+        &self,
+        offsets: &[f64],
+        holds: &[(f64, f64)],
+        recording_clip: u32,
+        source_time: f64,
+    ) -> Option<f64> {
+        let index = self.marker_segment_index(recording_clip, source_time)?;
+        let segment = &self.segments[index];
+        let gapless =
+            offsets[index] + (source_time.min(segment.end) - segment.start) / segment.timescale;
+        Some(effective_to_output(holds, gapless.max(0.0)))
     }
 
     /// Where a source instant plays in output time: the first clip that
     /// contains it, or a clip ending exactly on it when none does. `None`
     /// when the instant was cut out.
     pub fn output_time_for_source(&self, recording_clip: u32, source_time: f64) -> Option<f64> {
-        let spans = self.clip_spans();
+        let offsets = self.marker_offsets();
         let holds = self.hold_windows();
-        output_time_in(&spans, &holds, recording_clip, source_time)
+        self.marker_output_time(&offsets, &holds, recording_clip, source_time)
     }
 
     /// The source instant playing at an output time, as `(recording clip,
@@ -143,44 +161,19 @@ impl TimelineConfiguration {
         if markers.is_empty() {
             return Vec::new();
         }
-        let spans = self.clip_spans();
+        let offsets = self.marker_offsets();
         let holds = self.hold_windows();
         let mut placed: Vec<PlacedMarker> = markers
             .iter()
             .enumerate()
             .filter_map(|(index, marker)| {
-                output_time_in(&spans, &holds, marker.recording_clip, marker.time)
+                self.marker_output_time(&offsets, &holds, marker.recording_clip, marker.time)
                     .map(|time| PlacedMarker { index, time })
             })
             .collect();
         placed.sort_by(|a, b| a.time.total_cmp(&b.time).then(a.index.cmp(&b.index)));
         placed
     }
-}
-
-fn output_time_in(
-    spans: &[ClipSpan],
-    holds: &[(f64, f64)],
-    recording_clip: u32,
-    source_time: f64,
-) -> Option<f64> {
-    if !source_time.is_finite() {
-        return None;
-    }
-    let playable =
-        |span: &&ClipSpan| span.recording_clip == recording_clip && span.end > span.start;
-    let span = spans
-        .iter()
-        .filter(playable)
-        .find(|span| source_time >= span.start && source_time < span.end)
-        .or_else(|| {
-            spans
-                .iter()
-                .filter(playable)
-                .find(|span| (source_time - span.end).abs() <= CLIP_END_TOLERANCE)
-        })?;
-    let gapless = span.offset + (source_time.min(span.end) - span.start) / span.timescale;
-    Some(effective_to_output(holds, gapless.max(0.0)))
 }
 
 #[cfg(test)]
