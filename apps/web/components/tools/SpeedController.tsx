@@ -634,9 +634,7 @@ export const SpeedController = () => {
 					};
 
 					const totalDuration = duration / selectedSpeed;
-					let lastProgress = 0;
 					let stuckCounter = 0;
-					let isFrameStuck = false;
 					let lastFrameTime = 0;
 
 					const renderFrame = () => {
@@ -648,12 +646,8 @@ export const SpeedController = () => {
 							if (currentTime !== lastFrameTime) {
 								ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
 								lastFrameTime = currentTime;
-								isFrameStuck = false;
+								stuckCounter = 0;
 							} else {
-								isFrameStuck = true;
-							}
-
-							if (Math.abs(currentProgress - lastProgress) < 0.1) {
 								stuckCounter++;
 								if (stuckCounter > 180 && currentProgress > 95) {
 									console.log(
@@ -662,15 +656,12 @@ export const SpeedController = () => {
 									finishProcessing();
 									return;
 								}
-							} else {
-								stuckCounter = 0;
-								lastProgress = currentProgress;
 							}
 
 							setProgress(Math.min(Math.round(currentProgress), 99));
 						}
 
-						if (video.ended || (isFrameStuck && stuckCounter > 300)) {
+						if (video.ended || stuckCounter > 300) {
 							finishProcessing();
 						} else {
 							animationFrameId = requestAnimationFrame(renderFrame);

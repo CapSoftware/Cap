@@ -1158,3 +1158,56 @@ it("cancels a pending chunk flush before the timer can stop it again", async () 
 	expect(stopTrack).toHaveBeenCalledOnce();
 	expect(exportsMade).toHaveLength(0);
 });
+
+async function playFrames(duration: number) {
+	const frames: FrameRequestCallback[] = [];
+	vi.stubGlobal("requestAnimationFrame", (frame: FrameRequestCallback) =>
+		frames.push(frame),
+	);
+	vi.mocked(HTMLMediaElement.prototype.play).mockResolvedValue();
+	const flush = vi.spyOn(Recorder.prototype, "requestData");
+	await selectAndProcess();
+	const video = processingVideo;
+	Object.defineProperties(video, {
+		duration: { value: duration },
+		currentTime: { value: 0, writable: true },
+		readyState: { value: 4 },
+	});
+	video.dispatchEvent(new Event("canplay"));
+	await started.promise;
+	await vi.waitFor(() => expect(frames).toHaveLength(1));
+	return (step: number, count: number) => {
+		for (let index = 0; index < count && !flush.mock.calls.length; index++) {
+			video.currentTime = Math.min(duration, video.currentTime + step);
+			for (const frame of frames.splice(0)) frame(0);
+		}
+		return { time: video.currentTime, finished: flush.mock.calls.length > 0 };
+	};
+}
+
+it.each([
+	[60, 90],
+	[120, 45],
+])(
+	"records a long video to its end at %i frames per second",
+	async (rate, minutes) => {
+		const duration = minutes * 60;
+		const step = 1.5 / rate;
+		const play = await playFrames(duration);
+		expect(play(step, Math.floor(duration / step) - 1)).toEqual({
+			time: expect.closeTo(duration, 0),
+			finished: false,
+		});
+		await act(async () => root.unmount());
+	},
+);
+
+it.each([
+	["near the end", 59, 181],
+	["earlier", 30, 301],
+])("finishes when the video stands still %s", async (_place, time, limit) => {
+	const play = await playFrames(60);
+	play(time, 1);
+	expect(play(0, limit - 1)).toEqual({ time, finished: false });
+	expect(play(0, 1)).toEqual({ time, finished: true });
+});
