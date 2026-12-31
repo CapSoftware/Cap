@@ -6,13 +6,13 @@ import {
 	comments,
 	mediaProcessingBudgets,
 	notifications,
-	videos,
 } from "@cap/database/schema";
 import { Storage, VideosRepo } from "@cap/web-backend";
 import type { Comment, Video } from "@cap/web-domain";
 import { and, eq, inArray, sql } from "drizzle-orm";
 import { Effect, Option } from "effect";
 import { revalidatePath } from "next/cache";
+import { lockVideoForCommentDeletion } from "@/lib/comment-deletion";
 import { COMMENT_MEDIA_RESERVATION_WINDOW_MS } from "@/lib/comment-media-quota";
 import * as EffectRuntime from "@/lib/server";
 
@@ -61,13 +61,9 @@ export async function deleteComment({
 				);
 			}
 
+			await lockVideoForCommentDeletion(tx, existingComment.videoId);
 			if (existingComment.mediaKey) {
 				// Uploads saved before single-use tokens were introduced have no consumption marker.
-				await tx
-					.select({ id: videos.id })
-					.from(videos)
-					.where(eq(videos.id, existingComment.videoId))
-					.for("share");
 				const id = `discarded-comment:${existingComment.videoId}:${existingComment.id}`;
 				const expiresAt = new Date(
 					Date.now() + COMMENT_MEDIA_RESERVATION_WINDOW_MS,

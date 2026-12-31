@@ -39,6 +39,7 @@ beforeEach(() => {
 	mocks.query.mockResolvedValueOnce({
 		rows: [[commentId, videoId, null, null]],
 	});
+	mocks.query.mockResolvedValueOnce({ rows: [[videoId]] });
 });
 
 describe("deleted comment notifications", () => {
@@ -62,6 +63,25 @@ describe("deleted comment notifications", () => {
 				"execute",
 			);
 			expect(mocks.revalidatePath).toHaveBeenCalledWith(`/s/${videoId}`);
+		},
+	);
+
+	it.each([null, Comment.CommentId.make("parent")])(
+		"locks the stored video before deleting feedback with parent %j",
+		async (parentId) => {
+			await deleteComment({
+				commentId,
+				videoId: Video.VideoId.make("other"),
+				parentId,
+			});
+			expect(mocks.query.mock.calls[1]).toEqual([
+				expect.stringMatching(/from `videos` .*for share/),
+				[videoId],
+				"all",
+			]);
+			expect(mocks.query.mock.calls[2]?.[0]).toContain(
+				"delete from `comments`",
+			);
 		},
 	);
 

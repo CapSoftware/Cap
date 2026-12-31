@@ -22,6 +22,7 @@ export function samePlayback(
 ) {
 	if (
 		sourceType(originalSource) === "desktopSegments" &&
+		originalGeneration !== null &&
 		originalGeneration !== currentGeneration
 	)
 		return false;

@@ -26,6 +26,16 @@ it("distinguishes legacy playback formats without explicit output keys", () => {
 	);
 });
 
+it("allows a first processing job while the same segments are playing", () => {
+	const segments = { type: "desktopSegments" };
+	const generation = "94a7ddd3-0021-4000-a882-d95ddce9ad53";
+	expect(samePlayback("v1", segments, segments, null, generation)).toBe(true);
+	expect(samePlayback("v1", segments, segments, generation, null)).toBe(false);
+	expect(
+		samePlayback("v1", segments, { type: "desktopMP4" }, null, generation),
+	).toBe(false);
+});
+
 it("keeps segment timestamps through publication of the recording's own MP4", () => {
 	const segments = { type: "desktopSegments" };
 	const published = {

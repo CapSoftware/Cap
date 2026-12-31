@@ -1,3 +1,4 @@
+import { lockVideoForCommentDeletion } from "@/lib/comment-deletion";
 import { lockPlaybackGeneration } from "@/lib/comment-generation";
 import { samePlayback } from "@/lib/comment-playback";
 import "server-only";
@@ -608,6 +609,7 @@ export const deleteAgentFeedback = async (
 		authorId: Agent.AgentPrincipal["Type"]["id"];
 	},
 ) => {
+	await lockVideoForCommentDeletion(tx, input.videoId);
 	const ownComment = and(
 		eq(Db.comments.id, input.commentId),
 		eq(Db.comments.videoId, input.videoId),

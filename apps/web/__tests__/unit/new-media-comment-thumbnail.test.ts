@@ -266,12 +266,39 @@ describe("newMediaComment thumbnail check", () => {
 		expect(mocks.insert).not.toHaveBeenCalled();
 	});
 
-	it("rejects an upload whose token expired while waiting for the recording", async () => {
-		mocks.head.mockReturnValue(Effect.succeed({ ContentLength: 128 }));
-		mocks.expiresAt.mockReturnValue(Date.now() - 1);
-		await expect(postComment()).rejects.toThrow("Invalid upload token");
-		expect(mocks.insert).not.toHaveBeenCalled();
-	});
+	it.each(["unclaimed", "saved", "consumed"])(
+		"handles a token for a previously %s upload expiring while waiting for the recording",
+		async (state) => {
+			mocks.head.mockReturnValue(Effect.succeed({ ContentLength: 128 }));
+			const expiresAt = Date.now() - 1;
+			mocks.expiresAt.mockReturnValue(expiresAt);
+			mocks.current
+				.mockResolvedValueOnce([video])
+				.mockResolvedValueOnce(state === "saved" ? [{ id: "comment-1" }] : []);
+			if (state === "consumed")
+				mocks.retired.mockResolvedValueOnce([
+					{ id: "consumed-comment:video-1:comment-1" },
+				]);
+			await expect(postComment()).rejects.toThrow("Invalid upload token");
+			expect(mocks.insert).not.toHaveBeenCalled();
+			if (state === "unclaimed") {
+				expect(mocks.retire).toHaveBeenCalledWith({
+					id: "discarded-comment:video-1:comment-1",
+					limitBytes: 0,
+					expiresAt: new Date(expiresAt),
+				});
+				expect(mocks.retire).toHaveBeenCalledBefore(mocks.commit);
+				expect(mocks.commit).toHaveBeenCalledBefore(mocks.discard);
+				expect(mocks.discard).toHaveBeenCalledWith([
+					{ Key: mediaKey },
+					{ Key: thumbnailKey },
+				]);
+			} else {
+				expect(mocks.retire).not.toHaveBeenCalled();
+				expect(mocks.discard).not.toHaveBeenCalled();
+			}
+		},
+	);
 
 	it("does not recreate a deleted media comment on a retry that already passed HEAD", async () => {
 		mocks.head.mockReturnValue(Effect.void);

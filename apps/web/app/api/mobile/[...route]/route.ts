@@ -76,6 +76,7 @@ import {
 	createMobileContentReport,
 	hasPendingAccountDeletion,
 } from "@/lib/account-deletion-request";
+import { lockVideoForCommentDeletion } from "@/lib/comment-deletion";
 import {
 	lockPlaybackGeneration,
 	playbackGeneration,
@@ -4290,7 +4291,7 @@ const ApiLive = HttpApiBuilder.api(Mobile.MobileApiContract).pipe(
 									db.transaction(async (tx) => {
 										const [comment] = await tx
 											.select({
-												id: Db.comments.id,
+												videoId: Db.comments.videoId,
 												parentCommentId: Db.comments.parentCommentId,
 											})
 											.from(Db.comments)
@@ -4303,6 +4304,7 @@ const ApiLive = HttpApiBuilder.api(Mobile.MobileApiContract).pipe(
 											)
 											.limit(1);
 										if (!comment) return false;
+										await lockVideoForCommentDeletion(tx, comment.videoId);
 										await tx
 											.delete(Db.comments)
 											.where(

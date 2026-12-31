@@ -68,28 +68,28 @@ export async function insertVideoComment(
 				.from(mediaProcessingBudgets)
 				.where(inArray(mediaProcessingBudgets.id, [discarded, consumed]))
 				.limit(1);
-			if (upload.expiresAt <= Date.now())
-				throw new Error("Invalid upload token");
-			if (marker?.id === consumed) throw new Error("Upload not found");
-			if (stale || marker) {
+			const expired = upload.expiresAt <= Date.now();
+			const unavailable = expired ? "Invalid upload token" : "Upload not found";
+			if (marker?.id === consumed) throw new Error(unavailable);
+			const discardReason = expired ? unavailable : stale ? edited : null;
+			if (discardReason || marker) {
 				const [saved] = await tx
 					.select({ id: comments.id })
 					.from(comments)
 					.where(eq(comments.id, comment.id))
 					.for("update");
-				if (saved) throw new Error(stale ? edited : "Upload not found");
-				if (marker) return "Upload not found";
+				if (saved) throw new Error(discardReason ?? unavailable);
+				if (marker) return unavailable;
 			}
 			// A second request can finish HEAD before the first comment is saved
 			// and deleted. The token must remain spent even after its row is gone.
 			await tx.insert(mediaProcessingBudgets).values({
-				id: stale ? discarded : consumed,
+				id: discardReason ? discarded : consumed,
 				limitBytes: 0,
 				expiresAt: new Date(upload.expiresAt),
 			});
-			if (stale) return edited;
-		}
-		if (stale) throw new Error(edited);
+			if (discardReason) return discardReason;
+		} else if (stale) throw new Error(edited);
 		await tx.insert(comments).values(comment);
 	});
 	if (rejection) {

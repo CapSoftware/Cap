@@ -103,6 +103,7 @@ const client = drizzle(async (sql) => {
 								1080,
 								30,
 								{ type: "desktopMP4" },
+								...(sql.includes("`video_processing_jobs`") ? [null] : []),
 								metadata,
 								"COMPLETE",
 								null,
