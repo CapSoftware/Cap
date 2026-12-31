@@ -182,15 +182,22 @@ pub(super) fn marker_press(
                         && delta < epsilon * target.timescale;
                     let shared = segment == source.segment_index && shared_outgoing == Some(index);
                     (repeated || shared || continuous(index, segment)).then_some((
+                        segment != first,
                         (flag.time - at).abs(),
                         delta,
                         flag.index,
                     ))
                 })
             })
-            .min_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.total_cmp(&b.1)));
+            // A different trim at the hold end is a fallback. On the same
+            // trim, rounding can put the held frame on either side of a title.
+            .min_by(|a, b| {
+                a.0.cmp(&b.0)
+                    .then_with(|| a.1.total_cmp(&b.1))
+                    .then_with(|| a.2.total_cmp(&b.2))
+            });
         return Some(match closest {
-            Some((_, _, index)) => MarkerPress::Select(index),
+            Some((_, _, _, index)) => MarkerPress::Select(index),
             None => MarkerPress::Add(TimelineMarker::new(clip.recording_clip, source.source_time)),
         });
     }
@@ -1914,6 +1921,37 @@ mod tests {
                 (true, Some(MarkerPress::Select(0))) | (false, Some(MarkerPress::Add(_)))
             ));
         }
+    }
+
+    #[test]
+    fn a_hold_prefers_the_flag_near_placement_over_the_crossfade_fallback() {
+        let timeline: TimelineConfiguration = serde_json::from_value(serde_json::json!({
+            "segments": [
+                {"start": 0.0, "end": 2.0048828125, "timescale": 1.0},
+                {"start": 0.0, "end": 4.0, "timescale": 2.0},
+                {"start": 2.0, "end": 4.0, "timescale": 1.0}
+            ],
+            "transitions": [{"segmentIndex": 2, "duration": 1.0, "type": "cross-fade"}],
+            "zoomSegments": [],
+            "textSegments": [{"start": 3.0048828125, "end": 6.0, "layout": "fullscreen"}],
+        }))
+        .unwrap();
+        let markers = [
+            TimelineMarker::new(0, 2.005859375),
+            TimelineMarker::new(0, 2.00390625),
+        ];
+        let placed = timeline.place_markers(&markers);
+        assert_eq!(placed[0].time, 2.00390625);
+        assert_eq!(placed[1].time, 6.0029296875);
+        assert!(matches!(
+            marker_press(&timeline, &markers, &placed, 5.0),
+            Some(MarkerPress::Select(1))
+        ));
+        let fallback = &markers[..1];
+        assert!(matches!(
+            marker_press(&timeline, fallback, &timeline.place_markers(fallback), 5.0),
+            Some(MarkerPress::Select(0))
+        ));
     }
 
     #[test]
