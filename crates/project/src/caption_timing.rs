@@ -835,7 +835,14 @@ pub fn derive_caption_track_segments(
     timeline: &TimelineConfiguration,
     recording_durations: &[f64],
 ) -> Vec<CaptionTrackSegment> {
-    project_caption_tracks(timeline, source_segments, recording_durations, None, None)
+    project_caption_tracks(
+        timeline,
+        source_segments,
+        recording_durations,
+        None,
+        None,
+        None,
+    )
 }
 
 impl TimelineConfiguration {
@@ -846,7 +853,25 @@ impl TimelineConfiguration {
         durations: &[f64],
         split: Option<(usize, f64)>,
     ) -> Vec<CaptionTrackSegment> {
-        project_caption_tracks(self, pieces, durations, Some(original), split)
+        project_caption_tracks(self, pieces, durations, Some(original), split, None)
+    }
+
+    pub fn caption_tracks_after_trim(
+        &self,
+        original: &CaptionSegment,
+        kept: &CaptionSegment,
+        durations: &[f64],
+        cut: Option<(usize, f64)>,
+        trim_start: bool,
+    ) -> Vec<CaptionTrackSegment> {
+        project_caption_tracks(
+            self,
+            std::slice::from_ref(kept),
+            durations,
+            Some(original),
+            cut,
+            Some(trim_start),
+        )
     }
 }
 
@@ -856,6 +881,7 @@ fn project_caption_tracks(
     recording_durations: &[f64],
     original: Option<&CaptionSegment>,
     split_output: Option<(usize, f64)>,
+    trim_start: Option<bool>,
 ) -> Vec<CaptionTrackSegment> {
     let overrides_by_source_id = timeline
         .caption_segments
@@ -947,22 +973,25 @@ fn project_caption_tracks(
                         .iter()
                         .filter_map(|edit| {
                             let mut kept = edit.remapped(&positions, split.is_some())?;
-                            if split.is_none()
+                            if let Some(trim_start) = trim_start
                                 && let Some((clip, at)) = split_output
                                 && clip == segment.clip_index
                                 && edit.source_span.is_some()
                                 && track.piece_edits.len() == 1
                                 && track.text == edit.text
                             {
-                                let trim_start = segment.start > track.start;
                                 kept.text = track.filtered_text(|word| {
                                     if trim_start {
-                                        f64::from(word.end) > at
+                                        word.end > at as f32
                                     } else {
-                                        f64::from(word.start) < at
+                                        word.start < at as f32
                                     }
                                 });
-                                kept.source_span = None;
+                                kept.source_span = if kept.text == edit.text {
+                                    edit.source_span
+                                } else {
+                                    None
+                                };
                             }
                             Some(kept)
                         })
@@ -1286,9 +1315,28 @@ mod tests {
         tail.words.remove(0);
         tail.text = "two three".into();
         tail.start = 3.;
-        let tracks = timeline.caption_tracks_after_cut(original, &[tail], &[10.], Some((0, 3.)));
+        let tracks =
+            timeline.caption_tracks_after_trim(original, &tail, &[10.], Some((0, 3.)), true);
         assert_eq!(tracks[0].text, "c d");
         assert_eq!(tracks[1].text, "three");
+    }
+
+    #[test]
+    fn trimming_into_a_replacement_keeps_later_highlights() {
+        let mut project = project(true, 1., 3.);
+        let original = &project.captions.as_ref().unwrap().segments[0];
+        let timeline = project.timeline.as_mut().unwrap();
+        timeline.caption_segments =
+            derive_caption_track_segments(std::slice::from_ref(original), timeline, &[10.]);
+        timeline.caption_segments[0].text = "a b c d".into();
+        timeline.save_caption_piece_text(0, original, &[10.]);
+        let mut tail = original.clone();
+        tail.start = 1.25;
+        tail.words[0].start = 1.25;
+        let tracks =
+            timeline.caption_tracks_after_trim(original, &tail, &[10.], Some((0, 1.25)), true);
+        assert_eq!(tracks[0].words[0].start, 1.25);
+        assert_eq!(tracks[0].words[1].start, 1.5);
     }
 
     #[test]

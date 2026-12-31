@@ -7829,11 +7829,12 @@ fn prepare_caption_trim(
         }
         source.text = caption_text_from_words(&source.words);
     }
-    let projected = timeline.caption_tracks_after_cut(
+    let projected = timeline.caption_tracks_after_trim(
         project.captions.as_ref()?.segments.get(source_index)?,
-        std::slice::from_ref(&source),
+        &source,
         recording_durations,
         track.projected_clip.map(|clip| (clip, playhead)),
+        matches!(side, edits::TrimSide::Start),
     );
     let mut previous = timeline
         .caption_segments
