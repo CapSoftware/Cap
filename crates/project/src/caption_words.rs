@@ -209,6 +209,53 @@ fn chunk_spans(len: usize, weak: impl Fn(usize) -> bool) -> Vec<std::ops::Range<
     chunks
 }
 
+fn closing_quote(open: char) -> Option<char> {
+    match open {
+        '"' => Some('"'),
+        '“' => Some('”'),
+        '„' => Some('“'),
+        '«' => Some('»'),
+        '»' => Some('«'),
+        '‘' => Some('’'),
+        _ => None,
+    }
+}
+
+fn without_fillers<'a>(tokens: impl Iterator<Item = &'a str>) -> Vec<(usize, String)> {
+    let mut visible: Vec<(usize, String)> = Vec::new();
+    let mut pending = None;
+    for (index, token) in tokens.enumerate() {
+        if !is_hesitation_filler(token) {
+            let mut text = token.to_owned();
+            if let Some(open) = pending.take() {
+                text.insert(text.len() - text.trim_start().len(), open);
+            }
+            visible.push((index, text));
+            continue;
+        }
+
+        // A quote can span caption segments. Keep its edge unless only fillers
+        // were inside it, in which case both delimiters disappear together.
+        if let Some(open) = token.trim_start().chars().next()
+            && closing_quote(open).is_some()
+        {
+            pending = Some(open);
+        }
+        if let Some((_, suffix)) = token.rsplit_once(char::is_alphanumeric)
+            && let Some(close) = suffix
+                .chars()
+                .find(|c| matches!(c, '"' | '”' | '“' | '»' | '«' | '’'))
+        {
+            if pending.and_then(closing_quote) == Some(close) {
+                pending = None;
+            } else if let Some((_, previous)) = visible.last_mut() {
+                previous.insert(previous.trim_end().len(), close);
+            }
+        }
+    }
+    visible
+}
+
 /// The caption as it should be drawn: with `hide_fillers`, hesitation fillers
 /// leave its words and text, and a filler at either edge no longer holds the
 /// caption on screen. `None` when nothing but fillers is left.
@@ -225,12 +272,14 @@ pub fn caption_display_segment(
     {
         return Some(Cow::Borrowed(segment));
     }
-    let words: Vec<CaptionWord> = segment
-        .words
-        .iter()
-        .filter(|word| !is_hesitation_filler(&word.text))
-        .cloned()
-        .collect();
+    let words: Vec<CaptionWord> =
+        without_fillers(segment.words.iter().map(|word| word.text.as_str()))
+            .into_iter()
+            .map(|(index, text)| CaptionWord {
+                text,
+                ..segment.words[index]
+            })
+            .collect();
     let text_follows_words = segment
         .text
         .split_whitespace()
@@ -238,10 +287,9 @@ pub fn caption_display_segment(
     let text = if text_follows_words {
         caption_text_from_words(&words)
     } else {
-        segment
-            .text
-            .split_whitespace()
-            .filter(|token| !is_hesitation_filler(token))
+        without_fillers(segment.text.split_whitespace())
+            .into_iter()
+            .map(|(_, text)| text)
             .collect::<Vec<_>>()
             .join(" ")
     };
@@ -296,35 +344,38 @@ enum GreetingQuotes {
     Start,
     Plain,
     Open(char),
+    NeedsPause(char),
     Closed,
 }
 
 impl GreetingQuotes {
-    fn accepts(&mut self, text: &str) -> bool {
+    fn accepts(&mut self, text: &str, hesitation: bool) -> bool {
         for c in text.chars() {
-            if c.is_whitespace()
-                || matches!(c, ',' | '.' | '!' | '?' | ':' | ';' | '…' | '-' | '–' | '—')
-            {
+            if c.is_whitespace() {
+                continue;
+            }
+            if matches!(c, ',' | '.' | '!' | '?' | ':' | ';' | '…' | '-' | '–' | '—') {
+                if let Self::NeedsPause(end) = *self {
+                    *self = Self::Open(end);
+                }
                 continue;
             }
             if c.is_ascii_alphabetic() {
                 match self {
                     Self::Start => *self = Self::Plain,
-                    Self::Closed => return false,
+                    Self::NeedsPause(_) => return false,
+                    Self::Closed if !hesitation => return false,
                     _ => {}
                 }
                 continue;
             }
             *self = match self {
-                Self::Start => Self::Open(match c {
-                    '"' => '"',
-                    '“' => '”',
-                    '„' => '“',
-                    '«' => '»',
-                    '»' => '«',
-                    '‘' => '’',
-                    _ => return false,
-                }),
+                Self::Start => {
+                    let Some(end) = closing_quote(c) else {
+                        return false;
+                    };
+                    Self::Open(end)
+                }
                 Self::Open(end) if *end == c => Self::Closed,
                 _ => return false,
             };
@@ -343,13 +394,22 @@ pub fn reads_as_english<'a>(words: impl IntoIterator<Item = &'a CaptionWord>) ->
     let mut greeting_words = 0;
     let mut quotes = GreetingQuotes::Start;
     for word in words {
-        greeting = greeting && quotes.accepts(&word.text);
         let lower = crate::disfluency::normalize_word(&word.text);
+        let hesitation = matches!(lower.as_str(), "um" | "umm" | "uh" | "uhh" | "uhm");
+        greeting = greeting && quotes.accepts(&word.text, hesitation);
+        // In a quoted reply, an unpunctuated leading "Um" can mean "about" in German.
+        if total == 0
+            && lower == "um"
+            && let GreetingQuotes::Open(end) = quotes
+            && word.text.trim_end().ends_with(char::is_alphabetic)
+        {
+            quotes = GreetingQuotes::NeedsPause(end);
+        }
         if lower.is_empty() {
             continue;
         }
         total += 1;
-        if greeting && !matches!(lower.as_str(), "um" | "umm" | "uh" | "uhh" | "uhm") {
+        if greeting && !hesitation {
             greeting_words += 1;
             greeting = match greeting_words {
                 1 => lower == "hello",
@@ -657,6 +717,69 @@ mod tests {
     }
 
     #[test]
+    fn a_quoted_reply_about_a_title_is_not_an_english_hesitation() {
+        for reply in [
+            &["„Um", "Hello", "World.“"][..],
+            &["„", "Um", "Hello", "World.", "“"],
+            &["»Um", "Hello", "World.«"],
+            &["“Um", "Hello", "World.”"],
+        ] {
+            assert!(!reads_as_english(&words(reply)), "{reply:?}");
+        }
+    }
+
+    #[test]
+    fn a_hesitation_can_follow_a_complete_quoted_greeting() {
+        for greeting in [
+            &["“Hello,", "everyone!”", "uh"][..],
+            &["«Hello!»", "umm,", "uh"],
+            &["\"", "Hello", "\"", "uh."],
+        ] {
+            assert!(reads_as_english(&words(greeting)), "{greeting:?}");
+        }
+        assert!(!reads_as_english(&words(&["“Hello”", "everyone", "uh"])));
+        assert!(!reads_as_english(&words(&["“Hello”", "er"])));
+    }
+
+    #[test]
+    fn display_keeps_phrase_quotes_when_hiding_fillers() {
+        for (tokens, expected) in [
+            (&["“Um,", "hello!”"][..], "“hello!”"),
+            (&["“Hello!", "uh”"], "“Hello!”"),
+            (&["„Um,", "hello", "world!“"], "„hello world!“"),
+            (&["Say", "«uh,", "hello!", "um»", "now"], "Say «hello!» now"),
+            (&["\"Um,", "uh,", "hello!\""], "\"hello!\""),
+            (&["Say", "“um”", "again"], "Say again"),
+            (&["Say", "“um", "uh”", "again"], "Say again"),
+        ] {
+            let text = tokens.join(" ");
+            let mut segment = track(&text, &[]);
+            let shown = caption_display_segment(&segment, true).unwrap();
+            assert_eq!(shown.text, expected);
+            segment.words = words(tokens);
+            segment.end = tokens.len() as f64;
+            let shown = caption_display_segment(&segment, true).unwrap();
+            assert_eq!(shown.text, expected);
+            assert_eq!(caption_text_from_words(&shown.words), expected);
+            assert_eq!(segment.text, text);
+        }
+    }
+
+    #[test]
+    fn edited_quotes_follow_the_visible_words_without_changing_source_timings() {
+        let segment = track(
+            "“Uh, good morning!”",
+            &[("„Um,", 1.0, 1.2), ("hello", 1.5, 2.0), ("uh“", 2.1, 2.5)],
+        );
+        let shown = caption_display_segment(&segment, true).unwrap();
+        assert_eq!(shown.text, "“good morning!”");
+        assert_eq!(shown.words.len(), 1);
+        assert_eq!(shown.words[0].text, "„hello“");
+        assert_eq!((shown.start, shown.end), (1.5, 2.0));
+        assert_eq!(segment.words[1].text, "hello");
+    }
+
+    #[test]
     fn short_english_greetings_allow_hesitations_without_matching_quoted_hello() {
         for greeting in [
             &["Um,", "hello"][..],
@@ -665,6 +788,7 @@ mod tests {
             &["“Hello,", "um,", "everyone!”"],
             &["\"", "Hello,", "um,", "everyone!", "\""],
             &["„Um,", "hello", "world!“"],
+            &["„", "Um", ",", "hello", "world!", "“"],
             &["«Hello,", "uh,", "there»."],
             &["Uh,", "hello", "there."],
             &["Hello", "everybody,", "uh..."],
