@@ -26,6 +26,7 @@ vi.mock("@cap/web-backend", () => harness.storageMock());
 vi.mock("@/lib/server", () => harness.serverMock());
 vi.mock("@/lib/developer-key-hash", () => ({
 	hashKey: async (key: string) => `hash:${key}`,
+	keyHashCandidates: async (key: string) => [`hash:${key}`],
 }));
 vi.mock("@/lib/infra-standing", async (importOriginal) => ({
 	...(await importOriginal<typeof import("@/lib/infra-standing")>()),

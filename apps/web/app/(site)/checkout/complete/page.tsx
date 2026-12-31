@@ -15,6 +15,7 @@ import { BTN_PRIMARY } from "@/components/pages/HomeTwo/theme";
 import {
 	type CheckoutEnvironment,
 	checkoutPath,
+	parseCheckoutSource,
 	planForPriceId,
 } from "@/lib/checkout/plans";
 import { type CheckoutSession, checkoutStripe } from "@/lib/checkout/stripe";
@@ -48,6 +49,7 @@ const retryPath = (session: CheckoutSession) => {
 		plan: planForPriceId(lineItem?.price?.id, environment) ?? "monthly",
 		seats: lineItem?.quantity ?? 1,
 		onboarding: session.metadata?.isOnBoarding === "true",
+		source: parseCheckoutSource(session.metadata?.checkoutSource),
 	});
 };
 

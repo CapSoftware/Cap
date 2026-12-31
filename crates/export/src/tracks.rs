@@ -518,9 +518,17 @@ async fn prepare(
 /// The clip and source time the rendered export reads for each output frame:
 /// the incoming clip during a transition and the frozen frame under a hold.
 pub fn frame_source(project: &ProjectConfiguration, frame: u32, fps: u32) -> Option<(u32, f64)> {
+    remaining_clip(project, frame, fps).map(|(clip, remaining)| (clip, remaining.start))
+}
+
+fn remaining_clip(
+    project: &ProjectConfiguration,
+    frame: u32,
+    fps: u32,
+) -> Option<(u32, std::ops::Range<f64>)> {
     project
         .get_segment_time(frame as f64 / fps as f64)
-        .map(|(time, segment)| (segment.recording_clip, time))
+        .map(|(time, segment)| (segment.recording_clip, time..segment.end))
 }
 
 enum VideoJob {
@@ -960,11 +968,15 @@ async fn run_video_pass<F: FnMut(TrackProgress)>(
         if cancel.load(Ordering::Relaxed) {
             return Err(TrackExportError::Cancelled);
         }
-        let Some((clip, segment_time)) = frame_source(&prepared.project, frame_number, fps) else {
-            // Past the timeline's last instant (the frame count rounds up):
-            // hold the last frame so every track keeps the export's length.
+        let Some((clip, remaining)) = remaining_clip(&prepared.project, frame_number, fps) else {
+            let time = frame_number as f64 / fps as f64;
+            let tail = cap_rendering::timeline_tail_clip(&prepared.project, time).is_some();
             for writer in [screen, camera].into_iter().flatten() {
-                writer.send(VideoJob::Repeat)?;
+                writer.send(if tail {
+                    VideoJob::Black
+                } else {
+                    VideoJob::Repeat
+                })?;
             }
             reporter.advance();
             continue;
@@ -984,7 +996,7 @@ async fn run_video_pass<F: FnMut(TrackProgress)>(
         let frames = segment
             .decoders
             .decode_for_export(
-                segment_time,
+                remaining,
                 wants_camera,
                 screen.is_some(),
                 offsets,
@@ -994,6 +1006,10 @@ async fn run_video_pass<F: FnMut(TrackProgress)>(
             )
             .await
             .map_err(|error| format!("Decoding frame {frame_number} failed: {error}"))?;
+        let camera_active = wants_camera
+            && frames
+                .as_ref()
+                .is_none_or(|frames| frames.segment_has_camera);
         let (screen_frame, camera_frame) = match frames {
             Some(frames) => (frames.screen_frame, frames.camera_frame),
             None => (None, None),
@@ -1003,7 +1019,7 @@ async fn run_video_pass<F: FnMut(TrackProgress)>(
         if screen.is_some() {
             screen_misses.record(TrackKind::Screen, screen_frame.is_some(), time)?;
         }
-        if wants_camera {
+        if camera_active {
             camera_misses.record(TrackKind::Camera, camera_frame.is_some(), time)?;
         }
         if let Some(writer) = screen {
@@ -1014,7 +1030,7 @@ async fn run_video_pass<F: FnMut(TrackProgress)>(
             // only a frame the decoder failed to return repeats the last one.
             writer.send(match camera_frame {
                 Some(frame) => VideoJob::Frame(frame),
-                None if wants_camera => VideoJob::Repeat,
+                None if camera_active => VideoJob::Repeat,
                 None => VideoJob::Black,
             })?;
         }
@@ -1025,7 +1041,7 @@ async fn run_video_pass<F: FnMut(TrackProgress)>(
             "The screen recording could not be decoded".into(),
         ));
     }
-    if camera.is_some() && camera_misses.decoded == 0 {
+    if camera_misses.decoded == 0 && camera_misses.consecutive > 0 {
         return Err(TrackExportError::Failed(
             "The camera recording could not be decoded".into(),
         ));
@@ -1251,6 +1267,7 @@ mod tests {
         let (clip, time) = frame_source(&project, 15, fps).unwrap();
         assert_eq!(clip, 1);
         assert!((time - 11.5).abs() < 1e-9);
+        assert_eq!(remaining_clip(&project, 15, fps), Some((1, 11.5..12.0)));
         assert_eq!(frame_source(&project, 20, fps), Some((0, 4.0)));
         let (clip, time) = frame_source(&project, 35, fps).unwrap();
         assert_eq!(clip, 0);

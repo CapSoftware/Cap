@@ -26,6 +26,7 @@ import {
 	testOrganizationS3Config,
 } from "@/actions/organization/storage";
 import { useDashboardContext } from "@/app/(org)/dashboard/Contexts";
+import { getClientErrorMessage } from "@/lib/client-error-message";
 
 const defaultS3Config = {
 	provider: "aws",
@@ -130,6 +131,7 @@ export function OrganizationStorageIntegrations({
 	const runMutation = (
 		action: () => Promise<unknown>,
 		successMessage: string,
+		{ refresh = true }: { refresh?: boolean } = {},
 	) => {
 		if (!requirePro()) return;
 
@@ -137,14 +139,16 @@ export function OrganizationStorageIntegrations({
 			try {
 				await action();
 				toast.success(successMessage);
-				router.refresh();
+				if (refresh) router.refresh();
 			} catch (error) {
 				if (error instanceof Error && error.message === proRequiredMessage) {
 					setUpgradeModalOpen(true);
 					return;
 				}
 
-				toast.error(error instanceof Error ? error.message : "Request failed");
+				toast.error(
+					getClientErrorMessage(error, "Couldn't complete the storage request"),
+				);
 			}
 		});
 	};
@@ -177,6 +181,8 @@ export function OrganizationStorageIntegrations({
 					region: s3Config.region,
 				}),
 			"S3 connection verified",
+			// Refreshing re-syncs the form from saved settings, wiping unsaved input.
+			{ refresh: false },
 		);
 
 	const connectDrive = () =>
@@ -219,9 +225,7 @@ export function OrganizationStorageIntegrations({
 				return;
 			}
 
-			toast.error(
-				error instanceof Error ? error.message : "Failed to load Drive folders",
-			);
+			toast.error(getClientErrorMessage(error, "Failed to load Drive folders"));
 		} finally {
 			setFolderBrowserLoading(false);
 		}

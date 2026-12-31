@@ -317,7 +317,7 @@ export const normalizeOrganization = (
 			status: row.ownerSubscriptionStatus,
 			plan:
 				row.ownerThirdPartySubscriptionId !== null ||
-				["active", "trialing", "complete", "paid"].includes(
+				["active", "trialing", "complete", "paid", "past_due"].includes(
 					row.ownerSubscriptionStatus ?? "",
 				)
 					? "pro"

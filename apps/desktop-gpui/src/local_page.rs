@@ -149,7 +149,8 @@ mod tests {
             signed_in().contains("You’re signed in") || signed_in().contains("You're signed in")
         );
         assert!(signed_in().contains("badge done"));
-        assert!(calendar_connected().contains("Calendar connected"));
+        assert!(calendar_connected().contains("Return to Cap"));
+        assert!(calendar_connected().contains("choose which calendars to sync"));
         assert!(calendar_not_connected().contains("badge problem"));
         assert!(!unknown().contains("class=\"badge"));
         for (_, page) in every_page() {

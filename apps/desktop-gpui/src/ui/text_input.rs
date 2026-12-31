@@ -538,6 +538,7 @@ pub struct TextInputState {
     layout: Rc<RefCell<Option<InputLayout>>>,
     /// Bounds of the *text* (inside the field's padding), in window space.
     text_bounds: Option<Bounds<Pixels>>,
+    mirror: Option<Rc<RefCell<gpui::MirroredText>>>,
     line_height: Pixels,
     /// Single-line fields scroll horizontally to keep the caret visible.
     scroll_x: Pixels,
@@ -578,6 +579,7 @@ impl TextInputState {
             disabled: false,
             layout: Rc::new(RefCell::new(None)),
             text_bounds: None,
+            mirror: None,
             line_height: px(16.),
             scroll_x: px(0.),
             drag: None,
@@ -639,6 +641,22 @@ impl TextInputState {
 
     pub fn is_empty(&self) -> bool {
         self.content.is_empty()
+    }
+
+    pub fn set_mirrored(&mut self, mirrored: bool) {
+        if mirrored {
+            self.mirror.get_or_insert_with(Default::default);
+        } else {
+            self.mirror = None;
+        }
+    }
+
+    fn reflect_x(&self, x: Pixels, bounds: Bounds<Pixels>) -> Pixels {
+        if self.mirror.is_some() {
+            bounds.left() + bounds.right() - x
+        } else {
+            x
+        }
     }
 
     pub fn set_placeholder(&mut self, placeholder: impl Into<SharedString>) {
@@ -1180,6 +1198,7 @@ impl TextInputState {
         let Some(bounds) = self.text_bounds else {
             return 0;
         };
+        let position = point(self.reflect_x(position.x, bounds), position.y);
         let layout = self.layout.borrow();
         let Some(layout) = layout.as_ref() else {
             return 0;
@@ -1451,6 +1470,14 @@ impl EntityInputHandler for TextInputState {
         let end_x = bounds.left() + align + layout.x_for_offset(range.end, self.line_height)
             - self.scroll_x;
         let top = bounds.top() + self.line_height * row as f32;
+        let (start_x, end_x) = if self.mirror.is_some() {
+            (
+                self.reflect_x(end_x, bounds),
+                self.reflect_x(start_x, bounds),
+            )
+        } else {
+            (start_x, end_x)
+        };
         Some(Bounds::from_corners(
             point(start_x, top),
             point(end_x.max(start_x), top + self.line_height),
@@ -2262,6 +2289,73 @@ impl TextBody {
         });
         size
     }
+
+    fn paint_contents(
+        &self,
+        bounds: Bounds<Pixels>,
+        prepaint: &mut BodyPrepaint,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        for quad in prepaint.selection.drain(..) {
+            window.paint_quad(quad);
+        }
+
+        if let Some(placeholder) = prepaint.placeholder.take() {
+            let x = match self.align {
+                TextAlign::Left => bounds.left(),
+                TextAlign::Center => bounds.left() + (bounds.size.width - placeholder.width()) / 2.,
+                TextAlign::Right => bounds.left() + bounds.size.width - placeholder.width(),
+            };
+            placeholder
+                .paint(
+                    point(x, bounds.top()),
+                    self.line_height,
+                    TextAlign::Left,
+                    None,
+                    window,
+                    cx,
+                )
+                .ok();
+        } else {
+            let mut origin = point(bounds.left() - prepaint.scroll_x, bounds.top());
+            // `WrappedLine` is not `Clone`, so the layout is borrowed for the
+            // whole paint rather than lifted out of the cell one line at a
+            // time -- which is exactly why it lives in an `Rc<RefCell<..>>`
+            // and not inside the entity.
+            let layout = self.layout.borrow();
+            if let Some(layout) = layout.as_ref() {
+                let clip = window.content_mask().bounds;
+                for line in layout.lines.iter() {
+                    let height = line.size(self.line_height).height;
+                    if layout.key.marked.is_some()
+                        || paragraph_is_visible(
+                            line,
+                            origin.y,
+                            self.line_height,
+                            layout.max_glyph_height,
+                            clip,
+                        )
+                    {
+                        line.paint(
+                            origin,
+                            self.line_height,
+                            self.align,
+                            Some(bounds),
+                            window,
+                            cx,
+                        )
+                        .ok();
+                    }
+                    origin.y += height;
+                }
+            }
+        }
+
+        if let Some(caret) = prepaint.caret.take() {
+            window.paint_quad(caret);
+        }
+    }
 }
 
 fn intrinsic_text_size(lines: &[WrappedLine], line_height: Pixels) -> Size<Pixels> {
@@ -2516,63 +2610,14 @@ impl Element for TextBody {
             }
         });
 
-        for quad in prepaint.selection.drain(..) {
-            window.paint_quad(quad);
-        }
-
-        if let Some(placeholder) = prepaint.placeholder.take() {
-            let x = match self.align {
-                TextAlign::Left => bounds.left(),
-                TextAlign::Center => bounds.left() + (bounds.size.width - placeholder.width()) / 2.,
-                TextAlign::Right => bounds.left() + bounds.size.width - placeholder.width(),
-            };
-            placeholder
-                .paint(
-                    point(x, bounds.top()),
-                    self.line_height,
-                    TextAlign::Left,
-                    None,
-                    window,
-                    cx,
-                )
-                .ok();
+        if let Some(mirror) = self.state.read(cx).mirror.clone() {
+            mirror
+                .borrow_mut()
+                .paint(bounds.center().x, window, |window| {
+                    self.paint_contents(bounds, prepaint, window, cx);
+                });
         } else {
-            let mut origin = point(bounds.left() - prepaint.scroll_x, bounds.top());
-            // `WrappedLine` is not `Clone`, so the layout is borrowed for the
-            // whole paint rather than lifted out of the cell one line at a
-            // time -- which is exactly why it lives in an `Rc<RefCell<..>>`
-            // and not inside the entity.
-            let layout = self.layout.borrow();
-            if let Some(layout) = layout.as_ref() {
-                let clip = window.content_mask().bounds;
-                for line in layout.lines.iter() {
-                    let height = line.size(self.line_height).height;
-                    if layout.key.marked.is_some()
-                        || paragraph_is_visible(
-                            line,
-                            origin.y,
-                            self.line_height,
-                            layout.max_glyph_height,
-                            clip,
-                        )
-                    {
-                        line.paint(
-                            origin,
-                            self.line_height,
-                            self.align,
-                            Some(bounds),
-                            window,
-                            cx,
-                        )
-                        .ok();
-                    }
-                    origin.y += height;
-                }
-            }
-        }
-
-        if let Some(caret) = prepaint.caret.take() {
-            window.paint_quad(caret);
+            self.paint_contents(bounds, prepaint, window, cx);
         }
 
         // Drag-select keeps tracking outside the field's own bounds, which a
@@ -3236,6 +3281,66 @@ mod tests {
                 expected
             );
         }
+    }
+
+    #[gpui::test]
+    fn a_mirrored_field_maps_pointer_and_ime_positions_through_the_mirror(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.add_empty_window().update(|window, cx| {
+            let body = measurement_body("mirror me", window, cx);
+            body.ensure_layout(body.layout_key(window, cx), Some(px(400.)), window, cx);
+            let bounds = Bounds::new(point(px(100.), px(20.)), size(px(400.), px(45.)));
+            let x = body
+                .layout
+                .borrow()
+                .as_ref()
+                .unwrap()
+                .x_for_offset(3, px(45.));
+            body.state.update(cx, |state, _| {
+                state.text_bounds = Some(bounds);
+                state.line_height = px(45.);
+            });
+            let offset_at = |x: Pixels, cx: &mut App| {
+                body.state.read(cx).offset_for_position(point(x, px(30.)))
+            };
+            assert_eq!(offset_at(bounds.left() + x, cx), 3);
+            body.state.update(cx, |state, _| state.set_mirrored(true));
+            assert_eq!(offset_at(bounds.right() - x, cx), 3);
+            let ime = body
+                .state
+                .update(cx, |state, cx| {
+                    state.bounds_for_range(0..3, bounds, window, cx)
+                })
+                .unwrap();
+            assert_eq!(ime.right(), bounds.right());
+            assert_eq!(ime.left(), bounds.right() - x);
+            body.state.update(cx, |state, cx| {
+                state.on_mouse_down(
+                    &MouseDownEvent {
+                        position: point(bounds.right(), px(30.)),
+                        ..Default::default()
+                    },
+                    window,
+                    cx,
+                );
+                state.on_mouse_move(
+                    &MouseMoveEvent {
+                        position: point(bounds.right() - x, px(30.)),
+                        pressed_button: Some(MouseButton::Left),
+                        ..Default::default()
+                    },
+                    window,
+                    cx,
+                );
+                state.on_mouse_up(&MouseUpEvent::default(), window, cx);
+                assert_eq!(state.selection(), 0..3);
+                state.replace_text_in_range(None, "Mir", window, cx);
+                state.set_mirrored(false);
+                assert_eq!(state.text(), "Mirror me");
+                assert_eq!(state.selection(), 3..3);
+            });
+        });
     }
 
     #[gpui::test]

@@ -10,7 +10,8 @@
 //! source moved onto it, so a device that fails to open never touches the
 //! recording. Instant's camera is the on-screen bubble, which the recording
 //! does not hold, so switching it is a new preview selection, kept only once
-//! the new camera opens.
+//! the new camera opens. Linux draws the camera into Instant's video instead;
+//! `linux_instant_camera` switches what it draws.
 
 use std::{sync::Arc, time::Instant};
 
@@ -23,6 +24,9 @@ use crate::{
     i18n::tr,
     recording::{self, RecordingMode},
 };
+
+#[cfg(target_os = "linux")]
+mod linux_instant_camera;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum InputKind {
@@ -154,7 +158,8 @@ impl RecordingSession {
     }
 
     /// The recording started with a camera that is not its only picture.
-    /// Linux composites the camera into Instant recordings, which holds it.
+    /// Linux Instant draws the camera into the video, so it needs a recording
+    /// that can change what it draws.
     pub fn camera_switch_available(&self) -> bool {
         self.input_switch_live()
             && self.active.as_ref().is_some_and(|active| {
@@ -162,7 +167,10 @@ impl RecordingSession {
                     && !active.camera_only()
                     && match self.mode() {
                         Some(RecordingMode::Studio) => true,
-                        Some(RecordingMode::Instant) => cfg!(not(target_os = "linux")),
+                        #[cfg(target_os = "linux")]
+                        Some(RecordingMode::Instant) => active.linux_camera_switch().is_some(),
+                        #[cfg(not(target_os = "linux"))]
+                        Some(RecordingMode::Instant) => true,
                         None => false,
                     }
             })
@@ -221,6 +229,16 @@ impl RecordingSession {
         generation: u64,
         cx: &mut Context<Self>,
     ) {
+        #[cfg(target_os = "linux")]
+        if let InputRequest::Camera(selection) = &request
+            && let Some(camera) = self
+                .active
+                .as_ref()
+                .and_then(|active| active.linux_camera_switch())
+        {
+            self.run_linux_instant_camera_switch(selection.clone(), camera, generation, cx);
+            return;
+        }
         match request {
             InputRequest::Camera(selection) => {
                 let previous = Feeds::global(cx).read(cx).camera.clone();

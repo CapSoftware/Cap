@@ -23,6 +23,7 @@ import {
 } from "@/lib/developer-transcript-billing";
 import {
 	insufficientHoldMessage,
+	TRANSCRIPT_FULL_HOLD_MICRO_CREDITS,
 	transcriptHoldCoversSeconds,
 	transcriptHoldForAudioSeconds,
 	transcriptHoldForSourceBytes,
@@ -332,6 +333,7 @@ async function loadTranscriptRow(transcriptId: string) {
 			requestedLanguage: developerTranscripts.requestedLanguage,
 			durationSeconds: developerTranscripts.durationSeconds,
 			reservedMicroCredits: developerTranscripts.reservedMicroCredits,
+			test: developerTranscripts.test,
 			deletedAt: developerTranscripts.deletedAt,
 		})
 		.from(developerTranscripts)
@@ -779,7 +781,9 @@ async function extractAudio(
 		return failure("source_missing", FAILURE_MESSAGES.source_missing);
 	}
 	const heldSeconds = transcriptHoldCoversSeconds(
-		Number(transcript.reservedMicroCredits) || 0,
+		transcript.test
+			? TRANSCRIPT_FULL_HOLD_MICRO_CREDITS
+			: Number(transcript.reservedMicroCredits) || 0,
 	);
 	if (heldSeconds <= 0) {
 		return failure("insufficient_credits", INSUFFICIENT_CREDITS_MESSAGE);

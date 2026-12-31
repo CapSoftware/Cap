@@ -135,7 +135,7 @@ impl Frames {
             pre_roll: frames(config.pre_roll_ms),
             post_roll: frames(config.post_roll_ms),
             close: frames(config.close_silence_ms).max(1),
-            min_speech: frames(config.min_speech_ms),
+            min_speech: frames(config.min_speech_ms).max(1),
             max_segment,
             cut_search,
             cut_window,
@@ -190,7 +190,7 @@ impl Segmenter {
     pub fn open_snapshot(&self) -> Option<(u64, &[f32])> {
         self.open
             .as_ref()
-            .filter(|o| o.speech_frames() > 0)
+            .filter(|o| o.speech_frames() >= self.frames.min_speech)
             .map(|o| (o.start_sample, o.samples.as_slice()))
     }
 
@@ -328,7 +328,7 @@ impl Segmenter {
         samples: Vec<f32>,
         speech_frames: usize,
     ) -> Option<SpeechSegment> {
-        if speech_frames == 0 || speech_frames < self.frames.min_speech {
+        if speech_frames < self.frames.min_speech {
             return None;
         }
         let speech_ms = speech_frames as u64 * u64::from(self.config.frame_ms.clamp(5, 100));
@@ -426,4 +426,34 @@ fn analyse(frame: &[f32]) -> (f32, f32) {
     let db = (10.0 * (energy / n + 1e-12).log10()).max(-120.0) as f32;
     let zcr = crossings as f32 / frame.len() as f32;
     (db, zcr)
+}
+
+#[test]
+fn first_caption_requires_enough_speech_to_produce_a_final_segment() {
+    let first_pass = SAMPLE_RATE as usize;
+    for voice_ms in [160, 200, 760] {
+        let mut audio = vec![0.0; first_pass * 2];
+        let onset = 240 * first_pass / 1000;
+        let length = voice_ms * first_pass / 1000;
+        for (i, sample) in audio[onset..onset + length].iter_mut().enumerate() {
+            let t = i as f32 / SAMPLE_RATE as f32;
+            let phase = std::f32::consts::TAU * (165.0 * t + 12.0 * t * t);
+            *sample = 0.08 * (phase.sin() + 0.3 * (2.0 * phase).sin());
+        }
+        for config in [SegmenterConfig::default(), SegmenterConfig::microphone()] {
+            let eligible = voice_ms >= config.min_speech_ms as usize;
+            let mut segmenter = Segmenter::new(config);
+            assert!(segmenter.push(0, &audio[..first_pass]).is_empty());
+            assert_eq!(segmenter.open.as_ref().unwrap().samples.len(), first_pass);
+            assert_eq!(
+                segmenter
+                    .open_snapshot()
+                    .map(|(start, samples)| (start, samples.len())),
+                eligible.then_some((0, first_pass))
+            );
+            let closed = segmenter.push(first_pass as u64, &audio[first_pass..]);
+            assert_eq!(closed.len(), usize::from(eligible));
+            assert!(segmenter.open_snapshot().is_none());
+        }
+    }
 }

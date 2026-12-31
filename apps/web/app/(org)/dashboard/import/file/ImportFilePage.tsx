@@ -1,5 +1,6 @@
 "use client";
 
+import type { Folder } from "@cap/web-domain";
 import { faArrowLeft } from "@fortawesome/free-solid-svg-icons/faArrowLeft";
 import { faUpload } from "@fortawesome/free-solid-svg-icons/faUpload";
 import { useStore } from "@tanstack/react-store";
@@ -10,9 +11,17 @@ import { useDashboardContext } from "@/app/(org)/dashboard/Contexts";
 import { useUploadingContext } from "@/app/(org)/dashboard/caps/UploadingContext";
 import { FontAwesomeIcon } from "@/components/FontAwesomeIcon";
 import { UpgradeModal } from "@/components/UpgradeModal";
+import {
+	loomImportDestinationHref,
+	loomImportPageHref,
+} from "@/lib/loom-import-destination";
 import { importMediaFile } from "../import-media";
 
-export const ImportFilePage = () => {
+export const ImportFilePage = ({
+	folderId,
+}: {
+	folderId?: Folder.FolderId;
+}) => {
 	const { user, activeOrganization } = useDashboardContext();
 	const router = useRouter();
 	const inputRef = useRef<HTMLInputElement>(null);
@@ -32,13 +41,14 @@ export const ImportFilePage = () => {
 
 			const ok = await importMediaFile({
 				file,
+				folderId,
 				orgId: activeOrganization.organization.id,
 				setUploadStatus,
 			});
 
-			if (ok) router.push("/dashboard/caps");
+			if (ok) router.push(loomImportDestinationHref({ folderId }));
 		},
-		[user, activeOrganization, setUploadStatus, router],
+		[user, activeOrganization, setUploadStatus, router, folderId],
 	);
 
 	const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -91,7 +101,7 @@ export const ImportFilePage = () => {
 		<div className="flex flex-col w-full h-full">
 			<div className="mb-8">
 				<Link
-					href="/dashboard/import"
+					href={loomImportPageHref({ folderId })}
 					className="inline-flex gap-2 items-center text-sm text-gray-10 hover:text-gray-12 transition-colors mb-4"
 				>
 					<FontAwesomeIcon className="size-3" icon={faArrowLeft} />

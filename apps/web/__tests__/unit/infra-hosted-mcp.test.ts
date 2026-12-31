@@ -40,6 +40,7 @@ vi.mock("@cap/env", () => ({
 }));
 vi.mock("@/lib/developer-key-hash", () => ({
 	hashKey: async (key: string) => `hash:${key}`,
+	keyHashCandidates: async (key: string) => [`hash:${key}`],
 }));
 vi.mock("@/lib/rate-limit", async (importOriginal) => ({
 	...(await importOriginal<typeof import("@/lib/rate-limit")>()),

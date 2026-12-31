@@ -26,8 +26,19 @@ pub struct RecordingStartGate(Arc<Inner>);
 struct Inner {
     armed_at: OnceLock<Timestamps>,
     created: Instant,
+    /// Where the failsafe counts from, when a caller restarted it.
+    failsafe_from: OnceLock<Instant>,
+    /// Set while the caller waits on the person before its countdown; the
+    /// failsafe cannot open the gate until it is restarted.
+    failsafe_held: AtomicBool,
     failsafe_logged: AtomicBool,
     video_origin_at_arm: AtomicBool,
+    #[cfg(target_os = "linux")]
+    native_share_dialog: AtomicBool,
+    #[cfg(target_os = "linux")]
+    share_granted: AtomicBool,
+    #[cfg(target_os = "linux")]
+    portal_cancelled: tokio_util::sync::CancellationToken,
 }
 
 impl Default for RecordingStartGate {
@@ -41,8 +52,16 @@ impl RecordingStartGate {
         Self(Arc::new(Inner {
             armed_at: OnceLock::new(),
             created: Instant::now(),
+            failsafe_from: OnceLock::new(),
+            failsafe_held: AtomicBool::new(false),
             failsafe_logged: AtomicBool::new(false),
             video_origin_at_arm: AtomicBool::new(false),
+            #[cfg(target_os = "linux")]
+            native_share_dialog: AtomicBool::new(false),
+            #[cfg(target_os = "linux")]
+            share_granted: AtomicBool::new(false),
+            #[cfg(target_os = "linux")]
+            portal_cancelled: tokio_util::sync::CancellationToken::new(),
         }))
     }
 
@@ -74,6 +93,57 @@ impl RecordingStartGate {
         Some(Duration::from_secs_f64(offset.max(0.0)))
     }
 
+    #[cfg(target_os = "linux")]
+    pub fn use_native_share_cancel(&self) {
+        self.0.native_share_dialog.store(true, Ordering::Release);
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn uses_native_share_cancel(&self) -> bool {
+        self.0.native_share_dialog.load(Ordering::Acquire)
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn set_share_granted(&self, granted: bool) {
+        self.0.share_granted.store(granted, Ordering::Release);
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn share_granted(&self) -> bool {
+        self.0.share_granted.load(Ordering::Acquire)
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn cancel_pending_portal(&self) {
+        self.0.portal_cancelled.cancel();
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) async fn await_portal<T>(
+        &self,
+        request: impl Future<Output = anyhow::Result<T>>,
+    ) -> anyhow::Result<T> {
+        // GNOME 46 can crash on Request.Close while its chooser is open.
+        // Let it finish, but do not admit a late grant after a local stop.
+        if self.uses_native_share_cancel() {
+            anyhow::ensure!(
+                !self.0.portal_cancelled.is_cancelled(),
+                "Screen sharing cancelled"
+            );
+            let result = request.await?;
+            anyhow::ensure!(
+                !self.0.portal_cancelled.is_cancelled(),
+                "Screen sharing cancelled"
+            );
+            return Ok(result);
+        }
+        tokio::select! {
+            biased;
+            () = self.0.portal_cancelled.cancelled() => anyhow::bail!("Screen sharing cancelled"),
+            result = request => result,
+        }
+    }
+
     pub fn arm(&self) -> bool {
         self.arm_at(Timestamps::now())
     }
@@ -87,6 +157,21 @@ impl RecordingStartGate {
             );
         }
         armed
+    }
+
+    /// Holds the failsafe while a start waits on the person (a screen-share
+    /// dialog). Frames stay dropped until [`Self::arm`] or
+    /// [`Self::restart_failsafe`]; nothing waits on the gate meanwhile.
+    pub fn hold_failsafe(&self) {
+        self.0.failsafe_held.store(true, Ordering::Release);
+    }
+
+    /// Releases a hold and restarts the failsafe from now, once. For a start
+    /// whose countdown begins after the person answered.
+    pub fn restart_failsafe(&self) -> bool {
+        let restarted = self.0.failsafe_from.set(Instant::now()).is_ok();
+        self.0.failsafe_held.store(false, Ordering::Release);
+        restarted
     }
 
     pub fn armed_at(&self) -> Option<Timestamps> {
@@ -105,7 +190,16 @@ impl RecordingStartGate {
         if let Some(at) = self.0.armed_at.get() {
             return Some(*at);
         }
-        if self.0.created.elapsed() < START_GATE_FAILSAFE {
+        if self.0.failsafe_held.load(Ordering::Acquire) {
+            return None;
+        }
+        let from = self
+            .0
+            .failsafe_from
+            .get()
+            .copied()
+            .unwrap_or(self.0.created);
+        if from.elapsed() < START_GATE_FAILSAFE {
             return None;
         }
         let _ = self.0.armed_at.set(Timestamps::now());
@@ -169,6 +263,52 @@ pub(crate) enum AudioAdmission {
 mod tests {
     use super::*;
 
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn native_cancel_keeps_the_dialog_alive_and_rejects_late_approval() {
+        let gate = RecordingStartGate::new();
+        gate.use_native_share_cancel();
+        let (approve, approved) = tokio::sync::oneshot::channel();
+        let request = gate.await_portal(async { Ok(approved.await?) });
+        tokio::pin!(request);
+        assert!(futures::poll!(&mut request).is_pending());
+        gate.cancel_pending_portal();
+        assert!(futures::poll!(&mut request).is_pending());
+        approve.send(()).unwrap();
+        assert!(request.await.is_err());
+        assert!(gate.await_portal(async { Ok(()) }).await.is_err());
+        assert!(!gate.is_armed());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn portal_cancel_drops_pending_share_and_wins_over_late_approval() {
+        let gate = RecordingStartGate::new();
+        let (started, pending) = tokio::sync::oneshot::channel();
+        let (approve, approved) = tokio::sync::oneshot::channel();
+        let task = tokio::spawn({
+            let gate = gate.clone();
+            async move {
+                gate.await_portal(async move {
+                    started.send(()).unwrap();
+                    Ok(approved.await?)
+                })
+                .await
+            }
+        });
+        pending.await.unwrap();
+        gate.cancel_pending_portal();
+        assert!(task.await.unwrap().is_err());
+        assert!(approve.send(()).is_err());
+        assert!(gate.await_portal(async { Ok(()) }).await.is_err());
+        assert!(
+            RecordingStartGate::new()
+                .await_portal(async { Ok(()) })
+                .await
+                .is_ok()
+        );
+    }
+
     fn at(base: Timestamps, offset_ms: i64) -> Timestamp {
         let instant = base.instant();
         if offset_ms >= 0 {
@@ -180,6 +320,56 @@ mod tests {
                     .unwrap(),
             )
         }
+    }
+
+    fn gate_created_ago(ago: Duration) -> RecordingStartGate {
+        RecordingStartGate(Arc::new(Inner {
+            armed_at: OnceLock::new(),
+            created: Instant::now().checked_sub(ago).unwrap(),
+            failsafe_from: OnceLock::new(),
+            failsafe_held: AtomicBool::new(false),
+            failsafe_logged: AtomicBool::new(false),
+            video_origin_at_arm: AtomicBool::new(false),
+            #[cfg(target_os = "linux")]
+            native_share_dialog: AtomicBool::new(false),
+            #[cfg(target_os = "linux")]
+            share_granted: AtomicBool::new(false),
+            #[cfg(target_os = "linux")]
+            portal_cancelled: tokio_util::sync::CancellationToken::new(),
+        }))
+    }
+
+    #[test]
+    fn held_failsafe_keeps_a_late_gate_closed_until_restarted_and_armed() {
+        let late = START_GATE_FAILSAFE + Duration::from_secs(1);
+        let base = Timestamps::now();
+        let held = gate_created_ago(late);
+        held.hold_failsafe();
+        assert!(held.armed_instant().is_none());
+        assert!(!held.admits_video(at(base, 0)));
+        assert_eq!(
+            held.admit_audio(at(base, 0), 480, 48_000),
+            AudioAdmission::Drop
+        );
+        assert!(held.restart_failsafe());
+        assert!(held.armed_instant().is_none());
+        assert!(held.arm());
+        assert!(held.armed_instant().is_some());
+    }
+
+    #[test]
+    fn restarted_failsafe_keeps_the_gate_closed_until_armed() {
+        let late = START_GATE_FAILSAFE + Duration::from_secs(1);
+        let unrestarted = gate_created_ago(late);
+        assert!(unrestarted.armed_instant().is_some());
+
+        let restarted = gate_created_ago(late);
+        assert!(restarted.restart_failsafe());
+        assert!(!restarted.restart_failsafe());
+        assert!(restarted.armed_instant().is_none());
+        assert!(!restarted.is_armed());
+        assert!(restarted.arm());
+        assert!(restarted.armed_instant().is_some());
     }
 
     #[test]

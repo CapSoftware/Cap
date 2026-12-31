@@ -18,6 +18,7 @@ import {
 	reconcileLoomMigrationInventory,
 	updateLoomMigrationStatus,
 } from "@/actions/loom-concierge";
+import { getClientErrorMessage } from "@/lib/client-error-message";
 import type { OperatorLoomMigrationView } from "@/lib/loom-concierge";
 import { parseConciergeLoomCsv } from "@/lib/loom-csv";
 import {
@@ -97,7 +98,10 @@ function QueueItem({ request }: { request: OperatorLoomMigrationView }) {
 			await refresh();
 			toast.success("Migration status updated.");
 		},
-		onError: (error) => toast.error(error.message),
+		onError: (error) =>
+			toast.error(
+				getClientErrorMessage(error, "Could not update the migration status."),
+			),
 	});
 	const reconcileMutation = useMutation({
 		mutationFn: async () =>
@@ -115,7 +119,10 @@ function QueueItem({ request }: { request: OperatorLoomMigrationView }) {
 				`Removed ${removedCount} deleted recording entries. ${hasMore ? "More entries remain; reconcile again." : "Check source counts before completing the migration."}`,
 			);
 		},
-		onError: (error) => toast.error(error.message),
+		onError: (error) =>
+			toast.error(
+				getClientErrorMessage(error, "Could not reconcile the recording list."),
+			),
 	});
 	const importMutation = useMutation({
 		mutationFn: async () => {
@@ -153,7 +160,7 @@ function QueueItem({ request }: { request: OperatorLoomMigrationView }) {
 		onError: async (error) => {
 			await refresh();
 			toast.error(
-				`${error.message} Check the rows already started before retrying.`,
+				`${getClientErrorMessage(error, "Could not start all imports.")} Check the rows already started before retrying.`,
 			);
 		},
 	});
@@ -204,7 +211,7 @@ function QueueItem({ request }: { request: OperatorLoomMigrationView }) {
 		onError: async (error) => {
 			await refresh();
 			toast.error(
-				`${error.message} The same Loom URL can be retried after checking its upload.`,
+				`${getClientErrorMessage(error, "Could not confirm the Loom upload.")} The same Loom URL can be retried after checking its upload.`,
 			);
 		},
 	});
@@ -229,7 +236,12 @@ function QueueItem({ request }: { request: OperatorLoomMigrationView }) {
 		},
 		onError: async (error) => {
 			await refresh();
-			toast.error(error.message);
+			toast.error(
+				getClientErrorMessage(
+					error,
+					"Could not resume processing the Loom file.",
+				),
+			);
 		},
 	});
 	const filePending = fileMutation.isPending || resumeFileMutation.isPending;
@@ -300,9 +312,7 @@ function QueueItem({ request }: { request: OperatorLoomMigrationView }) {
 						} catch (error) {
 							setCsvRows([]);
 							toast.error(
-								error instanceof Error
-									? error.message
-									: "Could not read the CSV.",
+								getClientErrorMessage(error, "Could not read the CSV."),
 							);
 						}
 					}}
@@ -651,7 +661,10 @@ export function LoomMigrationQueue() {
 			)}
 			{queueQuery.isError && (
 				<div className="rounded-lg border border-red-400/30 bg-red-400/10 p-4 text-sm text-red-400">
-					Could not load the queue. {queueQuery.error.message}
+					{getClientErrorMessage(
+						queueQuery.error,
+						"Could not load the migration queue.",
+					)}
 					<button
 						className="ml-2 underline"
 						onClick={() => queueQuery.refetch()}

@@ -9,6 +9,9 @@
 //! module, or inside the GPU driver a live encoder runs on, that encoder is
 //! skipped until the next app version, and recording falls through to the
 //! next encoder in the order and, at worst, libx264.
+//!
+//! Linux does the same for VA-API and NVENC, and for VA-API and NVDEC decode
+//! sessions (`vaapi_decode`, `cuda_decode`), which then decode in software.
 
 use serde_json::{Value, json};
 
@@ -19,12 +22,14 @@ const DISABLED_BY_CRASH: &str = "hardwareEncodersDisabledByCrash";
 /// Call once at startup, after [`crash_capture::begin_session`] and before any
 /// recording or export can open an encoder.
 pub fn configure(previous: Option<&UncleanEnd>) {
-    if !cfg!(target_os = "windows") {
+    if !cfg!(any(target_os = "windows", target_os = "linux")) {
         return;
     }
     cap_enc_ffmpeg::hardware_crash::set_hardware_encoder_observer(|name, active| {
         if active {
             crash_capture::enter_hardware_encoder(name);
+            #[cfg(all(any(debug_assertions, test), target_os = "linux"))]
+            test_crash::fault_if_requested(name);
         } else {
             crash_capture::exit_hardware_encoder(name);
         }
@@ -126,6 +131,10 @@ enum Fault {
 }
 
 fn classify_module(module: &str) -> Fault {
+    #[cfg(target_os = "linux")]
+    if let Some(fault) = classify_linux_module(module) {
+        return fault;
+    }
     const INTEL: &[&str] = &["h264_qsv", "h264_mf"];
     const NVIDIA: &[&str] = &["h264_nvenc", "h264_mf"];
     const AMD: &[&str] = &["h264_amf", "h264_mf"];
@@ -162,6 +171,128 @@ fn classify_module(module: &str) -> Fault {
         .iter()
         .find(|(prefix, _)| module.starts_with(prefix))
         .map_or(Fault::Elsewhere, |(_, fault)| *fault)
+}
+
+/// Linux libraries that run hardware video code inside Cap. FFmpeg loads
+/// NVENC (`libnvidia-encode`) and NVDEC (`libnvcuvid`) itself; libva loads
+/// the VA-API driver (`*_drv_video.so`), which runs on gmmlib (Intel), Mesa
+/// (`libgallium`, AMD) and libdrm. Those are shared with rendering, so they
+/// blame only the live sessions of their kind.
+#[cfg(target_os = "linux")]
+fn classify_linux_module(module: &str) -> Option<Fault> {
+    const VAAPI: &[&str] = &["h264_vaapi", "vaapi_decode"];
+    const NVIDIA: &[&str] = &["h264_nvenc", "cuda_decode"];
+    // First match wins.
+    const MODULES: &[(&str, Fault)] = &[
+        ("libnvidia-encode", Fault::Encoder("h264_nvenc")),
+        ("libnvcuvid", Fault::Encoder("cuda_decode")),
+        ("libcuda", Fault::Driver(NVIDIA)),
+        ("libnvidia-", Fault::Driver(NVIDIA)),
+        ("libegl_nvidia", Fault::Driver(NVIDIA)),
+        ("libglx_nvidia", Fault::Driver(NVIDIA)),
+        ("libva", Fault::Driver(VAAPI)),
+        ("libigdgmm", Fault::Driver(VAAPI)),
+        ("libgallium", Fault::Driver(VAAPI)),
+        ("libdrm", Fault::Driver(VAAPI)),
+    ];
+    let module = module.to_ascii_lowercase();
+    if module.contains("_drv_video") {
+        return Some(Fault::Driver(VAAPI));
+    }
+    MODULES
+        .iter()
+        .find(|(prefix, _)| module.starts_with(prefix))
+        .map(|(_, fault)| *fault)
+}
+
+/// Debug and test builds only, for rigs whose GPU does not crash on demand
+/// (or that have none): `CAP_GPUI_TEST_HW_CRASH=<session>` faults inside the
+/// real library the moment that hardware session goes live, the way a driver
+/// fault would. `h264_vaapi` and `vaapi_decode` fault in libva,
+/// `h264_nvenc` in libnvidia-encode, `cuda_decode` in libcuda.
+/// `<session>:cap` faults in Cap's own code instead, which must not blame it.
+#[cfg(all(any(debug_assertions, test), target_os = "linux"))]
+mod test_crash {
+    use std::ffi::{CStr, c_int, c_uint, c_void};
+
+    pub fn fault_if_requested(name: &str) {
+        let Ok(spec) = std::env::var("CAP_GPUI_TEST_HW_CRASH") else {
+            return;
+        };
+        let (session, place) = spec.split_once(':').unwrap_or((spec.as_str(), "library"));
+        if session != name {
+            return;
+        }
+        tracing::warn!(
+            session,
+            place,
+            "test hook: faulting with a hardware session live"
+        );
+        if place == "cap" {
+            crate::crash_capture::trigger_test_fault()
+        }
+        // Each call is handed a bad pointer that the library reads through.
+        let bad = 8 as *mut c_void;
+        unsafe {
+            match name {
+                "h264_vaapi" | "vaapi_decode" => {
+                    let Some(initialize) = symbol(c"libva.so.2", c"vaInitialize") else {
+                        return;
+                    };
+                    let initialize: unsafe extern "C" fn(
+                        *mut c_void,
+                        *mut c_int,
+                        *mut c_int,
+                    ) -> c_int = std::mem::transmute(initialize);
+                    let (mut major, mut minor) = (0, 0);
+                    initialize(bad, &mut major, &mut minor);
+                }
+                "h264_nvenc" => {
+                    let Some(create) =
+                        symbol(c"libnvidia-encode.so.1", c"NvEncodeAPICreateInstance")
+                    else {
+                        return;
+                    };
+                    let create: unsafe extern "C" fn(*mut c_void) -> c_int =
+                        std::mem::transmute(create);
+                    create(bad);
+                }
+                "cuda_decode" => {
+                    let (Some(init), Some(device_get)) = (
+                        symbol(c"libcuda.so.1", c"cuInit"),
+                        symbol(c"libcuda.so.1", c"cuDeviceGet"),
+                    ) else {
+                        return;
+                    };
+                    let init: unsafe extern "C" fn(c_uint) -> c_int = std::mem::transmute(init);
+                    let device_get: unsafe extern "C" fn(*mut c_void, c_int) -> c_int =
+                        std::mem::transmute(device_get);
+                    init(0);
+                    device_get(bad, 0);
+                }
+                _ => return,
+            }
+        }
+        tracing::error!(session, "test hook: the library did not fault");
+    }
+
+    unsafe fn symbol(library: &CStr, name: &CStr) -> Option<*mut c_void> {
+        let handle = unsafe { libc::dlopen(library.as_ptr(), libc::RTLD_NOW) };
+        let symbol = if handle.is_null() {
+            std::ptr::null_mut()
+        } else {
+            unsafe { libc::dlsym(handle, name.as_ptr()) }
+        };
+        if symbol.is_null() {
+            tracing::error!(
+                ?library,
+                ?name,
+                "test hook: could not load the library to fault in"
+            );
+            return None;
+        }
+        Some(symbol)
+    }
 }
 
 /// The encoders a previous session's death is blamed on. Only a native crash
@@ -303,6 +434,84 @@ mod tests {
         assert!(blamed_encoders(&killed).is_empty());
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_libraries_are_classified_by_session_kind() {
+        const VAAPI: Fault = Fault::Driver(&["h264_vaapi", "vaapi_decode"]);
+        const NVIDIA: Fault = Fault::Driver(&["h264_nvenc", "cuda_decode"]);
+        assert_eq!(
+            classify_module("libnvidia-encode.so.1"),
+            Fault::Encoder("h264_nvenc")
+        );
+        assert_eq!(
+            classify_module("libnvcuvid.so.1"),
+            Fault::Encoder("cuda_decode")
+        );
+        for nvidia in [
+            "libcuda.so.1",
+            "libnvidia-glcore.so.550.120",
+            "libnvidia-eglcore.so.550.120",
+            "libEGL_nvidia.so.0",
+            "libGLX_nvidia.so.0",
+        ] {
+            assert_eq!(classify_module(nvidia), NVIDIA, "{nvidia}");
+        }
+        for vaapi in [
+            "libva.so.2",
+            "libva-drm.so.2.2000.0",
+            "iHD_drv_video.so",
+            "i965_drv_video.so",
+            "radeonsi_drv_video.so",
+            "nvidia_drv_video.so",
+            "iHD_drv_video.so (deleted)",
+            "libigdgmm.so.12.4.0",
+            "libgallium-24.2.8-1ubuntu1~24.04.1.so",
+            "libdrm_amdgpu.so.1.0.0",
+            "libdrm.so.2",
+        ] {
+            assert_eq!(classify_module(vaapi), VAAPI, "{vaapi}");
+        }
+        for elsewhere in [
+            "libc.so.6",
+            "libstdc++.so.6",
+            "libavcodec.so.61",
+            "libvulkan_radeon.so",
+            "libwayland-client.so.0",
+            "cap-gpui",
+            "Cap.AppImage",
+        ] {
+            assert_eq!(classify_module(elsewhere), Fault::Elsewhere, "{elsewhere}");
+        }
+
+        // A VA-API driver fault blames the live VA-API sessions only.
+        assert_eq!(
+            blamed_encoders(&crash(
+                Some("iHD_drv_video.so"),
+                &["h264_vaapi", "h264_nvenc"]
+            )),
+            ["h264_vaapi"]
+        );
+        assert_eq!(
+            blamed_encoders(&crash(Some("libva.so.2"), &["vaapi_decode"])),
+            ["vaapi_decode"]
+        );
+        assert!(blamed_encoders(&crash(Some("libva.so.2"), &["h264_nvenc"])).is_empty());
+        assert_eq!(
+            blamed_encoders(&crash(Some("libnvidia-encode.so.1"), &[])),
+            ["h264_nvenc"]
+        );
+        assert_eq!(
+            blamed_encoders(&crash(Some("libcuda.so.1"), &["cuda_decode", "h264_vaapi"])),
+            ["cuda_decode"]
+        );
+        for module in [Some("libc.so.6"), Some("cap-gpui"), None] {
+            assert!(
+                blamed_encoders(&crash(module, &["h264_vaapi", "vaapi_decode"])).is_empty(),
+                "{module:?}"
+            );
+        }
+    }
+
     #[test]
     fn a_crash_disables_its_encoder_until_the_next_version() {
         let disabled = |version: &str, encoders: &[&str]| Disabled {
@@ -408,7 +617,7 @@ mod process_tests {
             "fault" => {
                 let _session =
                     cap_enc_ffmpeg::hardware_crash::HardwareEncoderSession::begin("h264_mf");
-                unsafe { std::ptr::write_volatile(std::ptr::null_mut::<u8>(), 1) }
+                crate::crash_capture::trigger_test_fault()
             }
             _ => {}
         }
@@ -601,5 +810,345 @@ mod process_tests {
             next.trace
         );
         assert!(tried_media_foundation(&next.trace), "{}", next.trace);
+    }
+}
+
+/// Linux: the whole loop with real faults. Each launch runs in a child copy of
+/// this test binary, as on Windows; a crash is a real signal through
+/// `crash_capture`'s handler, inside the real libva where one is installed.
+#[cfg(all(test, target_os = "linux"))]
+mod linux_process_tests {
+    use std::{
+        path::{Path, PathBuf},
+        process::Command,
+    };
+
+    const CHILD: &str = "CAP_ENCODER_RECOVERY_CHILD";
+    const LOGS: &str = "CAP_ENCODER_RECOVERY_LOGS";
+    const SESSION: &str = "CAP_ENCODER_RECOVERY_SESSION";
+    const TRACE_FILE: &str = "trace.log";
+    const TESTS: &str = "encoder_recovery::linux_process_tests::";
+
+    fn start(logs: &Path) {
+        let trace = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(logs.join(TRACE_FILE))
+            .unwrap();
+        let _ = tracing_subscriber::fmt()
+            .with_writer(std::sync::Mutex::new(trace))
+            .with_ansi(false)
+            .with_max_level(tracing::Level::DEBUG)
+            .try_init();
+        crate::crash_capture::install(logs);
+        let previous = crate::crash_capture::begin_session(logs);
+        super::configure(previous.as_ref());
+    }
+
+    fn child(kind: &str) -> bool {
+        if std::env::var(CHILD).as_deref() != Ok(kind) {
+            return false;
+        }
+        let logs = PathBuf::from(std::env::var(LOGS).unwrap());
+        start(&logs);
+        match kind {
+            // A recording encoder with VA-API first, as a host with an Intel
+            // or AMD render node orders it.
+            "record" => {
+                for name in ["h264_vaapi", "vaapi_decode", "h264_nvenc", "cuda_decode"] {
+                    if cap_enc_ffmpeg::hardware_crash::hardware_encoder_disabled(name) {
+                        println!("disabled={name}");
+                    }
+                }
+                ffmpeg::init().unwrap();
+                let mut output = ffmpeg::format::output(&logs.join("out.mp4")).unwrap();
+                let info = cap_media_info::VideoInfo::from_raw_ffmpeg(
+                    ffmpeg::format::Pixel::NV12,
+                    1280,
+                    720,
+                    30,
+                );
+                let encoder = cap_enc_ffmpeg::h264::H264Encoder::builder(info)
+                    .with_encoder_priority_override(&["h264_vaapi", "libx264"])
+                    .build(&mut output)
+                    .unwrap();
+                println!("selected encoder={}", encoder.codec_name());
+                drop(encoder);
+                crate::crash_capture::mark_clean_exit();
+            }
+            // A hardware session goes live and the debug hook faults where
+            // `CAP_GPUI_TEST_HW_CRASH` says.
+            "session" => {
+                let name = std::env::var(SESSION).unwrap();
+                let _session = cap_enc_ffmpeg::hardware_crash::HardwareEncoderSession::begin(&name);
+                println!("survived");
+            }
+            "abort" => {
+                let _session =
+                    cap_enc_ffmpeg::hardware_crash::HardwareEncoderSession::begin("h264_vaapi");
+                std::process::abort();
+            }
+            _ => {}
+        }
+        true
+    }
+
+    struct Launch {
+        stdout: String,
+        trace: String,
+        success: bool,
+    }
+
+    fn launch(test: &str, kind: &str, logs: &Path, env: &[(&str, &str)]) -> Launch {
+        let _ = std::fs::remove_file(logs.join(TRACE_FILE));
+        let output = Command::new(std::env::current_exe().unwrap())
+            .args([
+                &format!("{TESTS}{test}"),
+                "--exact",
+                "--nocapture",
+                "--test-threads=1",
+            ])
+            .env(CHILD, kind)
+            .env(LOGS, logs)
+            .env("CAP_GPUI_TAURI_STORE", logs.join("store"))
+            .envs(env.iter().copied())
+            .output()
+            .unwrap();
+        Launch {
+            stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+            trace: std::fs::read_to_string(logs.join(TRACE_FILE)).unwrap_or_default(),
+            success: output.status.success(),
+        }
+    }
+
+    fn report(label: &str, launch: &Launch) {
+        println!("--- {label}");
+        for line in launch
+            .stdout
+            .lines()
+            .chain(launch.trace.lines())
+            .filter(|line| {
+                line.contains("selected encoder=")
+                    || line.contains("disabled=")
+                    || line.contains("h264_vaapi")
+                    || line.contains("hardware video encoder")
+                    || line.contains("test hook")
+            })
+        {
+            println!("{line}");
+        }
+    }
+
+    fn crash_record(logs: &Path) -> String {
+        std::fs::read_to_string(logs.join(crate::crash_capture::CRASH_FILE)).unwrap_or_default()
+    }
+
+    fn libva_installed() -> bool {
+        let handle = unsafe { libc::dlopen(c"libva.so.2".as_ptr(), libc::RTLD_NOW) };
+        !handle.is_null()
+    }
+
+    fn tried_vaapi(launch: &Launch) -> bool {
+        !launch.trace.lines().any(|line| {
+            line.contains("Skipping hardware H264 encoder disabled after it crashed Cap")
+                && line.contains("encoder=h264_vaapi")
+        })
+    }
+
+    const RECORD: &str = "next_launch_after_a_vaapi_fault_records_in_software";
+
+    #[test]
+    fn next_launch_after_a_vaapi_fault_records_in_software() {
+        if child("record") || child("session") {
+            return;
+        }
+        if !libva_installed() {
+            eprintln!("libva.so.2 is not installed here; skipping");
+            return;
+        }
+        let logs = tempfile::tempdir().unwrap();
+
+        let first = launch(RECORD, "record", logs.path(), &[]);
+        report("clean start", &first);
+        assert!(first.success, "{}\n{}", first.stdout, first.trace);
+        assert!(tried_vaapi(&first), "{}", first.trace);
+
+        // VA-API's driver code faults while the encoder is live.
+        let died = launch(
+            RECORD,
+            "session",
+            logs.path(),
+            &[
+                (SESSION, "h264_vaapi"),
+                ("CAP_GPUI_TEST_HW_CRASH", "h264_vaapi"),
+            ],
+        );
+        report("fault in libva with h264_vaapi live", &died);
+        assert!(!died.success && !died.stdout.contains("survived"));
+        let marker = std::fs::read_to_string(logs.path().join("cap-gpui.session")).unwrap();
+        assert!(marker.contains(" hwenc=h264_vaapi"), "{marker}");
+        let record = crash_record(logs.path());
+        println!("{record}");
+        assert!(record.contains(" in libva.so.2"), "{record}");
+
+        // The next launch skips VA-API and records with libx264.
+        let next = launch(RECORD, "record", logs.path(), &[]);
+        report("after the libva fault", &next);
+        assert!(next.success, "{}\n{}", next.stdout, next.trace);
+        assert!(
+            next.trace
+                .contains("crashed inside a hardware video encoder"),
+            "{}",
+            next.trace
+        );
+        assert!(
+            next.stdout.contains("disabled=h264_vaapi"),
+            "{}",
+            next.stdout
+        );
+        assert!(
+            !next.stdout.contains("disabled=vaapi_decode"),
+            "{}",
+            next.stdout
+        );
+        assert!(!tried_vaapi(&next), "{}", next.trace);
+        assert!(
+            next.stdout.contains("selected encoder=libx264"),
+            "{}",
+            next.stdout
+        );
+
+        // And the launch after that still does, in this version.
+        let after = launch(RECORD, "record", logs.path(), &[]);
+        report("the launch after that", &after);
+        assert!(after.success);
+        assert!(
+            after.trace.contains("stay off after a crash"),
+            "{}",
+            after.trace
+        );
+        assert!(!tried_vaapi(&after), "{}", after.trace);
+    }
+
+    #[test]
+    fn a_vaapi_decode_fault_turns_off_vaapi_decode_only() {
+        if child("record") || child("session") {
+            return;
+        }
+        if !libva_installed() {
+            eprintln!("libva.so.2 is not installed here; skipping");
+            return;
+        }
+        let logs = tempfile::tempdir().unwrap();
+        let test = "a_vaapi_decode_fault_turns_off_vaapi_decode_only";
+        let died = launch(
+            test,
+            "session",
+            logs.path(),
+            &[
+                (SESSION, "vaapi_decode"),
+                ("CAP_GPUI_TEST_HW_CRASH", "vaapi_decode"),
+            ],
+        );
+        report("fault in libva with vaapi_decode live", &died);
+        assert!(!died.success);
+        let next = launch(test, "record", logs.path(), &[]);
+        report("after the decode fault", &next);
+        assert!(next.success, "{}\n{}", next.stdout, next.trace);
+        assert!(
+            next.stdout.contains("disabled=vaapi_decode"),
+            "{}",
+            next.stdout
+        );
+        assert!(
+            !next.stdout.contains("disabled=h264_vaapi"),
+            "{}",
+            next.stdout
+        );
+        assert!(tried_vaapi(&next), "{}", next.trace);
+    }
+
+    /// Faults that are not VA-API's: Cap's own code and an abort in libc,
+    /// both with the VA-API encoder live. Neither turns it off.
+    #[test]
+    fn faults_outside_hardware_libraries_keep_the_encoder() {
+        if child("record") || child("session") || child("abort") {
+            return;
+        }
+        let test = "faults_outside_hardware_libraries_keep_the_encoder";
+        for (label, kind, env) in [
+            (
+                "fault in Cap's own code",
+                "session",
+                &[
+                    (SESSION, "h264_vaapi"),
+                    ("CAP_GPUI_TEST_HW_CRASH", "h264_vaapi:cap"),
+                ][..],
+            ),
+            ("abort", "abort", &[][..]),
+        ] {
+            let logs = tempfile::tempdir().unwrap();
+            let died = launch(test, kind, logs.path(), env);
+            report(label, &died);
+            assert!(!died.success);
+            println!("{}", crash_record(logs.path()));
+            let next = launch(test, "record", logs.path(), &[]);
+            report(&format!("after {label}"), &next);
+            assert!(next.success, "{}\n{}", next.stdout, next.trace);
+            assert!(
+                next.trace
+                    .contains("crashed outside the live hardware video encoders"),
+                "{label}: {}",
+                next.trace
+            );
+            assert!(
+                !next.stdout.contains("disabled="),
+                "{label}: {}",
+                next.stdout
+            );
+            assert!(tried_vaapi(&next), "{label}: {}", next.trace);
+        }
+    }
+
+    /// The marker and crash record an NVENC driver fault leaves (as the
+    /// handler writes them), for hosts without an NVIDIA GPU.
+    #[test]
+    fn an_nvenc_fault_record_turns_off_nvenc_only() {
+        if child("record") {
+            return;
+        }
+        let logs = tempfile::tempdir().unwrap();
+        std::fs::write(
+            logs.path().join("cap-gpui.session"),
+            format!(
+                "pid=1 started=2026-12-08T21:00:00.000Z version={} hwenc=h264_nvenc\n",
+                env!("CARGO_PKG_VERSION")
+            ),
+        )
+        .unwrap();
+        std::fs::write(
+            logs.path().join(crate::crash_capture::CRASH_FILE),
+            "native crash: signal 11 (SIGSEGV) fault address 0x0000000000000008 pid 1\n\
+             native crash: pc 0x00007f3a1c2d3e4f in libnvidia-encode.so.550.120+0x0000000000023e4f\n",
+        )
+        .unwrap();
+        let next = launch(
+            "an_nvenc_fault_record_turns_off_nvenc_only",
+            "record",
+            logs.path(),
+            &[],
+        );
+        report("after an NVENC fault", &next);
+        assert!(next.success, "{}\n{}", next.stdout, next.trace);
+        assert!(
+            next.stdout.contains("disabled=h264_nvenc"),
+            "{}",
+            next.stdout
+        );
+        assert!(
+            !next.stdout.contains("disabled=h264_vaapi"),
+            "{}",
+            next.stdout
+        );
     }
 }

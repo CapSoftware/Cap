@@ -1,14 +1,28 @@
-use std::{cell::Cell, collections::HashMap, rc::Rc, time::Duration};
-
-use gpui::{
-    Animation, AnimationExt, AnyElement, App, AppContext as _, Context, Entity, EventEmitter,
-    FocusHandle, FontWeight, HighlightStyle, Hsla, InteractiveElement, InteractiveText,
-    IntoElement, KeyDownEvent, ParentElement, Render, ScrollHandle, SharedString,
-    StatefulInteractiveElement, Styled, StyledText, Subscription, Task, WeakEntity, Window, div,
-    ease_out_quint, prelude::FluentBuilder, px, svg,
+use std::{
+    cell::{Cell, RefCell},
+    collections::HashMap,
+    ops::Range,
+    rc::Rc,
+    time::{Duration, Instant},
 };
 
-use super::{glass, style::Palette};
+use gpui::{
+    Animation, AnimationExt, AnyElement, App, AppContext as _, ClipboardItem, Context,
+    CursorStyle, DispatchPhase, Div, Entity, EventEmitter, FocusHandle, FontWeight,
+    HighlightStyle, Hsla, InteractiveElement, IntoElement, KeyDownEvent, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, Render,
+    ScrollHandle, SharedString, StatefulInteractiveElement, Styled, StyledText, Subscription,
+    Task, TextLayout, WeakEntity, Window, div, ease_out_quint, prelude::FluentBuilder, px, svg,
+};
+
+mod select;
+#[cfg(test)]
+mod tests;
+mod thinking;
+
+pub(super) use select::{AnswerDoc, Pos, answer_doc};
+
+use super::{ASK_THREAD_CONTEXT, AskCopy, AskSelectAll, glass, style::Palette};
 use crate::{
     i18n::tr,
     meetings::{AiAccess, AskTurn, MeetingEvent, Meetings, NotesError, generate::AskRole},
@@ -84,7 +98,7 @@ pub enum AskChip {
     WriteNotes,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct Exchange {
     question: String,
     answer: String,
@@ -93,8 +107,83 @@ struct Exchange {
     /// Refused because this free meeting's questions are used up.
     used_up: bool,
     done: bool,
+    canceled: bool,
     /// Which lines were left out of what the answer was given.
     left_out: String,
+    started_at: Option<Instant>,
+    thought_for: Option<Duration>,
+}
+
+impl Exchange {
+    fn thinking(&self) -> bool {
+        !self.done
+            && !self.canceled
+            && self.answer.is_empty()
+            && self.error.is_none()
+            && self.locked.is_none()
+    }
+
+    fn completed(&self) -> bool {
+        self.done && !self.canceled && self.error.is_none() && self.locked.is_none()
+    }
+
+    fn first_words(&mut self, now: Instant) {
+        if self.thought_for.is_none()
+            && !self.answer.is_empty()
+            && let Some(started) = self.started_at
+        {
+            self.thought_for = Some(now.saturating_duration_since(started));
+        }
+    }
+
+    fn thought_secs(&self) -> Option<u64> {
+        let shown = !self.answer.is_empty() && self.error.is_none() && self.locked.is_none();
+        self.thought_for
+            .map(|thought| thought.as_secs())
+            .filter(|secs| shown && *secs >= 1)
+    }
+}
+
+fn animates(thread: &[Exchange], still: bool) -> bool {
+    !still && thread.last().is_some_and(Exchange::thinking)
+}
+
+fn stays_still(reduced_motion: bool, specs: Option<&gpui::GpuSpecs>) -> bool {
+    reduced_motion || specs.is_some_and(crate::onboarding_window::draws_on_cpu)
+}
+
+const COPIED_FOR: Duration = Duration::from_millis(1600);
+const DRAG_SLOP: f32 = 3.;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Granularity {
+    Char,
+    Word,
+    Block,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Selection {
+    exchange: usize,
+    anchor: Pos,
+    head: Pos,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Press {
+    pub pos: Pos,
+    pub exact: bool,
+    pub at: Point<Pixels>,
+    pub clicks: usize,
+    pub shift: bool,
+}
+
+struct Drag {
+    granularity: Granularity,
+    origin: Range<Pos>,
+    down: Point<Pixels>,
+    moved: bool,
+    reveal: Option<Vec<String>>,
 }
 
 pub struct AskPanel {
@@ -119,6 +208,17 @@ pub struct AskPanel {
     sheet: bool,
     live: Option<LiveLine>,
     links: HashMap<usize, AnswerLinks>,
+    /// Focused by a click in the answers, so the copy keys reach them.
+    answer_focus: FocusHandle,
+    selection: Option<Selection>,
+    drag: Option<Drag>,
+    /// Each answer's laid-out lines from the last frame, to find the
+    /// character under the pointer.
+    layouts: RefCell<HashMap<usize, Vec<TextLayout>>>,
+    hover_stamp: bool,
+    copied: Option<usize>,
+    software_render: Option<bool>,
+    _copied_task: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -168,12 +268,8 @@ impl AskPanel {
                 cx.subscribe(&meetings, |this, _, event: &MeetingEvent, cx| {
                     if let MeetingEvent::AskProgress { doc_id, answer } = event
                         && Some(doc_id) == this.doc_id.as_ref()
-                        && let Some(last) = this.thread.last_mut()
-                        && !last.done
                     {
-                        last.answer.clone_from(answer);
-                        this.scroll.scroll_to_bottom();
-                        cx.notify();
+                        this.progress(answer, cx);
                     }
                 }),
             );
@@ -196,8 +292,33 @@ impl AskPanel {
             sheet: false,
             live: None,
             links: HashMap::new(),
+            answer_focus: cx.focus_handle(),
+            selection: None,
+            drag: None,
+            layouts: RefCell::new(HashMap::new()),
+            hover_stamp: false,
+            copied: None,
+            software_render: None,
+            _copied_task: None,
             _subscriptions: subscriptions,
         }
+    }
+
+    fn progress(&mut self, answer: &str, cx: &mut Context<Self>) {
+        let Some(last) = self
+            .thread
+            .last_mut()
+            .filter(|last| !last.done && !last.canceled)
+        else {
+            return;
+        };
+        last.answer.clear();
+        last.answer.push_str(answer);
+        last.first_words(Instant::now());
+        if self.drag.is_none() {
+            self.scroll.scroll_to_bottom();
+        }
+        cx.notify();
     }
 
     pub fn chips_room(&self) -> f32 {
@@ -286,18 +407,34 @@ impl AskPanel {
     pub fn answer(&self, index: usize) -> Option<&str> {
         self.thread
             .get(index)
-            .filter(|e| e.done && e.error.is_none() && e.locked.is_none())
+            .filter(|e| e.completed())
             .map(|e| e.answer.as_str())
     }
 
     pub fn set_answer_links(&mut self, index: usize, links: AnswerLinks, cx: &mut Context<Self>) {
+        if self.selection.is_some_and(|s| s.exchange == index) {
+            self.clear_selection();
+        }
         self.links.insert(index, links);
         cx.notify();
+    }
+
+    fn clear_selection(&mut self) {
+        self.selection = None;
+        self.drag = None;
+        self.hover_stamp = false;
+    }
+
+    fn reset_answers(&mut self) {
+        self.clear_selection();
+        self.copied = None;
+        self._copied_task = None;
     }
 
     pub fn set_doc(&mut self, doc_id: Option<String>, cx: &mut Context<Self>) {
         if self.doc_id != doc_id {
             self.doc_id = doc_id;
+            self.reset_answers();
             self.links.clear();
             self.thread.clear();
             self.task = None;
@@ -343,6 +480,7 @@ impl AskPanel {
     }
 
     pub fn send_after_upgrade(&mut self, question: String, cx: &mut Context<Self>) {
+        self.reset_answers();
         self.thread
             .retain(|e| !(e.locked.is_some() && e.question == question));
         self.submit(Some(question), cx);
@@ -350,6 +488,7 @@ impl AskPanel {
 
     fn ask_now(&mut self, index: usize, cx: &mut Context<Self>) {
         if index < self.thread.len() {
+            self.reset_answers();
             let exchange = self.thread.remove(index);
             self.submit(Some(exchange.question), cx);
         }
@@ -360,10 +499,12 @@ impl AskPanel {
     }
 
     pub fn close(&mut self, cx: &mut Context<Self>) {
+        self.clear_selection();
         if self.sheet {
             cx.emit(AskEvent::CloseSheet);
             return;
         }
+        self.reset_answers();
         self.thread.clear();
         self.links.clear();
         self.task = None;
@@ -372,6 +513,7 @@ impl AskPanel {
 
     pub fn retry(&mut self, cx: &mut Context<Self>) {
         if let Some(last) = self.thread.pop() {
+            self.reset_answers();
             self.links.remove(&self.thread.len());
             self.submit(Some(last.question), cx);
         }
@@ -394,7 +536,7 @@ impl AskPanel {
         let history: Vec<AskTurn> = self
             .thread
             .iter()
-            .filter(|e| e.done && e.error.is_none() && e.locked.is_none())
+            .filter(|e| e.completed())
             .flat_map(|e| {
                 [
                     AskTurn {
@@ -423,11 +565,15 @@ impl AskPanel {
                 used_up: false,
                 done: true,
                 left_out: String::new(),
+                ..Default::default()
             });
             self.scroll.scroll_to_bottom();
             cx.emit(AskEvent::Asked);
             cx.notify();
             return;
+        }
+        if let Some(prev) = self.thread.last_mut().filter(|prev| !prev.done) {
+            prev.canceled = true;
         }
         self.thread.push(Exchange {
             question: question.clone(),
@@ -437,6 +583,8 @@ impl AskPanel {
             used_up: false,
             done: false,
             left_out: String::new(),
+            started_at: Some(Instant::now()),
+            ..Default::default()
         });
         let task = meetings.update(cx, |m, cx| m.ask(&doc_id, &question, &history, cx));
         self.task = Some(cx.spawn(async move |this, cx| {
@@ -452,6 +600,7 @@ impl AskPanel {
                         Ok(answer) => {
                             last.answer = answer.text;
                             last.left_out = answer.left_out;
+                            last.first_words(Instant::now());
                             cx.emit(AskEvent::Answered(index));
                         }
                         Err(NotesError::UpgradeRequired) => {
@@ -468,7 +617,9 @@ impl AskPanel {
                     }
                 }
                 this.task = None;
-                this.scroll.scroll_to_bottom();
+                if this.drag.is_none() {
+                    this.scroll.scroll_to_bottom();
+                }
                 cx.notify();
             })
             .ok();
@@ -480,43 +631,49 @@ impl AskPanel {
 }
 
 /// An answer's lines as they are shown: list markers and headings taken
-/// off, bold markers dropped.
-fn answer_lines(text: &str) -> Vec<(AnswerLine, String)> {
+/// off, bold markers kept, and whether a blank line came before each.
+fn marked_lines(text: &str) -> Vec<(AnswerLine, String, bool)> {
     let mut out = Vec::new();
+    let mut gap = false;
     for line in text.lines() {
         let trimmed = line.trim();
         if trimmed.is_empty() {
+            gap = !out.is_empty();
             continue;
         }
         let indent = (line.len() - line.trim_start().len()) / 2;
-        let strip_bold = |s: &str| s.replace("**", "");
-        if let Some(rest) = trimmed
+        let (kind, rest) = if let Some(rest) = trimmed
             .strip_prefix("- [ ] ")
             .or_else(|| trimmed.strip_prefix("- "))
             .or_else(|| trimmed.strip_prefix("* "))
         {
-            out.push((AnswerLine::Bullet(indent), strip_bold(rest)));
+            (AnswerLine::Bullet(indent), rest)
         } else if let Some(rest) = trimmed.strip_prefix('#') {
-            out.push((
-                AnswerLine::Heading,
-                strip_bold(rest.trim_start_matches('#').trim()),
-            ));
+            (AnswerLine::Heading, rest.trim_start_matches('#').trim())
         } else {
-            out.push((AnswerLine::Text, strip_bold(trimmed)));
-        }
+            (AnswerLine::Text, trimmed)
+        };
+        out.push((kind, rest.to_string(), std::mem::take(&mut gap)));
     }
     out
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum AnswerLine {
+pub enum AnswerLine {
     Text,
     Bullet(usize),
     Heading,
 }
 
+fn trimmed_range(line: &str, range: Range<usize>) -> Range<usize> {
+    let part = &line[range.clone()];
+    let start = range.start + (part.len() - part.trim_start().len());
+    let end = range.end - (part.len() - part.trim_end().len());
+    start..end.max(start)
+}
+
 /// Split a line into sentences, each keeping its closing punctuation.
-fn sentences(line: &str) -> Vec<&str> {
+fn sentence_ranges(line: &str) -> Vec<Range<usize>> {
     let mut out = Vec::new();
     let mut start = 0;
     let bytes = line.as_bytes();
@@ -525,12 +682,12 @@ fn sentences(line: &str) -> Vec<&str> {
             && bytes.get(i + 1).is_none_or(|b| *b == b' ')
             && !line[start..i].trim().is_empty()
         {
-            out.push(line[start..=i].trim());
+            out.push(trimmed_range(line, start..i + 1));
             start = i + 1;
         }
     }
     if !line[start..].trim().is_empty() {
-        out.push(line[start..].trim());
+        out.push(trimmed_range(line, start..line.len()));
     }
     out
 }
@@ -538,16 +695,17 @@ fn sentences(line: &str) -> Vec<&str> {
 /// Every sentence of an answer, in order, as the linker sees them. Headings
 /// are not claims and never link.
 pub fn answer_sentences(text: &str) -> Vec<String> {
-    answer_lines(text)
+    marked_lines(text)
         .into_iter()
-        .flat_map(|(kind, line)| {
-            sentences(&line)
+        .flat_map(|(kind, line, _)| {
+            let line = line.replace("**", "");
+            sentence_ranges(&line)
                 .into_iter()
-                .map(|s| {
+                .map(|range| {
                     if kind == AnswerLine::Heading {
                         String::new()
                     } else {
-                        s.to_string()
+                        line[range].to_string()
                     }
                 })
                 .collect::<Vec<_>>()
@@ -555,56 +713,76 @@ pub fn answer_sentences(text: &str) -> Vec<String> {
         .collect()
 }
 
-/// An answer with each sourced sentence followed by its time; clicking a
-/// time asks the host to show those lines.
-pub(super) fn render_linked(
-    id: usize,
-    text: &str,
+/// Motion is reduced, by Cap's setting or the system's.
+fn motion_reduced(cx: &App) -> bool {
+    super::style::reduce_motion() || cx.reduce_motion()
+}
+
+fn selection_tint(palette: &Palette) -> Hsla {
+    Hsla {
+        a: if palette.dark { 0.34 } else { 0.22 },
+        ..palette.accent
+    }
+}
+
+/// A line's bold words, times and selected part as one sorted, non
+/// overlapping list, the shape `StyledText` asks for.
+fn block_highlights(
+    block: &select::Block,
+    selected: Option<Range<usize>>,
     palette: &Palette,
-    links: &AnswerLinks,
-    on_reveal: Rc<dyn Fn(Vec<String>, &mut App)>,
-) -> AnyElement {
-    let mut blocks = div().flex().flex_col().gap(px(6.));
-    let mut sentence_ix = 0;
-    for (line_ix, (kind, line)) in answer_lines(text).into_iter().enumerate() {
-        let mut shown = String::new();
-        let mut stamps = Vec::new();
-        let mut targets = Vec::new();
-        for sentence in sentences(&line) {
-            if !shown.is_empty() {
-                shown.push(' ');
-            }
-            shown.push_str(sentence);
-            if let Some(Some((label, ids))) = links.get(sentence_ix) {
-                shown.push_str("\u{2002}");
-                let start = shown.len();
-                shown.push_str(label);
-                stamps.push(start..shown.len());
-                targets.push(ids.clone());
-            }
-            sentence_ix += 1;
-        }
-        let style = HighlightStyle {
-            color: Some(palette.accent),
-            font_weight: Some(FontWeight::MEDIUM),
-            ..Default::default()
-        };
-        let styled = StyledText::new(shown).with_highlights(
-            stamps
+) -> Vec<(Range<usize>, HighlightStyle)> {
+    let bold = HighlightStyle {
+        font_weight: Some(FontWeight::SEMIBOLD),
+        ..Default::default()
+    };
+    let stamp = HighlightStyle {
+        color: Some(palette.accent),
+        font_weight: Some(FontWeight::MEDIUM),
+        ..Default::default()
+    };
+    let tint = HighlightStyle {
+        background_color: Some(selection_tint(palette)),
+        ..Default::default()
+    };
+    let layers: Vec<(Range<usize>, HighlightStyle)> = block
+        .bold
+        .iter()
+        .map(|r| (r.clone(), bold))
+        .chain(block.stamps.iter().map(|r| (r.clone(), stamp)))
+        .chain(selected.map(|r| (r, tint)))
+        .collect();
+    let mut cuts: Vec<usize> = layers.iter().flat_map(|(r, _)| [r.start, r.end]).collect();
+    cuts.sort_unstable();
+    cuts.dedup();
+    cuts.windows(2)
+        .filter_map(|pair| {
+            let span = pair[0]..pair[1];
+            layers
                 .iter()
-                .map(|r| (r.clone(), style))
-                .collect::<Vec<_>>(),
-        );
-        let reveal = on_reveal.clone();
-        let text = InteractiveText::new(("ask-answer-line", id * 1000 + line_ix), styled).on_click(
-            stamps,
-            move |ix, _, cx| {
-                if let Some(ids) = targets.get(ix) {
-                    reveal(ids.clone(), cx);
-                }
-            },
-        );
-        blocks = blocks.child(match kind {
+                .filter(|(r, _)| r.start <= span.start && span.end <= r.end)
+                .map(|(_, style)| *style)
+                .reduce(HighlightStyle::highlight)
+                .map(|style| (span, style))
+        })
+        .collect()
+}
+
+/// An answer as text that can be selected, with each line's layout for
+/// finding the character under the pointer.
+pub(super) fn render_doc(
+    doc: &AnswerDoc,
+    palette: &Palette,
+    selected: Option<&Range<Pos>>,
+) -> (Div, Vec<TextLayout>) {
+    let mut blocks = div().flex().flex_col().gap(px(6.));
+    let mut layouts = Vec::with_capacity(doc.blocks.len());
+    for (ix, block) in doc.blocks.iter().enumerate() {
+        let span = selected.and_then(|range| doc.span_in(ix, range));
+        let text = StyledText::new(block.text.clone())
+            .with_highlights(block_highlights(block, span, palette));
+        layouts.push(text.layout().clone());
+        blocks = blocks.child(match block.kind {
             AnswerLine::Bullet(indent) => div()
                 .pl(px(4. + indent as f32 * 14.))
                 .flex()
@@ -625,50 +803,325 @@ pub(super) fn render_linked(
             AnswerLine::Text => div().child(text),
         });
     }
-    blocks.into_any_element()
+    (blocks, layouts)
 }
 
-pub fn render_answer(text: &str, palette: &Palette) -> AnyElement {
-    let mut blocks = div().flex().flex_col().gap(px(6.));
-    for line in text.lines() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        let indent = (line.len() - line.trim_start().len()) / 2;
-        let strip_bold = |s: &str| s.replace("**", "");
-        if let Some(rest) = trimmed
-            .strip_prefix("- ")
-            .or_else(|| trimmed.strip_prefix("* "))
-            .or_else(|| trimmed.strip_prefix("- [ ] "))
-        {
-            blocks = blocks.child(
-                div()
-                    .pl(px(4. + indent as f32 * 14.))
-                    .flex()
-                    .gap(px(8.))
-                    .child(
-                        div()
-                            .mt(px(8.))
-                            .size(px(4.))
-                            .rounded_full()
-                            .bg(palette.muted)
-                            .flex_shrink_0(),
-                    )
-                    .child(div().flex_1().min_w_0().child(strip_bold(rest))),
-            );
-        } else if let Some(rest) = trimmed.strip_prefix('#') {
-            blocks = blocks.child(
-                div()
-                    .pt(px(4.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(strip_bold(rest.trim_start_matches('#').trim())),
-            );
-        } else {
-            blocks = blocks.child(div().child(strip_bold(trimmed)));
+impl AskPanel {
+    fn doc(&self, exchange: usize) -> Option<AnswerDoc> {
+        let e = self
+            .thread
+            .get(exchange)
+            .filter(|e| e.error.is_none() && e.locked.is_none() && !e.answer.is_empty())?;
+        let links = self.links.get(&exchange).filter(|_| e.done);
+        Some(answer_doc(&e.answer, links))
+    }
+
+    fn selected_range(&self, exchange: usize, doc: &AnswerDoc) -> Option<Range<Pos>> {
+        let selection = self.selection.filter(|s| s.exchange == exchange)?;
+        let range = doc.ordered(selection.anchor, selection.head);
+        (range.start != range.end).then_some(range)
+    }
+
+    pub(super) fn selected_text(&self) -> Option<String> {
+        let exchange = self.selection?.exchange;
+        let doc = self.doc(exchange)?;
+        let range = self.selected_range(exchange, &doc)?;
+        Some(doc.text(range)).filter(|text| !text.is_empty())
+    }
+
+    fn copy_selection(&mut self, _: &AskCopy, _: &mut Window, cx: &mut Context<Self>) {
+        match self.selected_text() {
+            Some(text) => cx.write_to_clipboard(ClipboardItem::new_string(text)),
+            None => cx.propagate(),
         }
     }
-    blocks.into_any_element()
+
+    fn select_all(&mut self, _: &AskSelectAll, _: &mut Window, cx: &mut Context<Self>) {
+        let target = self
+            .selection
+            .map(|s| s.exchange)
+            .into_iter()
+            .chain((0..self.thread.len()).rev())
+            .find_map(|i| self.doc(i).map(|doc| (i, doc)));
+        let Some((exchange, doc)) = target else {
+            return;
+        };
+        self.drag = None;
+        self.selection = Some(Selection {
+            exchange,
+            anchor: doc.start(),
+            head: doc.end(),
+        });
+        cx.notify();
+    }
+
+    pub(super) fn copy_answer(&mut self, index: usize, cx: &mut Context<Self>) {
+        let Some(text) = self.answer(index).map(|a| answer_doc(a, None).plain()) else {
+            return;
+        };
+        cx.write_to_clipboard(ClipboardItem::new_string(text));
+        self.copied = Some(index);
+        self._copied_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(COPIED_FOR).await;
+            this.update(cx, |this, cx| {
+                this.copied = None;
+                cx.notify();
+            })
+            .ok();
+        }));
+        cx.notify();
+    }
+
+    fn hit(&self, exchange: usize, at: Point<Pixels>) -> Option<(Pos, bool)> {
+        let layouts = self.layouts.borrow();
+        let layouts = layouts.get(&exchange)?;
+        let last = layouts.len().checked_sub(1)?;
+        for (ix, layout) in layouts.iter().enumerate() {
+            let bounds = layout.bounds();
+            if at.y < bounds.top() {
+                return Some((Pos::new(ix, 0), false));
+            }
+            if at.y > bounds.bottom() && ix < last {
+                continue;
+            }
+            if at.y > bounds.bottom() {
+                return Some((Pos::new(ix, layout.len()), false));
+            }
+            return Some(match layout.index_for_position(at) {
+                Ok(i) => (Pos::new(ix, i), true),
+                Err(i) => (Pos::new(ix, i), false),
+            });
+        }
+        None
+    }
+
+    pub(super) fn press(&mut self, exchange: usize, press: Press, cx: &mut Context<Self>) {
+        let Some(doc) = self.doc(exchange) else {
+            return;
+        };
+        let Press {
+            exact,
+            at,
+            clicks,
+            shift,
+            ..
+        } = press;
+        let pos = doc.clamp(press.pos);
+        let (granularity, origin) = match clicks {
+            0 | 1 => (Granularity::Char, pos..pos),
+            2 => (Granularity::Word, doc.word_at(pos)),
+            _ => (Granularity::Block, doc.block_range(pos.block)),
+        };
+        let held = self
+            .selection
+            .filter(|s| shift && granularity == Granularity::Char && s.exchange == exchange)
+            .map(|s| s.anchor);
+        let reveal = if granularity == Granularity::Char && !shift && exact {
+            doc.stamp_at(pos).map(<[String]>::to_vec)
+        } else {
+            None
+        };
+        let (anchor, head, origin) = match held {
+            Some(anchor) => (anchor, pos, anchor..anchor),
+            None => (origin.start, origin.end, origin),
+        };
+        self.selection = Some(Selection {
+            exchange,
+            anchor,
+            head,
+        });
+        self.drag = Some(Drag {
+            granularity,
+            origin,
+            down: at,
+            moved: held.is_some(),
+            reveal,
+        });
+        cx.notify();
+    }
+
+    pub(super) fn drag_to(&mut self, pos: Pos, at: Point<Pixels>, cx: &mut Context<Self>) {
+        let Some(exchange) = self.selection.map(|s| s.exchange) else {
+            return;
+        };
+        let Some(doc) = self.doc(exchange) else {
+            return;
+        };
+        let Some(drag) = self.drag.as_mut() else {
+            return;
+        };
+        if !drag.moved {
+            let moved = at - drag.down;
+            if f32::from(moved.x).hypot(f32::from(moved.y)) < DRAG_SLOP {
+                return;
+            }
+            drag.moved = true;
+            drag.reveal = None;
+        }
+        let pos = doc.clamp(pos);
+        let target = match drag.granularity {
+            Granularity::Char => pos..pos,
+            Granularity::Word => doc.word_at(pos),
+            Granularity::Block => doc.block_range(pos.block),
+        };
+        let (anchor, head) = if target.start < drag.origin.start {
+            (drag.origin.end, target.start)
+        } else {
+            (drag.origin.start, target.end.max(drag.origin.end))
+        };
+        self.selection = Some(Selection {
+            exchange,
+            anchor,
+            head,
+        });
+        cx.notify();
+    }
+
+    pub(super) fn release(&mut self, cx: &mut Context<Self>) {
+        let Some(Drag { moved, reveal, .. }) = self.drag.take() else {
+            return;
+        };
+        if !moved && let Some(ids) = reveal {
+            self.selection = None;
+            cx.emit(AskEvent::Reveal(ids));
+        }
+        cx.notify();
+    }
+
+    fn drag_at(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
+        if event.pressed_button != Some(MouseButton::Left) {
+            self.release(cx);
+            return;
+        }
+        let Some(exchange) = self.selection.map(|s| s.exchange) else {
+            return;
+        };
+        if let Some((pos, _)) = self.hit(exchange, event.position) {
+            self.drag_to(pos, event.position, cx);
+        }
+    }
+
+    /// While a selection is dragged, follows the pointer anywhere in the
+    /// window, so dragging past the answers keeps selecting.
+    fn drag_tracker(&self, cx: &mut Context<Self>) -> gpui::Canvas<()> {
+        let dragging = self.drag.is_some();
+        let weak = cx.weak_entity();
+        gpui::canvas(
+            |_, _, _| {},
+            move |_, _, window, _| {
+                if !dragging {
+                    return;
+                }
+                let moved = weak.clone();
+                window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
+                    if phase == DispatchPhase::Bubble {
+                        moved.update(cx, |this, cx| this.drag_at(event, cx)).ok();
+                    }
+                });
+                window.on_mouse_event(move |event: &MouseUpEvent, phase, _, cx| {
+                    if phase == DispatchPhase::Bubble && event.button == MouseButton::Left {
+                        weak.update(cx, |this, cx| this.release(cx)).ok();
+                    }
+                });
+            },
+        )
+        .absolute()
+        .size(px(0.))
+    }
+
+    fn render_selectable(&self, i: usize, cx: &mut Context<Self>) -> AnyElement {
+        let Some(doc) = self.doc(i) else {
+            return div().into_any_element();
+        };
+        let selected = self.selected_range(i, &doc);
+        let (blocks, layouts) = render_doc(&doc, &self.palette, selected.as_ref());
+        self.layouts.borrow_mut().insert(i, layouts);
+        div()
+            .id(("ask-answer", i))
+            .cursor(if self.hover_stamp {
+                CursorStyle::PointingHand
+            } else {
+                CursorStyle::IBeam
+            })
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                    if let Some((pos, exact)) = this.hit(i, event.position) {
+                        let press = Press {
+                            pos,
+                            exact,
+                            at: event.position,
+                            clicks: event.click_count,
+                            shift: event.modifiers.shift,
+                        };
+                        this.press(i, press, cx);
+                    }
+                }),
+            )
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| this.release(cx)),
+            )
+            .on_mouse_move(cx.listener(move |this, event: &MouseMoveEvent, _, cx| {
+                if this.drag.is_some() {
+                    return;
+                }
+                let over = this.hit(i, event.position).is_some_and(|(pos, exact)| {
+                    exact && this.doc(i).is_some_and(|doc| doc.stamp_at(pos).is_some())
+                });
+                if over != this.hover_stamp {
+                    this.hover_stamp = over;
+                    cx.notify();
+                }
+            }))
+            .child(blocks)
+            .into_any_element()
+    }
+
+    fn render_copy(&self, i: usize, cx: &mut Context<Self>) -> AnyElement {
+        let palette = self.palette;
+        let copied = self.copied == Some(i);
+        let label = if copied {
+            tr::common::copied()
+        } else {
+            tr::menu::edit::copy()
+        };
+        div()
+            .flex()
+            .child(
+                div()
+                    .id(("ask-copy", i))
+                    .debug_selector(move || format!("ask-copy-{i}"))
+                    .role(gpui::Role::Button)
+                    .when(palette.keyboard, crate::ui::keyboard_nav::stop)
+                    .aria_label(label)
+                    .ml(px(-7.))
+                    .h(px(24.))
+                    .pl(px(7.))
+                    .pr(px(9.))
+                    .flex()
+                    .items_center()
+                    .gap(px(5.))
+                    .rounded_full()
+                    .text_size(px(12.))
+                    .text_color(palette.muted)
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(palette.hover).text_color(palette.text))
+                    .child(
+                        svg()
+                            .path(if copied {
+                                "icons/check.svg"
+                            } else {
+                                "icons/copy.svg"
+                            })
+                            .size(px(12.))
+                            .text_color(palette.muted),
+                    )
+                    .child(label)
+                    .on_click(cx.listener(move |this, _, _, cx| this.copy_answer(i, cx))),
+            )
+            .into_any_element()
+    }
 }
 
 impl AskPanel {
@@ -756,18 +1209,11 @@ impl AskPanel {
 }
 
 impl AskPanel {
-    fn reveal_handler(cx: &mut Context<Self>) -> Rc<dyn Fn(Vec<String>, &mut App)> {
-        let weak = cx.weak_entity();
-        Rc::new(move |ids, cx| {
-            weak.update(cx, |_, cx| cx.emit(AskEvent::Reveal(ids))).ok();
-        })
-    }
-
     fn render_exchange_answer(
         &self,
         i: usize,
         exchange: &Exchange,
-        reveal: &Rc<dyn Fn(Vec<String>, &mut App)>,
+        still: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let palette = self.palette;
@@ -803,23 +1249,44 @@ impl AskPanel {
                         ),
                 )
                 .into_any_element(),
-            (None, true) => div()
-                .text_color(palette.faint)
-                .child(tr::documents::ask::thinking())
-                .into_any_element(),
-            (None, false) => match self.links.get(&i).filter(|_| exchange.done) {
-                Some(links) => render_linked(i, &exchange.answer, &palette, links, reveal.clone()),
-                None => render_answer(&exchange.answer, &palette),
-            },
+            (None, true) => thinking::render(
+                &palette,
+                i,
+                exchange.started_at.map(|at| at.elapsed()).unwrap_or_default(),
+                still || !exchange.thinking(),
+            ),
+            (None, false) => {
+                let answer = div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.))
+                    .children(exchange.thought_secs().map(|secs| {
+                        div()
+                            .text_size(px(12.))
+                            .text_color(palette.faint)
+                            .child(tr::documents::ask::thought_for(secs))
+                    }))
+                    .child(self.render_selectable(i, cx))
+                    .when(exchange.done, |el| el.child(self.render_copy(i, cx)));
+                if still {
+                    return answer.into_any_element();
+                }
+                answer
+                    .with_animation(
+                        ("ask-answer-in", i),
+                        Animation::new(Duration::from_millis(160)).with_easing(ease_out_quint()),
+                        |el, t| el.opacity(t),
+                    )
+                    .into_any_element()
+            }
         }
     }
 
     /// Ask as a side sheet: the latest live line on top, the conversation
     /// with room to read, and the field at the bottom.
-    fn render_sheet(&mut self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+    fn render_sheet(&mut self, theme: &Theme, still: bool, cx: &mut Context<Self>) -> AnyElement {
         let palette = self.palette;
         let busy = self.task.is_some();
-        let reveal = Self::reveal_handler(cx);
         let exchanges: Vec<AnyElement> = self
             .thread
             .iter()
@@ -840,7 +1307,7 @@ impl AskPanel {
                                 .child(exchange.question.clone()),
                         ),
                     )
-                    .child(self.render_exchange_answer(i, exchange, &reveal, cx))
+                    .child(self.render_exchange_answer(i, exchange, still, cx))
                     .into_any_element()
             })
             .collect();
@@ -928,7 +1395,10 @@ impl AskPanel {
                             )
                             .view(cx)
                         })
-                        .on_click(cx.listener(|_, _, _, cx| cx.emit(AskEvent::CloseSheet))),
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.clear_selection();
+                            cx.emit(AskEvent::CloseSheet);
+                        })),
                     ),
             )
             .children(live)
@@ -949,6 +1419,11 @@ impl AskPanel {
                         .text_size(px(13.5))
                         .line_height(px(21.))
                         .text_color(palette.text)
+                        .key_context(ASK_THREAD_CONTEXT)
+                        .track_focus(&self.answer_focus)
+                        .on_action(cx.listener(Self::copy_selection))
+                        .on_action(cx.listener(Self::select_all))
+                        .child(self.drag_tracker(cx))
                         .children(exchanges),
                 )
             })
@@ -1009,23 +1484,30 @@ impl AskPanel {
 impl Render for AskPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.palette.keyboard = crate::ui::keyboard_nav::active(window, cx);
+        self.layouts.get_mut().clear();
         let palette = self.palette;
         let theme = Theme::new(if palette.dark {
             Appearance::Dark
         } else {
             Appearance::Light
         });
-        if self.sheet {
-            return self.render_sheet(&theme, cx);
+        let software = *self
+            .software_render
+            .get_or_insert_with(|| stays_still(false, window.gpu_specs().as_ref()));
+        let still = motion_reduced(cx) || software;
+        if animates(&self.thread, still) {
+            window.request_animation_frame();
         }
-        let reveal = Self::reveal_handler(cx);
+        if self.sheet {
+            return self.render_sheet(&theme, still, cx);
+        }
         let busy = self.task.is_some();
         let show_suggestions =
             self.thread.is_empty() && (self.focused || self.chip_at(window).is_some());
         let chip = self.chip.filter(|_| self.thread.is_empty() && !busy);
         let thread = (!self.thread.is_empty()).then(|| {
             let exchanges = self.thread.iter().enumerate().map(|(i, exchange)| {
-                let answer = self.render_exchange_answer(i, exchange, &reveal, cx);
+                let answer = self.render_exchange_answer(i, exchange, still, cx);
                 div()
                     .flex()
                     .flex_col()
@@ -1091,15 +1573,27 @@ impl Render for AskPanel {
                                 .gap(px(14.))
                                 .text_size(px(13.5))
                                 .line_height(px(20.))
+                                .key_context(ASK_THREAD_CONTEXT)
+                                .track_focus(&self.answer_focus)
+                                .on_action(cx.listener(Self::copy_selection))
+                                .on_action(cx.listener(Self::select_all))
+                                .child(self.drag_tracker(cx))
                                 .children(exchanges),
                         ),
                 )
-                .with_animation(
-                    ("ask-thread-in", self.serial),
-                    Animation::new(Duration::from_millis(160)).with_easing(ease_out_quint()),
-                    |el, t| el.opacity(t).mt(px((1. - t) * 8.)),
-                )
-                .into_any_element()
+                .map(|thread| {
+                    if still {
+                        return thread.into_any_element();
+                    }
+                    thread
+                        .with_animation(
+                            ("ask-thread-in", self.serial),
+                            Animation::new(Duration::from_millis(160))
+                                .with_easing(ease_out_quint()),
+                            |el, t| el.opacity(t).mt(px((1. - t) * 8.)),
+                        )
+                        .into_any_element()
+                })
         });
         let locked = self.pro_tag();
         if !show_suggestions {
@@ -1239,6 +1733,47 @@ impl AskPanel {
             .collect()
     }
 
+    pub(super) fn answered(
+        &mut self,
+        question: &str,
+        answer: &str,
+        links: Option<AnswerLinks>,
+        cx: &mut Context<Self>,
+    ) {
+        self.thread.push(Exchange {
+            question: question.to_string(),
+            answer: answer.to_string(),
+            error: None,
+            locked: None,
+            used_up: false,
+            done: true,
+            left_out: String::new(),
+            ..Default::default()
+        });
+        if let Some(links) = links {
+            self.links.insert(self.thread.len() - 1, links);
+        }
+        cx.notify();
+    }
+
+    /// A question just sent, its answer not started.
+    pub(super) fn waiting(&mut self, question: &str, cx: &mut Context<Self>) {
+        self.thread.push(Exchange {
+            question: question.to_string(),
+            started_at: Some(Instant::now()),
+            ..Default::default()
+        });
+        cx.notify();
+    }
+
+    pub(super) fn answer_focus(&self) -> FocusHandle {
+        self.answer_focus.clone()
+    }
+
+    pub(super) fn copied(&self) -> Option<usize> {
+        self.copied
+    }
+
     /// A question the server refused with an upgrade, as an answer that
     /// comes back with one leaves it.
     pub(super) fn refused_by_server(&mut self, question: &str) {
@@ -1250,6 +1785,7 @@ impl AskPanel {
             used_up: questions_used(self.access, self.has_notes, self.in_call),
             done: true,
             left_out: String::new(),
+            ..Default::default()
         });
     }
 }
@@ -1269,6 +1805,7 @@ impl AskPanel {
 
     pub fn debug_exchange(&mut self, question: &str, answer: &str, cx: &mut Context<Self>) {
         self.serial += 1;
+        self.reset_answers();
         self.links.clear();
         self.thread = vec![Exchange {
             question: question.to_string(),
@@ -1278,12 +1815,14 @@ impl AskPanel {
             used_up: false,
             done: true,
             left_out: String::new(),
+            ..Default::default()
         }];
         cx.notify();
     }
 
     pub fn debug_thread(&mut self, cx: &mut Context<Self>) {
         self.serial += 1;
+        self.reset_answers();
         self.thread = vec![Exchange {
             question: suggestions()[1].to_string(),
             answer: "### Action items\n\n- Ana: share the onboarding designs by Thursday\n- Ben: follow up with legal about the contract\n- You: write down the pricing decision".into(),
@@ -1292,6 +1831,7 @@ impl AskPanel {
             used_up: false,
             done: true,
             left_out: String::new(),
+            ..Default::default()
         }];
         cx.notify();
     }

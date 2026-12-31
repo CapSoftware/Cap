@@ -1,4 +1,4 @@
-use image::{DynamicImage, RgbaImage};
+use image::{DynamicImage, GenericImageView, RgbaImage};
 use std::borrow::Cow;
 
 const PRESCALE_HEADROOM: u32 = 4;
@@ -226,7 +226,13 @@ fn accumulate_rows_portable(columns: &mut [u16], band: &[u8]) {
 // registers and vectorize instead of one generic `get_pixel` per tap.
 // Kept out of line so inlining it doesn't slow `fit_centered`'s no-resize paths.
 #[inline(never)]
-fn resize_lanczos3(image: &RgbaImage, width: u32, height: u32) -> RgbaImage {
+pub fn resize_lanczos3(image: &RgbaImage, width: u32, height: u32) -> RgbaImage {
+    if width == 0 || height == 0 || image.width() == 0 || image.height() == 0 {
+        return image.buffer_with_dimensions(width, height);
+    }
+    if image.dimensions() == (width, height) {
+        return image.clone();
+    }
     resize_lanczos3_at(
         image,
         width,
@@ -253,7 +259,7 @@ fn resize_lanczos3_at(
     );
 
     let columns = lanczos3_taps_at(image.width(), width, ratio_x);
-    let mut resized = RgbaImage::new(width, height);
+    let mut resized = image.buffer_with_dimensions(width, height);
     let output_row = width as usize * 4;
     let mut outputs = resized.chunks_exact_mut(output_row * HORIZONTAL_ROWS);
     let mut inputs = vertical.chunks_exact(source_row * HORIZONTAL_ROWS);

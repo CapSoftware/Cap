@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import Link from "next/link";
 import { LoomDownloader } from "@/components/tools/LoomDownloader";
 import { ToolsPageTemplate } from "@/components/tools/ToolsPageTemplate";
 import type { ToolPageContent } from "@/components/tools/types";
@@ -175,6 +176,32 @@ export default function LoomDownloaderPage() {
 			<ToolsPageTemplate
 				content={pageContent}
 				toolComponent={<LoomDownloader />}
+				afterFeatures={
+					<section className="px-2 mx-auto mb-12 max-w-[800px] text-center md:mb-20">
+						<h2 className="mb-5 text-2xl font-medium text-gray-800 sm:text-3xl">
+							Move your Loom videos to Cap
+						</h2>
+						<p className="mb-5 text-base leading-relaxed text-gray-600 sm:text-lg">
+							With Cap Pro, you can import a Loom video into Cap by pasting its
+							share link. Organization admins and owners can bulk import Loom
+							videos for their members from a CSV file. Team workspaces come
+							with every Cap plan, including Free, and{" "}
+							<Link
+								href="/pricing#pro"
+								className="font-semibold text-blue-500 transition-colors hover:text-blue-600"
+							>
+								Cap Pro
+							</Link>{" "}
+							is priced per user.
+						</p>
+						<Link
+							href="/migrate-from-loom"
+							className="text-base font-semibold text-blue-500 transition-colors sm:text-lg hover:text-blue-600"
+						>
+							Read the guide to importing Loom videos into Cap
+						</Link>
+					</section>
+				}
 			/>
 		</>
 	);

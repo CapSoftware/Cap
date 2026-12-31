@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { authApiKeyStoredId } from "@cap/database/auth/api-keys";
 import type { DbClient } from "@cap/web-backend/src/Database";
 import type { HttpApi } from "@effect/platform";
 import { MySqlDialect } from "drizzle-orm/mysql-core";
@@ -202,7 +203,8 @@ describe("mobile push tokens", () => {
 		const [apiKeys, pushTokens] = mocks.deletes.map((condition) =>
 			query(condition),
 		);
-		expect(apiKeys?.sql).toContain("`auth_api_keys`.`id` = ?");
+		expect(apiKeys?.sql).toContain("`auth_api_keys`.`id` in (?, ?)");
+		expect(apiKeys?.params).toEqual([authApiKeyStoredId(apiKey), apiKey]);
 		expect(pushTokens?.sql).toContain("`mobile_push_tokens`.`sessionHash` = ?");
 		expect(pushTokens?.params).toEqual([sessionHash]);
 	});
@@ -210,7 +212,9 @@ describe("mobile push tokens", () => {
 	it("still revokes the key when the push token table isn't there yet", async () => {
 		mocks.tokenTableMissing = true;
 		expect((await post("session/revoke", {})).status).toBe(200);
-		expect(query(mocks.deletes[0]).sql).toContain("`auth_api_keys`.`id` = ?");
+		expect(query(mocks.deletes[0]).sql).toContain(
+			"`auth_api_keys`.`id` in (?, ?)",
+		);
 	});
 
 	it("rejects tokens that aren't hex and unknown environments", async () => {

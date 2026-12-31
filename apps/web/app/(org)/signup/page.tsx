@@ -1,8 +1,10 @@
 import { getCurrentUser } from "@cap/database/auth/session";
+import { serverEnv } from "@cap/env";
 import { faArrowLeft } from "@fortawesome/free-solid-svg-icons/faArrowLeft";
 import Link from "next/link";
 import { redirect } from "next/navigation";
 import { FontAwesomeIcon } from "@/components/FontAwesomeIcon";
+import { getSafeNextPath } from "../safe-next";
 import { SignupForm } from "./form";
 
 export const dynamic = "force-dynamic";
@@ -40,7 +42,7 @@ export default async function SignupPage(props: {
 			error === "signin_consent_denied",
 	);
 	if (session && !isSsoEntry) {
-		redirect("/dashboard");
+		redirect(getSafeNextPath(searchParams.next, serverEnv().WEB_URL));
 	}
 	return (
 		<div className="flex relative justify-center items-center w-full h-screen bg-gray-2">
