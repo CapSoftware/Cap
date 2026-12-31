@@ -1488,16 +1488,16 @@ fn split_caption_clip(
         } else if clip == index {
             if track.start >= left_end {
                 track.remap_clip(Some(index + 1));
-                track.retain_display_words(right_start, f64::INFINITY);
+                track.split_display_words(right_start, f64::INFINITY);
             } else {
                 if track.end > right_start {
                     let mut tail = track.clone();
                     tail.remap_clip(Some(index + 1));
-                    tail.retain_display_words(right_start, f64::INFINITY);
+                    tail.split_display_words(right_start, f64::INFINITY);
                     tail.start = right_start;
                     tails.push(tail);
                 }
-                track.retain_display_words(f64::NEG_INFINITY, left_end);
+                track.split_display_words(f64::NEG_INFINITY, left_end);
                 track.end = track.end.min(left_end);
             }
         }

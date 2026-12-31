@@ -257,11 +257,6 @@ fn follow_caption_corrections(
         for (old, word) in original.words.iter().enumerate() {
             let last = words.len() - (original.words.len() - old);
             let key = cap_project::disfluency::normalize_word(&word.text);
-            let repeated = [old.checked_sub(1), Some(old + 1)]
-                .into_iter()
-                .flatten()
-                .filter_map(|i| original.words.get(i))
-                .any(|other| cap_project::disfluency::normalize_word(&other.text) == key);
             let rank = |i: usize| {
                 let candidate = words[i].2;
                 let changed = candidate.text != word.text
@@ -269,11 +264,7 @@ fn follow_caption_corrections(
                         || cap_project::disfluency::normalize_word(&candidate.text) != key);
                 let distance =
                     (candidate.start - word.start).abs() + (candidate.end - word.end).abs();
-                (
-                    changed,
-                    distance != 0.,
-                    if repeated { 0 } else { distance.to_bits() },
-                )
+                (changed, distance.to_bits())
             };
             let chosen = (next..=last).min_by_key(|&i| rank(i)).unwrap_or(next);
             let (chunk, index, _) = words[chosen];
@@ -626,6 +617,43 @@ mod tests {
             start,
             end,
         }
+    }
+
+    #[test]
+    fn shifted_echoes_keep_their_corrections_after_an_earlier_echo_is_recovered() {
+        let mut timeline: cap_project::TimelineConfiguration =
+            serde_json::from_value(serde_json::json!({
+                "segments": [{"start":0., "end":5., "timescale":1.}],
+                "zoomSegments": []
+            }))
+            .unwrap();
+        let original = CaptionSegment {
+            id: "spoken".into(),
+            start: 2.,
+            end: 2.5,
+            text: "echo echo".into(),
+            words: vec![word("echo", 2., 2.2), word("echo", 2.3, 2.5)],
+            recording_clip: None,
+        };
+        let before = [original.clone()];
+        timeline.caption_segments =
+            cap_project::derive_caption_track_segments(&before, &timeline, &[5.]);
+        timeline.caption_segments[0].text = "First Second".into();
+        timeline.save_caption_piece_text(0, &original, &[5.]);
+        let after = [CaptionSegment {
+            start: 1.,
+            end: 2.51,
+            text: "echo echo echo".into(),
+            words: vec![
+                word("echo", 1., 1.2),
+                word("echo", 2.01, 2.21),
+                word("echo", 2.31, 2.51),
+            ],
+            ..original
+        }];
+        follow_caption_corrections(&mut timeline, &before, &after);
+        let tracks = cap_project::derive_caption_track_segments(&after, &timeline, &[5.]);
+        assert_eq!(tracks[0].text, "echo First Second");
     }
 
     #[test]

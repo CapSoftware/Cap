@@ -7833,7 +7833,7 @@ fn prepare_caption_trim(
         project.captions.as_ref()?.segments.get(source_index)?,
         std::slice::from_ref(&source),
         recording_durations,
-        None,
+        track.projected_clip.map(|clip| (clip, playhead)),
     );
     let mut previous = timeline
         .caption_segments

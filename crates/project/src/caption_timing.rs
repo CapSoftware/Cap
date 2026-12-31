@@ -552,6 +552,7 @@ impl CaptionPieceEdit {
             text
         };
         Some(Self {
+            projected_span: None,
             source_words,
             text,
             source_span: if complete { self.source_span } else { None },
@@ -624,6 +625,19 @@ impl CaptionTrackSegment {
         text
     }
 
+    pub fn split_display_words(&mut self, start: f64, end: f64) {
+        if !self.piece_edits.is_empty() {
+            self.piece_edits.retain(|edit| {
+                edit.projected_span
+                    .is_none_or(|[a, b]| b > start && a < end)
+            });
+            if self.piece_edits.is_empty() {
+                self.piece_clip = None;
+            }
+        }
+        self.retain_display_words(start, end);
+    }
+
     pub fn retain_display_words(&mut self, start: f64, end: f64) {
         let keep = |word: &CaptionWord| f64::from(word.end) > start && f64::from(word.start) < end;
         if !self.words.iter().all(keep) {
@@ -636,6 +650,7 @@ impl CaptionTrackSegment {
 impl MappedCaption {
     fn correction(&self, text: &str) -> CaptionPieceEdit {
         CaptionPieceEdit {
+            projected_span: Some([self.start, self.end]),
             source_span: None,
             source_words: self.source_words.clone(),
             text: text.into(),
@@ -930,7 +945,27 @@ fn project_caption_tracks(
                     piece_edits = track
                         .piece_edits
                         .iter()
-                        .filter_map(|edit| edit.remapped(&positions, split.is_some()))
+                        .filter_map(|edit| {
+                            let mut kept = edit.remapped(&positions, split.is_some())?;
+                            if split.is_none()
+                                && let Some((clip, at)) = split_output
+                                && clip == segment.clip_index
+                                && edit.source_span.is_some()
+                                && track.piece_edits.len() == 1
+                                && track.text == edit.text
+                            {
+                                let trim_start = segment.start > track.start;
+                                kept.text = track.filtered_text(|word| {
+                                    if trim_start {
+                                        f64::from(word.end) > at
+                                    } else {
+                                        f64::from(word.start) < at
+                                    }
+                                });
+                                kept.source_span = None;
+                            }
+                            Some(kept)
+                        })
                         .collect();
                 } else {
                     piece_edits.clone_from(&track.piece_edits);
@@ -938,11 +973,17 @@ fn project_caption_tracks(
                 if piece_edits.is_empty() {
                     return None;
                 }
-                if piece_edits
-                    .iter()
-                    .flat_map(|edit| &edit.source_words)
-                    .any(|index| segment.source_words.binary_search(index).is_ok())
-                {
+                for edit in &mut piece_edits {
+                    let positions = edit
+                        .source_words
+                        .iter()
+                        .filter_map(|index| segment.source_words.binary_search(index).ok());
+                    edit.projected_span = positions
+                        .filter_map(|i| segment.words.get(i))
+                        .map(|word| [f64::from(word.start), f64::from(word.end)])
+                        .reduce(|[a, b], [c, d]| [a.min(c), b.max(d)]);
+                }
+                if piece_edits.iter().any(|edit| edit.projected_span.is_some()) {
                     segment.apply_edits(&piece_edits, mappings.get(segment.clip_index), &holds);
                 }
                 return Some(segment.clip_index);
@@ -1221,6 +1262,65 @@ mod tests {
             captions: Some(CaptionsData { source_timed, segments:vec![CaptionSegment { id:"spoken".into(),start,end,text:"hello".into(),words:vec![CaptionWord { text:"hello".into(),start,end }], recording_clip: None }], ..Default::default() }),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn a_trim_partitions_replacement_tokens_by_display_time() {
+        let mut project = project(true, 1., 8.);
+        let original = &mut project.captions.as_mut().unwrap().segments[0];
+        original.words = [("one", 1.), ("two", 4.), ("three", 7.)]
+            .into_iter()
+            .map(|(text, start)| CaptionWord {
+                text: text.into(),
+                start,
+                end: start + 1.,
+            })
+            .collect();
+        original.text = "one two three".into();
+        let timeline = project.timeline.as_mut().unwrap();
+        timeline.caption_segments =
+            derive_caption_track_segments(std::slice::from_ref(original), timeline, &[10.]);
+        timeline.caption_segments[0].text = "a b c d".into();
+        timeline.save_caption_piece_text(0, original, &[10.]);
+        let mut tail = original.clone();
+        tail.words.remove(0);
+        tail.text = "two three".into();
+        tail.start = 3.;
+        let tracks = timeline.caption_tracks_after_cut(original, &[tail], &[10.], Some((0, 3.)));
+        assert_eq!(tracks[0].text, "c d");
+        assert_eq!(tracks[1].text, "three");
+    }
+
+    #[test]
+    fn a_split_does_not_copy_corrections_to_an_unedited_half() {
+        let mut project = project(true, 1., 8.);
+        let original = &mut project.captions.as_mut().unwrap().segments[0];
+        original.words = [("one", 1.), ("two", 7.)]
+            .into_iter()
+            .map(|(text, start)| CaptionWord {
+                text: text.into(),
+                start,
+                end: start + 1.,
+            })
+            .collect();
+        original.text = "one two".into();
+        let timeline = project.timeline.as_mut().unwrap();
+        timeline.caption_segments =
+            derive_caption_track_segments(std::slice::from_ref(original), timeline, &[10.]);
+        timeline.caption_segments[0].text = "One".into();
+        timeline.save_caption_piece_text(0, original, &[10.]);
+        timeline.segments.truncate(1);
+        timeline.segments[0].end = 10.;
+        let mut tracks =
+            derive_caption_track_segments(std::slice::from_ref(original), timeline, &[10.]);
+        let mut tail = tracks[0].clone();
+        assert_eq!(tail.text, "One two");
+        tail.split_display_words(5., f64::INFINITY);
+        assert!(tail.piece_edits.is_empty());
+        assert!(tail.piece_clip.is_none());
+        tracks[0].split_display_words(0., 5.);
+        assert_eq!(tracks[0].text, "One");
+        assert_eq!(tracks[0].piece_edits.len(), 1);
     }
 
     #[test]
