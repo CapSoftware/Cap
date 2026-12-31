@@ -541,6 +541,27 @@ mod tests {
                 [185, 192, 184],
                 "lighter shirt with a similar tint",
             ),
+            (
+                [128, 128, 130],
+                0.5,
+                [128, 123, 108],
+                [128, 123, 108],
+                "warm detail on a faint blue backdrop",
+            ),
+            (
+                [128, 132, 128],
+                0.5,
+                [124, 132, 132],
+                BEHIND,
+                "cool noise on a faint green backdrop",
+            ),
+            (
+                [200, 208, 200],
+                0.5,
+                [175, 182, 175],
+                BEHIND,
+                "light shadow on a muted backdrop",
+            ),
             ([200, 220, 200], 0.5, [120, 132, 120], BEHIND, "deep shadow"),
             ([200, 220, 200], 0.5, [140, 154, 140], BEHIND, "shadow"),
             (
@@ -588,8 +609,13 @@ mod tests {
             ([150, 160, 150], [150, 174, 150], 1.0, BEHIND),
             ([216, 221, 216], lit([216, 221, 216], 0.8), 1.0, BEHIND),
             ([128, 132, 128], lit([128, 132, 128], 0.7), 1.0, BEHIND),
+            ([150, 160, 150], [97, 114, 113], 1.0, BEHIND),
+            ([228; 3], [137; 3], 1.0, BEHIND),
+            ([228; 3], [235, 179, 141], 1.0, [235, 179, 141]),
             ([255; 3], [0; 3], 1.0, [0; 3]),
         ] {
+            // Each sample is a different camera frame at the same recording time.
+            layers.reset_frame_state();
             let settings = ChromaKey {
                 tolerance,
                 ..key(screen, 0.0)
@@ -603,7 +629,12 @@ mod tests {
                 false,
             )
             .await;
-            assert_near(pixel(&frame, 160, 90), expected, 2, "muted backdrop patch");
+            assert_near(
+                pixel(&frame, 160, 90),
+                expected,
+                2,
+                &format!("key {screen:?}, sample {sample:?}, tolerance {tolerance}"),
+            );
         }
     }
 
