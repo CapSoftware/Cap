@@ -101,25 +101,38 @@ export async function translateTranscript(
 		return { success: false, message: "Original transcript not found" };
 	}
 
-	const transcriptDigest = sourceDigest(originalVtt.value);
+	const digest = sourceDigest(originalVtt.value);
 	const { outputKey } = storedVideo.source;
-	const digest = outputKey
-		? sourceDigest(`${transcriptDigest}:${outputKey}`)
-		: transcriptDigest;
+	// Unchanged captions share work across video edits, but a new output can
+	// retry a failure from the previous edit.
+	const retryDigest = outputKey
+		? sourceDigest(`${digest}:${outputKey}`)
+		: digest;
 	const pairKey = `${videoId}:${targetLanguage}:${digest}`;
 	const running = translationsInFlight.get(pairKey);
-	if (running) return waitForRunningTranslation(running);
+	if (running) {
+		const result = await waitForRunningTranslation(running.promise);
+		if (
+			result.success ||
+			result.inProgress ||
+			running.retryDigest === retryDigest
+		)
+			return result;
+		if (translationsInFlight.has(pairKey)) return TRANSLATION_IN_PROGRESS;
+	}
 
+	const statusPrefix = `${video.ownerId}/${videoId}/translation-status/${targetLanguage}`;
 	const translation = translateOnce({
 		bucket,
-		pairKey,
 		digest,
+		retryDigest,
 		source: originalVtt.value,
 		targetLanguage,
 		translatedKey: `${video.ownerId}/${videoId}/transcription.${targetLanguage}.vtt`,
-		attemptKey: `${video.ownerId}/${videoId}/translation-status/${targetLanguage}.${digest.slice(0, 16)}.json`,
+		attemptKey: `${statusPrefix}.${digest.slice(0, 16)}.json`,
+		failureKey: `${statusPrefix}.${retryDigest.slice(0, 16)}.json.failed`,
 	}).finally(() => translationsInFlight.delete(pairKey));
-	translationsInFlight.set(pairKey, translation);
+	translationsInFlight.set(pairKey, { promise: translation, retryDigest });
 	return translation;
 }
 
@@ -129,8 +142,9 @@ type VideoBucket = Effect.Effect.Success<
 
 interface PairTranslation {
 	bucket: VideoBucket;
-	pairKey: string;
 	digest: string;
+	retryDigest: string;
+	failureKey: string;
 	source: string;
 	targetLanguage: LanguageCode;
 	translatedKey: string;
@@ -169,24 +183,27 @@ const TRANSLATION_IN_PROGRESS: TranslateResult = {
 	message: "Translation in progress",
 };
 
-const translationsInFlight = new Map<string, Promise<TranslateResult>>();
+const translationsInFlight = new Map<
+	string,
+	{ promise: Promise<TranslateResult>; retryDigest: string }
+>();
 const recentTranslationFailures = new Map<string, number>();
 
-function hasRecentFailure(pairKey: string) {
-	const failedAt = recentTranslationFailures.get(pairKey);
+function hasRecentFailure(key: string) {
+	const failedAt = recentTranslationFailures.get(key);
 	return (
 		failedAt !== undefined &&
 		Date.now() - failedAt < FAILED_TRANSLATION_RETRY_MS
 	);
 }
 
-function recordFailure(pairKey: string, failedAt: number) {
+function recordFailure(failureKey: string, failedAt: number) {
 	for (const [key, value] of recentTranslationFailures) {
 		if (Date.now() - value >= FAILED_TRANSLATION_RETRY_MS) {
 			recentTranslationFailures.delete(key);
 		}
 	}
-	recentTranslationFailures.set(pairKey, failedAt);
+	recentTranslationFailures.set(failureKey, failedAt);
 }
 
 async function readStoredTranslation(translation: PairTranslation) {
@@ -223,7 +240,7 @@ function attemptBody(
 ) {
 	const attempt: TranslationAttempt = {
 		state,
-		source: translation.digest,
+		source: state === "failed" ? translation.retryDigest : translation.digest,
 		at: Date.now(),
 	};
 	return JSON.stringify(attempt);
@@ -262,12 +279,20 @@ async function claimTranslation(
 		const attempt = Option.isSome(current)
 			? parseAttempt(current.value.body)
 			: null;
-		if (attempt?.source === translation.digest) {
+		if (attempt) {
 			const age = Date.now() - attempt.at;
-			if (attempt.state === "failed" && age < FAILED_TRANSLATION_RETRY_MS) {
+			if (
+				attempt.state === "failed" &&
+				attempt.source === translation.retryDigest &&
+				age < FAILED_TRANSLATION_RETRY_MS
+			) {
 				return { kind: "failed", at: attempt.at };
 			}
-			if (attempt.state === "pending" && age < PENDING_TRANSLATION_LEASE_MS) {
+			if (
+				attempt.state === "pending" &&
+				attempt.source === translation.digest &&
+				age < PENDING_TRANSLATION_LEASE_MS
+			) {
 				return { kind: "busy" };
 			}
 		}
@@ -293,19 +318,15 @@ async function claimTranslation(
 	}
 }
 
-function failureKey(translation: PairTranslation) {
-	return `${translation.attemptKey}.failed`;
-}
-
 async function fallbackFailure(translation: PairTranslation) {
 	try {
 		const stored = await translation.bucket
-			.getObject(failureKey(translation))
+			.getObject(translation.failureKey)
 			.pipe(runPromise);
 		const failure = Option.isSome(stored) ? parseAttempt(stored.value) : null;
 		if (failure?.state !== "failed") return null;
 		if (
-			failure.source === translation.digest &&
+			failure.source === translation.retryDigest &&
 			Date.now() - failure.at < FAILED_TRANSLATION_RETRY_MS
 		)
 			return failure;
@@ -340,7 +361,7 @@ async function updateClaim(
 	if (state !== "failed") return;
 	try {
 		await bucket
-			.putObject(failureKey(translation), attemptBody(translation, state), {
+			.putObject(translation.failureKey, attemptBody(translation, state), {
 				contentType: "application/json",
 			})
 			.pipe(runPromise);
@@ -398,7 +419,7 @@ async function translateOnce(
 			};
 		}
 
-		if (hasRecentFailure(translation.pairKey)) return TRANSLATION_FAILED;
+		if (hasRecentFailure(translation.failureKey)) return TRANSLATION_FAILED;
 
 		const claim = await claimTranslation(translation);
 		const failure =
@@ -416,7 +437,7 @@ async function translateOnce(
 					translatedVtt: storedAfterFailure,
 					message: "Retrieved cached translation",
 				};
-			recordFailure(translation.pairKey, failure.at);
+			recordFailure(translation.failureKey, failure.at);
 			return TRANSLATION_FAILED;
 		}
 		if (claim.kind === "owned") {
@@ -473,7 +494,7 @@ async function runTranslation(
 	);
 
 	if (!translatedVtt) {
-		recordFailure(translation.pairKey, Date.now());
+		recordFailure(translation.failureKey, Date.now());
 		await updateClaim(translation, claim, "failed");
 		return TRANSLATION_FAILED;
 	}
@@ -482,7 +503,7 @@ async function runTranslation(
 	if (cacheBody && (await cacheTranslation(translation, cacheBody))) {
 		await releaseClaim(translation, claim);
 	} else {
-		recordFailure(translation.pairKey, Date.now());
+		recordFailure(translation.failureKey, Date.now());
 		await updateClaim(translation, claim, "failed");
 	}
 
