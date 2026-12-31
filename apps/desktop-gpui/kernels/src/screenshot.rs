@@ -54,27 +54,58 @@ pub fn flatten_onto_white(rgba: &[u8]) -> Vec<u8> {
     rgba
 }
 
+#[inline]
+fn div255_round(x: u32) -> u8 {
+    ((x + 1 + (x >> 8)) >> 8) as u8
+}
+
+#[cold]
+#[inline(never)]
+fn blend_channel_float(s: u8, d: u8, sa_u: u8, da_u: u8) -> u8 {
+    let sa = f32::from(sa_u) / 255.;
+    let da = f32::from(da_u) / 255.;
+    let oa = sa + da * (1. - sa);
+    ((f32::from(s) * sa + f32::from(d) * da * (1. - sa)) / oa)
+        .round()
+        .clamp(0., 255.) as u8
+}
+
+#[inline]
+fn blend_mixed_channel(s: u8, d: u8, ws: u64, wd: u64, inv: u64, sa_u: u8, da_u: u8) -> u8 {
+    // 16 fractional bits; integer truncation + f32 rounding drift stay under
+    // 0.0006, so guard [0.498, 0.502] to match the float reference bit-for-bit.
+    let q = ((u64::from(s) * ws + u64::from(d) * wd) * inv) >> 20;
+    if (q & 0xffff).wrapping_sub(0x7f80) > 0x0100 {
+        ((q + 0x8000) >> 16) as u8
+    } else {
+        blend_channel_float(s, d, sa_u, da_u)
+    }
+}
+
 fn blend_pixel_over(dst: &mut [u8], src: [u8; 4]) {
-    if src[3] == 0 {
+    let sa = u32::from(src[3]);
+    if sa == 0 {
         return;
     }
-    if src[3] == 255 {
+    let da = u32::from(dst[3]);
+    if sa == 255 || da == 0 {
         dst.copy_from_slice(&src);
         return;
     }
-    let sa = f32::from(src[3]) / 255.;
-    let da = f32::from(dst[3]) / 255.;
-    let oa = sa + da * (1. - sa);
-    if oa <= 0. {
-        dst.fill(0);
+    if da == 255 {
+        blend_pixel_over_opaque(dst, src);
         return;
     }
-    for channel in 0..3 {
-        let s = f32::from(src[channel]);
-        let d = f32::from(dst[channel]);
-        dst[channel] = ((s * sa + d * da * (1. - sa)) / oa).round().clamp(0., 255.) as u8;
-    }
-    dst[3] = (oa * 255.).round() as u8;
+    let ws = u64::from(sa * 255);
+    let wd = u64::from(da * (255 - sa));
+    let oa = ws + wd;
+    let inv = (1u64 << 36) / oa;
+    let sa_u = src[3];
+    let da_u = dst[3];
+    dst[0] = blend_mixed_channel(src[0], dst[0], ws, wd, inv, sa_u, da_u);
+    dst[1] = blend_mixed_channel(src[1], dst[1], ws, wd, inv, sa_u, da_u);
+    dst[2] = blend_mixed_channel(src[2], dst[2], ws, wd, inv, sa_u, da_u);
+    dst[3] = div255_round(oa as u32 + 127);
 }
 
 // Source-over onto an opaque destination. `oa` is exactly 1.0 for every
@@ -84,10 +115,9 @@ fn blend_pixel_over(dst: &mut [u8], src: [u8; 4]) {
 fn blend_pixel_over_opaque(dst: &mut [u8], src: [u8; 4]) {
     let alpha = u32::from(src[3]);
     let inverse = 255 - alpha;
-    for channel in 0..3 {
-        dst[channel] = ((u32::from(src[channel]) * alpha + u32::from(dst[channel]) * inverse + 127)
-            / 255) as u8;
-    }
+    dst[0] = div255_round(u32::from(src[0]) * alpha + u32::from(dst[0]) * inverse + 127);
+    dst[1] = div255_round(u32::from(src[1]) * alpha + u32::from(dst[1]) * inverse + 127);
+    dst[2] = div255_round(u32::from(src[2]) * alpha + u32::from(dst[2]) * inverse + 127);
     dst[3] = 255;
 }
 
@@ -2195,6 +2225,72 @@ mod tests {
                 ref_ink_height(&rgba, w as usize * 4, region),
                 "case {case}"
             );
+        }
+    }
+
+    #[test]
+    fn blend_pixel_over_matches_float_reference_including_tie_cases() {
+        fn ref_blend(dst: &mut [u8], src: [u8; 4]) {
+            if src[3] == 0 {
+                return;
+            }
+            if src[3] == 255 {
+                dst.copy_from_slice(&src);
+                return;
+            }
+            let sa = f32::from(src[3]) / 255.;
+            let da = f32::from(dst[3]) / 255.;
+            let oa = sa + da * (1. - sa);
+            if oa <= 0. {
+                dst.fill(0);
+                return;
+            }
+            for channel in 0..3 {
+                let s = f32::from(src[channel]);
+                let d = f32::from(dst[channel]);
+                dst[channel] = ((s * sa + d * da * (1. - sa)) / oa).round().clamp(0., 255.) as u8;
+            }
+            dst[3] = (oa * 255.).round() as u8;
+        }
+
+        let values = [0u8, 1, 2, 17, 53, 71, 89, 126, 127, 128, 191, 254, 255];
+        for sa in [0u8, 1, 2, 30, 64, 127, 128, 191, 254, 255] {
+            for da in [0u8, 1, 2, 34, 64, 127, 128, 191, 254, 255] {
+                for &s in &values {
+                    for &d in &values {
+                        let mut expected = [d, d.wrapping_add(13), d.wrapping_mul(3), da];
+                        let mut actual = expected;
+                        let src = [s, s.wrapping_add(17), s.wrapping_mul(5), sa];
+                        ref_blend(&mut expected, src);
+                        blend_pixel_over(&mut actual, src);
+                        assert_eq!(actual, expected, "src={src:?} da={da}");
+                    }
+                }
+            }
+        }
+
+        for (s, d, sa, da) in [(1, 255, 2, 2), (1, 0, 30, 34), (254, 127, 1, 254)] {
+            let mut expected = [d, d, d, da];
+            let mut actual = expected;
+            let src = [s, s, s, sa];
+            ref_blend(&mut expected, src);
+            blend_pixel_over(&mut actual, src);
+            assert_eq!(actual, expected);
+        }
+
+        for alpha in 0u32..=255 {
+            for x in (0u32..=65025).step_by(17) {
+                assert_eq!(div255_round(x + 127), ((x + 127) / 255) as u8);
+            }
+            for s in [0u8, 1, 53, 127, 128, 254, 255] {
+                for d in [0u8, 1, 71, 127, 128, 254, 255] {
+                    let mut actual = [d, d, d, 255];
+                    let expected_c =
+                        ((u32::from(s) * alpha + u32::from(d) * (255 - alpha) + 127) / 255) as u8;
+                    blend_pixel_over_opaque(&mut actual, [s, s, s, alpha as u8]);
+                    assert_eq!(actual, [expected_c, expected_c, expected_c, 255]);
+                }
+            }
         }
     }
 }
