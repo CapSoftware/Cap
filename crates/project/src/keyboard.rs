@@ -971,7 +971,8 @@ pub fn synchronize_legacy_keyboard(
             && matches!(key.key.as_str(), "Space" | "Backspace")
             && !(source.keys.is_empty()
                 && is_manual_shortcut_text(&source.display_text)
-                && segment.display_text.contains(&source.display_text))
+                && (segment.display_text.contains(&source.display_text)
+                    || (source.end - f64::from(settings.linger_duration) - captured).abs() < 1e-6))
             && !source
                 .keys
                 .iter()
@@ -2721,6 +2722,22 @@ mod timing_tests {
             migrated_editing_shortcut(&[("LControl", 1.0), ("LShift", 1.1), ("Backspace", 1.2)]);
         let shortcut = segments.last().unwrap();
         assert_eq!(shortcut.display_text, "⌃⇧⌫");
+        assert_eq!(shortcut.color_override.as_deref(), Some("#123456"));
+    }
+
+    #[test]
+    fn a_released_shift_keeps_the_style_of_the_backspace_that_removed_command() {
+        use super::tests::{key_down, key_up};
+        let segments = migrate_captured_shortcuts(KeyboardEvents {
+            presses: vec![
+                key_down("LShift", 1000.),
+                key_down("LMeta", 1050.),
+                key_up("LShift", 1100.),
+                key_down("Backspace", 1150.),
+            ],
+        });
+        let shortcut = segments.last().unwrap();
+        assert_eq!(shortcut.display_text, "⌘⌫");
         assert_eq!(shortcut.color_override.as_deref(), Some("#123456"));
     }
 
