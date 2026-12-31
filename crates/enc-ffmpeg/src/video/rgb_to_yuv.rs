@@ -595,12 +595,8 @@ mod portable {
                             [&lower[0][..m], &lower[1][..m], &lower[2][..m]],
                             &mut y_bottom[x..x + m],
                         );
-                        for channel in 0..3 {
-                            pair_sums(
-                                &upper[channel][..2 * n],
-                                &lower[channel][..2 * n],
-                                &mut sums[channel][..n],
-                            );
+                        for ((upper, lower), sums) in upper.iter().zip(&lower).zip(&mut sums) {
+                            pair_sums(&upper[..2 * n], &lower[..2 * n], &mut sums[..n]);
                         }
                         let [r, g, b] = &sums;
                         chroma_sums::<20>([&r[..n], &g[..n], &b[..n]], &mut cb[..n], &mut cr[..n]);
