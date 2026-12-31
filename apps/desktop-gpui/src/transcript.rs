@@ -24,9 +24,10 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Instant;
 
-use cap_project::disfluency::DisfluencyKind;
+use cap_project::disfluency::{Disfluency, DisfluencyKind};
 use gpui::{FocusHandle, ListAlignment, ListOffset, ListState, Pixels, Point, TextLayout, px};
 
+use self::cuts::PauseCut;
 use self::energy::EnergyEnvelope;
 use self::model::{TranscriptDoc, TranscriptEdl};
 
@@ -60,6 +61,12 @@ impl WordSelection {
     pub fn range(self) -> Range<usize> {
         self.anchor.min(self.focus)..self.anchor.max(self.focus) + 1
     }
+}
+
+#[derive(Clone)]
+pub(crate) struct CachedLayout {
+    pub layout: TextLayout,
+    pub generation: u64,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -167,6 +174,128 @@ pub(crate) fn category_index(kind: DisfluencyKind) -> usize {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct CleanupRevision {
+    pub model: u64,
+    pub energy: u64,
+    pub ignored: u64,
+}
+
+pub(crate) struct CleanupCache {
+    fillers_revision: Option<(u64, u64)>,
+    fillers: Arc<Vec<(usize, Disfluency)>>,
+    filler_counts: [usize; 4],
+    pauses_revision: Option<(u64, u64, u64, u64)>,
+    pauses: Arc<Vec<PauseCut>>,
+    pause_saved: f64,
+    #[cfg(test)]
+    live_fillers_computes: u64,
+    #[cfg(test)]
+    pause_plan_computes: u64,
+}
+
+impl CleanupCache {
+    fn new() -> Self {
+        Self {
+            fillers_revision: None,
+            fillers: Arc::new(Vec::new()),
+            filler_counts: [0; 4],
+            pauses_revision: None,
+            pauses: Arc::new(Vec::new()),
+            pause_saved: 0.0,
+            #[cfg(test)]
+            live_fillers_computes: 0,
+            #[cfg(test)]
+            pause_plan_computes: 0,
+        }
+    }
+
+    pub fn live_fillers(
+        &mut self,
+        revision: CleanupRevision,
+        doc: Option<&TranscriptDoc>,
+        edl: Option<&TranscriptEdl>,
+        ignored: &HashSet<usize>,
+    ) -> Arc<Vec<(usize, Disfluency)>> {
+        let key = (revision.model, revision.ignored);
+        if self.fillers_revision != Some(key) {
+            let fillers: Vec<(usize, Disfluency)> = match (doc, edl) {
+                (Some(doc), Some(edl)) => doc
+                    .fillers
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, filler)| {
+                        !ignored.contains(&filler.words.start)
+                            && filler.words.clone().all(|word| edl.is_kept(word))
+                    })
+                    .map(|(index, filler)| (index, filler.clone()))
+                    .collect(),
+                _ => Vec::new(),
+            };
+            let mut counts = [0usize; 4];
+            for (_, filler) in &fillers {
+                counts[category_index(filler.kind)] += 1;
+            }
+            self.fillers = Arc::new(fillers);
+            self.filler_counts = counts;
+            self.fillers_revision = Some(key);
+            #[cfg(test)]
+            {
+                self.live_fillers_computes += 1;
+            }
+        }
+        Arc::clone(&self.fillers)
+    }
+
+    pub fn filler_counts(&self) -> [usize; 4] {
+        self.filler_counts
+    }
+
+    pub fn pause_plan(
+        &mut self,
+        revision: CleanupRevision,
+        longer_than: f64,
+        keep: f64,
+        doc: Option<&TranscriptDoc>,
+        edl: Option<&TranscriptEdl>,
+        energy: Option<&EnergyEnvelope>,
+    ) -> (Arc<Vec<PauseCut>>, f64) {
+        let key = (
+            revision.model,
+            revision.energy,
+            longer_than.to_bits(),
+            keep.to_bits(),
+        );
+        if self.pauses_revision != Some(key) {
+            let plan = match (doc, edl) {
+                (Some(doc), Some(edl)) => {
+                    cuts::plan_pause_cuts(doc, edl, energy, longer_than, keep)
+                }
+                _ => Vec::new(),
+            };
+            let saved: f64 = plan.iter().map(|pause| pause.saves).sum();
+            self.pauses = Arc::new(plan);
+            self.pause_saved = saved;
+            self.pauses_revision = Some(key);
+            #[cfg(test)]
+            {
+                self.pause_plan_computes += 1;
+            }
+        }
+        (Arc::clone(&self.pauses), self.pause_saved)
+    }
+
+    #[cfg(test)]
+    pub fn live_fillers_computes(&self) -> u64 {
+        self.live_fillers_computes
+    }
+
+    #[cfg(test)]
+    pub fn pause_plan_computes(&self) -> u64 {
+        self.pause_plan_computes
+    }
+}
+
 pub(crate) struct TranscriptState {
     /// Whether the side panel is on its Transcript tab. Switch with
     /// `EditorWindow::set_panel_tab`, which keeps it exclusive with Clips.
@@ -177,6 +306,9 @@ pub(crate) struct TranscriptState {
     /// panel is open, so the feature costs nothing when it is closed.
     pub dirty: bool,
     edl_key: u64,
+    pub model_revision: u64,
+    pub energy_revision: u64,
+    pub ignored_revision: u64,
     pub list: ListState,
     pub selection: Option<WordSelection>,
     pub caret: Option<usize>,
@@ -193,11 +325,17 @@ pub(crate) struct TranscriptState {
     pub search: Option<SearchState>,
     pub cleanup: CleanupState,
     pub focus: FocusHandle,
-    pub layouts: Rc<RefCell<HashMap<usize, TextLayout>>>,
+    pub layouts: Rc<RefCell<HashMap<usize, CachedLayout>>>,
+    pub layout_generation: u64,
+    pub layouts_width: Option<f32>,
+    pub cleanup_cache: RefCell<CleanupCache>,
     pub energy: Option<Arc<EnergyEnvelope>>,
     pub energy_loading: bool,
     pub energy_offsets: Vec<(f64, f64)>,
     pub voiced_for: usize,
+    /// A transcript just landed with captions off: ask once whether to
+    /// show them on the video.
+    pub offer_captions: bool,
 }
 
 impl TranscriptState {
@@ -208,6 +346,9 @@ impl TranscriptState {
             edl: None,
             dirty: true,
             edl_key: 0,
+            model_revision: 0,
+            energy_revision: 0,
+            ignored_revision: 0,
             list: ListState::new(0, ListAlignment::Top, px(600.)),
             selection: None,
             caret: None,
@@ -223,10 +364,14 @@ impl TranscriptState {
             cleanup: CleanupState::new(),
             focus,
             layouts: Rc::new(RefCell::new(HashMap::new())),
+            layout_generation: 0,
+            layouts_width: None,
+            cleanup_cache: RefCell::new(CleanupCache::new()),
             energy: None,
             energy_loading: false,
             energy_offsets: Vec::new(),
             voiced_for: 0,
+            offer_captions: false,
         }
     }
 
@@ -248,6 +393,10 @@ impl TranscriptState {
             self.selection = None;
             self.caret = None;
             self.active = None;
+            self.layouts.borrow_mut().clear();
+            if changed {
+                self.model_revision = self.model_revision.wrapping_add(1);
+            }
             return changed;
         };
         let mut changed = false;
@@ -281,6 +430,7 @@ impl TranscriptState {
             self.active = None;
             self.hovered_cut = None;
             self.cleanup.ignored.clear();
+            self.ignored_revision = self.ignored_revision.wrapping_add(1);
             self.doc = Some(Arc::new(doc));
             self.edl_key = 0;
             self.voiced_for = 0;
@@ -314,7 +464,65 @@ impl TranscriptState {
             search.matches = Arc::new(view::find_matches(doc, &search.query));
             search.current = search.current.min(search.matches.len().saturating_sub(1));
         }
+        if changed {
+            self.model_revision = self.model_revision.wrapping_add(1);
+        }
         changed
+    }
+
+    fn cleanup_revision(&self) -> CleanupRevision {
+        CleanupRevision {
+            model: self.model_revision,
+            energy: self.energy_revision,
+            ignored: self.ignored_revision,
+        }
+    }
+
+    pub fn live_fillers(&self) -> Arc<Vec<(usize, Disfluency)>> {
+        let revision = self.cleanup_revision();
+        let mut cache = self.cleanup_cache.borrow_mut();
+        cache.live_fillers(
+            revision,
+            self.doc.as_deref(),
+            self.edl.as_deref(),
+            &self.cleanup.ignored,
+        )
+    }
+
+    pub fn filler_counts(&self) -> [usize; 4] {
+        self.cleanup_cache.borrow().filler_counts()
+    }
+
+    pub fn pause_plan_with_saved(&self) -> (Arc<Vec<PauseCut>>, f64) {
+        let revision = self.cleanup_revision();
+        let cleanup = &self.cleanup;
+        let mut cache = self.cleanup_cache.borrow_mut();
+        cache.pause_plan(
+            revision,
+            cleanup.pause_longer_than,
+            cleanup.pause_keep,
+            self.doc.as_deref(),
+            self.edl.as_deref(),
+            self.energy.as_deref(),
+        )
+    }
+
+    pub fn ignore_filler(&mut self, start: usize) {
+        self.cleanup.ignored.insert(start);
+        self.ignored_revision = self.ignored_revision.wrapping_add(1);
+    }
+
+    pub fn install_energy(&mut self, envelope: EnergyEnvelope) {
+        self.energy = Some(Arc::new(envelope));
+        self.energy_revision = self.energy_revision.wrapping_add(1);
+        self.dirty = true;
+    }
+
+    pub fn clear_energy(&mut self) {
+        self.energy = None;
+        self.energy_offsets.clear();
+        self.energy_revision = self.energy_revision.wrapping_add(1);
+        self.dirty = true;
     }
 }
 

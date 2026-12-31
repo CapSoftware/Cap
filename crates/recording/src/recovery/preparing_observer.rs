@@ -462,6 +462,7 @@ mod tests {
             cursor: None,
             keyboard: None,
             display_notch: None,
+            audio_only: false,
             cursor_shape_version: None,
         }
     }
@@ -479,6 +480,7 @@ mod tests {
                     status: Some(StudioRecordingStatus::NeedsRemux),
                     cursor_shape_version: 0,
                     audio_only: false,
+                    blank: false,
                 },
             })),
             upload: None,

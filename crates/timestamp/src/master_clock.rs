@@ -174,6 +174,7 @@ pub struct SourceClockState {
     timing_adjust: i64,
     next_expected_ns: Option<i64>,
     last_cadence_output_ns: Option<u64>,
+    screen_cadence_delta_ns: i64,
     detect_skipped_frames: bool,
     pending_lag_ns: Option<i64>,
     skip_confirmed: bool,
@@ -194,6 +195,7 @@ impl SourceClockState {
             timing_adjust: 0,
             next_expected_ns: None,
             last_cadence_output_ns: None,
+            screen_cadence_delta_ns: 0,
             detect_skipped_frames: false,
             pending_lag_ns: None,
             skip_confirmed: false,
@@ -244,12 +246,18 @@ impl SourceClockState {
         self.pending_lag_ns.is_some()
     }
 
-    /// Whether the last frame was stamped `OFF_SOURCE_TIME_NS` or more away
-    /// from its own source time: a pending skip, or a frame the cadence moved
-    /// a display refresh early or late. Only tracked with
-    /// `detecting_skipped_frames`.
+    /// A frame held off its source time by cadence smoothing or by a repeated
+    /// screen timestamp should not set the reference for later pictures.
     pub fn off_source_time(&self) -> bool {
         self.off_source_time
+    }
+
+    pub fn screen_cadence_delta_ns(&self) -> i64 {
+        self.screen_cadence_delta_ns
+    }
+
+    pub fn displaced_screen_ns(&self) -> Option<u64> {
+        self.last_cadence_output_ns.filter(|_| self.off_source_time)
     }
 
     pub fn snap_count(&self) -> u64 {
@@ -300,6 +308,59 @@ impl SourceClockState {
         )
     }
 
+    pub fn remap_screen(
+        &mut self,
+        clock: &MasterClock,
+        source_ts: Timestamp,
+        frame_duration_ns: u64,
+    ) -> SourceClockRemap {
+        self.remap_screen_ns(
+            clock.remap_raw_ns(source_ts),
+            clock.elapsed_ns() as i64,
+            frame_duration_ns,
+        )
+    }
+
+    fn remap_screen_ns(
+        &mut self,
+        raw_ns: i64,
+        now_ns: i64,
+        frame_duration_ns: u64,
+    ) -> SourceClockRemap {
+        // Keep the cadence predictor for clock resets. A delayed two-second
+        // hold can otherwise fall on the other side of the reset threshold.
+        let previous = self.last_cadence_output_ns;
+        let previous_displaced = self.off_source_time;
+        let mut mapped = self.remap_ns(raw_ns, now_ns, frame_duration_ns, true);
+        if mapped.outcome == SourceClockOutcome::Smoothed
+            && self.timing_adjust == 0
+            && let Some(previous) = previous
+            && let Ok(capture) = u64::try_from(raw_ns)
+        {
+            let cadence_ns = mapped.master_ns;
+            if capture > previous {
+                mapped.master_ns = capture;
+            } else if previous_displaced {
+                // A repeat can lead the next real update by a fraction of a
+                // display tick. Advancing again would keep that lead forever.
+                mapped.master_ns = previous;
+            } else if mapped.master_ns <= previous {
+                // A repeated or backwards WGC sample can land behind a
+                // restored picture. Never extend that fallback past receipt.
+                let receipt = u64::try_from(now_ns).unwrap_or_default();
+                mapped.master_ns = previous
+                    .saturating_add(frame_duration_ns)
+                    .min(receipt)
+                    .max(previous);
+            }
+            self.off_source_time = mapped.master_ns != capture;
+            self.screen_cadence_delta_ns =
+                (cadence_ns as i64).saturating_sub(mapped.master_ns.min(i64::MAX as u64) as i64);
+        }
+        self.last_cadence_output_ns = Some(mapped.master_ns);
+        mapped
+    }
+
     fn remap_ns(
         &mut self,
         raw_ns: i64,
@@ -307,6 +368,7 @@ impl SourceClockState {
         frame_duration_ns: u64,
         smooth: bool,
     ) -> SourceClockRemap {
+        self.screen_cadence_delta_ns = 0;
         self.frame_count = self.frame_count.saturating_add(1);
 
         let using_direct_ts = abs_diff_u64(raw_ns, now_ns) < MAX_TS_VAR_NS;
@@ -444,6 +506,127 @@ fn abs_diff_u64(a: i64, b: i64) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn screen_clock_keeps_reset_decisions_across_a_delayed_hold() {
+        let mut legacy = SourceClockState::new("legacy");
+        let mut screen = SourceClockState::new("screen");
+        let interval = 1_000_000_000 / 30;
+        for tick in [0_i64, 5, 10, 14, 307, 312, 317] {
+            let capture = tick * 1_000_000_000 / 144;
+            let lag = if tick >= 307 {
+                2_100_000_000
+            } else {
+                8_000_000
+            };
+            let before = legacy.remap_ns(capture, capture + lag, interval, true);
+            let after = screen.remap_screen_ns(capture, capture + lag, interval);
+            assert_eq!(before.outcome, after.outcome);
+            assert_eq!(after.master_ns, capture as u64);
+        }
+        assert_eq!(screen.hard_reset_count(), 0);
+        let reset = screen.remap_screen_ns(0, 10_000_000_000, interval);
+        assert_eq!(reset.outcome, SourceClockOutcome::HardReset);
+        assert_eq!(reset.master_ns, 10_000_000_000);
+    }
+
+    #[test]
+    fn screen_clock_bounds_duplicate_and_backdated_samples_after_a_sparse_update() {
+        for repeated in [116_666_667, 110_000_000] {
+            for receipt in [121_000_000, 160_000_000] {
+                let mut screen = SourceClockState::new("screen");
+                let interval = 1_000_000_000 / 30;
+                for capture in [0, 50_000_000, 116_666_667] {
+                    let sample = screen.remap_screen_ns(capture, capture + 1_000_000, interval);
+                    assert_eq!(sample.master_ns, capture as u64);
+                }
+                let stale = screen.remap_screen_ns(repeated, receipt, interval);
+                assert_eq!(stale.master_ns, (receipt as u64).min(150_000_000));
+                let next = screen.remap_screen_ns(183_333_333, 185_000_000, interval);
+                assert_eq!(next.master_ns, 183_333_333);
+            }
+        }
+    }
+
+    #[test]
+    fn one_repeated_capture_does_not_push_later_updates_forward() {
+        for repeats in [1, 3] {
+            let mut screen = SourceClockState::new("screen");
+            let interval = 1_000_000_000 / 30;
+            for capture in [0_i64, 1_000_000_000, 1_050_000_000, 1_100_100_000] {
+                screen.remap_screen_ns(capture, capture + 49_000_000, interval);
+            }
+            for extra in 0..repeats {
+                let duplicate = screen.remap_screen_ns(
+                    1_100_100_000,
+                    1_150_100_000 + extra * 1_000_000,
+                    interval,
+                );
+                assert_eq!(duplicate.master_ns, 1_100_100_000 + interval);
+            }
+            for i in 1..=120 {
+                let capture = 1_100_100_000_i64 + 33_300_000 * i;
+                let sample = screen.remap_screen_ns(capture, capture + 50_000_000, interval);
+                if i == 1 {
+                    assert!(sample.master_ns.abs_diff(capture as u64) < 34_000);
+                } else {
+                    assert_eq!(sample.master_ns, capture as u64);
+                    assert_eq!(screen.displaced_screen_ns(), None);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn screen_clock_does_not_freeze_a_partial_tick_at_warmup() {
+        let mut screen = SourceClockState::new("screen");
+        let interval = 1_000_000_000 / 30;
+        for capture in [0_i64, 1_865_000_000, 1_932_000_000, 1_998_000_000] {
+            screen.remap_screen_ns(capture, capture + 1_000_000, interval);
+            assert_eq!(screen.displaced_screen_ns(), None);
+        }
+        for edge in [2_001_000_000, 2_001_000_001] {
+            let repeated = screen.remap_screen_ns(1_998_000_000, edge, interval);
+            assert_eq!(screen.displaced_screen_ns(), Some(repeated.master_ns));
+        }
+        let next = screen.remap_screen_ns(2_065_000_000, 2_066_000_000, interval);
+        assert_eq!(next.master_ns, 2_065_000_000);
+        assert_eq!(screen.displaced_screen_ns(), None);
+    }
+
+    #[test]
+    fn screen_clock_rejects_an_anchor_on_backtracked_capture() {
+        let interval = 1_000_000_000 / 30;
+        for repeat in [119, 118] {
+            let mut screen = SourceClockState::new("screen");
+            for tick in [0_i64, 111, 115, 119] {
+                let capture = tick * 1_000_000_000 / 60;
+                screen.remap_screen_ns(capture, capture + 5_000_000, interval);
+                assert!(!screen.off_source_time());
+            }
+            let duplicate =
+                screen.remap_screen_ns(repeat * 1_000_000_000 / 60, 2_020_000_000, interval);
+            assert!(duplicate.master_ns > 2_000_000_000);
+            assert!(screen.off_source_time());
+            assert_eq!(screen.displaced_screen_ns(), Some(duplicate.master_ns));
+            let recovered = screen.remap_screen_ns(2_050_000_000, 2_055_000_000, interval);
+            assert_eq!(recovered.master_ns, 2_050_000_000);
+            assert_eq!(screen.displaced_screen_ns(), None);
+            assert!(!screen.off_source_time());
+        }
+    }
+
+    #[test]
+    fn screen_clock_preserves_arm_release_when_capture_is_repeated() {
+        let mut screen = SourceClockState::new("screen");
+        let interval = 1_000_000_000 / 30;
+        let held = screen.remap_screen_ns(0, 0, interval);
+        let repeated = screen.remap_screen_ns(0, 10_000_000, interval);
+        assert_eq!(held.master_ns, 0);
+        assert_eq!(repeated.master_ns, interval);
+        let next = screen.remap_screen_ns(70_000_000, 76_000_000, interval);
+        assert_eq!(next.master_ns, 70_000_000);
+    }
 
     fn clock() -> Arc<MasterClock> {
         MasterClock::new(Timestamps::now(), DEFAULT_SAMPLE_RATE)

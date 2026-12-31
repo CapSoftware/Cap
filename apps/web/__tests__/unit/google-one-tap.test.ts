@@ -374,6 +374,7 @@ describe("authorizeGoogleOneTap", () => {
 			email: USER.email,
 			name: USER.name,
 			image: USER.image,
+			provenEmail: USER.email,
 		});
 		expect(mocks.queries).toEqual([
 			{

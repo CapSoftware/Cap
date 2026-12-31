@@ -10,7 +10,7 @@ workspace = true
 [dependencies]
 cap-media-info = { path = "../media-info" }
 cap-project = { path = "../project" }
-cap-recording = { path = "../recording" }
+cap-recording = { path = "../recording", features = ["test-utils"] }
 cap-timestamp = { path = "../timestamp" }
 
 anyhow = { workspace = true }
@@ -30,7 +30,6 @@ cap-enc-avfoundation = { path = "../enc-avfoundation" }
 cidre = { workspace = true }
 
 [dev-dependencies]
-cap-recording = { path = "../recording", features = ["test-utils"] }
 cap-editor = { path = "../editor", features = ["test-hooks"] }
 cap-audio = { path = "../audio" }
 cap-enc-ffmpeg = { path = "../enc-ffmpeg" }

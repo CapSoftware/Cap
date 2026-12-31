@@ -51,6 +51,48 @@ pub enum Trigger {
     UploadCompleted,
     VideoImported,
     RecordingDeleted,
+    MeetingStarted,
+    MeetingEnded,
+    MeetingSummaryReady,
+}
+
+impl Trigger {
+    pub fn is_meeting(self) -> bool {
+        matches!(
+            self,
+            Self::MeetingStarted | Self::MeetingEnded | Self::MeetingSummaryReady
+        )
+    }
+
+    pub fn meeting_fields(self) -> &'static [MeetingField] {
+        use MeetingField::*;
+        match self {
+            Self::MeetingStarted => &[Title, Date, Attendees],
+            Self::MeetingEnded => &[Title, Date, Attendees, Duration, Transcript],
+            Self::MeetingSummaryReady => &[
+                Title,
+                Date,
+                Attendees,
+                Duration,
+                Transcript,
+                Summary,
+                ActionItems,
+            ],
+            _ => &[],
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Type, Debug, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum MeetingField {
+    Title,
+    Date,
+    Attendees,
+    Duration,
+    Transcript,
+    Summary,
+    ActionItems,
 }
 
 #[derive(Serialize, Deserialize, Type, Debug, Clone, PartialEq)]
@@ -129,6 +171,8 @@ pub enum Action {
         headers: HashMap<String, String>,
         #[serde(default)]
         body_template: Option<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        meeting_fields: Vec<MeetingField>,
     },
     RecognizeTextToClipboard,
     #[serde(rename_all = "camelCase")]

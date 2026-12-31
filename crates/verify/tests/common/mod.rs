@@ -69,10 +69,36 @@ pub fn load(name: &str, path: PathBuf) -> Project {
 pub fn recorded(spec: &cap_verify::pipeline::RecordedSpec) -> Project {
     init();
     let path = fixture::ensure_fixture_keyed(spec.cache_key(), |dir| {
-        runtime().block_on(cap_verify::pipeline::record_studio(spec, dir))
+        let record = || runtime().block_on(cap_verify::pipeline::record_studio(spec, dir));
+        match record() {
+            Err(error) if videotoolbox_frame_failed(&error) => {
+                eprintln!(
+                    "[cap-verify] recorded fixture {}: {error:#}; recording it once more",
+                    spec.name
+                );
+                record()
+            }
+            result => result,
+        }
     })
     .unwrap_or_else(|e| panic!("recorded fixture {}: {e:?}", spec.name));
     load(&format!("rec-{}", spec.name), path)
+}
+
+/// VideoToolbox reports a frame it failed to encode as `AVERROR_EXTERNAL`
+/// (CI's virtual Macs do this now and then). Recorded fixtures go through
+/// `Mp4Muxer`, which has no mid-recording software fallback and which the
+/// macOS app does not record with, so on macOS this failure says nothing
+/// about a product recording path and the fixture is recorded once more.
+fn videotoolbox_frame_failed(error: &anyhow::Error) -> bool {
+    cfg!(target_os = "macos")
+        && format!("{error:#}").contains("Encode: Generic error in an external library")
+}
+
+/// Whether libx264 wrote the video in `path`. libx264 stamps its version
+/// into an SEI message of the first frame; hardware encoders do not.
+pub fn written_by_x264(path: &Path) -> bool {
+    std::fs::read(path).is_ok_and(|bytes| bytes.windows(11).any(|w| w == b"x264 - core"))
 }
 
 impl Project {
@@ -1010,12 +1036,14 @@ impl Player {
         let rendered = if let Some((clip, time, kind, progress)) = outgoing {
             let outgoing_frames = self.fetch(clip, time, seek).await?;
             let screen_size = self.constants.options.screen_size;
+            let camera_size = self.constants.options.camera_size;
             let outgoing_zoom = self.outgoing_zooms.entry(clip).or_insert_with(|| {
                 cap_rendering::ZoomTransformTimeline::from_project_for_outgoing_clip(
                     &self.config,
                     &self.segments[clip as usize].cursor,
                     self.duration,
                     screen_size,
+                    camera_size,
                     clip,
                 )
             });

@@ -177,6 +177,13 @@ export const Pricing = () => {
 						action={
 							<Link
 								href="/pricing"
+								onClick={() =>
+									trackEvent("pricing_cta_clicked", {
+										source_page: "home_pricing",
+										cta_location: "desktop_license",
+										target_url: "/pricing",
+									})
+								}
 								className={classNames(BTN_SECONDARY, "mt-7")}
 							>
 								{commercial.cta}

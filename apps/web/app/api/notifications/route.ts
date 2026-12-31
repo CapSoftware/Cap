@@ -93,14 +93,18 @@ export async function GET() {
 				notificationsWithAuthors.map(({ notification, author }) =>
 					Effect.gen(function* () {
 						if (notification.type === "anon_view") {
-							return APINotification.parse({
-								id: notification.id,
-								type: "anon_view",
-								readAt: notification.readAt,
-								videoId: notification.data.videoId,
-								createdAt: notification.createdAt,
-								anonName: notification.data.anonName ?? "Anonymous Viewer",
-								location: notification.data.location ?? null,
+							return yield* Effect.try({
+								try: () =>
+									APINotification.parse({
+										id: notification.id,
+										type: "anon_view",
+										readAt: notification.readAt,
+										videoId: notification.data.videoId,
+										createdAt: notification.createdAt,
+										anonName: notification.data.anonName ?? "Anonymous Viewer",
+										location: notification.data.location ?? null,
+									}),
+								catch: (error) => error,
 							});
 						}
 
@@ -112,19 +116,23 @@ export async function GET() {
 									.pipe(Effect.catchAll(() => Effect.succeed(null)))
 							: null;
 
-						return APINotification.parse({
-							id: notification.id,
-							type: notification.type,
-							readAt: notification.readAt,
-							videoId: notification.data.videoId,
-							createdAt: notification.createdAt,
-							data: notification.data,
-							comment: notification.data.comment,
-							author: {
-								id: author.id,
-								name: author.name ?? "Unknown",
-								avatar: resolvedAvatar,
-							},
+						return yield* Effect.try({
+							try: () =>
+								APINotification.parse({
+									id: notification.id,
+									type: notification.type,
+									readAt: notification.readAt,
+									videoId: notification.data.videoId,
+									createdAt: notification.createdAt,
+									data: notification.data,
+									comment: notification.data.comment,
+									author: {
+										id: author.id,
+										name: author.name ?? "Unknown",
+										avatar: resolvedAvatar,
+									},
+								}),
+							catch: (error) => error,
 						});
 					}).pipe(
 						Effect.catchAll((error) => {

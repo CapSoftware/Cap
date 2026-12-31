@@ -2,6 +2,7 @@
 
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
+import { toast } from "sonner";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
@@ -140,14 +141,18 @@ describe("CapCardContent title edit", () => {
 		container.remove();
 	});
 
-	const title = () => container.querySelector("p")?.textContent;
+	const titleButton = () =>
+		container.querySelector<HTMLButtonElement>("button[title]");
+	const title = () => titleButton()?.textContent;
 	const editor = () => container.querySelector("textarea");
 
-	const mount = () =>
+	const mount = (name = "Demo") =>
 		act(() => {
 			root.render(
 				createElement(CapCardContent, {
-					cap: cap as unknown as Parameters<typeof CapCardContent>[0]["cap"],
+					cap: { ...cap, name } as unknown as Parameters<
+						typeof CapCardContent
+					>[0]["cap"],
 					userId: "owner-1",
 					isOwner: true,
 					hideSharedStatus: true,
@@ -159,7 +164,7 @@ describe("CapCardContent title edit", () => {
 	const type = async (value: string) => {
 		if (!editor()) {
 			act(() => {
-				container.querySelector("p")?.click();
+				titleButton()?.click();
 			});
 		}
 		const textarea = editor();
@@ -200,6 +205,19 @@ describe("CapCardContent title edit", () => {
 
 		expect(mocks.editTitle).toHaveBeenCalledWith("video-1", "Launch demo");
 		expect(title()).toBe("Launch demo");
+	});
+
+	it("keeps the draft and hides a masked title save error", async () => {
+		mocks.editTitle.mockRejectedValueOnce(
+			new Error("Minified React error #441"),
+		);
+		mount();
+		await editTo("Launch demo");
+
+		expect(toast.error).toHaveBeenCalledExactlyOnceWith(
+			"Could not update the video title.",
+		);
+		expect(editor()?.value).toBe("Launch demo");
 	});
 
 	it("compares and restores against the last saved title", async () => {
@@ -251,5 +269,85 @@ describe("CapCardContent title edit", () => {
 
 		expect(mocks.editTitle.mock.calls).toEqual([["video-1", "Launch demo"]]);
 		expect(title()).toBe("Launch demo");
+	});
+
+	it("shows a title changed elsewhere once the page refreshes", async () => {
+		mount();
+		mount("Generated title");
+
+		expect(title()).toBe("Generated title");
+
+		await editTo("");
+
+		expect(mocks.editTitle).not.toHaveBeenCalled();
+		expect(title()).toBe("Generated title");
+	});
+
+	it("keeps the draft when the title changes elsewhere during an edit", async () => {
+		mount();
+		await type("My draft");
+		mount("Generated title");
+
+		expect(editor()?.value).toBe("My draft");
+	});
+
+	it("closes an unchanged edit on a title changed elsewhere meanwhile", async () => {
+		mount();
+		act(() => {
+			titleButton()?.click();
+		});
+		mount("Generated title");
+		await editTo("Demo");
+
+		expect(mocks.editTitle).not.toHaveBeenCalled();
+		expect(editor()).toBeNull();
+		expect(title()).toBe("Generated title");
+	});
+
+	it("saves the old title again when typed after a save in flight", async () => {
+		let finish = () => {};
+		mocks.editTitle.mockReturnValueOnce(
+			new Promise((resolve) => {
+				finish = () => resolve({ success: true });
+			}),
+		);
+		mount();
+		await editTo("Launch demo");
+		await type("Demo");
+		await act(async () => finish());
+		await editTo("Demo");
+
+		expect(mocks.editTitle.mock.calls).toEqual([
+			["video-1", "Launch demo"],
+			["video-1", "Demo"],
+		]);
+	});
+
+	it("keeps a title changed elsewhere when an edit only added spaces", async () => {
+		mount();
+		await type("Demo ");
+		mount("Generated title");
+		await editTo("Demo ");
+
+		expect(mocks.editTitle).not.toHaveBeenCalled();
+		expect(title()).toBe("Generated title");
+	});
+
+	it("saves a padded title trimmed", async () => {
+		mount(" Demo ");
+		await editTo("Demo");
+
+		expect(mocks.editTitle).toHaveBeenCalledWith("video-1", "Demo");
+		expect(title()).toBe("Demo");
+	});
+
+	it("restores a title changed elsewhere when an edit is cleared", async () => {
+		mount();
+		await type("My draft");
+		mount("Generated title");
+		await editTo("");
+
+		expect(mocks.editTitle).not.toHaveBeenCalled();
+		expect(title()).toBe("Generated title");
 	});
 });

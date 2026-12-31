@@ -6,7 +6,7 @@ This is the full-detail reference for LLMs and agents. For a concise overview, s
 
 ## Cap Infra (video and speech API)
 
-Cap Infra is Cap's usage-billed API for building video and speech into your own product. Upload a video and get adaptive HLS, an MP4, a poster, a share link and a hosted player back, or turn an audio or video file into a transcript with word and segment timings. It is a separate product from the Cap screen recorder: it needs no Cap Desktop, no `cap` CLI and no user sign-in, only an app's secret key. AI agents building with it should start here, not at https://cap.so/agents (that page sets up the screen recorder).
+Cap Infra is Cap's usage-billed API for building video and speech into your own product. Upload a video and get adaptive HLS, an MP4, a poster, a share link and a hosted player back, or turn an audio or video file into a transcript with word and segment timings. It is a separate product from the Cap screen recorder: it needs no Cap Desktop, no `cap` CLI and no user sign-in, only an app's secret key. Every app also has a free test key (`csk_test_`) that works with no credit: test videos are free, limited to 10 a day and two minutes each, and deleted after 24 hours. AI agents building with it should start here, not at https://cap.so/agents (that page sets up the screen recorder).
 
 - Overview and a copyable agent setup prompt: https://cap.so/infra
 - Every Cap Infra doc in one Markdown file: https://cap.so/infra/llms-full.txt (index: https://cap.so/infra/llms.txt)
@@ -102,6 +102,21 @@ Core principles:
 - Automatic transcriptions and a fully searchable transcript; editable captions with translation support.
 - Providers: AssemblyAI (cloud transcription), Groq with model `openai/gpt-oss-120b` and OpenAI fallback (titles/summaries/chapters), Whisper + Parakeet (on-device desktop captions).
 - Marketed as "coming soon": Auto-Edit, Noise Reduction, AI Video Search.
+
+## Cap Notes (AI meeting notes, no bot)
+
+Cap Notes is a meeting note taker built into the Cap desktop app on macOS, Windows and Linux. No bot joins the call: Cap records the user's microphone and the computer's audio on their own machine.
+
+- Meeting detection: Cap notices calls in about 30 apps, including Zoom, Microsoft Teams, Slack huddles, Discord, FaceTime and WhatsApp, plus Google Meet and other calls in a browser, and offers to take notes. It can start recording after a short countdown and stop when the call ends.
+- Live transcript: words appear as they are spoken. The user's lines are labelled Me and others Person 1, 2 and so on, which can be renamed or merged.
+- AI notes: when recording stops, Cap writes a summary of outcomes, decisions and action items from one of 10 templates (such as Stand-up, Sales discovery and Interview). Every point links to its moment in the transcript. The user's own notes are never overwritten, and notes can be regenerated with an instruction.
+- Ask: questions about a meeting get answers linked to timestamps, and Cap can draft a follow-up email.
+- Transcription: on-device transcription is free, works offline and needs no account. Cap Cloud transcription is the most accurate and is included with Cap Pro.
+- Plans: AI notes and Ask are part of Cap Pro. Free accounts get them for their first three meetings.
+- Calendars: the macOS Calendar app or a private iCal link from Google, Outlook or iCloud. Cap names notes after events, reminds the user before meetings and offers Join and take notes.
+- Organise and export: folders, pins, search across notes and transcripts, Trash, Markdown export, copy notes or transcript, download the audio, or open it in the editor.
+- Dictionary: names and terms Cap should spell right in notes, transcripts, captions and Ask.
+- Recovery: if Cap quits mid-meeting it finishes the note on the next launch, and offline meetings finish transcribing when the computer is back online.
 
 ## Sharing & Collaboration
 
@@ -286,6 +301,7 @@ Cap offers free browser tools at https://cap.so/tools: WebM→MP4, MOV→MP4, AV
 
 - **Is Cap free?** Yes — 100% free for personal use with Studio Mode and the local editor. Paid plans add commercial rights and cloud features.
 - **Is Cap a good Loom alternative?** Yes — it's the leading open-source Loom alternative, with instant sharing, AI summaries, custom storage, and a built-in Loom importer at a lower price ($8.16 vs $18/user/month).
+- **Does Cap have an AI note taker?** Yes. Cap Notes is built into the Cap desktop app and no bot joins the call. It shows a live transcript and writes up decisions and action items when the call ends. On-device transcription is free; AI notes and Ask come with Cap Pro, with three free meetings for free accounts.
 - **Can I self-host Cap?** Yes — Cap is open source (AGPLv3) and fully self-hostable.
 - **Does Cap work on Mac and Windows?** Yes — native apps for macOS (Apple Silicon & Intel) and Windows, plus a Linux .deb package and a browser viewer.
 - **Can I use my own storage?** Yes — connect your own Google Drive or any S3-compatible bucket, use Cap Cloud, or keep recordings entirely local.
