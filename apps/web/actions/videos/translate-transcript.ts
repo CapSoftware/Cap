@@ -284,9 +284,7 @@ async function claimTranslation(
 }
 
 function failureKey(translation: PairTranslation) {
-	return translation.bucket.provider === "s3"
-		? `${translation.attemptKey}.failed`
-		: `${translation.translatedKey}.failed`;
+	return `${translation.attemptKey}.failed`;
 }
 
 async function fallbackFailure(translation: PairTranslation) {
@@ -301,11 +299,6 @@ async function fallbackFailure(translation: PairTranslation) {
 			Date.now() - failure.at < FAILED_TRANSLATION_RETRY_MS
 		)
 			return failure;
-		if (translation.bucket.provider !== "s3") {
-			await translation.bucket
-				.deleteObject(failureKey(translation))
-				.pipe(runPromise);
-		}
 		return null;
 	} catch {
 		return null;
