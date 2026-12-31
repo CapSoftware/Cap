@@ -526,6 +526,7 @@ fn frame_rate_candidates(interval: FrameInterval) -> Vec<(f32, v4l::Fraction)> {
                 .map(|fps| (fps as f32, v4l::Fraction::new(1, fps)))
                 .collect::<Vec<_>>();
             if !continuous || rates.is_empty() {
+                let preferred_count = rates.len();
                 let last = if continuous || !valid_step {
                     max
                 } else {
@@ -536,9 +537,12 @@ fn frame_rate_candidates(interval: FrameInterval) -> Vec<(f32, v4l::Fraction)> {
                         && (continuous
                             || !valid_step
                             || interval_on_step(interval, stepwise.min, stepwise.step))
-                        && !rates
+                        && !rates[..preferred_count]
                             .iter()
-                            .any(|(preferred, _)| preferred.round() == fps.round())
+                            .any(|(preferred, _)| *preferred == fps.round())
+                        && !rates[preferred_count..]
+                            .iter()
+                            .any(|(other, _)| *other == fps)
                     {
                         rates.push((fps, interval));
                     }
@@ -639,6 +643,9 @@ mod tests {
             })
         };
         let f = v4l::Fraction::new;
+        let close = rates(f(10, 303), f(10, 297), f(20, 29997));
+        assert_eq!(close.len(), 2);
+        assert!(close.iter().any(|(fps, _)| (*fps - 29.7).abs() < 0.001));
         let rounded = rates(f(1, 60), f(99_999_999, 3_000_000_000), f(1, 3_000_000_000));
         assert!(
             rounded
