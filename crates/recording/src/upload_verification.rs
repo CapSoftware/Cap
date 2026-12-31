@@ -139,17 +139,39 @@ pub fn completed_drive_object_identity(
 ) -> Option<String> {
     let id = value.get("id")?.as_str()?;
     let version = value.get("version")?.as_str()?;
-    let size = value.get("size")?.as_str()?.parse::<u64>().ok()?;
+    let size = value.get("size")?.as_str()?;
     if id.is_empty()
         || version.is_empty()
         || !version.bytes().all(|byte| byte.is_ascii_digit())
-        || size != expected_size
-        || size == 0
+        || !size.bytes().all(|byte| byte.is_ascii_digit())
+        || size.parse::<u64>().ok()? != expected_size
+        || expected_size == 0
     {
         return None;
     }
     let identity = format!("\"{id}:{version}\"");
-    valid_object_identity(&identity).then_some(identity)
+    if !valid_object_identity(&identity) {
+        return None;
+    }
+    // Drive increments version on renames. Servers that request revision metadata
+    // verify the same tuple in getGoogleDriveRecordingIdentity.
+    if let Some(checksum) = value
+        .get("sha256Checksum")
+        .and_then(serde_json::Value::as_str)
+        && checksum.len() == 64
+        && checksum.bytes().all(|byte| byte.is_ascii_hexdigit())
+        && value
+            .get("headRevisionId")
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|id| !id.is_empty())
+        && expected_size < (1_u64 << 53)
+    {
+        let content =
+            serde_json::to_vec(&(id, expected_size, checksum.to_ascii_lowercase())).ok()?;
+        let digest = hex::encode(Sha256::digest(content));
+        return Some(format!("\"cap-drive-content-v1:{digest}\""));
+    }
+    Some(identity)
 }
 
 fn duration_tolerance(duration: f64) -> f64 {
@@ -259,6 +281,52 @@ mod tests {
                 .verified_receipt("owned-video", &response(&legacy))
                 .is_err()
         );
+    }
+
+    #[test]
+    fn drive_upload_matches_the_server_content_identity_across_metadata_changes() {
+        let mut file = json!({
+            "id": "drive-file-1",
+            "version": "12",
+            "size": "11",
+            "sha256Checksum": "A".repeat(64),
+            "headRevisionId": "revision",
+        });
+        let identity = completed_drive_object_identity(&file, 11).unwrap();
+        assert_eq!(
+            identity,
+            "\"cap-drive-content-v1:9c353d47a7cf9c0f30c3008eb3576c4629a878019572a4d68404cbe0f222b88c\""
+        );
+        file["version"] = json!("13");
+        file["name"] = json!("Renamed");
+        assert_eq!(
+            completed_drive_object_identity(&file, 11).as_ref(),
+            Some(&identity)
+        );
+        assert!(completed_drive_object_identity(&file, 10).is_none());
+        for (key, value) in [
+            ("id", json!("different-file")),
+            ("sha256Checksum", json!("cd".repeat(32))),
+        ] {
+            let mut changed = file.clone();
+            changed[key] = value;
+            assert_ne!(
+                completed_drive_object_identity(&changed, 11).unwrap(),
+                identity
+            );
+        }
+        for (key, value) in [
+            ("headRevisionId", json!("")),
+            ("sha256Checksum", json!("x".repeat(64))),
+            ("sha256Checksum", json!("ab")),
+        ] {
+            let mut incomplete = file.clone();
+            incomplete[key] = value;
+            assert_eq!(
+                completed_drive_object_identity(&incomplete, 11).as_deref(),
+                Some("\"drive-file-1:13\"")
+            );
+        }
     }
 
     #[test]

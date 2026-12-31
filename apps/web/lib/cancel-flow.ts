@@ -122,7 +122,16 @@ type EligibilitySubscription = Pick<
 
 const DAY_SECONDS = 24 * 60 * 60;
 
+// A plan whose renewal payment failed ends at once instead of at period end,
+// so the customer is never asked for a card to leave and keeps no Pro time
+// they did not pay for. Stripe stops retrying the renewal invoice after the
+// cancel but leaves it open and payable, so it is voided as well.
+export const cancelsImmediately = (
+	subscription: Pick<Stripe.Subscription, "status">,
+) => subscription.status === "past_due" || subscription.status === "unpaid";
+
 export function cancelFlowOpen(subscription: EligibilitySubscription) {
+	if (cancelsImmediately(subscription)) return true;
 	return (
 		(subscription.status === "active" || subscription.status === "trialing") &&
 		!subscription.cancel_at_period_end &&

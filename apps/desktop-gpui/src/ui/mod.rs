@@ -138,5 +138,6 @@ pub use glass_switch::Switch as GlassSwitch;
 pub use toggle::Toggle;
 #[allow(unused_imports)]
 pub use tooltip::{TOOLTIP_SHOW_DELAY, Tooltip, TooltipStyle};
-#[cfg(target_os = "windows")]
-pub use windows_caption::windows_caption_controls;
+pub use windows_caption::{
+    attach_client_titlebar_drag, needs_client_caption_controls, windows_caption_controls,
+};

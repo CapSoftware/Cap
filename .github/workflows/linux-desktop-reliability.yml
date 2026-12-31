@@ -87,8 +87,8 @@ jobs:
             echo "A fork pull request that changes no app code does not run the Linux desktop suite." | tee -a "$GITHUB_STEP_SUMMARY"
           fi
 
-  # One build serves the GNOME editor, Hyprland and niri jobs, so they start
-  # as soon as the app is built instead of after every GNOME scenario.
+  # One build serves every desktop job, so they start as soon as the app is
+  # built instead of after every GNOME scenario.
   build:
     name: Build cap-gpui (Linux)
     needs: scope
@@ -132,15 +132,19 @@ jobs:
       # (1.4.341) crashes in loader_get_icd_and_device about once per 100
       # exports. Building only wgpu-types without them gives the app the
       # release build's instance flags.
+      #
+      # The restored cache holds CI's `--target` build, so without the flag
+      # every dependency compiles again.
       - name: Build cap-gpui
         run: >-
-          cargo +1.95.0 build --manifest-path apps/desktop-gpui/Cargo.toml --locked --bin cap-gpui
+          cargo +1.95.0 build --manifest-path apps/desktop-gpui/Cargo.toml --locked
+          --target x86_64-unknown-linux-gnu --bin cap-gpui
           --config 'profile.dev.package.wgpu-types.debug-assertions=false'
 
       - name: Package the build
         run: |
           mkdir -p "$RUNNER_TEMP/build/libs"
-          cp apps/desktop-gpui/target/debug/cap-gpui "$RUNNER_TEMP/build/cap-gpui"
+          cp apps/desktop-gpui/target/x86_64-unknown-linux-gnu/debug/cap-gpui "$RUNNER_TEMP/build/cap-gpui"
           strip --strip-debug "$RUNNER_TEMP/build/cap-gpui"
           cp -a target/native-deps/lib/. "$RUNNER_TEMP/build/libs/"
 
@@ -148,14 +152,77 @@ jobs:
         with:
           name: cap-gpui-linux
           path: ${{ runner.temp }}/build
-          retention-days: 1
+          retention-days: 7
 
-  desktops:
-    name: Record on GNOME
+  # These images take minutes to build, so they build while the app compiles.
+  # Every run makes them from scratch, so they carry the distributions'
+  # current packages. Separate jobs: one that fails stops only its desktop.
+  gnome-image:
+    name: Desktop image (GNOME)
     needs: scope
     if: needs.scope.outputs.run == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Build the image
+        run: |
+          cd scripts/linux-desktop-harness
+          sudo docker build -q -f gnome.Dockerfile -t cap-harness-gnome .
+
+      - name: Save the image
+        run: |
+          set -o pipefail
+          mkdir -p "$RUNNER_TEMP/image"
+          sudo docker save cap-harness-gnome | zstd -T0 -3 -o "$RUNNER_TEMP/image/image.tar.zst"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: desktop-image-gnome
+          path: ${{ runner.temp }}/image
+          compression-level: 0
+          retention-days: 7
+
+  niri-image:
+    name: Desktop image (niri)
+    needs: scope
+    if: needs.scope.outputs.run == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Arch Linux base image
+        run: sudo bash scripts/linux-desktop-harness/pull-arch-base.sh
+
+      - name: Build niri
+        run: |
+          cd scripts/linux-desktop-harness
+          sudo docker build -q -f arch.Dockerfile -t cap-harness-arch . >/dev/null
+          sudo docker build -q -f niri-software.Dockerfile -t cap-harness-arch-niri . >/dev/null
+
+      - name: Save the image
+        run: |
+          set -o pipefail
+          mkdir -p "$RUNNER_TEMP/image"
+          sudo docker save cap-harness-arch-niri | zstd -T0 -3 -o "$RUNNER_TEMP/image/image.tar.zst"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: desktop-image-niri
+          path: ${{ runner.temp }}/image
+          compression-level: 0
+          retention-days: 7
+
+  # These need no desktop image, so a failed image does not hide them.
+  x11:
+    name: Record on X11
+    needs: build
     runs-on: blacksmith-8vcpu-ubuntu-2404
-    timeout-minutes: 90
+    timeout-minutes: 45
     env:
       CARGO_PROFILE_DEV_DEBUG: "0"
     steps:
@@ -182,21 +249,13 @@ jobs:
         env:
           RUST_TARGET_TRIPLE: x86_64-unknown-linux-gnu
 
-      - name: Prepare GPUI dependency
-        run: |
-          node scripts/sync-desktop-versions.mjs
-          ./scripts/prepare-gpui-dependency.sh
+      - uses: actions/download-artifact@v4
+        with:
+          name: cap-gpui-linux
+          path: ${{ runner.temp }}/build
 
-      # With debug assertions, wgpu-types turns on Vulkan debug labels, which
-      # release builds never use. Labelling a GPUI buffer races with the
-      # export creating its own Vulkan instance, and the Vulkan loader
-      # (1.4.341) crashes in loader_get_icd_and_device about once per 100
-      # exports. Building only wgpu-types without them gives the app the
-      # release build's instance flags.
-      - name: Build cap-gpui
-        run: >-
-          cargo +1.95.0 build --manifest-path apps/desktop-gpui/Cargo.toml --locked --bin cap-gpui
-          --config 'profile.dev.package.wgpu-types.debug-assertions=false'
+      - name: Make the build executable
+        run: chmod +x "$RUNNER_TEMP/build/cap-gpui"
 
       # niri 26.04 shares screencasts only as DMA-BUFs with a mandatory
       # modifier (GitHub #2941). niri itself refuses software rendering, so a
@@ -212,20 +271,57 @@ jobs:
         run: |
           APT_INSTALL_RECOMMENDS=1 bash .github/actions/install-desktop-deps/apt-install.sh xdotool xvfb
           bash scripts/linux-desktop-harness/dialog-x11.sh \
-            apps/desktop-gpui/target/debug/cap-gpui target/native-deps/lib
+            "$RUNNER_TEMP/build/cap-gpui" "$RUNNER_TEMP/build/libs"
 
       - name: X11 display, area and window recordings, audio and a screenshot
         run: |
           APT_INSTALL_RECOMMENDS=1 bash .github/actions/install-desktop-deps/apt-install.sh x11-utils pulseaudio pulseaudio-utils libasound2-plugins ffmpeg
           bash scripts/linux-desktop-harness/x11-capture.sh \
-            apps/desktop-gpui/target/debug/cap-gpui target/native-deps/lib "$RUNNER_TEMP/out/x11-capture"
+            "$RUNNER_TEMP/build/cap-gpui" "$RUNNER_TEMP/build/libs" "$RUNNER_TEMP/out/x11-capture"
 
       # A systemd user environment keeps WAYLAND_DISPLAY after a Wayland
       # session ends.
       - name: X11 launch with a stale WAYLAND_DISPLAY
         run: |
           bash scripts/linux-desktop-harness/x11-stale-wayland.sh \
-            apps/desktop-gpui/target/debug/cap-gpui target/native-deps/lib "$RUNNER_TEMP/out/x11-stale-wayland"
+            "$RUNNER_TEMP/build/cap-gpui" "$RUNNER_TEMP/build/libs" "$RUNNER_TEMP/out/x11-stale-wayland"
+
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-desktop-reliability-x11
+          path: ${{ runner.temp }}/out
+          if-no-files-found: ignore
+
+  desktops:
+    name: Record on GNOME
+    needs: [build, gnome-image]
+    runs-on: blacksmith-8vcpu-ubuntu-2404
+    timeout-minutes: 45
+    env:
+      HARNESS_IMAGE: cap-harness-gnome
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: cap-gpui-linux
+          path: ${{ runner.temp }}/build
+
+      - name: Make the build executable
+        run: chmod +x "$RUNNER_TEMP/build/cap-gpui"
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: desktop-image-gnome
+          path: ${{ runner.temp }}/image
+
+      - name: Load the desktop image
+        run: |
+          set -o pipefail
+          zstd -dc "$RUNNER_TEMP/image/image.tar.zst" | sudo docker load
 
       - name: Fetch the Cap package for desktop integration
         run: |
@@ -234,16 +330,16 @@ jobs:
 
       - name: GNOME 50 (shortcut approval, screen share dialog)
         env:
-          DEV_BIN: ${{ github.workspace }}/apps/desktop-gpui/target/debug/cap-gpui
-          DEV_LIBS: ${{ github.workspace }}/target/native-deps/lib
+          DEV_BIN: ${{ runner.temp }}/build/cap-gpui
+          DEV_LIBS: ${{ runner.temp }}/build/libs
         run: |
           sudo -E bash scripts/linux-desktop-harness/run-desktop.sh gnome "$RUNNER_TEMP/cap.deb" \
             "$RUNNER_TEMP/out/gnome" LAUNCH=dock APPROVE_SHORTCUT_AFTER=6
 
       - name: GNOME 50 tray fallback (no app id, AppIndicator icon and menu)
         env:
-          DEV_BIN: ${{ github.workspace }}/apps/desktop-gpui/target/debug/cap-gpui
-          DEV_LIBS: ${{ github.workspace }}/target/native-deps/lib
+          DEV_BIN: ${{ runner.temp }}/build/cap-gpui
+          DEV_LIBS: ${{ runner.temp }}/build/libs
         run: |
           sudo -E bash scripts/linux-desktop-harness/run-desktop.sh gnome "$RUNNER_TEMP/cap.deb" \
             "$RUNNER_TEMP/out/gnome-tray" LAUNCH=terminal TRAY_CLICK=pointer GNOME_UNSAFE=1 \
@@ -253,8 +349,8 @@ jobs:
       # after; Cap registers its own app id so GlobalShortcuts still works.
       - name: GNOME 50 shortcut from a terminal launch
         env:
-          DEV_BIN: ${{ github.workspace }}/apps/desktop-gpui/target/debug/cap-gpui
-          DEV_LIBS: ${{ github.workspace }}/target/native-deps/lib
+          DEV_BIN: ${{ runner.temp }}/build/cap-gpui
+          DEV_LIBS: ${{ runner.temp }}/build/libs
         run: |
           sudo -E bash scripts/linux-desktop-harness/run-desktop.sh gnome "$RUNNER_TEMP/cap.deb" \
             "$RUNNER_TEMP/out/gnome-terminal" LAUNCH=terminal APPROVE_SHORTCUT_AFTER=6
@@ -266,8 +362,8 @@ jobs:
       # that have just written the desktop entry the portal looks the id up in.
       - name: GNOME 50 shell launches register Cap's app id
         env:
-          DEV_BIN: ${{ github.workspace }}/apps/desktop-gpui/target/debug/cap-gpui
-          DEV_LIBS: ${{ github.workspace }}/target/native-deps/lib
+          DEV_BIN: ${{ runner.temp }}/build/cap-gpui
+          DEV_LIBS: ${{ runner.temp }}/build/libs
           SCENARIO: register
         run: |
           sudo -E bash scripts/linux-desktop-harness/run-desktop.sh gnome "$RUNNER_TEMP/cap.deb" \
@@ -282,8 +378,8 @@ jobs:
       # with its controls visible instead of refusing to start.
       - name: GNOME 50 without a tray or a shortcut records with visible controls
         env:
-          DEV_BIN: ${{ github.workspace }}/apps/desktop-gpui/target/debug/cap-gpui
-          DEV_LIBS: ${{ github.workspace }}/target/native-deps/lib
+          DEV_BIN: ${{ runner.temp }}/build/cap-gpui
+          DEV_LIBS: ${{ runner.temp }}/build/libs
         run: |
           sudo -E bash scripts/linux-desktop-harness/run-desktop.sh gnome "$RUNNER_TEMP/cap.deb" \
             "$RUNNER_TEMP/out/gnome-no-control" LAUNCH=terminal GNOME_TRAY=0 CAP_GPUI_PORTAL_APP_ID=0 \
@@ -309,9 +405,11 @@ jobs:
 
   gnome-apps:
     name: Record on GNOME (editor, screenshots, relaunch)
-    needs: build
+    needs: [build, gnome-image]
     runs-on: blacksmith-8vcpu-ubuntu-2404
     timeout-minutes: 45
+    env:
+      HARNESS_IMAGE: cap-harness-gnome
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -323,6 +421,16 @@ jobs:
 
       - name: Make the build executable
         run: chmod +x "$RUNNER_TEMP/build/cap-gpui"
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: desktop-image-gnome
+          path: ${{ runner.temp }}/image
+
+      - name: Load the desktop image
+        run: |
+          set -o pipefail
+          zstd -dc "$RUNNER_TEMP/image/image.tar.zst" | sudo docker load
 
       - name: Fetch the Cap package for desktop integration
         run: |
@@ -475,10 +583,16 @@ jobs:
           if-no-files-found: ignore
 
   gnome-wayland-shots:
-    name: Screenshots on GNOME with two displays
-    needs: build
+    name: Screenshots on GNOME (${{ matrix.part }})
+    needs: [build, gnome-image]
     runs-on: blacksmith-8vcpu-ubuntu-2404
-    timeout-minutes: 55
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [displays, picker, pins]
+    env:
+      HARNESS_IMAGE: cap-harness-gnome
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -491,12 +605,23 @@ jobs:
       - name: Make the build executable
         run: chmod +x "$RUNNER_TEMP/build/cap-gpui"
 
+      - uses: actions/download-artifact@v4
+        with:
+          name: desktop-image-gnome
+          path: ${{ runner.temp }}/image
+
+      - name: Load the desktop image
+        run: |
+          set -o pipefail
+          zstd -dc "$RUNNER_TEMP/image/image.tar.zst" | sudo docker load
+
       - name: Fetch the Cap package for desktop integration
         run: |
           curl --fail --location --retry 3 -o "$RUNNER_TEMP/cap.deb" "$CAP_DEB_URL"
           echo "$CAP_DEB_SHA256  $RUNNER_TEMP/cap.deb" | sha256sum --check
 
       - name: GNOME 50 screenshots on two displays (layout crop, window picker, global shortcut)
+        if: matrix.part == 'displays'
         env:
           DEV_BIN: ${{ runner.temp }}/build/cap-gpui
           DEV_LIBS: ${{ runner.temp }}/build/libs
@@ -519,6 +644,7 @@ jobs:
           fi
 
       - name: GNOME 50 live area picker on one display
+        if: matrix.part == 'displays'
         env:
           DEV_BIN: ${{ runner.temp }}/build/cap-gpui
           DEV_LIBS: ${{ runner.temp }}/build/libs
@@ -528,50 +654,77 @@ jobs:
           sudo -E timeout 12m bash scripts/linux-desktop-harness/run-desktop.sh gnome "$RUNNER_TEMP/cap.deb" \
             "$RUNNER_TEMP/out/gnome-live-area" GNOME_UNSAFE=1 VIRTUAL_MONITORS=1920x1080 STEPS=live-area
           cat "$result"
-          for line in displays=1 live_area_picker_before=live live_area_picker_after=live \
+          for line in displays=1 live_area_picker_before=live live_area_picker_after=still \
             live_area=pixels-match-live capture_failed=0 panics=0; do
             grep -Fxq "$line" "$result"
           done
 
-      - name: GNOME 50 picker features on two displays (freeze, magnifier, text, self-timer, pins, scrolling, copy)
+      - name: GNOME 50 picker features on two displays (freeze, magnifier, self-timer)
+        if: matrix.part == 'picker'
         env:
           DEV_BIN: ${{ runner.temp }}/build/cap-gpui
           DEV_LIBS: ${{ runner.temp }}/build/libs
           SCENARIO: wayland-shots
         run: |
-          result="$RUNNER_TEMP/out/gnome-wayland-features/result.txt"
+          result="$RUNNER_TEMP/out/gnome-wayland-picker/result.txt"
           sudo -E timeout 30m bash scripts/linux-desktop-harness/run-desktop.sh gnome "$RUNNER_TEMP/cap.deb" \
-            "$RUNNER_TEMP/out/gnome-wayland-features" GNOME_UNSAFE=1 "VIRTUAL_MONITORS=1920x1080 1920x1080" \
-            "STEPS=freeze magnifier text timer pin scroll copy"
+            "$RUNNER_TEMP/out/gnome-wayland-picker" GNOME_UNSAFE=1 "VIRTUAL_MONITORS=1920x1080 1920x1080" \
+            "STEPS=freeze magnifier timer"
           cat "$result"
           # Checks that never use the harness pointer come first, so a Cap
           # failure in them is named even when the pointer failed.
           for line in displays=2 freeze0_pickers_on_their_displays=yes freeze0=pixels-match-frozen \
-            freeze1_pickers_on_their_displays=yes freeze1=pixels-match-frozen text_cer=0.0000 qr=link-read \
-            pin_hidden=yes capture_failed=0 panics=0; do
+            freeze1_pickers_on_their_displays=yes freeze1=pixels-match-frozen capture_failed=0 panics=0; do
             grep -qx "$line" "$result"
           done
-          grep -q '^pin_shown=at=' "$result"
-          grep -q '^pin_shown_again=at=[0-9]' "$result"
           if grep -qx 'harness_pointer=dead' "$result"; then
             echo "::error title=INCONCLUSIVE (harness pointer dead)::The harness's own control clicks never reached its test window, so the pointer checks say nothing about Cap. It does not count as a pass: rerun the job."
             exit 1
           fi
-          for line in timer_fired=yes timer_click_reached_window=yes timer_ring_cancel=yes timer_cancel_took_nothing=yes \
-            pin_locked_click_through=1 pin_hidden_unlocked_click_through=2 scroll_editor=visible-and-fitted \
-            copy_pixels=0 copy_clipboard=image; do
+          for line in timer_fired=yes timer_click_reached_window=yes timer_ring_cancel=yes timer_cancel_took_nothing=yes; do
             grep -qx "$line" "$result"
           done
           grep -Eq '^magnifier=loupe=[1-9]' "$result"
-          grep -q '^text_clipboard=copied' "$result"
-          # One unbroken run of the window's rows, well past one screen of it.
-          grep -Eq '^scroll=first=[0-9]+ last=[0-9]+ rows=[0-9]{4,} breaks=0$' "$result"
+
+      - name: GNOME 50 picker features on two displays (text, pins, scrolling, copy)
+        if: matrix.part == 'pins'
+        env:
+          DEV_BIN: ${{ runner.temp }}/build/cap-gpui
+          DEV_LIBS: ${{ runner.temp }}/build/libs
+          SCENARIO: wayland-shots
+        run: |
+          result="$RUNNER_TEMP/out/gnome-wayland-pins/result.txt"
+          sudo -E timeout 30m bash scripts/linux-desktop-harness/run-desktop.sh gnome "$RUNNER_TEMP/cap.deb" \
+            "$RUNNER_TEMP/out/gnome-wayland-pins" GNOME_UNSAFE=1 "VIRTUAL_MONITORS=1920x1080 1920x1080" \
+            "STEPS=inputcheck text pin scroll copy"
+          cat "$result"
+          # Checks that never use the harness pointer come first, so a Cap
+          # failure in them is named even when the pointer failed.
+          for line in displays=2 text_cer=0.0000 qr=link-read pin_hidden=yes capture_failed=0 panics=0; do
+            grep -qx "$line" "$result"
+          done
+          grep -q '^pin_shown=at=' "$result"
+          grep -q '^pin_shown_again=at=[0-9]' "$result"
+          # inputcheck clicks the harness's own window before Cap starts. Its
+          # answer only matters when a pointer check fails: passing ones show
+          # that the pointer worked.
+          for check in pin_locked_click_through=1 pin_hidden_unlocked_click_through=2 scroll_editor=visible-and-fitted \
+            copy_pixels=0 copy_clipboard=image 'text_clipboard=copied.*' \
+            'scroll=first=[0-9]+ last=[0-9]+ rows=[0-9]{4,} breaks=0'; do
+            grep -Eqx "$check" "$result" && continue
+            if grep -qx 'input_click=0' "$result"; then
+              echo "::error title=INCONCLUSIVE (harness pointer dead)::The harness's own control click never reached its test window, so the pointer checks say nothing about Cap. It does not count as a pass: rerun the job."
+            else
+              echo "::error::missing from the result: $check"
+            fi
+            exit 1
+          done
 
       - name: Upload logs
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: linux-desktop-reliability-gnome-wayland-shots
+          name: linux-desktop-reliability-gnome-wayland-shots-${{ matrix.part }}
           path: ${{ runner.temp }}/out
           if-no-files-found: ignore
 
@@ -878,7 +1031,7 @@ jobs:
 
   niri:
     name: Record on niri
-    needs: build
+    needs: [build, niri-image]
     # niri 26.04 shares screencasts only as DMA-BUFs with a mandatory
     # modifier (GitHub #2941). The vkms fixture enables software rendering
     # and waits for frames when software EGL cannot export a fence.
@@ -903,14 +1056,15 @@ jobs:
           fi
           ls -la /dev/dri
 
-      - name: Arch Linux base image
-        run: sudo bash scripts/linux-desktop-harness/pull-arch-base.sh
+      - uses: actions/download-artifact@v4
+        with:
+          name: desktop-image-niri
+          path: ${{ runner.temp }}/image
 
-      - name: Build niri
+      - name: Load the desktop image
         run: |
-          cd scripts/linux-desktop-harness
-          sudo docker build -q -f arch.Dockerfile -t cap-harness-arch . >/dev/null
-          sudo docker build -q -f niri-software.Dockerfile -t cap-harness-arch-niri . >/dev/null
+          set -o pipefail
+          zstd -dc "$RUNNER_TEMP/image/image.tar.zst" | sudo docker load
 
       # The runner's Hyper-V display (card1, Virtual-1) is a second output; with
       # two, the screen-share dialog waits for a pick the harness never makes.

@@ -18,9 +18,13 @@ type Transaction = Parameters<
 	Parameters<ReturnType<typeof db>["transaction"]>[0]
 >[0];
 
-export function organizationCreationLimited(userId: User.UserId) {
+export function organizationCreationLimited(
+	userId: User.UserId,
+	headers?: Headers,
+) {
 	return isRateLimited(RATE_LIMIT_IDS.ORGANIZATION_CREATE, {
 		key: `organization-create:${userId}`,
+		...(headers ? { headers } : {}),
 	});
 }
 

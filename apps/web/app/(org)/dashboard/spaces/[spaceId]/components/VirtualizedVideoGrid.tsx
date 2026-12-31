@@ -23,32 +23,24 @@ const VirtualizedVideoGrid = ({
 	columnCount = 3,
 	rowHeight = 200,
 }: VirtualizedVideoGridProps) => {
-	// Create a ref for the scrollable container
 	const scrollRef = useRef<HTMLDivElement>(null);
 
-	// State for responsive column count and width
 	const [responsiveColumnCount, setResponsiveColumnCount] =
 		useState(columnCount);
 
-	// Handle responsive column count
 	useEffect(() => {
-		// Function to update column count and width based on screen size
 		const updateResponsiveLayout = () => {
 			const isMobile = window.matchMedia("(max-width: 640px)").matches;
 			setResponsiveColumnCount(isMobile ? 1 : columnCount);
 		};
 
-		// Set initial value
 		updateResponsiveLayout();
 
-		// Add event listener for window resize
 		window.addEventListener("resize", updateResponsiveLayout);
 
-		// Clean up
 		return () => window.removeEventListener("resize", updateResponsiveLayout);
 	}, [columnCount]);
 
-	// Initialize the grid with responsive column count
 	const grid = useGrid({
 		scrollRef: scrollRef as RefObject<HTMLDivElement>, // React typing version mismatch
 		count: videos.length,
@@ -74,10 +66,8 @@ const VirtualizedVideoGrid = ({
 		>
 			<Grid grid={grid}>
 				{(index) => {
-					// Skip rendering if index is out of bounds
 					if (index >= videos.length) return null;
 
-					// Get the video at this index (we know it exists because of the check above)
 					const video = videos[index]!;
 
 					return (

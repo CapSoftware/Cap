@@ -4,7 +4,6 @@ import { Button, Input, LogoBadge } from "@cap/ui";
 import { faArrowLeft } from "@fortawesome/free-solid-svg-icons/faArrowLeft";
 import { faEnvelope } from "@fortawesome/free-solid-svg-icons/faEnvelope";
 import { faExclamationCircle } from "@fortawesome/free-solid-svg-icons/faExclamationCircle";
-import { captureException } from "@sentry/nextjs";
 import {
 	browserSupportsWebAuthn,
 	startAuthentication,
@@ -35,6 +34,7 @@ import {
 	completePasskeySignIn,
 	type PasskeySignInResult,
 } from "@/lib/passkey-sign-in";
+import { reportError } from "@/lib/sentry-browser";
 import { usePublicEnv } from "@/utils/public-env";
 import { getEmailCodeCooldownSeconds, requestEmailCode } from "../auth-email";
 import { signInWithGoogleOneTap, useGoogleOneTap } from "../google-one-tap";
@@ -226,7 +226,7 @@ export function LoginForm() {
 		signIn("google", {
 			...(nextPath ? { callbackUrl: nextPath } : {}),
 		}).catch((error) => {
-			captureException(error, {
+			reportError(error, {
 				tags: { auth_provider: "google", auth_surface: "login" },
 			});
 			toast.error(
@@ -247,7 +247,7 @@ export function LoginForm() {
 			signIn("apple", {
 				...(nextPath ? { callbackUrl: nextPath } : {}),
 			}).catch((error) => {
-				captureException(error, {
+				reportError(error, {
 					tags: { auth_provider: "apple", auth_surface: "login" },
 				});
 				toast.error(
@@ -298,7 +298,7 @@ export function LoginForm() {
 			signedIn = true;
 			window.location.assign(callbackUrl);
 		} catch (error) {
-			captureException(error, {
+			reportError(error, {
 				tags: { auth_provider: "passkey", auth_surface: "login" },
 			});
 			toast.error("Could not sign in with a passkey. Try again.");
@@ -700,6 +700,7 @@ const NormalLogin = ({
 	passkeyLoading: boolean;
 	handlePasskeySignIn: () => void;
 }) => {
+	const next = useSearchParams()?.get("next");
 	const publicEnv = usePublicEnv();
 	const emailInputId = useId();
 
@@ -750,7 +751,7 @@ const NormalLogin = ({
 			>
 				Don't have an account?{" "}
 				<Link
-					href="/signup"
+					href={next ? `/signup?next=${encodeURIComponent(next)}` : "/signup"}
 					className="text-xs font-semibold text-blue-9 hover:text-blue-8"
 				>
 					Sign up here

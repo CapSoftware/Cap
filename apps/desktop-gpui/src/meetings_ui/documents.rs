@@ -36,6 +36,7 @@ mod transcript;
 mod upgrade;
 mod when;
 mod window;
+pub(crate) use window::DocumentsWindow;
 pub use window::{TITLE, TRAFFIC_LIGHTS};
 mod writer;
 

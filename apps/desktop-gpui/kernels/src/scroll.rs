@@ -37,15 +37,18 @@ pub fn transpose_rgb(rgb: &[u8], width: usize, height: usize) -> Vec<u8> {
 
 fn transpose<const N: usize>(bytes: &[u8], width: usize, height: usize) -> Vec<u8> {
     let mut out = vec![0; bytes.len()];
+    if width == 0 || height == 0 {
+        return out;
+    }
+    let pixels = width.checked_mul(height).unwrap();
+    let source = &bytes.as_chunks::<N>().0[..pixels];
+    let target = &mut out.as_chunks_mut::<N>().0[..pixels];
     const BLOCK: usize = 32;
-    for y0 in (0..height).step_by(BLOCK) {
-        for x0 in (0..width).step_by(BLOCK) {
-            for y in y0..(y0 + BLOCK).min(height) {
-                for x in x0..(x0 + BLOCK).min(width) {
-                    let from = (y * width + x) * N;
-                    let to = (x * height + y) * N;
-                    out[to..to + N].copy_from_slice(&bytes[from..from + N]);
-                }
+    for (block, rows) in source.chunks(width * height.min(BLOCK)).enumerate() {
+        for (x, column) in target.chunks_exact_mut(height).enumerate() {
+            let stripe = &mut column[block * BLOCK..];
+            for (dest, pixel) in stripe.iter_mut().zip(rows[x..].iter().step_by(width)) {
+                *dest = *pixel;
             }
         }
     }
@@ -155,6 +158,28 @@ fn profile_line(line: &[u8]) -> [u8; PROFILE_BINS] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn transposes_rgb_and_rgba_across_partial_blocks() {
+        for (width, height) in [(0, 5), (5, 0), (1, 65), (33, 1), (31, 32), (65, 67)] {
+            for channels in [3, 4] {
+                let bytes: Vec<_> = (0..width * height * channels).map(|i| i as u8).collect();
+                let mut expected = Vec::new();
+                for x in 0..width {
+                    for y in 0..height {
+                        let start = (y * width + x) * channels;
+                        expected.extend_from_slice(&bytes[start..start + channels]);
+                    }
+                }
+                let actual = if channels == 3 {
+                    transpose_rgb(&bytes, width, height)
+                } else {
+                    transpose_rgba(&bytes, width, height)
+                };
+                assert_eq!(actual, expected);
+            }
+        }
+    }
 
     #[test]
     fn padded_bgra_accepts_a_short_final_row_and_ignores_alpha() {

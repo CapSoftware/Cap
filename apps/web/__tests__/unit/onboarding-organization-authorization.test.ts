@@ -237,6 +237,31 @@ describe("onboarding organization authorization", () => {
 		]);
 	});
 
+	it("completes owner setup when the icon content type is unsupported", async () => {
+		const fixture = makeFixture({ organization: { ownerId: USER_ID } });
+
+		const result = await fixture.run((service) =>
+			service.organizationSetup({
+				organizationName: "New Company",
+				organizationIcon: {
+					data: new Uint8Array([1, 2, 3]),
+					contentType: "image/gif",
+					fileName: "icon.gif",
+				},
+			}),
+		);
+
+		expect(result).toEqual({ organizationId: ORGANIZATION_ID });
+		expect(fixture.organization).toMatchObject({
+			name: "New Company",
+			iconUrl: null,
+		});
+		expect(fixture.user.onboardingSteps).toMatchObject({
+			organizationSetup: true,
+		});
+		expect(fixture.uploadedPrefixes).toEqual([]);
+	});
+
 	it.each([
 		{
 			ownerId: USER_ID,

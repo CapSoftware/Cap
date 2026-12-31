@@ -192,22 +192,59 @@ static WAYLAND_SCREENSHOTS_ALLOWED: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
 #[cfg(target_os = "linux")]
+static WAYLAND_RECORDING_BACKDROP_DECLINED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+#[cfg(target_os = "linux")]
 pub(crate) fn can_grab_picker_backdrop() -> bool {
     WAYLAND_SCREENSHOTS_ALLOWED.load(std::sync::atomic::Ordering::Acquire)
 }
 
 #[cfg(target_os = "linux")]
-pub(crate) fn permission_for_picker(request: app_windows::OverlayRequest, cx: &mut App) -> bool {
-    if request.recording_mode != crate::main_window::Mode::Screenshot
-        || can_grab_picker_backdrop()
+fn should_request_picker_permission(
+    recording_mode: crate::main_window::Mode,
+    mode: crate::main_window::TargetType,
+    allowed: bool,
+    recording_declined: bool,
+    needs_still: bool,
+) -> bool {
+    if allowed
+        || !needs_still
         || !matches!(
-            request.mode,
-            crate::main_window::TargetType::Area | crate::main_window::TargetType::Display
+            mode,
+            crate::main_window::TargetType::Area
+                | crate::main_window::TargetType::Display
+                | crate::main_window::TargetType::Window
         )
-        || !crate::capture_overlay::stills_under_gnome_picker(|| {
-            scap_targets::Display::list().len()
-        })
-        || !cx.global::<app_windows::AppWindows>().overlays.is_empty()
+    {
+        return false;
+    }
+    recording_mode == crate::main_window::Mode::Screenshot || !recording_declined
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn permission_for_picker(request: app_windows::OverlayRequest, cx: &mut App) -> bool {
+    let reopen = request.clone();
+    permission_for_picker_with(
+        request,
+        move |cx| app_windows::open_target_overlays(reopen, cx),
+        cx,
+    )
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn permission_for_picker_with(
+    request: app_windows::OverlayRequest,
+    reopen: impl FnOnce(&mut App) + 'static,
+    cx: &mut App,
+) -> bool {
+    if !should_request_picker_permission(
+        request.recording_mode,
+        request.mode,
+        can_grab_picker_backdrop(),
+        WAYLAND_RECORDING_BACKDROP_DECLINED.load(std::sync::atomic::Ordering::Acquire),
+        crate::capture_overlay::stills_under_gnome_picker(),
+    ) || !cx.global::<app_windows::AppWindows>().overlays.is_empty()
         || crate::session::RecordingSession::global(cx).read(cx).phase
             != crate::session::Phase::Idle
     {
@@ -232,12 +269,21 @@ pub(crate) fn permission_for_picker(request: app_windows::OverlayRequest, cx: &m
                 match result {
                     Ok(()) => {
                         wayland_screenshots_allowed();
-                        app_windows::open_target_overlays(request, cx);
+                        reopen(cx);
                     }
                     Err(error) => {
-                        app_windows::dismiss_target_overlays(cx);
-                        if !portal_cancelled(&error) {
-                            crate::text_capture::show_capture_failed(false, cx);
+                        if request.recording_mode == crate::main_window::Mode::Screenshot {
+                            app_windows::dismiss_target_overlays(cx);
+                            if !portal_cancelled(&error) {
+                                crate::text_capture::show_capture_failed(false, cx);
+                            }
+                        } else {
+                            WAYLAND_RECORDING_BACKDROP_DECLINED
+                                .store(true, std::sync::atomic::Ordering::Release);
+                            tracing::info!(
+                                "recording picker proceeds without a GNOME backdrop: {error:#}"
+                            );
+                            reopen(cx);
                         }
                     }
                 }
@@ -252,6 +298,7 @@ pub(crate) fn permission_for_picker(request: app_windows::OverlayRequest, cx: &m
 #[cfg(target_os = "linux")]
 pub fn wayland_screenshots_allowed() {
     WAYLAND_SCREENSHOTS_ALLOWED.store(true, std::sync::atomic::Ordering::Release);
+    WAYLAND_RECORDING_BACKDROP_DECLINED.store(false, std::sync::atomic::Ordering::Release);
 }
 
 /// Wayland: the picker opened without its still, and the desktop has not
@@ -1343,6 +1390,64 @@ mod failure_message_tests {
         assert!(!portal_cancelled(
             &denied.context("screenshot").unwrap_err()
         ));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn picker_permission_covers_recording_and_screenshot_overlays_until_declined() {
+        use super::should_request_picker_permission;
+        use crate::main_window::{Mode, TargetType};
+
+        for recording_mode in [Mode::Screenshot, Mode::Instant, Mode::Studio] {
+            for target in [TargetType::Display, TargetType::Area, TargetType::Window] {
+                assert!(should_request_picker_permission(
+                    recording_mode,
+                    target,
+                    false,
+                    false,
+                    true,
+                ));
+                assert!(!should_request_picker_permission(
+                    recording_mode,
+                    target,
+                    true,
+                    false,
+                    true,
+                ));
+                assert!(!should_request_picker_permission(
+                    recording_mode,
+                    target,
+                    false,
+                    false,
+                    false,
+                ));
+            }
+            for target in [TargetType::CameraOnly, TargetType::AudioOnly] {
+                assert!(!should_request_picker_permission(
+                    recording_mode,
+                    target,
+                    false,
+                    false,
+                    true,
+                ));
+            }
+        }
+        assert!(should_request_picker_permission(
+            Mode::Screenshot,
+            TargetType::Area,
+            false,
+            true,
+            true,
+        ));
+        for recording_mode in [Mode::Instant, Mode::Studio] {
+            assert!(!should_request_picker_permission(
+                recording_mode,
+                TargetType::Display,
+                false,
+                true,
+                true,
+            ));
+        }
     }
 }
 

@@ -22,17 +22,25 @@ fn fs_preview(input: VertexOutput) -> @location(0) vec4<f32> {
     }
     let taps = select(1, select(PATH_MOVE_TAPS, select(13, PATH_ZOOM_TAPS, kernel), zoom), moving);
     let phase = select(0.0, interleaved_noise(p), moving && (zoom || kernel));
+    let reach = select(vec2<f32>(0.0), ray, moving);
+    let span = overlap(
+        sprite_span(input.uv, px_to_sprite_uv(reach), velocity_uv),
+        card_span(p, reach),
+    );
+    let hits = quad_tap_range(span, f32(taps), phase, p);
     var sum = vec4<f32>(0.0);
     var weights = 0.0;
     for (var i = 0; i < taps; i = i + 1) {
         let t = (f32(i) + phase) / f32(taps);
         let offset = select(vec2<f32>(0.0), ray * t, moving);
         let uv = input.uv + px_to_sprite_uv(offset);
-        var color: vec4<f32>;
-        if kernel {
-            color = own_path_blurred(uv, velocity_uv, own_phase);
-        } else {
-            color = own_blurred(uv, velocity_uv);
+        var color = vec4<f32>(0.0);
+        if in_range(i, hits) {
+            if kernel {
+                color = own_path_blurred(uv, velocity_uv, own_phase, p);
+            } else {
+                color = own_blurred(uv, velocity_uv, p);
+            }
         }
         var weight = 1.0;
         if moving && !kernel {

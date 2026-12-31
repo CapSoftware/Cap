@@ -1312,6 +1312,24 @@ pub(crate) fn show_main_window_after_capture_pause(cx: &mut App) {
         return;
     }
     #[cfg(target_os = "linux")]
+    {
+        let session = RecordingSession::global(cx);
+        let phase = session.read(cx).phase;
+        let instant_cleanup_safe = session.read(cx).instant_cleanup_safe();
+        match clean_capture_reopen_action(
+            cx.global_mut::<AppWindows>().clean_capture.as_mut(),
+            phase,
+            instant_cleanup_safe,
+        ) {
+            CleanCaptureReopenAction::RetryRestore => {
+                begin_retained_capture_restore(cx);
+                return;
+            }
+            CleanCaptureReopenAction::WaitForRestore => return,
+            CleanCaptureReopenAction::Continue => {}
+        }
+    }
+    #[cfg(target_os = "linux")]
     if clean_capture_active(cx) {
         let session = RecordingSession::global(cx);
         if !session.read(cx).clean_capture_controls_safe() {
@@ -1868,25 +1886,7 @@ pub fn open_settings(page: Page, cx: &mut App) {
         on_screen,
     );
     if let Some(handle) = cx.global::<AppWindows>().settings {
-        // `ShowCapWindow::show` reuses a live window: show, focus, and let
-        // the page argument re-target it.
-        let native = handle
-            .update(cx, |view, window, cx| {
-                view.set_page(page, window, cx);
-                // `show_native` has nothing to show on Linux: bring the
-                // window forward through the window manager instead.
-                #[cfg(target_os = "linux")]
-                window.activate_window();
-                platform::native_window(window)
-            })
-            .ok()
-            .flatten();
-        cx.spawn(async move |_| {
-            if let Some(native) = &native {
-                platform::show_native(native);
-            }
-        })
-        .detach();
+        raise_settings(handle, page, cx);
         hide_main_and_park_camera_preview(cx);
         return;
     }
@@ -2007,6 +2007,27 @@ pub fn open_settings(page: Page, cx: &mut App) {
     .detach();
 
     hide_main_and_park_camera_preview(cx);
+}
+
+/// `ShowCapWindow::show` reuses a live window: the page argument
+/// re-targets it, and it comes to the front with the keyboard. Showing alone
+/// leaves a window already open behind others where it is on Windows, and
+/// does nothing on Linux, so it is activated too.
+fn raise_settings(handle: WindowHandle<SettingsWindow>, page: Page, cx: &mut App) {
+    let native = handle
+        .update(cx, |view, window, cx| {
+            view.set_page(page, window, cx);
+            window.activate_window();
+            platform::native_window(window)
+        })
+        .ok()
+        .flatten();
+    cx.spawn(async move |_| {
+        if let Some(native) = &native {
+            platform::show_native(native);
+        }
+    })
+    .detach();
 }
 
 /// Close the settings window from our side (Cmd-W). The close button goes
@@ -3169,6 +3190,69 @@ pub fn open_editor_target_overlays(editor_path: PathBuf, request: OverlayRequest
         return;
     }
 
+    #[cfg(target_os = "linux")]
+    {
+        let reopen_path = editor_path.clone();
+        let reopen_request = request.clone();
+        if crate::screenshot::permission_for_picker_with(
+            request.clone(),
+            move |cx| {
+                if RecordingSession::global(cx)
+                    .read(cx)
+                    .editor_recording_target()
+                    .as_ref()
+                    == Some(&reopen_path)
+                {
+                    open_editor_target_overlays(reopen_path, reopen_request, cx);
+                }
+            },
+            cx,
+        ) {
+            return;
+        }
+    }
+
+    let hide_path = editor_path.clone();
+    let reopen_path = editor_path.clone();
+    let reopen_request = request.clone();
+    if crate::capture_overlay::freeze_first(
+        request.mode,
+        request.recording_mode,
+        move |cx| {
+            let key = editor_key(&hide_path);
+            let mut cleared = false;
+            if cx.global::<AppWindows>().editor_hidden_for_picker.as_ref() != Some(&key) {
+                cx.global_mut::<AppWindows>().editor_hidden_for_picker = Some(key.clone());
+                hide_editor_window(&key, cx);
+                cleared = true;
+            }
+            if main_on_screen(cx) {
+                hide_main_window(cx);
+                cleared = true;
+            }
+            (cleared, None)
+        },
+        move |cx| {
+            if RecordingSession::global(cx)
+                .read(cx)
+                .editor_recording_target()
+                .as_ref()
+                == Some(&reopen_path)
+            {
+                open_editor_target_overlays(reopen_path, reopen_request, cx);
+            } else {
+                let key = editor_key(&reopen_path);
+                if cx.global::<AppWindows>().editor_hidden_for_picker.as_ref() == Some(&key) {
+                    cx.global_mut::<AppWindows>().editor_hidden_for_picker = None;
+                    reveal_editor_window(&key, cx);
+                }
+            }
+        },
+        cx,
+    ) {
+        return;
+    }
+
     if !open_overlays_core(request, cx) {
         reject_unavailable_window(cx);
         return;
@@ -4047,6 +4131,10 @@ pub fn seed_area_selection(display: Option<DisplayId>, crop: AreaRect, cx: &mut 
     handle
         .update(cx, |view, _window, cx| view.set_crop(crop, cx))
         .is_ok()
+}
+
+pub fn has_overlay(display: Option<DisplayId>, cx: &App) -> bool {
+    overlay_handle(display, cx).is_some()
 }
 
 /// Drive an overlay's Start button (harness path).
@@ -5644,6 +5732,26 @@ fn cancel_clean_capture_with(keep_main: bool, cx: &mut App) {
 }
 
 #[cfg(target_os = "linux")]
+fn clean_capture_awaiting_start(generation: u64, cx: &App) -> bool {
+    cx.try_global::<AppWindows>().is_some_and(|windows| {
+        windows.clean_capture.as_ref().is_some_and(|lease| {
+            lease.generation == generation && !lease.restoring && lease.restoration_error.is_none()
+        })
+    })
+}
+
+#[cfg(target_os = "linux")]
+fn fail_clean_capture_preflight(error: anyhow::Error, cx: &mut App) {
+    let main: gpui::AnyWindowHandle = cx.global::<AppWindows>().main.into();
+    if let Some(lease) = cx.global_mut::<AppWindows>().clean_capture.as_mut() {
+        lease.keep_main_away = false;
+        lease.restore_main_as(true, |handle| handle == main);
+    }
+    restore_clean_capture_ui(cx);
+    report_clean_capture_error(error, cx);
+}
+
+#[cfg(target_os = "linux")]
 fn report_clean_capture_error(error: anyhow::Error, cx: &mut App) {
     tracing::error!(%error, "clean capture preflight failed");
     RecordingSession::global(cx).update(cx, |session, cx| {
@@ -5817,6 +5925,12 @@ where
         match receipt.await {
             Ok(Ok((_, visible))) if visible == expected => {}
             Ok(Ok(_)) => errors.push("A restored window acknowledged the wrong visibility".into()),
+            // A newer show or hide on the same window replaces this waiter and
+            // reports its own acknowledgement; failing cleanup here would lock
+            // out future recordings behind a stale request.
+            Ok(Err(error)) if error.to_string() == VISIBILITY_SUPERSEDED => {
+                tracing::debug!(expected, "restored window visibility request superseded");
+            }
             Ok(Err(error)) => errors.push(error.to_string()),
             Err(error) => errors.push(error.to_string()),
         }
@@ -6114,13 +6228,11 @@ fn start_clean_capture(cx: &mut App) {
         .as_ref()
         .is_none_or(|lease| lease.requested_inputs != current_inputs)
     {
-        restore_clean_capture_ui(cx);
-        report_clean_capture_error(anyhow::anyhow!(tr::dialog::capture::devices_changed()), cx);
+        fail_clean_capture_preflight(anyhow::anyhow!(tr::dialog::capture::devices_changed()), cx);
         return;
     }
     if let Err(error) = refresh_linux_instant_camera(&mut config, cx) {
-        restore_clean_capture_ui(cx);
-        report_clean_capture_error(error, cx);
+        fail_clean_capture_preflight(error, cx);
         return;
     }
     if let Some(lease) = cx.global_mut::<AppWindows>().clean_capture.as_mut() {
@@ -6270,8 +6382,7 @@ fn hide_and_begin_clean_capture(generation: u64, cx: &mut App) {
     let visibility = match hide_clean_capture_ui(cx) {
         Ok(visibility) => visibility,
         Err(error) => {
-            restore_clean_capture_ui(cx);
-            report_clean_capture_error(error, cx);
+            fail_clean_capture_preflight(error, cx);
             return;
         }
     };
@@ -6283,9 +6394,8 @@ fn hide_and_begin_clean_capture(generation: u64, cx: &mut App) {
             .and_then(|result| result);
         if let Err(error) = result {
             cx.update(|cx| {
-                if clean_capture_generation_matches(generation, cx) {
-                    restore_clean_capture_ui(cx);
-                    report_clean_capture_error(error, cx);
+                if clean_capture_awaiting_start(generation, cx) {
+                    fail_clean_capture_preflight(error, cx);
                 }
             });
             return;
@@ -6300,11 +6410,12 @@ fn hide_and_begin_clean_capture(generation: u64, cx: &mut App) {
                 .clean_capture
                 .as_ref()
                 .is_some_and(|lease| {
-                    lease.generation == generation && lease.requested_inputs != current_inputs
+                    lease.generation == generation
+                        && !lease.restoring
+                        && lease.requested_inputs != current_inputs
                 })
             {
-                restore_clean_capture_ui(cx);
-                report_clean_capture_error(
+                fail_clean_capture_preflight(
                     anyhow::anyhow!(tr::dialog::capture::devices_changed_before_start()),
                     cx,
                 );
@@ -10902,6 +11013,10 @@ pub(crate) fn set_camera_preview_shown(shown: bool, cx: &mut App) {
             // Closing clears the flag; keep the choice so the end of the
             // recording reopens the preview, as the other platforms do.
             cx.global_mut::<AppWindows>().camera_preview_hidden = true;
+        } else {
+            // A camera switch reopens the bubble while it was hidden; showing
+            // it must clear the choice, or the toggle stays off for good.
+            cx.global_mut::<AppWindows>().camera_preview_hidden = false;
         }
     }
     #[cfg(not(target_os = "linux"))]
@@ -11769,7 +11884,7 @@ fn open_screenshot_editor_window(
             titlebar: Some(gpui::TitlebarOptions {
                 title: Some("Cap Screenshot Editor".into()),
                 appears_transparent: true,
-                traffic_light_position: None,
+                traffic_light_position: Some(screenshot_editor::TRAFFIC_LIGHTS),
             }),
             // The header drags the window itself, so a double-click on one of
             // its controls never zooms it.
@@ -12019,7 +12134,22 @@ pub fn screenshot_editor_closed(bundle: &Path, cx: &mut App) {
     }
 }
 
+/// Runs [`refresh_library_after_delete`] once a recording delete finishes. It
+/// goes through the app, not the window that started the delete, so it still
+/// runs when that window closed while the delete ran.
+pub(crate) fn finish_library_recording_delete(cx: &gpui::AsyncApp) {
+    cx.update(|cx| cx.defer(refresh_library_after_delete));
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static RECORDING_SURFACE_REFRESHES: std::cell::Cell<usize> =
+        const { std::cell::Cell::new(0) };
+}
+
 pub fn refresh_library_after_delete(cx: &mut App) {
+    #[cfg(test)]
+    RECORDING_SURFACE_REFRESHES.with(|count| count.set(count.get() + 1));
     crate::library_window::refresh(cx);
     let main = cx.global::<AppWindows>().main;
     let settings = cx.global::<AppWindows>().settings;
@@ -12048,6 +12178,42 @@ fn close_controls(session: &Entity<RecordingSession>, cx: &mut App) {
 
 #[cfg(test)]
 mod tests {
+    #[gpui::test]
+    fn choosing_settings_again_raises_the_open_window(cx: &mut gpui::TestAppContext) {
+        use gpui::{px, size};
+
+        use crate::settings_window::{Page, recording_action_tests::settings_fixture};
+
+        let (_meetings, _fixture) =
+            crate::meetings_ui::settings::tests::install(cx, Default::default());
+        let settings = cx.open_window(size(px(600.), px(400.)), |window, cx| {
+            settings_fixture(window, cx)
+        });
+        struct Other;
+        impl gpui::Render for Other {
+            fn render(
+                &mut self,
+                _: &mut gpui::Window,
+                _: &mut gpui::Context<Self>,
+            ) -> impl gpui::IntoElement {
+                gpui::Empty
+            }
+        }
+
+        let other = cx.open_window(size(px(300.), px(200.)), |_, _| Other);
+        cx.update(|cx| {
+            other
+                .update(cx, |_, window, _| window.activate_window())
+                .unwrap();
+        });
+        cx.run_until_parked();
+        assert_eq!(cx.update(|cx| cx.active_window()), Some(other.into()));
+
+        cx.update(|cx| super::raise_settings(settings, Page::General, cx));
+        cx.run_until_parked();
+        assert_eq!(cx.update(|cx| cx.active_window()), Some(settings.into()));
+    }
+
     #[gpui::test]
     fn only_the_latest_screenshot_can_resume_a_portal_or_overlay_wait(
         cx: &mut gpui::TestAppContext,
@@ -12805,6 +12971,25 @@ mod tests {
         });
     }
 
+    /// A camera switch opens the bubble again while the preview was hidden;
+    /// turning the preview back on must show it as on, so it can be hidden
+    /// again.
+    #[cfg(target_os = "linux")]
+    #[gpui::test]
+    fn showing_a_camera_preview_a_switch_reopened_clears_the_hidden_choice(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.update(|cx| {
+            let mut windows = test_app_windows(Vec::new());
+            windows.camera = Some(WindowHandle::new((u64::MAX - 1).into()));
+            windows.camera_preview_hidden = true;
+            cx.set_global(windows);
+            assert!(!camera_preview_shown(cx));
+            set_camera_preview_shown(true, cx);
+            assert!(camera_preview_shown(cx));
+        });
+    }
+
     #[cfg(target_os = "linux")]
     struct DeleteOrigin;
 
@@ -12817,6 +13002,61 @@ mod tests {
         ) -> impl gpui::IntoElement {
             gpui::Empty
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    struct RecordingDeleteOrigin;
+
+    #[cfg(target_os = "linux")]
+    impl gpui::Render for RecordingDeleteOrigin {
+        fn render(
+            &mut self,
+            _: &mut gpui::Window,
+            _: &mut gpui::Context<Self>,
+        ) -> impl gpui::IntoElement {
+            gpui::Empty
+        }
+    }
+
+    /// The other lists still drop a deleted recording when the window the
+    /// delete came from closed before it finished.
+    #[cfg(target_os = "linux")]
+    #[gpui::test]
+    fn a_recording_delete_refreshes_the_lists_after_its_window_closed(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.update(|cx| cx.set_global(test_app_windows(Vec::new())));
+        let refreshes = || RECORDING_SURFACE_REFRESHES.with(|count| count.get());
+        let before = refreshes();
+
+        // The window-scoped update the deletes used never runs once the
+        // window is gone.
+        let stale = cx.add_window(|_, _| RecordingDeleteOrigin);
+        stale
+            .update(cx, |_, window, cx| {
+                window
+                    .spawn(cx, async move |cx| {
+                        cx.update(|_, cx| cx.defer(refresh_library_after_delete))
+                            .ok();
+                    })
+                    .detach();
+                window.remove_window();
+            })
+            .unwrap();
+        cx.run_until_parked();
+        assert_eq!(refreshes(), before);
+
+        let origin = cx.add_window(|_, _| RecordingDeleteOrigin);
+        origin
+            .update(cx, |_, window, cx| {
+                window
+                    .spawn(cx, async move |cx| finish_library_recording_delete(cx))
+                    .detach();
+                window.remove_window();
+            })
+            .unwrap();
+        cx.run_until_parked();
+        assert_eq!(refreshes(), before + 1);
     }
 
     /// A screenshot deleted from a library list (Settings passes the image,
@@ -13463,6 +13703,21 @@ mod tests {
         assert!(error.contains("wrong visibility"));
         assert!(error.contains("window closed"));
         assert!(error.contains("missing window"));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn restoration_ignores_superseded_visibility_requests() {
+        let receipts = vec![
+            (
+                true,
+                std::future::ready(Ok::<_, String>(Err(anyhow::anyhow!(VISIBILITY_SUPERSEDED)))),
+            ),
+            (false, std::future::ready(Ok::<_, String>(Ok((2, false))))),
+        ];
+        acknowledge_restored_windows(receipts, Vec::new())
+            .await
+            .unwrap();
     }
 
     #[cfg(target_os = "linux")]

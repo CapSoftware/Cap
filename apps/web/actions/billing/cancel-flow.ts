@@ -23,11 +23,18 @@ import { revalidatePath } from "next/cache";
 import { headers } from "next/headers";
 import type Stripe from "stripe";
 import {
+	endedByCancelRequest,
+	hasMarkedInvoice,
+	markOpenInvoicesForVoid,
+	voidMarkedOpenInvoices,
+} from "@/lib/billing/void-open-invoices";
+import {
 	CANCEL_COMMENT_MAX_LENGTH,
 	CANCELLATION_FEEDBACK,
 	type CancelOffer,
 	type CancelReason,
 	cancelFlowOpen,
+	cancelsImmediately,
 	cleanText,
 	DISCOUNT_CLAIM_STALE_MS,
 	discountOfferOpen,
@@ -76,6 +83,11 @@ export type CancelFlowOffer =
 	| { ok: false; message: string };
 
 export type CancelFlowResult = { ok: true } | { ok: false; message: string };
+
+export type CancelResult =
+	| { ok: true; endedNow: false }
+	| { ok: true; endedNow: true; invoiceVoided: boolean }
+	| { ok: false; message: string };
 
 export type PauseResult =
 	| { ok: true; startsAt: number; resumesAt: number }
@@ -610,7 +622,7 @@ export async function getLossSummary(): Promise<LossSummary> {
 export async function cancelSubscription(input: {
 	reason: CancelReason;
 	comment?: string;
-}): Promise<CancelFlowResult> {
+}): Promise<CancelResult> {
 	if (!enabled() || !isCancelReason(input?.reason)) {
 		return { ok: false, message: UNAVAILABLE };
 	}
@@ -621,7 +633,49 @@ export async function cancelSubscription(input: {
 	try {
 		const owned = await ownSubscription();
 		const { subscription } = owned;
-		if (subscription.cancel_at_period_end) return { ok: true };
+		const comment = cleanText(input.comment, CANCEL_COMMENT_MAX_LENGTH);
+		const cancellationDetails = {
+			feedback: CANCELLATION_FEEDBACK[input.reason],
+			...(comment ? { comment } : {}),
+		};
+
+		// Resolves to how many marked invoices were voided, or null on failure.
+		const voidMarked = () =>
+			voidMarkedOpenInvoices(subscription.id).catch((error) => {
+				console.error("[cancel-flow] Could not void open invoices", {
+					userId: owned.user.id,
+					subscriptionId: subscription.id,
+					error: error instanceof Error ? error.message : String(error),
+				});
+				return null;
+			});
+		const endedNow = (voided: number | null): CancelResult => {
+			revalidatePath("/dashboard", "layout");
+			return { ok: true, endedNow: true, invoiceVoided: voided !== null };
+		};
+
+		if (cancelsImmediately(subscription)) {
+			await markOpenInvoicesForVoid(subscription.id);
+			await stripe().subscriptions.cancel(subscription.id, {
+				cancellation_details: cancellationDetails,
+				invoice_now: false,
+				prorate: false,
+			});
+			return endedNow(await voidMarked());
+		}
+
+		// A retry after the plan ended but its renewal could not be voided.
+		if (
+			subscription.status === "canceled" &&
+			endedByCancelRequest(subscription)
+		) {
+			const voided = await voidMarked();
+			if (voided !== 0) return endedNow(voided);
+			// Nothing left open: an earlier request or the webhook voided it.
+			if (await hasMarkedInvoice(subscription.id)) return endedNow(0);
+		}
+
+		if (subscription.cancel_at_period_end) return { ok: true, endedNow: false };
 		if (
 			subscription.status !== "active" &&
 			subscription.status !== "trialing"
@@ -631,17 +685,13 @@ export async function cancelSubscription(input: {
 			);
 		}
 
-		const comment = cleanText(input.comment, CANCEL_COMMENT_MAX_LENGTH);
 		await stripe().subscriptions.update(subscription.id, {
 			cancel_at_period_end: true,
-			cancellation_details: {
-				feedback: CANCELLATION_FEEDBACK[input.reason],
-				...(comment ? { comment } : {}),
-			},
+			cancellation_details: cancellationDetails,
 		});
 
 		revalidatePath("/dashboard/settings/organization/billing");
-		return { ok: true };
+		return { ok: true, endedNow: false };
 	} catch (error) {
 		console.error("[cancel-flow] Cancel failed", {
 			userId: user?.id,
