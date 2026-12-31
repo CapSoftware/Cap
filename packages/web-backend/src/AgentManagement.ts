@@ -1,5 +1,6 @@
 import { developerVideoTakenDownSql } from "@cap/database/developer-video-takedown";
 import * as Db from "@cap/database/schema";
+import { userIsPro } from "@cap/utils";
 import {
 	type Folder,
 	type Organisation,
@@ -838,10 +839,11 @@ export class AgentManagement extends Effect.Service<AgentManagement>()(
 					capId: Video.VideoId | null,
 				) {
 					const organization = yield* getOrganization(userId, organizationId);
-					const isPro =
-						organization.ownerSubscriptionStatus === "active" ||
-						organization.ownerSubscriptionStatus === "trialing" ||
-						organization.ownerThirdPartySubscriptionId !== null;
+					const isPro = userIsPro({
+						stripeSubscriptionStatus: organization.ownerSubscriptionStatus,
+						thirdPartyStripeSubscriptionId:
+							organization.ownerThirdPartySubscriptionId,
+					});
 					if (!isPro) {
 						return yield* new Policy.PolicyDeniedError({
 							reason: "Cap Pro is required for analytics",

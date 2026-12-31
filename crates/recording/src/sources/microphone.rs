@@ -937,8 +937,11 @@ impl Microphone {
                                 }
 
                                 let audio_frame = if let Some(ref mut ctx) = resampler {
+                                    let silent = recording_muted
+                                        .load(Ordering::Relaxed)
+                                        .then(|| silent_input(frame.data.len(), frame.format));
                                     ctx.resample(
-                                        &frame.data,
+                                        silent.as_deref().unwrap_or(&frame.data),
                                         frame.sample_rate,
                                         frame.channels,
                                         frame.format,
@@ -1512,6 +1515,10 @@ fn create_silence_frame(info: &AudioInfo, sample_count: usize) -> ffmpeg::frame:
     frame
 }
 
+fn silent_input(len: usize, format: SampleFormat) -> Vec<u8> {
+    vec![if format == SampleFormat::U8 { 128 } else { 0 }; len]
+}
+
 /// Zero a frame's sample data in place, leaving format, sample count, rate,
 /// layout, and timestamp untouched. All-zero bytes are exact silence for every
 /// sample format cpal/ffmpeg feed through here except U8 — and U8 device input
@@ -1694,6 +1701,38 @@ mod tests {
         assert_eq!(studio_target_channels(true, 1), 1);
         assert_eq!(studio_target_channels(true, 2), 2);
         assert_eq!(studio_target_channels(true, 6), 2);
+    }
+
+    #[test]
+    fn silent_input_is_silence_in_every_format() {
+        let target = AudioInfo::new_raw(Sample::F32(Type::Packed), 48_000, 1);
+        for format in [
+            SampleFormat::U8,
+            SampleFormat::I16,
+            SampleFormat::I32,
+            SampleFormat::I64,
+            SampleFormat::F32,
+            SampleFormat::F64,
+        ] {
+            let mut resampler = MicResampler::create(44_100, 1, format, &target).unwrap();
+            let input = silent_input(441 * format.sample_size(), format);
+            let frame = resampler
+                .resample(
+                    &input,
+                    44_100,
+                    1,
+                    format,
+                    cap_timestamp::Timestamp::Instant(Instant::now()),
+                )
+                .unwrap();
+            assert!(frame.samples() > 0);
+            assert!(
+                frame.data(0)[..frame.samples() * 4]
+                    .iter()
+                    .all(|byte| *byte == 0),
+                "{format:?}"
+            );
+        }
     }
 
     #[test]
@@ -2797,5 +2836,140 @@ mod switch_tests {
             "the recording still holds the microphone it never left"
         );
         pipeline.stop().await.unwrap();
+    }
+
+    type Blocks = Arc<std::sync::Mutex<Vec<Vec<f32>>>>;
+
+    struct BlockMuxer(Blocks);
+
+    impl Muxer for BlockMuxer {
+        type Config = Blocks;
+
+        async fn setup(
+            blocks: Blocks,
+            _: std::path::PathBuf,
+            _: Option<cap_media_info::VideoInfo>,
+            _: Option<AudioInfo>,
+            _: Arc<AtomicBool>,
+            _: &mut TaskPool,
+        ) -> anyhow::Result<Self> {
+            Ok(Self(blocks))
+        }
+
+        fn finish(&mut self, _: Duration) -> anyhow::Result<anyhow::Result<()>> {
+            Ok(Ok(()))
+        }
+    }
+
+    impl AudioMuxer for BlockMuxer {
+        fn send_audio_frame(&mut self, frame: AudioFrame, _: Duration) -> anyhow::Result<()> {
+            let count = frame.inner.samples() * usize::from(frame.inner.channels());
+            self.0.lock().unwrap().push(
+                frame.inner.data(0)[..count * 4]
+                    .chunks_exact(4)
+                    .map(|bytes| f32::from_ne_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
+                    .collect(),
+            );
+            Ok(())
+        }
+    }
+
+    const LOUD: u32 = 30;
+
+    type Format = (u32, u16);
+
+    async fn loud_then_silent(from: Format, to: Option<Format>, mute_loud: bool) -> Vec<Vec<f32>> {
+        let first = SyntheticMicrophone::spawn("first", from.0, from.1);
+        let second =
+            to.map(|(rate, channels)| SyntheticMicrophone::spawn("second", rate, channels));
+        let (switch, switch_requests) = MicrophoneSwitch::channel();
+        let blocks = Blocks::default();
+        let temp = tempfile::tempdir().unwrap();
+        let lock = Arc::new(first.lock().await.unwrap());
+        lock.set_recording_muted(mute_loud);
+        let pipeline = OutputPipeline::builder(temp.path().join("audio.ogg"))
+            .with_audio_source::<SwitchableMicrophone>(SwitchableMicrophoneConfig {
+                lock: lock.clone(),
+                switch_requests,
+            })
+            .build::<BlockMuxer>(blocks.clone())
+            .await
+            .unwrap();
+        let start = Instant::now();
+        let mut at = start;
+        let buffer = |value: f32, (rate, channels): Format| {
+            vec![value; rate as usize / 100 * usize::from(channels)]
+        };
+        let loud = buffer(0.75, from);
+        for _ in 0..LOUD {
+            tokio::time::sleep_until((at + Duration::from_millis(10)).into()).await;
+            first.push(&loud, Timestamp::Instant(at)).await;
+            at += Duration::from_millis(10);
+        }
+        settle_blocks(&blocks, LOUD as usize).await;
+        if let Some(second) = &second {
+            switch
+                .switch(Arc::new(second.lock().await.unwrap()))
+                .await
+                .unwrap();
+            at = start + Duration::from_millis(start.elapsed().as_millis().max(340) as u64);
+        }
+        lock.set_recording_muted(false);
+        let microphone = second.as_ref().unwrap_or(&first);
+        let silence = buffer(0.0, to.unwrap_or(from));
+        for _ in 0..30 {
+            tokio::time::sleep_until((at + Duration::from_millis(10)).into()).await;
+            microphone.push(&silence, Timestamp::Instant(at)).await;
+            at += Duration::from_millis(10);
+        }
+        settle_blocks(&blocks, LOUD as usize + 30).await;
+        pipeline.stop().await.unwrap();
+        blocks.lock().unwrap().clone()
+    }
+
+    async fn settle_blocks(blocks: &Blocks, count: usize) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while blocks.lock().unwrap().len() < count {
+            assert!(
+                Instant::now() < deadline,
+                "the muxer never got {count} blocks"
+            );
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+    }
+
+    fn peak(blocks: &[Vec<f32>]) -> f32 {
+        blocks
+            .iter()
+            .flatten()
+            .fold(0.0, |peak, sample| peak.max(sample.abs()))
+    }
+
+    const FORMATS: [(Format, Option<Format>); 5] = [
+        ((44_100, 1), None),
+        ((44_100, 1), Some((44_100, 1))),
+        ((48_000, 2), Some((48_000, 2))),
+        ((44_100, 1), Some((48_000, 1))),
+        ((16_000, 1), Some((44_100, 2))),
+    ];
+
+    #[tokio::test]
+    async fn a_mute_records_silence() {
+        for (from, to) in FORMATS {
+            let blocks = loud_then_silent(from, to, true).await;
+            assert_eq!(peak(&blocks), 0.0, "{from:?} to {to:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn an_open_microphone_keeps_every_sample_at_a_switch() {
+        let blocks = loud_then_silent((44_100, 1), Some((44_100, 1)), false).await;
+        let spoken = blocks
+            .iter()
+            .flatten()
+            .filter(|sample| **sample > 0.375)
+            .count();
+        assert_eq!(spoken, 14_400, "300 ms were spoken");
+        assert!(peak(&blocks[LOUD as usize..]) > 0.0);
     }
 }

@@ -75,9 +75,25 @@ All of these came from the browser layer, which we couldn't control or update, a
 
 In August I tried moving Cap from Tauri to Electron, mostly out of curiosity. Electron ships its own copy of Chromium, so at least we'd have the same browser on every platform. After a night of optimising, the Electron build was faster than the Tauri app we had in production. That wasn't a completely fair comparison, since I'd made optimisations specifically for the Electron build that the Tauri app never got. It still got me wondering how far we could go with a fully native interface.
 
-<Tweet id="2089061554570293447" />
+<Tweet id="2089061554570293447" author="Richie" handle="richiemcilroy" date="August 16, 2026">
+A few days ago I started a Tauri -> Electron migration for @Cap. It resulted in 39% less CPU usage and 77% lower memory.
 
-<Tweet id="2089444596111597621" />
+It made me realise one thing... if Electron can beat Tauri this badly, native should be disgusting.
+
+Working on a full GPUI version overnight. Results soon.
+</Tweet>
+
+<Tweet id="2089444596111597621" author="Richie" handle="richiemcilroy" date="August 17, 2026">
+Last night, I said if Electron can beat Tauri this badly, native should be disgusting.
+
+Well... the results for the GPUI version of @Cap are in😲
+
+GPUI vs Tauri: 77% lower CPU. 88% less memory.
+
+GPUI vs Electron: 67% lower CPU. 57% less memory.
+
+Yes. Native is disgusting.
+</Tweet>
 
 That first GPUI build was a prototype. It was fast, but a lot of the app was missing. We shipped it in 0.6.0 as an opt-in preview under **Settings > Experimental**, then spent the next five weeks filling in the gaps until it could replace the Tauri app completely. That's what 0.6.1 is.
 

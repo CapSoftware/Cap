@@ -50,7 +50,7 @@ export const canViewCapAnalytics = async (
 	capId: string,
 ) => {
 	const [video] = await db()
-		.select({ id: videos.id })
+		.select({ id: videos.id, orgId: videos.orgId, ownerId: videos.ownerId })
 		.from(videos)
 		.where(
 			and(
@@ -60,5 +60,6 @@ export const canViewCapAnalytics = async (
 		)
 		.limit(1);
 
-	return Boolean(video);
+	if (!video) return null;
+	return { orgId: video.orgId, ownedByUser: video.ownerId === userId };
 };

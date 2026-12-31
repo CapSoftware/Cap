@@ -1,8 +1,10 @@
 "use client";
 
-import { AnimatePresence, motion } from "motion/react";
+import { AnimatePresence } from "motion/react";
+import * as motion from "motion/react-m";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { commentMediaUrl } from "@/lib/comment-media";
+import { entering } from "../MotionFeatures";
 import { watchExpiredMediaSource } from "../media-source-refresh";
 import { formatMediaDuration } from "./format-media-duration";
 import type { MediaComment } from "./media-comment-types";
@@ -200,7 +202,7 @@ export const VoiceNotePill = ({
 				<AnimatePresence mode="wait" initial={false}>
 					<motion.span
 						key={playing ? "pause" : "play"}
-						initial={{ scale: 0.8, opacity: 0 }}
+						initial={entering({ scale: 0.8, opacity: 0 })}
 						animate={{ scale: 1, opacity: 1 }}
 						exit={{ scale: 0.8, opacity: 0 }}
 						transition={{ duration: 0.14 }}

@@ -31,7 +31,7 @@ vi.mock("@/app/(org)/dashboard/Contexts", () => ({
 vi.mock("next/navigation", () => ({
 	useRouter: () => ({ refresh: mocks.refresh }),
 }));
-vi.mock("sonner", () => ({ toast: mocks.toast }));
+vi.mock("@/components/lazy-toast", () => ({ toast: mocks.toast }));
 vi.mock("@/utils/public-env", () => ({
 	usePublicEnv: () => ({ webUrl: "https://cap.example" }),
 }));
