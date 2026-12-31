@@ -112,15 +112,26 @@ export default async function CheckoutCompletePage(props: {
 	const ended =
 		subscription?.status === "canceled" ||
 		subscription?.status === "incomplete_expired";
+	const unlinkedGuest =
+		payable &&
+		!ownsSession &&
+		user &&
+		!session.metadata?.dubCustomerId &&
+		session.metadata?.guestCheckout === "true" &&
+		!!user.email &&
+		user.email.toLowerCase() === session.customer_details?.email?.toLowerCase();
 	const needsHelp =
-		invoice?.status === "void" && !!session.subscription && !ended;
+		(payable && ended) ||
+		unlinkedGuest ||
+		(invoice?.status === "void" && !!session.subscription && !ended);
 	const failed =
 		!payable &&
 		!needsHelp &&
 		(ended || invoice?.status === "void" || intent?.status === "canceled");
 	const invoiceLogin = `/login?${new URLSearchParams({ next: statusHref })}`;
 	const unconfirmed = session.status === "complete" && !paid && !failed;
-	const paymentUrl = ownsSession && payable ? invoice.hosted_invoice_url : null;
+	const paymentUrl =
+		ownsSession && payable && !needsHelp ? invoice.hosted_invoice_url : null;
 
 	if (paid && ownsSession) {
 		redirect(
@@ -221,7 +232,7 @@ export default async function CheckoutCompletePage(props: {
 						</h2>
 						<p className="mt-2.5 mb-4 text-[15px] leading-[1.5] text-[rgba(17,17,17,0.66)]">
 							{needsHelp
-								? "Your subscription is still on file. Contact support to fix this payment before starting another subscription."
+								? "Contact support to check this invoice and restore access before paying or starting another subscription."
 								: "If the payment failed, use the invoice or the link in your payment email to retry it."}
 						</p>
 						<a
@@ -239,6 +250,7 @@ export default async function CheckoutCompletePage(props: {
 									: "Check payment status"}
 						</a>
 						{payable &&
+							!needsHelp &&
 							!ownsSession &&
 							(user ? (
 								<SwitchAccountButton

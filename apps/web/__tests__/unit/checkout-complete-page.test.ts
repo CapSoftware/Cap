@@ -12,7 +12,11 @@ vi.mock("@cap/env", () => ({
 	serverEnv: () => ({ VERCEL_ENV: "production" }),
 }));
 vi.mock("@cap/database/auth/session", () => ({
-	getCurrentUser: async () => ({ id: "user", stripeCustomerId: "cus_buyer" }),
+	getCurrentUser: async () => ({
+		id: "user",
+		email: "guest@example.com",
+		stripeCustomerId: "cus_buyer",
+	}),
 }));
 vi.mock("next/navigation", () => ({
 	redirect: (url: string) => {
@@ -122,6 +126,30 @@ it.each(["open", "uncollectible"])(
 		const html = await render();
 		expect(html).toContain("Switch account");
 		expect(html).not.toContain("Try again");
+		expect(html).not.toContain("https://invoice.stripe.com/secret");
+	},
+);
+
+it.each([
+	{ customer: "cus_buyer", subscription: { status: "canceled" } },
+	{
+		customer: "cus_unlinked",
+		customer_details: { email: "Guest@example.com" },
+	},
+])(
+	"routes unresolved balances to support without exposing the invoice",
+	async (details) => {
+		retrieve.mockResolvedValueOnce({
+			...session,
+			...details,
+			invoice: {
+				status: "open",
+				hosted_invoice_url: "https://invoice.stripe.com/secret",
+			},
+		});
+		const html = await render();
+		expect(html).toContain("Contact support");
+		expect(html).not.toContain("Switch account");
 		expect(html).not.toContain("https://invoice.stripe.com/secret");
 	},
 );
