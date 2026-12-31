@@ -624,4 +624,39 @@ describe("Instant player readiness and failure UX", () => {
 			}
 		});
 	});
+
+	it.each([
+		["a finished recording", null, undefined, 1.5],
+		["a recording that is still being processed", "processing", undefined, 1.5],
+		["the background preview", null, "background", 1],
+	] as const)(
+		"starts %s at the right speed",
+		async (name, status, previewMode, speed) => {
+			mocks.progress = status
+				? {
+						status,
+						progress: 15,
+						message: "Finishing",
+						lastUpdated: new Date(),
+					}
+				: null;
+			await act(async () => {
+				root.render(
+					createElement(HLSVideoPlayer, {
+						videoId: name as Parameters<typeof HLSVideoPlayer>[0]["videoId"],
+						videoSrc:
+							"/api/playlist?videoId=recording&videoType=segments-master",
+						videoRef,
+						chaptersSrc: "",
+						captionsSrc: "",
+						isLiveSegments: true,
+						previewMode,
+						hasActiveUpload: status !== null,
+						defaultPlaybackSpeed: 1.5,
+					}),
+				);
+			});
+			expect(videoRef.current?.playbackRate).toBe(speed);
+		},
+	);
 });

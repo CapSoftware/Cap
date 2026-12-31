@@ -19,17 +19,17 @@ export const howToScreenRecordContent: SeoPageContent = {
 		{
 			title: "How to Screen Record with Audio on Mac",
 			description:
-				"To screen record with audio on Mac, use Cap Desktop on macOS 13 or later, which records your microphone and your Mac's system audio together. Use it to record presentations with narration, video calls, software tutorials or gameplay with sound. To keep a copy of a call, follow our guide to <a href='/blog/how-to-record-a-zoom-meeting'>recording a Zoom meeting</a>. For a step-by-step walkthrough, see our <a href='/blog/record-screen-mac-system-audio'>guide to recording a Mac screen with audio</a>.",
+				"To screen record with audio on Mac, use Cap Desktop on macOS 13 or later, which records your microphone and your Mac's system audio together. Use it to record presentations with narration, video calls, software tutorials or gameplay with sound. To keep a copy of a call, follow our guide to <a href='/blog/how-to-record-a-zoom-meeting'>recording a Zoom meeting</a>, or our guide to <a href='/blog/how-to-record-a-google-meet'>recording a Google Meet</a>. For a step-by-step walkthrough, see our <a href='/blog/record-screen-mac-system-audio'>guide to recording a Mac screen with audio</a>.",
 		},
 		{
 			title: "How to Screen Record on Windows with Cap",
 			description:
-				"To screen record on Windows, download Cap from <a href='/download'>cap.so/download</a> and install it on your Windows PC. Cap Desktop runs on 64-bit Windows 10 version 1903 or later, including Windows 11. Open Cap, choose Instant Mode or Studio Mode, and start recording. When you stop, share the recording with a link, or export it as an MP4 or a GIF. For each step, and the shortcuts built into Windows, read our <a href='/blog/how-to-screen-record-on-windows'>guide to screen recording on Windows</a>.",
+				"To screen record on Windows, download Cap from <a href='/download'>cap.so/download</a> and install it on your Windows PC. Cap Desktop runs on 64-bit Windows 10 version 1903 or later, including Windows 11. Open Cap, choose Instant Mode or Studio Mode, and start recording. When you stop, share the recording with a link, or export it as an MP4 or a GIF. For each step, and the shortcuts built into Windows, read our <a href='/blog/how-to-screen-record-on-windows'>guide to screen recording on Windows</a>. To record your webcam and voice along with your screen, follow our <a href='/blog/how-to-record-a-video-on-pc'>guide to recording a video on a PC</a>. To record a slide deck with your camera and narration, see our <a href='/blog/how-to-record-a-presentation-on-powerpoint'>guide to recording a presentation on PowerPoint</a>.",
 		},
 		{
 			title: "How to Screen Record on Windows 10 and 11 with Audio",
 			description:
-				"To screen record with audio on Windows 10 and Windows 11, use Cap Desktop. It records your microphone for narration and your PC's system audio for sounds from applications, along with your screen. To keep a copy of a work call, follow our guide to <a href='/blog/how-to-record-a-teams-meeting'>recording a Teams meeting</a>. Read more about Cap's <a href='/screen-recorder-windows'>screen recorder for Windows</a>.",
+				"To screen record with audio on Windows 10 and Windows 11, use Cap Desktop. It records your microphone for narration and your PC's system audio for sounds from applications, along with your screen. To keep a copy of a work call, follow our guide to <a href='/blog/how-to-record-a-teams-meeting'>recording a Teams meeting</a>. If the meeting was already recorded in Teams, here is <a href='/blog/where-to-find-teams-recordings'>where to find Teams recordings</a>. Read more about Cap's <a href='/screen-recorder-windows'>screen recorder for Windows</a>.",
 		},
 		{
 			title: "How to Screen Record in Your Browser",

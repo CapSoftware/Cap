@@ -1,5 +1,10 @@
 import { db } from "@cap/database";
-import { comments, spaceVideos, videos } from "@cap/database/schema";
+import {
+	comments,
+	sharedVideos,
+	spaceVideos,
+	videos,
+} from "@cap/database/schema";
 import { Tinybird } from "@cap/web-backend";
 import { and, between, eq, inArray } from "drizzle-orm";
 import { type SQL, sql } from "drizzle-orm/sql";
@@ -152,7 +157,19 @@ const withTinybirdFallback = <Row>(
 		}),
 	);
 
-const getSpaceVideoIds = async (spaceId: SpaceOrOrgId): Promise<VideoId[]> => {
+// The "All <organization>" entry uses the organization's own id as its space
+// id, and Caps shared with the whole organization live in shared_videos.
+const getSpaceVideoIds = async (
+	orgId: OrgId,
+	spaceId: SpaceOrOrgId,
+): Promise<VideoId[]> => {
+	if (spaceId === orgId) {
+		const rows = await db()
+			.selectDistinct({ videoId: sharedVideos.videoId })
+			.from(sharedVideos)
+			.where(eq(sharedVideos.organizationId, orgId));
+		return rows.map((row) => row.videoId);
+	}
 	const rows = await db()
 		.select({ videoId: spaceVideos.videoId })
 		.from(spaceVideos)
@@ -169,7 +186,7 @@ export const getOrgAnalyticsData = async (
 	const typedOrgId = orgId as OrgId;
 
 	const spaceVideoIds = spaceId
-		? await getSpaceVideoIds(spaceId as SpaceOrOrgId)
+		? await getSpaceVideoIds(typedOrgId, spaceId as SpaceOrOrgId)
 		: undefined;
 	const capVideoIds = capId ? [capId as VideoId] : undefined;
 	const videoIds = capVideoIds || spaceVideoIds;

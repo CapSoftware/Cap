@@ -10,6 +10,8 @@ export const metadata: Metadata = {
 	robots: LANDING_ROBOTS,
 };
 
+export const dynamic = "force-dynamic";
+
 export default async function Page() {
 	const user = await getCurrentUser();
 	return <LoomLandingPage signedIn={Boolean(user)} />;

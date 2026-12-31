@@ -13,9 +13,9 @@ import {
 	useRef,
 	useState,
 } from "react";
-import { toast } from "sonner";
 import { updateOrganizationCallToAction } from "@/actions/organization/default-call-to-action";
 import { updateVideoCallToAction } from "@/actions/videos/call-to-action";
+import { toast } from "@/components/lazy-toast";
 import {
 	type CallToActionErrors,
 	type CallToActionSource,
