@@ -1015,6 +1015,9 @@ impl DeepLinkAction {
                     return Ok(());
                 }
 
+                if !project_meta_is_readable(&project_path) {
+                    return Err("The project has no readable recording-meta.json".to_string());
+                }
                 let meta =
                     RecordingMeta::load_for_project(&project_path).map_err(|v| v.to_string())?;
                 match &meta.inner {
@@ -1139,6 +1142,16 @@ fn start_confirmed_link_recording(
             permit.cancel();
         }
     });
+}
+
+/// An opened project's `recording-meta.json` is read on the UI thread, so it
+/// must be a regular file of a size a project ever writes.
+fn project_meta_is_readable(project_path: &std::path::Path) -> bool {
+    const MAX_PROJECT_META_BYTES: u64 = 16 * 1024 * 1024;
+    project_path
+        .join("recording-meta.json")
+        .symlink_metadata()
+        .is_ok_and(|metadata| metadata.is_file() && metadata.len() <= MAX_PROJECT_META_BYTES)
 }
 
 #[cfg_attr(not(any(windows, test)), allow(dead_code))]
@@ -1382,6 +1395,31 @@ mod tests {
             assert!(file_open(&Url::parse(raw).unwrap()).is_none());
             assert!(image_file_url(raw).is_none());
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn opened_projects_need_a_regular_metadata_file() {
+        let root = tempfile::tempdir().unwrap();
+        let project = root.path().join("project.cap");
+        let meta = project.join("recording-meta.json");
+        std::fs::create_dir(&project).unwrap();
+        assert!(!project_meta_is_readable(&project));
+
+        let elsewhere = root.path().join("elsewhere.json");
+        std::fs::write(&elsewhere, b"{}").unwrap();
+        std::os::unix::fs::symlink(&elsewhere, &meta).unwrap();
+        assert!(!project_meta_is_readable(&project));
+
+        std::fs::remove_file(&meta).unwrap();
+        std::fs::File::create(&meta)
+            .unwrap()
+            .set_len(16 * 1024 * 1024 + 1)
+            .unwrap();
+        assert!(!project_meta_is_readable(&project));
+
+        std::fs::write(&meta, b"{}").unwrap();
+        assert!(project_meta_is_readable(&project));
     }
 
     #[test]
