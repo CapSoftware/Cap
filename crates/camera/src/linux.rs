@@ -526,15 +526,19 @@ fn frame_rate_candidates(interval: FrameInterval) -> Vec<(f32, v4l::Fraction)> {
                 .map(|fps| (fps as f32, v4l::Fraction::new(1, fps)))
                 .collect::<Vec<_>>();
             if !continuous || rates.is_empty() {
-                let preferred = rates.len();
-                for interval in [stepwise.min, stepwise.max] {
+                let last = if continuous || !valid_step {
+                    max
+                } else {
+                    last_supported_interval(min, max, stepwise.step).unwrap_or(max)
+                };
+                for interval in [min, last] {
                     if let Some(fps) = fps_from_fraction(interval)
                         && (continuous
                             || !valid_step
                             || interval_on_step(interval, stepwise.min, stepwise.step))
-                        && !rates[..preferred]
+                        && !rates
                             .iter()
-                            .any(|(preferred, _)| *preferred == fps.round())
+                            .any(|(preferred, _)| preferred.round() == fps.round())
                     {
                         rates.push((fps, interval));
                     }
@@ -543,6 +547,32 @@ fn frame_rate_candidates(interval: FrameInterval) -> Vec<(f32, v4l::Fraction)> {
             rates
         }
     }
+}
+
+fn last_supported_interval(
+    min: v4l::Fraction,
+    max: v4l::Fraction,
+    step: v4l::Fraction,
+) -> Option<v4l::Fraction> {
+    let (a, b, c, d, e, f) = (
+        u128::from(min.numerator),
+        u128::from(min.denominator),
+        u128::from(max.numerator),
+        u128::from(max.denominator),
+        u128::from(step.numerator),
+        u128::from(step.denominator),
+    );
+    let steps = ((c * b).checked_sub(a * d)? * f).checked_div(b * d * e)?;
+    let numerator = a * f + steps * e * b;
+    let denominator = b * f;
+    let (mut x, mut y) = (numerator, denominator);
+    while y != 0 {
+        (x, y) = (y, x % y);
+    }
+    Some(v4l::Fraction::new(
+        (numerator / x).try_into().ok()?,
+        (denominator / x).try_into().ok()?,
+    ))
 }
 
 fn interval_on_step(interval: v4l::Fraction, min: v4l::Fraction, step: v4l::Fraction) -> bool {
@@ -628,6 +658,11 @@ mod tests {
             .map(|(_, interval)| (interval.numerator, interval.denominator))
             .collect();
         assert_eq!(options, [(1, 30)]);
+        let slow = rates(f(10, 1000), f(96, 1000), f(20, 1000));
+        assert!(
+            slow.iter()
+                .any(|(_, interval)| interval.numerator * 100 == interval.denominator * 9)
+        );
         let uneven = rates(f(10, 1000), f(92, 1000), f(10, 1000));
         assert!(uneven.iter().any(|(fps, _)| *fps == 100.0));
         assert!(
