@@ -7875,6 +7875,9 @@ fn split_caption_segment(
     let head_offsets = project.caption_cut_offsets(index, recording_durations, Some(&head));
     let tail_offsets = project.caption_cut_offsets(index, recording_durations, Some(&tail));
     let original = track.clone();
+    let original_clip = original
+        .projected_clip
+        .or_else(|| original.display_offsets.map(|offset| offset.clip_index));
     let tail_id = fresh_caption_source_id(project, tail_prefix);
     let Some(timeline) = project.timeline.as_mut() else {
         return false;
@@ -7893,9 +7896,7 @@ fn split_caption_segment(
     if !parts.iter().all(|part| {
         projected.iter().any(|piece| {
             cap_project::source_caption_id(&piece.id) == part.id
-                && original
-                    .projected_clip
-                    .is_none_or(|clip| piece.projected_clip == Some(clip))
+                && original_clip.is_none_or(|clip| piece.projected_clip == Some(clip))
                 && edits::caption_meets_minimum(piece.start, piece.end)
         })
     }) {
@@ -7908,12 +7909,13 @@ fn split_caption_segment(
         return false;
     };
     let [head, tail] = &parts;
+    let mut other_tails = Vec::new();
     for track in &mut timeline.caption_segments {
         let Some(offset) = track.display_offsets else {
             continue;
         };
         if cap_project::source_caption_id(&track.id) != head.id
-            || original.projected_clip == Some(offset.clip_index)
+            || original_clip == Some(offset.clip_index)
         {
             continue;
         }
@@ -7923,10 +7925,24 @@ fn split_caption_segment(
                     && piece.projected_clip == Some(offset.clip_index)
             })
         };
-        if has_piece(&tail.id) && !has_piece(&head.id) {
+        if !has_piece(&tail.id) {
+            continue;
+        }
+        if has_piece(&head.id) {
+            let mut edges = offset;
+            if edges.left != edges.right && edges.trim_source.is_none() {
+                edges.trim_source = edges.projected_source;
+            }
+            track.display_offsets = Some(edges);
+            let mut right = track.clone();
+            right.id.clone_from(&tail.id);
+            other_tails.push(right);
+        } else {
             track.id.clone_from(&tail.id);
         }
     }
+    timeline.caption_segments.extend(other_tails);
+    let mut hidden_tails = Vec::new();
     for saved in &mut project.trimmed_captions {
         if cap_project::source_caption_id(&saved.track.id) != head.id {
             continue;
@@ -7935,11 +7951,19 @@ fn split_caption_segment(
             .iter()
             .take(saved.recording_clip as usize)
             .sum();
+        let cut = f64::from(head.end) - origin;
         let [start, end] = saved.piece_range.unwrap_or(saved.clip_range);
-        if origin + start >= f64::from(head.end) && origin + end > f64::from(tail.start) {
+        if start >= cut {
             saved.track.id.clone_from(&tail.id);
+        } else if end > cut {
+            let mut right = saved.clone();
+            right.track.id.clone_from(&tail.id);
+            right.piece_range = Some([cut, end]);
+            saved.piece_range = Some([start, cut]);
+            hidden_tails.push(right);
         }
     }
+    project.trimmed_captions.extend(hidden_tails);
     captions.segments.splice(source_index..=source_index, parts);
     true
 }
@@ -18454,6 +18478,40 @@ mod tests {
             assert_eq!(tracks.len(), 2);
             assert_eq!((tracks[0].start, tracks[0].end), (5., middle));
             assert_eq!((tracks[1].start, tracks[1].end), (middle, end));
+        }
+    }
+
+    #[test]
+    fn splitting_a_caption_preserves_both_halves_of_a_visible_or_hidden_duplicate() {
+        for (hidden, end, expected) in [
+            (true, 15., [(12., 13.), (14., 15.)]),
+            (true, 18., [(12., 14.), (16., 18.)]),
+            (false, 18., [(12., 14.), (16., 18.)]),
+        ] {
+            let mut project = project_with_spoken_caption();
+            let clips = &mut project.timeline.as_mut().unwrap().segments;
+            clips.push(clips[0].clone());
+            cap_project::synchronize_captions(&mut project, &[10.]);
+            let track = &mut project.timeline.as_mut().unwrap().caption_segments[1];
+            (track.start, track.end) = (12., end);
+            assert!(project.save_caption_display_timing(1, &[10.]));
+            if hidden {
+                assert!(project.trim_clip_bounds(1, 0., 0.5));
+            }
+            let mut project = reload_caption_project(&project);
+            assert!(split_caption_segment(&mut project, 0, 1.5, &[10.]));
+            let mut project = reload_caption_project(&project);
+            if hidden {
+                assert!(project.trim_clip_bounds(1, 0., 10.));
+            }
+            let loaded = reload_caption_project(&project);
+            let tracks = &loaded.timeline.as_ref().unwrap().caption_segments;
+            assert_eq!(tracks.len(), 4);
+            assert_eq!((tracks[0].start, tracks[0].end), (1., 2.));
+            assert_eq!((tracks[1].start, tracks[1].end), (3., 4.));
+            assert_eq!((tracks[2].start, tracks[2].end), expected[0]);
+            assert_eq!((tracks[3].start, tracks[3].end), expected[1]);
+            assert!(loaded.trimmed_captions.is_empty());
         }
     }
 

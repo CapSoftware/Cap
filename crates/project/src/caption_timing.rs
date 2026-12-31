@@ -852,6 +852,23 @@ impl ProjectConfiguration {
         if (clip.start, clip.end) == (start, end) {
             return false;
         }
+        for saved in &mut self.trimmed_captions {
+            if saved.recording_clip != clip.recording_clip
+                || !saved
+                    .track
+                    .display_offsets
+                    .is_some_and(|o| o.clip_index == index)
+            {
+                continue;
+            }
+            // A handle drag can make unrelated copies touch. Only a split leaves the parent bounds intact.
+            if saved.clip_range[0] == clip.start || start < saved.clip_range[0] {
+                saved.clip_range[0] = start;
+            }
+            if saved.clip_range[1] == clip.end || end > saved.clip_range[1] {
+                saved.clip_range[1] = end;
+            }
+        }
         if (start > clip.start || end < clip.end)
             && self.captions.as_ref().is_some_and(|data| data.source_timed)
         {
@@ -1511,6 +1528,53 @@ pub fn derive_caption_track_segments(
     tracks
 }
 
+impl crate::TrimmedCaption {
+    fn owner_clip(&self, clips: &[crate::TimelineSegment]) -> Option<usize> {
+        let previous = self.track.display_offsets?.clip_index;
+        let [start, end] = self.clip_range;
+        let matches = |clip: &crate::TimelineSegment| {
+            clip.recording_clip == self.recording_clip && clip.start < end && clip.end > start
+        };
+        let inside = |clip: &crate::TimelineSegment| clip.start >= start && clip.end <= end;
+        let index = if clips
+            .get(previous)
+            .is_some_and(|clip| matches(clip) && inside(clip))
+        {
+            previous
+        } else {
+            clips
+                .iter()
+                .enumerate()
+                .filter(|(_, clip)| matches(clip))
+                .min_by_key(|(i, clip)| (!inside(clip), i.abs_diff(previous)))?
+                .0
+        };
+        let Some([from, to]) = self.piece_range else {
+            return Some(index);
+        };
+        let mut edge = index;
+        if from >= end {
+            while clips[edge].end < end
+                && let Some(next) = clips.get(edge + 1)
+                && next.start == clips[edge].end
+                && next.end <= end
+                && matches(next)
+            {
+                edge += 1;
+            }
+        } else if to <= start {
+            while edge > 0 && clips[edge].start > start {
+                let prev = &clips[edge - 1];
+                if prev.end != clips[edge].start || prev.start < start || !matches(prev) {
+                    break;
+                }
+                edge -= 1;
+            }
+        }
+        Some(edge)
+    }
+}
+
 pub fn synchronize_captions(project: &mut ProjectConfiguration, recording_durations: &[f64]) {
     let (Some(captions), Some(timeline)) = (&mut project.captions, &mut project.timeline) else {
         return;
@@ -1595,58 +1659,18 @@ pub fn synchronize_captions(project: &mut ProjectConfiguration, recording_durati
             .collect();
         let mut restored = Vec::new();
         project.trimmed_captions.retain_mut(|saved| {
-            let Some(offset) = saved.track.display_offsets.as_mut() else {
-                return false;
-            };
             let id = source_caption_id(&saved.track.id);
             if !sources.contains(id) {
                 return false;
             }
-            let matches = |clip: &crate::TimelineSegment| {
-                clip.recording_clip == saved.recording_clip
-                    && clip.start < saved.clip_range[1]
-                    && clip.end > saved.clip_range[0]
+            let Some(index) = saved.owner_clip(&timeline.segments) else {
+                return false;
             };
-            if !timeline
-                .segments
-                .get(offset.clip_index)
-                .is_some_and(matches)
-            {
-                let Some(index) = timeline.segments.iter().position(matches) else {
-                    return false;
-                };
-                offset.clip_index = index;
-            }
-            if let Some([from, to]) = saved.piece_range {
-                let mut index = offset.clip_index;
-                if from >= saved.clip_range[1] {
-                    while let Some(next) = timeline.segments.get(index + 1) {
-                        let clip = &timeline.segments[index];
-                        if clip.end >= saved.clip_range[1]
-                            || next.start != clip.end
-                            || !matches(next)
-                        {
-                            break;
-                        }
-                        index += 1;
-                    }
-                } else if to <= saved.clip_range[0] {
-                    while index > 0 {
-                        let clip = &timeline.segments[index];
-                        let previous = &timeline.segments[index - 1];
-                        if clip.start <= saved.clip_range[0]
-                            || previous.end != clip.start
-                            || !matches(previous)
-                        {
-                            break;
-                        }
-                        index -= 1;
-                    }
-                }
-                offset.clip_index = index;
-                let clip = &timeline.segments[index];
-                saved.clip_range = [clip.start, clip.end];
-            }
+            let Some(offset) = saved.track.display_offsets.as_mut() else {
+                return false;
+            };
+            offset.clip_index = index;
+            saved.track.projected_clip = Some(index);
             if !active.contains(&(id, offset.clip_index)) {
                 restored.push(saved.track.clone());
             }
@@ -1821,6 +1845,57 @@ mod tests {
         synchronize_captions(&mut p, &[10.]);
         let t = &p.timeline.as_ref().unwrap().caption_segments[0];
         assert_eq!((t.start, t.end), (5., 6.));
+    }
+
+    #[test]
+    fn a_retrim_cannot_give_a_hidden_edit_to_an_adjacent_copy() {
+        let mut p = project(true, 8., 9.);
+        let clips = &mut p.timeline.as_mut().unwrap().segments;
+        clips[0].end = 10.;
+        clips[1].start = 4.;
+        synchronize_captions(&mut p, &[10.]);
+        let t = &mut p.timeline.as_mut().unwrap().caption_segments[0];
+        (t.start, t.end) = (9., 10.);
+        assert!(p.save_caption_display_timing(0, &[10.]));
+        for end in [6., 4., 10.] {
+            assert!(p.trim_clip_bounds(0, 0., end));
+            synchronize_captions(&mut p, &[10.]);
+            let tracks = &p.timeline.as_ref().unwrap().caption_segments;
+            assert_eq!(tracks.last().unwrap().start, end + 4.);
+        }
+        assert_eq!(p.timeline.unwrap().caption_segments[0].start, 9.);
+    }
+
+    #[test]
+    fn deleting_either_split_fragment_keeps_the_hidden_edit_on_the_survivor() {
+        for (start, end, trim_start, trim_end) in [(3., 4., 0., 2.5), (1., 2., 2.5, 5.)] {
+            for deleted in [0, 1] {
+                let mut p = project(true, start, end);
+                p.timeline.as_mut().unwrap().segments[1].start = 0.;
+                synchronize_captions(&mut p, &[10.]);
+                let track = &mut p.timeline.as_mut().unwrap().caption_segments[0];
+                track.start += 1.;
+                track.end += 1.;
+                assert!(p.save_caption_display_timing(0, &[10.]));
+                assert!(p.trim_clip_bounds(0, trim_start, trim_end));
+                synchronize_captions(&mut p, &[10.]);
+                let clips = &mut p.timeline.as_mut().unwrap().segments;
+                let mut tail = clips[0].clone();
+                tail.start = (trim_start + trim_end) / 2.;
+                clips[0].end = tail.start;
+                clips.insert(1, tail);
+                synchronize_captions(&mut p, &[10.]);
+                let mut p: ProjectConfiguration =
+                    serde_json::from_str(&serde_json::to_string(&p).unwrap()).unwrap();
+                p.timeline.as_mut().unwrap().segments.remove(deleted);
+                synchronize_captions(&mut p, &[10.]);
+                assert!(p.trim_clip_bounds(0, 0., 5.));
+                synchronize_captions(&mut p, &[10.]);
+                let tracks = p.timeline.unwrap().caption_segments;
+                assert_eq!(tracks[0].start, f64::from(start) + 1.);
+                assert_eq!(tracks[1].start, f64::from(start) + 5.);
+            }
+        }
     }
 
     #[test]
