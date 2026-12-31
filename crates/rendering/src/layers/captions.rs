@@ -306,10 +306,9 @@ fn find_active_word_index(current_time: f32, words: &[CaptionWord]) -> Option<us
         })
         .or_else(|| {
             // A clipped word can start the caption without lasting long enough to highlight.
-            if words.iter().any(|word| word.start <= current_time) {
-                return None;
-            }
-            timed.min_by(|(_, a), (_, b)| a.start.total_cmp(&b.start))
+            let first = timed.min_by(|(_, a), (_, b)| a.start.total_cmp(&b.start))?;
+            (current_time < first.1.start && words.iter().all(|word| word.start >= first.1.start))
+                .then_some(first)
         })
         .map(|(index, _)| index)
 }
@@ -1832,7 +1831,7 @@ mod tests {
         assert_eq!(find_active_word_index(4., &[word(3., 3.)]), None);
         assert_eq!(
             find_active_word_index(0., &[word(1., 1.), word(2., 3.)]),
-            Some(1)
+            None
         );
     }
 
@@ -1844,8 +1843,8 @@ mod tests {
             (vec![collapsed.clone(), next.clone()], 1),
             (vec![next, collapsed], 0),
         ] {
-            let segments = [segment(1., 4., words)];
-            for time in [1., 2., 2.99, 3., 4.1] {
+            let segments = [segment(0., 4., words)];
+            for time in [0., 0.99, 1., 2., 2.99, 3., 4.1] {
                 let active = find_active_caption_segment(time, &segments, 0.25, false).unwrap();
                 assert_eq!(
                     find_active_word_index(time as f32, &active.segment.words),
