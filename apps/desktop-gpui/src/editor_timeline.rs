@@ -4118,6 +4118,35 @@ fn render_waveform(
     )
 }
 
+impl TimelineModel {
+    pub(crate) fn has_imported_waveforms(&self) -> bool {
+        self.audio.iter().any(|segment| {
+            let SegmentDetail::Audio {
+                path,
+                trim_start,
+                volume_db,
+                ..
+            } = &segment.detail
+            else {
+                return false;
+            };
+            gain_to_scale(*volume_db) > 0.
+                && self
+                    .imported_waveforms
+                    .get(path.as_ref())
+                    .is_some_and(|windows| {
+                        ImportedWaveform::overlapping(
+                            windows,
+                            *trim_start,
+                            segment.end - segment.start,
+                        )
+                        .iter()
+                        .any(|window| !window.peaks.is_empty())
+                    })
+        })
+    }
+}
+
 /// An imported audio segment's waveform. Same painter and path cache as the
 /// clip track's, so a timeline that only scrolls or plays reuses the built
 /// path; the peak table is the one [`ImportedWaveform`] already derived.

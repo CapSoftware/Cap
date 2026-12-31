@@ -289,7 +289,7 @@ pub(crate) async fn run(handle: WindowHandle<EditorWindow>, cx: &mut AsyncApp) {
                 let (mic, system) = view.has_waveforms();
                 view.latest_frame.is_some()
                     && (mic || system || view.has_imported_waveforms())
-                    && view.imported_waveforms_settled()
+                    && view.waveforms_settled()
             })
             .unwrap_or(false);
         if ready {
