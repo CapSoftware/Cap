@@ -14,8 +14,8 @@ describe("getSharePlayerUrl", () => {
 	});
 
 	it("advertises the dedicated embed player for shared links", () => {
-		expect(getSharePlayerUrl("mahyriybqar15xs")).toBe(
-			"https://cap.so/embed/mahyriybqar15xs",
+		expect(getSharePlayerUrl("0123456789abcde")).toBe(
+			"https://cap.so/embed/0123456789abcde",
 		);
 	});
 });

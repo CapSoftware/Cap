@@ -8,8 +8,8 @@ use bytemuck::{Pod, Zeroable};
 use cap_project::{CaptionWord, XY, caption_words::caption_display_segment};
 use glyphon::cosmic_text::LayoutRunIter;
 use glyphon::{
-    Attrs, Buffer, Cache, Color, FamilyOwned, FontSystem, Metrics, Resolution, Shaping, SwashCache,
-    TextArea, TextAtlas, TextBounds, TextRenderer, Viewport, Weight, fontdb,
+    Attrs, Buffer, Cache, Color, Family, FamilyOwned, FontSystem, Metrics, Resolution, Shaping,
+    SwashCache, TextArea, TextAtlas, TextBounds, TextRenderer, Viewport, Weight, fontdb,
 };
 use log::warn;
 use wgpu::{Device, Queue, include_wgsl, util::DeviceExt};
@@ -52,7 +52,9 @@ struct CaptionBackgroundUniforms {
     rect: [f32; 4],
     color: [f32; 4],
     radius: f32,
-    _padding: [f32; 3],
+    shadow: f32,
+    edge: f32,
+    rim: f32,
     _padding2: [f32; 4],
 }
 
@@ -130,6 +132,18 @@ impl CaptionFrameBox {
     pub fn is_at(&self, position: &str) -> bool {
         self.position == CaptionPosition::from_str(position)
     }
+
+    /// Whether the box is held to the left or right margin, so it widens
+    /// from that edge rather than about its centre.
+    pub fn is_side_pinned(&self) -> bool {
+        matches!(
+            self.position,
+            CaptionPosition::TopLeft
+                | CaptionPosition::BottomLeft
+                | CaptionPosition::TopRight
+                | CaptionPosition::BottomRight
+        )
+    }
 }
 
 /// Top-left corner of a caption box of `box_size` at rest in a frame of
@@ -199,6 +213,16 @@ fn record_caption_center(position: CaptionPosition, rect: [f32; 4], frame: (u32,
 }
 
 const BASE_TEXT_OPACITY: f32 = 0.8;
+
+/// The caption preset drawn as a card in the keycaps' material.
+pub const SOFT_PRESET: &str = "soft";
+/// The Soft card's shadow, as dark as the dark keycaps'.
+const SOFT_SHADOW: f32 = 0.5;
+/// The Soft card's lit top edge.
+const SOFT_EDGE: f32 = 0.16;
+/// The Soft card's light hairline all round, so a dark card still has an edge
+/// on a dark background.
+const SOFT_RIM: f32 = 0.3;
 const BOUNCE_OFFSET_PIXELS: f32 = 8.0;
 // Safety net for caption segments whose trailing word end was stretched across a
 // silence by transcription (e.g. a 16s "seconds."). Without this, such a segment
@@ -461,6 +485,27 @@ fn caption_text_left(buffer: &Buffer, content_left: f32, render_scale: f32) -> f
 /// A size of 0 (from a hand-edited or tool-written config; the editor's
 /// slider stops at 12) would give cosmic-text a zero line height, which it
 /// asserts against.
+/// The family and weight a caption or key label setting draws with. Inter
+/// ships with the renderer at one weight, which every weight setting uses.
+pub(crate) fn overlay_face(font: &str, font_weight: u32) -> (Family<'static>, Weight) {
+    let family = match font {
+        "System Serif" => Family::Serif,
+        "System Monospace" => Family::Monospace,
+        super::keycaps::OVERLAY_TEXT_FONT => Family::Name(super::keycaps::OVERLAY_TEXT_FONT),
+        _ => Family::SansSerif,
+    };
+    let weight = if font == super::keycaps::OVERLAY_TEXT_FONT {
+        Weight::SEMIBOLD
+    } else if font_weight >= 700 {
+        Weight::BOLD
+    } else if font_weight >= 500 {
+        Weight::MEDIUM
+    } else {
+        Weight::NORMAL
+    };
+    (family, weight)
+}
+
 pub(crate) fn scaled_font_size(size: u32, output_height: u32) -> Option<f32> {
     let font_size = size as f32 * (output_height as f32 / 1080.0);
     (font_size > 0.0).then_some(font_size)
@@ -514,14 +559,6 @@ impl CaptionText {
         self.buffer = shape_caption_text(font_system, &shaped);
         self.shaped = Some(shaped);
         true
-    }
-}
-
-fn system_caption_family(font: &str) -> FamilyOwned {
-    match font {
-        "System Serif" => FamilyOwned::Serif,
-        "System Monospace" => FamilyOwned::Monospace,
-        _ => FamilyOwned::SansSerif,
     }
 }
 
@@ -606,11 +643,13 @@ impl CustomCaptionFont {
         true
     }
 
-    fn family_or(&self, fallback: &str) -> FamilyOwned {
+    fn face(&self, fallback: &str, weight: u32) -> (FamilyOwned, Weight) {
         if self.faces.is_empty() {
-            system_caption_family(fallback)
+            let (family, weight) = overlay_face(fallback, weight);
+            (FamilyOwned::new(family), weight)
         } else {
-            FamilyOwned::Name(CUSTOM_CAPTION_FAMILY.into())
+            let (_, weight) = overlay_face(CUSTOM_CAPTION_FAMILY, weight);
+            (FamilyOwned::Name(CUSTOM_CAPTION_FAMILY.into()), weight)
         }
     }
 }
@@ -668,7 +707,9 @@ impl CaptionsLayer {
             rect: [0.0; 4],
             color: [0.0; 4],
             radius: 0.0,
-            _padding: [0.0; 3],
+            shadow: 0.0,
+            edge: 0.0,
+            rim: 0.0,
             _padding2: [0.0; 4],
         };
 
@@ -804,6 +845,7 @@ impl CaptionsLayer {
         constants: &RenderVideoConstants,
     ) {
         self.has_caption = false;
+        self.text_atlas.trim();
         self.active_layout = None;
         self.frame_box = None;
         self.background_scissor = None;
@@ -975,15 +1017,10 @@ impl CaptionsLayer {
             // key alone would keep glyphs from the faces that were just removed.
             self.text = CaptionText::new();
         }
-        let font_family = self.custom_font.family_or(&caption_data.settings.font);
-
-        let weight = if caption_data.settings.font_weight >= 700 {
-            Weight::BOLD
-        } else if caption_data.settings.font_weight >= 500 {
-            Weight::MEDIUM
-        } else {
-            Weight::NORMAL
-        };
+        let (font_family, weight) = self.custom_font.face(
+            &caption_data.settings.font,
+            caption_data.settings.font_weight,
+        );
 
         let base_alpha = (fade_opacity * BASE_TEXT_OPACITY).clamp(0.0, 1.0);
         let highlight_alpha = fade_opacity.clamp(0.0, 1.0);
@@ -1058,20 +1095,29 @@ impl CaptionsLayer {
             layout_width = layout_width.max(font_size);
         }
 
+        // The Soft card is made like the keycaps above it: a wider, calmer
+        // inset, their corner, their shadow and their lit top edge.
+        let soft = caption_data.settings.preset == SOFT_PRESET;
+        let (pad_x_ratio, pad_y_ratio, radius_ratio) = if soft {
+            (0.62, 0.42, 0.36)
+        } else {
+            (0.5, 0.5, 0.55)
+        };
         let available_width = (width as f32 - margin * 2.0).max(1.0);
-        let initial_padding = font_size * 0.5;
+        let initial_padding = font_size * pad_x_ratio;
         let fit_scale = if layout_width + initial_padding * 2.0 > available_width {
             (available_width / (layout_width + initial_padding * 2.0)).clamp(0.35, 1.0)
         } else {
             1.0
         };
         let effective_font_size = font_size * fit_scale;
-        let padding = effective_font_size * 0.5;
-        let corner_radius = effective_font_size * 0.55;
+        let pad_x = effective_font_size * pad_x_ratio;
+        let pad_y = effective_font_size * pad_y_ratio;
+        let corner_radius = effective_font_size * radius_ratio;
         let text_width = (layout_width * fit_scale).min(available_width);
         let text_height = layout_height * fit_scale;
-        let box_width = (text_width + padding * 2.0).min(available_width).max(1.0);
-        let box_height = (text_height + padding * 2.0).min(height as f32).max(1.0);
+        let box_width = (text_width + pad_x * 2.0).min(available_width).max(1.0);
+        let box_height = (text_height + pad_y * 2.0).min(height as f32).max(1.0);
 
         let (background_left, base_background_top) = caption_box_origin(
             position,
@@ -1093,9 +1139,9 @@ impl CaptionsLayer {
         let draw_text_width = text_width * anim_scale;
         let draw_text_height = text_height * anim_scale;
 
-        let content_left = draw_box_left + padding * anim_scale;
+        let content_left = draw_box_left + pad_x * anim_scale;
         let text_left = caption_text_left(&self.text.buffer, content_left, render_scale);
-        let text_top = draw_box_top + padding * anim_scale;
+        let text_top = draw_box_top + pad_y * anim_scale;
 
         let bounds = TextBounds {
             left: (content_left - 2.0).floor() as i32,
@@ -1206,7 +1252,23 @@ impl CaptionsLayer {
             radius: (corner_radius * anim_scale)
                 .min(draw_box_width / 2.0)
                 .min(draw_box_height / 2.0),
-            _padding: [0.0; 3],
+            shadow: if soft {
+                SOFT_SHADOW
+                    * fade_opacity
+                    * (caption_data.settings.background_opacity as f32 / 60.0).min(1.0)
+            } else {
+                0.0
+            },
+            edge: if soft {
+                SOFT_EDGE * background_alpha
+            } else {
+                0.0
+            },
+            rim: if soft {
+                SOFT_RIM * background_alpha
+            } else {
+                0.0
+            },
             _padding2: [0.0; 4],
         };
 
@@ -1240,7 +1302,9 @@ impl CaptionsLayer {
                     fade_opacity,
                 ],
                 radius: pill_radius,
-                _padding: [0.0; 3],
+                shadow: 0.0,
+                edge: 0.0,
+                rim: 0.0,
                 _padding2: [0.0; 4],
             };
             queue.write_buffer(
@@ -1275,7 +1339,12 @@ impl CaptionsLayer {
             }
         }
 
-        let scissor_padding = 4.0;
+        // Room for the Soft card's shadow, which falls below and around it.
+        let scissor_padding = if soft {
+            4.0 + draw_box_height * 0.72
+        } else {
+            4.0
+        };
         let scissor_x = (draw_box_left - scissor_padding).max(0.0).floor() as u32;
         let scissor_y = (draw_box_top - scissor_padding).max(0.0).floor() as u32;
         let max_width = width.saturating_sub(scissor_x);
@@ -1406,6 +1475,21 @@ fn find_active_caption_segment<'a>(
     None
 }
 
+/// The caption the layer picks to draw at `time`, a fading one included.
+pub fn drawn_caption_id(
+    captions: &cap_project::CaptionsData,
+    segments: &[cap_project::CaptionTrackSegment],
+    time: f64,
+) -> Option<String> {
+    find_active_caption_segment(
+        time,
+        segments,
+        captions.settings.fade_duration,
+        captions.settings.hides_fillers(),
+    )
+    .map(|active| active.segment.id.clone())
+}
+
 fn calculate_caption_fade(current_time: f64, start: f64, end: f64, fade_duration: f64) -> f32 {
     if fade_duration <= 0.0 {
         if current_time >= start && current_time < end {
@@ -1455,8 +1539,8 @@ fn calculate_caption_bounce(current_time: f64, start: f64, end: f64, fade_durati
 mod tests {
     use super::{
         CaptionFrameBox, CaptionPosition, caption_box_origin, caption_center,
-        caption_segment_effective_end, find_active_caption_segment, find_active_word_index,
-        word_byte_range,
+        caption_segment_effective_end, drawn_caption_id, find_active_caption_segment,
+        find_active_word_index, word_byte_range,
     };
     use cap_project::{CaptionTrackSegment, CaptionWord, XY};
 
@@ -1479,7 +1563,7 @@ mod tests {
     #[test]
     fn caption_glyphs_fit_the_content_box_in_both_directions() {
         use super::{CaptionTextColors, ShapedCaptionText, caption_text_left, shape_caption_text};
-        use glyphon::{Color, FamilyOwned, Weight};
+        use glyphon::{Color, Family, FamilyOwned, Weight};
 
         let mut fonts = super::super::new_font_system();
         for text in [
@@ -1488,7 +1572,14 @@ mod tests {
             "سلام Cap 123 دنیا",
             "Hello world",
         ] {
-            for wrap_width in [80.0_f32, 1800.0] {
+            for (wrap_width, (family, weight)) in [80.0_f32, 1800.0].into_iter().flat_map(|width| {
+                [
+                    (Family::SansSerif, Weight::BOLD),
+                    // Inter ships without Arabic, which falls back.
+                    super::overlay_face("Inter", 700),
+                ]
+                .map(|face| (width, face))
+            }) {
                 for colors in [
                     CaptionTextColors::Uniform(Color::rgb(255, 255, 255)),
                     CaptionTextColors::Spans(vec![(0..text.len(), Color::rgb(255, 200, 0))]),
@@ -1499,8 +1590,8 @@ mod tests {
                             text: text.to_string(),
                             font_size: 48.0_f32.to_bits(),
                             wrap_width: wrap_width.to_bits(),
-                            family: FamilyOwned::SansSerif,
-                            weight: Weight::BOLD,
+                            family: FamilyOwned::new(family),
+                            weight,
                             colors,
                         },
                     );
@@ -1664,6 +1755,18 @@ mod tests {
 
     #[test]
     fn the_frame_box_knows_its_placement() {
+        for (position, pinned) in [
+            ("bottom-left", true),
+            ("top-right", true),
+            ("bottom-center", false),
+            ("manual", false),
+        ] {
+            assert_eq!(
+                CaptionFrameBox::new([0.0, 0.0, 10.0, 10.0], position).is_side_pinned(),
+                pinned,
+                "{position}"
+            );
+        }
         let manual = CaptionFrameBox::new([0.0, 0.0, 10.0, 10.0], "manual");
         assert!(manual.is_manual());
         assert!(manual.is_at("manual"));
@@ -1732,6 +1835,22 @@ mod tests {
         let verbatim = find_active_caption_segment(1.2, &segments, 0.0, false).unwrap();
         assert_eq!(verbatim.segment.text, "Um, we ship uh.");
         assert!(find_active_caption_segment(3.0, &segments, 0.0, false).is_some());
+    }
+
+    #[test]
+    fn the_drawn_caption_is_named_through_its_fade() {
+        let mut captions = cap_project::CaptionsData::default();
+        captions.settings.fade_duration = 0.5;
+        let segments = vec![segment(0.0, 2.0, Vec::new())];
+        assert_eq!(
+            drawn_caption_id(&captions, &segments, 1.0).as_deref(),
+            Some("seg")
+        );
+        assert_eq!(
+            drawn_caption_id(&captions, &segments, 2.2).as_deref(),
+            Some("seg")
+        );
+        assert_eq!(drawn_caption_id(&captions, &segments, 2.6), None);
     }
 
     #[test]
@@ -1833,10 +1952,10 @@ pub(super) mod custom_font_tests {
         let mut font = CustomCaptionFont::default();
 
         assert!(!font.sync(&mut font_system, None));
-        assert_eq!(font.family_or("System Monospace"), FamilyOwned::Monospace);
+        assert_eq!(font.face("System Monospace", 400).0, FamilyOwned::Monospace);
 
         assert!(font.sync(&mut font_system, Some(&path)));
-        let family = font.family_or("System Sans-Serif");
+        let family = font.face("System Sans-Serif", 400).0;
         assert_eq!(family, FamilyOwned::Name(CUSTOM_CAPTION_FAMILY.into()));
         assert!(font_system.db().len() > system_faces);
         assert!(
@@ -1849,7 +1968,7 @@ pub(super) mod custom_font_tests {
 
         assert!(font.sync(&mut font_system, None));
         assert_eq!(font_system.db().len(), system_faces);
-        assert_eq!(font.family_or("System Serif"), FamilyOwned::Serif);
+        assert_eq!(font.face("System Serif", 400).0, FamilyOwned::Serif);
     }
 
     #[test]
@@ -1867,7 +1986,7 @@ pub(super) mod custom_font_tests {
             dir.path().to_path_buf(),
         ] {
             assert!(font.sync(&mut font_system, Some(&path)));
-            assert_eq!(font.family_or("System Serif"), FamilyOwned::Serif);
+            assert_eq!(font.face("System Serif", 400).0, FamilyOwned::Serif);
             assert_eq!(font_system.db().len(), system_faces);
             assert!(!font.sync(&mut font_system, Some(&path)));
         }
@@ -1889,7 +2008,7 @@ pub(super) mod custom_font_tests {
         let mut font = CustomCaptionFont::default();
 
         assert!(font.sync(&mut font_system, Some(&oversized)));
-        assert_eq!(font.family_or("System Serif"), FamilyOwned::Serif);
+        assert_eq!(font.face("System Serif", 400).0, FamilyOwned::Serif);
         assert_eq!(font_system.db().len(), system_faces);
     }
 }
@@ -2354,6 +2473,7 @@ mod gpu_tests {
             segment_time: 0.0,
             recording_time: 0.0,
             segment_has_camera: false,
+            display_placeholder: false,
         }
     }
 
@@ -2623,9 +2743,11 @@ mod gpu_tests {
             assert!(layer.has_caption);
             render_pixels(&constants, layer, size)
         };
+        // A system font, which every weight setting changes.
         let plain = CaptionSettings {
             enabled: true,
             size: 60,
+            font: "System Sans-Serif".to_string(),
             ..Default::default()
         };
         let color_highlight = CaptionSettings {

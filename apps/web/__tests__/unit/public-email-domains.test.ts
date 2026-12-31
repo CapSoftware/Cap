@@ -1,5 +1,12 @@
+import * as shared from "@cap/database/public-email-domains";
 import { describe, expect, it } from "vitest";
-import { sharesInviterCompanyDomain } from "@/lib/public-email-domains";
+import * as web from "@/lib/public-email-domains";
+import {
+	isWorkEmail,
+	sharesInviterCompanyDomain,
+	storedEmailDomain,
+	workEmailDomain,
+} from "@/lib/public-email-domains";
 
 describe("sharesInviterCompanyDomain", () => {
 	it("matches addresses on the inviter's own company domain", () => {
@@ -34,5 +41,84 @@ describe("sharesInviterCompanyDomain", () => {
 		expect(sharesInviterCompanyDomain("admin@acme.dev", "acme.dev")).toBe(
 			false,
 		);
+	});
+});
+
+describe("storedEmailDomain", () => {
+	it("takes everything after the last @, trims spaces and lowercases", () => {
+		expect(storedEmailDomain("Alex@Acme.Dev")).toBe("acme.dev");
+		expect(storedEmailDomain(" sam@acme.dev ")).toBe("acme.dev");
+		expect(storedEmailDomain("a@b@Acme.dev")).toBe("acme.dev");
+		expect(storedEmailDomain("no-at-sign")).toBe("no-at-sign");
+	});
+});
+
+describe("workEmailDomain", () => {
+	it("keeps company domains exactly", () => {
+		expect(workEmailDomain("acme.dev")).toBe("acme.dev");
+		expect(workEmailDomain("eu.acme.dev")).toBe("eu.acme.dev");
+		expect(workEmailDomain("studio.ac")).toBe("studio.ac");
+	});
+
+	it("skips personal and relay providers", () => {
+		for (const domain of [
+			"gmail.com",
+			"icloud.com",
+			"passmail.net",
+			"passmail.com",
+			"passinbox.com",
+			"simplelogin.com",
+			"aleeas.com",
+			"mozmail.com",
+		]) {
+			expect(workEmailDomain(domain)).toBeNull();
+		}
+	});
+
+	it("skips schools and governments", () => {
+		for (const domain of [
+			"harvard.edu",
+			"cs.ox.ac.uk",
+			"agency.gov",
+			"service.gov.uk",
+			"ville.gouv.fr",
+		]) {
+			expect(workEmailDomain(domain)).toBeNull();
+		}
+	});
+
+	it("skips values that are not a usable domain", () => {
+		expect(workEmailDomain("")).toBeNull();
+		expect(workEmailDomain("localhost")).toBeNull();
+		expect(workEmailDomain("acme.dev ")).toBeNull();
+	});
+});
+
+describe("shared email domain rules", () => {
+	it("re-exports the package module so web and Loops agree", () => {
+		expect(web.isPublicEmailDomain).toBe(shared.isPublicEmailDomain);
+		expect(web.isWorkEmail).toBe(shared.isWorkEmail);
+		expect(web.workEmailDomain).toBe(shared.workEmailDomain);
+	});
+
+	it("treats relay and regional providers as personal everywhere", () => {
+		for (const domain of [
+			"passmail.net",
+			"passmail.com",
+			"passinbox.com",
+			"simplelogin.com",
+			"aleeas.com",
+			"mozmail.com",
+			"yopmail.com",
+			"mailshan.com",
+			"foxmail.com",
+		]) {
+			expect(isWorkEmail(`someone@${domain}`), domain).toBe(false);
+			expect(workEmailDomain(domain), domain).toBeNull();
+			expect(
+				sharesInviterCompanyDomain(`a@${domain}`, `b@${domain}`),
+				domain,
+			).toBe(false);
+		}
 	});
 });

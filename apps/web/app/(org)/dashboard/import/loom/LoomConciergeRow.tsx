@@ -21,6 +21,7 @@ import {
 	requestLoomMigration,
 } from "@/actions/loom-concierge";
 import { FontAwesomeIcon } from "@/components/FontAwesomeIcon";
+import { getClientErrorMessage } from "@/lib/client-error-message";
 import type { LoomMigrationView } from "@/lib/loom-concierge";
 import { unwrapLoomMigrationResult } from "@/lib/loom-migration-state";
 
@@ -95,7 +96,10 @@ export function LoomConciergeRow({
 			setNote("");
 			toast.success("Migration requested");
 		},
-		onError: (error) => toast.error(error.message),
+		onError: (error) =>
+			toast.error(
+				getClientErrorMessage(error, "Could not request a Loom migration."),
+			),
 	});
 	const inviteMutation = useMutation({
 		mutationFn: async (requestId: string) =>
@@ -104,7 +108,10 @@ export function LoomConciergeRow({
 			await refresh();
 			toast.success("Thanks, we'll take it from here");
 		},
-		onError: (error) => toast.error(error.message),
+		onError: (error) =>
+			toast.error(
+				getClientErrorMessage(error, "Could not confirm your Loom invite."),
+			),
 	});
 	const answerMutation = useMutation({
 		mutationFn: async (input: { requestId: string; answer: string }) =>
@@ -114,7 +121,8 @@ export function LoomConciergeRow({
 			await refresh();
 			toast.success("Reply sent");
 		},
-		onError: (error) => toast.error(error.message),
+		onError: (error) =>
+			toast.error(getClientErrorMessage(error, "Could not send your reply.")),
 	});
 
 	if (!migrationQuery.data?.isPro) return null;

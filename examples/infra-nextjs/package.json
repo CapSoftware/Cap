@@ -1,0 +1,28 @@
+{
+	"name": "cap-infra-nextjs",
+	"private": true,
+	"type": "module",
+	"scripts": {
+		"dev": "next dev",
+		"build": "next build",
+		"start": "next start",
+		"typecheck": "next typegen && tsc --noEmit",
+		"create-webhook": "node scripts/create-webhook.mjs"
+	},
+	"engines": {
+		"node": ">=20.9.0"
+	},
+	"dependencies": {
+		"hls.js": "^1.6.16",
+		"next": "16.4.5",
+		"react": "^19.2.4",
+		"react-dom": "^19.2.4",
+		"server-only": "^0.0.1"
+	},
+	"devDependencies": {
+		"@types/node": "^20.19.0",
+		"@types/react": "^19.2.0",
+		"@types/react-dom": "^19.2.0",
+		"typescript": "^5.9.3"
+	}
+}

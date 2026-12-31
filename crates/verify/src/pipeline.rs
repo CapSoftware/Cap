@@ -81,6 +81,13 @@ pub struct RecordedVideo {
     pub start_delay: f64,
 }
 
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
+pub struct WirelessMic {
+    pub rate: u32,
+    pub delay_ms: u64,
+    pub clock_ppm: i32,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct RecordedSegment {
     pub duration: f64,
@@ -88,6 +95,7 @@ pub struct RecordedSegment {
     pub camera: Option<RecordedVideo>,
     /// Microphone starting this many seconds in (continuous delivery).
     pub mic_delay: Option<f64>,
+    pub wireless_mic: Option<WirelessMic>,
     /// System audio delivered loopback-style (packets only while a marker
     /// plays; the recorder synthesises the silence between).
     pub system_audio: bool,
@@ -202,11 +210,15 @@ fn bgra_frame(marker: FrameMarker, width: u32, height: u32) -> ffmpeg::frame::Vi
 
 /// Marker track for a whole segment, mono, sample 0 = segment start.
 fn marker_track(source: AudioSource, duration: f64) -> Vec<f32> {
-    let mut mono = vec![0.0f32; (duration * f64::from(AUDIO_RATE)) as usize];
+    marker_track_at_rate(source, duration, AUDIO_RATE)
+}
+
+fn marker_track_at_rate(source: AudioSource, duration: f64, rate: u32) -> Vec<f32> {
+    let mut mono = vec![0.0f32; (duration * f64::from(rate)) as usize];
     let schedule = audio_code::standard_schedule(source, 0.1, duration - 0.1, 0.5);
     audio_code::render_markers(
         &mut mono,
-        AUDIO_RATE,
+        rate,
         source,
         &schedule,
         audio_code::DEFAULT_AMPLITUDE,
@@ -351,7 +363,49 @@ async fn record_segment(
         .map_err(|e| anyhow!("audio info: {e:?}"))?;
 
     let mut mic: Option<(OutputPipeline, AudioEmit, RelativePathBuf)> = None;
-    if let Some(delay) = spec.mic_delay {
+    let mut wireless = None;
+    if let Some(profile) = spec.wireless_mic {
+        use cap_recording::{
+            feeds::{Admission, microphone::synthetic::SyntheticMicrophone},
+            sources::Microphone,
+        };
+        let device = SyntheticMicrophone::spawn("Verify wireless mic", profile.rate, 1);
+        let lock = device.lock_wireless().await?;
+        let path = rel("audio-input.ogg");
+        let pipeline = OutputPipeline::builder(dir.join(path.as_str()))
+            .with_audio_source::<Microphone>(std::sync::Arc::new(lock))
+            .with_timestamps(timestamps)
+            .build::<OggMuxer>(OggMuxerConfig::default())
+            .await
+            .map_err(|e| anyhow!("wireless microphone: {e}"))?;
+        let track = marker_track_at_rate(AudioSource::Mic, spec.duration, profile.rate);
+        let rate = f64::from(profile.rate) * (1.0 + f64::from(profile.clock_ppm) / 1e6);
+        let gate = start.clone();
+        let mut first = (spec.mic_delay.context("mic start")? * rate).round() as usize;
+        let emit = tokio::spawn(async move {
+            let base = started(gate).await;
+            let mut packet = 0;
+            while first < track.len() {
+                let period_ms = [10, 20, 80, 40][packet % 4];
+                let end = (first + profile.rate as usize * period_ms / 1000).min(track.len());
+                let capture = base + Duration::from_secs_f64(first as f64 / rate);
+                let jitter = [0, 9, 4, 14][packet % 4];
+                let arrival = base
+                    + Duration::from_secs_f64(end as f64 / rate)
+                    + Duration::from_millis(profile.delay_ms + jitter);
+                tokio::time::sleep_until(arrival.into()).await;
+                anyhow::ensure!(
+                    device.try_push(&track[first..end], Timestamp::Instant(capture))
+                        == Admission::Accepted,
+                    "wireless microphone dropped packet {packet}"
+                );
+                packet += 1;
+                first = end;
+            }
+            Ok::<_, anyhow::Error>(device)
+        });
+        wireless = Some((pipeline, emit, path));
+    } else if let Some(delay) = spec.mic_delay {
         let track = marker_track(AudioSource::Mic, spec.duration);
         let (mut tx, rx) = futures::channel::mpsc::channel::<AudioFrame>(32);
         let duration = spec.duration;
@@ -441,6 +495,12 @@ async fn record_segment(
     };
     let mut held = Vec::new();
     let mut audio_pipelines = Vec::new();
+    let _device = if let Some((pipeline, emit, path)) = wireless {
+        audio_pipelines.push(("mic", pipeline, path));
+        Some(emit.await.context("wireless microphone emit")??)
+    } else {
+        None
+    };
     for (name, leg) in [("mic", mic), ("system", system)] {
         if let Some((pipeline, emit, rel)) = leg {
             held.push(emit.await.context("audio emit")?);
@@ -512,6 +572,7 @@ async fn record_segment(
         cursor: None,
         keyboard: None,
         display_notch: None,
+        audio_only: false,
         cursor_shape_version: None,
     })
 }
@@ -595,9 +656,37 @@ pub struct Emitted {
     /// late emitter (a starved test runtime) from late processing.
     #[serde(default)]
     pub screen_sent: Vec<(u32, f64)>,
+    /// (slot, time the emitter had the frame ready, before handing it over).
+    /// Its lateness is the test runtime's own; the hand-over itself can also
+    /// wait on a full pipeline queue.
+    #[serde(default)]
+    pub screen_ready: Vec<(u32, f64)>,
 }
 
 pub async fn record_instant(spec: &InstantSpec, dir: &Path) -> anyhow::Result<()> {
+    cap_recording::instant_recording::with_screen_audio_timing(
+        spec.mic_delay.is_some(),
+        spec.system_audio,
+        spec.arm_at.is_some(),
+        record_instant_pipeline(spec, dir),
+    )
+    .await
+}
+
+#[cfg(target_os = "macos")]
+fn wait_for_screen_deadline(at: std::time::Instant) {
+    // macOS coalesces background timers in proportion to the requested sleep.
+    // Recheck the same deadline in short slices when real-time scheduling is denied.
+    loop {
+        let left = at.saturating_duration_since(std::time::Instant::now());
+        if left.is_zero() {
+            return;
+        }
+        std::thread::sleep((left / 64).clamp(Duration::from_micros(80), Duration::from_millis(20)));
+    }
+}
+
+async fn record_instant_pipeline(spec: &InstantSpec, dir: &Path) -> anyhow::Result<()> {
     high_resolution_timer();
     use cap_recording::{DashSegmentedAudioMuxer, DashSegmentedAudioMuxerConfig};
     crate::media::init();
@@ -633,23 +722,51 @@ pub async fn record_instant(spec: &InstantSpec, dir: &Path) -> anyhow::Result<()
         ));
     }
     let (fps, width, height, delay) = (video.fps, video.width, video.height, video.start_delay);
-    let video_emit = tokio::spawn(async move {
-        let mut sent = Vec::new();
-        for slot in slots {
-            let t = delay + f64::from(slot) / f64::from(fps);
-            let at = base + Duration::from_secs_f64(t);
-            tokio::time::sleep_until(at.into()).await;
-            let frame = FFmpegVideoFrame {
-                inner: bgra_frame(FrameMarker::new(StreamKind::Screen, 0, slot), width, height),
-                timestamp: Timestamp::Instant(at),
+    let (finished, video_emit) = tokio::sync::oneshot::channel();
+    std::thread::Builder::new()
+        .name("verify-instant-screen".into())
+        .spawn(move || {
+            #[cfg(target_os = "macos")]
+            let host_base = {
+                // Hosted macOS can coalesce a utility thread's timer by 150 ms. Use
+                // the device scheduler on a dedicated thread, never a pooled worker.
+                let scheduling = crate::sched::request_realtime(1.0 / f64::from(fps), 0.002);
+                match scheduling.obtained() {
+                    Ok(()) => Some(crate::stimulus::host_add_secs(
+                        crate::stimulus::host_now(),
+                        -base.elapsed().as_secs_f64(),
+                    )),
+                    Err(error) => {
+                        eprintln!("[cap-verify] Instant screen scheduling: {error}");
+                        None
+                    }
+                }
             };
-            if tx.send_async(frame).await.is_err() {
-                break;
+            let mut ready = Vec::new();
+            let mut sent = Vec::new();
+            for slot in slots {
+                let t = delay + f64::from(slot) / f64::from(fps);
+                let at = base + Duration::from_secs_f64(t);
+                let frame = FFmpegVideoFrame {
+                    inner: bgra_frame(FrameMarker::new(StreamKind::Screen, 0, slot), width, height),
+                    timestamp: Timestamp::Instant(at),
+                };
+                #[cfg(target_os = "macos")]
+                if let Some(host_base) = host_base {
+                    crate::sched::wait_until(crate::stimulus::host_add_secs(host_base, t));
+                } else {
+                    wait_for_screen_deadline(at);
+                }
+                #[cfg(not(target_os = "macos"))]
+                std::thread::sleep(at.saturating_duration_since(std::time::Instant::now()));
+                ready.push((slot, base.elapsed().as_secs_f64()));
+                if tx.send(frame).is_err() {
+                    break;
+                }
+                sent.push((slot, base.elapsed().as_secs_f64()));
             }
-            sent.push((slot, base.elapsed().as_secs_f64()));
-        }
-        sent
-    });
+            let _ = finished.send((ready, sent));
+        })?;
     let mut video_builder = OutputPipeline::builder(content.join("display"))
         .with_video::<ChannelVideoSource<FFmpegVideoFrame>>(ChannelVideoSourceConfig::new(info, rx))
         .with_timestamps(timestamps);
@@ -780,7 +897,7 @@ pub async fn record_instant(spec: &InstantSpec, dir: &Path) -> anyhow::Result<()
         tokio::time::sleep_until((base + Duration::from_secs_f64(arm_at)).into()).await;
         gate.arm();
     }
-    emitted.screen_sent = video_emit.await.context("video emit")?;
+    (emitted.screen_ready, emitted.screen_sent) = video_emit.await.context("video emit")?;
     let mut held = Vec::new();
     for emit in audio_emits {
         held.push(emit.await.context("audio emit")?);

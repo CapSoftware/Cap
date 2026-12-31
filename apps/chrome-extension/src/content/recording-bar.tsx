@@ -6,6 +6,7 @@ import {
 	Pause,
 	Pencil,
 	Play,
+	RotateCcw,
 	Square,
 	Video,
 	VideoOff,
@@ -23,6 +24,7 @@ import {
 	isOverlayMessage,
 	isRecordingStatusBroadcast,
 } from "../shared/messages";
+import { RestartDialog } from "../shared/restart-dialog";
 import { sendServiceWorkerMessage } from "../shared/runtime";
 import {
 	AUTH_KEY,
@@ -47,6 +49,7 @@ import type {
 } from "../shared/types";
 import { BlurOverlay } from "./blur-overlay";
 import { DrawingOverlay } from "./drawing-overlay";
+import { getStartupCountdown, remainingCountdown } from "./startup-messages";
 
 const EDGE_PADDING = 16;
 const BOTTOM_OFFSET = 28;
@@ -55,6 +58,7 @@ const WARNING_THRESHOLD_MS = 60_000;
 const LOGO_URL = chrome.runtime.getURL("icons/icon-48.png");
 
 type BarStatus = {
+	startedAt: number;
 	phase: "recording" | "paused";
 	durationMs: number;
 	updatedAt: number;
@@ -77,6 +81,7 @@ const toBarStatus = (status: RecordingStatus | undefined): BarStatus | null => {
 	if (status.phase !== "recording" && status.phase !== "paused") return null;
 	return {
 		phase: status.phase,
+		startedAt: status.startedAt,
 		durationMs: status.durationMs,
 		updatedAt: status.updatedAt ?? status.startedAt,
 		microphone: status.microphone,
@@ -126,6 +131,7 @@ export function RecordingBarOverlay({
 		useState<OverlayPosition | null>(null);
 	const [isDragging, setIsDragging] = useState(false);
 	const [busy, setBusy] = useState(false);
+	const [restartAt, setRestartAt] = useState<number | null>(null);
 	const [drawing, setDrawing] = useState(false);
 	const [blurActive, setBlurActive] = useState(false);
 	const [isExpanded, setIsExpanded] = useState(false);
@@ -135,6 +141,7 @@ export function RecordingBarOverlay({
 	const dragStartPosRef = useRef({ x: 0, y: 0 });
 	const isPointerDownRef = useRef(false);
 	const barRef = useRef<HTMLDivElement>(null);
+	const badgeRef = useRef<HTMLButtonElement>(null);
 	const planRef = useRef<RecordingPlan | null>(null);
 	const positionRef = useRef<{ x: number; y: number } | null>(null);
 	const positionModeRef = useRef<"active" | "ready" | null>(null);
@@ -292,10 +299,12 @@ export function RecordingBarOverlay({
 			}
 			if (isOverlayMessage(message)) {
 				if (message.type === "overlay-countdown") {
+					const remaining = remainingCountdown(message);
+					if (!remaining) return false;
 					clearCountdownTimer();
-					setCountdownValue(message.seconds);
-					let cur = message.seconds;
-					const perNum = message.durationMs / message.seconds;
+					setCountdownValue(remaining.seconds);
+					let cur = remaining.seconds;
+					const perNum = remaining.durationMs / remaining.seconds;
 					countdownIntervalRef.current = window.setInterval(() => {
 						cur -= 1;
 						if (cur <= 0) {
@@ -319,6 +328,8 @@ export function RecordingBarOverlay({
 			return false;
 		};
 		chrome.runtime.onMessage.addListener(handleMessage);
+		const initial = getStartupCountdown();
+		if (initial) handleMessage(initial);
 		return () => {
 			clearCountdownTimer();
 			chrome.runtime.onMessage.removeListener(handleMessage);
@@ -816,7 +827,9 @@ export function RecordingBarOverlay({
 	const displayMs =
 		maxMs !== null ? Math.max(0, maxMs - durationMs) : durationMs;
 	const isWarning = maxMs !== null && displayMs <= WARNING_THRESHOLD_MS;
-	const dockOpensUp = position === null || position.y > 340;
+	const spaceAbove = position?.y ?? 0;
+	const spaceBelow = window.innerHeight - spaceAbove - 48;
+	const dockOpensUp = spaceAbove >= spaceBelow;
 	const tooltipOnRight = position !== null && position.x < 120;
 
 	return (
@@ -840,10 +853,77 @@ export function RecordingBarOverlay({
 				onPointerDown={handlePointerDown}
 				onMouseEnter={handleMouseEnter}
 				onMouseLeave={handleMouseLeave}
+				onKeyDown={(event) => {
+					if (event.key !== "Escape" || !isExpanded) return;
+					event.stopPropagation();
+					setIsExpanded(false);
+					badgeRef.current?.focus();
+				}}
 			>
+				<button
+					ref={badgeRef}
+					type="button"
+					aria-expanded={isExpanded}
+					className={classNames(
+						"cap-extension-recording-badge",
+						countdownValue !== null && "is-counting",
+						isPaused && "is-paused",
+						isExpanded && "is-active",
+					)}
+					aria-label={
+						isExpanded ? "Close recording menu" : "Open recording menu"
+					}
+					title={isExpanded ? "Close menu" : "Recording menu"}
+					onClick={(e) => {
+						e.stopPropagation();
+						if (e.detail === 0 || dragDistanceRef.current < 5) {
+							setIsExpanded((c) => !c);
+						}
+					}}
+				>
+					<div className="cap-extension-recording-badge-icon-wrap">
+						{countdownValue !== null ? (
+							<div className="cap-extension-badge-countdown-ring">
+								<span className="cap-extension-badge-countdown-number">
+									{countdownValue}
+								</span>
+							</div>
+						) : (
+							<>
+								<img
+									className="cap-extension-recording-badge-logo"
+									src={LOGO_URL}
+									alt=""
+									draggable={false}
+								/>
+								<span
+									className={classNames(
+										"cap-extension-control-bar-dot",
+										isPaused ? "is-paused" : "is-recording",
+									)}
+									aria-hidden
+								/>
+							</>
+						)}
+					</div>
+
+					{countdownValue === null && status ? (
+						<span
+							className={classNames(
+								"cap-extension-recording-badge-time",
+								isWarning && "is-warning",
+							)}
+						>
+							{formatDuration(displayMs)}
+						</span>
+					) : null}
+				</button>
 				{isExpanded && status !== null ? (
 					<div
 						className="cap-extension-vertical-dock"
+						style={{
+							maxHeight: Math.max(spaceAbove, spaceBelow) - EDGE_PADDING,
+						}}
 						role="toolbar"
 						aria-label="Recording controls"
 						data-controls
@@ -892,6 +972,21 @@ export function RecordingBarOverlay({
 									aria-hidden
 								/>
 							)}
+						</button>
+
+						<button
+							type="button"
+							className="cap-extension-dock-btn is-restart"
+							aria-label="Restart recording"
+							data-tooltip="Restart"
+							disabled={busy || restartAt === status.startedAt}
+							onClick={() => {
+								setIsExpanded(false);
+								badgeRef.current?.focus({ preventScroll: true });
+								setRestartAt(status.startedAt);
+							}}
+						>
+							<RotateCcw size={16} aria-hidden />
 						</button>
 
 						<button
@@ -1001,67 +1096,20 @@ export function RecordingBarOverlay({
 						</button>
 					</div>
 				) : null}
-
-				<button
-					type="button"
-					className={classNames(
-						"cap-extension-recording-badge",
-						countdownValue !== null && "is-counting",
-						isPaused && "is-paused",
-						isExpanded && "is-active",
-					)}
-					aria-label={
-						isExpanded ? "Close recording menu" : "Open recording menu"
-					}
-					title={isExpanded ? "Close menu" : "Recording menu"}
-					onClick={(e) => {
-						e.stopPropagation();
-						if (dragDistanceRef.current < 5) {
-							setIsExpanded((c) => !c);
-						}
-					}}
-				>
-					<div className="cap-extension-recording-badge-icon-wrap">
-						{countdownValue !== null ? (
-							<div className="cap-extension-badge-countdown-ring">
-								<span className="cap-extension-badge-countdown-number">
-									{countdownValue}
-								</span>
-							</div>
-						) : (
-							<>
-								<img
-									className="cap-extension-recording-badge-logo"
-									src={LOGO_URL}
-									alt=""
-									draggable={false}
-								/>
-								<span
-									className={classNames(
-										"cap-extension-control-bar-dot",
-										isPaused ? "is-paused" : "is-recording",
-									)}
-									aria-hidden
-								/>
-							</>
-						)}
-					</div>
-
-					{countdownValue === null && status ? (
-						<span
-							className={classNames(
-								"cap-extension-recording-badge-time",
-								isWarning && "is-warning",
-							)}
-						>
-							{formatDuration(displayMs)}
-						</span>
-					) : null}
-				</button>
 			</div>
 
+			{status && restartAt === status.startedAt && (
+				<RestartDialog
+					startedAt={restartAt}
+					onDismiss={() => setRestartAt(null)}
+					onStatus={(next) => {
+						setBlurActive(false);
+						applyResponse(next);
+					}}
+				/>
+			)}
 			<BlurOverlay
-				active={blurActive}
+				active={blurActive && restartAt !== status?.startedAt}
 				onDone={() => {
 					setBlurActive(false);
 					if (status?.phase === "paused") {

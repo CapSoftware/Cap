@@ -73,7 +73,9 @@ export default async function InfraOverviewPage({
 
 	const usage = billing.stored;
 	const balance = app.creditAccount?.balanceMicroCredits ?? 0;
-	const secretKey = apiKeys.find((k) => k.keyType === "secret");
+	const secretKey = apiKeys.find(
+		(k) => k.keyType === "secret" && k.mode === "live",
+	);
 	const empty = recentVideos.length === 0;
 	const lowBalance = lowBalanceText({
 		hasAccount: !!app.creditAccount,

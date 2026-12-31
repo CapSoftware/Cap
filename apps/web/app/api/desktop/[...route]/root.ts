@@ -1,4 +1,5 @@
 import { db } from "@cap/database";
+import { authApiKeyRowFor } from "@cap/database/auth/api-keys";
 import { isBlockedAccountEmail } from "@cap/database/auth/domain-utils";
 import { getCurrentUser } from "@cap/database/auth/session";
 import { sendEmail } from "@cap/database/emails/config";
@@ -23,8 +24,8 @@ import { type ImageUpload, Organisation } from "@cap/web-domain";
 import { and, eq, isNull } from "drizzle-orm";
 import { Effect, Option } from "effect";
 import { type Context, Hono } from "hono";
-import type Stripe from "stripe";
 import { z } from "zod";
+import { ensureStripeCustomerId } from "@/lib/checkout/customer";
 import { hasLiveProSubscription } from "@/lib/checkout/live-subscription";
 import { planPriceId } from "@/lib/checkout/plans";
 import {
@@ -117,7 +118,7 @@ async function getDesktopProfileUser(c: Context) {
 			})
 			.from(users)
 			.innerJoin(authApiKeys, eq(users.id, authApiKeys.userId))
-			.where(eq(authApiKeys.id, authHeader))
+			.where(authApiKeyRowFor(authHeader))
 			.limit(1);
 
 		if (!user || isBlockedAccountEmail(user.email)) return null;
@@ -296,7 +297,7 @@ app.post(
 		}
 
 		try {
-			await sendEmail({
+			const delivery = await sendEmail({
 				email: "hello@cap.so",
 				subject: `New Feedback from ${userEmail}`,
 				react: Feedback({
@@ -309,6 +310,9 @@ app.post(
 				replyTo: userEmail,
 				fromOverride: "Richie from Cap <richie@send.cap.so>",
 			});
+			if (delivery?.error || !delivery?.data?.id?.trim()) {
+				throw new Error("Email provider did not accept the feedback");
+			}
 
 			return c.json({
 				success: true,
@@ -651,47 +655,7 @@ app.post(
 		// Starts now so the Dub lookup overlaps the Stripe customer calls below.
 		const referralDiscountLookup = referralDiscountForCheckout(user);
 
-		let customerId = user.stripeCustomerId;
-
-		if (user.stripeCustomerId === null) {
-			console.log(
-				"[POST] Checking for existing Stripe customer for email:",
-				user.email,
-			);
-
-			const existingCustomers = await stripe().customers.list({
-				email: user.email,
-				limit: 1,
-			});
-
-			let customer: Stripe.Customer;
-			if (existingCustomers.data.length > 0 && existingCustomers.data[0]) {
-				customer = existingCustomers.data[0];
-				console.log("[POST] Found existing Stripe customer:", customer.id);
-
-				customer = await stripe().customers.update(customer.id, {
-					metadata: {
-						...customer.metadata,
-						userId: user.id,
-					},
-				});
-				console.log("[POST] Updated existing customer metadata with userId");
-			} else {
-				console.log("[POST] Creating new Stripe customer");
-				customer = await stripe().customers.create({
-					email: user.email,
-					metadata: { userId: user.id },
-				});
-				console.log("[POST] Created Stripe customer:", customer.id);
-			}
-
-			await db()
-				.update(users)
-				.set({ stripeCustomerId: customer.id })
-				.where(eq(users.id, user.id));
-
-			customerId = customer.id;
-		}
+		const customerId = await ensureStripeCustomerId(user);
 
 		if (customerId && (await hasLiveProSubscription(customerId))) {
 			console.log("[POST] Error: Stripe customer already has Pro");

@@ -17,6 +17,7 @@ import {
 	users,
 	verificationTokens,
 } from "../schema.ts";
+import { sealAccountToken } from "./account-tokens.ts";
 import type { ValidatedSsoIdentity } from "./sso.ts";
 import { provisionStripeCustomer } from "./stripe-customer.ts";
 
@@ -353,16 +354,21 @@ export function DrizzleAdapter(
 				});
 				return;
 			}
+			const [access_token, id_token, refresh_token] = await Promise.all([
+				sealAccountToken(account.access_token),
+				sealAccountToken(account.id_token),
+				sealAccountToken(account.refresh_token),
+			]);
 			await db.insert(accounts).values({
 				id: User.UserId.make(nanoId()),
 				userId: account.userId,
 				type: account.type,
 				provider: account.provider,
 				providerAccountId: account.providerAccountId,
-				access_token: account.access_token,
+				access_token,
 				expires_in: account.expires_in as number,
-				id_token: account.id_token,
-				refresh_token: account.refresh_token,
+				id_token,
+				refresh_token,
 				refresh_token_expires_in: account.refresh_token_expires_in as number,
 				scope: account.scope,
 				token_type: account.token_type,

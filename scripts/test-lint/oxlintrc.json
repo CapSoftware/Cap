@@ -79,7 +79,6 @@
 					"apps/media-server/src/__tests__/lib/media-routes-real-world.integration.test.ts": 32,
 					"apps/media-server/src/__tests__/lib/media-transfer.integration.test.ts": 1,
 					"apps/media-server/src/__tests__/lib/media-video.integration.test.ts": 15,
-					"apps/media-server/src/__tests__/lib/nvenc-encoder.test.ts": 1,
 					"apps/media-server/src/__tests__/lib/recording-verification.integration.test.ts": 7,
 					"apps/media-server/src/__tests__/lib/shutdown-process.test.ts": 1,
 					"apps/media-server/src/__tests__/lib/video-input-validation.integration.test.ts": 2,
@@ -110,7 +109,6 @@
 			"error",
 			{
 				"allow": {
-					"apps/chrome-extension/src/background/service-worker.test.ts": 9,
 					"apps/web/__tests__/unit/analytics-track-route.test.ts": 1,
 					"apps/web/__tests__/unit/cap-player-messages.test.ts": 1,
 					"apps/web/__tests__/unit/cap-player-source.test.ts": 3,

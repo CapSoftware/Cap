@@ -800,17 +800,26 @@ describe("meterDeliveryLog", () => {
 
 	it("keeps memory bounded on a large log", async () => {
 		const LINES = 400_000;
+		// Yield 100 lines per chunk. One gzip write per line spends most of
+		// the test on thread pool round trips, which crawl on a busy runner.
+		const CHUNK = 100;
 		function* source() {
+			let chunk = "";
 			for (let i = 0; i < LINES; i++) {
 				const tier = ["360p", "720p", "1080p", "audio"][(i / 10) % 4];
-				yield `${line({
+				chunk += `${line({
 					"cs-uri-stem":
 						i % 10 === 0
 							? `${base}/hls/${tier}.m4s`
 							: `/regular${i % 97}/abc/segments/video/segment_${i}.m4s`,
 					"cs(User-Agent)": "x".repeat(200),
 				})}\n`;
+				if ((i + 1) % CHUNK === 0) {
+					yield chunk;
+					chunk = "";
+				}
 			}
+			if (chunk) yield chunk;
 		}
 		global.gc?.();
 		const before = process.memoryUsage().heapUsed;
