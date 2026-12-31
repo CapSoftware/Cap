@@ -185,6 +185,7 @@ export const SharingDialog: React.FC<SharingDialogProps> = ({
 
 	const dialogGeneration = useRef(0);
 	const updateSharing = useMutation({
+		networkMode: "always",
 		mutationFn: async ({
 			capId,
 			spaceIds,
