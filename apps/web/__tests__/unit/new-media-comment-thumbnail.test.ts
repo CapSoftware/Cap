@@ -6,7 +6,13 @@ const mocks = vi.hoisted(() => ({
 	insert: vi.fn(),
 }));
 
-const video = { id: "video-1", ownerId: "owner-1" };
+const video = {
+	id: "video-1",
+	ownerId: "owner-1",
+	source: {},
+	bucketId: Option.none(),
+	storageIntegrationId: Option.none(),
+};
 const mediaKey = "owner-1/video-1/comments/comment-1/media.webm";
 const thumbnailKey = "owner-1/video-1/comments/comment-1/thumbnail.jpg";
 
@@ -17,7 +23,7 @@ vi.mock("@cap/database", () => ({
 				...this,
 				select: () => ({
 					from: () => ({
-						where: () => ({ for: async () => [{ id: "video" }] }),
+						where: () => ({ for: async () => [video] }),
 					}),
 				}),
 			});

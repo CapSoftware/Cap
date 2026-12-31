@@ -2744,6 +2744,7 @@ const getMobileVideoRules = Effect.fn("Mobile.getVideoRules")(function* (
 	});
 	return {
 		settings: rules.settings,
+		playbackSource: video.source,
 		defaultPlaybackSpeed: resolveDefaultPlaybackSpeed(
 			video.settings?.defaultPlaybackSpeed,
 			video.orgSettings?.defaultPlaybackSpeed,
@@ -2907,7 +2908,7 @@ const createMobileComment = Effect.fn("Mobile.createComment")(function* ({
 	}
 	let parentCommentId = requestedParentCommentId;
 	yield* assertCanCreateFeedback(videoId);
-	const { settings } = yield* getMobileVideoRules(videoId);
+	const { settings, playbackSource } = yield* getMobileVideoRules(videoId);
 	if (type === "emoji" ? settings.disableReactions : settings.disableComments) {
 		return yield* Effect.fail(new HttpApiError.Forbidden());
 	}
@@ -2948,11 +2949,16 @@ const createMobileComment = Effect.fn("Mobile.createComment")(function* ({
 	const inserted = yield* database.use((db) =>
 		db.transaction(async (tx) => {
 			const [current] = await tx
-				.select({ id: Db.videos.id })
+				.select({ id: Db.videos.id, source: Db.videos.source })
 				.from(Db.videos)
 				.where(eq(Db.videos.id, videoId))
 				.for("share");
 			if (!current) return false;
+			if (
+				timestamp !== null &&
+				JSON.stringify(current.source) !== JSON.stringify(playbackSource)
+			)
+				return "edited" as const;
 			await tx.insert(Db.comments).values({
 				id,
 				authorId: user.id,
@@ -2967,6 +2973,8 @@ const createMobileComment = Effect.fn("Mobile.createComment")(function* ({
 			return true;
 		}),
 	);
+	if (inserted === "edited")
+		return yield* Effect.fail(new HttpApiError.BadRequest());
 	if (!inserted) return yield* Effect.fail(new HttpApiError.NotFound());
 
 	const notificationType = parentCommentId

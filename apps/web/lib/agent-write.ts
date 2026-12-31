@@ -404,6 +404,7 @@ export const runAgentExternalMutation = <A, E, R>(input: {
 
 export const createAgentFeedback = Effect.fn("Agent.createFeedback")(
 	function* (input: {
+		playbackSource: typeof Db.videos.$inferSelect.source;
 		videoId: Video.VideoId;
 		principal: Agent.AgentPrincipal["Type"];
 		type: "text" | "emoji";
@@ -477,10 +478,19 @@ export const createAgentFeedback = Effect.fn("Agent.createFeedback")(
 					};
 				}
 				const [current] = await tx
-					.select({ id: Db.videos.id })
+					.select({ id: Db.videos.id, source: Db.videos.source })
 					.from(Db.videos)
 					.where(eq(Db.videos.id, input.videoId))
 					.for("share");
+				if (
+					current &&
+					input.timestampMs !== null &&
+					JSON.stringify(current.source) !==
+						JSON.stringify(input.playbackSource)
+				) {
+					await releaseIdempotency(tx, idempotency.record.id);
+					return { state: "edited" as const };
+				}
 				if (!current) {
 					await releaseIdempotency(tx, idempotency.record.id);
 					return { state: "not_found" as const };
@@ -533,6 +543,11 @@ export const createAgentFeedback = Effect.fn("Agent.createFeedback")(
 			}),
 		);
 
+		if (result.state === "edited")
+			return yield* badRequest(
+				input.requestId,
+				"Video was edited. Refresh before commenting.",
+			);
 		if (result.state === "conflict") {
 			return yield* idempotencyConflict(input.requestId);
 		}

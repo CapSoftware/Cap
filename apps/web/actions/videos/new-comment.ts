@@ -15,7 +15,7 @@ import {
 	isCommentRateLimited,
 } from "@/lib/comment-rate-limit";
 import { isReplyParentOnVideo } from "@/lib/comment-reply-parent";
-import { insertVideoComment } from "@/lib/insert-video-comment";
+import { insertVideoComment, playbackKey } from "@/lib/insert-video-comment";
 import { createNotification } from "@/lib/Notification";
 import * as EffectRuntime from "@/lib/server";
 import { isVideoFeedbackDisabled } from "@/lib/video-feedback-rules";
@@ -63,7 +63,7 @@ export async function newComment(data: {
 		const videosPolicy = yield* VideosPolicy;
 		return yield* Effect.promise(() =>
 			db()
-				.select({ id: videos.id })
+				.select({ id: videos.id, source: videos.source })
 				.from(videos)
 				.where(eq(videos.id, videoId))
 				.limit(1),
@@ -110,7 +110,9 @@ export async function newComment(data: {
 		updatedAt: new Date(),
 	};
 
-	await insertVideoComment(newComment);
+	await insertVideoComment(newComment, {
+		outputKey: playbackKey(accessExit.value[0]?.source),
+	});
 
 	try {
 		await createNotification({

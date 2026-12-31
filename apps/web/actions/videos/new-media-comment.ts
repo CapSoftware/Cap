@@ -131,7 +131,12 @@ export async function newMediaComment(data: {
 		updatedAt: now,
 	};
 
-	await insertVideoComment(newComment);
+	await insertVideoComment(newComment, {
+		outputKey: video.source.outputKey,
+		ownerId: video.ownerId,
+		bucket: Option.getOrNull(video.bucketId),
+		integration: Option.getOrNull(video.storageIntegrationId),
+	});
 
 	try {
 		await createNotification({

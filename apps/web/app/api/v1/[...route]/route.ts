@@ -3003,6 +3003,7 @@ const AgentHandlersLive = HttpApiBuilder.group(
 							);
 						}
 						return yield* createAgentFeedback({
+							playbackSource: row.source,
 							videoId: path.id,
 							principal,
 							type: "text",
@@ -3033,6 +3034,7 @@ const AgentHandlersLive = HttpApiBuilder.group(
 							);
 						}
 						return yield* createAgentFeedback({
+							playbackSource: row.source,
 							videoId: path.id,
 							principal,
 							type: "text",
@@ -3063,6 +3065,7 @@ const AgentHandlersLive = HttpApiBuilder.group(
 							);
 						}
 						return yield* createAgentFeedback({
+							playbackSource: row.source,
 							videoId: path.id,
 							principal,
 							type: "emoji",

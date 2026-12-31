@@ -37,7 +37,9 @@ vi.mock("@cap/database", () => ({
 				...this,
 				select: () => ({
 					from: () => ({
-						where: () => ({ for: async () => [{ id: "video" }] }),
+						where: () => ({
+							for: async () => [{ id: videoId, ownerId: "owner" }],
+						}),
 					}),
 				}),
 			});
@@ -87,7 +89,17 @@ vi.mock("@cap/web-backend", () => ({
 	}),
 	VideosRepo: Effect.succeed({
 		getById: () =>
-			Effect.succeed(Option.some([{ id: videoId, ownerId: "owner" }])),
+			Effect.succeed(
+				Option.some([
+					{
+						id: videoId,
+						ownerId: "owner",
+						source: {},
+						bucketId: Option.none(),
+						storageIntegrationId: Option.none(),
+					},
+				]),
+			),
 	}),
 	VideosPolicy: Effect.succeed({ canView: () => Effect.void }),
 	Storage: {
