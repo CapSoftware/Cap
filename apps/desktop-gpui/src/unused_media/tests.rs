@@ -467,25 +467,31 @@ fn a_project_with_nothing_unused_stays_byte_identical() {
     assert_eq!(fixture.tree(), tree);
 }
 
+fn recorded(durations: &[f64]) -> ProjectRecordingsMeta {
+    ProjectRecordingsMeta {
+        segments: durations
+            .iter()
+            .map(|duration| cap_rendering::SegmentRecordings {
+                display: cap_rendering::Video {
+                    duration: *duration,
+                    width: 1920,
+                    height: 1080,
+                    fps: 30,
+                    start_time: 0.0,
+                },
+                camera: None,
+                mic: None,
+                system_audio: None,
+            })
+            .collect(),
+    }
+}
+
 #[test]
 fn the_close_check_skips_projects_with_every_segment_used() {
-    let segment = |duration: f64| cap_rendering::SegmentRecordings {
-        display: cap_rendering::Video {
-            duration,
-            width: 1920,
-            height: 1080,
-            fps: 30,
-            start_time: 0.0,
-        },
-        camera: None,
-        mic: None,
-        system_audio: None,
-    };
-    let recordings = ProjectRecordingsMeta {
-        segments: vec![segment(10.0), segment(6.0), segment(8.0)],
-    };
+    let recordings = recorded(&DURATIONS);
     let mut config: ProjectConfiguration = serde_json::from_value(config_json()).unwrap();
-    assert!(Request::new(&config, &recordings).is_some());
+    assert!(Request::new(&config, &recordings, false).is_some());
     config.timeline.as_mut().unwrap().segments[1].recording_clip = 1;
     config
         .timeline
@@ -493,11 +499,21 @@ fn the_close_check_skips_projects_with_every_segment_used() {
         .unwrap()
         .segments
         .push(serde_json::from_value(clip(2, 0.0, 1.0)).unwrap());
-    assert!(Request::new(&config, &recordings).is_none());
-    let single = ProjectRecordingsMeta {
-        segments: vec![segment(10.0)],
+    assert!(Request::new(&config, &recordings, false).is_none());
+    assert!(Request::new(&config, &recorded(&[10.0]), false).is_none());
+}
+
+#[test]
+fn the_close_check_skips_a_blank_project_with_only_its_canvas_unused() {
+    let config = |clips: Value| -> ProjectConfiguration {
+        serde_json::from_value(clips_only_config(clips)).unwrap()
     };
-    assert!(Request::new(&config, &single).is_none());
+    let one_clip = config(json!([clip(1, 0.0, 6.0)]));
+    let pair = recorded(&[600.0, 6.0]);
+    assert!(Request::new(&one_clip, &pair, false).is_some());
+    assert!(Request::new(&one_clip, &pair, true).is_none());
+    let last_clip = config(json!([clip(2, 0.0, 8.0)]));
+    assert!(Request::new(&last_clip, &recorded(&[600.0, 6.0, 8.0]), true).is_some());
 }
 
 fn skip_for(meta: Value, config: Value) -> Skip {
@@ -651,6 +667,93 @@ fn the_first_segment_stays_when_it_sets_the_canvas() {
     assert_eq!(
         plan.config.timeline.as_ref().unwrap().segments[0].recording_clip,
         0
+    );
+}
+
+fn blank_meta_json(segments: usize) -> Value {
+    let mut meta = meta_json(segments);
+    meta["blank"] = json!(true);
+    for segment in meta["segments"].as_array_mut().unwrap() {
+        *segment = json!({ "display": segment["display"] });
+    }
+    meta
+}
+
+fn silent_probes(durations: &[f64]) -> Vec<SegmentProbe> {
+    durations
+        .iter()
+        .map(|duration| SegmentProbe {
+            mic_channels: None,
+            ..probe(*duration)
+        })
+        .collect()
+}
+
+fn clips_only_config(clips: Value) -> Value {
+    json!({
+        "clipAlignmentVersion": cap_project::CLIP_ALIGNMENT_VERSION,
+        "timeline": { "segments": clips, "zoomSegments": [] },
+    })
+}
+
+#[test]
+fn a_blank_project_keeps_its_canvas_when_no_clip_uses_it() {
+    let fixture = Fixture::with(
+        blank_meta_json(2),
+        clips_only_config(json!([clip(1, 0.0, 6.0)])),
+    );
+    let snapshot = fixture.snapshot();
+    let Some(StudioRecordingMeta::MultipleSegments { inner }) = snapshot.meta.studio_meta() else {
+        panic!("not multi-segment");
+    };
+    assert!(inner.blank);
+    let probes = silent_probes(&[600.0, 6.0]);
+    assert!(same_first_segment(
+        (&inner.segments[0], &probes[0]),
+        (&inner.segments[1], &probes[1]),
+    ));
+    let before = fixture.files();
+    let tree = fixture.tree();
+
+    assert_eq!(
+        plan(&snapshot, &probes).map(|plan| plan.removed),
+        Err(Skip::NothingUnused)
+    );
+    assert_eq!(
+        run(&fixture.project(), &Request::from_probes(probes)).unwrap(),
+        Outcome::Skipped(Skip::NothingUnused)
+    );
+    assert_eq!(fixture.files(), before);
+    assert_eq!(fixture.tree(), tree);
+}
+
+#[test]
+fn a_blank_project_loses_an_unused_recording_and_keeps_its_canvas_first() {
+    let fixture = Fixture::with(
+        blank_meta_json(3),
+        clips_only_config(json!([clip(2, 0.0, 8.0)])),
+    );
+    let plan = plan(&fixture.snapshot(), &silent_probes(&[600.0, 6.0, 8.0])).unwrap();
+    assert_eq!(plan.removed, vec![1]);
+    let Some(StudioRecordingMeta::MultipleSegments { inner }) = plan.meta.studio_meta() else {
+        panic!("not multi-segment");
+    };
+    assert!(inner.blank);
+    let displays: Vec<_> = inner
+        .segments
+        .iter()
+        .map(|segment| segment.display.path.as_str().to_string())
+        .collect();
+    assert_eq!(
+        displays,
+        [
+            "content/segments/segment-0/display.mp4",
+            "content/segments/segment-2/display.mp4"
+        ]
+    );
+    assert_eq!(
+        plan.config.timeline.as_ref().unwrap().segments[0].recording_clip,
+        1
     );
 }
 

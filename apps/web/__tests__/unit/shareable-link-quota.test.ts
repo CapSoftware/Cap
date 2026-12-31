@@ -18,12 +18,17 @@ const VIDEO = Video.VideoId.make("video-1");
 let videoRow: unknown[] | undefined;
 let earlierVideos: number;
 let imported: number | string | bigint;
+let predatesPause: boolean;
 
 beforeEach(() => {
 	videoRow = ["user-owner", "2026-10-20 12:00:00", 0, "canceled", null];
 	earlierVideos = Video.FREE_PLAN_SHAREABLE_LINKS_PER_MONTH;
 	imported = 0;
+	predatesPause = false;
 	mocks.query.mockReset().mockImplementation(async (query: string) => {
+		if (query.includes("`subscription_retention`")) {
+			return { rows: predatesPause ? [[VIDEO]] : [] };
+		}
 		if (query.includes("left join `users`")) {
 			return { rows: videoRow ? [videoRow] : [] };
 		}
@@ -93,6 +98,33 @@ describe("isVideoLockedByShareableLinkLimit", () => {
 		expect(query).toContain(
 			"not exists (select `id` from `imported_videos` where `imported_videos`.`id` = `videos`.`id`)",
 		);
+	});
+
+	it("keeps a paused owner's video made before the pause shareable", async () => {
+		videoRow = ["user-owner", "2026-10-20 12:00:00", 0, "paused", null];
+		expect(await isVideoLockedByShareableLinkLimit(VIDEO)).toBe(true);
+
+		predatesPause = true;
+		expect(await isVideoLockedByShareableLinkLimit(VIDEO)).toBe(false);
+		const pauseQuery = String(
+			mocks.query.mock.calls.find(([query]) =>
+				String(query).includes("`subscription_retention`"),
+			)?.[0],
+		);
+		expect(pauseQuery).toContain("`users`.`stripeSubscriptionStatus` = ?");
+		expect(pauseQuery).toContain(
+			"`videos`.`createdAt` < `subscription_retention`.`pauseStartsAt`",
+		);
+	});
+
+	it("does not look up a pause for videos under the allowance", async () => {
+		earlierVideos = Video.FREE_PLAN_SHAREABLE_LINKS_PER_MONTH - 1;
+		await isVideoLockedByShareableLinkLimit(VIDEO);
+		expect(
+			mocks.query.mock.calls.some(([query]) =>
+				String(query).includes("`subscription_retention`"),
+			),
+		).toBe(false);
 	});
 
 	it("treats a missing video as unlocked", async () => {

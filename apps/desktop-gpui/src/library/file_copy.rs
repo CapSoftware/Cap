@@ -5,7 +5,17 @@ use std::{
     path::{Path, PathBuf},
 };
 
-const MAX_FILE_NAME_BYTES: usize = 255;
+fn component_len(name: &std::ffi::OsStr) -> usize {
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        name.encode_wide().count()
+    }
+    #[cfg(not(windows))]
+    {
+        name.len()
+    }
+}
 
 fn copy_path(source: &Path, number: u64) -> PathBuf {
     let mut suffix = OsString::from(" copy");
@@ -17,9 +27,10 @@ fn copy_path(source: &Path, number: u64) -> PathBuf {
         suffix.push(extension);
     }
     let stem = source.file_stem().unwrap_or_default();
-    let mut name = if stem.len() + suffix.len() > MAX_FILE_NAME_BYTES {
+    let available = 255usize.saturating_sub(component_len(&suffix));
+    let mut name = if component_len(stem) > available {
         let mut stem = stem.to_string_lossy().into_owned();
-        while stem.len() + suffix.len() > MAX_FILE_NAME_BYTES && stem.pop().is_some() {}
+        while component_len(stem.as_ref()) > available && stem.pop().is_some() {}
         OsString::from(stem)
     } else {
         stem.to_os_string()
@@ -90,6 +101,18 @@ mod tests {
         );
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn copy_suffix_fits_when_unicode_uses_more_bytes_than_windows_units() {
+        for stem in ["日".repeat(90), "😀".repeat(123)] {
+            let source = PathBuf::from(format!("{stem}.mp4"));
+            assert_eq!(
+                copy_path(&source, 1),
+                PathBuf::from(format!("{stem} copy.mp4"))
+            );
+        }
+    }
+
     #[test]
     fn copies_of_the_longest_names_still_fit() {
         let dir = tempfile::tempdir().unwrap();
@@ -100,7 +123,7 @@ mod tests {
             let second = duplicate_file(&source).unwrap();
             for (copy, suffix) in [(first, " copy.mp4"), (second, " copy 2.mp4")] {
                 let name = copy.file_name().unwrap().to_str().unwrap();
-                assert!(name.len() <= 255, "{name}");
+                assert!(component_len(name.as_ref()) <= 255, "{name}");
                 assert!(name.ends_with(suffix), "{name}");
                 assert_eq!(std::fs::read(copy).unwrap(), b"frames");
             }

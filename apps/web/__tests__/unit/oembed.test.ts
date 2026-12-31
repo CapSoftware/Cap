@@ -16,6 +16,7 @@ const video: PublicShareVideo = {
 	name: "Cap walkthrough",
 	ownerId: "owner123",
 	ownerName: "Richie",
+	isScreenshot: false,
 	sourceType: "desktopMP4",
 	width: 1920,
 	height: 1080,

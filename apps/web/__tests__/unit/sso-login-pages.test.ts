@@ -160,10 +160,18 @@ describe("authenticated login continuation", () => {
 		expect(mocks.redirect).not.toHaveBeenCalled();
 	});
 
-	it("keeps the existing ordinary signup redirect unchanged", async () => {
+	it("sends a signed-in signup visit to a safe next path", async () => {
 		await expect(
 			SignupPage({
-				searchParams: Promise.resolve({ next: "/dashboard/caps" }),
+				searchParams: Promise.resolve({ next: "/dashboard/caps/record" }),
+			}),
+		).rejects.toThrow("redirect:/dashboard/caps/record");
+	});
+
+	it("does not follow an external next URL from signup", async () => {
+		await expect(
+			SignupPage({
+				searchParams: Promise.resolve({ next: "https://other.test/account" }),
 			}),
 		).rejects.toThrow("redirect:/dashboard");
 	});

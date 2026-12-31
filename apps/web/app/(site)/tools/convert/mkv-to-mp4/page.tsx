@@ -6,24 +6,24 @@ import { ogImageUrl } from "@/lib/og/url";
 import { createBreadcrumbSchema } from "@/utils/web-schema";
 
 const ogImage = ogImageUrl({
-	title: "Convert MKV to MP4 — free, in your browser",
+	title: "Convert MKV to MP4 - free, in your browser",
 	tag: "Tools",
 });
 
 export const metadata: Metadata = {
 	title: "MKV to MP4 Converter | Free Online Video Converter | Cap",
 	description:
-		"Convert MKV videos to widely supported MP4 format directly in your browser. Free online converter with no uploads needed for maximum privacy.",
+		"Convert MKV videos to MP4 directly in your browser. Free online converter with no upload needed. Accepts files up to 500 MB and outputs H.264 MP4.",
 	openGraph: {
 		title: "MKV to MP4 Converter | Free Online Video Converter",
 		description:
-			"Convert MKV videos to the widely compatible MP4 format. Process files locally in your browser with no uploads for maximum privacy.",
+			"Convert MKV videos to MP4 directly in your browser. Free online converter with no upload needed. Accepts files up to 500 MB and outputs H.264 MP4.",
 		images: [
 			{
 				url: ogImage,
 				width: 1200,
 				height: 630,
-				alt: "Convert MKV to MP4 — free, in your browser",
+				alt: "Convert MKV to MP4 - free, in your browser",
 			},
 		],
 	},
@@ -31,7 +31,7 @@ export const metadata: Metadata = {
 		card: "summary_large_image",
 		title: "MKV to MP4 Converter | Free Online Video Converter",
 		description:
-			"Convert MKV videos to MP4 format for better compatibility. No uploads required, completely private and secure.",
+			"Convert MKV videos to MP4 directly in your browser. Free online converter with no upload needed. Accepts files up to 500 MB and outputs H.264 MP4.",
 		images: [ogImage],
 	},
 	alternates: {
@@ -39,61 +39,67 @@ export const metadata: Metadata = {
 	},
 };
 
+const faqs = [
+	{
+		question: "How do I convert MKV to MP4 online?",
+		answer:
+			"Open Cap's MKV to MP4 converter and drop in your MKV file, or click to choose it. Click Convert to MP4, preview the result on the page, then click Download MP4 to save the file. The conversion runs in your browser, and the file is not uploaded to a server.",
+	},
+	{
+		question: "Is the MKV to MP4 converter free?",
+		answer: "Yes. Cap's MKV to MP4 converter is free to use.",
+	},
+	{
+		question: "What video format does the MP4 file use?",
+		answer:
+			"MP4 files made by Cap's converter use H.264 video. The video is re-encoded during the conversion.",
+	},
+	{
+		question: "Is there a file size limit?",
+		answer: "The converter accepts MKV files up to 500 MB.",
+	},
+];
+
 const breadcrumbSchema = createBreadcrumbSchema([
 	{ name: "Home", url: "https://cap.so" },
 	{ name: "Tools", url: "https://cap.so/tools" },
 	{ name: "Convert", url: "https://cap.so/tools/convert" },
 	{
-		name: "MKV to MP4 Converter",
+		name: "MKV to MP4 converter",
 		url: "https://cap.so/tools/convert/mkv-to-mp4",
 	},
 ]);
 
 export default function MKVToMP4Page() {
 	const pageContent: ToolPageContent = {
-		title: "MKV to MP4 Converter",
-		description: "Convert MKV videos to MP4 format directly in your browser",
-		featuresTitle: "Features",
+		title: "MKV to MP4 converter",
+		description:
+			"Convert an MKV file to MP4 for free in your browser. Drop in an MKV file up to 500 MB, click Convert to MP4, then download the MP4. The file is converted on your device and is not uploaded to a server.",
+		featuresTitle: "Beyond MKV to MP4",
 		featuresDescription:
-			"Our free online converter offers several advantages over other conversion services:",
+			"The converter runs in your web browser. Cap also has free converters for other formats, and a screen recorder that exports MP4.",
 		features: [
 			{
-				title: "100% Private",
-				description:
-					"Your files never leave your device. All processing happens right in your browser.",
-			},
-			{
-				title: "No Installation Required",
+				title: "No installation required",
 				description:
 					"No need to download or install any software. Just open the page and start converting.",
 			},
 			{
-				title: "High Quality Conversion",
+				title: "More free converters",
 				description:
-					"We use browser technology to ensure high-quality and fast conversion results.",
+					'Cap also converts <a href="/tools/convert/webm-to-mp4">WebM to MP4</a>, <a href="/tools/convert/mov-to-mp4">MOV to MP4</a> and <a href="/tools/convert/avi-to-mp4">AVI to MP4</a>, and turns MP4 into <a href="/tools/convert/mp4-to-webm">WebM</a> or <a href="/tools/convert/mp4-to-gif">GIF</a>.',
+			},
+			{
+				title: "Export MP4 from Cap",
+				description:
+					"Record your screen with Cap and export MP4 video at up to 4K and 60 fps from the editor.",
 			},
 		],
-		faqs: [
-			{
-				question: "How does the MKV to MP4 converter work?",
-				answer:
-					"Our converter uses Remotion (remotion.dev) directly in your browser. When you upload an MKV file, it gets processed locally on your device and converted to MP4 format without ever being sent to a server.",
-			},
-			{
-				question: "Is there a file size limit?",
-				answer:
-					"Yes, currently we limit file sizes to 500MB to ensure smooth performance in the browser. For larger files, you might need to use a desktop application.",
-			},
-			{
-				question: "Why convert MKV to MP4?",
-				answer:
-					"While MKV is a versatile container format, MP4 offers better compatibility with a wider range of devices and software. Converting MKV to MP4 ensures your videos can be played on virtually any device or platform.",
-			},
-		],
+		faqs,
 		cta: {
 			title: "Cap is the open source Loom alternative",
 			description:
-				"Record, edit, and share video messages with Cap. 100% open source and privacy focused.",
+				"Cap is an open source screen recorder with instant share links. Download Cap for macOS, Windows or Linux.",
 			buttonText: "Download Cap Free",
 		},
 	};
