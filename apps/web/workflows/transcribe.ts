@@ -194,7 +194,14 @@ export async function transcribeVideoWorkflow(
 			videoDurationMs,
 		);
 
-		await saveTranscription(videoId, userId, videoData.video, transcription);
+		const saved = await saveTranscription(
+			videoId,
+			userId,
+			videoData.video,
+			transcription,
+		);
+		if (saved === false)
+			return { success: true, message: "Transcription superseded" };
 	} catch (error) {
 		if (
 			typeof error === "object" &&
@@ -987,49 +994,77 @@ async function saveTranscription(
 	userId: string,
 	video: typeof videos.$inferSelect,
 	transcription: TranscriptionArtifacts,
-): Promise<void> {
+) {
 	"use step";
 
 	const [bucket] = await Storage.getAccessForVideo(
 		decodeStorageVideo(video),
 	).pipe(runWorkflowPromise);
 
-	await bucket
-		.putObject(`${userId}/${videoId}/transcription.vtt`, transcription.vtt, {
-			contentType: "text/vtt",
-		})
-		.pipe(runWorkflowPromise);
-
-	// The word transcript must always describe the ORIGINAL media. This pass ran
-	// against whatever media is current, so it may only be persisted while the
-	// video is un-edited; edited videos keep (or backfill) their own transcript.
-	const [edit] = await db()
-		.select({ videoId: videoEdits.videoId })
-		.from(videoEdits)
-		.where(eq(videoEdits.videoId, videoId as Video.VideoId));
-
-	if (edit) {
-		console.log(
-			`[transcribe] Skipping edit transcript write for edited video ${videoId}`,
-		);
-	} else {
+	const saved = await db().transaction(async (tx) => {
+		const [current] = await tx
+			.select()
+			.from(videos)
+			.where(eq(videos.id, video.id))
+			.for("update");
+		if (
+			!current ||
+			current.ownerId !== userId ||
+			current.bucket !== video.bucket ||
+			current.storageIntegrationId !== video.storageIntegrationId ||
+			current.transcriptionStatus !== "PROCESSING" ||
+			current.metadata?.editProcessing?.resultCommitted ||
+			current.source.type !== video.source.type ||
+			("outputKey" in current.source ? current.source.outputKey : undefined) !==
+				("outputKey" in video.source ? video.source.outputKey : undefined)
+		)
+			return false;
 		await bucket
-			.putObject(
-				getEditTranscriptObjectKey(userId, videoId),
-				encryptEditTranscriptObject(
-					transcription.editTranscript,
-					userId,
-					videoId,
-				),
-				{ contentType: "application/octet-stream" },
-			)
+			.putObject(`${userId}/${videoId}/transcription.vtt`, transcription.vtt, {
+				contentType: "text/vtt",
+			})
 			.pipe(runWorkflowPromise);
-	}
 
-	await db()
-		.update(videos)
-		.set({ transcriptionStatus: "COMPLETE" })
-		.where(eq(videos.id, videoId as Video.VideoId));
+		// The word transcript must always describe the ORIGINAL media. This pass ran
+		// against whatever media is current, so it may only be persisted while the
+		// video is un-edited; edited videos keep (or backfill) their own transcript.
+		const [edit] = await tx
+			.select({ videoId: videoEdits.videoId })
+			.from(videoEdits)
+			.where(eq(videoEdits.videoId, videoId as Video.VideoId));
+
+		if (edit) {
+			console.log(
+				`[transcribe] Skipping edit transcript write for edited video ${videoId}`,
+			);
+		} else {
+			await bucket
+				.putObject(
+					getEditTranscriptObjectKey(userId, videoId),
+					encryptEditTranscriptObject(
+						transcription.editTranscript,
+						userId,
+						videoId,
+					),
+					{ contentType: "application/octet-stream" },
+				)
+				.pipe(runWorkflowPromise);
+		}
+
+		await tx
+			.update(videos)
+			.set({
+				transcriptionStatus: "COMPLETE",
+				...(!edit && current.metadata?.editTranscriptInvalidated
+					? {
+							metadata: sql`JSON_REMOVE(${videos.metadata}, '$.editTranscriptInvalidated')`,
+						}
+					: {}),
+			})
+			.where(eq(videos.id, videoId as Video.VideoId));
+		return true;
+	});
+	if (!saved) return false;
 
 	// The canonical transcript supersedes the provisional live transcript, so
 	// drop the artifact and its metadata flag. Never fatal: a leftover live
@@ -1050,6 +1085,7 @@ async function saveTranscription(
 		}
 		await clearLiveTranscriptFlag(videoId);
 	}
+	return true;
 }
 
 async function saveEditTranscriptBackfill(
@@ -1065,19 +1101,43 @@ async function saveEditTranscriptBackfill(
 		decodeStorageVideo(video),
 	).pipe(runWorkflowPromise);
 
-	if (!(await canPersistEditTranscriptBackfill(videoId, requestId, video)))
-		return;
-
-	await bucket
-		.putObject(
-			getEditTranscriptObjectKey(userId, videoId),
-			encryptEditTranscriptObject(editTranscript, userId, videoId),
-			{
-				contentType: "application/octet-stream",
-			},
+	await db().transaction(async (tx) => {
+		const [current] = await tx
+			.select()
+			.from(videos)
+			.where(eq(videos.id, video.id))
+			.for("update");
+		if (
+			!current ||
+			current.transcriptionStatus !== "COMPLETE" ||
+			current.duration !== video.duration ||
+			current.updatedAt.getTime() !== video.updatedAt.getTime() ||
+			getEditTranscriptBackfillStatus(current.metadata)?.requestId !== requestId
 		)
-		.pipe(runWorkflowPromise);
-	await clearEditTranscriptBackfill(videoId, requestId);
+			return;
+		const [upload] = await tx
+			.select({ phase: videoUploads.phase })
+			.from(videoUploads)
+			.where(eq(videoUploads.videoId, video.id))
+			.for("update");
+		if (upload) return;
+		await bucket
+			.putObject(
+				getEditTranscriptObjectKey(userId, videoId),
+				encryptEditTranscriptObject(editTranscript, userId, videoId),
+				{
+					contentType: "application/octet-stream",
+				},
+			)
+			.pipe(runWorkflowPromise);
+		await tx
+			.update(videos)
+			.set({
+				metadata: sql`JSON_REMOVE(COALESCE(${videos.metadata}, JSON_OBJECT()), '$.editTranscriptBackfill', '$.editTranscriptInvalidated')`,
+				updatedAt: sql`${videos.updatedAt}`,
+			})
+			.where(eq(videos.id, video.id));
+	});
 }
 
 async function saveEditTranscriptBackfillError(
@@ -1134,21 +1194,6 @@ async function canPersistEditTranscriptBackfill(
 			requestId &&
 		!activeUpload
 	);
-}
-
-async function clearEditTranscriptBackfill(videoId: string, requestId: string) {
-	await db()
-		.update(videos)
-		.set({
-			metadata: sql`JSON_REMOVE(COALESCE(${videos.metadata}, JSON_OBJECT()), '$.editTranscriptBackfill')`,
-			updatedAt: sql`${videos.updatedAt}`,
-		})
-		.where(
-			and(
-				eq(videos.id, videoId as Video.VideoId),
-				sql`JSON_UNQUOTE(JSON_EXTRACT(${videos.metadata}, '$.editTranscriptBackfill.requestId')) = ${requestId}`,
-			),
-		);
 }
 
 async function cleanupTempAudio(

@@ -40,6 +40,7 @@ export interface VideoMetadata {
 	};
 	transcribeOnView?: boolean;
 	transcriptionQueuedAt?: string;
+	editTranscriptInvalidated?: boolean;
 	loomPreviewGif?: {
 		status: "pending" | "started" | "complete";
 		startedAt?: string;

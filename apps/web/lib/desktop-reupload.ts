@@ -81,6 +81,8 @@ export async function prepareDesktopReupload(
 	delete metadata.aiGenerationStatus;
 	Reflect.deleteProperty(metadata, "editProcessing");
 	Reflect.deleteProperty(metadata, "completedVideoEdit");
+	Reflect.deleteProperty(metadata, "editTranscriptBackfill");
+	metadata.editTranscriptInvalidated = true;
 	return {
 		source:
 			locked.source.type === "webMP4"

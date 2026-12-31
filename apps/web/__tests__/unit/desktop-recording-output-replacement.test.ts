@@ -310,7 +310,10 @@ describe("desktop reupload publication", () => {
 		const replacement = await prepareDesktopReupload(tx, snapshot, token);
 		expect(replacement).toEqual({
 			source: { type: "desktopMP4", outputKey: token.outputKey },
-			metadata: { customCreatedAt: "2020-01-01T00:00:00Z" },
+			metadata: {
+				customCreatedAt: "2020-01-01T00:00:00Z",
+				editTranscriptInvalidated: true,
+			},
 			transcriptionStatus: null,
 		});
 		expect(video).toEqual(before);
@@ -664,46 +667,51 @@ describe("edited recording publication", () => {
 	);
 
 	describe.each([
-		["COMPLETE", true],
-		[null, false],
-		["PROCESSING", false],
-	])("with transcription status %s", (transcriptionStatus, remapped) => {
-		it(`${remapped ? "remaps" : "discards"} the stored words`, async () => {
-			video.transcriptionStatus = transcriptionStatus;
-			mocks.storedTranscript.mockReturnValue(
-				JSON.stringify({
-					version: 3,
-					speechModelUsed: "test",
-					durationMs: 10_000,
-					languageCode: "en",
-					words: [],
-				}),
-			);
-			video.metadata.editProcessing = {
-				...operation,
-				ownerId: video.ownerId,
-				bucket: video.bucket,
-				storageIntegrationId: video.storageIntegrationId,
-				sourceKey,
-				source: JSON.stringify(video.source),
-				dispatch: "accepted",
-			};
-			await expect(
-				saveEditResultAndComplete(
-					"video",
+		["COMPLETE", false, true],
+		[null, true, false],
+		["PROCESSING", true, false],
+		["COMPLETE", true, false],
+		[null, false, true],
+		["PROCESSING", false, true],
+	])(
+		"with transcription status %s and invalidation %s",
+		(transcriptionStatus, invalidated, remapped) => {
+			it(`${remapped ? "remaps" : "discards"} the stored words`, async () => {
+				video.transcriptionStatus = transcriptionStatus;
+				if (invalidated) video.metadata.editTranscriptInvalidated = true;
+				mocks.storedTranscript.mockReturnValue(
+					JSON.stringify({
+						version: 3,
+						speechModelUsed: "test",
+						durationMs: 10_000,
+						languageCode: "en",
+						words: [],
+					}),
+				);
+				video.metadata.editProcessing = {
+					...operation,
+					ownerId: video.ownerId,
+					bucket: video.bucket,
+					storageIntegrationId: video.storageIntegrationId,
 					sourceKey,
-					editSpec,
-					editSpec,
-					metadata,
-					operation,
-				),
-			).resolves.toEqual({ transcriptRemapped: remapped });
-			expect(video.transcriptionStatus).toBe(
-				remapped ? transcriptionStatus : null,
-			);
-			expect(mocks.deleteObjects).toHaveBeenCalledTimes(remapped ? 0 : 1);
-		});
-	});
+					source: JSON.stringify(video.source),
+					dispatch: "accepted",
+				};
+				await expect(
+					saveEditResultAndComplete(
+						"video",
+						sourceKey,
+						editSpec,
+						editSpec,
+						metadata,
+						operation,
+					),
+				).resolves.toEqual({ transcriptRemapped: remapped });
+				expect(video.transcriptionStatus).toBe(remapped ? "COMPLETE" : null);
+				expect(mocks.deleteObjects).toHaveBeenCalledTimes(remapped ? 0 : 1);
+			});
+		},
+	);
 
 	it("checks a reprocessed canonical object before clearing its previous immutable publication", async () => {
 		await saveMetadataAndComplete("video", metadata);
