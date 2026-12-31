@@ -30,6 +30,7 @@ import {
 	Input,
 	MONO,
 	RULE,
+	TestTag,
 } from "../../../_components/ui";
 import { useLocalUpload } from "../../../_components/uploads";
 import { VideoStatus } from "../../../_components/video-status";
@@ -261,7 +262,16 @@ export function VideoClient({
 								{video.name}
 							</h1>
 						)}
-						<VideoStatus state={state} className="mt-3" />
+						<div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-2">
+							<VideoStatus state={state} />
+							{video.test && <TestTag />}
+						</div>
+						{video.test && (
+							<p className="m-0 mt-2 max-w-[520px] text-pretty text-[13px] leading-[1.5] text-[rgba(232,236,244,0.5)]">
+								A test video: free, played at up to 720p, and deleted 24 hours
+								after it was created.
+							</p>
+						)}
 					</div>
 					{!renaming && (
 						<div className="flex shrink-0 gap-2">

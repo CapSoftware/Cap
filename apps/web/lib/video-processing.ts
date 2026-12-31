@@ -87,7 +87,9 @@ export async function transitionVideoToProcessing({
 		.where(eq(videoUploads.videoId, videoId));
 
 	if (!upload) {
-		throw new Error("No upload record found");
+		if (forceRestart) throw new Error("No upload record found");
+		// Finishing a video deletes its upload row, so a retried completion finds none.
+		return "already-complete";
 	}
 
 	if (

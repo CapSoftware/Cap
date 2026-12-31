@@ -6,14 +6,14 @@ import { ogImageUrl } from "@/lib/og/url";
 import { createBreadcrumbSchema } from "@/utils/web-schema";
 
 const ogImage = ogImageUrl({
-	title: "MOV to MP4 converter",
+	title: "Convert MOV to MP4 free in your browser",
 	tag: "Tools",
 });
 
 export const metadata: Metadata = {
-	title: "MOV to MP4 converter | Cap",
+	title: "MOV to MP4 Converter - Free Online Video Converter | Cap",
 	description:
-		"Convert a MOV file to MP4 with Cap. Cap is an open source screen recorder with instant share links, and it exports MP4 video at up to 4K and 60 fps.",
+		"Convert Apple QuickTime MOV videos to MP4 format directly in your browser. Free, private, no upload needed. Works with iPhone recordings, screen captures, and any MOV file.",
 	keywords: [
 		"mov to mp4 converter",
 		"convert mov to mp4 online",
@@ -24,9 +24,9 @@ export const metadata: Metadata = {
 		"browser mov converter",
 	],
 	openGraph: {
-		title: "MOV to MP4 converter | Cap",
+		title: "MOV to MP4 Converter - Free Online Video Converter | Cap",
 		description:
-			"Convert a MOV file to MP4 with Cap. Cap is an open source screen recorder with instant share links, and it exports MP4 video at up to 4K and 60 fps.",
+			"Convert MOV videos to the universally compatible MP4 format directly in your browser. No uploads, no installs, 100% private. Works with iPhone recordings and QuickTime files.",
 		url: "https://cap.so/tools/convert/mov-to-mp4",
 		siteName: "Cap",
 		images: [
@@ -34,7 +34,7 @@ export const metadata: Metadata = {
 				url: ogImage,
 				width: 1200,
 				height: 630,
-				alt: "MOV to MP4 converter",
+				alt: "Convert MOV to MP4 free in your browser",
 			},
 		],
 		locale: "en_US",
@@ -42,9 +42,9 @@ export const metadata: Metadata = {
 	},
 	twitter: {
 		card: "summary_large_image",
-		title: "MOV to MP4 converter | Cap",
+		title: "MOV to MP4 Converter - Free Online Video Converter | Cap",
 		description:
-			"Convert a MOV file to MP4 with Cap. Cap is an open source screen recorder with instant share links, and it exports MP4 video at up to 4K and 60 fps.",
+			"Convert MOV to MP4 directly in your browser. No uploads, no installs, 100% private.",
 		images: [ogImage],
 	},
 	alternates: {
@@ -71,7 +71,7 @@ const faqs = [
 	{
 		question: "Will converting MOV to MP4 reduce video quality?",
 		answer:
-			"Quality is preserved as closely as possible during conversion. The converter uses your browser's native video decoding and re-encodes to H.264 MP4, which is visually lossless at typical settings. For most use cases — sharing, uploading, or playing on other devices — the output quality will look identical to the original.",
+			"Picture and sound that already fit in an MP4 are copied exactly as they are, so nothing is lost. If the video was trimmed or the picture has to be converted to H.264, your browser encodes it again at high quality. For sharing, uploading or playing on other devices it will look almost identical to the original.",
 	},
 	{
 		question: "Is there a file size limit?",
@@ -81,7 +81,7 @@ const faqs = [
 	{
 		question: "Does this work with iPhone MOV files?",
 		answer:
-			"Yes. iPhones and iPads record video in the MOV (QuickTime) container using HEVC or H.264. Cap's converter handles both formats and outputs a widely compatible MP4 file you can share, upload, or play on any device.",
+			"Yes. iPhones and iPads record MOV files with HEVC or H.264 video, and Cap's converter handles both. Chrome and Edge on a computer usually convert HEVC to H.264, which plays on almost any device. Safari and Firefox keep the original HEVC picture in the MP4, so use Chrome or Edge if you need H.264.",
 	},
 	{
 		question: "Does the converter work on mobile?",
@@ -106,7 +106,7 @@ const howToSteps = [
 	},
 	{
 		name: "Download your MP4",
-		text: "Once conversion is complete, click Download to save the MP4 file to your device. The output is a standard H.264 MP4 compatible with every device, platform, and video hosting service.",
+		text: "Once conversion is complete, click Download to save the MP4 file to your device.",
 	},
 ];
 
@@ -173,7 +173,7 @@ export default function MOVToMP4Page() {
 			{
 				title: "Universal MP4 Output",
 				description:
-					"The output is a standard H.264 MP4 file that plays on Windows, Android, smart TVs, and every video hosting platform including YouTube, Vimeo, and Google Drive.",
+					"Get an MP4 for YouTube, Vimeo, Google Drive, Windows, Android and smart TVs. In Chrome and Edge, HEVC recordings usually become H.264, the format with the widest support.",
 			},
 			{
 				title: "Complete Privacy",

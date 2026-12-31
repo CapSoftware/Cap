@@ -3,10 +3,15 @@
 import { classNames } from "@cap/utils/helpers";
 import NumberFlow from "@number-flow/react";
 import { useCurrency } from "hooks/useCurrency";
-import { ArrowUpRight, Gift, X } from "lucide-react";
+import { ArrowUpRight, Gift } from "lucide-react";
 import Link from "next/link";
-import { type FormEvent, useEffect, useRef, useState } from "react";
-import { flushSync } from "react-dom";
+import {
+	Suspense,
+	useCallback,
+	useLayoutEffect,
+	useRef,
+	useState,
+} from "react";
 import { toast } from "sonner";
 import { trackEvent } from "@/app/utils/analytics";
 import { useEnded } from "@/components/pages/blackfriday/Claim";
@@ -14,19 +19,15 @@ import { CODE } from "@/components/pages/blackfriday/content";
 import { BTN_SECONDARY, MODE_THEME } from "@/components/pages/HomeTwo/theme";
 import { homepageCopy } from "@/data/homepage-copy";
 import { parsePromotionCode } from "@/lib/checkout/plans";
+import { isProGiftOffer, PRO_GIFT_OFFER } from "@/lib/checkout/pro-gift";
 import { Segmented, Stepper } from "./controls";
 import { PLAN_LINK, PlanCard, type PlanToggle } from "./PlanCard";
+import { type PricingLink, PricingParams } from "./PricingParams";
+import { amountFormat, amountText, TotalWithCode } from "./TotalWithCode";
+import { useGiftOfferLive } from "./useGiftOfferLive";
 
 const copy = homepageCopy.pricing.commercial;
 const theme = MODE_THEME.screenshot;
-
-const amountText = (value: number) =>
-	Number.isInteger(value) ? `${value}` : value.toFixed(2);
-
-const amountFormat = (value: number) => {
-	const digits = Number.isInteger(value) ? 0 : 2;
-	return { minimumFractionDigits: digits, maximumFractionDigits: digits };
-};
 
 export const DesktopLicenseCard = ({ collapsed, onToggle }: PlanToggle) => {
 	const { symbol } = useCurrency();
@@ -35,45 +36,32 @@ export const DesktopLicenseCard = ({ collapsed, onToggle }: PlanToggle) => {
 	const [gift, setGift] = useState(false);
 	const [loading, setLoading] = useState(false);
 	const [codeApplied, setCodeApplied] = useState(false);
-	const [enteringCode, setEnteringCode] = useState(false);
-	const [codeDraft, setCodeDraft] = useState("");
-	const codeInput = useRef<HTMLInputElement>(null);
-	const codeToggle = useRef<HTMLButtonElement>(null);
-	const refocusCodeToggle = useRef(false);
+	const [giftCode, setGiftCode] = useState(false);
+	const giftOfferLive = useGiftOfferLive();
 	const offerEnded = useEnded();
 	const offer = codeApplied && !offerEnded;
 
-	useEffect(() => {
-		if (enteringCode) {
-			codeInput.current?.focus();
-		} else if (refocusCodeToggle.current) {
-			refocusCodeToggle.current = false;
-			codeToggle.current?.focus();
-		}
-	}, [enteringCode]);
+	const currentGift = useRef(gift);
+	useLayoutEffect(() => {
+		currentGift.current = gift;
+	});
 
-	const closeCodeEntry = () => {
-		refocusCodeToggle.current = true;
-		setEnteringCode(false);
-	};
+	const followLink = useCallback((link: PricingLink) => {
+		setGift(link.gift);
+		setGiftCode(isProGiftOffer(link.promo));
+	}, []);
 
 	const listPrice = yearly ? copy.pricing.yearly : copy.pricing.lifetime;
 	const perLicense = offer ? listPrice / 2 : listPrice;
 	const total = licenses * perLicense;
 
-	const applyCode = (event: FormEvent) => {
-		event.preventDefault();
-		if (!codeDraft.trim()) {
-			closeCodeEntry();
-			return;
-		}
-		if (parsePromotionCode(codeDraft) !== CODE) {
+	const applyCode = (code: string) => {
+		if (parsePromotionCode(code) !== CODE) {
 			toast.error("Enter that code on the checkout page.");
-			return;
+			return false;
 		}
 		setCodeApplied(true);
-		closeCodeEntry();
-		setCodeDraft("");
+		return true;
 	};
 
 	const checkout = async () => {
@@ -99,6 +87,8 @@ export const DesktopLicenseCard = ({ collapsed, onToggle }: PlanToggle) => {
 				}),
 			});
 			const data = await response.json();
+			// The buyer switched between gift and purchase while this was loading.
+			if (currentGift.current !== gift) return;
 			if (response.ok && data.url && offer && data.discounted !== true) {
 				setCodeApplied(false);
 				toast.error(
@@ -138,12 +128,17 @@ export const DesktopLicenseCard = ({ collapsed, onToggle }: PlanToggle) => {
 			note={
 				offer
 					? `50% off with ${CODE}, was ${symbol}${listPrice}.`
-					: yearly
-						? `Or ${symbol}${copy.pricing.lifetime} once, for a license that never renews.`
-						: `Or ${symbol}${copy.pricing.yearly} a year if you would rather pay as you go.`
+					: gift && giftCode && giftOfferLive
+						? `Enter ${PRO_GIFT_OFFER.code} at checkout for ${PRO_GIFT_OFFER.percentOff}% off.`
+						: yearly
+							? `Or ${symbol}${copy.pricing.lifetime} once, for a license that never renews.`
+							: `Or ${symbol}${copy.pricing.yearly} a year if you would rather pay as you go.`
 			}
 			controls={
 				<>
+					<Suspense fallback={null}>
+						<PricingParams onChange={followLink} />
+					</Suspense>
 					<Segmented
 						ariaLabel="Billing option for Desktop License"
 						value={yearly ? "yearly" : "lifetime"}
@@ -162,76 +157,21 @@ export const DesktopLicenseCard = ({ collapsed, onToggle }: PlanToggle) => {
 						decrementLabel="Decrease license count"
 						incrementLabel="Increase license count"
 					/>
-					{enteringCode && !offerEnded ? (
-						<form
-							onSubmit={applyCode}
-							className="-my-1 flex items-center gap-1.5"
-						>
-							<input
-								ref={codeInput}
-								value={codeDraft}
-								onChange={(event) => setCodeDraft(event.target.value)}
-								onKeyDown={(event) => {
-									if (event.key === "Escape") closeCodeEntry();
-								}}
-								aria-label="Promo code"
-								placeholder="Promo code"
-								autoCapitalize="characters"
-								autoComplete="off"
-								spellCheck={false}
-								maxLength={40}
-								className="h-8 min-w-0 flex-1 rounded-full border border-[#DDE4EB] bg-white px-3 text-[13px] uppercase text-[#111111] placeholder:normal-case placeholder:text-[rgba(17,17,17,0.4)] focus-visible:border-[#111111] focus-visible:outline-none"
-							/>
-							<button
-								type="submit"
-								className="h-8 shrink-0 rounded-full bg-[#EDF1F6] px-3 text-[13px] font-medium text-[#111111] transition-colors duration-200 hover:bg-[#DCE4EC] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#111111]"
-							>
-								Apply
-							</button>
-						</form>
-					) : (
-						<div className="flex h-6 items-center justify-between gap-x-2 whitespace-nowrap text-[14px] text-[rgba(17,17,17,0.6)]">
-							<span className="flex items-center gap-2">
-								Total
-								{offer ? (
-									<span
-										className="flex items-center gap-1 rounded-full py-[3px] pl-2 pr-1 text-[12px] font-medium leading-none"
-										style={{ background: theme.chip, color: theme.glyph }}
-									>
-										50% off
-										<button
-											ref={codeToggle}
-											type="button"
-											onClick={() => {
-												flushSync(() => setCodeApplied(false));
-												codeToggle.current?.focus();
-											}}
-											aria-label={`Remove ${CODE}`}
-											className="grid size-4 place-items-center rounded-full transition-colors duration-200 hover:bg-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#111111]"
-										>
-											<X className="size-3" strokeWidth={2.25} />
-										</button>
-									</span>
-								) : offerEnded ? null : (
-									<button
-										ref={codeToggle}
-										type="button"
-										onClick={() => setEnteringCode(true)}
-										className="text-[13px] text-[rgba(17,17,17,0.5)] underline decoration-[rgba(17,17,17,0.25)] underline-offset-[3px] transition-colors duration-200 hover:text-[#111111] hover:decoration-[#111111] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#111111] focus-visible:ring-offset-2 focus-visible:ring-offset-white"
-									>
-										Add code
-									</button>
-								)}
-							</span>
-							<span>
-								<span className="font-medium tabular-nums text-[#111111]">
-									{symbol}
-									<NumberFlow value={total} format={amountFormat(total)} />
-								</span>{" "}
-								{yearly ? "per year" : "one time"}
-							</span>
-						</div>
-					)}
+					<TotalWithCode
+						theme={theme}
+						code={CODE}
+						percentOff={50}
+						applied={offer}
+						available={!offerEnded}
+						onSubmit={applyCode}
+						onRemove={() => setCodeApplied(false)}
+					>
+						<span className="font-medium tabular-nums text-[#111111]">
+							{symbol}
+							<NumberFlow value={total} format={amountFormat(total)} />
+						</span>{" "}
+						{yearly ? "per year" : "one time"}
+					</TotalWithCode>
 				</>
 			}
 			cta={

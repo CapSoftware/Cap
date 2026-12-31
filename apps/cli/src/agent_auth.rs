@@ -258,6 +258,7 @@ impl LoginArgs {
         if self.timeout == 0 || self.timeout > 900 {
             return Err("--timeout must be between 1 and 900 seconds".to_string());
         }
+        credentials::require_stored_auth()?;
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
             .map_err(|error| format!("Failed to create the login callback: {error}"))?;

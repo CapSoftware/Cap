@@ -32,17 +32,22 @@ const nonIndexablePaths = [
 	"/login",
 	"/signup",
 	"/verify-otp",
+	"/unsubscribe",
 	"/onboarding",
 	"/checkout",
 	"/checkout/complete",
 	"/download/started",
+	"/gift/sent",
 	"/redeem",
+	"/blackfriday",
 	"/blackfriday/plan",
 	"/cli/authorize",
 	"/cli/complete",
 	"/mcp/authorize",
 	"/docs/introduction",
 	"/home",
+	"/lp/loom",
+	"/lp/teams",
 ];
 
 describe("sitemap", () => {

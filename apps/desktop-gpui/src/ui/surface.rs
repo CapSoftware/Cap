@@ -187,6 +187,8 @@ impl RenderOnce for SettingRow {
     }
 }
 
+const SECTION_DESCRIPTION_MAX_WIDTH: f32 = 560.;
+
 /// `<Section>`: a title (with an optional `Pro` pill), an optional description
 /// and an optional right-aligned slot, above the section's children.
 #[derive(IntoElement)]
@@ -215,7 +217,7 @@ impl Section {
             children,
             pro: false,
             muted: theme.settings_muted(),
-            accent: Hsla::from(theme.blue_9),
+            accent: Hsla::from(theme.editor.accent_fill),
         }
     }
 
@@ -288,6 +290,7 @@ impl RenderOnce for Section {
                             )
                             .children(description.map(|description| {
                                 div()
+                                    .max_w(px(SECTION_DESCRIPTION_MAX_WIDTH))
                                     .text_size(px(12.))
                                     .line_height(px(18.))
                                     .text_color(muted)

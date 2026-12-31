@@ -36,6 +36,8 @@ import { headers } from "next/headers";
 import { notFound, redirect } from "next/navigation";
 import { after } from "next/server";
 import { cache, type JSX } from "react";
+import { preconnect } from "react-dom";
+import ReactMarkdown from "react-markdown";
 import {
 	getDashboardSpacesData,
 	type OrganizationSettings,
@@ -76,7 +78,10 @@ import {
 	getCustomThumbnailUrl,
 	getSharePlaybackSource,
 } from "@/lib/share-playback";
-import { buildShareVideoMetadata } from "@/lib/share-video-metadata";
+import {
+	buildShareScreenshotMetadata,
+	buildShareVideoMetadata,
+} from "@/lib/share-video-metadata";
 import {
 	resolveForeignShareRedirect,
 	resolveRestrictedShareRedirect,
@@ -294,6 +299,13 @@ export async function generateMetadata(
 	const videoId = params.videoId as Video.VideoId;
 	const awaitRecording =
 		isValidVideoIdParam(videoId) && hasRecordingStoppedParam(searchParams);
+	const isScreenshotPromise = db()
+		.select({ isScreenshot: videos.isScreenshot })
+		.from(videos)
+		.where(eq(videos.id, videoId))
+		.limit(1)
+		.then(([row]) => row?.isScreenshot === true)
+		.catch(() => false);
 
 	const headersList = await headers();
 	const referrer =
@@ -304,9 +316,11 @@ export async function generateMetadata(
 	);
 	const canRenderSocialPreview =
 		isAllowedReferrer || isSocialCrawlerUserAgent(requestUserAgent);
+	const iframelyVideo = isIframelyCrawlerUserAgent(requestUserAgent)
+		? await getPublicShareVideo(videoId).catch(() => null)
+		: null;
 	const shouldAdvertiseIframelyPlayer =
-		isIframelyCrawlerUserAgent(requestUserAgent) &&
-		(await getPublicShareVideo(videoId).catch(() => null)) !== null;
+		iframelyVideo !== null && !iframelyVideo.isScreenshot;
 	// Share pages also serve verified custom domains. Metadata has to point at
 	// the host the visitor used, or Slack drops the preview image.
 	const webUrl = await resolveShareWebUrl(headersList);
@@ -316,8 +330,13 @@ export async function generateMetadata(
 	).toString();
 
 	return Effect.flatMap(Videos, (v) => v.getByIdForViewing(videoId)).pipe(
-		Effect.map(
-			Option.match({
+		Effect.flatMap((maybeVideo) =>
+			Effect.promise(() => isScreenshotPromise).pipe(
+				Effect.map((isScreenshot) => ({ maybeVideo, isScreenshot })),
+			),
+		),
+		Effect.map(({ maybeVideo, isScreenshot }) =>
+			Option.match(maybeVideo, {
 				onNone: () =>
 					awaitRecording
 						? {
@@ -327,6 +346,22 @@ export async function generateMetadata(
 							}
 						: notFound(),
 				onSome: ([video]) => {
+					const robots = canRenderSocialPreview
+						? "index, follow"
+						: "noindex, nofollow";
+					if (isScreenshot) {
+						return {
+							...buildShareScreenshotMetadata({
+								videoId,
+								name: video.name,
+								webUrl,
+								thumbnailVersion: getCustomThumbnailVersion(
+									Option.getOrNull(video.metadata),
+								),
+							}),
+							robots,
+						};
+					}
 					return {
 						...buildShareVideoMetadata({
 							videoId,
@@ -341,9 +376,7 @@ export async function generateMetadata(
 								Option.getOrNull(video.metadata),
 							),
 						}),
-						robots: canRenderSocialPreview
-							? "index, follow"
-							: "noindex, nofollow",
+						robots,
 					};
 				},
 			}),
@@ -1070,6 +1103,15 @@ async function AuthorizedContent({
 		aiGenerationStatus,
 	};
 
+	// Rendered here so viewers do not download a markdown parser to read it.
+	const renderedSummary =
+		initialAiData.summary && !rules.settings.disableSummary
+			? {
+					source: initialAiData.summary,
+					content: <ReactMarkdown>{initialAiData.summary}</ReactMarkdown>,
+				}
+			: null;
+
 	const resolvedCallToAction = ownerIsPro
 		? resolveShareCallToAction({
 				videoSettings: video.videoSettings,
@@ -1132,6 +1174,22 @@ async function AuthorizedContent({
 	// Recording media comments rides on the VIDEO OWNER's Pro plan; the
 	// upload/create paths re-check server-side via canUseMediaComments.
 	const canRecordMedia = Boolean(user) && videoWithOrganizationInfo.owner.isPro;
+
+	// Safari gets the film's address only after hydration, so it connects to
+	// Cap's own storage before that.
+	if (
+		!ownerIsOverShareLimit &&
+		!ownerIsOverDurationLimit &&
+		!playbackPending &&
+		!isEditProcessing &&
+		env.CAP_AWS_BUCKET_URL &&
+		buildEnv.NEXT_PUBLIC_IS_CAP === "true" &&
+		!video.bucket &&
+		!video.storageIntegrationId &&
+		initialPlaybackSourcePromise &&
+		serverPlaybackSource?.defaultStorage !== false
+	)
+		preconnect(env.CAP_AWS_BUCKET_URL, { crossOrigin: "anonymous" });
 
 	// Bottom padding lives in Share (classic view only): the timeline view's
 	// theater strip must end flush with the viewport, and Share is the one that
@@ -1208,6 +1266,7 @@ async function AuthorizedContent({
 				earlySegmentPlayback={earlySegmentPlayback}
 				defaultPlaybackSpeed={defaultPlaybackSpeed}
 				initialAiData={initialAiData}
+				renderedSummary={renderedSummary}
 				aiGenerationAvailable={aiGenerationEnabled && aiProviderAvailable}
 				transcriptionGenerationAvailable={transcriptionGenerationAvailable}
 			/>

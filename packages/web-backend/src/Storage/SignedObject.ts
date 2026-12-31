@@ -1,5 +1,5 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
-import { serverEnv } from "@cap/env";
+import { type ServerSecret, serverSecrets } from "@cap/database/server-secrets";
 
 type StorageObjectTokenPayload = {
 	videoId: string;
@@ -11,10 +11,21 @@ type StorageObjectTokenPayload = {
 const encode = (value: unknown) =>
 	Buffer.from(JSON.stringify(value), "utf8").toString("base64url");
 
-const sign = (payload: string) =>
-	createHmac("sha256", serverEnv().NEXTAUTH_SECRET)
-		.update(payload)
-		.digest("base64url");
+const sign = (
+	payload: string,
+	key: ServerSecret = serverSecrets("storage-object-token").sign,
+) => createHmac("sha256", key).update(payload).digest("base64url");
+
+const hasValidSignature = (payload: string, signature: string) => {
+	const signatureBuffer = Buffer.from(signature);
+	return serverSecrets("storage-object-token").verify.some((key) => {
+		const expectedBuffer = Buffer.from(sign(payload, key));
+		return (
+			signatureBuffer.length === expectedBuffer.length &&
+			timingSafeEqual(signatureBuffer, expectedBuffer)
+		);
+	});
+};
 
 export function createStorageObjectToken(
 	payload: Omit<StorageObjectTokenPayload, "expiresAt">,
@@ -30,12 +41,7 @@ export function createStorageObjectToken(
 export function verifyStorageObjectToken(token: string) {
 	const [encodedPayload, signature] = token.split(".");
 	if (!encodedPayload || !signature) return null;
-
-	const expected = sign(encodedPayload);
-	const signatureBuffer = Buffer.from(signature);
-	const expectedBuffer = Buffer.from(expected);
-	if (signatureBuffer.length !== expectedBuffer.length) return null;
-	if (!timingSafeEqual(signatureBuffer, expectedBuffer)) return null;
+	if (!hasValidSignature(encodedPayload, signature)) return null;
 
 	let payload: StorageObjectTokenPayload;
 	try {

@@ -13,6 +13,7 @@ export const TONES = {
 	studio: { accent: "#8B5CF6", ink: "#6D28D9", wash: "#F2EDFF" },
 	screenshot: { accent: "#10B981", ink: "#047857", wash: "#E8F8F1" },
 	ai: { accent: "#F59E0B", ink: "#B45309", wash: "#FFF4E2" },
+	notes: { accent: "#F43F5E", ink: "#BE123C", wash: "#FFEEF1" },
 	storage: { accent: "#0EA5E9", ink: "#0369A1", wash: "#E6F5FD" },
 	agents: { accent: "#22C55E", ink: "#15803D", wash: "#EAF9EF" },
 	platforms: { accent: "#64748B", ink: "#334155", wash: "#F1F4F8" },

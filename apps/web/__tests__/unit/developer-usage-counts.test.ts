@@ -66,6 +66,7 @@ vi.mock("@cap/env", () => ({
 }));
 vi.mock("@/lib/developer-key-hash", () => ({
 	hashKey: async (key: string) => `hash:${key}`,
+	keyHashCandidates: async (key: string) => [`hash:${key}`],
 }));
 vi.mock("@/lib/infra-standing", async (original) => ({
 	...(await original<typeof import("@/lib/infra-standing")>()),

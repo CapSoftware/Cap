@@ -1,0 +1,57 @@
+diff --git a/crates/gpui/src/platform.rs b/crates/gpui/src/platform.rs
+--- a/crates/gpui/src/platform.rs
++++ b/crates/gpui/src/platform.rs
+@@ -865,6 +865,13 @@
+         false
+     }
+ 
++    /// Takes the window off the screen at once, in the request batch being
++    /// written now, ahead of closing it. False where that is not possible;
++    /// the window then goes when it is closed.
++    fn unmap_now(&self) -> bool {
++        false
++    }
++
+     /// Requests that the operating system draw attention to this window.
+     fn request_attention(&self) {}
+     fn is_active(&self) -> bool;
+diff --git a/crates/gpui/src/window.rs b/crates/gpui/src/window.rs
+--- a/crates/gpui/src/window.rs
++++ b/crates/gpui/src/window.rs
+@@ -5969,6 +5969,11 @@
+         self.platform_window.fullscreen_on_preferred_output()
+     }
+ 
++    /// See [`PlatformWindow::unmap_now`].
++    pub fn unmap_now(&self) -> bool {
++        self.platform_window.unmap_now()
++    }
++
+     /// Requests that the operating system draw attention to this window.
+     pub fn request_attention(&self) {
+         self.platform_window.request_attention();
+diff --git a/crates/gpui_linux/src/linux/wayland/window.rs b/crates/gpui_linux/src/linux/wayland/window.rs
+--- a/crates/gpui_linux/src/linux/wayland/window.rs
++++ b/crates/gpui_linux/src/linux/wayland/window.rs
+@@ -2195,6 +2195,21 @@
+         true
+     }
+ 
++    fn unmap_now(&self) -> bool {
++        let mut state = self.borrow_mut();
++        if state.surface_state.toplevel().is_none() {
++            return false;
++        }
++        // A null buffer unmaps the toplevel. Nothing may draw to it again:
++        // a buffer on an unmapped xdg surface before a new configure is a
++        // protocol error, so the window counts as hidden from here.
++        state.visibility.phase = VisibilityPhase::Hidden;
++        state.acknowledged_first_configure = false;
++        state.surface.attach(None, 0, 0);
++        state.surface.commit();
++        true
++    }
++
+     fn request_attention(&self) {}
+ 
+     fn is_active(&self) -> bool {

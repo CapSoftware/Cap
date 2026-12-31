@@ -778,6 +778,52 @@ fn similar_levels_keep_the_usual_choice() {
     assert_eq!(d.finish().user, Some(first));
 }
 
+#[test]
+fn a_wordless_opening_cannot_keep_the_user_from_the_main_voice() {
+    let mut d = diarizer(speakers(5));
+    let noise = only(&push(&mut d, Track::Mic, 0, &[(1, 9_000)]));
+    d.transcribed(Track::Mic, 0, &[]);
+    let main = only(&push(&mut d, Track::Mic, 10_000, &[(3, 11_000)]));
+    assert_ne!(main, noise);
+    assert_eq!(d.user(), Some(noise));
+
+    d.transcribed(
+        Track::Mic,
+        10_000,
+        &[10_500, 11_400, 13_000, 15_000, 17_000, 19_100],
+    );
+    push(&mut d, Track::Mic, 22_000, &[(3, 6_000)]);
+    assert_eq!(d.user(), Some(main));
+    assert_eq!(d.finish().user, Some(main));
+}
+
+#[test]
+fn quiet_speech_or_pending_words_are_not_room_noise() {
+    for response in [None, Some(&[2_000_u64, 4_000][..])] {
+        let mut d = diarizer(speakers(5));
+        let first = only(&push(&mut d, Track::Mic, 0, &[(1, 9_000)]));
+        if let Some(words) = response {
+            d.transcribed(Track::Mic, 0, words);
+        }
+        push(&mut d, Track::Mic, 10_000, &[(3, 12_000)]);
+        d.transcribed(Track::Mic, 10_000, &[11_000, 15_000, 18_000]);
+        push(&mut d, Track::Mic, 23_000, &[(3, 5_000)]);
+        assert_eq!(d.user(), Some(first));
+    }
+}
+
+#[test]
+fn the_call_cannot_take_over_from_a_wordless_opening() {
+    let mut d = diarizer(speakers(5));
+    let opening = only(&push(&mut d, Track::Mic, 0, &[(1, 9_000)]));
+    d.transcribed(Track::Mic, 0, &[]);
+    push(&mut d, Track::System, 10_000, &[(2, 18_000)]);
+    push(&mut d, Track::Mic, 10_000, &[(3, 12_000)]);
+    d.transcribed(Track::Mic, 10_000, &[10_500, 12_000, 15_000, 18_000]);
+    push(&mut d, Track::Mic, 23_000, &[(3, 5_000)]);
+    assert_eq!(d.user(), Some(opening));
+}
+
 /// Speech of voice `k` whose loudness rises and falls frame by frame (20 ms)
 /// in the rhythm numbered `rhythm`, `lag` frames late. The scripted model
 /// still hears voice `k`: most of every frame stays at its value.
@@ -1214,7 +1260,12 @@ struct Alternate {
 }
 
 impl crate::nemotron::NemoModel for Alternate {
-    fn step(&mut self, feats: &[f32], cached: &[f32], _mask: &[i64]) -> Result<crate::nemotron::StepOut, Error> {
+    fn step(
+        &mut self,
+        feats: &[f32],
+        cached: &[f32],
+        _mask: &[i64],
+    ) -> Result<crate::nemotron::StepOut, Error> {
         use crate::nemotron::cache::{HIDDEN, SPEAKERS, SUB};
         let n_mel = feats.len() / crate::nemotron::mel::N_MELS;
         let n_emb = n_mel.div_ceil(SUB);
@@ -1229,7 +1280,11 @@ impl crate::nemotron::NemoModel for Alternate {
         for e in 0..n_emb {
             chunk_embeds[e * HIDDEN + v] = 1.0;
         }
-        Ok(crate::nemotron::StepOut { logits, chunk_embeds, silence: vec![0.0; HIDDEN] })
+        Ok(crate::nemotron::StepOut {
+            logits,
+            chunk_embeds,
+            silence: vec![0.0; HIDDEN],
+        })
     }
 }
 
@@ -1251,16 +1306,34 @@ fn after_stop_nemotron_corrects_the_final_pass_exactly_as_live_nemotron_does() {
     one_voice_call(&mut live);
     let live_pass = live.finish();
     assert!(live.stats().nemotron_applied);
-    assert!(live.take_late().is_none(), "live Nemotron is already in the final pass");
-    assert!(live_pass.speakers.len() > plain.speakers.len(), "Nemotron split the call: {:?}", live_pass.speakers);
+    assert!(
+        live.take_late().is_none(),
+        "live Nemotron is already in the final pass"
+    );
+    assert!(
+        live_pass.speakers.len() > plain.speakers.len(),
+        "Nemotron split the call: {:?}",
+        live_pass.speakers
+    );
 
     let mut later = diarizer(speakers(2));
-    later.set_nemotron_with(Box::new(Alternate { step: 0 }), crate::nemotron::Schedule::AfterStop, || {});
+    later.set_nemotron_with(
+        Box::new(Alternate { step: 0 }),
+        crate::nemotron::Schedule::AfterStop,
+        || {},
+    );
     one_voice_call(&mut later);
     let first = later.finish();
-    assert_eq!(first, plain, "the final pass goes out with the speaker model's labels");
+    assert_eq!(
+        first, plain,
+        "the final pass goes out with the speaker model's labels"
+    );
     assert!(!later.stats().nemotron_applied);
-    let (corrected, stats) = later.take_late().expect("a correction on its way").wait().expect("Nemotron's voices");
+    let (corrected, stats) = later
+        .take_late()
+        .expect("a correction on its way")
+        .wait()
+        .expect("Nemotron's voices");
     assert_eq!(corrected.segments, live_pass.segments);
     assert_eq!(corrected.speakers, live_pass.speakers);
     assert_eq!(corrected.merged, live_pass.merged);
@@ -1273,7 +1346,11 @@ fn after_stop_nemotron_corrects_the_final_pass_exactly_as_live_nemotron_does() {
 #[test]
 fn the_farm_standing_in_cancels_the_after_stop_pass() {
     let mut d = diarizer(speakers(2));
-    d.set_nemotron_with(Box::new(Alternate { step: 0 }), crate::nemotron::Schedule::AfterStop, || {});
+    d.set_nemotron_with(
+        Box::new(Alternate { step: 0 }),
+        crate::nemotron::Schedule::AfterStop,
+        || {},
+    );
     one_voice_call(&mut d);
     d.cancel_after_stop_nemotron();
     d.finish();
@@ -1654,4 +1731,37 @@ fn a_different_remote_borderline_to_a_new_voice_never_merges_into_it() {
     let c = only(&c);
     assert_ne!(c, a);
     assert!(!b_voices.contains(&c), "C taken for B: {:?}", d.speakers());
+}
+
+#[test]
+fn heard_with_the_call_handles_nested_system_spans() {
+    let mut d = diarizer(speakers(2));
+    d.config.echo_slack_ms = 0;
+    let piece = |track, start_ms, end_ms, speaker| Piece {
+        track,
+        key: 0,
+        start_ms,
+        end_ms,
+        embedding: None,
+        cluster: speaker,
+        speaker,
+        echo: false,
+        power: 0.0,
+        leak: None,
+        words: None,
+    };
+    let call_speaker = Some(SpeakerId(1));
+    let mic_speaker = Some(SpeakerId(2));
+    let outside_speaker = Some(SpeakerId(3));
+
+    d.pieces = vec![
+        piece(Track::System, 0, 100, call_speaker),
+        piece(Track::System, 10, 20, call_speaker),
+        piece(Track::Mic, 30, 40, mic_speaker),
+        piece(Track::Mic, 110, 120, outside_speaker),
+    ];
+
+    assert_eq!(d.merged_call_spans(), vec![(0, 100)]);
+    assert!(d.heard_with_the_call(|_, p| p.speaker == mic_speaker));
+    assert!(!d.heard_with_the_call(|_, p| p.speaker == outside_speaker));
 }

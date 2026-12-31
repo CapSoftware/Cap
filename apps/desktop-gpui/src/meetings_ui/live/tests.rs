@@ -81,6 +81,79 @@ fn scheduled(event: &CalendarEvent) -> Prompt {
 }
 
 #[test]
+fn a_requested_calendar_meeting_never_falls_back_to_a_different_event() {
+    use crate::meetings::{MeetingError, StartSource, calendar::event_key};
+
+    let meeting = event("standup", -30, 30, false);
+    let grace = cap_meetings::session::SessionConfig::default().near_event_end_ms;
+    let latest = meeting.end + Duration::milliseconds(grace as i64);
+    let key = event_key(&meeting);
+    let mut cancelled = meeting.clone();
+    cancelled.status = cap_calendar::EventStatus::Cancelled;
+    for source in [
+        StartSource::Event(key.clone()),
+        StartSource::Into {
+            doc_id: "my-note".into(),
+            event_id: Some(key.clone()),
+            new_plain_note: false,
+        },
+    ] {
+        let check = |target, now| {
+            super::check_requested_event(
+                &source,
+                &[],
+                |id| {
+                    assert_eq!(id, key);
+                    target
+                },
+                now,
+                grace,
+            )
+        };
+        assert_eq!(check(None, meeting.start), Err(MeetingError::NotFound));
+        assert_eq!(
+            check(Some(&cancelled), meeting.start),
+            Err(MeetingError::NotFound)
+        );
+        assert_eq!(check(Some(&meeting), meeting.start), Ok(()));
+        assert_eq!(check(Some(&meeting), latest), Ok(()));
+        assert_eq!(
+            check(Some(&meeting), latest + Duration::milliseconds(1)),
+            Err(MeetingError::NotFound)
+        );
+    }
+    for source in [
+        StartSource::Manual,
+        StartSource::Resume("my-note".into()),
+        StartSource::Into {
+            doc_id: "my-note".into(),
+            event_id: None,
+            new_plain_note: false,
+        },
+    ] {
+        assert_eq!(
+            super::check_requested_event(&source, &[], |_| None, latest, grace),
+            Ok(())
+        );
+    }
+}
+
+#[test]
+fn expired_or_dismissed_prompts_do_not_start_a_note_after_setup() {
+    use crate::meetings::{MeetingError, StartSource};
+
+    let meeting = event("standup", -5, 5, false);
+    let prompt = scheduled(&meeting);
+    let source = StartSource::Prompt(prompt.id);
+    let check = |prompts: &[Prompt], now| {
+        super::check_requested_event(&source, prompts, |_| Some(&meeting), now, 300_000)
+    };
+    assert_eq!(check(&[], meeting.start), Err(MeetingError::PromptGone));
+    assert_eq!(check(std::slice::from_ref(&prompt), meeting.start), Ok(()));
+    assert_eq!(check(&[prompt], meeting.end), Err(MeetingError::PromptGone));
+}
+
+#[test]
 fn elapsed_and_short_titles_read_naturally() {
     assert_eq!(model::elapsed(0), "0:00");
     assert_eq!(model::elapsed(754), "12:34");
@@ -388,6 +461,7 @@ fn active(state: crate::meetings::ActiveState) -> crate::meetings::ActiveMeeting
         not_hearing: false,
         audio_failed: false,
         low_disk: false,
+        lid_closed: false,
     }
 }
 
@@ -454,69 +528,34 @@ fn open_notes_lands_on_the_live_note_while_one_is_running() {
 }
 
 #[test]
-fn the_main_row_is_only_there_when_a_meeting_matters() {
+fn the_main_row_is_only_there_while_notes_record() {
     use crate::meetings::ActiveState;
-    let now = Utc::now();
-    let far = event("far", 30, 30, false);
-    assert_eq!(model::main_row(None, &[], &[far.clone()], true, now), None);
     assert_eq!(
-        model::main_row(None, &[], &[event("soon", 3, 30, false)], false, now),
+        model::main_row(None),
         None,
-        "detection off: no offer"
-    );
-
-    let soon = event("soon", 3, 30, false);
-    assert_eq!(
-        model::main_row(None, &[], &[far.clone(), soon], true, now),
-        Some(model::MainRow::Offer {
-            title: "Event soon".into(),
-            starts_in_minutes: Some(3),
-            event_id: Some("cal|soon".into()),
-        })
-    );
-    assert!(model::main_row(None, &[], &[event("six", 6, 30, false)], true, now).is_none());
-
-    let zoom = call("zoom", CallNoun::Meeting);
-    assert_eq!(
-        model::main_row(None, std::slice::from_ref(&zoom), &[], true, now),
-        Some(model::MainRow::Offer {
-            title: "Zoom".into(),
-            starts_in_minutes: None,
-            event_id: None,
-        })
+        "a detected call is not offered here"
     );
 
     let live = active(ActiveState::Recording);
-    assert!(
-        matches!(
-            model::main_row(Some(&live), &[zoom], &[], false, now),
-            Some(model::MainRow::Recording { ref title, .. }) if title == "Standup"
-        ),
-        "a recording shows even with detection off"
-    );
+    assert!(matches!(
+        model::main_row(Some(&live)),
+        Some(model::MainRow::Recording { ref title, .. }) if title == "Standup"
+    ));
+    let starting = active(ActiveState::Starting);
+    assert!(model::main_row(Some(&starting)).is_some());
     let stopping = active(ActiveState::Stopping);
-    assert_eq!(model::main_row(Some(&stopping), &[], &[], false, now), None);
+    assert_eq!(model::main_row(Some(&stopping)), None);
 }
 
 #[test]
-fn the_main_row_only_wakes_when_its_text_can_change() {
-    let now = Utc::now();
-    assert_eq!(model::main_row_wake(None, &[], true, now), None);
-    assert_eq!(
-        model::main_row_wake(None, &[event("x", 30, 30, false)], false, now),
-        None
-    );
-    let wake = model::main_row_wake(None, &[event("x", 30, 30, false)], true, now).unwrap();
-    assert!(
-        wake.as_secs() >= 24 * 60 && wake.as_secs() <= 25 * 60,
-        "{wake:?}"
-    );
+fn the_main_row_only_wakes_while_recording() {
+    assert_eq!(model::main_row_wake(None), None);
     let recording = model::MainRow::Recording {
         title: String::new(),
         secs: 0,
     };
     assert_eq!(
-        model::main_row_wake(Some(&recording), &[], false, now),
+        model::main_row_wake(Some(&recording)),
         Some(std::time::Duration::from_secs(1))
     );
 }
@@ -547,5 +586,84 @@ fn the_indicator_remembers_where_it_was_left_and_reads_old_files() {
     assert_eq!(
         super::indicator::dock_of(&new),
         model::Dock { x: 0.55, y: 0.4 }
+    );
+}
+
+#[gpui::test]
+fn pressing_indicator_button_does_not_block_later_body_press_or_drag(
+    cx: &mut gpui::TestAppContext,
+) {
+    let mut live = active(crate::meetings::ActiveState::Recording);
+    live.warning = Some(crate::meetings::MeetingWarning::Ending {
+        stop_at: std::time::Instant::now() + std::time::Duration::from_secs(30),
+        reason: crate::meetings::StopReason::CallEnded,
+    });
+    cx.update(|cx| {
+        super::init(cx);
+        let hub = super::Live::global(cx).unwrap();
+        hub.update(cx, |hub, cx| {
+            hub.set_seed(
+                Some(super::debug::Seed {
+                    active: Some(live.clone()),
+                    ..super::debug::Seed::default()
+                }),
+                cx,
+            );
+        });
+    });
+    let window = cx.open_window(
+        gpui::size(
+            gpui::px(model::INDICATOR_EXPANDED_WIDTH as f32),
+            gpui::px(model::INDICATOR_HEIGHT as f32),
+        ),
+        |window, cx| super::indicator::Indicator::new_for_tests(live, window, cx),
+    );
+    let indicator = window.root(cx).unwrap();
+    let mut visual = gpui::VisualTestContext::from_window(window.into(), cx);
+    let cx = &mut visual;
+    cx.run_until_parked();
+
+    let keep = cx
+        .debug_bounds("indicator-keep")
+        .expect("Keep recording button is drawn");
+    let stop = cx
+        .debug_bounds("indicator-stop-circle")
+        .expect("Stop button is drawn");
+
+    cx.simulate_click(keep.center(), gpui::Modifiers::none());
+    cx.run_until_parked();
+    #[cfg(debug_assertions)]
+    assert!(
+        cx.update(|_, cx| super::active(cx).is_some_and(|a| a.warning.is_none())),
+        "clicking Keep recording must still fire its on_click handler"
+    );
+    assert!(
+        !indicator.read_with(cx, |i, _| i.is_button_pressed()),
+        "clicking a button must not leave button_pressed stuck true"
+    );
+    assert!(
+        !indicator.read_with(cx, |i, _| i.is_dragging()),
+        "clicking a button must not start dragging the indicator"
+    );
+
+    let body = gpui::point(stop.right() + gpui::px(12.), keep.center().y);
+    assert!(body.x < keep.left());
+    cx.simulate_mouse_down(body, gpui::MouseButton::Left, gpui::Modifiers::none());
+    cx.run_until_parked();
+    assert!(!indicator.read_with(cx, |i, _| i.is_button_pressed()));
+    if !super::native::can_move_windows() {
+        assert!(
+            indicator.read_with(cx, |i, _| i.is_dragging()),
+            "body press after clicking a button must still start a drag"
+        );
+    }
+
+    indicator.update(cx, |i, cx| {
+        i.set_button_pressed_for_tests(true);
+        i.press_for_tests(body, cx);
+    });
+    assert!(
+        !indicator.read_with(cx, |i, _| i.is_button_pressed()),
+        "press/start_drag must reset button_pressed when returning early"
     );
 }

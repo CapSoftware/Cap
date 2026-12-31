@@ -54,7 +54,8 @@ export type FirstMonthCharge =
 				| "already_settled"
 				| "not_ready"
 				| "not_deleted"
-				| "not_dispatched";
+				| "not_dispatched"
+				| "test";
 	  };
 
 export type FirstMonthOptions = {
@@ -137,11 +138,13 @@ async function settleFirstMonth(
 			deletedAt: developerVideos.deletedAt,
 			createdAt: developerVideos.createdAt,
 			updatedAt: developerVideos.updatedAt,
+			test: developerVideos.test,
 		})
 		.from(developerVideos)
 		.where(eq(developerVideos.id, videoId))
 		.for("update");
 	if (!video) return skipped("missing");
+	if (video.test) return skipped("test");
 	if (video.storagePaidUntil !== null) return skipped("already_settled");
 	let exemptAtDelete = false;
 	if (options.atDelete) {
@@ -399,6 +402,7 @@ export function unsettledFirstMonthsQuery(
 			and(
 				isNull(developerVideos.storagePaidUntil),
 				eq(developerVideos.status, "ready"),
+				eq(developerVideos.test, false),
 				gte(developerVideos.createdAt, createdSince),
 			),
 		)
