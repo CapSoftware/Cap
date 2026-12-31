@@ -1,14 +1,16 @@
+// @vitest-environment jsdom
+
 import { type Client, type Event, eventFiltersIntegration } from "@sentry/core";
 import { afterAll, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({ init: vi.fn() }));
 vi.mock("@sentry/nextjs", () => ({
 	init: mocks.init,
-	captureRouterTransitionStart: vi.fn(),
 }));
 
 vi.stubEnv("NEXT_PUBLIC_SENTRY_DSN", "https://public@sentry.example.com/1");
-await import("../../instrumentation-client");
+const { startSentry } = await import("../../lib/sentry-browser");
+startSentry();
 const options = mocks.init.mock.calls[0]?.[0];
 afterAll(() => vi.unstubAllEnvs());
 

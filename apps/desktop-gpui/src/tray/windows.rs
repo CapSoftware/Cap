@@ -182,6 +182,34 @@ fn embolden(menu: &Menu, position: u32) -> bool {
     }
 }
 
+/// Keys a global shortcut can use on Windows that the menu cannot show: an
+/// item carrying one fails to append, and with it the whole menu rebuild.
+fn menu_can_show(code: menu::accelerator::Code) -> bool {
+    use menu::accelerator::Code;
+    !matches!(
+        code,
+        Code::Numpad0
+            | Code::Numpad1
+            | Code::Numpad2
+            | Code::Numpad3
+            | Code::Numpad4
+            | Code::Numpad5
+            | Code::Numpad6
+            | Code::Numpad7
+            | Code::Numpad8
+            | Code::Numpad9
+            | Code::NumpadAdd
+            | Code::NumpadDecimal
+            | Code::NumpadDivide
+            | Code::NumpadEnter
+            | Code::NumpadEqual
+            | Code::NumpadMultiply
+            | Code::NumpadSubtract
+            | Code::MediaPlay
+            | Code::MediaPause
+    )
+}
+
 fn build_native_item(
     entry: &Entry,
     actions: &mut HashMap<MenuId, TrayItem>,
@@ -207,9 +235,14 @@ fn build_native_item(
                     }
                 });
             let enabled = *enabled && item.is_some();
-            let accelerator = accelerator.map(|accelerator| {
-                menu::accelerator::Accelerator::new(Some(accelerator.modifiers), accelerator.code)
-            });
+            let accelerator = accelerator
+                .filter(|accelerator| menu_can_show(accelerator.code))
+                .map(|accelerator| {
+                    menu::accelerator::Accelerator::new(
+                        Some(accelerator.modifiers),
+                        accelerator.code,
+                    )
+                });
             let native_item: Box<dyn IsMenuItem> = match icon {
                 _ if *item == Some(TrayItem::StreamingMode) => Box::new(CheckMenuItem::new(
                     menu_text(title),
@@ -429,6 +462,23 @@ mod tests {
             "Research && Development"
         );
         assert_eq!(menu_text("Studio"), "Studio");
+    }
+
+    #[test]
+    fn a_numpad_shortcut_leaves_the_menu_buildable() {
+        use tray_icon::menu::accelerator::{Code, Modifiers};
+
+        let entries = [Entry::Item {
+            title: "Stop recording".into(),
+            item: Some(TrayItem::StopRecording),
+            enabled: true,
+            icon: None,
+            accelerator: Some(super::super::Accelerator {
+                modifiers: Modifiers::CONTROL,
+                code: Code::Numpad1,
+            }),
+        }];
+        assert!(build_native_menu(&entries).is_ok());
     }
 
     /// Every header is bold, not only the first, and none of them reports
