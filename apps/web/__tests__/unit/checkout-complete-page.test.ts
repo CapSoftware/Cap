@@ -97,3 +97,31 @@ describe("checkout verification", () => {
 		expect(await render()).toContain("Switch account");
 	});
 });
+
+it("keeps an active subscription with a void invoice out of checkout", async () => {
+	retrieve.mockResolvedValueOnce({
+		...session,
+		subscription: { status: "active" },
+		invoice: { status: "void" },
+	});
+	const html = await render();
+	expect(html).toContain("Contact support");
+	expect(html).not.toContain("Try again");
+});
+it.each(["open", "uncollectible"])(
+	"allows switching accounts without exposing an %s invoice",
+	async (status) => {
+		retrieve.mockResolvedValueOnce({
+			...session,
+			customer: "cus_other",
+			invoice: {
+				status,
+				hosted_invoice_url: "https://invoice.stripe.com/secret",
+			},
+		});
+		const html = await render();
+		expect(html).toContain("Switch account");
+		expect(html).not.toContain("Try again");
+		expect(html).not.toContain("https://invoice.stripe.com/secret");
+	},
+);

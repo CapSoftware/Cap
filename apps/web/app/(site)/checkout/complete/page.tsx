@@ -107,17 +107,20 @@ export default async function CheckoutCompletePage(props: {
 		typeof session.subscription === "string" ? null : session.subscription;
 	const intent =
 		typeof session.payment_intent === "string" ? null : session.payment_intent;
-	const failed =
+	const payable =
+		invoice?.status === "open" || invoice?.status === "uncollectible";
+	const ended =
 		subscription?.status === "canceled" ||
-		subscription?.status === "incomplete_expired" ||
-		invoice?.status === "void" ||
-		invoice?.status === "uncollectible" ||
-		intent?.status === "canceled";
+		subscription?.status === "incomplete_expired";
+	const needsHelp =
+		invoice?.status === "void" && !!session.subscription && !ended;
+	const failed =
+		!payable &&
+		!needsHelp &&
+		(ended || invoice?.status === "void" || intent?.status === "canceled");
+	const invoiceLogin = `/login?${new URLSearchParams({ next: statusHref })}`;
 	const unconfirmed = session.status === "complete" && !paid && !failed;
-	const paymentUrl =
-		ownsSession && invoice?.status === "open"
-			? invoice.hosted_invoice_url
-			: null;
+	const paymentUrl = ownsSession && payable ? invoice.hosted_invoice_url : null;
 
 	if (paid && ownsSession) {
 		redirect(
@@ -217,15 +220,36 @@ export default async function CheckoutCompletePage(props: {
 							Check this payment before trying again
 						</h2>
 						<p className="mt-2.5 mb-4 text-[15px] leading-[1.5] text-[rgba(17,17,17,0.66)]">
-							If the payment failed, use the invoice or the link in your payment
-							email to retry it.
+							{needsHelp
+								? "Your subscription is still on file. Contact support to fix this payment before starting another subscription."
+								: "If the payment failed, use the invoice or the link in your payment email to retry it."}
 						</p>
 						<a
-							href={paymentUrl || statusHref}
+							href={
+								needsHelp
+									? "mailto:hello@cap.so?subject=Checkout%20payment"
+									: paymentUrl || statusHref
+							}
 							className={classNames(BTN_PRIMARY, "w-full")}
 						>
-							{paymentUrl ? "View invoice" : "Check payment status"}
+							{needsHelp
+								? "Contact support"
+								: paymentUrl
+									? "View invoice"
+									: "Check payment status"}
 						</a>
+						{payable &&
+							!ownsSession &&
+							(user ? (
+								<SwitchAccountButton
+									loginHref={invoiceLogin}
+									className="mt-4 w-full"
+								/>
+							) : (
+								<Link href={invoiceLogin} className="mt-4 block text-center">
+									Sign in to view invoice
+								</Link>
+							))}
 					</div>
 				) : (
 					<>
