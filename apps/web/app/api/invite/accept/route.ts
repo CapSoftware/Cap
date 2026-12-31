@@ -9,7 +9,7 @@ import {
 	organizations,
 	users,
 } from "@cap/database/schema";
-import { and, eq } from "drizzle-orm";
+import { and, eq, inArray } from "drizzle-orm";
 import { type NextRequest, NextResponse } from "next/server";
 import { normalizeAssignableOrganizationRole } from "@/lib/permissions/roles";
 import {
@@ -38,14 +38,48 @@ export async function POST(request: NextRequest) {
 	}
 
 	try {
-		await db().transaction(async (tx) => {
-			const [invite] = await tx
-				.select()
-				.from(organizationInvites)
-				.where(eq(organizationInvites.id, inviteId))
-				.for("update");
+		const [opened] = await db()
+			.select({
+				id: organizationInvites.id,
+				organizationId: organizationInvites.organizationId,
+				invitedEmail: organizationInvites.invitedEmail,
+			})
+			.from(organizationInvites)
+			.where(eq(organizationInvites.id, inviteId));
+		if (!opened) throw new Error("INVITE_NOT_FOUND");
 
-			if (!invite || invite.status !== "pending") {
+		const candidates = await db()
+			.select({
+				id: organizationInvites.id,
+				invitedEmail: organizationInvites.invitedEmail,
+			})
+			.from(organizationInvites)
+			.where(
+				and(
+					eq(organizationInvites.organizationId, opened.organizationId),
+					eq(organizationInvites.invitedEmail, opened.invitedEmail),
+					eq(organizationInvites.status, "pending"),
+				),
+			);
+		const inviteIds = candidates
+			.filter(
+				({ invitedEmail }) =>
+					invitedEmail.toLowerCase() === opened.invitedEmail.toLowerCase(),
+			)
+			.map(({ id }) => id);
+		if (!inviteIds.includes(opened.id)) throw new Error("INVITE_NOT_FOUND");
+
+		await db().transaction(async (tx) => {
+			const openInvites = (
+				await tx
+					.select()
+					.from(organizationInvites)
+					.where(inArray(organizationInvites.id, inviteIds))
+					.for("update")
+			).filter(({ status }) => status === "pending");
+			const invite = openInvites.find(({ id }) => id === opened.id);
+
+			if (!invite) {
 				throw new Error("INVITE_NOT_FOUND");
 			}
 
@@ -152,9 +186,12 @@ export async function POST(request: NextRequest) {
 			await tx.update(users).set(userUpdate).where(eq(users.id, user.id));
 
 			await enqueueLoopsSync(tx, user.id, true);
-			await tx
-				.delete(organizationInvites)
-				.where(eq(organizationInvites.id, inviteId));
+			await tx.delete(organizationInvites).where(
+				inArray(
+					organizationInvites.id,
+					openInvites.map(({ id }) => id),
+				),
+			);
 		});
 
 		return NextResponse.json({ success: true });

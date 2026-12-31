@@ -4,16 +4,14 @@ import { CapBrand, DoodleBoilFilter } from "../shared/cap-brand";
 import { toCameraDevices } from "../shared/devices";
 import { mountPageNav } from "../shared/page-nav";
 import { rememberCameraSelection } from "../shared/preferences";
+import { enablePrimaryAction } from "../shared/primary-action";
 import { sendServiceWorkerMessage } from "../shared/runtime";
-import {
-	loadSettings,
-	saveSettings,
-	updateMediaAccessState,
-} from "../shared/storage";
+import { loadSettings, updateMediaAccessState } from "../shared/storage";
 import type { CameraDevice, ExtensionSettings } from "../shared/types";
 import { DEFAULT_CAMERA_DEVICE_ID } from "../shared/types";
 import "./styles.css";
 
+enablePrimaryAction();
 mountPageNav("camera");
 
 type Status = "idle" | "requesting" | "ready" | "error";
@@ -124,7 +122,7 @@ function App() {
 		);
 		setSettings(settingsToSave);
 		setSelectedDeviceId(deviceId);
-		await saveSettings(settingsToSave);
+
 		await sendServiceWorkerMessage({
 			target: "service-worker",
 			type: "camera-devices-updated",
@@ -274,6 +272,7 @@ function App() {
 					<button
 						type="button"
 						className="cta"
+						aria-keyshortcuts={status === "ready" ? undefined : "Enter"}
 						disabled={status === "requesting" || !settings}
 						onClick={() => void requestAccess()}
 					>

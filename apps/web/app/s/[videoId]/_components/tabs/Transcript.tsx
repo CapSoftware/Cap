@@ -1,8 +1,8 @@
 "use client";
 
 import { Button } from "@cap/ui";
-import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useLiveTranscript } from "hooks/use-live-transcript";
+import { useRetryTranscription } from "hooks/use-retry-transcription";
 import { useInvalidateTranscript, useTranscript } from "hooks/use-transcript";
 import {
 	Check,
@@ -20,6 +20,7 @@ import {
 	SUPPORTED_LANGUAGES,
 } from "@/actions/videos/translation-languages";
 import { useCurrentUser } from "@/app/Layout/AuthContext";
+import { toast } from "@/components/lazy-toast";
 import { formatTranscriptAsParagraphs } from "@/lib/transcript-text";
 import { normalizeTranscriptCueText } from "@/lib/transcript-vtt";
 import type { VideoData } from "../../types";
@@ -44,7 +45,6 @@ const lastLiveTranscript = new Map<
 
 export const Transcript: React.FC<TranscriptProps> = ({ data, onSeek }) => {
 	const user = useCurrentUser();
-	const queryClient = useQueryClient();
 	const captionContext = useCaptionContext();
 	const [transcriptData, setTranscriptData] = useState<TranscriptEntry[]>([]);
 	const [selectedEntry, setSelectedEntry] = useState<number | null>(null);
@@ -187,31 +187,11 @@ export const Transcript: React.FC<TranscriptProps> = ({ data, onSeek }) => {
 
 	const invalidateTranscript = useInvalidateTranscript();
 
-	const retryTranscriptionMutation = useMutation({
-		mutationFn: async () => {
-			const response = await fetch(
-				`/api/videos/${data.id}/retry-transcription`,
-				{
-					method: "POST",
-					headers: { "Content-Type": "application/json" },
-				},
-			);
-
-			if (!response.ok) {
-				const errorText = await response.text();
-				throw new Error(`Failed to retry transcription: ${errorText}`);
-			}
-
-			return response.json();
-		},
-		onSuccess: () => {
-			setRetryTriggered(true);
-			invalidateTranscript(data.id);
-			queryClient.invalidateQueries({
-				queryKey: ["videoStatus", data.id],
-			});
-		},
-	});
+	const retryTranscriptionMutation = useRetryTranscription(
+		data.id,
+		data.transcriptionStatus,
+		() => setRetryTriggered(true),
+	);
 
 	useEffect(() => {
 		const vttContent = captionContext.currentVttContent;
@@ -311,6 +291,7 @@ export const Transcript: React.FC<TranscriptProps> = ({ data, onSeek }) => {
 					errorMessage: result.message,
 					result,
 				});
+				toast.error(result.message);
 			}
 		} catch (error) {
 			console.error("[Transcript] Error saving transcript edit:", {
@@ -319,6 +300,7 @@ export const Transcript: React.FC<TranscriptProps> = ({ data, onSeek }) => {
 				error: error instanceof Error ? error.message : error,
 				stack: error instanceof Error ? error.stack : undefined,
 			});
+			toast.error("Failed to update transcript entry");
 		} finally {
 			setIsSaving(false);
 		}

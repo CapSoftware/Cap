@@ -17,7 +17,16 @@ vi.mock("next/navigation", () => ({ useRouter: () => ({ push: mocks.push }) }));
 vi.mock("@cap/env", () => ({
 	buildEnv: { NEXT_PUBLIC_IS_CAP: "true" },
 }));
-vi.mock("sonner", () => ({
+vi.mock("@/actions/organization/seat-requests", () => ({
+	getSeatRequestOffer: async () => null,
+	requestProSeat: vi.fn(),
+}));
+vi.mock("@/app/(org)/dashboard/DashboardContext", async () => ({
+	DashboardContext: (await import("react")).createContext({
+		seatRequestOffer: null,
+	}),
+}));
+vi.mock("@/components/lazy-toast", () => ({
 	toast: { error: mocks.error, success: mocks.success },
 }));
 vi.mock("hooks/useCurrency", () => ({
@@ -57,13 +66,23 @@ describe("upgrade modal checkout", () => {
 			"button[aria-keyshortcuts=Space]",
 		);
 	const clickUpgrade = async () => {
-		await act(async () => {
-			button()?.click();
-			await new Promise((resolve) => setTimeout(resolve, 0));
+		const settled = Promise.withResolvers<void>();
+		const unsubscribe = queryClient.getMutationCache().subscribe((event) => {
+			if (
+				event.type === "updated" &&
+				event.mutation.state.status !== "pending"
+			) {
+				settled.resolve();
+			}
 		});
-		await act(async () => {
-			await new Promise((resolve) => setTimeout(resolve, 0));
-		});
+		try {
+			await act(async () => {
+				button()?.click();
+				await settled.promise;
+			});
+		} finally {
+			unsubscribe();
+		}
 	};
 
 	beforeEach(async () => {
@@ -104,7 +123,9 @@ describe("upgrade modal checkout", () => {
 	it.each([400, 500])(
 		"keeps onboarding in place when checkout returns HTTP %s",
 		async (status) => {
-			mocks.fetch.mockResolvedValue(Response.json({ error: true }, { status }));
+			mocks.fetch.mockResolvedValue(
+				Response.json({ error: true, url: "#invalid" }, { status }),
+			);
 			await clickUpgrade();
 
 			expect(onCheckout).not.toHaveBeenCalled();
@@ -188,18 +209,20 @@ describe("upgrade modal checkout", () => {
 
 	it("finishes the onboarding callback before opening a successful checkout", async () => {
 		mocks.fetch.mockResolvedValue(Response.json({ url: "#checkout" }));
-		let finish: (() => void) | undefined;
-		onCheckout.mockImplementationOnce(
-			() =>
-				new Promise<void>((resolve) => {
-					finish = resolve;
-				}),
-		);
-		await clickUpgrade();
+		const started = Promise.withResolvers<void>();
+		const finish = Promise.withResolvers<void>();
+		onCheckout.mockImplementationOnce(() => {
+			started.resolve();
+			return finish.promise;
+		});
+		await act(async () => {
+			button()?.click();
+			await started.promise;
+		});
 		expect(onCheckout).toHaveBeenCalledOnce();
 		expect(window.location.hash).toBe("");
 
-		await act(async () => finish?.());
+		await act(async () => finish.resolve());
 		expect(window.location.hash).toBe("#checkout");
 		expect(mocks.error).not.toHaveBeenCalled();
 	});

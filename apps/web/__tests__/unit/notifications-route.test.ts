@@ -99,4 +99,54 @@ describe("GET /api/notifications", () => {
 			}),
 		]);
 	});
+
+	it("skips malformed notification rows instead of failing the feed", async () => {
+		const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+		try {
+			mocks.query.mockImplementation(async (query: string) => {
+				if (query.includes("COUNT(*)")) return { rows: rowsFor(query) };
+				return {
+					rows: [
+						[
+							"notification-bad-comment",
+							"comment",
+							{ videoId: "video-1", authorId: "author-1" },
+							null,
+							createdAt,
+							"author-1",
+							"Author",
+							"avatar.png",
+						],
+						[
+							"notification-bad-anon",
+							"anon_view",
+							null,
+							null,
+							createdAt,
+							null,
+							null,
+							null,
+						],
+						...rowsFor(query),
+					],
+				};
+			});
+
+			const response = await GET();
+			const body = await response.json();
+
+			expect(response.status).toBe(200);
+			expect(body.notifications).toEqual([
+				expect.objectContaining({ id: "notification-1", type: "comment" }),
+				expect.objectContaining({ id: "notification-2", type: "anon_view" }),
+			]);
+			expect(errorSpy).toHaveBeenCalledTimes(2);
+			expect(errorSpy).toHaveBeenCalledWith(
+				"Invalid notification data:",
+				expect.anything(),
+			);
+		} finally {
+			errorSpy.mockRestore();
+		}
+	});
 });
