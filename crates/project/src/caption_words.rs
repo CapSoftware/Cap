@@ -275,9 +275,9 @@ pub fn caption_display_segment(
     }))
 }
 
-const ENGLISH_MARKERS: [&str; 25] = [
-    "hello", "the", "and", "a", "to", "of", "i", "you", "it", "is", "that", "in", "we", "this",
-    "so", "for", "on", "but", "with", "was", "just", "be", "are", "have", "what",
+const ENGLISH_MARKERS: [&str; 24] = [
+    "the", "and", "a", "to", "of", "i", "you", "it", "is", "that", "in", "we", "this", "so", "for",
+    "on", "but", "with", "was", "just", "be", "are", "have", "what",
 ];
 
 /// Whether a transcript reads as English: plain letters only, and enough of
@@ -286,12 +286,14 @@ const ENGLISH_MARKERS: [&str; 25] = [
 pub fn reads_as_english<'a>(words: impl IntoIterator<Item = &'a CaptionWord>) -> bool {
     let mut total = 0usize;
     let mut markers = 0usize;
+    let mut greeting = true;
     for word in words {
         let lower = crate::disfluency::normalize_word(&word.text);
         if lower.is_empty() {
             continue;
         }
         total += 1;
+        greeting &= matches!((total, lower.as_str()), (1, "um" | "uh") | (2, "hello"));
         if ENGLISH_MARKERS.contains(&lower.as_str()) {
             markers += 1;
         }
@@ -302,7 +304,7 @@ pub fn reads_as_english<'a>(words: impl IntoIterator<Item = &'a CaptionWord>) ->
             return false;
         }
     }
-    total > 0 && markers * 8 >= total
+    (total == 2 && greeting) || (total > 0 && markers * 8 >= total)
 }
 
 #[cfg(test)]

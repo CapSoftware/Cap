@@ -5840,7 +5840,7 @@ mod tests {
             "de",
             0.,
             1.,
-            &[("Er", 0., 0.2), ("kommt", 0.2, 0.5), ("morgen", 0.5, 1.)],
+            &[("Er", 0., 0.2), ("kommt", 0.2, 0.5), ("hello", 0.5, 1.)],
         );
         assert!(!transcript_is_english("auto", &german.words));
         assert!(!transcript_is_english("de", &short.words));
