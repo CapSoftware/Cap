@@ -46,7 +46,10 @@ vi.mock("@/lib/workflow-runtime", () => ({
 	runWorkflowPromise: Effect.runPromise,
 }));
 
-import { agentCapOperationWorkflow } from "@/workflows/agent-cap-operation";
+import {
+	agentCapOperationWorkflow,
+	claimOperation,
+} from "@/workflows/agent-cap-operation";
 
 beforeEach(() => {
 	updates.length = 0;
@@ -162,4 +165,20 @@ it("preserves the verification failure if rollback fails too", async () => {
 	} finally {
 		vi.unstubAllGlobals();
 	}
+});
+
+it("checks the winning claim again after a rolled-back transaction", async () => {
+	prepare("set_organization_domain");
+	rows[1] = [{ id: "winner" }];
+	const deadlock = Object.assign(new Error("Deadlock"), {
+		code: "ER_LOCK_DEADLOCK",
+	});
+	const transaction = vi
+		.spyOn(fakeDb, "transaction")
+		.mockRejectedValueOnce(new Error("Failed query", { cause: deadlock }));
+	await expect(claimOperation("operation")).rejects.toThrow(
+		"Another operation is setting this domain",
+	);
+	expect(transaction).toHaveBeenCalledTimes(2);
+	expect(updates).toEqual([]);
 });

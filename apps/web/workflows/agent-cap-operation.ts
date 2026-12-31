@@ -89,9 +89,29 @@ const storageVideo = (snapshot: CapSnapshot) =>
 		updatedAt: new Date(0),
 	});
 
-async function claimOperation(operationId: string) {
+function isClaimDeadlock(error: unknown): boolean {
+	while (error instanceof Error) {
+		if ("code" in error && error.code === "ER_LOCK_DEADLOCK") return true;
+		error = error.cause;
+	}
+	return false;
+}
+
+export async function claimOperation(operationId: string) {
 	"use step";
 
+	// Concurrent FOR UPDATE scans can gap-lock the same empty running range.
+	// Retry only the rolled-back claim so the loser checks the winner's domain.
+	for (let attempt = 1; ; attempt++) {
+		try {
+			return await claimOperationOnce(operationId);
+		} catch (error) {
+			if (attempt >= 3 || !isClaimDeadlock(error)) throw error;
+		}
+	}
+}
+
+async function claimOperationOnce(operationId: string) {
 	return db().transaction(async (tx) => {
 		const [operation] = await tx
 			.select()
