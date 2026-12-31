@@ -1,0 +1,157 @@
+.cap-extension-confirm-card {
+	box-sizing: border-box;
+	width: min(360px, calc(100% - 24px));
+	max-width: none;
+	margin: auto;
+	padding: 0;
+	border: 1px solid #fff;
+	border-radius: 22px;
+	background: linear-gradient(#f3f7ff, #fff 42%);
+	box-shadow:
+		0 20px 60px -12px #09132b52,
+		0 4px 12px #09132b14;
+	color: #161b26;
+	font-family: Inter, ui-sans-serif, system-ui, sans-serif;
+	text-align: center;
+	pointer-events: auto;
+}
+
+.cap-extension-confirm-card::backdrop {
+	background: rgba(13, 19, 33, 0.38);
+	backdrop-filter: blur(5px);
+}
+
+.cap-confirm-content {
+	padding: 26px clamp(16px, 5vw, 24px) 22px;
+}
+
+.cap-confirm-mark {
+	display: grid;
+	place-items: center;
+	width: 48px;
+	height: 48px;
+	margin: 0 auto 17px;
+	border-radius: 15px;
+	background: linear-gradient(#579aff, #2563eb);
+	color: white;
+	box-shadow:
+		inset 0 2px 2px #ffffff66,
+		inset 0 0 0 1px #1d54c633,
+		0 3px 8px #2456bb38,
+		0 0 0 6px #dbeaff99;
+}
+
+.cap-extension-confirm-card h2 {
+	margin: 0;
+	font:
+		650 19px / 1.3 Inter,
+		ui-sans-serif,
+		system-ui,
+		sans-serif;
+	letter-spacing: -0.03em;
+}
+
+.cap-extension-confirm-card p {
+	max-width: 265px;
+	margin: 7px auto 22px;
+	color: #606879;
+	font-size: 14px;
+	line-height: 1.45;
+	text-wrap: balance;
+}
+
+.cap-confirm-actions {
+	display: flex;
+	gap: 10px;
+}
+
+.cap-confirm-actions button {
+	display: flex;
+	flex: 1 1 0;
+	align-items: center;
+	justify-content: center;
+	gap: 8px;
+	padding: 0 8px;
+	height: 42px;
+	border-radius: 999px;
+	border: 1px solid #dfe3eb;
+	background: #f7f8fa;
+	box-shadow: 0 1px 2px #0c19250a;
+	color: #29303c;
+	font:
+		550 14px / 1 Inter,
+		ui-sans-serif,
+		system-ui,
+		sans-serif;
+	white-space: nowrap;
+	cursor: pointer;
+	transition: background-color 120ms ease;
+}
+
+.cap-confirm-actions button:hover {
+	background-color: #edf0f5;
+}
+
+.cap-confirm-actions button:focus-visible {
+	outline: 2px solid #649aff;
+	outline-offset: 2px;
+}
+
+.cap-confirm-actions .is-primary {
+	border-color: #225de0;
+	background: linear-gradient(#ffffff1f, transparent) #2563eb;
+	box-shadow:
+		inset 0 1px #ffffff40,
+		0 2px 4px #154ab323;
+	color: #fff;
+}
+
+.cap-confirm-actions .is-primary:hover {
+	background-color: #1b55d3;
+}
+
+.cap-confirm-actions kbd {
+	display: grid;
+	place-items: center;
+	padding: 0 4px;
+	height: 19px;
+	border: 1px solid #0e1b3426;
+	border-radius: 5px;
+	font:
+		500 11px / 1 Inter,
+		ui-sans-serif,
+		system-ui,
+		sans-serif;
+	color: #687285;
+}
+
+.cap-confirm-actions .is-primary kbd {
+	border-color: #ffffff5c;
+	color: white;
+}
+
+@media (max-width: 319px) {
+	.cap-confirm-actions button {
+		gap: 5px;
+		padding: 0 6px;
+	}
+}
+
+@media (max-width: 289px) {
+	.cap-confirm-actions kbd {
+		display: none;
+	}
+}
+
+@media (prefers-reduced-motion: no-preference) {
+	.cap-extension-confirm-card[open] {
+		animation: cap-confirm-in 140ms ease-out;
+	}
+}
+
+@keyframes cap-confirm-in {
+	from {
+		opacity: 0;
+		transform: translateY(4px) scale(0.98);
+	}
+}

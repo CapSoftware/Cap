@@ -27,6 +27,9 @@ use gpui::{App, Global};
 
 use crate::i18n::tr;
 
+#[cfg(target_os = "linux")]
+mod hw_linux;
+
 /// `import.rs:38-44` in the Tauri binary.
 pub const VIDEO_IMPORT_EXTENSIONS: &[&str] =
     &["mp4", "mov", "avi", "mkv", "webm", "wmv", "m4v", "flv"];
@@ -145,12 +148,14 @@ fn imported_video_meta(
                     cursor: None,
                     keyboard: None,
                     display_notch: None,
+                    audio_only: false,
                     cursor_shape_version: None,
                 }],
                 cursors: Cursors::default(),
                 status: Some(status),
                 cursor_shape_version: cap_project::CURSOR_SHAPE_VERSION,
                 audio_only: false,
+                blank: false,
             },
         })),
         upload: None,
@@ -754,27 +759,81 @@ fn run_image_import(source_path: &Path, tx: &flume::Sender<ImportProgress>) {
         }
     };
 
-    if let Err(error) = std::fs::create_dir_all(&project_path) {
-        sink.send(
-            ImportStage::Failed,
-            0.0,
-            &format!("Failed to create screenshot project directory: {error}"),
-        );
-        return;
-    }
-
-    let image_path = project_path.join("original.png");
-    if let Err(error) = write_png(&image_path, width, height, &rgba) {
+    if let Err(error) = write_screenshot_files(&project_path, &project_name, width, height, &rgba) {
         sink.send(ImportStage::Failed, 0.0, &error);
         return;
     }
+
+    sink.send(ImportStage::Complete, 1.0, tr::import::progress::complete());
+    tracing::info!(path = %project_path.display(), "image import complete");
+}
+
+pub(crate) fn write_image_bundle(
+    source_path: &Path,
+    image: image::RgbaImage,
+) -> Result<PathBuf, String> {
+    let screenshots_dir = crate::library::screenshots_dir();
+    let project_name = generate_project_name(source_path, "Imported Image");
+    let bundle_name = format!("{}.cap", sanitize_filename(&project_name.replace(':', ".")));
+    std::fs::create_dir_all(&screenshots_dir)
+        .map_err(|error| format!("Failed to create screenshots directory: {error}"))?;
+    // Two opens of same-named files can pick the same free name at once; the
+    // folder is claimed with an exclusive create so each writes, and on
+    // failure removes, only its own.
+    let mut claimed = None;
+    for _ in 0..16 {
+        let candidate = screenshots_dir.join(cap_utils::ensure_unique_filename(
+            &bundle_name,
+            &screenshots_dir,
+        )?);
+        match std::fs::create_dir(&candidate) {
+            Ok(()) => {
+                claimed = Some(candidate);
+                break;
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => {
+                return Err(format!(
+                    "Failed to create screenshot project directory: {error}"
+                ));
+            }
+        }
+    }
+    let project_path =
+        claimed.ok_or_else(|| "Failed to find a free name for the screenshot".to_string())?;
+    let (width, height) = image.dimensions();
+    let written =
+        write_screenshot_files(&project_path, &project_name, width, height, image.as_raw());
+    if let Err(error) = written {
+        let _ = std::fs::remove_dir_all(&project_path);
+        return Err(error);
+    }
+    tracing::info!(path = %project_path.display(), "image opened into the library");
+    Ok(project_path)
+}
+
+fn write_screenshot_files(
+    project_path: &Path,
+    project_name: &str,
+    width: u32,
+    height: u32,
+    rgba: &[u8],
+) -> Result<(), String> {
+    if let Err(error) = std::fs::create_dir_all(project_path) {
+        return Err(format!(
+            "Failed to create screenshot project directory: {error}"
+        ));
+    }
+
+    let image_path = project_path.join("original.png");
+    write_png(&image_path, width, height, rgba)?;
 
     // The bundle shape `list_screenshots` scans for: a `.cap` directory whose
     // meta parses, holding a PNG (`import.rs:1981-2009`).
     let meta = RecordingMeta {
         platform: Some(Platform::default()),
-        project_path: project_path.clone(),
-        pretty_name: project_name.clone(),
+        project_path: project_path.to_path_buf(),
+        pretty_name: project_name.to_string(),
         sharing: None,
         inner: RecordingMetaInner::Studio(Box::new(StudioRecordingMeta::SingleSegment {
             segment: SingleSegment {
@@ -792,24 +851,15 @@ fn run_image_import(source_path: &Path, tx: &flume::Sender<ImportProgress>) {
         upload: None,
     };
     if let Err(error) = meta.save_for_project() {
-        sink.send(
-            ImportStage::Failed,
-            0.0,
-            &format!("Failed to save screenshot metadata: {error:?}"),
-        );
-        return;
+        return Err(format!("Failed to save screenshot metadata: {error:?}"));
     }
-    if let Err(error) = ProjectConfiguration::default().write(&project_path) {
-        sink.send(
-            ImportStage::Failed,
-            0.0,
-            &format!("Failed to save screenshot project config: {error}"),
-        );
-        return;
+    let mut config = ProjectConfiguration::default();
+    crate::screenshot_canvas::background::open_unstyled_as_none(&mut config);
+    if let Err(error) = config.write(project_path) {
+        return Err(format!("Failed to save screenshot project config: {error}"));
     }
 
-    sink.send(ImportStage::Complete, 1.0, tr::import::progress::complete());
-    tracing::info!(path = %project_path.display(), "image import complete");
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------
@@ -998,6 +1048,86 @@ fn transcode_video(
     report_converting: &dyn Fn(f64),
     cancelled: Option<&AtomicBool>,
 ) -> Result<(u32, Option<u32>), String> {
+    let result = transcode_video_with(
+        source_path,
+        output_path,
+        audio_output_path,
+        project_path,
+        report_converting,
+        cancelled,
+        false,
+    );
+    // A Linux GPU encoder that fails part way through hands the whole import
+    // to libx264, which rewrites both files from the start.
+    #[cfg(target_os = "linux")]
+    if let Err(error) = &result
+        && error.starts_with(hw_linux::HARDWARE_ENCODE_FAILED)
+    {
+        tracing::warn!("{error}; importing again with libx264");
+        return transcode_video_with(
+            source_path,
+            output_path,
+            audio_output_path,
+            project_path,
+            report_converting,
+            cancelled,
+            true,
+        );
+    }
+    result
+}
+
+#[allow(clippy::too_many_arguments)]
+fn transcode_video_with(
+    source_path: &Path,
+    output_path: &Path,
+    audio_output_path: Option<&Path>,
+    project_path: &Path,
+    report_converting: &dyn Fn(f64),
+    cancelled: Option<&AtomicBool>,
+    software_only: bool,
+) -> Result<(u32, Option<u32>), String> {
+    let attempt = |allow_copy| {
+        transcode_video_attempt(
+            source_path,
+            output_path,
+            audio_output_path,
+            project_path,
+            report_converting,
+            cancelled,
+            software_only,
+            allow_copy,
+        )
+    };
+    match attempt(true) {
+        // The copy found damage while checking its packets; the re-encode
+        // decides about the file exactly as it would have without the copy,
+        // rewriting both outputs from the start.
+        Err(error) if error == COPY_REJECTED => {
+            tracing::warn!("copied video failed validation; re-encoding the import");
+            attempt(false)
+        }
+        result => result,
+    }
+}
+
+/// A copied stream carries any damage in the source into the project, where
+/// export later fails on it or shows it, so a copy that finds damage hands the
+/// import back to the re-encode: always for a library import, and for an Add
+/// clip import when the damage is one main's re-encode would accept.
+const COPY_REJECTED: &str = "Copied video failed validation";
+
+#[allow(clippy::too_many_arguments)]
+fn transcode_video_attempt(
+    source_path: &Path,
+    output_path: &Path,
+    audio_output_path: Option<&Path>,
+    project_path: &Path,
+    report_converting: &dyn Fn(f64),
+    cancelled: Option<&AtomicBool>,
+    software_only: bool,
+    allow_copy: bool,
+) -> Result<(u32, Option<u32>), String> {
     check_editor_import_cancelled(project_path, cancelled)?;
     let strict = cancelled.is_some();
     let mut input = match cancelled {
@@ -1059,6 +1189,23 @@ fn transcode_video(
         .unwrap_or(1000)
         .max(1);
 
+    let copy_video = {
+        let stream = input
+            .stream(video_stream_index)
+            .ok_or("No video stream found in file")?;
+        (allow_copy
+            && rotation == SourceRotation::None
+            && h264_stream_copy_eligible(
+                source_path,
+                &stream,
+                (scaled_width, scaled_height),
+                fps,
+                project_path,
+                cancelled,
+            ))
+        .then(|| stream.parameters())
+    };
+
     let mut video_decoder = avcodec::Context::from_parameters(
         input
             .stream(video_stream_index)
@@ -1074,7 +1221,9 @@ fn transcode_video(
         .decoder()
         .video()
         .map_err(|e| format!("Failed to create decoder: {e}"))?;
-    if strict {
+    // Copied packets skip the encoder, so every copy (not only strict imports)
+    // decodes them with the same checks Add clip uses to catch damage.
+    if strict || copy_video.is_some() {
         video_decoder.check(ffmpeg::codec::decoder::Check::EXPLODE);
     }
 
@@ -1084,15 +1233,35 @@ fn transcode_video(
 
     let mut output =
         avformat::output(output_path).map_err(|e| format!("Failed to create encoder: {e}"))?;
-    let mut video_encoder = open_h264_encoder(
-        &mut output,
-        output_width,
-        output_height,
-        fps,
-        video_time_base,
-        source_color.output(),
-    )?;
-    video_encoder.strict = strict;
+    let mut video_output = match copy_video {
+        Some(parameters) => {
+            tracing::info!(
+                width = scaled_width,
+                height = scaled_height,
+                fps,
+                "import copies the source H264 stream"
+            );
+            ImportVideoOutput::Copy(CopiedH264::open(
+                &mut output,
+                parameters,
+                video_time_base,
+                fps,
+            )?)
+        }
+        None => {
+            let mut encoder = open_h264_encoder(
+                &mut output,
+                output_width,
+                output_height,
+                fps,
+                video_time_base,
+                source_color.output(),
+                software_only,
+            )?;
+            encoder.strict = strict;
+            ImportVideoOutput::Encode(Box::new(encoder))
+        }
+    };
 
     audio.open_output(audio_output_path)?;
 
@@ -1101,11 +1270,12 @@ fn transcode_video(
         .map_err(|e| format!("Failed to write header: {e}"))?;
 
     let mut video_frame = ffmpeg::frame::Video::empty();
+    let mut copied_shape = None;
     let mut scaler: Option<ImportScaler> = None;
     let mut frames_processed = 0u64;
     let mut last_progress = 0.0;
 
-    while let Some(packet) = next_import_packet(&mut input, project_path, cancelled)? {
+    while let Some(mut packet) = next_import_packet(&mut input, project_path, cancelled)? {
         check_editor_import_cancelled(project_path, cancelled)?;
         let stream_index = packet.stream();
         if strict
@@ -1115,6 +1285,34 @@ fn transcode_video(
             return Err("Imported media contains a corrupt packet".to_string());
         }
         if stream_index == video_stream_index {
+            let video_encoder = match &mut video_output {
+                ImportVideoOutput::Copy(copy) => {
+                    if packet.is_corrupt() {
+                        return Err(copy_rejected(
+                            strict,
+                            "Imported media contains a corrupt packet".to_string(),
+                        ));
+                    }
+                    validate_copied_video(
+                        &mut video_decoder,
+                        Some(&packet),
+                        &mut video_frame,
+                        &mut copied_shape,
+                    )
+                    .map_err(|error| copy_rejected(strict, error))?;
+                    copy.write(&mut packet, &mut output)?;
+                    frames_processed += 1;
+                    report_import_progress(
+                        frames_processed,
+                        total_frames,
+                        &mut last_progress,
+                        project_path,
+                        report_converting,
+                    )?;
+                    continue;
+                }
+                ImportVideoOutput::Encode(encoder) => encoder,
+            };
             video_decoder
                 .send_packet(&packet)
                 .map_err(|e| format!("Transcoding failed: {e}"))?;
@@ -1140,17 +1338,13 @@ fn transcode_video(
                 video_encoder.queue_frame(frame, timestamp, &mut output)?;
 
                 frames_processed += 1;
-                let progress = (frames_processed as f64 / total_frames as f64).min(0.99);
-                if progress - last_progress >= 0.01 {
-                    last_progress = progress;
-                    // Deleting the bundle is how an import is cancelled
-                    // (`import.rs:1253-1256`).
-                    if !check_project_exists(project_path) {
-                        tracing::info!("import cancelled: project directory was deleted");
-                        return Err(IMPORT_CANCELLED.to_string());
-                    }
-                    report_converting(progress);
-                }
+                report_import_progress(
+                    frames_processed,
+                    total_frames,
+                    &mut last_progress,
+                    project_path,
+                    report_converting,
+                )?;
             }
         } else {
             audio.push(&packet, project_path, cancelled)?;
@@ -1158,30 +1352,41 @@ fn transcode_video(
     }
 
     check_editor_import_cancelled(project_path, cancelled)?;
-    video_decoder
-        .send_eof()
-        .map_err(|e| format!("Transcoding failed: {e}"))?;
-    while receive_import_output(
-        video_decoder.receive_frame(&mut video_frame),
-        strict,
-        "Video decode flush",
-    )? {
-        check_editor_import_cancelled(project_path, cancelled)?;
-        if strict && video_frame.is_corrupt() {
-            return Err("Imported video contains a corrupt frame".to_string());
+    if matches!(video_output, ImportVideoOutput::Copy(_)) {
+        validate_copied_video(
+            &mut video_decoder,
+            None,
+            &mut video_frame,
+            &mut copied_shape,
+        )
+        .map_err(|error| copy_rejected(strict, error))?;
+    }
+    if let ImportVideoOutput::Encode(video_encoder) = &mut video_output {
+        video_decoder
+            .send_eof()
+            .map_err(|e| format!("Transcoding failed: {e}"))?;
+        while receive_import_output(
+            video_decoder.receive_frame(&mut video_frame),
+            strict,
+            "Video decode flush",
+        )? {
+            check_editor_import_cancelled(project_path, cancelled)?;
+            if strict && video_frame.is_corrupt() {
+                return Err("Imported video contains a corrupt frame".to_string());
+            }
+            frames_processed += 1;
+            let timestamp = frame_timestamp(&video_frame, video_time_base);
+            let frame = convert_for_encode(
+                &video_frame,
+                &mut scaler,
+                video_encoder.pixel_format,
+                scaled_width,
+                scaled_height,
+                source_color,
+            )?;
+            let frame = rotation.apply(frame)?;
+            video_encoder.queue_frame(frame, timestamp, &mut output)?;
         }
-        frames_processed += 1;
-        let timestamp = frame_timestamp(&video_frame, video_time_base);
-        let frame = convert_for_encode(
-            &video_frame,
-            &mut scaler,
-            video_encoder.pixel_format,
-            scaled_width,
-            scaled_height,
-            source_color,
-        )?;
-        let frame = rotation.apply(frame)?;
-        video_encoder.queue_frame(frame, timestamp, &mut output)?;
     }
 
     audio.flush_decoder(project_path, cancelled)?;
@@ -1190,7 +1395,9 @@ fn transcode_video(
     if strict && (frames_processed == 0 || audio.decoded_nothing()) {
         return Err("Imported media has an empty video or audio track".to_string());
     }
-    video_encoder.flush(&mut output)?;
+    if let ImportVideoOutput::Encode(video_encoder) = &mut video_output {
+        video_encoder.flush(&mut output)?;
+    }
 
     let sample_rate = audio.finish()?;
 
@@ -2369,20 +2576,30 @@ struct H264Output {
     first_pts: Option<i64>,
     last_frame_pts: Option<i64>,
     last_written_dts: Option<i64>,
+    /// Declared last so it drops after the encoder.
+    #[cfg(target_os = "linux")]
+    hardware: Option<hw_linux::Hardware>,
 }
 
 /// The encoder ladder for an offline import: VideoToolbox first on macOS with
-/// the software fallback, libx264 alone elsewhere. The Tauri builder also
-/// tries nvenc/qsv/amf on Windows, but only behind a round-trip self-test
-/// this port does not carry (`h264.rs:1136-1151`); import is not realtime, so
-/// libx264 is the safe cross-platform floor.
-fn h264_encoder_candidates() -> &'static [&'static str] {
+/// the software fallback; on Linux NVENC and VA-API, each behind the encoder
+/// crate's round-trip self-test, then libx264; libx264 alone elsewhere. The
+/// Tauri builder also tries nvenc/qsv/amf on Windows, but only behind a
+/// round-trip self-test this port does not carry (`h264.rs:1136-1151`);
+/// import is not realtime, so libx264 is the safe floor there.
+fn h264_encoder_candidates(software_only: bool) -> &'static [&'static str] {
     #[cfg(target_os = "macos")]
     {
+        let _ = software_only;
         &["h264_videotoolbox", "libx264"]
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "linux")]
     {
+        hw_linux::encoder_ladder(software_only)
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    {
+        let _ = software_only;
         &["libx264"]
     }
 }
@@ -2394,10 +2611,11 @@ fn open_h264_encoder(
     fps: u32,
     time_base: ffmpeg::Rational,
     matrix: ImportMatrix,
+    software_only: bool,
 ) -> Result<H264Output, String> {
     let mut last_error = None;
 
-    for name in h264_encoder_candidates() {
+    for &name in h264_encoder_candidates(software_only) {
         let Some(codec) = ffmpeg::codec::encoder::find_by_name(name) else {
             continue;
         };
@@ -2414,17 +2632,35 @@ fn open_h264_encoder(
             avformat::Pixel::NV12
         };
 
-        match open_h264_with_codec(
-            codec,
-            name,
-            pixel_format,
-            width,
-            height,
-            fps,
-            time_base,
-            matrix,
-        ) {
-            Ok(encoder) => {
+        let open = |before_open: &dyn Fn(&mut ffmpeg::codec::encoder::video::Video)| {
+            open_h264_with_codec(
+                codec,
+                name,
+                pixel_format,
+                width,
+                height,
+                fps,
+                time_base,
+                matrix,
+                before_open,
+            )
+            .map_err(|error| error.to_string())
+        };
+        #[cfg(target_os = "linux")]
+        let opened = if !software_only && hw_linux::is_hardware(name) {
+            hw_linux::self_test(name, pixel_format, width, height, fps)
+                .and_then(|()| hw_linux::open(name, width, height, open))
+                .map(|(encoder, hardware)| (encoder, Some(hardware)))
+        } else {
+            open(&|_| {}).map(|encoder| (encoder, None))
+        };
+        #[cfg(not(target_os = "linux"))]
+        let opened = open(&|_| {}).map(|encoder| (encoder, ()));
+
+        match opened {
+            Ok((encoder, hardware)) => {
+                #[cfg(not(target_os = "linux"))]
+                let () = hardware;
                 let mut stream = output
                     .add_stream(codec)
                     .map_err(|e| format!("Failed to create encoder: {e}"))?;
@@ -2450,6 +2686,8 @@ fn open_h264_encoder(
                     first_pts: None,
                     last_frame_pts: None,
                     last_written_dts: None,
+                    #[cfg(target_os = "linux")]
+                    hardware,
                 });
             }
             Err(error) => {
@@ -2474,6 +2712,7 @@ fn open_h264_with_codec(
     fps: u32,
     time_base: ffmpeg::Rational,
     matrix: ImportMatrix,
+    before_open: &dyn Fn(&mut ffmpeg::codec::encoder::video::Video),
 ) -> Result<ffmpeg::codec::encoder::Video, ffmpeg::Error> {
     // `get_codec_and_options` (`h264.rs:1021-1126`) for `H264Preset::Medium`
     // off the export path, which is what the import asks the builder for.
@@ -2494,6 +2733,10 @@ fn open_h264_with_codec(
             options.set("x264-params", "sliced-threads=0");
             options.set("g", &keyframe_interval);
             options.set("keyint_min", &keyframe_interval);
+        }
+        #[cfg(target_os = "linux")]
+        _ if hw_linux::is_hardware(name) => {
+            hw_linux::set_options(name, &mut options, &keyframe_interval);
         }
         _ => {}
     }
@@ -2537,6 +2780,7 @@ fn open_h264_with_codec(
     encoder.set_bit_rate(bitrate);
     encoder.set_max_bit_rate(bitrate * 3 / 2);
 
+    before_open(&mut encoder);
     encoder.open_as_with(codec, options)
 }
 
@@ -2564,25 +2808,53 @@ impl H264Output {
         self.last_frame_pts = Some(pts);
         frame.set_pts(Some(pts));
 
-        self.encoder
-            .send_frame(&frame)
-            .map_err(|e| format!("Transcoding failed: {e}"))?;
+        #[cfg(target_os = "linux")]
+        let sent = match &mut self.hardware {
+            Some(hardware) => hardware
+                .frame(&frame)
+                .and_then(|frame| self.encoder.send_frame(frame)),
+            None => self.encoder.send_frame(&frame),
+        };
+        #[cfg(not(target_os = "linux"))]
+        let sent = self.encoder.send_frame(&frame);
+        sent.map_err(|e| self.encoder_error(format!("Transcoding failed: {e}")))?;
         self.drain_packets(output)
     }
 
     fn flush(&mut self, output: &mut avformat::context::Output) -> Result<(), String> {
         self.encoder
             .send_eof()
-            .map_err(|e| format!("Failed to flush video: {e}"))?;
+            .map_err(|e| self.encoder_error(format!("Failed to flush video: {e}")))?;
         self.drain_packets(output)
     }
 
+    /// Tags a Linux GPU encoder's error so the import runs again on libx264.
+    fn encoder_error(&self, error: String) -> String {
+        #[cfg(target_os = "linux")]
+        if let Some(hardware) = &self.hardware {
+            return format!(
+                "{} ({}): {error}",
+                hw_linux::HARDWARE_ENCODE_FAILED,
+                hardware.name()
+            );
+        }
+        error
+    }
+
     fn drain_packets(&mut self, output: &mut avformat::context::Output) -> Result<(), String> {
+        // A GPU encoder that stops handing back packets fails the import
+        // rather than losing frames, so libx264 can redo it.
+        #[cfg(target_os = "linux")]
+        let strict = self.strict || self.hardware.is_some();
+        #[cfg(not(target_os = "linux"))]
+        let strict = self.strict;
         while receive_import_output(
             self.encoder.receive_packet(&mut self.packet),
-            self.strict,
+            strict,
             "Video encode",
-        )? {
+        )
+        .map_err(|error| self.encoder_error(error))?
+        {
             self.packet.set_stream(self.stream_index);
             // Encoders leave this at 0, and the mp4 muxer then gives the last
             // sample no duration, so the edit list ends one frame early and
@@ -2632,6 +2904,277 @@ fn fix_packet_timestamps(packet: &mut ffmpeg::Packet, last_written_dts: &mut Opt
     }
 
     *last_written_dts = packet.dts();
+}
+
+fn report_import_progress(
+    frames_processed: u64,
+    total_frames: u64,
+    last_progress: &mut f64,
+    project_path: &Path,
+    report_converting: &dyn Fn(f64),
+) -> Result<(), String> {
+    let progress = (frames_processed as f64 / total_frames as f64).min(0.99);
+    if progress - *last_progress >= 0.01 {
+        *last_progress = progress;
+        // Deleting the bundle is how an import is cancelled
+        // (`import.rs:1253-1256`).
+        if !check_project_exists(project_path) {
+            tracing::info!("import cancelled: project directory was deleted");
+            return Err(IMPORT_CANCELLED.to_string());
+        }
+        report_converting(progress);
+    }
+    Ok(())
+}
+
+/// Strict (Add clip) imports refuse damaged video outright; library imports
+/// fall back to the re-encode, which handles the file as it would without copying.
+fn copy_rejected(strict: bool, error: String) -> String {
+    if strict && error != COPY_REJECTED {
+        error
+    } else {
+        tracing::debug!("{error}");
+        COPY_REJECTED.to_string()
+    }
+}
+
+// Copying skips the encoder, so copied packets are still decoded to catch
+// damaged video the container doesn't flag.
+/// What a copied stream's first frame looked like; the copy is only valid
+/// while every later frame matches it.
+type CopiedFrameShape = (u32, u32, avformat::Pixel, ffmpeg::color::Range);
+
+fn validate_copied_video(
+    decoder: &mut ffmpeg::codec::decoder::Video,
+    packet: Option<&ffmpeg::Packet>,
+    frame: &mut ffmpeg::frame::Video,
+    first_shape: &mut Option<CopiedFrameShape>,
+) -> Result<(), String> {
+    match packet {
+        Some(packet) => decoder.send_packet(packet),
+        None => decoder.send_eof(),
+    }
+    .map_err(|e| format!("Transcoding failed: {e}"))?;
+    while receive_import_output(decoder.receive_frame(frame), true, "Video decode")? {
+        if frame.is_corrupt() {
+            return Err("Imported video contains a corrupt frame".to_string());
+        }
+        // Damage the decoder papered over (a broken keyframe it concealed) is
+        // accepted on main, where the re-encode bakes in the repaired picture.
+        // Copied, every later decoder meets the damage again and may not
+        // repair it, so any such frame sends the import (strict or not) back
+        // to the re-encode.
+        if unsafe { (*frame.as_ptr()).decode_error_flags } != 0 {
+            tracing::debug!("copied video needed error concealment");
+            return Err(COPY_REJECTED.to_string());
+        }
+        // Eligibility only sees the stream's opening parameters. A stream
+        // whose size, pixel format or range changes part way through would be
+        // copied as is, where the re-encode scales every frame to one shape.
+        let shape = (
+            frame.width(),
+            frame.height(),
+            frame.format(),
+            frame.color_range(),
+        );
+        if *first_shape.get_or_insert(shape) != shape {
+            tracing::debug!(?shape, first = ?first_shape, "copied video changes shape mid-stream");
+            return Err(COPY_REJECTED.to_string());
+        }
+    }
+    Ok(())
+}
+
+enum ImportVideoOutput {
+    Encode(Box<H264Output>),
+    Copy(CopiedH264),
+}
+
+/// Whether the source's H264 stream can go into the project as-is, giving the
+/// editor the same kind of stream the transcode would: 8-bit 4:2:0 at the
+/// square-pixel size the transcode would scale to (so no anamorphic sources),
+/// constant frame rate, no B-frames or rotation, limited-range BT.709, no
+/// frames hidden by an edit list, and a keyframe at least every
+/// `KEYFRAME_INTERVAL_SECS` so seeking stays as cheap as in an encoded import. Untagged sources are re-encoded so the import can
+/// choose and tag their matrix.
+fn h264_stream_copy_eligible(
+    source_path: &Path,
+    stream: &ffmpeg::format::stream::Stream,
+    display_size: (u32, u32),
+    fps: u32,
+    project_path: &Path,
+    cancelled: Option<&AtomicBool>,
+) -> bool {
+    let parameters = stream.parameters();
+    if parameters.id() != avcodec::Id::H264 {
+        return false;
+    }
+    let (format, width, height, video_delay, primaries, space, range, rotated) = unsafe {
+        let raw = &*parameters.as_ptr();
+        let side_data = if raw.coded_side_data.is_null() {
+            &[][..]
+        } else {
+            std::slice::from_raw_parts(raw.coded_side_data, raw.nb_coded_side_data.max(0) as usize)
+        };
+        (
+            raw.format,
+            raw.width,
+            raw.height,
+            raw.video_delay,
+            raw.color_primaries,
+            raw.color_space,
+            raw.color_range,
+            side_data.iter().any(|entry| {
+                entry.type_ == ffmpeg::ffi::AVPacketSideDataType::AV_PKT_DATA_DISPLAYMATRIX
+            }),
+        )
+    };
+    let average_rate = stream.avg_frame_rate();
+    let base_rate = stream.rate();
+    format == ffmpeg::ffi::AVPixelFormat::AV_PIX_FMT_YUV420P as i32
+        && width > 0
+        && height > 0
+        && (width as u32, height as u32) == display_size
+        && video_delay == 0
+        && !rotated
+        && primaries == ffmpeg::ffi::AVColorPrimaries::AVCOL_PRI_BT709
+        && space == ffmpeg::ffi::AVColorSpace::AVCOL_SPC_BT709
+        && range != ffmpeg::ffi::AVColorRange::AVCOL_RANGE_JPEG
+        && average_rate.denominator() > 0
+        && average_rate == base_rate
+        && keyframes_within(
+            source_path,
+            stream.index(),
+            stream.time_base(),
+            f64::from(KEYFRAME_INTERVAL_SECS) + 1.0 / f64::from(fps.max(1)),
+            project_path,
+            cancelled,
+        )
+}
+
+fn keyframes_within(
+    source_path: &Path,
+    stream_index: usize,
+    time_base: ffmpeg::Rational,
+    max_gap_secs: f64,
+    project_path: &Path,
+    cancelled: Option<&AtomicBool>,
+) -> bool {
+    let input = match cancelled {
+        Some(cancelled) => {
+            avformat::input_with_interrupt(source_path, || cancelled.load(Ordering::Acquire))
+        }
+        None => avformat::input(source_path),
+    };
+    let Ok(mut input) = input else {
+        return false;
+    };
+    let seconds = |ticks: i64| {
+        ticks as f64 * f64::from(time_base.numerator()) / f64::from(time_base.denominator().max(1))
+    };
+    let mut last_keyframe = None;
+    let mut end = None;
+    for (read, (stream, packet)) in input.packets().enumerate() {
+        // Library imports have no flag; deleting the bundle is how they cancel.
+        if check_editor_import_cancelled(project_path, cancelled).is_err()
+            || (cancelled.is_none()
+                && read.is_multiple_of(64)
+                && !check_project_exists(project_path))
+        {
+            return false;
+        }
+        if stream.index() != stream_index {
+            continue;
+        }
+        let Some(timestamp) = packet.pts().or(packet.dts()) else {
+            return false;
+        };
+        // A lossless trim keeps the frames before its cut and hides them with
+        // an edit list; the demuxer hands them over flagged for discard at
+        // negative times. Copied, they would play before the audio starts.
+        let flags = unsafe { (*ffmpeg::packet::Ref::as_ptr(&packet)).flags };
+        let hidden = flags & ffmpeg::ffi::AV_PKT_FLAG_DISCARD != 0;
+        if hidden || timestamp < 0 {
+            return false;
+        }
+        match last_keyframe {
+            None if !packet.is_key() => return false,
+            Some(keyframe) if packet.is_key() && seconds(timestamp - keyframe) > max_gap_secs => {
+                return false;
+            }
+            _ => {}
+        }
+        if packet.is_key() {
+            last_keyframe = Some(timestamp);
+        }
+        end = Some(timestamp + packet.duration().max(0));
+    }
+    matches!(
+        (last_keyframe, end),
+        (Some(keyframe), Some(end)) if seconds(end - keyframe) <= max_gap_secs
+    )
+}
+
+struct CopiedH264 {
+    stream_index: usize,
+    input_time_base: ffmpeg::Rational,
+    frame_duration: i64,
+    first_timestamp: Option<i64>,
+    last_written_dts: Option<i64>,
+}
+
+impl CopiedH264 {
+    fn open(
+        output: &mut avformat::context::Output,
+        parameters: avcodec::Parameters,
+        input_time_base: ffmpeg::Rational,
+        fps: u32,
+    ) -> Result<Self, String> {
+        let mut stream = output
+            .add_stream(ffmpeg::encoder::find(avcodec::Id::None))
+            .map_err(|e| format!("Failed to create video stream: {e}"))?;
+        stream.set_parameters(parameters);
+        // The source container's tag (avc1/H264/...) need not be valid in mp4;
+        // zero lets the muxer pick its own.
+        unsafe {
+            (*stream.parameters().as_mut_ptr()).codec_tag = 0;
+        }
+        stream.set_time_base(input_time_base);
+        stream.set_rate((fps as i32, 1));
+        Ok(Self {
+            stream_index: stream.index(),
+            input_time_base,
+            frame_duration: frame_duration_ticks(input_time_base, fps),
+            first_timestamp: None,
+            last_written_dts: None,
+        })
+    }
+
+    fn write(
+        &mut self,
+        packet: &mut ffmpeg::Packet,
+        output: &mut avformat::context::Output,
+    ) -> Result<(), String> {
+        let first = *self
+            .first_timestamp
+            .get_or_insert(packet.pts().or(packet.dts()).unwrap_or(0));
+        packet.set_pts(packet.pts().map(|pts| pts - first));
+        packet.set_dts(packet.dts().map(|dts| dts - first));
+        if packet.duration() <= 0 {
+            packet.set_duration(self.frame_duration);
+        }
+        let output_time_base = output
+            .stream(self.stream_index)
+            .ok_or("Video stream disappeared")?
+            .time_base();
+        packet.set_stream(self.stream_index);
+        packet.set_position(-1);
+        packet.rescale_ts(self.input_time_base, output_time_base);
+        fix_packet_timestamps(packet, &mut self.last_written_dts);
+        packet
+            .write_interleaved(output)
+            .map_err(|e| format!("Transcoding failed: {e}"))
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -3036,6 +3579,60 @@ mod tests {
         std::fs::remove_dir_all(root).unwrap();
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_gpu_encoder_failing_mid_import_hands_the_import_to_libx264() {
+        ffmpeg::init().unwrap();
+        let root = temp_dir("gpu-fails-mid-import");
+        let source = root.join("source.mp4");
+        std::fs::write(
+            &source,
+            include_bytes!("../../media-server/src/__tests__/fixtures/test-with-audio.mp4"),
+        )
+        .unwrap();
+        std::fs::write(root.join("recording-meta.json"), b"{}").unwrap();
+        let import = |name: &str, software_only: bool| {
+            transcode_video_with(
+                &source,
+                &root.join(format!("{name}.mp4")),
+                Some(&root.join(format!("{name}.ogg"))),
+                &root,
+                &|_| {},
+                None,
+                software_only,
+            )
+        };
+        let software = import("software", true).unwrap();
+
+        hw_linux::FAKE_GPU_FAILS_AFTER.with(|after| after.set(Some(5)));
+        let failed = import("gpu", false);
+        let fallback = transcode_video(
+            &source,
+            &root.join("display.mp4"),
+            Some(&root.join("audio.ogg")),
+            &root,
+            &|_| {},
+            None,
+        );
+        hw_linux::FAKE_GPU_FAILS_AFTER.with(|after| after.set(None));
+
+        assert!(
+            failed
+                .unwrap_err()
+                .starts_with(hw_linux::HARDWARE_ENCODE_FAILED)
+        );
+        assert_eq!(fallback.unwrap(), software);
+        assert_eq!(
+            decoded_video_frames(&root.join("display.mp4")),
+            decoded_video_frames(&root.join("software.mp4"))
+        );
+        assert_eq!(
+            std::fs::metadata(root.join("audio.ogg")).unwrap().len(),
+            std::fs::metadata(root.join("software.ogg")).unwrap().len()
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     fn temp_dir(tag: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!(
             "cap-gpui-import-{tag}-{}-{:?}",
@@ -3051,7 +3648,9 @@ mod tests {
 
     #[test]
     fn imports_are_in_flight_before_their_first_progress_update() {
-        let _imports = IMPORT_TEST_LOCK.lock().unwrap();
+        let _imports = IMPORT_TEST_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let baseline = ACTIVE_IMPORT_WORKERS.load(Ordering::Acquire);
         let in_flight = InFlightImport::begin();
         assert_eq!(ACTIVE_IMPORT_WORKERS.load(Ordering::Acquire), baseline + 1);
@@ -3073,7 +3672,9 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[gpui::test]
     fn a_panicking_import_worker_leaves_no_import_in_flight(cx: &mut gpui::TestAppContext) {
-        let _imports = IMPORT_TEST_LOCK.lock().unwrap();
+        let _imports = IMPORT_TEST_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let baseline = ACTIVE_IMPORT_WORKERS.load(Ordering::Acquire);
         let root = temp_dir("worker-panic");
         let project_path = root.join("Imported Video.cap");
@@ -3478,6 +4079,7 @@ mod tests {
             10,
             (1, 10).into(),
             ImportMatrix::Bt601,
+            false,
         )
         .unwrap();
         output.write_header().unwrap();
@@ -3749,6 +4351,7 @@ mod tests {
             10,
             (1, 10).into(),
             ImportMatrix::Bt709,
+            false,
         )
         .unwrap();
         unsafe {
@@ -4657,6 +5260,502 @@ mod tests {
         );
         assert_eq!(result.unwrap_err(), IMPORT_CANCELLED);
         assert!(!cap_rendering::source_video_path(&output).exists());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    fn stream_copy_eligible(path: &Path, fps: u32) -> bool {
+        let input = avformat::input(path).unwrap();
+        let stream = input.streams().best(ffmpeg::media::Type::Video).unwrap();
+        let size = unsafe {
+            let raw = &*stream.parameters().as_ptr();
+            (raw.width as u32, raw.height as u32)
+        };
+        h264_stream_copy_eligible(path, &stream, size, fps, path.parent().unwrap(), None)
+    }
+
+    fn video_packet_data(path: &Path) -> Vec<Vec<u8>> {
+        let mut input = avformat::input(path).unwrap();
+        let index = input
+            .streams()
+            .best(ffmpeg::media::Type::Video)
+            .unwrap()
+            .index();
+        input
+            .packets()
+            .filter(|(stream, _)| stream.index() == index)
+            .map(|(_, packet)| packet.data().unwrap_or_default().to_vec())
+            .collect()
+    }
+
+    /// A 64x64, 25 fps BT.709 H264 file written with libx264 directly, so the
+    /// copy-path tests see the same source on every platform (macOS imports
+    /// encode with VideoToolbox, whose output these tests must not depend on).
+    fn write_h264_source(path: &Path, frames: i64, gop: u32, b_frames: u32) {
+        ffmpeg::init().unwrap();
+        let codec = ffmpeg::encoder::find_by_name("libx264").unwrap();
+        let mut output = avformat::output(path).unwrap();
+        let mut context = avcodec::Context::new_with_codec(codec)
+            .encoder()
+            .video()
+            .unwrap();
+        context.set_width(64);
+        context.set_height(64);
+        context.set_format(avformat::Pixel::YUV420P);
+        context.set_time_base((1, 25));
+        context.set_frame_rate(Some((25, 1)));
+        context.set_colorspace(ffmpeg::color::Space::BT709);
+        context.set_color_range(ffmpeg::color::Range::MPEG);
+        unsafe {
+            (*context.as_mut_ptr()).color_primaries =
+                ffmpeg::ffi::AVColorPrimaries::AVCOL_PRI_BT709;
+            (*context.as_mut_ptr()).color_trc =
+                ffmpeg::ffi::AVColorTransferCharacteristic::AVCOL_TRC_BT709;
+        }
+        let mut options = ffmpeg::Dictionary::new();
+        options.set("preset", "ultrafast");
+        options.set("g", &gop.to_string());
+        options.set("keyint_min", &gop.to_string());
+        options.set("bf", &b_frames.to_string());
+        let mut encoder = context.open_as_with(codec, options).unwrap();
+        let mut stream = output.add_stream(codec).unwrap();
+        stream.set_time_base((1, 25));
+        stream.set_parameters(&encoder);
+        let index = stream.index();
+        output.write_header().unwrap();
+        let stream_time_base = output.stream(index).unwrap().time_base();
+
+        let mut packet = ffmpeg::Packet::empty();
+        let mut drain = |encoder: &mut ffmpeg::codec::encoder::Video,
+                         output: &mut avformat::context::Output| {
+            while encoder.receive_packet(&mut packet).is_ok() {
+                packet.set_stream(index);
+                packet.set_duration(1);
+                packet.rescale_ts((1, 25), stream_time_base);
+                packet.write_interleaved(output).unwrap();
+            }
+        };
+        for index in 0..frames {
+            let mut frame = ffmpeg::frame::Video::new(avformat::Pixel::YUV420P, 64, 64);
+            // Textured, so keyframes carry real slice data to damage.
+            let shade = (index * 5 % 160) as usize;
+            for (i, pixel) in frame.data_mut(0).iter_mut().enumerate() {
+                *pixel = ((i * 37 + i / 64 * 11 + shade) % 200 + 16) as u8;
+            }
+            frame.data_mut(1).fill(128);
+            frame.data_mut(2).fill(128);
+            frame.set_pts(Some(index));
+            encoder.send_frame(&frame).unwrap();
+            drain(&mut encoder, &mut output);
+        }
+        encoder.send_eof().unwrap();
+        drain(&mut encoder, &mut output);
+        output.write_trailer().unwrap();
+    }
+
+    #[test]
+    fn a_qualifying_h264_source_is_copied_without_re_encoding() {
+        let root = temp_dir("stream-copy");
+        let source = root.join("source.mp4");
+        write_h264_source(&source, 50, 25, 0);
+        std::fs::write(root.join("recording-meta.json"), b"{}").unwrap();
+        assert!(stream_copy_eligible(&source, 25));
+
+        let copied = root.join("display.mp4");
+        let (fps, _) = transcode_video(&source, &copied, None, &root, &|_| {}, None).unwrap();
+
+        assert_eq!(fps, 25);
+        assert_eq!(video_packet_data(&copied), video_packet_data(&source));
+        assert_eq!(decoded_video_frames(&copied), 50);
+
+        let strict_copy = root.join("strict.mp4");
+        let not_cancelled = AtomicBool::new(false);
+        transcode_video(
+            &source,
+            &strict_copy,
+            None,
+            &root,
+            &|_| {},
+            Some(&not_cancelled),
+        )
+        .unwrap();
+        assert_eq!(video_packet_data(&strict_copy), video_packet_data(&source));
+        let duration = media_duration(&copied).unwrap().as_secs_f64();
+        assert!((duration - 2.0).abs() < 0.01, "{duration}");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// What a lossless trim writes: every packet of `source` shifted back by
+    /// `hidden` frames, so the mp4 muxer keeps them behind an edit list.
+    fn write_trimmed_copy(source: &Path, path: &Path, hidden: i64) {
+        let mut input = avformat::input(source).unwrap();
+        let stream = input.streams().best(ffmpeg::media::Type::Video).unwrap();
+        let (index, time_base, parameters) =
+            (stream.index(), stream.time_base(), stream.parameters());
+        let frame = frame_duration_ticks(time_base, 25);
+        let mut output = avformat::output(path).unwrap();
+        let mut out_stream = output
+            .add_stream(ffmpeg::encoder::find(avcodec::Id::None))
+            .unwrap();
+        out_stream.set_parameters(parameters);
+        unsafe {
+            (*out_stream.parameters().as_mut_ptr()).codec_tag = 0;
+        }
+        out_stream.set_time_base(time_base);
+        output.write_header().unwrap();
+        let out_time_base = output.stream(0).unwrap().time_base();
+        for (stream, mut packet) in input.packets() {
+            if stream.index() != index {
+                continue;
+            }
+            packet.set_pts(packet.pts().map(|pts| pts - hidden * frame));
+            packet.set_dts(packet.dts().map(|dts| dts - hidden * frame));
+            packet.set_stream(0);
+            packet.set_position(-1);
+            packet.rescale_ts(time_base, out_time_base);
+            packet.write_interleaved(&mut output).unwrap();
+        }
+        output.write_trailer().unwrap();
+    }
+
+    #[test]
+    fn trimmed_sources_with_hidden_lead_in_frames_are_re_encoded() {
+        let root = temp_dir("trimmed");
+        let source = root.join("source.mp4");
+        write_h264_source(&source, 50, 25, 0);
+        let trimmed = root.join("trimmed.mp4");
+        write_trimmed_copy(&source, &trimmed, 10);
+        std::fs::write(root.join("recording-meta.json"), b"{}").unwrap();
+
+        assert!(stream_copy_eligible(&source, 25));
+        assert!(!stream_copy_eligible(&trimmed, 25));
+        assert_eq!(decoded_video_frames(&trimmed), 40);
+
+        let output = root.join("display.mp4");
+        transcode_video(&trimmed, &output, None, &root, &|_| {}, None).unwrap();
+        assert_eq!(decoded_video_frames(&output), 40);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// Remuxes `source` with video packet `damaged` overwritten from `from` (a
+    /// fraction of its size) onwards, always leaving its NAL length prefix
+    /// intact so the file still demuxes cleanly.
+    fn write_damaged_copy(source: &Path, path: &Path, damaged: usize, from: f64) {
+        let mut input = avformat::input(source).unwrap();
+        let stream = input.streams().best(ffmpeg::media::Type::Video).unwrap();
+        let (index, time_base, parameters) =
+            (stream.index(), stream.time_base(), stream.parameters());
+        let mut output = avformat::output(path).unwrap();
+        let mut out_stream = output
+            .add_stream(ffmpeg::encoder::find(avcodec::Id::None))
+            .unwrap();
+        out_stream.set_parameters(parameters);
+        unsafe {
+            (*out_stream.parameters().as_mut_ptr()).codec_tag = 0;
+        }
+        out_stream.set_time_base(time_base);
+        output.write_header().unwrap();
+        let out_time_base = output.stream(0).unwrap().time_base();
+        let mut read = 0;
+        for (stream, mut packet) in input.packets() {
+            if stream.index() != index {
+                continue;
+            }
+            if read == damaged {
+                let data = packet.data_mut().unwrap();
+                let start = ((data.len() as f64 * from) as usize).max(5);
+                for (i, byte) in data.iter_mut().enumerate().skip(start) {
+                    *byte = (i as u8).wrapping_mul(151) ^ 0x5a;
+                }
+            }
+            read += 1;
+            packet.set_stream(0);
+            packet.set_position(-1);
+            packet.rescale_ts(time_base, out_time_base);
+            packet.write_interleaved(&mut output).unwrap();
+        }
+        output.write_trailer().unwrap();
+    }
+
+    #[test]
+    fn damaged_library_imports_fall_back_to_the_re_encode() {
+        let root = temp_dir("damaged");
+        let source = root.join("source.mp4");
+        write_h264_source(&source, 50, 25, 0);
+        let damaged = root.join("damaged.mp4");
+        write_damaged_copy(&source, &damaged, 30, 0.0);
+        std::fs::write(root.join("recording-meta.json"), b"{}").unwrap();
+        assert!(stream_copy_eligible(&damaged, 25));
+
+        let import = |name: &str, allow_copy: bool| {
+            let output = root.join(format!("{name}.mp4"));
+            let result = transcode_video_attempt(
+                &damaged,
+                &output,
+                None,
+                &root,
+                &|_| {},
+                None,
+                false,
+                allow_copy,
+            );
+            (result, output)
+        };
+        let (copied, _) = import("copied", true);
+        assert_eq!(copied.unwrap_err(), COPY_REJECTED);
+
+        // The full library import gives the same result the re-encode alone does.
+        let (re_encoded, re_encoded_output) = import("re-encoded", false);
+        let output = root.join("display.mp4");
+        let imported = transcode_video(&damaged, &output, None, &root, &|_| {}, None);
+        assert_eq!(imported.is_ok(), re_encoded.is_ok());
+        if imported.is_ok() {
+            assert_ne!(video_packet_data(&output), video_packet_data(&damaged));
+            assert_eq!(
+                decoded_video_frames(&output),
+                decoded_video_frames(&re_encoded_output)
+            );
+        }
+
+        // Add clip still refuses the file outright.
+        let strict = transcode_video_with(
+            &damaged,
+            &root.join("strict.mp4"),
+            None,
+            &root,
+            &|_| {},
+            Some(&AtomicBool::new(false)),
+            false,
+        );
+        assert!(strict.is_err());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_keyframe_the_decoder_has_to_conceal_is_re_encoded_not_copied() {
+        let root = temp_dir("concealed-keyframe");
+        let source = root.join("source.mp4");
+        write_h264_source(&source, 50, 25, 0);
+        let damaged = root.join("damaged.mp4");
+        // The second keyframe keeps its slice header, so the decoder repairs
+        // the rest of it and reports no error.
+        write_damaged_copy(&source, &damaged, 25, 0.5);
+        std::fs::write(root.join("recording-meta.json"), b"{}").unwrap();
+        assert!(stream_copy_eligible(&damaged, 25));
+
+        let copied = transcode_video_attempt(
+            &damaged,
+            &root.join("copied.mp4"),
+            None,
+            &root,
+            &|_| {},
+            None,
+            false,
+            true,
+        );
+        assert_eq!(copied.unwrap_err(), COPY_REJECTED);
+
+        // Both kinds of import accept the file, as main does, and re-encode it.
+        let library = root.join("library.mp4");
+        transcode_video(&damaged, &library, None, &root, &|_| {}, None).unwrap();
+        let add_clip = root.join("add-clip.mp4");
+        transcode_video_with(
+            &damaged,
+            &add_clip,
+            None,
+            &root,
+            &|_| {},
+            Some(&AtomicBool::new(false)),
+            false,
+        )
+        .unwrap();
+        for output in [&library, &add_clip] {
+            assert_ne!(video_packet_data(output), video_packet_data(&damaged));
+            assert_eq!(decoded_video_frames(output), 50);
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// A 50-frame H264 MP4 whose second half switches to `second` (size and
+    /// range), the way a stream that was spliced or reconfigured mid-recording
+    /// carries a new SPS in band. The first half matches `write_h264_source`.
+    fn write_changing_source(path: &Path, second: (u32, u32, ffmpeg::color::Range)) {
+        ffmpeg::init().unwrap();
+        let codec = ffmpeg::encoder::find_by_name("libx264").unwrap();
+        // MPEG-TS keeps each segment's parameter sets in band.
+        let segments = path.with_extension("ts");
+        let mut output = avformat::output_as(&segments, "mpegts").unwrap();
+        let mut stream = output.add_stream(codec).unwrap();
+        stream.set_time_base((1, 25));
+        let index = stream.index();
+        let mut written = false;
+        for (segment, (width, height, range)) in [(64, 64, ffmpeg::color::Range::MPEG), second]
+            .into_iter()
+            .enumerate()
+        {
+            let mut context = avcodec::Context::new_with_codec(codec)
+                .encoder()
+                .video()
+                .unwrap();
+            context.set_width(width);
+            context.set_height(height);
+            context.set_format(avformat::Pixel::YUV420P);
+            context.set_time_base((1, 25));
+            context.set_frame_rate(Some((25, 1)));
+            context.set_colorspace(ffmpeg::color::Space::BT709);
+            context.set_color_range(range);
+            unsafe {
+                (*context.as_mut_ptr()).color_primaries =
+                    ffmpeg::ffi::AVColorPrimaries::AVCOL_PRI_BT709;
+                (*context.as_mut_ptr()).color_trc =
+                    ffmpeg::ffi::AVColorTransferCharacteristic::AVCOL_TRC_BT709;
+            }
+            let mut options = ffmpeg::Dictionary::new();
+            options.set("preset", "ultrafast");
+            options.set("g", "25");
+            options.set("keyint_min", "25");
+            options.set("bf", "0");
+            let mut encoder = context.open_as_with(codec, options).unwrap();
+            if !written {
+                output.stream_mut(index).unwrap().set_parameters(&encoder);
+                output.write_header().unwrap();
+                written = true;
+            }
+            let stream_time_base = output.stream(index).unwrap().time_base();
+            let mut packet = ffmpeg::Packet::empty();
+            let mut drain = |encoder: &mut ffmpeg::codec::encoder::Video,
+                             output: &mut avformat::context::Output| {
+                while encoder.receive_packet(&mut packet).is_ok() {
+                    packet.set_stream(index);
+                    let pts = packet.pts().unwrap() + segment as i64 * 25;
+                    packet.set_pts(Some(pts));
+                    packet.set_dts(Some(pts));
+                    packet.set_duration(1);
+                    packet.rescale_ts((1, 25), stream_time_base);
+                    packet.write_interleaved(output).unwrap();
+                }
+            };
+            for index in 0..25i64 {
+                let mut frame = ffmpeg::frame::Video::new(avformat::Pixel::YUV420P, width, height);
+                let stride = frame.stride(0);
+                for (i, pixel) in frame.data_mut(0).iter_mut().enumerate() {
+                    *pixel =
+                        ((i % stride * 37 + i / stride * 11 + index as usize * 5) % 200 + 16) as u8;
+                }
+                frame.data_mut(1).fill(128);
+                frame.data_mut(2).fill(128);
+                frame.set_pts(Some(index));
+                encoder.send_frame(&frame).unwrap();
+                drain(&mut encoder, &mut output);
+            }
+            encoder.send_eof().unwrap();
+            drain(&mut encoder, &mut output);
+        }
+        output.write_trailer().unwrap();
+        drop(output);
+
+        let mut input = avformat::input(&segments).unwrap();
+        let stream = input.streams().best(ffmpeg::media::Type::Video).unwrap();
+        let (in_index, time_base, parameters) =
+            (stream.index(), stream.time_base(), stream.parameters());
+        let mut output = avformat::output(path).unwrap();
+        let mut out_stream = output
+            .add_stream(ffmpeg::encoder::find(avcodec::Id::None))
+            .unwrap();
+        out_stream.set_parameters(parameters);
+        unsafe {
+            (*out_stream.parameters().as_mut_ptr()).codec_tag = 0;
+        }
+        out_stream.set_time_base(time_base);
+        output.write_header().unwrap();
+        let out_time_base = output.stream(0).unwrap().time_base();
+        for (stream, mut packet) in input.packets() {
+            if stream.index() != in_index {
+                continue;
+            }
+            packet.set_stream(0);
+            packet.set_position(-1);
+            packet.rescale_ts(time_base, out_time_base);
+            packet.write_interleaved(&mut output).unwrap();
+        }
+        output.write_trailer().unwrap();
+        // Windows can't delete a file FFmpeg still has open.
+        drop(input);
+        std::fs::remove_file(segments).unwrap();
+    }
+
+    #[test]
+    fn sources_that_change_shape_mid_stream_are_re_encoded_not_copied() {
+        let root = temp_dir("changing-shape");
+        std::fs::write(root.join("recording-meta.json"), b"{}").unwrap();
+        for (name, second) in [
+            ("resized", (96, 64, ffmpeg::color::Range::MPEG)),
+            ("full-range", (64, 64, ffmpeg::color::Range::JPEG)),
+        ] {
+            let source = root.join(format!("{name}.mp4"));
+            write_changing_source(&source, second);
+            assert!(stream_copy_eligible(&source, 25), "{name}");
+
+            let copied = transcode_video_attempt(
+                &source,
+                &root.join(format!("{name}-copied.mp4")),
+                None,
+                &root,
+                &|_| {},
+                None,
+                false,
+                true,
+            );
+            assert_eq!(copied.unwrap_err(), COPY_REJECTED, "{name}");
+
+            let output = root.join(format!("{name}-imported.mp4"));
+            transcode_video(&source, &output, None, &root, &|_| {}, None).unwrap();
+            assert_ne!(
+                video_packet_data(&output),
+                video_packet_data(&source),
+                "{name}"
+            );
+            assert_eq!(decoded_video_frames(&output), 50, "{name}");
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn deleting_the_bundle_stops_a_library_import_keyframe_scan() {
+        let root = temp_dir("scan-cancel");
+        let source = root.join("source.mp4");
+        write_h264_source(&source, 50, 25, 0);
+        let input = avformat::input(&source).unwrap();
+        let stream = input.streams().best(ffmpeg::media::Type::Video).unwrap();
+        let (index, time_base) = (stream.index(), stream.time_base());
+        drop(input);
+
+        std::fs::write(root.join("recording-meta.json"), b"{}").unwrap();
+        assert!(keyframes_within(
+            &source, index, time_base, 1.1, &root, None
+        ));
+        std::fs::remove_file(root.join("recording-meta.json")).unwrap();
+        assert!(!keyframes_within(
+            &source, index, time_base, 1.1, &root, None
+        ));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn sources_with_b_frames_or_sparse_keyframes_are_re_encoded() {
+        let root = temp_dir("not-copied");
+        let b_frames = root.join("b-frames.mp4");
+        write_h264_source(&b_frames, 50, 25, 2);
+        let sparse = root.join("sparse.mp4");
+        write_h264_source(&sparse, 100, 100, 0);
+        std::fs::write(root.join("recording-meta.json"), b"{}").unwrap();
+
+        assert!(!stream_copy_eligible(&b_frames, 25));
+        assert!(!stream_copy_eligible(&sparse, 25));
+
+        let output = root.join("display.mp4");
+        transcode_video(&sparse, &output, None, &root, &|_| {}, None).unwrap();
+        assert_ne!(video_packet_data(&output), video_packet_data(&sparse));
+        assert_eq!(decoded_video_frames(&output), 100);
         std::fs::remove_dir_all(root).unwrap();
     }
 

@@ -15,12 +15,15 @@ export default async function InfraKeysPage({
 	const { appId } = await params;
 	const { app } = await requireInfraApp(appId);
 	const apiKeys = await getInfraApiKeys(app.id);
-	const secretKey = apiKeys.find((k) => k.keyType === "secret");
+	const secretKey = (mode: "live" | "test") =>
+		apiKeys.find((k) => k.keyType === "secret" && k.mode === mode)?.keyPrefix ??
+		null;
 
 	return (
 		<ApiKeysClient
 			appId={app.id}
-			secretKeyPrefix={secretKey?.keyPrefix ?? null}
+			secretKeyPrefix={secretKey("live")}
+			testSecretKeyPrefix={secretKey("test")}
 		/>
 	);
 }

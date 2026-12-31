@@ -1,7 +1,8 @@
 "use client";
 
 import { classNames } from "@cap/utils";
-import { motion, useReducedMotion } from "motion/react";
+import { useReducedMotion } from "motion/react";
+import * as motion from "motion/react-m";
 
 export type ShareView = "classic" | "timeline";
 

@@ -156,6 +156,7 @@ Cap-Event-Type: video.ready
 | `id` | Identifies the event. Every retry, and the delivery to each of your endpoints, carries the same `id` |
 | `type` | The event type |
 | `createdAt` | When the event happened (ISO 8601) |
+| `test` | `true` when the video was created with a test key |
 | `data` | For video events, the video exactly as [Get Video](/docs/api/rest-api#get-video) returns it. See the [Video Object Reference](/docs/api/rest-api#video-object-reference). The example above is shortened |
 
 `externalUserId` is the `userId` the video was created with, so the event tells you whose video it is.

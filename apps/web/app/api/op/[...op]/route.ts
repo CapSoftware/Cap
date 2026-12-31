@@ -1,5 +1,7 @@
 import { buildEnv } from "@cap/env";
 import { createRouteHandler } from "@openpanel/nextjs/server";
+import { NextRequest } from "next/server";
+import { withoutGiftSecrets } from "@/lib/checkout/pro-gift";
 
 // First-party proxy for OpenPanel so ingestion (and the SDK script) is served
 // from our own origin instead of a third-party host that ad blockers drop.
@@ -17,6 +19,17 @@ const apiUrl = buildEnv.NEXT_PUBLIC_OPENPANEL_API_URL?.replace(/\/+$/, "");
 // and never await them, so the cap is invisible to users.
 export const maxDuration = 10;
 
-export const { GET, POST } = createRouteHandler(
-	apiUrl ? { apiUrl } : undefined,
-);
+const handler = createRouteHandler(apiUrl ? { apiUrl } : undefined);
+
+export const GET = handler.GET;
+
+export async function POST(request: NextRequest) {
+	const body = await request.text();
+	return handler.POST(
+		new NextRequest(request.url, {
+			method: "POST",
+			headers: request.headers,
+			body: withoutGiftSecrets(body),
+		}),
+	);
+}

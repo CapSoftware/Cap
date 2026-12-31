@@ -686,7 +686,12 @@ impl MP4Encoder {
                 .start_session_at_src_time(cm::Time::zero());
         }
 
-        let sample_rate = frame.rate().max(1) as i32;
+        let input_sample_rate = frame.rate().max(1);
+        let sample_rate = if self.audio_resampler.is_some() {
+            self.audio_output_rate.max(1) as i32
+        } else {
+            input_sample_rate as i32
+        };
         let requested_pts = duration_to_timescale_value(
             timestamp
                 .checked_sub(self.timestamp_offset)
@@ -694,18 +699,14 @@ impl MP4Encoder {
             sample_rate,
         );
         let converted_last_end = match (self.last_audio_end_pts, self.last_audio_timescale) {
-            (Some(end), Some(scale)) if scale == sample_rate => Some(end),
-            (Some(end), Some(scale)) => Some(
-                duration_to_timescale_value(timescale_value_to_duration(end, scale), sample_rate)
-                    .max(end.max(0) + 1),
-            ),
+            (Some(end), Some(scale)) => Some(rescale_audio_end_pts(end, scale, sample_rate)),
             _ => None,
         };
         let mut pts_value = requested_pts.max(converted_last_end.unwrap_or(0));
 
         if let Some(video_pts) = effective_video_pts {
-            let candidate_end = pts_value.saturating_add(frame.samples() as i64);
-            let audio_secs = candidate_end as f64 / sample_rate as f64;
+            let frame_duration_secs = frame.samples() as f64 / input_sample_rate as f64;
+            let audio_secs = pts_value as f64 / sample_rate as f64 + frame_duration_secs;
             let video_secs = video_pts.as_secs_f64();
             if audio_secs > video_secs + MAX_AV_DRIFT_SECS {
                 return Err(QueueFrameError::NotReadyForMore);
@@ -1103,6 +1104,19 @@ fn duration_to_timescale_value(duration: Duration, timescale: i32) -> i64 {
     value.min(i64::MAX as u128) as i64
 }
 
+fn rescale_audio_end_pts(end: i64, from_scale: i32, to_scale: i32) -> i64 {
+    if from_scale == to_scale {
+        return end;
+    }
+    if end <= 0 || from_scale <= 0 || to_scale <= 0 {
+        return 0;
+    }
+    let num = (end as i128) * (to_scale as i128);
+    let den = from_scale as i128;
+    let rescaled = (num + den - 1) / den;
+    rescaled.min(i64::MAX as i128) as i64
+}
+
 fn timescale_value_to_duration(value: i64, timescale: i32) -> Duration {
     let scale = timescale.max(1) as u128;
     let v = u128::from(value.max(0) as u64);
@@ -1176,6 +1190,15 @@ fn keyframe_interval_for_fps(fps: f32) -> i32 {
 #[allow(clippy::items_after_test_module)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rescale_audio_end_pts_converts_across_sample_rates_without_jumping() {
+        assert_eq!(rescale_audio_end_pts(480_000, 48_000, 48_000), 480_000);
+        assert_eq!(rescale_audio_end_pts(480_000, 48_000, 16_000), 160_000);
+        assert_eq!(rescale_audio_end_pts(44_100, 44_100, 48_000), 48_000);
+        assert_eq!(rescale_audio_end_pts(1, 48_000, 16_000), 1);
+        assert_eq!(rescale_audio_end_pts(0, 48_000, 16_000), 0);
+    }
     use cap_media_info::RawVideoFormat;
 
     fn valid_video_config() -> VideoInfo {

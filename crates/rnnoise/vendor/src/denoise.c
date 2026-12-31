@@ -230,6 +230,7 @@ struct RNNModel {
   void *blob;
   int blob_len;
   FILE *file;
+  WeightArray *weights;
 };
 
 RNNModel *rnnoise_model_from_buffer(const void *ptr, int len) {
@@ -239,6 +240,8 @@ RNNModel *rnnoise_model_from_buffer(const void *ptr, int len) {
   model->blob = NULL;
   model->const_blob = ptr;
   model->blob_len = len;
+  model->weights = NULL;
+  parse_weights(&model->weights, ptr, len);
   return model;
 }
 
@@ -254,6 +257,7 @@ RNNModel *rnnoise_model_from_file(FILE *f) {
   RNNModel *model;
   model = malloc(sizeof(*model));
   model->file = NULL;
+  model->weights = NULL;
 
   fseek(f, 0, SEEK_END);
   model->blob_len = ftell(f);
@@ -266,12 +270,14 @@ RNNModel *rnnoise_model_from_file(FILE *f) {
     rnnoise_model_free(model);
     return NULL;
   }
+  parse_weights(&model->weights, model->blob, model->blob_len);
   return model;
 }
 
 void rnnoise_model_free(RNNModel *model) {
   if (model->file != NULL) fclose(model->file);
   if (model->blob != NULL) free(model->blob);
+  if (model->weights != NULL) opus_free(model->weights);
   free(model);
 }
 
@@ -287,14 +293,18 @@ int rnnoise_init(DenoiseState *st, RNNModel *model) {
   memset(st, 0, sizeof(*st));
 #if !TRAINING
   if (model != NULL) {
-    WeightArray *list;
-    int ret = 1;
-    parse_weights(&list, model->blob ? model->blob : model->const_blob, model->blob_len);
-    if (list != NULL) {
-      ret = init_rnnoise(&st->model, list);
-      opus_free(list);
+    if (model->weights != NULL) {
+      if (init_rnnoise(&st->model, model->weights) != 0) return -1;
+    } else {
+      WeightArray *list;
+      int ret = 1;
+      parse_weights(&list, model->blob ? model->blob : model->const_blob, model->blob_len);
+      if (list != NULL) {
+        ret = init_rnnoise(&st->model, list);
+        opus_free(list);
+      }
+      if (ret != 0) return -1;
     }
-    if (ret != 0) return -1;
   }
 #ifndef USE_WEIGHTS_FILE
   else {
@@ -470,6 +480,14 @@ float rnnoise_process_frame(DenoiseState *st, float *out, const float *in) {
   static const float a_hp[2] = {-1.99599, 0.99600};
   static const float b_hp[2] = {-2, 1};
   rnn_biquad(x, st->mem_hp_x, in, b_hp, a_hp, FRAME_SIZE);
+  /* A decaying high-pass tail can keep pitch analysis in subnormal arithmetic
+     throughout a mute. Clear only the filter memory after a frame of zeros. */
+  if (fabsf(st->mem_hp_x[0]) < 1e-15f && fabsf(st->mem_hp_x[1]) < 1e-15f) {
+    for (i=0;i<FRAME_SIZE;i++) {
+      if (in[i] != 0) break;
+    }
+    if (i == FRAME_SIZE) st->mem_hp_x[0] = st->mem_hp_x[1] = 0;
+  }
   silence = rnn_compute_frame_features(st, X, P, Ex, Ep, Exp, features, x);
 
   if (!silence) {

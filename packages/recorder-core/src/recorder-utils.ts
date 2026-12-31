@@ -137,6 +137,15 @@ export const openShareUrlInNewTab = (shareUrl?: string | null) => {
 	return window.open(shareUrl, "_blank", "noopener,noreferrer") !== null;
 };
 
+export const openShareUrlInThisTab = (shareUrl?: string | null) => {
+	if (!shareUrl || typeof window === "undefined") {
+		return false;
+	}
+
+	window.location.assign(shareUrl);
+	return true;
+};
+
 export const selectRecordingPipelineFromSupport = (
 	hasAudio: boolean,
 	isMimeSupported: (candidate: string) => boolean,

@@ -27,20 +27,20 @@ vi.mock("next/navigation", () => ({
 vi.mock("@/app/utils/analytics", () => ({ trackEvent: vi.fn() }));
 
 const frameDelays = vi.hoisted(() => [] as number[]);
-vi.mock("gif.js", () => ({
-	default: class {
-		private finish?: (blob: Blob) => void;
-		addFrame(_canvas: HTMLCanvasElement, options: { delay: number }) {
-			frameDelays.push(options.delay);
-		}
-		on(event: string, callback: (blob: Blob) => void) {
-			if (event === "finished") this.finish = callback;
-		}
-		render() {
-			this.finish?.(new Blob(["encoded GIF"], { type: "image/gif" }));
-		}
-	},
-}));
+class TestWorker {
+	onmessage?: (event: MessageEvent) => void;
+	terminate = vi.fn();
+	postMessage({ index, delay }: { index: number; delay: number }) {
+		frameDelays.push(delay);
+		queueMicrotask(() =>
+			this.onmessage?.(
+				new MessageEvent("message", {
+					data: { index, data: [new Uint8Array([1])], cursor: 1 },
+				}),
+			),
+		);
+	}
+}
 
 let root: Root;
 let container: HTMLDivElement;
@@ -58,6 +58,7 @@ beforeEach(() => {
 	vi.spyOn(console, "log").mockImplementation(() => {});
 	output = undefined;
 	frameDelays.length = 0;
+	vi.stubGlobal("Worker", TestWorker);
 	originalCreate = URL.createObjectURL;
 	originalRevoke = URL.revokeObjectURL;
 	URL.createObjectURL = (blob) => {
@@ -145,7 +146,16 @@ it.each([
 		);
 		vi.spyOn(HTMLMediaElement.prototype, "src", "set").mockImplementation(
 			function (this: HTMLMediaElement) {
-				queueMicrotask(() => this.dispatchEvent(new Event("loadedmetadata")));
+				queueMicrotask(() => {
+					this.dispatchEvent(new Event("loadedmetadata"));
+					queueMicrotask(() => {
+						Object.defineProperty(this, "readyState", {
+							configurable: true,
+							value: 2,
+						});
+						this.dispatchEvent(new Event("loadeddata"));
+					});
+				});
 			},
 		);
 		vi.spyOn(
@@ -159,6 +169,9 @@ it.each([
 		vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => {});
 		vi.spyOn(HTMLMediaElement.prototype, "load").mockImplementation(() => {});
 		vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({
+			canvas: { width: 640, height: 360 },
+			fillRect: vi.fn(),
+			getImageData: () => ({ data: new Uint8ClampedArray(4) }),
 			drawImage: vi.fn(),
 		} as unknown as CanvasRenderingContext2D);
 		const bytes = await readFile(

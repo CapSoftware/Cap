@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { serverEnv } from "@cap/env";
 import { Storage, type User, type Video } from "@cap/web-domain";
-import { Effect, Either, Option, Schedule } from "effect";
+import { Cause, Effect, Either, Exit, Option, Runtime, Schedule } from "effect";
 import { getGoogleDriveVideoNames } from "./google-drive-names.ts";
 import {
 	getGoogleDriveRecordingIdentity,
@@ -136,15 +136,67 @@ const parseDriveJson = async <T>(response: Response) => {
 	return JSON.parse(text) as T;
 };
 
+const getDriveErrorReasons = (text: string): string[] => {
+	try {
+		const body: unknown = JSON.parse(text);
+		const errors =
+			typeof body === "object" && body !== null && "error" in body
+				? (body.error as { errors?: { reason?: unknown }[] } | null)?.errors
+				: undefined;
+		return Array.isArray(errors)
+			? errors.flatMap((error) =>
+					typeof error?.reason === "string" ? [error.reason] : [],
+				)
+			: [];
+	} catch {
+		return [];
+	}
+};
+
 export class GoogleDriveRequestError extends Error {
+	readonly reasons: readonly string[];
+
 	constructor(
 		readonly status: number,
 		text: string,
 	) {
 		super(`Google Drive request failed: ${status} ${text}`);
 		this.name = "GoogleDriveRequestError";
+		this.reasons = getDriveErrorReasons(text);
 	}
 }
+
+export const isGoogleDriveStorageFull = (error: unknown) => {
+	const pending: unknown[] = [error];
+	const visited = new Set<unknown>();
+	for (let index = 0; index < pending.length && index < 64; index++) {
+		const value = pending[index];
+		if (typeof value !== "object" || value === null || visited.has(value))
+			continue;
+		visited.add(value);
+		// Matched by name, not instanceof: route bundles can load this module twice.
+		if ((value as { name?: unknown }).name === "GoogleDriveRequestError") {
+			const { status, reasons } = value as {
+				status?: unknown;
+				reasons?: unknown;
+			};
+			if (
+				status === 403 &&
+				Array.isArray(reasons) &&
+				reasons.includes("storageQuotaExceeded")
+			)
+				return true;
+			continue;
+		}
+		if (Runtime.isFiberFailure(value))
+			pending.push(value[Runtime.FiberFailureCauseId]);
+		if (Exit.isExit(value) && Exit.isFailure(value)) pending.push(value.cause);
+		if (Cause.isCause(value))
+			pending.push(...Cause.failures(value), ...Cause.defects(value));
+		if ("cause" in value) pending.push(value.cause);
+	}
+	return false;
+};
 
 const assertDriveResponse = async (response: Response) => {
 	if (response.ok || response.status === 308) return;
@@ -903,6 +955,15 @@ const createGoogleDriveTextFileWithId = ({
 	).pipe(Effect.asVoid);
 };
 
+const DRIVE_RESERVATION_TAKEOVERS = 4;
+
+const reservationNotFound = () =>
+	new Storage.StorageError({
+		cause: new Error("Google Drive object reservation not found"),
+	});
+
+// A creator deletes its reservation when Drive refuses the create, so a missing
+// row will never complete: return None at once instead of polling it.
 const waitForReservedGoogleDriveObject = (
 	repo: StorageRepo,
 	integrationId: Storage.StorageIntegrationId,
@@ -911,15 +972,10 @@ const waitForReservedGoogleDriveObject = (
 	repo.getObjectByKey(integrationId, objectKey).pipe(
 		Effect.flatMap(
 			Option.match({
-				onNone: () =>
-					Effect.fail(
-						new Storage.StorageError({
-							cause: new Error("Google Drive object reservation not found"),
-						}),
-					),
+				onNone: () => Effect.succeed(Option.none<string>()),
 				onSome: (object) =>
 					object.uploadStatus === "complete"
-						? Effect.succeed(object.providerObjectId)
+						? Effect.succeed(Option.some(object.providerObjectId))
 						: Effect.fail(
 								new Storage.StorageError({
 									cause: new Error("Google Drive object reservation pending"),
@@ -932,6 +988,26 @@ const waitForReservedGoogleDriveObject = (
 			schedule: Schedule.exponential("100 millis"),
 		}),
 	);
+
+const retryAbandonedReservation = <A, E, R>(
+	attempt: Effect.Effect<Option.Option<A>, E, R>,
+) => {
+	const run = (
+		takeovers: number,
+	): Effect.Effect<A, E | Storage.StorageError, R> =>
+		attempt.pipe(
+			Effect.flatMap(
+				Option.match({
+					onSome: Effect.succeed,
+					onNone: () =>
+						takeovers > 0
+							? run(takeovers - 1)
+							: Effect.fail(reservationNotFound()),
+				}),
+			),
+		);
+	return run(DRIVE_RESERVATION_TAKEOVERS);
+};
 
 const getOrCreateGoogleDriveFolder = ({
 	repo,
@@ -960,7 +1036,7 @@ const getOrCreateGoogleDriveFolder = ({
 		);
 		if (Option.isSome(existing)) {
 			if (existing.value.uploadStatus === "complete") {
-				return existing.value.providerObjectId;
+				return Option.some(existing.value.providerObjectId);
 			}
 			return yield* waitForReservedGoogleDriveObject(
 				repo,
@@ -1014,8 +1090,8 @@ const getOrCreateGoogleDriveFolder = ({
 			),
 		);
 		yield* repo.markObjectComplete(input.integrationId, folderObjectKey);
-		return folderId;
-	});
+		return Option.some(folderId);
+	}).pipe(retryAbandonedReservation);
 
 const ensureGoogleDriveWarningFile = ({
 	repo,
@@ -1038,15 +1114,9 @@ const ensureGoogleDriveWarningFile = ({
 			input.integrationId,
 			warningObjectKey,
 		);
-		if (Option.isSome(existing)) {
-			if (existing.value.uploadStatus === "complete") return;
-			yield* waitForReservedGoogleDriveObject(
-				repo,
-				input.integrationId,
-				warningObjectKey,
-			);
-			return;
-		}
+		// The notice file is only for people browsing the folder; no upload reads
+		// it, so an upload never waits on another request that is writing it.
+		if (Option.isSome(existing)) return;
 
 		const warningFileId = yield* generateGoogleDriveFileId(config, tokenStore);
 		const reserved = yield* repo.reserveObject({
@@ -1065,14 +1135,7 @@ const ensureGoogleDriveWarningFile = ({
 			},
 		});
 
-		if (reserved.providerObjectId !== warningFileId) {
-			yield* waitForReservedGoogleDriveObject(
-				repo,
-				input.integrationId,
-				warningObjectKey,
-			);
-			return;
-		}
+		if (reserved.providerObjectId !== warningFileId) return;
 
 		yield* createGoogleDriveTextFileWithId({
 			config,

@@ -10,7 +10,7 @@ import {
 	videos,
 } from "@cap/database/schema";
 import type { Organisation, Video } from "@cap/web-domain";
-import { and, eq, inArray } from "drizzle-orm";
+import { and, DrizzleQueryError, eq, inArray } from "drizzle-orm";
 import { revalidatePath } from "next/cache";
 import {
 	canManageOrganizationSettings,
@@ -146,7 +146,7 @@ export async function removeVideosFromOrganization(
 		return {
 			success: false,
 			error:
-				error instanceof Error
+				error instanceof Error && !(error instanceof DrizzleQueryError)
 					? error.message
 					: "Failed to remove videos from organization",
 		};

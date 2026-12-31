@@ -1,5 +1,5 @@
-import ReactMarkdown from "react-markdown";
 import { formatPlayerTime } from "@/lib/player-time";
+import { type RenderedSummary, SummaryText } from "./SummaryText";
 
 type AiGenerationStatus =
 	| "QUEUED"
@@ -24,6 +24,7 @@ interface SummaryChaptersProps {
 		aiGenerationStatus: AiGenerationStatus | null;
 	};
 	aiLoading: boolean;
+	renderedSummary?: RenderedSummary | null;
 }
 
 const SummaryChapters = ({
@@ -32,6 +33,7 @@ const SummaryChapters = ({
 	handleSeek,
 	aiData,
 	aiLoading,
+	renderedSummary,
 }: SummaryChaptersProps) => {
 	const hasSummary = !isSummaryDisabled && !!aiData?.summary;
 	const hasChapters =
@@ -47,7 +49,7 @@ const SummaryChapters = ({
 				<>
 					<h3 className="text-lg font-medium">Summary</h3>
 					<div className="text-sm prose prose-sm prose-gray max-w-none prose-p:my-2 prose-ul:my-2 prose-li:my-0 prose-strong:text-gray-12">
-						<ReactMarkdown>{aiData.summary}</ReactMarkdown>
+						<SummaryText text={aiData.summary} rendered={renderedSummary} />
 					</div>
 				</>
 			)}

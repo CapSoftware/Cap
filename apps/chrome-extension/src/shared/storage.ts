@@ -25,6 +25,7 @@ export const WEBCAM_PREVIEW_DISMISSED_KEY =
 	"cap-extension-webcam-preview-dismissed";
 export const MEDIA_ACCESS_KEY = "cap-extension-media-access";
 export const FAILED_RECORDINGS_KEY = "cap-extension-failed-recordings";
+export const COMPLETED_SPOOLS_KEY = "cap-extension-completed-spools";
 const OVERLAY_TOKENS_KEY = "cap-extension-overlay-tokens";
 const LAST_WEBCAM_PREVIEW_FRAME_KEY = "cap-extension-last-webcam-preview-frame";
 const PRODUCTION_API_BASE_URL = "https://cap.so";
@@ -43,6 +44,7 @@ export type MediaAccessState = {
 // stay in the IndexedDB recording spool under sessionId until the upload is
 // retried successfully or the entry is pruned.
 export type FailedRecording = {
+	discoveredAt?: number;
 	sessionId: string;
 	videoId: string | null;
 	shareUrl: string | null;
@@ -54,6 +56,9 @@ export type FailedRecording = {
 	fps: number | null;
 	totalBytes: number;
 	createdAt: number;
+	partial?: boolean;
+	userId?: string;
+	apiOrigin?: string;
 	message: string | null;
 };
 
@@ -163,15 +168,15 @@ const removeSession = (keys: string[] | string) =>
 		chrome.storage.session.remove(keys, storageCallback(resolve, reject));
 	});
 
-export const loadSettings = async () => {
-	const result = await getLocal([SETTINGS_KEY]);
-	const saved = result[SETTINGS_KEY];
+export const effectiveApiBaseUrl = (url: string) =>
+	DEFAULT_API_BASE_URL !== PRODUCTION_API_BASE_URL &&
+	url === PRODUCTION_API_BASE_URL
+		? DEFAULT_API_BASE_URL
+		: url;
+
+const readSettings = (saved: unknown): ExtensionSettings => {
 	if (!isSettings(saved)) return defaultSettings;
-	const apiBaseUrl =
-		import.meta.env.MODE === "development" &&
-		saved.apiBaseUrl === PRODUCTION_API_BASE_URL
-			? DEFAULT_API_BASE_URL
-			: saved.apiBaseUrl;
+	const apiBaseUrl = effectiveApiBaseUrl(saved.apiBaseUrl);
 	return {
 		...defaultSettings,
 		...saved,
@@ -191,13 +196,47 @@ export const loadSettings = async () => {
 	};
 };
 
+export const loadSettings = async () =>
+	readSettings((await getLocal([SETTINGS_KEY]))[SETTINGS_KEY]);
+
 export const saveSettings = (settings: ExtensionSettings) =>
 	setLocal({ [SETTINGS_KEY]: settings });
 
-export const loadAuth = async () => {
+export const loadSavedServer = async () => {
+	const saved = (await getLocal([SETTINGS_KEY]))[SETTINGS_KEY];
+	return isSettings(saved) ? saved.apiBaseUrl : defaultSettings.apiBaseUrl;
+};
+
+export const loadStoredAuth = async () => {
 	const result = await getLocal([AUTH_KEY]);
 	const saved = result[AUTH_KEY];
 	return isAuth(saved) ? saved : null;
+};
+
+export const serverOrigin = (apiBaseUrl: string) => {
+	const url = new URL(apiBaseUrl);
+	if (url.protocol !== "https:" && url.protocol !== "http:")
+		throw new Error("Use an HTTP or HTTPS Cap URL.");
+	return url.origin;
+};
+
+export const loadAuth = async () => {
+	const result = await getLocal([AUTH_KEY, SETTINGS_KEY]);
+	const auth = result[AUTH_KEY];
+	if (!isAuth(auth)) return null;
+	const saved = result[SETTINGS_KEY];
+	const settings = readSettings(saved);
+	try {
+		const apiBaseUrl = serverOrigin(
+			auth.apiBaseUrl ??
+				(isSettings(saved) ? saved.apiBaseUrl : defaultSettings.apiBaseUrl),
+		);
+		return apiBaseUrl === serverOrigin(settings.apiBaseUrl)
+			? { ...auth, apiBaseUrl }
+			: null;
+	} catch {
+		return null;
+	}
 };
 
 export const saveAuth = (auth: ExtensionAuth) => setLocal({ [AUTH_KEY]: auth });
@@ -290,8 +329,6 @@ export const loadWebcamPreviewDismissed = async () => {
 export const saveWebcamPreviewDismissed = (dismissed: boolean) =>
 	setSession({ [WEBCAM_PREVIEW_DISMISSED_KEY]: dismissed });
 
-const MAX_FAILED_RECORDINGS = 5;
-
 const isFailedRecording = (value: unknown): value is FailedRecording => {
 	if (!value || typeof value !== "object") return false;
 	const candidate = value as Partial<FailedRecording>;
@@ -303,28 +340,50 @@ const isFailedRecording = (value: unknown): value is FailedRecording => {
 	);
 };
 
-export const loadFailedRecordings = async (): Promise<FailedRecording[]> => {
-	const result = await getLocal([FAILED_RECORDINGS_KEY]);
-	const saved = result[FAILED_RECORDINGS_KEY];
-	if (!Array.isArray(saved)) return [];
-	return saved.filter(isFailedRecording);
+const RECOVERY_STARTED_KEY = "cap-extension-recovery-started";
+export const recoveryStartedAt = async () => {
+	const saved = (await getLocal([RECOVERY_STARTED_KEY]))[RECOVERY_STARTED_KEY];
+	if (typeof saved === "number" && Number.isFinite(saved) && saved > 0)
+		return saved;
+	const started = Date.now();
+	await setLocal({ [RECOVERY_STARTED_KEY]: started });
+	return started;
 };
 
-// The metadata list is capped; entries pushed out by newer failures are
-// returned so the caller can also reclaim their spooled bytes in IndexedDB.
-// Silently dropping them would leave multi-GB spools stranded (and later
-// re-surfaced by the orphan sweep with videoId null, i.e. unretryable).
-export const saveFailedRecordings = async (
-	recordings: FailedRecording[],
-): Promise<{ kept: FailedRecording[]; dropped: FailedRecording[] }> => {
-	const sorted = [...recordings].sort(
-		(left, right) => right.createdAt - left.createdAt,
+const completedSpoolIds = (value: unknown) =>
+	new Set<string>(
+		Array.isArray(value) ? value.filter((id) => typeof id === "string") : [],
 	);
-	const kept = sorted.slice(0, MAX_FAILED_RECORDINGS);
-	const dropped = sorted.slice(MAX_FAILED_RECORDINGS);
-	await setLocal({ [FAILED_RECORDINGS_KEY]: kept });
-	return { kept, dropped };
+
+export const loadCompletedSpoolIds = async () =>
+	completedSpoolIds(
+		(await getLocal([COMPLETED_SPOOLS_KEY]))[COMPLETED_SPOOLS_KEY],
+	);
+
+export const setSpoolCleanupPending = (sessionId: string, pending: boolean) =>
+	withKeyLock(COMPLETED_SPOOLS_KEY, async () => {
+		const ids = await loadCompletedSpoolIds();
+		if (pending) ids.add(sessionId);
+		else ids.delete(sessionId);
+		await setLocal({ [COMPLETED_SPOOLS_KEY]: [...ids] });
+	});
+
+export const loadFailedRecordings = async (): Promise<FailedRecording[]> => {
+	const result = await getLocal([FAILED_RECORDINGS_KEY, COMPLETED_SPOOLS_KEY]);
+	const saved = result[FAILED_RECORDINGS_KEY];
+	if (!Array.isArray(saved)) return [];
+	const completed = completedSpoolIds(result[COMPLETED_SPOOLS_KEY]);
+	return saved
+		.filter(isFailedRecording)
+		.filter((entry) => !completed.has(entry.sessionId));
 };
+
+export const saveFailedRecordings = (recordings: FailedRecording[]) =>
+	setLocal({
+		[FAILED_RECORDINGS_KEY]: [...recordings].sort(
+			(a, b) => b.createdAt - a.createdAt,
+		),
+	});
 
 export const upsertFailedRecording = (recording: FailedRecording) =>
 	withKeyLock(FAILED_RECORDINGS_KEY, async () => {
@@ -349,6 +408,9 @@ export const removeFailedRecording = (sessionId: string) =>
 // orphan sweep to surface a retryable failed-recording entry (videoId,
 // subpath, dimensions) instead of a download-only one.
 export type LiveRecordingManifest = {
+	userId: string;
+	apiOrigin: string;
+	partial?: boolean;
 	sessionId: string;
 	videoId: string;
 	shareUrl: string;
@@ -475,21 +537,28 @@ export const isOverlayTokenRegistered = async (token: string) => {
 	return Object.hasOwn(tokens, token);
 };
 
-// The uploading-tab id is service-worker state, but MV3 workers restart at
-// any time; mirroring the id into session storage lets a restarted worker
-// reuse the existing tab instead of opening a duplicate.
 const UPLOAD_PROGRESS_TAB_KEY = "cap-extension-upload-progress-tab";
 
-export const loadUploadProgressTabId = async (): Promise<number | null> => {
-	const result = await getSession([UPLOAD_PROGRESS_TAB_KEY]);
-	const saved = result[UPLOAD_PROGRESS_TAB_KEY];
-	return typeof saved === "number" && Number.isFinite(saved) ? saved : null;
-};
+export type UploadProgressTab = { tabId: number; videoId: string };
 
-export const saveUploadProgressTabId = (tabId: number | null) =>
-	tabId === null
+export const loadUploadProgressTab =
+	async (): Promise<UploadProgressTab | null> => {
+		const result = await getSession([UPLOAD_PROGRESS_TAB_KEY]);
+		const saved = result[UPLOAD_PROGRESS_TAB_KEY];
+		return saved &&
+			typeof saved === "object" &&
+			"tabId" in saved &&
+			typeof saved.tabId === "number" &&
+			"videoId" in saved &&
+			typeof saved.videoId === "string"
+			? { tabId: saved.tabId, videoId: saved.videoId }
+			: null;
+	};
+
+export const saveUploadProgressTab = (tab: UploadProgressTab | null) =>
+	tab === null
 		? removeSession(UPLOAD_PROGRESS_TAB_KEY)
-		: setSession({ [UPLOAD_PROGRESS_TAB_KEY]: tabId });
+		: setSession({ [UPLOAD_PROGRESS_TAB_KEY]: tab });
 
 export const loadSharedRecordingState =
 	async (): Promise<SharedRecordingState | null> => {
@@ -844,7 +913,9 @@ const isAuth = (value: unknown): value is ExtensionAuth => {
 	const candidate = value as Partial<ExtensionAuth>;
 	return (
 		typeof candidate.authApiKey === "string" &&
-		typeof candidate.userId === "string"
+		typeof candidate.userId === "string" &&
+		(candidate.apiBaseUrl === undefined ||
+			typeof candidate.apiBaseUrl === "string")
 	);
 };
 
