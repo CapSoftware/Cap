@@ -652,17 +652,7 @@ impl TimeModel {
                 .then(|| {
                     let base = clip_starts[s.clip as usize];
                     if e == edited_end {
-                        let exact = base + s.end;
-                        let rounded = exact as f32;
-                        if is_end
-                            && self.segments.iter().any(|other| {
-                                let start = clip_starts[other.clip as usize] + other.start;
-                                start >= exact && start < f64::from(rounded)
-                            })
-                        {
-                            return f64::from(rounded.next_down());
-                        }
-                        return exact;
+                        return base + s.end;
                     }
                     base + s.start + (e - s.out_start) * s.timescale
                 })

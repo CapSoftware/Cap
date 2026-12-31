@@ -87,7 +87,6 @@ fn indexed_lookup_matches_reverse_scan_at_shared_edges_and_gaps() {
         .enumerate()
         .map(|(index, (start, end))| SourceToEditedMapping {
             source_start: index as f64 * 10.0,
-            migration_end: (index as f64 * 10.0 + end - start) as f32,
             source_end: index as f64 * 10.0 + end - start,
             edited_start: start,
             edited_end: end,
@@ -108,12 +107,11 @@ fn indexed_lookup_matches_reverse_scan_at_shared_edges_and_gaps() {
                 } else {
                     time >= mapping.edited_start
                 };
-                (after_start && time <= mapping.edited_end)
-                    .then_some(migrated_time(mapping, time, is_end))
+                (after_start && time <= mapping.edited_end).then_some(migrated_time(mapping, time))
             });
             assert_eq!(
-                source_time_at(&mappings, time, is_end).map(f32::to_bits),
-                expected.map(f32::to_bits)
+                source_time_at(&mappings, time, is_end).map(f64::to_bits),
+                expected.map(f64::to_bits)
             );
         }
     }
@@ -259,13 +257,11 @@ fn baseline_synchronize(project: &mut ProjectConfiguration, recording_durations:
     }
     if !captions.source_timed {
         let holds = timeline.hold_windows();
-        let mappings = migration_mappings(timeline, recording_durations);
+        let mappings = build_source_to_edited_mappings(timeline, recording_durations);
         let output_end = timeline.duration() as f32;
         let to_source = |output: f32, is_end: bool| -> Option<f32> {
             if output == output_end {
-                return mappings
-                    .last()
-                    .map(|mapping| migrated_time(mapping, mapping.edited_end, is_end));
+                return mappings.last().map(|mapping| mapping.source_end as f32);
             }
             let output_time = f64::from(output);
             let effective = output_time
@@ -291,7 +287,7 @@ fn baseline_synchronize(project: &mut ProjectConfiguration, recording_durations:
                 } else {
                     effective >= mapping.edited_start
                 };
-                (after_start && effective <= end).then(|| migrated_time(mapping, effective, is_end))
+                (after_start && effective <= end).then(|| migrated_time(mapping, effective) as f32)
             })
         };
         captions.segments = captions
@@ -483,10 +479,10 @@ fn migrated_ends_keep_holds_without_spilling_across_recordings() {
 }
 
 #[test]
-fn rounded_ends_only_clamp_when_another_trim_would_show_the_caption() {
+fn rounded_ends_survive_holds_empty_trims_and_extending_the_next_recording() {
     let cut = 1025.0000610361562;
     for with_words in [false, true] {
-        for (clips, durations, hold, start, end) in [
+        for (clips, durations, hold, start, end, extend) in [
             (
                 serde_json::json!([
                     {"start":1024.0,"end":cut,"timescale":1.0},
@@ -497,6 +493,42 @@ fn rounded_ends_only_clamp_when_another_trim_would_show_the_caption() {
                 serde_json::json!([]),
                 0.5,
                 (cut - 1024.0) as f32,
+                false,
+            ),
+            (
+                serde_json::json!([
+                    {"start":1024.0,"end":1025.00007,"timescale":1.0},
+                    {"start":0.0,"end":5.0,"timescale":1.0},
+                    {"start":1025.00007,"end":1025.00007,"timescale":1.0}
+                ]),
+                vec![1030.0],
+                serde_json::json!([]),
+                1.00001,
+                1.00007,
+                false,
+            ),
+            (
+                serde_json::json!([
+                    {"start":1024.0,"end":1025.00007,"timescale":1.0},
+                    {"start":0.0,"end":5.0,"timescale":1.0},
+                    {"start":1025.00007,"end":1030.0,"timescale":1.0}
+                ]),
+                vec![1030.0],
+                serde_json::json!([{"start":1.00005,"end":2.00005,"layout":"fullscreen"}]),
+                0.5,
+                2.00007,
+                false,
+            ),
+            (
+                serde_json::json!([
+                    {"recordingSegment":1,"start":1.0,"end":5.0,"timescale":1.0},
+                    {"start":1024.0,"end":1025.00007,"timescale":1.0}
+                ]),
+                vec![1025.00007, 5.0],
+                serde_json::json!([]),
+                4.5,
+                5.00007,
+                true,
             ),
             (
                 serde_json::json!([
@@ -507,6 +539,7 @@ fn rounded_ends_only_clamp_when_another_trim_would_show_the_caption() {
                 serde_json::json!([{"start":5.00005,"end":6.00005,"layout":"fullscreen"}]),
                 4.5,
                 6.00007,
+                true,
             ),
         ] {
             let mut project = ProjectConfiguration {
@@ -541,6 +574,23 @@ fn rounded_ends_only_clamp_when_another_trim_would_show_the_caption() {
             let track = &project.timeline.as_ref().unwrap().caption_segments;
             assert_eq!(track.len(), 1);
             assert!((track[0].end - f64::from(end)).abs() < 0.0001);
+            let mut reopened: ProjectConfiguration =
+                serde_json::from_str(&serde_json::to_string(&project).unwrap()).unwrap();
+            if extend {
+                reopened.timeline.as_mut().unwrap().segments[0].start = 0.0;
+            }
+            synchronize_captions(&mut reopened, &durations);
+            let track = &reopened.timeline.as_ref().unwrap().caption_segments;
+            assert_eq!(track.len(), 1);
+            let shift = if extend { 1.0 } else { 0.0 };
+            let expected_start = if extend && !hold.as_array().unwrap().is_empty() {
+                6.5
+            } else {
+                f64::from(start) + shift
+            };
+            assert!((track[0].start - expected_start).abs() < 0.0001);
+            assert!((track[0].end - f64::from(end) - shift).abs() < 0.0001);
+            assert!(track[0].end > track[0].start);
         }
     }
 }

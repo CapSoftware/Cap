@@ -140,6 +140,22 @@ fn clip_starts(durations: &[f64]) -> Vec<f64> {
     starts
 }
 
+fn rounded_legacy_cut(time: &TimeModel, starts: &[f64], end: f64) -> bool {
+    let spill = end..f64::from(end as f32);
+    if spill.is_empty() {
+        return false;
+    }
+    let mut trims = time.segments.iter().filter(|s| s.start < s.end);
+    trims
+        .clone()
+        .any(|s| starts[s.clip as usize] + s.end == end)
+        && (starts
+            .windows(2)
+            .skip(1)
+            .any(|clip| spill.contains(&clip[0]))
+            || trims.any(|s| spill.contains(&(starts[s.clip as usize] + s.start))))
+}
+
 /// Projects source-timed captions through `config`'s edit list.
 fn model_project(
     captions: &[CaptionSegment],
@@ -176,10 +192,27 @@ fn model_project(
             .collect();
         let mut pieces = Vec::new();
         for s in &time.segments {
+            if caption.recording_clip.is_some_and(|clip| clip != s.clip) {
+                continue;
+            }
             let lo = starts[s.clip as usize] + s.start;
             let hi = starts[s.clip as usize] + s.end;
             let place = |a: f64, b: f64| -> Option<(f64, f64)> {
-                let (a, b) = (a.max(lo), b.min(hi));
+                let end = caption
+                    .recording_clip
+                    .and_then(|clip| {
+                        time.segments
+                            .iter()
+                            .filter(|other| other.clip == clip && other.start < other.end)
+                            .map(|other| starts[clip as usize] + other.end)
+                            .filter(|&end| {
+                                f64::from(end as f32) == b
+                                    && rounded_legacy_cut(&time, &starts, end)
+                            })
+                            .min_by(f64::total_cmp)
+                    })
+                    .unwrap_or(b);
+                let (a, b) = (a.max(lo), end.min(hi));
                 (a < b).then(|| {
                     (
                         time.to_output(s.out_start + (a - lo) / s.timescale),
@@ -241,23 +274,54 @@ fn model_migrate(
     let mut out: Vec<CaptionSegment> = legacy
         .iter()
         .filter_map(|c| {
+            let start = to_source(c.start, false)?;
+            let end = to_source(c.end, c.start != c.end)?;
+            let words: Vec<_> = c
+                .words
+                .iter()
+                .filter_map(|w| {
+                    Some((
+                        w,
+                        to_source(w.start, false)?,
+                        to_source(w.end, w.start != w.end)?,
+                    ))
+                })
+                .collect();
+            let spills = |a: f64, b: f64| a < b && rounded_legacy_cut(&time, &starts, b);
+            let recording_clip = if spills(start, end)
+                || words.iter().any(|&(_, a, b)| spills(a, b))
+            {
+                starts
+                    .windows(2)
+                    .position(|clip| {
+                        let inside = |a: f64, b: f64| a.min(b) >= clip[0] && a.max(b) <= clip[1];
+                        inside(start, end) && words.iter().all(|&(_, a, b)| inside(a, b))
+                    })
+                    .map(|clip| clip as u32)
+            } else {
+                None
+            };
+            let store = |a: f64, b: f64| {
+                if recording_clip.is_none() && spills(a, b) {
+                    (b as f32).next_down()
+                } else {
+                    b as f32
+                }
+            };
             Some(CaptionSegment {
                 id: c.id.clone(),
-                start: to_source(c.start, false)? as f32,
-                end: to_source(c.end, c.start != c.end)? as f32,
+                start: start as f32,
+                end: store(start, end),
                 text: c.text.clone(),
-                words: c
-                    .words
-                    .iter()
-                    .filter_map(|w| {
-                        Some(CaptionWord {
-                            text: w.text.clone(),
-                            start: to_source(w.start, false)? as f32,
-                            end: to_source(w.end, w.start != w.end)? as f32,
-                        })
+                words: words
+                    .into_iter()
+                    .map(|(word, a, b)| CaptionWord {
+                        text: word.text.clone(),
+                        start: a as f32,
+                        end: store(a, b),
                     })
                     .collect(),
-                recording_clip: None,
+                recording_clip,
             })
         })
         .collect();
@@ -721,6 +785,7 @@ fn migration_problems(
     }
     for (a, b) in migrated.iter().zip(&expected) {
         let same = a.id == b.id
+            && a.recording_clip == b.recording_clip
             && close(f64::from(a.start), f64::from(b.start))
             && close(f64::from(a.end), f64::from(b.end))
             && a.words.len() == b.words.len()

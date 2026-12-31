@@ -69,7 +69,6 @@ fn clamp_caption_segment_words(segment: &CaptionSegment) -> CaptionSegment {
 }
 
 struct SourceToEditedMapping {
-    migration_end: f32,
     source_start: f64,
     source_end: f64,
     edited_start: f64,
@@ -77,18 +76,15 @@ struct SourceToEditedMapping {
     timescale: f64,
 }
 
-fn migrated_time(mapping: &SourceToEditedMapping, effective: f64, is_end: bool) -> f32 {
+fn migrated_time(mapping: &SourceToEditedMapping, effective: f64) -> f64 {
     if effective == mapping.edited_end {
-        return if is_end {
-            mapping.migration_end
-        } else {
-            mapping.source_end as f32
-        };
+        mapping.source_end
+    } else {
+        mapping.source_start + (effective - mapping.edited_start) * mapping.timescale
     }
-    (mapping.source_start + (effective - mapping.edited_start) * mapping.timescale) as f32
 }
 
-fn source_time_at(mappings: &[SourceToEditedMapping], effective: f64, is_end: bool) -> Option<f32> {
+fn source_time_at(mappings: &[SourceToEditedMapping], effective: f64, is_end: bool) -> Option<f64> {
     let end = mappings.partition_point(|mapping| {
         if is_end && effective != 0.0 {
             mapping.edited_start < effective
@@ -99,33 +95,58 @@ fn source_time_at(mappings: &[SourceToEditedMapping], effective: f64, is_end: bo
     let mapping = mappings
         .get(end.checked_sub(1)?)
         .filter(|mapping| effective <= mapping.edited_end)?;
-    Some(migrated_time(mapping, effective, is_end))
+    Some(migrated_time(mapping, effective))
 }
 
-fn migration_mappings(
+struct RoundedCut {
+    clip: u32,
+    start: f64,
+    end: f64,
+}
+
+fn rounded_cuts(
+    mappings: &[SourceToEditedMapping],
     timeline: &TimelineConfiguration,
     durations: &[f64],
-) -> Vec<SourceToEditedMapping> {
-    let mut mappings = build_source_to_edited_mappings(timeline, durations);
+) -> HashMap<u64, RoundedCut> {
+    let mut offsets = vec![0.0];
+    for duration in durations {
+        offsets.push(offsets.last().unwrap() + duration);
+    }
     let mut starts: Vec<_> = mappings
         .iter()
+        .filter(|m| m.source_start < m.source_end && m.source_start.is_finite())
         .map(|m| m.source_start)
-        .filter(|t| t.is_finite())
         .collect();
+    starts.extend(
+        offsets
+            .iter()
+            .skip(1)
+            .take(durations.len().saturating_sub(1))
+            .copied()
+            .filter(|t| t.is_finite()),
+    );
     starts.sort_unstable_by(f64::total_cmp);
-    for mapping in &mut mappings {
-        let rounded = mapping.source_end as f32;
-        if f64::from(rounded) > mapping.source_end {
-            let next = starts.partition_point(|&start| start < mapping.source_end);
-            if starts
-                .get(next)
-                .is_some_and(|&start| start < f64::from(rounded))
-            {
-                mapping.migration_end = rounded.next_down();
+    let mut cuts = HashMap::new();
+    for (mapping, segment) in mappings.iter().zip(&timeline.segments) {
+        let exact = mapping.source_end;
+        let rounded = f64::from(exact as f32);
+        let clip = segment.recording_clip as usize;
+        if rounded > exact && mapping.source_start < exact && clip < durations.len() {
+            let next = starts.partition_point(|&start| start < exact);
+            if starts.get(next).is_some_and(|&start| start < rounded) {
+                cuts.insert(
+                    exact.to_bits(),
+                    RoundedCut {
+                        clip: segment.recording_clip,
+                        start: offsets[clip],
+                        end: offsets[clip + 1],
+                    },
+                );
             }
         }
     }
-    mappings
+    cuts
 }
 
 fn build_source_to_edited_mappings(
@@ -151,7 +172,6 @@ fn build_source_to_edited_mappings(
                 .copied()
                 .unwrap_or(0.0);
             SourceToEditedMapping {
-                migration_end: (recording_offset + segment.end) as f32,
                 source_start: recording_offset + segment.start,
                 source_end: recording_offset + segment.end,
                 edited_start,
@@ -359,6 +379,18 @@ fn map_captions_to_edited_timeline(
     } else {
         Vec::new()
     };
+    // Only captions tied to a recording need to disambiguate a rounded cut.
+    // Applying this to all words would erase real overlaps shorter than one f32 step.
+    let mut cut_ends = HashMap::new();
+    if !clip_mappings.is_empty() {
+        for (bits, cut) in rounded_cuts(&mappings, timeline, recording_durations) {
+            let exact = f64::from_bits(bits);
+            cut_ends
+                .entry((cut.clip, (exact as f32).to_bits()))
+                .and_modify(|end: &mut f64| *end = end.min(exact))
+                .or_insert(exact);
+        }
+    }
     end_mappings_at_media(&mut mappings, timeline, recording_durations);
     let mappings_ordered = mappings
         .iter()
@@ -388,6 +420,12 @@ fn map_captions_to_edited_timeline(
 
     for caption in raw_segments {
         let first_mapped = result.len();
+        let source_end = |end: f32| {
+            caption
+                .recording_clip
+                .and_then(|clip| cut_ends.get(&(clip, end.to_bits())).copied())
+                .unwrap_or_else(|| f64::from(end))
+        };
         let word_bounds = if caption.words.is_empty() {
             None
         } else {
@@ -460,7 +498,7 @@ fn map_captions_to_edited_timeline(
                 for word in &caption.words {
                     let Some((start, end)) = map_time_range_within_mapping(
                         f64::from(word.start),
-                        f64::from(word.end.min(word.start + MAX_CAPTION_WORD_DURATION)),
+                        source_end(word.end.min(word.start + MAX_CAPTION_WORD_DURATION)),
                         mapping,
                     ) else {
                         continue;
@@ -493,7 +531,7 @@ fn map_captions_to_edited_timeline(
             } else {
                 let Some((start, end)) = map_time_range_within_mapping(
                     f64::from(caption.start),
-                    f64::from(caption.end),
+                    source_end(caption.end),
                     mapping,
                 ) else {
                     continue;
@@ -581,7 +619,8 @@ pub fn synchronize_captions(project: &mut ProjectConfiguration, recording_durati
     }
     if !captions.source_timed {
         let holds = timeline.hold_windows();
-        let mappings = migration_mappings(timeline, recording_durations);
+        let mappings = build_source_to_edited_mappings(timeline, recording_durations);
+        let cuts = rounded_cuts(&mappings, timeline, recording_durations);
         let mappings_ordered = mappings.len() >= 128
             && mappings.iter().all(|mapping| {
                 mapping.edited_start.is_finite()
@@ -597,11 +636,9 @@ pub fn synchronize_captions(project: &mut ProjectConfiguration, recording_durati
             .map(|mapping| effective_to_output(&holds, mapping.edited_start) as f32)
             .collect();
         let output_end = timeline.duration() as f32;
-        let to_source = |output: f32, is_end: bool| -> Option<f32> {
+        let to_source = |output: f32, is_end: bool| -> Option<f64> {
             if output == output_end {
-                return mappings
-                    .last()
-                    .map(|mapping| migrated_time(mapping, mapping.edited_end, is_end));
+                return mappings.last().map(|mapping| mapping.source_end);
             }
             let output_time = f64::from(output);
             let effective = output_time
@@ -631,7 +668,7 @@ pub fn synchronize_captions(project: &mut ProjectConfiguration, recording_durati
                 } else {
                     effective >= mapping.edited_start
                 };
-                (after_start && effective <= end).then(|| migrated_time(mapping, effective, is_end))
+                (after_start && effective <= end).then(|| migrated_time(mapping, effective))
             })
         };
         let source_range = |start: f32, end: f32| {
@@ -648,25 +685,48 @@ pub fn synchronize_captions(project: &mut ProjectConfiguration, recording_durati
             .iter()
             .filter_map(|caption| {
                 let (start, end) = source_range(caption.start, caption.end)?;
-                let words = caption
-                    .words
-                    .iter()
-                    .filter_map(|word| {
-                        let (start, end) = source_range(word.start, word.end)?;
-                        Some(CaptionWord {
-                            text: word.text.clone(),
-                            start,
-                            end,
-                        })
-                    })
-                    .collect();
+                let mut words = Vec::with_capacity(caption.words.len());
+                let mut cut = cuts.get(&end.to_bits()).filter(|_| start < end);
+                let mut first = start.min(end);
+                let mut last = start.max(end);
+                for word in &caption.words {
+                    let Some((word_start, word_end)) = source_range(word.start, word.end) else {
+                        continue;
+                    };
+                    first = first.min(word_start).min(word_end);
+                    last = last.max(word_start).max(word_end);
+                    if word_start < word_end && cut.is_none() {
+                        cut = cuts.get(&word_end.to_bits());
+                    }
+                    words.push((word, word_start, word_end));
+                }
+                // A caption spanning recordings cannot be tied to just one of them.
+                // Only those ranges still need inward rounding to avoid a second piece.
+                let recording_clip = cut
+                    .filter(|cut| first >= cut.start && last <= cut.end)
+                    .map(|cut| cut.clip);
+                let save_end = |start: f64, end: f64| {
+                    if recording_clip.is_none() && start < end && cuts.contains_key(&end.to_bits())
+                    {
+                        (end as f32).next_down()
+                    } else {
+                        end as f32
+                    }
+                };
                 Some(CaptionSegment {
                     id: caption.id.clone(),
-                    start,
-                    end,
+                    start: start as f32,
+                    end: save_end(start, end),
                     text: caption.text.clone(),
-                    words,
-                    recording_clip: None,
+                    words: words
+                        .into_iter()
+                        .map(|(word, start, end)| CaptionWord {
+                            text: word.text.clone(),
+                            start: start as f32,
+                            end: save_end(start, end),
+                        })
+                        .collect(),
+                    recording_clip,
                 })
             })
             .collect();
