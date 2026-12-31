@@ -46,14 +46,16 @@ fn fs_main(@builtin(position) frag_coord: vec4<f32>) -> @location(0) vec4<f32> {
     let key_direction = key / key_length;
     let pixel = chroma(color.rgb);
 
-    // Muted keys need a brightness cue to distinguish similar tints. Saturated
-    // backdrops can rely on chroma alone, even under uneven lighting.
-    let chromatic = smoothstep(0.01, 0.04, key_strength);
+    // A neutral key has no reliable hue. Bound the response to chroma noise
+    // without letting a close brightness match cancel a different tint.
+    let muted_threshold = 0.04;
+    let chromatic = smoothstep(0.01, muted_threshold, key_strength);
     let saturated = smoothstep(0.05, 0.1, key_strength);
+    let chroma_distance = length(pixel - key) / max(key_strength, muted_threshold);
     let rgb_distance = length(color.rgb - uniforms.key_color.rgb);
-    let chroma_distance = length(pixel - key) / key_length;
-    let muted_distance = max(chroma_distance, rgb_distance * (1.0 - saturated));
-    let distance = mix(rgb_distance / 0.25, muted_distance, chromatic);
+    let relative_distance = rgb_distance / max(length(uniforms.key_color.rgb), 0.25);
+    let brightness_distance = mix(rgb_distance / 0.25, relative_distance, chromatic);
+    let distance = max(chroma_distance, brightness_distance * (1.0 - saturated));
     let ramp = clamp((distance - tolerance) / softness, 0.0, 1.0);
     let alpha = ramp * ramp * (3.0 - 2.0 * ramp);
 

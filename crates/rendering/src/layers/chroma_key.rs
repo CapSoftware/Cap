@@ -463,6 +463,14 @@ mod tests {
                 [90, 180, 100],
                 "green detail",
             ),
+            (
+                [218, 223, 218],
+                0.5,
+                [233, 213, 222],
+                [233, 213, 222],
+                "pink detail on a nearly neutral backdrop",
+            ),
+            ([200, 220, 200], 0.5, [120, 132, 120], BEHIND, "deep shadow"),
             ([200, 220, 200], 0.5, [140, 154, 140], BEHIND, "shadow"),
             (
                 [140, 160, 140],
