@@ -3,6 +3,8 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
 	head: vi.fn(),
+	discard: vi.fn(),
+	current: vi.fn(),
 	insert: vi.fn(),
 }));
 
@@ -23,7 +25,7 @@ vi.mock("@cap/database", () => ({
 				...this,
 				select: () => ({
 					from: () => ({
-						where: () => ({ for: async () => [video] }),
+						where: () => ({ for: mocks.current }),
 					}),
 				}),
 			});
@@ -60,6 +62,7 @@ vi.mock("@cap/web-backend", () => ({
 		getAccessForVideo: () =>
 			Effect.succeed([
 				{
+					deleteObjects: mocks.discard,
 					headObject: (key: string) =>
 						key === thumbnailKey
 							? mocks.head()
@@ -89,7 +92,7 @@ function s3Error(name: string, httpStatusCode: number) {
 	});
 }
 
-async function postComment() {
+async function postComment(timestamp: number | null = null) {
 	return newMediaComment({
 		videoId: "video-1" as never,
 		commentId: "comment-1" as never,
@@ -97,7 +100,7 @@ async function postComment() {
 		kind: "video",
 		durationSeconds: 5,
 		parentCommentId: "" as never,
-		timestamp: null,
+		timestamp,
 		hasThumbnail: true,
 		authorImage: null,
 	});
@@ -110,6 +113,8 @@ function savedThumbnailKey() {
 describe("newMediaComment thumbnail check", () => {
 	beforeEach(() => {
 		mocks.head.mockReset();
+		mocks.current.mockReset().mockResolvedValue([video]);
+		mocks.discard.mockReset().mockReturnValue(Effect.void);
 		mocks.insert.mockReset().mockResolvedValue(undefined);
 	});
 
@@ -160,6 +165,24 @@ describe("newMediaComment thumbnail check", () => {
 		expect(mocks.insert).toHaveBeenCalledOnce();
 		expect(savedThumbnailKey()).toBeUndefined();
 	});
+
+	it.each([false, true])(
+		"discards only unclaimed uploads after an edit (already saved: %s)",
+		async (saved) => {
+			mocks.head.mockReturnValue(Effect.succeed({ ContentLength: 128 }));
+			mocks.current
+				.mockResolvedValueOnce([{ ...video, source: { outputKey: "new.mp4" } }])
+				.mockResolvedValueOnce(saved ? [{ id: "comment-1" }] : []);
+			await expect(postComment(1)).rejects.toThrow("Video was edited");
+			expect(mocks.insert).not.toHaveBeenCalled();
+			if (saved) expect(mocks.discard).not.toHaveBeenCalled();
+			else
+				expect(mocks.discard).toHaveBeenCalledWith([
+					{ Key: mediaKey },
+					{ Key: thumbnailKey },
+				]);
+		},
+	);
 
 	it("keeps a thumbnail that exists", async () => {
 		mocks.head.mockReturnValue(Effect.succeed({ ContentLength: 128 }));

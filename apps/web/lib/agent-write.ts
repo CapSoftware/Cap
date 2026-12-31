@@ -1,3 +1,4 @@
+import { playbackKey, samePlayback } from "@/lib/comment-playback";
 import "server-only";
 
 import { createHash } from "node:crypto";
@@ -485,8 +486,11 @@ export const createAgentFeedback = Effect.fn("Agent.createFeedback")(
 				if (
 					current &&
 					input.timestampMs !== null &&
-					JSON.stringify(current.source) !==
-						JSON.stringify(input.playbackSource)
+					!samePlayback(
+						input.videoId,
+						playbackKey(input.playbackSource),
+						playbackKey(current.source),
+					)
 				) {
 					await releaseIdempotency(tx, idempotency.record.id);
 					return { state: "edited" as const };

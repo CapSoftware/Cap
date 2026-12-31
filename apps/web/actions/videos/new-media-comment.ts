@@ -101,11 +101,11 @@ export async function newMediaComment(data: {
 			if (!thumbnailExists) thumbnailKey = null;
 		}
 
-		return { size: head.ContentLength, thumbnailKey };
+		return { size: head.ContentLength, thumbnailKey, bucket };
 	}).pipe(provideOptionalAuth, EffectRuntime.runPromiseExit);
 
 	if (Exit.isFailure(verifyExit)) throw new Error("Upload not found");
-	const { size, thumbnailKey } = verifyExit.value;
+	const { size, thumbnailKey, bucket } = verifyExit.value;
 
 	const content = (data.content ?? "").trim();
 	const now = new Date();
@@ -133,6 +133,16 @@ export async function newMediaComment(data: {
 
 	await insertVideoComment(newComment, {
 		outputKey: video.source.outputKey,
+		discardStaleUpload: async () => {
+			const result = await bucket
+				.deleteObjects([
+					{ Key: claims.key },
+					...(thumbnailKey ? [{ Key: thumbnailKey }] : []),
+				])
+				.pipe(provideOptionalAuth, EffectRuntime.runPromiseExit);
+			if (Exit.isFailure(result))
+				console.error("Failed to discard stale comment upload", result.cause);
+		},
 		ownerId: video.ownerId,
 		bucket: Option.getOrNull(video.bucketId),
 		integration: Option.getOrNull(video.storageIntegrationId),

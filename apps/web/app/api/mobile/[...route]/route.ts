@@ -76,6 +76,7 @@ import {
 	createMobileContentReport,
 	hasPendingAccountDeletion,
 } from "@/lib/account-deletion-request";
+import { playbackKey, samePlayback } from "@/lib/comment-playback";
 import { isCommentRateLimited } from "@/lib/comment-rate-limit";
 import { queueDesktopSegmentsFinalization } from "@/lib/desktop-segments-finalization";
 import {
@@ -2956,7 +2957,11 @@ const createMobileComment = Effect.fn("Mobile.createComment")(function* ({
 			if (!current) return false;
 			if (
 				timestamp !== null &&
-				JSON.stringify(current.source) !== JSON.stringify(playbackSource)
+				!samePlayback(
+					videoId,
+					playbackKey(playbackSource),
+					playbackKey(current.source),
+				)
 			)
 				return "edited" as const;
 			await tx.insert(Db.comments).values({
