@@ -897,26 +897,38 @@ fn restore_keyboard_styles(
     presses: &[GroupPress],
     events: &KeyboardEvents,
     styles: &[Option<&KeyboardTrackSegment>],
+    held_count: usize,
     show_special_keys: bool,
 ) {
     for group in presses.chunk_by(|a, b| a.group == b.group) {
         let segment = &mut grouped[group[0].group];
-        // Repeats share one label. Keep the first poll with a surviving
-        // group, using its last visible style for simultaneous presses.
+        // Held modifiers are replayed at a trim to rebuild the label.
+        // Only use their style if the label has no recorded press in this clip.
+        let has_recorded_press = group.last().is_some_and(|press| press.event >= held_count);
         let mut candidates = group.iter().filter_map(|press| {
-            let event = &events.presses[press.event];
-            if !show_special_keys
-                && event.key != "Space"
-                && special_key_symbol(&event.key).is_some()
-                && !is_manual_shortcut_text(&segment.display_text)
-            {
+            if has_recorded_press && press.event < held_count {
                 return None;
             }
-            Some((event.time_ms, styles[press.event]?))
+            let event = &events.presses[press.event];
+            let style = styles[press.event]?;
+            if !show_special_keys
+                && event.key != "Space"
+                && let Some(symbol) = special_key_symbol(&event.key)
+            {
+                // The shortcut reflects press order even when a modifier is
+                // released later in the same poll.
+                let prefix = segment.display_text.strip_suffix(symbol)?;
+                if prefix.is_empty() || (style.keys.len() == 1 && style.display_text != prefix) {
+                    return None;
+                }
+            }
+            Some((event.time_ms, style))
         });
         let Some((time, first)) = candidates.next() else {
             continue;
         };
+        // Repeats share one label. Keep the first poll with a surviving
+        // group, using its last visible style for simultaneous presses.
         let previous = candidates
             .take_while(|(at, _)| *at == time)
             .last()
@@ -1155,8 +1167,10 @@ fn project_keyboard_events_with_styles(
             let ordered = prepared[clip.recording_clip as usize]
                 .get_or_insert_with(|| PreparedKeyboardEvents::new(events));
             let mut clip_styles = Vec::new();
+            let mut held_count = 0;
             for (event, held, position) in ordered.for_clip(source_start, source_end) {
                 if let Some(styles) = styles {
+                    held_count += usize::from(held);
                     clip_styles.push(styles[clip.recording_clip as usize][position]);
                 }
                 let mut projected = event.clone();
@@ -1195,6 +1209,7 @@ fn project_keyboard_events_with_styles(
                     &grouped_presses,
                     &events,
                     &clip_styles,
+                    held_count,
                     settings.show_special_keys,
                 );
             }
@@ -1350,6 +1365,18 @@ fn group_keys(
         }
 
         if hidden_special {
+            // Space can close a modifier label while it is still on screen.
+            if let EditingShortcuts::Legacy(presses) = &mut editing_shortcuts
+                && current_group_start.is_none()
+                && let Some(previous) = segments.last()
+                && event.time_ms / 1000.0 < previous.end
+                && matches!(previous.keys.as_slice(), [key] if is_modifier_key(&key.key))
+            {
+                presses.push(GroupPress {
+                    event: index,
+                    group: segments.len() - 1,
+                });
+            }
             continue;
         }
 
@@ -2844,6 +2871,67 @@ mod timing_tests {
         };
         synchronize_legacy_keyboard(&meta, &mut project);
         project.timeline.unwrap().keyboard_segments
+    }
+
+    #[test]
+    fn a_modifier_held_across_a_trim_does_not_override_the_typed_key() {
+        let segments = migrate_styled_track(
+            events(&[("LShift", 1.), ("a", 3.)]),
+            2.9,
+            typing_settings(),
+            |track| {
+                track[0].font_size_override = Some(42);
+                track[1].color_override = Some("#123456".into());
+            },
+        );
+        assert_eq!(segments[0].display_text, "⇧a");
+        assert_eq!(segments[0].color_override.as_deref(), Some("#123456"));
+        assert_eq!(segments[0].font_size_override, None);
+    }
+
+    #[test]
+    fn a_hidden_tab_keeps_the_lingering_control_style_after_space() {
+        for release in [1.2, 1.3] {
+            let mut captured = events(&[("LControl", 1.), ("Space", 1.1), ("Tab", 1.2)]);
+            captured
+                .presses
+                .push(super::tests::key_up("LControl", release * 1000.));
+            let segments = migrate_with_settings(captured, 0., Default::default());
+            assert_eq!(segments[1].display_text, "⌃⇥");
+            assert_eq!(segments[1].color_override.as_deref(), Some("#123456"));
+        }
+    }
+
+    #[test]
+    fn hidden_tab_does_not_borrow_an_expired_modifier_or_a_different_shortcut() {
+        for (key, time) in [("Space", 2.6), ("a", 1.2)] {
+            let segments = migrate_with_settings(
+                events(&[("LControl", 1.), (key, 1.1), ("Tab", time)]),
+                0.,
+                Default::default(),
+            );
+            let tab = segments.last().unwrap();
+            assert_eq!(tab.display_text, "⌃⇥");
+            assert_eq!(tab.color_override, None);
+        }
+    }
+
+    #[test]
+    fn a_changed_modifier_cannot_lend_its_closed_label_to_tab() {
+        use super::tests::{key_down, key_up};
+        let captured = KeyboardEvents {
+            presses: vec![
+                key_down("LControl", 900.),
+                key_down("LShift", 1000.),
+                key_down("Space", 1100.),
+                key_up("LShift", 1150.),
+                key_down("Tab", 1200.),
+            ],
+        };
+        let segments = migrate_with_settings(captured, 0., Default::default());
+        let tab = segments.last().unwrap();
+        assert_eq!(tab.display_text, "⌃⇥");
+        assert_eq!(tab.color_override, None);
     }
 
     #[test]
