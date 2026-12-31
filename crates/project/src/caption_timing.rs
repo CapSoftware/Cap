@@ -211,7 +211,7 @@ fn map_time_range_within_mapping(
 ) -> Option<(f64, f64)> {
     let overlap_start = start.max(mapping.source_start);
     let overlap_end = end.min(mapping.source_end);
-    if overlap_start >= overlap_end {
+    if overlap_start >= overlap_end || end == f64::from(mapping.source_start as f32) {
         return None;
     }
     Some((
@@ -780,6 +780,25 @@ mod tests {
         let track = &project.timeline.as_ref().unwrap().caption_segments;
         assert_eq!(track[0].start, 9.0);
         assert_eq!(track[0].end, 10.0);
+    }
+
+    #[test]
+    fn rounded_join_does_not_repeat_a_legacy_caption_in_a_later_take() {
+        let durations = [5.0, 7.0 / 3.0, 5.0];
+        let mut project = project(false, 1.0, durations[1] as f32);
+        project.timeline = Some(
+            serde_json::from_value(serde_json::json!({
+                "segments": [
+                    {"recordingSegment": 1, "start": 0.0, "end": durations[1], "timescale": 1.0},
+                    {"recordingSegment": 0, "start": 0.0, "end": 5.0, "timescale": 1.0},
+                    {"recordingSegment": 2, "start": 0.0, "end": 5.0, "timescale": 1.0}
+                ],
+                "zoomSegments": []
+            }))
+            .unwrap(),
+        );
+        synchronize_captions(&mut project, &durations);
+        assert_eq!(project.timeline.unwrap().caption_segments.len(), 1);
     }
 
     #[test]
