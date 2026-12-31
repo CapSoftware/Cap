@@ -67,19 +67,19 @@ class RecordingFailure extends Error {
 			videoHeight: number;
 			progressPercent: number;
 		},
-		readonly wasHidden = false,
 		readonly mimeType = details.recorderType,
 	) {
 		super(recordingError);
 	}
 }
 
-function recordingRetry({ details, wasHidden, mimeType }: RecordingFailure) {
-	if (wasHidden || document.hidden) return;
+function recordingRetry({ details, mimeType }: RecordingFailure) {
+	if (document.hidden) return;
 	let { recorderType } = details;
 	if (details.stage !== "empty_tail") {
+		const emptyMp4 = details.stage === "no_chunks" && mimeType === "video/mp4";
 		if (
-			!mimeType.includes("avc1") ||
+			(!emptyMp4 && !mimeType.includes("avc1")) ||
 			(!details.recorderErrorName && details.stage !== "no_chunks")
 		)
 			return;
@@ -282,7 +282,9 @@ export const SpeedController = () => {
 			speedFactor: selectedSpeed,
 		});
 
+		const tab = { wasHidden: document.hidden };
 		let retry: ReturnType<typeof recordingRetry>;
+		let retryErrorName: string | undefined;
 		try {
 			console.log(`Starting video speed adjustment: ${selectedSpeed}x`);
 			console.log(`Input file: ${file.name}, size: ${file.size} bytes`);
@@ -303,20 +305,28 @@ export const SpeedController = () => {
 					: Promise.resolve(null);
 				try {
 					try {
-						await adjustVideoSpeed(fileUrl, signal, file, ready);
+						await adjustVideoSpeed(fileUrl, signal, file, ready, tab);
 					} catch (error) {
 						if (!(error instanceof RecordingFailure) || signal.aborted)
 							throw error;
 						retry = recordingRetry(error);
 						if (!retry) throw error;
 						setProgress(0);
-						await adjustVideoSpeed(
-							fileUrl,
-							signal,
-							file,
-							ready,
-							retry.recorderType,
-						);
+						try {
+							await adjustVideoSpeed(
+								fileUrl,
+								signal,
+								file,
+								ready,
+								tab,
+								retry.recorderType,
+							);
+						} catch (retryError) {
+							if (signal.aborted || !(retryError instanceof DOMException))
+								throw retryError;
+							retryErrorName = retryError.name;
+							throw error;
+						}
 					}
 				} finally {
 					controller.abort();
@@ -350,10 +360,12 @@ export const SpeedController = () => {
 				fileSize: file.size,
 				error: err instanceof Error ? err.message : "Unknown error",
 				retried: !!retry,
-				...retry,
+				wasHidden: tab.wasHidden,
 				...(err instanceof VideoLoadError || err instanceof RecordingFailure
 					? err.details
 					: {}),
+				...retry,
+				retryErrorName,
 				speedFactor: selectedSpeed,
 			});
 		} finally {
@@ -366,14 +378,17 @@ export const SpeedController = () => {
 		signal: AbortSignal,
 		inputFile: File,
 		audioReady: Promise<AudioContext | null>,
+		tab: { wasHidden: boolean },
 		retryType?: string,
 	): Promise<void> => {
 		return new Promise((resolve, reject) => {
 			const video = document.createElement("video");
 			videoRef.current = video;
 			let wasHidden = document.hidden;
+			tab.wasHidden ||= wasHidden;
 			const rememberHidden = () => {
 				wasHidden ||= document.hidden;
+				tab.wasHidden ||= document.hidden;
 			};
 			document.addEventListener("visibilitychange", rememberHidden);
 			video.src = videoUrl;
@@ -502,7 +517,6 @@ export const SpeedController = () => {
 					const recordingFailure = (stage: RecordingStage, event?: Event) =>
 						new RecordingFailure(
 							recordingDetails(stage, event),
-							wasHidden,
 							activeMimeType || recorder.mimeType || selectedMimeType,
 						);
 
