@@ -784,6 +784,77 @@ impl MappedCaption {
         }
     }
 
+    fn retain_hidden_corrections(
+        &self,
+        edits: &mut Vec<CaptionPieceEdit>,
+        source: &CaptionSegment,
+        mapping: Option<&SourceToEditedMapping>,
+        holds: &[(f64, f64)],
+    ) {
+        let hidden = |i: &usize| self.word_position(*i).is_none();
+        for mut edit in std::mem::take(edits) {
+            if !edit.source_words.iter().any(hidden) {
+                continue;
+            }
+            edit.projected_span = None;
+            let positions = edit
+                .source_words
+                .iter()
+                .filter_map(|&i| self.word_position(i));
+            let Some([start, end]) = self.projected_span(positions) else {
+                edits.push(edit);
+                continue;
+            };
+            if edit.source_span.is_none()
+                && edit.source_words.len() == edit.text.split_whitespace().count()
+            {
+                edit.text = edit
+                    .source_words
+                    .iter()
+                    .zip(typed_tokens(&edit.text))
+                    .filter_map(|(i, (typed, _))| hidden(i).then_some(typed))
+                    .collect();
+                edit.source_words.retain(hidden);
+                edits.push(edit);
+                continue;
+            }
+
+            // An expanded or contracted replacement has no one-to-one word mapping.
+            // Use the same overlap rule as playback so visible tokens aren't saved twice.
+            let span = edit.output_span(mapping, holds).unwrap_or([start, end]);
+            let (before, after): (Vec<_>, Vec<_>) = edit
+                .source_words
+                .into_iter()
+                .filter(hidden)
+                .partition(|&i| {
+                    source
+                        .words
+                        .get(i)
+                        .zip(mapping)
+                        .is_some_and(|(word, clip)| f64::from(word.start) < clip.source_start)
+                });
+            let mut prefix = String::new();
+            let mut suffix = String::new();
+            for (typed, _, [from, to]) in timed_tokens(&edit.text, span) {
+                if !token_before(start, to) {
+                    prefix.push_str(typed);
+                } else if !token_before(from, end) {
+                    suffix.push_str(typed);
+                }
+            }
+            for (source_words, text) in [(before, prefix), (after, suffix)] {
+                if !source_words.is_empty() {
+                    edits.push(CaptionPieceEdit {
+                        projected_span: None,
+                        source_span: source_bounds(&source.words, source_words.iter().copied()),
+                        source_words,
+                        text,
+                    });
+                }
+            }
+        }
+    }
+
     fn apply_edits(
         &mut self,
         edits: &[CaptionPieceEdit],
@@ -927,8 +998,9 @@ impl TimelineConfiguration {
         }
         let mapping = mappings.get(base.clip_index);
         if !track.piece_edits.is_empty() {
+            let holds = self.hold_windows();
             let mut current = base.clone();
-            current.apply_edits(&track.piece_edits, mapping, &self.hold_windows());
+            current.apply_edits(&track.piece_edits, mapping, &holds);
             if current.text == track.text {
                 let track = &mut self.caption_segments[index];
                 track.words = current.words;
@@ -936,12 +1008,16 @@ impl TimelineConfiguration {
                 track.end = current.end;
                 return;
             }
+            base.retain_hidden_corrections(
+                &mut self.caption_segments[index].piece_edits,
+                source,
+                mapping,
+                &holds,
+            );
         }
         let track = &mut self.caption_segments[index];
         track.projected_clip = Some(base.clip_index);
-        track.piece_clip = (base.text != track.text).then_some(base.clip_index);
-        track.piece_edits.clear();
-        if track.piece_clip.is_some() {
+        if base.text != track.text {
             let mut edit = base.correction(&track.text);
             if edit.source_words.len() != edit.text.split_whitespace().count()
                 && let Some(mapping) = mapping
@@ -954,6 +1030,7 @@ impl TimelineConfiguration {
             track.piece_edits.push(edit);
             base.correct_text(&track.text);
         }
+        track.piece_clip = (!track.piece_edits.is_empty()).then_some(base.clip_index);
         track.words = base.words;
         track.start = base.start;
         track.end = base.end;
@@ -1448,6 +1525,62 @@ mod tests {
             })).unwrap()),
             captions: Some(CaptionsData { source_timed, segments:vec![CaptionSegment { id:"spoken".into(),start,end,text:"hello".into(),words:vec![CaptionWord { text:"hello".into(),start,end }], recording_clip: None }], ..Default::default() }),
             ..Default::default()
+        }
+    }
+
+    #[test]
+    fn editing_a_trimmed_piece_preserves_hidden_corrections_after_reopening() {
+        for (initial, start, end, shown, replacement, expected) in [
+            ("One Two", 0., 2., "One", "First", "First Two"),
+            ("One Two", 0., 2., "One", "one", "one Two"),
+            ("One Two", 3., 5., "Two", "Second", "One Second"),
+            ("One Two", 0., 2., "One", "", "Two"),
+            ("a b c d", 0., 2., "a b", "First", "First c d"),
+            ("a b c d", 3., 5., "c d", "Second", "a b Second"),
+            ("combined", 0., 2., "combined", "First", "First"),
+        ] {
+            let mut p = project(true, 1., 8.);
+            let source = &mut p.captions.as_mut().unwrap().segments[0];
+            source.words = [("one", 1.), ("two", 3.), ("three", 7.)]
+                .into_iter()
+                .map(|(text, start)| CaptionWord {
+                    text: text.into(),
+                    start,
+                    end: start + 1.,
+                })
+                .collect();
+            source.text = "one two three".into();
+            synchronize_captions(&mut p, &[10.]);
+            let save = |p: &mut ProjectConfiguration, text: &str| {
+                let source = &p.captions.as_ref().unwrap().segments[0];
+                let timeline = p.timeline.as_mut().unwrap();
+                timeline.caption_segments[0].text = text.into();
+                timeline.save_caption_piece_text(0, source, &[10.]);
+            };
+            save(&mut p, initial);
+            let clip = &mut p.timeline.as_mut().unwrap().segments[0];
+            clip.start = start;
+            clip.end = end;
+            synchronize_captions(&mut p, &[10.]);
+            assert_eq!(p.timeline.as_ref().unwrap().caption_segments[0].text, shown);
+            save(&mut p, replacement);
+
+            let mut reopened: ProjectConfiguration =
+                serde_json::from_slice(&serde_json::to_vec(&p).unwrap()).unwrap();
+            synchronize_captions(&mut reopened, &[10.]);
+            let timeline = reopened.timeline.as_mut().unwrap();
+            assert_eq!(timeline.caption_segments[0].text, replacement);
+            timeline.segments[0].start = 0.;
+            timeline.segments[0].end = 5.;
+            synchronize_captions(&mut reopened, &[10.]);
+            let tracks = &reopened.timeline.as_ref().unwrap().caption_segments;
+            assert_eq!(tracks[0].text, expected);
+            assert_eq!(tracks[1].text, "three");
+            if initial == "One Two" {
+                let last = tracks[0].words.last().unwrap();
+                assert_eq!((last.start, last.end), (3., 4.));
+            }
+            assert_eq!(reopened.captions.unwrap().segments[0].text, "one two three");
         }
     }
 
