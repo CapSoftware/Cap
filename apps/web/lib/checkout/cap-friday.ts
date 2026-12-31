@@ -126,6 +126,7 @@ function isPlainSubscription(subscription: Stripe.Subscription) {
 	return (
 		subscription.items.data.length === 1 &&
 		!subscription.discount &&
+		!subscription.pause_collection &&
 		!subscription.schedule &&
 		!subscription.automatic_tax?.enabled &&
 		!(subscription.default_tax_rates?.length ?? 0) &&

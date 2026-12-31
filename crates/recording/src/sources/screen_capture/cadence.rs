@@ -337,7 +337,7 @@ mod tests {
     fn default_gate_keeps_first_frame_at_or_after_each_deadline() {
         let steps = admitted_steps(FrameCadenceGate::new(33_333), 16_667, 300);
         assert!(
-            steps.iter().any(|&s| s == 3),
+            steps.contains(&3),
             "the default gate keeps its existing behaviour for its other callers"
         );
     }

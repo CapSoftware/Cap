@@ -19,8 +19,9 @@
 //!     pauses for their output-time window (overlapping or touching windows
 //!     merge), showing the frame at the hold start; the timeline grows by the
 //!     held time. A hold starting at the clips' end (a closing title) shows
-//!     the last clip's final frame; a hold starting past it is never reached
-//!     and is left out, so the timeline does not grow by it.
+//!     the last clip's final frame. A later title plays over an empty canvas.
+//!   - project duration includes independent tracks and any gaps after the
+//!     video ends. Only reachable holds extend the source mapping.
 
 #![allow(dead_code)]
 
@@ -355,6 +356,7 @@ pub fn synthetic_meta(durations: &[f64]) -> (RecordingMeta, SourceTruth) {
             cursor: None,
             keyboard: None,
             display_notch: None,
+            audio_only: false,
             cursor_shape_version: None,
         })
         .collect();
@@ -370,6 +372,7 @@ pub fn synthetic_meta(durations: &[f64]) -> (RecordingMeta, SourceTruth) {
                 status: Some(StudioRecordingStatus::Complete),
                 cursor_shape_version: 0,
                 audio_only: false,
+                blank: false,
             },
         })),
         upload: None,
@@ -446,6 +449,7 @@ pub struct TimeModel {
     pub segments: Vec<Placed>,
     /// Merged hold windows in output time.
     pub holds: Vec<(f64, f64)>,
+    pub track_windows: Vec<(f64, f64)>,
 }
 
 impl TimeModel {
@@ -485,13 +489,26 @@ impl TimeModel {
             s.out_start = at;
             at += s.duration;
         }
+        let valid_window = |&(start, end): &(f64, f64)| {
+            start >= 0.0 && start < end && end <= f64::from(u32::MAX) / 1000.0
+        };
+        let track_windows = timeline
+            .audio_segments
+            .iter()
+            .map(|s| (s.start, s.end))
+            .chain(timeline.text_segments.iter().map(|s| (s.start, s.end)))
+            .chain(timeline.image_segments.iter().map(|s| (s.start, s.end)))
+            .chain(timeline.style_segments.iter().map(|s| (s.start, s.end)))
+            .chain(timeline.shape_segments.iter().map(|s| (s.start, s.end)))
+            .chain(timeline.mask_segments.iter().map(|s| (s.start, s.end)))
+            .filter(valid_window)
+            .collect();
         let mut windows: Vec<(f64, f64)> = timeline
             .text_segments
             .iter()
-            .filter(|t| {
-                t.enabled && t.layout == cap_project::TextLayout::Fullscreen && t.end > t.start
-            })
+            .filter(|t| t.enabled && t.layout == cap_project::TextLayout::Fullscreen)
             .map(|t| (t.start, t.end))
+            .filter(valid_window)
             .collect();
         windows.sort_by(|a, b| a.0.total_cmp(&b.0));
         let mut holds: Vec<(f64, f64)> = Vec::new();
@@ -504,6 +521,7 @@ impl TimeModel {
         let mut model = Self {
             segments,
             holds: Vec::new(),
+            track_windows,
         };
         let clips_end = model.base_duration();
         let mut held = 0.0;
@@ -525,8 +543,15 @@ impl TimeModel {
             .sum()
     }
 
-    pub fn duration(&self) -> f64 {
+    pub fn video_duration(&self) -> f64 {
         self.base_duration() + self.holds.iter().map(|h| h.1 - h.0).sum::<f64>()
+    }
+
+    pub fn duration(&self) -> f64 {
+        self.track_windows
+            .iter()
+            .map(|&(_, end)| end)
+            .fold(self.video_duration(), f64::max)
     }
 
     fn transition_out(&self, k: usize) -> f64 {

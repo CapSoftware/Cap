@@ -38,6 +38,7 @@ export function developerVideo(
 		status: "processing",
 		playbackId: "playback-id-0123456789ab",
 		maxResolutionTier: "1080p",
+		test: false,
 		renditions: null,
 		storedBytes: null,
 		errorReason: null,

@@ -72,6 +72,7 @@ export const docsConfig = {
 				{ title: "REST API", slug: "api/rest-api" },
 				{ title: "Billing", slug: "api/billing" },
 				{ title: "Webhooks", slug: "api/webhooks" },
+				{ title: "Next.js Example", slug: "api/nextjs" },
 			],
 		},
 		{

@@ -1,9 +1,8 @@
 import { db } from "@cap/database";
-import { developerCreditAccounts, users } from "@cap/database/schema";
-import { stripe } from "@cap/utils";
+import { developerCreditAccounts } from "@cap/database/schema";
 import type { User } from "@cap/web-domain";
 import { eq } from "drizzle-orm";
-import type Stripe from "stripe";
+import { ensureStripeCustomerId } from "@/lib/checkout/customer";
 
 export async function ensureDeveloperStripeCustomer({
 	user,
@@ -15,38 +14,12 @@ export async function ensureDeveloperStripeCustomer({
 	const existingId = account.stripeCustomerId ?? user.stripeCustomerId;
 	if (existingId) return existingId;
 
-	const existingCustomers = await stripe().customers.list({
-		email: user.email,
-		limit: 1,
-	});
-
-	let customer: Stripe.Customer;
-	if (existingCustomers.data.length > 0 && existingCustomers.data[0]) {
-		customer = existingCustomers.data[0];
-		customer = await stripe().customers.update(customer.id, {
-			metadata: {
-				...customer.metadata,
-				userId: user.id,
-			},
-		});
-	} else {
-		customer = await stripe().customers.create({
-			email: user.email,
-			metadata: {
-				userId: user.id,
-			},
-		});
-	}
-
-	await db()
-		.update(users)
-		.set({ stripeCustomerId: customer.id })
-		.where(eq(users.id, user.id));
+	const customerId = await ensureStripeCustomerId(user);
 
 	await db()
 		.update(developerCreditAccounts)
-		.set({ stripeCustomerId: customer.id })
+		.set({ stripeCustomerId: customerId })
 		.where(eq(developerCreditAccounts.id, account.id));
 
-	return customer.id;
+	return customerId;
 }

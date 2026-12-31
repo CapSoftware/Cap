@@ -40,6 +40,7 @@ const tables: Record<string, [string[], Row[]]> = {
 			"lastName",
 			"emailVerified",
 			"stripeCustomerId",
+			"stripeSubscriptionId",
 			"stripeSubscriptionStatus",
 			"thirdPartyStripeSubscriptionId",
 			"inviteQuota",
@@ -55,6 +56,7 @@ const tables: Record<string, [string[], Row[]]> = {
 				null,
 				"2026-01-05 10:00:00",
 				"cus_legacy",
+				"sub_legacy",
 				"active",
 				null,
 				"3",
@@ -67,6 +69,7 @@ const tables: Record<string, [string[], Row[]]> = {
 				"Recent@Example.com",
 				"Recent",
 				"Person",
+				null,
 				null,
 				null,
 				null,
@@ -85,6 +88,7 @@ const tables: Record<string, [string[], Row[]]> = {
 				null,
 				null,
 				null,
+				null,
 				"1",
 				"2026-10-02 10:00:00",
 				null,
@@ -97,6 +101,7 @@ const tables: Record<string, [string[], Row[]]> = {
 				null,
 				"2026-03-01 10:00:00",
 				null,
+				null,
 				"canceled",
 				null,
 				"1",
@@ -105,9 +110,25 @@ const tables: Record<string, [string[], Row[]]> = {
 				"unknown",
 			],
 			[
+				"team",
+				"team@example.org",
+				"Team",
+				null,
+				"2026-10-05 10:00:00",
+				"cus_team",
+				null,
+				null,
+				null,
+				"1",
+				"2026-10-05 10:00:00",
+				"org-team",
+				"independent",
+			],
+			[
 				"accent",
 				"José@example.com",
 				"José",
+				null,
 				null,
 				null,
 				null,
@@ -128,10 +149,10 @@ const tables: Record<string, [string[], Row[]]> = {
 		],
 	],
 	organization_invites: [
-		["invitedEmail", "status"],
+		["invitedEmail", "status", "organizationId"],
 		[
-			["quiet@example.com", "pending"],
-			["recent@example.com", "accepted"],
+			["quiet@example.com", "pending", "org-legacy"],
+			["recent@example.com", "accepted", "org-shared"],
 		],
 	],
 	organization_members: [
@@ -141,6 +162,8 @@ const tables: Record<string, [string[], Row[]]> = {
 			["legacy", "org-shared", "1"],
 			["MIXEDCASE", "org-shared", "0"],
 			["recent", "org-recent", "0"],
+			["team", "org-team", "0"],
+			["helper", "org-team", "0"],
 		],
 	],
 	organizations: [
@@ -149,6 +172,7 @@ const tables: Record<string, [string[], Row[]]> = {
 			["org-legacy", "legacy", null, null, "2026-01-05 10:00:00"],
 			["org-shared", "someone", "2026-06-01 10:00:00", "conn", "2026-01-01"],
 			["org-recent", "recent", null, null, "2026-10-01 10:00:00"],
+			["org-team", "team", null, null, "2026-10-05 10:00:00"],
 		],
 	],
 	videos: [
@@ -216,6 +240,17 @@ const tables: Record<string, [string[], Row[]]> = {
 				'{"type":"desktopMP4"}',
 				null,
 				"2026-10-04 10:00:00",
+				null,
+				"1",
+			],
+			[
+				"v-team",
+				"team",
+				"0",
+				"15",
+				'{"type":"desktopMP4","outputKey":"team/v/result.mp4"}',
+				null,
+				"2026-10-05 11:00:00",
 				null,
 				"1",
 			],
@@ -350,6 +385,61 @@ describe.skipIf(!url)("batched Loops source reads", () => {
 		expect(batch.get("MixedCase")?.input.hasVideo).toBe(true);
 		expect(batch.get("accent")?.input.licenses).toHaveLength(1);
 		expect(batch.get("accent")?.input.sso).toBe(true);
+	});
+
+	test("teammate reads cover only recent work-email recorders", async () => {
+		const behaviour = {
+			behaviourAfter: new Date("2026-09-30T00:00:00Z"),
+			now: new Date("2026-10-10T00:00:00Z"),
+		};
+		const requested = ["legacy", "recent", "quiet", "team", "accent"];
+		const batch = await readLoopsProfiles(
+			fixtures,
+			fixtures,
+			requested,
+			behaviour,
+		);
+		for (const userId of requested)
+			expect(withoutClock(batch.get(userId) ?? null)).toEqual(
+				withoutClock(
+					await readLoopsProfile(fixtures, fixtures, userId, behaviour),
+				),
+			);
+		expect(batch.get("recent")?.input).toMatchObject({
+			hasTeammate: false,
+			firstVideoAt: "2026-10-02 10:00:00",
+			latestVideoId: "v-recent-shared",
+			hasOutsideView: true,
+		});
+		expect(batch.get("team")?.input).toMatchObject({
+			hasTeammate: true,
+			firstVideoAt: "2026-10-05 11:00:00",
+			latestVideoId: "v-team",
+			hasOutsideView: false,
+		});
+		expect(batch.get("quiet")?.input.hasTeammate).toBeNull();
+		expect(batch.get("legacy")?.input.hasTeammate).toBeNull();
+		statements.length = 0;
+		await readLoopsProfiles(fixtures, fixtures, requested, behaviour);
+		expect(
+			statements.filter((sql) => sql.includes("o.ownerId IN")),
+		).toHaveLength(1);
+		for (const options of [
+			{},
+			{ ...behaviour, now: new Date("2026-11-10T00:00:00Z") },
+		]) {
+			statements.length = 0;
+			const later = await readLoopsProfiles(
+				fixtures,
+				fixtures,
+				requested,
+				options,
+			);
+			expect(statements.some((sql) => sql.includes("o.ownerId IN"))).toBe(
+				false,
+			);
+			expect(later.get("team")?.input.hasTeammate).toBeNull();
+		}
 	});
 
 	test("a batch costs one statement per source table", async () => {

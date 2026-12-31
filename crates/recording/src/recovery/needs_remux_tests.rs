@@ -78,12 +78,14 @@ pub(super) fn needs_remux_project(parent: &Path, name: &str, fragments: usize) -
                     cursor: None,
                     keyboard: None,
                     display_notch: None,
+                    audio_only: false,
                     cursor_shape_version: None,
                 }],
                 cursors: Cursors::default(),
                 status: Some(StudioRecordingStatus::NeedsRemux),
                 cursor_shape_version: 0,
                 audio_only: false,
+                blank: false,
             },
         })),
     }
@@ -240,7 +242,7 @@ fn needs_remux_recordings_of_every_size_validate_and_remux_in_order() {
             indexes.windows(2).all(|pair| pair[0] < pair[1]),
             "{fragments}"
         );
-        assert_eq!(RecoveryManager::remux_if_needed(&project).unwrap(), true);
+        assert!(RecoveryManager::remux_if_needed(&project).unwrap());
         assert_eq!(remuxed_frames(&project), recorded, "{fragments}");
         assert!(original_backups(&project).is_empty());
         assert!(!project.join(RECOVERY_PUBLICATION).exists());
@@ -257,19 +259,19 @@ fn torn_missing_or_unlisted_tails_still_remux_and_mid_recording_damage_is_refuse
     let last = partial.join(DISPLAY).join("segment_1356.m4s");
     let bytes = fs::read(&last).unwrap();
     fs::write(&last, &bytes[..bytes.len() / 2]).unwrap();
-    assert_eq!(RecoveryManager::remux_if_needed(&partial).unwrap(), true);
+    assert!(RecoveryManager::remux_if_needed(&partial).unwrap());
     assert_eq!(remuxed_frames(&partial), recorded);
 
     let missing = make("missing last fragment");
     let recorded = recorded_frames(&missing, Some("segment_1356.m4s"));
     fs::remove_file(missing.join(DISPLAY).join("segment_1356.m4s")).unwrap();
-    assert_eq!(RecoveryManager::remux_if_needed(&missing).unwrap(), true);
+    assert!(RecoveryManager::remux_if_needed(&missing).unwrap());
     assert_eq!(remuxed_frames(&missing), recorded);
 
     let unlisted = make("missing manifest");
     let recorded = recorded_frames(&unlisted, None);
     fs::remove_file(unlisted.join(DISPLAY).join("manifest.json")).unwrap();
-    assert_eq!(RecoveryManager::remux_if_needed(&unlisted).unwrap(), true);
+    assert!(RecoveryManager::remux_if_needed(&unlisted).unwrap());
     assert_eq!(remuxed_frames(&unlisted), recorded);
 
     let damaged = make("damaged middle fragment");
@@ -286,7 +288,7 @@ fn torn_missing_or_unlisted_tails_still_remux_and_mid_recording_damage_is_refuse
     fs::remove_file(no_meta.join("recording-meta.json")).unwrap();
     let before = layout(&no_meta);
     assert!(RecoveryManager::inspect_recording(&no_meta).is_none());
-    assert_eq!(RecoveryManager::remux_if_needed(&no_meta).unwrap(), false);
+    assert!(!RecoveryManager::remux_if_needed(&no_meta).unwrap());
     RecoveryManager::restore_interrupted_recovery(&no_meta).unwrap();
     assert_eq!(layout(&no_meta), before);
 }
@@ -327,7 +329,7 @@ fn a_publication_killed_at_any_step_relaunches_to_the_original_layout() {
                 .len(),
             40
         );
-        assert_eq!(RecoveryManager::remux_if_needed(&project).unwrap(), true);
+        assert!(RecoveryManager::remux_if_needed(&project).unwrap());
         assert_eq!(remuxed_frames(&project), recorded);
     }
 }
@@ -413,7 +415,7 @@ fn a_rollback_that_windows_refuses_is_finished_by_the_next_open() {
         RecoveryManager::restore_interrupted_recovery(&project).unwrap();
         assert_eq!(layout(&project), before, "failure at rename {failure}");
         assert!(!project.join(RECOVERY_PUBLICATION).exists());
-        assert_eq!(RecoveryManager::remux_if_needed(&project).unwrap(), true);
+        assert!(RecoveryManager::remux_if_needed(&project).unwrap());
         assert_eq!(remuxed_frames(&project), recorded);
     }
 }
@@ -542,7 +544,7 @@ fn projects_an_older_build_stranded_are_restored_and_open_again() {
                 fs::set_permissions(entry.path(), permissions).unwrap();
             }
         }
-        assert_eq!(RecoveryManager::remux_if_needed(&project).unwrap(), true);
+        assert!(RecoveryManager::remux_if_needed(&project).unwrap());
         assert_eq!(remuxed_frames(&project), recorded, "{variant:?}");
     }
 }
@@ -788,4 +790,285 @@ fn recovering_a_restarted_recording_keeps_the_footage_of_every_muxer() {
         duration >= 34.0,
         "both muxers' footage, 36 s in all, is in the recovered recording: {duration}"
     );
+}
+
+/// Keeps every reader away from a file until it is dropped. `None` when nothing can, as for root.
+#[cfg(windows)]
+fn hold(path: &Path) -> Option<fs::File> {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    Some(
+        fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(path)
+            .unwrap(),
+    )
+}
+
+#[cfg(unix)]
+struct Held(PathBuf);
+
+#[cfg(unix)]
+impl Drop for Held {
+    fn drop(&mut self) {
+        use std::os::unix::fs::PermissionsExt;
+
+        fs::set_permissions(&self.0, fs::Permissions::from_mode(0o600)).unwrap();
+    }
+}
+
+#[cfg(unix)]
+fn hold(path: &Path) -> Option<Held> {
+    use std::os::unix::fs::PermissionsExt;
+
+    fs::set_permissions(path, fs::Permissions::from_mode(0o000)).unwrap();
+    let held = Held(path.to_path_buf());
+    fs::File::open(path).is_err().then_some(held)
+}
+
+#[cfg(windows)]
+#[test]
+fn a_file_another_program_may_delete_is_not_left_out() {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    const DELETE: u32 = 0x0001_0000;
+    const SHARE_ALL: u32 = 0x7;
+    let temporary = tempfile::tempdir().unwrap();
+    let project = needs_remux_project(temporary.path(), "deletable", 4);
+    let segment = project.join("content/segments/segment-0");
+    let hold = |file: &str| {
+        let path = segment.join(file);
+        fs::write(&path, b"held").unwrap();
+        let held = fs::OpenOptions::new()
+            .access_mode(DELETE)
+            .share_mode(SHARE_ALL)
+            .open(&path)
+            .unwrap();
+        assert!(fs::File::open(&path).is_ok());
+        (path, held)
+    };
+    let (sound, held) = hold("audio-input.m4a");
+    assert!(super::read_up_to(&sound, 1).is_err());
+    drop(held);
+    super::read_up_to(&sound, 1).unwrap();
+
+    for file in ["cursor.json", "start-times.json", "init.mp4"] {
+        let (path, _held) = hold(file);
+        super::read_up_to(&path, 1).unwrap();
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_strange_file_whose_name_is_not_text_does_not_stop_a_recording() {
+    use std::os::unix::ffi::OsStrExt;
+
+    let temporary = tempfile::tempdir().unwrap();
+    let project = needs_remux_project(temporary.path(), "strange", 4);
+    let display = project.join(DISPLAY);
+    let strange = display.join(std::ffi::OsStr::from_bytes(b"strange-\xff.mp4"));
+    // APFS takes no such name.
+    if fs::write(strange, b"not a film").is_err() {
+        return;
+    }
+    let output = temporary.path().join("joined.mp4");
+    RecoveryManager::finalize_to_progressive_mp4(&display, &output).unwrap();
+    assert_eq!(video_packets(&output), 8);
+}
+
+#[test]
+fn a_fragment_that_cannot_be_read_is_not_left_out() {
+    let temporary = tempfile::tempdir().unwrap();
+    let project = needs_remux_project(temporary.path(), "unread", 4);
+    let display = project.join(DISPLAY);
+    let output = temporary.path().join("joined.mp4");
+    let join = || RecoveryManager::finalize_to_progressive_mp4(&display, &output);
+    let second = display.join(&fragment_names(&display)[1]);
+    let Some(held) = hold(&second) else {
+        return;
+    };
+    assert!(join().is_err());
+    drop(held);
+    join().unwrap();
+    assert_eq!(video_packets(&output), 8);
+
+    fs::write(&second, &fs::read(&second).unwrap()[..200]).unwrap();
+    join().unwrap();
+    // The count behind a gap differs by one frame on macOS.
+    let left = video_packets(&output);
+    assert!((5..=6).contains(&left), "{left}");
+    fs::remove_file(&second).unwrap();
+    join().unwrap();
+    assert_eq!(video_packets(&output), left);
+}
+
+#[test]
+fn files_of_other_programs_do_not_stop_a_finalization() {
+    let temporary = tempfile::tempdir().unwrap();
+    let project = needs_remux_project(temporary.path(), "strange", 4);
+    let display = project.join(DISPLAY);
+    let held = [
+        ".DS_Store",
+        "._segment_002.m4s",
+        "Thumbs.db",
+        ".sync.ffs_db",
+    ]
+    .map(|name| {
+        let path = display.join(name);
+        fs::write(&path, [0; 300]).unwrap();
+        hold(&path)
+    });
+    let output = temporary.path().join("joined.mp4");
+    RecoveryManager::finalize_to_progressive_mp4(&display, &output).unwrap();
+    drop(held);
+    assert_eq!(video_packets(&output), 8);
+}
+
+#[test]
+fn every_folder_name_of_a_recording_counts() {
+    let ours = [
+        "display",
+        "camera",
+        "segment-12",
+        "segment-1-import-2",
+        "respawn-3",
+    ];
+    let others = [
+        "@eaDir",
+        "segment-",
+        "segment-old",
+        "segment-1 copy",
+        "respawn-old",
+    ];
+    assert!(ours.iter().all(|name| is_recorded_folder(name.as_ref())));
+    assert!(!others.iter().any(|name| is_recorded_folder(name.as_ref())));
+}
+
+#[test]
+fn folders_of_other_programs_do_not_count() {
+    let temporary = tempfile::tempdir().unwrap();
+    let project = needs_remux_project(temporary.path(), "folders", 4);
+    let display = project.join(DISPLAY);
+    let fragment = display.join(&fragment_names(&display)[1]);
+    let mut held = Vec::new();
+    for name in ["@eaDir", "__MACOSX", "respawn-old", "old", "copy.mp4"] {
+        let folder = display.join(name);
+        fs::create_dir(&folder).unwrap();
+        fs::copy(display.join("init.mp4"), folder.join("init.mp4")).unwrap();
+        for file in ["segment_009.m4s", "segment_010.m4s.tmp"] {
+            fs::copy(&fragment, folder.join(file)).unwrap();
+            held.push(hold(&folder.join(file)));
+        }
+    }
+    let output = temporary.path().join("joined.mp4");
+    RecoveryManager::finalize_to_progressive_mp4(&display, &output).unwrap();
+    drop(held);
+    RecoveryManager::finalize_to_progressive_mp4(&display, &output).unwrap();
+    assert_eq!(video_packets(&output), 8);
+}
+
+#[test]
+fn a_listing_that_was_refused_is_not_taken_for_all_there_is() {
+    let temporary = tempfile::tempdir().unwrap();
+    let project = needs_remux_project(temporary.path(), "listing", 4);
+    let display = project.join(DISPLAY);
+    let all = RecoveryManager::find_complete_fragments_with_init(&display).fragments;
+    let some = &all[1..];
+    assert!(require_all_listed(&display, true, some, || all.clone()).is_err());
+    assert!(require_all_listed(&display, true, some, || some.to_vec()).is_ok());
+    assert!(require_all_listed(&display, true, &all, || unreachable!()).is_ok());
+}
+
+#[test]
+fn a_length_that_was_refused_is_not_guessed() {
+    let temporary = tempfile::tempdir().unwrap();
+    let project = needs_remux_project(temporary.path(), "length", 4);
+    let mut recording = RecoveryManager::inspect_recording(&project).unwrap();
+    recording.estimated_duration = Duration::from_secs(3);
+    assert!(RecoveryManager::remux_if_needed(&project).unwrap());
+    let finished = RecordingMeta::load_for_project(&project).unwrap();
+    let end = || {
+        RecoveryManager::create_project_config(
+            &recording,
+            finished.studio_meta().unwrap(),
+            RecoveryPurpose::Finalize,
+        )?;
+        let timeline = ProjectConfiguration::load(&project)?.timeline.unwrap();
+        Ok::<_, RecoveryError>(timeline.segments[0].end)
+    };
+    let display = project.join("content/segments/segment-0/display.mp4");
+    assert!((end().unwrap() - 8.0).abs() < 0.1);
+    if let Some(held) = hold(&display) {
+        assert!(end().is_err());
+        drop(held);
+    }
+    fs::write(&display, b"a film without a length").unwrap();
+    assert_eq!(end().unwrap(), 3.0);
+}
+
+#[test]
+fn a_pending_fragment_that_was_not_rescued_stops_the_join() {
+    let temporary = tempfile::tempdir().unwrap();
+    let project = needs_remux_project(temporary.path(), "pending", 4);
+    let display = project.join(DISPLAY);
+    let respawn = display.join("respawn-1");
+    encode_display_from(&respawn, 2, 8);
+    let last = respawn.join(fragment_names(&respawn).pop().unwrap());
+    let pending = last.with_extension("m4s.tmp");
+    fs::rename(&last, &pending).unwrap();
+    let all = RecoveryManager::find_complete_fragments_with_init(&display).fragments;
+    let look = |rescued| require_all_listed(&display, rescued, &all, || all.clone());
+
+    assert!(look(false).is_ok(), "nobody was to rescue it");
+    assert!(look(true).is_err(), "it is whole");
+    if let Some(held) = hold(&pending) {
+        assert!(look(true).is_err(), "it cannot be read");
+        drop(held);
+    }
+    let whole = fs::read(&pending).unwrap();
+    fs::write(&pending, &whole[..200]).unwrap();
+    assert!(look(true).is_ok(), "nothing in it can be recovered");
+    fs::write(&pending, &whole).unwrap();
+    fs::write(&last, &whole).unwrap();
+    assert!(look(true).is_ok(), "it was rescued");
+}
+
+#[test]
+fn markers_that_were_refused_are_not_taken_for_none() {
+    let temporary = tempfile::tempdir().unwrap();
+    let path = temporary
+        .path()
+        .join(crate::markers::RECORDING_MARKERS_FILE);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let markers = || crate::markers::read_recorded_markers(temporary.path());
+    assert!(markers().unwrap().is_empty());
+    fs::write(&path, br#"{"markers": []}"#).unwrap();
+    if let Some(held) = hold(&path) {
+        assert!(markers().is_err());
+        drop(held);
+    }
+}
+
+#[test]
+fn a_recording_is_finished_when_every_file_it_names_is_there() {
+    let temporary = tempfile::tempdir().unwrap();
+    let project = needs_remux_project(temporary.path(), "named", 4);
+    assert!(RecoveryManager::remux_if_needed(&project).unwrap());
+    let meta = RecordingMeta::load_for_project(&project).unwrap();
+    let mut recovered = RecoveredRecording {
+        project_path: project,
+        meta: meta.studio_meta().unwrap().clone(),
+    };
+    assert!(is_finished(&recovered));
+    if let StudioRecordingMeta::MultipleSegments { inner } = &mut recovered.meta {
+        inner.segments[0].mic = Some(AudioMeta {
+            path: "content/segments/segment-0/audio-input.ogg".into(),
+            start_time: None,
+            device_id: None,
+            gap_summary: None,
+            digital_silence_ms: None,
+        });
+    }
+    assert!(!is_finished(&recovered));
 }

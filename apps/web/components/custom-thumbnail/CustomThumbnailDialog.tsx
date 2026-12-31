@@ -14,12 +14,12 @@ import {
 	useRef,
 	useState,
 } from "react";
-import { toast } from "sonner";
 import {
 	resetCustomThumbnail,
 	setCustomThumbnailFromFrame,
 	uploadCustomThumbnail,
 } from "@/actions/videos/custom-thumbnail";
+import { toast } from "@/components/lazy-toast";
 import {
 	CUSTOM_THUMBNAIL_ACCEPT,
 	CUSTOM_THUMBNAIL_MAX_BYTES,

@@ -1,68 +1,9 @@
-import { lookup as dnsLookup, type LookupAddress } from "node:dns";
 import { Agent as HttpAgent } from "node:http";
 import { Agent as HttpsAgent } from "node:https";
-import { BlockList, isIP, type LookupFunction, Socket } from "node:net";
+import { Socket } from "node:net";
 import { buildEnv, NODE_ENV } from "@cap/env";
 import { Effect } from "effect";
-
-const privateRanges = new BlockList();
-for (const [network, prefix] of [
-	["0.0.0.0", 8],
-	["10.0.0.0", 8],
-	["100.64.0.0", 10],
-	["127.0.0.0", 8],
-	["169.254.0.0", 16],
-	["172.16.0.0", 12],
-	["192.0.0.0", 24],
-	["192.168.0.0", 16],
-	["198.18.0.0", 15],
-	["224.0.0.0", 4],
-	["240.0.0.0", 4],
-] as const)
-	privateRanges.addSubnet(network, prefix, "ipv4");
-for (const [network, prefix] of [
-	["::", 96],
-	["64:ff9b::", 96],
-	["fc00::", 7],
-	["fe80::", 10],
-	["fec0::", 10],
-	["ff00::", 8],
-] as const)
-	privateRanges.addSubnet(network, prefix, "ipv6");
-
-export function isPrivateAddress(address: string) {
-	const family = isIP(address);
-	if (family === 4) return privateRanges.check(address, "ipv4");
-	if (family === 6) return privateRanges.check(address, "ipv6");
-	return true;
-}
-
-// User-configured storage hosts are only ever dialled at public addresses, whatever their DNS says later.
-export const publicOnlyLookup: LookupFunction = (
-	hostname,
-	options,
-	callback,
-) => {
-	dnsLookup(hostname, options, (error, address, family) => {
-		if (error) {
-			callback(error, address, family);
-			return;
-		}
-		const addresses: LookupAddress[] = Array.isArray(address)
-			? address
-			: [{ address, family }];
-		const blocked = addresses.find((entry) => isPrivateAddress(entry.address));
-		if (blocked) {
-			const blockedError: NodeJS.ErrnoException = new Error(
-				`Refused to connect to private address ${blocked.address}`,
-			);
-			blockedError.code = "ECONNREFUSED";
-			callback(blockedError, address, family);
-			return;
-		}
-		callback(null, address, family);
-	});
-};
+import { publicOnlyLookup } from "./PublicAddress.ts";
 
 function blocksPrivateStorageHosts() {
 	try {

@@ -1,12 +1,13 @@
 import { faChevronDown } from "@fortawesome/free-solid-svg-icons/faChevronDown";
 import clsx from "clsx";
 import { useRouter } from "next/navigation";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { editDate } from "@/actions/videos/edit-date";
 import { editTitle } from "@/actions/videos/edit-title";
 import { FontAwesomeIcon } from "@/components/FontAwesomeIcon";
 import { Tooltip } from "@/components/Tooltip";
+import { getClientErrorMessage } from "@/lib/client-error-message";
 import { formatDateTime, formatFromNow } from "@/lib/date-format";
 import type { CapCardProps } from "./CapCard";
 
@@ -47,8 +48,12 @@ export const CapCardContent: React.FC<CapContentProps> = ({
 	// after the blur.
 	const draftRef = useRef(cap.name);
 	const editingRef = useRef(false);
+	const editStartRef = useRef(cap.name);
 
 	const setEditing = (value: boolean) => {
+		if (value && !editingRef.current) {
+			editStartRef.current = draftRef.current;
+		}
 		editingRef.current = value;
 		setIsEditing(value);
 	};
@@ -58,9 +63,19 @@ export const CapCardContent: React.FC<CapContentProps> = ({
 		setTitle(value);
 	};
 
+	useEffect(() => {
+		setSavedTitle(cap.name);
+		if (editingRef.current) return;
+		draftRef.current = cap.name;
+		setTitle(cap.name);
+	}, [cap.name]);
+
 	const handleTitleBlur = async () => {
 		const next = title.trim();
-		if (!next || next === savedTitle) {
+		const untouched =
+			next === editStartRef.current.trim() &&
+			savedTitle !== editStartRef.current;
+		if (!next || next === savedTitle || untouched) {
 			setDraft(savedTitle);
 			setEditing(false);
 			return;
@@ -69,6 +84,7 @@ export const CapCardContent: React.FC<CapContentProps> = ({
 		try {
 			await editTitle(cap.id, next);
 			setSavedTitle(next);
+			editStartRef.current = next;
 			toast.success("Video title updated");
 			if (!editingRef.current || draftRef.current.trim() === next) {
 				setDraft(next);
@@ -76,11 +92,9 @@ export const CapCardContent: React.FC<CapContentProps> = ({
 			}
 			router.refresh();
 		} catch (error) {
-			if (error instanceof Error) {
-				toast.error(error.message);
-			} else {
-				toast.error("Failed to update title - please try again.");
-			}
+			toast.error(
+				getClientErrorMessage(error, "Could not update the video title."),
+			);
 		}
 	};
 
@@ -143,11 +157,9 @@ export const CapCardContent: React.FC<CapContentProps> = ({
 			setIsDateEditing(false);
 			router.refresh();
 		} catch (error) {
-			if (error instanceof Error) {
-				toast.error(error.message);
-			} else {
-				toast.error("Failed to update date - please try again.");
-			}
+			toast.error(
+				getClientErrorMessage(error, "Could not update the video date."),
+			);
 		}
 	};
 
@@ -171,40 +183,26 @@ export const CapCardContent: React.FC<CapContentProps> = ({
 			const hasSpaceSharing =
 				(cap.sharedOrganizations?.length ?? 0) > 0 ||
 				(cap.sharedSpaces?.length ?? 0) > 0;
-			const isPublic = cap.public;
-
-			if (!hasSpaceSharing && !isPublic) {
-				return (
-					<p
-						className={baseClassName}
-						onClick={() => setIsSharingDialogOpen(true)}
-					>
-						Not shared
-						<FontAwesomeIcon
-							className="size-2 text-gray-9"
-							icon={faChevronDown}
-						/>
-					</p>
-				);
-			} else {
-				return (
-					<p
-						className={baseClassName}
-						onClick={() => setIsSharingDialogOpen(true)}
-					>
-						Shared
-						<FontAwesomeIcon
-							className="size-2 text-gray-9"
-							icon={faChevronDown}
-						/>
-					</p>
-				);
-			}
+			return (
+				<button
+					type="button"
+					className={baseClassName}
+					onClick={() => setIsSharingDialogOpen(true)}
+				>
+					{hasSpaceSharing || cap.public ? "Shared" : "Not shared"}
+					<FontAwesomeIcon
+						className="size-2 text-gray-9"
+						icon={faChevronDown}
+					/>
+				</button>
+			);
 		}
 		if (isOwner) return null;
 		return <p className={baseClassName}>Shared with you</p>;
 	};
 	const sharedStatus = renderSharedStatus();
+	const titleClassName =
+		"p-0 m-0 text-sm font-medium tracking-normal leading-5 line-clamp-2 text-gray-12 [overflow-wrap:anywhere]";
 
 	return (
 		<div className="flex flex-col gap-1 min-w-0">
@@ -218,18 +216,17 @@ export const CapCardContent: React.FC<CapContentProps> = ({
 						onKeyDown={(e) => handleTitleKeyDown(e)}
 						className="overflow-hidden p-0 m-0 w-full text-sm font-medium tracking-normal leading-5 bg-transparent border-0 resize-none outline-0 text-gray-12 font-[inherit] [field-sizing:content] max-h-10"
 					/>
-				) : (
-					<p
+				) : !sharedCapCard && userId === cap.ownerId ? (
+					<button
+						type="button"
 						title={title}
-						className="p-0 m-0 text-sm font-medium tracking-normal leading-5 line-clamp-2 text-gray-12 [overflow-wrap:anywhere]"
-						onClick={() => {
-							if (!sharedCapCard) {
-								if (userId === cap.ownerId) {
-									setEditing(true);
-								}
-							}
-						}}
+						className={clsx(titleClassName, "w-full text-left")}
+						onClick={() => setEditing(true)}
 					>
+						{title}
+					</button>
+				) : (
+					<p title={title} className={titleClassName}>
 						{title}
 					</p>
 				)}
@@ -254,14 +251,15 @@ export const CapCardContent: React.FC<CapContentProps> = ({
 					/>
 				) : (
 					<Tooltip content={`Cap created at ${effectiveDate}`}>
-						<p
+						<button
+							type="button"
 							className="min-w-0 text-[13px] leading-5 truncate transition-colors cursor-pointer text-gray-10 hover:text-gray-12"
 							onClick={handleDateClick}
 						>
 							{showFullDate
 								? formatDateTime(effectiveDate)
 								: formatFromNow(effectiveDate)}
-						</p>
+						</button>
 					</Tooltip>
 				)}
 			</div>

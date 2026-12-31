@@ -1,0 +1,255 @@
+diff --git a/crates/gpui_wgpu/src/cosmic_text_system.rs b/crates/gpui_wgpu/src/cosmic_text_system.rs
+index 735a052..4f52afe 100644
+--- a/crates/gpui_wgpu/src/cosmic_text_system.rs
++++ b/crates/gpui_wgpu/src/cosmic_text_system.rs
+@@ -50,6 +50,18 @@ struct CosmicTextSystemState {
+     /// for every font face in a family.
+     font_ids_by_family_cache: HashMap<FontKey, SmallVec<[FontId; 4]>>,
+     system_font_fallback: String,
++    /// The colour emoji face, looked up once. `Some(None)` once looked up and
++    /// absent.
++    emoji_face: Option<Option<EmojiFace>>,
++}
++
++/// Found by scanning the font database, never through `load_family`: that
++/// drops any face without an `m` glyph from the database, which would remove
++/// the colour emoji font for the whole process.
++#[derive(Clone)]
++struct EmojiFace {
++    family: SharedString,
++    font: Arc<CosmicTextFont>,
+ }
+ 
+ struct LoadedFont {
+@@ -72,6 +84,7 @@ impl CosmicTextSystem {
+             loaded_fonts: Vec::new(),
+             font_ids_by_family_cache: HashMap::default(),
+             system_font_fallback: system_font_fallback.to_string(),
++            emoji_face: None,
+         }))
+     }
+ 
+@@ -88,6 +101,7 @@ impl CosmicTextSystem {
+             loaded_fonts: Vec::new(),
+             font_ids_by_family_cache: HashMap::default(),
+             system_font_fallback: system_font_fallback.to_string(),
++            emoji_face: None,
+         }))
+     }
+ }
+@@ -453,7 +467,27 @@ impl CosmicTextSystemState {
+     }
+ 
+     #[profiling::function]
++    fn emoji_face(&mut self) -> Option<EmojiFace> {
++        if self.emoji_face.is_none() {
++            let found = self
++                .font_system
++                .db()
++                .faces()
++                .find(|face| check_is_known_emoji_font(&face.post_script_name))
++                .and_then(|face| Some((face.id, face.families.first()?.0.clone())));
++            self.emoji_face = Some(found.and_then(|(id, family)| {
++                let font = self.font_system.get_font(id, cosmic_text::Weight::NORMAL)?;
++                Some(EmojiFace {
++                    family: family.into(),
++                    font,
++                })
++            }));
++        }
++        self.emoji_face.clone().flatten()
++    }
++
+     fn layout_line(&mut self, text: &str, font_size: Pixels, font_runs: &[FontRun]) -> LineLayout {
++        let emoji = self.emoji_face();
+         let mut attrs_list = AttrsList::new(&Attrs::new());
+         let mut offs = 0;
+         for run in font_runs {
+@@ -521,12 +555,41 @@ impl CosmicTextSystemState {
+                 compute_run_spans(text, offs, run.len, run.font_id, &fallback_chain, &covers)
+             };
+ 
++            let emoji_attrs = emoji.as_ref().map(|emoji| {
++                Attrs::new()
++                    .metadata(run.font_id.0)
++                    .family(Family::Name(&emoji.family))
++            });
+             for span in spans {
+                 let attrs = match span.slot {
+                     None => &primary_attrs,
+                     Some(ix) => &fallback_attrs[ix],
+                 };
+-                attrs_list.add_span(span.start..span.end, attrs);
++                let (Some(emoji), Some(emoji_attrs)) = (emoji.as_ref(), emoji_attrs.as_ref()) else {
++                    attrs_list.add_span(span.start..span.end, attrs);
++                    continue;
++                };
++                // Emoji-presentation graphemes go to the colour face before
++                // shaping; everything else keeps the span's own font.
++                let mut start = span.start;
++                for (offset, grapheme) in text[span.start..span.end].grapheme_indices(true) {
++                    let at = span.start + offset;
++                    let covered = grapheme
++                        .chars()
++                        .next()
++                        .is_some_and(|ch| emoji.font.as_swash().charmap().map(ch) != 0);
++                    if !covered || !wants_emoji_font(grapheme) {
++                        continue;
++                    }
++                    if at > start {
++                        attrs_list.add_span(start..at, attrs);
++                    }
++                    attrs_list.add_span(at..at + grapheme.len(), emoji_attrs);
++                    start = at + grapheme.len();
++                }
++                if start < span.end {
++                    attrs_list.add_span(start..span.end, attrs);
++                }
+             }
+             offs = run_end;
+         }
+@@ -857,6 +920,118 @@ fn face_info_into_properties(
+     }
+ }
+ 
++/// A grapheme that asks for emoji presentation: a VS16 or keycap sequence, a
++/// flag, or a code point whose default presentation is emoji. VS15 asks for
++/// text, and text-default characters (☺, ✈) stay text, as Unicode says.
++fn wants_emoji_font(grapheme: &str) -> bool {
++    if grapheme.contains('\u{FE0E}') {
++        return false;
++    }
++    if grapheme.contains('\u{FE0F}') || grapheme.contains('\u{20E3}') {
++        return true;
++    }
++    let Some(first) = grapheme.chars().next() else {
++        return false;
++    };
++    let code = first as u32;
++    EMOJI_PRESENTATION
++        .binary_search_by(|&(start, end)| {
++            if end < code {
++                std::cmp::Ordering::Less
++            } else if start > code {
++                std::cmp::Ordering::Greater
++            } else {
++                std::cmp::Ordering::Equal
++            }
++        })
++        .is_ok()
++}
++
++/// `Emoji_Presentation=Yes` from Unicode 15.0 `emoji-data.txt`, merged ranges.
++const EMOJI_PRESENTATION: &[(u32, u32)] = &[
++    (0x231A, 0x231B),
++    (0x23E9, 0x23EC),
++    (0x23F0, 0x23F0),
++    (0x23F3, 0x23F3),
++    (0x25FD, 0x25FE),
++    (0x2614, 0x2615),
++    (0x2648, 0x2653),
++    (0x267F, 0x267F),
++    (0x2693, 0x2693),
++    (0x26A1, 0x26A1),
++    (0x26AA, 0x26AB),
++    (0x26BD, 0x26BE),
++    (0x26C4, 0x26C5),
++    (0x26CE, 0x26CE),
++    (0x26D4, 0x26D4),
++    (0x26EA, 0x26EA),
++    (0x26F2, 0x26F3),
++    (0x26F5, 0x26F5),
++    (0x26FA, 0x26FA),
++    (0x26FD, 0x26FD),
++    (0x2705, 0x2705),
++    (0x270A, 0x270B),
++    (0x2728, 0x2728),
++    (0x274C, 0x274C),
++    (0x274E, 0x274E),
++    (0x2753, 0x2755),
++    (0x2757, 0x2757),
++    (0x2795, 0x2797),
++    (0x27B0, 0x27B0),
++    (0x27BF, 0x27BF),
++    (0x2B1B, 0x2B1C),
++    (0x2B50, 0x2B50),
++    (0x2B55, 0x2B55),
++    (0x1F004, 0x1F004),
++    (0x1F0CF, 0x1F0CF),
++    (0x1F18E, 0x1F18E),
++    (0x1F191, 0x1F19A),
++    (0x1F1E6, 0x1F1FF),
++    (0x1F201, 0x1F201),
++    (0x1F21A, 0x1F21A),
++    (0x1F22F, 0x1F22F),
++    (0x1F232, 0x1F236),
++    (0x1F238, 0x1F23A),
++    (0x1F250, 0x1F251),
++    (0x1F300, 0x1F320),
++    (0x1F32D, 0x1F335),
++    (0x1F337, 0x1F37C),
++    (0x1F37E, 0x1F393),
++    (0x1F3A0, 0x1F3CA),
++    (0x1F3CF, 0x1F3D3),
++    (0x1F3E0, 0x1F3F0),
++    (0x1F3F4, 0x1F3F4),
++    (0x1F3F8, 0x1F43E),
++    (0x1F440, 0x1F440),
++    (0x1F442, 0x1F4FC),
++    (0x1F4FF, 0x1F53D),
++    (0x1F54B, 0x1F54E),
++    (0x1F550, 0x1F567),
++    (0x1F57A, 0x1F57A),
++    (0x1F595, 0x1F596),
++    (0x1F5A4, 0x1F5A4),
++    (0x1F5FB, 0x1F64F),
++    (0x1F680, 0x1F6C5),
++    (0x1F6CC, 0x1F6CC),
++    (0x1F6D0, 0x1F6D2),
++    (0x1F6D5, 0x1F6D7),
++    (0x1F6DC, 0x1F6DF),
++    (0x1F6EB, 0x1F6EC),
++    (0x1F6F4, 0x1F6FC),
++    (0x1F7E0, 0x1F7EB),
++    (0x1F7F0, 0x1F7F0),
++    (0x1F90C, 0x1F93A),
++    (0x1F93C, 0x1F945),
++    (0x1F947, 0x1F9FF),
++    (0x1FA70, 0x1FA7C),
++    (0x1FA80, 0x1FA88),
++    (0x1FA90, 0x1FABD),
++    (0x1FABF, 0x1FAC5),
++    (0x1FACE, 0x1FADB),
++    (0x1FAE0, 0x1FAE8),
++    (0x1FAF0, 0x1FAF8),
++];
++
+ fn check_is_known_emoji_font(postscript_name: &str) -> bool {
+     // TODO: Include other common emoji fonts
+     postscript_name == "NotoColorEmoji"
+@@ -866,6 +1041,25 @@ fn check_is_known_emoji_font(postscript_name: &str) -> bool {
+ mod tests {
+     use super::*;
+ 
++    #[test]
++    fn emoji_presentation_graphemes_ask_for_the_colour_face() {
++        for emoji in ["😀", "❤️", "☺️", "👍🏽", "🇩🇪", "#️⃣", "👩‍💻", "🔥", "⚽"] {
++            assert!(wants_emoji_font(emoji), "{emoji}");
++        }
++        for text in ["a", "1", "#", "☺", "✈", "❤", "©", "™", "é", "☺\u{FE0E}"] {
++            assert!(!wants_emoji_font(text), "{text}");
++        }
++    }
++
++    #[test]
++    fn the_presentation_table_is_sorted_and_disjoint() {
++        assert!(
++            EMOJI_PRESENTATION
++                .windows(2)
++                .all(|pair| pair[0].1 < pair[1].0 && pair[0].0 <= pair[0].1)
++        );
++    }
++
+     fn fid(i: usize) -> FontId {
+         FontId(i)
+     }

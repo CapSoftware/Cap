@@ -13,6 +13,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 const fixture = vi.hoisted(() => ({
 	database: undefined as unknown,
 	sessionUserId: "",
+	adClickCookie: undefined as string | undefined,
 }));
 
 vi.mock("server-only", () => ({}));
@@ -36,6 +37,14 @@ vi.mock("@cap/database/emails/config", () => ({
 	sendEmail: vi.fn(async () => ({})),
 }));
 vi.mock("next/cache", () => ({ revalidatePath: vi.fn() }));
+vi.mock("next/headers", () => ({
+	cookies: async () => ({
+		get: (name: string) =>
+			name === "cap_ad_click" && fixture.adClickCookie !== undefined
+				? { name, value: fixture.adClickCookie }
+				: undefined,
+	}),
+}));
 
 const databaseUrl = process.env.CAP_INFRA_TEST_DATABASE_URL;
 const id = () => randomUUID().replaceAll("-", "").slice(0, 15);
@@ -183,6 +192,75 @@ describe.runIf(Boolean(databaseUrl))(
 					expect(stored.notifications).toEqual(notifications);
 			},
 		);
+
+		it.each<Start>(["json-null", "sql-null", { notifications }])(
+			"stores the Google Ads click once on signup when preferences start as %j",
+			async (start) => {
+				const { checkAndMarkUserSignedUpTracked } = await import(
+					"@/actions/analytics/track-user-signed-up"
+				);
+				fixture.sessionUserId = await createUser(start);
+				fixture.adClickCookie = "gclid.TeSt_abc1234567.1765900000";
+				try {
+					expect(await checkAndMarkUserSignedUpTracked()).toEqual({
+						shouldTrack: true,
+					});
+					fixture.adClickCookie = "wbraid.Later_click_99.1765990000";
+					expect(await checkAndMarkUserSignedUpTracked()).toEqual({
+						shouldTrack: false,
+					});
+				} finally {
+					fixture.adClickCookie = undefined;
+				}
+				const stored = (await storedPreferences(fixture.sessionUserId))
+					?.preferences as Record<string, unknown>;
+				expect(stored.adClick).toEqual({
+					type: "gclid",
+					id: "TeSt_abc1234567",
+					at: 1765900000,
+				});
+				expect(stored.trackedEvents).toEqual({ user_signed_up: true });
+				if (typeof start === "object")
+					expect(stored.notifications).toEqual(notifications);
+			},
+		);
+
+		it("keeps an adClick that is already stored", async () => {
+			const { checkAndMarkUserSignedUpTracked } = await import(
+				"@/actions/analytics/track-user-signed-up"
+			);
+			const adClick = { type: "gbraid", id: "Earlier_click_1", at: 1 };
+			fixture.sessionUserId = await createUser({ adClick });
+			fixture.adClickCookie = "gclid.TeSt_abc1234567.1765900000";
+			try {
+				expect(await checkAndMarkUserSignedUpTracked()).toEqual({
+					shouldTrack: true,
+				});
+			} finally {
+				fixture.adClickCookie = undefined;
+			}
+			expect(
+				(await storedPreferences(fixture.sessionUserId))?.preferences,
+			).toEqual({ adClick, trackedEvents: { user_signed_up: true } });
+		});
+
+		it("ignores an invalid ad click cookie on signup", async () => {
+			const { checkAndMarkUserSignedUpTracked } = await import(
+				"@/actions/analytics/track-user-signed-up"
+			);
+			fixture.sessionUserId = await createUser("json-null");
+			fixture.adClickCookie = "gclid.<script>.1765900000";
+			try {
+				expect(await checkAndMarkUserSignedUpTracked()).toEqual({
+					shouldTrack: true,
+				});
+			} finally {
+				fixture.adClickCookie = undefined;
+			}
+			expect(
+				(await storedPreferences(fixture.sessionUserId))?.preferences,
+			).toEqual({ trackedEvents: { user_signed_up: true } });
+		});
 
 		it("suspends media processing after three strikes on a JSON null account", async () => {
 			const { recordMediaInputPolicyStrike } = await import(

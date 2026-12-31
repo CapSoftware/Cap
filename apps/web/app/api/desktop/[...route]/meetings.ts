@@ -1,5 +1,6 @@
 import { createHmac } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
+import { serverSecrets } from "@cap/database/server-secrets";
 import { serverEnv } from "@cap/env";
 import { userIsPro } from "@cap/utils";
 import {
@@ -746,7 +747,7 @@ async function generateNotes(
 // prompt prefix, and keyed by a server secret so nothing said in the meeting
 // can predict the delimiter.
 function askBoundary(input: MeetingAskRequest): string {
-	return createHmac("sha256", serverEnv().NEXTAUTH_SECRET)
+	return createHmac("sha256", serverSecrets("meeting-ask-boundary").sign)
 		.update(input.title ?? "")
 		.update("\u0000")
 		.update(input.notesMarkdown)

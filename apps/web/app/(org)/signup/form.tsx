@@ -4,7 +4,6 @@ import { Button, Input, LogoBadge } from "@cap/ui";
 import { faArrowLeft } from "@fortawesome/free-solid-svg-icons/faArrowLeft";
 import { faEnvelope } from "@fortawesome/free-solid-svg-icons/faEnvelope";
 import { faExclamationCircle } from "@fortawesome/free-solid-svg-icons/faExclamationCircle";
-import { captureException } from "@sentry/nextjs";
 import { AnimatePresence, motion } from "framer-motion";
 import Cookies from "js-cookie";
 import { LucideArrowUpRight } from "lucide-react";
@@ -25,6 +24,7 @@ import { toast } from "sonner";
 import { getOrganizationSSOData } from "@/actions/organization/get-organization-sso-data";
 import { trackEvent } from "@/app/utils/analytics";
 import { FontAwesomeIcon } from "@/components/FontAwesomeIcon";
+import { reportError } from "@/lib/sentry-browser";
 import { usePublicEnv } from "@/utils/public-env";
 import { getEmailCodeCooldownSeconds, requestEmailCode } from "../auth-email";
 import { signInWithGoogleOneTap, useGoogleOneTap } from "../google-one-tap";
@@ -202,7 +202,7 @@ export function SignupForm() {
 		signIn("google", {
 			...(nextPath ? { callbackUrl: nextPath } : {}),
 		}).catch((error) => {
-			captureException(error, {
+			reportError(error, {
 				tags: { auth_provider: "google", auth_surface: "signup" },
 			});
 			toast.error(
@@ -458,7 +458,9 @@ export function SignupForm() {
 						>
 							Already have an account?{" "}
 							<Link
-								href="/login"
+								href={
+									next ? `/login?next=${encodeURIComponent(next)}` : "/login"
+								}
 								className="text-xs font-semibold text-blue-9 hover:text-blue-8"
 							>
 								Log in here
