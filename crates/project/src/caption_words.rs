@@ -300,6 +300,14 @@ pub fn reads_as_english<'a>(words: impl IntoIterator<Item = &'a CaptionWord>) ->
     let mut greeting = true;
     let mut greeting_words = 0;
     for word in words {
+        // Normalization would make a quoted title in German (Um „Hello World“.) look like a greeting.
+        if greeting {
+            greeting = word.text.chars().all(|c| {
+                c.is_ascii_alphabetic()
+                    || c.is_whitespace()
+                    || matches!(c, ',' | '.' | '!' | '?' | ':' | ';' | '…' | '-' | '–' | '—')
+            });
+        }
         let lower = crate::disfluency::normalize_word(&word.text);
         if lower.is_empty() {
             continue;
@@ -613,6 +621,7 @@ mod tests {
     fn short_english_greetings_allow_hesitations_without_matching_quoted_hello() {
         for greeting in [
             &["Um,", "hello"][..],
+            &["Um,", "Hello", "World!"],
             &["Hello,", "um,", "everyone!"],
             &["Uh,", "hello", "there."],
             &["Hello", "everybody,", "uh..."],
@@ -624,6 +633,9 @@ mod tests {
             &["Er", "sagt", "hello."][..],
             &["Hello,", "er", "kommt."],
             &["Um", "acht", "hello."],
+            &["Um", "„Hello", "World“."],
+            &["Um", "»Hello", "World«."],
+            &["Um", "\"", "Hello", "World", "\"."],
             &["Hello", "um", "acht."],
             &["Um", "uh"],
             &["Er", "hello."],
@@ -646,6 +658,12 @@ mod tests {
             "dashboard",
         ]);
         assert!(reads_as_english(&english));
+        assert!(reads_as_english(&words(&[
+            "We",
+            "said",
+            "“hello",
+            "world”."
+        ])));
         let german = words(&["Er", "kommt", "um", "acht", "und", "bleibt", "bis", "zehn"]);
         assert!(!reads_as_english(&german));
         let accented = words(&["the", "café"]);
