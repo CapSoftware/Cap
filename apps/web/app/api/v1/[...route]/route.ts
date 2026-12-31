@@ -7585,6 +7585,11 @@ const AgentManagementHandlersLive = HttpApiBuilder.group(
 								yield* database.use((db) =>
 									db.transaction(async (tx) => {
 										await tx
+											.select({ id: Db.videos.id })
+											.from(Db.videos)
+											.where(eq(Db.videos.id, path.id))
+											.for("update");
+										await tx
 											.delete(Db.comments)
 											.where(eq(Db.comments.videoId, path.id));
 										await tx

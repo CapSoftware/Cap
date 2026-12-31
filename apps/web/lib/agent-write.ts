@@ -476,6 +476,15 @@ export const createAgentFeedback = Effect.fn("Agent.createFeedback")(
 						),
 					};
 				}
+				const [current] = await tx
+					.select({ id: Db.videos.id })
+					.from(Db.videos)
+					.where(eq(Db.videos.id, input.videoId))
+					.for("share");
+				if (!current) {
+					await releaseIdempotency(tx, idempotency.record.id);
+					return { state: "not_found" as const };
+				}
 				if (input.parentCommentId) {
 					const [parent] = await tx
 						.select({ id: Db.comments.id })

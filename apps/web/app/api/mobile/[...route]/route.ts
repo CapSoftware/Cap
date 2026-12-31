@@ -2945,19 +2945,29 @@ const createMobileComment = Effect.fn("Mobile.createComment")(function* ({
 			parentCommentId = parent.parentCommentId;
 		}
 	}
-	yield* database.use((db) =>
-		db.insert(Db.comments).values({
-			id,
-			authorId: user.id,
-			type,
-			content: trimmedContent,
-			videoId,
-			timestamp,
-			parentCommentId,
-			createdAt: now,
-			updatedAt: now,
+	const inserted = yield* database.use((db) =>
+		db.transaction(async (tx) => {
+			const [current] = await tx
+				.select({ id: Db.videos.id })
+				.from(Db.videos)
+				.where(eq(Db.videos.id, videoId))
+				.for("share");
+			if (!current) return false;
+			await tx.insert(Db.comments).values({
+				id,
+				authorId: user.id,
+				type,
+				content: trimmedContent,
+				videoId,
+				timestamp,
+				parentCommentId,
+				createdAt: now,
+				updatedAt: now,
+			});
+			return true;
 		}),
 	);
+	if (!inserted) return yield* Effect.fail(new HttpApiError.NotFound());
 
 	const notificationType = parentCommentId
 		? "reply"

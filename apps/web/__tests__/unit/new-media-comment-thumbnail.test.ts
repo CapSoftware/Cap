@@ -12,10 +12,23 @@ const thumbnailKey = "owner-1/video-1/comments/comment-1/thumbnail.jpg";
 
 vi.mock("@cap/database", () => ({
 	db: () => ({
+		transaction<T>(run: (tx: unknown) => T): T {
+			return run({
+				...this,
+				select: () => ({
+					from: () => ({
+						where: () => ({ for: async () => [{ id: "video" }] }),
+					}),
+				}),
+			});
+		},
 		insert: () => ({ values: mocks.insert }),
 	}),
 }));
-vi.mock("@cap/database/schema", () => ({ comments: {} }));
+vi.mock("@cap/database/schema", () => ({
+	comments: {},
+	videos: { id: "videoId" },
+}));
 vi.mock("@cap/database/auth/session", () => ({
 	getCurrentUser: async () => ({ id: "user-1", name: "User" }),
 }));

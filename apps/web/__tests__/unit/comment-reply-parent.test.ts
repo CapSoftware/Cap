@@ -32,6 +32,16 @@ function matchesParent(condition: SQL, row: Row) {
 
 vi.mock("@cap/database", () => ({
 	db: () => ({
+		transaction<T>(run: (tx: unknown) => T): T {
+			return run({
+				...this,
+				select: () => ({
+					from: () => ({
+						where: () => ({ for: async () => [{ id: "video" }] }),
+					}),
+				}),
+			});
+		},
 		select: () => ({
 			from: (table: MySqlTable) => ({
 				where: (condition: SQL) => ({

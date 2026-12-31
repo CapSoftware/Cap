@@ -16,6 +16,16 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock("@cap/database", () => ({
 	db: () => ({
+		transaction<T>(run: (tx: unknown) => T): T {
+			return run({
+				...this,
+				select: () => ({
+					from: () => ({
+						where: () => ({ for: async () => [{ id: "video" }] }),
+					}),
+				}),
+			});
+		},
 		select: () => {
 			mocks.selects += 1;
 			return {

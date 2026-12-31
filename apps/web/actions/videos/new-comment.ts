@@ -3,7 +3,7 @@
 import { db } from "@cap/database";
 import { getCurrentUser } from "@cap/database/auth/session";
 import { nanoId } from "@cap/database/helpers";
-import { comments, videos } from "@cap/database/schema";
+import { videos } from "@cap/database/schema";
 import { provideOptionalAuth, VideosPolicy } from "@cap/web-backend";
 import type { ImageUpload } from "@cap/web-domain";
 import { Comment, Policy, type Video } from "@cap/web-domain";
@@ -15,6 +15,7 @@ import {
 	isCommentRateLimited,
 } from "@/lib/comment-rate-limit";
 import { isReplyParentOnVideo } from "@/lib/comment-reply-parent";
+import { insertVideoComment } from "@/lib/insert-video-comment";
 import { createNotification } from "@/lib/Notification";
 import * as EffectRuntime from "@/lib/server";
 import { isVideoFeedbackDisabled } from "@/lib/video-feedback-rules";
@@ -109,7 +110,7 @@ export async function newComment(data: {
 		updatedAt: new Date(),
 	};
 
-	await db().insert(comments).values(newComment);
+	await insertVideoComment(newComment);
 
 	try {
 		await createNotification({

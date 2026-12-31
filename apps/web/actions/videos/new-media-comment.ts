@@ -1,8 +1,6 @@
 "use server";
 
-import { db } from "@cap/database";
 import { getCurrentUser } from "@cap/database/auth/session";
-import { comments } from "@cap/database/schema";
 import {
 	provideOptionalAuth,
 	Storage,
@@ -16,6 +14,7 @@ import { Effect, Exit, Option } from "effect";
 import { revalidatePath } from "next/cache";
 import { sanitizeWaveform } from "@/lib/comment-media";
 import { isReplyParentOnVideo } from "@/lib/comment-reply-parent";
+import { insertVideoComment } from "@/lib/insert-video-comment";
 import { canUseMediaComments } from "@/lib/media-comments";
 import { createNotification } from "@/lib/Notification";
 import * as EffectRuntime from "@/lib/server";
@@ -132,7 +131,7 @@ export async function newMediaComment(data: {
 		updatedAt: now,
 	};
 
-	await db().insert(comments).values(newComment);
+	await insertVideoComment(newComment);
 
 	try {
 		await createNotification({
