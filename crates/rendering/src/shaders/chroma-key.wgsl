@@ -54,7 +54,8 @@ fn fs_main(@builtin(position) frag_coord: vec4<f32>) -> @location(0) vec4<f32> {
     // Near grey, a few levels of sensor noise can rotate the sampled hue.
     // As the tint becomes reliable, narrow the allowance across that hue.
     let confidence = smoothstep(0.01, 0.018, key_strength);
-    let hue_change = abs(dot(delta, across)) / max(key_strength, mix(0.027, 0.02, confidence));
+    let hue_error = abs(dot(delta, across));
+    let hue_change = hue_error / max(key_strength, mix(0.027, 0.02, confidence));
     let along = dot(delta, key_direction);
     let tint_loss = along / max(key_strength, 0.03);
     let tint_gain = smoothstep(0.0, 0.025, -along) * (1.0 - confidence);
@@ -64,7 +65,7 @@ fn fs_main(@builtin(position) frag_coord: vec4<f32>) -> @location(0) vec4<f32> {
     // screen. Preserve the contrast of brighter fabric of the same hue.
     let rgb_delta = uniforms.key_color.rgb - color.rgb;
     let dimming = dot(rgb_delta, LUMA);
-    let brighter = smoothstep(0.0, 0.04, -dimming);
+    let brighter = smoothstep(-0.02, 0.02, -dimming);
     let chroma_distance = chroma_change - 0.6 * tint_gain * max(chroma_change - 0.6 * brighter, 0.0);
     let hue_distance = min(hue_change, 0.6 + hue_change / 3.0);
     let tint_distance = max(max(tint_loss, hue_distance), chroma_distance);
@@ -75,11 +76,11 @@ fn fs_main(@builtin(position) frag_coord: vec4<f32>) -> @location(0) vec4<f32> {
     let relative_distance = rgb_distance / max(length(uniforms.key_color.rgb), 0.25);
     let neutral_distance = min(rgb_distance / 0.25, 0.6 + relative_distance);
     let shadow = smoothstep(0.0, 0.02, dimming) * confidence;
-    // A shadow retains the screen tint. Allow more sensor noise in that
-    // direction than towards grey, where a shirt can lose its silhouette.
-    let shadow_delta = delta - key * relative_distance;
-    let shadow_loss = dot(shadow_delta, key_direction);
-    let shadow_error = max(shadow_loss / 0.005, length(shadow_delta) / 0.015);
+    // A shadow can gain tint from sensor noise. Giving hue shifts or
+    // tint loss the same latitude would key out fabric of a different colour.
+    let shadow_loss = dot(delta - key * relative_distance, key_direction);
+    let shadow_tint = max(shadow_loss / 0.005, -shadow_loss / 0.015);
+    let shadow_error = max(shadow_tint, hue_error / 0.01);
     let matched_shadow = max(relative_distance, shadow_error);
     let shadow_distance = min(neutral_distance, 3.25 * relative_distance);
     let chromatic = smoothstep(0.015, 0.035, key_strength);

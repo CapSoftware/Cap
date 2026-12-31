@@ -513,6 +513,27 @@ mod tests {
                 "yellow-green foreground on a weaker tint",
             ),
             (
+                [128, 132, 128],
+                0.0,
+                [124, 140, 124],
+                [124, 140, 124],
+                "brighter green fabric",
+            ),
+            (
+                [200, 208, 200],
+                0.0,
+                [151, 155, 147],
+                [151, 155, 147],
+                "olive fabric",
+            ),
+            (
+                [200, 208, 200],
+                0.5,
+                [112, 116, 112],
+                BEHIND,
+                "deep proportional shadow",
+            ),
+            (
                 [200, 208, 200],
                 0.0,
                 [160, 165, 160],
