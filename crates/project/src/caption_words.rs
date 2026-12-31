@@ -39,7 +39,7 @@ fn caption_char_attaches_to_previous(value: char) -> bool {
     )
 }
 
-pub(crate) fn caption_token_attaches_to_previous(text: &str) -> bool {
+pub fn caption_token_attaches_to_previous(text: &str) -> bool {
     text.trim()
         .chars()
         .next()

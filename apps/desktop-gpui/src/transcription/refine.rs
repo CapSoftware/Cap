@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     REFINEMENT_THREADS, TUNING, TranscriptionAudioOffset, Tuning, VerbatimOptions, align,
-    aligns_words_in, caption_segments_from_groups, finish_words_tuned,
+    align_word_groups, aligns_words_in, caption_segments_from_groups,
     invalidate_whisper_cache_for_path, is_parakeet_model, load_word_aligner,
     lock_transcription_worker_slot, model_files_present, model_path, read_wav_16k_mono,
     restore_source_timestamps, with_transcription_audio,
@@ -435,7 +435,64 @@ pub fn apply_refined_captions(
 #[derive(Default)]
 pub(super) struct RefinedGroups {
     pub(super) words: Vec<Vec<CaptionWord>>,
-    inserted: HashMap<usize, Vec<usize>>,
+    inserted: HashMap<usize, Vec<bool>>,
+}
+
+impl RefinedGroups {
+    pub(super) fn new(words: Vec<Vec<CaptionWord>>) -> Self {
+        Self {
+            words,
+            ..Default::default()
+        }
+    }
+
+    pub(super) fn prepare(&mut self, split_stutters: bool) {
+        for (index, group) in self.words.iter_mut().enumerate() {
+            if let Some(flags) = self.inserted.get_mut(&index) {
+                *flags = group
+                    .iter()
+                    .zip(flags.iter())
+                    .filter(|(word, _)| !word.text.trim().is_empty())
+                    .enumerate()
+                    .filter(|(i, (word, _))| {
+                        *i == 0
+                            || !cap_project::caption_words::caption_token_attaches_to_previous(
+                                &word.text,
+                            )
+                    })
+                    .map(|(_, (_, &added))| added)
+                    .collect();
+            }
+            let words = cap_project::normalize_caption_words(std::mem::take(group));
+            *group = if !split_stutters {
+                words
+            } else if let Some(flags) = self.inserted.get_mut(&index) {
+                super::verbatim::split_stutters_with(words, |start, count| {
+                    let recovered = flags[start];
+                    flags.splice(start..=start, std::iter::repeat_n(recovered, count));
+                })
+            } else {
+                super::verbatim::split_stutters(words)
+            };
+        }
+    }
+
+    fn spell(&mut self, corrector: &cap_meetings::dictionary::Corrector) {
+        if corrector.is_empty() {
+            return;
+        }
+        for (&index, flags) in &mut self.inserted {
+            let texts: Vec<_> = self.words[index].iter().map(|w| w.text.as_str()).collect();
+            for fix in corrector.fixes(&texts).into_iter().rev() {
+                if fix.len != fix.words.len() {
+                    let run = fix.start..fix.start + fix.len;
+                    let recovered = flags[run.clone()].iter().all(|&flag| flag);
+                    flags.splice(run, std::iter::repeat_n(recovered, fix.words.len()));
+                }
+            }
+        }
+        super::spell_caption_groups(corrector, &mut self.words);
+    }
 }
 
 /// Puts words back into the groups they came from; a recovered word joins
@@ -446,10 +503,7 @@ fn regroup(groups: &[Vec<CaptionWord>], words: Vec<CaptionWord>) -> RefinedGroup
         .enumerate()
         .flat_map(|(group, words)| words.iter().map(move |word| (group, word)))
         .collect();
-    let mut regrouped = RefinedGroups {
-        words: vec![Vec::new(); groups.len().max(1)],
-        ..Default::default()
-    };
+    let mut regrouped = RefinedGroups::new(vec![Vec::new(); groups.len().max(1)]);
     let mut next = 0;
     let mut group = 0;
     for word in words {
@@ -458,12 +512,15 @@ fn regroup(groups: &[Vec<CaptionWord>], words: Vec<CaptionWord>) -> RefinedGroup
         {
             group = original_group;
             next += 1;
+            if let Some(flags) = regrouped.inserted.get_mut(&group) {
+                flags.push(false);
+            }
         } else {
             regrouped
                 .inserted
                 .entry(group)
-                .or_default()
-                .push(regrouped.words[group].len());
+                .or_insert_with(|| vec![false; regrouped.words[group].len()])
+                .push(true);
         }
         regrouped.words[group].push(word);
     }
@@ -492,10 +549,7 @@ pub(super) fn refine_groups<A: align::Emissions>(
         recover(&mut words);
         regroup(&groups, words)
     } else {
-        RefinedGroups {
-            words: groups,
-            ..Default::default()
-        }
+        RefinedGroups::new(groups)
     };
     if pass.stop.load(Ordering::Relaxed) {
         return None;
@@ -503,7 +557,8 @@ pub(super) fn refine_groups<A: align::Emissions>(
     let mut aligner = (pass.options.align_words && aligns_words_in(pass.language, &result.words))
         .then(aligner)
         .flatten();
-    result.words = finish_words_tuned(
+    result.prepare(pass.options.split_stutters);
+    result.words = align_word_groups(
         result.words,
         pass.samples,
         pass.options,
@@ -643,7 +698,7 @@ pub fn refine_blocking(
             let corrector = super::caption_corrector();
             Ok(
                 refine_groups(&pass, groups, recover, aligner).map(|mut groups| {
-                    super::spell_caption_groups(&corrector, &mut groups.words);
+                    groups.spell(&corrector);
                     keep_caption_identities(input, groups, &request.language, offsets)
                 }),
             )
@@ -696,20 +751,12 @@ fn keep_caption_identities(
             }
         }
         if let Some(inserted) = groups.inserted.get(&index) {
-            let positions: Vec<_> = indexed_words(&refined[first..]).collect();
-            // Stutter splitting and dictionary substitutions can change the word layout.
-            if positions.len() == segment.words.len() + inserted.len()
-                && positions
-                    .iter()
-                    .enumerate()
-                    .filter(|(i, _)| inserted.binary_search(i).is_err())
-                    .map(|(_, (_, _, word))| &word.text)
-                    .eq(segment.words.iter().map(|w| &w.text))
-            {
-                recovered.extend(inserted.iter().map(|&i| {
-                    let (chunk, index, _) = positions[i];
-                    (first + chunk, index)
-                }));
+            let chunks = &refined[first..];
+            // Restoring source times can drop words that fall outside the extracted audio.
+            if chunks.iter().map(|chunk| chunk.words.len()).sum::<usize>() == inserted.len() {
+                recovered.extend(indexed_words(chunks).zip(inserted).filter_map(
+                    |((chunk, index, _), &added)| added.then_some((first + chunk, index)),
+                ));
             }
         }
     }
@@ -841,6 +888,106 @@ mod tests {
             ),
             "First echo Second"
         );
+    }
+
+    fn refined_echoes(before: &[CaptionWord], groups: RefinedGroups) -> RefinedCaptions {
+        let input = [CaptionSegment {
+            id: "spoken".into(),
+            start: 1.,
+            end: 3.125,
+            text: "echo echo".into(),
+            words: before.to_vec(),
+            recording_clip: None,
+        }];
+        let offsets = [TranscriptionAudioOffset {
+            concatenated_start: 0.,
+            source_start: 0.,
+            length: 5.,
+        }];
+        let (after, recovered) = keep_caption_identities(&input, groups, "en", &offsets);
+        RefinedCaptions::with_recovery(&input, after, recovered)
+    }
+
+    #[test]
+    fn recovered_stutters_and_dictionary_contractions_preserve_word_identity() {
+        use cap_meetings::dictionary::{Corrector, Entry};
+
+        let before = vec![word("echo", 1., 1.125), word("echo", 3., 3.125)];
+        let mut groups = regroup(
+            std::slice::from_ref(&before),
+            vec![
+                word("echo-echo", 0.25, 0.5),
+                before[0].clone(),
+                before[1].clone(),
+                word("do", 3.5, 3.75),
+                word("not", 3.75, 4.),
+            ],
+        );
+        groups.prepare(true);
+        let corrector = Corrector::new(&[Entry::new("don’t").with_sounds_like(&["do not"])]);
+        groups.spell(&corrector);
+        let refined = refined_echoes(&before, groups);
+        assert_eq!(refined.segments[0].text, "echo echo echo echo don’t");
+        assert_eq!(
+            refined.recovered,
+            RecoveredWords::from([(0, 0), (0, 1), (0, 4)])
+        );
+        for original in &before {
+            assert_eq!(
+                refined.retime_of(original),
+                Some((original.start, original.end))
+            );
+        }
+        assert_eq!(
+            corrected_echoes_with_recovery(
+                before,
+                refined.segments[0].words.clone(),
+                refined.recovered
+            ),
+            "echo echo First Second don’t"
+        );
+    }
+
+    #[test]
+    fn a_recovered_stutter_cannot_win_a_tie_with_the_original() {
+        let before = vec![word("echo", 1., 1.125), word("echo", 3., 3.125)];
+        let mut groups = regroup(
+            std::slice::from_ref(&before),
+            vec![
+                before[0].clone(),
+                word("echo-echo", 2.625, 2.875),
+                before[1].clone(),
+            ],
+        );
+        groups.prepare(true);
+        groups.words[0][0] = word("echo", 0.75, 0.875);
+        groups.words[0][3] = word("echo", 2.9375, 3.0625);
+        let refined = refined_echoes(&before, groups);
+        assert_eq!(
+            corrected_echoes_with_recovery(
+                before,
+                refined.segments[0].words.clone(),
+                refined.recovered
+            ),
+            "First echo echo Second"
+        );
+    }
+
+    #[test]
+    fn recovered_stutter_keeps_its_identity_when_punctuation_joins_it() {
+        let before = vec![word("echo", 1., 1.125)];
+        let mut groups = regroup(
+            std::slice::from_ref(&before),
+            vec![
+                word(" ", 0., 0.1),
+                word("echo-echo", 0.25, 0.5),
+                word(",", 0.5, 0.55),
+                before[0].clone(),
+            ],
+        );
+        groups.prepare(true);
+        assert_eq!(groups.words[0][1].text, "echo,");
+        assert_eq!(groups.inserted[&0], [true, true, false]);
     }
 
     #[test]

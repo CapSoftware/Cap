@@ -2451,23 +2451,20 @@ fn finish_words_tuned(
     tuning: &Tuning,
     stop: &AtomicBool,
 ) -> Vec<Vec<CaptionWord>> {
-    let groups: Vec<Vec<CaptionWord>> = groups
-        .into_iter()
-        .map(|group| {
-            normalize_caption_words(
-                group
-                    .into_iter()
-                    .filter(|token| !token.text.trim().is_empty())
-                    .collect(),
-            )
-        })
-        .filter(|group| !group.is_empty())
-        .collect();
-    let groups: Vec<Vec<CaptionWord>> = if options.split_stutters {
-        groups.into_iter().map(verbatim::split_stutters).collect()
-    } else {
-        groups
-    };
+    let mut groups = refine::RefinedGroups::new(groups);
+    groups.prepare(options.split_stutters);
+    groups.words.retain(|group| !group.is_empty());
+    align_word_groups(groups.words, samples, options, aligner, tuning, stop)
+}
+
+fn align_word_groups(
+    groups: Vec<Vec<CaptionWord>>,
+    samples: &[f32],
+    options: &VerbatimOptions,
+    aligner: Option<&mut dyn align::Emissions>,
+    tuning: &Tuning,
+    stop: &AtomicBool,
+) -> Vec<Vec<CaptionWord>> {
     let lengths: Vec<usize> = groups.iter().map(Vec::len).collect();
     let mut words: Vec<CaptionWord> = groups.into_iter().flatten().collect();
     if let Some(acoustic) = aligner.filter(|_| options.align_words)

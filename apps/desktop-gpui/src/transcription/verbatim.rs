@@ -307,6 +307,13 @@ pub(super) fn voiced_fraction(samples: &[f32], rate: u32, span: (f64, f64)) -> f
 /// repeat becomes its own word so it can be cut on its own; the span is shared
 /// out evenly until alignment times them.
 pub(super) fn split_stutters(words: Vec<CaptionWord>) -> Vec<CaptionWord> {
+    split_stutters_with(words, |_, _| {})
+}
+
+pub(super) fn split_stutters_with(
+    words: Vec<CaptionWord>,
+    mut on_split: impl FnMut(usize, usize),
+) -> Vec<CaptionWord> {
     let mut out = Vec::with_capacity(words.len());
     for word in words {
         let body = word.text.trim_end_matches(|c: char| !c.is_alphanumeric());
@@ -331,6 +338,7 @@ pub(super) fn split_stutters(words: Vec<CaptionWord>) -> Vec<CaptionWord> {
             pieces.push(parts[repeats..].join("-"));
         }
         let step = (word.end - word.start).max(0.0) / pieces.len() as f32;
+        on_split(out.len(), pieces.len());
         let last = pieces.len() - 1;
         for (index, piece) in pieces.into_iter().enumerate() {
             out.push(CaptionWord {
