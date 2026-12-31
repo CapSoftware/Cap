@@ -2634,6 +2634,9 @@ pub struct CaptionDisplayOffsets {
     // Recording-local word bounds keep the original stretch recoverable when a trim is undone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trim_source: Option<[f64; 2]>,
+    // Split captions still share the unsplit word's duration limit when playback speed changes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub split_word: Option<[f64; 2]>,
     // A merge can replace an outer edge without changing the stretch inside the trimmed piece.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trim_offsets: Option<[f64; 2]>,
@@ -2704,6 +2707,9 @@ impl CaptionDisplayOffsets {
 pub struct TrimmedCaption {
     pub recording_clip: u32,
     pub clip_range: [f64; 2],
+    // The child can move to another index, while the parent still identifies a surviving sibling.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub split_range: Option<[f64; 2]>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub piece_range: Option<[f64; 2]>,
     pub track: CaptionTrackSegment,

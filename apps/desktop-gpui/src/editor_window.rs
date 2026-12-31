@@ -7909,6 +7909,8 @@ fn split_caption_segment(
         return false;
     };
     let [head, tail] = &parts;
+    let source = &captions.segments[source_index];
+    let recording_origin = |clip: u32| recording_durations.iter().take(clip as usize).sum::<f64>();
     let mut other_tails = Vec::new();
     for track in &mut timeline.caption_segments {
         let Some(offset) = track.display_offsets else {
@@ -7930,9 +7932,8 @@ fn split_caption_segment(
         }
         if has_piece(&head.id) {
             let mut edges = offset;
-            if edges.left != edges.right && edges.trim_source.is_none() {
-                edges.trim_source = edges.projected_source;
-            }
+            let clip = &timeline.segments[offset.clip_index];
+            edges.anchor_caption_split(source, recording_origin(clip.recording_clip));
             track.display_offsets = Some(edges);
             let mut right = track.clone();
             right.id.clone_from(&tail.id);
@@ -7947,15 +7948,15 @@ fn split_caption_segment(
         if cap_project::source_caption_id(&saved.track.id) != head.id {
             continue;
         }
-        let origin: f64 = recording_durations
-            .iter()
-            .take(saved.recording_clip as usize)
-            .sum();
+        let origin = recording_origin(saved.recording_clip);
         let cut = f64::from(head.end) - origin;
         let [start, end] = saved.piece_range.unwrap_or(saved.clip_range);
         if start >= cut {
             saved.track.id.clone_from(&tail.id);
         } else if end > cut {
+            if let Some(edges) = &mut saved.track.display_offsets {
+                edges.anchor_caption_split(source, origin);
+            }
             let mut right = saved.clone();
             right.track.id.clone_from(&tail.id);
             right.piece_range = Some([cut, end]);
@@ -18478,6 +18479,48 @@ mod tests {
             assert_eq!(tracks.len(), 2);
             assert_eq!((tracks[0].start, tracks[0].end), (5., middle));
             assert_eq!((tracks[1].start, tracks[1].end), (middle, end));
+        }
+    }
+
+    #[test]
+    fn splitting_a_word_keeps_the_duration_limit_on_a_slowed_duplicate() {
+        let mut project = project_with_spoken_caption();
+        let source = &mut project.captions.as_mut().unwrap().segments[0];
+        source.words.truncate(1);
+        source.words[0].end = 3.;
+        source.end = 3.;
+        source.text = "hello".into();
+        let clips = &mut project.timeline.as_mut().unwrap().segments;
+        clips.push(clips[0].clone());
+        cap_project::synchronize_captions(&mut project, &[10.]);
+        project.timeline.as_mut().unwrap().caption_segments[1].end = 13.5;
+        assert!(project.save_caption_display_timing(1, &[10.]));
+        project.timeline.as_mut().unwrap().segments[1].timescale = 0.5;
+        let project = reload_caption_project(&project);
+        assert_eq!(
+            project.timeline.as_ref().unwrap().caption_segments[1].end,
+            16.
+        );
+        for hidden in [false, true] {
+            let mut project = project.clone();
+            if hidden {
+                assert!(project.trim_clip_bounds(1, 0., 0.5));
+                project = reload_caption_project(&project);
+            }
+            assert!(split_caption_segment(&mut project, 0, 1., &[10.]));
+            if hidden {
+                assert!(project.trim_clip_bounds(1, 0., 10.));
+            }
+            let mut loaded = reload_caption_project(&project);
+            let tracks = &loaded.timeline.as_ref().unwrap().caption_segments;
+            assert_eq!(tracks.len(), 4);
+            assert_eq!((tracks[2].start, tracks[2].end), (12., 14.));
+            assert_eq!((tracks[3].start, tracks[3].end), (14., 16.));
+            loaded.timeline.as_mut().unwrap().segments[1].timescale = 1.;
+            let restored = reload_caption_project(&loaded);
+            let tracks = &restored.timeline.as_ref().unwrap().caption_segments;
+            assert_eq!((tracks[2].start, tracks[2].end), (11., 12.25));
+            assert_eq!((tracks[3].start, tracks[3].end), (12.25, 13.5));
         }
     }
 
