@@ -6325,7 +6325,9 @@ impl ProjectUniforms {
             uniforms.border_enabled = 0.0;
             uniforms
         };
-        let camera = if camera_picture.is_none() && project.camera.is_cutout() {
+        let camera = if project.camera.background_blur.removes_background()
+            || (camera_picture.is_none() && project.camera.active_chroma_key().is_some())
+        {
             camera.map(cutout_uniforms)
         } else {
             camera

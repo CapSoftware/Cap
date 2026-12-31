@@ -2315,11 +2315,33 @@ pub(crate) async fn decode_frame_rgba(
     use cap_rendering::{PixelFormat, cpu_yuv};
 
     let (segment_time, segment) = match project.timeline.as_ref()?.get_frame_mapping(time_secs)? {
-        cap_project::TimelineFrameMapping::Transition { outgoing, progress, .. }
-            if camera && progress < 0.5 => (outgoing.source_time, outgoing.segment),
-        cap_project::TimelineFrameMapping::Transition { incoming: source, .. }
+        cap_project::TimelineFrameMapping::Transition {
+            outgoing,
+            incoming,
+            progress,
+            ..
+        } if camera
+            && instance
+                .segment_medias
+                .get(outgoing.segment.recording_clip as usize)?
+                .decoders
+                .has_camera()
+            && (progress < 0.5
+                || !instance
+                    .segment_medias
+                    .get(incoming.segment.recording_clip as usize)?
+                    .decoders
+                    .has_camera()) =>
+        {
+            (outgoing.source_time, outgoing.segment)
+        }
+        cap_project::TimelineFrameMapping::Transition {
+            incoming: source, ..
+        }
         | cap_project::TimelineFrameMapping::Single { source, .. }
-        | cap_project::TimelineFrameMapping::Hold { source, .. } => (source.source_time, source.segment),
+        | cap_project::TimelineFrameMapping::Hold { source, .. } => {
+            (source.source_time, source.segment)
+        }
     };
     let medias = instance
         .segment_medias

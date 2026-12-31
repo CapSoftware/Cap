@@ -48,8 +48,9 @@ fn fs_main(@builtin(position) frag_coord: vec4<f32>) -> @location(0) vec4<f32> {
     // Chroma is linear in RGB, so for a neutral subject (skin and hair sit far
     // from any screen hue) mixed with the screen, this distance is the
     // subject's share of the pixel: 0 on the screen, 1 on grey.
-    let distance = select(length(pixel - key) / key_length,
-        length(color.rgb - uniforms.key_color.rgb), length(key) < 0.01);
+    let chromatic = smoothstep(0.01, 0.1, length(key));
+    let neutral_distance = length(color.rgb - uniforms.key_color.rgb) / 0.25;
+    let distance = mix(neutral_distance, length(pixel - key) / key_length, chromatic);
     let ramp = clamp((distance - tolerance) / softness, 0.0, 1.0);
     let alpha = ramp * ramp * (3.0 - 2.0 * ramp);
 
@@ -58,7 +59,7 @@ fn fs_main(@builtin(position) frag_coord: vec4<f32>) -> @location(0) vec4<f32> {
     // is neutral instead of screen-coloured.
     let removal = mix(1.0, spill, alpha);
     let toward_key = max(dot(pixel, key_direction), 0.0);
-    let cleaned = pixel - key_direction * toward_key * removal;
+    let cleaned = pixel - key_direction * toward_key * removal * chromatic;
     let rgb = clamp(rgb_from(dot(color.rgb, LUMA), cleaned), vec3<f32>(0.0), vec3<f32>(1.0));
 
     return vec4<f32>(rgb, color.a * alpha);

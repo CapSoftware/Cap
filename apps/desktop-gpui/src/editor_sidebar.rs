@@ -1258,7 +1258,9 @@ impl EditorWindow {
         }
         // An edit lands on the real project, never on a look being previewed.
         self.end_look_preview(cx);
-        if reason != "camera-green-screen-color" || self.sidebar.color_target != Some(ColorTarget::ChromaKey) {
+        if reason != "camera-green-screen-color"
+            || self.sidebar.color_target != Some(ColorTarget::ChromaKey)
+        {
             self.end_color_history();
         }
         if !self.apply_control_change(change) {
