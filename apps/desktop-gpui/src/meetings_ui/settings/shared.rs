@@ -5,7 +5,7 @@ use chrono::{DateTime, Utc};
 use gpui::{AnyElement, App, Hsla, IntoElement, ParentElement, Styled, div, px, svg};
 
 use crate::{
-    editor_tabs::{CaptionModel, available_caption_models},
+    editor_tabs::{CAPTION_MODELS, CaptionModel},
     i18n::tr,
     meetings::{CalendarError, CalendarSource, Meetings, SourceConfig, SyncErrorKind},
     theme::Theme,
@@ -79,7 +79,11 @@ pub fn audio_access() -> Access {
     }
     #[cfg(target_os = "linux")]
     {
-        if crate::meetings::capture::system_audio_available() {
+        // Both come from pulseaudio-utils (libpulse on Arch): parec records
+        // the others, pactl notices calls.
+        if crate::meetings::capture::system_audio_available()
+            && crate::meetings::capture::sound_server_tool_available()
+        {
             Access::NotNeeded
         } else {
             Access::Unsupported
@@ -99,9 +103,17 @@ pub fn accessibility_access() -> Access {
             Access::NotDetermined
         }
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(windows)]
     {
         Access::NotNeeded
+    }
+    #[cfg(target_os = "linux")]
+    {
+        if cap_meeting_platform::accessibility_bus_enabled() {
+            Access::Granted
+        } else {
+            Access::NotDetermined
+        }
     }
 }
 
@@ -268,11 +280,44 @@ pub enum ModelState {
     Ready,
 }
 
-/// The one speech model Cap Notes needs here, and how far along it is.
 pub struct NotesModel {
     pub model: &'static CaptionModel,
+    pub choices: Vec<&'static CaptionModel>,
     pub state: ModelState,
     pub why: NotesModelWhy,
+    ready_alternative: Option<&'static CaptionModel>,
+}
+
+impl NotesModel {
+    fn ready(&self) -> bool {
+        self.state == ModelState::Ready || self.ready_alternative.is_some()
+    }
+
+    pub fn ready_or_downloading(&self) -> bool {
+        self.ready() || matches!(self.state, ModelState::Downloading(_))
+    }
+
+    pub fn preference(&self, index: usize) -> Option<&'static str> {
+        self.choices.get(index).map(|model| {
+            if index == 0 {
+                cap_meetings::settings::DEFAULT_LOCAL_MODEL
+            } else {
+                model.name
+            }
+        })
+    }
+
+    pub fn ready_note(&self) -> Option<String> {
+        self.ready_alternative.map(|model| {
+            let label = (model.label)();
+            tr::settings::meetings::transcription::using_model(label)
+        })
+    }
+
+    pub fn label(&self) -> String {
+        self.model
+            .picker_label(self.choices[0].name == self.model.name)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -336,25 +381,48 @@ fn fake_model() -> Option<ModelState> {
     })
 }
 
-pub fn notes_model(settings: &MeetingSettings) -> NotesModel {
-    let name = crate::meetings::notes_model(&settings.transcription.language);
-    let models = available_caption_models();
-    let model = models
+fn notes_catalogue_entry(name: &str) -> &'static CaptionModel {
+    CAPTION_MODELS
         .iter()
-        .find(|m| m.name == name)
-        .or_else(|| (name == SLOW_NOTES_CAPTION_MODEL.name).then_some(&SLOW_NOTES_CAPTION_MODEL))
-        .unwrap_or(&models[0]);
+        .find(|model| model.name == name)
+        .unwrap_or(&SLOW_NOTES_CAPTION_MODEL)
+}
+
+fn notes_choices(
+    recommended: &'static str,
+    fallback: &'static str,
+    preferred: &'static str,
+) -> Vec<&'static CaptionModel> {
+    let mut choices = vec![notes_catalogue_entry(recommended)];
+    if fallback != recommended {
+        choices.push(notes_catalogue_entry(fallback));
+    }
+    if preferred != recommended && preferred != fallback {
+        choices.push(notes_catalogue_entry(preferred));
+    }
+    choices
+}
+
+pub fn notes_model(settings: &MeetingSettings) -> NotesModel {
+    let language = &settings.transcription.language;
+    let name = crate::meetings::preferred_notes_model(settings);
+    let model = notes_catalogue_entry(name);
+    let choices = notes_choices(
+        crate::meetings::notes_model(language),
+        crate::meetings::notes_fallback(language),
+        name,
+    );
     let why = if crate::meetings::device::slow() {
         NotesModelWhy::Slow
-    } else if name == crate::meetings::NOTES_MODEL {
+    } else if name == transcription::NANO_MODEL || transcription::is_parakeet_model(name) {
         NotesModelWhy::Tuned
     } else if transcription::supports_parakeet() {
         NotesModelWhy::Language
     } else {
         NotesModelWhy::NeedsAppleSilicon
     };
+    let snapshot = transcription::ui_snapshot(std::path::Path::new(""));
     let state = fake_model().unwrap_or_else(|| {
-        let snapshot = transcription::ui_snapshot(std::path::Path::new(""));
         match snapshot.download.as_ref().filter(|d| d.model == model.name) {
             Some(d) if d.state == DownloadState::Downloading => ModelState::Downloading(d.progress),
             Some(d) if d.state == DownloadState::Failed => ModelState::Failed,
@@ -362,15 +430,58 @@ pub fn notes_model(settings: &MeetingSettings) -> NotesModel {
             _ => ModelState::Missing,
         }
     });
-    NotesModel { model, state, why }
+    let ready_alternative = if state == ModelState::Ready {
+        None
+    } else {
+        crate::meetings::installed_notes_model(settings, |candidate| {
+            candidate != name
+                && snapshot.downloaded.contains(candidate)
+                && snapshot.deleting.as_deref() != Some(candidate)
+                && !snapshot.download.as_ref().is_some_and(|download| {
+                    download.model == candidate && download.state == DownloadState::Downloading
+                })
+        })
+        .map(notes_catalogue_entry)
+    };
+    NotesModel {
+        model,
+        choices,
+        state,
+        why,
+        ready_alternative,
+    }
 }
 
 pub fn local_ready(settings: &MeetingSettings) -> bool {
-    notes_model(settings).state == ModelState::Ready
+    notes_model(settings).ready()
 }
 
-/// "870 MB" from a catalogue size such as "~870MB", with the reader's
-/// decimal mark.
+#[test]
+fn local_setup_shows_next_during_download_or_with_a_ready_fallback() {
+    let nano = notes_catalogue_entry(transcription::NANO_MODEL);
+    let fallback = notes_catalogue_entry("best");
+    let mut notes = NotesModel {
+        model: nano,
+        choices: vec![nano, fallback],
+        state: ModelState::Missing,
+        why: NotesModelWhy::Tuned,
+        ready_alternative: None,
+    };
+    for state in [ModelState::Missing, ModelState::Failed] {
+        notes.state = state;
+        assert!(!notes.ready_or_downloading());
+        notes.ready_alternative = Some(fallback);
+        assert!(notes.ready());
+        assert!(notes.ready_or_downloading());
+        notes.ready_alternative = None;
+    }
+    notes.state = ModelState::Downloading(50.);
+    assert!(!notes.ready());
+    assert!(notes.ready_or_downloading());
+    notes.state = ModelState::Ready;
+    assert!(notes.ready_or_downloading());
+}
+
 pub fn mega_size(size: &str) -> String {
     let size = size.trim_start_matches('~');
     for unit in ["MB", "GB"] {
@@ -458,7 +569,9 @@ pub fn add_error_text(error: &CalendarError) -> &'static str {
     match error {
         CalendarError::InvalidUrl(_) => tr::settings::meetings::calendars::invalid_link(),
         CalendarError::Duplicate => tr::settings::meetings::calendars::duplicate(),
-        CalendarError::NotFound => tr::settings::meetings::calendars::error_other(),
+        CalendarError::NotFound | CalendarError::SaveFailed => {
+            tr::settings::meetings::calendars::error_other()
+        }
     }
 }
 
@@ -472,12 +585,17 @@ pub fn source_title(source: &CalendarSource) -> String {
         SourceKind::Microsoft if source.name.trim().is_empty() => {
             tr::settings::meetings::accounts::outlook().to_string()
         }
-        _ if !source.name.trim().is_empty() => source.name.clone(),
+        _ if !source.name.trim().is_empty() => {
+            crate::streaming_mode::contact(&source.name).into_owned()
+        }
         _ => match &source.config {
-            SourceConfig::Ics { url } => reqwest::Url::parse(url)
-                .ok()
-                .and_then(|u| u.host_str().map(str::to_string))
-                .unwrap_or_else(|| url.clone()),
+            SourceConfig::Ics { url } => crate::streaming_mode::text(
+                &reqwest::Url::parse(url)
+                    .ok()
+                    .and_then(|u| u.host_str().map(str::to_string))
+                    .unwrap_or_else(|| url.clone()),
+            )
+            .into_owned(),
             _ => source.name.clone(),
         },
     }
@@ -530,7 +648,7 @@ pub struct Palette {
     pub border: Hsla,
     pub fill: Hsla,
     pub hover: Hsla,
-    pub card: Hsla,
+    pub inverse: Hsla,
     pub accent: Hsla,
     pub accent_soft: Hsla,
     pub green: Hsla,
@@ -548,7 +666,7 @@ impl Palette {
             border: theme.settings_border(),
             fill: theme.settings_fill(),
             hover: theme.settings_hover(),
-            card: theme.settings_card_bg(),
+            inverse: theme.gray_1.into(),
             accent,
             accent_soft: Theme::with_alpha(
                 gpui::rgb(Theme::SETTINGS_ACCENT),
@@ -562,6 +680,16 @@ impl Palette {
             amber: Hsla::from(theme.amber_11),
             red: Hsla::from(theme.red_11),
         }
+    }
+}
+
+pub fn calendar_icon(path: &'static str, size: f32, color: Hsla) -> AnyElement {
+    match path {
+        "icons/google.svg" | "icons/microsoft.svg" => gpui::img(path)
+            .size(px(size))
+            .flex_shrink_0()
+            .into_any_element(),
+        _ => glyph(path, size, color).into_any_element(),
     }
 }
 

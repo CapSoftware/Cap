@@ -33,6 +33,13 @@ import {
 	sourceAudioCopiesToHls,
 } from "../../lib/media-video";
 import { getActiveSubprocessCount } from "../../lib/subprocess";
+import {
+	readSound,
+	TRIMMED,
+	trimFilm,
+	VISIBLE,
+	writeFilm,
+} from "./trimmed-source";
 
 const SOURCE_SECONDS = 26;
 
@@ -568,6 +575,22 @@ describe("HLS ladder encode", () => {
 			false,
 		);
 	}, 60_000);
+
+	test("gives a slice only the visible part of a trimmed source", async () => {
+		const whole = join(directory, "whole.mp4");
+		const trimmed = join(directory, "trimmed.mp4");
+		writeFilm(whole, [
+			{ seconds: 1, kind: TRIMMED },
+			{ seconds: 4, kind: VISIBLE },
+		]);
+		trimFilm(whole, trimmed, [[1, 5]]);
+		expect(await sourceAudioCopiesToHls(trimmed)).toBe(true);
+
+		const slice = await encode({ startSeconds: 0 }, true, trimmed);
+		const sound = readSound(fileNamed(slice, "audio.m4s").path);
+		expect(sound.trimmedSound).toBe(0);
+		expect(sound.soundSeconds).toBeWithin(3.9, 4.2);
+	});
 
 	test("keeps audio in a codec the probe cannot name", async () => {
 		const lossless = join(directory, "lossless.mov");

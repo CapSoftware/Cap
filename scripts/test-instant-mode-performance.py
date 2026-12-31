@@ -1,7 +1,9 @@
 import csv
 import importlib.util
+import os
 import subprocess
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -12,6 +14,48 @@ SPEC = importlib.util.spec_from_file_location(
 )
 PERF = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(PERF)
+
+
+class RecordingConfirmationTests(unittest.TestCase):
+	def test_unconfirmed_start_never_returns_an_owned_project(self):
+		for output in [
+			"no confirmation shown", "ambiguous: copies", "permission: denied", "",
+			'{"confirmation":"confirmed","project":"new.cap"}',
+			'{"confirmation":"unknown","project":"new.cap","receipt":"token"}',
+		]:
+			with self.subTest(output=output), self.assertRaises((RuntimeError, ValueError)):
+				PERF.finish_link_confirmation("start", self.result(output))
+
+	def test_only_the_owned_start_returns_a_stop_receipt(self):
+		result = self.result('{"confirmation":"confirmed","project":"new.cap","receipt":"token"}')
+		self.assertEqual(PERF.finish_link_confirmation("start", result), (Path("new.cap"), "token"))
+		PERF.finish_link_confirmation("stop", self.result("confirmed\n"))
+		with self.assertRaises(RuntimeError):
+			PERF.finish_link_confirmation("stop", self.result("confirmed\nextra\n"))
+
+	def test_only_a_single_discovered_process_is_selected(self):
+		self.assertEqual(PERF.select_app_pid("1234\n"), 1234)
+		with self.assertRaisesRegex(RuntimeError, "not running"):
+			PERF.select_app_pid("")
+		with self.assertRaisesRegex(RuntimeError, "Specify --app-pid"):
+			PERF.select_app_pid("1234\n5678\n")
+		self.assertEqual(PERF.find_app_pid(os.getpid()), os.getpid())
+
+	def test_missing_confirmation_helper_refuses_ownership(self):
+		with tempfile.TemporaryDirectory() as directory:
+			root = Path(directory)
+			confirmation = {}
+			PERF.send_recording_action(os.getpid(), root / "missing", root, "start", {}, confirmation)
+			with self.assertRaisesRegex(RuntimeError, "confirmation helper failed"):
+				PERF.finish_link_confirmation("start", confirmation)
+			self.assertIsInstance(confirmation["error"], FileNotFoundError)
+
+	def result(self, output):
+		confirmation = {}
+		thread = threading.Thread(target=confirmation.update, kwargs={"result": output})
+		confirmation["thread"] = thread
+		thread.start()
+		return confirmation
 
 
 class ProcessMetricsTests(unittest.TestCase):

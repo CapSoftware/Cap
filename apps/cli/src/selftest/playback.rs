@@ -214,11 +214,7 @@ pub async fn run_playback(args: PlaybackArgs, json: bool) -> Result<(), String> 
     };
 
     if json {
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&report)
-                .map_err(|e| format!("failed to serialize report: {e}"))?
-        );
+        crate::write_json(&report)?;
     } else {
         if let Some(m) = &report.raw {
             println!(
@@ -872,6 +868,7 @@ mod fixture {
             cursor: None,
             keyboard: None,
             display_notch: None,
+            audio_only: false,
             cursor_shape_version: None,
         };
         // Clip offsets exactly as the studio recorder persists them.
@@ -884,6 +881,7 @@ mod fixture {
                 status: Some(StudioRecordingStatus::Complete),
                 cursor_shape_version: 0,
                 audio_only: false,
+                blank: false,
             },
         };
 

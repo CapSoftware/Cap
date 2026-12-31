@@ -13,7 +13,6 @@ const state = vi.hoisted(() => ({
 
 const headObjectMock = vi.fn();
 const copyObjectMock = vi.fn();
-const deleteObjectMock = vi.fn();
 const clearPendingEditMock = vi.fn();
 const startMock = vi.fn();
 
@@ -65,7 +64,6 @@ vi.mock("@cap/web-backend", () => ({
 					bucketName: "cap-bucket",
 					headObject: headObjectMock,
 					copyObject: copyObjectMock,
-					deleteObject: deleteObjectMock,
 				},
 			]),
 	},
@@ -144,7 +142,6 @@ describe("saveVideoEdits original source copy", () => {
 		vi.clearAllMocks();
 		state.rows.clear();
 		copyObjectMock.mockReturnValue(Effect.succeed({}));
-		deleteObjectMock.mockReturnValue(Effect.void);
 	});
 
 	it("keeps the preserved original when its HEAD request fails transiently", async () => {
@@ -187,7 +184,7 @@ describe("saveVideoEdits original source copy", () => {
 	});
 
 	it("treats a Google Drive 404 as a missing original", async () => {
-		setUpVideo({ edited: true });
+		setUpVideo({ edited: false });
 		headObjectMock.mockReturnValue(
 			Effect.fail(
 				storageError(
@@ -199,38 +196,125 @@ describe("saveVideoEdits original source copy", () => {
 			),
 		);
 
-		await expect(saveTrim(60)).resolves.toEqual({ success: true });
+		await expect(saveTrim(300)).resolves.toEqual({ success: true });
 
 		expect(copyObjectMock).toHaveBeenCalledOnce();
 	});
 
-	it("replaces a leftover original when the video has no edit record", async () => {
-		setUpVideo({ edited: false });
-		headObjectMock.mockReturnValue(Effect.succeed({ ContentLength: 1 }));
+	type Head = {
+		ContentLength?: number;
+		ETag?: string;
+		RecordingContentSHA256?: string;
+	};
+	const film = (ContentLength: number, ETag: string): Head => ({
+		ContentLength,
+		ETag,
+	});
+	const heads = (files: Record<string, Head>) =>
+		headObjectMock.mockImplementation((key: string) => {
+			const head = files[key.slice("user-1/video-1/".length)];
+			return head
+				? Effect.succeed(head)
+				: Effect.fail(storageError(s3Error("NotFound", 404)));
+		});
+	const startedFrom = () => startMock.mock.calls[0]?.[1][0].sourceKey as string;
+	const shownFilmKey = /^user-1\/video-1\/source\/film-[0-9a-f]{32}\.mp4$/;
 
-		await expect(saveTrim(300)).resolves.toEqual({ success: true });
+	it.each<[string, Head, Head]>([
+		["another size", film(900, '"a"'), film(300, '"b"')],
+		["the same size but other content", film(300, '"a"'), film(300, '"b"')],
+		["no ETag to compare", { ContentLength: 300 }, { ContentLength: 300 }],
+		[
+			"other content on Google Drive",
+			{ ...film(300, '"x:1"'), RecordingContentSHA256: "aa" },
+			{ ...film(300, '"y:1"'), RecordingContentSHA256: "bb" },
+		],
+	])(
+		"starts from the film that is shown when the preserved original has %s",
+		async (_name, kept, shown) => {
+			setUpVideo({ edited: false });
+			heads({ "source/original.mp4": kept, "result.mp4": shown });
 
-		expect(deleteObjectMock).toHaveBeenCalledWith(sourceKey);
-		expect(copyObjectMock).toHaveBeenCalledWith(
-			"cap-bucket/user-1/video-1/result.mp4",
-			sourceKey,
-		);
-		expect(deleteObjectMock.mock.invocationCallOrder[0]).toBeLessThan(
-			copyObjectMock.mock.invocationCallOrder[0] ?? 0,
-		);
+			await expect(saveTrim(300)).resolves.toEqual({ success: true });
+
+			expect(startedFrom()).toMatch(shownFilmKey);
+			expect(copyObjectMock).toHaveBeenCalledExactlyOnceWith(
+				"cap-bucket/user-1/video-1/result.mp4",
+				startedFrom(),
+			);
+		},
+	);
+
+	it.each<[string, Head, Head]>([
+		["on S3", film(300, '"a"'), film(300, '"a"')],
+		[
+			"on Google Drive",
+			{ ...film(300, '"x:1"'), RecordingContentSHA256: "aa" },
+			{ ...film(300, '"y:1"'), RecordingContentSHA256: "aa" },
+		],
+	])(
+		"uses the preserved original again when it is the film that is shown %s",
+		async (_name, kept, shown) => {
+			setUpVideo({ edited: false });
+			heads({ "source/original.mp4": kept, "result.mp4": shown });
+
+			await expect(saveTrim(300)).resolves.toEqual({ success: true });
+
+			expect(copyObjectMock).not.toHaveBeenCalled();
+			expect(startedFrom()).toBe(sourceKey);
+		},
+	);
+
+	it("keeps one copy of the shown film when an edit is tried again, and another for another film", async () => {
+		const files: Record<string, Head> = {
+			"source/original.mp4": film(900, '"a"'),
+			"result.mp4": film(300, '"b"'),
+		};
+		copyObjectMock.mockImplementation((_source: string, key: string) => {
+			files[key.slice("user-1/video-1/".length)] = { ContentLength: 300 };
+			return Effect.succeed({});
+		});
+		const started: string[] = [];
+		for (const shown of ['"b"', '"b"', '"c"']) {
+			files["result.mp4"] = film(300, shown);
+			setUpVideo({ edited: false });
+			heads(files);
+			startMock.mockClear();
+			await saveTrim(300);
+			started.push(startedFrom());
+		}
+
+		expect(started[1]).toBe(started[0]);
+		expect(started[2]).not.toBe(started[0]);
+		expect(copyObjectMock).toHaveBeenCalledTimes(2);
 	});
 
-	it("does not start the edit when a leftover original cannot be cleared", async () => {
+	it("reads and copies nothing but the original that a saved edit names", async () => {
+		setUpVideo({ edited: true });
+		heads({
+			"source/original.mp4": film(900, '"a"'),
+			"result.mp4": film(300, '"b"'),
+		});
+
+		await expect(saveTrim(60)).resolves.toEqual({ success: true });
+
+		expect(headObjectMock.mock.calls).toEqual([[sourceKey]]);
+		expect(copyObjectMock).not.toHaveBeenCalled();
+		expect(startedFrom()).toBe(sourceKey);
+	});
+
+	it("does not start an edit when the shown film cannot be read", async () => {
 		setUpVideo({ edited: false });
-		deleteObjectMock.mockReturnValue(
-			Effect.fail(storageError(s3Error("SlowDown", 503))),
+		headObjectMock.mockImplementation((key: string) =>
+			key.endsWith("result.mp4")
+				? Effect.fail(storageError(s3Error("SlowDown", 503)))
+				: Effect.succeed({ ContentLength: 900 }),
 		);
 
 		await expect(saveTrim(300)).rejects.toBeDefined();
 
 		expect(copyObjectMock).not.toHaveBeenCalled();
 		expect(startMock).not.toHaveBeenCalled();
-		expect(clearPendingEditMock).toHaveBeenCalledOnce();
 	});
 
 	it("does not copy when the preserved original exists", async () => {
@@ -239,7 +323,6 @@ describe("saveVideoEdits original source copy", () => {
 
 		await expect(saveTrim(60)).resolves.toEqual({ success: true });
 
-		expect(deleteObjectMock).not.toHaveBeenCalled();
 		expect(copyObjectMock).not.toHaveBeenCalled();
 	});
 });

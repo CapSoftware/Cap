@@ -115,6 +115,31 @@ fn brief_examples_resolve() {
     }
 }
 
+/// The executables each Linux client runs as, read from its own package:
+/// PipeWire reports the binary's file name, and Cap lowercases it.
+#[test]
+fn linux_clients_are_known_by_their_executables() {
+    let clients = [
+        ("/opt/Webex/bin/CiscoCollabHost", "webex"),
+        ("ciscocollabhost", "webex"),
+        ("/opt/wemeet/bin/wemeetapp", "tencent-meeting"),
+        ("com.tencent.wemeet", "tencent-meeting"),
+        (
+            "/opt/apps/com.alibabainc.dingtalk/files/9.0.0-Release.261105002/com.alibabainc.dingtalk",
+            "dingtalk",
+        ),
+        ("com.dingtalk.dingtalk", "dingtalk"),
+        ("/opt/Gather/gather-linux", "gather"),
+    ];
+    for (name, app) in clients {
+        assert_eq!(id_of(classify_linux(name)), Some(app), "{name}");
+    }
+    // Their helpers are not the call.
+    for name in ["CiscoCollabHostCef", "QtWebEngineProcess", "dingtalk_shell", "tblive"] {
+        assert_eq!(classify_linux(name), None, "{name}");
+    }
+}
+
 #[test]
 fn helpers_resolve_to_parent_app() {
     let cases = [

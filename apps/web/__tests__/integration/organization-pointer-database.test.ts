@@ -596,6 +596,45 @@ describe.runIf(Boolean(databaseUrl))(
 			expect(await recordInto(userId, teamOrgId)).toBe(ownOrgId);
 		});
 
+		it("clears a removed member's invites however the address was typed", async () => {
+			const ownerId = User.UserId.make(id());
+			const teamOrgId = await createOrganization(ownerId);
+			const userId = User.UserId.make(id());
+			await createOrganization(userId);
+			const memberId = await addMember(teamOrgId, userId);
+			const email = `${userId}@example.com`;
+			await database()
+				.insert(Db.users)
+				.values({ id: userId, email, activeOrganizationId: teamOrgId });
+			const other = `other-${email}`;
+			await database()
+				.insert(Db.organizationInvites)
+				.values(
+					[email, ` ${email.toUpperCase()} `, other].map((invitedEmail) => ({
+						id: id(),
+						organizationId: teamOrgId,
+						invitedEmail,
+						invitedByUserId: ownerId,
+						role: "member" as const,
+					})),
+				);
+
+			await database().transaction((tx) =>
+				deleteOrganizationMembership(tx, teamOrgId, {
+					id: memberId,
+					userId,
+					hasProSeat: false,
+					email,
+				}),
+			);
+
+			const left = await database()
+				.select({ invitedEmail: Db.organizationInvites.invitedEmail })
+				.from(Db.organizationInvites)
+				.where(eq(Db.organizationInvites.organizationId, teamOrgId));
+			expect(left).toEqual([{ invitedEmail: other }]);
+		});
+
 		it("gives a member removed from their only organization a personal organization on next use", async () => {
 			const ownerId = User.UserId.make(id());
 			const teamOrgId = await createOrganization(ownerId);

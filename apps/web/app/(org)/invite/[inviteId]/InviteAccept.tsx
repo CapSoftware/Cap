@@ -7,12 +7,24 @@ import { useRouter } from "next/navigation";
 import { signOut } from "next-auth/react";
 import { useState } from "react";
 import { toast } from "sonner";
+import { forgetOnboardingInvitePath } from "../../onboarding-next";
 
 type InviteAcceptProps = {
 	inviteId: string;
 	organizationName: string;
 	inviterName: string;
 	user: typeof userSelectProps | null;
+};
+
+const failureMessage = async (
+	response: Response,
+	action: "accept" | "decline",
+) => {
+	if (response.status === 403) {
+		return "This invite was sent to a different email address. Sign out, then sign in with that address.";
+	}
+	const body = await response.json().catch(() => null);
+	return `Failed to ${action} invite${body?.error ? `: ${body.error}` : ". Please try again."}`;
 };
 
 export function InviteAccept({
@@ -41,11 +53,11 @@ export function InviteAccept({
 			});
 
 			if (response.ok) {
+				forgetOnboardingInvitePath();
 				toast.success("Invite accepted successfully");
 				router.push("/dashboard");
 			} else {
-				const error = await response.text();
-				toast.error(`Failed to accept invite: ${error}`);
+				toast.error(await failureMessage(response, "accept"));
 			}
 		} catch (error) {
 			console.error("Error accepting invite:", error);
@@ -72,11 +84,11 @@ export function InviteAccept({
 			});
 
 			if (response.ok) {
+				forgetOnboardingInvitePath();
 				toast.success("Invite declined");
 				router.push("/");
 			} else {
-				const error = await response.text();
-				toast.error(`Failed to decline invite: ${error}`);
+				toast.error(await failureMessage(response, "decline"));
 			}
 		} catch (error) {
 			console.error("Error declining invite:", error);
@@ -105,12 +117,16 @@ export function InviteAccept({
 					</Button>
 				</div>
 			</div>
-			{!user && (
+			{user && (
 				<Button
-					onClick={() => signOut({ callbackUrl: "/login" })}
+					onClick={() =>
+						signOut({ callbackUrl: `/login?next=/invite/${inviteId}` }).catch(
+							() => toast.error("Couldn't sign you out. Please try again."),
+						)
+					}
 					size="sm"
 					variant="white"
-					className="absolute bottom-4 left-4 text-gray-1 hover:text-gray-700"
+					className="absolute bottom-4 left-4"
 				>
 					<LogOut className="w-4 h-4 mr-2" />
 					Sign Out

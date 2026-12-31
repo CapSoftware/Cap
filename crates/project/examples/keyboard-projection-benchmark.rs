@@ -74,7 +74,10 @@ fn main() -> Result<(), Box<dyn Error>> {
                 .iter()
                 .all(|clip| clip.recording_clip == 1)
         );
-        let settings = KeyboardSettings::default();
+        let settings = KeyboardSettings {
+            show_typing: true,
+            ..KeyboardSettings::default()
+        };
         let expected_keys = clip_count * clip_duration * 4;
         let verify = || -> Result<u64, Box<dyn Error>> {
             let result = generate_project_keyboard_segments(&meta, &timeline, &settings)?;

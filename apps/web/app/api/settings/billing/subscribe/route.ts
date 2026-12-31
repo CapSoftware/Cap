@@ -9,6 +9,7 @@ import { customCheckoutEnabled } from "@/lib/checkout/enabled";
 import { hasLiveProSubscription } from "@/lib/checkout/live-subscription";
 import {
 	checkoutPath,
+	parseCheckoutSource,
 	planForPriceId,
 	promotionForPlan,
 } from "@/lib/checkout/plans";
@@ -29,8 +30,9 @@ import { trackServerEvent } from "@/lib/server-analytics";
 
 export async function POST(request: NextRequest) {
 	const user = isCrossSiteCookieWrite(request) ? null : await getCurrentUser();
-	const { priceId, quantity, isOnBoarding, hosted, promo } =
+	const { priceId, quantity, isOnBoarding, hosted, promo, source } =
 		await request.json();
+	const checkoutSource = parseCheckoutSource(source);
 
 	const environment =
 		serverEnv().VERCEL_ENV === "production" ? "production" : "development";
@@ -83,6 +85,7 @@ export async function POST(request: NextRequest) {
 					seats: safeQuantity,
 					onboarding: Boolean(isOnBoarding),
 					promo,
+					source: checkoutSource,
 				}),
 			},
 			{ status: 200 },
@@ -141,6 +144,7 @@ export async function POST(request: NextRequest) {
 							platform: "web",
 							dubCustomerId: user.id,
 							isOnBoarding: isOnBoarding ? "true" : "false",
+							...(checkoutSource ? { checkoutSource } : {}),
 							...referralDiscountMetadata(discount),
 						},
 					}),
@@ -152,6 +156,7 @@ export async function POST(request: NextRequest) {
 				price_id: priceId,
 				quantity: safeQuantity,
 				platform: "web",
+				...(checkoutSource ? { checkout_source: checkoutSource } : {}),
 			});
 
 			return Response.json({ url: checkoutSession.url }, { status: 200 });

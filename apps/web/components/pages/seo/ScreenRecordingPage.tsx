@@ -162,6 +162,7 @@ export const screenRecordingContent: SeoPageContent = {
 		title: "Start Screen Recording for Free with Cap",
 		buttonText: "Download Cap Free",
 		secondaryButtonText: "Try Instant Mode in Browser",
+		secondaryButtonHref: "/signup?next=/dashboard/caps/record",
 	},
 };
 
