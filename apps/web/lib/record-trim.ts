@@ -1,5 +1,16 @@
 import { startToolAudio } from "@/lib/tool-audio";
+import { recordingError } from "@/lib/tool-recorder-mime";
 import { waitForVideoEvent } from "@/lib/wait-for-video-event";
+
+export class TrimRecordingError extends Error {
+	constructor(event?: Event) {
+		super(recordingError);
+		const error = event && "error" in event ? event.error : null;
+		if (error instanceof DOMException) this.recorderErrorName = error.name;
+	}
+
+	readonly recorderErrorName?: string;
+}
 
 export function recordTrim({
 	video,
@@ -43,6 +54,7 @@ export function recordTrim({
 			if (!recorder) return;
 			recorder.ondataavailable = null;
 			recorder.onstop = null;
+			recorder.onerror = null;
 			recorder.onstart = null;
 			if (recorder.state !== "inactive") recorder.stop();
 			recorder = undefined;
@@ -82,8 +94,8 @@ export function recordTrim({
 			cleanup();
 			try {
 				recorder.stop();
-			} catch (error) {
-				fail(error);
+			} catch {
+				fail(new TrimRecordingError());
 			}
 		};
 		const finish = () => {
@@ -167,11 +179,19 @@ export function recordTrim({
 						if (event.data.size) chunks.push(event.data);
 						if (flushing) stopRecording();
 					};
+					recorder.onerror = (event) => fail(new TrimRecordingError(event));
 					recorder.onstop = () => {
-						if (!finished) cleanup();
+						if (!finished || chunks.length === 0) {
+							fail(new TrimRecordingError());
+							return;
+						}
 						resolve(chunks);
 					};
 					recorder.start(100);
+				}
+				if (video.ended) {
+					finish();
+					return;
 				}
 				video.playbackRate = 1;
 				await video.play();

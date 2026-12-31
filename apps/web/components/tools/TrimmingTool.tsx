@@ -4,7 +4,7 @@ import { Button } from "@cap/ui";
 import { useEffect, useRef, useState } from "react";
 import { trackEvent } from "@/app/utils/analytics";
 import { formatClock } from "@/lib/player-time";
-import { recordTrim } from "@/lib/record-trim";
+import { recordTrim, TrimRecordingError } from "@/lib/record-trim";
 import {
 	audioCaptureError,
 	needsAudioTrack,
@@ -345,6 +345,9 @@ export const TrimmingTool = () => {
 			trackEvent("trimming_tool_trim_failed", {
 				fileSize: fileState.file.size,
 				error: message,
+				...(err instanceof TrimRecordingError && {
+					recorderErrorName: err.recorderErrorName,
+				}),
 				wasHidden: tab.wasHidden,
 				startTime: trimState.startTime,
 				endTime: trimState.endTime,
@@ -401,7 +404,24 @@ export const TrimmingTool = () => {
 		);
 		const loadError = new Error("Could not load the video. Try again.");
 		let hasAudio: boolean;
-		let timeout: ReturnType<typeof setTimeout> | undefined;
+		let clearDeadline: (() => void) | undefined;
+		const deadline = new Promise<never>((_, reject) => {
+			let timer: ReturnType<typeof setTimeout> | undefined;
+			const reset = () => {
+				clearTimeout(timer);
+				if (signal.aborted) reject(signal.reason);
+				else if (!document.hidden)
+					timer = setTimeout(() => reject(loadError), 20000);
+			};
+			document.addEventListener("visibilitychange", reset, { signal });
+			signal.addEventListener("abort", reset, { once: true });
+			reset();
+			clearDeadline = () => {
+				clearTimeout(timer);
+				document.removeEventListener("visibilitychange", reset);
+				signal.removeEventListener("abort", reset);
+			};
+		});
 		try {
 			[hasAudio] = await Promise.race([
 				Promise.all([
@@ -415,14 +435,12 @@ export const TrimmingTool = () => {
 							)
 						: undefined,
 				]),
-				new Promise<never>((_, reject) => {
-					timeout = setTimeout(() => reject(loadError), 20000);
-				}),
+				deadline,
 			]);
 		} catch {
 			throw loadError;
 		} finally {
-			clearTimeout(timeout);
+			clearDeadline?.();
 		}
 		signal.throwIfAborted();
 		if (!hasAudio && (!video.videoWidth || !video.videoHeight)) {
@@ -500,7 +518,7 @@ export const TrimmingTool = () => {
 			includeAudio = false;
 		}
 
-		const stream = canvas.captureStream(60);
+		let tracks: MediaStreamTrack[] = [];
 		let audio: AudioContext | undefined;
 
 		video.muted = false;
@@ -517,11 +535,12 @@ export const TrimmingTool = () => {
 				previewAudio = { video, destination, context };
 				previewAudioRef.current = previewAudio;
 			}
-			const tracks = previewAudio.destination.stream.getAudioTracks();
+			tracks = previewAudio.destination.stream.getAudioTracks();
 			if (!tracks.length) throw new Error(audioCaptureError);
 			audio = previewAudio.context;
-			for (const track of tracks) stream.addTrack(track);
 		}
+		const stream = canvas.captureStream(60);
+		for (const track of tracks) stream.addTrack(track);
 
 		const chunks = await recordTrim({
 			isSafari: videoState.isSafari,
