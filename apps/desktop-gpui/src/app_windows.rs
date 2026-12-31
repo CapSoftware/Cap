@@ -525,6 +525,8 @@ pub struct AppWindows {
     clean_capture: Option<CleanCaptureUi>,
     #[cfg(target_os = "linux")]
     clean_capture_generation: u64,
+    #[cfg(target_os = "linux")]
+    reopen_after_restore: bool,
     /// When the person closed the main window during a Wayland countdown:
     /// the stopped start then leaves it closed.
     #[cfg(target_os = "linux")]
@@ -883,6 +885,8 @@ pub(crate) fn register_windows(main: WindowHandle<MainWindow>, cx: &mut App) {
         #[cfg(target_os = "linux")]
         clean_capture_generation: 0,
         #[cfg(target_os = "linux")]
+        reopen_after_restore: false,
+        #[cfg(target_os = "linux")]
         main_closed_during_count: None,
         #[cfg(target_os = "linux")]
         visible_capture: None,
@@ -981,6 +985,10 @@ pub fn init(main: WindowHandle<MainWindow>, session: Entity<RecordingSession>, c
             if !restore_clean_capture_ui(cx) {
                 return;
             }
+            #[cfg(target_os = "linux")]
+            let reopen = std::mem::take(&mut cx.global_mut::<AppWindows>().reopen_after_restore);
+            #[cfg(not(target_os = "linux"))]
+            let reopen = false;
             if cx.global::<AppWindows>().camera_preview_hidden {
                 set_camera_preview_shown(true, cx);
             }
@@ -1056,6 +1064,7 @@ pub fn init(main: WindowHandle<MainWindow>, session: Entity<RecordingSession>, c
                     && instant_away_chosen(&settings)
                     && main_away(cx);
                 let keep_hidden_after_delete = deleted
+                    && !reopen
                     && settings.post_deletion_behaviour
                         == crate::store::PostDeletionBehaviour::DoNothing
                     && deletion_away_chosen()
@@ -1289,7 +1298,10 @@ pub fn show_main_window(cx: &mut App) {
                 begin_retained_capture_restore(cx);
                 return;
             }
-            CleanCaptureReopenAction::WaitForRestore => return,
+            CleanCaptureReopenAction::WaitForRestore => {
+                cx.global_mut::<AppWindows>().reopen_after_restore = true;
+                return;
+            }
             CleanCaptureReopenAction::Continue => {}
         }
     }
@@ -4758,6 +4770,8 @@ fn own_windows(cx: &mut App) -> Vec<OwnWindowHandle> {
             clean_capture: _,
         #[cfg(target_os = "linux")]
             clean_capture_generation: _,
+        #[cfg(target_os = "linux")]
+            reopen_after_restore: _,
         #[cfg(target_os = "linux")]
             main_closed_during_count: _,
         #[cfg(target_os = "linux")]
@@ -12622,6 +12636,8 @@ mod tests {
             camera_preview_hidden: false,
             clean_capture: None,
             clean_capture_generation: 0,
+            #[cfg(target_os = "linux")]
+            reopen_after_restore: false,
             main_closed_during_count: None,
             visible_capture: None,
             hide_next_capture: false,
