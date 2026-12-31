@@ -971,8 +971,17 @@ pub fn synchronize_legacy_keyboard(
             && matches!(key.key.as_str(), "Space" | "Backspace")
             && !(source.keys.is_empty()
                 && is_manual_shortcut_text(&source.display_text)
-                && (segment.display_text.contains(&source.display_text)
-                    || (source.end - f64::from(settings.linger_duration) - captured).abs() < 1e-6))
+                && key.key == "Backspace"
+                && {
+                    let first = events
+                        .presses
+                        .partition_point(|event| event.time_ms < source.start * 1000.0 - 1e-3);
+                    events.presses[first..]
+                        .iter()
+                        .take_while(|event| event.time_ms <= captured * 1000.0 + 1e-3)
+                        .find(|event| event.down && event.key == "Backspace")
+                        .is_some_and(|event| (event.time_ms / 1000.0 - captured).abs() < 1e-6)
+                })
             && !source
                 .keys
                 .iter()
@@ -2734,9 +2743,10 @@ mod timing_tests {
                 key_down("LMeta", 1050.),
                 key_up("LShift", 1100.),
                 key_down("Backspace", 1150.),
+                key_down("Space", 1200.),
             ],
         });
-        let shortcut = segments.last().unwrap();
+        let shortcut = segments.iter().find(|s| s.display_text == "⌘⌫").unwrap();
         assert_eq!(shortcut.display_text, "⌘⌫");
         assert_eq!(shortcut.color_override.as_deref(), Some("#123456"));
     }
