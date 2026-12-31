@@ -158,7 +158,6 @@ export const SharedCaps = ({
 	const router = useRouter();
 	const page = parsePageParam(params.get("page"));
 	const { activeOrganization } = useDashboardContext();
-	const [openNewFolderDialog, setOpenNewFolderDialog] = useState(false);
 	const totalPages = Math.ceil(count / pageSize);
 	const [isAddVideosDialogOpen, setIsAddVideosDialogOpen] = useState(false);
 	const [isSpaceSettingsOpen, setIsSpaceSettingsOpen] = useState(false);
@@ -398,13 +397,6 @@ export const SharedCaps = ({
 		return (
 			<div className="flex relative flex-col w-full h-full">
 				{spaceSettingsDialog}
-				{canCreateFolder && (
-					<NewFolderDialog
-						open={openNewFolderDialog}
-						spaceId={spaceId}
-						onOpenChange={setOpenNewFolderDialog}
-					/>
-				)}
 				<div className="flex flex-wrap gap-2 items-center">
 					{spaceData && spaceMembers && (
 						<>
@@ -451,18 +443,7 @@ export const SharedCaps = ({
 						/>
 					)}
 					{canCreateFolder && (
-						<Button
-							onClick={() => setOpenNewFolderDialog(true)}
-							size="sm"
-							variant="secondary"
-							className="flex gap-2 items-center px-4 h-9 w-fit"
-						>
-							<FontAwesomeIcon
-								className="size-3.5 text-gray-10"
-								icon={faFolderPlus}
-							/>
-							New folder
-						</Button>
+						<NewFolderButton key={spaceId} spaceId={spaceId} />
 					)}
 				</div>
 				<EmptySharedCapState
@@ -510,13 +491,6 @@ export const SharedCaps = ({
 						: "Drop on a folder to move"
 				}
 			/>
-			{canCreateFolder && (
-				<NewFolderDialog
-					open={openNewFolderDialog}
-					spaceId={spaceId}
-					onOpenChange={setOpenNewFolderDialog}
-				/>
-			)}
 			<div className="flex flex-wrap gap-2 items-center mb-10">
 				{spaceData && spaceMembers && (
 					<>
@@ -581,20 +555,7 @@ export const SharedCaps = ({
 						spaceId={spaceId}
 					/>
 				)}
-				{canCreateFolder && (
-					<Button
-						onClick={() => setOpenNewFolderDialog(true)}
-						size="sm"
-						variant="secondary"
-						className="flex gap-2 items-center px-4 h-9 w-fit"
-					>
-						<FontAwesomeIcon
-							className="size-3.5 text-gray-10"
-							icon={faFolderPlus}
-						/>
-						New folder
-					</Button>
-				)}
+				{canCreateFolder && <NewFolderButton key={spaceId} spaceId={spaceId} />}
 			</div>
 			{folders && (
 				<FoldersSection
@@ -747,3 +708,28 @@ export const SharedCaps = ({
 		</div>
 	);
 };
+
+function NewFolderButton({
+	spaceId,
+}: {
+	spaceId: Space.SpaceIdOrOrganisationId;
+}) {
+	const [open, setOpen] = useState(false);
+	return (
+		<>
+			<Button
+				onClick={() => setOpen(true)}
+				size="sm"
+				variant="secondary"
+				className="flex gap-2 items-center px-4 h-9 w-fit"
+			>
+				<FontAwesomeIcon
+					className="size-3.5 text-gray-10"
+					icon={faFolderPlus}
+				/>
+				New folder
+			</Button>
+			<NewFolderDialog open={open} spaceId={spaceId} onOpenChange={setOpen} />
+		</>
+	);
+}

@@ -20,7 +20,10 @@ vi.mock("next/navigation", () => ({
 	useRouter: () => ({ push: vi.fn(), refresh: vi.fn() }),
 	useSearchParams: () => new URLSearchParams(mocks.search),
 }));
-vi.mock("@cap/ui", () => ({ Button: () => null }));
+vi.mock("@cap/ui", () => ({
+	Button: ({ onClick, children }: React.ComponentProps<"button">) =>
+		React.createElement("button", { type: "button", onClick }, children),
+}));
 vi.mock("@/components/FontAwesomeIcon", () => ({
 	FontAwesomeIcon: () => null,
 }));
@@ -52,7 +55,8 @@ vi.mock("@/app/(org)/dashboard/caps/components/FoldersSection", () => ({
 	FoldersSection: () => null,
 }));
 vi.mock("@/app/(org)/dashboard/caps/components/NewFolderDialog", () => ({
-	NewFolderDialog: () => null,
+	NewFolderDialog: ({ open }: { open: boolean }) =>
+		open ? "[folder-dialog]" : null,
 }));
 vi.mock("@/app/(org)/dashboard/caps/components/SelectedCapsBar", () => ({
 	SelectedCapsBar: () => null,
@@ -158,4 +162,30 @@ describe("space page past its last page", () => {
 			pagination: true,
 		});
 	});
+});
+
+it("closes the folder dialog across an active organization change", async () => {
+	const renderOrganization = async (activeOrganizationId: string) => {
+		const props = {
+			data: [],
+			count: 0,
+			folders: [],
+			analyticsEnabled: false,
+			spaceId: "org-1",
+			currentUserId: "owner-1",
+			activeOrganizationId,
+			organizationData: { id: "org-1", name: "Org", ownerId: "owner-1" },
+		} as unknown as Parameters<typeof SharedCaps>[0];
+		await act(async () => root.render(React.createElement(SharedCaps, props)));
+	};
+	await renderOrganization("org-1");
+	await act(async () => {
+		container.querySelector("button")?.click();
+	});
+	expect(container.textContent).toContain("[folder-dialog]");
+	await renderOrganization("org-2");
+	expect(container.textContent).not.toContain("New folder");
+	await renderOrganization("org-1");
+	expect(container.textContent).toContain("New folder");
+	expect(container.textContent).not.toContain("[folder-dialog]");
 });
