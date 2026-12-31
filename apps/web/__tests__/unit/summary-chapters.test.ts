@@ -191,3 +191,55 @@ describe("Summary tab chapter settings", () => {
 		},
 	);
 });
+
+describe("summary text", () => {
+	const aiData = (summary: string) => ({
+		title: null,
+		summary,
+		chapters: null,
+		aiGenerationStatus: "COMPLETE" as const,
+	});
+	const renderedSummary = {
+		source: "From the **server**",
+		content: React.createElement("strong", null, "From the server"),
+	};
+	const places: [string, (summary: string) => React.ReactElement][] = [
+		[
+			"under the video",
+			(summary) =>
+				React.createElement(SummaryChapters, {
+					isSummaryDisabled: false,
+					areChaptersDisabled: false,
+					handleSeek: () => {},
+					aiData: aiData(summary),
+					aiLoading: false,
+					renderedSummary,
+				}),
+		],
+		[
+			"in the Summary tab",
+			(summary) =>
+				React.createElement(Summary, {
+					videoId: "vid" as never,
+					ownerIsPro: true,
+					initialAiData: aiData(summary),
+					renderedSummary,
+				}),
+		],
+	];
+
+	it.each(places)("shows what the server rendered %s", (_place, view) => {
+		act(() => root.render(view("From the **server**")));
+		expect(container.querySelector(".prose")?.innerHTML).toBe(
+			"<strong>From the server</strong>",
+		);
+	});
+
+	it.each(places)("renders a changed summary %s", async (_place, view) => {
+		await act(async () => {
+			root.render(view("Edited since"));
+			await import("react-markdown");
+		});
+		expect(container.querySelector(".prose")?.textContent).toBe("Edited since");
+	});
+});

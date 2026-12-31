@@ -1,5 +1,14 @@
 import assert from "node:assert/strict";
-import { existsSync, readFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import {
+	existsSync,
+	mkdirSync,
+	mkdtempSync,
+	readFileSync,
+	rmSync,
+	writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
 import {
@@ -11,6 +20,7 @@ import {
 	mainBinaryName,
 	parseOptions,
 	targetPlatform,
+	verifyWindowsFfmpeg,
 } from "./bundle-gpui.mjs";
 
 const readJson = (relative) =>
@@ -156,13 +166,36 @@ test("platform resources point at the shared native dependencies", () => {
 			resources: {
 				"../../target/native-deps/onnxruntime/lib/libonnxruntime.dylib":
 					"onnxruntime/lib/libonnxruntime.dylib",
+				"../../packaging/licenses/macos/NOTICE.txt": "licenses/NOTICE.txt",
+				"src/text_capture/PaddleOCR-NOTICE.txt":
+					"licenses/paddleocr/NOTICE.txt",
+				"../../packaging/licenses/onnxruntime/LICENSE.txt":
+					"licenses/onnxruntime/LICENSE.txt",
+				"../../packaging/licenses/whisper.cpp/LICENSE.txt":
+					"licenses/whisper.cpp/LICENSE.txt",
 			},
 		},
 	});
 	const windows = gpuiPlatformConfig("win32").bundle.resources;
 	assert.equal(windows["../../target/ffmpeg/bin/*.dll"], "./");
 	assert.equal(windows["../../target/native-deps/onnxruntime/lib/*.dll"], "./");
+	assert.equal(
+		windows["../../target/native-deps/onnxruntime/lib/ThirdPartyNotices.txt"],
+		"licenses/onnxruntime/ThirdPartyNotices.txt",
+	);
 	assert.equal(windows["../../target/native-deps/vcruntime/*.dll"], "./");
+	assert.equal(
+		windows["../../target/ffmpeg/LICENSE"],
+		"licenses/ffmpeg/LICENSE.txt",
+	);
+	assert.equal(
+		windows["../../packaging/licenses/windows/NOTICE.txt"],
+		"licenses/NOTICE.txt",
+	);
+	assert.equal(
+		windows["../../packaging/licenses/onnxruntime/LICENSE.txt"],
+		"licenses/onnxruntime/LICENSE.txt",
+	);
 	assert.equal(gpuiPlatformConfig("linux"), null);
 });
 
@@ -238,3 +271,155 @@ test("signing builds can stop before bundling and rebundle without rebuilding", 
 		bundleArgs: ["--bundles", "nsis"],
 	});
 });
+
+test("the licence texts the macOS and Windows bundles ship are committed", () => {
+	for (const platform of ["darwin", "win32"]) {
+		const sources = Object.keys(gpuiPlatformConfig(platform).bundle.resources);
+		assert.ok(sources.some((source) => source.endsWith("/NOTICE.txt")));
+		for (const source of sources.filter(
+			(source) =>
+				source.startsWith("../../packaging/") ||
+				source.startsWith("src/text_capture/"),
+		)) {
+			assert.ok(existsSync(path.join(gpuiDirectory, source)), source);
+		}
+	}
+});
+
+test("Windows rejects stale FFmpeg DLLs and changed package files", async (t) => {
+	const root = mkdtempSync(path.join(tmpdir(), "cap-ffmpeg-"));
+	t.after(() => rmSync(root, { recursive: true, force: true }));
+	const bin = path.join(root, "bin");
+	mkdirSync(bin);
+	const stale = path.join(bin, "obsolete.DLL");
+	writeFileSync(stale, "old");
+	await assert.rejects(verifyWindowsFfmpeg(root), /Unexpected FFmpeg DLL/);
+	rmSync(stale);
+	await assert.rejects(verifyWindowsFfmpeg(root), /ENOENT/);
+	writeFileSync(path.join(bin, "avcodec-61.dll"), "wrong bytes");
+	await assert.rejects(
+		verifyWindowsFfmpeg(root),
+		/SHA-256 mismatch.*avcodec-61/,
+	);
+});
+
+test("FFmpeg notices link to the source archives for the builds used by setup", () => {
+	const setup = readFileSync(new URL("./setup.js", import.meta.url), "utf8");
+	const notice = (directory) =>
+		readFileSync(
+			new URL(`../packaging/${directory}/NOTICE.txt`, import.meta.url),
+			"utf8",
+		);
+	const builds = [
+		...setup.matchAll(
+			/const NATIVE_DEPS_VERSION = "([^"]+)";[\s\S]*?const NATIVE_DEPS_ASSETS = \{([^}]+)\}/g,
+		),
+	];
+	assert.equal(builds.length, 2);
+	for (const [, version, assets] of builds) {
+		const directories = assets.includes("-darwin-")
+			? ["licenses/macos"]
+			: ["linux/licenses/deb", "linux/licenses/rpm", "linux/licenses/appimage"];
+		const names = [...assets.matchAll(/"(native-deps-[^"]+)\.tar\.xz"/g)];
+		assert.equal(names.length, 2);
+		for (const directory of directories) {
+			const contents = notice(directory);
+			for (const [, name] of names) {
+				const url = `https://github.com/spacedriveapp/native-deps/releases/download/${version}/${name}-src.tar.xz`;
+				assert.ok(contents.includes(url), `${directory} must include ${url}`);
+			}
+		}
+	}
+	const windows = notice("licenses/windows");
+	const version = setup.match(/const FFMPEG_VERSION = "([^"]+)"/)?.[1];
+	assert.ok(version);
+	assert.ok(
+		windows.includes(
+			`https://github.com/GyanD/codexffmpeg/releases/tag/${version}`,
+		),
+	);
+	assert.ok(
+		windows.includes(
+			"https://github.com/FFmpeg/FFmpeg/archive/b08d7969c550a804a59511c7b83f2dd8cc0499b8.tar.gz",
+		),
+	);
+});
+
+test(
+	"release asset selection rejects missing, empty and duplicate packages and missing signatures",
+	{ skip: process.platform === "win32" },
+	(t) => {
+		const workflow = readFileSync(
+			new URL("../.github/workflows/desktop-release.yml", import.meta.url),
+			"utf8",
+		);
+		const script = workflow
+			.split("- name: Locate release assets")[1]
+			.split("run: |")[1]
+			.split("\n        env:")[0];
+		const root = mkdtempSync(path.join(tmpdir(), "cap-release-"));
+		t.after(() => rmSync(root, { recursive: true, force: true }));
+		function locate(runner, version = "0.7.0") {
+			writeFileSync(path.join(root, "outputs"), "");
+			const result = spawnSync("bash", ["-c", script], {
+				cwd: root,
+				encoding: "utf8",
+				env: {
+					PATH: process.env.PATH,
+					CAP_BUNDLE: "Cap bundle",
+					GITHUB_OUTPUT: "outputs",
+					RUNNER_OS: runner,
+					VERSION: version,
+				},
+			});
+			assert.ifError(result.error);
+			return {
+				status: result.status,
+				outputs: readFileSync(path.join(root, "outputs"), "utf8").trim(),
+			};
+		}
+		function put(file, contents = "fixture") {
+			const name = path.join(root, "Cap bundle", file);
+			mkdirSync(path.dirname(name), { recursive: true });
+			writeFileSync(name, contents);
+		}
+		assert.equal(locate("Windows").status, 1);
+		put("nsis/Cap.exe", "");
+		put("nsis/Cap.exe.sig");
+		assert.equal(locate("Windows").status, 1);
+		put("nsis/Cap.exe");
+		assert.deepEqual(locate("Windows"), {
+			status: 0,
+			outputs: "cap_installer=Cap bundle/nsis/Cap.exe",
+		});
+		put("nsis/other.exe");
+		assert.equal(locate("Windows").status, 1);
+		put("dmg/Cap.dmg");
+		put("macos/Cap.app.tar.gz");
+		assert.equal(locate("macOS").status, 1);
+		put("macos/Cap.app.tar.gz.sig");
+		assert.deepEqual(locate("macOS"), {
+			status: 0,
+			outputs:
+				"cap_dmg=Cap bundle/dmg/Cap.dmg\ncap_update=Cap bundle/macos/Cap.app.tar.gz",
+		});
+		for (const file of [
+			"deb/Cap.deb",
+			"appimage/Cap.AppImage",
+			"arch/Cap.pkg.tar.zst",
+		]) {
+			put(file);
+			put(`${file}.sig`);
+		}
+		assert.equal(locate("Linux").status, 1);
+		const nightly = locate("Linux", "0.7.0-nightly.1");
+		assert.equal(nightly.status, 0);
+		assert.doesNotMatch(nightly.outputs, /cap_rpm/);
+		put("rpm/Cap.rpm");
+		put("rpm/Cap.rpm.sig");
+		assert.deepEqual(locate("Linux"), {
+			status: 0,
+			outputs: `${nightly.outputs}\ncap_rpm=Cap bundle/rpm/Cap.rpm`,
+		});
+	},
+);

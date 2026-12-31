@@ -15,6 +15,15 @@ use tracing::error;
 use windows::{
     Graphics::Capture::GraphicsCaptureItem,
     Win32::{
+        Devices::Display::{
+            DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME, DISPLAYCONFIG_DEVICE_INFO_HEADER,
+            DISPLAYCONFIG_MODE_INFO, DISPLAYCONFIG_OUTPUT_TECHNOLOGY_DISPLAYPORT_EMBEDDED,
+            DISPLAYCONFIG_OUTPUT_TECHNOLOGY_INTERNAL, DISPLAYCONFIG_OUTPUT_TECHNOLOGY_LVDS,
+            DISPLAYCONFIG_OUTPUT_TECHNOLOGY_UDI_EMBEDDED, DISPLAYCONFIG_PATH_INFO,
+            DISPLAYCONFIG_SOURCE_DEVICE_NAME, DISPLAYCONFIG_VIDEO_OUTPUT_TECHNOLOGY,
+            DisplayConfigGetDeviceInfo, GetDisplayConfigBufferSizes, QDC_ONLY_ACTIVE_PATHS,
+            QueryDisplayConfig,
+        },
         Foundation::{CloseHandle, HWND, LPARAM, POINT, RECT, TRUE, WPARAM},
         Graphics::{
             Dwm::{DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute},
@@ -138,6 +147,52 @@ impl DisplayImpl {
 
     pub fn raw_id(&self) -> DisplayIdImpl {
         DisplayIdImpl(self.0.0 as u64)
+    }
+
+    pub fn is_internal_panel(&self) -> bool {
+        let mut monitor = MONITORINFOEXW::default();
+        monitor.monitorInfo.cbSize = mem::size_of::<MONITORINFOEXW>() as u32;
+        if !unsafe { GetMonitorInfoW(self.0, (&raw mut monitor).cast()) }.as_bool() {
+            return false;
+        }
+        let (mut path_count, mut mode_count) = (0, 0);
+        let flags = QDC_ONLY_ACTIVE_PATHS;
+        if unsafe { GetDisplayConfigBufferSizes(flags, &mut path_count, &mut mode_count) }.is_err()
+            || path_count == 0
+            || mode_count == 0
+        {
+            return false;
+        }
+        let mut paths = vec![DISPLAYCONFIG_PATH_INFO::default(); path_count as usize];
+        let mut modes = vec![DISPLAYCONFIG_MODE_INFO::default(); mode_count as usize];
+        if unsafe {
+            QueryDisplayConfig(
+                flags,
+                &mut path_count,
+                paths.as_mut_ptr(),
+                &mut mode_count,
+                modes.as_mut_ptr(),
+                None,
+            )
+        }
+        .is_err()
+        {
+            return false;
+        }
+        let targets = paths.iter().take(path_count as usize).filter_map(|path| {
+            let mut source = DISPLAYCONFIG_SOURCE_DEVICE_NAME {
+                header: DISPLAYCONFIG_DEVICE_INFO_HEADER {
+                    r#type: DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME,
+                    size: mem::size_of::<DISPLAYCONFIG_SOURCE_DEVICE_NAME>() as u32,
+                    adapterId: path.sourceInfo.adapterId,
+                    id: path.sourceInfo.id,
+                },
+                ..Default::default()
+            };
+            (unsafe { DisplayConfigGetDeviceInfo((&raw mut source).cast()) } == 0)
+                .then_some((source.viewGdiDeviceName, path.targetInfo.outputTechnology))
+        });
+        internal_panel_for_device(&monitor.szDevice, targets)
     }
 
     pub fn from_id(id: String) -> Option<Self> {
@@ -298,6 +353,36 @@ impl DisplayImpl {
         let interop = windows::core::factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>()?;
         unsafe { interop.CreateForMonitor(self.0) }
     }
+}
+
+fn internal_panel_for_device(
+    device: &[u16; 32],
+    targets: impl IntoIterator<Item = ([u16; 32], DISPLAYCONFIG_VIDEO_OUTPUT_TECHNOLOGY)>,
+) -> bool {
+    fn name(buffer: &[u16]) -> &[u16] {
+        buffer.split(|&c| c == 0).next().unwrap_or_default()
+    }
+    let device = name(device);
+    if device.is_empty() {
+        return false;
+    }
+    let mut internal = false;
+    for (source, technology) in targets {
+        if name(&source) != device {
+            continue;
+        }
+        if !matches!(
+            technology,
+            DISPLAYCONFIG_OUTPUT_TECHNOLOGY_INTERNAL
+                | DISPLAYCONFIG_OUTPUT_TECHNOLOGY_LVDS
+                | DISPLAYCONFIG_OUTPUT_TECHNOLOGY_DISPLAYPORT_EMBEDDED
+                | DISPLAYCONFIG_OUTPUT_TECHNOLOGY_UDI_EMBEDDED
+        ) {
+            return false;
+        }
+        internal = true;
+    }
+    internal
 }
 
 fn get_cursor_position() -> Option<PhysicalPosition> {
@@ -1422,6 +1507,34 @@ unsafe fn pid_to_exe_path(pid: u32) -> Result<PathBuf, windows::core::Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn panel_follows_the_gdi_source_and_rejects_mirrored_or_unknown_outputs() {
+        use windows::Win32::Devices::Display::{
+            DISPLAYCONFIG_OUTPUT_TECHNOLOGY_DISPLAYPORT_EXTERNAL as external,
+            DISPLAYCONFIG_OUTPUT_TECHNOLOGY_OTHER as unknown,
+        };
+        let mut first = [0; 32];
+        first[0] = 1;
+        let mut second = [0; 32];
+        second[0] = 2;
+        for internal in [
+            DISPLAYCONFIG_OUTPUT_TECHNOLOGY_INTERNAL,
+            DISPLAYCONFIG_OUTPUT_TECHNOLOGY_LVDS,
+            DISPLAYCONFIG_OUTPUT_TECHNOLOGY_DISPLAYPORT_EMBEDDED,
+            DISPLAYCONFIG_OUTPUT_TECHNOLOGY_UDI_EMBEDDED,
+        ] {
+            let targets = [(first, external), (second, internal)];
+            assert!(!internal_panel_for_device(&first, targets));
+            assert!(internal_panel_for_device(&second, targets));
+            assert!(!internal_panel_for_device(&first, [(second, internal)]));
+            assert!(!internal_panel_for_device(
+                &first,
+                [(first, internal), (first, external)]
+            ));
+        }
+        assert!(!internal_panel_for_device(&first, [(first, unknown)]));
+    }
 
     #[test]
     fn ignored_executables_match_stems_without_excluding_other_apps() {

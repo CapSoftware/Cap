@@ -1,14 +1,15 @@
-import { generateKeyPairSync } from "node:crypto";
+import { createVerify, generateKeyPairSync } from "node:crypto";
 import { describe, expect, it } from "vitest";
 
 import {
 	cloudFrontExpiresAt,
+	cloudFrontSigningAlgorithm,
 	createCloudFrontSignedUrl,
 	getCloudFrontObjectUrl,
 	isCloudFrontSignedUrl,
 } from "../../../../packages/web-backend/src/S3Buckets/cloudfront-signed-url";
 
-const { privateKey } = generateKeyPairSync("rsa", {
+const { privateKey, publicKey } = generateKeyPairSync("rsa", {
 	modulusLength: 2048,
 	privateKeyEncoding: { type: "pkcs1", format: "pem" },
 	publicKeyEncoding: { type: "spki", format: "pem" },
@@ -155,5 +156,63 @@ describe("cloudFrontExpiresAt", () => {
 				now,
 			),
 		).toBe(Math.floor((now + 600_000) / 1000));
+	});
+});
+
+describe("CloudFront signing algorithm", () => {
+	const signWith = (algorithm?: "SHA256") =>
+		new URL(
+			createCloudFrontSignedUrl({
+				bucketUrl,
+				key: "user/video/result.mp4",
+				keyPairId: "K2JCJMDEHXQW5F",
+				privateKey,
+				expiresAt: 1_900_000_000,
+				algorithm,
+			}),
+		);
+
+	const verifies = (signed: URL, algorithm: string) => {
+		const policy = Buffer.from(
+			(signed.searchParams.get("Policy") ?? "")
+				.replace(/-/g, "+")
+				.replace(/_/g, "=")
+				.replace(/~/g, "/"),
+			"base64",
+		);
+		const signature = Buffer.from(
+			(signed.searchParams.get("Signature") ?? "")
+				.replace(/-/g, "+")
+				.replace(/_/g, "=")
+				.replace(/~/g, "/"),
+			"base64",
+		);
+		return createVerify(algorithm).update(policy).verify(publicKey, signature);
+	};
+
+	it("reads the flag as SHA256 only when it is 1", () => {
+		expect(cloudFrontSigningAlgorithm("1")).toBe("SHA256");
+		expect(cloudFrontSigningAlgorithm(" 1 ")).toBe("SHA256");
+		for (const value of [undefined, "", "0", "true", "SHA256"]) {
+			expect(cloudFrontSigningAlgorithm(value)).toBeUndefined();
+		}
+	});
+
+	it("signs with SHA-1 and no Hash-Algorithm parameter by default", () => {
+		const signed = signWith();
+
+		expect(signed.searchParams.has("Hash-Algorithm")).toBe(false);
+		expect(verifies(signed, "RSA-SHA1")).toBe(true);
+	});
+
+	it("signs with SHA-256 and names it in the URL when asked", () => {
+		const signed = signWith("SHA256");
+
+		expect(signed.searchParams.get("Hash-Algorithm")).toBe("SHA256");
+		expect(verifies(signed, "RSA-SHA256")).toBe(true);
+		expect(verifies(signed, "RSA-SHA1")).toBe(false);
+		expect(signed.searchParams.get("Policy")).toBe(
+			signWith().searchParams.get("Policy"),
+		);
 	});
 });

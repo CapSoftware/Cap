@@ -21,8 +21,14 @@ const PREEMPH: f32 = 0.97;
 const LOG_GUARD: f32 = 5.960_464_5e-8; // 2^-24
 const BINS: usize = N_FFT / 2 + 1;
 
-/// Slaney-scale mel filters with Slaney normalisation, `N_MELS` rows of `BINS`.
-fn mel_filters() -> Vec<f32> {
+const WIN_OFFSET: usize = (N_FFT - WIN) / 2;
+
+struct MelBand {
+    start: usize,
+    weights: Vec<f32>,
+}
+
+fn mel_filters() -> Vec<MelBand> {
     fn hz_to_mel(f: f64) -> f64 {
         if f >= 1000.0 {
             15.0 + (f / 1000.0).ln() / (6.4f64.ln() / 27.0)
@@ -41,36 +47,54 @@ fn mel_filters() -> Vec<f32> {
     let points: Vec<f64> = (0..N_MELS + 2)
         .map(|i| mel_to_hz(top * i as f64 / (N_MELS + 1) as f64))
         .collect();
-    let mut fb = vec![0f32; N_MELS * BINS];
+    let mut bands = Vec::with_capacity(N_MELS);
+    let mut row = [0f32; BINS];
     for m in 0..N_MELS {
         let (lo, mid, hi) = (points[m], points[m + 1], points[m + 2]);
         let norm = 2.0 / (hi - lo);
-        for b in 0..BINS {
+        let mut first = BINS;
+        let mut last = 0usize;
+        for (b, slot) in row.iter_mut().enumerate() {
             let f = b as f64 * (SAMPLE_RATE as f64 / 2.0) / (BINS - 1) as f64;
             let up = (f - lo) / (mid - lo);
             let down = (hi - f) / (hi - mid);
-            let w = up.min(down).max(0.0) * norm;
-            fb[m * BINS + b] = w as f32;
+            let w = (up.min(down).max(0.0) * norm) as f32;
+            *slot = w;
+            if w != 0.0 {
+                if first == BINS {
+                    first = b;
+                }
+                last = b;
+            }
+        }
+        if first < BINS {
+            bands.push(MelBand {
+                start: first,
+                weights: row[first..=last].to_vec(),
+            });
+        } else {
+            bands.push(MelBand {
+                start: 0,
+                weights: Vec::new(),
+            });
         }
     }
-    fb
+    bands
 }
 
-/// Symmetric Hann window of `WIN` samples, centred in `N_FFT`.
-fn window() -> Vec<f32> {
-    let mut w = vec![0f32; N_FFT];
-    let off = (N_FFT - WIN) / 2;
-    for i in 0..WIN {
+fn window() -> [f32; WIN] {
+    let mut w = [0f32; WIN];
+    for (i, slot) in w.iter_mut().enumerate() {
         let v = 0.5 - 0.5 * (2.0 * std::f64::consts::PI * i as f64 / (WIN - 1) as f64).cos();
-        w[off + i] = v as f32;
+        *slot = v as f32;
     }
     w
 }
 
 pub struct StreamingMel {
     fft: Arc<dyn RealToComplex<f32>>,
-    filters: Vec<f32>,
-    window: Vec<f32>,
+    filters: Vec<MelBand>,
+    window: [f32; WIN],
     /// Pre-emphasised samples of the centred stream (its `N_FFT / 2` leading
     /// zeros included) from absolute sample `buf_start` on.
     buf: Vec<f32>,
@@ -81,6 +105,7 @@ pub struct StreamingMel {
     finished: bool,
     scratch_in: Vec<f32>,
     scratch_out: Vec<realfft::num_complex::Complex<f32>>,
+    fft_scratch: Vec<realfft::num_complex::Complex<f32>>,
 }
 
 impl Default for StreamingMel {
@@ -94,6 +119,7 @@ impl StreamingMel {
         let fft = RealFftPlanner::<f32>::new().plan_fft_forward(N_FFT);
         let scratch_in = fft.make_input_vec();
         let scratch_out = fft.make_output_vec();
+        let fft_scratch = fft.make_scratch_vec();
         Self {
             fft,
             filters: mel_filters(),
@@ -106,6 +132,7 @@ impl StreamingMel {
             finished: false,
             scratch_in,
             scratch_out,
+            fft_scratch,
         }
     }
 
@@ -120,7 +147,11 @@ impl StreamingMel {
         debug_assert!(!self.finished);
         self.buf.reserve(samples.len());
         for &x in samples {
-            let y = if self.received == 0 { x } else { x - PREEMPH * self.prev };
+            let y = if self.received == 0 {
+                x
+            } else {
+                x - PREEMPH * self.prev
+            };
             self.prev = x;
             self.received += 1;
             self.buf.push(y);
@@ -148,8 +179,14 @@ impl StreamingMel {
     }
 
     fn drain(&mut self, out: &mut Vec<f32>) {
-        // frame f reads centred samples [HOP f, HOP f + N_FFT)
-        while (self.next_frame * HOP + N_FFT) <= self.buf_start + self.buf.len() {
+        let end = self.buf_start + self.buf.len();
+        if end >= N_FFT {
+            let ready = (end - N_FFT) / HOP + 1;
+            if ready > self.next_frame {
+                out.reserve((ready - self.next_frame) * N_MELS);
+            }
+        }
+        while (self.next_frame * HOP + N_FFT) <= end {
             self.frame(out);
         }
         let keep_from = self.next_frame * HOP;
@@ -162,19 +199,36 @@ impl StreamingMel {
 
     fn frame(&mut self, out: &mut Vec<f32>) {
         let at = self.next_frame * HOP - self.buf_start;
-        for i in 0..N_FFT {
-            self.scratch_in[i] = self.buf.get(at + i).copied().unwrap_or(0.0) * self.window[i];
+        self.scratch_in[..WIN_OFFSET].fill(0.0);
+        self.scratch_in[WIN_OFFSET + WIN..].fill(0.0);
+        let win_dst = &mut self.scratch_in[WIN_OFFSET..WIN_OFFSET + WIN];
+        if let Some(src) = self.buf.get(at + WIN_OFFSET..at + WIN_OFFSET + WIN) {
+            for ((dst, &s), &w) in win_dst.iter_mut().zip(src).zip(&self.window) {
+                *dst = s * w;
+            }
+        } else {
+            for (i, (dst, &w)) in win_dst.iter_mut().zip(&self.window).enumerate() {
+                *dst = self.buf.get(at + WIN_OFFSET + i).copied().unwrap_or(0.0) * w;
+            }
         }
         self.fft
-            .process(&mut self.scratch_in, &mut self.scratch_out)
+            .process_with_scratch(
+                &mut self.scratch_in,
+                &mut self.scratch_out,
+                &mut self.fft_scratch,
+            )
             .expect("fft sizes are fixed");
         let mut power = [0f32; BINS];
         for (p, c) in power.iter_mut().zip(self.scratch_out.iter()) {
             *p = c.re * c.re + c.im * c.im;
         }
-        for m in 0..N_MELS {
-            let row = &self.filters[m * BINS..(m + 1) * BINS];
-            let e: f32 = row.iter().zip(power.iter()).map(|(w, p)| w * p).sum();
+        for band in &self.filters {
+            let e: f32 = band
+                .weights
+                .iter()
+                .zip(&power[band.start..band.start + band.weights.len()])
+                .map(|(&w, &p)| w * p)
+                .sum();
             out.push((e + LOG_GUARD).ln());
         }
         self.next_frame += 1;
@@ -195,7 +249,9 @@ mod tests {
 
     #[test]
     fn a_centred_pass_has_one_frame_per_hop_plus_a_zeroed_last_frame() {
-        let x: Vec<f32> = (0..16_000).map(|i| ((i as f32) * 0.05).sin() * 0.3).collect();
+        let x: Vec<f32> = (0..16_000)
+            .map(|i| ((i as f32) * 0.05).sin() * 0.3)
+            .collect();
         let (out, valid) = whole(&x);
         assert_eq!(valid, 100);
         assert_eq!(out.len(), 101 * N_MELS);
@@ -205,7 +261,9 @@ mod tests {
 
     #[test]
     fn features_do_not_depend_on_how_the_audio_is_split() {
-        let x: Vec<f32> = (0..48_123).map(|i| ((i as f32) * 0.013).sin() * ((i % 97) as f32 / 97.0)).collect();
+        let x: Vec<f32> = (0..48_123)
+            .map(|i| ((i as f32) * 0.013).sin() * ((i % 97) as f32 / 97.0))
+            .collect();
         let (all, _) = whole(&x);
         let mut m = StreamingMel::new();
         let mut out = Vec::new();
@@ -214,7 +272,11 @@ mod tests {
         }
         m.finish(&mut out);
         assert_eq!(all.len(), out.len());
-        let max = all.iter().zip(&out).map(|(a, b)| (a - b).abs()).fold(0f32, f32::max);
+        let max = all
+            .iter()
+            .zip(&out)
+            .map(|(a, b)| (a - b).abs())
+            .fold(0f32, f32::max);
         assert!(max < 1e-5, "max difference {max}");
     }
 
@@ -222,5 +284,61 @@ mod tests {
     fn silence_is_the_log_guard() {
         let (out, _) = whole(&vec![0.0; 3_200]);
         assert!((out[0] - LOG_GUARD.ln()).abs() < 1e-4);
+    }
+
+    #[test]
+    fn sparse_mel_is_bit_identical_to_dense_reference() {
+        let x: Vec<f32> = (0..16_000)
+            .map(|i| ((i as f32) * 0.013).sin() * ((i % 97) as f32 / 97.0) * 0.3)
+            .collect();
+        let (actual, valid) = whole(&x);
+        assert_eq!(valid, 100);
+
+        let fft = RealFftPlanner::<f32>::new().plan_fft_forward(N_FFT);
+        let mut dense = vec![0f32; N_MELS * BINS];
+        for (m, band) in mel_filters().iter().enumerate() {
+            for (k, &w) in band.weights.iter().enumerate() {
+                dense[m * BINS + band.start + k] = w;
+            }
+        }
+        let mut full_win = vec![0f32; N_FFT];
+        full_win[WIN_OFFSET..WIN_OFFSET + WIN].copy_from_slice(&window());
+        let mut centred = vec![0.0f32; N_FFT / 2];
+        let mut prev = 0.0f32;
+        for (i, &s) in x.iter().enumerate() {
+            centred.push(if i == 0 { s } else { s - PREEMPH * prev });
+            prev = s;
+        }
+        centred.extend(std::iter::repeat_n(0.0, N_FFT / 2));
+
+        let mut expected = Vec::with_capacity(actual.len());
+        let mut inp = fft.make_input_vec();
+        let mut spec = fft.make_output_vec();
+        for f in 0..valid {
+            let at = f * HOP;
+            for i in 0..N_FFT {
+                inp[i] = centred[at + i] * full_win[i];
+            }
+            fft.process(&mut inp, &mut spec).unwrap();
+            let mut power = [0f32; BINS];
+            for (p, c) in power.iter_mut().zip(&spec) {
+                *p = c.re * c.re + c.im * c.im;
+            }
+            for m in 0..N_MELS {
+                let row = &dense[m * BINS..(m + 1) * BINS];
+                let e: f32 = row.iter().zip(&power).map(|(w, p)| w * p).sum();
+                expected.push((e + LOG_GUARD).ln());
+            }
+        }
+        expected.extend(std::iter::repeat_n(0.0, N_MELS));
+
+        assert_eq!(actual.len(), expected.len());
+        for (i, (a, b)) in actual.iter().zip(&expected).enumerate() {
+            assert_eq!(
+                a.to_bits(),
+                b.to_bits(),
+                "bit mismatch at index {i}: {a} vs {b}"
+            );
+        }
     }
 }

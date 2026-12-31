@@ -8,8 +8,9 @@ import {
 	RotateCcw,
 	StopCircle,
 } from "lucide-react";
-import type { ComponentProps } from "react";
+import { type ComponentProps, useState } from "react";
 import { formatDuration } from "../../shared/format-duration";
+import { RestartDialog } from "../../shared/restart-dialog";
 import type { RecordingStatus, UploadSummary } from "../../shared/types";
 
 const ActionButton = ({ className, ...props }: ComponentProps<"button">) => (
@@ -102,6 +103,7 @@ interface RecordingBarProps {
 	disabled: boolean;
 	onStop: () => void;
 	onPauseResume: () => void;
+	onStatus: (status: RecordingStatus) => void;
 }
 
 export const RecordingBar = ({
@@ -110,18 +112,20 @@ export const RecordingBar = ({
 	disabled,
 	onStop,
 	onPauseResume,
+	onStatus,
 }: RecordingBarProps) => {
+	const [restartAt, setRestartAt] = useState<number | null>(null);
 	const isPaused = status.phase === "paused";
 	const canStop = !disabled;
 	const showTimer = status.phase === "recording" || isPaused;
 	const statusText = showTimer
 		? formatDuration(status.durationMs)
 		: "Uploading";
-	const canTogglePause = !disabled && status.phase !== "uploading";
+	const canControl = !disabled && status.phase !== "uploading";
 
 	return (
 		<div className="flex flex-row items-stretch rounded-[0.9rem] border border-gray-5 bg-gray-1 text-gray-12 shadow-[0_16px_60px_rgba(0,0,0,0.35)] w-full">
-			<div className="flex flex-row justify-between flex-1 gap-3 p-[0.25rem]">
+			<div className="flex flex-row justify-between flex-1 gap-1 p-[0.25rem]">
 				<button
 					type="button"
 					onClick={onStop}
@@ -134,7 +138,7 @@ export const RecordingBar = ({
 					</span>
 				</button>
 
-				<div className="flex gap-3 items-center">
+				<div className="flex gap-1 items-center">
 					<InlineChunkProgress upload={status.upload} />
 					<div className="flex relative justify-center items-center w-8 h-8">
 						{hasAudioTrack ? (
@@ -151,7 +155,7 @@ export const RecordingBar = ({
 
 					<ActionButton
 						onClick={onPauseResume}
-						disabled={!canTogglePause}
+						disabled={!canControl}
 						aria-label={isPaused ? "Resume recording" : "Pause recording"}
 					>
 						{isPaused ? (
@@ -160,9 +164,21 @@ export const RecordingBar = ({
 							<PauseCircle className="size-5" />
 						)}
 					</ActionButton>
-					<ActionButton disabled aria-label="Restart recording">
+					<ActionButton
+						disabled={!canControl || restartAt === status.startedAt}
+						aria-label="Restart recording"
+						title="Restart recording"
+						onClick={() => setRestartAt(status.startedAt)}
+					>
 						<RotateCcw className="size-5" />
 					</ActionButton>
+					{showTimer && restartAt === status.startedAt && (
+						<RestartDialog
+							startedAt={restartAt}
+							onDismiss={() => setRestartAt(null)}
+							onStatus={onStatus}
+						/>
+					)}
 				</div>
 			</div>
 			<div

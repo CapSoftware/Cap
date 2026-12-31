@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 vi.mock("@cap/recorder-core/recording-spool", () => ({
 	RECORDING_SPOOL_LIVE_MIN_IDLE_MS: 3 * 60 * 1000,
 	recoverOrphanedRecordingSpools: vi.fn(),
+	listHeldRecordingSpoolLocks: vi.fn(async () => null),
 }));
 
 describe("recovered recording cache", () => {
@@ -86,5 +87,21 @@ describe("recovered recording cache", () => {
 			(await loadRecoveredRecordingSpools()).map((spool) => spool.sessionId),
 		).toEqual(["later"]);
 		expect(recover).toHaveBeenCalledTimes(2);
+	});
+
+	it("asks recovery to read the held locks after listing sessions", async () => {
+		const spoolModule = await import("@cap/recorder-core/recording-spool");
+		vi.mocked(spoolModule.recoverOrphanedRecordingSpools).mockResolvedValue([]);
+		const { loadRecoveredRecordingSpools } = await import(
+			"@/app/(org)/dashboard/caps/components/web-recorder-dialog/recovered-recording-cache"
+		);
+		await loadRecoveredRecordingSpools();
+		expect(spoolModule.recoverOrphanedRecordingSpools).toHaveBeenCalledWith(
+			undefined,
+			{
+				minIdleMs: 3 * 60 * 1000,
+				listHeldLocks: spoolModule.listHeldRecordingSpoolLocks,
+			},
+		);
 	});
 });

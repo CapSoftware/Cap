@@ -73,6 +73,7 @@ export async function requestProgressivePrefetch(body: {
 	partUrls: string[];
 	outputPresignedUrl: string;
 	manifestPresignedUrl: string;
+	maxOutputSeconds?: number;
 }): Promise<boolean> {
 	const mediaServerUrl = serverEnv().MEDIA_SERVER_URL;
 	if (!mediaServerUrl) return false;

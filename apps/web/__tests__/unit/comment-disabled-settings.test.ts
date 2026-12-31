@@ -125,6 +125,25 @@ describe("comment and reaction settings", () => {
 		expect(mocks.notify).not.toHaveBeenCalled();
 	});
 
+	it("only takes text comments and the listed reactions", async () => {
+		mocks.state.videoSettings = { disableComments: true };
+		const send = (type: string, content: string) =>
+			newComment({
+				content,
+				videoId: videoId as never,
+				type: type as never,
+				authorImage: null,
+				parentCommentId: "" as never,
+				timestamp: null,
+			});
+
+		await expect(send("emoji", "A comment")).rejects.toThrow("Invalid");
+		await expect(send("video", "A comment")).rejects.toThrow("Invalid");
+
+		expect(mocks.state.inserted).toEqual([]);
+		expect(mocks.notify).not.toHaveBeenCalled();
+	});
+
 	it("rejects reactions when the video disables reactions", async () => {
 		mocks.state.videoSettings = { disableReactions: true };
 

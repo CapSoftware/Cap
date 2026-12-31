@@ -19,6 +19,7 @@ import {
 	isNotNull,
 	isNull,
 	lt,
+	ne,
 	or,
 	sql,
 } from "drizzle-orm";
@@ -62,6 +63,10 @@ import { scheduleAutoTopUp } from "@/lib/infra-auto-top-up";
 import { infraAddCreditsHint } from "@/lib/infra-routes";
 import type { InfraDbExecutor } from "@/lib/infra-standing";
 import {
+	INFRA_TEST_TRANSCRIPTS_PER_VIDEO,
+	TEST_TRANSCRIPT_LIMIT_MESSAGE,
+} from "@/lib/infra-test-mode";
+import {
 	assertPublicMediaUrl,
 	PublicMediaFetchError,
 } from "@/lib/public-media-fetch";
@@ -84,12 +89,20 @@ const fail = (
 	hint: string,
 ): TranscriptFailure => ({ ok: false, status, code, message, hint });
 
-const NOT_FOUND = fail(
+const TEST_TRANSCRIPT_LIMIT = fail(
+	429,
+	"test_transcript_limit",
+	TEST_TRANSCRIPT_LIMIT_MESSAGE,
+	"List the transcripts of this video and fetch the one you need.",
+);
+
+export const TRANSCRIPT_NOT_FOUND = fail(
 	404,
 	"transcript_not_found",
 	"Transcript not found",
 	"Check the transcript ID and that it belongs to this app.",
 );
+const NOT_FOUND = TRANSCRIPT_NOT_FOUND;
 
 const IDEMPOTENCY_CONFLICT = fail(
 	409,
@@ -442,9 +455,13 @@ async function appOwnerCanUseInfra(appId: string) {
 	return canUseInfra(owner?.email);
 }
 
-async function startGate(appId: string): Promise<TranscriptFailure | null> {
+async function startGate(
+	appId: string,
+	test = false,
+): Promise<TranscriptFailure | null> {
 	if (!(await appOwnerCanUseInfra(appId))) return NOT_AVAILABLE;
 	if (!isSpeechConfigured()) return SPEECH_UNAVAILABLE;
+	if (test) return null;
 	const refusal = await transcriptStartRefusal(appId);
 	if (!refusal) return null;
 	await scheduleAutoTopUp({ appId });
@@ -587,8 +604,13 @@ async function findVideoUserId(appId: string, videoId: string) {
 
 export async function createTranscriptFromVideo(
 	appId: string,
-	input: TranscriptOptionsInput & { videoId: string; idempotencyKey?: string },
+	input: TranscriptOptionsInput & {
+		videoId: string;
+		idempotencyKey?: string;
+		test?: boolean;
+	},
 ): Promise<{ ok: true; transcript: TranscriptRow } | TranscriptFailure> {
+	const test = input.test === true;
 	const options = validateTranscriptOptions(input);
 	if (!options.ok) return options;
 
@@ -612,7 +634,9 @@ export async function createTranscriptFromVideo(
 		existing: TranscriptRow,
 		videoUserId: string | null,
 	) => {
-		if (existing.sourceType !== "video") return IDEMPOTENCY_CONFLICT;
+		if (existing.sourceType !== "video" || existing.test !== test) {
+			return IDEMPOTENCY_CONFLICT;
+		}
 		if (existing.videoId !== videoId) return idempotencyMismatch("videoId");
 		const omittedUserIdMatches =
 			options.externalUserId === null &&
@@ -650,7 +674,7 @@ export async function createTranscriptFromVideo(
 		}
 	}
 
-	const video = await findVideoForTranscript(appId, videoId);
+	const video = await findVideoForTranscript(appId, videoId, { test });
 	if (video.state === "not_found") return VIDEO_NOT_FOUND;
 	if (video.state === "not_ready") {
 		return video.status === "ready" || video.status === "errored"
@@ -670,15 +694,33 @@ export async function createTranscriptFromVideo(
 				);
 	}
 
-	const gate = await startGate(appId);
+	const gate = await startGate(appId, test);
 	if (gate) return gate;
 
 	const slot = await withTranscriptSlot(
 		appId,
 		id,
 		(row) => row !== null,
-		(executor) =>
-			executor
+		async (executor) => {
+			// Runs under the app's lock, so parallel requests cannot pass the
+			// free limit. Deleted transcripts still count.
+			if (test) {
+				const [used] = await executor
+					.select({ count: count() })
+					.from(developerTranscripts)
+					.where(
+						and(
+							eq(developerTranscripts.appId, appId),
+							eq(developerTranscripts.videoId, videoId),
+							eq(developerTranscripts.test, true),
+							ne(developerTranscripts.id, id),
+						),
+					);
+				if (Number(used?.count ?? 0) >= INFRA_TEST_TRANSCRIPTS_PER_VIDEO) {
+					return "test_limit" as const;
+				}
+			}
+			await executor
 				.insert(developerTranscripts)
 				.values({
 					id,
@@ -689,14 +731,18 @@ export async function createTranscriptFromVideo(
 					queuedAt: new Date(),
 					sourceType: "video",
 					videoId,
+					test,
 					requestedAt: new Date(),
 					s3Key: video.sourceKey,
 					requestedLanguage: options.requestedLanguage,
 					metadata: options.metadata,
 				})
-				.onDuplicateKeyUpdate({ set: { id } }),
+				.onDuplicateKeyUpdate({ set: { id } });
+			return "queued" as const;
+		},
 	);
 	if (!slot.admitted) return TOO_MANY_TRANSCRIPTS;
+	if (slot.value === "test_limit") return TEST_TRANSCRIPT_LIMIT;
 
 	const stored = await findTranscriptAnyState(appId, id);
 	if (!stored) return NOT_FOUND;
@@ -953,6 +999,7 @@ const summaryColumns = {
 	errorMessage: developerTranscripts.errorMessage,
 	metadata: developerTranscripts.metadata,
 	runId: developerTranscripts.runId,
+	test: developerTranscripts.test,
 	queuedAt: developerTranscripts.queuedAt,
 	startedAt: developerTranscripts.startedAt,
 	completedAt: developerTranscripts.completedAt,
@@ -969,6 +1016,7 @@ export async function listTranscripts(
 		cursor?: { createdAt: Date; id: string } | null;
 		userId?: string | null;
 		status?: DeveloperTranscriptStatus | null;
+		test?: boolean;
 	},
 ) {
 	const cursor = options.cursor ?? null;
@@ -979,6 +1027,9 @@ export async function listTranscripts(
 			and(
 				eq(developerTranscripts.appId, appId),
 				isNull(developerTranscripts.deletedAt),
+				options.test === undefined
+					? undefined
+					: eq(developerTranscripts.test, options.test),
 				options.userId === null || options.userId === undefined
 					? undefined
 					: and(
