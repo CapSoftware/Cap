@@ -161,7 +161,8 @@ pub(super) fn marker_press(
                         timeline.marker_segment_index(marker.recording_clip, marker.time)?;
                     let target = &timeline.segments[segment];
                     let delta = (marker.time - source.source_time).abs();
-                    let repeated = (target.start..target.end).contains(&marker.time)
+                    let repeated = segment == first
+                        && (target.start..target.end).contains(&marker.time)
                         && delta < epsilon * target.timescale;
                     (repeated || continuous(index, segment)).then_some((
                         (flag.time - at).abs(),
@@ -1896,6 +1897,35 @@ mod tests {
                 (true, Some(MarkerPress::Select(0))) | (false, Some(MarkerPress::Add(_)))
             ));
         }
+    }
+
+    #[test]
+    fn a_hold_on_a_crossfade_ignores_the_outgoing_flag_at_the_title_end() {
+        let timeline: TimelineConfiguration = serde_json::from_value(serde_json::json!({
+            "segments": [
+                {"start": 0.0, "end": 2.0, "timescale": 0.5},
+                {"start": 1.744, "end": 4.0, "timescale": 1.0}
+            ],
+            "transitions": [{"segmentIndex": 1, "duration": 0.5, "type": "cross-fade"}],
+            "zoomSegments": [],
+            "textSegments": [{"start": 3.5, "end": 6.0, "layout": "fullscreen"}],
+        }))
+        .unwrap();
+        let markers = [TimelineMarker::new(0, 1.75), TimelineMarker::new(0, 1.745)];
+        let placed = timeline.place_markers(&markers);
+        assert_eq!(placed[1].time, 6.0);
+        assert!(matches!(
+            marker_press(&timeline, &markers, &placed, 4.0),
+            Some(MarkerPress::Select(1))
+        ));
+
+        let outgoing = &markers[..1];
+        let Some(MarkerPress::Add(marker)) =
+            marker_press(&timeline, outgoing, &timeline.place_markers(outgoing), 4.0)
+        else {
+            panic!("the outgoing flag belongs to the other side of the crossfade");
+        };
+        assert_eq!(marker.time, 1.744);
     }
 
     #[test]
