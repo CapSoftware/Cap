@@ -2,7 +2,7 @@
 
 ## Pre-Generation Invariants (read BEFORE writing any code)
 
-These rules are enforced by CI (`cargo clippy -D warnings`, Biome). Fixing them afterwards is wasted effort — emit code in the correct shape the FIRST time. Every CI failure caused by one of these rules means the agent didn't read this section.
+CI enforces `cargo clippy -D warnings`, Biome formatting and Biome import order, but not Biome lint rules (see the TypeScript section below). Fixing them afterwards is wasted effort — emit code in the correct shape the FIRST time. Every CI failure caused by one of these rules means the agent didn't read this section.
 
 ### Zero-tolerance rules
 - **Default to no code comments. Add a comment only after solving a bug or working through a complex issue, and only when it captures non-obvious context that a future investigator or reviewer genuinely needs** — e.g. why the fix looks the way it does, the upstream/platform bug being worked around, a non-obvious invariant or trade-off chosen after investigation, or a link to the PR/issue that explains the decision. Bad cases that remain banned: narrating what the code does, restating types, JSDoc that paraphrases parameter names, "TODO: refactor" or "this should be cleaner" notes, and any comment that just describes the change you are currently making. When in doubt, prefer better naming/types over a comment. Applies to every language: Rust, TS, JS, Python, shell, SQL, TOML, etc.
@@ -36,12 +36,12 @@ All patterns below are `deny` in the workspace `[workspace.lints]` in `Cargo.tom
 Additionally, `unused_must_use = "deny"` applies to all Rust code: every `Result`, `Option`, and `#[must_use]` value must be explicitly handled (`?`, `.unwrap()`, `.ok()`, `let _ = …;` **is not allowed** for unit-returning calls — see `let_unit_value`; it is the correct escape hatch for `Result`-returning calls you consciously discard, e.g. `let _ = tx.send(msg);`).
 
 ### TypeScript / JavaScript — write the Biome-clean form the FIRST time
-`biome.json` at repo root enforces (do not override locally):
+`biome.json` at repo root configures the following (do not override locally). CI runs `biome ci . --linter-enabled=false`, so it checks formatting and import order only. Lint rules are not enforced in CI: check the files you touch with `bun run biome lint <files>` before opening a PR.
 - **Indent: tab.** Not two spaces, not four spaces. New files and edits must use tabs.
 - **Quotes: double.** `"foo"`, never `'foo'`, for JS/TS string literals.
 - **`organizeImports: on`** — imports are sorted/grouped automatically; don't leave unused imports or hand-sort against the grain.
-- **Recommended lint ruleset is on**, with `suspicious.noShadowRestrictedNames` disabled. Everything else (unused vars, `noExplicitAny`, dead code, etc.) applies.
-- a11y rules are enforced everywhere (`apps/web`, `packages/ui`, etc.).
+- **Recommended lint ruleset is on**, with `suspicious.noShadowRestrictedNames` disabled. Everything else (unused vars, `noExplicitAny`, dead code, etc.) applies to new and changed code.
+- a11y rules apply everywhere (`apps/web`, `packages/ui`, etc.).
 - CSS overrides: `noUnknownAtRules`, `noUnknownTypeSelector`, `noDescendingSpecificity` are off for `**/*.css`.
 
 ### Tests: wait on signals, not time
