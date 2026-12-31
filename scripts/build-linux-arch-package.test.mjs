@@ -134,6 +134,8 @@ test(
 			);
 			packages.push(pkgver);
 			assert.match(metadata, /^arch = x86_64$/m);
+			assert.match(metadata, /^depend = libssl\.so=3-64$/m);
+			assert.match(metadata, /^depend = libcrypto\.so=3-64$/m);
 			assert.ok(
 				metadata.includes(`provides = cap=${pkgver.replace(/-1$/, "")}\n`),
 			);

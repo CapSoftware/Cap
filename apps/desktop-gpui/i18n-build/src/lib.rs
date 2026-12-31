@@ -370,6 +370,18 @@ impl Template {
             .collect()
     }
 
+    /// Width-budgeted labels take short numbers such as a percent, so each
+    /// argument is measured as the widest of those, "100".
+    fn with_sample_args(&self) -> String {
+        self.pieces
+            .iter()
+            .map(|piece| match piece {
+                Piece::Text(text) => text.as_str(),
+                Piece::Arg(_) => "100",
+            })
+            .collect()
+    }
+
     fn expression(&self) -> String {
         if self.args().is_empty() {
             return format!("String::from({:?})", self.plain());
@@ -987,7 +999,7 @@ fn emit(locales: &[&LocaleSpec], messages: &BTreeMap<String, Message>) -> String
         code.open("fn text(id: usize) -> &'static str {");
         code.line("TEXT[index()][id]");
         code.close("}");
-        emit_fits(&mut code, locales, &texts);
+        emit_fits(&mut code, locales, messages);
     }
 
     let mut plural_users = BTreeSet::new();
@@ -1056,22 +1068,25 @@ fn emit(locales: &[&LocaleSpec], messages: &BTreeMap<String, Message>) -> String
     code.out
 }
 
-fn emit_fits(code: &mut Code, locales: &[&LocaleSpec], texts: &[(&str, &Message)]) {
-    let fits: Vec<(&str, Fit, Vec<String>)> = texts
+fn emit_fits(code: &mut Code, locales: &[&LocaleSpec], messages: &BTreeMap<String, Message>) {
+    let single = |forms: &Forms| match forms {
+        Forms::Text(template) => Some(template.with_sample_args()),
+        Forms::Plural(_) => None,
+    };
+    let fits: Vec<(&str, Fit, Vec<String>)> = messages
         .iter()
         .filter_map(|(key, message)| {
             let fit = message.fit?;
+            let english = single(&message.english)?;
             let text = (0..locales.len())
                 .map(|position| {
                     message.translations[position]
                         .as_ref()
-                        .and_then(plain_text)
-                        .or_else(|| plain_text(&message.english))
-                        .map(Template::plain)
-                        .unwrap_or_default()
+                        .and_then(single)
+                        .unwrap_or_else(|| english.clone())
                 })
                 .collect();
-            Some((*key, fit, text))
+            Some((key.as_str(), fit, text))
         })
         .collect();
     if fits.is_empty() {

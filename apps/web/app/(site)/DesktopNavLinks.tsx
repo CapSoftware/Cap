@@ -2,7 +2,7 @@
 
 import { navigationMenuTriggerStyle } from "@cap/ui/navigation-menu";
 import { classNames } from "@cap/utils/helpers";
-import { ChevronDown, Clapperboard, Zap } from "lucide-react";
+import { ChevronDown, Clapperboard, NotebookPen, Zap } from "lucide-react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import {
@@ -50,6 +50,14 @@ const Links: NavItem[] = [
 						className="size-4"
 						strokeWidth={1.5}
 					/>
+				),
+			},
+			{
+				label: "Cap Notes",
+				sub: "AI meeting notes with no bot in the call",
+				href: "/#notes",
+				icon: (
+					<NotebookPen className="size-4 text-[#E11D48]" strokeWidth={1.75} />
 				),
 			},
 			{

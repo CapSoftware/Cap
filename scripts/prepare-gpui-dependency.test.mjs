@@ -119,8 +119,9 @@ test("dependency verification handles overlapping patches without changing the c
 		git(upstream, "add", "--all");
 		git(upstream, "commit", "--quiet", "-m", "Fixture state");
 	};
+	mkdirSync(path.join(upstream, "render paths"));
 	writeFileSync(path.join(upstream, "renderer.rs"), "base\n");
-	writeFileSync(path.join(upstream, "windows.rs"), "base\n");
+	writeFileSync(path.join(upstream, "render paths", "windows.rs"), "base\n");
 	writeFileSync(path.join(upstream, "frames.rs"), "base\n");
 	writeFileSync(path.join(upstream, "atlas.rs"), "base\n");
 	writeFileSync(path.join(upstream, "visibility.rs"), "base\n");
@@ -137,7 +138,10 @@ test("dependency verification handles overlapping patches without changing the c
 	writeFileSync(path.join(upstream, "renderer.rs"), "shared renderer\n");
 	writeFileSync(path.join(upstream, "temporary.rs"), "intermediate\n");
 	patch("zed-gpui.patch");
-	writeFileSync(path.join(upstream, "windows.rs"), "Windows renderer\n");
+	writeFileSync(
+		path.join(upstream, "render paths", "windows.rs"),
+		"Windows renderer\n",
+	);
 	patch("zed-windows.patch");
 	writeFileSync(path.join(upstream, "renderer.rs"), "Linux renderer\n");
 	rmSync(path.join(upstream, "temporary.rs"));
@@ -162,6 +166,22 @@ test("dependency verification handles overlapping patches without changing the c
 	patch("zed-quiet-show.patch");
 	writeFileSync(path.join(upstream, "warp.rs"), "staged atlas writes\n");
 	patch("zed-warp-atlas.patch");
+	writeFileSync(path.join(upstream, "geometry.rs"), "exact popup placement\n");
+	patch("zed-x11-geometry.patch");
+	writeFileSync(path.join(upstream, "layer.rs"), "layer margins\n");
+	patch("zed-wayland-placement.patch");
+	writeFileSync(path.join(upstream, "removed.rs"), "freed textures skipped\n");
+	patch("zed-atlas-removed-texture.patch");
+	writeFileSync(path.join(upstream, "unmap.rs"), "overlays leave together\n");
+	patch("zed-wayland-unmap.patch");
+	writeFileSync(path.join(upstream, "outputs.rs"), "outputs dropped\n");
+	patch("zed-wayland-outputs.patch");
+	writeFileSync(path.join(upstream, "drag.rs"), "files dragged out\n");
+	patch("zed-wayland-drag.patch");
+	writeFileSync(path.join(upstream, "emoji.rs"), "colour emoji\n");
+	patch("zed-linux-emoji.patch");
+	writeFileSync(path.join(upstream, "mirror.rs"), "mirrored text\n");
+	patch("zed-mirror.patch");
 	const script = path.join(cap, "scripts/prepare-gpui-dependency.sh");
 	writeFileSync(
 		script,
@@ -237,6 +257,29 @@ test("dependency verification handles overlapping patches without changing the c
 	);
 
 	git(zed, "apply", path.join(cap, patchDirectory, "zed-linux.patch"));
+
+	await t.test(
+		"a checkout without the last patch in the stack fails loudly",
+		() => {
+			git(
+				zed,
+				"apply",
+				"--reverse",
+				path.join(cap, patchDirectory, "zed-wayland-unmap.patch"),
+			);
+			const before = fingerprint();
+			const result = run(cap, "bash", [script]);
+			assert.equal(result.status, 1);
+			assert.match(
+				result.stderr,
+				/does not contain Cap's pinned GPUI patch: .*zed-wayland-unmap\.patch/,
+			);
+			assert.deepEqual(fingerprint(), before);
+			assert.equal(existsSync(path.join(zed, "unmap.rs")), false);
+		},
+	);
+
+	git(zed, "apply", path.join(cap, patchDirectory, "zed-wayland-unmap.patch"));
 	git(cap, "init", "--quiet");
 	git(cap, "config", "user.name", "Fixture");
 	git(cap, "config", "user.email", "fixture@example.invalid");
@@ -263,7 +306,7 @@ test("dependency verification handles overlapping patches without changing the c
 			assert.equal(result.status, 0, result.stderr);
 			assert.match(result.stderr, /Updated .* to the current ones/);
 			assert.equal(
-				readFileSync(path.join(zed, "windows.rs"), "utf8"),
+				readFileSync(path.join(zed, "render paths", "windows.rs"), "utf8"),
 				"Windows renderer v2\n",
 			);
 			assert.equal(
@@ -309,7 +352,10 @@ test("dependency verification handles overlapping patches without changing the c
 	await t.test(
 		"local edits to a patched file are never overwritten by an update",
 		() => {
-			writeFileSync(path.join(zed, "windows.rs"), "local experiment\n");
+			writeFileSync(
+				path.join(zed, "render paths", "windows.rs"),
+				"local experiment\n",
+			);
 			pinWindowsRenderer("Windows renderer v3");
 			const before = fingerprint();
 			const result = run(cap, "bash", [script]);
@@ -317,7 +363,7 @@ test("dependency verification handles overlapping patches without changing the c
 			assert.match(result.stderr, /does not contain Cap's pinned GPUI patch/);
 			assert.deepEqual(fingerprint(), before);
 			assert.equal(
-				readFileSync(path.join(zed, "windows.rs"), "utf8"),
+				readFileSync(path.join(zed, "render paths", "windows.rs"), "utf8"),
 				"local experiment\n",
 			);
 		},

@@ -211,6 +211,19 @@ describe("rich share link", () => {
 		expect(html).toContain('<a href="https://cap.so/s/abc?&quot;&gt;');
 		expect(html).toContain("<img src=");
 	});
+
+	it("shows the share URL as text in the clipboard markup", () => {
+		const html = richVideoLinkHtml({
+			url: "https://cap.link/abc123?t=12",
+			title: "Weekly update",
+			previewImageUrl: "https://cap.so/api/video/preview?videoId=abc123",
+		});
+		const text = html
+			.replace(/<\/p>/g, "\n")
+			.replace(/<[^>]+>/g, "")
+			.trim();
+		expect(text).toBe("Weekly update\nhttps://cap.so/s/abc123?t=12");
+	});
 });
 
 describe("Dub link creation", () => {

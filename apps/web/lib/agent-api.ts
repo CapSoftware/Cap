@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import type { VideoMetadata } from "@cap/database/types";
-import type { Agent } from "@cap/web-domain";
+import type { Agent, Comment, User, Video } from "@cap/web-domain";
 
 export type AgentCursor = {
 	updatedAt: string;
@@ -461,4 +461,87 @@ export const safeDownloadFileName = (title: string) => {
 		.replace(/\s+/g, "-")
 		.slice(0, 120);
 	return `${normalized || "cap-recording"}.mp4`;
+};
+
+export type AgentFeedbackRow = {
+	id: Comment.CommentId;
+	videoId: Video.VideoId;
+	type: "emoji" | "text" | "video" | "audio";
+	content: string;
+	timestamp: number | null;
+	mediaDuration: number | null;
+	parentCommentId: Comment.CommentId | null;
+	createdAt: Date;
+	updatedAt: Date;
+	authorId: User.UserId;
+	authorName: string | null;
+};
+
+const toMilliseconds = (seconds: number | null) =>
+	seconds === null ? null : Math.round(seconds * 1000);
+
+export const agentCommentUrl = (
+	webUrl: string,
+	videoId: string,
+	commentId: string,
+	isReply: boolean,
+) =>
+	`${webUrl}/s/${encodeURIComponent(videoId)}?${isReply ? "reply" : "comment"}=${encodeURIComponent(commentId)}`;
+
+export const agentCapComments = ({
+	cap,
+	feedback,
+	webUrl,
+	requestId,
+}: {
+	cap: (typeof Agent.AgentCapSummary)["Type"];
+	feedback: readonly AgentFeedbackRow[];
+	webUrl: string;
+	requestId: string;
+}): (typeof Agent.AgentCapComments)["Type"] => {
+	const access = cap.capabilities.comments;
+	if (!access.allowed) {
+		return {
+			id: cap.id,
+			status: "unavailable",
+			reason: access.reason ?? "CONTENT_DISABLED",
+			comments: null,
+			requestId,
+		};
+	}
+	const comments: (typeof Agent.AgentCapCommentEntry)["Type"][] = [];
+	for (const item of feedback) {
+		if (item.type === "emoji") continue;
+		// The web app stores top-level comments with an empty parent id.
+		const parentCommentId = item.parentCommentId || null;
+		comments.push({
+			id: item.id,
+			videoId: item.videoId,
+			type: item.type,
+			content: item.content,
+			timestampMs: toMilliseconds(item.timestamp),
+			durationMs:
+				item.type === "text" ? null : toMilliseconds(item.mediaDuration),
+			parentCommentId,
+			url: agentCommentUrl(
+				webUrl,
+				item.videoId,
+				item.id,
+				parentCommentId !== null,
+			),
+			createdAt: item.createdAt.toISOString(),
+			updatedAt: item.updatedAt.toISOString(),
+			author: {
+				id: item.authorId,
+				name: item.authorName,
+			},
+		});
+	}
+	return {
+		id: cap.id,
+		status: "available",
+		reason: null,
+		comments,
+		requestId,
+	};
 };
