@@ -13,9 +13,12 @@ type UploadProgress = {
 };
 
 export class UploadRejectedError extends Error {
+	readonly status: number;
+
 	constructor(status: number) {
 		super(`Upload failed with status ${status}`);
 		this.name = "UploadRejectedError";
+		this.status = status;
 	}
 }
 

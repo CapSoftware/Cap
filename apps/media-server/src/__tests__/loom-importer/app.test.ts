@@ -7,6 +7,7 @@ import {
 	createLoomImporter,
 	loadImporterSettings,
 } from "../../loom-importer/app";
+import { importRequestSchema } from "../../loom-importer/job";
 
 describe("Loom importer API", () => {
 	let root: string;
@@ -68,6 +69,17 @@ describe("Loom importer API", () => {
 			},
 			body: payload,
 		});
+
+	test("keeps the recording length the web app sends and allows none", () => {
+		const payload = JSON.parse(body("length"));
+		expect(
+			importRequestSchema.parse({ ...payload, expectedDurationSeconds: 18 })
+				.expectedDurationSeconds,
+		).toBe(18);
+		expect(
+			importRequestSchema.parse(payload).expectedDurationSeconds,
+		).toBeUndefined();
+	});
 
 	test("requires the media server secret", async () => {
 		const { app } = importer();

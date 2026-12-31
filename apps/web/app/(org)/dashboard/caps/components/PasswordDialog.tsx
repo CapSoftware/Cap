@@ -12,13 +12,13 @@ import {
 import type { Video } from "@cap/web-domain";
 import { faLock } from "@fortawesome/free-solid-svg-icons/faLock";
 import { useMutation } from "@tanstack/react-query";
-import { useState } from "react";
-import { toast } from "sonner";
+import { useEffect, useState } from "react";
 import {
 	removeVideoPassword,
 	setVideoPassword,
 } from "@/actions/videos/password";
 import { FontAwesomeIcon } from "@/components/FontAwesomeIcon";
+import { toast } from "@/components/lazy-toast";
 import { getClientErrorMessage } from "@/lib/client-error-message";
 
 interface PasswordDialogProps {
@@ -38,9 +38,13 @@ export const PasswordDialog: React.FC<PasswordDialogProps> = ({
 }) => {
 	const [password, setPassword] = useState("");
 
+	useEffect(() => {
+		if (isOpen) setPassword("");
+	}, [isOpen]);
+
 	const updatePassword = useMutation({
-		mutationFn: () =>
-			setVideoPassword(videoId, password).then((v) => {
+		mutationFn: (value: string) =>
+			setVideoPassword(videoId, value).then((v) => {
 				if (v.success) return v.value;
 				throw new Error(v.error);
 			}),
@@ -111,7 +115,7 @@ export const PasswordDialog: React.FC<PasswordDialogProps> = ({
 					<Button
 						size="sm"
 						variant="dark"
-						onClick={() => updatePassword.mutate()}
+						onClick={() => updatePassword.mutate(password)}
 						spinner={pending}
 						disabled={pending}
 					>

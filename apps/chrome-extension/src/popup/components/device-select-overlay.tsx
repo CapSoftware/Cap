@@ -1,7 +1,8 @@
 import clsx from "clsx";
 import { ArrowLeftIcon, CheckIcon, type LucideIcon } from "lucide-react";
-import { useEffect, useRef } from "react";
+import { useLayoutEffect, useRef } from "react";
 import { createPortal } from "react-dom";
+import { isPlainKeyPress } from "../../shared/primary-action";
 
 export interface DeviceSelectOption {
 	value: string;
@@ -30,34 +31,56 @@ export const DeviceSelectOverlay = ({
 	onSelect,
 	onClose,
 }: DeviceSelectOverlayProps) => {
-	const backRef = useRef<HTMLButtonElement>(null);
+	const dialog = useRef<HTMLDialogElement>(null);
 
-	useEffect(() => {
-		backRef.current?.focus();
-
-		// Capture phase + stopImmediatePropagation so the panel's own
-		// Escape-to-dismiss handler doesn't also fire and tear down the recorder
-		// when the user only meant to back out of the picker.
-		const handleKey = (event: KeyboardEvent) => {
-			if (event.key !== "Escape") return;
-			event.preventDefault();
-			event.stopImmediatePropagation();
-			onClose();
-		};
-		window.addEventListener("keydown", handleKey, true);
-		return () => window.removeEventListener("keydown", handleKey, true);
-	}, [onClose]);
+	useLayoutEffect(() => {
+		const element = dialog.current;
+		if (!element) return;
+		element.showModal();
+		const selected =
+			element.querySelector<HTMLButtonElement>("[aria-pressed=true]") ??
+			element.querySelector<HTMLButtonElement>("[aria-pressed]");
+		selected?.focus();
+		return () => element.close();
+	}, []);
 
 	return createPortal(
-		<div
-			className="cap-sheet-in fixed inset-0 z-[550] flex flex-col bg-gray-2"
-			role="dialog"
-			aria-modal="true"
+		<dialog
+			ref={dialog}
+			className="cap-sheet-in fixed inset-0 m-0 flex h-full max-h-none w-full max-w-none flex-col border-0 bg-gray-2 p-0"
 			aria-label={title}
+			onCancel={onClose}
+			onKeyDown={(event) => {
+				if (event.key === "Escape" || event.key === "Enter") {
+					event.stopPropagation();
+					if (!isPlainKeyPress(event.nativeEvent)) event.preventDefault();
+					return;
+				}
+				if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key))
+					return;
+				event.preventDefault();
+				const items = Array.from(
+					event.currentTarget.querySelectorAll<HTMLButtonElement>(
+						"[aria-pressed]",
+					),
+				);
+				const index =
+					event.target instanceof HTMLButtonElement
+						? items.indexOf(event.target)
+						: -1;
+				const last = items.length - 1;
+				const next = {
+					ArrowDown: index >= last ? 0 : index + 1,
+					ArrowUp: index <= 0 ? last : index - 1,
+					Home: 0,
+					End: last,
+				}[event.key];
+				if (next !== undefined) items[next]?.focus();
+			}}
 		>
 			<div className="flex h-[3rem] shrink-0 items-center gap-[0.5rem] border-b border-gray-3 bg-gray-2 px-[0.75rem]">
 				<button
-					ref={backRef}
+					aria-keyshortcuts="Escape"
 					type="button"
 					onClick={onClose}
 					aria-label="Back"
@@ -108,7 +131,15 @@ export const DeviceSelectOverlay = ({
 					})}
 				</ul>
 			</div>
-		</div>,
+			<div
+				className="flex shrink-0 justify-center gap-4 border-t border-gray-3 px-2 py-2 text-[0.75rem] text-gray-11"
+				aria-hidden
+			>
+				<span>↑↓ Move</span>
+				<span>↵ Choose</span>
+				<span>Esc Back</span>
+			</div>
+		</dialog>,
 		document.body,
 	);
 };
