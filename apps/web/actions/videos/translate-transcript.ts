@@ -283,17 +283,30 @@ async function claimTranslation(
 	}
 }
 
+function failureKey(translation: PairTranslation) {
+	return translation.bucket.provider === "s3"
+		? `${translation.attemptKey}.failed`
+		: `${translation.translatedKey}.failed`;
+}
+
 async function fallbackFailure(translation: PairTranslation) {
 	try {
 		const stored = await translation.bucket
-			.getObject(`${translation.attemptKey}.failed`)
+			.getObject(failureKey(translation))
 			.pipe(runPromise);
 		const failure = Option.isSome(stored) ? parseAttempt(stored.value) : null;
-		return failure?.state === "failed" &&
+		if (failure?.state !== "failed") return null;
+		if (
 			failure.source === translation.digest &&
 			Date.now() - failure.at < FAILED_TRANSLATION_RETRY_MS
-			? failure
-			: null;
+		)
+			return failure;
+		if (translation.bucket.provider !== "s3") {
+			await translation.bucket
+				.deleteObject(failureKey(translation))
+				.pipe(runPromise);
+		}
+		return null;
 	} catch {
 		return null;
 	}
@@ -324,11 +337,9 @@ async function updateClaim(
 	if (state !== "failed") return;
 	try {
 		await bucket
-			.putObject(
-				`${translation.attemptKey}.failed`,
-				attemptBody(translation, state),
-				{ contentType: "application/json" },
-			)
+			.putObject(failureKey(translation), attemptBody(translation, state), {
+				contentType: "application/json",
+			})
 			.pipe(runPromise);
 	} catch (error) {
 		console.warn("[translateTranscript] Could not persist cooldown:", error);
@@ -390,7 +401,7 @@ async function translateOnce(
 		const failure =
 			claim.kind === "failed"
 				? claim
-				: claim.kind === "busy"
+				: claim.kind === "busy" && Date.now() - startedAt < TRANSLATION_WAIT_MS
 					? null
 					: await fallbackFailure(translation);
 		if (failure) {
