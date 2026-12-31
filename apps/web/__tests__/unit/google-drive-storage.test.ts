@@ -2557,11 +2557,19 @@ describe("Google Drive uploads with a stored checksum", () => {
 		);
 		return harness;
 	};
-	const stubUpload = (stored: Record<string, unknown> | string) =>
+	const stubUpload = (
+		stored: Record<string, unknown> | string,
+		reject?: "session" | "body",
+	) =>
 		vi.stubGlobal(
 			"fetch",
 			vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
 				const url = String(input);
+				if (
+					(reject === "session" && url.includes("uploadType=resumable")) ||
+					(reject === "body" && init?.method === "PUT")
+				)
+					return new Response("Forbidden", { status: 403 });
 				if (url.includes("/files/generateIds"))
 					return jsonResponse({ ids: ["page-id"] });
 				if (url.includes("uploadType=resumable") && init?.method === "POST")
@@ -2576,6 +2584,20 @@ describe("Google Drive uploads with a stored checksum", () => {
 				throw new Error(`Unexpected Drive request: ${init?.method} ${url}`);
 			}),
 		);
+
+	it.each(["session", "body"] as const)(
+		"reports whether a rejected Drive %s preceded the body upload",
+		async (phase) => {
+			const access = await getStorageAccess(uploadHarness());
+			stubUpload({}, phase);
+			const error = await Effect.runPromise(
+				Effect.flip(access.putObject(resultKey, "{}")),
+			);
+			expect(error.writeNotStarted).toBe(
+				phase === "session" ? true : undefined,
+			);
+		},
+	);
 
 	it("returns the SHA-256 Drive computed for the stored file", async () => {
 		const harness = uploadHarness();

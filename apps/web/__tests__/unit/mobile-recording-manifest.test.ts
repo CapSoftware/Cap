@@ -24,6 +24,7 @@ function recording(
 		stored: undefined as string | undefined,
 		readError: undefined as unknown,
 		writeError: false,
+		sessionRejected: false,
 		loseResponse: false,
 		writes: 0,
 		conditionalError: undefined as unknown,
@@ -97,6 +98,13 @@ function recording(
 						? "*"
 						: undefined,
 				);
+				if (state.sessionRejected)
+					return yield* Effect.fail(
+						new StorageError({
+							cause: new Error("session rejected"),
+							writeNotStarted: true,
+						}),
+					);
 				yield* Effect.promise(state.beforeWrite);
 				if (!state.writeError) state.stored = String(body);
 				if (state.writeError || state.loseResponse)
@@ -275,6 +283,28 @@ it.each(["s3", "googleDrive"] as const)(
 		expect(state.stored).toBe(original);
 	},
 );
+
+it("lets a corrected manifest retry after Drive rejects the upload session", async () => {
+	const { state, save } = recording(undefined, "googleDrive", false);
+	state.sessionRejected = true;
+	await expect(save(original)).rejects.toThrow();
+	expect(state.source).toEqual({ type: "desktopSegments" });
+	state.sessionRejected = false;
+	expect(await save(changed)).toBe("saved");
+	expect(state.stored).toBe(changed);
+});
+
+it("keeps an earlier ambiguous Drive write pinned if retry setup fails", async () => {
+	const { state, save } = recording(undefined, "googleDrive", false);
+	state.writeError = true;
+	await expect(save(original)).rejects.toThrow();
+	state.writeError = false;
+	state.sessionRejected = true;
+	await expect(save(original)).rejects.toThrow();
+	state.sessionRejected = false;
+	expect(await save(changed)).toBe("conflict");
+	expect(await save(original)).toBe("saved");
+});
 
 it("only retries the same timeline after an ambiguous fallback failure", async () => {
 	const { state, save } = recording();

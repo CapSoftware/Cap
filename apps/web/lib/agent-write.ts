@@ -1,6 +1,3 @@
-import { lockVideoForCommentDeletion } from "@/lib/comment-deletion";
-import { lockPlaybackGeneration } from "@/lib/comment-generation";
-import { samePlayback } from "@/lib/comment-playback";
 import "server-only";
 
 import { createHash } from "node:crypto";
@@ -16,6 +13,9 @@ import {
 import { and, eq, inArray, sql } from "drizzle-orm";
 import { Effect, Schedule, Schema } from "effect";
 import { revalidatePath } from "next/cache";
+import { lockVideoForCommentDeletion } from "@/lib/comment-deletion";
+import { lockPlaybackGeneration } from "@/lib/comment-generation";
+import { samePlayback } from "@/lib/comment-playback";
 import { createNotification } from "@/lib/Notification";
 import { enqueueVideoStorageNameSync } from "@/lib/sync-video-storage-names";
 

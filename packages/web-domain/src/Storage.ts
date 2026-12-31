@@ -62,6 +62,7 @@ export class StorageError extends Schema.TaggedError<StorageError>()(
 	"StorageError",
 	{
 		cause: Schema.Unknown,
+		writeNotStarted: Schema.optional(Schema.Literal(true)),
 	},
 ) {}
 

@@ -66,14 +66,15 @@ export const saveMobileManifest = Effect.fn("Mobile.saveManifest")(function* (
 	});
 	if (claim !== "updated") return claim;
 
+	let pinnedByThisAttempt = false;
 	const beginWrite = (conditional: boolean) =>
 		withSource((source) => {
 			if (source.mobileManifestWrite?.id !== id) return "busy";
 			// An unconditional PUT can still land after a timeout or lease expiry.
 			// Only retries with identical bytes may follow it.
-			return reserve(
-				conditional ? source : { ...source, mobileManifestSha256: digest },
-			);
+			if (conditional || source.mobileManifestSha256) return reserve(source);
+			pinnedByThisAttempt = true;
+			return reserve({ ...source, mobileManifestSha256: digest });
 		});
 	const result = yield* Effect.gen(function* () {
 		const existing = yield* bucket
@@ -113,6 +114,15 @@ export const saveMobileManifest = Effect.fn("Mobile.saveManifest")(function* (
 		if (mobileManifestWrite?.id !== id) return "busy";
 		if (Either.isRight(result) && result.right === "saved")
 			source.mobileManifestSha256 = digest;
+		// A failed session setup cannot rule out a late PUT from an earlier attempt.
+		if (
+			pinnedByThisAttempt &&
+			Either.isLeft(result) &&
+			result.left._tag === "StorageError" &&
+			result.left.writeNotStarted
+		) {
+			source.mobileManifestSha256 = undefined;
+		}
 		return source;
 	});
 	if (finished !== "updated") return finished;
