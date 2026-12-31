@@ -114,41 +114,40 @@ pub(super) enum MarkerPress {
     Add(TimelineMarker),
 }
 
-/// A new marker is for the source instant playing at `time`, drawn where that
-/// instant plays. That is `time` itself except on a fullscreen text hold,
-/// which plays one source frame for its whole length and draws that frame's
-/// marker at the hold's end, so the duplicate check has to look there.
+/// A held frame may also occur in an earlier clip, and a closing title
+/// freezes just before the exclusive clip end. Either position can have a
+/// marker, so an exact hit must beat a nearby one at the other position.
 pub(super) fn marker_press(
     timeline: &TimelineConfiguration,
     placed: &[PlacedMarker],
     time: f64,
 ) -> Option<MarkerPress> {
-    let hit = |at: f64| {
-        placed
-            .iter()
-            .find(|marker| (marker.time - at).abs() < 0.5 / EDITOR_PREVIEW_FPS as f64)
-            .map(|marker| MarkerPress::Select(marker.index))
-    };
+    let epsilon = 0.5 / EDITOR_PREVIEW_FPS as f64;
     let hold = timeline
         .hold_windows()
         .into_iter()
         .find(|&(start, end)| time >= start && time < end);
     if hold.is_none()
-        && let Some(selection) = hit(time)
+        && let Some(marker) = placed
+            .iter()
+            .find(|marker| (marker.time - time).abs() < epsilon)
     {
-        return Some(selection);
+        return Some(MarkerPress::Select(marker.index));
     }
     let (recording_clip, source) = timeline.source_for_output_time(time)?;
-    if let Some(selection) = timeline
-        .output_time_for_source(recording_clip, source)
-        .and_then(hit)
-    {
-        return Some(selection);
-    }
-    if let Some((_, end)) = hold
-        && let Some(selection) = hit(end)
-    {
-        return Some(selection);
+    let canonical = timeline.output_time_for_source(recording_clip, source);
+    let closest = canonical
+        .into_iter()
+        .chain(hold.map(|(_, end)| end))
+        .flat_map(|at| {
+            placed
+                .iter()
+                .map(move |marker| ((marker.time - at).abs(), marker.index))
+        })
+        .filter(|(distance, _)| *distance < epsilon)
+        .min_by(|a, b| a.0.total_cmp(&b.0));
+    if let Some((_, index)) = closest {
+        return Some(MarkerPress::Select(index));
     }
     Some(MarkerPress::Add(TimelineMarker::new(
         recording_clip,
@@ -1638,6 +1637,61 @@ mod tests {
             ));
             timeline.text_segments.clear();
         }
+    }
+
+    #[test]
+    fn closing_title_prefers_the_end_marker_over_a_nearby_frame() {
+        let timeline: TimelineConfiguration = serde_json::from_value(serde_json::json!({
+            "segments": [{ "recordingSegment": 0, "timescale": 1.0, "start": 0.0, "end": 10.0 }],
+            "zoomSegments": [],
+            "textSegments": [{ "start": 10.0, "end": 13.0, "layout": "fullscreen" }],
+        }))
+        .unwrap();
+        let placed =
+            timeline.place_markers(&[TimelineMarker::new(0, 9.995), TimelineMarker::new(0, 10.0)]);
+        assert_eq!(placed[1].time, 13.0);
+        for press in [10.0, 11.0, 13.0] {
+            assert!(matches!(
+                marker_press(&timeline, &placed, press),
+                Some(MarkerPress::Select(1))
+            ));
+        }
+    }
+
+    #[test]
+    fn repeated_footage_prefers_the_held_source_over_a_nearby_marker() {
+        let timeline: TimelineConfiguration = serde_json::from_value(serde_json::json!({
+            "segments": [
+                { "recordingSegment": 0, "timescale": 1.0, "start": 0.0, "end": 2.0 },
+                { "recordingSegment": 0, "timescale": 1.0, "start": 0.0, "end": 10.0 },
+            ],
+            "zoomSegments": [],
+            "textSegments": [{ "start": 3.99609375, "end": 7.0, "layout": "fullscreen" }],
+        }))
+        .unwrap();
+        let placed = timeline.place_markers(&[
+            TimelineMarker::new(0, 2.0),
+            TimelineMarker::new(0, 1.99609375),
+        ]);
+        assert!(matches!(
+            marker_press(&timeline, &placed, 5.0),
+            Some(MarkerPress::Select(1))
+        ));
+    }
+
+    #[test]
+    fn rounded_trim_still_finds_a_marker_near_the_title_end() {
+        let timeline: TimelineConfiguration = serde_json::from_value(serde_json::json!({
+            "segments": [{ "recordingSegment": 0, "timescale": 1.0, "start": 2.0, "end": 10.0 }],
+            "zoomSegments": [],
+            "textSegments": [{ "start": 0.3, "end": 4.205, "layout": "fullscreen" }],
+        }))
+        .unwrap();
+        let placed = timeline.place_markers(&[TimelineMarker::new(0, 2.301)]);
+        assert!(matches!(
+            marker_press(&timeline, &placed, 4.2),
+            Some(MarkerPress::Select(0))
+        ));
     }
 
     #[test]
