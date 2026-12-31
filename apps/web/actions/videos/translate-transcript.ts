@@ -283,26 +283,55 @@ async function claimTranslation(
 	}
 }
 
+async function fallbackFailure(translation: PairTranslation) {
+	try {
+		const stored = await translation.bucket
+			.getObject(`${translation.attemptKey}.failed`)
+			.pipe(runPromise);
+		const failure = Option.isSome(stored) ? parseAttempt(stored.value) : null;
+		return failure?.state === "failed" &&
+			failure.source === translation.digest &&
+			Date.now() - failure.at < FAILED_TRANSLATION_RETRY_MS
+			? failure
+			: null;
+	} catch {
+		return null;
+	}
+}
+
 async function updateClaim(
 	translation: PairTranslation,
 	claim: TranslationClaim,
 	state: TranslationAttempt["state"],
 ) {
 	const { bucket } = translation;
-	if (claim.kind !== "owned" || !claim.eTag || bucket.provider !== "s3") {
-		return;
+	if (claim.kind === "owned" && claim.eTag && bucket.provider === "s3") {
+		try {
+			const written = await bucket
+				.putObjectWithETag(
+					translation.attemptKey,
+					attemptBody(translation, state),
+					{ contentType: "application/json", ifMatch: claim.eTag },
+				)
+				.pipe(runPromise);
+			claim.eTag = written.ETag;
+			return;
+		} catch (error) {
+			if (isClaimConflict(error)) return;
+			console.warn("[translateTranscript] Could not update claim:", error);
+		}
 	}
+	if (state !== "failed") return;
 	try {
-		const written = await bucket
-			.putObjectWithETag(
-				translation.attemptKey,
+		await bucket
+			.putObject(
+				`${translation.attemptKey}.failed`,
 				attemptBody(translation, state),
-				{ contentType: "application/json", ifMatch: claim.eTag },
+				{ contentType: "application/json" },
 			)
 			.pipe(runPromise);
-		claim.eTag = written.ETag;
 	} catch (error) {
-		console.warn("[translateTranscript] Could not update claim:", error);
+		console.warn("[translateTranscript] Could not persist cooldown:", error);
 	}
 }
 
@@ -358,8 +387,22 @@ async function translateOnce(
 		if (hasRecentFailure(translation.pairKey)) return TRANSLATION_FAILED;
 
 		const claim = await claimTranslation(translation);
-		if (claim.kind === "failed") {
-			recordFailure(translation.pairKey, claim.at);
+		const failure =
+			claim.kind === "failed"
+				? claim
+				: claim.kind === "busy"
+					? null
+					: await fallbackFailure(translation);
+		if (failure) {
+			const storedAfterFailure = await readStoredTranslation(translation);
+			await releaseClaim(translation, claim);
+			if (storedAfterFailure)
+				return {
+					success: true,
+					translatedVtt: storedAfterFailure,
+					message: "Retrieved cached translation",
+				};
+			recordFailure(translation.pairKey, failure.at);
 			return TRANSLATION_FAILED;
 		}
 		if (claim.kind === "owned") {

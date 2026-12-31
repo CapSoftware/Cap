@@ -607,6 +607,21 @@ describe("translateTranscript runs one translation pass per video and language",
 		expect(mocks.generateText).toHaveBeenCalledTimes(chunkCount);
 	});
 
+	it.each(["googleDrive", "s3"] as const)(
+		"shares the cooldown without conditional writes on %s",
+		async (provider) => {
+			mocks.provider = provider;
+			mocks.conditionalWritesSupported = false;
+			fail();
+			await (await loadAction())(videoId, "ja");
+			const calls = mocks.generateText.mock.calls.length;
+			expect(calls).toBeGreaterThan(0);
+			await expect((await loadAction())(videoId, "ja")).resolves.toMatchObject({
+				success: false,
+			});
+			expect(mocks.generateText).toHaveBeenCalledTimes(calls);
+		},
+	);
 	it("still translates when the storage cannot record claims", async () => {
 		mocks.conditionalWritesSupported = false;
 		succeed();
