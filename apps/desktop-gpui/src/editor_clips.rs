@@ -403,6 +403,29 @@ pub(crate) fn clip_destination(count: usize, from: usize, insertion: usize) -> O
     (to != from).then_some(to)
 }
 
+pub(crate) fn move_project_clip(
+    project: &mut cap_project::ProjectConfiguration,
+    from: usize,
+    insertion: usize,
+) -> bool {
+    let Some(timeline) = project.timeline.as_mut() else {
+        return false;
+    };
+    let Some(to) = clip_destination(timeline.segments.len(), from, insertion) else {
+        return false;
+    };
+    if !move_clip(timeline, from, insertion) {
+        return false;
+    }
+    for saved in &mut project.trimmed_captions {
+        if let Some(offset) = &mut saved.track.display_offsets {
+            offset.clip_index = moved_clip_index(offset.clip_index, from, to);
+            saved.track.projected_clip = Some(offset.clip_index);
+        }
+    }
+    true
+}
+
 /// `moveClip` (`ClipsSidebar.tsx:639-690`): reorder `timeline.segments`,
 /// remapping the transitions that survive and -- for each one that does not --
 /// rippling video effects across the boundary the removed overlap used to
@@ -875,10 +898,7 @@ impl EditorWindow {
         }
 
         self.edit_project("clip-reorder", window, cx, move |project| {
-            project
-                .timeline
-                .as_mut()
-                .is_some_and(|timeline| move_clip(timeline, from, insertion))
+            move_project_clip(project, from, insertion)
         });
         self.set_selection(None, cx);
     }

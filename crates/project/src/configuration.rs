@@ -2704,6 +2704,8 @@ impl CaptionDisplayOffsets {
 pub struct TrimmedCaption {
     pub recording_clip: u32,
     pub clip_range: [f64; 2],
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub piece_range: Option<[f64; 2]>,
     pub track: CaptionTrackSegment,
 }
 
@@ -4196,6 +4198,7 @@ impl ProjectConfiguration {
     }
 
     pub fn with_preset(&self, mut preset: Self) -> Self {
+        preset.trimmed_captions.clone_from(&self.trimmed_captions);
         let settings = preset.captions.take().map(|captions| captions.settings);
         preset.captions = match (self.captions.clone(), settings) {
             (Some(mut captions), settings) => {

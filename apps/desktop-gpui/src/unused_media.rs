@@ -246,9 +246,9 @@ fn inside_cut(start: f64, end: f64, cuts: &[Cut]) -> bool {
 /// cut out of it. A caption tied to its clip (`recording_clip`) can sit past
 /// that clip's end on the shared clock, so it moves with its clip instead:
 /// back by the removed clips before it, or out with its clip.
-fn remap_captions(
+fn remap_captions<'a>(
     segments: &[CaptionSegment],
-    tracks: &mut [cap_project::CaptionTrackSegment],
+    tracks: impl IntoIterator<Item = &'a mut cap_project::CaptionTrackSegment>,
     durations: &[f64],
     removed: &[usize],
 ) -> Vec<CaptionSegment> {
@@ -670,20 +670,20 @@ pub(crate) fn plan(snapshot: &Snapshot, probes: &[SegmentProbe]) -> Result<Plan,
             if let Some(offset) = &mut saved.track.display_offsets {
                 rebase(offset, saved.recording_clip);
             }
-            let shift: f64 = old_durations
-                .iter()
-                .take(saved.recording_clip as usize)
-                .enumerate()
-                .filter(|(i, _)| removed.contains(i))
-                .map(|(_, d)| d)
-                .sum();
-            for time in saved.track.cleared_word_times.iter_mut().flatten() {
-                *time = (f64::from(*time) - shift) as f32;
-            }
             saved.recording_clip = index;
             true
         });
-        captions.segments = remap_captions(&captions.segments, tracks, &old_durations, &removed);
+        captions.segments = remap_captions(
+            &captions.segments,
+            tracks.iter_mut().chain(
+                new_config
+                    .trimmed_captions
+                    .iter_mut()
+                    .map(|saved| &mut saved.track),
+            ),
+            &old_durations,
+            &removed,
+        );
     }
 
     if new_config.validate().is_err() {

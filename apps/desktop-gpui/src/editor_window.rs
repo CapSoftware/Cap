@@ -7927,6 +7927,19 @@ fn split_caption_segment(
             track.id.clone_from(&tail.id);
         }
     }
+    for saved in &mut project.trimmed_captions {
+        if cap_project::source_caption_id(&saved.track.id) != head.id {
+            continue;
+        }
+        let origin: f64 = recording_durations
+            .iter()
+            .take(saved.recording_clip as usize)
+            .sum();
+        let [start, end] = saved.piece_range.unwrap_or(saved.clip_range);
+        if origin + start >= f64::from(head.end) && origin + end > f64::from(tail.start) {
+            saved.track.id.clone_from(&tail.id);
+        }
+    }
     captions.segments.splice(source_index..=source_index, parts);
     true
 }

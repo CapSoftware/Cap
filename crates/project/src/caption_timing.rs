@@ -882,6 +882,7 @@ impl ProjectConfiguration {
                 self.trimmed_captions.push(crate::TrimmedCaption {
                     recording_clip: clip.recording_clip,
                     clip_range: [start, end],
+                    piece_range: saved.display_offsets.and_then(|o| o.projected_source),
                     track: saved,
                 });
             }
@@ -1616,6 +1617,36 @@ pub fn synchronize_captions(project: &mut ProjectConfiguration, recording_durati
                 };
                 offset.clip_index = index;
             }
+            if let Some([from, to]) = saved.piece_range {
+                let mut index = offset.clip_index;
+                if from >= saved.clip_range[1] {
+                    while let Some(next) = timeline.segments.get(index + 1) {
+                        let clip = &timeline.segments[index];
+                        if clip.end >= saved.clip_range[1]
+                            || next.start != clip.end
+                            || !matches(next)
+                        {
+                            break;
+                        }
+                        index += 1;
+                    }
+                } else if to <= saved.clip_range[0] {
+                    while index > 0 {
+                        let clip = &timeline.segments[index];
+                        let previous = &timeline.segments[index - 1];
+                        if clip.start <= saved.clip_range[0]
+                            || previous.end != clip.start
+                            || !matches(previous)
+                        {
+                            break;
+                        }
+                        index -= 1;
+                    }
+                }
+                offset.clip_index = index;
+                let clip = &timeline.segments[index];
+                saved.clip_range = [clip.start, clip.end];
+            }
             if !active.contains(&(id, offset.clip_index)) {
                 restored.push(saved.track.clone());
             }
@@ -1767,6 +1798,29 @@ mod tests {
         let t = &p.timeline.as_ref().unwrap().caption_segments[0];
         assert_eq!((t.start, t.end), (5., 6.));
         assert!(p.trimmed_captions.is_empty());
+    }
+
+    #[test]
+    fn a_hidden_move_follows_the_trimmed_edge_after_a_split_and_preset() {
+        let mut p = project(true, 3., 4.);
+        synchronize_captions(&mut p, &[10.]);
+        let t = &mut p.timeline.as_mut().unwrap().caption_segments[0];
+        (t.start, t.end) = (5., 6.);
+        assert!(p.save_caption_display_timing(0, &[10.]));
+        assert!(p.trim_clip_bounds(0, 0., 2.5));
+        synchronize_captions(&mut p, &[10.]);
+        let mut p = p.with_preset(ProjectConfiguration::default());
+        assert_eq!(p.trimmed_captions.len(), 1);
+        let clips = &mut p.timeline.as_mut().unwrap().segments;
+        let mut right = clips[0].clone();
+        right.start = 1.5;
+        clips[0].end = 1.5;
+        clips.insert(1, right);
+        synchronize_captions(&mut p, &[10.]);
+        assert!(p.trim_clip_bounds(1, 1.5, 5.));
+        synchronize_captions(&mut p, &[10.]);
+        let t = &p.timeline.as_ref().unwrap().caption_segments[0];
+        assert_eq!((t.start, t.end), (5., 6.));
     }
 
     #[test]

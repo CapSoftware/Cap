@@ -373,8 +373,8 @@ impl EditorWindow {
                     if self.playing {
                         self.stop_playback(cx);
                     }
-                    if self.edit(
-                        |timeline| editor_clips::move_clip(timeline, drag.index, insert),
+                    if self.edit_timeline_project(
+                        |project| editor_clips::move_project_clip(project, drag.index, insert),
                         window,
                         cx,
                     ) {
