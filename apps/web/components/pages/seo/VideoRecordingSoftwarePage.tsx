@@ -141,7 +141,7 @@ export const videoRecordingSoftwareContent: SeoPageContent = {
 		{
 			question: "Does Cap video recording software work on Mac and Windows?",
 			answer:
-				"Yes. Cap is available as a native desktop app for both macOS and Windows. Both versions support up to 4K recording, system audio capture, webcam overlay, and instant sharing. Cap also runs on 64-bit Linux, with DEB, RPM, AppImage and Arch packages. <a href='/screen-recorder-mac'>Learn more about video recording on Mac</a> or <a href='/screen-recorder-windows'>video recording on Windows</a>.",
+				"Yes. Cap is available as a native desktop app for both macOS and Windows. Both versions support up to 4K recording, system audio capture, webcam overlay, and instant sharing. Cap also runs on 64-bit Linux, with DEB, RPM, AppImage and Arch packages. <a href='/screen-recorder-mac'>Learn more about video recording on Mac</a> or <a href='/screen-recorder-windows'>video recording on Windows</a>. To record your screen, webcam and voice step by step on Windows, follow our <a href='/blog/how-to-record-a-video-on-pc'>guide to recording a video on a PC</a>.",
 		},
 		{
 			question: "Can video recording software capture system audio?",
@@ -171,6 +171,7 @@ export const videoRecordingSoftwareContent: SeoPageContent = {
 		title: "Start Recording Video for Free with Cap",
 		buttonText: "Download Cap Free",
 		secondaryButtonText: "Try Instant Mode in Browser",
+		secondaryButtonHref: "/signup?next=/dashboard/caps/record",
 	},
 };
 

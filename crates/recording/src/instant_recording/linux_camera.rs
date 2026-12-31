@@ -21,6 +21,9 @@ const CAMERA_ATTACH_TIMEOUT: Duration = Duration::from_millis(1500);
 const CAMERA_STALE_AFTER: Duration = Duration::from_secs(1);
 const SCREEN_CHANNEL_CAPACITY: usize = 4;
 const STILL_RECHECK: Duration = Duration::from_secs(3600);
+/// A released camera's last frame stays in the video while the next camera
+/// opens. If none is attached by then, the recording goes on without one.
+const CAMERA_HOLD_LIMIT: Duration = Duration::from_secs(10);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 /// Coordinates refer to the capture frame before the encoder applies output resizing.
@@ -592,6 +595,98 @@ pub(super) struct PreparedCamera {
     camera_feed: Option<Arc<CameraFeedLock>>,
     frames: PreparedCameraFrames,
     mjpeg_overlay: Option<camera::MjpegOverlayHold>,
+    /// The presentation as asked for, mapped to the capture: a camera
+    /// switched in later is prepared from it again.
+    requested: LinuxCameraPresentation,
+    info: VideoInfo,
+    switch_requests: Option<flume::Receiver<CameraSwitchRequest>>,
+}
+
+enum CameraSwitchCommand {
+    Release,
+    Attach(Box<PreparedCamera>),
+    Hide,
+}
+
+struct CameraSwitchRequest {
+    command: CameraSwitchCommand,
+    reply: tokio::sync::oneshot::Sender<anyhow::Result<()>>,
+}
+
+/// Changes the camera a running Instant recording draws. The screen and the
+/// audio keep recording through it.
+#[derive(Clone)]
+pub struct LinuxCameraSwitch {
+    requests: flume::Sender<CameraSwitchRequest>,
+    presentation: LinuxCameraPresentation,
+    info: VideoInfo,
+    processed: bool,
+}
+
+impl LinuxCameraSwitch {
+    /// The recording draws its camera through the app's processed stream
+    /// (mirror, blur), so a new camera must come through one too.
+    pub fn processed(&self) -> bool {
+        self.processed
+    }
+
+    /// Takes the camera off the recording and drops its feed lock, so the
+    /// feed can open another device. Its last frame stays in the video until
+    /// `attach` or `hide`, for at most [`CAMERA_HOLD_LIMIT`].
+    pub async fn release(&self) -> anyhow::Result<()> {
+        self.send(CameraSwitchCommand::Release).await
+    }
+
+    /// Draws `camera_feed` from its first fresh frame on, in the place, shape
+    /// and effects the recording started with. Nothing changes on failure.
+    pub async fn attach(
+        &self,
+        camera_feed: Arc<CameraFeedLock>,
+        processed: Option<LinuxProcessedCameraSource>,
+    ) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            processed.is_some() == self.processed,
+            "The new camera must be processed the way the recording's camera was"
+        );
+        let (camera, _) = PreparedCamera::prepare(
+            camera_feed,
+            Some(self.presentation),
+            processed,
+            None,
+            self.info,
+        )
+        .await?;
+        self.send(CameraSwitchCommand::Attach(Box::new(camera)))
+            .await
+    }
+
+    pub async fn hide(&self) -> anyhow::Result<()> {
+        self.send(CameraSwitchCommand::Hide).await
+    }
+
+    async fn send(&self, command: CameraSwitchCommand) -> anyhow::Result<()> {
+        let (reply, response) = tokio::sync::oneshot::channel();
+        self.requests
+            .send_async(CameraSwitchRequest { command, reply })
+            .await
+            .map_err(|_| anyhow!("The recording's camera is no longer running"))?;
+        response
+            .await
+            .map_err(|_| anyhow!("The recording's camera stopped while switching"))?
+    }
+}
+
+async fn next_switch_request(
+    requests: &mut Option<flume::Receiver<CameraSwitchRequest>>,
+) -> Option<CameraSwitchRequest> {
+    let Some(receiver) = requests.as_ref() else {
+        return std::future::pending().await;
+    };
+    let request = receiver.recv_async().await.ok();
+    if request.is_none() {
+        *requests = None;
+    }
+    request
 }
 
 /// Portable blur downscales the camera to this before the matte. Scaled IDCT
@@ -630,6 +725,7 @@ impl PreparedCamera {
         if let Some(reference) = reference_size {
             presentation = presentation.resolve(reference, (info.width, info.height))?;
         }
+        let requested = presentation;
         let (coverage_width, coverage_height) =
             instant_mjpeg_coverage(&presentation, processed.is_some());
         let mjpeg_overlay = camera_feed.hold_instant_overlay(coverage_width, coverage_height);
@@ -667,9 +763,25 @@ impl PreparedCamera {
                 camera_feed: Some(camera_feed),
                 frames,
                 mjpeg_overlay: Some(mjpeg_overlay),
+                requested,
+                info,
+                switch_requests: None,
             },
             timestamps,
         ))
+    }
+
+    /// `None` for a picture, which has nothing to switch.
+    pub(super) fn switch(&mut self) -> Option<LinuxCameraSwitch> {
+        self.camera_feed.as_ref()?;
+        let (requests, receiver) = flume::bounded(1);
+        self.switch_requests = Some(receiver);
+        Some(LinuxCameraSwitch {
+            requests,
+            presentation: self.requested,
+            info: self.info,
+            processed: matches!(self.frames.receiver, CameraReceiver::Processed(_)),
+        })
     }
 
     /// A picture is shown as the bubble shows it: never mirrored or blurred.
@@ -693,6 +805,9 @@ impl PreparedCamera {
                 camera_feed: None,
                 frames,
                 mjpeg_overlay: None,
+                requested: presentation,
+                info,
+                switch_requests: None,
             },
             timestamps,
         ))
@@ -722,8 +837,14 @@ async fn prepare_camera_frames(
 pub(super) struct CameraCompositeSource {
     inner: screen_capture::VideoSource,
     info: VideoInfo,
-    _camera_feed: Option<Arc<CameraFeedLock>>,
     _compositor_stop: tokio_util::sync::DropGuard,
+}
+
+/// What keeps a camera open for the compositor. A switch drops it, so the
+/// feed can open another device.
+#[derive(Default)]
+struct CameraHolds {
+    _camera_feed: Option<Arc<CameraFeedLock>>,
     _mjpeg_overlay: Option<camera::MjpegOverlayHold>,
 }
 
@@ -743,7 +864,13 @@ impl VideoSource for CameraCompositeSource {
             camera_feed,
             frames,
             mjpeg_overlay,
+            switch_requests,
+            ..
         } = config.camera;
+        let holds = CameraHolds {
+            _camera_feed: camera_feed,
+            _mjpeg_overlay: mjpeg_overlay,
+        };
         let PreparedCameraFrames {
             receiver: camera_rx,
             first: first_camera,
@@ -769,14 +896,17 @@ impl VideoSource for CameraCompositeSource {
                     health_tx,
                     Compositor::new(info, presentation),
                     first_camera,
+                    CompositorSwitching {
+                        holds,
+                        requests: switch_requests,
+                        hold_limit: CAMERA_HOLD_LIMIT,
+                    },
                 )
             });
         Ok(Self {
             inner,
             info,
-            _camera_feed: camera_feed,
             _compositor_stop: compositor_stop,
-            _mjpeg_overlay: mjpeg_overlay,
         })
     }
 
@@ -898,18 +1028,44 @@ fn validate_camera_frame(frame: &FFmpegVideoFrame, now: Instant) -> anyhow::Resu
     Ok(())
 }
 
+struct CompositorSwitching {
+    holds: CameraHolds,
+    requests: Option<flume::Receiver<CameraSwitchRequest>>,
+    hold_limit: Duration,
+}
+
+enum DrawnCamera {
+    Live {
+        receiver: CameraReceiver,
+        _holds: CameraHolds,
+    },
+    /// Released for a switch: the last frame, frozen, until `Instant`.
+    Held(Instant),
+    Hidden,
+}
+
+#[allow(clippy::too_many_arguments)]
 fn compositor_thread(
     screen_rx: mpsc::Receiver<FFmpegVideoFrame>,
-    mut camera_rx: CameraReceiver,
+    camera_rx: CameraReceiver,
     mut video_tx: mpsc::Sender<FFmpegVideoFrame>,
     stop_token: CancellationToken,
     health_tx: output_pipeline::HealthSender,
     mut compositor: Compositor,
     first_camera: FFmpegVideoFrame,
+    switching: CompositorSwitching,
 ) -> anyhow::Result<()> {
     let result = futures::executor::block_on(async {
         let mut screen_rx = screen_rx.fuse();
-        let still = camera_rx.is_still();
+        let CompositorSwitching {
+            holds,
+            requests: mut switch_requests,
+            hold_limit,
+        } = switching;
+        let mut drawn = DrawnCamera::Live {
+            receiver: camera_rx,
+            _holds: holds,
+        };
         let mut latest_camera = first_camera;
         let mut camera_generation = 0u64;
         let mut freshness_anchor = camera_freshness_anchor(&latest_camera, Instant::now());
@@ -919,20 +1075,35 @@ fn compositor_thread(
                 Stale,
                 Camera(anyhow::Result<FFmpegVideoFrame>),
                 Screen(Option<FFmpegVideoFrame>),
+                Switch(CameraSwitchRequest),
             }
             let event = {
-                let stop = stop_token.cancelled().fuse();
-                let camera = camera_rx.recv().fuse();
-                let screen = screen_rx.next().fuse();
-                let remaining = if still {
-                    STILL_RECHECK
-                } else {
-                    CAMERA_STALE_AFTER.saturating_sub(freshness_anchor.elapsed())
+                let remaining = match &drawn {
+                    DrawnCamera::Live { receiver, .. } if receiver.is_still() => STILL_RECHECK,
+                    DrawnCamera::Live { .. } => {
+                        CAMERA_STALE_AFTER.saturating_sub(freshness_anchor.elapsed())
+                    }
+                    DrawnCamera::Held(until) => until.saturating_duration_since(Instant::now()),
+                    DrawnCamera::Hidden => STILL_RECHECK,
                 };
+                let stop = stop_token.cancelled().fuse();
+                let camera = async {
+                    match &mut drawn {
+                        DrawnCamera::Live { receiver, .. } => receiver.recv().await,
+                        _ => std::future::pending().await,
+                    }
+                }
+                .fuse();
+                let screen = screen_rx.next().fuse();
+                let switch = next_switch_request(&mut switch_requests).fuse();
                 let stale = tokio::time::sleep(remaining).fuse();
-                futures::pin_mut!(stop, camera, screen, stale);
+                futures::pin_mut!(stop, camera, screen, switch, stale);
                 futures::select_biased! {
                     _ = stop => Event::Stop,
+                    request = switch => match request {
+                        Some(request) => Event::Switch(request),
+                        None => continue,
+                    },
                     _ = stale => Event::Stale,
                     result = camera => Event::Camera(result),
                     result = screen => Event::Screen(result),
@@ -940,8 +1111,31 @@ fn compositor_thread(
             };
             match event {
                 Event::Stop | Event::Screen(None) => break,
-                Event::Stale if still => {}
-                Event::Stale => anyhow::bail!("Required camera stopped delivering fresh frames"),
+                Event::Switch(CameraSwitchRequest { command, reply }) => {
+                    let result = switch_camera(
+                        command,
+                        &mut drawn,
+                        &compositor,
+                        hold_limit,
+                        &mut latest_camera,
+                        &mut camera_generation,
+                        &mut freshness_anchor,
+                    );
+                    let _ = reply.send(result);
+                }
+                Event::Stale => match drawn {
+                    DrawnCamera::Live { ref receiver, .. } if receiver.is_still() => {}
+                    DrawnCamera::Live { .. } => {
+                        anyhow::bail!("Required camera stopped delivering fresh frames")
+                    }
+                    DrawnCamera::Held(_) => {
+                        tracing::warn!(
+                            "no camera was attached after a switch; recording without one"
+                        );
+                        drawn = DrawnCamera::Hidden;
+                    }
+                    DrawnCamera::Hidden => {}
+                },
                 Event::Camera(frame) => {
                     latest_camera = frame?;
                     camera_generation += 1;
@@ -949,17 +1143,25 @@ fn compositor_thread(
                     freshness_anchor = camera_freshness_anchor(&latest_camera, Instant::now());
                 }
                 Event::Screen(Some(screen)) => {
-                    if let Some(frame) = camera_rx.latest()? {
-                        latest_camera = frame;
-                        camera_generation += 1;
-                        freshness_anchor = camera_freshness_anchor(&latest_camera, Instant::now());
+                    let output = match &mut drawn {
+                        DrawnCamera::Live { receiver, .. } => {
+                            if let Some(frame) = receiver.latest()? {
+                                latest_camera = frame;
+                                camera_generation += 1;
+                                freshness_anchor =
+                                    camera_freshness_anchor(&latest_camera, Instant::now());
+                            }
+                            if !receiver.is_still() {
+                                validate_camera_frame(&latest_camera, Instant::now())?;
+                            }
+                            compositor.compose(screen, &latest_camera, camera_generation)
+                        }
+                        DrawnCamera::Held(_) => {
+                            compositor.compose(screen, &latest_camera, camera_generation)
+                        }
+                        DrawnCamera::Hidden => compositor.passthrough(screen),
                     }
-                    if !still {
-                        validate_camera_frame(&latest_camera, Instant::now())?;
-                    }
-                    let output = compositor
-                        .compose(screen, &latest_camera, camera_generation)
-                        .context("Required camera composition failed")?;
+                    .context("Required camera composition failed")?;
                     if stop_token.is_cancelled() {
                         break;
                     }
@@ -988,6 +1190,61 @@ fn compositor_thread(
         );
     }
     result
+}
+
+fn switch_camera(
+    command: CameraSwitchCommand,
+    drawn: &mut DrawnCamera,
+    compositor: &Compositor,
+    hold_limit: Duration,
+    latest_camera: &mut FFmpegVideoFrame,
+    camera_generation: &mut u64,
+    freshness_anchor: &mut Instant,
+) -> anyhow::Result<()> {
+    match command {
+        CameraSwitchCommand::Release => {
+            if matches!(drawn, DrawnCamera::Live { .. }) {
+                *drawn = DrawnCamera::Held(Instant::now() + hold_limit);
+                tracing::info!("instant camera released for a switch");
+            }
+            Ok(())
+        }
+        CameraSwitchCommand::Hide => {
+            *drawn = DrawnCamera::Hidden;
+            tracing::info!("instant camera hidden");
+            Ok(())
+        }
+        CameraSwitchCommand::Attach(camera) => {
+            let PreparedCamera {
+                camera_feed,
+                frames,
+                mjpeg_overlay,
+                ..
+            } = *camera;
+            anyhow::ensure!(
+                !frames.receiver.is_still(),
+                "A picture cannot replace a running camera"
+            );
+            anyhow::ensure!(
+                frames.presentation == compositor.presentation,
+                "The new camera does not match the recording's camera presentation"
+            );
+            let now = Instant::now();
+            validate_camera_frame(&frames.first, now)?;
+            *latest_camera = frames.first;
+            *camera_generation += 1;
+            *freshness_anchor = camera_freshness_anchor(latest_camera, now);
+            *drawn = DrawnCamera::Live {
+                receiver: frames.receiver,
+                _holds: CameraHolds {
+                    _camera_feed: camera_feed,
+                    _mjpeg_overlay: mjpeg_overlay,
+                },
+            };
+            tracing::info!("instant camera attached");
+            Ok(())
+        }
+    }
 }
 
 fn camera_is_fresh(received_at: Instant, now: Instant) -> bool {
@@ -1354,6 +1611,24 @@ impl Compositor {
         let mut output = self.convert_to_screen(&composed)?;
         output.set_pts(screen.inner.pts());
 
+        Ok(FFmpegVideoFrame {
+            inner: output,
+            timestamp: screen.timestamp,
+        })
+    }
+
+    /// The screen frame as the encoder takes it, with no camera on it.
+    fn passthrough(&mut self, screen: FFmpegVideoFrame) -> anyhow::Result<FFmpegVideoFrame> {
+        let inner = &screen.inner;
+        if inner.format() == self.info.pixel_format
+            && inner.width() == self.info.width
+            && inner.height() == self.info.height
+        {
+            return Ok(screen);
+        }
+        let rgba = self.convert_screen(&screen.inner)?;
+        let mut output = self.convert_to_screen(&rgba)?;
+        output.set_pts(screen.inner.pts());
         Ok(FFmpegVideoFrame {
             inner: output,
             timestamp: screen.timestamp,
@@ -2654,6 +2929,7 @@ mod tests {
                     presentation(2, 2),
                 ),
                 processed_to_ffmpeg(&frame).unwrap(),
+                CompositorSwitching::none(),
             );
             let _ = done_tx.send(result);
         });
@@ -2929,9 +3205,80 @@ mod tests {
         output: mpsc::Receiver<FFmpegVideoFrame>,
         done: tokio::sync::oneshot::Receiver<anyhow::Result<()>>,
         stop: CancellationToken,
+        switch: flume::Sender<CameraSwitchRequest>,
+    }
+
+    impl TestCompositor {
+        async fn request(&self, command: CameraSwitchCommand) -> anyhow::Result<()> {
+            let (reply, response) = tokio::sync::oneshot::channel();
+            self.switch
+                .send_async(CameraSwitchRequest { command, reply })
+                .await
+                .unwrap();
+            tokio::time::timeout(Duration::from_secs(2), response)
+                .await
+                .unwrap()
+                .unwrap()
+        }
+
+        async fn draw(&mut self, pts: i64) -> FFmpegVideoFrame {
+            let mut screen = camera_frame();
+            screen.inner.data_mut(0).fill(0);
+            screen.inner.set_pts(Some(pts));
+            self.screen.send(screen).await.unwrap();
+            tokio::time::timeout(Duration::from_secs(2), self.output.next())
+                .await
+                .unwrap()
+                .unwrap()
+        }
+    }
+
+    /// A camera prepared the way `LinuxCameraSwitch::attach` prepares one,
+    /// without a feed lock.
+    fn prepared_raw(
+        first: FFmpegVideoFrame,
+        presentation: LinuxCameraPresentation,
+    ) -> (PreparedCamera, flume::Sender<FFmpegVideoFrame>) {
+        let (camera, receiver) = flume::bounded(1);
+        (
+            PreparedCamera {
+                camera_feed: None,
+                frames: PreparedCameraFrames {
+                    receiver: CameraReceiver::Raw(receiver),
+                    first,
+                    presentation,
+                },
+                mjpeg_overlay: None,
+                requested: presentation,
+                info: VideoInfo::from_raw_ffmpeg(Pixel::RGBA, 4, 4, 30),
+                switch_requests: None,
+            },
+            camera,
+        )
+    }
+
+    fn colored_camera(rgba: [u8; 4]) -> FFmpegVideoFrame {
+        let mut frame = camera_frame();
+        for pixel in frame.inner.data_mut(0).chunks_exact_mut(4) {
+            pixel.copy_from_slice(&rgba);
+        }
+        frame
     }
 
     fn start_test_compositor(first_camera: FFmpegVideoFrame) -> TestCompositor {
+        start_switching_compositor(first_camera, CAMERA_HOLD_LIMIT)
+    }
+
+    fn start_switching_compositor(
+        first_camera: FFmpegVideoFrame,
+        hold_limit: Duration,
+    ) -> TestCompositor {
+        let (switch, switch_requests) = flume::bounded(1);
+        let switching = CompositorSwitching {
+            holds: CameraHolds::default(),
+            requests: Some(switch_requests),
+            hold_limit,
+        };
         let (screen, screen_rx) = mpsc::channel(1);
         let (camera, camera_rx) = flume::bounded(1);
         let (video_tx, output) = mpsc::channel(1);
@@ -2951,6 +3298,7 @@ mod tests {
                 health_tx,
                 Compositor::new(info, presentation(2, 2)),
                 first_camera,
+                switching,
             );
             let _ = done_tx.send(result);
         });
@@ -2960,7 +3308,130 @@ mod tests {
             output,
             done,
             stop,
+            switch,
         }
+    }
+
+    impl CompositorSwitching {
+        fn none() -> Self {
+            Self {
+                holds: CameraHolds::default(),
+                requests: None,
+                hold_limit: CAMERA_HOLD_LIMIT,
+            }
+        }
+    }
+
+    const RED: [u8; 4] = [200, 10, 20, 255];
+    const BLUE: [u8; 4] = [20, 40, 220, 255];
+
+    /// The switch's whole path: the old camera is released and its last
+    /// frame held well past the staleness deadline, then the new camera is
+    /// drawn from its first frame, with the screen recording throughout.
+    #[tokio::test]
+    async fn released_camera_is_held_past_staleness_then_the_new_camera_is_drawn() {
+        ffmpeg::init().unwrap();
+        let mut worker = start_test_compositor(colored_camera(RED));
+        assert_eq!(&worker.draw(1).await.inner.data(0)[..4], &RED);
+        worker.request(CameraSwitchCommand::Release).await.unwrap();
+        let (closed, _) = flume::bounded(1);
+        drop(std::mem::replace(&mut worker.camera, closed));
+        tokio::time::sleep(CAMERA_STALE_AFTER + Duration::from_millis(300)).await;
+        let held = worker.draw(2).await;
+        assert_eq!(&held.inner.data(0)[..4], &RED);
+        assert_eq!(held.inner.pts(), Some(2));
+
+        let (next, next_camera) = prepared_raw(colored_camera(BLUE), presentation(2, 2));
+        worker
+            .request(CameraSwitchCommand::Attach(Box::new(next)))
+            .await
+            .unwrap();
+        assert_eq!(&worker.draw(3).await.inner.data(0)[..4], &BLUE);
+        next_camera.send(colored_camera(BLUE)).unwrap();
+        tokio::time::sleep(Duration::from_millis(600)).await;
+        next_camera.send(colored_camera(BLUE)).unwrap();
+        assert_eq!(&worker.draw(4).await.inner.data(0)[..4], &BLUE);
+
+        worker.stop.cancel();
+        assert!(
+            tokio::time::timeout(Duration::from_secs(2), worker.done)
+                .await
+                .unwrap()
+                .unwrap()
+                .is_ok()
+        );
+    }
+
+    /// The attached camera is a required camera again: once it stops
+    /// delivering, the recording fails as it would with the first one.
+    #[tokio::test]
+    async fn attached_camera_is_held_to_the_freshness_deadline() {
+        ffmpeg::init().unwrap();
+        let worker = start_test_compositor(colored_camera(RED));
+        worker.request(CameraSwitchCommand::Release).await.unwrap();
+        let (next, _next_camera) = prepared_raw(colored_camera(BLUE), presentation(2, 2));
+        worker
+            .request(CameraSwitchCommand::Attach(Box::new(next)))
+            .await
+            .unwrap();
+        let failed = tokio::time::timeout(Duration::from_secs(3), worker.done)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap_err();
+        assert!(failed.to_string().contains("fresh frames"), "{failed:#}");
+    }
+
+    /// A camera that does not fit the recording's camera place is refused
+    /// and the held frame stays: nothing changes on a failed attach.
+    #[tokio::test]
+    async fn attach_with_another_presentation_or_a_stale_frame_changes_nothing() {
+        ffmpeg::init().unwrap();
+        let mut worker = start_test_compositor(colored_camera(RED));
+        worker.request(CameraSwitchCommand::Release).await.unwrap();
+        let (other, _camera) = prepared_raw(colored_camera(BLUE), presentation(4, 4));
+        assert!(
+            worker
+                .request(CameraSwitchCommand::Attach(Box::new(other)))
+                .await
+                .is_err()
+        );
+        let mut stale_frame = colored_camera(BLUE);
+        stale_frame.timestamp =
+            Timestamp::Instant(Instant::now().checked_sub(Duration::from_secs(2)).unwrap());
+        let (stale, _camera) = prepared_raw(stale_frame, presentation(2, 2));
+        assert!(
+            worker
+                .request(CameraSwitchCommand::Attach(Box::new(stale)))
+                .await
+                .is_err()
+        );
+        assert_eq!(&worker.draw(1).await.inner.data(0)[..4], &RED);
+    }
+
+    /// With no camera attached in time, or when the person picks no camera,
+    /// the screen records on without one instead of failing.
+    #[tokio::test]
+    async fn hold_limit_or_hide_records_the_screen_without_a_camera() {
+        ffmpeg::init().unwrap();
+        let mut worker =
+            start_switching_compositor(colored_camera(RED), Duration::from_millis(300));
+        worker.request(CameraSwitchCommand::Release).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let output = worker.draw(1).await;
+        assert_eq!(&output.inner.data(0)[..4], &[0, 0, 0, 0]);
+        assert_eq!(output.inner.pts(), Some(1));
+
+        let (next, next_camera) = prepared_raw(colored_camera(BLUE), presentation(2, 2));
+        worker
+            .request(CameraSwitchCommand::Attach(Box::new(next)))
+            .await
+            .unwrap();
+        assert_eq!(&worker.draw(2).await.inner.data(0)[..4], &BLUE);
+        worker.request(CameraSwitchCommand::Hide).await.unwrap();
+        drop(next_camera);
+        tokio::time::sleep(CAMERA_STALE_AFTER + Duration::from_millis(300)).await;
+        assert_eq!(&worker.draw(3).await.inner.data(0)[..4], &[0, 0, 0, 0]);
     }
 
     #[tokio::test]
@@ -3113,6 +3584,7 @@ mod tests {
                     presentation(2, 2),
                 ),
                 first,
+                CompositorSwitching::none(),
             )
         });
         for pts in [1, 2] {

@@ -474,6 +474,7 @@ async fn execute_action<H: AutomationHost>(
             method,
             headers,
             body_template,
+            ..
         } => {
             host.webhook(ctx, url, method, headers, body_template.as_deref())
                 .await

@@ -3,9 +3,9 @@
 import type { Video } from "@cap/web-domain";
 import { faVideo } from "@fortawesome/free-solid-svg-icons/faVideo";
 import { useRouter } from "next/navigation";
-import { toast } from "sonner";
 import { ConfirmationDialog } from "@/app/(org)/dashboard/_components/ConfirmationDialog";
 import { FontAwesomeIcon } from "@/components/FontAwesomeIcon";
+import { toast } from "@/components/lazy-toast";
 import { useEffectMutation, useRpcClient } from "@/lib/EffectRuntime";
 
 /**

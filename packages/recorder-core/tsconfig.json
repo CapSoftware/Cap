@@ -8,6 +8,7 @@
 		"outDir": "dist",
 		"noEmit": false,
 		"emitDeclarationOnly": true,
-		"lib": ["DOM", "DOM.Iterable", "ES2022"]
+		"lib": ["DOM", "DOM.Iterable", "ES2022"],
+		"types": ["node"]
 	}
 }

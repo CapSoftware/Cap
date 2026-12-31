@@ -464,6 +464,11 @@ const playbackProperties = {
 		format: "uri",
 		description: "Poster image. Null until ready.",
 	},
+	test: {
+		type: "boolean",
+		description:
+			"True for a video created with a test key. It is free, plays at up to 720p and is deleted 24 hours after it was created.",
+	},
 	takenDown: {
 		type: "boolean",
 		description:
@@ -614,6 +619,7 @@ export const developerOpenApiSpec = (baseUrl: string) => ({
 			"Use the REST operations (secret `csk_` key, server-side only) to create uploads, list, inspect and delete videos, transcribe audio and video, and read credit usage.",
 			"To upload a video, call createUpload from your server. It creates the video and returns an upload token (`cut_`) for that one video. Send the token from the browser as the Bearer credential of the SDK operations: initiateSdkUpload, presignSdkUploadPart for up to 50 parts at a time, then completeSdkUpload. If the token expires before the upload completes, renewUploadToken returns a new one for the same video and the upload continues with the same uploadId.",
 			"A public `cpk_` key cannot create or upload videos. Only an upload token made with the secret key can.",
+			"Each app also has a free test key (`csk_test_`) that works with no credit. Its videos have `test: true`, are free, are limited to 10 a day per account and two minutes each, play at up to 720p and are deleted 24 hours after they are created. A test key sees only test videos.",
 			`To transcribe a file at a public URL, call createTranscript. To transcribe a file you hold, call createTranscriptUpload, PUT the file to the URL it returns, then call startTranscript. Poll getTranscript every ${DEVELOPER_TRANSCRIPT_POLL_SECONDS} seconds until its status is \`complete\` or \`error\`.`,
 			"",
 			`After completeSdkUpload, poll getDeveloperVideoStatus every ${DEVELOPER_VIDEO_STATUS_POLL_SECONDS} seconds until its status is \`ready\` or \`errored\`. A short video is usually ready on the first check.`,

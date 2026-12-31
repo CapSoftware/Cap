@@ -22,6 +22,11 @@ import { FolderTopBarPath } from "../../../../folder/[id]/components/FolderTopBa
 import FolderVideosSection from "../../../../folder/[id]/components/FolderVideosSection";
 import AddVideosButton from "./AddVideosButton";
 
+// getFolderById throws when the folder is gone (deleted, or an old link), which
+// would otherwise reach the error page instead of a 404.
+const orMissing = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+	effect.pipe(Effect.catchAllDefect(() => Effect.succeed(null)));
+
 const FolderPage = async (props: {
 	params: Promise<{
 		spaceId: Space.SpaceIdOrOrganisationId;
@@ -69,14 +74,14 @@ const FolderPage = async (props: {
 						? { variant: "space", spaceId: spaceOrOrg.space.id }
 						: { variant: "org", organizationId: spaceOrOrg.organization.id },
 				),
-				getFolderBreadcrumb(params.folderId),
+				getFolderBreadcrumb(params.folderId).pipe(orMissing),
 				getVideosByFolderId(
 					params.folderId,
 					spaceOrOrg.variant === "space"
 						? { variant: "space", spaceId: spaceOrOrg.space.id }
 						: { variant: "org", organizationId: spaceOrOrg.organization.id },
 				),
-				getFolderById(params.folderId),
+				getFolderById(params.folderId).pipe(orMissing),
 				Effect.promise(() => isOrganizationOwnerPro(orgId)),
 				spaceManagementAccess,
 				orgManagementAccess,
@@ -85,6 +90,7 @@ const FolderPage = async (props: {
 			// and every page view pays the roundtrips back to back.
 			{ concurrency: "unbounded" },
 		);
+		if (!currentFolder || !breadcrumb) notFound();
 		// Mirrors FoldersPolicy.canEdit so the share control is only shown to
 		// users the server would actually allow: space folders need space/org
 		// management; org-wide folders need org management. The folder must also

@@ -66,7 +66,14 @@ impl SpeakerCache {
     /// chunk's frames including look-ahead); `logits`: its speaker logits at
     /// the spectrogram rate (`SUB` per encoder frame); `mask`: valid encoder
     /// frames of the step; `n_chunk`: chunk frames that join the FIFO.
-    pub fn update(&mut self, input_embeds: &[f32], logits: &[f32], silence: &[f32], n_chunk: usize, mask: &[f32]) {
+    pub fn update(
+        &mut self,
+        input_embeds: &[f32],
+        logits: &[f32],
+        silence: &[f32],
+        n_chunk: usize,
+        mask: &[f32],
+    ) {
         let n_cache = self.embeds.len() / HIDDEN;
         let n_fifo = self.fifo.len() / HIDDEN;
         let n_frames = input_embeds.len() / HIDDEN;
@@ -122,7 +129,10 @@ fn scores(probs: &[f32], n: usize) -> Vec<f32> {
     let mut s = vec![f32::NEG_INFINITY; n * SPEAKERS];
     for f in 0..n {
         let row = &probs[f * SPEAKERS..(f + 1) * SPEAKERS];
-        let lc_sum: f32 = row.iter().map(|p| (1.0 - p).max(SCORE_THRESHOLD).ln()).sum();
+        let lc_sum: f32 = row
+            .iter()
+            .map(|p| (1.0 - p).max(SCORE_THRESHOLD).ln())
+            .sum();
         for k in 0..SPEAKERS {
             let p = row[k];
             if p > 0.5 {
@@ -147,10 +157,26 @@ fn scores(probs: &[f32], n: usize) -> Vec<f32> {
     s
 }
 
+fn sort_key(v: f32) -> f32 {
+    if v.is_nan() {
+        f32::NEG_INFINITY
+    } else if v == 0.0 {
+        0.0
+    } else {
+        v
+    }
+}
+
 /// Indices of the `k` largest values (ties: lowest index first).
 fn top_k(values: &[f32], k: usize) -> Vec<usize> {
     let mut idx: Vec<usize> = (0..values.len()).collect();
-    idx.sort_by(|&a, &b| values[b].partial_cmp(&values[a]).unwrap_or(std::cmp::Ordering::Equal).then(a.cmp(&b)));
+    // Normalise NaN to NEG_INFINITY and -0.0 to +0.0 so the comparator defines
+    // a strict total order for Rust's driftsort without changing non-NaN ties.
+    idx.sort_by(|&a, &b| {
+        sort_key(values[b])
+            .total_cmp(&sort_key(values[a]))
+            .then(a.cmp(&b))
+    });
     idx.truncate(k);
     idx
 }
@@ -179,19 +205,33 @@ fn compress(embeds: &[f32], probs: &[f32], silence: &[f32]) -> (Vec<f32>, Vec<f3
     let mut flat = Vec::with_capacity(scored * SPEAKERS);
     for k in 0..SPEAKERS {
         for f in 0..scored {
-            flat.push(if f < n { s[f * SPEAKERS + k] } else { f32::INFINITY });
+            flat.push(if f < n {
+                s[f * SPEAKERS + k]
+            } else {
+                f32::INFINITY
+            });
         }
     }
     let sentinel = scored * SPEAKERS;
     let mut picked: Vec<usize> = top_k(&flat, CACHE)
         .into_iter()
-        .map(|i| if flat[i] == f32::NEG_INFINITY { sentinel } else { i })
+        .map(|i| {
+            if flat[i] == f32::NEG_INFINITY {
+                sentinel
+            } else {
+                i
+            }
+        })
         .collect();
     picked.sort_unstable();
     let mut out_e = Vec::with_capacity(CACHE * HIDDEN);
     let mut out_p = Vec::with_capacity(CACHE * SPEAKERS);
     for i in picked {
-        let frame = if i == sentinel { n } else { (i % scored).min(n) };
+        let frame = if i == sentinel {
+            n
+        } else {
+            (i % scored).min(n)
+        };
         if frame == n {
             out_e.extend_from_slice(silence);
             out_p.extend(std::iter::repeat_n(0.0, SPEAKERS));
@@ -208,7 +248,9 @@ mod tests {
     use super::*;
 
     fn chunk(frames: usize, speaker: usize, seed: f32) -> (Vec<f32>, Vec<f32>) {
-        let embeds: Vec<f32> = (0..frames * HIDDEN).map(|i| ((i as f32) * 0.001 + seed).sin()).collect();
+        let embeds: Vec<f32> = (0..frames * HIDDEN)
+            .map(|i| ((i as f32) * 0.001 + seed).sin())
+            .collect();
         let mut logits = vec![-6.0f32; frames * SUB * SPEAKERS];
         for f in 0..frames * SUB {
             logits[f * SPEAKERS + speaker] = 6.0;
@@ -221,7 +263,7 @@ mod tests {
         let mut c = SpeakerCache::offline();
         let silence = vec![0.0; HIDDEN];
         let (e, l) = chunk(30, 0, 0.0);
-        c.update(&e, &l, &silence, 30, &vec![1.0; 30]);
+        c.update(&e, &l, &silence, 30, &[1.0; 30]);
         assert_eq!((c.embeds.len() / HIDDEN, c.fifo.len() / HIDDEN), (0, 30));
         let mut input = c.embeds();
         let (e2, l2) = chunk(340, 1, 1.0);
@@ -245,8 +287,34 @@ mod tests {
         let (e, p) = compress(&embeds, &probs, &vec![-1.0; HIDDEN]);
         assert_eq!(e.len() / HIDDEN, CACHE);
         let speaker1 = (0..CACHE).filter(|f| p[f * SPEAKERS + 1] > 0.5).count();
-        assert!(speaker1 >= floor_rate(0.5), "speaker 1 kept {speaker1} frames");
+        assert!(
+            speaker1 >= floor_rate(0.5),
+            "speaker 1 kept {speaker1} frames"
+        );
         let silence = (0..CACHE).filter(|f| e[f * HIDDEN] == -1.0).count();
         assert!(silence >= 1);
+    }
+
+    #[test]
+    fn top_k_handles_nan_and_signed_zero_without_panicking() {
+        let mut values = vec![0.0f32; 64];
+        for (i, slot) in values.iter_mut().enumerate() {
+            *slot = match i % 7 {
+                0 => f32::NAN,
+                1 => f32::NEG_INFINITY,
+                2 => -0.0,
+                3 => 0.0,
+                4 => 1.5,
+                5 => f32::INFINITY,
+                _ => -2.0 + i as f32 * 0.1,
+            };
+        }
+        let picked = top_k(&values, 16);
+        assert_eq!(picked.len(), 16);
+        for &idx in &picked {
+            assert!(!values[idx].is_nan());
+        }
+        let zeros = top_k(&[-0.0, 0.0, -0.0, 0.0], 4);
+        assert_eq!(zeros, vec![0, 1, 2, 3]);
     }
 }

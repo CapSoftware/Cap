@@ -32,6 +32,11 @@ export const loomAlternativeContent: SeoPageContent = {
 			description: `Billed annually, Cap Pro is $${PRICING.pro.annualPerMonth}/month per user ($${PRICING.pro.yearlyTotal} a year), compared to $180 a year per user for Loom Business. Billed monthly, it's $${PRICING.pro.monthly} against Loom Business at $18. Cap's free plan for personal use includes Studio Mode with the full editor.`,
 		},
 		{
+			title: "Meeting Notes With No Bot",
+			description:
+				"Cap Notes is built into the Cap desktop app. Nothing joins your call: Cap records your mic and your computer's audio in Zoom, Teams, Google Meet, Slack and other call apps, shows a live transcript, and writes up the decisions and action items when the call ends. Ask questions about any meeting, and transcribe on your own computer for free.",
+		},
+		{
 			title: "High-Quality Recordings",
 			description:
 				"Record smooth, high-definition videos at 60fps with synchronized audio up to 4K resolution, perfect for professional use.",
@@ -126,6 +131,11 @@ export const loomAlternativeContent: SeoPageContent = {
 		{
 			question: "How does Cap compare in pricing with Loom?",
 			answer: `Billed annually, Cap Pro is $${PRICING.pro.annualPerMonth}/month per user, a single yearly charge of $${PRICING.pro.yearlyTotal}, while Loom Business is $180 per user per year. Billed monthly, Cap Pro is $${PRICING.pro.monthly}/month per user and Loom Business is $18/month per user. Cap's free plan is for personal use with no credit card required. It includes Studio Mode with the full editor and 4K export at 60 fps, plus 25 shareable links a month of up to 5 minutes each. Cap Pro adds 4K Instant Mode and unlimited shareable links.`,
+		},
+		{
+			question: "Does Cap take meeting notes?",
+			answer:
+				"Yes. Cap Notes is built into the Cap desktop app, and no bot joins your call. Cap notices calls in about 30 apps, including Zoom, Teams, Google Meet and Slack, shows a live transcript with each speaker labelled, and writes up the decisions and action items when the call ends. Transcription on your computer is free. AI notes and Ask come with Cap Pro, and free accounts get them for their first three meetings.",
 		},
 		{
 			question: "Can I keep full ownership of my recordings with Cap?",

@@ -11,6 +11,7 @@ export const INFRA_DOC_SLUGS = [
 	"api/rest-api",
 	"api/webhooks",
 	"api/billing",
+	"api/nextjs",
 ] as const;
 
 const infraDocs = () =>
@@ -41,6 +42,7 @@ export const infraMarkdown = (origin: string) =>
 		`- OpenAPI 3.1 description: ${origin}/openapi.json`,
 		`- Webhooks: ${origin}/docs/api/webhooks`,
 		`- Billing: ${origin}/docs/api/billing`,
+		`- Next.js example, ready to deploy on Vercel: ${origin}/docs/api/nextjs`,
 		`- Hosted MCP server: ${CAP_INFRA_MCP_URL}, with the secret key as Authorization: Bearer. Setup: ${origin}/docs/api/get-started#10-use-with-agents-mcp`,
 		`- MCP server card: ${origin}/.well-known/mcp/infra/server-card.json`,
 		"- Local MCP server, which uploads a file from disk in one call: npx -y @cap.so/infra-mcp with the key in CAP_SECRET_KEY. Setup: https://www.npmjs.com/package/@cap.so/infra-mcp",
@@ -59,6 +61,8 @@ export const infraLlmsTxt = (origin: string) =>
 		`> ${infraSeo.description}`,
 		"",
 		"Cap Infra is an API, separate from the Cap screen recorder. It needs no Cap Desktop, no `cap` CLI and no user sign-in, only an app's secret key (`csk_`) sent as `Authorization: Bearer` from server code. Take every path and field name from the OpenAPI description.",
+		"",
+		"Every app also has a free test key (`csk_test_`) that works with no credit. Test videos are free, limited to 10 a day and two minutes each, play at up to 720p and are deleted after 24 hours. Live keys use prepaid credit, and Cap Pro includes $5 of Infra credit every month.",
 		"",
 		"## Docs",
 		"",
