@@ -15,7 +15,7 @@ import {
 	User,
 	Video,
 } from "@cap/web-domain";
-import { and, eq, ne } from "drizzle-orm";
+import { and, eq, ne, sql } from "drizzle-orm";
 import { Effect, Option } from "effect";
 import { FatalError } from "workflow";
 import {
@@ -415,9 +415,22 @@ async function getOrganizationDomainContext(
 	return row;
 }
 
-async function addOrganizationDomain(domain: string) {
+async function addOrganizationDomain(domain: string, operationId: string) {
 	"use step";
 
+	const [other] = await db()
+		.select({ id: Db.agentApiOperations.id })
+		.from(Db.agentApiOperations)
+		.where(
+			and(
+				ne(Db.agentApiOperations.id, operationId),
+				eq(Db.agentApiOperations.kind, "set_organization_domain"),
+				eq(Db.agentApiOperations.state, "running"),
+				sql`lower(json_unquote(json_extract(${Db.agentApiOperations.payload}, '$.domain'))) = lower(${domain})`,
+			),
+		)
+		.limit(1);
+	if (other) throw new FatalError("Another operation is setting this domain");
 	const response = await addDomain(domain);
 	if (response.error) {
 		const existing = await getDomainResponse(domain);
@@ -536,7 +549,7 @@ async function updateOrganizationDomain(
 		if (!isAiGenerationEnabledForUser(context)) {
 			throw new FatalError("Cap Pro is required for custom domains");
 		}
-		const created = await addOrganizationDomain(payload.domain);
+		const created = await addOrganizationDomain(payload.domain, operationId);
 		try {
 			const status = await verifyOrganizationDomainStatus(payload.domain);
 			await finishOrganizationDomain(operationId, payload, {
@@ -545,7 +558,11 @@ async function updateOrganizationDomain(
 			});
 		} catch (error) {
 			if (created && context.customDomain !== payload.domain) {
-				await removeOrganizationDomainFromVercel(payload.domain, true);
+				try {
+					await removeOrganizationDomainFromVercel(payload.domain, true);
+				} catch (cleanupError) {
+					console.error("Failed to roll back domain attachment", cleanupError);
+				}
 			}
 			throw error;
 		}

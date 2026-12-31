@@ -65,6 +65,7 @@ function prepare(kind: string) {
 			},
 		],
 		[{ userId: "owner", ownerId: "owner", customDomain: "videos.example.com" }],
+		...(kind === "set_organization_domain" ? [[]] : []),
 		[{ customDomain: "videos.example.com" }],
 		[],
 	);
@@ -75,7 +76,7 @@ it("rolls back a newly attached hostname if verification cannot finish", async (
 	rows[1] = [
 		{ userId: "owner", ownerId: "owner", customDomain: "other.example.com" },
 	];
-	rows[2] = [];
+	rows[3] = [];
 	const remove = vi.fn().mockResolvedValue(new Response(null, { status: 204 }));
 	vi.stubGlobal("fetch", remove);
 	try {
@@ -133,3 +134,32 @@ describe.each(["set_organization_domain", "verify_organization_domain"])(
 		);
 	},
 );
+
+it("does not reuse a hostname while its owner might roll it back", async () => {
+	prepare("set_organization_domain");
+	rows[2] = [{ id: "other" }];
+	await expect(
+		agentCapOperationWorkflow({ operationId: "operation" }),
+	).rejects.toThrow("Another operation");
+	expect(mocks.checkDomainStatus).not.toHaveBeenCalled();
+});
+it("preserves the verification failure if rollback fails too", async () => {
+	prepare("set_organization_domain");
+	rows[1] = [{ userId: "owner", ownerId: "owner", customDomain: null }];
+	rows[3] = [];
+	mocks.checkDomainStatus.mockResolvedValue({
+		verified: false,
+		error: "lookup failed",
+	});
+	vi.stubGlobal(
+		"fetch",
+		vi.fn().mockResolvedValue(new Response(null, { status: 500 })),
+	);
+	try {
+		await expect(
+			agentCapOperationWorkflow({ operationId: "operation" }),
+		).rejects.toThrow("lookup failed");
+	} finally {
+		vi.unstubAllGlobals();
+	}
+});
