@@ -1866,8 +1866,7 @@ impl SettingsWindow {
         }
         if bare && matches!(keystroke.key.as_str(), "backspace" | "delete") {
             self.pages.listening = None;
-            self.pages.hotkeys.remove(action);
-            self.shortcuts_commit(action, cx);
+            self.shortcuts_clear(action, cx);
             return true;
         }
 
@@ -1930,9 +1929,13 @@ impl SettingsWindow {
     }
 
     fn shortcuts_save(&mut self, action: &'static str, hotkey: Hotkey, cx: &mut Context<Self>) {
-        let moved_from = assign_shortcut(&mut self.pages.hotkeys, action, &hotkey);
         self.pages.listening = None;
-        if !self.shortcuts_commit(action, cx) {
+        let mut moved_from = None;
+        let saved =
+            self.save_shortcut_change(ShortcutSaveTarget::Binding(action), cx, |bindings| {
+                moved_from = assign_shortcut(bindings, action, &hotkey);
+            });
+        if !saved {
             return;
         }
         self.pages.shortcut_saved = Some(SavedShortcut { action, moved_from });
@@ -1953,28 +1956,20 @@ impl SettingsWindow {
         }));
     }
 
+    fn shortcuts_clear(&mut self, action: &'static str, cx: &mut Context<Self>) {
+        self.save_shortcut_change(ShortcutSaveTarget::Binding(action), cx, |bindings| {
+            let _ = bindings.remove(action);
+        });
+    }
+
     /// Persist the map and swap the OS registrations. Deferred because the
     /// registry swap reads the store this just wrote; resuming re-registers
     /// from the store, and so does a reload when nothing was paused.
-    fn shortcuts_commit(&mut self, action: &'static str, cx: &mut Context<Self>) -> bool {
-        self.save_shortcut_change(
-            ShortcutSaveTarget::Binding(action),
-            cx,
-            |bindings, pending| {
-                if let Some(hotkey) = pending.get(action).and_then(store::hotkey_from_value) {
-                    assign_shortcut(bindings, action, &hotkey);
-                } else {
-                    bindings.remove(action);
-                }
-            },
-        )
-    }
-
     fn save_shortcut_change(
         &mut self,
         action: ShortcutSaveTarget,
         cx: &mut Context<Self>,
-        change: impl FnOnce(&mut Map<String, Value>, &Map<String, Value>),
+        change: impl FnOnce(&mut Map<String, Value>),
     ) -> bool {
         let saved = store::update_store_section(store::HOTKEYS, |section| {
             let bindings = section
@@ -1986,7 +1981,7 @@ impl SettingsWindow {
             let Some(bindings) = bindings.as_object_mut() else {
                 return false;
             };
-            change(bindings, &self.pages.hotkeys);
+            change(bindings);
             self.pages.hotkeys.clone_from(bindings);
             true
         });
@@ -2559,9 +2554,11 @@ impl SettingsWindow {
             }
             this.update(cx, |this, cx| {
                 this.pages.shortcut_saved = None;
-                this.save_shortcut_change(ShortcutSaveTarget::Defaults, cx, |bindings, _| {
-                    restore_default_bindings(bindings)
-                });
+                this.save_shortcut_change(
+                    ShortcutSaveTarget::Defaults,
+                    cx,
+                    restore_default_bindings,
+                );
             })
             .ok();
         })
@@ -2981,7 +2978,6 @@ impl SettingsWindow {
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(cx.listener(move |this, _, _window, cx| {
                 this.shortcuts_cancel(cx);
-                this.pages.hotkeys.remove(action);
                 if this
                     .pages
                     .shortcut_saved
@@ -2990,7 +2986,7 @@ impl SettingsWindow {
                 {
                     this.pages.shortcut_saved = None;
                 }
-                this.shortcuts_commit(action, cx);
+                this.shortcuts_clear(action, cx);
             }));
 
         div()
@@ -9352,6 +9348,18 @@ mod tests {
                 assert!(settings.pages.hotkeys.is_empty());
                 assert!(store::hotkeys_raw().is_empty());
                 assert!(settings.pages.shortcut_save_failed.is_none());
+
+                assert!(store::set_hotkeys_raw(&original));
+                settings.pages.hotkeys = store::hotkeys_raw();
+                settings.shortcuts_start_listening("screenshotArea", window, cx);
+                settings.shortcuts_capture_key(&gpui::Keystroke::parse("ctrl-s").unwrap(), cx);
+                assert!(store::set_hotkeys_raw(&Map::new()));
+                assert!(
+                    settings.shortcuts_capture_key(&gpui::Keystroke::parse("enter").unwrap(), cx)
+                );
+                let saved = settings.pages.shortcut_saved.as_ref().unwrap();
+                assert_eq!(saved.moved_from, None);
+                assert_eq!(settings.pages.hotkeys, store::hotkeys_raw());
             })
             .unwrap();
         store::set_test_tauri_store_path(None);
