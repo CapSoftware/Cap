@@ -107,10 +107,8 @@ fn indexed_lookup_matches_reverse_scan_at_shared_edges_and_gaps() {
                 } else {
                     time >= mapping.edited_start
                 };
-                (after_start && time <= mapping.edited_end).then_some(
-                    (mapping.source_start + (time - mapping.edited_start) * mapping.timescale)
-                        as f32,
-                )
+                (after_start && time <= mapping.edited_end)
+                    .then_some(migrated_time(mapping, time, is_end))
             });
             assert_eq!(
                 source_time_at(&mappings, time, is_end).map(f32::to_bits),
@@ -290,10 +288,7 @@ fn baseline_synchronize(project: &mut ProjectConfiguration, recording_durations:
                 } else {
                     effective >= mapping.edited_start
                 };
-                (after_start && effective <= end).then_some({
-                    (mapping.source_start + (effective - mapping.edited_start) * mapping.timescale)
-                        as f32
-                })
+                (after_start && effective <= end).then(|| migrated_time(mapping, effective, is_end))
             })
         };
         captions.segments = captions
@@ -398,7 +393,8 @@ fn legacy_caption_ending_at_a_reordered_cut_keeps_its_source_end() {
                 (source[0].start - (source_end - timescale) as f32).abs()
                     <= source[0].start.abs() * f32::EPSILON
             );
-            assert_eq!(source[0].end, source_end as f32);
+            assert!(f64::from(source[0].end) <= source_end);
+            assert!(f64::from(source[0].end.next_up()) > source_end);
             if with_words {
                 assert_eq!(source[0].words[0].end, source[0].end);
             }

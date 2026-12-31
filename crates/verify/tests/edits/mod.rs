@@ -645,7 +645,18 @@ impl TimeModel {
             } else {
                 e >= s.out_start
             }) && e <= edited_end)
-                .then(|| clip_starts[s.clip as usize] + s.start + (e - s.out_start) * s.timescale)
+                .then(|| {
+                    let base = clip_starts[s.clip as usize];
+                    if is_end && e == edited_end {
+                        let exact = base + s.end;
+                        let rounded = exact as f32;
+                        if f64::from(rounded) > exact {
+                            return f64::from(rounded.next_down());
+                        }
+                        return exact;
+                    }
+                    base + s.start + (e - s.out_start) * s.timescale
+                })
         })
     }
 

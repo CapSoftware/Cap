@@ -76,6 +76,17 @@ struct SourceToEditedMapping {
     timescale: f64,
 }
 
+fn migrated_time(mapping: &SourceToEditedMapping, effective: f64, is_end: bool) -> f32 {
+    if is_end && effective == mapping.edited_end {
+        let rounded = mapping.source_end as f32;
+        if f64::from(rounded) > mapping.source_end {
+            return rounded.next_down();
+        }
+        return rounded;
+    }
+    (mapping.source_start + (effective - mapping.edited_start) * mapping.timescale) as f32
+}
+
 fn source_time_at(mappings: &[SourceToEditedMapping], effective: f64, is_end: bool) -> Option<f32> {
     let end = mappings.partition_point(|mapping| {
         if is_end && effective != 0.0 {
@@ -87,7 +98,7 @@ fn source_time_at(mappings: &[SourceToEditedMapping], effective: f64, is_end: bo
     let mapping = mappings
         .get(end.checked_sub(1)?)
         .filter(|mapping| effective <= mapping.edited_end)?;
-    Some((mapping.source_start + (effective - mapping.edited_start) * mapping.timescale) as f32)
+    Some(migrated_time(mapping, effective, is_end))
 }
 
 fn build_source_to_edited_mappings(
@@ -211,7 +222,7 @@ fn map_time_range_within_mapping(
 ) -> Option<(f64, f64)> {
     let overlap_start = start.max(mapping.source_start);
     let overlap_end = end.min(mapping.source_end);
-    if overlap_start >= overlap_end || end == f64::from(mapping.source_start as f32) {
+    if overlap_start >= overlap_end {
         return None;
     }
     Some((
@@ -590,10 +601,7 @@ pub fn synchronize_captions(project: &mut ProjectConfiguration, recording_durati
                 } else {
                     effective >= mapping.edited_start
                 };
-                (after_start && effective <= end).then_some({
-                    (mapping.source_start + (effective - mapping.edited_start) * mapping.timescale)
-                        as f32
-                })
+                (after_start && effective <= end).then(|| migrated_time(mapping, effective, is_end))
             })
         };
         let source_range = |start: f32, end: f32| {
@@ -780,6 +788,18 @@ mod tests {
         let track = &project.timeline.as_ref().unwrap().caption_segments;
         assert_eq!(track[0].start, 9.0);
         assert_eq!(track[0].end, 10.0);
+    }
+
+    #[test]
+    fn source_timed_word_keeps_subpixel_overlap_at_a_trim() {
+        let mut project = project(true, 1023.0, 1024.0);
+        let clip = &mut project.timeline.as_mut().unwrap().segments[0];
+        clip.start = 1023.99998;
+        clip.end = 1025.0;
+        synchronize_captions(&mut project, &[1025.0]);
+        let track = &project.timeline.as_ref().unwrap().caption_segments;
+        assert_eq!(track.len(), 1);
+        assert!(track[0].end > 0.0);
     }
 
     #[test]
