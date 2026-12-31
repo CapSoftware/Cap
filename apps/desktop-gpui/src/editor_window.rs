@@ -6391,12 +6391,13 @@ impl EditorWindow {
         } else {
             self.total_duration()
         };
-        let hit = edits::hit_test(
-            &timeline::drawn_segments(kind, self.timeline.segments(kind), secs_per_pixel),
+        let hit = edits::hit_test_drawn(
+            self.timeline.segments(kind),
             lane,
             x,
             position,
             secs_per_pixel,
+            (kind == TrackKind::Keyboard).then_some(self.timeline.keyboard_clippers.as_slice()),
         );
         let press_time = timeline::time_from_x(
             f32::from(event.position.x),
@@ -6532,7 +6533,8 @@ impl EditorWindow {
         // A key press's end handle sits where its drawn end is, so the trim
         // starts there.
         let drawn_end = if kind == TrackKind::Keyboard {
-            timeline::keyboard_visible_ends(segments, secs_per_pixel)[index].unwrap_or(end)
+            self.timeline
+                .keyboard_drawn_end(index, &segments[index], secs_per_pixel)
         } else {
             end
         };
@@ -8772,12 +8774,13 @@ impl EditorWindow {
         let secs_per_pixel = self.secs_per_pixel(viewport_width);
         let x = self.content_x(window_x);
         let position = self.view.transform.position;
-        let hit = edits::hit_test(
-            &timeline::drawn_segments(kind, self.timeline.segments(kind), secs_per_pixel),
+        let hit = edits::hit_test_drawn(
+            self.timeline.segments(kind),
             lane,
             x,
             position,
             secs_per_pixel,
+            (kind == TrackKind::Keyboard).then_some(self.timeline.keyboard_clippers.as_slice()),
         );
 
         let hovered = match hit {
@@ -11463,12 +11466,13 @@ impl EditorWindow {
         let viewport_width: f32 = window.viewport_size().width.into();
         let secs_per_pixel = self.secs_per_pixel(viewport_width);
         let x = self.content_x(f32::from(event.position.x));
-        let hit = edits::hit_test(
-            &timeline::drawn_segments(kind, self.timeline.segments(kind), secs_per_pixel),
+        let hit = edits::hit_test_drawn(
+            self.timeline.segments(kind),
             lane,
             x,
             self.view.transform.position,
             secs_per_pixel,
+            (kind == TrackKind::Keyboard).then_some(self.timeline.keyboard_clippers.as_slice()),
         );
         cx.stop_propagation();
         self.range.menu = None;

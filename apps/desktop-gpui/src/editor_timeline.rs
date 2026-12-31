@@ -707,6 +707,29 @@ pub fn waveform_path(geometry: &WaveformGeometry) -> Option<gpui::Path<Pixels>> 
         Some(segment_start + (output_time - held) * timescale)
     };
 
+    // Both sample streams below are monotone in time, so when the holds are
+    // sorted by start each `source_time_at` evaluation can resume where the
+    // previous one stopped instead of rescanning from the first hold. The
+    // held sums accumulate in the same order as the rescan, keeping the
+    // results bit-identical. Unsorted holds keep the rescan above.
+    let holds_sorted = holds.windows(2).all(|window| window[0].0 <= window[1].0);
+    let mut cursor_current = (0usize, 0.0);
+    let mut cursor_previous = (0usize, 0.0);
+    let mut source_time_cursor = |cursor: &mut (usize, f64), output_time: f64| -> Option<f64> {
+        while cursor.0 < holds.len() {
+            let (start, end) = holds[cursor.0];
+            if output_time >= end {
+                cursor.1 += end - start;
+                cursor.0 += 1;
+            } else if output_time > start {
+                return None;
+            } else {
+                break;
+            }
+        }
+        Some(segment_start + (output_time - cursor.1) * timescale)
+    };
+
     let width = f32::from(size.width) as f64;
     let height = f32::from(size.height) as f64;
     let top = f32::from(origin.y) as f64 + height * (1. - scale);
@@ -738,8 +761,17 @@ pub fn waveform_path(geometry: &WaveformGeometry) -> Option<gpui::Path<Pixels>> 
         let normalized_x = (time - range.0) / duration;
         let prev_time = time - time_step;
         let prev_x = ((prev_time - range.0) / duration).max(0.);
-        let y = 1. - waveform_amplitude(peaks, source_time_at(time));
-        let prev_y = 1. - waveform_amplitude(peaks, source_time_at(prev_time));
+        let (y, prev_y) = if holds_sorted {
+            (
+                1. - waveform_amplitude(peaks, source_time_cursor(&mut cursor_current, time)),
+                1. - waveform_amplitude(peaks, source_time_cursor(&mut cursor_previous, prev_time)),
+            )
+        } else {
+            (
+                1. - waveform_amplitude(peaks, source_time_at(time)),
+                1. - waveform_amplitude(peaks, source_time_at(prev_time)),
+            )
+        };
         let cp_x1 = prev_x + control_step / 2.;
         let cp_x2 = normalized_x - control_step / 2.;
         builder.cubic_bezier_to(map(normalized_x, y), map(cp_x1, prev_y), map(cp_x2, y));
@@ -1506,6 +1538,10 @@ pub struct TimelineModel {
     pub audio: Vec<Segment>,
     pub caption: Vec<Segment>,
     pub keyboard: Vec<Segment>,
+    /// Per keyboard press, the start of the later press that clips it on
+    /// screen (see [`keyboard_clippers`]); rebuilt with the model and on
+    /// keyboard time patches so repaints never re-derive it.
+    pub keyboard_clippers: Vec<Option<f64>>,
     /// `clipTimelineOffsets` (`ED/clip-transitions.ts:91-106`) -- where each
     /// clip's box starts in output time, transitions subtracted.
     pub clip_boundaries: Vec<f64>,
@@ -1575,12 +1611,18 @@ impl TimelineModel {
             TrackKind::Caption => {
                 patch_times(&mut self.caption, &timeline.caption_segments, index, total)
             }
-            TrackKind::Keyboard => patch_times(
-                &mut self.keyboard,
-                &timeline.keyboard_segments,
-                index,
-                total,
-            ),
+            TrackKind::Keyboard => {
+                let patched = patch_times(
+                    &mut self.keyboard,
+                    &timeline.keyboard_segments,
+                    index,
+                    total,
+                );
+                if patched {
+                    self.keyboard_clippers = keyboard_clippers(&self.keyboard);
+                }
+                patched
+            }
             TrackKind::Clip | TrackKind::Text | TrackKind::Audio | TrackKind::ThreeD => false,
         }
     }
@@ -1610,6 +1652,15 @@ impl TimelineModel {
             TrackKind::Zoom => &self.zoom,
             TrackKind::ThreeD => &self.three_d,
             TrackKind::Scene => &self.scene,
+        }
+    }
+
+    /// The drawn end of keyboard press `index` at one zoom level, from the
+    /// cached clippers -- O(1), no allocation.
+    pub fn keyboard_drawn_end(&self, index: usize, segment: &Segment, secs_per_pixel: f64) -> f64 {
+        match self.keyboard_clippers.get(index).copied().flatten() {
+            Some(clipper_start) => keyboard_clamp_end(segment, clipper_start, secs_per_pixel),
+            None => segment.end,
         }
     }
 
@@ -1799,7 +1850,7 @@ impl TimelineModel {
             || cap_project::KeyboardSettings::default().show_typing,
             |keyboard| keyboard.settings.show_typing,
         );
-        let keyboard = timeline
+        let keyboard: Vec<Segment> = timeline
             .keyboard_segments
             .iter()
             .map(|segment| Segment {
@@ -1870,6 +1921,7 @@ impl TimelineModel {
             mask,
             audio,
             caption,
+            keyboard_clippers: keyboard_clippers(&keyboard),
             keyboard,
             clip_boundaries: offsets,
             total_duration,
@@ -2681,68 +2733,91 @@ pub fn render_segment_glows(
     let secs_per_pixel = view.transform.secs_per_pixel(width);
     let height = model.track_height();
     let dark = theme.is_dark();
-    let mut glows = Vec::new();
-    for (row_index, row) in model.rows.iter().enumerate() {
-        let segments = model.segments_for(*row);
-        let visible_ends = if row.kind == TrackKind::Keyboard {
-            keyboard_visible_ends(segments, secs_per_pixel)
-        } else {
-            Vec::new()
+
+    // Resolve glow targets directly from their only sources (selection,
+    // group, hover) instead of scanning every segment of every row, then
+    // sort into the rows-then-index paint order the scan produced.
+    let mut targets: Vec<(usize, TrackKind, usize)> = Vec::new();
+    let mut add_target = |kind: TrackKind, index: usize| {
+        let Some(segment) = model.segments(kind).get(index) else {
+            return;
         };
-        let top = row_index as f32 * (height + TRACK_ROW_GAP) + scroll_y;
-        for (index, segment) in segments
+        let Some(row_index) = model
+            .rows
             .iter()
-            .enumerate()
-            .filter(|(_, segment)| segment.lane == row.lane)
-        {
-            let end = visible_ends
-                .get(index)
-                .copied()
-                .flatten()
-                .unwrap_or(segment.end);
-            if !view.transform.segment_visible(segment.start, end) {
-                continue;
-            }
-            let selected = ui.is_selected(row.kind, index);
-            if !selected && !ui.is_hovered(row.kind, row.lane, index) {
-                continue;
-            }
-            let left =
-                (((segment.start - view.transform.position) / secs_per_pixel) as f32).max(0.);
-            let right = (((end - view.transform.position) / secs_per_pixel) as f32).min(width);
-            if right <= left {
-                continue;
-            }
-            let color = if matches!(segment.detail, SegmentDetail::Clip { muted: true, .. }) {
-                muted_clip_color(theme)
-            } else {
-                row.kind.color()
-            };
-            // A disabled segment glows as faintly as it draws.
-            let dim = match &segment.detail {
-                SegmentDetail::Text { enabled, .. }
-                | SegmentDetail::Shape { enabled, .. }
-                | SegmentDetail::Style { enabled, .. }
-                | SegmentDetail::Image { enabled, .. }
-                    if !enabled =>
-                {
-                    0.6
-                }
-                SegmentDetail::Audio { enabled, .. } if !enabled => 0.5,
-                _ => 1.,
-            };
-            glows.push(
-                div()
-                    .absolute()
-                    .top(px(top))
-                    .left(px(TRACK_GUTTER + left))
-                    .w(px(right - left))
-                    .h(px(height))
-                    .rounded(px(SEGMENT_RADIUS))
-                    .shadow(seg_glow(color.opacity(dim), dark, selected))
-                    .into_any_element(),
-            );
+            .position(|row| row.kind == kind && row.lane == segment.lane)
+        else {
+            return;
+        };
+        targets.push((row_index, kind, index));
+    };
+    if let Some(selection) = ui.selection {
+        for &index in &selection.indices {
+            add_target(selection.track, index);
         }
+    }
+    for selection in ui.group {
+        for &index in &selection.indices {
+            add_target(selection.track, index);
+        }
+    }
+    if let Some((kind, _lane, index)) = ui.hovered {
+        add_target(kind, index);
+    }
+    targets.sort_by_key(|target| (target.0, target.2));
+    targets.dedup_by(|a, b| a.0 == b.0 && a.2 == b.2);
+
+    let mut glows = Vec::new();
+    for &(row_index, kind, index) in &targets {
+        let row = model.rows[row_index];
+        let segment = &model.segments(kind)[index];
+        let end = if kind == TrackKind::Keyboard {
+            model.keyboard_drawn_end(index, segment, secs_per_pixel)
+        } else {
+            segment.end
+        };
+        if !view.transform.segment_visible(segment.start, end) {
+            continue;
+        }
+        let selected = ui.is_selected(kind, index);
+        if !selected && !ui.is_hovered(kind, row.lane, index) {
+            continue;
+        }
+        let top = row_index as f32 * (height + TRACK_ROW_GAP) + scroll_y;
+        let left = (((segment.start - view.transform.position) / secs_per_pixel) as f32).max(0.);
+        let right = (((end - view.transform.position) / secs_per_pixel) as f32).min(width);
+        if right <= left {
+            continue;
+        }
+        let color = if matches!(segment.detail, SegmentDetail::Clip { muted: true, .. }) {
+            muted_clip_color(theme)
+        } else {
+            row.kind.color()
+        };
+        // A disabled segment glows as faintly as it draws.
+        let dim = match &segment.detail {
+            SegmentDetail::Text { enabled, .. }
+            | SegmentDetail::Shape { enabled, .. }
+            | SegmentDetail::Style { enabled, .. }
+            | SegmentDetail::Image { enabled, .. }
+                if !enabled =>
+            {
+                0.6
+            }
+            SegmentDetail::Audio { enabled, .. } if !enabled => 0.5,
+            _ => 1.,
+        };
+        glows.push(
+            div()
+                .absolute()
+                .top(px(top))
+                .left(px(TRACK_GUTTER + left))
+                .w(px(right - left))
+                .h(px(height))
+                .rounded(px(SEGMENT_RADIUS))
+                .shadow(seg_glow(color.opacity(dim), dark, selected))
+                .into_any_element(),
+        );
     }
     glows
 }
@@ -2780,12 +2855,6 @@ fn render_track_content(
         content = content.child(empty);
     }
 
-    let visible_ends = if row.kind == TrackKind::Keyboard {
-        keyboard_visible_ends(segments, secs_per_pixel)
-    } else {
-        Vec::new()
-    };
-
     // Enumerated before the lane filter so the index stays the **config**
     // index -- what the selection and every mutator address segments by.
     for (index, segment) in segments
@@ -2802,14 +2871,15 @@ fn render_track_content(
         // the next press; the overlay then shows the newer one. Each is drawn
         // only as far as `keyboard_visible_ends` puts it, so the row reads
         // like the video.
-        let clipped = visible_ends
-            .get(index)
-            .copied()
-            .flatten()
-            .map(|end| Segment {
+        let clipped = if row.kind == TrackKind::Keyboard {
+            let end = model.keyboard_drawn_end(index, segment, secs_per_pixel);
+            (end != segment.end).then(|| Segment {
                 end,
                 ..segment.clone()
-            });
+            })
+        } else {
+            None
+        };
         let segment = clipped.as_ref().unwrap_or(segment);
         content = content.child(render_segment(
             theme,
@@ -3094,9 +3164,30 @@ pub fn drawn_segments(
 /// stays clickable, and never past the press's own end. One sort, so hovering
 /// a long track stays cheap.
 pub fn keyboard_visible_ends(segments: &[Segment], secs_per_pixel: f64) -> Vec<Option<f64>> {
+    keyboard_clippers(segments)
+        .into_iter()
+        .zip(segments)
+        .map(|(clipper, segment)| {
+            clipper.map(|clipper_start| keyboard_clamp_end(segment, clipper_start, secs_per_pixel))
+        })
+        .collect()
+}
+
+/// The drawn end of one press given its clipper, at one zoom level: never
+/// shorter than a few pixels, never past the press's own end.
+fn keyboard_clamp_end(segment: &Segment, clipper_start: f64, secs_per_pixel: f64) -> f64 {
+    (clipper_start - 2.0 * secs_per_pixel)
+        .max(segment.start + 6.0 * secs_per_pixel)
+        .min(segment.end)
+}
+
+/// Which later press clips each press on screen, as that press's start.
+/// secs-per-pixel independent -- only [`keyboard_clamp_end`] depends on the
+/// zoom -- so callers that repaint at a fixed zoom cache this per model.
+pub fn keyboard_clippers(segments: &[Segment]) -> Vec<Option<f64>> {
     let mut order: Vec<usize> = (0..segments.len()).collect();
     order.sort_by(|a, b| segments[*a].start.total_cmp(&segments[*b].start));
-    let mut ends = vec![None; segments.len()];
+    let mut clippers = vec![None; segments.len()];
     let mut next = 0;
     for (position, &index) in order.iter().enumerate() {
         let segment = &segments[index];
@@ -3113,14 +3204,10 @@ pub fn keyboard_visible_ends(segments: &[Segment], secs_per_pixel: f64) -> Vec<O
             .take_while(|(_, later)| later.start < segment.end)
             .find(|(later_index, later)| later.end >= segment.end || *later_index < index);
         if let Some((_, later)) = ending {
-            ends[index] = Some(
-                (later.start - 2.0 * secs_per_pixel)
-                    .max(segment.start + 6.0 * secs_per_pixel)
-                    .min(segment.end),
-            );
+            clippers[index] = Some(later.start);
         }
     }
-    ends
+    clippers
 }
 
 /// The 3D lane's create ghost: where a click would put a shot, and what it
@@ -3452,28 +3539,33 @@ fn render_segment(
         ..
     } = &segment.detail
     {
+        let holds_relative: Vec<(f64, f64)> = holds
+            .iter()
+            .map(|(start, end)| (start - segment.start, end - segment.start))
+            .collect();
+        let markings = render_clip_markings(
+            color,
+            segment,
+            &holds_relative,
+            view,
+            secs_per_pixel,
+            width,
+            height,
+        );
         if segment.detail.shows_waveform() {
             fill = fill.child(render_waveform(
                 model,
                 index,
                 segment,
                 *recording_clip,
-                holds,
+                holds_relative.clone(),
                 view,
                 width,
                 height,
                 color,
             ));
         }
-        fill = fill.child(render_clip_markings(
-            color,
-            segment,
-            holds,
-            view,
-            secs_per_pixel,
-            width,
-            height,
-        ));
+        fill = fill.child(markings);
         for (hold_start, hold_end) in holds.iter() {
             let hold_x = ((hold_start - segment.start) / secs_per_pixel) as f32;
             let hold_width = ((hold_end - hold_start) / secs_per_pixel) as f32;
@@ -3728,10 +3820,7 @@ fn clip_marking_xs(
     let visible_max = visible_min + zoom;
     let first = (visible_min / resolution).floor();
     let count = ((visible_max / resolution).ceil() - first).max(0.) as usize;
-    let holds_relative: Vec<(f64, f64)> = holds
-        .iter()
-        .map(|(start, end)| (start - segment_start, end - segment_start))
-        .collect();
+    let holds_relative = holds;
 
     let mut xs = Vec::new();
     for index in 0..count.min(512) {
@@ -4038,7 +4127,7 @@ fn render_waveform(
     index: usize,
     segment: &Segment,
     recording_clip: u32,
-    holds: &[(f64, f64)],
+    holds: Vec<(f64, f64)>,
     view: TimelineView,
     width: f32,
     height: f32,
@@ -4069,10 +4158,6 @@ fn render_waveform(
     };
     let mic_scale = gain_to_scale(model.mic_volume_db) * volume;
     let system_scale = gain_to_scale(model.system_volume_db) * volume;
-    let holds: Vec<(f64, f64)> = holds
-        .iter()
-        .map(|(start, end)| (start - segment.start, end - segment.start))
-        .collect();
     waveform_canvas(
         model,
         segment,
