@@ -28,7 +28,7 @@ use gpui::{App, Global, PromptButton, PromptLevel};
 use crate::{
     app_windows,
     i18n::tr,
-    main_window::{Mode, TargetType},
+    main_window::{MicrophoneProbe, Mode, TargetType},
     session::{Phase, RecordingSession},
     store,
 };
@@ -1692,7 +1692,7 @@ fn start_from_hotkey(mode: Mode, cx: &mut App) {
             })
             .await;
         if !confirm {
-            cx.update(|cx| start_now(main, mode, target, false, cx));
+            cx.update(|cx| start_now(main, mode, target, MicrophoneProbe::Unchecked, cx));
             return;
         }
         // The availability probe the Tauri confirm runs. On macOS that is a
@@ -1709,13 +1709,8 @@ fn start_from_hotkey(mode: Mode, cx: &mut App) {
             None => store::recording_microphone_off(),
         };
         if available {
-            cx.update(|cx| {
-                if let Some(name) = &mic_name {
-                    main.update(cx, |view, _, cx| view.refresh_hotkey_microphone(name, cx))
-                        .ok();
-                }
-                start_now(main, mode, target, false, cx);
-            });
+            let probe = mic_name.map_or(MicrophoneProbe::Unchecked, MicrophoneProbe::Available);
+            cx.update(|cx| start_now(main, mode, target, probe, cx));
             return;
         }
         // The Tauri dialog, word for word
@@ -1723,6 +1718,9 @@ fn start_from_hotkey(mode: Mode, cx: &mut App) {
         // window sheets rather than free-standing alerts, so the main window
         // comes forward to host it.
         let receiver = cx.update(|cx| {
+            if main.read(cx).ok()?.is_preparing_recording() {
+                return None;
+            }
             app_windows::show_main_window(cx);
             cx.activate(true);
             main.update(cx, |_, window, cx| {
@@ -1737,8 +1735,9 @@ fn start_from_hotkey(mode: Mode, cx: &mut App) {
                     cx,
                 )
             })
+            .ok()
         });
-        let Ok(receiver) = receiver else {
+        let Some(receiver) = receiver else {
             return;
         };
         // `receiver.await.unwrap_or(false)`: a dismissed sheet records
@@ -1746,7 +1745,7 @@ fn start_from_hotkey(mode: Mode, cx: &mut App) {
         if receiver.await == Ok(0) {
             let Ok(Some((permit, selected))) = cx.update(|cx| {
                 main.update(cx, |view, _, cx| {
-                    let permit = view.prepare_hotkey_probe(cx)?;
+                    let permit = view.prepare_recording_start(cx)?;
                     let selected = view.microphone_selection().map(|mic| mic.name.clone());
                     Some((permit, selected))
                 })
@@ -1771,14 +1770,15 @@ fn start_from_hotkey(mode: Mode, cx: &mut App) {
                     {
                         return;
                     }
-                    if let Some(name) = &selected {
-                        if !missing {
-                            view.refresh_hotkey_microphone(name, cx);
+                    let probe = match selected {
+                        Some(name) if !missing => MicrophoneProbe::Available(name),
+                        Some(_) => MicrophoneProbe::ConfirmedWithout,
+                        None => {
+                            crate::main_window::remember_microphone_off(true);
+                            MicrophoneProbe::ConfirmedWithout
                         }
-                    } else {
-                        crate::main_window::remember_microphone_off(true);
-                    }
-                    view.start_recording_in_mode(target, mode, missing, window, cx);
+                    };
+                    view.start_recording_in_mode(target, mode, probe, window, cx);
                 })
                 .ok();
             });
@@ -1834,7 +1834,7 @@ fn start_now(
     main: gpui::WindowHandle<crate::main_window::MainWindow>,
     mode: Mode,
     target: ScreenCaptureTarget,
-    confirmed_without_microphone: bool,
+    probe: MicrophoneProbe,
     cx: &mut App,
 ) {
     if mode == Mode::Screenshot {
@@ -1842,7 +1842,7 @@ fn start_now(
         return;
     }
     main.update(cx, |view, window, cx| {
-        view.start_recording_in_mode(target, mode, confirmed_without_microphone, window, cx)
+        view.start_recording_in_mode(target, mode, probe, window, cx)
     })
     .ok();
 }
