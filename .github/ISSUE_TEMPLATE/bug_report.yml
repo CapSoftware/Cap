@@ -1,6 +1,5 @@
 name: Bug report
 description: Report a crash, error, or other unusual behaviour by Cap
-title: ""
 labels: ["bug"]
 body:
   - type: markdown
@@ -17,7 +16,7 @@ body:
     id: severity
     attributes:
       label: Severity
-      description: Pick the closest one. This is what maintainers sort by, so it is required.
+      description: "Pick the closest one. Maintainers apply the matching sev: label from this choice, so it is required."
       options:
         - "sev:1-critical"
         - "sev:2-high"
@@ -57,7 +56,7 @@ body:
       label: Reproduction
       description: If you can remember, list the steps to trigger the bug.
     validations:
-      required: true
+      required: false
 
   - type: textarea
     id: done-when
@@ -75,9 +74,9 @@ body:
         Add or attach any screenshots, logs, etc that might help.
         Cap's debug logs can be found in the following locations:
 
-        macOS: /Users/{your username}/Library/Logs/so.cap.desktop
-        Linux: /home/{your username}/.local/share/so.cap.desktop/logs
-        Windows: C:\Users\{your username}\AppData\Local\so.cap.desktop\logs
+        - macOS: `/Users/{your username}/Library/Logs/so.cap.desktop`
+        - Linux: `/home/{your username}/.local/share/so.cap.desktop/logs`
+        - Windows: `C:\Users\{your username}\AppData\Local\so.cap.desktop\logs`
       value: |
         - Cap version:
         - Operating system, version:
