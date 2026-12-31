@@ -1242,7 +1242,7 @@ fn transcript_is_english<'a>(
     language: &str,
     words: impl IntoIterator<Item = &'a CaptionWord>,
 ) -> bool {
-    matches!(language, "en" | "auto") && cap_project::caption_words::reads_as_english(words)
+    language == "en" || (language == "auto" && cap_project::caption_words::reads_as_english(words))
 }
 
 fn remove_word_aligner_if_unused() {
@@ -5819,6 +5819,14 @@ mod tests {
             .last()
             .map(|word| (word.text.clone(), word.start, word.end));
         assert_eq!(last, Some(("yeah".to_string(), 2.2, 2.9)));
+    }
+
+    #[test]
+    fn explicit_english_does_not_need_a_long_sample() {
+        let short = caption("segment-0-0", 0., 1., &[("Um,", 0., 0.4), ("hello", 0.5, 1.)]);
+        assert!(transcript_is_english("en", &short.words));
+        assert!(!transcript_is_english("auto", &short.words));
+        assert!(!transcript_is_english("de", &short.words));
     }
 
     #[test]
