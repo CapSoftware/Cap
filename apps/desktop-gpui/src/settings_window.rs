@@ -1165,12 +1165,6 @@ impl SettingsWindow {
                     {
                         Some(recordings.import_focus.clone())
                     }
-                    ui::keyboard_nav::Direction::Next
-                        if recordings.import_focus.is_focused(window) =>
-                    {
-                        recordings.list.scroll_to_reveal_item(0);
-                        Some(search.focus_handle())
-                    }
                     ui::keyboard_nav::Direction::Previous
                         if recordings.import_focus.is_focused(window) =>
                     {
@@ -1185,13 +1179,19 @@ impl SettingsWindow {
                         recordings.list.scroll_to_end();
                         Some(recordings.footer_focus.clone())
                     }
-                    ui::keyboard_nav::Direction::Previous
-                        if (has_footer && recordings.footer_focus.is_focused(window))
-                            || (entering_backwards
-                                && recordings
-                                    .items
-                                    .as_ref()
-                                    .is_some_and(|items| !items.is_empty())) =>
+                    _ if recordings
+                        .items
+                        .as_ref()
+                        .is_some_and(|items| !items.is_empty())
+                        && match direction {
+                            ui::keyboard_nav::Direction::Next => {
+                                recordings.import_focus.is_focused(window)
+                            }
+                            ui::keyboard_nav::Direction::Previous => {
+                                (has_footer && recordings.footer_focus.is_focused(window))
+                                    || entering_backwards
+                            }
+                        } =>
                     {
                         let viewport = recordings.list.viewport_bounds();
                         if recordings.list.logical_scroll_top().item_ix != 0
