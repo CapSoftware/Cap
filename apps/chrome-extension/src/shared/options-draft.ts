@@ -14,7 +14,12 @@ export function mergeOptionsDraft(
 	draft: ExtensionSettings,
 ): ExtensionSettings {
 	const webcam = mergeFields(latest.webcam, original.webcam, draft.webcam);
-	if (draft.webcam.enabled && !original.webcam.enabled && !webcam.deviceId) {
+	if (
+		draft.webcam.enabled &&
+		!original.webcam.enabled &&
+		!latest.webcam.enabled &&
+		!webcam.deviceId
+	) {
 		throw new Error(
 			"Select a camera in the recorder before enabling the preview.",
 		);
