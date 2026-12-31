@@ -149,6 +149,22 @@ pub(super) fn marker_press(
                     && timeline.effective_transition(index + 1).is_none()
             })
         };
+        // The hold freezes the incoming frame. The outgoing clip may show
+        // that same source instant even when its marker draws on an earlier trim.
+        let shared_outgoing = timeline
+            .effective_transition(source.segment_index)
+            .and_then(|transition| {
+                let elapsed = (source.source_time - clip.start) / clip.timescale;
+                if elapsed >= transition.duration {
+                    return None;
+                }
+                let index = source.segment_index - 1;
+                let outgoing = &timeline.segments[index];
+                let time = outgoing.end - (transition.duration - elapsed) * outgoing.timescale;
+                (outgoing.recording_clip == clip.recording_clip
+                    && (time - source.source_time).abs() < 1e-9)
+                    .then_some(index)
+            });
         let closest = [(drawn_at, first), (output_end, source.segment_index)]
             .into_iter()
             .flat_map(|(at, segment)| {
@@ -164,7 +180,8 @@ pub(super) fn marker_press(
                     let repeated = segment == first
                         && (target.start..target.end).contains(&marker.time)
                         && delta < epsilon * target.timescale;
-                    (repeated || continuous(index, segment)).then_some((
+                    let shared = segment == source.segment_index && shared_outgoing == Some(index);
+                    (repeated || shared || continuous(index, segment)).then_some((
                         (flag.time - at).abs(),
                         delta,
                         flag.index,
@@ -1896,6 +1913,36 @@ mod tests {
                 (hit, press),
                 (true, Some(MarkerPress::Select(0))) | (false, Some(MarkerPress::Add(_)))
             ));
+        }
+    }
+
+    #[test]
+    fn a_hold_on_matching_crossfade_frames_selects_the_outgoing_flag() {
+        for (speed, incoming_start, held_time, hold_start) in [
+            (1.0, 2.0, 2.0, 3.001953125),
+            (0.5, 2.5, 2.5, 5.501953125),
+            (1.0, 2.0, 2.25, 3.501953125),
+        ] {
+            let timeline: TimelineConfiguration = serde_json::from_value(serde_json::json!({
+                "segments": [
+                    {"start": 0.0, "end": held_time + 0.001953125, "timescale": 1.0},
+                    {"start": 1.0, "end": 3.0, "timescale": speed},
+                    {"start": incoming_start, "end": incoming_start + 2.0, "timescale": 1.0}
+                ],
+                "transitions": [{"segmentIndex": 2, "duration": 1.0, "type": "cross-fade"}],
+                "zoomSegments": [],
+                "textSegments": [{"start": hold_start, "end": 6.0, "layout": "fullscreen"}],
+            }))
+            .unwrap();
+            let markers = [TimelineMarker::new(0, held_time + 0.00390625)];
+            let placed = timeline.place_markers(&markers);
+            assert_eq!(placed[0].time, 6.0 + 0.00390625 / speed);
+            for press in [5.75, 6.0] {
+                assert!(matches!(
+                    marker_press(&timeline, &markers, &placed, press),
+                    Some(MarkerPress::Select(0))
+                ));
+            }
         }
     }
 
