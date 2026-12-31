@@ -2451,10 +2451,19 @@ fn finish_words_tuned(
     tuning: &Tuning,
     stop: &AtomicBool,
 ) -> Vec<Vec<CaptionWord>> {
-    let mut groups = refine::RefinedGroups::new(groups);
-    groups.prepare(options.split_stutters);
-    groups.words.retain(|group| !group.is_empty());
-    align_word_groups(groups.words, samples, options, aligner, tuning, stop)
+    let groups = groups
+        .into_iter()
+        .map(normalize_caption_words)
+        .filter(|words| !words.is_empty())
+        .map(|words| {
+            if options.split_stutters {
+                verbatim::split_stutters(words)
+            } else {
+                words
+            }
+        })
+        .collect();
+    align_word_groups(groups, samples, options, aligner, tuning, stop)
 }
 
 fn align_word_groups(
@@ -2517,6 +2526,14 @@ fn restore_source_timestamps(
     segments: Vec<CaptionSegment>,
     offsets: &[TranscriptionAudioOffset],
 ) -> Vec<CaptionSegment> {
+    restore_source_timestamps_with(segments, offsets, |_| {})
+}
+
+fn restore_source_timestamps_with(
+    segments: Vec<CaptionSegment>,
+    offsets: &[TranscriptionAudioOffset],
+    mut on_word: impl FnMut(bool),
+) -> Vec<CaptionSegment> {
     let map_times = |start: f32, end: f32| {
         let start = f64::from(start);
         let index = offsets
@@ -2542,7 +2559,9 @@ fn restore_source_timestamps(
                 .words
                 .into_iter()
                 .filter_map(|mut word| {
-                    (word.start, word.end) = map_times(word.start, word.end)?;
+                    let times = map_times(word.start, word.end);
+                    on_word(times.is_some());
+                    (word.start, word.end) = times?;
                     Some(word)
                 })
                 .collect();
@@ -2662,6 +2681,14 @@ pub(crate) fn spell_caption_groups(
     corrector: &cap_meetings::dictionary::Corrector,
     groups: &mut [Vec<CaptionWord>],
 ) {
+    spell_caption_groups_with(corrector, groups, |_, _| {});
+}
+
+fn spell_caption_groups_with(
+    corrector: &cap_meetings::dictionary::Corrector,
+    groups: &mut [Vec<CaptionWord>],
+    mut on_fix: impl FnMut(usize, &cap_meetings::dictionary::Fix),
+) {
     if corrector.is_empty() {
         return;
     }
@@ -2671,8 +2698,8 @@ pub(crate) fn spell_caption_groups(
             (f64::from(w.end.max(0.0)) * 1000.0).round() as u64,
         )
     };
-    for group in groups {
-        corrector.apply_timed(
+    for (index, group) in groups.iter_mut().enumerate() {
+        corrector.apply_timed_with(
             group,
             |w| w.text.as_str(),
             |w, text, start, end| {
@@ -2692,6 +2719,7 @@ pub(crate) fn spell_caption_groups(
                 }
             },
             ms,
+            |fix| on_fix(index, fix),
         );
     }
 }

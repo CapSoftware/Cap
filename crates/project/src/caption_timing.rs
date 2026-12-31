@@ -563,7 +563,9 @@ impl CaptionPieceEdit {
 
     fn remapped(&self, positions: &[Range<usize>], partitioned: bool) -> Option<Self> {
         let indices = |i: &usize| positions.get(*i).cloned().unwrap_or_default();
-        let source_words: Vec<_> = self.source_words.iter().flat_map(indices).collect();
+        let mut source_words: Vec<_> = self.source_words.iter().flat_map(indices).collect();
+        source_words.sort_unstable();
+        source_words.dedup();
         if source_words.is_empty() {
             return None;
         }

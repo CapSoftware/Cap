@@ -22,7 +22,7 @@ use super::{
     align_word_groups, aligns_words_in, caption_segments_from_groups,
     invalidate_whisper_cache_for_path, is_parakeet_model, load_word_aligner,
     lock_transcription_worker_slot, model_files_present, model_path, read_wav_16k_mono,
-    restore_source_timestamps, with_transcription_audio,
+    with_transcription_audio,
 };
 
 const REQUEST_FILE: &str = "caption-refinement.json";
@@ -128,12 +128,14 @@ fn words_signature(segments: &[CaptionSegment]) -> u64 {
     hasher.finish()
 }
 
-type RecoveredWords = HashSet<(usize, usize)>;
+// Each output word covers a range of input words in its original caption.
+// An empty range is recovered speech. A split repeats its source range.
+type WordOrigins = Vec<Vec<Range<usize>>>;
 
 #[derive(Debug, Clone)]
 pub struct RefinedCaptions {
     input_signature: u64,
-    recovered: RecoveredWords,
+    origins: WordOrigins,
     segments: Vec<CaptionSegment>,
     /// Each input word's refined times, for captions edited while the
     /// refinement ran.
@@ -149,19 +151,20 @@ pub struct RefinedCaptions {
 impl RefinedCaptions {
     #[cfg(test)]
     pub fn new(input: &[CaptionSegment], segments: Vec<CaptionSegment>) -> Self {
-        Self::with_recovery(input, segments, RecoveredWords::new())
+        let origins = infer_origins(input, &segments);
+        Self::with_origins(input, segments, origins)
     }
 
-    fn with_recovery(
+    fn with_origins(
         input: &[CaptionSegment],
         segments: Vec<CaptionSegment>,
-        recovered: RecoveredWords,
+        origins: WordOrigins,
     ) -> Self {
-        let retimed = match_retimes(input, &segments, &recovered);
+        let retimed = match_retimes(input, &segments, &origins);
         let (refined_starts, refined_ends) = refined_boundaries(input, &retimed);
         Self {
             input_signature: words_signature(input),
-            recovered,
+            origins,
             retimed,
             refined_starts,
             refined_ends,
@@ -202,6 +205,7 @@ fn refined_boundaries(
     (refined_starts, refined_ends)
 }
 
+#[cfg(test)]
 fn indexed_words(
     segments: &[CaptionSegment],
 ) -> impl Iterator<Item = (usize, usize, &CaptionWord)> {
@@ -214,33 +218,36 @@ fn indexed_words(
     })
 }
 
-/// Pairs each input word with the refined word that has its text, in order.
-/// Refinement only inserts words, so an input word missing from the output
-/// is skipped without moving on.
 fn match_retimes(
     input: &[CaptionSegment],
     refined: &[CaptionSegment],
-    recovered: &RecoveredWords,
+    origins: &[Vec<Range<usize>>],
 ) -> HashMap<WordKey, (f32, f32)> {
-    let refined: Vec<_> = indexed_words(refined)
-        .filter_map(|(chunk, index, word)| (!recovered.contains(&(chunk, index))).then_some(word))
-        .collect();
     let mut retimed = HashMap::new();
-    let mut next = 0;
-    for word in input.iter().flat_map(|segment| &segment.words) {
-        let Some(offset) = refined[next..]
-            .iter()
-            .position(|candidate| candidate.text == word.text)
-        else {
-            continue;
-        };
-        let found = refined[next + offset];
-        retimed.insert(word_key(word), (found.start, found.end));
-        next += offset + 1;
+    let originals: HashMap<_, _> = input.iter().map(|s| (s.id.as_str(), s)).collect();
+    let mut original = None;
+    for (chunk, segment) in refined.iter().enumerate() {
+        if let Some(source) = originals.get(segment.id.as_str()) {
+            original = Some(*source);
+        }
+        let Some(source) = original else { continue };
+        for (word, range) in segment.words.iter().zip(&origins[chunk]) {
+            // A merged token has no internal timing boundaries. Do not
+            // assign its full duration to each word in an edited caption.
+            if range.len() == 1
+                && let Some(old) = source.words.get(range.start)
+            {
+                retimed
+                    .entry(word_key(old))
+                    .and_modify(|times: &mut (f32, f32)| times.1 = word.end)
+                    .or_insert((word.start, word.end));
+            }
+        }
     }
     retimed
 }
 
+#[cfg(test)]
 fn refinement_distance(
     word: &CaptionWord,
     candidate: &CaptionWord,
@@ -275,41 +282,24 @@ fn refinement_distance(
     (distance.to_bits(), movement.to_bits())
 }
 
-fn follow_caption_corrections(
-    timeline: &mut cap_project::TimelineConfiguration,
-    before: &[CaptionSegment],
-    after: &[CaptionSegment],
-    recovered: &RecoveredWords,
-) {
+#[cfg(test)]
+fn infer_origins(before: &[CaptionSegment], after: &[CaptionSegment]) -> WordOrigins {
     let originals: HashMap<_, _> = before.iter().map(|s| (s.id.as_str(), s)).collect();
-    let starts: HashMap<_, _> = after
-        .iter()
-        .enumerate()
-        .map(|(i, s)| (s.id.as_str(), i))
-        .collect();
-    let mut continuations = Vec::new();
-    for track in &mut timeline.caption_segments {
-        if track.piece_edits.is_empty() || track.piece_clip.is_none() {
-            continue;
-        }
-        let id = cap_project::source_caption_id(&track.id);
-        let (Some(original), Some(&start)) = (originals.get(id), starts.get(id)) else {
+    let mut origins: WordOrigins = after.iter().map(|s| vec![0..0; s.words.len()]).collect();
+    for (start, segment) in after.iter().enumerate() {
+        let Some(original) = originals.get(segment.id.as_str()) else {
             continue;
         };
         let count = 1 + after[start + 1..]
             .iter()
             .take_while(|s| !originals.contains_key(s.id.as_str()))
             .count();
-        let chunks = &after[start..start + count];
-        let words: Vec<_> = indexed_words(chunks)
-            .filter(|(chunk, index, _)| !recovered.contains(&(start + chunk, *index)))
-            .collect();
+        let words: Vec<_> = indexed_words(&after[start..start + count]).collect();
         if words.len() < original.words.len() {
             continue;
         }
         // Recovered speech can repeat a nearby word and push the last word into a new chunk.
         let mut next = 0usize;
-        let mut positions = vec![vec![0..0; original.words.len()]; count];
         for (old, word) in original.words.iter().enumerate() {
             let last = words.len() - (original.words.len() - old);
             let key = cap_project::disfluency::normalize_word(&word.text);
@@ -336,8 +326,49 @@ fn follow_caption_corrections(
             };
             let chosen = (next..=last).min_by_key(|&i| rank(i)).unwrap_or(next);
             let (chunk, index, _) = words[chosen];
-            positions[chunk][old] = index..index + 1;
+            origins[start + chunk][index] = old..old + 1;
             next = chosen + 1;
+        }
+    }
+    origins
+}
+
+fn follow_caption_corrections(
+    timeline: &mut cap_project::TimelineConfiguration,
+    before: &[CaptionSegment],
+    after: &[CaptionSegment],
+    origins: &[Vec<Range<usize>>],
+) {
+    let originals: HashMap<_, _> = before.iter().map(|s| (s.id.as_str(), s)).collect();
+    let starts: HashMap<_, _> = after
+        .iter()
+        .enumerate()
+        .map(|(i, s)| (s.id.as_str(), i))
+        .collect();
+    let mut continuations = Vec::new();
+    for track in &mut timeline.caption_segments {
+        if track.piece_edits.is_empty() || track.piece_clip.is_none() {
+            continue;
+        }
+        let id = cap_project::source_caption_id(&track.id);
+        let (Some(original), Some(&start)) = (originals.get(id), starts.get(id)) else {
+            continue;
+        };
+        let count = 1 + after[start + 1..]
+            .iter()
+            .take_while(|s| !originals.contains_key(s.id.as_str()))
+            .count();
+        let chunks = &after[start..start + count];
+        let mut positions = vec![vec![0..0; original.words.len()]; count];
+        for (map, sources) in positions.iter_mut().zip(&origins[start..start + count]) {
+            for (index, range) in sources.iter().enumerate() {
+                for position in map.iter_mut().take(range.end).skip(range.start) {
+                    if position.end == 0 {
+                        position.start = index;
+                    }
+                    position.end = index + 1;
+                }
+            }
         }
         for (chunk, map) in chunks.iter().zip(&positions).skip(1) {
             let mut continuation = track.clone();
@@ -380,7 +411,7 @@ pub fn apply_refined_captions(
                 timeline,
                 &captions.segments,
                 &refined.segments,
-                &refined.recovered,
+                &refined.origins,
             );
         }
         captions.segments = refined.segments.clone();
@@ -432,96 +463,97 @@ pub fn apply_refined_captions(
     true
 }
 
-#[derive(Default)]
 pub(super) struct RefinedGroups {
     pub(super) words: Vec<Vec<CaptionWord>>,
-    inserted: HashMap<usize, Vec<bool>>,
+    origins: WordOrigins,
+}
+
+fn combined_origin(origins: &[Range<usize>]) -> Range<usize> {
+    let mut sources = origins.iter().filter(|range| !range.is_empty());
+    let Some(first) = sources.next() else {
+        return 0..0;
+    };
+    first.start..sources.next_back().unwrap_or(first).end
+}
+
+fn normalize_origins(group: &[CaptionWord], origins: &mut Vec<Range<usize>>) {
+    let mut kept = 0;
+    for (index, word) in group.iter().enumerate() {
+        if word.text.trim().is_empty() {
+            continue;
+        }
+        if kept != 0 && cap_project::caption_words::caption_token_attaches_to_previous(&word.text) {
+            origins[kept - 1] =
+                combined_origin(&[origins[kept - 1].clone(), origins[index].clone()]);
+        } else {
+            origins[kept] = origins[index].clone();
+            kept += 1;
+        }
+    }
+    origins.truncate(kept);
 }
 
 impl RefinedGroups {
     pub(super) fn new(words: Vec<Vec<CaptionWord>>) -> Self {
-        Self {
-            words,
-            ..Default::default()
-        }
+        let origins = words
+            .iter()
+            .map(|group| (0..group.len()).map(|i| i..i + 1).collect())
+            .collect();
+        Self { words, origins }
     }
 
     pub(super) fn prepare(&mut self, split_stutters: bool) {
-        for (index, group) in self.words.iter_mut().enumerate() {
-            if let Some(flags) = self.inserted.get_mut(&index) {
-                *flags = group
-                    .iter()
-                    .zip(flags.iter())
-                    .filter(|(word, _)| !word.text.trim().is_empty())
-                    .enumerate()
-                    .filter(|(i, (word, _))| {
-                        *i == 0
-                            || !cap_project::caption_words::caption_token_attaches_to_previous(
-                                &word.text,
-                            )
-                    })
-                    .map(|(_, (_, &added))| added)
-                    .collect();
-            }
+        for (group, origins) in self.words.iter_mut().zip(&mut self.origins) {
+            normalize_origins(group, origins);
             let words = cap_project::normalize_caption_words(std::mem::take(group));
-            *group = if !split_stutters {
-                words
-            } else if let Some(flags) = self.inserted.get_mut(&index) {
+            *group = if split_stutters {
                 super::verbatim::split_stutters_with(words, |start, count| {
-                    let recovered = flags[start];
-                    flags.splice(start..=start, std::iter::repeat_n(recovered, count));
+                    let origin = origins[start].clone();
+                    origins.splice(start..=start, std::iter::repeat_n(origin, count));
                 })
             } else {
-                super::verbatim::split_stutters(words)
+                words
             };
         }
     }
 
     fn spell(&mut self, corrector: &cap_meetings::dictionary::Corrector) {
-        if corrector.is_empty() {
-            return;
-        }
-        for (&index, flags) in &mut self.inserted {
-            let texts: Vec<_> = self.words[index].iter().map(|w| w.text.as_str()).collect();
-            for fix in corrector.fixes(&texts).into_iter().rev() {
-                if fix.len != fix.words.len() {
-                    let run = fix.start..fix.start + fix.len;
-                    let recovered = flags[run.clone()].iter().all(|&flag| flag);
-                    flags.splice(run, std::iter::repeat_n(recovered, fix.words.len()));
-                }
+        super::spell_caption_groups_with(corrector, &mut self.words, |group, fix| {
+            if fix.len != fix.words.len() {
+                let origins = &mut self.origins[group];
+                let run = fix.start..fix.start + fix.len;
+                let origin = combined_origin(&origins[run.clone()]);
+                origins.splice(run, std::iter::repeat_n(origin, fix.words.len()));
             }
-        }
-        super::spell_caption_groups(corrector, &mut self.words);
+        });
     }
 }
 
 /// Puts words back into the groups they came from; a recovered word joins
 /// the group of the word before it.
 fn regroup(groups: &[Vec<CaptionWord>], words: Vec<CaptionWord>) -> RefinedGroups {
-    let originals: Vec<(usize, &CaptionWord)> = groups
+    let mut originals = groups
         .iter()
         .enumerate()
-        .flat_map(|(group, words)| words.iter().map(move |word| (group, word)))
-        .collect();
+        .flat_map(|(group, words)| {
+            words
+                .iter()
+                .enumerate()
+                .map(move |(index, word)| (group, index, word))
+        })
+        .peekable();
     let mut regrouped = RefinedGroups::new(vec![Vec::new(); groups.len().max(1)]);
-    let mut next = 0;
     let mut group = 0;
     for word in words {
-        if let Some(&(original_group, original)) = originals.get(next)
-            && same_word(original, &word)
+        let origin = if let Some((original_group, index, _)) =
+            originals.next_if(|(_, _, original)| same_word(original, &word))
         {
             group = original_group;
-            next += 1;
-            if let Some(flags) = regrouped.inserted.get_mut(&group) {
-                flags.push(false);
-            }
+            index..index + 1
         } else {
-            regrouped
-                .inserted
-                .entry(group)
-                .or_insert_with(|| vec![false; regrouped.words[group].len()])
-                .push(true);
-        }
+            0..0
+        };
+        regrouped.origins[group].push(origin);
         regrouped.words[group].push(word);
     }
     regrouped
@@ -706,7 +738,7 @@ pub fn refine_blocking(
     )?;
     Ok(segments
         .filter(|(segments, _)| !segments.is_empty())
-        .map(|(segments, recovered)| RefinedCaptions::with_recovery(input, segments, recovered)))
+        .map(|(segments, origins)| RefinedCaptions::with_origins(input, segments, origins)))
 }
 
 /// Re-chunks each input caption's refined words on its own. The first chunk
@@ -718,26 +750,37 @@ fn keep_caption_identities(
     groups: RefinedGroups,
     language: &str,
     offsets: &[TranscriptionAudioOffset],
-) -> (Vec<CaptionSegment>, RecoveredWords) {
+) -> (Vec<CaptionSegment>, WordOrigins) {
     let mut used: HashSet<String> = input.iter().map(|segment| segment.id.clone()).collect();
-    let mut recovered = RecoveredWords::new();
-    let mut words = groups.words.into_iter().enumerate();
+    let mut origins = WordOrigins::new();
+    let mut words = groups.words.into_iter().zip(groups.origins);
     let mut refined = Vec::with_capacity(input.len());
     for segment in input {
         if segment.words.is_empty() {
             refined.push(segment.clone());
+            origins.push(Vec::new());
             continue;
         }
-        let Some((index, group)) = words.next() else {
+        let Some((group, mut sources)) = words.next() else {
             break;
         };
         let first = refined.len();
+        normalize_origins(&group, &mut sources);
+        let mut sources = sources.into_iter();
         for (chunk, part) in caption_segments_from_groups(vec![group], language)
             .into_iter()
             .enumerate()
         {
-            if let Some(mut restored) = restore_source_timestamps(vec![part], offsets).pop() {
-                restored.id = if chunk == 0 {
+            let mut chunk_origins = Vec::with_capacity(part.words.len());
+            let restored = super::restore_source_timestamps_with(vec![part], offsets, |kept| {
+                if let Some(source) = sources.next()
+                    && kept
+                {
+                    chunk_origins.push(source);
+                }
+            });
+            if let Some(mut restored) = restored.into_iter().next() {
+                restored.id = if refined.len() == first {
                     segment.id.clone()
                 } else {
                     let id = (chunk..)
@@ -748,19 +791,11 @@ fn keep_caption_identities(
                     id
                 };
                 refined.push(restored);
-            }
-        }
-        if let Some(inserted) = groups.inserted.get(&index) {
-            let chunks = &refined[first..];
-            // Restoring source times can drop words that fall outside the extracted audio.
-            if chunks.iter().map(|chunk| chunk.words.len()).sum::<usize>() == inserted.len() {
-                recovered.extend(indexed_words(chunks).zip(inserted).filter_map(
-                    |((chunk, index, _), &added)| added.then_some((first + chunk, index)),
-                ));
+                origins.push(chunk_origins);
             }
         }
     }
-    (refined, recovered)
+    (refined, origins)
 }
 
 #[cfg(test)]
@@ -775,44 +810,20 @@ mod tests {
         }
     }
 
-    fn corrected_echoes(before: Vec<CaptionWord>, after: Vec<CaptionWord>) -> String {
-        corrected_echoes_with_recovery(before, after, RecoveredWords::new())
+    fn spoken(words: &[CaptionWord]) -> CaptionSegment {
+        CaptionSegment {
+            id: "spoken".into(),
+            start: words[0].start,
+            end: words.last().unwrap().end,
+            text: cap_project::caption_text_from_words(words),
+            words: words.to_vec(),
+            recording_clip: None,
+        }
     }
 
-    fn corrected_echoes_with_recovery(
-        before: Vec<CaptionWord>,
-        after: Vec<CaptionWord>,
-        recovered: RecoveredWords,
-    ) -> String {
-        let mut timeline: cap_project::TimelineConfiguration =
-            serde_json::from_value(serde_json::json!({
-                "segments": [{"start":0., "end":5., "timescale":1.}],
-                "zoomSegments": []
-            }))
-            .unwrap();
-        let original = CaptionSegment {
-            id: "spoken".into(),
-            start: before[0].start,
-            end: before.last().unwrap().end,
-            text: "echo echo".into(),
-            words: before,
-            recording_clip: None,
-        };
-        let before = [original.clone()];
-        timeline.caption_segments =
-            cap_project::derive_caption_track_segments(&before, &timeline, &[5.]);
-        timeline.caption_segments[0].text = "First Second".into();
-        timeline.save_caption_piece_text(0, &original, &[5.]);
-        let after = [CaptionSegment {
-            start: after[0].start,
-            end: after.last().unwrap().end,
-            text: "echo echo echo".into(),
-            words: after,
-            ..original
-        }];
-        follow_caption_corrections(&mut timeline, &before, &after, &recovered);
-        let tracks = cap_project::derive_caption_track_segments(&after, &timeline, &[5.]);
-        tracks[0].text.clone()
+    fn corrected_echoes(before: Vec<CaptionWord>, after: Vec<CaptionWord>) -> String {
+        let refined = RefinedCaptions::new(&[spoken(&before)], vec![spoken(&after)]);
+        corrected_piece(&before, &refined, 0., 5., "First Second")
     }
 
     #[test]
@@ -876,36 +887,25 @@ mod tests {
             source_start: 0.,
             length: 5.,
         }];
-        let (after, recovered) = keep_caption_identities(&input, groups, "en", &offsets);
-        assert_eq!(recovered, RecoveredWords::from([(0, 1)]));
-        let refined = RefinedCaptions::with_recovery(&input, after, recovered);
+        let (after, origins) = keep_caption_identities(&input, groups, "en", &offsets);
+        assert_eq!(origins[0], [0..1, 0..0, 1..2]);
+        let refined = RefinedCaptions::with_origins(&input, after, origins);
         assert_eq!(refined.retime_of(&before[1]), Some((2.3, 2.4)));
         assert_eq!(
-            corrected_echoes_with_recovery(
-                before,
-                refined.segments[0].words.clone(),
-                refined.recovered
-            ),
+            corrected_piece(&before, &refined, 0., 5., "First Second"),
             "First echo Second"
         );
     }
 
-    fn refined_echoes(before: &[CaptionWord], groups: RefinedGroups) -> RefinedCaptions {
-        let input = [CaptionSegment {
-            id: "spoken".into(),
-            start: 1.,
-            end: 3.125,
-            text: "echo echo".into(),
-            words: before.to_vec(),
-            recording_clip: None,
-        }];
+    fn refined_words(before: &[CaptionWord], groups: RefinedGroups) -> RefinedCaptions {
+        let input = [spoken(before)];
         let offsets = [TranscriptionAudioOffset {
             concatenated_start: 0.,
             source_start: 0.,
             length: 5.,
         }];
-        let (after, recovered) = keep_caption_identities(&input, groups, "en", &offsets);
-        RefinedCaptions::with_recovery(&input, after, recovered)
+        let (after, origins) = keep_caption_identities(&input, groups, "en", &offsets);
+        RefinedCaptions::with_origins(&input, after, origins)
     }
 
     #[test]
@@ -926,12 +926,9 @@ mod tests {
         groups.prepare(true);
         let corrector = Corrector::new(&[Entry::new("don’t").with_sounds_like(&["do not"])]);
         groups.spell(&corrector);
-        let refined = refined_echoes(&before, groups);
+        let refined = refined_words(&before, groups);
         assert_eq!(refined.segments[0].text, "echo echo echo echo don’t");
-        assert_eq!(
-            refined.recovered,
-            RecoveredWords::from([(0, 0), (0, 1), (0, 4)])
-        );
+        assert_eq!(refined.origins, vec![vec![0..0, 0..0, 0..1, 1..2, 0..0]]);
         for original in &before {
             assert_eq!(
                 refined.retime_of(original),
@@ -939,11 +936,7 @@ mod tests {
             );
         }
         assert_eq!(
-            corrected_echoes_with_recovery(
-                before,
-                refined.segments[0].words.clone(),
-                refined.recovered
-            ),
+            corrected_piece(&before, &refined, 0., 5., "First Second"),
             "echo echo First Second don’t"
         );
     }
@@ -962,13 +955,9 @@ mod tests {
         groups.prepare(true);
         groups.words[0][0] = word("echo", 0.75, 0.875);
         groups.words[0][3] = word("echo", 2.9375, 3.0625);
-        let refined = refined_echoes(&before, groups);
+        let refined = refined_words(&before, groups);
         assert_eq!(
-            corrected_echoes_with_recovery(
-                before,
-                refined.segments[0].words.clone(),
-                refined.recovered
-            ),
+            corrected_piece(&before, &refined, 0., 5., "First Second"),
             "First echo echo Second"
         );
     }
@@ -987,7 +976,136 @@ mod tests {
         );
         groups.prepare(true);
         assert_eq!(groups.words[0][1].text, "echo,");
-        assert_eq!(groups.inserted[&0], [true, true, false]);
+        assert_eq!(groups.origins[0], [0..0, 0..0, 0..1]);
+    }
+
+    fn corrected_piece(
+        before: &[CaptionWord],
+        refined: &RefinedCaptions,
+        start: f64,
+        end: f64,
+        correction: &str,
+    ) -> String {
+        let mut timeline: cap_project::TimelineConfiguration =
+            serde_json::from_value(serde_json::json!({
+                "segments": [{"start":start, "end":end, "timescale":1.}],
+                "zoomSegments": []
+            }))
+            .unwrap();
+        let original = [spoken(before)];
+        timeline.caption_segments =
+            cap_project::derive_caption_track_segments(&original, &timeline, &[5.]);
+        timeline.caption_segments[0].text = correction.into();
+        timeline.save_caption_piece_text(0, &original[0], &[5.]);
+        timeline.segments[0].start = 0.;
+        timeline.segments[0].end = 5.;
+        let mut project = ProjectConfiguration {
+            timeline: Some(timeline),
+            captions: Some(cap_project::CaptionsData {
+                segments: original.into(),
+                source_timed: true,
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        assert!(apply_refined_captions(&mut project, refined, &[5.]));
+        project
+            .timeline
+            .unwrap()
+            .caption_segments
+            .into_iter()
+            .map(|track| track.text)
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
+    #[test]
+    fn an_attached_original_keeps_the_following_correction_in_place() {
+        let before = [word("'cause", 1., 1.25), word("hello", 2., 2.25)];
+        let mut words = vec![word("well", 0.25, 0.5), word("look", 0.5, 1.)];
+        words.extend_from_slice(&before);
+        let mut groups = regroup(&[before.to_vec()], words);
+        groups.prepare(true);
+        let refined = refined_words(&before, groups);
+        assert_eq!(
+            corrected_piece(&before, &refined, 1.5, 3., "Hello"),
+            "well look'cause Hello"
+        );
+    }
+
+    #[test]
+    fn a_mixed_contraction_keeps_the_later_occurrences_timing() {
+        use cap_meetings::dictionary::{Corrector, Entry};
+        let before = [word("not", 1., 1.25), word("don’t", 2., 2.25)];
+        let mut words = vec![word("do", 0.75, 1.)];
+        words.extend_from_slice(&before);
+        let mut groups = regroup(&[before.to_vec()], words);
+        groups.prepare(true);
+        groups.words[0][2] = word("don’t", 2.125, 2.375);
+        groups.spell(&Corrector::new(&[
+            Entry::new("don’t").with_sounds_like(&["do not"])
+        ]));
+        let refined = refined_words(&before, groups);
+        assert_eq!(refined.retime_of(&before[1]), Some((2.125, 2.375)));
+        assert_eq!(
+            corrected_piece(&before, &refined, 1.5, 3., "Don’t"),
+            "don’t Don’t"
+        );
+    }
+
+    #[test]
+    fn a_contracted_correction_leaves_the_following_word_intact() {
+        use cap_meetings::dictionary::{Corrector, Entry};
+        let before = vec![
+            word("hello", 0., 0.5),
+            word("do", 1., 1.25),
+            word("not", 1.25, 1.5),
+            word("world", 2., 2.5),
+        ];
+        let mut groups = RefinedGroups::new(vec![before.clone()]);
+        groups.prepare(true);
+        groups.spell(&Corrector::new(&[
+            Entry::new("don’t").with_sounds_like(&["do not"])
+        ]));
+        let refined = refined_words(&before, groups);
+        assert_eq!(
+            corrected_piece(&before, &refined, 0.75, 1.75, "never"),
+            "hello never world"
+        );
+        assert_eq!(
+            corrected_piece(&before, &refined, 0.75, 1.75, "Do Not"),
+            "hello Do Not world"
+        );
+    }
+
+    #[test]
+    fn a_dropped_word_does_not_shift_corrections_onto_a_recovered_repeat() {
+        let before = [word("echo", 1., 1.25), word("echo", 2., 2.25)];
+        let mut words = vec![word("well", 0., 0.25), word("echo", 0.5, 0.75)];
+        words.extend_from_slice(&before);
+        let mut groups = regroup(&[before.to_vec()], words);
+        groups.prepare(true);
+        groups.words[0][0].start = -0.25;
+        groups.words[0][2] = word("echo", 1.125, 1.375);
+        let refined = refined_words(&before, groups);
+        assert_eq!(refined.retime_of(&before[0]), Some((1.125, 1.375)));
+        assert_eq!(
+            corrected_piece(&before, &refined, 0.875, 1.5, "First"),
+            "echo First echo"
+        );
+    }
+
+    #[test]
+    fn an_original_stutter_can_expand_without_taking_the_next_correction() {
+        let before = [word("go-go", 1., 1.5), word("go", 2., 2.25)];
+        let mut groups = RefinedGroups::new(vec![before.to_vec()]);
+        groups.prepare(true);
+        let refined = refined_words(&before, groups);
+        assert_eq!(refined.retime_of(&before[0]), Some((1., 1.5)));
+        assert_eq!(
+            corrected_piece(&before, &refined, 1.75, 2.5, "Go"),
+            "go go Go"
+        );
     }
 
     #[test]
@@ -1041,11 +1159,14 @@ mod tests {
             source_start: 0.0,
             length: 60.0,
         }];
-        let (refined, recovered) =
+        let (refined, origins) =
             keep_caption_identities(&input, regroup(&groups, grown), "en", &offsets);
-        assert_eq!(recovered.len(), 13);
+        assert_eq!(
+            origins.iter().flatten().filter(|r| r.is_empty()).count(),
+            13
+        );
         for (chunk, index, word) in indexed_words(&refined) {
-            assert_eq!(recovered.contains(&(chunk, index)), word.text == "word");
+            assert_eq!(origins[chunk][index].is_empty(), word.text == "word");
         }
         let ids: Vec<&str> = refined.iter().map(|segment| segment.id.as_str()).collect();
         assert!(ids.len() > 2, "{ids:?}");
@@ -1078,10 +1199,7 @@ mod tests {
         }];
         let (refined, _) = keep_caption_identities(
             &input,
-            RefinedGroups {
-                words: vec![grown, vec![word("then", 6.0, 6.2)]],
-                ..Default::default()
-            },
+            RefinedGroups::new(vec![grown, vec![word("then", 6.0, 6.2)]]),
             "en",
             &offsets,
         );
@@ -1129,7 +1247,7 @@ mod tests {
             word("the", 1.02, 1.2),
             word("the", 1.45, 1.6),
         ])];
-        let retimed = match_retimes(&input, &refined, &RecoveredWords::new());
+        let retimed = match_retimes(&input, &refined, &infer_origins(&input, &refined));
         assert_eq!(retimed[&word_key(&input[0].words[0])], (1.02, 1.2));
         assert_eq!(retimed[&word_key(&input[0].words[1])], (1.45, 1.6));
     }
