@@ -1700,7 +1700,7 @@ fn start_from_hotkey(mode: Mode, cx: &mut App) {
         // `MicrophoneFeed::list()` reads every input device's configuration,
         // which held the hotkey start for over 100 ms. No selection means no
         // microphone, which needs no enumeration to know.
-        let available = match mic_name.clone() {
+        let available = match mic_name {
             Some(name) => {
                 cx.background_executor()
                     .spawn(async move { microphone_available(&name) })
@@ -1738,19 +1738,30 @@ fn start_from_hotkey(mode: Mode, cx: &mut App) {
         // `receiver.await.unwrap_or(false)`: a dismissed sheet records
         // nothing.
         if receiver.await == Ok(0) {
-            cx.update(|cx| {
-                let selected = main
-                    .read(cx)
+            let selection = |cx: &App| {
+                main.read(cx)
                     .ok()
-                    .and_then(|view| view.microphone_selection().map(|mic| mic.name.clone()));
-                if selected.is_none() {
+                    .and_then(|view| view.microphone_selection().map(|mic| mic.name.clone()))
+            };
+            let selected = cx.update(|cx| selection(cx));
+            let missing = match selected.clone() {
+                Some(name) => {
+                    !cx.background_executor()
+                        .spawn(async move { microphone_available(&name) })
+                        .await
+                }
+                None => true,
+            };
+            cx.update(|cx| {
+                let current = selection(cx);
+                if current.is_none() {
                     crate::main_window::remember_microphone_off(true);
                 }
                 start_now(
                     main,
                     mode,
                     target,
-                    selected.is_none() || selected == mic_name,
+                    current.is_none() || (missing && selected == current),
                     cx,
                 );
             });
