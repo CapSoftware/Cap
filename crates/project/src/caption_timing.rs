@@ -327,6 +327,14 @@ fn capped_word_end(start: f32, end: f32) -> f32 {
     end.min(start + MAX_CAPTION_WORD_DURATION)
 }
 
+fn split_display_end(word: &CaptionWord, original: &[[f32; 2]]) -> Option<f32> {
+    original.iter().find_map(|&[start, end]| {
+        let limit = capped_word_end(start, end);
+        (start < word.start && word.start < limit && limit < end && word.end == end)
+            .then_some(limit)
+    })
+}
+
 fn map_word_range(from: f32, to: f32, mapping: &SourceToEditedMapping) -> Option<(f64, f64)> {
     map_time_range_within_mapping(
         f64::from(from),
@@ -351,6 +359,7 @@ fn map_caption(
     mapping: &SourceToEditedMapping,
     holds: &[(f64, f64)],
     cleared_times: &[[f32; 2]],
+    split_times: &[[f32; 2]],
     keep_empty_piece: bool,
 ) -> Option<MappedCaption> {
     let hold_adjusted = |a, b| mapping.output_range(holds, a, b);
@@ -373,7 +382,13 @@ fn map_caption(
     };
     let mut mapped_words: Vec<_> = words
         .iter()
-        .filter_map(|word| map_word(word.start, word.end, &word.text))
+        .filter_map(|word| {
+            map_word(
+                word.start,
+                split_display_end(word, split_times).unwrap_or(word.end),
+                &word.text,
+            )
+        })
         .collect();
 
     let empty_draft = keep_empty_piece && mapped_words.is_empty();
@@ -433,23 +448,28 @@ fn map_caption(
 }
 
 impl CaptionSegment {
-    pub fn split_at_source(&self, split_source: f32) -> (Self, Self) {
+    pub fn split_at_source(&self, split_source: f32, split_times: &[[f32; 2]]) -> (Self, Self) {
         let mut head = self.clone();
         let mut tail = self.clone();
         head.end = split_source;
         tail.start = split_source;
         if !self.words.is_empty() {
+            let crosses_cut = |word: &CaptionWord| {
+                split_source
+                    < split_display_end(word, split_times)
+                        .unwrap_or_else(|| capped_word_end(word.start, word.end))
+            };
             head.words.retain_mut(|word| {
-                word.end = word.end.min(split_source);
+                if crosses_cut(word) {
+                    word.end = split_source;
+                }
                 word.start < word.end
             });
             tail.words.retain_mut(|word| {
-                // Moving the start first would give a word another full duration in the tail.
-                if word.start < split_source {
-                    word.end = capped_word_end(word.start, word.end);
-                    word.start = split_source;
-                }
-                word.start < word.end
+                // Transcript cuts need the full spoken interval, including time after the highlight stops.
+                let visible = crosses_cut(word);
+                word.start = word.start.max(split_source);
+                visible && word.start < word.end
             });
             head.text = caption_text_from_words(&head.words);
             tail.text = caption_text_from_words(&tail.words);
@@ -541,7 +561,18 @@ fn map_captions_to_edited_timeline(
     let mut candidates = Vec::new();
     let holds = timeline.hold_windows();
     let mut cleared_pieces = HashMap::new();
+    let mut split_times = HashMap::new();
     for track in &timeline.caption_segments {
+        if track
+            .split_word_times
+            .iter()
+            .any(|&[start, end]| capped_word_end(start, end) < end)
+        {
+            split_times.insert(
+                source_caption_id(&track.id),
+                track.split_word_times.as_slice(),
+            );
+        }
         if !track.cleared_word_times.is_empty()
             && let Some(offset) = track.display_offsets
         {
@@ -554,6 +585,10 @@ fn map_captions_to_edited_timeline(
     let mut result = Vec::new();
 
     for caption in raw_segments {
+        let original = split_times
+            .get(caption.id.as_str())
+            .copied()
+            .unwrap_or_default();
         let first_mapped = result.len();
         // The word duration cap can temporarily hide a later piece and its saved timing while typing.
         let draft = cleared_pieces
@@ -613,7 +648,9 @@ fn map_captions_to_edited_timeline(
             }
 
             let keep_empty_piece = draft.is_some_and(|clips| clips.contains(&mapping.clip_index));
-            if let Some(mut piece) = map_caption(caption, mapping, &holds, &[], keep_empty_piece) {
+            if let Some(mut piece) =
+                map_caption(caption, mapping, &holds, &[], original, keep_empty_piece)
+            {
                 let clip = &timeline.segments[mapping.clip_index];
                 let local = |time: f64, boundary: f64| {
                     if time == mapping.recording_offset + boundary {
@@ -1022,13 +1059,13 @@ impl ProjectConfiguration {
         track.start = base.start;
         track.end = base.end;
         track.words = base.words;
-        track.split_word_times.clear();
+        track.retain_split_word_limits(source);
         let editing_cleared_text = track.words.is_empty() || !track.cleared_word_times.is_empty();
         track.display_offsets = display_offsets(
             base.clip_index,
             base.start - start,
             base.end - end,
-            editing_cleared_text,
+            editing_cleared_text || !track.split_word_times.is_empty(),
         );
         if let Some(offset) = &mut track.display_offsets {
             offset.blank_span_edited = editing_cleared_text;
@@ -1096,9 +1133,9 @@ fn display_offsets(
     clip_index: usize,
     left: f64,
     right: f64,
-    blank: bool,
+    retain_zero: bool,
 ) -> Option<crate::CaptionDisplayOffsets> {
-    (blank || left != 0. || right != 0.).then_some(crate::CaptionDisplayOffsets {
+    (retain_zero || left != 0. || right != 0.).then_some(crate::CaptionDisplayOffsets {
         clip_index,
         blank_span_edited: false,
         left,
@@ -1279,6 +1316,41 @@ fn caption_offsets(
 }
 
 impl CaptionTrackSegment {
+    pub fn retain_split_word_limits(&mut self, source: &CaptionSegment) {
+        self.split_word_times.retain(|&times| {
+            source
+                .words
+                .iter()
+                .any(|word| split_display_end(word, &[times]).is_some())
+        });
+    }
+
+    pub fn preserve_split_word_limit(&mut self, source: &CaptionSegment, cut: f32) {
+        if self
+            .display_offsets
+            .is_some_and(|offset| offset.trim_source.is_some())
+        {
+            return;
+        }
+        for word in &source.words {
+            let limit = capped_word_end(word.start, word.end);
+            if word.start < cut
+                && cut < limit
+                && limit < word.end
+                && split_display_end(word, &self.split_word_times).is_none()
+            {
+                self.split_word_times.push([word.start, word.end]);
+            }
+        }
+        if !self.split_word_times.is_empty()
+            && self.display_offsets.is_none()
+            && let Some(clip) = self.projected_clip
+        {
+            // A trim can hide the entire tail. Keep its limit with the other archived timing edits.
+            self.display_offsets = display_offsets(clip, 0., 0., true);
+        }
+    }
+
     pub fn anchor_caption_split(&mut self, source: &CaptionSegment) -> bool {
         let Some(offset) = &mut self.display_offsets else {
             return false;
@@ -1465,8 +1537,14 @@ fn project_caption_edges(
             let keep_end = saved.keep_end(first, source, mapping);
             // A partial replacement can be capped earlier than the words that defined the stretch.
             let edges = if !times.is_empty()
-                && let Some(mut reference) = map_caption(source, mapping, &holds, times, false)
-            {
+                && let Some(mut reference) = map_caption(
+                    source,
+                    mapping,
+                    &holds,
+                    times,
+                    saved.split_word_times,
+                    false,
+                ) {
                 let cached = if !saved.split_word_times.is_empty()
                     && let (Some(start), Some(end)) =
                         (reference.words.first(), reference.words.last())
@@ -1492,18 +1570,27 @@ fn project_caption_edges(
                     mapping,
                     &holds,
                     source,
-                    source.words.iter().map(|w| [w.start, w.end]),
+                    source.words.iter().map(|w| {
+                        [
+                            w.start,
+                            split_display_end(w, saved.split_word_times).unwrap_or(w.end),
+                        ]
+                    }),
                     saved.split_word_times,
                     duration,
                 )
             };
             head.applied = Some(edges);
-            // The cached words own the split, but a shorter draft may not reach it.
-            // Limit the draft from the original edit's fixed edge.
-            let keep_end = if times.is_empty() {
-                keep_end
-            } else {
+            // Only pin the split if the replacement still reaches it after the word cap.
+            let keep_end = if !times.is_empty()
+                && keep_end
+                && source
+                    .word_bounds()
+                    .is_some_and(|(_, end)| end < source.end)
+            {
                 head.right == 0.
+            } else {
+                keep_end
             };
             applied.insert(i, (head, keep_end));
             continue;
@@ -1601,9 +1688,14 @@ fn project_caption_edges(
         } else {
             &[]
         };
-        let Some(mut caption) =
-            map_caption(source, &whole, &restored_holds, reference_times, false)
-        else {
+        let Some(mut caption) = map_caption(
+            source,
+            &whole,
+            &restored_holds,
+            reference_times,
+            saved.split_word_times,
+            false,
+        ) else {
             continue;
         };
         if head.is_unadjusted()
@@ -1734,9 +1826,7 @@ pub fn derive_caption_track_segments(
                 .and_then(|by_id| by_id.get(source));
             let saved = offsets.get(&(source, segment.clip_index));
             let cleared_word_times = saved.map_or_else(Vec::new, |s| s.cleared_word_times.to_vec());
-            let split_word_times = saved
-                .filter(|s| s.offset.trim_source.is_some())
-                .map_or_else(Vec::new, |s| s.split_word_times.to_vec());
+            let split_word_times = saved.map_or_else(Vec::new, |s| s.split_word_times.to_vec());
             let projected = applied.get(&index);
             let mut display_offsets = projected
                 .map(|(o, _)| *o)
@@ -2283,7 +2373,11 @@ mod tests {
     }
 
     fn clear_and_reload(project: &mut ProjectConfiguration, durations: &[f64]) {
-        let source = &mut project.captions.as_mut().unwrap().segments[0];
+        clear_piece_and_reload(project, 0, durations);
+    }
+
+    fn clear_piece_and_reload(project: &mut ProjectConfiguration, index: usize, durations: &[f64]) {
+        let source = &mut project.captions.as_mut().unwrap().segments[index];
         let words = std::mem::take(&mut source.words);
         source.text.clear();
         project
@@ -2420,7 +2514,7 @@ mod tests {
         let captions = &mut p.captions.as_mut().unwrap().segments;
         let tracks = &mut p.timeline.as_mut().unwrap().caption_segments;
         assert!(tracks[0].anchor_caption_split(&captions[0]));
-        let (head, mut tail) = captions[0].split_at_source(cut);
+        let (head, mut tail) = captions[0].split_at_source(cut, &tracks[0].split_word_times);
         tail.id = "tail".into();
         captions[0] = head;
         tracks.push(CaptionTrackSegment {
@@ -2429,6 +2523,84 @@ mod tests {
         });
         captions.push(tail);
         synchronize_captions(p, &[10.]);
+    }
+
+    #[test]
+    fn splitting_a_capped_word_preserves_its_transcript_end_and_display_limit() {
+        let mut p = project(true, 1., 6.);
+        let timeline = p.timeline.as_mut().unwrap();
+        timeline.segments.truncate(1);
+        timeline.segments[0].end = 10.;
+        synchronize_captions(&mut p, &[10.]);
+        assert_eq!(p.timeline.as_ref().unwrap().caption_segments[0].end, 3.5);
+        let source = &mut p.captions.as_mut().unwrap().segments;
+        let (head, mut tail) = source[0].split_at_source(2.25, &[]);
+        tail.id = "tail".into();
+        let tracks = &mut p.timeline.as_mut().unwrap().caption_segments;
+        let mut right = tracks[0].clone();
+        right.id.clone_from(&tail.id);
+        right.preserve_split_word_limit(&source[0], tail.start);
+        tracks.push(right);
+        source[0] = head;
+        source.push(tail);
+        synchronize_captions(&mut p, &[10.]);
+        assert!(p.trim_clip_bounds(0, 0., 2.));
+        synchronize_captions(&mut p, &[10.]);
+        assert!(p.trim_clip_bounds(0, 0., 10.));
+        p = serde_json::from_str(&serde_json::to_string(&p).unwrap()).unwrap();
+        synchronize_captions(&mut p, &[10.]);
+        let word = &p.captions.as_ref().unwrap().segments[1].words[0];
+        assert_eq!((word.start, word.end), (2.25, 6.));
+        let tracks = &p.timeline.as_ref().unwrap().caption_segments;
+        assert_eq!(
+            (tracks[0].end, tracks[1].start, tracks[1].end),
+            (2.25, 2.25, 3.5)
+        );
+        let original = &tracks[1].split_word_times;
+        let (_, tail) = p.captions.as_ref().unwrap().segments[1].split_at_source(3., original);
+        assert_eq!(tail.words[0].end, 6.);
+        assert_eq!(split_display_end(&tail.words[0], original), Some(3.5));
+    }
+
+    #[test]
+    fn retyping_the_tail_of_a_left_stretch_keeps_the_shared_start() {
+        let mut p = project(true, 1., 8.);
+        let timeline = p.timeline.as_mut().unwrap();
+        timeline.segments.truncate(1);
+        timeline.segments[0].end = 10.;
+        let source = &mut p.captions.as_mut().unwrap().segments[0];
+        source.words = [("one", 1.), ("two", 4.), ("three", 7.)]
+            .into_iter()
+            .map(|(text, start)| CaptionWord {
+                text: text.into(),
+                start,
+                end: start + 1.,
+            })
+            .collect();
+        source.text = "one two three".into();
+        synchronize_captions(&mut p, &[10.]);
+        p.timeline.as_mut().unwrap().caption_segments[0].start = 0.;
+        assert!(p.save_caption_display_timing(0, &[10.]));
+        split_stretched_word(&mut p, 4.5);
+        clear_piece_and_reload(&mut p, 1, &[10.]);
+        let tail = &mut p.captions.as_mut().unwrap().segments[1];
+        tail.text = "hi".into();
+        tail.words.push(CaptionWord {
+            text: tail.text.clone(),
+            start: tail.start,
+            end: tail.end,
+        });
+        p.timeline
+            .as_mut()
+            .unwrap()
+            .rebase_caption_text_timing(tail, &[], true, &[10.]);
+        p = serde_json::from_str(&serde_json::to_string(&p).unwrap()).unwrap();
+        synchronize_captions(&mut p, &[10.]);
+        let pieces = &p.timeline.as_ref().unwrap().caption_segments;
+        assert_eq!(
+            (pieces[0].end, pieces[1].start, pieces[1].end),
+            (4., 4., 6.5)
+        );
     }
 
     #[test]

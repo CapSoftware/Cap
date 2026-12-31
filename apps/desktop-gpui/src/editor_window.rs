@@ -7688,12 +7688,13 @@ fn caption_cut_parts(
         return None;
     }
     let split_source = split_source as f32;
-    let (head, tail) = source.split_at_source(split_source);
+    let (head, tail) = source.split_at_source(split_source, &track.split_word_times);
     Some((source_index, head, tail))
 }
 
 struct CaptionTrim {
     offsets: Option<cap_project::CaptionDisplayOffsets>,
+    split_word_times: Vec<[f32; 2]>,
     source_index: usize,
     source: cap_project::CaptionSegment,
     track_id: String,
@@ -7709,7 +7710,9 @@ impl CaptionTrim {
         *source = self.source;
         if let Some(offsets) = self.offsets {
             let index = Self::selected_index(project, &self.track_id)?;
-            project.timeline.as_mut()?.caption_segments[index].display_offsets = Some(offsets);
+            let track = &mut project.timeline.as_mut()?.caption_segments[index];
+            track.display_offsets = Some(offsets);
+            track.split_word_times = self.split_word_times;
         }
         Some(self.track_id)
     }
@@ -7738,6 +7741,7 @@ fn prepare_caption_trim(
     }
     let (source_index, head, tail) =
         caption_cut_parts(project, index, playhead, recording_durations)?;
+    let cut = tail.start;
     let (mut source, boundary) = match side {
         edits::TrimSide::Start => (tail, track.start.next_up()),
         edits::TrimSide::End => (head, track.end.next_down()),
@@ -7776,12 +7780,16 @@ fn prepare_caption_trim(
         }
         source.text = caption_text_from_words(&source.words);
     }
+    let mut retained = track.clone();
+    retained.display_offsets =
+        project.caption_cut_offsets(index, recording_durations, Some(&source));
+    if matches!(side, edits::TrimSide::Start) {
+        retained.preserve_split_word_limit(&project.captions.as_ref()?.segments[source_index], cut);
+    }
     let mut adjusted;
-    let timeline = if let Some(offset) =
-        project.caption_cut_offsets(index, recording_durations, Some(&source))
-    {
+    let timeline = if retained.display_offsets.is_some() {
         adjusted = timeline.clone();
-        adjusted.caption_segments[index].display_offsets = Some(offset);
+        adjusted.caption_segments[index] = retained;
         &adjusted
     } else {
         timeline
@@ -7817,6 +7825,7 @@ fn prepare_caption_trim(
     }
     Some(CaptionTrim {
         offsets: piece.display_offsets,
+        split_word_times: piece.split_word_times,
         source_index,
         source,
         track_id: piece.id,
@@ -7861,7 +7870,7 @@ fn split_caption_segment(
     {
         first.display_offsets
     } else {
-        first.split_word_times.clear();
+        first.retain_split_word_limits(source);
         first.display_offsets =
             project.caption_cut_offsets(index, recording_durations, Some(&head));
         project.caption_cut_offsets(index, recording_durations, Some(&tail))
@@ -7876,6 +7885,7 @@ fn split_caption_segment(
         return false;
     }
     timeline.caption_segments[index + 1].display_offsets = tail_offsets;
+    timeline.caption_segments[index + 1].preserve_split_word_limit(source, tail.start);
     timeline.caption_segments[index + 1].id.clone_from(&tail_id);
 
     tail.id = tail_id;
@@ -18466,6 +18476,39 @@ mod tests {
             assert_eq!(tracks.len(), 2);
             assert_eq!((tracks[0].start, tracks[0].end), (5., middle));
             assert_eq!((tracks[1].start, tracks[1].end), (middle, end));
+        }
+    }
+
+    #[test]
+    fn cutting_a_capped_caption_limits_only_the_highlight() {
+        for split in [true, false] {
+            let mut project = project_with_spoken_caption();
+            let source = &mut project.captions.as_mut().unwrap().segments[0];
+            source.words.truncate(1);
+            source.words[0].end = 6.;
+            source.end = 6.;
+            source.text = "hello".into();
+            cap_project::synchronize_captions(&mut project, &[10.]);
+            if split {
+                assert!(split_caption_segment(&mut project, 0, 1.25, &[10.]));
+            } else {
+                prepare_caption_trim(&project, 0, 2.25, &[10.], edits::TrimSide::Start)
+                    .unwrap()
+                    .apply(&mut project)
+                    .unwrap();
+            }
+            let loaded = reload_caption_project(&project);
+            let words = crate::transcript::model::flatten_words(loaded.captions.as_ref().unwrap());
+            let word = words.last().unwrap();
+            assert_eq!((word.start, word.end), (2.25, 6.));
+            let track = loaded
+                .timeline
+                .as_ref()
+                .unwrap()
+                .caption_segments
+                .last()
+                .unwrap();
+            assert_eq!((track.start, track.end), (2.25, 3.5));
         }
     }
 
