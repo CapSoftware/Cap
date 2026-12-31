@@ -2687,6 +2687,7 @@ impl RecordingSession {
                 }
                 #[cfg(target_os = "linux")]
                 if this.stop_requested {
+                    this.deleted_recording = true;
                     this.finish(cx);
                     return;
                 }
