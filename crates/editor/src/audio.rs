@@ -1524,7 +1524,7 @@ fn mix_music(
     let sample_rate = AudioData::SAMPLE_RATE as f64;
     let frame_start = frame_start as i64;
     let frame_end = frame_start + samples as i64;
-    let mut mixed = vec![false; samples];
+    let mut written_runs: Vec<(usize, usize)> = Vec::new();
 
     for segment in &timeline.audio_segments {
         if !segment.enabled || segment.end <= segment.start {
@@ -1568,47 +1568,146 @@ fn mix_music(
             continue;
         }
         let first_output = lo + (-src_index).max(0);
-        let input = data.samples()[first_source * channels..].chunks_exact(channels);
-
-        for (out_sample, source) in (first_output..hi).zip(input) {
-            let local = out_sample - start_sample;
-            let mut g = gain;
-            if local < fade_in {
-                g *= local as f32 / fade_in as f32;
-            }
-            let until_end = segment_len - local;
-            if until_end <= fade_out {
-                g *= until_end as f32 / fade_out as f32;
-            }
-            if g <= 0.0 {
-                continue;
-            }
-
-            let (l, r) = if channels == 1 {
-                let s = source[0] * 0.707;
-                (s, s)
-            } else {
-                (source[0], source[1])
-            };
-
-            let frame = (out_sample - frame_start) as usize;
-            out[frame * 2] += l * g;
-            out[frame * 2 + 1] += r * g;
-            mixed[frame] = true;
+        let input = &data.samples()[first_source * channels..];
+        if channels == 1 {
+            mix_music_segment::<true>(
+                input,
+                out,
+                frame_start,
+                start_sample,
+                first_output,
+                hi,
+                segment_len,
+                fade_in,
+                fade_out,
+                gain,
+                channels,
+                &mut written_runs,
+            );
+        } else {
+            mix_music_segment::<false>(
+                input,
+                out,
+                frame_start,
+                start_sample,
+                first_output,
+                hi,
+                segment_len,
+                fade_in,
+                fade_out,
+                gain,
+                channels,
+                &mut written_runs,
+            );
         }
     }
 
     // Only frames that received music are clipped: recording audio can sit
     // above 1.0 (clip volume goes to 2x) and must not change because music
     // plays elsewhere on the timeline.
-    for (frame, _) in out[..samples * 2]
-        .chunks_exact_mut(2)
-        .zip(&mixed)
-        .filter(|(_, mixed)| **mixed)
-    {
-        for sample in frame {
-            *sample = sample.clamp(-1.0, 1.0);
+    for &(start, end) in &written_runs {
+        for frame in out[start * 2..end * 2].chunks_exact_mut(2) {
+            frame[0] = frame[0].clamp(-1.0, 1.0);
+            frame[1] = frame[1].clamp(-1.0, 1.0);
         }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn mix_music_segment<const MONO: bool>(
+    input: &[f32],
+    out: &mut [f32],
+    frame_start: i64,
+    start_sample: i64,
+    first_output: i64,
+    hi: i64,
+    segment_len: i64,
+    fade_in: i64,
+    fade_out: i64,
+    gain: f32,
+    channels: usize,
+    written_runs: &mut Vec<(usize, usize)>,
+) {
+    let local0 = first_output - start_sample;
+    let local1 = hi - start_sample;
+    let mut breakpoints = [
+        local0,
+        local1,
+        fade_in.clamp(local0, local1),
+        (segment_len - fade_out).clamp(local0, local1),
+    ];
+    breakpoints.sort_unstable();
+    let mut unique = 1;
+    for read in 1..breakpoints.len() {
+        if breakpoints[read] != breakpoints[unique - 1] {
+            breakpoints[unique] = breakpoints[read];
+            unique += 1;
+        }
+    }
+    let breakpoints = &breakpoints[..unique];
+
+    let avail_frames = input.len() / channels;
+    let total_frames = (local1 - local0).max(0) as usize;
+    let base_frame = (first_output - frame_start) as usize;
+    let mut run_start: Option<usize> = None;
+    let mut prev_frame = 0usize;
+    for window in breakpoints.windows(2) {
+        let (region_start, region_end) = (window[0], window[1]);
+        if region_start >= region_end {
+            continue;
+        }
+        let in_fade = region_start < fade_in;
+        let out_fade = segment_len - region_start <= fade_out;
+        let j0 = (region_start - local0) as usize;
+        if j0 >= avail_frames {
+            continue;
+        }
+        let count = ((region_end - region_start) as usize).min(
+            total_frames
+                .saturating_sub(j0)
+                .min(avail_frames.saturating_sub(j0)),
+        );
+        let src_frames = &input[j0 * channels..(j0 + count) * channels];
+        let out_frames = &mut out[(base_frame + j0) * 2..(base_frame + j0 + count) * 2];
+        for (j, (oframe, source)) in out_frames
+            .chunks_exact_mut(2)
+            .zip(src_frames.chunks_exact(channels))
+            .enumerate()
+        {
+            let local = region_start + j as i64;
+            let mut g = gain;
+            if in_fade {
+                g *= local as f32 / fade_in as f32;
+            }
+            if out_fade {
+                let until_end = segment_len - local;
+                g *= until_end as f32 / fade_out as f32;
+            }
+            if (in_fade || out_fade) && g <= 0.0 {
+                if let Some(start) = run_start.take() {
+                    written_runs.push((start, prev_frame + 1));
+                }
+                continue;
+            }
+            let (l, r) = if MONO {
+                let s = source[0] * 0.707;
+                (s, s)
+            } else {
+                (source[0], source[1])
+            };
+            oframe[0] += l * g;
+            oframe[1] += r * g;
+            if run_start.is_none() {
+                run_start = Some(base_frame + j0 + j);
+            }
+            prev_frame = base_frame + j0 + j;
+        }
+        if let Some(start) = run_start.take() {
+            written_runs.push((start, prev_frame + 1));
+        }
+    }
+    if let Some(start) = run_start.take() {
+        written_runs.push((start, prev_frame + 1));
     }
 }
 
@@ -3316,8 +3415,34 @@ impl<T: FromSampleBytes + cpal::FromSample<f32>> ProgressiveAudioBuffer<T> {
             let primary_end = timeline.primary_end.load(Ordering::Acquire);
             let wrap_end = timeline.wrap_end.load(Ordering::Acquire);
 
-            for (i, slot) in buffer[..to_copy].iter_mut().enumerate() {
-                let mut idx = self.read_position + i;
+            // Breakpoints in the unshifted position domain: every point where
+            // the shift or the rendered classification can change. Between
+            // consecutive breakpoints the mapping is one contiguous copy.
+            let end_pos = self.read_position + to_copy;
+            let mut breakpoints = [
+                self.read_position,
+                end_pos,
+                self.shift_from,
+                primary_start,
+                primary_end,
+                wrap_end,
+                samples.len(),
+                primary_start.saturating_sub(self.shift),
+                primary_end.saturating_sub(self.shift),
+                wrap_end.saturating_sub(self.shift),
+                samples.len().saturating_sub(self.shift),
+            ];
+            breakpoints.sort_unstable();
+            let mut unique = 1;
+            for read in 1..breakpoints.len() {
+                if breakpoints[read] != breakpoints[unique - 1] {
+                    breakpoints[unique] = breakpoints[read];
+                    unique += 1;
+                }
+            }
+            let breakpoints = &breakpoints[..unique];
+            let evaluate = |pos: usize| -> (bool, usize) {
+                let mut idx = pos;
                 if idx >= self.shift_from {
                     idx += self.shift;
                 }
@@ -3327,11 +3452,38 @@ impl<T: FromSampleBytes + cpal::FromSample<f32>> ProgressiveAudioBuffer<T> {
                     } else {
                         idx < wrap_end
                     };
-                *slot = if rendered {
-                    convert(f32::from_bits(samples[idx].load(Ordering::Relaxed)))
+                (rendered, idx)
+            };
+            let mut run_start = self.read_position;
+            for &breakpoint in breakpoints {
+                if breakpoint <= run_start || breakpoint > end_pos {
+                    continue;
+                }
+                let (rendered, mut idx) = evaluate(run_start);
+                let offset = run_start - self.read_position;
+                let run = &mut buffer[offset..breakpoint - self.read_position];
+                if rendered {
+                    for slot in run.iter_mut() {
+                        *slot = convert(f32::from_bits(samples[idx].load(Ordering::Relaxed)));
+                        idx += 1;
+                    }
                 } else {
-                    silence
-                };
+                    run.fill(silence);
+                }
+                run_start = breakpoint;
+            }
+            if run_start < end_pos {
+                let (rendered, mut idx) = evaluate(run_start);
+                let offset = run_start - self.read_position;
+                let run = &mut buffer[offset..to_copy];
+                if rendered {
+                    for slot in run.iter_mut() {
+                        *slot = convert(f32::from_bits(samples[idx].load(Ordering::Relaxed)));
+                        idx += 1;
+                    }
+                } else {
+                    run.fill(silence);
+                }
             }
             self.read_position += to_copy;
         }
@@ -3585,16 +3737,36 @@ impl<T: FromSampleBytes + cpal::FromSample<f32>> StreamingAudioBuffer<T> {
         let generation = self.timeline.published_generation.load(Ordering::Acquire);
         let start = self.timeline.published_start.load(Ordering::Acquire);
         let end = self.timeline.published_end.load(Ordering::Acquire);
-        for (offset, sample) in buffer.iter_mut().enumerate() {
-            let position = self.read_position + offset;
-            *sample = if generation == self.generation && position >= start && position < end {
-                convert(f32::from_bits(
-                    self.timeline.samples[position % self.timeline.samples.len()]
-                        .load(Ordering::Relaxed),
-                ))
+        let samples = &self.timeline.samples;
+        if generation != self.generation || samples.is_empty() {
+            buffer.fill(silence);
+        } else {
+            let len = samples.len();
+            let read_end = self.read_position.saturating_add(buffer.len());
+            let rendered_start = start.max(self.read_position);
+            let rendered_end = end.min(read_end);
+            if rendered_start >= rendered_end {
+                buffer.fill(silence);
             } else {
-                silence
-            };
+                let head = rendered_start - self.read_position;
+                buffer[..head].fill(silence);
+                let mut position = rendered_start;
+                let mut out_offset = head;
+                let mut ring = position % len;
+                while position < rendered_end {
+                    let take = (len - ring).min(rendered_end - position);
+                    for (dst, src) in buffer[out_offset..out_offset + take]
+                        .iter_mut()
+                        .zip(&samples[ring..ring + take])
+                    {
+                        *dst = convert(f32::from_bits(src.load(Ordering::Relaxed)));
+                    }
+                    position += take;
+                    out_offset += take;
+                    ring = 0;
+                }
+                buffer[out_offset..].fill(silence);
+            }
         }
         self.advance_to(self.read_position.saturating_add(buffer.len()));
     }
