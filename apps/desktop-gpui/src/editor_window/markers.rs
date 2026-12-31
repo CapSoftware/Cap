@@ -129,12 +129,12 @@ pub(super) fn marker_press(
             .find(|marker| (marker.time - at).abs() < 0.5 / EDITOR_PREVIEW_FPS as f64)
             .map(|marker| MarkerPress::Select(marker.index))
     };
-    if !timeline
+    let at = timeline
         .hold_windows()
-        .iter()
-        .any(|&(start, end)| time >= start && time < end)
-        && let Some(selection) = hit(time)
-    {
+        .into_iter()
+        .find(|&(start, end)| time >= start && time < end)
+        .map_or(time, |(_, end)| end);
+    if let Some(selection) = hit(at) {
         return Some(selection);
     }
     let (recording_clip, source) = timeline.source_for_output_time(time)?;
