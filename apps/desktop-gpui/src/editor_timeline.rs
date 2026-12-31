@@ -2075,6 +2075,17 @@ fn effective_to_output(holds: &[(f64, f64)], effective: f64) -> f64 {
     output
 }
 
+fn clip_hold_windows(holds: &[(f64, f64)], start: f64, end: f64) -> Arc<[(f64, f64)]> {
+    // TimelineConfiguration::hold_windows merges overlaps, so both endpoints are ordered.
+    let first = holds.partition_point(|&(_, right)| right <= start);
+    holds[first..]
+        .iter()
+        .take_while(|&&(left, _)| left < end || end.is_nan())
+        .map(|(left, right)| (left.max(start), right.min(end)))
+        .filter(|(left, right)| right > left)
+        .collect()
+}
+
 /// `relativeSegment` (`TL/ClipTrack.tsx:636-666`): a clip's on-screen box is
 /// its gapless offset and duration pushed through the hold windows, so the box
 /// stretches across every pause a fullscreen text segment inserts inside it.
@@ -2092,11 +2103,7 @@ fn clip_rows(
             let previous = offsets.get(index).copied().unwrap_or(0.);
             let start = effective_to_output(holds, previous).max(0.);
             let end = effective_to_output(holds, previous + segment.duration());
-            let inner_holds: Arc<[(f64, f64)]> = holds
-                .iter()
-                .map(|(hold_start, hold_end)| (hold_start.max(start), hold_end.min(end)))
-                .filter(|(hold_start, hold_end)| hold_end > hold_start)
-                .collect();
+            let inner_holds = clip_hold_windows(holds, start, end);
             Segment {
                 start,
                 end,
@@ -5846,6 +5853,24 @@ mod tests {
         // A gap still produces the rows below it -- lane 1 exists because
         // lane 2 is used.
         assert_eq!(lane_count(&[segment(0), segment(2)]), 3);
+    }
+
+    #[test]
+    fn clip_holds_exclude_touching_edges_and_clip_each_overlap_independently() {
+        let holds = [(0., 1.), (2., 4.), (5., 6.), (7., 9.), (10., 11.)];
+        assert_eq!(
+            &*clip_hold_windows(&holds, 1., 10.),
+            &[(2., 4.), (5., 6.), (7., 9.)]
+        );
+        assert_eq!(
+            &*clip_hold_windows(&holds, 3., 8.),
+            &[(3., 4.), (5., 6.), (7., 8.)]
+        );
+        assert_eq!(&*clip_hold_windows(&holds, 7., 8.5), &[(7., 8.5)]);
+        for (start, end) in [(1., 2.), (3., 3.), (6., 2.), (11., 15.)] {
+            assert!(clip_hold_windows(&holds, start, end).is_empty());
+        }
+        assert!(clip_hold_windows(&[], 0., 5.).is_empty());
     }
 
     #[test]
