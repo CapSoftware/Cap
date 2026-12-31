@@ -216,16 +216,27 @@ fn match_retimes(
 fn refinement_distance(
     word: &CaptionWord,
     candidate: &CaptionWord,
-    repeat: Option<(&CaptionWord, &CaptionWord)>,
-) -> f32 {
+    previous: Option<(&CaptionWord, &CaptionWord)>,
+    following: Option<(&CaptionWord, &CaptionWord)>,
+) -> (u32, u32) {
     let start = candidate.start - word.start;
     let end = candidate.end - word.end;
-    let Some((other, refined)) = repeat else {
-        return start.abs() + end.abs();
+    let movement = start.abs() + end.abs();
+    let Some((other, refined)) = previous.or(following) else {
+        return (movement.to_bits(), movement.to_bits());
     };
-    // A recovered repeat can be closer to one word while breaking the spacing of the pair.
-    let cost = |x: f32, y: f32| x.abs().max(y.abs()) + (x - y).abs();
-    cost(start, refined.start - other.start) + cost(end, refined.end - other.end)
+    // Look ahead to place a repeated pair together. Once the first match is fixed,
+    // only the next word can move. Break ties by its own displacement.
+    let cost = |x: f32, y: f32| {
+        let shift = if previous.is_some() {
+            x.abs()
+        } else {
+            x.abs().max(y.abs())
+        };
+        shift + (x - y).abs()
+    };
+    let distance = cost(start, refined.start - other.start) + cost(end, refined.end - other.end);
+    (distance.to_bits(), movement.to_bits())
 }
 
 fn follow_caption_corrections(
@@ -285,14 +296,13 @@ fn follow_caption_corrections(
             let following = original.words.get(old + 1).filter(|w| matches(w));
             let rank = |i: usize| {
                 let candidate = words[i].2;
-                let neighbor = previous.or_else(|| {
-                    let other = following?;
+                let neighbor = following.and_then(|other| {
                     let refined = words.get(i + 1)?.2;
                     matches(refined).then_some((other, refined))
                 });
                 let moved = (candidate.start, candidate.end) != (word.start, word.end);
-                let distance = refinement_distance(word, candidate, neighbor);
-                (!matches(candidate), moved, distance.to_bits())
+                let distance = refinement_distance(word, candidate, previous, neighbor);
+                (!matches(candidate), moved, distance)
             };
             let chosen = (next..=last).min_by_key(|&i| rank(i)).unwrap_or(next);
             let (chunk, index, _) = words[chosen];
@@ -647,8 +657,7 @@ mod tests {
         }
     }
 
-    #[test]
-    fn shifted_echoes_keep_their_corrections_after_an_earlier_echo_is_recovered() {
+    fn corrected_echoes(before: Vec<CaptionWord>, after: Vec<CaptionWord>) -> String {
         let mut timeline: cap_project::TimelineConfiguration =
             serde_json::from_value(serde_json::json!({
                 "segments": [{"start":0., "end":5., "timescale":1.}],
@@ -657,10 +666,10 @@ mod tests {
             .unwrap();
         let original = CaptionSegment {
             id: "spoken".into(),
-            start: 2.,
-            end: 2.5,
+            start: before[0].start,
+            end: before.last().unwrap().end,
             text: "echo echo".into(),
-            words: vec![word("echo", 2., 2.2), word("echo", 2.3, 2.5)],
+            words: before,
             recording_clip: None,
         };
         let before = [original.clone()];
@@ -669,19 +678,41 @@ mod tests {
         timeline.caption_segments[0].text = "First Second".into();
         timeline.save_caption_piece_text(0, &original, &[5.]);
         let after = [CaptionSegment {
-            start: 1.,
-            end: 2.51,
+            start: after[0].start,
+            end: after.last().unwrap().end,
             text: "echo echo echo".into(),
-            words: vec![
-                word("echo", 1., 1.2),
-                word("echo", 2.01, 2.21),
-                word("echo", 2.31, 2.51),
-            ],
+            words: after,
             ..original
         }];
         follow_caption_corrections(&mut timeline, &before, &after);
         let tracks = cap_project::derive_caption_track_segments(&after, &timeline, &[5.]);
-        assert_eq!(tracks[0].text, "echo First Second");
+        tracks[0].text.clone()
+    }
+
+    #[test]
+    fn shifted_echoes_keep_their_corrections_after_an_earlier_echo_is_recovered() {
+        let text = corrected_echoes(
+            vec![word("echo", 2., 2.2), word("echo", 2.3, 2.5)],
+            vec![
+                word("echo", 1., 1.2),
+                word("echo", 2.01, 2.21),
+                word("echo", 2.31, 2.51),
+            ],
+        );
+        assert_eq!(text, "echo First Second");
+    }
+
+    #[test]
+    fn a_recovered_echo_between_shifted_words_stays_uncorrected() {
+        let text = corrected_echoes(
+            vec![word("echo", 1., 1.06), word("echo", 3., 3.06)],
+            vec![
+                word("echo", 0.85, 0.91),
+                word("echo", 2.89, 2.95),
+                word("echo", 2.96, 3.02),
+            ],
+        );
+        assert_eq!(text, "First echo Second");
     }
 
     #[test]
