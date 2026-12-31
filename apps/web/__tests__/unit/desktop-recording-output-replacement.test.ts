@@ -899,7 +899,7 @@ describe("intentional administrator replacements", () => {
 		video.source = { type: "desktopSegments" };
 		video.transcriptionStatus = "PROCESSING";
 		await invalidateVideoCache("video");
-		expect(video.transcriptionStatus).toBe("PROCESSING");
+		expect(video.transcriptionStatus).toBeNull();
 		expect(video.metadata.replacementTranscriptionPending).toBe(true);
 		expect(events.slice(-2)).toEqual(["committed", "queued"]);
 		expect(mocks.queue).toHaveBeenCalledWith("video");
@@ -924,7 +924,7 @@ describe("intentional administrator replacements", () => {
 			video = { ...video, transcriptionStatus: "COMPLETE" };
 		});
 		await invalidateVideoCache("video");
-		expect(video.transcriptionStatus).toBe("PROCESSING");
+		expect(video.transcriptionStatus).toBeNull();
 		expect(video.metadata.replacementTranscriptionPending).toBe(true);
 		expect(mocks.queue).toHaveBeenCalledExactlyOnceWith("video");
 	});
@@ -937,10 +937,20 @@ describe("intentional administrator replacements", () => {
 			message: "workflow unavailable",
 		});
 		await invalidateVideoCache("video");
-		expect(video.transcriptionStatus).toBe("PROCESSING");
+		expect(video.transcriptionStatus).toBeNull();
 		expect(video.metadata.replacementTranscriptionPending).toBe(true);
 		await invalidateVideoCache("video");
 		expect(mocks.queue).toHaveBeenCalledTimes(2);
+	});
+
+	it("carries an interrupted restart across a second replacement after dispatch failed", async () => {
+		video.transcriptionStatus = null;
+		video.metadata.replacementTranscriptionPending = true;
+		video.metadata.adminReplacementId = "previous";
+		await invalidateVideoCache("video");
+		expect(video.metadata.adminReplacementId).not.toBe("previous");
+		expect(video.metadata.replacementTranscriptionPending).toBe(true);
+		expect(mocks.queue).toHaveBeenCalledExactlyOnceWith("video");
 	});
 
 	it("does not start transcription for an unviewed import", async () => {

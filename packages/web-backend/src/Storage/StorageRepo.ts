@@ -12,8 +12,8 @@ import {
 import * as Dz from "drizzle-orm";
 import { Effect, Option } from "effect";
 
-import { Database } from "../Database.ts";
-import { type StorageClient, StorageTransaction } from "./transaction.ts";
+import { Database, type DbClient } from "../Database.ts";
+import { DrivePublicationStorage } from "./publication.ts";
 
 export const getObjectKeyHash = (key: string) =>
 	createHash("sha256").update(key).digest("hex");
@@ -89,11 +89,11 @@ export class StorageRepo extends Effect.Service<StorageRepo>()("StorageRepo", {
 	effect: Effect.gen(function* () {
 		const pool = yield* Database;
 		const db = {
-			use: <T>(query: (client: StorageClient) => Promise<T>) =>
-				Effect.flatMap(StorageTransaction, (tx) =>
-					tx
+			use: <T>(query: (client: DbClient) => Promise<T>) =>
+				Effect.flatMap(DrivePublicationStorage, (storage) =>
+					storage
 						? Effect.tryPromise({
-								try: () => query(tx),
+								try: () => query(storage),
 								catch: (cause) => new DatabaseError({ cause }),
 							})
 						: pool.use(query),

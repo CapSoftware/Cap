@@ -7,7 +7,7 @@ import { start } from "workflow/api";
 import { isMediaProcessingSuspended } from "@/lib/media-processing-policy";
 import {
 	matchesAdminReplacement,
-	pendingReplacementTranscription,
+	releaseTranscriptionClaim,
 } from "@/lib/transcription-claim";
 import { transcribeVideoWorkflow } from "@/workflows/transcribe";
 
@@ -127,13 +127,9 @@ export async function transcribeVideo(
 		};
 	}
 
-	const pendingReplacement =
-		!!adminReplacementId &&
-		video.transcriptionStatus === "PROCESSING" &&
-		video.metadata?.replacementTranscriptionPending === true;
 	if (
 		video.transcriptionStatus === "COMPLETE" ||
-		(video.transcriptionStatus === "PROCESSING" && !pendingReplacement) ||
+		video.transcriptionStatus === "PROCESSING" ||
 		video.transcriptionStatus === "SKIPPED" ||
 		video.transcriptionStatus === "NO_AUDIO" ||
 		video.transcriptionStatus === "ERROR"
@@ -188,15 +184,9 @@ export async function transcribeVideo(
 		? new Date().toISOString()
 		: null;
 
-	const metadata = pendingReplacement
+	const metadata = adminReplacementId
 		? sql`JSON_REMOVE(${videos.metadata}, '$.replacementTranscriptionPending')`
 		: sql`COALESCE(${videos.metadata}, JSON_OBJECT())`;
-	const claimable = pendingReplacement
-		? and(
-				eq(videos.transcriptionStatus, "PROCESSING"),
-				pendingReplacementTranscription(),
-			)
-		: isNull(videos.transcriptionStatus);
 	let claimed = false;
 	try {
 		const transitionResult = await db()
@@ -207,11 +197,11 @@ export async function transcribeVideo(
 					? {
 							metadata: sql`JSON_SET(${metadata}, '$.transcriptionQueuedAt', ${queuedAt})`,
 						}
-					: pendingReplacement
+					: adminReplacementId
 						? { metadata }
 						: {}),
 			})
-			.where(and(sameRecording, claimable));
+			.where(and(sameRecording, isNull(videos.transcriptionStatus)));
 
 		if (getAffectedRows(transitionResult) === 0) {
 			return {
@@ -246,13 +236,7 @@ export async function transcribeVideo(
 		if (claimed)
 			await db()
 				.update(videos)
-				.set(
-					pendingReplacement
-						? {
-								metadata: sql`JSON_SET(JSON_REMOVE(${videos.metadata}, '$.transcriptionQueuedAt'), '$.replacementTranscriptionPending', CAST('true' AS JSON))`,
-							}
-						: { transcriptionStatus: null },
-				)
+				.set(releaseTranscriptionClaim(adminReplacementId))
 				.where(
 					and(sameRecording, eq(videos.transcriptionStatus, "PROCESSING")),
 				);

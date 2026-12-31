@@ -1,7 +1,7 @@
-import { db } from "@cap/database";
+import { db, drivePublicationStorageDb } from "@cap/database";
 import { videoEdits, videos } from "@cap/database/schema";
 import type { Storage } from "@cap/web-backend/src/Storage/index";
-import { StorageTransaction } from "@cap/web-backend/src/Storage/transaction";
+import { DrivePublicationStorage } from "@cap/web-backend/src/Storage/publication";
 import { eq } from "drizzle-orm";
 import { Effect } from "effect";
 import { getEditTranscriptObjectKey } from "@/lib/edit-transcript";
@@ -38,12 +38,16 @@ export async function publishTranscription(
 			!matchesTranscriptionSource(current, video)
 		)
 			return false;
-		// Drive also queries storage_objects. Waiting for another pooled connection
-		// here can deadlock when every publisher already holds a video lock.
+		// Drive files survive a rollback. Their IDs and token leases must commit
+		// independently, and each retry must see other workers’ commits.
 		const publish = <A, E>(write: Effect.Effect<A, E>) =>
 			runWorkflowPromise(
 				bucket.provider === "googleDrive"
-					? Effect.provideService(write, StorageTransaction, tx)
+					? Effect.provideService(
+							write,
+							DrivePublicationStorage,
+							drivePublicationStorageDb(),
+						)
 					: write,
 			);
 		await bucket

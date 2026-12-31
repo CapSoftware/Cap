@@ -64,7 +64,8 @@ function transcriptionInProgress(video: typeof videos.$inferSelect) {
 	return (
 		video.transcriptionStatus === "PROCESSING" ||
 		(video.transcriptionStatus === null &&
-			video.metadata?.liveTranscript?.status === "active")
+			(video.metadata?.liveTranscript?.status === "active" ||
+				video.metadata?.replacementTranscriptionPending === true))
 	);
 }
 
@@ -112,7 +113,7 @@ export async function invalidateVideoCache(videoId: string) {
 			.update(videos)
 			.set({
 				metadata,
-				...(interrupted ? { transcriptionStatus: "PROCESSING" as const } : {}),
+				...(interrupted ? { transcriptionStatus: null } : {}),
 				source:
 					lockedVideo.source.type === "webMP4"
 						? { type: "webMP4" }

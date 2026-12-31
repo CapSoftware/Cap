@@ -47,11 +47,11 @@ it("keeps updatedAt on Google Drive token cache writes so pickers still prefer t
 	}
 });
 
-it("uses the publication connection for Drive object and token operations only within the supplied scope", async () => {
-	const { StorageTransaction } = await import(
-		"@cap/web-backend/src/Storage/transaction"
+it("uses the independent autocommit pool for Drive object and token operations only within the supplied scope", async () => {
+	const { DrivePublicationStorage } = await import(
+		"@cap/web-backend/src/Storage/publication"
 	);
-	const tx = db();
+	const storage = db();
 	vi.mocked(db).mockClear();
 	const integrationId = Storage.StorageIntegrationId.make("integration-2");
 	const initial = mocks.queries.length;
@@ -65,7 +65,7 @@ it("uses the publication connection for Drive object and token operations only w
 				12,
 			);
 			yield* repo.releaseGoogleDriveTokenRefreshLease(integrationId, "lease");
-		}).pipe(Effect.provideService(StorageTransaction, tx));
+		}).pipe(Effect.provideService(DrivePublicationStorage, storage));
 		expect(db).not.toHaveBeenCalled();
 		expect(mocks.queries).toHaveLength(initial + 3);
 		yield* repo.getObjectByKey(integrationId, "video/other.vtt");

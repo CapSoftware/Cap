@@ -55,6 +55,7 @@ const videoRow = vi.hoisted(() => ({
 
 const state = vi.hoisted(() => ({
 	drive: false,
+	driveStorage: {},
 	transaction: undefined as unknown,
 	current: undefined as Record<string, unknown> | undefined,
 	editRows: [] as unknown[],
@@ -72,6 +73,7 @@ vi.mock("@cap/env", () => ({
 vi.mock("@cap/database/schema", () => schemaMocks);
 
 vi.mock("@cap/database", () => ({
+	drivePublicationStorageDb: () => state.driveStorage,
 	db: () => ({
 		transaction<T>(run: (tx: unknown) => Promise<T>) {
 			state.transaction = this;
@@ -423,18 +425,19 @@ describe("transcribeVideoWorkflow earlyFromSegments", () => {
 		expect(mocks.updates).toContainEqual({ transcriptionStatus: "COMPLETE" });
 	});
 
-	it("publishes both Drive transcripts on the video lock connection", async () => {
-		const { StorageTransaction } = await import(
-			"@cap/web-backend/src/Storage/transaction"
+	it("keeps both Drive file mappings independent of the video transaction", async () => {
+		const { DrivePublicationStorage } = await import(
+			"@cap/web-backend/src/Storage/publication"
 		);
 		const { transcribeVideoWorkflow } = await import("@/workflows/transcribe");
 		state.drive = true;
 		const writes: string[] = [];
 		mocks.putObject.mockImplementation((key: string) =>
-			Effect.map(StorageTransaction, (tx) => {
+			Effect.map(DrivePublicationStorage, (storage) => {
 				if (!key.includes("/transcription.")) return;
-				expect(tx).toBeDefined();
-				expect(tx).toBe(state.transaction);
+				expect(state.transaction).toBeDefined();
+				expect(storage).toBe(state.driveStorage);
+				expect(storage).not.toBe(state.transaction);
 				writes.push(key);
 			}),
 		);

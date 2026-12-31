@@ -455,12 +455,12 @@ describe("transcribeVideo", () => {
 			]);
 		});
 
-		it("restores a pending replacement on failed start without releasing it to stale jobs", async () => {
+		it("releases a failed replacement start for immediate retry while preserving recovery", async () => {
 			mockQueryResult = [
 				{
 					video: {
 						id: "video-123",
-						transcriptionStatus: "PROCESSING",
+						transcriptionStatus: null,
 						metadata: {
 							adminReplacementId: "new",
 							transcribeOnView: true,
@@ -478,11 +478,12 @@ describe("transcribeVideo", () => {
 			expect(mockSet.mock.calls[1]?.[0].metadata.strings.join("?")).toContain(
 				"'$.replacementTranscriptionPending'",
 			);
-			expect(mockSet.mock.calls[1]?.[0]).not.toHaveProperty(
-				"transcriptionStatus",
-			);
+			expect(mockSet.mock.calls[1]?.[0].transcriptionStatus).toBeNull();
 			await transcribeVideo("video-123" as Video.VideoId, "user-456");
 			expect(mockStart).toHaveBeenCalledTimes(2);
+			expect(
+				mockSet.mock.calls[2]?.[0].metadata.values[0].strings.join("?"),
+			).toContain("JSON_REMOVE(?, '$.replacementTranscriptionPending')");
 			expect(mockStart).toHaveBeenLastCalledWith(transcribeVideoWorkflow, [
 				expect.objectContaining({
 					adminReplacementId: "new",
