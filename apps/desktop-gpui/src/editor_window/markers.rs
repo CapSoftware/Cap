@@ -182,15 +182,15 @@ pub(super) fn marker_press(
                         && delta < epsilon * target.timescale;
                     let shared = segment == source.segment_index && shared_outgoing == Some(index);
                     (repeated || shared || continuous(index, segment)).then_some((
-                        segment != first,
+                        segment != first && (drawn_at - output_end).abs() > 1e-9,
                         (flag.time - at).abs(),
                         delta,
                         flag.index,
                     ))
                 })
             })
-            // A different trim at the hold end is a fallback. On the same
-            // trim, rounding can put the held frame on either side of a title.
+            // A crossfade can put both trims at the same ruler position.
+            // Only a distinct hold-end position is a fallback.
             .min_by(|a, b| {
                 a.0.cmp(&b.0)
                     .then_with(|| a.1.total_cmp(&b.1))
@@ -1919,6 +1919,33 @@ mod tests {
             assert!(matches!(
                 (hit, press),
                 (true, Some(MarkerPress::Select(0))) | (false, Some(MarkerPress::Add(_)))
+            ));
+        }
+    }
+
+    #[test]
+    fn coincident_hold_lookups_choose_the_nearest_flag_across_the_crossfade() {
+        let timeline: TimelineConfiguration = serde_json::from_value(serde_json::json!({
+            "segments": [
+                {"start": 0.0, "end": 3.0, "timescale": 1.0},
+                {"start": 1.01171875, "end": 7.0, "timescale": 4.0}
+            ],
+            "transitions": [{"segmentIndex": 1, "duration": 0.5, "type": "cross-fade"}],
+            "zoomSegments": [],
+            "textSegments": [{"start": 2.99609375, "end": 6.0, "layout": "fullscreen"}],
+        }))
+        .unwrap();
+        let markers = [
+            TimelineMarker::new(0, 2.9990234375),
+            TimelineMarker::new(0, 3.001953125),
+        ];
+        let placed = timeline.place_markers(&markers);
+        assert_eq!(timeline.output_time_for_source(0, 2.99609375), Some(6.0));
+        assert_eq!(placed[0].index, 1);
+        for press in [5.0, 6.0] {
+            assert!(matches!(
+                marker_press(&timeline, &markers, &placed, press),
+                Some(MarkerPress::Select(1))
             ));
         }
     }
