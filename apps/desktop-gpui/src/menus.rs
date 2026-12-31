@@ -1153,6 +1153,7 @@ fn apply_quit_action(action: QuitAction, cx: &mut App) {
                 message
             });
             tracing::warn!(%message);
+            let generation = cx.global::<QuitCoordinator>().gate.generation;
             let detail = format!("{message}\n\n{}", tr::dialog::quit::files_kept());
             cx.spawn(async move |cx| {
                 let quit_anyway = platform::confirm_dialog(
@@ -1162,11 +1163,16 @@ fn apply_quit_action(action: QuitAction, cx: &mut App) {
                     tr::dialog::quit::keep_open(),
                     true,
                 );
-                if quit_anyway {
-                    cx.update(quit_with_unconfirmed_recording);
-                } else {
-                    cx.update(crate::permissions::cancel_relaunch);
-                }
+                cx.update(|cx| {
+                    if cx.global::<QuitCoordinator>().gate.generation != generation {
+                        return;
+                    }
+                    if quit_anyway {
+                        quit_with_unconfirmed_recording(cx);
+                    } else {
+                        crate::permissions::cancel_relaunch(cx);
+                    }
+                });
             })
             .detach();
         }
