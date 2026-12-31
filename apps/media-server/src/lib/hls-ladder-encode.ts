@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { mkdir, readFile, rm, stat } from "node:fs/promises";
 import { join } from "node:path";
+import { holdsHiddenMedia } from "./hidden-media";
 import {
 	buildHlsAudioArgs,
 	buildHlsLadderArgs,
@@ -164,12 +165,21 @@ export async function encodeHlsLadder(
 		maxOutputSeconds,
 	};
 
+	// A trimmed source is not copied and not decoded on the GPU. Reading a long
+	// one takes seconds, so only a step that depends on it waits.
+	let hiddenMedia: Promise<boolean> | undefined;
+	const isTrimmed = () => {
+		hiddenMedia ??= holdsHiddenMedia(inputPath, signal);
+		return hiddenMedia;
+	};
+
 	const encodeVideo = async (): Promise<"nvenc" | "libx264"> => {
 		const nvenc = nvencOptionsFromEnv();
 		if (nvenc) {
 			const gpuDecode =
 				hdr === null &&
-				canDecodeOnGpu(metadata.videoCodec, rotation, nvenc.gpuDecodeCodecs);
+				canDecodeOnGpu(metadata.videoCodec, rotation, nvenc.gpuDecodeCodecs) &&
+				!(await isTrimmed());
 			try {
 				await runTranscodeCommand(
 					buildHlsLadderArgs({
@@ -224,13 +234,13 @@ export async function encodeHlsLadder(
 				? // The whole video's audio rides with the first slice, so encoding it
 					// would hold that slice to the speed of one AAC encode (about 90 s
 					// for an hour). Stereo AAC-LC is copied instead, in seconds.
-					sourceAudioCopiesToHls(inputPath, signal).then((copy) =>
+					sourceAudioCopiesToHls(inputPath, signal).then(async (copies) =>
 						runTranscodeCommand(
 							buildHlsAudioArgs({
 								inputPath,
 								outputDir: dir,
 								maxOutputSeconds,
-								copy,
+								copy: copies && !(await isTrimmed()),
 							}),
 							join(dir, audioPlaylistName),
 							metadata.duration * 1_000_000,
