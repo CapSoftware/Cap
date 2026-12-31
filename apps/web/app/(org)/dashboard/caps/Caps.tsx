@@ -6,7 +6,7 @@ import type { SpaceRuleSource, ViewerSettingKey } from "@cap/web-backend";
 import type { ImageUpload, Video } from "@cap/web-domain";
 import { faBoxArchive } from "@fortawesome/free-solid-svg-icons/faBoxArchive";
 import clsx from "clsx";
-import { Effect, Exit } from "effect";
+import { Cause, Effect, Exit, Option } from "effect";
 import { AnimatePresence } from "framer-motion";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
@@ -57,7 +57,6 @@ export type VideoData = {
 	public: boolean;
 	totalComments: number;
 	totalReactions: number;
-	foldersData: FolderDataType[];
 	sharedOrganizations: {
 		id: string;
 		name: string;
@@ -231,16 +230,19 @@ export const Caps = ({
 			_ids: Video.VideoId[],
 			toastId: string | number | undefined,
 		) => {
+			const failure = Cause.isCause(error)
+				? Option.getOrUndefined(Cause.failureOption(error))
+				: error;
 			const message =
-				error instanceof Error
-					? error.message
+				failure instanceof Error
+					? failure.message
 					: "An error occurred while deleting caps";
 			toast.error(message, { id: toastId });
 		},
 	});
 
 	const {
-		mutate: deleteCap,
+		mutateAsync: deleteCap,
 		isPending: isDeletingCap,
 		variables: lastDeletedCap,
 	} = useEffectMutation({
@@ -354,7 +356,7 @@ export const Caps = ({
 					/>
 				</>
 			)}
-			{isArchivedView && visibleVideos.length === 0 && (
+			{isArchivedView && shownCount === 0 && (
 				<div
 					className={clsx(
 						libraryDoodleHost,

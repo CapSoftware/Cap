@@ -9,7 +9,7 @@ import {
 	videos,
 } from "@cap/database/schema";
 import type { Folder, Space, Video } from "@cap/web-domain";
-import { and, eq, inArray, sql } from "drizzle-orm";
+import { and, DrizzleQueryError, eq, inArray, sql } from "drizzle-orm";
 import { revalidatePath } from "next/cache";
 
 export async function removeVideosFromFolder(
@@ -104,7 +104,7 @@ export async function removeVideosFromFolder(
 		return {
 			success: false,
 			error:
-				error instanceof Error
+				error instanceof Error && !(error instanceof DrizzleQueryError)
 					? error.message
 					: "Failed to remove videos from folder",
 		};
