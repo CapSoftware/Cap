@@ -28,7 +28,7 @@ function prepareReply({
 	existingReply?: boolean;
 } = {}) {
 	mocks.query
-		.mockResolvedValueOnce({ rows: [["video", "owner"]] })
+		.mockResolvedValueOnce({ rows: [["video", "owner", "reply-org"]] })
 		.mockResolvedValueOnce({ rows: [["owner", "owner-org", null]] })
 		.mockResolvedValueOnce({ rows: recipientId ? [[recipientId]] : [] })
 		.mockResolvedValueOnce({
