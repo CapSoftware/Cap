@@ -2319,21 +2319,29 @@ pub(crate) async fn decode_frame_rgba(
             outgoing,
             incoming,
             progress,
+            kind,
             ..
-        } if camera
-            && instance
-                .segment_medias
-                .get(outgoing.segment.recording_clip as usize)?
-                .decoders
-                .has_camera()
-            && (progress < 0.5
-                || !instance
+        } if camera => {
+            let available = |clip: u32| {
+                instance
                     .segment_medias
-                    .get(incoming.segment.recording_clip as usize)?
-                    .decoders
-                    .has_camera()) =>
-        {
-            (outgoing.source_time, outgoing.segment)
+                    .get(clip as usize)
+                    .is_some_and(|media| media.decoders.has_camera())
+            };
+            let outgoing_visible = progress < 1.0
+                && (!kind.dips() || progress < 0.5)
+                && available(outgoing.segment.recording_clip);
+            let incoming_visible = progress > 0.0
+                && (!kind.dips() || progress > 0.5)
+                && available(incoming.segment.recording_clip);
+            let source = if outgoing_visible && (progress < 0.5 || !incoming_visible) {
+                outgoing
+            } else if incoming_visible {
+                incoming
+            } else {
+                return None;
+            };
+            (source.source_time, source.segment)
         }
         cap_project::TimelineFrameMapping::Transition {
             incoming: source, ..
