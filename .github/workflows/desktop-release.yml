@@ -1215,7 +1215,7 @@ jobs:
                 }
               });
 
-              if(resp.status !== 200) throw new Error(await resp.text());
+              if (!resp.ok) core.warning(`Discord notification returned HTTP ${resp.status}`);
             }
 
-            main();
+            await main().catch((error) => core.warning(`Discord notification failed: ${error.message}`));
