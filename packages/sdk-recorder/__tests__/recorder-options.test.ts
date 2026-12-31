@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, mock, test } from "bun:test";
+import { afterEach, beforeEach, expect, jest, mock, test } from "bun:test";
 import { CapRecorder } from "../src/index";
 import type { RecorderPhase } from "../src/types";
 import { createUpload, UPLOAD_TOKEN, UPLOADS_URL } from "./create-upload";
@@ -27,6 +27,7 @@ class Stream {
 
 class Encoder {
 	static latest: Encoder;
+	stopGate: Promise<void> | null = null;
 	constructor() {
 		Encoder.latest = this;
 	}
@@ -42,12 +43,16 @@ class Encoder {
 	pause() {
 		this.state = "paused";
 	}
+	resume() {
+		this.state = "recording";
+	}
 	stop() {
 		if (this.state === "inactive") return;
 		this.state = "inactive";
 		if (!this.onstop) return;
 		this.ondataavailable?.({ data: new Blob(["recording"]) });
-		queueMicrotask(this.onstop);
+		if (this.stopGate) this.stopGate.then(this.onstop);
+		else queueMicrotask(this.onstop);
 	}
 }
 
@@ -239,6 +244,122 @@ function serveUploads() {
 		},
 	};
 }
+
+test("leaves paused time out of the recording limit", async () => {
+	jest.useFakeTimers();
+	serveUploads();
+	const recorder = createRecorder();
+	try {
+		const completed = new Promise((resolve) =>
+			recorder.on("complete", resolve),
+		);
+		await recorder.start({ maxDurationMs: 3000 });
+		jest.advanceTimersByTime(1000);
+		recorder.pause();
+		jest.advanceTimersByTime(8000);
+		expect(recorder.phase).toBe("paused");
+		recorder.resume();
+		jest.advanceTimersByTime(1999);
+		expect(recorder.phase).toBe("recording");
+		jest.advanceTimersByTime(1);
+		await completed;
+		expect(recorder.durationMs).toBe(3000);
+	} finally {
+		recorder.destroy();
+		jest.useRealTimers();
+	}
+});
+
+test("the limit still finishes a recording whose source ends during a pause", async () => {
+	jest.useFakeTimers();
+	const { uploadedBytes } = serveUploads();
+	const recorder = createRecorder();
+	try {
+		const completed = new Promise((resolve) =>
+			recorder.on("complete", resolve),
+		);
+		await recorder.start({ maxDurationMs: 3000 });
+		jest.advanceTimersByTime(1000);
+		recorder.pause();
+		Encoder.latest.stop();
+		await Promise.resolve();
+		jest.advanceTimersByTime(1999);
+		expect(recorder.phase).toBe("paused");
+		jest.advanceTimersByTime(1);
+		await completed;
+		expect(recorder.durationMs).toBe(1000);
+		expect(uploadedBytes).toEqual(["recording".length]);
+	} finally {
+		recorder.destroy();
+		jest.useRealTimers();
+	}
+});
+
+test("a replaced recording that stops late leaves the new limit alone", async () => {
+	jest.useFakeTimers();
+	serveUploads();
+	const recorder = createRecorder();
+	const gate = Promise.withResolvers<void>();
+	try {
+		await recorder.start({ maxDurationMs: 3000 });
+		Encoder.latest.stopGate = gate.promise;
+		recorder.destroy();
+		await recorder.start({ maxDurationMs: 3000 });
+		jest.advanceTimersByTime(1000);
+		recorder.pause();
+		gate.resolve();
+		await gate.promise;
+		jest.advanceTimersByTime(8000);
+		expect(recorder.phase).toBe("paused");
+	} finally {
+		recorder.destroy();
+		jest.useRealTimers();
+	}
+});
+
+test.each([0, 100])(
+	"finishes a recording paused at its limit of %i ms",
+	async (maxDurationMs) => {
+		jest.useFakeTimers();
+		serveUploads();
+		const recorder = createRecorder();
+		try {
+			const completed = new Promise((resolve) =>
+				recorder.on("complete", resolve),
+			);
+			await recorder.start({ maxDurationMs });
+			jest.setSystemTime(Date.now() + maxDurationMs);
+			recorder.pause();
+			expect(recorder.phase).toBe("paused");
+			jest.advanceTimersByTime(0);
+			await completed;
+			expect(recorder.durationMs).toBe(maxDurationMs);
+		} finally {
+			recorder.destroy();
+			jest.useRealTimers();
+		}
+	},
+);
+
+test("reports the duration of a recording that lasts one tick", async () => {
+	jest.useFakeTimers();
+	serveUploads();
+	const recorder = createRecorder();
+	const durations: number[] = [];
+	recorder.on("durationchange", ({ durationMs }) => durations.push(durationMs));
+	try {
+		const completed = new Promise((resolve) =>
+			recorder.on("complete", resolve),
+		);
+		await recorder.start({ maxDurationMs: 100 });
+		jest.advanceTimersByTime(100);
+		await completed;
+		expect(durations).toEqual([100]);
+	} finally {
+		recorder.destroy();
+		jest.useRealTimers();
+	}
+});
 
 test.each([
 	{ options: {}, expectedBase: "https://cap.so" },
