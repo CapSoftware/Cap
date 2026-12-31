@@ -57,11 +57,7 @@ import { forwardRef, useEffect } from "react";
 import * as ReactDOM from "react-dom";
 import { useComposedRefs } from "@/app/lib/compose-refs";
 import { cn } from "@/app/lib/utils";
-import {
-	formatPlaybackDuration,
-	normalizePlaybackSpeed,
-	PLAYBACK_SPEEDS,
-} from "@/lib/playback-speed";
+import { formatPlaybackDuration, PLAYBACK_SPEEDS } from "@/lib/playback-speed";
 import { seekLength } from "../early-length";
 import { EnteringDiv, entering } from "../MotionFeatures";
 import { displayedMediaTime } from "../media-source-refresh";
@@ -315,6 +311,7 @@ interface MediaPlayerContextValue {
 	disabled: boolean;
 	isVideo: boolean;
 	withoutTooltip: boolean;
+	onControlsShow: () => void;
 }
 
 const MediaPlayerContext = React.createContext<MediaPlayerContextValue | null>(
@@ -883,6 +880,7 @@ function MediaPlayerRootImpl(props: MediaPlayerRootProps) {
 			disabled,
 			isVideo,
 			withoutTooltip,
+			onControlsShow,
 		}),
 		[
 			mediaId,
@@ -895,6 +893,7 @@ function MediaPlayerRootImpl(props: MediaPlayerRootProps) {
 			disabled,
 			isVideo,
 			withoutTooltip,
+			onControlsShow,
 		],
 	);
 
@@ -1616,6 +1615,36 @@ function MediaPlayerSeekForward(props: MediaPlayerSeekForwardProps) {
 	);
 }
 
+// The slider captures every pointer on a bar and reports a key's change after
+// its commit, so only a change with a pointer down belongs to a drag.
+function createBarDrag(store: Store) {
+	const pointers = new Set<number>();
+	let started = false;
+	const end = (event: React.PointerEvent) => {
+		pointers.delete(event.pointerId);
+		if (pointers.size || !started) return;
+		started = false;
+		store.setState("dragging", false);
+	};
+
+	return {
+		start: () => {
+			if (!pointers.size) return false;
+			started = true;
+			store.setState("dragging", true);
+			return true;
+		},
+		handlers: {
+			onPointerDown: (event: React.PointerEvent) => {
+				pointers.add(event.pointerId);
+			},
+			onPointerUp: end,
+			onPointerCancel: end,
+			onLostPointerCapture: end,
+		},
+	};
+}
+
 interface SeekState {
 	isHovering: boolean;
 	pendingSeekTime: number | null;
@@ -1661,6 +1690,7 @@ function MediaPlayerSeek(props: MediaPlayerSeekProps) {
 
 	const context = useMediaPlayerContext(SEEK_NAME);
 	const store = useStoreContext(SEEK_NAME);
+	const [drag] = React.useState(() => createBarDrag(store));
 	const dispatch = useMediaDispatch();
 	const mediaCurrentTime = useMediaSelector(selectCurrentTime);
 	const mediaDuration = useMediaSelector(selectDuration);
@@ -2152,13 +2182,13 @@ function MediaPlayerSeek(props: MediaPlayerSeekProps) {
 
 	const onSeek = React.useCallback(
 		(value: number[]) => {
+			if (!drag.start()) {
+				context.onControlsShow();
+				return;
+			}
 			const time = value[0] ?? 0;
 
 			setSeekState((prev) => ({ ...prev, pendingSeekTime: time }));
-
-			if (!store.getState().dragging) {
-				store.setState("dragging", true);
-			}
 
 			if (seekThrottleRef.current) {
 				cancelAnimationFrame(seekThrottleRef.current);
@@ -2172,7 +2202,7 @@ function MediaPlayerSeek(props: MediaPlayerSeekProps) {
 				seekThrottleRef.current = null;
 			});
 		},
-		[dispatch, store.getState, store.setState],
+		[context.onControlsShow, dispatch, drag],
 	);
 
 	const onSeekCommit = React.useCallback(
@@ -2229,6 +2259,30 @@ function MediaPlayerSeek(props: MediaPlayerSeekProps) {
 		},
 		[dispatch, store.getState, store.setState],
 	);
+
+	const onSeekKeyDown = (event: React.KeyboardEvent<HTMLSpanElement>) => {
+		if (isDisabled) return;
+		if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+		if (hasBrowserShortcutModifier(event)) return;
+
+		const mediaElement = context.mediaRef.current;
+		if (!mediaElement) return;
+
+		event.preventDefault();
+		context.onControlsShow();
+		if (seekThrottleRef.current) {
+			cancelAnimationFrame(seekThrottleRef.current);
+			seekThrottleRef.current = null;
+		}
+		setSeekState((prev) => ({ ...prev, pendingSeekTime: null }));
+		const { currentTime } = mediaElement;
+		const time =
+			event.key === "ArrowLeft"
+				? Math.max(seekableStart, currentTime - SEEK_STEP_SHORT)
+				: Math.min(effectiveDuration, currentTime + SEEK_STEP_SHORT);
+		if (time === currentTime && seekState.pendingSeekTime === null) return;
+		dispatch({ type: MediaActionTypes.MEDIA_SEEK_REQUEST, detail: time });
+	};
 
 	React.useEffect(() => {
 		return () => {
@@ -2324,6 +2378,8 @@ function MediaPlayerSeek(props: MediaPlayerSeekProps) {
 				value={[displayValue]}
 				onValueChange={onSeek}
 				onValueCommit={onSeekCommit}
+				onKeyDown={onSeekKeyDown}
+				{...drag.handlers}
 				onPointerEnter={onPointerEnter}
 				onPointerLeave={onPointerLeave}
 				onPointerMove={onPointerMove}
@@ -2469,6 +2525,7 @@ function MediaPlayerVolume(props: MediaPlayerVolumeProps) {
 
 	const context = useMediaPlayerContext(VOLUME_NAME);
 	const store = useStoreContext(VOLUME_NAME);
+	const [drag] = React.useState(() => createBarDrag(store));
 	const dispatch = useMediaDispatch();
 	const mediaVolume = useMediaSelector(selectVolume);
 	const mediaMuted = useMediaSelector(selectMuted);
@@ -2514,16 +2571,14 @@ function MediaPlayerVolume(props: MediaPlayerVolumeProps) {
 		(value: number[]) => {
 			const volume = value[0] ?? 0;
 
-			if (!store.getState().dragging) {
-				store.setState("dragging", true);
-			}
+			if (!drag.start()) context.onControlsShow();
 
 			dispatch({
 				type: MediaActionTypes.MEDIA_VOLUME_REQUEST,
 				detail: volume,
 			});
 		},
-		[dispatch, store.getState, store.setState],
+		[context.onControlsShow, dispatch, drag],
 	);
 
 	const onVolumeCommit = React.useCallback(
@@ -2601,6 +2656,7 @@ function MediaPlayerVolume(props: MediaPlayerVolumeProps) {
 				value={[effectiveVolume]}
 				onValueChange={onVolumeChange}
 				onValueCommit={onVolumeCommit}
+				{...drag.handlers}
 			>
 				{/* Gray-scale rather than literal white/zinc so the slider follows
 				    whatever tone the controls are scoped to. */}
@@ -2818,7 +2874,6 @@ function MediaPlayerPlaybackSpeed(props: MediaPlayerPlaybackSpeedProps) {
 }
 
 interface MediaPlayerPlaybackSpeedDialProps {
-	defaultSpeed?: number;
 	fallbackDuration?: number | null;
 	speeds?: number[];
 	show?: boolean;
@@ -2828,13 +2883,7 @@ interface MediaPlayerPlaybackSpeedDialProps {
 function MediaPlayerPlaybackSpeedDial(
 	props: MediaPlayerPlaybackSpeedDialProps,
 ) {
-	const {
-		defaultSpeed,
-		fallbackDuration,
-		speeds = SPEEDS,
-		show = false,
-		className,
-	} = props;
+	const { fallbackDuration, speeds = SPEEDS, show = false, className } = props;
 
 	const dispatch = useMediaDispatch();
 	const mediaPlaybackRate = useMediaSelector(selectPlaybackRate);
@@ -2877,19 +2926,6 @@ function MediaPlayerPlaybackSpeedDial(
 			return fallbackDuration;
 		return 0;
 	}, [mediaDuration, seekableEnd, fallbackDuration]);
-
-	const appliedDefaultRef = React.useRef(false);
-	React.useEffect(() => {
-		if (appliedDefaultRef.current) return;
-		appliedDefaultRef.current = true;
-		const normalized = normalizePlaybackSpeed(defaultSpeed);
-		if (normalized !== 1) {
-			dispatch({
-				type: MediaActionTypes.MEDIA_PLAYBACK_RATE_REQUEST,
-				detail: normalized,
-			});
-		}
-	}, [defaultSpeed, dispatch]);
 
 	const onSelectSpeed = React.useCallback(
 		(rate: number) => {

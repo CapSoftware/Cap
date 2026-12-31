@@ -54,6 +54,26 @@ export async function recordLoomMediaDispatch({
 		throw new Error("Loom media dispatch ownership changed");
 }
 
+// Kept beside the state, because the worker's answer to the start can be saved
+// after its first failure and would overwrite it.
+export async function endLoomMediaAttempt(
+	database: Pick<ReturnType<typeof db>, "update">,
+	videoId: string,
+	attemptId: string,
+) {
+	await database
+		.update(videos)
+		.set({
+			metadata: sql`JSON_SET(${videos.metadata}, '$.loomImportRun.mediaDispatch.endedAttemptId', ${attemptId})`,
+		})
+		.where(
+			and(
+				eq(videos.id, Video.VideoId.make(videoId)),
+				sql`JSON_UNQUOTE(JSON_EXTRACT(${videos.metadata}, '$.loomImportRun.mediaDispatch.attemptId')) = ${attemptId}`,
+			),
+		);
+}
+
 export async function isLoomMediaJobFailed(
 	jobId: string,
 	videoId: string,

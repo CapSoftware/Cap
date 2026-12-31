@@ -8,7 +8,10 @@ import {
 	fetchMessengerConversation,
 	sendMessengerUserMessage,
 } from "@/actions/messenger";
-import { MESSENGER_SUGGESTED_PROMPTS } from "@/lib/messenger/constants";
+import {
+	MESSENGER_SEND_UNCONFIRMED_MESSAGE,
+	MESSENGER_SUGGESTED_PROMPTS,
+} from "@/lib/messenger/constants";
 import { useMessengerPoll } from "@/lib/messenger/use-messenger-poll";
 
 interface ChatMessage {
@@ -213,17 +216,22 @@ export function ChatWindow({
 			const result = await sendMessengerUserMessage({
 				conversationId: conversation.id,
 				content: text,
-			});
+			}).catch(() => ({ error: MESSENGER_SEND_UNCONFIRMED_MESSAGE }));
 			if ("error" in result) {
 				setMessages((prev) => prev.filter((m) => m.id !== optimistic.id));
 				setInput(text);
 				setSendError(result.error);
 				isSendingRef.current = false;
+				resetPollBackoff();
 				return;
 			}
-			const data = await fetchMessengerConversation(conversation.id);
-			setMessages(data.messages);
-			setConversation(data.conversation);
+			const data = await fetchMessengerConversation(conversation.id).catch(
+				() => null,
+			);
+			if (data) {
+				setMessages(data.messages);
+				setConversation(data.conversation);
+			}
 			isSendingRef.current = false;
 			resetPollBackoff();
 		});

@@ -32,6 +32,7 @@ const nonIndexablePaths = [
 	"/login",
 	"/signup",
 	"/verify-otp",
+	"/unsubscribe",
 	"/onboarding",
 	"/checkout",
 	"/checkout/complete",

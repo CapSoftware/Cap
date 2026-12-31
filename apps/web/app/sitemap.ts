@@ -26,6 +26,7 @@ const NON_INDEXABLE_PATHS = new Set([
 	"/login",
 	"/signup",
 	"/verify-otp",
+	"/unsubscribe",
 	"/onboarding",
 	"/checkout",
 	"/checkout/complete",

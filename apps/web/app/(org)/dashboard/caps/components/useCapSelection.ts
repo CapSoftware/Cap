@@ -83,11 +83,6 @@ export function useCapSelection({
 		);
 	}, [pageIds]);
 
-	const clear = useCallback(() => {
-		anchorRef.current = null;
-		setSelectedState([]);
-	}, []);
-
 	const canSelectAllMatching =
 		Boolean(view) &&
 		typeof totalCount === "number" &&
@@ -158,7 +153,6 @@ export function useCapSelection({
 		setSelected,
 		toggle,
 		togglePage,
-		clear,
 		pageState,
 		canSelectAllMatching,
 		isAllMatching,

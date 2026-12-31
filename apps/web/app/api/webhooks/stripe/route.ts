@@ -733,6 +733,11 @@ export const POST = async (req: Request) => {
 					return await grantDeveloperCredits(session);
 				}
 
+				// A one-off purchase has no plan to put on the account.
+				if (!session.subscription) {
+					return NextResponse.json({ received: true });
+				}
+
 				const customer = await stripe().customers.retrieve(
 					session.customer as string,
 				);
@@ -804,11 +809,10 @@ export const POST = async (req: Request) => {
 
 				if (!dbUser) {
 					console.log(
-						"No user found after all retries. Returning 202 to allow retry.",
+						"No user found after all lookup attempts. Acknowledging so Stripe does not retry.",
+						{ customerId: customer.id },
 					);
-					return new Response("User not found, webhook will be retried", {
-						status: 202,
-					});
+					return new Response("User not found", { status: 202 });
 				}
 
 				console.log("Successfully found user:", {
@@ -1021,11 +1025,10 @@ export const POST = async (req: Request) => {
 
 				if (!dbUser) {
 					console.log(
-						"No user found after all retries. Returning 202 to allow retry.",
+						"No user found after all lookup attempts. Acknowledging so Stripe does not retry.",
+						{ customerId: customer.id },
 					);
-					return new Response("User not found, webhook will be retried", {
-						status: 202,
-					});
+					return new Response("User not found", { status: 202 });
 				}
 
 				console.log("Successfully found user:", {
