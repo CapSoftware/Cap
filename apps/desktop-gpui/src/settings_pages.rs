@@ -328,6 +328,12 @@ impl AgentAccess {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ShortcutSaveTarget {
+    Binding(&'static str),
+    Defaults,
+}
+
 /// Everything the pages here own. Lives on [`SettingsWindow`] as one field so
 /// the shell's struct stays readable.
 pub(crate) struct PagesState {
@@ -337,7 +343,7 @@ pub(crate) struct PagesState {
     shortcut_saved: Option<SavedShortcut>,
     shortcut_saved_reset: Option<gpui::Task<()>>,
     shortcut_blocked: Option<&'static str>,
-    shortcut_save_failed: Option<&'static str>,
+    shortcut_save_failed: Option<ShortcutSaveTarget>,
     shortcut_search: Entity<ui::TextInputState>,
     shortcut_query: String,
     system_defaults_running: bool,
@@ -1951,7 +1957,7 @@ impl SettingsWindow {
     /// registry swap reads the store this just wrote; resuming re-registers
     /// from the store, and so does a reload when nothing was paused.
     fn shortcuts_commit(&mut self, action: &'static str, cx: &mut Context<Self>) -> bool {
-        self.save_shortcut_change(action, cx, |bindings, pending| {
+        self.save_shortcut_change(ShortcutSaveTarget::Binding(action), cx, |bindings, pending| {
             if let Some(hotkey) = pending.get(action).and_then(store::hotkey_from_value) {
                 assign_shortcut(bindings, action, &hotkey);
             } else {
@@ -1962,12 +1968,15 @@ impl SettingsWindow {
 
     fn save_shortcut_change(
         &mut self,
-        action: &'static str,
+        action: ShortcutSaveTarget,
         cx: &mut Context<Self>,
         change: impl FnOnce(&mut Map<String, Value>, &Map<String, Value>),
     ) -> bool {
         let saved = store::update_store_section(store::HOTKEYS, |section| {
             let bindings = section.entry("hotkeys").or_insert_with(|| Value::Object(Map::new()));
+            if !bindings.is_object() {
+                *bindings = Value::Object(Map::new());
+            }
             let Some(bindings) = bindings.as_object_mut() else { return false };
             change(bindings, &self.pages.hotkeys);
             self.pages.hotkeys.clone_from(bindings);
@@ -2504,6 +2513,9 @@ impl SettingsWindow {
                     ))
                 },
             )
+            .when(self.pages.shortcut_save_failed == Some(ShortcutSaveTarget::Defaults), |row| {
+                row.child(div().text_color(self.theme.red_11).child(tr::settings::shortcuts::save_failed()))
+            })
             .child(self.button(
                 "shortcuts-restore-defaults",
                 (ui::ButtonVariant::Gray, None),
@@ -2532,7 +2544,7 @@ impl SettingsWindow {
             }
             this.update(cx, |this, cx| {
                 this.pages.shortcut_saved = None;
-                this.save_shortcut_change(store::RECORDING_MARKER_HOTKEY, cx, |bindings, _| restore_default_bindings(bindings));
+                this.save_shortcut_change(ShortcutSaveTarget::Defaults, cx, |bindings, _| restore_default_bindings(bindings));
             })
             .ok();
         })
@@ -2687,7 +2699,6 @@ impl SettingsWindow {
             this.update(cx, |this, cx| {
                 this.pages.system_defaults_running = false;
                 this.pages.hotkeys = store::hotkeys_raw();
-                this.pages.shortcut_save_failed = None;
                 cx.notify();
             })
             .ok();
@@ -2844,7 +2855,7 @@ impl SettingsWindow {
                 red,
                 None,
             )
-        } else if self.pages.shortcut_save_failed == Some(action) {
+        } else if self.pages.shortcut_save_failed == Some(ShortcutSaveTarget::Binding(action)) {
             (tr::settings::shortcuts::save_failed().into(), red, None)
         } else if let Some(listening) = listening {
             match (listening.error, &listening.conflict) {
@@ -9298,7 +9309,7 @@ mod tests {
                     assert!(settings.pages.shortcut_saved.is_none());
                     assert_eq!(
                         settings.pages.shortcut_save_failed,
-                        Some("screenshotArea"),
+                        Some(ShortcutSaveTarget::Binding("screenshotArea")),
                         "{key}"
                     );
                 }
