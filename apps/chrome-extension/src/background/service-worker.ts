@@ -2211,6 +2211,7 @@ const handleRequest = async (
 			sender.url &&
 			new URL(sender.url).pathname === "/options.html";
 		let signOutWarning: string | undefined;
+		let resetDismissal = !message.optionsBase;
 		const settings = fromOptions
 			? await queueAuthWrite(async () => {
 					const latest = await loadSettings();
@@ -2220,6 +2221,7 @@ const handleRequest = async (
 							: message.settings),
 						apiBaseUrl: effectiveApiBaseUrl(message.settings.apiBaseUrl),
 					};
+					resetDismissal = !isWebcamPreviewEnabled(latest);
 					const origin = serverOrigin(next.apiBaseUrl);
 					const saved = latest.apiBaseUrl;
 					let previousOrigin: string | null = null;
@@ -2259,7 +2261,7 @@ const handleRequest = async (
 				})
 			: await savePreferences(message.settings, message.optionsBase);
 		if (isWebcamPreviewEnabled(settings)) {
-			await saveWebcamPreviewDismissed(false);
+			if (resetDismissal) await saveWebcamPreviewDismissed(false);
 			await showOverlayInActiveTab(
 				settings,
 				isRecordingPreviewStatus(recordingStatus),
