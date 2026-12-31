@@ -1242,9 +1242,18 @@ impl crate::CaptionDisplayOffsets {
         holds: &[(f64, f64)],
         split_word_times: &[[f32; 2]],
     ) -> Option<(f64, f64, f32)> {
+        let [from, to] = self.trim_source?;
+        let origin = mapping.recording_offset;
+        // Extending the clip can reveal words that were never part of the saved stretch.
+        let project = |a: f64, b: f64| {
+            map_time_range_within_mapping(a.max(origin + from), b.min(origin + to), mapping)
+                .map(|(a, b)| mapping.output_range(holds, a, b))
+        };
         let mut projected = split_word_times.iter().filter_map(|&[a, b]| {
-            let (a, b) = map_word_range(a, b, mapping)?;
-            Some(mapping.output_range(holds, a, b))
+            project(
+                f64::from(a),
+                f64::from(b.min(a + MAX_CAPTION_WORD_DURATION)),
+            )
         });
         if let Some((first, last)) = projected.next() {
             let mut longest = last as f32 - first as f32;
@@ -1256,16 +1265,8 @@ impl crate::CaptionDisplayOffsets {
             Some((first, hi, longest))
         } else {
             let word = self.split_word?;
-            let [from, to] = self.trim_source?;
             // Older projects only saved the longest source word and its trimmed counterpart.
-            let visible_range = |[a, b]: [f64; 2]| {
-                map_time_range_within_mapping(
-                    mapping.recording_offset + a,
-                    mapping.recording_offset + b,
-                    mapping,
-                )
-                .map(|(a, b)| mapping.output_range(holds, a, b))
-            };
+            let visible_range = |[a, b]: [f64; 2]| project(origin + a, origin + b);
             visible_range([from, to]).map(|(lo, hi)| {
                 let longest = std::iter::once(word)
                     .chain(self.split_visible_word)
@@ -1322,7 +1323,7 @@ impl crate::CaptionDisplayOffsets {
             } else {
                 (0., duration)
             };
-            // Clip the unsplit span before limiting it, then give both halves the same scale.
+            // A hidden word or a pause at the trim edge must not change the scale at the split.
             bounds = [lo, hi];
             let Some([from, to]) = limited_display_range(
                 bounds,
@@ -2314,6 +2315,28 @@ mod tests {
                 reopened.timeline.as_ref().unwrap().caption_segments[0].end,
                 1.5
             );
+        }
+    }
+
+    #[test]
+    fn extending_a_clip_keeps_the_split_on_the_original_stretch() {
+        let p = project(true, 1., 1.5);
+        let head = &p.captions.as_ref().unwrap().segments[0];
+        let mut edit = display_offsets(0, 0., 1., false).unwrap();
+        edit.trim_source = Some([1., 2.]);
+        for end in [2., 6.] {
+            let mapping = SourceToEditedMapping {
+                clip_index: 0,
+                recording_offset: 0.,
+                source_start: 0.,
+                source_end: end,
+                edited_start: 0.,
+                timescale: 1.,
+            };
+            for cached in [[[1., 2.], [3., 5.5]], [[1., 3.5], [4., 5.]]] {
+                let shifts = edit.trim_shifts(&mapping, &[], head, &head.words, &cached, 6.);
+                assert_eq!(1.5 + shifts[1], 2., "clip end {end}, words {cached:?}");
+            }
         }
     }
 
