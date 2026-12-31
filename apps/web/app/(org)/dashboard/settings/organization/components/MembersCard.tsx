@@ -73,9 +73,9 @@ export const MembersCard = ({ setIsInviteDialogOpen }: MembersCardProps) => {
 		memberRole: currentMember?.role,
 	});
 	const pendingInviteEmails = new Set(
-		activeOrganization?.invites?.map((invite) =>
-			invite.invitedEmail.toLowerCase(),
-		) ?? [],
+		activeOrganization?.invites
+			?.filter((invite) => invite.status === "pending")
+			.map((invite) => invite.invitedEmail.toLowerCase()) ?? [],
 	);
 	const memberEmails = new Set(
 		activeOrganization?.members?.map((member) =>
@@ -203,7 +203,9 @@ export const MembersCard = ({ setIsInviteDialogOpen }: MembersCardProps) => {
 
 	const members = activeOrganization?.members ?? [];
 	const invites = (activeOrganization?.invites ?? []).filter(
-		(invite) => !memberEmails.has(invite.invitedEmail.toLowerCase()),
+		(invite) =>
+			invite.status === "pending" &&
+			!memberEmails.has(invite.invitedEmail.toLowerCase()),
 	);
 	const query = search.trim().toLowerCase();
 	const showSearch =

@@ -1,18 +1,21 @@
 import { mkdir, mkdtemp, rm, statfs } from "node:fs/promises";
 import { join } from "node:path";
 import { z } from "zod";
+import { holdsHiddenMedia } from "../lib/hidden-media";
 import {
 	type Job,
 	sendWebhook,
 	updateJob,
 	type VideoMetadata,
 } from "../lib/job-manager";
+import { PROCESS_TIMEOUT_MS } from "../lib/media-common";
 import { trustLocalPlaylist } from "../lib/media-input-policy";
 import {
 	abortStorageUploadTarget,
 	generatePreviewGif,
 	generateThumbnail,
 	getFfmpegHlsCapabilities,
+	getProcessTimeoutMs,
 	LOOM_IMPORT_MAX_BYTES,
 	materializeStreamingInput,
 	type StorageUploadTarget,
@@ -28,6 +31,11 @@ import {
 	type Semaphore,
 } from "./fetch";
 import {
+	logLengthRefusal,
+	type PartLengths,
+	RECORDING_TOLERANCE_SECONDS,
+} from "./length-refusal";
+import {
 	type AudioHandling,
 	buildAudioOnlyArgs,
 	buildRemuxArgs,
@@ -40,10 +48,7 @@ import {
 	runCommand,
 } from "./media";
 import { isMissingHlsPlaylist, rebuildLoomHlsFromSegments } from "./rebuild";
-import {
-	LoomLengthMismatchError,
-	RECORDING_TOLERANCE_SECONDS,
-} from "./segment-length";
+import { LoomLengthMismatchError } from "./segment-length";
 import { prefetchMaterializedHls, UnsupportedStreamError } from "./streaming";
 
 const storageUploadSchema = z.discriminatedUnion("type", [
@@ -191,6 +196,7 @@ interface PreparedSource {
 	playlists: {
 		listedSeconds: number | null;
 		clockSeconds: number | null;
+		lengths: PartLengths;
 	} | null;
 }
 
@@ -289,6 +295,7 @@ async function prepareSource(
 		playlists: {
 			listedSeconds: prefetched.listedSeconds,
 			clockSeconds: prefetched.clockSeconds,
+			lengths: prefetched.lengths,
 		},
 	};
 }
@@ -299,7 +306,8 @@ async function assertRecordingLength(
 	path: string,
 	signal: AbortSignal,
 ) {
-	const { picture, sound, last } = await probeEnds(path, signal);
+	const ends = await probeEnds(path, signal);
+	const { picture, sound, last } = ends;
 	const isOver = (end: number, seconds: number) =>
 		end > seconds + RECORDING_TOLERANCE_SECONDS;
 	if (!playlists) {
@@ -308,8 +316,10 @@ async function assertRecordingLength(
 			sound !== null &&
 			isOver(sound, picture) &&
 			(reported === undefined || isOver(sound, reported))
-		)
+		) {
+			logLengthRefusal({ rule: "recording", ends, reported, playlists });
 			throw new LoomLengthMismatchError();
+		}
 		return;
 	}
 	// Either length alone can be too short for a recording that is complete.
@@ -319,8 +329,10 @@ async function assertRecordingLength(
 		return;
 	}
 	const end = clockSeconds === null ? last : Math.min(clockSeconds, last);
-	if (isOver(end, reported) && isOver(end, listedSeconds))
+	if (isOver(end, reported) && isOver(end, listedSeconds)) {
+		logLengthRefusal({ rule: "recording", ends, reported, playlists });
 		throw new LoomLengthMismatchError();
+	}
 }
 
 async function uploadPreviews(
@@ -423,10 +435,16 @@ export async function runLoomImport(
 				signal,
 			);
 			const codecs = await probeCodecs(source.inputArgs, source.input, signal);
+			const trimmed =
+				source.playlists === null &&
+				(await holdsHiddenMedia(source.input, signal));
+			const copied = chooseContainer(codecs);
 			const container =
 				codecs.video === null && codecs.audio !== null
 					? "audio-only"
-					: chooseContainer(codecs);
+					: copied && trimmed
+						? "mp4"
+						: copied;
 			if (!container)
 				throw new UnsupportedStreamError(
 					`Loom source codecs are not supported (${codecs.video ?? "none"}/${codecs.audio ?? "none"})`,
@@ -462,12 +480,18 @@ export async function runLoomImport(
 								audioCodec !== null,
 								audio,
 								codecs.h264Level,
+								trimmed ? "encode" : "copy",
 							),
-					settings.remuxTimeoutMs,
+					trimmed
+						? Math.max(
+								settings.remuxTimeoutMs,
+								getProcessTimeoutMs(codecs.duration ?? 0, PROCESS_TIMEOUT_MS),
+							)
+						: settings.remuxTimeoutMs,
 					signal,
 				);
 			try {
-				await packageOutput("copy");
+				await packageOutput(trimmed ? "encode" : "copy");
 			} catch (error) {
 				if (
 					signal.aborted ||
@@ -480,6 +504,16 @@ export async function runLoomImport(
 				);
 				await packageOutput("encode");
 			}
+			console.log(
+				JSON.stringify({
+					event: "loom_import_packaged",
+					container,
+					video: trimmed || container === "audio-only" ? "encode" : "copy",
+					trimmed,
+					sourceSeconds:
+						codecs.duration === null ? null : Math.round(codecs.duration),
+				}),
+			);
 			await assertRecordingLength(request, source, outputPath, signal);
 			if (container === "webm") deferredSourceKey = request.originalUpload?.key;
 		}

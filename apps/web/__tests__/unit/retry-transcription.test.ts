@@ -4,6 +4,7 @@ const mocks = vi.hoisted(() => ({
 	query: vi.fn(),
 	getCurrentUser: vi.fn(),
 	revalidatePath: vi.fn(),
+	transcriptFileExists: vi.fn(),
 	crossSite: false,
 }));
 
@@ -28,6 +29,9 @@ vi.mock("@cap/database/auth/request-site", () => ({
 	isCrossSiteCookieWrite: () => mocks.crossSite,
 }));
 vi.mock("next/cache", () => ({ revalidatePath: mocks.revalidatePath }));
+vi.mock("@/lib/transcript-file", () => ({
+	transcriptFileExists: mocks.transcriptFileExists,
+}));
 
 import { POST } from "@/app/api/videos/[videoId]/retry-transcription/route";
 
@@ -59,6 +63,7 @@ beforeEach(() => {
 	beforeUpdate = undefined;
 	mocks.crossSite = false;
 	mocks.getCurrentUser.mockResolvedValue({ id: "user-1" });
+	mocks.transcriptFileExists.mockResolvedValue(false);
 	mocks.query.mockImplementation(async (sql: string, params: unknown[]) => {
 		if (sql.startsWith("select")) {
 			return { rows: exists ? [["video-1", ownerId, status]] : [] };
@@ -88,6 +93,34 @@ describe("transcription retries", () => {
 			expect(mocks.revalidatePath).toHaveBeenCalledWith("/s/video-1");
 		},
 	);
+
+	it.each<Status>(["ERROR", "NO_AUDIO", null])(
+		"does not read storage for %s",
+		async (initialStatus) => {
+			status = initialStatus;
+			mocks.transcriptFileExists.mockRejectedValue(new Error("Unavailable"));
+			expect((await retry()).status).toBe(200);
+			expect(mocks.transcriptFileExists).not.toHaveBeenCalled();
+		},
+	);
+
+	it("keeps a finished transcript whose file exists", async () => {
+		status = "COMPLETE";
+		mocks.transcriptFileExists.mockResolvedValue(true);
+		expect((await retry()).status).toBe(409);
+		expect(status).toBe("COMPLETE");
+		expect(mocks.query).toHaveBeenCalledTimes(1);
+		expect(mocks.revalidatePath).not.toHaveBeenCalled();
+	});
+
+	it("keeps a finished transcript when storage does not answer", async () => {
+		status = "COMPLETE";
+		mocks.transcriptFileExists.mockRejectedValue(new Error("Unavailable"));
+		vi.spyOn(console, "error").mockImplementation(() => {});
+		expect((await retry()).status).toBe(500);
+		expect(status).toBe("COMPLETE");
+		expect(mocks.query).toHaveBeenCalledTimes(1);
+	});
 
 	it("does not release an active transcription claim", async () => {
 		status = "PROCESSING";

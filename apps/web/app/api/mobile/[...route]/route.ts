@@ -78,6 +78,7 @@ import {
 } from "@/lib/account-deletion-request";
 import { samePlayback } from "@/lib/comment-playback";
 import { isCommentRateLimited } from "@/lib/comment-rate-limit";
+import { hasCurrentCaptions } from "@/lib/current-captions";
 import { queueDesktopSegmentsFinalization } from "@/lib/desktop-segments-finalization";
 import {
 	isEmailCodeSendLimited,
@@ -3125,18 +3126,34 @@ const getPlayback = Effect.fn("Mobile.getPlayback")(function* (
 	const transcriptKey = `${video.ownerId}/${video.id}/transcription.vtt`;
 	const transcriptAllowed =
 		!rules.settings.disableTranscript || !rules.settings.disableCaptions;
+	const viewer = yield* CurrentUser;
 	const transcriptUrl = transcriptAllowed
 		? yield* bucket.headObject(transcriptKey).pipe(
-				Effect.flatMap(() => bucket.getSignedObjectUrl(transcriptKey)),
-				Effect.map((url) =>
-					resolveMobileWebResourceUrl(url, serverEnv().WEB_URL, publicOrigin),
+				Effect.flatMap(() =>
+					viewer.id === video.ownerId
+						? Effect.succeed(true)
+						: hasCurrentCaptions(video, transcriptKey, bucket.headObject),
+				),
+				Effect.flatMap((current) =>
+					current
+						? bucket
+								.getSignedObjectUrl(transcriptKey)
+								.pipe(
+									Effect.map((url) =>
+										resolveMobileWebResourceUrl(
+											url,
+											serverEnv().WEB_URL,
+											publicOrigin,
+										),
+									),
+								)
+						: Effect.succeed(null),
 				),
 				Effect.catchAll(() => Effect.succeed(null)),
 			)
 		: null;
 
 	if (source instanceof Video.Mp4Source) {
-		const viewer = yield* CurrentUser;
 		if (
 			viewer.id !== video.ownerId &&
 			(yield* Effect.promise(() =>

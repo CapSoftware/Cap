@@ -9,6 +9,7 @@ import {
 	PROCESSING_RETRY_RATE_MESSAGE,
 	processingRetryLimited,
 } from "@/lib/processing-retry-limit";
+import { transcriptFileExists } from "@/lib/transcript-file";
 
 export async function POST(
 	request: Request,
@@ -46,6 +47,16 @@ export async function POST(
 		if (video.transcriptionStatus === "PROCESSING") {
 			return Response.json(
 				{ error: "Transcription is already in progress" },
+				{ status: 409 },
+			);
+		}
+
+		if (
+			video.transcriptionStatus === "COMPLETE" &&
+			(await transcriptFileExists(video))
+		) {
+			return Response.json(
+				{ error: "Transcription is already complete" },
 				{ status: 409 },
 			);
 		}

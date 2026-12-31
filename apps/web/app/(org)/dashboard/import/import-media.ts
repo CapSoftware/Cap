@@ -271,7 +271,12 @@ async function uploadVideoForServerProcessing(
 				},
 			});
 		} catch (uploadError) {
-			if (!progressTracker.didFinishSending()) {
+			// A gateway error can arrive after storage kept the file, so only a
+			// client error is taken as storage refusing it.
+			if (
+				!progressTracker.didFinishSending() ||
+				(uploadError instanceof UploadRejectedError && uploadError.status < 500)
+			) {
 				progressTracker.cleanup();
 				await deleteFailedImport(uploadId);
 				throw uploadError;
