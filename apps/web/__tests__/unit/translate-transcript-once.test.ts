@@ -555,6 +555,74 @@ describe("translateTranscript runs one translation pass per video and language",
 		},
 	);
 
+	it("keeps each edit's cooldown when an older worker wakes after both failures", async () => {
+		vi.useFakeTimers({ toFake: ["setTimeout", "Date"] });
+		const original = await loadAction();
+		const waiting = await loadAction();
+		const edited = await loadAction();
+		const model = Promise.withResolvers<void>();
+		fail();
+		mocks.generateText.mockImplementationOnce(async () => {
+			await model.promise;
+			throw new Error("First translation failed");
+		});
+
+		mocks.source = { type: "webMP4", outputKey: "edit-one.mp4" };
+		const first = original(videoId, "ja");
+		await vi.advanceTimersByTimeAsync(10);
+		const poll = waiting(videoId, "ja");
+		await vi.advanceTimersByTimeAsync(10);
+		expect(mocks.generateText).toHaveBeenCalledTimes(1);
+		model.resolve();
+		await vi.advanceTimersByTimeAsync(100);
+		await expect(first).resolves.toMatchObject({ success: false });
+
+		mocks.source = { type: "webMP4", outputKey: "edit-two.mp4" };
+		const second = edited(videoId, "ja");
+		await vi.advanceTimersByTimeAsync(100);
+		await expect(second).resolves.toMatchObject({ success: false });
+		expect(mocks.generateText).toHaveBeenCalledTimes(2);
+
+		await vi.advanceTimersByTimeAsync(5_000);
+		await expect(poll).resolves.toMatchObject({ success: false });
+		for (const outputKey of ["edit-two.mp4", "edit-one.mp4"]) {
+			mocks.source = { type: "webMP4", outputKey };
+			const retry = (await loadAction())(videoId, "ja");
+			await vi.advanceTimersByTimeAsync(100);
+			await expect(retry).resolves.toMatchObject({ success: false });
+			expect(mocks.generateText).toHaveBeenCalledTimes(2);
+		}
+	});
+
+	it("expires each cooldown from its own failure even after another edit renews the lease", async () => {
+		vi.useFakeTimers({ toFake: ["Date"] });
+		const start = Date.now();
+		const request = async (outputKey: string) => {
+			mocks.source = { type: "webMP4", outputKey };
+			return (await loadAction())(videoId, "ja");
+		};
+		fail();
+		await expect(request("one")).resolves.toMatchObject({ success: false });
+		vi.setSystemTime(start + 6 * 60_000);
+		mocks.generateText.mockImplementationOnce(
+			async ({ prompt }: { prompt: string }) => ({
+				text: translatedChunk(prompt),
+				finishReason: "stop",
+			}),
+		);
+		await expect(request("two")).resolves.toMatchObject({ success: false });
+		expect(mocks.generateText).toHaveBeenCalledTimes(3);
+		await expect(request("one")).resolves.toMatchObject({ success: false });
+		expect(mocks.generateText).toHaveBeenCalledTimes(3);
+
+		vi.setSystemTime(start + 11 * 60_000);
+		succeed();
+		await expect(request("two")).resolves.toMatchObject({ success: false });
+		expect(mocks.generateText).toHaveBeenCalledTimes(3);
+		await expect(request("one")).resolves.toMatchObject({ success: true });
+		expect(mocks.generateText).toHaveBeenCalledTimes(3 + chunkCount);
+	});
+
 	it("retries for a new edit when the translation it joined fails", async () => {
 		vi.useFakeTimers({ toFake: ["setTimeout", "Date"] });
 		mocks.source = { type: "webMP4", outputKey: "edit-one.mp4" };

@@ -155,10 +155,15 @@ interface TranslationAttempt {
 	state: "pending" | "failed";
 	source: string;
 	at: number;
+	failures?: Record<string, number>;
 }
 
 type TranslationClaim =
-	| { kind: "owned"; eTag: string | undefined }
+	| {
+			kind: "owned";
+			eTag: string | undefined;
+			failures: Record<string, number>;
+	  }
 	| { kind: "untracked" }
 	| { kind: "busy" }
 	| { kind: "failed"; at: number };
@@ -228,7 +233,19 @@ function parseAttempt(body: string): TranslationAttempt | null {
 			typeof value.source === "string" &&
 			typeof value.at === "number"
 		) {
-			return { state: value.state, source: value.source, at: value.at };
+			const failures = Object.fromEntries(
+				Object.entries(value.failures ?? {}).filter(
+					([, at]) =>
+						typeof at === "number" &&
+						Date.now() - at < FAILED_TRANSLATION_RETRY_MS,
+				),
+			);
+			return {
+				state: value.state,
+				source: value.source,
+				at: value.at,
+				failures,
+			};
 		}
 	} catch {}
 	return null;
@@ -237,9 +254,11 @@ function parseAttempt(body: string): TranslationAttempt | null {
 function attemptBody(
 	translation: PairTranslation,
 	state: TranslationAttempt["state"],
+	failures?: Record<string, number>,
 ) {
 	const attempt: TranslationAttempt = {
 		state,
+		failures,
 		source: state === "failed" ? translation.retryDigest : translation.digest,
 		at: Date.now(),
 	};
@@ -279,29 +298,32 @@ async function claimTranslation(
 		const attempt = Option.isSome(current)
 			? parseAttempt(current.value.body)
 			: null;
-		if (attempt) {
-			const age = Date.now() - attempt.at;
-			if (
-				attempt.state === "failed" &&
-				attempt.source === translation.retryDigest &&
-				age < FAILED_TRANSLATION_RETRY_MS
-			) {
-				return { kind: "failed", at: attempt.at };
-			}
-			if (
-				attempt.state === "pending" &&
-				attempt.source === translation.digest &&
-				age < PENDING_TRANSLATION_LEASE_MS
-			) {
-				return { kind: "busy" };
-			}
+		// The pending lease is shared across edits. Carry each edit's original
+		// failure time through takeovers and renewals until its cooldown expires.
+		const failures = attempt?.failures ?? {};
+		if (
+			attempt?.state === "failed" &&
+			Date.now() - attempt.at < FAILED_TRANSLATION_RETRY_MS
+		) {
+			failures[attempt.source] = attempt.at;
 		}
+		if (
+			attempt?.state === "pending" &&
+			attempt.source === translation.digest &&
+			Date.now() - attempt.at < PENDING_TRANSLATION_LEASE_MS
+		) {
+			return { kind: "busy" };
+		}
+		const failedAt = failures[translation.retryDigest];
+		if (failedAt !== undefined) return { kind: "failed", at: failedAt };
 		if (Option.isSome(current) && !current.value.eTag) return unclaimed;
+		const failure = await fallbackFailure(translation);
+		if (failure) return { kind: "failed", at: failure.at };
 
 		const written = await bucket
 			.putObjectWithETag(
 				translation.attemptKey,
-				attemptBody(translation, "pending"),
+				attemptBody(translation, "pending", failures),
 				{
 					contentType: "application/json",
 					...(Option.isSome(current)
@@ -310,7 +332,7 @@ async function claimTranslation(
 				},
 			)
 			.pipe(runPromise);
-		return { kind: "owned", eTag: written.ETag };
+		return { kind: "owned", eTag: written.ETag, failures };
 	} catch (error) {
 		if (isClaimConflict(error)) return { kind: "busy" };
 		console.warn("[translateTranscript] Could not claim translation:", error);
@@ -347,7 +369,7 @@ async function updateClaim(
 			const written = await bucket
 				.putObjectWithETag(
 					translation.attemptKey,
-					attemptBody(translation, state),
+					attemptBody(translation, state, claim.failures),
 					{ contentType: "application/json", ifMatch: claim.eTag },
 				)
 				.pipe(runPromise);
@@ -425,12 +447,13 @@ async function translateOnce(
 		const failure =
 			claim.kind === "failed"
 				? claim
-				: claim.kind === "busy" && Date.now() - startedAt < TRANSLATION_WAIT_MS
-					? null
-					: await fallbackFailure(translation);
+				: claim.kind === "untracked" ||
+						(claim.kind === "busy" &&
+							Date.now() - startedAt >= TRANSLATION_WAIT_MS)
+					? await fallbackFailure(translation)
+					: null;
 		if (failure) {
 			const storedAfterFailure = await readStoredTranslation(translation);
-			await releaseClaim(translation, claim);
 			if (storedAfterFailure)
 				return {
 					success: true,
