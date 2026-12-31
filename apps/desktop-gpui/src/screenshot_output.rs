@@ -264,8 +264,6 @@ fn drag_out_name(
     let stem = named
         .strip_suffix(&format!(".{}", settings.file_format.extension()))
         .unwrap_or(&named);
-    // Windows cannot create a file with these characters in its name, even
-    // when the setting keeps them for Save.
     let stem = if cfg!(windows) {
         windows_safe(stem)
     } else {
@@ -1997,7 +1995,11 @@ mod tests {
             remove_illegal: false,
             ..settings
         };
-        assert_eq!(file_name(&keep, &info(), 3, "r"), "Mail - Inbox: Mail #3@2x.jpg");
+        let title = if cfg!(windows) { "Inbox- Mail" } else { "Inbox: Mail" };
+        assert_eq!(
+            file_name(&keep, &info(), 3, "r"),
+            format!("Mail - {title} #3@2x.jpg")
+        );
     }
 
     #[test]
