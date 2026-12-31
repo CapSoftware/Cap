@@ -2890,13 +2890,16 @@ transparent_mov = "Exports as a transparent MOV. Files are large and best for co
 
 [editor.export.cta]
 cancel_sign_in = "Cancel sign in"
-clipboard = "Export to clipboard"
+copy_file = "Export and copy file"
+copy_file_path = "Export and copy file path"
 create_link = "Create shareable link"
 file = "Export to file"
 reupload = "Reupload to same link"
 sign_in = "Sign in to share"
 
 [editor.export.destination]
+file_path = "File path"
+invalid_path = "The export path cannot be copied as text."
 clipboard = { text = "Clipboard", context = "Export destination." }
 file = { text = "File", context = "Export destination." }
 link = { text = "Shareable link", context = "Export destination." }
