@@ -46,20 +46,26 @@ fn fs_main(@builtin(position) frag_coord: vec4<f32>) -> @location(0) vec4<f32> {
     let key_direction = key / key_length;
     let pixel = chroma(color.rgb);
 
-    // A stronger tint can still be the backdrop. Limit the gain on weak
-    // chroma, but preserve the fraction of the key lost toward grey or
-    // the opposite hue so foreground detail survives.
+    // Lighting can strengthen a weak screen tint without changing its hue.
+    // Measure the perpendicular change separately so that tolerance for
+    // saturation noise does not also remove nearby foreground colours.
     let delta = key - pixel;
-    let tint_loss = dot(delta, key_direction) / max(key_strength, 0.02);
+    let across = vec2<f32>(-key_direction.y, key_direction.x);
+    let hue_change = abs(dot(delta, across)) / max(key_strength, 0.02);
+    let tint_loss = dot(delta, key_direction) / max(key_strength, 0.03);
     let chroma_distance = length(delta) / max(key_strength, 0.04);
     let hue_weight = smoothstep(0.0, 0.01, key_strength);
-    let tint_distance = max(tint_loss, chroma_distance * hue_weight);
+    let tint_distance = max(max(tint_loss, hue_change), chroma_distance * hue_weight);
 
+    // Above the default opaque threshold, limit the brightness penalty
+    // to relative contrast. A 40% shadow then remains within tolerance
+    // at the top of the slider, without keying black against white.
     let rgb_distance = length(color.rgb - uniforms.key_color.rgb);
     let relative_distance = rgb_distance / max(length(uniforms.key_color.rgb), 0.25);
-    let chromatic = smoothstep(0.01, 0.03, key_strength);
+    let neutral_distance = min(rgb_distance / 0.25, 0.6 + relative_distance);
+    let chromatic = smoothstep(0.015, 0.03, key_strength);
     let saturated = smoothstep(0.05, 0.1, key_strength);
-    let brightness_distance = mix(rgb_distance / 0.25, relative_distance, chromatic);
+    let brightness_distance = mix(neutral_distance, relative_distance, chromatic);
     let distance = max(tint_distance, brightness_distance * (1.0 - saturated));
     let ramp = clamp((distance - tolerance) / softness, 0.0, 1.0);
     let alpha = ramp * ramp * (3.0 - 2.0 * ramp);

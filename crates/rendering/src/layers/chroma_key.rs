@@ -491,6 +491,27 @@ mod tests {
                 BEHIND,
                 "grey noise on a faintly tinted backdrop",
             ),
+            (
+                [128, 132, 128],
+                0.5,
+                [128, 126, 128],
+                BEHIND,
+                "faint magenta backdrop noise",
+            ),
+            (
+                [128, 132, 128],
+                0.5,
+                [108, 116, 119],
+                [108, 116, 119],
+                "blue-grey foreground",
+            ),
+            (
+                [180, 190, 180],
+                0.5,
+                [200, 206, 190],
+                [202, 205, 192],
+                "yellow-green foreground",
+            ),
             ([128; 3], 0.5, [120, 142, 120], BEHIND, "grey backdrop tint"),
             (
                 [218, 223, 218],
@@ -553,23 +574,31 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn tolerance_can_remove_a_more_saturated_patch_of_a_muted_backdrop() {
+    async fn tolerance_can_remove_muted_backdrop_tints_and_shadows() {
         let size = XY::new(WIDTH, HEIGHT);
         let constants = constants(size).await;
         let mut layers = RendererLayers::new(&constants.device, &constants.queue);
-        for (tolerance, expected) in [
-            (ChromaKey::DEFAULT_TOLERANCE, [150, 174, 150]),
-            (1.0, BEHIND),
+        for (screen, sample, tolerance, expected) in [
+            (
+                [150, 160, 150],
+                [150, 174, 150],
+                ChromaKey::DEFAULT_TOLERANCE,
+                [150, 174, 150],
+            ),
+            ([150, 160, 150], [150, 174, 150], 1.0, BEHIND),
+            ([216, 221, 216], lit([216, 221, 216], 0.8), 1.0, BEHIND),
+            ([128, 132, 128], lit([128, 132, 128], 0.7), 1.0, BEHIND),
+            ([255; 3], [0; 3], 1.0, [0; 3]),
         ] {
             let settings = ChromaKey {
                 tolerance,
-                ..key([150, 160, 150], 0.0)
+                ..key(screen, 0.0)
             };
             let frame = render(
                 &constants,
                 &mut layers,
                 &full_frame(Some(settings)),
-                image(size, |_, _| [150, 174, 150]),
+                image(size, |_, _| sample),
                 BEHIND,
                 false,
             )
