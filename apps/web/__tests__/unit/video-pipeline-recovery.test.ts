@@ -417,6 +417,55 @@ describe("recoverStalledVideoPipeline", () => {
 		expect(result.ai.statuses).toEqual({ started: 1 });
 	});
 
+	it("leaves an import alone while it can still be waiting its turn", async () => {
+		const chains = [
+			makeSelectChain([]),
+			makeSelectChain([]),
+			makeSelectChain([]),
+		];
+		let dbCall = 0;
+		mockDb.mockImplementation(() => chains[dbCall++]);
+
+		const { recoverStalledVideoPipeline } = await import(
+			"@/lib/video-pipeline-recovery"
+		);
+		await recoverStalledVideoPipeline({ now, concurrency: 1 });
+
+		const where = normalizeCondition(chains[1]?.where.mock.calls[0]?.[0]);
+		expect(where.and).toContainEqual({
+			or: [
+				{
+					and: [
+						{ left: "videos.createdAt", right: {} },
+						"sql:JSON_EXTRACT(?, '$.transcribeOnView') IS NULL",
+						{
+							or: [
+								{ isNull: "videos.transcriptionStatus" },
+								{ left: "videos.transcriptionStatus", right: "PROCESSING" },
+							],
+						},
+					],
+				},
+				{
+					and: [
+						"sql:JSON_EXTRACT(?, '$.transcribeOnView') IS NOT NULL",
+						{ left: "videos.transcriptionStatus", right: "PROCESSING" },
+						{ left: "videos.updatedAt", right: {} },
+					],
+				},
+			],
+		});
+		const { gte, lte } = await import("drizzle-orm");
+		expect(lte).toHaveBeenCalledWith(
+			"videos.updatedAt",
+			new Date("2026-07-20T02:00:00.000Z"),
+		);
+		expect(gte).toHaveBeenCalledWith(
+			"videos.createdAt",
+			new Date("2026-07-18T03:00:00.000Z"),
+		);
+	});
+
 	it("filters AI candidates by entitlement and the transcribe-on-view rule inside the query", async () => {
 		const chains = [
 			makeSelectChain([]),

@@ -71,12 +71,19 @@ impl FramePool {
     }
 }
 
+#[link(name = "CoreVideo", kind = "framework")]
+unsafe extern "C" {
+    fn CVPixelBufferGetBaseAddress(pixel_buffer: &cv::ImageBuf) -> *const u8;
+    fn CVPixelBufferGetBytesPerRow(pixel_buffer: &cv::ImageBuf) -> usize;
+}
+
 #[derive(Debug)]
 #[allow(dead_code)]
 pub(crate) enum SampleBufConversionError {
     UnsupportedFormat(cv::PixelFormat),
     BaseAddrLock(cidre::os::Error),
     NoImageBuffer,
+    NullBaseAddress,
     FormatMismatch {
         source: cv::PixelFormat,
         frame: ffmpeg::format::Pixel,
@@ -91,10 +98,31 @@ impl<'a> BaseAddrLockGuard<'a> {
         Ok(Self(image_buf, flags))
     }
 
-    fn plane_data(&self, index: usize) -> &[u8] {
+    fn plane_data(&self, index: usize) -> Option<(&[u8], usize)> {
         let base_addr = self.0.plane_base_address(index);
-        let plane_size = self.0.plane_bytes_per_row(index);
-        unsafe { std::slice::from_raw_parts(base_addr, plane_size * self.0.plane_height(index)) }
+        if base_addr.is_null() {
+            return None;
+        }
+        let stride = self.0.plane_bytes_per_row(index);
+        let len = stride.checked_mul(self.0.plane_height(index))?;
+        let slice = unsafe { std::slice::from_raw_parts(base_addr, len) };
+        Some((slice, stride))
+    }
+
+    fn single_plane_data(&self) -> Option<(&[u8], usize)> {
+        if self.0.plane_count() > 0 {
+            return self.plane_data(0);
+        }
+        // Non-planar CoreVideo buffers (32BGRA, 2vuy) have plane_count == 0
+        // and return NULL/0 from CVPixelBufferGet*OfPlane.
+        let base_addr = unsafe { CVPixelBufferGetBaseAddress(self.0) };
+        if base_addr.is_null() {
+            return None;
+        }
+        let stride = unsafe { CVPixelBufferGetBytesPerRow(self.0) };
+        let len = stride.checked_mul(self.0.height())?;
+        let slice = unsafe { std::slice::from_raw_parts(base_addr, len) };
+        Some((slice, stride))
     }
 }
 
@@ -116,8 +144,6 @@ pub(crate) fn fill_frame_from_sample_buf(
     let width = image_buf.width();
     let height = image_buf.height();
     let pixel_format = image_buf.pixel_format();
-    let plane0_stride = image_buf.plane_bytes_per_row(0);
-    let plane1_stride = image_buf.plane_bytes_per_row(1);
 
     let expected_format = match pixel_format {
         cv::PixelFormat::_420V => ffmpeg::format::Pixel::NV12,
@@ -137,11 +163,17 @@ pub(crate) fn fill_frame_from_sample_buf(
 
     match pixel_format {
         cv::PixelFormat::_420V => {
+            let (plane0, plane0_stride) = bytes_lock
+                .plane_data(0)
+                .ok_or(SampleBufConversionError::NullBaseAddress)?;
+            let (plane1, plane1_stride) = bytes_lock
+                .plane_data(1)
+                .ok_or(SampleBufConversionError::NullBaseAddress)?;
             let dest_stride0 = frame.stride(0);
             let dest_stride1 = frame.stride(1);
 
             copy_plane_data(
-                bytes_lock.plane_data(0),
+                plane0,
                 frame.data_mut(0),
                 height,
                 width,
@@ -150,19 +182,22 @@ pub(crate) fn fill_frame_from_sample_buf(
             );
 
             copy_plane_data(
-                bytes_lock.plane_data(1),
+                plane1,
                 frame.data_mut(1),
-                height / 2,
-                width,
+                height.div_ceil(2),
+                width.div_ceil(2) * 2,
                 plane1_stride,
                 dest_stride1,
             );
         }
         cv::PixelFormat::_32_BGRA => {
+            let (plane0, plane0_stride) = bytes_lock
+                .single_plane_data()
+                .ok_or(SampleBufConversionError::NullBaseAddress)?;
             let row_width = width * 4;
             let dest_stride = frame.stride(0);
             copy_plane_data(
-                bytes_lock.plane_data(0),
+                plane0,
                 frame.data_mut(0),
                 height,
                 row_width,
@@ -171,10 +206,13 @@ pub(crate) fn fill_frame_from_sample_buf(
             );
         }
         cv::PixelFormat::_2VUY => {
+            let (plane0, plane0_stride) = bytes_lock
+                .single_plane_data()
+                .ok_or(SampleBufConversionError::NullBaseAddress)?;
             let row_width = width * 2;
             let dest_stride = frame.stride(0);
             copy_plane_data(
-                bytes_lock.plane_data(0),
+                plane0,
                 frame.data_mut(0),
                 height,
                 row_width,
@@ -247,5 +285,74 @@ mod tests {
         copy_plane_data(&plane(8, 8), &mut dest, usize::MAX / 2, 8, 9, 16);
         copy_plane_data(&plane(8, 8), &mut dest, usize::MAX / 2, 8, 8, 8);
         copy_plane_data(&plane(8, 8), &mut dest, usize::MAX / 2, 4, 8, 8);
+    }
+
+    #[test]
+    fn fills_non_planar_bgra_and_2vuy_pixel_buffers() {
+        use cidre::{cm, cv};
+
+        for (cv_fmt, ff_fmt, bpp) in [
+            (
+                cv::PixelFormat::_32_BGRA,
+                ffmpeg::format::Pixel::BGRA,
+                4usize,
+            ),
+            (
+                cv::PixelFormat::_2VUY,
+                ffmpeg::format::Pixel::UYVY422,
+                2usize,
+            ),
+        ] {
+            let (width, height) = (16usize, 8usize);
+            let mut pixel_buf = cv::PixelBuf::new(width, height, cv_fmt, None).unwrap();
+            assert_eq!(pixel_buf.plane_count(), 0);
+            unsafe {
+                pixel_buf
+                    .lock_base_addr(cv::pixel_buffer::LockFlags::DEFAULT)
+                    .result()
+                    .unwrap();
+                let base = super::CVPixelBufferGetBaseAddress(pixel_buf.as_ref()) as *mut u8;
+                let stride = super::CVPixelBufferGetBytesPerRow(pixel_buf.as_ref());
+                assert!(!base.is_null());
+                assert!(stride >= width * bpp);
+                for y in 0..height {
+                    for x in 0..width * bpp {
+                        *base.add(y * stride + x) = ((y * 37 + x * 13 + 7) & 0xff) as u8;
+                    }
+                }
+                pixel_buf.unlock_lock_base_addr(cv::pixel_buffer::LockFlags::DEFAULT);
+            }
+
+            let format_desc = cm::VideoFormatDesc::with_image_buf(pixel_buf.as_ref()).unwrap();
+            let timing = cm::SampleTimingInfo {
+                duration: cm::Time::new(1, 30),
+                pts: cm::Time::zero(),
+                dts: cm::Time::invalid(),
+            };
+            let sample_buf = cm::SampleBuf::with_image_buf(
+                pixel_buf.as_ref(),
+                true,
+                None,
+                std::ptr::null(),
+                format_desc.as_ref(),
+                &timing,
+            )
+            .unwrap();
+
+            let mut frame = ffmpeg::frame::Video::new(ff_fmt, width as u32, height as u32);
+            super::fill_frame_from_sample_buf(sample_buf.as_ref(), &mut frame).unwrap();
+            let dst_stride = frame.stride(0);
+            let dst = frame.data(0);
+            for y in 0..height {
+                for x in 0..width * bpp {
+                    let expected = ((y * 37 + x * 13 + 7) & 0xff) as u8;
+                    assert_eq!(
+                        dst[y * dst_stride + x],
+                        expected,
+                        "fmt={cv_fmt:?} y={y} x={x}"
+                    );
+                }
+            }
+        }
     }
 }

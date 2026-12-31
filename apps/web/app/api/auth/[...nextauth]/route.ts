@@ -16,6 +16,7 @@ import {
 	ssoLoginErrorPath,
 	verifySsoLoginIntent,
 } from "@cap/database/auth/sso-state";
+import { serverSecrets } from "@cap/database/server-secrets";
 import { serverEnv } from "@cap/env";
 import { NextRequest, NextResponse } from "next/server";
 import NextAuth from "next-auth";
@@ -287,7 +288,7 @@ async function handler(
 	}
 	const intent = verifySsoLoginIntent(
 		request.cookies.get(cookie.name)?.value,
-		env.NEXTAUTH_SECRET,
+		serverSecrets("sso-login-intent").verify,
 	);
 	const token = await getToken({
 		req: request,

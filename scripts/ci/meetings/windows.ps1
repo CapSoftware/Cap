@@ -13,6 +13,7 @@
 param([string]$Bin, [string]$Work)
 $ErrorActionPreference = 'Continue'
 $Here = $PSScriptRoot
+. "$Here\..\..\lib\CapProfile.ps1"
 $Root = (Resolve-Path "$Here\..\..\..").Path
 $Fix = "$Root\apps\desktop-gpui\tests\fixtures\meetings"
 $Models = $env:CAP_MEETINGS_MODELS
@@ -80,19 +81,55 @@ if (-not $openssl) { $openssl = 'C:\Program Files\Git\usr\bin\openssl.exe' }
 & $openssl req -x509 -newkey rsa:2048 -nodes -keyout "$Work\key.pem" -out "$Work\cert.pem" -days 2 -subj "/CN=meet.google.com" -addext "subjectAltName=DNS:meet.google.com" 2>$null
 $chrome = @('C:\Program Files\Google\Chrome\Application\chrome.exe', 'C:\Program Files (x86)\Google\Chrome\Application\chrome.exe') | Where-Object { Test-Path $_ } | Select-Object -First 1
 
-# The app finds its models in the user's local app data (Known Folder, not the environment).
-$M = "$([Environment]::GetFolderPath('LocalApplicationData'))\so.cap.desktop\transcription_models"
-New-Item -ItemType Directory -Force $M | Out-Null
-Get-ChildItem $Models | ForEach-Object {
-  if (Test-Path "$M\$($_.Name)") { return }
-  if ($_.PSIsContainer) { cmd /c mklink /J "$M\$($_.Name)" $_.FullName | Out-Null } else { Copy-Item $_.FullName $M\ }
+function Install-MeetingModels($DataDir) {
+  $dir = "$DataDir\transcription_models"
+  New-Item -ItemType Junction -Path $dir -Target $Models -ErrorAction Stop | Out-Null
+  if (-not (Test-Path -LiteralPath "$dir\parakeet-best\encoder-model.onnx" -PathType Leaf)) {
+    throw "Missing meeting model in $dir"
+  }
+}
+
+# The stand-in call page in Chrome for run dir $R, logging to $R\page_started.log; it starts the
+# call's audio at epoch ms $At. Returns its server.
+function CallPage($R, $At) {
+  $server = Start-Process -PassThru -WindowStyle Hidden $py -ArgumentList "`"$Here\call_server.py`" `"$Meet`" 8443 `"$R\page_started.log`" --tls `"$Work\cert.pem`" `"$Work\key.pem`""
+  Start-Sleep -Milliseconds 500
+  if ($server.HasExited) { "the call page server did not start"; exit 1 }
+  $cargs = @("--user-data-dir=`"$R\chrome`"", '--no-first-run', '--no-default-browser-check',
+    '"--host-resolver-rules=MAP meet.google.com:443 127.0.0.1:8443"', '--ignore-certificate-errors',
+    '--use-fake-ui-for-media-stream', '--autoplay-policy=no-user-gesture-required',
+    '--window-position=0,520', '--window-size=900,500', "https://meet.google.com/abc-defg-hij?at=$At")
+  Start-Process $chrome -ArgumentList $cargs
+  $server
+}
+
+function EndCallPage($R, $server) {
+  Stop-Process -Id $server.Id -Force -ErrorAction SilentlyContinue
+  Get-CimInstance Win32_Process -Filter "Name='chrome.exe'" | Where-Object { $_.CommandLine -like "*$R\chrome*" } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+}
+
+# Chrome's first start on a fresh runner took up to 40 s, so the first meeting's call began well
+# after the meeting did. Run the call page once, until its audio plays, before any meeting.
+function WarmCallPage {
+  $R = "$Work\warm-up"; New-Item -ItemType Directory -Force $R | Out-Null
+  $started = Epoch
+  $server = CallPage $R $started
+  $ready = $false
+  for ($i = 0; $i -lt 600 -and -not $ready; $i++) {
+    $ready = Select-String -Quiet -Path "$R\page_started.log" -Pattern '^started ' -ErrorAction SilentlyContinue
+    if (-not $ready) { Start-Sleep -Milliseconds 200 }
+  }
+  EndCallPage $R $server
+  if ($ready) { "call page warm-up $((Epoch) - $started) ms" } else { "call page warm-up: no audio after $((Epoch) - $started) ms" }
 }
 
 function Meeting($Case, $Engine, $Ask) {
   $R = "$Work\$Case"
   New-Item -ItemType Directory -Force "$R\data\meetings", "$R\shots" | Out-Null
+  Install-MeetingModels "$R\data"
   "{`"enabled`": true, `"setupCompleted`": true, `"transcription`": {`"engine`": `"$Engine`", `"live`": true, `"nameSpeakersFromApps`": true}}" | Set-Content -Encoding ascii "$R\data\meetings\settings.json"
   "{`"general_settings`":{`"hasCompletedOnboarding`":true,`"hasCompletedStartup`":true,`"enableNotifications`":false,`"enableTelemetry`":false,`"recordingCountdown`":0,`"serverUrl`":`"http://127.0.0.1:8899`"},`"auth`":{`"secret`":{`"api_key`":`"ci-test-key`"},`"user_id`":`"citestuser0001`",`"plan`":{`"upgraded`":true,`"manual`":false,`"last_checked`":$([DateTimeOffset]::Now.ToUnixTimeSeconds())},`"organizations`":[]}}" | Set-Content -Encoding ascii "$R\data\store"
+  Set-CapProfileServerUrl "$R\data" 'http://127.0.0.1:8899'
   "3000 $Meet\mic.f32" | Set-Content -Encoding ascii "$R\mic_script.txt"
   $stub = Start-Process -PassThru -WindowStyle Hidden $py -ArgumentList "`"$Here\stub_server.py`" 8899 `"$R\stub.jsonl`""
   for ($i = 0; $i -lt 50; $i++) { if (Test-NetConnection 127.0.0.1 -Port 8899 -InformationLevel Quiet -WarningAction SilentlyContinue) { break }; Start-Sleep -Milliseconds 200 }
@@ -108,15 +145,7 @@ function Meeting($Case, $Engine, $Ask) {
   $p = Start-Process -PassThru -FilePath $Bin -RedirectStandardOutput "$R\app.out" -RedirectStandardError "$R\app.err"
   $log = "$R\logs\cap-gpui.log*"
   for ($i = 0; $i -lt 900; $i++) { if (Select-String -Quiet -Path $log -Pattern 'CAP_GPUI_AUTO_MEETING: recording' -ErrorAction SilentlyContinue) { break }; if ($p.HasExited) { break }; Start-Sleep -Milliseconds 100 }
-  $at = (Epoch) + 5000
-  $server = Start-Process -PassThru -WindowStyle Hidden $py -ArgumentList "`"$Here\call_server.py`" `"$Meet`" 8443 `"$R\page_started.log`" --tls `"$Work\cert.pem`" `"$Work\key.pem`""
-  Start-Sleep -Milliseconds 500
-  if ($server.HasExited) { "the call page server did not start"; exit 1 }
-  $cargs = @("--user-data-dir=`"$R\chrome`"", '--no-first-run', '--no-default-browser-check',
-    '"--host-resolver-rules=MAP meet.google.com:443 127.0.0.1:8443"', '--ignore-certificate-errors',
-    '--use-fake-ui-for-media-stream', '--autoplay-policy=no-user-gesture-required',
-    '--window-position=0,520', '--window-size=900,500', "https://meet.google.com/abc-defg-hij?at=$at")
-  $browser = Start-Process -PassThru $chrome -ArgumentList $cargs
+  $server = CallPage $R ((Epoch) + 5000)
   Start-Sleep -Seconds ([int]($dur / 2)); Shot "$R\shots\recording.png"
   $deadline = (Get-Date).AddSeconds($secs + $linger + 240); $asked = $false
   while ((Get-Date) -lt $deadline) {
@@ -138,8 +167,8 @@ function Meeting($Case, $Engine, $Ask) {
     Start-Sleep -Milliseconds 300
   }
   Start-Sleep -Seconds 1
-  foreach ($x in @($p, $stub, $server)) { Stop-Process -Id $x.Id -Force -ErrorAction SilentlyContinue }
-  Get-CimInstance Win32_Process -Filter "Name='chrome.exe'" | Where-Object { $_.CommandLine -like "*$R\chrome*" } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+  foreach ($x in @($p, $stub)) { Stop-Process -Id $x.Id -Force -ErrorAction SilentlyContinue }
+  EndCallPage $R $server
   Get-Content $log, "$R\app.err" -ErrorAction SilentlyContinue | Set-Content -Encoding utf8 "$R\app.log"
   $t0 = Get-Content "$R\marks.txt" -ErrorAction SilentlyContinue | Where-Object { $_ -like 't0 *' } | Select-Object -First 1
   if ($t0) { "mic $([long]($t0.Split(' ')[1]) + 3000)" | Add-Content "$R\run.txt" }
@@ -154,6 +183,7 @@ function Meeting($Case, $Engine, $Ask) {
 function Indicator {
   $R = "$Work\indicator"; New-Item -ItemType Directory -Force "$R\data" | Out-Null
   '{"general_settings":{"hasCompletedOnboarding":true,"hasCompletedStartup":true,"enableNotifications":false,"enableTelemetry":false}}' | Set-Content -Encoding ascii "$R\data\store"
+  Set-CapProfileServerUrl "$R\data"
   foreach ($k in 'CAP_GPUI_AUTO_MEETING', 'CAP_GPUI_AUTO_MEETING_MIC_SCRIPT', 'CAP_GPUI_AUTO_MEETING_STOP_FILE', 'CAP_GPUI_DOCS_OPEN') { Remove-Item "Env:$k" -ErrorAction SilentlyContinue }
   $env:CAP_GPUI_APP_DATA_DIR = "$R\data"; $env:CAP_GPUI_LOG_DIR = "$R\logs"; $env:CAP_GPUI_MEETING_UI = 'ind-ending'
   $p = Start-Process -PassThru -FilePath $Bin -WindowStyle Minimized
@@ -172,8 +202,10 @@ function NotesWindow {
   # Opening the notes window again (its shortcut, then a meeting start) raises the one that is
   # open: exactly one "Cap Notes" window, in front. Real key input, no hooks.
   $R = "$Work\notes-window"; New-Item -ItemType Directory -Force "$R\data\meetings", "$R\shots" | Out-Null
+  Install-MeetingModels "$R\data"
   '{"enabled": true, "setupCompleted": true, "transcription": {"engine": "local", "live": true}}' | Set-Content -Encoding ascii "$R\data\meetings\settings.json"
   '{"general_settings":{"hasCompletedOnboarding":true,"hasCompletedStartup":true,"enableNotifications":false,"enableTelemetry":false,"recordingCountdown":0},"hotkeys":{"hotkeys":{"openMeetingNotes":{"code":"KeyN","meta":false,"ctrl":true,"alt":true,"shift":false},"toggleMeetingNotes":{"code":"KeyY","meta":false,"ctrl":true,"alt":true,"shift":false}}}}' | Set-Content -Encoding ascii "$R\data\store"
+  Set-CapProfileServerUrl "$R\data"
   foreach ($k in 'CAP_GPUI_AUTO_MEETING', 'CAP_GPUI_AUTO_MEETING_MIC_SCRIPT', 'CAP_GPUI_DOCS_OPEN', 'CAP_GPUI_MEETING_UI') { Remove-Item "Env:$k" -ErrorAction SilentlyContinue }
   $env:CAP_GPUI_APP_DATA_DIR = "$R\data"; $env:CAP_GPUI_LOG_DIR = "$R\logs"
   $p = Start-Process -PassThru -FilePath $Bin
@@ -198,6 +230,7 @@ function NotesWindow {
   ($lines | ForEach-Object { "$(if ($_ -match 'notes=1 front=True') { 'PASS' } else { 'FAIL' }) $_" }) + @($(if ($ok) { 'ALL_PASS' } else { 'SOME_FAILED' })) | Tee-Object "$R\check.txt"
 }
 
+WarmCallPage
 Meeting 'local' 'local' 'What did Ana say about the plan?'
 Meeting 'cloud' 'cloud' $null
 Indicator
@@ -206,4 +239,6 @@ $failed = 0
 foreach ($c in 'local', 'cloud', 'indicator', 'notes-window') {
   if (-not (Select-String -Quiet -Path "$Work\$c\check.txt" -Pattern 'ALL_PASS' -ErrorAction SilentlyContinue)) { "case $c failed"; $failed = 1 }
 }
+& $py "$Here\panics.py" --self-test; if ($LASTEXITCODE -ne 0) { $failed = 1 }
+& $py "$Here\panics.py" $Work; if ($LASTEXITCODE -ne 0) { $failed = 1 }
 exit $failed

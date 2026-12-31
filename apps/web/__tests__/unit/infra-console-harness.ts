@@ -146,7 +146,7 @@ export function stubVideoProbe({ duration = 12 }: { duration?: number } = {}) {
 		createObjectURL: () => "blob:probe",
 		revokeObjectURL: () => undefined,
 	});
-	const create = document.createElement.bind(document);
+	const create = Document.prototype.createElement.bind(document);
 	vi.spyOn(document, "createElement").mockImplementation(((
 		tag: string,
 		options?: ElementCreationOptions,

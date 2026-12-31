@@ -255,7 +255,9 @@ jobs:
   merge:
     name: Create Multi-Architecture Manifest
     needs: build
-    if: (github.event_name != 'pull_request' && github.event_name != 'merge_group')
+    # Scope only runs in the merge queue. Without a status check here, its skip
+    # on push and workflow_dispatch skips this job too, so latest never moves.
+    if: ${{ !cancelled() && needs.build.result == 'success' && github.event_name != 'pull_request' && github.event_name != 'merge_group' }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
