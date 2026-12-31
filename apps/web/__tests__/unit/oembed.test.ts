@@ -113,6 +113,16 @@ describe("Cap oEmbed", () => {
 		expect(result.thumbnail_url).toBeUndefined();
 	});
 
+	it("fills the available width when discovery has no size limits", () => {
+		const result = buildOEmbedVideo({
+			video: { ...video, width: 360, height: 640 },
+			webUrl: "https://cap.so",
+		});
+		expect(result.html).toContain(
+			"width:100%;height:auto;aspect-ratio:360/640",
+		);
+	});
+
 	it("includes the full thumbnail when no smaller dimensions are requested", () => {
 		const result = buildOEmbedVideo({
 			video,
