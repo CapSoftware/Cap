@@ -20,6 +20,7 @@ import {
 	CHECKOUT_FAILED_MESSAGE,
 	CHECKOUT_RATE_LIMITED_MESSAGE,
 } from "@/lib/checkout/messages";
+import { checkoutPath } from "@/lib/checkout/plans";
 import { useEffectQuery } from "@/lib/EffectRuntime";
 import { Fit, Layout, useRive } from "@/lib/rive";
 import { useDashboardContext } from "../../Contexts";
@@ -92,9 +93,11 @@ export function AnalyticsDashboard() {
 			const data = (await response?.json().catch(() => null)) ?? {};
 
 			if (data.auth === false) {
-				localStorage.setItem("pendingPriceId", planId);
-				localStorage.setItem("pendingQuantity", proQuantity.toString());
-				push(`/login?next=/dashboard/analytics`);
+				const checkout = checkoutPath({
+					plan: isAnnual ? "yearly" : "monthly",
+					seats: proQuantity,
+				});
+				push(`/login?next=${encodeURIComponent(checkout)}`);
 				return;
 			}
 

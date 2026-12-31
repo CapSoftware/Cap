@@ -83,8 +83,11 @@ export function VerifyOTPForm({
 			if (otpCode.length !== 6) throw "Please enter a complete 6-digit code";
 			const nextPath = getNextPath();
 
+			// This request only signs in. The next page is opened once, after the
+			// session check: loading checkout here would start a second one.
 			await fetch(
 				`/api/auth/callback/email?email=${encodeURIComponent(normalizedEmail)}&token=${encodeURIComponent(otpCode)}&callbackUrl=${encodeURIComponent(nextPath)}`,
+				{ redirect: "manual" },
 			);
 
 			const sessionRes = await fetch("/api/auth/session");
@@ -162,7 +165,7 @@ export function VerifyOTPForm({
 			className="relative w-[calc(100%-5%)] p-[28px] max-w-[432px] bg-gray-3 border border-gray-5 rounded-2xl"
 		>
 			<Link
-				href="/login"
+				href={next ? `/login?next=${encodeURIComponent(next)}` : "/login"}
 				className="absolute top-5 left-5 z-20 flex gap-2 items-center py-1.5 px-3 text-gray-12 bg-transparent border border-gray-4 rounded-full hover:bg-gray-1 transition-colors duration-300"
 			>
 				<FontAwesomeIcon className="w-2" icon={faArrowLeft} />
