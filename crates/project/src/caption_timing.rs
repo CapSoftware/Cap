@@ -561,6 +561,39 @@ impl CaptionPieceEdit {
         ])
     }
 
+    fn refined_parts(&self, positions: &[Range<usize>], after: &[CaptionWord]) -> Vec<Self> {
+        let mut parts: Vec<Self> = Vec::new();
+        for (&source, (typed, token)) in self.source_words.iter().zip(typed_tokens(&self.text)) {
+            let Some(range) = positions.get(source).filter(|range| !range.is_empty()) else {
+                continue;
+            };
+            if let Some(last) = parts.last_mut()
+                && let Some(&end) = last.source_words.last()
+                && range.start <= end
+            {
+                last.source_words.extend(end + 1..range.end);
+                last.text.push_str(typed);
+            } else {
+                let adjacent = parts
+                    .last()
+                    .and_then(|part| part.source_words.last())
+                    .is_some_and(|&end| end + 1 == range.start);
+                parts.push(Self {
+                    projected_span: None,
+                    source_span: None,
+                    source_words: range.clone().collect(),
+                    text: if adjacent { typed } else { token }.into(),
+                });
+            }
+        }
+        for part in &mut parts {
+            if part.source_words.len() != part.text.split_whitespace().count() {
+                part.source_span = source_bounds(after, part.source_words.iter().copied());
+            }
+        }
+        parts
+    }
+
     fn remapped(&self, positions: &[Range<usize>], partitioned: bool) -> Option<Self> {
         let indices = |i: &usize| positions.get(*i).cloned().unwrap_or_default();
         let mut source_words: Vec<_> = self.source_words.iter().flat_map(indices).collect();
@@ -602,14 +635,10 @@ impl CaptionTrackSegment {
     }
 
     pub fn remap_caption_words(&mut self, positions: &[Range<usize>]) {
-        self.remap_edits(positions, false);
-    }
-
-    fn remap_edits(&mut self, positions: &[Range<usize>], partitioned: bool) {
         self.piece_edits = self
             .piece_edits
             .iter()
-            .filter_map(|edit| edit.remapped(positions, partitioned))
+            .filter_map(|edit| edit.remapped(positions, false))
             .collect();
         if self.piece_edits.is_empty() {
             self.piece_clip = None;
@@ -642,7 +671,33 @@ impl CaptionTrackSegment {
                 edit.source_span = Some([retime(a), retime(b)]);
             }
         }
-        self.remap_edits(positions, true);
+        for edit in std::mem::take(&mut self.piece_edits) {
+            // A split or contraction breaks the one-to-one correspondence. Only
+            // redistribute text inside the affected run, never across its neighbours.
+            let mut previous_end = 0;
+            let changed = edit
+                .source_words
+                .iter()
+                .filter_map(|&i| positions.get(i))
+                .filter(|range| !range.is_empty())
+                .any(|range| {
+                    let changed = range.len() > 1 || range.start < previous_end;
+                    previous_end = range.end;
+                    changed
+                });
+            if changed
+                && edit.source_span.is_none()
+                && edit.source_words.len() == edit.text.split_whitespace().count()
+            {
+                self.piece_edits
+                    .extend(edit.refined_parts(positions, after));
+            } else if let Some(mapped) = edit.remapped(positions, true) {
+                self.piece_edits.push(mapped);
+            }
+        }
+        if self.piece_edits.is_empty() {
+            self.piece_clip = None;
+        }
     }
 
     fn filtered_text(&self, keep: impl Fn(&CaptionWord) -> bool) -> String {
@@ -765,8 +820,9 @@ impl MappedCaption {
                     if let Some(position) = self.word_position(*source) {
                         let mut word = self.words[position].clone();
                         word.text = token.into();
-                        let text = if position == first {
-                            typed.trim_start()
+                        let text = if position == first && edit.source_words.first() != Some(source)
+                        {
+                            token
                         } else {
                             typed
                         };
@@ -795,7 +851,11 @@ impl MappedCaption {
                     };
                     let position = positions[index.min(positions.len() - 1)];
                     let (text, words) = &mut parts[position];
-                    text.push_str(if first_visible { token } else { typed });
+                    text.push_str(if first_visible && index != 0 {
+                        token
+                    } else {
+                        typed
+                    });
                     first_visible = false;
                     words.push(word);
                 }
@@ -814,7 +874,11 @@ impl MappedCaption {
             {
                 self.text.push(' ');
             }
-            self.text.push_str(&text);
+            self.text.push_str(if self.text.is_empty() {
+                text.trim_start()
+            } else {
+                &text
+            });
             self.words.extend(words);
         }
         self.include_word_bounds();
