@@ -957,11 +957,11 @@ mod tests {
         };
         let mut resolved = ResolvedImagePath::default();
         assert!(matches!(resolved.background(&moved, &source, false),
-            Background::Image { path } if path == original.to_string_lossy()));
+            Background::Image { path } if std::path::Path::new(&path) == original));
         std::fs::remove_file(&original).unwrap();
         let mut reopened = ResolvedImagePath::default();
         assert!(matches!(reopened.background(&moved, &source, false),
-            Background::Image { path } if path == local.to_string_lossy()));
+            Background::Image { path } if std::path::Path::new(&path) == local));
         assert!(matches!(
             reopened.background(directory.path(), &source, false),
             Background::Color(_)
