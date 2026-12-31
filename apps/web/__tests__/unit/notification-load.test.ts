@@ -7,7 +7,6 @@ const mocks = vi.hoisted(() => ({
 	query: vi.fn(),
 	getCurrentUser: vi.fn(),
 	resolveImageUrl: vi.fn(),
-	latency: 0,
 }));
 
 vi.mock("@cap/database", async () => {
@@ -83,8 +82,6 @@ function serve(rows: Fixture[]) {
 		);
 		expect(query).toContain("`notifications`.`recipientId` = ?");
 		expect(query).toContain("`notifications`.`orgId` = ?");
-		if (mocks.latency)
-			await new Promise((resolve) => setTimeout(resolve, mocks.latency));
 		if (query.includes("group by")) {
 			return {
 				rows: types.map((type) => [
@@ -154,7 +151,6 @@ function expected(rows: Fixture[], avatarFailed = false) {
 }
 
 beforeEach(() => {
-	mocks.latency = 0;
 	mocks.getCurrentUser.mockResolvedValue({
 		id: "user-1",
 		activeOrganizationId: "org-1",
@@ -203,28 +199,23 @@ describe("notification dropdown load", () => {
 	});
 
 	it.skipIf(!process.env.CAP_BENCH_NOTIFICATIONS)(
-		"measures dropdown load with simulated database latency",
+		"measures notification processing and query count",
 		async () => {
-			for (const latency of [20, 50]) {
-				mocks.latency = latency;
-				for (const size of [50, 100, 200]) {
-					const rows = fixtures(size);
-					serve(rows);
-					const times: number[] = [];
-					let queries = 0;
-					for (let iteration = 0; iteration < 21; iteration++) {
-						mocks.query.mockClear();
-						const start = performance.now();
-						const response = await GET();
-						times.push(performance.now() - start);
-						expect(await response.json()).toEqual(expected(rows));
-						queries = mocks.query.mock.calls.length;
-					}
-					times.sort((a, b) => a - b);
-					console.log(
-						JSON.stringify({ latency, size, queries, medianMs: times[10] }),
-					);
+			for (const size of [50, 100, 200]) {
+				const rows = fixtures(size);
+				serve(rows);
+				const times: number[] = [];
+				let queries = 0;
+				for (let iteration = 0; iteration < 21; iteration++) {
+					mocks.query.mockClear();
+					const start = performance.now();
+					const response = await GET();
+					times.push(performance.now() - start);
+					expect(await response.json()).toEqual(expected(rows));
+					queries = mocks.query.mock.calls.length;
 				}
+				times.sort((a, b) => a - b);
+				console.log(JSON.stringify({ size, queries, medianMs: times[10] }));
 			}
 		},
 	);
