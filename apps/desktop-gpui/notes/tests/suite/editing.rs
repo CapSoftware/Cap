@@ -612,6 +612,13 @@ fn pasting_a_url_over_a_selection_links_it() {
 }
 
 #[test]
+fn find_reconsiders_overlapping_matches_after_a_partial_grapheme() {
+    let matches = editor("\u{0600}ςσσ").find("σσ", false);
+    assert_eq!(matches.len(), 1);
+    assert_eq!(matches[0].range, 4..8);
+}
+
+#[test]
 fn find_matches_greek_sigma_in_each_case() {
     let editor = editor("ΟΣ ος οσ");
     for query in ["ΟΣ", "ος", "οσ"] {

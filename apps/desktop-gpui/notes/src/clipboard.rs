@@ -196,7 +196,7 @@ impl Editor {
             {
                 let start = from + found;
                 let end = start + folded_query.len();
-                from = end;
+                from = start + folded_query.chars().next().unwrap().len_utf8();
                 let (Some(original_start), Some(original_end)) =
                     (to_original(start), to_original(end))
                 else {
@@ -206,6 +206,7 @@ impl Editor {
                     && is_grapheme_boundary(&block.text, original_start)
                     && is_grapheme_boundary(&block.text, original_end)
                 {
+                    from = end;
                     matches.push(Match {
                         block: index,
                         range: original_start..original_end,
