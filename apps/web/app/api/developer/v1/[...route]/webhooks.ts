@@ -1,3 +1,4 @@
+import type { DeveloperKeyMode } from "@cap/database/types";
 import { Hono } from "hono";
 import { apiErrorBody } from "@/lib/api-errors";
 import { parseDeveloperListQuery } from "@/lib/developer-pagination";
@@ -24,8 +25,25 @@ export const app = new Hono<{
 	Variables: {
 		developerAppId: string;
 		developerKeyType: "secret";
+		developerKeyMode: DeveloperKeyMode;
 	};
-}>().use(withDeveloperSecretAuth);
+}>()
+	.use(withDeveloperSecretAuth)
+	.use(async (c, next) => {
+		// Endpoints receive the app's live video events, so only a live key
+		// manages them.
+		if (c.get("developerKeyMode") === "test") {
+			return c.json(
+				apiErrorBody(
+					"test_key_not_allowed",
+					"Test keys cannot manage webhooks",
+					"Manage webhook endpoints with the app's live secret key or in the console. Events for test videos are sent to the same endpoints with test set to true.",
+				),
+				403,
+			);
+		}
+		await next();
+	});
 
 const failureBody = (failure: WebhookFailure) =>
 	apiErrorBody(failure.code, failure.message, failure.hint);

@@ -184,6 +184,7 @@ export const recordScreenContent: SeoPageContent = {
 		title: "Record Your Screen for Free with Cap",
 		buttonText: "Download Cap Free",
 		secondaryButtonText: "Try Instant Mode in Browser",
+		secondaryButtonHref: "/signup?next=/dashboard/caps/record",
 	},
 };
 

@@ -10,7 +10,7 @@
 
 use super::*;
 use crate::estimates::SampleTiming;
-use cap_editor::SegmentMedia;
+use cap_editor::{InputSounds, SegmentMedia};
 use cap_enc_ffmpeg::{PacketSink, h264::SoftwareEncoderTuning};
 use cap_project::{ProjectConfiguration, RecordingMeta, StudioRecordingMeta};
 use cap_rendering::{ProjectRecordingsMeta, RenderVideoConstants};
@@ -28,7 +28,7 @@ const CORES_PER_CHUNK: usize = 4;
 /// Frames a later chunk renders and discards before its first frame, so
 /// state carried from frame to frame (the camera blur's mask smoothing)
 /// matches a standard export's at the seam.
-fn preroll_frames(fps: u32, start: u32) -> u32 {
+pub(crate) fn preroll_frames(fps: u32, start: u32) -> u32 {
     (fps / 2).max(16).min(start)
 }
 
@@ -44,9 +44,6 @@ pub struct TurboOptions {
 pub(crate) enum TurboError {
     Cancelled,
     Failed(String),
-    /// The export finished but could not be moved to its destination, which
-    /// something else created meanwhile. Exporting again would overwrite it.
-    Publish(String),
 }
 
 impl From<String> for TurboError {
@@ -234,7 +231,6 @@ fn render_chunk<F: FnMut(u32) -> bool + Send + 'static>(
                     Some(frames),
                     None,
                     None,
-                    true,
                     {
                         let progress = progress.clone();
                         move |frame| {
@@ -737,7 +733,7 @@ fn stitch<F: FnMut(u32) -> bool>(
         })
         .map_err(|error| match error {
             TurboError::Cancelled => Mp4PipelineError::Interrupted,
-            TurboError::Failed(error) | TurboError::Publish(error) => failure(error),
+            TurboError::Failed(error) => failure(error),
         })?;
     }
     if !sampled && written != total_frames {
@@ -780,7 +776,7 @@ pub(crate) async fn export_sampled(
     {
         Ok(path) => Ok(path),
         Err(TurboError::Cancelled) => Err(STOPPED.to_string()),
-        Err(TurboError::Failed(error) | TurboError::Publish(error)) => Err(error),
+        Err(TurboError::Failed(error)) => Err(error),
     }
 }
 
@@ -849,13 +845,13 @@ pub(crate) async fn export<F: FnMut(u32) -> bool + Send + 'static>(
     }
 
     let output_path = base.output_path.clone();
-    let mut streaming_audio = base.streaming_audio.take();
+    let input_sounds = InputSounds::for_segments(&base.project_config, &base.segments);
+    let mut streaming_audio = base
+        .streaming_audio
+        .take()
+        .map(|audio| audio.with_input_sounds(input_sounds.clone()));
     let audio_control = base.audio_cancellation.take();
-    let temporary_output = match base.streaming_output.take() {
-        Some(staged) => Some(staged),
-        None => crate::prepare_new_output(&base.output_path).ok().flatten(),
-    }
-    .map(Arc::new);
+    let temporary_output = base.staged_output.clone();
     let user_cancellation = base.user_cancellation.clone();
     let stop = audio_control
         .as_ref()
@@ -891,12 +887,20 @@ pub(crate) async fn export<F: FnMut(u32) -> bool + Send + 'static>(
         .first()
         .filter(|_| !base.project_config.audio.mute)
         .is_some();
-    let audio = (has_recording_audio || !music.is_empty()).then(|| {
+    let audio = encode_audio_for_export(
+        base.sample_timing.is_some(),
+        has_recording_audio,
+        !music.is_empty(),
+        input_sounds.is_some(),
+    )
+    .then(|| {
         let source = match streaming_audio.take() {
             Some(audio) => ExportAudioSource::Streaming(audio),
-            None => {
-                ExportAudioSource::Renderer(AudioRenderer::new(audio_segments).with_music(music))
-            }
+            None => ExportAudioSource::Renderer(
+                AudioRenderer::new(audio_segments)
+                    .with_music(music)
+                    .with_input_sounds(input_sounds),
+            ),
         };
         (source, base.project_config.clone())
     });
@@ -1071,12 +1075,6 @@ pub(crate) async fn export<F: FnMut(u32) -> bool + Send + 'static>(
         return Err(TurboError::Failed(
             "Turbo export stopped before it finished".to_string(),
         ));
-    }
-    if let Some(temporary_output) = temporary_output {
-        Arc::try_unwrap(temporary_output)
-            .map_err(|_| TurboError::Failed("Export output is still in use".to_string()))?
-            .persist_noclobber(&output_path)
-            .map_err(|error| TurboError::Publish(error.to_string()))?;
     }
     drop(audio_control);
     Ok(output_path)

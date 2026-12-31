@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { db } from "@cap/database";
+import { authApiKeyMatchesSessionHash } from "@cap/database/auth/api-keys";
 import {
 	authApiKeys,
 	mobilePushClaims,
@@ -114,7 +115,7 @@ async function liveTokens(userId: string): Promise<PushTarget[]> {
 			authApiKeys,
 			and(
 				eq(authApiKeys.userId, mobilePushTokens.userId),
-				sql`SHA2(${authApiKeys.id}, 256) = ${mobilePushTokens.sessionHash}`,
+				authApiKeyMatchesSessionHash(mobilePushTokens.sessionHash),
 			),
 		)
 		.where(eq(mobilePushTokens.userId, userId as User.UserId))

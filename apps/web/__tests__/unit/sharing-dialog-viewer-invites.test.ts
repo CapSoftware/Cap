@@ -31,7 +31,7 @@ vi.mock("@/app/(org)/dashboard/Contexts", () => ({
 vi.mock("next/navigation", () => ({
 	useRouter: () => ({ refresh: mocks.refresh }),
 }));
-vi.mock("sonner", () => ({ toast: mocks.toast }));
+vi.mock("@/components/lazy-toast", () => ({ toast: mocks.toast }));
 vi.mock("@/utils/public-env", () => ({
 	usePublicEnv: () => ({ webUrl: "https://cap.example" }),
 }));
@@ -228,15 +228,27 @@ describe("sharing dialog viewer invitations", () => {
 		},
 	);
 
-	it("retains input and error feedback after an unexpected action failure", async () => {
-		mocks.invite.mockRejectedValue(new Error("Unable to invite viewer"));
-		await render();
-		await enterEmail("viewer@example.com");
-		await submit();
-		expect(emailInput().value).toBe("viewer@example.com");
-		expect(mocks.toast.error).toHaveBeenCalledWith("Unable to invite viewer");
-		expectNoSuccessEffects();
-	});
+	it.each([
+		[new Error("Unable to invite viewer"), "Unable to invite viewer"],
+		[
+			new Error(
+				"Minified React error #441; visit https://react.dev/errors/441",
+			),
+			"Failed to invite viewer",
+		],
+	] as const)(
+		"retains input and shows %s safely after an invite failure",
+		async (error, message) => {
+			mocks.invite.mockRejectedValue(error);
+			await render();
+			await enterEmail("viewer@example.com");
+			await submit();
+			expect(emailInput().value).toBe("viewer@example.com");
+			expect(inviteButton().disabled).toBe(false);
+			expect(mocks.toast.error).toHaveBeenCalledExactlyOnceWith(message);
+			expectNoSuccessEffects();
+		},
+	);
 
 	it("keeps unsaved edits when the page refreshes, and resets on reopen", async () => {
 		const renderOpen = (isOpen: boolean) =>

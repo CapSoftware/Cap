@@ -49,6 +49,7 @@ export default function AddVideosButton({
 				removeVideos={(folderIdArg, videoIds) =>
 					removeVideosFromFolder(folderIdArg, videoIds, spaceId)
 				}
+				videosSourceId={spaceId}
 				getVideos={() => getUserVideos(spaceId)}
 				getEntityVideoIds={() => getFolderVideoIds(folderId, spaceId)}
 			/>

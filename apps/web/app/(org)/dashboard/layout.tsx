@@ -4,12 +4,14 @@ import {
 	findPendingOrganizationInviteId,
 	readActiveOrganizationId,
 } from "@cap/database/organization-pointer";
+import { serverEnv } from "@cap/env";
 import { userIsPro } from "@cap/utils";
 import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
 import { AuthContextProvider } from "@/app/Layout/AuthContext";
 import { resolveCurrentUser } from "@/app/Layout/current-user";
 import { shouldOfferPasskey } from "@/lib/passkey-prompt";
+import { dashboardSeatRequestOffer } from "@/lib/seat-requests";
 import { runPromise } from "@/lib/server";
 import { getShareableLinkUsage } from "@/lib/shareable-link-quota";
 import DashboardInner from "./_components/DashboardInner";
@@ -18,6 +20,7 @@ import MobileTab from "./_components/MobileTab";
 import DesktopNav from "./_components/Navbar/Desktop";
 import MobileNav from "./_components/Navbar/Mobile";
 import { PasskeyPrompt } from "./_components/PasskeyPrompt";
+import { PastDueBanner } from "./_components/PastDueBanner";
 import { DashboardContexts } from "./Contexts";
 import { UploadingProvider } from "./caps/UploadingContext";
 import {
@@ -116,6 +119,19 @@ export default async function DashboardLayout({
 		activeOrganization = organizationSelect[0];
 	}
 
+	const seatRequestOffer = await dashboardSeatRequestOffer(
+		user,
+		activeOrganization,
+	).catch((error) => {
+		console.error("Failed to load seat request offer", error);
+		return null;
+	});
+
+	const showPastDueBanner =
+		serverEnv().CAP_PAYMENT_RECOVERY &&
+		user.stripeSubscriptionStatus === "past_due" &&
+		Boolean(user.stripeCustomerId);
+
 	const theme = (await cookies()).get("theme")?.value ?? "light";
 	const sidebar = (await cookies()).get("sidebarCollapsed")?.value ?? "false";
 	const referClicked = (await cookies()).get("referClicked")?.value ?? "false";
@@ -135,6 +151,7 @@ export default async function DashboardLayout({
 					userPreferences={userPreferences}
 					referClicked={referClicked === "true"}
 					shareableLinkUsage={shareableLinkUsage}
+					seatRequestOffer={seatRequestOffer}
 				>
 					<DashboardPasteImport />
 					{offerPasskey && <PasskeyPrompt />}
@@ -142,7 +159,11 @@ export default async function DashboardLayout({
 						<DesktopNav />
 						<div className="flex h-full [grid-area:main] focus:outline-none">
 							<MobileNav />
-							<DashboardInner>{children}</DashboardInner>
+							<DashboardInner
+								notice={showPastDueBanner ? <PastDueBanner /> : null}
+							>
+								{children}
+							</DashboardInner>
 						</div>
 						<MobileTab />
 					</div>

@@ -428,20 +428,24 @@ fn split_words_at_clips(
             .min(word.start + crate::caption_words::MAX_CAPTION_WORD_DURATION)
     };
     let cuts = |word: &crate::CaptionWord| {
-        (1..clip_start.len())
-            .filter(|&clip| cut(clip - 1) || cut(clip))
-            .map(|clip| clip_start[clip])
-            .filter(|&cut| f64::from(word.start) < cut && cut < f64::from(drawn_end(word)))
-            .collect::<Vec<_>>()
+        let start = f64::from(word.start);
+        let end = f64::from(drawn_end(word));
+        clip_start
+            .iter()
+            .enumerate()
+            .skip(1)
+            .filter(move |&(_, &time)| start < time && time < end)
+            .filter(|&(clip, _)| cut(clip - 1) || cut(clip))
+            .map(|(_, &time)| time)
     };
-    if segment.words.iter().all(|word| cuts(word).is_empty()) {
+    if segment.words.iter().all(|word| cuts(word).next().is_none()) {
         return segment;
     }
     let first_start = segment.words.first().map(|word| word.start);
     let mut words = Vec::with_capacity(segment.words.len() + 1);
     for word in std::mem::take(&mut segment.words) {
-        let cuts = cuts(&word);
-        if cuts.is_empty() {
+        let mut cuts = cuts(&word).peekable();
+        if cuts.peek().is_none() {
             words.push(word);
             continue;
         }
@@ -1345,6 +1349,22 @@ mod tests {
                 .collect(),
             recording_clip: None,
         }
+    }
+
+    #[test]
+    fn only_check_clips_whose_boundary_crosses_the_drawn_word() {
+        let segment = words_caption("a", &[("spoken", 2.0, 9.0)]);
+        let starts = [0.0, 1.0, 2.0, 3.25, 4.5, 5.0];
+        let split = split_words_at_clips(segment, &starts, |clip| {
+            assert!(matches!(clip, 2 | 3));
+            clip == 3
+        });
+        let times: Vec<_> = split
+            .words
+            .iter()
+            .map(|word| (word.text.as_str(), word.start, word.end))
+            .collect();
+        assert_eq!(times, [("spoken", 2.0, 3.25), ("spoken", 3.25, 4.5)]);
     }
 
     // What the caption layer draws: every caption track item with its text,

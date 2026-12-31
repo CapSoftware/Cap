@@ -1,0 +1,122 @@
+--- a/crates/gpui_linux/src/linux/x11/client.rs
++++ b/crates/gpui_linux/src/linux/x11/client.rs
+@@ -1137,8 +1137,8 @@
+                 state.modifiers = modifiers;
+ 
+                 let position = point(
+-                    px(event.event_x as f32 / u16::MAX as f32 / state.scale_factor),
+-                    px(event.event_y as f32 / u16::MAX as f32 / state.scale_factor),
++                    px(event.event_x as f32 / 65536.0 / state.scale_factor),
++                    px(event.event_y as f32 / 65536.0 / state.scale_factor),
+                 );
+ 
+                 if state.composing && state.ximc.is_some() {
+@@ -1213,8 +1213,8 @@
+                 state.modifiers = modifiers;
+ 
+                 let position = point(
+-                    px(event.event_x as f32 / u16::MAX as f32 / state.scale_factor),
+-                    px(event.event_y as f32 / u16::MAX as f32 / state.scale_factor),
++                    px(event.event_x as f32 / 65536.0 / state.scale_factor),
++                    px(event.event_y as f32 / 65536.0 / state.scale_factor),
+                 );
+                 match button_or_scroll_from_event_detail(event.detail) {
+                     Some(ButtonOrScroll::Button(button)) => {
+@@ -1264,8 +1264,8 @@
+                 }
+                 let pressed_button = pressed_button_from_mask(event.button_mask[0]);
+                 let position = point(
+-                    px(event.event_x as f32 / u16::MAX as f32 / state.scale_factor),
+-                    px(event.event_y as f32 / u16::MAX as f32 / state.scale_factor),
++                    px(event.event_x as f32 / 65536.0 / state.scale_factor),
++                    px(event.event_y as f32 / 65536.0 / state.scale_factor),
+                 );
+                 let modifiers = modifiers_from_xinput_info(event.mods);
+                 state.modifiers = modifiers;
+@@ -1307,8 +1307,8 @@
+                 state.mouse_focused_window = None;
+                 let pressed_button = pressed_button_from_mask(event.buttons[0]);
+                 let position = point(
+-                    px(event.event_x as f32 / u16::MAX as f32 / state.scale_factor),
+-                    px(event.event_y as f32 / u16::MAX as f32 / state.scale_factor),
++                    px(event.event_x as f32 / 65536.0 / state.scale_factor),
++                    px(event.event_y as f32 / 65536.0 / state.scale_factor),
+                 );
+                 let modifiers = modifiers_from_xinput_info(event.mods);
+                 state.modifiers = modifiers;
+@@ -1351,8 +1351,8 @@
+                 let modifiers = modifiers_from_xinput_info(event.mods);
+                 state.modifiers = modifiers;
+                 let position = point(
+-                    px(event.event_x as f32 / u16::MAX as f32 / state.scale_factor),
+-                    px(event.event_y as f32 / u16::MAX as f32 / state.scale_factor),
++                    px(event.event_x as f32 / 65536.0 / state.scale_factor),
++                    px(event.event_y as f32 / 65536.0 / state.scale_factor),
+                 );
+                 drop(state);
+                 window.handle_input(PlatformInput::Pinch(gpui::PinchEvent {
+@@ -1368,8 +1368,8 @@
+                 let modifiers = modifiers_from_xinput_info(event.mods);
+                 state.modifiers = modifiers;
+                 let position = point(
+-                    px(event.event_x as f32 / u16::MAX as f32 / state.scale_factor),
+-                    px(event.event_y as f32 / u16::MAX as f32 / state.scale_factor),
++                    px(event.event_x as f32 / 65536.0 / state.scale_factor),
++                    px(event.event_y as f32 / 65536.0 / state.scale_factor),
+                 );
+                 // scale is in FP16.16 format: divide by 65536 to get the float value
+                 let new_absolute_scale = event.scale as f32 / 65536.0;
+@@ -1391,8 +1391,8 @@
+                 let modifiers = modifiers_from_xinput_info(event.mods);
+                 state.modifiers = modifiers;
+                 let position = point(
+-                    px(event.event_x as f32 / u16::MAX as f32 / state.scale_factor),
+-                    px(event.event_y as f32 / u16::MAX as f32 / state.scale_factor),
++                    px(event.event_x as f32 / 65536.0 / state.scale_factor),
++                    px(event.event_y as f32 / 65536.0 / state.scale_factor),
+                 );
+                 drop(state);
+                 window.handle_input(PlatformInput::Pinch(gpui::PinchEvent {
+--- a/crates/gpui_linux/src/linux/x11/window.rs
++++ b/crates/gpui_linux/src/linux/x11/window.rs
+@@ -488,6 +488,13 @@
+             bounds.size.height = 600.into();
+         }
+ 
++        // Override-redirect windows are placed exactly where asked: no window
++        // manager moves them back.
++        let x_origin = if params.kind == WindowKind::PopUp {
++            bounds.origin.x.0
++        } else {
++            bounds.origin.x.0 + 2
++        };
+         check_reply(
+             || {
+                 format!(
+@@ -495,7 +502,7 @@
+                     visual.depth,
+                     x_window,
+                     visual_set.root,
+-                    bounds.origin.x.0 + 2,
++                    x_origin,
+                     bounds.origin.y.0,
+                     bounds.size.width.0,
+                     bounds.size.height.0
+@@ -505,7 +512,7 @@
+                 visual.depth,
+                 x_window,
+                 visual_set.root,
+-                (bounds.origin.x.0 + 2) as i16,
++                x_origin as i16,
+                 bounds.origin.y.0 as i16,
+                 bounds.size.width.0 as u16,
+                 bounds.size.height.0 as u16,
+@@ -545,7 +552,7 @@
+             }
+ 
+             let reply = get_reply(|| "X11 GetGeometry failed.", xcb.get_geometry(x_window))?;
+-            if reply.x == 0 && reply.y == 0 {
++            if params.kind != WindowKind::PopUp && reply.x == 0 && reply.y == 0 {
+                 bounds.origin.x.0 += 2;
+                 // Work around a bug where our rendered content appears
+                 // outside the window bounds when opened at the default position

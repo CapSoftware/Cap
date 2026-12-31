@@ -221,10 +221,11 @@ async function sendParts(
 		if (cached) return cached;
 		const batch = batches.then(async () => {
 			if (fresh(partNumber)) return;
+			const first = partNumber - ((partNumber - 1) % PART_URL_BATCH);
 			const partNumbers = Array.from(
-				{ length: Math.min(PART_URL_BATCH, total - partNumber + 1) },
-				(_, offset) => partNumber + offset,
-			);
+				{ length: Math.min(PART_URL_BATCH, total - first + 1) },
+				(_, offset) => first + offset,
+			).filter((number) => !fresh(number));
 			const reply = asRecord(
 				await session.call(
 					"partUrls",
