@@ -18,7 +18,12 @@ fn is_spoken(text: &str) -> bool {
 /// original keeps each one's own timing; any other count shares the word's
 /// span evenly. Empty text drops the word from the captions only: the video is
 /// never cut by an edit. `false` when nothing changed.
-pub fn replace_word(captions: &mut CaptionsData, word: usize, text: &str) -> bool {
+pub fn replace_word(
+    captions: &mut CaptionsData,
+    word: usize,
+    text: &str,
+    recording_durations: &[f64],
+) -> bool {
     let (words, sources) = word_sources(captions);
     let (Some(current), Some(members)) = (words.get(word), sources.get(word)) else {
         return false;
@@ -41,11 +46,27 @@ pub fn replace_word(captions: &mut CaptionsData, word: usize, text: &str) -> boo
         (start, segment.source_word_end(index).max(f64::from(start)))
     };
     let mut edits = std::collections::HashMap::new();
-    let clip = captions.segments[head.0].recording_clip;
-    if spoken
+    let tied = spoken
         .iter()
-        .any(|&(segment, _)| captions.segments[segment].recording_clip != clip)
-    {
+        .find_map(|&(segment, _)| captions.segments[segment].recording_clip);
+    let spans_recordings = tied.is_some_and(|clip| {
+        let start: f64 = recording_durations.iter().take(clip as usize).sum();
+        let end = recording_durations
+            .get(clip as usize)
+            .map(|duration| start + duration);
+        let destination = captions.segments[head.0].recording_clip;
+        spoken.iter().any(|&source| {
+            let tie = captions.segments[source.0].recording_clip;
+            if tie == Some(clip) && destination == tie {
+                return false;
+            }
+            let (from, to) = timing(source);
+            tie.is_some_and(|other| other != clip)
+                || f64::from(from) < start
+                || end.is_none_or(|end| to > end)
+        })
+    });
+    if spans_recordings {
         // A contraction may join words from different recordings. A tied
         // caption can only render the replacements on its own recording.
         let count = tokens
@@ -223,7 +244,8 @@ mod tests {
         assert!(replace_word(
             project.captions.as_mut().unwrap(),
             0,
-            "that is"
+            "that is",
+            &[cut, 1.]
         ));
         cap_project::synchronize_captions(&mut project, &[cut, 1.]);
         let track = project.timeline.unwrap().caption_segments;
@@ -250,8 +272,68 @@ mod tests {
             segments: vec![first, spoken_part("'s", 1024.5, cut, 0)],
             ..Default::default()
         };
-        assert!(replace_word(&mut captions, 0, "that is"));
+        assert!(replace_word(&mut captions, 0, "that is", &[1030.]));
         assert_eq!(captions.segments[0].source_word_end(1), cut);
+    }
+
+    #[test]
+    fn replacing_a_contraction_keeps_the_visible_suffix_on_the_same_recording() {
+        let end = 1025.00007;
+        let mut first = spoken_part("it", 1024.5, 1024.75, 0);
+        first.recording_clip = None;
+        first.migrated_ends = None;
+        let mut captions = CaptionsData {
+            source_timed: true,
+            segments: vec![first, spoken_part("'s", 1024.75, end, 0)],
+            ..Default::default()
+        };
+        assert!(replace_word(&mut captions, 0, "that", &[end]));
+        let timeline = serde_json::from_value(serde_json::json!({
+            "segments":[{"start":1024.75,"end":end,"timescale":1.}],
+            "zoomSegments":[]
+        }))
+        .unwrap();
+        let track =
+            cap_project::derive_caption_track_segments(&captions.segments, &timeline, &[end]);
+        assert_eq!(track.len(), 1);
+        assert_eq!(track[0].text, "that");
+        assert_eq!(captions.segments[0].source_word_end(0), end);
+    }
+
+    #[test]
+    fn a_tied_suffix_in_a_held_tail_stays_off_the_next_recording() {
+        let mut first = spoken_part("it", 1., 1.5, 0);
+        first.recording_clip = None;
+        let mut captions = CaptionsData {
+            source_timed: true,
+            segments: vec![first, spoken_part("'s", 1.5, 2.5, 0)],
+            ..Default::default()
+        };
+        assert!(replace_word(&mut captions, 0, "that is", &[2., 2.]));
+        assert_eq!(captions.segments.len(), 2);
+        assert_eq!(captions.segments[1].recording_clip, Some(0));
+        assert_eq!(captions.segments[1].text, "is");
+    }
+
+    #[test]
+    fn playback_ends_on_the_trim_that_contains_the_word() {
+        use super::super::model::{TranscriptDoc, TranscriptEdl};
+        let cut = 1025.00005;
+        let captions = CaptionsData {
+            source_timed: true,
+            segments: vec![spoken_part("hello", 1024.5, cut, 0)],
+            ..Default::default()
+        };
+        let timeline = serde_json::from_value(serde_json::json!({
+            "segments":[
+                {"start":cut,"end":1030.,"timescale":1.},
+                {"start":1024.,"end":cut,"timescale":1.}
+            ], "zoomSegments":[]
+        }))
+        .unwrap();
+        let doc = TranscriptDoc::build(&captions);
+        let edl = TranscriptEdl::build(&doc, &timeline, &[1030.]);
+        assert_eq!(edl.output_end_of(&doc.voiced[0]), Some(6.));
     }
 
     #[test]
@@ -301,12 +383,12 @@ mod tests {
             }],
             ..Default::default()
         };
-        assert!(replace_word(&mut captions, 0, "first part"));
+        assert!(replace_word(&mut captions, 0, "first part", &[1030.]));
         assert_eq!(captions.segments[0].source_word_end(2), cut);
-        assert!(replace_word(&mut captions, 0, ""));
-        assert!(replace_word(&mut captions, 0, ""));
+        assert!(replace_word(&mut captions, 0, "", &[1030.]));
+        assert!(replace_word(&mut captions, 0, "", &[1030.]));
         assert_eq!(captions.segments[0].source_word_end(0), cut);
-        assert!(replace_word(&mut captions, 0, "last word !"));
+        assert!(replace_word(&mut captions, 0, "last word !", &[1030.]));
         assert_eq!(captions.segments[0].source_word_end(1), cut);
         assert_eq!(captions.segments[0].source_word_end(2), cut);
     }

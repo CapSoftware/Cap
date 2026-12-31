@@ -542,17 +542,18 @@ impl TranscriptEdl {
     }
 
     pub fn output_end_of(&self, word: &Range<f64>) -> Option<f64> {
-        self.source_to_output(word.end).or_else(|| {
-            let index = self
-                .kept_ranges
-                .partition_point(|range| range.start < word.end)
-                .checked_sub(1)?;
-            let range = &self.kept_ranges[index];
-            if range.end <= word.start {
-                return None;
-            }
-            self.source_to_output(range.end.min(word.end))
-        })
+        if word.is_empty() {
+            return self.source_to_output(word.end);
+        }
+        let end = self.audible_part(word)?.end;
+        let mapping = self
+            .mappings
+            .iter()
+            .find(|mapping| mapping.source_start < end && end <= mapping.source_end)?;
+        Some(editor_edits::effective_to_output(
+            &self.holds,
+            mapping.effective_at(end),
+        ))
     }
 
     pub fn source_pieces(&self, output: Range<f64>) -> Option<Vec<Range<f64>>> {

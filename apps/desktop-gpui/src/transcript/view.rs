@@ -1440,12 +1440,12 @@ impl EditorWindow {
         let doc = self.transcript.doc.clone()?;
         let word = word_edit::locate(&doc.words, editing.word, &editing.text, editing.start)?;
         let mut changed = false;
+        let durations = self.clip_display_durations.clone();
         self.edit_timeline_project(
             |project| {
-                changed = project
-                    .captions
-                    .as_mut()
-                    .is_some_and(|captions| word_edit::replace_word(captions, word, &text));
+                changed = project.captions.as_mut().is_some_and(|captions| {
+                    word_edit::replace_word(captions, word, &text, &durations)
+                });
                 changed
             },
             window,

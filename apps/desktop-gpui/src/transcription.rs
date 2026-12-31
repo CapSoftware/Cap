@@ -3448,12 +3448,15 @@ pub fn write_caption_edit_to_source(
         }
         if let Some((end, piece)) = end {
             source.end = end as f32;
+            if let Some(ends) = &mut source.migrated_ends {
+                ends.end = end;
+            }
             // Over a clip's held tail (past its media end) the source clock
             // already belongs to the next clip, so the caption is tied to the
             // clip its end was mapped through.
             source.recording_clip = cap_project::held_tail_clip(
                 clip_of(piece),
-                f64::from(source.end),
+                source.source_end(),
                 recording_durations,
             );
         }
@@ -5182,6 +5185,27 @@ mod tests {
     }
 
     #[test]
+    fn resizing_a_migrated_caption_before_a_hold_replaces_the_exact_end() {
+        let mut project = held_tail_project(
+            serde_json::json!({
+                "segments":[{"start":1024.,"end":1025.00005,"timescale":1.}],
+                "textSegments":[{"start":1.00003,"end":2.00003,"layout":"fullscreen"}],
+                "zoomSegments":[]
+            }),
+            vec![caption("caption-test", 0.5, 2.00005, &[])],
+        );
+        project.captions.as_mut().unwrap().source_timed = false;
+        cap_project::synchronize_captions(&mut project, &[1030.]);
+        let item = &mut project.timeline.as_mut().unwrap().caption_segments[0];
+        assert!(item.end > 2.);
+        item.end = 1.00002;
+        write_caption_edit_to_source(&mut project, 0, &[1030.]);
+        cap_project::synchronize_captions(&mut project, &[1030.]);
+        let item = &project.timeline.unwrap().caption_segments[0];
+        assert!((item.end - 1.00002).abs() < 1e-9);
+    }
+
+    #[test]
     fn migrated_cut_uses_the_same_trim_for_display_and_dragging() {
         for words in [vec![], vec![("hello", 5.5, 6.0)]] {
             let mut project = held_tail_project(
@@ -5196,10 +5220,10 @@ mod tests {
             project.captions.as_mut().unwrap().source_timed = false;
             cap_project::synchronize_captions(&mut project, &[1030.0]);
             assert_eq!(project.timeline.as_ref().unwrap().caption_segments.len(), 1);
-            let (start, end) = tied_caption_window(&project, 0, &[1030.0]).unwrap();
-            assert!((start - 4.99993).abs() < 1e-9);
-            assert!((end - 6.0).abs() < 1e-9);
+            assert_eq!(tied_caption_window(&project, 0, &[1030.0]), None);
             let item = &mut project.timeline.as_mut().unwrap().caption_segments[0];
+            assert!((item.start - 5.5).abs() < 0.0002);
+            assert!((item.end - 6.0).abs() < 1e-9);
             item.start = 5.25;
             item.text = "edited".into();
             write_caption_edit_to_source(&mut project, 0, &[1030.0]);

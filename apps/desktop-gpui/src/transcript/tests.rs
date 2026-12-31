@@ -2168,7 +2168,7 @@ fn a_cut_stays_put_when_the_music_split_by_it_was_given_a_fade_since() {
 }
 
 fn edit_word(project: &mut ProjectConfiguration, word: usize, text: &str) -> bool {
-    super::word_edit::replace_word(project.captions.as_mut().unwrap(), word, text)
+    super::word_edit::replace_word(project.captions.as_mut().unwrap(), word, text, &[])
 }
 
 fn doc_texts(project: &ProjectConfiguration) -> Vec<String> {

@@ -310,10 +310,9 @@ fn shift_captions(
             if let Some((shift, true)) = late(clip)
                 && let Some(&offset) = clip_start.get(clip)
             {
-                shifted_cuts.insert(
-                    (clip, (offset + trim.end).to_bits()),
-                    offset + (trim.end + shift),
-                );
+                for edge in [trim.start, trim.end] {
+                    shifted_cuts.insert((clip, (offset + edge).to_bits()), offset + (edge + shift));
+                }
             }
         }
     }
@@ -1501,6 +1500,44 @@ mod tests {
         let split = split_words_at_clips(caption, &[0., 1024.], |_| true);
         assert_eq!(split.words.len(), 3);
         assert_eq!(split.source_word_end(2), 1025.00005);
+    }
+
+    #[test]
+    fn a_shifted_word_ending_at_an_overlapping_trims_start_does_not_repeat() {
+        let shift = 1.000069;
+        let mut project = ProjectConfiguration {
+            timeline: Some(
+                serde_json::from_value(serde_json::json!({
+                    "segments":[
+                        {"start":1022.,"end":1024.,"timescale":1.},
+                        {"start":1023.,"end":1029.,"timescale":1.}
+                    ], "zoomSegments":[]
+                }))
+                .unwrap(),
+            ),
+            captions: Some(CaptionsData {
+                source_timed: true,
+                segments: vec![words_caption(
+                    "a",
+                    &[("one", 1022., 1023.), ("point", 1024., 1024.)],
+                )],
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        shift_captions(&mut project, &[(0, shift)], &[true], &[1040.]);
+        let caption = &project.captions.as_ref().unwrap().segments[0];
+        assert_eq!(caption.source_word_end(0), 1023. + shift);
+        assert_eq!(
+            caption.source_word_end(1),
+            f64::from(caption.words[1].start)
+        );
+        for trim in &mut project.timeline.as_mut().unwrap().segments {
+            trim.start += shift;
+            trim.end += shift;
+        }
+        crate::synchronize_captions(&mut project, &[1040.]);
+        assert_eq!(project.timeline.unwrap().caption_segments.len(), 1);
     }
 
     #[test]

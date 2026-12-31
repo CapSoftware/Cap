@@ -252,6 +252,21 @@ fn remap_captions(
     removed: &[usize],
 ) -> Vec<CaptionSegment> {
     let cuts = cuts(durations, removed);
+    let mut retained_starts = Vec::new();
+    let (mut old, mut new) = (0., 0.);
+    for (index, &duration) in durations.iter().enumerate() {
+        if !removed.contains(&index) {
+            let rounded = new as f32;
+            let lower = if f64::from(rounded) < new {
+                rounded.next_up()
+            } else {
+                rounded
+            };
+            retained_starts.push((old, lower));
+            new += duration;
+        }
+        old += duration;
+    }
     segments
         .iter()
         .filter_map(|caption| {
@@ -269,6 +284,19 @@ fn remap_captions(
                     .sum::<f64>()
             });
             let at = |time: f64| shift.map_or_else(|| collapse(time, &cuts), |shift| time - shift);
+            // Rounding a rebased start down across a recording boundary would
+            // also draw the caption at the end of the previous recording.
+            let at_start = |start: f32, end: f64| {
+                let time = f64::from(start);
+                let rounded = at(time) as f32;
+                if shift.is_some() || rounded >= end as f32 {
+                    return rounded;
+                }
+                let count = retained_starts.partition_point(|&(old, _)| old <= time);
+                retained_starts[..count]
+                    .last()
+                    .map_or(rounded, |&(_, lower)| rounded.max(lower))
+            };
             let removed_range =
                 |start: f32, end: f64| shift.is_none() && inside_cut(f64::from(start), end, &cuts);
             if removed_range(caption.start, caption.source_end()) {
@@ -296,7 +324,7 @@ fn remap_captions(
                     }
                     Some(CaptionWord {
                         text: word.text.clone(),
-                        start: at(f64::from(word.start)) as f32,
+                        start: at_start(word.start, end),
                         end: end as f32,
                     })
                 })
@@ -312,7 +340,7 @@ fn remap_captions(
             Some(CaptionSegment {
                 migrated_ends,
                 id: caption.id.clone(),
-                start: at(f64::from(caption.start)) as f32,
+                start: at_start(caption.start, end),
                 end: end as f32,
                 text,
                 words,

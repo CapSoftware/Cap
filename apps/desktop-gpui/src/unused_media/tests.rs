@@ -1464,3 +1464,38 @@ fn removing_an_earlier_take_rebases_precise_caption_ends() {
         assert_eq!(saved[0].source_word_end(0), cut - 1024.0);
     }
 }
+
+#[test]
+fn removing_an_earlier_take_keeps_caption_starts_on_the_right_recording() {
+    let durations = [8. / 3., 7. / 3., 5.];
+    let mut project = ProjectConfiguration {
+        timeline: Some(
+            serde_json::from_value(json!({
+                "segments":[
+                    {"recordingSegment":2,"start":0.,"end":0.7,"timescale":1.},
+                    {"recordingSegment":1,"start":0.,"end":durations[1],"timescale":1.}
+                ], "zoomSegments":[]
+            }))
+            .unwrap(),
+        ),
+        captions: Some(cap_project::CaptionsData {
+            segments: vec![CaptionSegment {
+                id: "caption-test".into(),
+                start: 0.,
+                end: 0.7,
+                text: "hello".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    cap_project::synchronize_captions(&mut project, &durations);
+    let mut cleaned = project.clone();
+    let captions = cleaned.captions.as_mut().unwrap();
+    captions.segments = remap_captions(&captions.segments, &durations, &[0]);
+    for clip in &mut cleaned.timeline.as_mut().unwrap().segments {
+        clip.recording_clip -= 1;
+    }
+    assert!(same_result(&project, &durations, &cleaned, &durations[1..]));
+}
