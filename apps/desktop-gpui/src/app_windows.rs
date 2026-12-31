@@ -1299,7 +1299,8 @@ pub fn show_main_window(cx: &mut App) {
                 return;
             }
             CleanCaptureReopenAction::WaitForRestore => {
-                cx.global_mut::<AppWindows>().reopen_after_restore = true;
+                let deleted = session.read(cx).deleted_recording;
+                cx.global_mut::<AppWindows>().reopen_after_restore = deleted;
                 return;
             }
             CleanCaptureReopenAction::Continue => {}
