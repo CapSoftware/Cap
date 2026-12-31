@@ -515,6 +515,7 @@ export default async function SharedCapsPage(props: {
 				spaceMembers={spaceMembersData}
 				organizationMembers={organizationMembersData}
 				currentUserId={user.id}
+				activeOrganizationId={user.activeOrganizationId}
 				folders={foldersData}
 				thumbnails={thumbnails}
 				pageSize={limit}
@@ -667,6 +668,7 @@ export default async function SharedCapsPage(props: {
 				)}
 				organizationMembers={organizationMembersData}
 				currentUserId={user.id}
+				activeOrganizationId={user.activeOrganizationId}
 				folders={foldersData}
 				thumbnails={thumbnails}
 				pageSize={limit}

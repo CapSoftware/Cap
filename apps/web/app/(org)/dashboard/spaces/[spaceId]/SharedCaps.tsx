@@ -125,6 +125,7 @@ export const SharedCaps = ({
 	spaceMembers,
 	organizationMembers,
 	currentUserId,
+	activeOrganizationId,
 	folders,
 	analyticsEnabled,
 	organizationData,
@@ -141,6 +142,7 @@ export const SharedCaps = ({
 	spaceMembers?: SpaceMemberData[];
 	organizationMembers?: OrganizationMemberData[];
 	currentUserId?: User.UserId;
+	activeOrganizationId: string | null;
 	folders?: FolderDataType[];
 	organizationData?: {
 		id: Organisation.OrganisationId;
@@ -155,7 +157,7 @@ export const SharedCaps = ({
 	const pathname = usePathname();
 	const router = useRouter();
 	const page = parsePageParam(params.get("page"));
-	const { activeOrganization, activeOrganizationId } = useDashboardContext();
+	const { activeOrganization } = useDashboardContext();
 	const [openNewFolderDialog, setOpenNewFolderDialog] = useState(false);
 	const totalPages = Math.ceil(count / pageSize);
 	const [isAddVideosDialogOpen, setIsAddVideosDialogOpen] = useState(false);
@@ -194,6 +196,8 @@ export const SharedCaps = ({
 		: canManageCurrentOrganization;
 	const canCreateFolder =
 		canManageCurrentSharedCollection &&
+		!!activeOrganization &&
+		activeOrganization.organization.id === activeOrganizationId &&
 		Boolean(spaceData?.organizationId ?? organizationData?.id) &&
 		activeOrganizationId ===
 			(spaceData?.organizationId ?? organizationData?.id);
