@@ -1160,12 +1160,7 @@ impl EditorWindow {
         else {
             return;
         };
-        let mut kept = selection.range().filter(|word| edl.is_kept(*word));
-        let Some(first) = kept.next() else {
-            return;
-        };
-        let last = kept.next_back().unwrap_or(first);
-        let Some(range) = edl.playback_range(&doc.voiced[first], &doc.voiced[last]) else {
+        let Some(range) = edl.playback_range(&doc, selection.range()) else {
             return;
         };
         self.play_range(range.start, range.end + 0.15, cx);
@@ -1712,10 +1707,7 @@ impl EditorWindow {
             focus: words.end - 1,
         });
         self.transcript_reveal(words.start, false);
-        if listen
-            && let Some(range) =
-                edl.playback_range(&doc.voiced[words.start], &doc.voiced[words.end - 1])
-        {
+        if listen && let Some(range) = edl.playback_range(&doc, words.clone()) {
             self.play_range(
                 (range.start - LISTEN_BEFORE).max(0.0),
                 range.end + LISTEN_AFTER,
@@ -2528,11 +2520,8 @@ impl EditorWindow {
                     if kept == 0 {
                         tr::editor::transcript::selection_cut(range.len()).into()
                     } else {
-                        let mut kept_words = range.clone().filter(|word| edl.is_kept(*word));
-                        let first = kept_words.next().unwrap_or(range.start);
-                        let last = kept_words.next_back().unwrap_or(first);
                         let seconds = edl
-                            .playback_range(&doc.voiced[first], &doc.voiced[last])
+                            .playback_range(doc, range)
                             .map_or(0.0, |range| range.end - range.start);
                         tr::editor::transcript::selection(
                             kept,

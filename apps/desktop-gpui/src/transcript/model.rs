@@ -103,7 +103,7 @@ pub fn captions_signature(captions: Option<&CaptionsData>) -> u64 {
             segment.words.len().hash(&mut hasher);
             for (index, word) in segment.words.iter().enumerate() {
                 word.text.hash(&mut hasher);
-                word.start.to_bits().hash(&mut hasher);
+                segment.source_word_start(index).to_bits().hash(&mut hasher);
                 segment.source_word_end(index).to_bits().hash(&mut hasher);
             }
         }
@@ -140,14 +140,14 @@ fn flatten(
                 .map(move |(word_index, word)| {
                     (
                         word,
+                        segment.source_word_start(word_index),
                         segment.source_word_end(word_index),
                         (segment_index, word_index),
                     )
                 })
         })
-        .filter_map(|(word, end, source)| {
+        .filter_map(|(word, start, end, source)| {
             let text = word.text.trim();
-            let start = f64::from(word.start);
             (!text.is_empty() && start.is_finite() && end.is_finite()).then_some((
                 text,
                 start,
@@ -541,18 +541,38 @@ impl TranscriptEdl {
         })
     }
 
-    pub fn playback_range(&self, first: &Range<f64>, last: &Range<f64>) -> Option<Range<f64>> {
-        let from = self.output_start_of(first)?;
-        if last.is_empty() {
-            let end = self.source_to_output(last.end)?;
-            return (end >= from).then_some(from..end);
+    pub fn playback_range(
+        &self,
+        doc: &TranscriptDoc,
+        selection: Range<usize>,
+    ) -> Option<Range<f64>> {
+        let mut kept = selection.filter(|&i| self.is_kept(i));
+        let first = kept.next()?;
+        let from = self.output_start_of(&doc.voiced[first])?;
+        let mut until = from;
+        // An early copy of the last word's tail can precede another selected
+        // word. Only accept it after the selection has reached that word.
+        for index in std::iter::once(first).chain(kept) {
+            let span = &doc.voiced[index];
+            if span.is_empty() {
+                until = until.max(self.source_to_output(span.end)?);
+            } else if let Some(heard) = self.audible_part(span)
+                && let Some(end) = self.playable_end_after(&heard, until)
+            {
+                until = end;
+            }
         }
-        let heard = self.audible_part(last)?;
-        // A selection can reach a word's tail before a later copy plays
-        // the whole word. Skip only pieces that precede this playback.
+        Some(from..until)
+    }
+
+    fn playable_end_after(&self, heard: &Range<f64>, from: f64) -> Option<f64> {
+        let effective = from - editor_edits::held_time_before(&self.holds, from);
+        let first = self
+            .mappings
+            .partition_point(|mapping| mapping.effective_end() < effective);
         let mut reached = heard.start;
         let mut output = None;
-        for mapping in &self.mappings {
+        for mapping in &self.mappings[first..] {
             let end = heard.end.min(mapping.source_end);
             if end <= reached || end <= mapping.source_start {
                 continue;
@@ -567,18 +587,21 @@ impl TranscriptEdl {
                 break;
             }
         }
-        output.map(|until| from..until)
+        output
     }
 
     pub fn output_end_before(&self, heard: &Range<f64>, until: f64) -> Option<f64> {
-        self.mappings.iter().rev().find_map(|mapping| {
-            if mapping.source_start >= heard.end || mapping.source_end < heard.end {
-                return None;
-            }
-            let end =
-                editor_edits::effective_to_output(&self.holds, mapping.effective_at(heard.end));
-            (end <= until).then_some(end)
-        })
+        self.mappings
+            .iter()
+            .filter_map(|mapping| {
+                if mapping.source_start >= heard.end || mapping.source_end < heard.end {
+                    return None;
+                }
+                let end =
+                    editor_edits::effective_to_output(&self.holds, mapping.effective_at(heard.end));
+                (end <= until).then_some(end)
+            })
+            .max_by(f64::total_cmp)
     }
 
     pub fn source_pieces(&self, output: Range<f64>) -> Option<Vec<Range<f64>>> {

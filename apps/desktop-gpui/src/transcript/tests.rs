@@ -1035,14 +1035,49 @@ fn selection_ends_at_the_first_playable_tail_after_its_start() {
     }))
     .unwrap();
     let edl = TranscriptEdl::build(&doc, &timeline, &[38.]);
-    assert_eq!(
-        edl.playback_range(&doc.voiced[0], &doc.voiced[1]),
-        Some(0.0..2.5)
-    );
-    assert_eq!(
-        edl.playback_range(&doc.voiced[1], &doc.voiced[1]),
-        Some(32.75..35.75)
-    );
+    assert_eq!(edl.playback_range(&doc, 0..2), Some(0.0..2.5));
+    assert_eq!(edl.playback_range(&doc, 1..2), Some(32.75..35.75));
+}
+
+#[test]
+fn playback_reaches_the_selected_middle_word_before_the_last_tail() {
+    let doc = TranscriptDoc::build(&captions(&[
+        ("first", 0., 0.5),
+        ("middle", 0.75, 0.95),
+        ("last", 1., 4.),
+    ]));
+    let timeline = serde_json::from_value(serde_json::json!({
+        "segments":[
+            {"start":0.,"end":0.5,"timescale":1.},
+            {"start":2.,"end":4.,"timescale":1.},
+            {"start":0.5,"end":1.,"timescale":1.},
+            {"start":1.,"end":4.,"timescale":1.}
+        ], "zoomSegments":[]
+    }))
+    .unwrap();
+    let edl = TranscriptEdl::build(&doc, &timeline, &[4.]);
+    assert_eq!(edl.playback_range(&doc, 0..3), Some(0.0..6.0));
+}
+
+#[test]
+fn pause_removal_starts_after_both_sides_of_a_crossfade() {
+    let doc = TranscriptDoc::build(&captions(&[("first", 1., 4.), ("last", 7., 7.5)]));
+    let mut timeline: TimelineConfiguration = serde_json::from_value(serde_json::json!({
+        "segments":[
+            {"start":0.,"end":4.,"timescale":1.},
+            {"start":3.875,"end":8.,"timescale":1.}
+        ], "zoomSegments":[]
+    }))
+    .unwrap();
+    timeline.transitions.push(ClipTransition {
+        segment_index: 1,
+        kind: ClipTransitionType::CrossFade,
+        duration: 0.5,
+    });
+    let edl = TranscriptEdl::build(&doc, &timeline, &[8.]);
+    let pauses = plan_pause_cuts(&doc, &edl, None, 1., 0.5);
+    assert_eq!(pauses.len(), 1);
+    assert_eq!(pauses[0].output, 4.0..6.625);
 }
 
 #[test]
@@ -1074,19 +1109,13 @@ fn playback_skips_an_earlier_copy_of_the_word_tail() {
         }))
         .unwrap();
         let edl = TranscriptEdl::build(&doc, &timeline, &[8.]);
-        assert_eq!(
-            edl.playback_range(&doc.voiced[0], &doc.voiced[0]),
-            Some(3.0..expected)
-        );
+        assert_eq!(edl.playback_range(&doc, 0..1), Some(3.0..expected));
         let mut tail = timeline.segments[0].clone();
         tail.start = 3.;
         tail.end = 8.;
         timeline.segments.push(tail);
         let edl = TranscriptEdl::build(&doc, &timeline, &[8.]);
-        assert_eq!(
-            edl.playback_range(&doc.voiced[0], &doc.voiced[0]),
-            Some(3.0..6.0)
-        );
+        assert_eq!(edl.playback_range(&doc, 0..1), Some(3.0..6.0));
     }
 }
 
@@ -1107,7 +1136,7 @@ fn partly_trimmed_words_map_to_their_surviving_part() {
     assert_eq!(edl.source_to_output(doc.words[0].start), None);
     assert_eq!(edl.source_to_output(doc.words[2].end), None);
 
-    let playback = edl.playback_range(&doc.voiced[0], &doc.voiced[2]).unwrap();
+    let playback = edl.playback_range(&doc, 0..3).unwrap();
     assert!(close(playback.start, 0.0), "{playback:?}");
     assert!(close(playback.end, 2.2 - 0.65), "{playback:?}");
     let middle = edl.output_start_of(&doc.voiced[1]).unwrap();

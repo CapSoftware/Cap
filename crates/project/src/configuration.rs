@@ -3135,6 +3135,10 @@ pub struct CaptionWord {
 #[derive(Type, Serialize, Deserialize, Clone, Debug, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct MigratedCaptionEnds {
+    // After removing a take, a join and a short word's end can fall
+    // between the same two f32 values. Rounding either way loses a piece.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub start_boundaries: Vec<f64>,
     pub end: f64,
     pub words: Vec<f64>,
 }

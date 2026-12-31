@@ -295,6 +295,7 @@ fn model_migrate(
             Some(CaptionSegment {
                 migrated_ends: rounded.then(|| {
                     Box::new(cap_project::MigratedCaptionEnds {
+                        start_boundaries: Vec::new(),
                         end: stored(start, end),
                         words: words.iter().map(|&(_, a, b)| stored(a, b)).collect(),
                     })

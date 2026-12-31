@@ -42,8 +42,8 @@ pub fn replace_word(
     };
     let timing = |(segment, index): (usize, usize)| {
         let segment = &captions.segments[segment];
-        let start = segment.words[index].start;
-        (start, segment.source_word_end(index).max(f64::from(start)))
+        let start = segment.source_word_start(index);
+        (start, segment.source_word_end(index).max(start))
     };
     let mut edits = std::collections::HashMap::new();
     let tied = spoken
@@ -61,9 +61,7 @@ pub fn replace_word(
                 return false;
             }
             let (from, to) = timing(source);
-            tie.is_some_and(|other| other != clip)
-                || f64::from(from) < start
-                || end.is_none_or(|end| to > end)
+            tie.is_some_and(|other| other != clip) || from < start || end.is_none_or(|end| to > end)
         })
     });
     if spans_recordings {
@@ -104,10 +102,10 @@ pub fn replace_word(
                 .map(|i| segment.source_word_end(i))
                 .collect();
             ends.splice(index..=index, replacement_ends);
-            segment.migrated_ends = Some(Box::new(cap_project::MigratedCaptionEnds {
-                end: segment.source_end(),
-                words: ends,
-            }));
+            let end = segment.source_end();
+            let saved = segment.migrated_ends.get_or_insert_with(Default::default);
+            saved.end = end;
+            saved.words = ends;
         }
         segment.words.splice(index..=index, replacements);
     }
@@ -129,13 +127,13 @@ pub fn replace_word(
 /// Times each token. Punctuation and other unspoken tokens share the span of
 /// the spoken token they sit beside, so the transcript folds them back into
 /// it and its span is unchanged.
-fn retime(tokens: &[&str], spoken: &[(f32, f64)]) -> (Vec<CaptionWord>, Vec<f64>) {
+fn retime(tokens: &[&str], spoken: &[(f64, f64)]) -> (Vec<CaptionWord>, Vec<f64>) {
     let spoken_tokens = tokens.iter().filter(|token| is_spoken(token)).count();
-    let spans: Vec<(f32, f64)> = if spoken_tokens == spoken.len() {
+    let spans: Vec<(f64, f64)> = if spoken_tokens == spoken.len() {
         spoken.to_vec()
     } else {
         let parts = spoken_tokens.max(1);
-        let from = f64::from(spoken[0].0);
+        let from = spoken[0].0;
         let end = spoken.iter().fold(from, |end, span| end.max(span.1));
         let step = (end - from) / parts as f64;
         (0..parts)
@@ -145,7 +143,7 @@ fn retime(tokens: &[&str], spoken: &[(f32, f64)]) -> (Vec<CaptionWord>, Vec<f64>
                 } else {
                     f64::from((from + step * (part + 1) as f64) as f32)
                 };
-                ((from + step * part as f64) as f32, part_end)
+                (from + step * part as f64, part_end)
             })
             .collect()
     };
@@ -164,7 +162,7 @@ fn retime(tokens: &[&str], spoken: &[(f32, f64)]) -> (Vec<CaptionWord>, Vec<f64>
             (
                 CaptionWord {
                     text: (*token).to_string(),
-                    start,
+                    start: start as f32,
                     end: end as f32,
                 },
                 end,
@@ -212,6 +210,7 @@ mod tests {
                 end: end as f32,
             }],
             migrated_ends: Some(Box::new(MigratedCaptionEnds {
+                start_boundaries: Vec::new(),
                 end,
                 words: vec![end],
             })),
@@ -333,12 +332,7 @@ mod tests {
         .unwrap();
         let doc = TranscriptDoc::build(&captions);
         let edl = TranscriptEdl::build(&doc, &timeline, &[1030.]);
-        assert_eq!(
-            edl.playback_range(&doc.voiced[0], &doc.voiced[0])
-                .unwrap()
-                .end,
-            6.
-        );
+        assert_eq!(edl.playback_range(&doc, 0..1).unwrap().end, 6.);
     }
 
     #[test]
@@ -381,6 +375,7 @@ mod tests {
                     },
                 ],
                 migrated_ends: Some(Box::new(MigratedCaptionEnds {
+                    start_boundaries: Vec::new(),
                     end: cut,
                     words: vec![1024.5, cut],
                 })),

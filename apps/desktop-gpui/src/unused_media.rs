@@ -256,13 +256,7 @@ fn remap_captions(
     let (mut old, mut new) = (0., 0.);
     for (index, &duration) in durations.iter().enumerate() {
         if !removed.contains(&index) {
-            let rounded = new as f32;
-            let lower = if f64::from(rounded) < new {
-                rounded.next_up()
-            } else {
-                rounded
-            };
-            retained_starts.push((old, old + duration, lower));
+            retained_starts.push((old, new));
             new += duration;
         }
         old += duration;
@@ -270,7 +264,7 @@ fn remap_captions(
     segments
         .iter()
         .filter_map(|caption| {
-            let mut recording_clip = match caption.recording_clip {
+            let recording_clip = match caption.recording_clip {
                 Some(clip) => Some(remap_index(clip, removed)?),
                 None => None,
             };
@@ -284,42 +278,44 @@ fn remap_captions(
                     .sum::<f64>()
             });
             let at = |time: f64| shift.map_or_else(|| collapse(time, &cuts), |shift| time - shift);
-            // Rounding a rebased start down across a recording boundary would
-            // also draw the caption at the end of the previous recording.
-            let mut at_start = |start: f32, end: f64| {
-                let time = f64::from(start);
+            let mut start_boundaries = Vec::new();
+            let mut at_start = |time: f64, end: f64| {
                 let rounded = at(time) as f32;
-                if shift.is_some() || f64::from(rounded) >= end {
+                if shift.is_some() {
                     return rounded;
                 }
-                let count = retained_starts.partition_point(|&(old, _, _)| old <= time);
-                let Some(index) = count.checked_sub(1) else {
+                let count = retained_starts.partition_point(|&(old, _)| old <= time);
+                let Some(&(old, join)) = retained_starts[..count].last() else {
                     return rounded;
                 };
-                let (old_start, old_end, lower) = retained_starts[index];
-                if rounded >= lower || f64::from(lower) < end {
-                    return rounded.max(lower);
+                if time != old && f64::from(rounded) >= join {
+                    return rounded;
                 }
-                // No f32 start fits between this join and the precise end.
-                // Keep the short interval, restricted to its own recording.
-                if f64::from(caption.start) >= old_start
-                    && caption.source_end() <= old_end
-                    && caption.words.iter().enumerate().all(|(i, word)| {
-                        f64::from(word.start) >= old_start && caption.source_word_end(i) <= old_end
-                    })
-                {
-                    recording_clip = Some(index as u32);
+                let lower = join as f32;
+                let ceil = if f64::from(lower) < join {
+                    lower.next_up()
+                } else {
+                    lower
+                };
+                // A recording tie would change drag limits and bypass media-end
+                // clipping. Preserve the exact join if rounding up erases the word.
+                if caption.migrated_ends.is_some() && join < end && f64::from(ceil) >= end {
+                    if !start_boundaries.contains(&join) {
+                        start_boundaries.push(join);
+                    }
+                    return lower;
                 }
-                rounded
+                ceil
             };
             let removed_range =
-                |start: f32, end: f64| shift.is_none() && inside_cut(f64::from(start), end, &cuts);
-            if removed_range(caption.start, caption.source_end()) {
+                |start: f64, end: f64| shift.is_none() && inside_cut(start, end, &cuts);
+            if removed_range(caption.source_start(), caption.source_end()) {
                 return None;
             }
             let end = at(caption.source_end());
             let mut migrated_ends = caption.migrated_ends.as_ref().map(|_| {
                 Box::new(cap_project::MigratedCaptionEnds {
+                    start_boundaries: Vec::new(),
                     end,
                     words: Vec::with_capacity(caption.words.len()),
                 })
@@ -330,7 +326,8 @@ fn remap_captions(
                 .enumerate()
                 .filter_map(|(index, word)| {
                     let end = caption.source_word_end(index);
-                    if removed_range(word.start, end) {
+                    let start = caption.source_word_start(index);
+                    if removed_range(start, end) {
                         return None;
                     }
                     let end = at(end);
@@ -339,7 +336,7 @@ fn remap_captions(
                     }
                     Some(CaptionWord {
                         text: word.text.clone(),
-                        start: at_start(word.start, end),
+                        start: at_start(start, end),
                         end: end as f32,
                     })
                 })
@@ -352,10 +349,14 @@ fn remap_captions(
             } else {
                 cap_project::caption_text_from_words(&words)
             };
+            let start = at_start(caption.source_start(), end);
+            if let Some(ends) = &mut migrated_ends {
+                ends.start_boundaries = start_boundaries;
+            }
             Some(CaptionSegment {
                 migrated_ends,
                 id: caption.id.clone(),
-                start: at_start(caption.start, end),
+                start,
                 end: end as f32,
                 text,
                 words,

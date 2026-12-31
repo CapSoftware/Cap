@@ -42,6 +42,26 @@ fn mapped_caption_segment_id(base_id: &str, index: usize, total: usize) -> Strin
 }
 
 impl CaptionSegment {
+    fn exact_start(&self, start: f32, end: f64) -> f64 {
+        self.migrated_ends
+            .as_ref()
+            .and_then(|ends| {
+                ends.start_boundaries
+                    .iter()
+                    .copied()
+                    .find(|&join| join as f32 == start && join <= end)
+            })
+            .unwrap_or_else(|| f64::from(start))
+    }
+
+    pub fn source_start(&self) -> f64 {
+        self.exact_start(self.start, self.source_end())
+    }
+
+    pub fn source_word_start(&self, index: usize) -> f64 {
+        self.exact_start(self.words[index].start, self.source_word_end(index))
+    }
+
     pub fn source_end(&self) -> f64 {
         self.migrated_ends
             .as_ref()
@@ -422,8 +442,8 @@ fn map_captions_to_edited_timeline(
         } else {
             caption.words.iter().enumerate().try_fold(
                 (f64::INFINITY, f64::NEG_INFINITY),
-                |(start, end), (index, word)| {
-                    let word_start = f64::from(word.start);
+                |(start, end), (index, _)| {
+                    let word_start = caption.source_word_start(index);
                     let word_end = caption.displayed_word_end(index);
                     if word_start.is_nan() || word_end.is_nan() {
                         None
@@ -435,7 +455,7 @@ fn map_captions_to_edited_timeline(
         };
 
         let bounds = if caption.words.is_empty() {
-            Some((f64::from(caption.start), caption.source_end()))
+            Some((caption.source_start(), caption.source_end()))
         } else {
             word_bounds
         };
@@ -488,7 +508,7 @@ fn map_captions_to_edited_timeline(
                 let mut mapped_words = Vec::new();
                 for (index, word) in caption.words.iter().enumerate() {
                     let Some((start, end)) = map_time_range_within_mapping(
-                        f64::from(word.start),
+                        caption.source_word_start(index),
                         caption.displayed_word_end(index),
                         mapping,
                     ) else {
@@ -521,7 +541,7 @@ fn map_captions_to_edited_timeline(
                 });
             } else {
                 let Some((start, end)) = map_time_range_within_mapping(
-                    f64::from(caption.start),
+                    caption.source_start(),
                     caption.source_end(),
                     mapping,
                 ) else {
@@ -708,6 +728,7 @@ pub fn synchronize_captions(project: &mut ProjectConfiguration, recording_durati
                 };
                 let migrated_ends = cut.map(|_| {
                     Box::new(crate::MigratedCaptionEnds {
+                        start_boundaries: Vec::new(),
                         end: precise_end(start, end),
                         words: words
                             .iter()
