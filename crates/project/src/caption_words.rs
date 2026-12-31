@@ -250,7 +250,9 @@ impl QuotePairs {
             if c.is_alphanumeric() {
                 suffix = true;
             } else if is_quote(c) {
-                if self.ends.last() == Some(&c) {
+                if self.ends.last() == Some(&c)
+                    && (suffix || !text.chars().any(char::is_alphanumeric))
+                {
                     self.ends.pop();
                     visit(c, false);
                 } else if !suffix && let Some(end) = closing_quote(c) {
@@ -266,32 +268,40 @@ impl QuotePairs {
 
 fn without_fillers<'a>(tokens: impl Iterator<Item = &'a str>) -> Vec<(usize, String)> {
     let mut visible: Vec<(usize, String)> = Vec::new();
-    let mut pending = String::new();
+    let mut pending = Vec::new();
     let mut quotes = QuotePairs::default();
-    let mut tokens = tokens.enumerate().peekable();
-    while let Some((index, token)) = tokens.next() {
+    for (index, token) in tokens.enumerate() {
         if is_spoken_token(token) {
             quotes.scan(token, |_, _| {});
             let mut text = token.to_owned();
             if !pending.is_empty() {
-                text.insert_str(text.len() - text.trim_start().len(), &pending);
-                pending.clear();
+                let start = text.len() - text.trim_start().len();
+                for (c, _) in pending.drain(..).rev() {
+                    text.insert(start, c);
+                }
             }
             visible.push((index, text));
             continue;
         }
 
-        // A final standalone delimiter can close speech from an earlier cue.
-        let trailing = tokens.peek().is_none() && matches!(token.trim(), "\"" | "“" | "«" | "»");
         quotes.scan(token, |c, opening| {
-            if opening && !trailing {
-                pending.push(c);
-            } else if pending.chars().next_back().and_then(closing_quote) == Some(c) {
+            if opening {
+                pending.push((c, token.trim().chars().all(is_quote)));
+            } else if pending.last().and_then(|&(open, _)| closing_quote(open)) == Some(c) {
                 pending.pop();
             } else if let Some((_, previous)) = visible.last_mut() {
                 previous.insert(previous.trim_end().len(), c);
             }
         });
+    }
+    // A cue can start inside a quote. Only after its last filler do we
+    // know an unmatched delimiter has no following speech to open.
+    if let Some((_, previous)) = visible.last_mut() {
+        for (c, standalone) in pending {
+            if standalone && matches!(c, '"' | '“' | '«' | '»') {
+                previous.insert(previous.trim_end().len(), c);
+            }
+        }
     }
     visible
 }
@@ -332,8 +342,16 @@ pub fn caption_display_segment(
         // A punctuation edit should not restore quotes from the transcript.
         if edited.len() == words.len() {
             for (word, (_, text)) in words.iter_mut().zip(&edited) {
+                let punctuation = |c: char| {
+                    is_quote(c)
+                        || c.is_whitespace()
+                        || matches!(
+                            c,
+                            ',' | '.' | '!' | '?' | ':' | ';' | '…' | '，' | '。' | '！' | '？'
+                        )
+                };
                 if word.text != *text
-                    && word.text.trim_matches(is_quote) == text.trim_matches(is_quote)
+                    && word.text.trim_matches(punctuation) == text.trim_matches(punctuation)
                 {
                     word.text.clone_from(text);
                 }
@@ -801,6 +819,12 @@ mod tests {
             (&["Say", "«uh,", "hello!", "um»", "now"], "Say «hello!» now"),
             (&["\"Um,", "uh,", "hello!\""], "\"hello!\""),
             (&["Say", "“um”", "again"], "Say again"),
+            (&["Say", "“um"], "Say"),
+            (&["„We", "said", "“um”", "again.“"], "„We said again.“"),
+            (&["the", "demo", "\"", "uh"], "the demo\""),
+            (&["the", "demo", "\"", "uh", "um"], "the demo\""),
+            (&["Say", "\"", "uh", "\""], "Say"),
+            (&["Say", "\"", "um", "hello", "\""], "Say \"hello\""),
             (&["Say", "um", "“”"], "Say"),
             (&["Say", "(“um”)", "again"], "Say again"),
             (&["Say", "“‘um’”", "again"], "Say again"),
@@ -894,6 +918,19 @@ mod tests {
                 "{tokens:?}"
             );
         }
+    }
+
+    #[test]
+    fn edited_punctuation_replaces_quotes_on_highlighted_words() {
+        let segment = track(
+            "hello! uh",
+            &[("hello", 0., 0.5), ("uh", 0.5, 1.), ("\"", 1., 1.25)],
+        );
+        let shown = caption_display_segment(&segment, true).unwrap();
+        assert_eq!(shown.text, "hello!");
+        assert_eq!(shown.words[0].text, "hello!");
+        assert_eq!((shown.start, shown.end), (0., 0.5));
+        assert_eq!(segment.words[0].text, "hello");
     }
 
     #[test]
