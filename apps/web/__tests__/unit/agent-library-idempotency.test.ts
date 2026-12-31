@@ -8,12 +8,26 @@ const mocks = vi.hoisted(() => ({
 	db: vi.fn(),
 	userId: "user_one",
 	scopes: ["caps:read", "library:write"],
+	restart: vi.fn(),
+	isPro: vi.fn(),
+	role: "owner",
+	member: true,
 }));
 
 vi.mock("server-only", () => ({}));
+vi.mock("@cap/database/auth/auth-options", () => ({ authOptions: () => ({}) }));
 vi.mock("@cap/database", async (importOriginal) => ({
 	...(await importOriginal<typeof import("@cap/database")>()),
 	db: mocks.db,
+}));
+
+vi.mock("@cap/utils", async (original) => ({
+	...(await original<typeof import("@cap/utils")>()),
+	userIsPro: mocks.isPro,
+}));
+vi.mock("@/lib/loom-csv-import", () => ({
+	extractLoomVideoId: () => "loom-1234567890",
+	restartExistingLoomImport: mocks.restart,
 }));
 
 type Row = Record<string, unknown>;
@@ -36,6 +50,7 @@ function matches(condition: SQL | undefined, row: Row) {
 function makeDatabase() {
 	const tables = new Map<MySqlTable, Row[]>([
 		[Db.agentApiIdempotency, []],
+		[Db.agentApiOperations, []],
 		[Db.folders, []],
 		[Db.spaces, []],
 		[Db.spaceMembers, []],
@@ -64,7 +79,9 @@ function makeDatabase() {
 						},
 					];
 				}
+				if (table === Db.users) return [{ stripeSubscriptionStatus: "active" }];
 				if (table === Db.organizationMembers) {
+					if (!mocks.member) return [];
 					return fields && "ownerId" in fields
 						? [
 								{
@@ -79,7 +96,7 @@ function makeDatabase() {
 									updatedAt: new Date(0),
 								},
 							]
-						: [{ id: "member_one", role: "owner", hasProSeat: false }];
+						: [{ id: "member_one", role: mocks.role, hasProSeat: false }];
 				}
 				return rowsFor(table).filter((row) => matches(condition, row));
 			};
@@ -116,6 +133,14 @@ function makeDatabase() {
 				return Object.assign(Promise.resolve(), {
 					onDuplicateKeyUpdate: async () => {},
 				});
+			},
+		}),
+		delete: (table: MySqlTable) => ({
+			where: async (condition: SQL) => {
+				tables.set(
+					table,
+					rowsFor(table).filter((row) => !matches(condition, row)),
+				);
 			},
 		}),
 		update: (table: MySqlTable) => ({
@@ -157,7 +182,105 @@ describe("agent library creation idempotency", () => {
 		database = makeDatabase();
 		mocks.db.mockReturnValue(database.client);
 		mocks.userId = "user_one";
+		mocks.member = true;
+		mocks.role = "owner";
+		mocks.isPro.mockReturnValue(true);
 		mocks.scopes = ["caps:read", "library:write"];
+	});
+
+	describe("Loom retries", () => {
+		const submit = (payload = {}) =>
+			POST(
+				new Request(
+					"http://localhost/api/v1/organizations/org_one/imports/loom",
+					{
+						method: "POST",
+						headers: {
+							Authorization: `Bearer cap_cli_${"a".repeat(43)}`,
+							"Content-Type": "application/json",
+							"X-Cap-Confirmation": "user",
+							"Idempotency-Key": "import-retry-key",
+						},
+						body: JSON.stringify({
+							loomUrl: "https://www.loom.com/share/loom-1234567890",
+							...payload,
+						}),
+					},
+				),
+			);
+		beforeEach(() => {
+			mocks.role = "member";
+			mocks.scopes = ["caps:read", "caps:write", "organizations:members"];
+			mocks.restart.mockReset();
+		});
+		it.each(["membership", "scope", "manager", "plan"])(
+			"refuses a retry without the required %s",
+			async (gate) => {
+				if (gate === "membership") mocks.member = false;
+				if (gate === "scope") mocks.scopes = ["caps:read"];
+				if (gate === "plan") mocks.isPro.mockReturnValue(false);
+				const res = await submit(
+					gate === "manager" ? { ownerEmail: "someone@example.org" } : {},
+				);
+				expect(res.status).toBe(403);
+				expect(mocks.restart).not.toHaveBeenCalled();
+			},
+		);
+		it.each([
+			"This Loom import is already restarting.",
+			"We're confirming whether your Loom import started. Please contact support before retrying.",
+		])("keeps the retry message: %s", async (message) => {
+			mocks.restart.mockResolvedValueOnce({ success: false, error: message });
+			const res = await submit();
+			expect(res.status).toBe(409);
+			expect(await res.json()).toMatchObject({ code: "CONFLICT", message });
+		});
+
+		it("uses the same conflict as a changed request after a saved response", async () => {
+			mocks.restart.mockResolvedValueOnce({
+				success: false,
+				errorCode: "idempotency_conflict",
+			});
+			const res = await submit();
+			expect(res.status).toBe(409);
+			expect(await res.json()).toMatchObject({
+				code: "IDEMPOTENCY_CONFLICT",
+				message: "Idempotency key was already used for a different request",
+			});
+		});
+
+		it("replays the operation, including its current state, without another start", async () => {
+			const now = new Date();
+			mocks.restart.mockImplementation(
+				async ({ agent }: { agent: { operationId: string } }) => {
+					database.rowsFor(Db.agentApiOperations).push({
+						id: agent.operationId,
+						userId: mocks.userId,
+						kind: "import_loom",
+						resourceId: "org_one",
+						resultResourceId: "original",
+						state: "queued",
+						createdAt: now,
+						updatedAt: now,
+					});
+					return { success: true, videoId: "original" };
+				},
+			);
+			const first = await submit();
+			expect(first.status).toBe(200);
+			const op = await first.json();
+			expect(op).toMatchObject({
+				kind: "import_loom",
+				state: "queued",
+				resultResourceId: "original",
+			});
+			const row = database.rowsFor(Db.agentApiOperations)[0];
+			if (!row) throw new Error("Expected retry operation");
+			row.state = "failed";
+			const replay = await submit();
+			expect(await replay.json()).toMatchObject({ ...op, state: "failed" });
+			expect(mocks.restart).toHaveBeenCalledTimes(1);
+		});
 	});
 
 	const request = (kind: string, name = "Planning", key = "library-key-one") =>

@@ -17,5 +17,8 @@ RUN useradd -m -u 1001 -G seat,video,render tester \
          proc-sys-fs-binfmt_misc.mount systemd-udevd.service systemd-udevd-kernel.socket \
          systemd-udevd-control.socket getty@tty1.service console-getty.service \
          systemd-firstboot.service systemd-homed.service
+# ProtectSystem=strict makes /run read-only for seatd, which binds /run/seatd.sock.
+RUN mkdir -p /etc/systemd/system/seatd.service.d \
+    && printf '[Service]\nReadWritePaths=/run\n' > /etc/systemd/system/seatd.service.d/socket.conf
 STOPSIGNAL SIGRTMIN+3
 CMD ["/sbin/init"]

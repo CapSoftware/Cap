@@ -257,15 +257,6 @@
 	animation-fill-mode: forwards;
 }
 
-.appear {
-	opacity: 0;
-	animation-name: fade-in;
-	animation-duration: 0.3s;
-	animation-timing-function: ease;
-	animation-delay: var(--d, 0s);
-	animation-fill-mode: forwards;
-}
-
 .pop {
 	opacity: 0;
 	transform-box: fill-box;
@@ -335,21 +326,9 @@
 	animation: blink 1s steps(1) 1s infinite;
 }
 
-.pulse {
-	transform-box: fill-box;
-	transform-origin: center;
-	animation: pulse 1.6s ease-in-out 1.2s infinite;
-}
-
 @keyframes draw {
 	to {
 		stroke-dashoffset: 0;
-	}
-}
-
-@keyframes fade-in {
-	to {
-		opacity: 1;
 	}
 }
 
@@ -469,16 +448,6 @@
 	}
 }
 
-@keyframes pulse {
-	0%,
-	100% {
-		transform: scale(1);
-	}
-	50% {
-		transform: scale(1.08);
-	}
-}
-
 @media (prefers-reduced-motion: reduce) {
 	.boil {
 		filter: none;
@@ -492,7 +461,6 @@
 	.form,
 	.footnote,
 	.draw,
-	.appear,
 	.pop,
 	.spark {
 		animation-duration: 0.01ms;
@@ -504,8 +472,7 @@
 	.rattle,
 	.sway,
 	.wiggle,
-	.caret,
-	.pulse {
+	.caret {
 		animation: none;
 	}
 
