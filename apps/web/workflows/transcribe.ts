@@ -61,9 +61,9 @@ import { publishTranscription } from "@/lib/publish-transcription";
 import { planSegmentsAudioExtraction } from "@/lib/segments-audio";
 import { downloadConcatenatedSegments } from "@/lib/segments-audio-download";
 import { fetchStorageUrl } from "@/lib/storage-fetch";
+import { matchesAdminReplacement } from "@/lib/transcription-claim";
 import {
 	canUseSegments,
-	matchesAdminReplacement,
 	matchesTranscriptionSource,
 } from "@/lib/transcription-source";
 import { decodeStorageVideo } from "@/lib/video-storage";
