@@ -87,7 +87,7 @@ fn indexed_lookup_matches_reverse_scan_at_shared_edges_and_gaps() {
         .enumerate()
         .map(|(index, (start, end))| SourceToEditedMapping {
             source_start: index as f64 * 10.0,
-            next_recording: None,
+            migration_end: (index as f64 * 10.0 + end - start) as f32,
             source_end: index as f64 * 10.0 + end - start,
             edited_start: start,
             edited_end: end,
@@ -259,7 +259,7 @@ fn baseline_synchronize(project: &mut ProjectConfiguration, recording_durations:
     }
     if !captions.source_timed {
         let holds = timeline.hold_windows();
-        let mappings = build_source_to_edited_mappings(timeline, recording_durations);
+        let mappings = migration_mappings(timeline, recording_durations);
         let output_end = timeline.duration() as f32;
         let to_source = |output: f32, is_end: bool| -> Option<f32> {
             if output == output_end {
@@ -480,4 +480,89 @@ fn migrated_ends_keep_holds_without_spilling_across_recordings() {
         assert!((track[0].start - expected_start).abs() < 0.0001);
         assert!((track[0].end - f64::from(end)).abs() < 0.0001);
     }
+}
+
+#[test]
+fn rounded_ends_only_clamp_when_another_trim_would_show_the_caption() {
+    let cut = 1025.0000610361562;
+    for with_words in [false, true] {
+        for (clips, durations, hold, start, end) in [
+            (
+                serde_json::json!([
+                    {"start":1024.0,"end":cut,"timescale":1.0},
+                    {"start":0.0,"end":5.0,"timescale":1.0},
+                    {"start":cut,"end":1030.0,"timescale":1.0}
+                ]),
+                vec![1030.0],
+                serde_json::json!([]),
+                0.5,
+                (cut - 1024.0) as f32,
+            ),
+            (
+                serde_json::json!([
+                    {"recordingSegment":1,"start":1.0,"end":5.0,"timescale":1.0},
+                    {"start":1024.0,"end":1025.00007,"timescale":1.0}
+                ]),
+                vec![1025.00007, 5.0],
+                serde_json::json!([{"start":5.00005,"end":6.00005,"layout":"fullscreen"}]),
+                4.5,
+                6.00007,
+            ),
+        ] {
+            let mut project = ProjectConfiguration {
+                timeline: Some(
+                    serde_json::from_value(
+                        serde_json::json!({"segments":clips,"zoomSegments":[],"textSegments":hold}),
+                    )
+                    .unwrap(),
+                ),
+                captions: Some(CaptionsData {
+                    segments: vec![CaptionSegment {
+                        id: "legacy".into(),
+                        start,
+                        end,
+                        text: "hello".into(),
+                        words: if with_words {
+                            vec![CaptionWord {
+                                start,
+                                end,
+                                text: "hello".into(),
+                            }]
+                        } else {
+                            Vec::new()
+                        },
+                        recording_clip: None,
+                    }],
+                    ..Default::default()
+                }),
+                ..Default::default()
+            };
+            synchronize_captions(&mut project, &durations);
+            let track = &project.timeline.as_ref().unwrap().caption_segments;
+            assert_eq!(track.len(), 1);
+            assert!((track[0].end - f64::from(end)).abs() < 0.0001);
+        }
+    }
+}
+
+#[test]
+fn a_point_at_project_end_uses_the_last_source_endpoint() {
+    let (mut project, durations) = fixture(2, 5);
+    let timeline = project.timeline.as_mut().unwrap();
+    timeline.segments[0].end = 1.2;
+    timeline.segments[1].start = 0.;
+    timeline.segments[1].end = 1.0000000596046448;
+    let end = timeline.duration() as f32;
+    let captions = &mut project.captions.as_mut().unwrap().segments;
+    captions.truncate(1);
+    let caption = &mut captions[0];
+    caption.start = end;
+    caption.end = end;
+    caption.words.truncate(1);
+    caption.words[0].start = end;
+    caption.words[0].end = end;
+    synchronize_captions(&mut project, &durations);
+    let point = &project.captions.unwrap().segments[0];
+    assert_eq!((point.start, point.end), (1., 1.));
+    assert_eq!((point.words[0].start, point.words[0].end), (1., 1.));
 }

@@ -69,7 +69,7 @@ fn clamp_caption_segment_words(segment: &CaptionSegment) -> CaptionSegment {
 }
 
 struct SourceToEditedMapping {
-    next_recording: Option<f64>,
+    migration_end: f32,
     source_start: f64,
     source_end: f64,
     edited_start: f64,
@@ -78,15 +78,12 @@ struct SourceToEditedMapping {
 }
 
 fn migrated_time(mapping: &SourceToEditedMapping, effective: f64, is_end: bool) -> f32 {
-    if is_end && effective == mapping.edited_end {
-        let rounded = mapping.source_end as f32;
-        if mapping
-            .next_recording
-            .is_some_and(|next| mapping.source_end <= next && f64::from(rounded) > next)
-        {
-            return rounded.next_down();
-        }
-        return rounded;
+    if effective == mapping.edited_end {
+        return if is_end {
+            mapping.migration_end
+        } else {
+            mapping.source_end as f32
+        };
     }
     (mapping.source_start + (effective - mapping.edited_start) * mapping.timescale) as f32
 }
@@ -103,6 +100,32 @@ fn source_time_at(mappings: &[SourceToEditedMapping], effective: f64, is_end: bo
         .get(end.checked_sub(1)?)
         .filter(|mapping| effective <= mapping.edited_end)?;
     Some(migrated_time(mapping, effective, is_end))
+}
+
+fn migration_mappings(
+    timeline: &TimelineConfiguration,
+    durations: &[f64],
+) -> Vec<SourceToEditedMapping> {
+    let mut mappings = build_source_to_edited_mappings(timeline, durations);
+    let mut starts: Vec<_> = mappings
+        .iter()
+        .map(|m| m.source_start)
+        .filter(|t| t.is_finite())
+        .collect();
+    starts.sort_unstable_by(f64::total_cmp);
+    for mapping in &mut mappings {
+        let rounded = mapping.source_end as f32;
+        if f64::from(rounded) > mapping.source_end {
+            let next = starts.partition_point(|&start| start < mapping.source_end);
+            if starts
+                .get(next)
+                .is_some_and(|&start| start < f64::from(rounded))
+            {
+                mapping.migration_end = rounded.next_down();
+            }
+        }
+    }
+    mappings
 }
 
 fn build_source_to_edited_mappings(
@@ -128,9 +151,7 @@ fn build_source_to_edited_mappings(
                 .copied()
                 .unwrap_or(0.0);
             SourceToEditedMapping {
-                next_recording: recording_offsets
-                    .get(segment.recording_clip as usize + 1)
-                    .copied(),
+                migration_end: (recording_offset + segment.end) as f32,
                 source_start: recording_offset + segment.start,
                 source_end: recording_offset + segment.end,
                 edited_start,
@@ -560,7 +581,7 @@ pub fn synchronize_captions(project: &mut ProjectConfiguration, recording_durati
     }
     if !captions.source_timed {
         let holds = timeline.hold_windows();
-        let mappings = build_source_to_edited_mappings(timeline, recording_durations);
+        let mappings = migration_mappings(timeline, recording_durations);
         let mappings_ordered = mappings.len() >= 128
             && mappings.iter().all(|mapping| {
                 mapping.edited_start.is_finite()
