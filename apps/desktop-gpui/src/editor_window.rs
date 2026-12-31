@@ -7872,8 +7872,20 @@ fn split_caption_segment(
     } else {
         "cap-split"
     };
-    let head_offsets = project.caption_cut_offsets(index, recording_durations, Some(&head));
-    let tail_offsets = project.caption_cut_offsets(index, recording_durations, Some(&tail));
+    let recording_origin = |clip: u32| recording_durations.iter().take(clip as usize).sum::<f64>();
+    let shared = track.display_offsets.and_then(|mut offset| {
+        let source = &project.captions.as_ref()?.segments[source_index];
+        let clip = project.timeline.as_ref()?.segments.get(offset.clip_index)?;
+        if offset.stretch.is_some() || offset.split_padding.is_some() {
+            return None;
+        }
+        offset.anchor_caption_split(source, recording_origin(clip.recording_clip));
+        offset.split_word.map(|_| offset)
+    });
+    let head_offsets =
+        shared.or_else(|| project.caption_cut_offsets(index, recording_durations, Some(&head)));
+    let tail_offsets =
+        shared.or_else(|| project.caption_cut_offsets(index, recording_durations, Some(&tail)));
     let original = track.clone();
     let original_clip = original
         .projected_clip
@@ -7910,7 +7922,6 @@ fn split_caption_segment(
     };
     let [head, tail] = &parts;
     let source = &captions.segments[source_index];
-    let recording_origin = |clip: u32| recording_durations.iter().take(clip as usize).sum::<f64>();
     let mut other_tails = Vec::new();
     for track in &mut timeline.caption_segments {
         let Some(offset) = track.display_offsets else {
@@ -18480,6 +18491,89 @@ mod tests {
             assert_eq!((tracks[0].start, tracks[0].end), (5., middle));
             assert_eq!((tracks[1].start, tracks[1].end), (middle, end));
         }
+    }
+
+    #[test]
+    fn splitting_a_stretched_word_keeps_its_limit_when_the_selected_clip_slows() {
+        let mut project = project_with_spoken_caption();
+        let source = &mut project.captions.as_mut().unwrap().segments[0];
+        source.words.truncate(1);
+        source.words[0].end = 3.;
+        source.end = 3.;
+        source.text = "hello".into();
+        cap_project::synchronize_captions(&mut project, &[10.]);
+        project.timeline.as_mut().unwrap().caption_segments[0].end = 3.5;
+        assert!(project.save_caption_display_timing(0, &[10.]));
+        assert!(split_caption_segment(&mut project, 0, 1.25, &[10.]));
+        project.timeline.as_mut().unwrap().segments[0].timescale = 0.5;
+        let loaded = reload_caption_project(&project);
+        let tracks = &loaded.timeline.as_ref().unwrap().caption_segments;
+        assert_eq!((tracks[0].start, tracks[0].end), (2., 4.));
+        assert_eq!((tracks[1].start, tracks[1].end), (4., 6.));
+    }
+
+    #[test]
+    fn splitting_a_caption_limits_only_the_visible_words_of_a_trimmed_copy() {
+        for recording_clip in [None, Some(0)] {
+            let mut project = project_with_spoken_caption();
+            let source = &mut project.captions.as_mut().unwrap().segments[0];
+            source.recording_clip = recording_clip;
+            source.words[0].end = 3.;
+            source.words[1].start = 4.;
+            source.words[1].end = 5.;
+            source.end = 5.;
+            let clips = &mut project.timeline.as_mut().unwrap().segments;
+            clips.push(clips[0].clone());
+            cap_project::synchronize_captions(&mut project, &[10.]);
+            project.timeline.as_mut().unwrap().caption_segments[1].end = 16.;
+            assert!(project.save_caption_display_timing(1, &[10.]));
+            assert!(project.trim_clip_bounds(1, 3.5, 10.));
+            project.timeline.as_mut().unwrap().segments[1].timescale = 0.5;
+            let mut project = reload_caption_project(&project);
+            let copy = &project.timeline.as_ref().unwrap().caption_segments[1];
+            assert_eq!((copy.start, copy.end), (11.75, 14.));
+            assert!(split_caption_segment(&mut project, 0, 3.5, &[10.]));
+            let loaded = reload_caption_project(&project);
+            let tracks = &loaded.timeline.as_ref().unwrap().caption_segments;
+            assert_eq!((tracks[2].start, tracks[2].end), (11.75, 12.875));
+            assert_eq!((tracks[3].start, tracks[3].end), (12.875, 14.));
+
+            let mut restored = loaded;
+            assert!(restored.trim_clip_bounds(1, 0., 10.));
+            let restored = reload_caption_project(&restored);
+            let tracks = &restored.timeline.as_ref().unwrap().caption_segments;
+            assert_eq!((tracks[2].start, tracks[2].end), (12., 19.));
+            assert_eq!((tracks[3].start, tracks[3].end), (19., 20.));
+        }
+    }
+
+    #[test]
+    fn splitting_a_caption_clamps_a_tied_copy_before_limiting_its_stretch() {
+        let mut project = project_with_spoken_caption();
+        let source = &mut project.captions.as_mut().unwrap().segments[0];
+        source.words.truncate(1);
+        source.words[0].start = 4.;
+        source.words[0].end = 6.;
+        source.start = 4.;
+        source.end = 6.;
+        source.text = "hello".into();
+        source.recording_clip = Some(0);
+        let clips = &mut project.timeline.as_mut().unwrap().segments;
+        clips.push(clips[0].clone());
+        cap_project::synchronize_captions(&mut project, &[10.]);
+        let copy = &mut project.timeline.as_mut().unwrap().caption_segments[1];
+        (copy.start, copy.end) = (11., 13.5);
+        assert!(project.save_caption_display_timing(1, &[10.]));
+        assert!(project.trim_clip_bounds(1, 3.5, 10.));
+        project.timeline.as_mut().unwrap().segments[1].timescale = 0.5;
+        let mut project = reload_caption_project(&project);
+        let copy = &project.timeline.as_ref().unwrap().caption_segments[1];
+        assert_eq!((copy.start, copy.end), (10., 12.5));
+        assert!(split_caption_segment(&mut project, 0, 1., &[10.]));
+        let loaded = reload_caption_project(&project);
+        let tracks = &loaded.timeline.as_ref().unwrap().caption_segments;
+        assert_eq!((tracks[2].start, tracks[2].end), (10., 11.25));
+        assert_eq!((tracks[3].start, tracks[3].end), (11.25, 12.5));
     }
 
     #[test]

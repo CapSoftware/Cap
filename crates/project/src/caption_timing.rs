@@ -719,7 +719,8 @@ impl TimelineConfiguration {
                 && let Some(bounds) = base.projected_source
             {
                 // A temporary project boundary may hide part of the saved move.
-                let [from, to] = saved.trim_shifts(mapping, &holds, source, previous_words);
+                let [from, to] =
+                    saved.trim_shifts(mapping, &holds, source, previous_words, duration);
                 saved.trim_source = Some(bounds);
                 let rebase = |old: f64, new: f64, shift: f64| {
                     if old as f32 == new as f32 {
@@ -846,6 +847,7 @@ impl ProjectConfiguration {
         let Some(timeline) = self.timeline.as_mut() else {
             return false;
         };
+        let clip_count = timeline.segments.len();
         let Some(clip) = timeline.segments.get_mut(index) else {
             return false;
         };
@@ -898,6 +900,7 @@ impl ProjectConfiguration {
                 saved.words.clear();
                 saved.text.clear();
                 self.trimmed_captions.push(crate::TrimmedCaption {
+                    clip_count,
                     recording_clip: clip.recording_clip,
                     clip_range: [start, end],
                     split_range: None,
@@ -1019,6 +1022,7 @@ impl ProjectConfiguration {
             stretch: None,
             trim_source: None,
             split_word: None,
+            split_visible_word: None,
             trim_offsets: None,
             applied: None,
             projected_source: base.projected_source,
@@ -1052,38 +1056,58 @@ fn display_offsets(
         stretch: None,
         trim_source: None,
         split_word: None,
+        split_visible_word: None,
         trim_offsets: None,
         applied: None,
         projected_source: None,
     })
 }
 
+fn limited_display_range(
+    [from, to]: [f64; 2],
+    [left, right]: [f64; 2],
+    (lo, hi): (f64, f64),
+    longest: impl FnOnce() -> f32,
+    keep_end: bool,
+) -> Option<[f64; 2]> {
+    let mut start = (from + left).max(lo);
+    let mut end = (to + right).min(hi);
+    // Blank spans use f64, but an edge coinciding at word precision must still trigger the same fallback.
+    if start as f32 >= end as f32 || to <= from {
+        return None;
+    }
+    let span = to - from;
+    let longest = if end - start > span { longest() } else { 0. };
+    if longest > 0. {
+        let limit = span * f64::from(MAX_CAPTION_WORD_DURATION.max(longest)) / f64::from(longest);
+        if keep_end {
+            start = start.max(end - limit);
+        } else {
+            end = end.min(start + limit);
+        }
+    }
+    Some([start, end])
+}
+
 impl MappedCaption {
     fn apply_display_offsets(&mut self, [left, right]: [f64; 2], duration: f64, keep_end: bool) {
         let (lo, hi) = self.clip_window.unwrap_or((0., duration));
-        let mut start = (self.start + left).max(lo);
-        let mut end = (self.end + right).min(hi);
-        // Blank spans use f64, but an edge coinciding at word precision must still trigger the same fallback.
-        if start as f32 >= end as f32 || self.end <= self.start {
-            return;
-        }
-        let span = self.end - self.start;
-        if end - start > span {
-            let longest = self
-                .words
+        let longest = || {
+            self.words
                 .iter()
                 .map(|word| word.end - word.start)
-                .fold(0.0, f32::max);
-            if longest > 0.0 {
-                let limit =
-                    span * f64::from(MAX_CAPTION_WORD_DURATION.max(longest)) / f64::from(longest);
-                if keep_end {
-                    start = start.max(end - limit);
-                } else {
-                    end = end.min(start + limit);
-                }
-            }
-        }
+                .fold(0.0, f32::max)
+        };
+        let Some([start, end]) = limited_display_range(
+            [self.start, self.end],
+            [left, right],
+            (lo, hi),
+            longest,
+            keep_end,
+        ) else {
+            return;
+        };
+        let span = self.end - self.start;
         let scale = (end - start) / span;
         let remap = |t: f32| (start + (f64::from(t) - self.start) * scale) as f32;
         for word in &mut self.words {
@@ -1126,6 +1150,7 @@ fn caption_offsets(
         if combined.trim_source.is_none() && offset.trim_source.is_some() {
             combined.trim_source = offset.trim_source;
             combined.split_word = offset.split_word;
+            combined.split_visible_word = offset.split_visible_word;
             combined.trim_offsets = offset.trim_offsets;
         }
         if start < *first {
@@ -1169,24 +1194,36 @@ impl crate::CaptionDisplayOffsets {
             return;
         };
         self.trim_source = Some([from, to]);
-        self.split_word = source
-            .words
-            .iter()
-            .filter_map(|word| {
-                let start = (f64::from(word.start) - origin).max(from);
-                let end = (f64::from(word.end.min(word.start + MAX_CAPTION_WORD_DURATION))
-                    - origin)
-                    .min(to);
-                (start < end).then_some([start, end])
-            })
+        let words = source.words.iter().filter_map(|word| {
+            let start = (f64::from(word.start) - origin).max(from);
+            let end =
+                (f64::from(word.end.min(word.start + MAX_CAPTION_WORD_DURATION)) - origin).min(to);
+            (start < end).then_some([start, end])
+        });
+        self.split_word = words
+            .clone()
             .max_by(|a, b| (a[1] - a[0]).total_cmp(&(b[1] - b[0])));
+        if let Some([lo, hi]) = self.projected_source
+            && (lo > from || hi < to)
+        {
+            let visible = |word: &[f64; 2]| word[1].min(hi) - word[0].max(lo);
+            self.split_visible_word = words
+                .filter(|word| visible(word) > 0.)
+                .max_by(|a, b| visible(a).total_cmp(&visible(b)))
+                .filter(|word| Some(*word) != self.split_word);
+        }
     }
 
     pub fn rebase_trim_anchors(&mut self, old_origin: f64, new_origin: f64) {
         if old_origin == new_origin {
             return;
         }
-        for bounds in self.trim_source.iter_mut().chain(&mut self.split_word) {
+        for bounds in self
+            .trim_source
+            .iter_mut()
+            .chain(&mut self.split_word)
+            .chain(&mut self.split_visible_word)
+        {
             for edge in bounds {
                 let absolute = old_origin + *edge;
                 // Only anchors on the old word clock should follow its f32 rounding after take removal.
@@ -1203,6 +1240,7 @@ impl crate::CaptionDisplayOffsets {
         holds: &[(f64, f64)],
         source: &CaptionSegment,
         words: &[CaptionWord],
+        duration: f64,
     ) -> [f64; 2] {
         let outer = [self.left, self.right];
         let Some([from, to]) = self.trim_source else {
@@ -1214,22 +1252,49 @@ impl crate::CaptionDisplayOffsets {
         if end <= start {
             return outer;
         }
-        let [mut left, mut right] = self.trim_offsets.unwrap_or(outer);
-        if right > left
-            && let Some([a, b]) = self.split_word
+        let [left, right] = self.trim_offsets.unwrap_or(outer);
+        let mut bounds = [start, end];
+        let mut offsets = [left, right];
+        let visible_range = |[a, b]: [f64; 2]| {
+            map_time_range_within_mapping(
+                mapping.recording_offset + a,
+                mapping.recording_offset + b,
+                mapping,
+            )
+            .map(|(a, b)| mapping.output_range(holds, a, b))
+        };
+        if self.split_word.is_some()
+            && let Some((lo, hi)) = visible_range([from, to])
         {
-            let (a, b) = mapping.output_range(holds, effective(a), effective(b));
-            let longest = b as f32 - a as f32;
-            if longest > 0. {
-                let extra = (end - start)
-                    * (f64::from(MAX_CAPTION_WORD_DURATION) / f64::from(longest) - 1.).max(0.);
-                if right == 0. {
-                    left = left.max(-extra);
-                } else {
-                    right = right.min(left + extra);
-                }
-            }
+            let shift = |time| left + (right - left) * ((time - start) / (end - start));
+            let window = if source.recording_clip.is_some() {
+                mapping.output_range(holds, mapping.edited_start, mapping.edited_end())
+            } else {
+                (0., duration)
+            };
+            let longest = || {
+                self.split_word
+                    .into_iter()
+                    .chain(self.split_visible_word)
+                    .filter_map(visible_range)
+                    .map(|(a, b)| b as f32 - a as f32)
+                    .fold(0., f32::max)
+            };
+            // Clip the unsplit span before limiting it, then give both halves the same scale.
+            bounds = [lo, hi];
+            let Some([from, to]) = limited_display_range(
+                bounds,
+                [shift(lo), shift(hi)],
+                window,
+                longest,
+                self.right == 0.,
+            ) else {
+                return [0., 0.];
+            };
+            offsets = [from - lo, to - hi];
         }
+        let [start, end] = bounds;
+        let [left, right] = offsets;
         // After a long lead-in, distinct source edges can round to the same f32 word timestamp.
         let mut ranges = words
             .iter()
@@ -1296,11 +1361,11 @@ fn project_caption_edges(
             let edges = if !times.is_empty()
                 && let Some(mut reference) = map_caption(source, mapping, &holds, times, false)
             {
-                let shifts = head.trim_shifts(mapping, &holds, source, &[]);
+                let shifts = head.trim_shifts(mapping, &holds, source, &[], duration);
                 reference.apply_display_offsets(shifts, duration, head.right == 0.);
                 [reference.start - first.start, reference.end - first.end]
             } else {
-                head.trim_shifts(mapping, &holds, source, &source.words)
+                head.trim_shifts(mapping, &holds, source, &source.words, duration)
             };
             head.applied = Some(edges);
             applied.insert(i, head);
@@ -1578,6 +1643,13 @@ impl crate::TrimmedCaption {
         };
         let inside = |clip: &crate::TimelineSegment| clip.start >= start && clip.end <= end;
         let [lo, hi] = self.split_range.unwrap_or(self.clip_range);
+        if self.clip_count == clips.len()
+            && clips
+                .get(previous)
+                .is_some_and(|clip| matches(clip) && clip.start >= lo && clip.end <= hi)
+        {
+            return Some(previous);
+        }
         let exact = |clip: &crate::TimelineSegment| clip.start == lo && clip.end == hi;
         let index = if clips.get(previous).is_some_and(|clip| {
             matches(clip)
@@ -1721,6 +1793,7 @@ pub fn synchronize_captions(project: &mut ProjectConfiguration, recording_durati
             let Some(offset) = saved.track.display_offsets.as_mut() else {
                 return false;
             };
+            saved.clip_count = timeline.segments.len();
             let owner = &timeline.segments[index];
             let range = [owner.start, owner.end];
             saved.clip_range[0] = saved.clip_range[0].min(owner.start);
@@ -1963,6 +2036,27 @@ mod tests {
             assert_eq!((t.start, t.end), (9., 10.));
             assert!(p.trimmed_captions.is_empty());
         }
+    }
+
+    #[test]
+    fn a_playhead_trim_keeps_the_hidden_edit_on_its_copy() {
+        let mut p = project(true, 8., 9.);
+        let clips = &mut p.timeline.as_mut().unwrap().segments;
+        clips[0].end = 10.;
+        clips[1].start = 0.;
+        clips[1].end = 6.;
+        synchronize_captions(&mut p, &[10.]);
+        let track = &mut p.timeline.as_mut().unwrap().caption_segments[0];
+        (track.start, track.end) = (9., 10.);
+        assert!(p.save_caption_display_timing(0, &[10.]));
+        assert!(p.trim_clip_bounds(0, 0., 6.));
+        synchronize_captions(&mut p, &[10.]);
+        p.timeline.as_mut().unwrap().segments[0].end = 4.;
+        synchronize_captions(&mut p, &[10.]);
+        assert!(p.trim_clip_bounds(0, 0., 10.));
+        synchronize_captions(&mut p, &[10.]);
+        let tracks = &p.timeline.as_ref().unwrap().caption_segments;
+        assert_eq!((tracks[0].start, tracks[0].end), (9., 10.));
     }
 
     #[test]
