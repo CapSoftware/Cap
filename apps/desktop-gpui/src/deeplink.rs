@@ -44,7 +44,7 @@ mod stop;
 pub(crate) use stop::invalidate as invalidate_stop;
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -1032,8 +1032,7 @@ impl DeepLinkAction {
                         cx.defer(move |cx| app_windows::open_editor(project_path, cx));
                     }
                     RecordingMetaInner::Instant(_) => {
-                        let mp4_path = project_path.join("content/output.mp4");
-                        if mp4_path.exists() && mp4_path.is_file() {
+                        if let Some(mp4_path) = instant_video(&project_path) {
                             library::open_with_system(&mp4_path, cx);
                             app_windows::hide_main_window(cx);
                         }
@@ -1147,6 +1146,16 @@ pub(crate) fn is_local_drive_path(path: &str) -> bool {
     let rest = path.strip_prefix("\\\\?\\").unwrap_or(&path);
     let bytes = rest.as_bytes();
     bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':'
+}
+
+/// The Instant video an opened project plays: its own `content/output.mp4`,
+/// when that is a regular file.
+fn instant_video(project_path: &Path) -> Option<PathBuf> {
+    let video = project_path.join("content/output.mp4");
+    video
+        .symlink_metadata()
+        .is_ok_and(|metadata| metadata.is_file())
+        .then_some(video)
 }
 
 fn capture_mode_label(mode: &CaptureMode) -> String {
@@ -1446,6 +1455,29 @@ mod tests {
             QueuedAction::DeepLink(DeepLinkAction::StopRecording).gated_command(),
             Some("cap-desktop://action?value=\"stop_recording\"".to_string())
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn instant_projects_play_only_their_own_video_file() {
+        let root = tempfile::tempdir().unwrap();
+        let project = root.path().join("instant.cap");
+        let video = project.join("content/output.mp4");
+        std::fs::create_dir_all(project.join("content")).unwrap();
+        assert_eq!(instant_video(&project), None);
+
+        let elsewhere = root.path().join("elsewhere.mp4");
+        std::fs::write(&elsewhere, b"video").unwrap();
+        std::os::unix::fs::symlink(&elsewhere, &video).unwrap();
+        assert_eq!(instant_video(&project), None);
+
+        std::fs::remove_file(&video).unwrap();
+        std::fs::create_dir(&video).unwrap();
+        assert_eq!(instant_video(&project), None);
+
+        std::fs::remove_dir(&video).unwrap();
+        std::fs::write(&video, b"video").unwrap();
+        assert_eq!(instant_video(&project), Some(video));
     }
 
     #[test]
