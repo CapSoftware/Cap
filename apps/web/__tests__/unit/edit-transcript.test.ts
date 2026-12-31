@@ -1,6 +1,7 @@
 import type { VideoEditSpec } from "@cap/database/types";
 import { describe, expect, it } from "vitest";
 import {
+	applyCaptionCorrections,
 	createEditTranscript,
 	editTranscriptWordsToCaptionVtt,
 	findActiveTranscriptWordIndex,
@@ -592,6 +593,382 @@ describe("remapEditTranscriptThroughSpec", () => {
 		expect(parseEditTranscript(serializeEditTranscript(remapped))).toEqual(
 			remapped,
 		);
+	});
+});
+
+describe("applyCaptionCorrections", () => {
+	const words = [
+		{ text: "Hello", start: 0, end: 200 },
+		{ text: "Jon.", start: 300, end: 600 },
+		{ text: "Bye.", start: 700, end: 900 },
+	];
+	const correct = (
+		transcript: ReturnType<typeof createEditTranscript>,
+		startMs: number,
+		endMs: number,
+	) =>
+		applyCaptionCorrections(
+			transcript,
+			null,
+			[{ startMs, endMs, text: "Hello Jon." }],
+			[{ startMs, endMs, text: "Hello John." }],
+		);
+
+	it("finds the words of a caption whose times are slightly off", () => {
+		const transcript = createEditTranscript({ words }, 1_000);
+
+		for (const shift of [-20, 20]) {
+			expect(
+				correct(transcript, 20 + shift, 600 + shift).words.map(
+					(word) => word.text,
+				),
+			).toEqual(["Hello", "John.", "Bye."]);
+		}
+	});
+
+	it("leaves the words alone when they don't match the caption", () => {
+		const transcript = createEditTranscript(
+			{ words: [{ text: "Oh.", start: 0, end: 100 }, ...words.slice(1)] },
+			1_000,
+		);
+
+		expect(correct(transcript, 0, 600)).toBe(transcript);
+	});
+
+	it("finds the words of a caption that another speaker talks over", () => {
+		const transcript = createEditTranscript(
+			{
+				words: [
+					{ text: "Tomorow", start: 1_000, end: 1_900 },
+					{ text: "Yes.", start: 1_100, end: 1_300 },
+				],
+			},
+			2_000,
+		);
+
+		expect(
+			applyCaptionCorrections(
+				transcript,
+				null,
+				[{ startMs: 1_000, endMs: 1_300, text: "Tomorow Yes." }],
+				[{ startMs: 1_000, endMs: 1_300, text: "Tomorrow Yes." }],
+			).words.map((word) => word.text),
+		).toEqual(["Tomorrow", "Yes."]);
+	});
+
+	it("tells captions with the same text and start apart by their end", () => {
+		const transcript = createEditTranscript(
+			{
+				words: [
+					{ text: "Yes.", start: 1_000, end: 1_200 },
+					{ text: "Yes.", start: 1_000, end: 1_500 },
+				],
+			},
+			2_000,
+		);
+		const cue = { startMs: 1_000, endMs: 1_500 };
+
+		expect(
+			applyCaptionCorrections(
+				transcript,
+				null,
+				[{ ...cue, text: "Yes." }],
+				[{ ...cue, text: "Yeah." }],
+			).words.map((word) => word.text),
+		).toEqual(["Yes.", "Yeah."]);
+	});
+
+	it("tells captions with the same times apart by their text", () => {
+		const cue = { startMs: 0, endMs: 500 };
+		const transcript = createEditTranscript(
+			{
+				words: ["Yes.", "No."].map((text) => ({ text, start: 0, end: 500 })),
+			},
+			1_000,
+		);
+
+		expect(
+			applyCaptionCorrections(
+				transcript,
+				null,
+				[
+					{ ...cue, text: "Yes." },
+					{ ...cue, text: "No." },
+				],
+				[
+					{ ...cue, text: "Yeah." },
+					{ ...cue, text: "No." },
+				],
+			).words.map((word) => word.text),
+		).toEqual(["Yeah.", "No."]);
+	});
+
+	it("doesn't take words from the next caption", () => {
+		const transcript = createEditTranscript(
+			{
+				words: [
+					{ text: "Yes", start: 0, end: 450 },
+					{ text: "we", start: 2_000, end: 2_200 },
+					{ text: "can.", start: 2_200, end: 2_400 },
+				],
+			},
+			3_000,
+		);
+		const cue = { startMs: 0, endMs: 450 };
+
+		expect(
+			applyCaptionCorrections(
+				transcript,
+				null,
+				[{ ...cue, text: "Yes we can." }],
+				[{ ...cue, text: "Yes we could." }],
+			),
+		).toBe(transcript);
+	});
+
+	it("corrects several captions at once in any order", () => {
+		const transcript = createEditTranscript({ words }, 1_000);
+		const bye = { startMs: 700, endMs: 900 };
+		const hello = { startMs: 0, endMs: 600 };
+
+		expect(
+			applyCaptionCorrections(
+				transcript,
+				null,
+				[
+					{ ...bye, text: "Bye." },
+					{ ...hello, text: "Hello Jon." },
+				],
+				[
+					{ ...bye, text: "Goodbye." },
+					{ ...hello, text: "Hello John." },
+				],
+			).words.map((word) => word.text),
+		).toEqual(["Hello", "John.", "Goodbye."]);
+	});
+
+	it("keeps unchanged words at their times over several corrections", () => {
+		const cue = { startMs: 0, endMs: 900 };
+		const texts = ["A B C D.", "A B x y z C D.", "A B x y z C E."];
+		let transcript = createEditTranscript(
+			{
+				words: ["A", "B", "C", "D."].map((text, index) => ({
+					text,
+					start: index * 200,
+					end: index * 200 + 180,
+				})),
+			},
+			1_000,
+		);
+		texts.slice(1).forEach((text, index) => {
+			transcript = applyCaptionCorrections(
+				transcript,
+				null,
+				[{ ...cue, text: texts[index] ?? "" }],
+				[{ ...cue, text }],
+			);
+		});
+
+		expect(transcript.words.map((word) => word.text)).toEqual([
+			"A",
+			"B x y z",
+			"C",
+			"E.",
+		]);
+	});
+
+	const spoken = (texts: string, step = 200) =>
+		createEditTranscript(
+			{
+				words: texts.split(" ").map((text, index) => ({
+					text,
+					start: index * step,
+					end: index * step + 180,
+				})),
+			},
+			3_000,
+		);
+	const spans = (transcript: ReturnType<typeof createEditTranscript>) =>
+		transcript.words.map(({ text, startMs, endMs }) => [text, startMs, endMs]);
+
+	it.each([
+		[
+			"A C D E",
+			[
+				["A", 0, 380],
+				["C", 400, 580],
+				["D", 600, 780],
+				["E", 800, 980],
+			],
+		],
+		[
+			"C D E",
+			[
+				["C", 0, 580],
+				["D", 600, 780],
+				["E", 800, 980],
+			],
+		],
+		[
+			"A C E",
+			[
+				["A", 0, 180],
+				["C", 200, 780],
+				["E", 800, 980],
+			],
+		],
+	])(
+		"gives the time of removed words to a neighbor in %s",
+		(text, expected) => {
+			const cue = { startMs: 0, endMs: 980 };
+
+			expect(
+				spans(
+					applyCaptionCorrections(
+						spoken("A B C D E"),
+						null,
+						[{ ...cue, text: "A B C D E" }],
+						[{ ...cue, text }],
+					),
+				),
+			).toEqual(expected);
+		},
+	);
+
+	it("doesn't stretch a word over a cut", () => {
+		const cue = { startMs: 0, endMs: 360 };
+		const spec: VideoEditSpec = {
+			version: 1,
+			sourceDuration: 3,
+			keepRanges: [
+				{ start: 0, end: 0.19 },
+				{ start: 0.6, end: 3 },
+			],
+		};
+
+		expect(
+			spans(
+				applyCaptionCorrections(
+					spoken("A B C D"),
+					spec,
+					[{ ...cue, text: "A D" }],
+					[{ ...cue, text: "A" }],
+				),
+			),
+		).toEqual([
+			["A", 0, 180],
+			["B", 200, 380],
+			["C", 400, 580],
+		]);
+	});
+
+	it("corrects a shortened caption again while someone else talks", () => {
+		const cue = { startMs: 1_000, endMs: 2_300 };
+		const texts = ["Yes maybe.", "Yes", "Yeah"];
+		let transcript = createEditTranscript(
+			{
+				words: [
+					{ text: "Yes", start: 1_000, end: 1_300 },
+					{ text: "maybe.", start: 1_350, end: 2_300 },
+					{ text: "Yes", start: 1_400, end: 2_100 },
+				],
+			},
+			3_000,
+		);
+		texts.slice(1).forEach((text, index) => {
+			transcript = applyCaptionCorrections(
+				transcript,
+				null,
+				[{ ...cue, text: texts[index] ?? "" }],
+				[{ ...cue, text }],
+			);
+		});
+
+		expect(spans(transcript)).toEqual([
+			["Yeah", 1_000, 2_300],
+			["Yes", 1_400, 2_100],
+		]);
+	});
+
+	it("leaves the words alone when one of two captions with the same times is deleted", () => {
+		const cue = { startMs: 0, endMs: 500 };
+		const transcript = createEditTranscript(
+			{
+				words: ["Yes.", "No."].map((text) => ({ text, start: 0, end: 500 })),
+			},
+			1_000,
+		);
+
+		expect(
+			applyCaptionCorrections(
+				transcript,
+				null,
+				[
+					{ ...cue, text: "Yes." },
+					{ ...cue, text: "No." },
+				],
+				[{ ...cue, text: "No." }],
+			),
+		).toBe(transcript);
+	});
+
+	it("finds the words of a caption whose quotes the parser removed", () => {
+		const cue = { startMs: 0, endMs: 380 };
+
+		expect(
+			applyCaptionCorrections(
+				spoken('"Helo world"'),
+				null,
+				[{ ...cue, text: "Helo world" }],
+				[{ ...cue, text: "Hello world" }],
+			).words.map((word) => word.text),
+		).toEqual(["Hello", "world"]);
+	});
+
+	it("finds a last word that starts just after the caption ends", () => {
+		const transcript = createEditTranscript(
+			{
+				words: [
+					{ text: "Hello", start: 0, end: 200 },
+					{ text: "Jon.", start: 605, end: 625 },
+				],
+			},
+			1_000,
+		);
+
+		expect(correct(transcript, 0, 600).words.map((word) => word.text)).toEqual([
+			"Hello",
+			"John.",
+		]);
+	});
+
+	it("keeps a typed filler word when the captions are rebuilt", () => {
+		const transcript = createEditTranscript(
+			{
+				words: [
+					{ text: "um", start: 0, end: 100 },
+					{ text: "Wir", start: 150, end: 300 },
+					{ text: "kommt.", start: 350, end: 600 },
+				],
+			},
+			1_000,
+		);
+		const cue = { startMs: 150, endMs: 600 };
+		const corrected = parseEditTranscript(
+			serializeEditTranscript(
+				applyCaptionCorrections(
+					transcript,
+					null,
+					[{ ...cue, text: "Wir kommt." }],
+					[{ ...cue, text: "Er kommt." }],
+				),
+			),
+		);
+
+		expect(editTranscriptWordsToCaptionVtt(corrected?.words ?? [])).toContain(
+			"\nEr kommt.\n",
+		);
+		expect(planFillerCuts(corrected?.words ?? [], 1_000).fillerCount).toBe(1);
 	});
 });
 

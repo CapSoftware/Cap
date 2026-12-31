@@ -7,6 +7,15 @@ import {
 	randomBytes,
 } from "node:crypto";
 import { type ServerSecret, serverSecrets } from "@cap/database/server-secrets";
+import type { VideoEditSpec } from "@cap/database/types";
+import { Effect, Option } from "effect";
+import { parseTranscriptVTT } from "@/app/s/[videoId]/_components/utils/parse-transcript-vtt";
+import {
+	applyCaptionCorrections,
+	getEditTranscriptObjectKey,
+	parseEditTranscript,
+	serializeEditTranscript,
+} from "@/lib/edit-transcript";
 
 const FORMAT_VERSION = "cap-edit-transcript-v1";
 const IV_BYTES = 12;
@@ -92,3 +101,82 @@ export function decryptEditTranscriptObject(
 	}
 	return null;
 }
+
+const parseCaptionCues = (vtt: string) =>
+	parseTranscriptVTT(vtt).map((cue) => ({
+		startMs: Math.round(cue.startTime * 1000),
+		endMs: Math.round(cue.endTime * 1000),
+		text: cue.text,
+	}));
+
+function correctEditTranscriptObject(
+	value: string,
+	video: { ownerId: string; id: string },
+	editSpec: VideoEditSpec | null,
+	previousVtt: string,
+	nextVtt: string,
+) {
+	const decrypted = decryptEditTranscriptObject(value, video.ownerId, video.id);
+	const transcript = decrypted ? parseEditTranscript(decrypted) : null;
+	if (!transcript) return null;
+	const corrected = applyCaptionCorrections(
+		transcript,
+		editSpec,
+		parseCaptionCues(previousVtt),
+		parseCaptionCues(nextVtt),
+	);
+	if (corrected === transcript) return null;
+	return encryptEditTranscriptObject(
+		serializeEditTranscript(corrected),
+		video.ownerId,
+		video.id,
+	);
+}
+
+type CaptionBucket<E, R> = {
+	getObject: (key: string) => Effect.Effect<Option.Option<string>, E, R>;
+	putObject: (
+		key: string,
+		body: string,
+		fields: { contentType: string },
+	) => Effect.Effect<unknown, E, R>;
+};
+
+export const saveCorrectedCaptions = <E, R>(
+	bucket: CaptionBucket<E, R>,
+	video: { ownerId: string; id: string },
+	editSpec: VideoEditSpec | null,
+	previousVtt: string,
+	nextVtt: string,
+) =>
+	Effect.gen(function* () {
+		const wordsKey = getEditTranscriptObjectKey(video.ownerId, video.id);
+		const words = Option.getOrNull(yield* bucket.getObject(wordsKey));
+		const correctedWords =
+			words &&
+			correctEditTranscriptObject(words, video, editSpec, previousVtt, nextVtt);
+		const putWords = (value: string) =>
+			bucket.putObject(wordsKey, value, {
+				contentType: "application/octet-stream",
+			});
+
+		const putVtt = (value: string) =>
+			bucket.putObject(
+				`${video.ownerId}/${video.id}/transcription.vtt`,
+				value,
+				{ contentType: "text/vtt" },
+			);
+
+		yield* Effect.gen(function* () {
+			if (correctedWords) yield* putWords(correctedWords);
+			yield* putVtt(nextVtt);
+		}).pipe(
+			// Google Drive can store a file and still report an error, so put both back.
+			Effect.tapError(() =>
+				Effect.gen(function* () {
+					if (words && correctedWords) yield* Effect.ignore(putWords(words));
+					yield* Effect.ignore(putVtt(previousVtt));
+				}),
+			),
+		);
+	});

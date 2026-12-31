@@ -10,6 +10,7 @@ import {
 /**
  * Stored word transcripts are always expressed in the ORIGINAL media timeline
  * (the mp4 preserved at `videoEdits.sourceKey`) and are immutable across edits.
+ * Only a corrected caption changes their text.
  * Everything shown for the current output is derived by remapping the stored
  * words through the video's cumulative edit spec.
  */
@@ -26,6 +27,8 @@ export type EditTranscriptBackfillStatus = {
 
 const MAX_CUT_PADDING_MS = 80;
 const MIN_PLAYABLE_DURATION_MS = 50;
+const MAX_CAPTION_START_OFFSET_MS = 10_000;
+const CAPTION_TIME_TOLERANCE_MS = 100;
 const UNKNOWN_SPEECH_MODEL = "unknown";
 
 export type EditTranscriptWord = {
@@ -36,6 +39,7 @@ export type EditTranscriptWord = {
 	confidence: number | null;
 	speaker: string | null;
 	channel: string | null;
+	corrected?: boolean;
 };
 
 export type EditTranscript = {
@@ -125,6 +129,10 @@ function isExactFillerToken(token: string) {
 
 export function isFillerWord(text: string) {
 	return isExactFillerToken(normalizeToken(text));
+}
+
+export function isSpokenFiller(word: EditTranscriptWord) {
+	return !word.corrected && isFillerWord(word.text);
 }
 
 export function createEditTranscript(
@@ -249,6 +257,7 @@ export function parseEditTranscript(value: string): EditTranscript | null {
 					: null,
 			speaker: nullableString(value.speaker),
 			channel: nullableString(value.channel),
+			...(value.corrected === true && { corrected: true }),
 		});
 	}
 
@@ -367,20 +376,211 @@ export function remapEditTranscriptThroughSpec(
 
 /**
  * Caption VTT derived from the stored words. Fillers are stripped so captions
- * stay clean even though the stored transcript is verbatim.
+ * stay clean even though the stored transcript is verbatim, unless someone
+ * typed them in a correction.
  */
 export function editTranscriptWordsToCaptionVtt(
 	words: readonly EditTranscriptWord[],
 ): string {
 	return formatToWebVTT({
 		words: words
-			.filter((word) => !isFillerWord(word.text))
+			.filter((word) => !isSpokenFiller(word))
 			.map((word) => ({
 				text: word.text,
 				start: word.startMs,
 				end: word.endMs,
 			})),
 	});
+}
+
+type CaptionCue = { startMs: number; endMs: number; text: string };
+
+const splitWords = (text: string) => text.split(/\s+/).filter(Boolean);
+
+function findCaptionWords(
+	words: readonly EditTranscriptWord[],
+	from: number,
+	cue: CaptionCue,
+	text: string,
+) {
+	const spoken = splitWords(text)
+		.map((word) => `${word} `)
+		.join("");
+	if (!spoken) return null;
+	let closest: EditTranscriptWord[] | null = null;
+	let closestDistance = Number.POSITIVE_INFINITY;
+
+	for (let index = from; index < words.length; index++) {
+		const first = words[index];
+		if (
+			!first ||
+			first.startMs >= cue.endMs + CAPTION_TIME_TOLERANCE_MS ||
+			first.startMs > cue.startMs + MAX_CAPTION_START_OFFSET_MS
+		) {
+			break;
+		}
+		if (first.endMs <= cue.startMs - CAPTION_TIME_TOLERANCE_MS) continue;
+		let end = index;
+		let position = 0;
+		while (end < words.length && position < spoken.length) {
+			const text = `${words[end]?.text} `;
+			if (!spoken.startsWith(text, position)) break;
+			position += text.length;
+			end++;
+		}
+		const last = words[end - 1];
+		if (
+			!last ||
+			position !== spoken.length ||
+			last.startMs >= cue.endMs + CAPTION_TIME_TOLERANCE_MS
+		) {
+			continue;
+		}
+		const distance =
+			Math.abs(first.startMs - cue.startMs) + Math.abs(last.endMs - cue.endMs);
+		if (distance >= closestDistance) continue;
+		closest = words.slice(index, end);
+		closestDistance = distance;
+	}
+	return closest;
+}
+
+function replaceCaptionWords(
+	words: readonly EditTranscriptWord[],
+	text: string,
+	stored: ReadonlyMap<string, EditTranscriptWord>,
+	replacements: Map<string, EditTranscriptWord>,
+) {
+	const spoken = words.flatMap((word) =>
+		splitWords(word.text).map((token) => ({ id: word.id, text: token })),
+	);
+	const tokens = splitWords(text);
+	const shortest = Math.min(spoken.length, tokens.length);
+	let start = 0;
+	while (start < shortest && spoken[start]?.text === tokens[start]) start++;
+	let kept = 0;
+	while (
+		kept < shortest - start &&
+		spoken.at(-1 - kept)?.text === tokens.at(-1 - kept)
+	) {
+		kept++;
+	}
+	if (start + kept === spoken.length) {
+		if (start > 0) start--;
+		else kept--;
+	}
+
+	const changed = spoken.slice(start, spoken.length - kept);
+	const changedTokens = tokens.slice(start, tokens.length - kept);
+	const corrected = [
+		...spoken.slice(0, start),
+		...changedTokens.map((token, index) => ({
+			id: changed[Math.floor((index * changed.length) / changedTokens.length)]
+				?.id,
+			text: token,
+		})),
+		...spoken.slice(spoken.length - kept),
+	];
+	const texts = new Map<string | undefined, string[]>();
+	for (const token of corrected) {
+		const wordTexts = texts.get(token.id);
+		if (wordTexts) wordTexts.push(token.text);
+		else texts.set(token.id, [token.text]);
+	}
+
+	const current = (id: string) => replacements.get(id) ?? stored.get(id);
+	const cutBefore = (word: EditTranscriptWord) =>
+		(stored.get(word.id)?.startMs ?? 0) - word.startMs;
+	let neighbor = words.find((word) => texts.has(word.id));
+	for (const word of words) {
+		const original = current(word.id);
+		if (!original) continue;
+		const next = texts.get(word.id)?.join(" ") ?? "";
+		if (next !== word.text) {
+			replacements.set(word.id, { ...original, text: next, corrected: true });
+		}
+		if (next) {
+			neighbor = word;
+			continue;
+		}
+		const kept = neighbor && current(neighbor.id);
+		if (!neighbor || !kept) continue;
+		// A removed word can still be heard, so the word next to it takes over its
+		// time, unless the video is cut between them.
+		if (Math.abs(cutBefore(word) - cutBefore(neighbor)) > 1) continue;
+		replacements.set(kept.id, {
+			...kept,
+			startMs: Math.min(kept.startMs, original.startMs),
+			endMs: Math.max(kept.endMs, original.endMs),
+		});
+	}
+}
+
+/**
+ * Copies corrected captions into the stored words they were made from, because
+ * every edit rebuilds the captions from those words. A word can end up holding
+ * several words of a longer correction, or the time of a word that was removed.
+ * A caption that doesn't match its words is skipped, so other words are never
+ * replaced.
+ */
+export function applyCaptionCorrections(
+	transcript: EditTranscript,
+	editSpec: VideoEditSpec | null,
+	before: readonly CaptionCue[],
+	after: readonly CaptionCue[],
+): EditTranscript {
+	const cueKey = (cue: CaptionCue) => `${cue.startMs}-${cue.endMs}`;
+	const cueCounts = new Map<string, number>();
+	for (const cue of after) {
+		cueCounts.set(cueKey(cue), (cueCounts.get(cueKey(cue)) ?? 0) + 1);
+	}
+	const previousTexts = new Map<string, string[]>();
+	for (const cue of [...before].reverse()) {
+		const texts = previousTexts.get(cueKey(cue));
+		if (texts) texts.push(cue.text);
+		else previousTexts.set(cueKey(cue), [cue.text]);
+	}
+	for (const [key, texts] of previousTexts) {
+		if (texts.length !== cueCounts.get(key)) previousTexts.delete(key);
+	}
+	const captionWords = (
+		editSpec ? remapEditTranscriptThroughSpec(transcript, editSpec) : transcript
+	).words.filter((word) => !isSpokenFiller(word));
+	const stored = new Map(transcript.words.map((word) => [word.id, word]));
+	const replacements = new Map<string, EditTranscriptWord>();
+
+	let from = 0;
+	for (const cue of [...after].sort((a, b) => a.startMs - b.startMs)) {
+		for (; from < captionWords.length; from++) {
+			const word = captionWords[from];
+			if (
+				word &&
+				word.endMs > cue.startMs - CAPTION_TIME_TOLERANCE_MS &&
+				word.startMs >= cue.startMs - MAX_CAPTION_START_OFFSET_MS
+			) {
+				break;
+			}
+		}
+		const previous = previousTexts.get(cueKey(cue))?.pop();
+		if (previous === undefined || previous === cue.text) continue;
+		// The VTT parser removes the quotes around a fully quoted caption.
+		const cueWords =
+			findCaptionWords(captionWords, from, cue, previous) ??
+			findCaptionWords(captionWords, from, cue, `"${previous}"`);
+		if (cueWords) replaceCaptionWords(cueWords, cue.text, stored, replacements);
+	}
+	if (replacements.size === 0) return transcript;
+
+	return {
+		...transcript,
+		words: transcript.words
+			.map((word) => replacements.get(word.id) ?? word)
+			.filter((word) => word.text)
+			.sort(
+				(left, right) =>
+					left.startMs - right.startMs || left.endMs - right.endMs,
+			),
+	};
 }
 
 export function getEditTranscriptObjectKey(ownerId: string, videoId: string) {
@@ -612,7 +812,7 @@ export function planFillerCuts(
 		const word = words[index];
 		if (!word) continue;
 
-		if (!deletedWordIds?.has(word.id) && isFillerWord(word.text)) {
+		if (!deletedWordIds?.has(word.id) && isSpokenFiller(word)) {
 			const nextWord = words[index + 1];
 			const overlappingSpeech =
 				previousMaxEnd > word.startMs ||

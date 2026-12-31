@@ -2,12 +2,13 @@
 
 import { db } from "@cap/database";
 import { getCurrentUser } from "@cap/database/auth/session";
-import { videos } from "@cap/database/schema";
+import { videoEdits, videos } from "@cap/database/schema";
 import { Storage } from "@cap/web-backend";
 import type { Video } from "@cap/web-domain";
 import { eq } from "drizzle-orm";
 import { Option } from "effect";
 import { revalidatePath } from "next/cache";
+import { saveCorrectedCaptions } from "@/lib/edit-transcript-storage";
 import { runPromise } from "@/lib/server";
 import { updateVttEntryText } from "@/lib/transcript-vtt";
 import { decodeStorageVideo } from "@/lib/video-storage";
@@ -57,24 +58,37 @@ export async function editTranscriptEntry(
 	try {
 		const transcriptKey = `${video.ownerId}/${videoId}/transcription.vtt`;
 
-		const vttContent = await bucket.getObject(transcriptKey).pipe(runPromise);
-		if (Option.isNone(vttContent))
-			return { success: false, message: "Transcript file not found" };
+		const failure = await db().transaction(async (tx) => {
+			await tx
+				.select({ id: videos.id })
+				.from(videos)
+				.where(eq(videos.id, video.id))
+				.for("update");
 
-		const { content: updatedVttContent, updated } = updateVttEntryText(
-			vttContent.value,
-			entryId,
-			newText,
-		);
-		if (!updated) {
-			return { success: false, message: "Transcript entry not found" };
-		}
+			const vttContent = await bucket.getObject(transcriptKey).pipe(runPromise);
+			if (Option.isNone(vttContent)) return "Transcript file not found";
 
-		await bucket
-			.putObject(transcriptKey, updatedVttContent, {
-				contentType: "text/vtt",
-			})
-			.pipe(runPromise);
+			const { content: updatedVttContent, updated } = updateVttEntryText(
+				vttContent.value,
+				entryId,
+				newText,
+			);
+			if (!updated) return "Transcript entry not found";
+
+			const [edit] = await tx
+				.select({ editSpec: videoEdits.editSpec })
+				.from(videoEdits)
+				.where(eq(videoEdits.videoId, video.id));
+			await saveCorrectedCaptions(
+				bucket,
+				video,
+				edit?.editSpec ?? null,
+				vttContent.value,
+				updatedVttContent,
+			).pipe(runPromise);
+			return null;
+		});
+		if (failure) return { success: false, message: failure };
 
 		revalidatePath(`/s/${videoId}`);
 
