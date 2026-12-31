@@ -920,6 +920,14 @@ fn restore_keyboard_styles(
                 segment: style,
                 same_poll,
             } = styles[press.event]?;
+            // Legacy Space can close a modifier label without owning it.
+            // Only a standalone Space label can style an unmodified Space.
+            if event.key == "Space"
+                && segment.display_text == "␣"
+                && style.display_text != segment.display_text
+            {
+                return None;
+            }
             if !show_special_keys
                 && event.key != "Space"
                 && let Some(symbol) = special_key_symbol(&event.key)
@@ -2951,6 +2959,35 @@ mod timing_tests {
         assert_eq!(remaining.display_text, "⌃");
         assert!(remaining.keys.is_empty());
         assert_eq!(remaining.color_override.as_deref(), Some("#123456"));
+    }
+
+    #[test]
+    fn plain_space_does_not_inherit_a_released_shortcut_style() {
+        use super::tests::{key_down, key_up};
+        for release in [1150., 1200.] {
+            let captured = KeyboardEvents {
+                presses: vec![
+                    key_down("LControl", 1000.),
+                    key_down("LShift", 1050.),
+                    key_down("Backspace", 1100.),
+                    key_up("LShift", release),
+                    key_up("LControl", release),
+                    key_down("Space", 1200.),
+                ],
+            };
+            let segments = migrate_captured_clip(captured, 0., false);
+            assert_eq!(segments[0].display_text, "⌃⇧⌫");
+            assert_eq!(segments[0].color_override.as_deref(), Some("#123456"));
+            assert_eq!(segments[1].display_text, "␣");
+            assert_eq!(segments[1].color_override, None);
+        }
+    }
+
+    #[test]
+    fn standalone_space_keeps_its_own_saved_style() {
+        let segments = migrate_captured_clip(events(&[("Space", 1.)]), 0., false);
+        assert_eq!(segments[0].display_text, "␣");
+        assert_eq!(segments[0].color_override.as_deref(), Some("#123456"));
     }
 
     #[test]
