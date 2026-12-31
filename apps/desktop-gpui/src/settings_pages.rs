@@ -1951,7 +1951,28 @@ impl SettingsWindow {
     /// registry swap reads the store this just wrote; resuming re-registers
     /// from the store, and so does a reload when nothing was paused.
     fn shortcuts_commit(&mut self, action: &'static str, cx: &mut Context<Self>) -> bool {
-        let saved = store::set_hotkeys_raw(&self.pages.hotkeys);
+        self.save_shortcut_change(action, cx, |bindings, pending| {
+            if let Some(hotkey) = pending.get(action).and_then(store::hotkey_from_value) {
+                assign_shortcut(bindings, action, &hotkey);
+            } else {
+                bindings.remove(action);
+            }
+        })
+    }
+
+    fn save_shortcut_change(
+        &mut self,
+        action: &'static str,
+        cx: &mut Context<Self>,
+        change: impl FnOnce(&mut Map<String, Value>, &Map<String, Value>),
+    ) -> bool {
+        let saved = store::update_store_section(store::HOTKEYS, |section| {
+            let bindings = section.entry("hotkeys").or_insert_with(|| Value::Object(Map::new()));
+            let Some(bindings) = bindings.as_object_mut() else { return false };
+            change(bindings, &self.pages.hotkeys);
+            self.pages.hotkeys.clone_from(bindings);
+            true
+        });
         self.pages.shortcut_save_failed = (!saved).then_some(action);
         if !saved {
             tracing::warn!("saving the hotkeys store failed");
@@ -2510,9 +2531,8 @@ impl SettingsWindow {
                 return;
             }
             this.update(cx, |this, cx| {
-                restore_default_bindings(&mut this.pages.hotkeys);
                 this.pages.shortcut_saved = None;
-                this.shortcuts_commit(cx);
+                this.save_shortcut_change(store::RECORDING_MARKER_HOTKEY, cx, |bindings, _| restore_default_bindings(bindings));
             })
             .ok();
         })
@@ -2667,6 +2687,7 @@ impl SettingsWindow {
             this.update(cx, |this, cx| {
                 this.pages.system_defaults_running = false;
                 this.pages.hotkeys = store::hotkeys_raw();
+                this.pages.shortcut_save_failed = None;
                 cx.notify();
             })
             .ok();
