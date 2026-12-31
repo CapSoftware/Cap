@@ -25,7 +25,6 @@ import { Effect, Option } from "effect";
 import { FatalError, sleep } from "workflow";
 import { retireDesktopRecordingJobForOutputReplacement } from "@/lib/desktop-recording-jobs";
 import {
-	type EditTranscript,
 	editTranscriptWordsToCaptionVtt,
 	getEditTranscriptObjectKey,
 	parseEditTranscript,
@@ -629,16 +628,17 @@ async function loadOriginalEditTranscript(
 		: null;
 }
 
-/**
- * Replaces every derived transcript object (captions plus stale translations
- * and status markers) with captions remapped through the new edit spec. The
- * word transcript itself is never touched — it is the single source of truth.
- */
-async function rewriteTranscriptObjectsForEdit(
+async function refreshTranscriptObjectsForEdit(
 	video: typeof videos.$inferSelect,
-	transcript: EditTranscript,
 	editSpec: VideoEditSpec,
+	disabled: boolean,
 ) {
+	const transcript = disabled
+		? null
+		: await loadOriginalEditTranscript(video, editSpec);
+	const preserveWords =
+		Boolean(transcript) ||
+		(disabled && !video.metadata?.editTranscriptInvalidated);
 	const [bucket] = await Storage.getAccessForVideo(
 		decodeStorageVideo(video),
 	).pipe(runWorkflowPromise);
@@ -649,13 +649,14 @@ async function rewriteTranscriptObjectsForEdit(
 		.map((object) => ({ Key: object.Key }))
 		.filter(
 			(object): object is { Key: string } =>
-				Boolean(object.Key) && object.Key !== transcriptKey,
+				Boolean(object.Key) && (!preserveWords || object.Key !== transcriptKey),
 		);
 
 	if (objects.length > 0) {
 		await bucket.deleteObjects(objects).pipe(runWorkflowPromise);
 	}
 
+	if (!transcript) return false;
 	await bucket
 		.putObject(
 			`${video.ownerId}/${video.id}/transcription.vtt`,
@@ -665,21 +666,7 @@ async function rewriteTranscriptObjectsForEdit(
 			{ contentType: "text/vtt" },
 		)
 		.pipe(runWorkflowPromise);
-}
-
-async function clearTranscriptObjects(video: typeof videos.$inferSelect) {
-	const [bucket] = await Storage.getAccessForVideo(
-		decodeStorageVideo(video),
-	).pipe(runWorkflowPromise);
-	const prefix = `${video.ownerId}/${video.id}/transcription`;
-	const listed = await bucket.listObjects({ prefix }).pipe(runWorkflowPromise);
-	const objects = (listed.Contents ?? [])
-		.map((object) => ({ Key: object.Key }))
-		.filter((object): object is { Key: string } => Boolean(object.Key));
-
-	if (objects.length > 0) {
-		await bucket.deleteObjects(objects).pipe(runWorkflowPromise);
-	}
+	return true;
 }
 
 async function readEditCompletion(
@@ -844,8 +831,7 @@ export async function saveEditResultAndComplete(
 				.update(videos)
 				.set({
 					source,
-					transcriptionStatus:
-						lockedVideo.transcriptionStatus === "SKIPPED" ? "SKIPPED" : null,
+					transcriptionStatus: null,
 					width: metadata.width,
 					height: metadata.height,
 					fps: metadata.fps,
@@ -918,18 +904,15 @@ export async function saveEditResultAndComplete(
 							.where(eq(organizations.id, video.orgId))
 					: [];
 			const disabled =
-				video.transcriptionStatus === "SKIPPED" ||
-				(video.settings?.disableTranscript ?? org?.settings?.disableTranscript);
+				video.settings?.disableTranscript ??
+				org?.settings?.disableTranscript ??
+				false;
 			try {
-				const original = disabled
-					? null
-					: await loadOriginalEditTranscript(video, editSpec);
-				if (original) {
-					await rewriteTranscriptObjectsForEdit(video, original, editSpec);
-					transcriptRemapped = true;
-				} else {
-					await clearTranscriptObjects(video);
-				}
+				transcriptRemapped = await refreshTranscriptObjectsForEdit(
+					video,
+					editSpec,
+					disabled,
+				);
 			} catch (error) {
 				console.warn(
 					"[editVideoWorkflow] Could not refresh captions after publishing",

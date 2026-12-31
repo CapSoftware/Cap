@@ -14,6 +14,7 @@ const mocks = vi.hoisted(() => ({
 	cloudfront: vi.fn(),
 	auth: vi.fn(),
 	storedTranscript: vi.fn(),
+	listObjects: vi.fn(),
 	putObject: vi.fn(),
 	deleteObjects: vi.fn(),
 }));
@@ -21,6 +22,7 @@ vi.mock("@cap/database", () => ({ db: mocks.db }));
 vi.mock("@cap/database/auth/session", () => ({ getCurrentUser: mocks.auth }));
 vi.mock("@cap/database/schema", () => ({
 	videos: { table: "videos", id: "id" },
+	organizations: { table: "organizations", id: "orgId", settings: "settings" },
 	videoUploads: {
 		table: "uploads",
 		videoId: "videoId",
@@ -106,7 +108,10 @@ let video: {
 	};
 	metadata: Record<string, unknown>;
 	transcriptionStatus?: string | null;
+	orgId?: string;
+	settings?: { disableTranscript: boolean };
 };
+let org: { settings: { disableTranscript: boolean } };
 let events: string[];
 let updates: Record<string, unknown>[];
 let reorderSourceKeys: boolean;
@@ -129,6 +134,7 @@ function createClient() {
 			return {
 				from: (table: { table: string }) => ({
 					where: () => {
+						if (table.table === "organizations") return Promise.resolve([org]);
 						const rows =
 							table.table === "comments"
 								? []
@@ -197,6 +203,7 @@ function createClient() {
 }
 
 beforeEach(() => {
+	org = { settings: { disableTranscript: false } };
 	reorderSourceKeys = false;
 	video = {
 		id: "video",
@@ -245,14 +252,16 @@ beforeEach(() => {
 						),
 					getObject: () =>
 						Effect.succeed(Option.fromNullable(mocks.storedTranscript())),
-					listObjects: () =>
-						Effect.succeed({
-							Contents: [{ Key: "user/video/transcription.edit.v3.json" }],
-						}),
+					listObjects: mocks.listObjects,
 					putObject: mocks.putObject,
 					deleteObjects: mocks.deleteObjects,
 				},
 			]),
+	);
+	mocks.listObjects.mockReturnValue(
+		Effect.succeed({
+			Contents: [{ Key: "user/video/transcription.edit.v3.json" }],
+		}),
 	);
 	mocks.storedTranscript.mockReturnValue(null);
 	mocks.putObject.mockReturnValue(Effect.void);
@@ -666,9 +675,90 @@ describe("edited recording publication", () => {
 		},
 	);
 
+	it.each(["organization", "video"])(
+		"preserves the words while hidden and honors the next %s setting",
+		async (scope) => {
+			video.orgId = "org";
+			video.transcriptionStatus = "COMPLETE";
+			org.settings.disableTranscript = true;
+			if (scope === "video") video.settings = { disableTranscript: true };
+			const captions = { Key: "user/video/transcription.vtt" };
+			const translated = { Key: "user/video/transcription.fr.vtt" };
+			mocks.listObjects.mockReturnValue(
+				Effect.succeed({
+					Contents: [
+						captions,
+						translated,
+						{ Key: "user/video/transcription.edit.v3.json" },
+					],
+				}),
+			);
+			mocks.storedTranscript.mockReturnValue(
+				JSON.stringify({
+					version: 3,
+					speechModelUsed: "test",
+					durationMs: 10000,
+					languageCode: "en",
+					words: [
+						{
+							id: "one",
+							text: "Original",
+							startMs: 1000,
+							endMs: 2000,
+							confidence: null,
+							channel: null,
+							speaker: null,
+						},
+					],
+				}),
+			);
+			const trim = (token: string) => {
+				const edit = { ...operation, token };
+				video.metadata.editProcessing = {
+					...edit,
+					ownerId: video.ownerId,
+					bucket: video.bucket,
+					storageIntegrationId: video.storageIntegrationId,
+					sourceKey,
+					source: JSON.stringify(video.source),
+					dispatch: "accepted",
+				};
+				return saveEditResultAndComplete(
+					"video",
+					sourceKey,
+					editSpec,
+					editSpec,
+					metadata,
+					edit,
+				);
+			};
+			await expect(trim(operation.token)).resolves.toEqual({
+				transcriptRemapped: false,
+			});
+			expect(video.transcriptionStatus).toBe("SKIPPED");
+			expect(mocks.storedTranscript).not.toHaveBeenCalled();
+			expect(mocks.deleteObjects).toHaveBeenCalledExactlyOnceWith([
+				captions,
+				translated,
+			]);
+			expect(mocks.putObject).not.toHaveBeenCalled();
+			if (scope === "video") video.settings = { disableTranscript: false };
+			else org.settings.disableTranscript = false;
+			await expect(
+				trim("22222222-2222-4222-8222-222222222222"),
+			).resolves.toEqual({ transcriptRemapped: true });
+			expect(video.transcriptionStatus).toBe("COMPLETE");
+			expect(mocks.putObject).toHaveBeenCalledWith(
+				captions.Key,
+				expect.stringContaining("Original"),
+				{ contentType: "text/vtt" },
+			);
+		},
+	);
+
 	describe.each([
 		["COMPLETE", false, true],
-		["SKIPPED", false, false],
+		["SKIPPED", false, true],
 		[null, true, false],
 		["PROCESSING", true, false],
 		["COMPLETE", true, false],
@@ -708,16 +798,10 @@ describe("edited recording publication", () => {
 						operation,
 					),
 				).resolves.toEqual({ transcriptRemapped: remapped });
-				expect(video.transcriptionStatus).toBe(
-					transcriptionStatus === "SKIPPED"
-						? "SKIPPED"
-						: remapped
-							? "COMPLETE"
-							: null,
-				);
+				expect(video.transcriptionStatus).toBe(remapped ? "COMPLETE" : null);
 				expect(
 					updates.find((update) => update.source)?.transcriptionStatus,
-				).toBe(transcriptionStatus === "SKIPPED" ? "SKIPPED" : null);
+				).toBeNull();
 				expect(mocks.deleteObjects).toHaveBeenCalledTimes(remapped ? 0 : 1);
 			});
 		},
@@ -781,6 +865,14 @@ describe("edited recording publication", () => {
 });
 
 describe("intentional administrator replacements", () => {
+	it("releases an early transcription claim when replacing its segments", async () => {
+		video.source = { type: "desktopSegments" };
+		video.transcriptionStatus = "PROCESSING";
+		await invalidateVideoCache("video");
+		expect(video.transcriptionStatus).toBeNull();
+		expect(video.metadata.adminReplacementId).toEqual(expect.any(String));
+		expect(video.metadata).not.toHaveProperty("desktopRecordingUpload");
+	});
 	it("publishes the replacement even when CloudFront is not configured", async () => {
 		await invalidateVideoCache("video");
 		expect(video.source).toEqual({ type: "desktopMP4" });

@@ -147,7 +147,7 @@ export async function transcribeVideoWorkflow(
 		let audioUrl: string | null;
 		let videoDurationMs = Math.max(0, (videoData.video.duration ?? 0) * 1000);
 
-		if (payload.earlyFromSegments) {
+		if (payload.earlyFromSegments && canUseSegments(videoData.video)) {
 			const segments = await extractAudioFromSegmentsStep(
 				videoId,
 				userId,
@@ -554,7 +554,19 @@ async function clearLiveTranscriptFlag(videoId: string): Promise<void> {
 	}
 }
 
-function ownsTranscription(
+function canUseSegments(video: typeof videos.$inferSelect) {
+	if (video.source.type === "desktopSegments") return true;
+	if (video.source.type !== "desktopMP4") return false;
+	// The legacy mux also writes a receipt. An admin replacement uses the
+	// same canonical path, but removes the receipt.
+	const receipt = video.metadata?.desktopRecordingUpload;
+	return (
+		receipt?.artifact.kind === "segments" &&
+		receipt.outputKey === video.source.outputKey
+	);
+}
+
+function matchesTranscriptionSource(
 	current: typeof videos.$inferSelect,
 	video: typeof videos.$inferSelect,
 ) {
@@ -562,23 +574,14 @@ function ownsTranscription(
 		current.ownerId !== video.ownerId ||
 		current.bucket !== video.bucket ||
 		current.storageIntegrationId !== video.storageIntegrationId ||
-		current.transcriptionStatus !== "PROCESSING" ||
+		current.metadata?.adminReplacementId !==
+			video.metadata?.adminReplacementId ||
 		current.metadata?.editProcessing?.resultCommitted
 	)
 		return false;
+	if (video.source.type === "desktopSegments") return canUseSegments(current);
 	const key =
 		"outputKey" in current.source ? current.source.outputKey : undefined;
-	if (
-		video.source.type === "desktopSegments" &&
-		current.source.type === "desktopMP4"
-	) {
-		const receipt = current.metadata?.desktopRecordingUpload;
-		return (
-			!key ||
-			key === `${video.ownerId}/${video.id}/result.mp4` ||
-			(receipt?.artifact.kind === "segments" && receipt.outputKey === key)
-		);
-	}
 	return (
 		current.source.type === video.source.type &&
 		key === ("outputKey" in video.source ? video.source.outputKey : undefined)
@@ -596,7 +599,10 @@ async function finishTranscription(
 			.from(videos)
 			.where(eq(videos.id, video.id))
 			.for("update");
-		if (!current || !ownsTranscription(current, video)) return false;
+		if (!current || !matchesTranscriptionSource(current, video)) return false;
+		// A worker can lose the step result after committing the release.
+		if (current.transcriptionStatus !== "PROCESSING")
+			return status === null && current.transcriptionStatus === null;
 		await tx
 			.update(videos)
 			.set({
@@ -707,11 +713,7 @@ async function extractAudio(
 		// Instant-mode recordings can be transcribed straight from their uploaded
 		// audio segments when no muxed source exists (self-hosted deployments
 		// without a media server never produce a result.mp4 at all).
-		if (
-			!sourceKeyOverride &&
-			(video.source.type === "desktopSegments" ||
-				video.source.type === "desktopMP4")
-		) {
+		if (!sourceKeyOverride && canUseSegments(video)) {
 			const segments = await extractAudioFromSegmentsImpl(
 				videoId,
 				userId,
@@ -1077,7 +1079,8 @@ async function saveTranscription(
 		if (
 			!current ||
 			current.ownerId !== userId ||
-			!ownsTranscription(current, video)
+			current.transcriptionStatus !== "PROCESSING" ||
+			!matchesTranscriptionSource(current, video)
 		)
 			return false;
 		await bucket

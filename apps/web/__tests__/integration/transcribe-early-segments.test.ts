@@ -241,43 +241,78 @@ describe("transcribeVideoWorkflow earlyFromSegments", () => {
 		);
 	});
 
-	it("keeps the early transcript when the same segments finish publishing", async () => {
+	it.each([undefined, "user-456/video-123/.recording/outputs/upload/mux.mp4"])(
+		"keeps the early transcript when a segments receipt matches output %s",
+		async (outputKey) => {
+			const { transcribeVideoWorkflow } = await import(
+				"@/workflows/transcribe"
+			);
+
+			state.current = {
+				...videoRow,
+				source: { type: "desktopMP4", outputKey },
+				metadata: {
+					desktopRecordingUpload: { artifact: { kind: "segments" }, outputKey },
+				},
+			};
+			await transcribeVideoWorkflow({
+				videoId: videoRow.id,
+				userId: videoRow.ownerId,
+				aiGenerationEnabled: false,
+				earlyFromSegments: true,
+			});
+			expect(mocks.updates).toContainEqual({ transcriptionStatus: "COMPLETE" });
+		},
+	);
+
+	it.each([
+		{ type: "desktopMP4" },
+		{ type: "desktopMP4", outputKey: "replacement.mp4" },
+	])(
+		"discards the early transcript after replacement with %j",
+		async (source) => {
+			const { transcribeVideoWorkflow } = await import(
+				"@/workflows/transcribe"
+			);
+			state.current = {
+				...videoRow,
+				source,
+			};
+			const result = await transcribeVideoWorkflow({
+				videoId: videoRow.id,
+				userId: videoRow.ownerId,
+				aiGenerationEnabled: true,
+				earlyFromSegments: true,
+			});
+			expect(result.message).toBe("Transcription superseded");
+			expect(mocks.updates).toEqual([]);
+			const keys = mocks.putObject.mock.calls.map((call) => call[0]);
+			expect(keys).toEqual([expect.stringMatching(/audio-temp-.*[.]mp3$/)]);
+			expect(mocks.deleteObject.mock.calls.map((call) => call[0])).toEqual(
+				keys,
+			);
+			expect(mocks.startAiGeneration).not.toHaveBeenCalled();
+		},
+	);
+
+	it("uses the new MP4 if an early job starts after admin replacement", async () => {
+		videoRow.source = { type: "desktopMP4" };
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(async () => new Response("mp4")),
+		);
 		const { transcribeVideoWorkflow } = await import("@/workflows/transcribe");
-		const outputKey = "user-456/video-123/.recording/outputs/upload/mux.mp4";
-		state.current = {
-			...videoRow,
-			source: { type: "desktopMP4", outputKey },
-			metadata: {
-				desktopRecordingUpload: { artifact: { kind: "segments" }, outputKey },
-			},
-		};
 		await transcribeVideoWorkflow({
 			videoId: videoRow.id,
 			userId: videoRow.ownerId,
 			aiGenerationEnabled: false,
 			earlyFromSegments: true,
 		});
+		expect(mocks.getInternalSignedObjectUrl.mock.calls[0]?.[0]).toBe(
+			"user-456/video-123/result.mp4",
+		);
+		expect(mocks.getObject).not.toHaveBeenCalled();
 		expect(mocks.updates).toContainEqual({ transcriptionStatus: "COMPLETE" });
-	});
-
-	it("cleans up only its own temporary audio when a new upload wins", async () => {
-		const { transcribeVideoWorkflow } = await import("@/workflows/transcribe");
-		state.current = {
-			...videoRow,
-			source: { type: "desktopMP4", outputKey: "replacement.mp4" },
-		};
-		const result = await transcribeVideoWorkflow({
-			videoId: videoRow.id,
-			userId: videoRow.ownerId,
-			aiGenerationEnabled: true,
-			earlyFromSegments: true,
-		});
-		expect(result.message).toBe("Transcription superseded");
-		expect(mocks.updates).toEqual([]);
-		const keys = mocks.putObject.mock.calls.map((call) => call[0]);
-		expect(keys).toEqual([expect.stringMatching(/audio-temp-.*[.]mp3$/)]);
-		expect(mocks.deleteObject.mock.calls.map((call) => call[0])).toEqual(keys);
-		expect(mocks.startAiGeneration).not.toHaveBeenCalled();
 	});
 
 	it("transcribes straight from segment audio before any mux exists", async () => {
@@ -372,6 +407,31 @@ describe("transcribeVideoWorkflow earlyFromSegments", () => {
 			{ videoId: "video-123", userId: "user-456", aiGenerationEnabled: false },
 		]);
 	});
+
+	it.each([false, true])(
+		"replays an already committed release only for the same source (replaced %s)",
+		async (replaced) => {
+			mocks.getObject.mockImplementation(() => pipeValue(Option.none()));
+			state.current = {
+				...videoRow,
+				transcriptionStatus: null,
+				source: replaced ? { type: "desktopMP4" } : videoRow.source,
+			};
+			const { transcribeVideoWorkflow } = await import(
+				"@/workflows/transcribe"
+			);
+			await transcribeVideoWorkflow({
+				videoId: videoRow.id,
+				userId: videoRow.ownerId,
+				aiGenerationEnabled: false,
+				earlyFromSegments: true,
+			});
+			expect(mocks.updates).toEqual(
+				replaced ? [] : [{ transcriptionStatus: "PROCESSING" }],
+			);
+			expect(mocks.startWorkflow).toHaveBeenCalledTimes(replaced ? 0 : 1);
+		},
+	);
 
 	it("defers when the manifest exists but is not complete", async () => {
 		mocks.getObject.mockImplementation(() =>

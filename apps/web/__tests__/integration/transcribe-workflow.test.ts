@@ -259,6 +259,25 @@ describe("transcribeVideoWorkflow", () => {
 		expect(mocks.updates.at(-1)).toEqual({ transcriptionStatus: "COMPLETE" });
 	});
 
+	it("does not publish over an admin replacement at the same MP4 path", async () => {
+		const { transcribeVideoWorkflow } = await import("@/workflows/transcribe");
+		state.current = {
+			...videoRow,
+			metadata: { adminReplacementId: "replacement" },
+		};
+		const result = await transcribeVideoWorkflow({
+			videoId: videoRow.id,
+			userId: videoRow.ownerId,
+			aiGenerationEnabled: true,
+		});
+		expect(result.message).toBe("Transcription superseded");
+		expect(mocks.updates).toEqual([]);
+		expect(mocks.putObject.mock.calls.map(([key]) => key)).toEqual([
+			expect.stringMatching(/audio-temp-.*[.]mp3$/),
+		]);
+		expect(mocks.startAiGeneration).not.toHaveBeenCalled();
+	});
+
 	it("handles no-speech errors across workflow realms without retrying transcription", async () => {
 		const { FatalError } = await import("workflow");
 		expect(new FatalError("no spoken audio")).not.toBeInstanceOf(Error);

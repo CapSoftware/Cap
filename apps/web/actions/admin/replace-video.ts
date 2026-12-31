@@ -1,5 +1,7 @@
 "use server";
 
+import { randomUUID } from "node:crypto";
+
 import {
 	CloudFrontClient,
 	CreateInvalidationCommand,
@@ -88,10 +90,14 @@ export async function invalidateVideoCache(videoId: string) {
 		}
 		const metadata = { ...(lockedVideo.metadata ?? {}) };
 		delete metadata.desktopRecordingUpload;
+		metadata.adminReplacementId = randomUUID();
 		await tx
 			.update(videos)
 			.set({
 				metadata,
+				...(lockedVideo.transcriptionStatus === "PROCESSING"
+					? { transcriptionStatus: null }
+					: {}),
 				source:
 					lockedVideo.source.type === "webMP4"
 						? { type: "webMP4" }
