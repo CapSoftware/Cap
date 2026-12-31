@@ -27,6 +27,7 @@ import { getDesktopShareUrl } from "@/lib/desktop-share-url";
 import { getFreePlanRecordingLimit } from "@/lib/free-plan-duration";
 import { invalidateGoogleDriveStorageQuotaCache } from "@/lib/google-drive-storage-quota";
 import { maybeStartLiveTranscription } from "@/lib/live-transcribe";
+import { hasUnsubscribed } from "@/lib/marketing-consent";
 import { runPromise } from "@/lib/server";
 import { trackServerEvent } from "@/lib/server-analytics";
 import {
@@ -384,41 +385,49 @@ app.get(
 				);
 			}
 
-			try {
-				const videoCount = await db()
-					.select({ count: count() })
-					.from(videos)
-					.where(eq(videos.ownerId, user.id));
+			// Off the response path: the email waits for Loops, a recording start must not.
+			after(async () => {
+				try {
+					const videoCount = await db()
+						.select({ count: count() })
+						.from(videos)
+						.where(eq(videos.ownerId, user.id));
 
-				if (videoCount?.[0] && videoCount[0].count === 1 && user.email) {
-					console.log(
-						"[SendFirstShareableLinkEmail] Sending first shareable link email with 5-minute delay",
-					);
+					if (
+						videoCount?.[0] &&
+						videoCount[0].count === 1 &&
+						user.email &&
+						!(await hasUnsubscribed(user.email))
+					) {
+						console.log(
+							"[SendFirstShareableLinkEmail] Sending first shareable link email with 5-minute delay",
+						);
 
-					const videoUrl = `${serverEnv().WEB_URL}/s/${idToUse}`;
+						const videoUrl = `${serverEnv().WEB_URL}/s/${idToUse}`;
 
-					await sendEmail({
-						email: user.email,
-						subject: "You created your first Cap! 🥳",
-						react: FirstShareableLink({
+						await sendEmail({
 							email: user.email,
-							url: videoUrl,
-							videoName: videoName,
-						}),
-						marketing: true,
-						scheduledAt: "in 5 min",
-					});
+							subject: "You created your first Cap! 🥳",
+							react: FirstShareableLink({
+								email: user.email,
+								url: videoUrl,
+								videoName: videoName,
+							}),
+							marketing: true,
+							scheduledAt: "in 5 min",
+						});
 
-					console.log(
-						"[SendFirstShareableLinkEmail] First shareable link email scheduled to be sent in 5 minutes",
+						console.log(
+							"[SendFirstShareableLinkEmail] First shareable link email scheduled to be sent in 5 minutes",
+						);
+					}
+				} catch (error) {
+					console.error(
+						"Error checking for first video or sending email:",
+						error,
 					);
 				}
-			} catch (error) {
-				console.error(
-					"Error checking for first video or sending email:",
-					error,
-				);
-			}
+			});
 
 			return c.json({
 				id: idToUse,

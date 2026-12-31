@@ -16,6 +16,8 @@ let sendMessage: ReturnType<typeof vi.fn>;
 
 beforeEach(() => {
 	vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+	HTMLDialogElement.prototype.showModal = vi.fn();
+	HTMLDialogElement.prototype.close = vi.fn();
 	sendMessage = vi.fn((_message, callback: (response: unknown) => void) =>
 		callback({ ok: true }),
 	);
@@ -50,6 +52,37 @@ afterEach(() => {
 });
 
 describe("microphone warning prompt", () => {
+	it.each([
+		["Enter", true],
+		["Escape", false],
+	] as const)("responds once to %s", (key, confirmed) => {
+		const primary = host.querySelector("[aria-keyshortcuts=Enter]");
+		expect(document.activeElement).toBe(primary);
+		act(() => {
+			for (const flags of [
+				{ repeat: true },
+				{ isComposing: true },
+				{ metaKey: true },
+			]) {
+				primary?.dispatchEvent(
+					new KeyboardEvent("keydown", { key, bubbles: true, ...flags }),
+				);
+			}
+		});
+		expect(sendMessage).not.toHaveBeenCalled();
+		act(() => {
+			primary?.dispatchEvent(
+				new KeyboardEvent("keydown", { key, bubbles: true }),
+			);
+			window.dispatchEvent(new PageTransitionEvent("pagehide"));
+		});
+		expect(sendMessage).toHaveBeenCalledExactlyOnceWith(
+			expect.objectContaining({ type: "confirm-result", confirmed }),
+			expect.any(Function),
+		);
+		expect(host.querySelector("dialog")).toBeNull();
+	});
+
 	it("cancels the pending start when the page goes away", () => {
 		expect(host.querySelector("[role=alertdialog]")).not.toBeNull();
 

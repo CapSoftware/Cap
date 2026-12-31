@@ -1,5 +1,6 @@
 import { recoverRecordingSpoolSession } from "@cap/recorder-core";
 import { isRecordingStatusBroadcast } from "../shared/messages";
+import { enablePrimaryAction } from "../shared/primary-action";
 import { sendServiceWorkerMessage } from "../shared/runtime";
 import {
 	type FailedRecording,
@@ -63,6 +64,7 @@ let activeStateKey = "";
 let lastTitleKey = "";
 let consecutivePollFailures = 0;
 let currentErrorVideoId: string | null = null;
+let currentErrorSessionId: string | undefined;
 let frameHandle: number | null = null;
 let lastPercentText: string | null = null;
 let lastDashOffset: string | null = null;
@@ -159,6 +161,7 @@ const getOverallPercent = (status: ActiveStatus) => {
 
 const hideErrorActions = () => {
 	currentErrorVideoId = null;
+	currentErrorSessionId = undefined;
 	errorActions.hidden = true;
 };
 
@@ -237,12 +240,18 @@ const renderCompleted = (
 
 const findFailedRecording = async (
 	videoId: string | null,
-): Promise<FailedRecording | null> => {
+): Promise<FailedRecording | null | "ambiguous"> => {
 	if (!videoId) return null;
 	const failed = await loadFailedRecordings().catch(
 		() => [] as FailedRecording[],
 	);
-	return failed.find((entry) => entry.videoId === videoId) ?? null;
+	const matches = failed.filter(
+		(entry) =>
+			entry.videoId === videoId &&
+			(currentErrorSessionId === undefined ||
+				entry.sessionId === currentErrorSessionId),
+	);
+	return matches.length > 1 ? "ambiguous" : (matches[0] ?? null);
 };
 
 const fileExtensionForMimeType = (mimeType: string) =>
@@ -253,9 +262,17 @@ const syncErrorActions = (status: ErrorStatus, videoId: string | null) => {
 		hideErrorActions();
 		return;
 	}
+	if (currentErrorVideoId !== videoId) currentErrorSessionId = undefined;
 	currentErrorVideoId = videoId;
 	void findFailedRecording(videoId).then((entry) => {
 		if (mode !== "error" || currentErrorVideoId !== videoId) return;
+		if (entry === "ambiguous") {
+			errorActions.hidden = true;
+			detailElement.textContent =
+				"Choose the recording in Recovered recordings in Settings.";
+			return;
+		}
+		if (entry) currentErrorSessionId = entry.sessionId;
 		errorActions.hidden = !entry;
 	});
 };
@@ -370,6 +387,7 @@ const retryUpload = async () => {
 			target: "service-worker",
 			type: "retry-upload",
 			videoId,
+			sessionId: currentErrorSessionId,
 		});
 		clearRetryPending();
 		if (response.ok && response.status) {
@@ -400,6 +418,10 @@ const downloadRecording = async () => {
 	try {
 		const entry = await findFailedRecording(videoId);
 		if (!entry) throw new Error("The recorded data is no longer available.");
+		if (entry === "ambiguous")
+			throw new Error(
+				"Choose the recording in Recovered recordings in Settings.",
+			);
 		// The spool lives in the extension-origin IndexedDB, which this page
 		// shares with the offscreen recorder.
 		const orphan = await recoverRecordingSpoolSession(entry.sessionId);
@@ -421,6 +443,8 @@ const downloadRecording = async () => {
 	}
 };
 
+enablePrimaryAction();
+retryButton.setAttribute("aria-keyshortcuts", "Enter");
 retryButton.addEventListener("click", () => void retryUpload());
 downloadButton.addEventListener("click", () => void downloadRecording());
 

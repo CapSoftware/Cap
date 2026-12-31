@@ -932,6 +932,7 @@ pub fn move_last_layer(
         .map(|(layer, size)| (*size, layer.x, layer.y))
         .collect();
     let bounds = composed_bounds(original, &others);
+    let side = unoriented_side(side, edit.quarter_turns, edit.flip_horizontal, edit.flip_vertical);
     let (x, y) = place_beside(bounds, layer_sizes[count - 1], side);
     let last = &mut edit.layers[count - 1];
     if (last.x, last.y) == (x, y) {
@@ -1335,6 +1336,36 @@ mod tests {
         ] {
             move_last_layer(original, &[added], &mut edit, side);
             assert_eq!((edit.layers[0].x, edit.layers[0].y), expected, "{side:?}");
+        }
+    }
+
+    #[test]
+    fn moving_an_added_screenshot_follows_the_side_shown_on_a_turned_or_flipped_canvas() {
+        let original = (600, 300);
+        let added = (200, 100);
+        for (quarter_turns, flip_horizontal, flip_vertical, expected) in [
+            (1, false, false, (-200, 100)),
+            (2, false, false, (200, 300)),
+            (3, false, false, (600, 100)),
+            (0, false, true, (200, 300)),
+        ] {
+            let mut edit = CanvasEdit {
+                layers: vec![CanvasLayer {
+                    file: "layer-1.png".into(),
+                    x: 0,
+                    y: 0,
+                }],
+                quarter_turns,
+                flip_horizontal,
+                flip_vertical,
+                ..CanvasEdit::default()
+            };
+            move_last_layer(original, &[added], &mut edit, Side::Top);
+            assert_eq!(
+                (edit.layers[0].x, edit.layers[0].y),
+                expected,
+                "turns {quarter_turns}, flip h {flip_horizontal} v {flip_vertical}"
+            );
         }
     }
 

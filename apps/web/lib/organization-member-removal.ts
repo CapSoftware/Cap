@@ -9,7 +9,7 @@ import {
 	users,
 } from "@cap/database/schema";
 import { Organisation, type User } from "@cap/web-domain";
-import { and, eq, inArray } from "drizzle-orm";
+import { and, eq, inArray, sql } from "drizzle-orm";
 
 type Transaction = Parameters<
 	Parameters<ReturnType<typeof db>["transaction"]>[0]
@@ -57,14 +57,24 @@ export async function deleteOrganizationMembership(
 			);
 	}
 
-	await tx
-		.delete(organizationInvites)
+	// Found with a plain read and deleted by id, so no other invite is locked.
+	const invites = await tx
+		.select({ id: organizationInvites.id })
+		.from(organizationInvites)
 		.where(
 			and(
 				eq(organizationInvites.organizationId, organizationId),
-				eq(organizationInvites.invitedEmail, member.email.toLowerCase()),
+				sql`LOWER(TRIM(${organizationInvites.invitedEmail})) = ${member.email.trim().toLowerCase()}`,
 			),
 		);
+	if (invites.length > 0) {
+		await tx.delete(organizationInvites).where(
+			inArray(
+				organizationInvites.id,
+				invites.map((invite) => invite.id),
+			),
+		);
+	}
 
 	await moveOrganizationPointersAway(tx, organizationId, member.userId);
 }
