@@ -3640,6 +3640,8 @@ fn static_video_tail_timestamp(
 /// of every gap.
 #[derive(Debug)]
 pub struct VideoTimestampSpan {
+    #[cfg(test)]
+    drain_started: tokio::sync::Notify,
     first_ns: AtomicU64,
     last_ns: AtomicU64,
     #[cfg(windows)]
@@ -3649,6 +3651,8 @@ pub struct VideoTimestampSpan {
 impl Default for VideoTimestampSpan {
     fn default() -> Self {
         Self {
+            #[cfg(test)]
+            drain_started: tokio::sync::Notify::new(),
             first_ns: AtomicU64::new(u64::MAX),
             last_ns: AtomicU64::new(0),
             #[cfg(windows)]
@@ -4052,6 +4056,8 @@ fn spawn_video_encoder<TMutex: VideoMuxer<VideoFrame = TVideo::Frame>, TVideo: V
             .saturating_sub(shared_pause.total_pause_duration());
 
         if was_cancelled {
+            #[cfg(test)]
+            timestamp_span.drain_started.notify_one();
             info!("mux-video cancelled, draining remaining frames from channel");
             let drain_start = std::time::Instant::now();
             let drain_timeout = Duration::from_secs(2);
@@ -9223,20 +9229,25 @@ mod tests {
         }
 
         struct StopFrameVideoSource {
+            span: Option<tokio::sync::oneshot::Receiver<Arc<VideoTimestampSpan>>>,
             sender: Option<mpsc::Sender<TestVideoFrame>>,
             timestamps: Timestamps,
         }
 
         impl VideoSource for StopFrameVideoSource {
-            type Config = Timestamps;
+            type Config = (
+                Timestamps,
+                tokio::sync::oneshot::Receiver<Arc<VideoTimestampSpan>>,
+            );
             type Frame = TestVideoFrame;
 
             async fn setup(
-                timestamps: Self::Config,
+                (timestamps, span): Self::Config,
                 sender: mpsc::Sender<Self::Frame>,
                 _: &mut SetupCtx,
             ) -> anyhow::Result<Self> {
                 Ok(Self {
+                    span: Some(span),
                     sender: Some(sender),
                     timestamps,
                 })
@@ -9263,6 +9274,8 @@ mod tests {
             fn stop(&mut self) -> BoxFuture<'_, anyhow::Result<()>> {
                 async {
                     if let Some(mut sender) = self.sender.take() {
+                        let span = self.span.take().unwrap().await?;
+                        span.drain_started.notified().await;
                         sender
                             .send(TestVideoFrame {
                                 timestamp: Timestamp::Instant(
@@ -9282,8 +9295,9 @@ mod tests {
             for fail_after_frame in [2, u64::MAX] {
                 let temp_dir = tempfile::tempdir().unwrap();
                 let timestamps = Timestamps::now();
+                let (tx, rx) = tokio::sync::oneshot::channel();
                 let pipeline = OutputPipeline::builder(temp_dir.path().join("video.mp4"))
-                    .with_video::<StopFrameVideoSource>(timestamps)
+                    .with_video::<StopFrameVideoSource>((timestamps, rx))
                     .with_timestamps(timestamps)
                     .build::<FailingVideoMuxer>(FailingVideoMuxerConfig {
                         fail_after_frame,
@@ -9301,6 +9315,7 @@ mod tests {
                 .unwrap();
                 let done = pipeline.done_fut();
                 let span = pipeline.video_timestamp_span.clone();
+                tx.send(span.clone()).unwrap();
 
                 let stopped = tokio::time::timeout(Duration::from_secs(5), pipeline.stop())
                     .await
