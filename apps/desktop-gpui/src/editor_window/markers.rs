@@ -121,50 +121,58 @@ pub(super) fn marker_press(
     time: f64,
 ) -> Option<MarkerPress> {
     let epsilon = 0.5 / EDITOR_PREVIEW_FPS as f64;
+    let nearby = |at: f64| {
+        let start = placed.partition_point(|flag| at - flag.time >= epsilon);
+        placed[start..]
+            .iter()
+            .take_while(move |flag| flag.time - at < epsilon)
+    };
     if !timeline.text_segments.is_empty()
         && let Some(cap_project::TimelineFrameMapping::Hold { source, output_end }) =
             timeline.get_frame_mapping(time)
     {
-        // The outgoing clip's end and the held frame can share an output
-        // position, and repeated footage can draw the held marker elsewhere.
+        // Repeated footage draws a marker on its first occurrence. At a cut
+        // the outgoing clip can also put an unrelated flag at the hold end.
         let clip = source.segment;
-        let first = if timeline
-            .output_time_for_source(clip.recording_clip, source.source_time)
-            .is_some_and(|at| at < output_end)
-        {
-            clip.start
-        } else {
-            source.source_time
-        };
-        let closest = markers
+        let first = timeline
+            .segments
             .iter()
-            .enumerate()
-            .filter(|(_, marker)| {
-                marker.recording_clip == clip.recording_clip
-                    && (first..=clip.end).contains(&marker.time)
+            .find(|segment| {
+                segment.recording_clip == clip.recording_clip
+                    && (segment.start..segment.end).contains(&source.source_time)
             })
-            .map(|(index, marker)| ((marker.time - source.source_time).abs(), index))
-            .filter(|(distance, _)| *distance < epsilon * clip.timescale)
-            .min_by(|a, b| a.0.total_cmp(&b.0));
+            .unwrap_or(clip);
+        let drawn_at = timeline
+            .output_time_for_source(clip.recording_clip, source.source_time)
+            .unwrap_or(output_end);
+        let closest = [(drawn_at, first), (output_end, clip)]
+            .into_iter()
+            .flat_map(|(at, segment)| {
+                nearby(at).filter_map(move |flag| {
+                    let distance = (flag.time - at).abs();
+                    let marker = markers.get(flag.index)?;
+                    let delta = (marker.time - source.source_time).abs();
+                    (marker.recording_clip == clip.recording_clip
+                        && marker.time >= segment.start
+                        && delta < epsilon * segment.timescale)
+                        .then_some((distance, delta, flag.index))
+                })
+            })
+            .min_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.total_cmp(&b.1)));
         return Some(match closest {
-            Some((_, index)) => MarkerPress::Select(index),
+            Some((_, _, index)) => MarkerPress::Select(index),
             None => MarkerPress::Add(TimelineMarker::new(clip.recording_clip, source.source_time)),
         });
     }
-    if let Some(marker) = placed
-        .iter()
-        .find(|marker| (marker.time - time).abs() < epsilon)
-    {
+    if let Some(marker) = nearby(time).next() {
         return Some(MarkerPress::Select(marker.index));
     }
     let (recording_clip, source) = timeline.source_for_output_time(time)?;
     let closest = timeline
         .output_time_for_source(recording_clip, source)
         .and_then(|at| {
-            placed
-                .iter()
+            nearby(at)
                 .map(|marker| ((marker.time - at).abs(), marker.index))
-                .filter(|(distance, _)| *distance < epsilon)
                 .min_by(|a, b| a.0.total_cmp(&b.0))
         });
     if let Some((_, index)) = closest {
@@ -1750,11 +1758,77 @@ mod tests {
     }
 
     #[test]
-    fn a_hold_uses_the_playing_clips_speed_for_half_frame_hits() {
-        for (speed, offset, hit) in [(2.0, 0.012, true), (0.5, 0.005, false)] {
+    fn hold_hits_use_the_same_rounding_and_end_tolerance_as_placement() {
+        for (segments, start, end, marker) in [
+            (
+                serde_json::json!([
+                    {"recordingSegment": 1, "start": 0.0, "end": 1.0, "timescale": 1.0},
+                    {"recordingSegment": 0, "start": 0.0, "end": 2.0, "timescale": 1.0}
+                ]),
+                1.3,
+                4.0,
+                0.3,
+            ),
+            (
+                serde_json::json!([{"start": 0.0, "end": 10.0, "timescale": 1.0}]),
+                10.0,
+                13.0,
+                10.0000005,
+            ),
+        ] {
+            let timeline: TimelineConfiguration = serde_json::from_value(serde_json::json!({
+                "segments": segments,
+                "zoomSegments": [],
+                "textSegments": [{"start": start, "end": end, "layout": "fullscreen"}],
+            }))
+            .unwrap();
+            let markers = [TimelineMarker::new(0, marker)];
+            let placed = timeline.place_markers(&markers);
+            assert_eq!(placed[0].time, end);
+            assert!(matches!(
+                marker_press(&timeline, &markers, &placed, start + 1.0),
+                Some(MarkerPress::Select(0))
+            ));
+        }
+    }
+
+    #[test]
+    fn a_close_source_in_a_distant_trim_does_not_claim_the_hold() {
+        let timeline: TimelineConfiguration = serde_json::from_value(serde_json::json!({
+            "segments": [
+                {"start": 2.00390625, "end": 3.00390625, "timescale": 1.0},
+                {"start": 0.0, "end": 10.0, "timescale": 1.0}
+            ],
+            "zoomSegments": [],
+            "textSegments": [{"start": 3.0, "end": 6.0, "layout": "fullscreen"}],
+        }))
+        .unwrap();
+        let mut markers = vec![TimelineMarker::new(0, 2.00390625)];
+        let placed = timeline.place_markers(&markers);
+        assert_eq!(placed[0].time, 0.0);
+        let Some(MarkerPress::Add(marker)) = marker_press(&timeline, &markers, &placed, 4.0) else {
+            panic!("the marker on the earlier trim is six seconds away");
+        };
+        markers.push(marker);
+        let placed = timeline.place_markers(&markers);
+        assert_eq!(placed[1].time, 6.0);
+        assert!(matches!(
+            marker_press(&timeline, &markers, &placed, 4.0),
+            Some(MarkerPress::Select(1))
+        ));
+    }
+
+    #[test]
+    fn repeated_footage_uses_the_speed_where_the_markers_are_drawn() {
+        for (first_speed, speed, offset, hit) in [
+            (1.0, 0.5, 0.005, true),
+            (1.0, 2.0, 0.012, false),
+            (2.0, 1.0, 0.012, true),
+            (0.5, 1.0, 0.005, false),
+        ] {
             let timeline: TimelineConfiguration = serde_json::from_value(serde_json::json!({
                 "segments": [
-                    { "recordingSegment": 0, "timescale": 1.0, "start": 0.0, "end": 1.0 },
+                    { "recordingSegment": 0, "timescale": first_speed, "start": 0.0, "end": first_speed },
                     { "recordingSegment": 0, "timescale": speed, "start": 0.0, "end": 2.0 },
                 ],
                 "zoomSegments": [],
