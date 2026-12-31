@@ -87,6 +87,7 @@ fn indexed_lookup_matches_reverse_scan_at_shared_edges_and_gaps() {
         .enumerate()
         .map(|(index, (start, end))| SourceToEditedMapping {
             source_start: index as f64 * 10.0,
+            next_recording: None,
             source_end: index as f64 * 10.0 + end - start,
             edited_start: start,
             edited_end: end,
@@ -262,7 +263,9 @@ fn baseline_synchronize(project: &mut ProjectConfiguration, recording_durations:
         let output_end = timeline.duration() as f32;
         let to_source = |output: f32, is_end: bool| -> Option<f32> {
             if output == output_end {
-                return mappings.last().map(|mapping| mapping.source_end as f32);
+                return mappings
+                    .last()
+                    .map(|mapping| migrated_time(mapping, mapping.edited_end, is_end));
             }
             let output_time = f64::from(output);
             let effective = output_time
@@ -393,8 +396,7 @@ fn legacy_caption_ending_at_a_reordered_cut_keeps_its_source_end() {
                 (source[0].start - (source_end - timescale) as f32).abs()
                     <= source[0].start.abs() * f32::EPSILON
             );
-            assert!(f64::from(source[0].end) <= source_end);
-            assert!(f64::from(source[0].end.next_up()) > source_end);
+            assert_eq!(source[0].end, source_end as f32);
             if with_words {
                 assert_eq!(source[0].words[0].end, source[0].end);
             }
@@ -430,5 +432,52 @@ fn zero_length_caption_and_word_stay_empty_at_a_reordered_cut() {
         let word = &caption.words[0];
         assert_eq!((word.start, word.end), (0.0, 0.0));
         assert!(project.timeline.unwrap().caption_segments.is_empty());
+    }
+}
+
+#[test]
+fn migrated_ends_keep_holds_without_spilling_across_recordings() {
+    for (clips, durations, start, end, expected_start) in [
+        (
+            serde_json::json!([{"recordingSegment":0,"start":1024.0,"end":1025.00007,"timescale":1.0},{"recordingSegment":1,"start":0.0,"end":1.0,"timescale":1.0}]),
+            vec![1030.0, 1.0],
+            0.5,
+            2.00007,
+            0.5,
+        ),
+        (
+            serde_json::json!([{"recordingSegment":1,"start":0.0,"end":5.0,"timescale":1.0},{"recordingSegment":0,"start":1024.0,"end":1025.00007,"timescale":1.0}]),
+            vec![1025.00007, 5.0],
+            6.5,
+            7.00007,
+            6.5,
+        ),
+    ] {
+        let mut project = ProjectConfiguration {
+            timeline: Some(
+                serde_json::from_value(serde_json::json!({
+                    "segments": clips, "zoomSegments": [],
+                    "textSegments": [{"start":1.00005,"end":2.00005,"layout":"fullscreen"}],
+                }))
+                .unwrap(),
+            ),
+            captions: Some(CaptionsData {
+                segments: vec![CaptionSegment {
+                    id: "boundary".into(),
+                    recording_clip: None,
+                    start,
+                    end,
+                    text: "hello".into(),
+                    words: vec![],
+                }],
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        synchronize_captions(&mut project, &durations);
+        let track = &project.timeline.as_ref().unwrap().caption_segments;
+        assert_eq!(track.len(), 1);
+        assert!((track[0].start - expected_start).abs() < 0.0001);
+        assert!((track[0].end - f64::from(end)).abs() < 0.0001);
     }
 }

@@ -628,8 +628,12 @@ impl TimeModel {
     /// last timeline segment that contains the gapless time. Range ends
     /// exclude segment starts at cuts, except at time zero.
     pub fn output_to_source(&self, o: f64, clip_starts: &[f64], is_end: bool) -> Option<f64> {
+        let end_of_video = o as f32 == self.video_duration() as f32;
         let e = o - self.held_before(o);
-        let e = if is_end {
+        let e = if end_of_video {
+            let last = self.segments.last()?;
+            last.out_start + last.duration
+        } else if is_end {
             self.segments
                 .iter()
                 .rev()
@@ -650,7 +654,11 @@ impl TimeModel {
                     if is_end && e == edited_end {
                         let exact = base + s.end;
                         let rounded = exact as f32;
-                        if f64::from(rounded) > exact {
+                        let next = s.clip as usize + 1;
+                        if next + 1 < clip_starts.len()
+                            && exact <= clip_starts[next]
+                            && f64::from(rounded) > clip_starts[next]
+                        {
                             return f64::from(rounded.next_down());
                         }
                         return exact;

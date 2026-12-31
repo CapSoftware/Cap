@@ -69,6 +69,7 @@ fn clamp_caption_segment_words(segment: &CaptionSegment) -> CaptionSegment {
 }
 
 struct SourceToEditedMapping {
+    next_recording: Option<f64>,
     source_start: f64,
     source_end: f64,
     edited_start: f64,
@@ -79,7 +80,10 @@ struct SourceToEditedMapping {
 fn migrated_time(mapping: &SourceToEditedMapping, effective: f64, is_end: bool) -> f32 {
     if is_end && effective == mapping.edited_end {
         let rounded = mapping.source_end as f32;
-        if f64::from(rounded) > mapping.source_end {
+        if mapping
+            .next_recording
+            .is_some_and(|next| mapping.source_end <= next && f64::from(rounded) > next)
+        {
             return rounded.next_down();
         }
         return rounded;
@@ -124,6 +128,9 @@ fn build_source_to_edited_mappings(
                 .copied()
                 .unwrap_or(0.0);
             SourceToEditedMapping {
+                next_recording: recording_offsets
+                    .get(segment.recording_clip as usize + 1)
+                    .copied(),
                 source_start: recording_offset + segment.start,
                 source_end: recording_offset + segment.end,
                 edited_start,
@@ -571,7 +578,9 @@ pub fn synchronize_captions(project: &mut ProjectConfiguration, recording_durati
         let output_end = timeline.duration() as f32;
         let to_source = |output: f32, is_end: bool| -> Option<f32> {
             if output == output_end {
-                return mappings.last().map(|mapping| mapping.source_end as f32);
+                return mappings
+                    .last()
+                    .map(|mapping| migrated_time(mapping, mapping.edited_end, is_end));
             }
             let output_time = f64::from(output);
             let effective = output_time
