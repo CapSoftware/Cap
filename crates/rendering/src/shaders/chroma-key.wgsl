@@ -57,9 +57,11 @@ fn fs_main(@builtin(position) frag_coord: vec4<f32>) -> @location(0) vec4<f32> {
     let hue_change = abs(dot(delta, across)) / max(key_strength, mix(0.027, 0.02, confidence));
     let along = dot(delta, key_direction);
     let tint_loss = along / max(key_strength, 0.03);
-    let tint_gain = clamp(-along, 0.0, 0.025) * (1.0 - confidence);
+    let tint_gain = smoothstep(0.0, 0.025, -along) * (1.0 - confidence);
     let hue_weight = clamp(key_strength / 0.006, 1.0 / 3.0, 1.0);
-    let chroma_distance = length(delta) * hue_weight / max(key_strength, 0.04 + tint_gain);
+    let chroma_change = length(delta) * hue_weight / max(key_strength, 0.04);
+    // A stronger tint should only become easier to remove above the default opacity ramp.
+    let chroma_distance = chroma_change - 0.6 * tint_gain * max(chroma_change - 0.6, 0.0);
     // Keep outliers reachable at high tolerance without widening the default matte.
     let hue_distance = min(hue_change, 0.6 + hue_change / 3.0);
     let tint_distance = max(max(tint_loss, hue_distance), chroma_distance);
@@ -71,7 +73,11 @@ fn fs_main(@builtin(position) frag_coord: vec4<f32>) -> @location(0) vec4<f32> {
     let relative_distance = rgb_distance / max(length(uniforms.key_color.rgb), 0.25);
     let neutral_distance = min(rgb_distance / 0.25, 0.6 + relative_distance);
     let shadow = smoothstep(0.0, 0.02, dot(rgb_delta, LUMA)) * confidence;
-    let shadow_distance = min(neutral_distance, 3.25 * relative_distance);
+    // A shadow dims luma and chroma together. Allow for quantization of
+    // the sampled RGB channels when testing that proportional change.
+    let shadow_error = length(delta - key * relative_distance);
+    let matched_shadow = max(relative_distance, shadow_error / 0.0053);
+    let shadow_distance = min(neutral_distance, min(3.25 * relative_distance, matched_shadow));
     let chromatic = smoothstep(0.015, 0.035, key_strength);
     let saturated = smoothstep(0.05, 0.1, key_strength);
     let brightness_distance = mix(mix(neutral_distance, shadow_distance, shadow), relative_distance, chromatic);

@@ -616,6 +616,43 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn muted_screens_key_proportional_shadows_but_keep_greener_fabric() {
+        let size = XY::new(WIDTH, HEIGHT);
+        let constants = constants(size).await;
+        let mut layers = RendererLayers::new(&constants.device, &constants.queue);
+        for screen in [[200, 208, 200], [150, 160, 150]] {
+            layers.reset_frame_state();
+            let frame = render(
+                &constants,
+                &mut layers,
+                &full_frame(Some(key(screen, 0.5))),
+                image(size, |x, _| {
+                    lit(screen, [0.55, 0.7, 0.8, 0.9][(x * 4 / WIDTH) as usize])
+                }),
+                BEHIND,
+                false,
+            )
+            .await;
+            for x in [40, 120, 200, 280] {
+                assert_near(pixel(&frame, x, 90), BEHIND, 2, "muted screen shadow");
+            }
+        }
+
+        layers.reset_frame_state();
+        let fabric = [132, 146, 132];
+        let frame = render(
+            &constants,
+            &mut layers,
+            &full_frame(Some(key([128, 132, 128], 0.5))),
+            image(size, |_, _| fabric),
+            BEHIND,
+            false,
+        )
+        .await;
+        assert_near(pixel(&frame, 160, 90), fabric, 7, "muted green fabric");
+    }
+
+    #[tokio::test]
     async fn tolerance_can_remove_muted_backdrop_tints_and_shadows() {
         let size = XY::new(WIDTH, HEIGHT);
         let constants = constants(size).await;
