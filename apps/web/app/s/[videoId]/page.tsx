@@ -630,7 +630,7 @@ async function AuthorizedContent({
 	// slowest one instead of the sum of all of them.
 	const spacesDataPromise: Promise<Spaces[] | null> =
 		user && user.id === video.owner.id
-			? getDashboardSpacesData(user).catch((error) => {
+			? getDashboardSpacesData(user, video.orgId).catch((error) => {
 					console.error(
 						"Failed to fetch spaces data for sharing dialog:",
 						error,
