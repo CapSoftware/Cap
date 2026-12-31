@@ -1033,6 +1033,9 @@ fn quit_now(source: QuitSource, cx: &mut App) {
         }
         return;
     };
+    if !matches!(source, QuitSource::Relaunch) {
+        crate::permissions::cancel_relaunch(cx);
+    }
     #[cfg(target_os = "linux")]
     let session_end = matches!(source, QuitSource::SessionEnd);
     #[cfg(target_os = "linux")]
